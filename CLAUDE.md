@@ -182,7 +182,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, embedded in the binary with go:embed; edit
   then rebuild): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine exec`; io/bufio/fmt are built on
+  path errors io fmt bytes thread routine exec flag`; io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -202,6 +202,15 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   EscapeArg) / posix_spawn, pipes drained by threads, spawn lock against
   handle leaks). `TestExecArgs` round-trips tricky arguments through the
   test binary as helper.
+- **flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):
+  `NewFlagSet(name)`, define with `fs.String/Bool/Int/Float/Duration(name,
+  default, usage)`, `fs.Parse(args)` (args without the program name),
+  read with `fs.GetString/GetBool/GetInt/GetFloat/GetDuration(name)` (zero
+  for an unknown name), `Args/NArg/Arg/NFlag/IsSet/Set/Parsed/Name`,
+  `PrintDefaults(mut w)`, `Usage(mut w)`, `ErrHelp`. Go's syntax and error
+  texts; Parse returns the error instead of printing (no global
+  CommandLine: no global mutable state). `TestFlagPort` compares with Go's
+  flag. `time.ParseDuration` added (exact port, in `TestStdPorts`).
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned
@@ -271,8 +280,8 @@ dispatch on `Info.Calls[call].Kind`.
   interface methods, `go` with variadic/interface-method calls, the
   -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
   name for `go f()` through a func value is the expression, not the
-  function. Next toward self-hosting: os/exec, flags, big-int constants,
-  then port the compiler. Native panics don't print
+  function. Next toward self-hosting: big-int constants (for the
+  self-hosted constant folder), then port the compiler. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
 - Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

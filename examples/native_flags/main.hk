@@ -1,0 +1,65 @@
+// Command-line flags with a FlagSet: define, parse, read back, describe.
+module main
+
+import "errors"
+import "flag"
+import "fmt"
+import "os"
+import "time"
+
+func newSet() flag.FlagSet {
+    let mut fs = flag.NewFlagSet("build")
+    fs.String("o", "a.out", "the `file` to write")
+    fs.Bool("v", false, "verbose")
+    fs.Int("n", 3, "how many")
+    fs.Float("scale", 1.5, "scale factor")
+    fs.Duration("timeout", 10 * time.Second, "give up after this long")
+    return fs
+}
+
+func show(args []string) {
+    let mut fs = newSet()
+    let err = fs.Parse(args)
+    if errors.Is(err, flag.ErrHelp) {
+        let mut out = os.Stdout()
+        fs.Usage(mut out)
+        return
+    }
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    fmt.Println(fs.GetString("o"), fs.GetBool("v"), fs.GetInt("n"), fs.GetFloat("scale"),
+        time.DurationString(fs.GetDuration("timeout")), fs.Args())
+}
+
+func main() {
+    let mut args []string
+    append(mut args, "-v")
+    append(mut args, "--n=0x10")
+    append(mut args, "-o")
+    append(mut args, "x.exe")
+    append(mut args, "-timeout=1m30s")
+    append(mut args, "dir")
+    append(mut args, "-x")
+    show(args)
+
+    let mut bad []string
+    append(mut bad, "-timeout")
+    append(mut bad, "soon")
+    show(bad)
+
+    let mut help []string
+    append(mut help, "-h")
+    show(help)
+
+    // the program's own arguments: none under the tests
+    let all = os.Args()
+    let mut fs = newSet()
+    let mut rest []string
+    for let mut i = 1; i < len(all); i = i + 1 {
+        append(mut rest, clone(all[i]))
+    }
+    let err = fs.Parse(rest)
+    fmt.Println(err == nil, fs.NArg(), fs.NFlag())
+}

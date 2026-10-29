@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -1427,8 +1428,32 @@ func (g *gen) convertInt(call *CallExpr, k IntKind) string {
 	to := intTypes[k]
 	tlt := g.typeOf(to, call.Pos)
 	if t == tFloat {
-		g.errorf(call.Pos, "converting a float to an integer")
-		return "0"
+		// truncate toward zero; NaN, infinities and values out of range panic
+		g.useIntrinsic("declare double @llvm.trunc.f64(double)")
+		tr := g.newTmp()
+		g.emit("%s = call double @llvm.trunc.f64(double %s)", tr, v)
+		lo, hi := float64(kindMin[k]), float64(kindMax[k])
+		hiOp := "ole"
+		if k == KInt || k == KU64 {
+			// 2^63 and 2^64 are exact; the maxima themselves are not
+			hiOp, hi = "olt", hi+1
+			if k == KU64 {
+				hi = 18446744073709551616.0
+			}
+		}
+		okLo, okHi, ok, bad := g.newTmp(), g.newTmp(), g.newTmp(), g.newTmp()
+		g.emit("%s = fcmp oge double %s, 0x%016X", okLo, tr, math.Float64bits(lo))
+		g.emit("%s = fcmp %s double %s, 0x%016X", okHi, hiOp, tr, math.Float64bits(hi))
+		g.emit("%s = and i1 %s, %s", ok, okLo, okHi)
+		g.emit("%s = xor i1 %s, true", bad, ok)
+		g.panicIf(bad, fmt.Sprintf("cannot convert float to %s: out of range", k), call.Pos)
+		r := g.newTmp()
+		op := "fptosi"
+		if _, signed := signedness(to); !signed {
+			op = "fptoui"
+		}
+		g.emit("%s = %s double %s to %s", r, op, tr, tlt)
+		return r
 	}
 	lt := g.typeOf(t, call.Pos)
 	_, signed := signedness(t)
