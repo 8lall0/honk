@@ -1,0 +1,111 @@
+// Sized integers, bitwise operators, constants, function values, methods as values.
+module main
+
+import "fmt"
+
+let MaxRetries u32 = 5
+let Mask = 0xFF << 8
+let Greeting = "hello"
+
+struct Counter { n int }
+
+func (c mut Counter) inc() {
+    c.n = c.n + 1
+}
+
+func less(a int, b int) bool {
+    return a < b
+}
+
+func greater(a int, b int) bool {
+    return a > b
+}
+
+func sort(xs mut []int, before func(int, int) bool) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && before(xs[j], xs[j - 1]); j = j - 1 {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+func show(xs []int) string {
+    let mut s = "["
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if i > 0 {
+            append(mut s, " ")
+        }
+        append(mut s, str(xs[i]))
+    }
+    append(mut s, "]")
+    return s
+}
+
+func fib(n int) int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func collatz(n int) int {
+    let mut steps = 0
+    let mut x = n
+    for x != 1 {
+        if x % 2 == 0 {
+            x = x / 2
+        } else {
+            x = 3 * x + 1
+        }
+        steps = steps + 1
+    }
+    return steps
+}
+
+func main() {
+    // constants
+    fmt.Println(MaxRetries)
+    fmt.Println(Mask)
+    fmt.Println(Greeting)
+
+    // sized integers and conversions
+    let a u8 = 200
+    let b u8 = 55
+    fmt.Println(a + b)
+    fmt.Println(int(a) * 2)
+    fmt.Println(u8(255) & 0x0F)
+    fmt.Println(i8(-128) >> 7)
+    fmt.Println(u8(0x80) >> 7)
+    fmt.Println(^u8(0))
+    fmt.Println(1 << 62)
+    fmt.Println(u32(1) << 40)
+    fmt.Println(-7 / 2)
+    fmt.Println(-7 % 2)
+    fmt.Println(int('A'))
+    fmt.Println(rune(97))
+
+    // recursion and loops
+    fmt.Println(fib(20))
+    fmt.Println(collatz(27))
+
+    // function values
+    let mut xs = []int{5, 3, 9, 1, 7}
+    sort(mut xs, less)
+    fmt.Println(show(xs))
+    sort(mut xs, greater)
+    fmt.Println(show(xs))
+    let f = less
+    fmt.Println(f(1, 2))
+    fmt.Println(f == less)
+
+    // a method as a function value
+    let inc = Counter.inc
+    let mut c = Counter{}
+    inc(mut c)
+    inc(mut c)
+    fmt.Println(c.n)
+
+    // the zero function value panics only when called
+    let z func(int, int) bool
+    fmt.Println(z == z)
+}

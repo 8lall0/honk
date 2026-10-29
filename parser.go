@@ -12,7 +12,7 @@ type parser struct {
 
 type parseBail struct{ err *CompileError }
 
-// Parse parses a whole .honk file.
+// Parse parses a whole .hk file.
 func Parse(path, src string) (f *File, err error) {
 	toks, lerr := Lex(path, src)
 	if lerr != nil {
@@ -106,7 +106,7 @@ func (ps *parser) file() *File {
 	f := &File{}
 	ps.skipSemis()
 	if !ps.isKw("module") {
-		ps.fail(ps.tok().Pos, "a .honk file must start with 'module <name>'")
+		ps.fail(ps.tok().Pos, "a .hk file must start with 'module <name>'")
 	}
 	ps.advance()
 	modTok := ps.expectIdent()

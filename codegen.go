@@ -42,6 +42,8 @@ type gen struct {
 	errs       []string
 	intrinsics map[string]bool
 	modOf      map[*FuncDecl]*Module
+	stdUsed    map[*FuncDecl]bool // standard library functions referred to
+	stdQueue   []*FuncDecl        // ... and not compiled yet
 
 	// the function being emitted
 	fd      *FuncDecl
@@ -78,7 +80,7 @@ func Generate(prog *Program, goos string) (string, []string) {
 	g := &gen{prog: prog, info: prog.Info, in: &Interp{rt: rt, stopping: true}, goos: goos,
 		tp:   &typeProps{copyMemo: map[*Named]int{}, cloneMemo: map[*Named]int{}},
 		strs: map[string]string{}, types: map[*Named]string{}, helpers: map[string]bool{}, dropMemo: map[Type]bool{},
-		intrinsics: map[string]bool{}, modOf: map[*FuncDecl]*Module{}}
+		intrinsics: map[string]bool{}, modOf: map[*FuncDecl]*Module{}, stdUsed: map[*FuncDecl]bool{}}
 	for _, m := range prog.Modules {
 		for _, f := range m.Files {
 			for _, fd := range f.Funcs {
@@ -86,13 +88,23 @@ func Generate(prog *Program, goos string) (string, []string) {
 			}
 		}
 	}
+	// the program's own functions are all compiled; those of the standard
+	// library only once something refers to them (see fnName)
 	var funcs strings.Builder
 	for _, m := range prog.Modules {
+		if isStd(m.Path) {
+			continue
+		}
 		for _, f := range m.Files {
 			for _, fd := range f.Funcs {
 				funcs.WriteString(g.function(fd))
 			}
 		}
+	}
+	for len(g.stdQueue) > 0 {
+		fd := g.stdQueue[0]
+		g.stdQueue = g.stdQueue[1:]
+		funcs.WriteString(g.function(fd))
 	}
 	if len(g.errs) > 0 {
 		sort.Strings(g.errs)
@@ -176,6 +188,10 @@ func (g *gen) curLabel() string {
 }
 
 func (g *gen) fnName(fd *FuncDecl) string {
+	if isStd(g.modOf[fd].Path) && !g.stdUsed[fd] {
+		g.stdUsed[fd] = true
+		g.stdQueue = append(g.stdQueue, fd)
+	}
 	mod := strings.ReplaceAll(displayPath(g.modOf[fd].Path), "/", ".")
 	return fmt.Sprintf("@\"%s.%s\"", mod, funcName(fd))
 }

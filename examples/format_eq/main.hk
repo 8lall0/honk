@@ -1,0 +1,69 @@
+// Formatting and == for floats, structs and enums.
+module main
+
+import "fmt"
+
+struct Point {
+    x int
+    y int
+}
+
+struct Label {
+    text   string
+    at     Point
+    mark   rune
+    weight float
+    shown  bool
+}
+
+enum Shape {
+    Empty,
+    Circle(float),
+    Rect(Point, Point),
+}
+
+func main() {
+    // floats: shortest form that reads back, always with a '.' or exponent
+    fmt.Println(1.5)
+    fmt.Println(2.0)
+    fmt.Println(-0.25)
+    fmt.Println(1.0 / 3.0)
+    fmt.Println(0.1 + 0.2)
+    fmt.Println(float(1000000) * 1000000.0 * 1000000.0 * 1000.0)
+    fmt.Println(format("{} and {}", 3.0, str(0.5)))
+    let zero = 0.0
+    let nan = zero / zero
+    fmt.Println(nan)
+    fmt.Println(1.0 / zero)
+    fmt.Println(-1.0 / zero)
+
+    // structs print like their literals; nested strings and runes are quoted
+    let p = Point{ x: 1, y: -2 }
+    fmt.Println(p)
+    let l = Label{ text: "say \"hi\"", at: p, mark: 'x', weight: 0.5, shown: true }
+    fmt.Println(l)
+    fmt.Println(format("label = {}", l))
+
+    // enums print like their constructors
+    fmt.Println(Empty)
+    fmt.Println(Circle(1.5))
+    let r = Rect(Point{ x: 0, y: 0 }, Point{ x: 2, y: 3 })
+    fmt.Println(str(r))
+
+    // == compares field by field, and variant then payload
+    let q = Point{ x: 1, y: -2 }
+    let far = Point{ x: 1, y: 2 }
+    fmt.Println(p == q)
+    fmt.Println(p != far)
+    fmt.Println(l == Label{ text: "say \"hi\"", at: q, mark: 'x', weight: 0.5, shown: true })
+    fmt.Println(Circle(1.5) == Circle(1.5))
+    fmt.Println(Circle(1.5) == Circle(2.0))
+    fmt.Println(Circle(1.5) == Empty)
+    fmt.Println(r == Rect(Point{ x: 0, y: 0 }, Point{ x: 2, y: 3 }))
+    fmt.Println(r == Rect(Point{ x: 0, y: 0 }, far))
+
+    // floats follow IEEE 754
+    fmt.Println(nan == nan)
+    fmt.Println(0.0 == -0.0)
+    fmt.Println(Circle(nan) == Circle(nan))
+}

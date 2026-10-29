@@ -15,7 +15,7 @@ go build -o honk .
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
 ./honk run -max-run 2s dir     # warn about goroutines running >2s without blocking (default 10s, 0 = off)
 ./honk check examples/modules  # type-check + ownership-check only
-./honk check -arch arm64 examples/asm   # target for _arm64.honk files and asm registers (default: host)
+./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # compile to a native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
 go test ./...                  # all examples and rejection cases
@@ -69,10 +69,20 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   are folded before range checks (`i8(-128)` is fine).
 - **Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,
   `MIN / -1`, and conversions (`u8(300)`, float→int out of range, NaN/Inf).
-  Constant overflow is a compile error. Wrapping/checked ops may come later.
+  Constant overflow is a compile error. Wrapping is explicit: built-ins
+  `wrap_add/wrap_sub/wrap_mul(a, b)` (same int type; an untyped constant
+  takes the other's type); no wrapping operators (decided).
+- **`*T` cycles must pass through an enum** (decided, even with lazy zero
+  pointers): `struct Node { next *Node }` is rejected.
 - `rune` type; `s[i]` is a byte; `decode_rune`, `append_rune`.
-- Formatting: `str`, `str_base`, `parse_int`, `format("{}", ...)` (literal
-  template), `print`, `eprint` — integers, floats, strings, runes, bools, and
+- **Output is `fmt`** (decided): programs use `fmt.Println/Print/Printf/
+  Fprintln...`; the built-ins `print`/`eprint` exist only inside std
+  modules (compile error elsewhere). `parse_int` is gone: `strconv.Atoi`,
+  `strconv.ParseInt(s, 0)`. The backend compiles `fmt.Print*`/`Sprint*`
+  inline (`fmtCall`, static argument types) until it can build std, and
+  compiles other std functions only when referenced (`stdQueue`).
+- Formatting: `str`, `str_base`, `format("{}", ...)` (literal
+  template; checked at compile time) — integers, floats, strings, runes, bools, and
   structs/enums made of those. Floats: shortest round-trip, always with `.`
   or an exponent (`2.0`, `1e+21`, `NaN`, `+Inf`). Structs print as
   `Point{x: 1, y: 2}`, enums as `Circle(1.5)` / `Empty` (module-qualified
@@ -105,7 +115,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   scalar locals, `out` needs `let mut`, registers per target); the
   interpreter panics on reaching it. Trusted modules are listed in a
   `trusted` file at the root (root-relative paths, `.` for the root dir).
-  `_amd64.honk` / `_arm64.honk` files are loaded only for that target
+  `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
 - Struct literals in `if`/`for`/`select` headers need parentheses.
 - **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
@@ -184,7 +194,7 @@ dispatch on `Info.Calls[call].Kind`.
   expression (e.g. a struct literal whose next field calls a function that
   gets stopped). A goroutine that panics drops nothing (the program aborts).
 - Open spec questions: `own` receivers hiding the move at call
-  sites, wrapping/checked arithmetic, shared ownership (`Rc`), cancellation,
+  sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
 - Backend gaps: maps, channels/goroutines/pools, interfaces, variadics,
   float formatting, the std library (needs FFI). Native panics don't print

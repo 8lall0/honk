@@ -45,9 +45,9 @@ func TestExamples(t *testing.T) {
 }
 
 // TestRejections runs every program in examples/errors that must fail.
-// A single file x.honk is run as the main module of a fresh project; a
+// A single file x.hk is run as the main module of a fresh project; a
 // directory is run as a project (it has its own honk.mod). The first line
-// of the file (or of the directory's main.honk) is "// expect: <text>".
+// of the file (or of the directory's main.hk) is "// expect: <text>".
 func TestRejections(t *testing.T) {
 	entries, err := os.ReadDir("examples/errors")
 	if err != nil {
@@ -56,7 +56,7 @@ func TestRejections(t *testing.T) {
 	for _, e := range entries {
 		path := filepath.Join("examples/errors", e.Name())
 		t.Run(e.Name(), func(t *testing.T) {
-			dir, mainFile := path, filepath.Join(path, "main.honk")
+			dir, mainFile := path, filepath.Join(path, "main.hk")
 			if !e.IsDir() {
 				dir = t.TempDir()
 				mainFile = path
@@ -65,7 +65,7 @@ func TestRejections(t *testing.T) {
 					t.Fatal(err)
 				}
 				os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-				os.WriteFile(filepath.Join(dir, "main.honk"), src, 0o644)
+				os.WriteFile(filepath.Join(dir, "main.hk"), src, 0o644)
 			}
 			src, err := os.ReadFile(mainFile)
 			if err != nil {
@@ -94,7 +94,7 @@ func TestRejections(t *testing.T) {
 func TestMaxRunWarning(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
+	os.WriteFile(filepath.Join(dir, "main.hk"), []byte(`module main
 
 func spin() {
     for {
@@ -136,14 +136,16 @@ func wait(ch chan int) {
 func TestStopDropsGoroutineValues(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
+	os.WriteFile(filepath.Join(dir, "main.hk"), []byte(`module main
+
+import "fmt"
 
 struct Res {
     name string
 }
 
 func (r mut Res) drop() {
-    print(format("drop {}", r.name))
+    fmt.Println("drop", r.name)
 }
 
 func spinner(ready chan bool) {
@@ -189,7 +191,7 @@ func main() {
     for let mut i = 0; i < 4; i = i + 1 {
         let _, _ = recv(ready)
     }
-    print("main done")
+    fmt.Println("main done")
 }
 `), 0o644)
 	var out, eout bytes.Buffer
@@ -209,7 +211,7 @@ func main() {
 }
 
 // TestArchFiles checks examples/asm for each target: only that target's
-// add_<arch>.honk may be loaded (both define cpu.Add with registers that
+// add_<arch>.hk may be loaded (both define cpu.Add with registers that
 // exist on one target only).
 func TestArchFiles(t *testing.T) {
 	for arch := range archs {
@@ -231,27 +233,28 @@ func TestArchFiles(t *testing.T) {
 func TestStdinArgsExit(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
+	os.WriteFile(filepath.Join(dir, "main.hk"), []byte(`module main
 
 import "bufio"
+import "fmt"
 import "os"
 import "strings"
 
 func main() {
     let args = os.Args()
-    print(strings.Join(args, ","))
+    fmt.Println(strings.Join(args, ","))
     let mut lines = bufio.NewScanner(os.Stdin())
     let mut n = 0
     for lines.Scan() {
         n = n + 1
-        print(format("{}: {}", n, lines.Text()))
+        fmt.Printf("{}: {}\n", n, lines.Text())
         if n == 2 {
             break
         }
     }
     lines.Split(bufio.ScanWords)
     for lines.Scan() {
-        print(format("word {}", lines.Text()))
+        fmt.Println("word", lines.Text())
     }
     let mut w = bufio.NewWriter(os.Stdout())
     let _, _ = w.WriteString("never flushed\n")
@@ -273,9 +276,10 @@ func TestExitWhileReadingStdin(t *testing.T) {
 	stdin, _ := io.Pipe() // never written: a read blocks forever
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
+	os.WriteFile(filepath.Join(dir, "main.hk"), []byte(`module main
 
 import "bufio"
+import "fmt"
 import "os"
 import "time"
 
@@ -288,7 +292,7 @@ func reader() {
 func main() {
     go reader()
     time.Sleep(50 * time.Millisecond)
-    print("main done")
+    fmt.Println("main done")
 }
 `), 0o644)
 	var out bytes.Buffer

@@ -80,7 +80,9 @@ There are no user generics. The compiler provides the parameterized types `*T`, 
 - **Shifts** take an unsigned or non-negative count; shifting by the type's width or more gives `0` (or `-1` for a negative signed value under `>>`), never undefined behavior.
 - **Division** truncates toward zero: `-7 / 2 == -3` and `-7 % 2 == -1`. Division by zero panics.
 
-**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow. Wrapping arithmetic is an open question.
+**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow.
+
+**Wrapping arithmetic** is explicit: `wrap_add(a, b)`, `wrap_sub(a, b)` and `wrap_mul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrap_add(u8(250), 10) == 4`, `wrap_add(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrap_mul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
 
 ### Runes and strings
 
@@ -90,7 +92,7 @@ A `string` is a sequence of UTF-8 bytes; a `rune` is one decoded character. Inde
 let s = "héllo"
 for let mut i = 0; i < len(s); {
     let r, size = decode_rune(s, i)
-    print(r)
+    fmt.Println(r)
     i = i + size
 }
 
@@ -131,15 +133,14 @@ Formatting covers **integers, floats, strings, runes, bools, and structs and enu
 | --- | --- |
 | `str(x) string` | text of any formattable value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`) |
 | `str_base(n, base) string` | an integer in base 2 to 36: `str_base(255, 16) == "ff"` |
-| `parse_int(s) (int, error)` | decimal, or with a `0x`, `0b` or `0o` prefix |
 | `format(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
-| `print(x)` | writes `x` and a newline to stdout |
-| `eprint(x)` | the same, to stderr |
+
+**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("{} items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr); they are a compile error outside it.
 
 ```
 let line = 12
 let msg = format("{}: found {} items, {}", path, n, ok)
-print(msg)
+fmt.Println(msg)
 
 ?err {
     return wrap(own err, format("line {}", line))
@@ -147,7 +148,7 @@ print(msg)
 ```
 
 - `format` is the one variadic built-in; Honk itself has no varargs. The template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments and that each argument is formattable.
-- `print` and `eprint` take a single formattable value or an `error` (a `nil` error prints `<nil>`).
+- `fmt` functions take values of any type (`...any`), so they are checked at run time: a type with a `String() string` method prints through it, and maps, slices and the rest print in a readable form. `str` and `format` keep the compile-time check above. An `error` prints its message (a `nil` error prints `<nil>`).
 
 ### Structs
 
@@ -240,7 +241,7 @@ ages.set("alan", 41)
 
 if ages.has("ada") {
     let a, _ = ages.get("ada")          // a copy of the value
-    print(a)
+    fmt.Println(a)
 }
 let old, found = ages.del("alan")       // removes and moves the value out
 let names = ages.keys()                 // []string, cloned keys
@@ -386,11 +387,11 @@ Conditions must be `bool`; there is no truthiness.
 
 ```
 if s is Circle(r) {
-    print(r)
+    fmt.Println(r)
 } else if s is Rect(w, _) {
-    print(w)
+    fmt.Println(w)
 } else if s is Empty {
-    print("nothing")
+    fmt.Println("nothing")
 }
 ```
 
@@ -490,7 +491,7 @@ func (c Counter) get() int {
 
 let mut c = Counter{}
 c.inc()
-print(c.get())
+fmt.Println(c.get())
 ```
 
 The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. Methods are plain functions; there are no interfaces or inheritance.
@@ -509,8 +510,9 @@ Primitives the library cannot write itself:
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
 | Conversions | `int(x)`, `float(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
-| Formatting | `str(x) string`, `str_base(n, base) string`, `parse_int(s) (int, error)`, `format(tmpl, args...) string` |
-| Output | `print(x)`, `eprint(x)` |
+| Wrapping arithmetic | `wrap_add(a, b)`, `wrap_sub(a, b)`, `wrap_mul(a, b)` (modulo 2^n, never panic) |
+| Formatting | `str(x) string`, `str_base(n, base) string`, `format(tmpl, args...) string` |
+| Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
 
 **Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. And `*T` dereferences automatically for `.`, `is` and method calls.
 
@@ -549,7 +551,7 @@ The one exception is a **temporary**: a field of a value that has no name can be
 
 ### Temporaries
 
-A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`print(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration.
+A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`str(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration.
 
 ### Cleanup: drop methods
 
@@ -614,7 +616,7 @@ func parse_digit(c rune) (int, error) {
 
 let d, err = parse_digit(c)
 if err != nil {
-    print(err)
+    fmt.Println(err)
     return
 }
 ```
@@ -713,6 +715,8 @@ Go's model with Rust's guarantee: goroutines share nothing, and values travel be
 ```
 module main
 
+import "fmt"
+
 func worker(jobs chan int, results chan int) {
     for {
         let j, ok = recv(jobs)
@@ -740,7 +744,7 @@ func main() {
         let r, _ = recv(results)
         total = total + r
     }
-    print(total)                   // 55
+    fmt.Println(total)                   // 55
 }
 ```
 
@@ -838,14 +842,14 @@ let serial = thread.New()              // one thread: its goroutines take turns
 select {
     let msg, ok = recv(inbox) {
         if ok {
-            print(msg)
+            fmt.Println(msg)
         }
     }
     send(outbox, own reply) {
-        print("sent")
+        fmt.Println("sent")
     }
     else {
-        print("nothing ready")
+        fmt.Println("nothing ready")
     }
 }
 ```
@@ -866,7 +870,7 @@ A watchdog warns on stderr about any goroutine that runs longer than a limit wit
 
 ## Modules
 
-A project is a directory tree with a `honk.mod` file at its root. Every directory of `.honk` files is one module, and every file starts with `module <name>`. A name that starts with an uppercase letter is exported; anything else is private to its module.
+A project is a directory tree with a `honk.mod` file at its root. Every directory of `.hk` files is one module, and every file starts with `module <name>`. A name that starts with an uppercase letter is exported; anything else is private to its module.
 
 ```
 // honk.mod
@@ -876,18 +880,18 @@ module myapp
 ```
 myapp/
     honk.mod
-    main.honk            module main
+    main.hk            module main
     geometry/
-        shape.honk       module geometry
-        area.honk        module geometry
+        shape.hk       module geometry
+        area.hk        module geometry
     util/text/
-        text.honk        module text      (imported as "util/text")
+        text.hk        module text      (imported as "util/text")
 ```
 
 `honk run <dir> [args...]` runs the module in that directory, like `go run .`; it must be `module main`, and the arguments after the directory are the program's (`os.Args()` returns the directory, then them). `honk check <dir>` type-checks and ownership-checks without running.
 
 ```
-// geometry/shape.honk
+// geometry/shape.hk
 module geometry
 
 import "math"
@@ -912,15 +916,16 @@ func round(x float) float { ... }                 // private
 ```
 
 ```
-// main.honk
+// main.hk
 module main
 
+import "fmt"
 import "geometry"
 
 func main() {
     let s = geometry.Circle(2.0)
     if s.Area() > 10.0 {
-        print("big circle")
+        fmt.Println("big circle")
     }
 }
 ```
@@ -928,7 +933,7 @@ func main() {
 **Rules**
 
 - **Root:** `honk.mod` (one line, `module <project name>`) marks the root. Honk looks for it in the run directory and its parents.
-- **One directory, one module.** All `.honk` files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.
+- **One directory, one module.** All `.hk` files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.
 - **Imports** are paths relative to the root: `import "geometry"`, `import "util/text"`. A module is referred to by its last segment (`text.Banner`), or by an alias: `import t "util/text"`. Imports are per file.
 - Export by capitalization applies to functions, methods, types, struct fields and constants. Enum variants share their enum's visibility, so `is` chains work across modules: `if s is geometry.Circle(r)`.
 - Outside its module, a struct literal can set only exported fields; private ones start at zero. This is how a module guards its invariants.
@@ -942,7 +947,7 @@ func main() {
 `asm` drops to raw machine instructions inside a function. It is the one place the compiler trusts you instead of checking, so its operands are restricted to keep everything around it checkable.
 
 ```
-// cpu/cycles_amd64.honk
+// cpu/cycles_amd64.hk
 module cpu
 
 func Cycles() int {
@@ -983,7 +988,7 @@ func Add(a int, b int) int {
   | `amd64` | `rax` `rbx` `rcx` `rdx` `rsi` `rdi` `rbp` `rsp`, `r8`–`r15`, their 32-bit forms (`eax`…, `r8d`–`r15d`), `xmm0`–`xmm15` |
   | `arm64` | `x0`–`x30`, `w0`–`w30`, `sp`, `d0`–`d31`, `s0`–`s31`, `v0`–`v31` |
 
-- Architecture-specific code goes in files suffixed with the target (`_amd64.honk`, `_arm64.honk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
+- Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
 - Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
 - A tree-walking interpreter cannot run `asm`; it panics on reaching one. Assembly needs the compiled backend.
 
@@ -1117,6 +1122,8 @@ An arithmetic evaluator that exercises every feature: a recursive enum, heap poi
 ```
 module main
 
+import "fmt"
+
 enum Expr {
     Num(int),
     Add(*Expr, *Expr),
@@ -1154,11 +1161,11 @@ func main() error {
     for let mut i = 1; i <= 5; i = i + 1 {
         append(mut xs, i)
     }
-    print(sum(xs))                       // 15
+    fmt.Println(sum(xs))                       // 15
 
     let e = Div(new(Num(10)), new(Add(new(Num(3)), new(Num(-3)))))
     let v, ?err = e.eval()               // fails: main returns the error
-    print(v)
+    fmt.Println(v)
     return nil
 }                                        // e and xs dropped here
 ```
@@ -1178,7 +1185,8 @@ The interpreter (written in Go) implements the left column; the right column is 
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors` | more of the standard library (networking, `fmt`-style formatting, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
-| modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | wrapping arithmetic |
+| modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
+| overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
 | `honk build`: LLVM IR backend for integers, strings, errors and `?err`, structs, enums, slices, `*T`, methods, function values, drops | the rest of the language in the backend; its runtime (allocator, strings, maps, channels, scheduler) |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
 | `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
@@ -1189,10 +1197,11 @@ The interpreter (written in Go) implements the left column; the right column is 
 
 - [x] **Shadowing.** Decided: allowed in nested blocks, an error in the same block (see Bindings).
 - [ ] **`own` receivers.** A method that consumes its receiver (`func (c own Conn) close()`) hides the move at `c.close()`. Require `(own c).close()`, or allow it silently?
-- [ ] **Wrapping arithmetic.** Overflow panics (decided). Hashing and checksums need wrapping arithmetic too; options are wrapping built-ins (wrap\_add, wrap\_mul) or separate operators.
+- [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
+- [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** With no generics, there is no library `Rc`. Add a built-in `rc T`, or rely on indices into arrays?
 - [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
-- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Still open: `parse_float`, maps in `print`, and ordering or map keys for structs and enums.
+- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Still open: `parse_float` as a built-in, and ordering or map keys for structs and enums.
 
 ### Suggested build order
 

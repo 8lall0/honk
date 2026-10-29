@@ -139,7 +139,7 @@ type ConstDecl struct {
 	Value Expr
 }
 
-// File is one parsed .honk source file.
+// File is one parsed .hk source file.
 type File struct {
 	Path       string
 	Module     string

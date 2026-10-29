@@ -88,6 +88,27 @@ func convertInt(v IntVal, k IntKind) (IntVal, bool) {
 	return fits(v.V, k)
 }
 
+// wrapArith computes wrap_add/sub/mul for two values of kind k, modulo
+// 2^bits: the result is truncated to k's width (sign-extended if signed).
+func wrapArith(name string, a, b int64, k IntKind) IntVal {
+	var r uint64
+	switch name {
+	case "wrap_add":
+		r = uint64(a) + uint64(b)
+	case "wrap_sub":
+		r = uint64(a) - uint64(b)
+	case "wrap_mul":
+		r = uint64(a) * uint64(b)
+	}
+	if n := k.bits(); n < 64 {
+		r &= 1<<n - 1
+		if k.signed() && r&(1<<(n-1)) != 0 {
+			r |= ^uint64(0) << n
+		}
+	}
+	return IntVal{V: int64(r), K: k}
+}
+
 // arith computes a op b (+ - * / %) for two values of kind k, reporting
 // false on overflow. b is not zero for / and %.
 func arith(op string, a, b int64, k IntKind) (int64, bool) {

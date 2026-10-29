@@ -98,22 +98,22 @@ prints.
 ## Projects and modules
 
 A project has a `honk.mod` at its root (`module <project name>`). Every
-directory of `.honk` files is one module; all files in it must declare the
+directory of `.hk` files is one module; all files in it must declare the
 same `module` name, which must match the directory's last segment. Imports
 are relative to the root, as in Go:
 
 ```
 myapp/
     honk.mod                 module myapp
-    main.honk                module main
-    geometry/shape.honk      module geometry
-    geometry/area.honk       module geometry
-    util/text/text.honk      module text        import "util/text"
+    main.hk                module main
+    geometry/shape.hk      module geometry
+    geometry/area.hk       module geometry
+    util/text/text.hk      module text        import "util/text"
 ```
 
 `honk run <dir>` runs the module in `<dir>`, which must be `module main`.
 
-A file named `name_amd64.honk` or `name_arm64.honk` belongs to its module
+A file named `name_amd64.hk` or `name_arm64.hk` belongs to its module
 only when building for that target (`-arch`). `asm` blocks are allowed only
 in modules listed in a `trusted` file at the root (one root-relative path
 per line, `.` for the root directory). They are fully checked, but the
@@ -147,7 +147,7 @@ almost no checks of its own beyond what the spec defines as panics
 
 - `examples/<name>/` — programs with golden output in `expected.out`
   (`go test -update` rewrites them).
-- `examples/errors/` — programs that must be rejected. A file `x.honk` runs
+- `examples/errors/` — programs that must be rejected. A file `x.hk` runs
   as a one-file project; a directory is a project of its own. The first line
   of the (main) file is `// expect: <message>`.
 

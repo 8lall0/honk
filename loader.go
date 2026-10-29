@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Module is one directory of .honk files sharing a module name.
+// Module is one directory of .hk files sharing a module name.
 type Module struct {
 	Name  string // declared name: "main" or the directory's last segment
 	Path  string // import path relative to the root ("" for the main module)
@@ -42,7 +42,7 @@ const (
 )
 
 // archs are the targets a file can be restricted to with a name suffix:
-// shape_amd64.honk is part of its module only when building for amd64.
+// shape_amd64.hk is part of its module only when building for amd64.
 var archs = map[string]bool{"amd64": true, "arm64": true}
 
 // Load finds honk.mod above dir, loads dir as the main module and every
@@ -144,7 +144,7 @@ func readTrusted(root string) (map[string]bool, *CompileError) {
 
 // archOf returns the target a file name is restricted to, or "".
 func archOf(name string) string {
-	stem := strings.TrimSuffix(name, ".honk")
+	stem := strings.TrimSuffix(name, ".hk")
 	if i := strings.LastIndexByte(stem, '_'); i > 0 && archs[stem[i+1:]] {
 		return stem[i+1:]
 	}
@@ -209,7 +209,7 @@ func (l *loader) load(importPath, dir string, from Pos) *Module {
 	}
 	var names []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".honk") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".hk") {
 			if a := archOf(e.Name()); a == "" || a == l.arch {
 				names = append(names, e.Name())
 			}
@@ -217,7 +217,7 @@ func (l *loader) load(importPath, dir string, from Pos) *Module {
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
-		l.errorf(from, "no .honk files for %s in %s", l.arch, display(dir))
+		l.errorf(from, "no .hk files for %s in %s", l.arch, display(dir))
 		return m
 	}
 	for _, n := range names {

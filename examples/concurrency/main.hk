@@ -1,0 +1,125 @@
+// Goroutines and channels: a worker pool, go returning chan error,
+// errgroup-style waiting, select with and without else, moves through channels.
+module main
+
+import "fmt"
+
+func worker(jobs chan int, results chan int) {
+    for {
+        let j, ok = recv(jobs)
+        if !ok {
+            return                 // jobs closed and drained
+        }
+        send(results, j * j)
+    }
+}
+
+func pool() {
+    let jobs = make(chan int, 10)
+    let results = make(chan int, 10)
+    for let mut w = 0; w < 3; w = w + 1 {
+        go worker(jobs, results)
+    }
+    for let mut i = 1; i <= 5; i = i + 1 {
+        send(jobs, i)
+    }
+    close(jobs)
+    let mut total = 0
+    for let mut i = 0; i < 5; i = i + 1 {
+        let r, _ = recv(results)
+        total = total + r
+    }
+    fmt.Println(format("pool total {}", total))   // 55
+}
+
+func fetch(id int) error {
+    if id == 3 {
+        return error(format("fetch {} failed", id))
+    }
+    return nil
+}
+
+func fetch_all() error {
+    let mut done []chan error
+    for let mut i = 1; i <= 4; i = i + 1 {
+        append(mut done, go fetch(i))
+    }
+    for let mut i = 0; i < len(done); i = i + 1 {
+        let ?err, _ = recv(done[i])
+    }
+    return nil
+}
+
+struct Msg {
+    from string
+    body string
+}
+
+func producer(out chan Msg, name own string, n int) {
+    for let mut i = 0; i < n; i = i + 1 {
+        let m = Msg{ from: clone(name), body: format("message {}", i) }
+        send(out, own m)          // m is moved into the channel
+    }
+}
+
+func relay() {
+    let ch = make(chan Msg)
+    go producer(ch, "alpha", 2)
+    for let mut i = 0; i < 2; i = i + 1 {
+        let m, _ = recv(ch)
+        fmt.Println(format("{} says {}", m.from, m.body))
+    }
+}
+
+func pinger(ch chan string, n int) {
+    for let mut i = 0; i < n; i = i + 1 {
+        send(ch, "ping")
+    }
+    close(ch)
+}
+
+func selects() {
+    let quiet = make(chan int)
+    select {
+        let v, _ = recv(quiet) {
+            fmt.Println(v)
+        }
+        else {
+            fmt.Println("nothing ready")
+        }
+    }
+
+    let pings = make(chan string)
+    let stop = make(chan bool, 1)
+    go pinger(pings, 3)
+    let mut count = 0
+    for {
+        select {
+            let msg, ok = recv(pings) {
+                if !ok {
+                    send(stop, true)
+                } else {
+                    count = count + 1
+                }
+            }
+            let _, _ = recv(stop) {
+                fmt.Println(format("got {} pings, then stop", count))
+                return
+            }
+        }
+    }
+}
+
+func main() error {
+    pool()
+    relay()
+    selects()
+    let _, e = check(fetch_all())
+    fmt.Println(e)
+    let ?err = fetch_all()
+    return nil
+}
+
+func check(err own error) (bool, error) {
+    return err == nil, err
+}

@@ -1,0 +1,50 @@
+// Wrapping arithmetic: wrap_add, wrap_sub and wrap_mul compute modulo 2^n
+// where + - * would panic on overflow. Used for hashes and PRNGs.
+module main
+
+import "fmt"
+
+let FnvOffset u64 = 14695981039346656037
+let FnvPrime u64 = 1099511628211
+
+// fnv1a is the 64-bit FNV-1a hash.
+func fnv1a(s string) u64 {
+    let mut h = FnvOffset
+    for let mut i = 0; i < len(s); i = i + 1 {
+        h = wrap_mul(h ^ u64(s[i]), FnvPrime)
+    }
+    return h
+}
+
+// Lcg is a linear congruential generator (Knuth's MMIX constants).
+struct Lcg { state u64 }
+
+func (g mut Lcg) next() u64 {
+    g.state = wrap_add(wrap_mul(g.state, 6364136223846793005), 1442695040888963407)
+    return g.state >> 33
+}
+
+func main() {
+    fmt.Println(fnv1a(""))
+    fmt.Println(fnv1a("a"))
+    fmt.Println(fnv1a("honk"))
+
+    let mut g = Lcg{state: 42}
+    fmt.Println(g.next())
+    fmt.Println(g.next())
+    fmt.Println(g.next())
+
+    // narrow and signed kinds wrap at their own width
+    fmt.Println(wrap_add(u8(250), 10))
+    fmt.Println(wrap_sub(u8(3), 5))
+    fmt.Println(wrap_mul(u16(300), 300))
+    fmt.Println(wrap_add(i8(127), 1))
+    fmt.Println(wrap_sub(i8(-128), 1))
+    fmt.Println(wrap_mul(i32(65536), 65536))
+    fmt.Println(wrap_add(9223372036854775807, 1))
+    fmt.Println(wrap_sub(0, 1))
+    fmt.Println(wrap_mul(-1, -9223372036854775808))
+
+    // results that fit are the same as + - *
+    fmt.Println(wrap_add(2, 3) == 2 + 3)
+}

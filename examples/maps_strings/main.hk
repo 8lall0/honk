@@ -1,0 +1,94 @@
+// Maps (m.has/get/set/del/keys), strings, runes and formatting.
+module main
+
+import "fmt"
+import "os"
+import "strconv"
+
+enum Color { Red, Green, Blue }
+
+func count_words(text string) map[string]int {
+    let mut counts map[string]int
+    let mut word = ""
+    for let mut i = 0; i <= len(text); i = i + 1 {
+        if i == len(text) || text[i] == ' ' {
+            if len(word) > 0 {
+                let n, _ = counts.get(word)
+                counts.set(own word, n + 1)
+                word = ""
+            }
+        } else {
+            append(mut word, substr(text, i, i + 1))
+        }
+    }
+    return counts
+}
+
+func main() {
+    // maps
+    let mut ages map[string]int
+    ages.set("ada", 36)
+    ages.set("alan", 41)
+    ages.set("ada", 37)
+    if ages.has("ada") {
+        let a, _ = ages.get("ada")
+        fmt.Println(format("ada is {}", a))
+    }
+    let missing, found = ages.get("grace")
+    fmt.Println(format("grace: {} {}", missing, found))
+    let old, ok = ages.del("alan")
+    fmt.Println(format("deleted alan={} ok={} len={}", old, ok, len(ages)))
+
+    let counts = count_words("the cat and the hat and the bat")
+    let ks = counts.keys()
+    for let mut i = 0; i < len(ks); i = i + 1 {
+        let n, _ = counts.get(ks[i])
+        fmt.Println(format("{} x{}", ks[i], n))
+    }
+
+    // enums as keys
+    let mut votes map[Color]int
+    votes.set(Green, 2)
+    votes.set(Blue, 5)
+    let g, _ = votes.get(Green)
+    fmt.Println(format("green {}", g))
+
+    // strings
+    let s = "héllo, world"
+    fmt.Println(len(s))
+    fmt.Println(index(s, "world"))
+    fmt.Println(substr(s, 0, 6))
+    fmt.Println(concat("foo", "bar"))
+    fmt.Println("abc" < "abd")
+    let mut b = "x"
+    append(mut b, "yz")
+    fmt.Println(b)
+
+    // runes
+    let mut out = ""
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        if r == 'l' {
+            append_rune(mut out, 'L')
+        } else {
+            append_rune(mut out, r)
+        }
+        i = i + size
+    }
+    fmt.Println(out)
+    fmt.Println(string('é'))
+    let raw = bytes("hé")
+    fmt.Println(len(raw))
+    let back, err = string(raw)
+    fmt.Println(format("{} {}", back, err == nil))
+
+    // formatting
+    fmt.Println(str(42))
+    fmt.Println(str_base(255, 16))
+    fmt.Println(str_base(5, 2))
+    let n, perr = strconv.ParseInt("0x1F", 0)
+    fmt.Println(format("{} {}", n, perr == nil))
+    fmt.Println(format("{{literal}} {} + {} = {}", 2, 3, 2 + 3))
+    let mut stderr = os.Stderr()
+    let _, _ = fmt.Fprintln(mut stderr, "this goes to stderr")
+}

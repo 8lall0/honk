@@ -14,11 +14,13 @@ var builtinFuncs = map[string]bool{
 	"len": true, "append": true, "truncate": true, "swap": true, "take": true,
 	"concat": true, "substr": true, "index": true, "bytes": true, "string": true,
 	"decode_rune": true, "append_rune": true,
-	"str": true, "str_base": true, "parse_int": true, "format": true,
-	"print": true, "eprint": true,
+	"str": true, "str_base": true, "format": true,
+	"wrap_add": true, "wrap_sub": true, "wrap_mul": true,
+	"print": true, "eprint": true, // only in the standard library
 	"send": true, "recv": true, "close": true,
-	// former built-ins, now map methods; kept so the checker can point to m.x()
-	"has": true, "get": true, "set": true, "del": true, "keys": true,
+	// former built-ins (map methods, strconv); kept so the checker can point
+	// to their replacement
+	"parse_int": true, "has": true, "get": true, "set": true, "del": true, "keys": true,
 }
 
 func isConversion(name string) bool {
@@ -229,13 +231,9 @@ func (in *Interp) runBuiltin(ci *CallInfo, b *bargs) []Value {
 			in.fail(pos, "str_base: base must be between 2 and 36, got %d", base)
 		}
 		return one(n.Text(base))
-	case "parse_int":
-		s := b.str(0)
-		n, err := parseIntText(s)
-		if err != nil {
-			return []Value{intv(0), &ErrVal{Msg: fmt.Sprintf("parse_int: invalid number %q", s)}}
-		}
-		return []Value{IntVal{V: n, K: KInt}, nilError}
+	case "wrap_add", "wrap_sub", "wrap_mul":
+		x, y := b.read(0).(IntVal), b.read(1).(IntVal)
+		return one(wrapArith(name, x.V, y.V, x.K))
 	case "format":
 		return one(in.format(b))
 	case "print", "eprint":
@@ -308,14 +306,6 @@ func (in *Interp) mapMethod(ci *CallInfo, call *CallExpr, sc *Scope) []Value {
 	}
 	in.fail(pos, "internal: map method %s", ci.Name)
 	return nil
-}
-
-func parseIntText(s string) (int64, error) {
-	body := strings.TrimLeft(s, "+-")
-	if strings.HasPrefix(body, "0x") || strings.HasPrefix(body, "0b") || strings.HasPrefix(body, "0o") {
-		return strconv.ParseInt(s, 0, 64)
-	}
-	return strconv.ParseInt(s, 10, 64)
 }
 
 func (in *Interp) toInt(v Value, k IntKind, pos Pos) Value {

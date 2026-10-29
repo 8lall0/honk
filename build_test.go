@@ -30,7 +30,7 @@ func testClang(t *testing.T) string {
 		}
 		defer os.RemoveAll(dir)
 		os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module probe\n"), 0o644)
-		os.WriteFile(filepath.Join(dir, "main.honk"), []byte("module main\n\nfunc main() {\n    print(1)\n}\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "main.hk"), []byte("module main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(1)\n}\n"), 0o644)
 		var eout bytes.Buffer
 		if buildDir(dir, BuildOptions{Output: filepath.Join(dir, "probe.exe"), CC: cc}, &eout) != 0 {
 			clangErr = eout.String()
@@ -68,7 +68,7 @@ func TestNativeBuild(t *testing.T) {
 // (so it fails at run time) and checks that it panics natively too.
 func TestNativePanics(t *testing.T) {
 	cc := testClang(t)
-	files, _ := filepath.Glob("examples/errors/*.honk")
+	files, _ := filepath.Glob("examples/errors/*.hk")
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			src, _ := os.ReadFile(file)
@@ -76,7 +76,7 @@ func TestNativePanics(t *testing.T) {
 			want := strings.TrimPrefix(first, "// expect: ")
 			dir := t.TempDir()
 			os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
-			os.WriteFile(filepath.Join(dir, "main.honk"), src, 0o644)
+			os.WriteFile(filepath.Join(dir, "main.hk"), src, 0o644)
 			prog, errs := Load(dir, hostArch())
 			if len(errs) == 0 {
 				errs = CheckProgram(prog)

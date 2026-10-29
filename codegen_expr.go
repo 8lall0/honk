@@ -653,6 +653,9 @@ func (g *gen) arg(x Expr, p PType) string {
 }
 
 func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
+	if ci.Kind == CallFunc && g.modOf[ci.Func].Path == "std/fmt" && fmtFuncs[funcName(ci.Func)] {
+		return g.fmtCall(call, funcName(ci.Func))
+	}
 	if ci.Variadic {
 		g.errorf(call.Pos, "variadic calls")
 		return "0", ci.Results
@@ -788,6 +791,13 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		v := g.newTmp()
 		g.emit("%s = call %%str @honk_substr(%%str %s, i64 %s, i64 %s, %%str %s)", v, s, i, j, g.strConst(pos.String()))
 		return one(v, tString)
+	case "wrap_add", "wrap_sub", "wrap_mul":
+		t := ci.Results[0]
+		lt := g.typeOf(t, pos)
+		a, b := g.value(args[0].X), g.value(args[1].X)
+		v := g.newTmp() // plain LLVM add/sub/mul wrap modulo 2^n
+		g.emit("%s = %s %s %s, %s", v, strings.TrimPrefix(ci.Name, "wrap_"), lt, a, b)
+		return one(v, t)
 	case "index":
 		s, sub := g.value(args[0].X), g.value(args[1].X)
 		v := g.newTmp()
@@ -989,11 +999,34 @@ func (g *gen) toStr(x Expr) (string, bool) {
 
 // format builds format("...{}...", args) by appending the pieces.
 func (g *gen) format(call *CallExpr) string {
-	tmpl := call.Args[0].X.(*StringLit).Val
+	out := g.newStrBuf()
+	g.appendTemplate(out, call.Args[0].X.(*StringLit).Val, call.Args[1:])
+	v := g.newTmp()
+	g.emit("%s = load %%str, ptr %s", v, out)
+	return v
+}
+
+// newStrBuf allocates an empty string to append to.
+func (g *gen) newStrBuf() string {
 	out := g.alloca("%str")
 	g.emit("store %%str zeroinitializer, ptr %s", out)
+	return out
+}
+
+// appendText appends the text of a printable value to the string at out.
+func (g *gen) appendText(out string, x Expr) {
+	s, owned := g.toStr(x)
+	g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, s)
+	if owned {
+		g.emit("call void @honk_str_free_val(%%str %s)", s)
+	}
+}
+
+// appendTemplate appends tmpl with each {} replaced by the next argument.
+// The checker (format) or fmtCall made sure the counts match.
+func (g *gen) appendTemplate(out, tmpl string, args []Arg) {
 	piece := ""
-	next := 1
+	next := 0
 	flush := func() {
 		if piece != "" {
 			g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece))
@@ -1010,11 +1043,7 @@ func (g *gen) format(call *CallExpr) string {
 			i++
 		case strings.HasPrefix(tmpl[i:], "{}"):
 			flush()
-			s, owned := g.toStr(call.Args[next].X)
-			g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, s)
-			if owned {
-				g.emit("call void @honk_str_free_val(%%str %s)", s)
-			}
+			g.appendText(out, args[next].X)
 			next++
 			i++
 		default:
@@ -1022,9 +1051,65 @@ func (g *gen) format(call *CallExpr) string {
 		}
 	}
 	flush()
+}
+
+// fmtFuncs are the functions of the fmt module that the backend compiles
+// inline, since it cannot compile the standard library yet (no FFI): the
+// arguments' types are known statically, so no any values are needed.
+var fmtFuncs = map[string]bool{
+	"Print": true, "Println": true, "Printf": true,
+	"Sprint": true, "Sprintln": true, "Sprintf": true,
+}
+
+// fmtCall compiles fmt.Print, Println, Printf and their S variants.
+func (g *gen) fmtCall(call *CallExpr, name string) (string, []Type) {
+	args := call.Args
+	for _, a := range args {
+		if a.Spread {
+			g.errorf(call.Pos, "fmt.%s(xs...)", name)
+			return g.strConst(""), []Type{tString}
+		}
+		if n, ok := g.info.Types[a.X].(*Named); ok && n.Methods["String"] != nil {
+			g.errorf(a.X.exprPos(), "formatting a Stringer (%s)", n)
+		}
+	}
+	out := g.newStrBuf()
+	switch name {
+	case "Print", "Sprint":
+		for i, a := range args {
+			if i > 0 && g.info.Types[args[i-1].X] != tString && g.info.Types[a.X] != tString {
+				g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(" "))
+			}
+			g.appendText(out, a.X)
+		}
+	case "Println", "Sprintln":
+		for i, a := range args {
+			if i > 0 {
+				g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(" "))
+			}
+			g.appendText(out, a.X)
+		}
+		g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst("\n"))
+	case "Printf", "Sprintf":
+		lit, ok := args[0].X.(*StringLit)
+		if !ok {
+			g.errorf(call.Pos, "fmt.%s with a template that is not a string literal", name)
+			return g.strConst(""), []Type{tString}
+		}
+		if n, msg := countPlaceholders(lit.Val); msg != "" || n != len(args)-1 {
+			g.errorf(call.Pos, "fmt.%s whose {} do not match its arguments", name)
+			return g.strConst(""), []Type{tString}
+		}
+		g.appendTemplate(out, lit.Val, args[1:])
+	}
 	v := g.newTmp()
 	g.emit("%s = load %%str, ptr %s", v, out)
-	return v
+	if strings.HasPrefix(name, "S") {
+		return v, []Type{tString}
+	}
+	g.emit("call void @honk_write_str(i32 1, %%str %s)", v)
+	g.emit("call void @honk_str_free_val(%%str %s)", v)
+	return "", nil
 }
 
 // convertInt converts to kind k, panicking when the value does not fit.

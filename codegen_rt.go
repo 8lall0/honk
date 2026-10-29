@@ -539,6 +539,13 @@ define private void @honk_print(i32 %fd, %str %s) {
   ret void
 }
 
+define private void @honk_write_str(i32 %fd, %str %s) {
+  %p = extractvalue %str %s, 0
+  %n = extractvalue %str %s, 1
+  call void @honk_write(i32 %fd, ptr %p, i64 %n)
+  ret void
+}
+
 define private void @honk_panic_index(i64 %i, i64 %n, %str %pos) noreturn {
   %a = call %str @honk_static(ptr @.oob, i64 20)
   %is = call %str @honk_int_str(i64 %i, i1 false)

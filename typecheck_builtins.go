@@ -212,11 +212,14 @@ func (c *Checker) builtin(name string, call *CallExpr, sc *tscope) Type {
 			arg(1, ModeRead, tInt)
 			return done(tString)
 		}
-	case "parse_int":
-		if arity(1, 1) {
-			arg(0, ModeRead, tString)
-			return done(tInt, tError)
+	case "wrap_add", "wrap_sub", "wrap_mul":
+		if arity(2, 2) {
+			return done(c.wrapArith(name, args, ci, sc))
 		}
+	case "parse_int":
+		c.errorf(call.Pos, "parse_int is gone: use strconv.Atoi(s), or strconv.ParseInt(s, 0) for 0x/0o/0b prefixes")
+		c.argsOnly(call, sc)
+		return tInvalid
 	case "format":
 		if len(args) == 0 {
 			c.errorf(call.Pos, "format needs a template")
@@ -239,6 +242,9 @@ func (c *Checker) builtin(name string, call *CallExpr, sc *tscope) Type {
 		}
 		return done(tString)
 	case "print", "eprint":
+		if !isStd(c.mod.Path) {
+			c.errorf(call.Pos, "%s is internal to the standard library: use fmt.Println(x) (import \"fmt\"), or fmt.Fprintln(mut w, x) with w = os.Stderr()", name)
+		}
 		if arity(1, 1) {
 			t := arg(0, ModeRead, nil)
 			if t != tError {
@@ -310,6 +316,45 @@ func (c *Checker) wantFormattable(call *CallExpr, t Type) {
 	default:
 		c.errorf(call.Pos, "%s cannot format %s (integers, floats, strings, runes, bools, and structs and enums of those)", exprString(call.Fun), t)
 	}
+}
+
+// wrapArith checks wrap_add/sub/mul(a, b): two integers of one type, where an
+// untyped constant takes the other operand's type (int if both are untyped).
+func (c *Checker) wrapArith(name string, args []Arg, ci *CallInfo, sc *tscope) Type {
+	ts := make([]Type, 2)
+	for i, a := range args {
+		if a.Mode != ModeRead {
+			c.errorf(a.X.exprPos(), "%s: remove '%s'", name, a.Mode)
+		}
+		ts[i] = c.expr(a.X, sc)
+	}
+	if ts[0] == tInvalid || ts[1] == tInvalid {
+		return tInvalid
+	}
+	t := ts[0]
+	switch {
+	case isUntyped(ts[0]) && isUntyped(ts[1]):
+		t = tInt
+	case isUntyped(ts[0]):
+		t = ts[1]
+	}
+	if !isTypedInt(t) {
+		c.errorf(args[0].X.exprPos(), "%s needs integers, not %s", name, t)
+		return tInvalid
+	}
+	for i, a := range args {
+		switch {
+		case isUntyped(ts[i]):
+			if ts[i] != tUntypedInt {
+				c.errorf(a.X.exprPos(), "%s needs integers, not %s", name, ts[i])
+			}
+			c.convert(a.X, t)
+		case !identical(ts[i], t):
+			c.errorf(a.X.exprPos(), "%s: mismatched types %s and %s (convert one side, e.g. %s(x))", name, ts[0], ts[1], t)
+		}
+		ci.Params = append(ci.Params, PType{Mode: ModeRead, T: t})
+	}
+	return t
 }
 
 // conversion checks T(x) for integer kinds, float and rune.
