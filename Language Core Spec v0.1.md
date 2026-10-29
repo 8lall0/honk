@@ -1182,12 +1182,12 @@ The interpreter (written in Go) implements the left column; the right column is 
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
 | functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
 | thread pools (`thread`, `routine`) | |
-| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors` | more of the standard library (networking, `fmt`-style formatting, …) |
+| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `exec` (running commands) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively | time formatting and `os.MkdirAll` natively; the `-max-run` watchdog natively; `os/exec`, command-line flags; a self-hosted compiler |
+| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively | time formatting and `os.MkdirAll` natively; the `-max-run` watchdog natively; command-line flags; a self-hosted compiler |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
 | `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
 

@@ -1,0 +1,69 @@
+// Running commands with exec (the Go toolchain is the command at hand).
+module main
+
+import "bytes"
+import "errors"
+import "exec"
+import "fmt"
+import "os"
+import "strings"
+
+func main() error {
+    let goPath, ?err = exec.LookPath("go")
+    fmt.Println(len(goPath) > 0)
+    let _, missing = exec.LookPath("no-such-program-honk")
+    fmt.Println(errors.Is(missing, exec.ErrNotFound))
+    fmt.Println(missing)
+
+    // Output captures stdout
+    let mut version = exec.Command("go", "version")
+    let out, ?err = version.Output()
+    let text, ?err = string(out)
+    fmt.Println(strings.HasPrefix(text, "go version go"))
+    fmt.Println(version.ExitCode())
+
+    // stdin from a Reader
+    let mut gofmt = exec.Command("gofmt")
+    gofmt.Stdin = strings.NewReader("package   main\nfunc  f( a int ) {\nreturn}\n")
+    let formatted, ?err = gofmt.Output()
+    let ftext, ?err = string(formatted)
+    fmt.Print(ftext)
+
+    // a failing command: its status, and stderr in the combined output
+    let mut bad = exec.Command("go", "no-such-command")
+    let combined, berr = bad.CombinedOutput()
+    fmt.Println(berr)
+    fmt.Println(bad.ExitCode())
+    fmt.Println(len(combined) > 0)
+
+    // an environment, and a file as stdout: the command writes to it directly
+    let mut env = exec.Command("go", "env", "GOFLAGS")
+    env.Env = os.Environ()
+    append(mut env.Env, "GOFLAGS=-mod=mod")
+    env.Stdout = os.Stdout()
+    let ?err = env.Run()
+
+    // another Writer receives the output when the command has exited
+    let mut buffered = exec.Command("go", "env", "GOFLAGS")
+    buffered.Env = os.Environ()
+    append(mut buffered.Env, "GOFLAGS=-trimpath")
+    buffered.Stdout = bytes.NewBufferString("")
+    let ?err = buffered.Run()
+    if buffered.Stdout is bytes.Buffer(b) {
+        fmt.Print(format("buffered: {}", b.String()))
+    }
+
+    // arguments with spaces and quotes arrive as they are
+    let mut rewrite = exec.Command("gofmt", "-r", "\"x y\" -> \"q\\\" \\\\\"")
+    rewrite.Stdin = strings.NewReader("package p\n\nvar s = \"x y\"\n")
+    let rewritten, ?err = rewrite.Output()
+    let rtext, ?err = string(rewritten)
+    fmt.Print(rtext)
+
+    // a missing working directory keeps the command from starting
+    let mut nodir = exec.Command("go", "version")
+    nodir.Dir = "no-such-dir-honk"
+    fmt.Println(nodir.Run() != nil)
+    fmt.Println(nodir.ExitCode())
+    return nil
+}

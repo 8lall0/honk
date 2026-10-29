@@ -1,4 +1,4 @@
-# Honk — project context
+# Honk â€” project context
 
 Honk is a small, C-like, Turing-complete language with Rust-level memory
 safety (single ownership, no GC, no lifetimes) and Go-like syntax. This repo
@@ -68,7 +68,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   conversions, shifts never overflow, division truncates. Untyped constants
   are folded before range checks (`i8(-128)` is fine).
 - **Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,
-  `MIN / -1`, and conversions (`u8(300)`, float→int out of range, NaN/Inf).
+  `MIN / -1`, and conversions (`u8(300)`, floatâ†’int out of range, NaN/Inf).
   Constant overflow is a compile error. Wrapping is explicit: built-ins
   `wrap_add/wrap_sub/wrap_mul(a, b)` (same int type; an untyped constant
   takes the other's type); no wrapping operators (decided).
@@ -82,7 +82,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   inline (`fmtCall`, static argument types) until it can build std, and
   compiles other std functions only when referenced (`stdQueue`).
 - Formatting: `str`, `str_base`, `format("{}", ...)` (literal
-  template; checked at compile time) — integers, floats, strings, runes, bools, and
+  template; checked at compile time) â€” integers, floats, strings, runes, bools, and
   structs/enums made of those. Floats: shortest round-trip, always with `.`
   or an exponent (`2.0`, `1e+21`, `NaN`, `+Inf`). Structs print as
   `Point{x: 1, y: 2}`, enums as `Circle(1.5)` / `Empty` (module-qualified
@@ -95,9 +95,9 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   segment; imports are root-relative paths (`import "util/text"`, alias
   `import t "util/text"`); exports by capitalization. `honk run <dir>`.
 - **Concurrency**: `go f(args)` (args must be copy types or `own`); `chan T`
-  (copy handle), `make(chan T, n)`, `send`, `recv` → `(T, bool)`, `close`,
+  (copy handle), `make(chan T, n)`, `send`, `recv` â†’ `(T, bool)`, `close`,
   `select { let v, ok = recv(ch) {..}  send(ch, own v) {..}  else {..} }`.
-  `go f()` where f returns `error` yields a `chan error` (unused → compile error).
+  `go f()` where f returns `error` yields a `chan error` (unused â†’ compile error).
   Goroutines run in parallel (one Go goroutine each, on all processors), have
   ids (main is 1), and a watchdog (`-max-run`) warns about any that runs too
   long without blocking. Channel handles are reference-counted: dropping the
@@ -154,7 +154,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   args are copies, dropped after the call; `chan error` result: cap 1,
   refs 2). Chans: ptr to `%chan` (refcount, ring buffer, recv/send queues
   of waiters; null = zero chan, blocks forever, close panics). Copying a
-  value holding chans from a place retains them (`move` → cloneFn; chans
+  value holding chans from a place retains them (`move` â†’ cloneFn; chans
   need drop though copy: `plainCopy`). Stop: in programs with `go`,
   `stopCheck` after calls/chan ops/loop iterations unwinds like a return
   once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
@@ -177,18 +177,31 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   temporaries at statement end. `TestNativeBuild` diffs every supported
   example against `honk run` (skips without a usable clang).
 - **Native functions**: a function declared without a body (`func Sqrt(x
-  float) float`) is implemented natively — by `natives.go` in the
+  float) float`) is implemented natively â€” by `natives.go` in the
   interpreter, by the backend later. Only in trusted modules, only plain
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, embedded in the binary with go:embed; edit
   then rebuild): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine`; io/bufio/fmt are built on
+  path errors io fmt bytes thread routine exec`; io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
   (`Interp.errVal`). Deviations forced by the language: durations are `int`
   ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
+- **exec** (`std/exec`, Go's os/exec subset): `Command(name, args...)`
+  (LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,
+  Stdout, Stderr}`, `Run`, `Output`, `CombinedOutput`, `ExitCode()`,
+  `String`, `LookPath` (PATHEXT on Windows), `ErrNotFound`; `os.Environ`.
+  Errors "exit status N" / "signal: N". Deviations: an os.File stream is
+  passed as is (streamed), any other Writer gets the output after the
+  command exits, any other Reader is read whole first, a zero stream is
+  the null device; empty Env inherits (no nil/empty distinction); no
+  Start/Wait yet. One native `exec.run` (`natives_exec.go`; backend
+  `codegen_exec.go`: CreateProcessW + exec.cmdLine quoting (Go's
+  EscapeArg) / posix_spawn, pipes drained by threads, spawn lock against
+  handle leaks). `TestExecArgs` round-trips tricky arguments through the
+  test binary as helper.
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned

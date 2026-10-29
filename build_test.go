@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +64,54 @@ func TestNativeBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExecArgs checks that exec passes arguments through unchanged in
+// both runners (natively on Windows they go through exec.cmdLine's
+// quoting): the program runs this test binary as a helper that prints its
+// arguments quoted.
+func TestExecArgs(t *testing.T) {
+	if os.Getenv("HONK_ECHO_ARGS") == "1" {
+		return // the helper's work is done by TestMain
+	}
+	args := []string{"", "a b", `a"b`, `a\b`, `a\\"b`, `end\`, `end space\ `, "tab\there", `"quoted"`, `\\server\share`,
+		`a\\\\`, `\"`, "%PATH%", "Ã¼ æ—¥æœ¬", "-x=1"}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src, want strings.Builder
+	src.WriteString("module main\n\nimport \"exec\"\nimport \"fmt\"\nimport \"os\"\n\nfunc main() error {\n")
+	src.WriteString("    let mut c = exec.Command(" + honkLit(self))
+	for _, a := range args {
+		src.WriteString(", " + honkLit(a))
+		want.WriteString(strconv.Quote(a) + "\n")
+	}
+	src.WriteString(")\n    c.Env = os.Environ()\n    append(mut c.Env, \"HONK_ECHO_ARGS=1\")\n")
+	src.WriteString("    let out, ?err = c.Output()\n    let s, ?err = string(out)\n    fmt.Print(s)\n    return nil\n}\n")
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "main.hk"), []byte(src.String()), 0o644)
+	var out, eout bytes.Buffer
+	if code := runDir("run", dir, RunOptions{}, &out, &eout); code != 0 || out.String() != want.String() {
+		t.Errorf("interpreter: exit %d\n%s%s\nwant:\n%s", code, out.String(), eout.String(), want.String())
+	}
+	cc := testClang(t)
+	nout, code := buildAndRun(t, dir, cc)
+	if code != 0 || nout != want.String() {
+		t.Errorf("native: exit %d\n%s\nwant:\n%s", code, nout, want.String())
+	}
+}
+
+// TestMain lets the test binary serve as TestExecArgs' helper.
+func TestMain(m *testing.M) {
+	if os.Getenv("HONK_ECHO_ARGS") == "1" {
+		for _, a := range os.Args[1:] {
+			fmt.Println(strconv.Quote(a))
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
 }
 
 // TestNativePanics builds each must-fail program that passes the checkers

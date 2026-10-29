@@ -1748,6 +1748,7 @@ declare i64 @sysconf(i32)
 
 define private void @honk_platform_init() {
   %r = call i32 @pthread_mutex_init(ptr @honk_mu, ptr null)
+  %s = call i32 @pthread_mutex_init(ptr @honk_spawn_mu, ptr null)
   ret void
 }
 

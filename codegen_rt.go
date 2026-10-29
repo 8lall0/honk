@@ -31,6 +31,7 @@ func (g *gen) runtime() string {
 	sb.WriteString(g.osRuntime())
 	sb.WriteString(g.timeRuntime())
 	sb.WriteString(g.schedRuntime())
+	sb.WriteString(g.execRuntime())
 	return sb.String()
 }
 
