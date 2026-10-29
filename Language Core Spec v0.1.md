@@ -1182,7 +1182,7 @@ The interpreter (written in Go) implements the left column; the right column is 
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
 | functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
 | thread pools (`thread`, `routine`) | |
-| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `exec` (running commands), `flag` (command-line flags) | more of the standard library (networking, …) |
+| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `exec` (running commands), `flag` (command-line flags), `big` (arbitrary-precision integers) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |

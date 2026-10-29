@@ -1,0 +1,37 @@
+// Arbitrary-precision integers with big.Int.
+module main
+
+import "big"
+import "fmt"
+
+func factorial(n int) big.Int {
+    let mut f = big.NewInt(1)
+    for let mut i = 2; i <= n; i = i + 1 {
+        f = f.Mul(big.NewInt(i))
+    }
+    return f
+}
+
+func main() {
+    let f = factorial(50)
+    fmt.Println(f.String(), f.BitLen())
+
+    let p = big.NewInt(1).Lsh(200)
+    fmt.Println(p.String())
+    fmt.Println(p.Text(16), p.Text(36))
+
+    let q, r = f.QuoRem(p.Rsh(100).Sub(big.NewInt(1)))
+    fmt.Println(q.String(), r.String())
+
+    // what a compiler does with the untyped constant 1 << 70 >> 68: exact,
+    // then range-checked; Parse reads literals, not expressions
+    let k = big.NewInt(1).Lsh(70).Rsh(68)
+    let _, ok = big.Parse("1 << 70", 0)
+    fmt.Println(k.String(), k.IsInt64(), ok)
+    let x, _ = big.Parse("0x_FFFF_FFFF_FFFF_FFFF_FFFF", 0)
+    fmt.Println(x.String(), x.IsInt64(), x.Rsh(68).Int64(), x.Neg().Rsh(68).Int64())
+    let m = big.NewInt(-128)
+    fmt.Println(m.IsInt64(), m.Int64(), m.Not().String(), m.And(big.NewInt(255)).String(), m.Xor(x).String())
+    fmt.Println(big.NewInt(-7).Div(big.NewInt(2)).String(), big.NewInt(-7).Mod(big.NewInt(2)).String(),
+        big.NewInt(-7).Quo(big.NewInt(2)).String(), big.NewInt(-7).Rem(big.NewInt(2)).String())
+}

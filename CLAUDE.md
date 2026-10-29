@@ -182,7 +182,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, embedded in the binary with go:embed; edit
   then rebuild): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine exec flag`; io/bufio/fmt are built on
+  path errors io fmt bytes thread routine exec flag big`; io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -211,6 +211,19 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   texts; Parse returns the error instead of printing (no global
   CommandLine: no global mutable state). `TestFlagPort` compares with Go's
   flag. `time.ParseDuration` added (exact port, in `TestStdPorts`).
+- **big** (`std/big`, Honk only; decided over capping untyped constants):
+  `big.Int` = sign + `[]u32` limbs (normalized; zero has none). Values,
+  not receivers (Go's `z.Add(x, y)` aliasing can't be expressed):
+  `x.Add(y)`, Sub, Mul, Quo/Rem (truncated, like `/ %`), Div/Mod/DivMod
+  (Euclidean), QuoRem, Lsh/Rsh(n int) (Rsh floors), And/Or/Xor/AndNot/Not
+  (infinite two's complement), Neg, Abs, Cmp, CmpAbs, Sign, BitLen,
+  Int64/IsInt64, Uint64 (low bits of |x|, like Go)/IsUint64,
+  String/Text(2..36), `NewInt`, `NewUint64`, `big.Parse(s, base)` (base 0 =
+  Go literal syntax with prefixes and underscores). Division: schoolbook
+  multiply, short division for one limb, else bit-by-bit (fine for
+  constants). Division by zero panics through an integer division.
+  `TestBigPort` compares every operation on 20 edge values pairwise (and
+  Parse cases) with Go's math/big.
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned
@@ -280,8 +293,8 @@ dispatch on `Info.Calls[call].Kind`.
   interface methods, `go` with variadic/interface-method calls, the
   -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
   name for `go f()` through a func value is the expression, not the
-  function. Next toward self-hosting: big-int constants (for the
-  self-hosted constant folder), then port the compiler. Native panics don't print
+  function. Next toward self-hosting: port the compiler to Honk
+  and bootstrap. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
 - Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.
