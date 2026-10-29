@@ -1,0 +1,23 @@
+// expect: cannot borrow p.name as read while p is also borrowed in the same call
+module main
+
+// p.x is a copy type: it is passed as a copy, so bump is fine. p.name is a
+// string, a real borrow, so it conflicts with mut p.
+struct Point {
+    x    int
+    name string
+}
+
+func bump(p mut Point, x int) {
+    p.x = x + 1
+}
+
+func touch(p mut Point, name string) {
+    p.x = len(name)
+}
+
+func main() {
+    let mut p = Point{ x: 1, name: "a" }
+    bump(mut p, p.x)
+    touch(mut p, p.name)
+}

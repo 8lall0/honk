@@ -1,0 +1,109 @@
+// Sized integers, bitwise operators, constants, function values, methods as values.
+module main
+
+let MaxRetries u32 = 5
+let Mask = 0xFF << 8
+let Greeting = "hello"
+
+struct Counter { n int }
+
+func (c mut Counter) inc() {
+    c.n = c.n + 1
+}
+
+func less(a int, b int) bool {
+    return a < b
+}
+
+func greater(a int, b int) bool {
+    return a > b
+}
+
+func sort(xs mut []int, before func(int, int) bool) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && before(xs[j], xs[j - 1]); j = j - 1 {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+func show(xs []int) string {
+    let mut s = "["
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if i > 0 {
+            append(mut s, " ")
+        }
+        append(mut s, str(xs[i]))
+    }
+    append(mut s, "]")
+    return s
+}
+
+func fib(n int) int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func collatz(n int) int {
+    let mut steps = 0
+    let mut x = n
+    for x != 1 {
+        if x % 2 == 0 {
+            x = x / 2
+        } else {
+            x = 3 * x + 1
+        }
+        steps = steps + 1
+    }
+    return steps
+}
+
+func main() {
+    // constants
+    print(MaxRetries)
+    print(Mask)
+    print(Greeting)
+
+    // sized integers and conversions
+    let a u8 = 200
+    let b u8 = 55
+    print(a + b)
+    print(int(a) * 2)
+    print(u8(255) & 0x0F)
+    print(i8(-128) >> 7)
+    print(u8(0x80) >> 7)
+    print(^u8(0))
+    print(1 << 62)
+    print(u32(1) << 40)
+    print(-7 / 2)
+    print(-7 % 2)
+    print(int('A'))
+    print(rune(97))
+
+    // recursion and loops
+    print(fib(20))
+    print(collatz(27))
+
+    // function values
+    let mut xs = []int{5, 3, 9, 1, 7}
+    sort(mut xs, less)
+    print(show(xs))
+    sort(mut xs, greater)
+    print(show(xs))
+    let f = less
+    print(f(1, 2))
+    print(f == less)
+
+    // a method as a function value
+    let inc = Counter.inc
+    let mut c = Counter{}
+    inc(mut c)
+    inc(mut c)
+    print(c.n)
+
+    // the zero function value panics only when called
+    let z func(int, int) bool
+    print(z == z)
+}

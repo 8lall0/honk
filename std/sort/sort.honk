@@ -1,0 +1,167 @@
+// Package sort sorts and searches slices, like Go's sort. Honk has no
+// generics, so there is one set of functions per element type; the Func
+// variants take a less function instead of the natural order.
+module sort
+
+func intLess(a int, b int) bool {
+    return a < b
+}
+
+func stringLess(a string, b string) bool {
+    return a < b
+}
+
+// floatLess orders NaN first, as Go does.
+func floatLess(a float, b float) bool {
+    return a < b || (a != a && b == b)
+}
+
+func Ints(xs mut []int) {
+    IntsFunc(mut xs, intLess)
+}
+
+func Strings(xs mut []string) {
+    StringsFunc(mut xs, stringLess)
+}
+
+func Floats(xs mut []float) {
+    FloatsFunc(mut xs, floatLess)
+}
+
+func IntsAreSorted(xs []int) bool {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        if xs[i] < xs[i - 1] {
+            return false
+        }
+    }
+    return true
+}
+
+func StringsAreSorted(xs []string) bool {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        if xs[i] < xs[i - 1] {
+            return false
+        }
+    }
+    return true
+}
+
+// SearchInts returns the index of the first element >= x in sorted xs
+// (len(xs) if there is none).
+func SearchInts(xs []int, x int) int {
+    let mut lo = 0
+    let mut hi = len(xs)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < x {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// SearchStrings is SearchInts for strings.
+func SearchStrings(xs []string, x string) int {
+    let mut lo = 0
+    let mut hi = len(xs)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < x {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// The sorts are heapsorts: O(n log n), in place, not stable.
+
+func IntsFunc(xs mut []int, less func(int, int) bool) {
+    let n = len(xs)
+    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
+        siftInts(mut xs, i, n, less)
+    }
+    for let mut end = n - 1; end > 0; end = end - 1 {
+        swap(mut xs, 0, end)
+        siftInts(mut xs, 0, end, less)
+    }
+}
+
+func siftInts(xs mut []int, root int, n int, less func(int, int) bool) {
+    let mut r = root
+    for {
+        let mut child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && less(xs[child], xs[child + 1]) {
+            child = child + 1
+        }
+        if !less(xs[r], xs[child]) {
+            return
+        }
+        swap(mut xs, r, child)
+        r = child
+    }
+}
+
+func StringsFunc(xs mut []string, less func(string, string) bool) {
+    let n = len(xs)
+    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
+        siftStrings(mut xs, i, n, less)
+    }
+    for let mut end = n - 1; end > 0; end = end - 1 {
+        swap(mut xs, 0, end)
+        siftStrings(mut xs, 0, end, less)
+    }
+}
+
+func siftStrings(xs mut []string, root int, n int, less func(string, string) bool) {
+    let mut r = root
+    for {
+        let mut child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && less(xs[child], xs[child + 1]) {
+            child = child + 1
+        }
+        if !less(xs[r], xs[child]) {
+            return
+        }
+        swap(mut xs, r, child)
+        r = child
+    }
+}
+
+func FloatsFunc(xs mut []float, less func(float, float) bool) {
+    let n = len(xs)
+    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
+        siftFloats(mut xs, i, n, less)
+    }
+    for let mut end = n - 1; end > 0; end = end - 1 {
+        swap(mut xs, 0, end)
+        siftFloats(mut xs, 0, end, less)
+    }
+}
+
+func siftFloats(xs mut []float, root int, n int, less func(float, float) bool) {
+    let mut r = root
+    for {
+        let mut child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && less(xs[child], xs[child + 1]) {
+            child = child + 1
+        }
+        if !less(xs[r], xs[child]) {
+            return
+        }
+        swap(mut xs, r, child)
+        r = child
+    }
+}

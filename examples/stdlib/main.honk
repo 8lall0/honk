@@ -1,0 +1,176 @@
+// The standard library: every package, with deterministic output.
+module main
+
+import "std/bufio"
+import "std/errors"
+import "std/io"
+import "std/math"
+import "std/os"
+import "std/path"
+import "std/sort"
+import "std/strconv"
+import "std/strings"
+import "std/time"
+import "std/unicode"
+
+func stringsDemo() {
+    print(strings.ToUpper("héllo, wörld"))
+    print(strings.Contains("seafood", "foo"))
+    print(strings.HasPrefix("golang", "go") && strings.HasSuffix("golang", "ng"))
+    print(strings.Index("chicken", "ken"))
+    print(strings.LastIndex("go gopher", "go"))
+    print(strings.TrimSpace("  \t hi there \n "))
+    print(strings.Trim("xxhixx", "x"))
+    print(strings.Join(strings.Split("a,b,c", ","), " | "))
+    print(len(strings.Split("abc", "")))
+    print(strings.Join(strings.SplitN("a,b,c,d", ",", 2), " | "))
+    print(strings.Join(strings.Fields("  one two\tthree  "), "+"))
+    print(strings.Repeat("ab", 3))
+    print(strings.Count("cheese", "e"))
+    print(strings.Replace("oink oink oink", "k", "ky", 2))
+    print(strings.ReplaceAll("oink oink oink", "oink", "moo"))
+    print(strings.EqualFold("Go", "GO"))
+    let mut b strings.Builder
+    b.WriteString("built")
+    b.WriteRune('!')
+    print(b.String())
+}
+
+func strconvDemo() error {
+    let n, ?err = strconv.Atoi("-42")
+    print(n * 2)
+    let _, e = strconv.Atoi("12a")
+    print(e)
+    let h, ?err = strconv.ParseInt("ff", 16)
+    print(h)
+    print(strconv.FormatInt(255, 2))
+    let f, ?err = strconv.ParseFloat("2.5e3")
+    print(f)
+    print(strconv.FormatFloat(3.14159, 'f', 2))
+    print(strconv.Quote("tab\there"))
+    let ok, ?err = strconv.ParseBool("TRUE")
+    print(ok)
+    return nil
+}
+
+func mathDemo() {
+    print(math.Sqrt(2.0))
+    print(math.Floor(-1.5))
+    print(math.Pow(2.0, 10.0))
+    print(math.IsInf(math.Inf(-1), -1))
+    print(math.MaxInt8)
+    print(math.MaxUint64)
+    print(strconv.FormatFloat(math.Pi, 'f', 4))
+}
+
+func sortDemo() {
+    let mut xs = []int{5, 2, 8, 1, 9, 3}
+    sort.Ints(mut xs)
+    print(format("{} {} {} {} {} {}", xs[0], xs[1], xs[2], xs[3], xs[4], xs[5]))
+    print(sort.SearchInts(xs, 8))
+    let mut names = []string{"walrus", "ant", "moose"}
+    sort.Strings(mut names)
+    print(strings.Join(names, " "))
+    sort.IntsFunc(mut xs, greater)
+    print(xs[0])
+}
+
+func greater(a int, b int) bool {
+    return a > b
+}
+
+func pathDemo() {
+    print(path.Join([]string{"a", "", "b/../c", "d.txt"}))
+    print(path.Base("/x/y/report.pdf"))
+    print(path.Ext("archive.tar.gz"))
+    print(path.Dir("/x/y/report.pdf"))
+    let dir, file = path.Split("static/app.js")
+    print(format("{} + {}", dir, file))
+}
+
+func unicodeDemo() {
+    print(unicode.IsLetter('é') && !unicode.IsLetter('1'))
+    print(unicode.ToUpper('ß'))
+    print(unicode.IsSpace('\t'))
+}
+
+func timeDemo() {
+    print(time.DurationString(90 * time.Minute))
+    print(time.DurationString(1500 * time.Microsecond))
+    let t = time.Unix(0, 0)
+    print(t.Add(36 * time.Hour).Unix())
+    let start = time.Now()
+    time.Sleep(time.Millisecond)
+    print(time.Since(start) >= time.Millisecond)
+}
+
+func filesDemo() error {
+    let name = "stdlib_example.tmp"
+    let out, ?err = os.Create(name)
+    ?err {
+        let _ = os.Remove(name)
+        return err
+    }
+    {
+        let mut w = bufio.NewWriter(own out)
+        let _, ?err = w.WriteString("first line\r\n")
+        let _, ?err = w.WriteString("second line\n")
+        let _, ?err = w.WriteString("third, no newline")
+        let ?err = w.Flush()
+    }   // w dropped: the file is closed
+    {
+        let f, ?err = os.Open(name)
+        let mut sc = bufio.NewScanner(own f)
+        for sc.Scan() {
+            print(format("[{}]", sc.Text()))
+        }
+        let ?err = sc.Err()
+    }
+    let data, ?err = os.ReadFile(name)
+    print(len(data))
+    let ?err = os.Remove(name)
+    let _, missing = os.Open(name)
+    print(missing)
+    print(errors.Is(missing, os.ErrNotExist))
+    return nil
+}
+
+// a sentinel error of this program
+let ErrEmpty = error("empty input")
+
+func firstWord(s string) (string, error) {
+    let words = strings.Fields(s)
+    if len(words) == 0 {
+        return "", wrap(ErrEmpty, format("firstWord({})", strconv.Quote(s)))
+    }
+    return clone(words[0]), nil
+}
+
+func sentinelDemo() {
+    let _, e = firstWord("   ")
+    print(e)
+    print(errors.Is(e, ErrEmpty))
+    print(errors.Is(e, os.ErrNotExist))
+    let wrapped = wrap(own e, "while loading")
+    print(errors.Is(wrapped, ErrEmpty))
+    let _, bad = strconv.Atoi("x")
+    print(errors.Is(bad, strconv.ErrSyntax))
+    let mut empty = os.Stdin()          // the example gets no input
+    let mut buf = make([]u8, 8)
+    let n, eof = empty.Read(mut buf)
+    print(format("{} {}", n, errors.Is(eof, io.EOF)))
+}
+
+func main() error {
+    stringsDemo()
+    let ?err = strconvDemo()
+    mathDemo()
+    sortDemo()
+    pathDemo()
+    unicodeDemo()
+    timeDemo()
+    let ?err = filesDemo()
+    sentinelDemo()
+    print(errors.New("made by errors.New"))
+    return nil
+}

@@ -1,0 +1,129 @@
+// Ownership: moves, borrows, mut borrows, drops, drop methods, take, clone.
+module main
+
+struct Point {
+    x int
+    y int
+}
+
+struct File {
+    name string
+    fd   int
+    open bool   // zero value: false, so a zero File closes nothing
+}
+
+func (f mut File) drop() {
+    if f.open {
+        print(format("drop: closing {} (fd {})", f.name, f.fd))
+    }
+}
+
+func (f mut File) Close() error {
+    if !f.open {
+        return nil
+    }
+    f.open = false
+    print(format("Close: {}", f.name))
+    return nil
+}
+
+func (f File) clone() File {
+    return File{ name: concat(f.name, " (dup)"), fd: f.fd + 100, open: f.open }
+}
+
+func open(name string, fd int) File {
+    return File{ name: clone(name), fd: fd, open: true }
+}
+
+struct Counter { n int }
+
+func (c mut Counter) inc() {
+    c.n = c.n + 1
+}
+
+func (c Counter) get() int {
+    return c.n
+}
+
+func consume(s own string) int {
+    return len(s)
+}
+
+func shout(s mut string) {
+    append(mut s, "!")
+}
+
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+}
+
+func grow(s mut Shape) {
+    if s is Circle(r) {
+        r = r * 2                    // bindings are mut borrows when s is mut
+    } else if s is Rect(w, h) {
+        w = w + 1
+        h = h + 1
+    }
+}
+
+func area(s Shape) int {
+    if s is Circle(r) {
+        return 3 * r * r
+    } else if s is Rect(w, h) {
+        return w * h
+    }
+}
+
+func main() {
+    // copy types are copied, move types are moved
+    let p = Point{ x: 1 }
+    let q = p
+    print(format("p.x={} q.x={} q.y={}", p.x, q.x, q.y))
+
+    let mut s = "hello"
+    shout(mut s)
+    print(s)
+    let n = consume(own s)
+    print(format("consumed {} bytes", n))
+    s = "reassigned after move"     // a moved variable can be assigned again
+    print(s)
+
+    // methods with mut and read receivers
+    let mut c = Counter{}
+    c.inc()
+    c.inc()
+    print(c.get())
+
+    // is bindings
+    let mut sh = Circle(3)
+    grow(mut sh)
+    print(area(sh))
+
+    // take leaves the zero value behind
+    let mut names = []string{"ada", "alan"}
+    let first = take(mut names[0])
+    print(format("took {}, left \"{}\"", first, names[0]))
+
+    // drop methods run at scope end, in reverse declaration order
+    {
+        let a = open("a.txt", 3)
+        let b = open("b.txt", 4)
+        let dup = clone(b)
+        print(dup.name)
+    }
+
+    // an explicit Close, then drop finds it already closed
+    {
+        let mut f = open("c.txt", 5)
+        let _ = f.Close()
+    }
+
+    // a moved-from File is not dropped twice
+    {
+        let f = open("d.txt", 6)
+        let g = f
+        print(g.name)
+    }
+    print("done")
+}

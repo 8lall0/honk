@@ -1,0 +1,45 @@
+// Temporaries (values that are never named) are dropped when the statement
+// that created them ends; a field moved out of a temporary is not.
+module main
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    print(format("drop {}", r.name))
+}
+
+struct Pair {
+    a Res
+    b Res
+}
+
+func res(name string) Res {
+    return Res{ name: clone(name) }
+}
+
+func pair() Pair {
+    return Pair{ a: res("a"), b: res("b") }
+}
+
+func show(r Res) {
+    print(format("show {}", r.name))
+}
+
+func main() {
+    print(res("field read").name)
+    print(len(pair().a.name))
+    let kept = pair().b       // b is moved out; the rest of the pair is dropped
+    print(format("kept {}", kept.name))
+    show(res("argument"))
+    if res("condition").name == "condition" {
+        print("the condition's temporary lives through the if")
+    }
+    let mut i = 0
+    for res("loop").name == "loop" && i < 2 {
+        print(format("iteration {}", i))
+        i = i + 1
+    }
+    print("end of main")
+}

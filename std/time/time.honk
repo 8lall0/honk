@@ -1,0 +1,108 @@
+// Package time measures and displays time, like Go's time. Honk has no
+// named number types, so a duration is a plain int of nanoseconds:
+// time.Sleep(2 * time.Second).
+module time
+
+let Nanosecond = 1
+let Microsecond = 1000
+let Millisecond = 1000000
+let Second = 1000000000
+let Minute = 60000000000
+let Hour = 3600000000000
+
+// layouts for Format, as in Go: the reference time is Mon Jan 2 15:04:05 2006
+let Layout = "01/02 03:04:05PM '06 -0700"
+let RFC1123 = "Mon, 02 Jan 2006 15:04:05 MST"
+let RFC3339 = "2006-01-02T15:04:05Z07:00"
+let RFC3339Nano = "2006-01-02T15:04:05.999999999Z07:00"
+let Kitchen = "3:04PM"
+let DateTime = "2006-01-02 15:04:05"
+let DateOnly = "2006-01-02"
+let TimeOnly = "15:04:05"
+
+// Time is an instant. It keeps the wall clock, for dates, and (when it
+// comes from Now) a monotonic reading, for measuring durations that the
+// wall clock being changed cannot disturb.
+struct Time {
+    wall int
+    mono int
+}
+
+func wall_ns() int
+func mono_ns() int
+func sleep_ns(d int)
+func format_ns(ns int, layout string) string
+
+// DurationString formats a duration like Go: "1h2m0.5s", "1.5ms".
+func DurationString(d int) string
+
+func Now() Time {
+    return Time{ wall: wall_ns(), mono: mono_ns() }
+}
+
+// Unix returns the time sec seconds and nsec nanoseconds after January 1, 1970 UTC.
+func Unix(sec int, nsec int) Time {
+    return Time{ wall: sec * Second + nsec }
+}
+
+// Since returns the time elapsed since t.
+func Since(t Time) int {
+    return Now().Sub(t)
+}
+
+// Until returns the time left until t.
+func Until(t Time) int {
+    return t.Sub(Now())
+}
+
+// Sleep pauses the goroutine for at least d nanoseconds.
+func Sleep(d int) {
+    if d > 0 {
+        sleep_ns(d)
+    }
+}
+
+// Sub returns t - u, using the monotonic readings when both have one.
+func (t Time) Sub(u Time) int {
+    if t.mono != 0 && u.mono != 0 {
+        return t.mono - u.mono
+    }
+    return t.wall - u.wall
+}
+
+func (t Time) Add(d int) Time {
+    let mut mono = t.mono
+    if mono != 0 {
+        mono = mono + d
+    }
+    return Time{ wall: t.wall + d, mono: mono }
+}
+
+func (t Time) Before(u Time) bool {
+    return t.Sub(u) < 0
+}
+
+func (t Time) After(u Time) bool {
+    return t.Sub(u) > 0
+}
+
+func (t Time) Equal(u Time) bool {
+    return t.Sub(u) == 0
+}
+
+func (t Time) Unix() int {
+    return t.wall / Second
+}
+
+func (t Time) UnixMilli() int {
+    return t.wall / Millisecond
+}
+
+func (t Time) UnixNano() int {
+    return t.wall
+}
+
+// Format formats t in the local time zone with a Go layout: "2006-01-02".
+func (t Time) Format(layout string) string {
+    return format_ns(t.wall, layout)
+}

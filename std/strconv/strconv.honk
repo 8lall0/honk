@@ -1,0 +1,53 @@
+// Package strconv converts between strings and numbers, like Go's strconv.
+// Error messages match Go's: strconv.Atoi: parsing "x": invalid syntax.
+module strconv
+
+// The parse errors carry one of these: errors.Is(err, strconv.ErrSyntax).
+let ErrSyntax = error("invalid syntax")
+let ErrRange = error("value out of range")
+
+// Itoa formats an int in base 10.
+func Itoa(i int) string {
+    return str(i)
+}
+
+// Atoi parses a base-10 int.
+func Atoi(s string) (int, error)
+
+// FormatInt formats i in base 2 to 36.
+func FormatInt(i int, base int) string {
+    return str_base(i, base)
+}
+
+// ParseInt parses an int in base 2 to 36, or base 0 to accept a 0x, 0o
+// or 0b prefix.
+func ParseInt(s string, base int) (int, error)
+
+// ParseFloat parses a float, including "NaN", "Inf" and exponents.
+func ParseFloat(s string) (float, error)
+
+// FormatFloat formats f with Go's verbs: 'f' (no exponent), 'e', 'g'
+// (shortest of the two), 'b', 'x'; prec -1 uses the fewest digits that
+// read back the same value.
+func FormatFloat(f float, fmt rune, prec int) string
+
+func FormatBool(b bool) string {
+    return str(b)
+}
+
+// ParseBool accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False.
+func ParseBool(s string) (bool, error) {
+    if s == "1" || s == "t" || s == "T" || s == "TRUE" || s == "true" || s == "True" {
+        return true, nil
+    }
+    if s == "0" || s == "f" || s == "F" || s == "FALSE" || s == "false" || s == "False" {
+        return false, nil
+    }
+    return false, wrap(ErrSyntax, format("strconv.ParseBool: parsing {}", Quote(s)))
+}
+
+// Quote returns s as a double-quoted Honk (and Go) string literal.
+func Quote(s string) string
+
+// Unquote is the inverse of Quote.
+func Unquote(s string) (string, error)

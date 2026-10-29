@@ -1,0 +1,56 @@
+// Channel handles are reference-counted: when the last handle goes away,
+// the values still buffered in the channel are dropped.
+module main
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    print(format("drop {}", r.name))
+}
+
+func leftovers() {
+    let ch = make(chan Res, 3)
+    send(ch, Res{ name: "a" })
+    send(ch, Res{ name: "b" })
+    send(ch, Res{ name: "c" })
+    let r, _ = recv(ch)
+    print(format("got {}", r.name))
+    print("leaving leftovers")
+}   // r dropped, then ch: its last handle, so b and c are dropped
+
+func fill(ch chan Res) error {
+    send(ch, Res{ name: "from goroutine" })
+    return nil
+}
+
+func shared() error {
+    let ch = make(chan Res, 1)
+    let done = go fill(ch)    // the goroutine holds its own handle
+    let ?err, _ = recv(done)
+    print("goroutine finished, its handle is gone")
+    return nil
+}   // ch was the last handle
+
+struct Mailbox {
+    inbox chan Res
+}
+
+func nested() {
+    let outer = make(chan chan Res, 1)
+    let inner = make(chan Res, 1)
+    send(inner, Res{ name: "inside inner" })
+    send(outer, inner)        // a second handle to inner, buffered in outer
+    let box = Mailbox{ inbox: inner }
+    let copy = box            // Mailbox is a copy type: a third handle
+    print(len(copy.inbox))
+    print("leaving nested")
+}   // inner's handles go one by one; the last goes with outer's buffer
+
+func main() error {
+    leftovers()
+    let ?err = shared()
+    nested()
+    return nil
+}

@@ -1,0 +1,84 @@
+// Errors: ?err with and without handlers, nested handlers, wrap, main.
+module main
+
+struct Config {
+    port int
+    name string
+}
+
+func parse_port(s string) (int, error) {
+    let n, ?err = parse_int(s)
+    if n < 1 || n > 65535 {
+        return 0, error(format("port {} out of range", n))
+    }
+    return n, nil
+}
+
+func load(name string, port string) (Config, error) {
+    ?err {
+        return wrap(own err, format("load {}", name))
+    }
+    let p, ?err = parse_port(port)
+    return Config{ name: clone(name), port: p }, nil
+}
+
+func check_all(ports []string) error {
+    for let mut i = 0; i < len(ports); i = i + 1 {
+        ?err {
+            return wrap(own err, format("entry {}", i))
+        }
+        let _, ?err = parse_port(ports[i])
+    }
+    return nil
+}
+
+func must_be_even(n int) error {
+    if n % 2 != 0 {
+        return error(format("{} is odd", n))
+    }
+    return nil
+}
+
+func evens(xs []int) (int, error) {
+    let mut count = 0
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        let ?err = must_be_even(xs[i])
+        count = count + 1
+    }
+    return count, nil
+}
+
+func report(label string, err error) {
+    if err != nil {
+        print(format("{}: {}", label, str(false)))
+        print(err)
+    } else {
+        print(format("{}: {}", label, str(true)))
+    }
+}
+
+func main() error {
+    let c, e1 = load("web", "8080")
+    report("load web", e1)
+    print(c.port)
+
+    let _, e2 = load("db", "99999")
+    report("load db", e2)
+
+    let _, e3 = load("cache", "abc")
+    report("load cache", e3)
+
+    let e4 = check_all([]string{"80", "443", "0", "22"})
+    report("check_all", e4)
+
+    let n, e5 = evens([]int{2, 4, 6})
+    report("evens", e5)
+    print(n)
+
+    let _, e6 = evens([]int{2, 5, 6})
+    report("evens odd", e6)
+
+    let _, ?err = load("final", "-1")
+    print("not reached")
+    return nil
+}

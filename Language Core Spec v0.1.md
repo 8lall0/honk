@@ -1,0 +1,1133 @@
+# Honk Core Spec v0.1
+
+Oct 29, 2026 · @Blallo
+
+## Goals
+
+Honk is a small, C-like, Turing-complete language with Rust-level memory safety and no garbage collector, built from a minimal core so that everything else lives in the standard library.
+
+- **Few keywords.** 18 in total. If a feature can be a library function, it is not syntax.
+- **Small primitives.** The compiler provides only what cannot be written in the language itself.
+- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside channel handles (see Channels).
+- **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
+- **Little syntactic sugar.** No ternary, no generics, no operator overloading, no `match`, no exceptions.
+
+The key trick: **borrows are second-class.** They exist only as function parameters, never stored in a struct or returned. A borrow therefore can never outlive its owner, so no lifetime analysis is needed.
+
+## Lexical structure
+
+The language has 18 keywords, 3 literal words, and C-style operators and comments.
+
+| Group | Words | Purpose |
+| --- | --- | --- |
+| Modules | `module` `import` | declare a file's module, use another module |
+| Declarations | `func` `struct` `enum` | functions, record types, tagged unions |
+| Bindings | `let` `mut` | name a value; `mut` allows reassignment and mutation |
+| Control flow | `if` `else` `for` `break` `continue` `return` | branching and the single loop form |
+| Patterns | `is` | test an enum variant and bind its fields |
+| Ownership | `own` | parameter/argument that transfers ownership |
+| Concurrency | `go` `select` | start a goroutine, wait on several channels |
+| Escape hatch | `asm` | inline assembly block (trusted modules only) |
+
+`in`, `out` and `clobber` are contextual: they have meaning only inside an `asm(...)` operand list and remain usable as names elsewhere.
+
+**Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8).
+
+**Operators**, by precedence (Go's table, which avoids C's `a & b == c` trap):
+
+| Level | Operators |
+| --- | --- |
+| 5 (tightest) | `* / % << >> &` |
+| 4 | `+ - \| ^` |
+| 3 | `== != < <= > >=` |
+| 2 | `&&` |
+| 1 | `\|\|` |
+
+Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`. No compound assignment (`+=`) and no `++`; that is sugar.
+
+Integer literals: `42`, `0xFF`, `0b1010`, `0o755`, with optional `_` separators (`1_000_000`).
+
+**Comments:** `// line` and `/* block */`.
+
+**Statements** end at a newline; no semicolons. Blocks use `{ }`, and braces are always required after `if`, `else` and `for`.
+
+## Types
+
+There are no user generics. The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` and function types; everything else is concrete.
+
+### Built-in types
+
+| Type | Meaning | Zero value | Copy or move |
+| --- | --- | --- | --- |
+| `int` | 64-bit signed integer (same as `i64`) | `0` | copy |
+| `i8` `i16` `i32` `i64` | signed integers | `0` | copy |
+| `u8` `u16` `u32` `u64` | unsigned integers (`byte` = `u8`) | `0` | copy |
+| `float` | 64-bit IEEE float | `0.0` | copy |
+| `rune` | Unicode code point, 32-bit | `'\0'` | copy |
+| `bool` | `true` / `false` | `false` | copy |
+| `string` | owned UTF-8 bytes | `""` | move |
+| `error` | `nil` or an owned message | `nil` | move |
+| `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
+| `[]T` | owned growable array | empty | move |
+| `map[K]V` | owned hash map | empty | move |
+| `chan T` | handle to a channel of `T` | a new unbuffered channel | copy (shared handle) |
+| `func(A) R` | pointer to a top-level function | a function that panics | copy |
+
+### Integers and bitwise operations
+
+- **No implicit conversions.** `a + b` requires both sides to have the same type; convert with `u32(x)`, `i64(x)`, etc. Untyped literals take the type their context needs.
+- **Bitwise operators** `& | ^ << >>` and unary `^` work on any integer type. `>>` is arithmetic on signed types and logical on unsigned ones.
+- **Shifts** take an unsigned or non-negative count; shifting by the type's width or more gives `0` (or `-1` for a negative signed value under `>>`), never undefined behavior.
+- **Division** truncates toward zero: `-7 / 2 == -3` and `-7 % 2 == -1`. Division by zero panics.
+
+**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow. Wrapping arithmetic is an open question.
+
+### Runes and strings
+
+A `string` is a sequence of UTF-8 bytes; a `rune` is one decoded character. Indexing a string gives a **byte** (`s[i]` is O(1)); walking characters goes through `decode_rune`, which returns the rune and how many bytes it used.
+
+```
+let s = "héllo"
+for let mut i = 0; i < len(s); {
+    let r, size = decode_rune(s, i)
+    print(r)
+    i = i + size
+}
+
+let mut out = ""
+append_rune(mut out, 'é')     // encodes to 2 bytes
+```
+
+Invalid UTF-8 decodes to `'\u{FFFD}'` with size 1, so `decode_rune` never fails. Conversions: `rune(b)` from a byte, `int(r)` for the code point, `rune(n)` from an int (panics if not a valid code point).
+
+`*T` is the only way to build recursive types, since a struct cannot contain itself directly. Because `*T` is never null, every cycle of `*T` must pass through an enum whose first variant does not contain it (e.g. `enum List { Nil, Cons(int, *List) }`). Otherwise the zero value would be infinite; the compiler rejects such types.
+
+### String operations
+
+Strings are built and compared through built-ins. There is no `+` on strings, since it would hide an allocation.
+
+| Built-in | Result |
+| --- | --- |
+| `a == b`, `!=`, `<`, `<=`, `>`, `>=` | byte-wise comparison |
+| `concat(a, b) string` | a new owned string; `a` and `b` are read-borrowed |
+| `append(mut s, t)` | appends string `t` to `s` in place |
+| `substr(s, start, end) string` | a copy of bytes `[start, end)`; panics if out of range or not on a character boundary |
+| `index(s, sub) int` | byte offset of the first match, or `-1` |
+| `bytes(s) []byte` | a copy of the bytes |
+| `string(bs) (string, error)` | from `[]byte`; error if not valid UTF-8 |
+| `string(r) string` | a one-character string from a rune |
+
+**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, and structs and enums whose fields are all comparable. Structs compare field by field; enums compare the variant, then its payload. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map or channel) has no `==`. Ordering (`<` and the rest) stays limited to numbers, runes and strings.
+
+### Formatting and output
+
+Formatting covers **integers, floats, strings, runes, bools, and structs and enums made of those**. Formatting a map, `[]T`, `*T`, channel or function value, or a struct or enum that contains one, is a compile error that names the offending field type.
+
+- **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
+- **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
+- Inside a struct or enum, strings and runes are quoted (`Label{text: "a, b", mark: 'x'}`); at the top level they print as they are.
+
+| Built-in | Result |
+| --- | --- |
+| `str(x) string` | text of any formattable value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`) |
+| `str_base(n, base) string` | an integer in base 2 to 36: `str_base(255, 16) == "ff"` |
+| `parse_int(s) (int, error)` | decimal, or with a `0x`, `0b` or `0o` prefix |
+| `format(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
+| `print(x)` | writes `x` and a newline to stdout |
+| `eprint(x)` | the same, to stderr |
+
+```
+let line = 12
+let msg = format("{}: found {} items, {}", path, n, ok)
+print(msg)
+
+?err {
+    return wrap(own err, format("line {}", line))
+}
+```
+
+- `format` is the one variadic built-in; Honk itself has no varargs. The template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments and that each argument is formattable.
+- `print` and `eprint` take a single formattable value or an `error` (a `nil` error prints `<nil>`).
+
+### Structs
+
+```
+struct Point {
+    x int,
+    y int,
+}
+
+let p = Point{ x: 1 }     // y is zero-initialized
+let px = p.x
+```
+
+A struct is copied if every field is a copy type, otherwise moved.
+
+### Enums (tagged unions)
+
+```
+enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty,
+}
+
+let s = Circle(2.0)
+```
+
+Variant names are in scope wherever the enum is. Fields are reached only through `is` (see Control flow).
+
+### Function types
+
+A function type such as `func(int, int) bool` holds a pointer to a **top-level function or method**. It captures nothing, so it is a plain copy value that can be stored, passed, returned and sent on channels.
+
+```
+func less(a int, b int) bool {
+    return a < b
+}
+
+func sort(xs mut []int, before func(int, int) bool) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && before(xs[j], xs[j - 1]); j = j - 1 {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+sort(mut nums, less)
+```
+
+- Parameter modes are part of the type: `func(mut []int, own string) error`.
+- A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
+- Two function values compare equal with `==` if they point to the same function.
+
+### Maps: `map[K]V`
+
+A built-in hash map, the one collection besides `[]T` that the compiler provides.
+
+```
+let mut ages map[string]int             // zero value: empty map
+ages.set("ada", 36)                     // insert or replace (old value dropped)
+ages.set("alan", 41)
+
+if ages.has("ada") {
+    let a, _ = ages.get("ada")          // a copy of the value
+    print(a)
+}
+let old, found = ages.del("alan")       // removes and moves the value out
+let names = ages.keys()                 // []string, cloned keys
+```
+
+| Method | Receiver | Behavior |
+| --- | --- | --- |
+| `m.has(k) bool` | read | whether `k` is present |
+| `m.get(k) (V, bool)` | read | a copy of the value (a `clone` for move types; compile error if V is not clonable), or `(zero, false)` if absent |
+| `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
+| `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |
+| `m.keys() []K` | read | the keys, cloned |
+
+`set` and `del` need a mutable map: `m` must be `let mut` or a `mut` parameter. `len(m)` stays a built-in, as for strings and slices.
+
+- Maps are used **only** through these methods; there is no `m[k]` syntax. To change a value in place: `del` it, modify it, `set` it back.
+- `get` returns a copy because a borrow into the map cannot be returned. For large values, prefer `del` + `set`, or keep them in a `[]T` and store indices in the map.
+- **Keys** must be integers, `bool`, `rune`, `string`, or payload-free enums.
+- Iteration order of `m.keys()` is unspecified and may change between runs.
+- Values are owned by the map. Deleting a key or dropping the map drops its values.
+
+### Zero values
+
+Every type has a zero value and every variable starts at it. There is no uninitialized memory.
+
+- A struct's zero value has every field at its zero value.
+- An enum's zero value is its **first** variant with zeroed fields.
+- A function type's zero value is a built-in function that panics with `call of zero function`, so a function value is never null.
+
+## Constants
+
+A `let` at module level declares a constant. No new keyword: a top-level `let` is simply restricted to what can be computed at compile time.
+
+```
+module math
+
+let Pi = 3.141592653589793           // exported
+let Tau = Pi * 2.0
+let MaxRetries u32 = 5
+let Greeting = "hello"               // stored read-only in the binary
+let mask = 0xFF << 8                 // private
+```
+
+- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, and conversions. No function calls, no `new`, `make` or `clone`.
+- The type must be a copy type, `string`, or `error` made with `error("literal")`: a **sentinel error** (see Errors). No `let mut` at module level: there is **no global mutable state**, which is what keeps goroutines race-free.
+- Constants are exported by capitalization like everything else (`math.Pi`).
+- Using a copy-type constant copies it. A `string` constant can be read or passed as a read borrow, but never moved or passed `mut`/`own`; use `clone(Greeting)` for an owned copy. A sentinel error constant is immutable and shared, so it can be returned or passed `own` freely, without writing `own`.
+
+## Creating values and allocation
+
+There is no allocation keyword and no `free`. *What* you create decides *where* it lives, and every allocation is freed when its owner drops.
+
+| You write | You get | Lives in |
+| --- | --- | --- |
+| `5`, `'a'`, `true` | a copy value | stack, or inline in its owner |
+| `Point{ x: 1, y: 2 }` | a struct | stack, or inline in its owner |
+| `Circle(2.0)` | an enum value (tag + largest variant) | stack, or inline in its owner |
+| `"hi"` | a string | heap (bytes) |
+| `new(v)` | a `*T` pointing at `v` | heap |
+| `[]int{1, 2, 3}` | an array with those elements | heap (buffer) |
+| `make([]int, n)` | an array of `n` zero values | heap (buffer) |
+| `let x T` | the zero value of `T` | as for `T` |
+| `clone(x)` | a deep copy of `x` | same places as `x` |
+
+```
+func build() []Point {
+    let p = Point{ x: 1, y: 2 }        // no allocation
+    let mut pts = make([]Point, 0)     // empty, no allocation yet
+    append(mut pts, p)                 // buffer allocated; p copied in
+    let tmp = new(Point{ x: 9 })       // one heap allocation
+    return pts                         // moved to caller, not freed
+}                                      // tmp freed here
+```
+
+**Rules**
+
+- **Assignment drops the old value first.** `x = new(...)` frees what `x` held before. That is how you release memory early; or end a block.
+- **`clone(x)` is the only way to duplicate** a non-copy value. It is a compiler built-in that deep-copies field by field, but only for clonable types (see below).
+- **Allocation failure panics.** There is one global allocator, built into the runtime. It is deliberately not pluggable: no allocator parameters, no per-module allocators.
+- **Large structs on the stack are fine;** wrap them in `*T` only when you need a recursive type or want moves to copy just a pointer.
+
+### Clonable types
+
+A deep copy is wrong for a type that owns a resource: cloning a `File` would copy its descriptor, and both copies would close it. So `clone` is restricted:
+
+| Type | Clonable? |
+| --- | --- |
+| copy types, `string`, `error` | yes |
+| `*T`, `[]T`, `map[K]V` | if `T` (or `K` and `V`) is clonable |
+| struct or enum with no `drop` method | if every field is clonable |
+| type with a `drop` method | **no**, unless it defines its own `clone` method |
+| `chan T` | yes; copies the handle, as with any copy |
+
+A type that can be duplicated safely despite owning a resource opts in by writing the method itself, which `clone(x)` then calls:
+
+```
+func (f File) clone() File {
+    return File{ fd: sys_dup(f.fd), open: f.open }
+}
+```
+
+- `clone(x)` on a non-clonable type is a compile error that names the field or `drop` method responsible.
+- The same rule covers `get` on a map: `m.get(k)` needs a clonable value type. For other values, use `del` and `set`.
+
+`new`, `make`, `clone` and `[]T{...}` are built-ins, not keywords: they parse as ordinary calls and literals, but the compiler implements them for every type.
+
+## Statements and control flow
+
+Blocks are statements, not expressions: `if` and `for` produce no value.
+
+### Bindings
+
+```
+let x = 5         // immutable
+let mut y = 5     // reassignable and mutable through methods/borrows
+y = y + 1
+let a, err = parse(s)   // destructure multiple return values
+```
+
+A type annotation is optional when it can be inferred from the right-hand side: `let n int = 0`. In a `let` with several names, `mut` applies to the named variables only, so `let mut f, ?err = os.Open(path)` gives a mutable `f`.
+
+**Shadowing:** a nested block may declare a name that an outer block already has; the inner one hides the outer one until the end of the block. Declaring a name twice in the same block is an error, and a function's body is the same block as its parameters, so a `let` cannot hide a parameter.
+
+**Declarations put the name before the type, with no colon,** as in Go: parameters (`a int`, `s mut string`), receivers (`(c mut Counter)`), struct fields (`x int`), `let` (`let n int = 0`) and constants (`let Max u32 = 5`). Only struct literals use a colon: `Point{ x: 1 }`.
+
+### if / else if / else
+
+```
+if x < 0 {
+    ...
+} else if x == 0 {
+    ...
+} else {
+    ...
+}
+```
+
+Conditions must be `bool`; there is no truthiness.
+
+### is: enum pattern tests
+
+`v is Variant(a, b)` is a `bool` expression that, when true, binds the fields as borrows of `v` inside the `if` block. Use `_` to ignore a field.
+
+```
+if s is Circle(r) {
+    print(r)
+} else if s is Rect(w, _) {
+    print(w)
+} else if s is Empty {
+    print("nothing")
+}
+```
+
+**Exhaustiveness rule:** an `if` chain whose every condition is an `is` test on the same enum must either cover every variant or end in a plain `else`.
+
+**What a binding allows.** Fields bound by `is` are borrows of `v`, valid only inside that `if` block:
+
+- If `v` is a read borrow or a plain `let`, the bindings are **read** borrows.
+- If `v` is `let mut` or a `mut` parameter, the bindings are **mutable** borrows: `if s is Circle(r) { r = r * 2.0 }` changes `s`.
+- A payload can never be moved out through `is`. To take ownership, move the whole value first (for example with `take(mut v)`) and match on that.
+
+### for
+
+One loop keyword, three shapes:
+
+```
+for let mut i = 0; i < 10; i = i + 1 { ... }   // counted
+for n > 0 { ... }                              // while
+for { ... }                                    // forever
+```
+
+`break` and `continue` apply to the innermost `for`. There are no labels.
+
+### return
+
+`return` exits the function, optionally with values: `return v, nil`. A function with several results may also return a call that produces exactly those results: `return divmod(n, 2)`. A function with no return type ends by falling off the end of its block.
+
+### Evaluation order
+
+Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place.
+
+This makes moves predictable: in `f(own a, g(a))`, `a` is moved before `g(a)` runs, so the call is rejected as a use after move.
+
+### Return checking
+
+A function with results must return on every path. The compiler accepts a block as "always returns" when its last statement is:
+
+- a `return`, or
+- an `if` / `else if` / `else` chain where **every** branch always returns, or
+- an `if` chain of `is` tests that covers every variant of the enum (exhaustive), where every branch always returns, or
+- a `for` with no condition and no `break`.
+
+Anything else that can fall off the end is a compile error.
+
+## Functions and methods
+
+Every parameter has a **mode**. Reading is the default; mutation and ownership transfer are marked in the signature and again at the call site.
+
+| Mode | Signature | Call site | Callee may | Caller afterward |
+| --- | --- | --- | --- | --- |
+| read borrow | `s string` | `f(s)` | read `s` | still owns `s`, unchanged |
+| mutable borrow | `s mut string` | `f(mut s)` | read and change `s` | still owns `s`, possibly changed |
+| ownership | `s own string` | `f(own s)` | anything; drops or keeps it | `s` is unusable |
+
+Copy types (`int`, `float`, `byte`, `bool`, all-copy structs) passed in read mode are simply copied. Passing `mut s` requires `s` to be bound with `let mut`.
+
+### Multiple returns
+
+```
+func divmod(a int, b int) (int, int) {
+    return a / b, a % b
+}
+
+let q, r = divmod(7, 2)
+```
+
+Returned values are always owned by the caller. A borrow can never be returned.
+
+### Methods (Go-style receivers)
+
+```
+struct Counter { n int }
+
+func (c mut Counter) inc() {
+    c.n = c.n + 1
+}
+
+func (c Counter) get() int {
+    return c.n
+}
+
+let mut c = Counter{}
+c.inc()
+print(c.get())
+```
+
+The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. Methods are plain functions; there are no interfaces or inheritance.
+
+### Built-in functions
+
+Primitives the library cannot write itself:
+
+| Group | Built-ins |
+| --- | --- |
+| Creation | `new(v) *T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
+| Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
+| Arrays | `len(x)`, `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
+| Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
+| Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `string(r) string` |
+| Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
+| Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
+| Conversions | `int(x)`, `float(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
+| Formatting | `str(x) string`, `str_base(n, base) string`, `parse_int(s) (int, error)`, `format(tmpl, args...) string` |
+| Output | `print(x)`, `eprint(x)` |
+
+**Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. And `*T` dereferences automatically for `.`, `is` and method calls.
+
+## Memory model
+
+Six rules, all checkable one function at a time with no lifetime annotations.
+
+1. **Single owner.** Every non-copy value is owned by exactly one variable, field, or array slot.
+2. **Moves.** `let b = a`, `f(own a)`, and returning `a` move it. Using `a` after a move is a compile error, unless it is reassigned first.
+3. **Copies.** Copy types are duplicated instead of moved.
+4. **Drops.** When an owner goes out of scope (end of block, `break`, `continue`, `return`), its value is freed, recursively, in reverse declaration order. A moved-from variable is not dropped.
+5. **Second-class borrows.** Borrows exist only as parameters. They cannot be stored in a variable, struct, or array, and cannot be returned.
+6. **Exclusive mutation.** In one call, a value may be passed as many read borrows **or** as one `mut` borrow, never both. `f(mut a, a)` and `f(mut a, mut a)` are rejected. This also applies to parts: `f(mut a.x, a)` is rejected. A copy-type value passed in read mode is a copy, not a borrow, so it never conflicts: `add(mut c, c.n)` is fine when `c.n` is an `int`.
+
+### What the checker tracks
+
+Per local variable, one state at each program point:
+
+| State | Meaning | Allowed uses |
+| --- | --- | --- |
+| owned | holds a live value | all |
+| moved | value was given away | assign only |
+| maybe-moved | moved on some branch | assign only |
+
+At a join point (after `if`/`else`, loop back-edges), the states merge: owned + moved = maybe-moved. A move inside a `for` body of a variable declared outside it is an error unless reassigned before the next iteration.
+
+### Moving out of fields and arrays
+
+You cannot move a field out of a struct, or an element out of an array, and leave a hole. Use the built-in `take(mut x)`, which returns the value and leaves the zero value behind:
+
+```
+let name = take(mut person.name)   // person.name is now ""
+```
+
+The one exception is a **temporary**: a field of a value that has no name can be moved out, since nothing can observe the hole. `let b = pair().b` keeps `b` and drops the rest of the pair.
+
+### Temporaries
+
+A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`print(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration.
+
+### Cleanup: drop methods
+
+A type can run code when it is dropped by declaring a method named `drop`. The compiler calls it automatically wherever rule 4 drops a value, including early returns from `?err` and the end of a goroutine.
+
+```
+module os
+
+struct File {
+    fd int,
+    open bool,           // zero value: false, so a zero File closes nothing
+}
+
+func (f mut File) drop() {
+    if f.open {
+        let _ = sys_close(f.fd)   // error ignored: drop cannot fail
+    }
+}
+
+func (f mut File) Close() error {
+    if !f.open {
+        return nil
+    }
+    f.open = false
+    return sys_close(f.fd)
+}
+```
+
+- **Signature** is exactly `func (x mut T) drop()`: no arguments, no results. `drop` can never be called by hand.
+- **Order:** the `drop` method runs first, then the fields are dropped in reverse declaration order.
+- **Moved-from values are not dropped**, so `drop` runs exactly once per value.
+- A type with a `drop` method is never a copy type.
+- **Drop on zero values.** Zero values are real values and get dropped too, so design the zero value to mean "nothing to clean up" (above: `open: false`).
+- **Errors:** `drop` cannot return an error. When closing can fail meaningfully, also provide an explicit `Close() error`, as above; `drop` is the safety net.
+- When `main` returns, remaining goroutines are **stopped and their values dropped** (see Concurrency), so `drop` runs for them too.
+
+### What this rules out, by construction
+
+| Bug | Prevented by |
+| --- | --- |
+| use after free | rules 2 and 5: borrows end before the owner can drop |
+| double free | rules 1 and 2: one owner, moved-from values are not dropped |
+| dangling pointer | rule 5: no stored or returned borrows; `*T` is owned |
+| null dereference | `*T` is never null; only `error` can be `nil` |
+| uninitialized read | zero values |
+| aliased mutation | rule 6 |
+| out-of-bounds | runtime bounds check on `[]T` indexing; panics |
+
+**Trade-off:** no data structure can hold a pointer into another one. Use indices into a `[]T` (e.g. a graph as `[]Node` with `int` edges) or move values in and out.
+
+## Errors
+
+Errors are ordinary values, returned as the last result, Go-style. There are no exceptions.
+
+```
+func parse_digit(c rune) (int, error) {
+    if c < '0' || c > '9' {
+        return 0, error("not a digit")
+    }
+    return int(c - '0'), nil
+}
+
+let d, err = parse_digit(c)
+if err != nil {
+    print(err)
+    return
+}
+```
+
+- `error` is a built-in type: either `nil` or an owned message string.
+- `nil` is valid **only** for `error`. Comparing an error with `nil` is the only null check in the language.
+
+### Sentinel errors
+
+A top-level constant made with `error("literal")` is a **sentinel**: an error with an identity that callers can test for. `errors.Is(err, target)` reports whether `err` is the sentinel `target`, and it sees through `wrap`, which keeps the inner error's identity while adding context. Errors can still only be compared with `nil` using `==`.
+
+```
+// in module store
+let ErrNotFound = error("not found")
+
+func Get(key string) (string, error) {
+    ...
+    return "", wrap(ErrNotFound, format("get {}", key))   // "get k: not found"
+}
+
+// a caller
+let v, err = store.Get("k")
+if errors.Is(err, store.ErrNotFound) {
+    ...
+}
+```
+
+The standard library defines its own: `io.EOF`, `os.ErrNotExist`, `os.ErrExist`, `os.ErrPermission`, `os.ErrClosed`, `strconv.ErrSyntax`, `strconv.ErrRange`.
+- On failure, a function still returns a value for every result. By convention it is the zero value.
+- An unused `error` result is a compile error, so errors cannot be silently ignored. Discard explicitly with `let _, _ = f()`.
+
+### Propagating errors: `?err`
+
+Writing `?err` in place of `err` in a `let` binds the error, checks it, and returns early if it is not `nil`. A **handler** block, declared with the same sigil, decides what gets returned.
+
+```
+func LoadConfig(path string) (Config, error) {
+    ?err {
+        return wrap(own err, "load config")
+    }
+
+    let data, ?err = read_file(path)
+    let cfg, ?err = parse(data)
+    return cfg, nil
+}
+```
+
+Each `?err` line means exactly this:
+
+```
+let data, err = read_file(path)
+if err != nil {
+    return Config{}, wrap(own err, "load config")   // zero values + the handler's error
+}
+```
+
+**Rules**
+
+1. **Where `?` is allowed.** Only on the `error` position of a `let`, and only in functions whose last result is `error`. The error must always be named: `?err`, never a bare `?`.
+2. **No usable name.** After the check the error is known to be `nil`, so a `?err` binding introduces no variable. The same `?err` can therefore repeat on every line, with no `err2`.
+3. **Default behavior.** With no handler in scope, `?err` returns the error unchanged, with zero values for the other results.
+4. **Handler scope.** `?name { ... }` applies from its declaration to the end of the enclosing block. A handler in an inner block overrides the outer one there. Handlers do not chain. Inside the handler, `name` is the owned, non-`nil` error.
+5. **Handlers must return.** Every path through a handler ends in `return`, with the function's full result list or just the error (other results are then zero-filled). A handler cannot swallow the error and fall through.
+6. **Ownership is checked per site.** The handler is expanded at each `?err`, so any local it reads must still be owned at every `?err` below it.
+
+### Calls that return only an error
+
+There is no special form; the same `let` works with a single result:
+
+```
+let ?err = close(f)
+let ?err = send_all(conn, own buf)
+```
+
+### Errors in `main`
+
+`main` may be declared as `func main()` or `func main() error`. Only the second may use `?err`, so `main` follows the same rule as every other function, with no special case.
+
+When `main` returns a non-`nil` error, the runtime prints `error: <message>` to stderr and exits with status 1. A `nil` return, or falling off the end, exits with status 0.
+
+```
+func main() error {
+    let cfg, ?err = LoadConfig("app.conf")
+    run(cfg)
+    return nil
+}
+// on failure: error: load config: no such file   (exit 1)
+```
+
+**Panics** are for bugs, not errors: out-of-bounds indexing, division by zero, integer overflow. A panic prints a message and exits the program; it cannot be caught.
+
+## Concurrency
+
+Go's model with Rust's guarantee: goroutines share nothing, and values travel between them through channels by **moving**. Since a sent value has exactly one owner on each side of the send, data races are impossible without locks.
+
+```
+module main
+
+func worker(jobs chan int, results chan int) {
+    for {
+        let j, ok = recv(jobs)
+        if !ok {
+            return                 // jobs closed and drained
+        }
+        send(results, j * j)
+    }
+}
+
+func main() {
+    let jobs = make(chan int, 10)
+    let results = make(chan int, 10)
+
+    for let mut w = 0; w < 3; w = w + 1 {
+        go worker(jobs, results)
+    }
+    for let mut i = 1; i <= 5; i = i + 1 {
+        send(jobs, i)
+    }
+    close(jobs)
+
+    let mut total = 0
+    for let mut i = 0; i < 5; i = i + 1 {
+        let r, _ = recv(results)
+        total = total + r
+    }
+    print(total)                   // 55
+}
+```
+
+### Goroutines: `go`
+
+`go f(args)` starts `f` running concurrently and returns immediately. `f` must return either **nothing** or **just `error`**; a goroutine that produces data sends it on a channel you pass in.
+
+- **Every argument must be a copy type or passed `own`.** A spawned goroutine outlives the call, and borrows cannot outlive a call. `go f(own buf)` hands `buf` to the goroutine; `go f(buf)` with a read-borrow parameter is a compile error.
+- `go` takes a named function or method call only; there are no closures.
+- When `main` returns, remaining goroutines are stopped. Each stops at its next loop iteration, function call or channel wait, then unwinds: everything it owns is dropped, innermost scope first, including a value it was blocked sending. The program exits once all of them have unwound. A `drop` method that would block on a channel during this is abandoned, and a panic inside one is ignored.
+- A panic in any goroutine ends the whole program; the other goroutines are stopped the same way. The goroutine that panicked drops nothing.
+- A goroutine blocked inside a native call (reading stdin, say) cannot be interrupted: at the end of the program it is abandoned, as Go abandons its goroutines, and its values are not dropped.
+- Every goroutine has an id: `main` is 1, and each `go` takes the next number. Panics, deadlock reports and runtime warnings name goroutines as `goroutine 2 (worker)`.
+
+### Getting errors back from goroutines
+
+When `f` returns `error`, `go f(args)` is an expression of type `chan error`. The goroutine sends exactly one value when `f` finishes (`nil` on success), then closes the channel.
+
+```
+let done = go fetch(own url)      // done: chan error
+...
+let ?err, _ = recv(done)          // wait for fetch; propagate its error
+```
+
+- The unused-error rule applies: a bare `go f()` on an error-returning `f` is a compile error. Ignore it on purpose with `let _ = go f()`.
+- For a function that returns nothing, `go f()` is a statement with no value, as before.
+
+Common patterns use only channels, `recv` and `select`:
+
+```
+// wait for several, fail on the first error
+let a = go fetch(own url1)
+let b = go fetch(own url2)
+let ?err, _ = recv(a)
+let ?err, _ = recv(b)
+
+// react to whichever finishes first
+select {
+    let e, _ = recv(a) { ... }
+    let e, _ = recv(b) { ... }
+}
+
+// many workers (Go's errgroup, no library needed)
+let mut done []chan error
+for let mut i = 0; i < len(urls); i = i + 1 {
+    append(mut done, go fetch(own take(mut urls[i])))
+}
+for let mut i = 0; i < len(done); i = i + 1 {
+    let ?err, _ = recv(done[i])
+}
+```
+
+There is no cancellation: if `a` fails, `b` keeps running. To stop workers early, pass them a `chan bool` and have them check it in a `select`.
+
+### Channels: `chan T`
+
+| Operation | Behavior |
+| --- | --- |
+| `make(chan T, n)` | creates a channel buffering up to `n` values; `n = 0` is unbuffered |
+| `send(ch, own v)` | moves `v` into the channel; blocks while the buffer is full |
+| `recv(ch) (T, bool)` | moves the next value out; blocks while empty; returns `(zero, false)` once closed and drained |
+| `close(ch)` | no more sends; receivers drain what is left |
+| `len(ch)` | values currently buffered |
+
+- Sending on a closed channel and closing twice both **panic**.
+- `chan T` is the one shared handle in the language: copying it copies the handle, not the channel. The runtime frees the channel when the last handle drops, and drops the values still buffered in it. This is safe because every channel operation is synchronized, and the values inside still have single owners.
+- **The one hidden cost:** a channel handle is reference-counted, so copying it (or a struct that holds one) increments an atomic counter, and dropping it decrements one. Everything else in Honk that looks like a copy is a plain memory copy.
+- Any type can be sent, including `*T`, `[]T` and other channels.
+
+### Waiting on several channels: `select`
+
+`select` blocks until one of its arms can proceed, then runs that arm only. If several are ready, one is picked at random. An `else` arm makes it non-blocking.
+
+```
+select {
+    let msg, ok = recv(inbox) {
+        if ok {
+            print(msg)
+        }
+    }
+    send(outbox, own reply) {
+        print("sent")
+    }
+    else {
+        print("nothing ready")
+    }
+}
+```
+
+In a `send` arm, the value is moved only if that arm runs; otherwise the sender still owns it. The checker treats it as maybe-moved after the `select`.
+
+### What is not included
+
+- **No mutexes, atomics or shared memory** in v0.1: share memory by communicating. A trusted module could build atomics with `asm` later.
+- **No `sync.WaitGroup`:** an error-returning goroutine already hands back its own done channel; for others, pass one in.
+- **Deadlock:** if every goroutine is blocked, the runtime panics with `all goroutines are asleep - deadlock!`, as Go does, and lists each goroutine with the channel operation and position it is blocked at.
+
+### Runtime notes
+
+The runtime schedules goroutines M:N onto OS threads, like Go, and preempts long-running ones, so a goroutine that never blocks cannot starve the others. Since goroutines share no memory, this changes no program's meaning. The global allocator must be thread-safe.
+
+A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine.
+
+## Modules
+
+A project is a directory tree with a `honk.mod` file at its root. Every directory of `.honk` files is one module, and every file starts with `module <name>`. A name that starts with an uppercase letter is exported; anything else is private to its module.
+
+```
+// honk.mod
+module myapp
+```
+
+```
+myapp/
+    honk.mod
+    main.honk            module main
+    geometry/
+        shape.honk       module geometry
+        area.honk        module geometry
+    util/text/
+        text.honk        module text      (imported as "util/text")
+```
+
+`honk run <dir> [args...]` runs the module in that directory, like `go run .`; it must be `module main`, and the arguments after the directory are the program's (`os.Args()` returns the directory, then them). `honk check <dir>` type-checks and ownership-checks without running.
+
+```
+// geometry/shape.honk
+module geometry
+
+import "std/math"
+
+enum Shape { Circle(float), Rect(float, float) }     // exported, with its variants
+
+struct Point {
+    X float,           // exported field
+    Y float,           // exported field
+    cache float,       // private field
+}
+
+func (s Shape) Area() float {                     // exported method
+    if s is Circle(r) {
+        return math.Pi * r * r
+    } else if s is Rect(w, h) {
+        return w * h
+    }
+}
+
+func round(x float) float { ... }                 // private
+```
+
+```
+// main.honk
+module main
+
+import "geometry"
+
+func main() {
+    let s = geometry.Circle(2.0)
+    if s.Area() > 10.0 {
+        print("big circle")
+    }
+}
+```
+
+**Rules**
+
+- **Root:** `honk.mod` (one line, `module <project name>`) marks the root. Honk looks for it in the run directory and its parents.
+- **One directory, one module.** All `.honk` files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.
+- **Imports** are paths relative to the root: `import "geometry"`, `import "util/text"`. A module is referred to by its last segment (`text.Banner`), or by an alias: `import t "util/text"`. Imports are per file.
+- Export by capitalization applies to functions, methods, types, struct fields and constants. Enum variants share their enum's visibility, so `is` chains work across modules: `if s is geometry.Circle(r)`.
+- Outside its module, a struct literal can set only exported fields; private ones start at zero. This is how a module guards its invariants.
+- Methods can be declared only in the module that defines the type.
+- Imports may not form a cycle.
+- The program starts at `func main()` in module `main`.
+- Built-in types and functions (`int`, `len`, `new`, ...) are lowercase and visible everywhere.
+
+## Inline assembly
+
+`asm` drops to raw machine instructions inside a function. It is the one place the compiler trusts you instead of checking, so its operands are restricted to keep everything around it checkable.
+
+```
+// cpu/cycles_amd64.honk
+module cpu
+
+func Cycles() int {
+    let mut t int
+    asm(out t: "rax", clobber "rdx") {
+        rdtsc
+        shl rdx, 32
+        or  rax, rdx
+    }
+    return t
+}
+
+func Add(a int, b int) int {
+    let mut r int
+    asm(in a: "rdi", in b: "rsi", out r: "rax") {
+        mov rax, rdi
+        add rax, rsi
+    }
+    return r
+}
+```
+
+**Syntax:** `asm(operands) { text }`. The text is not tokenized; it is passed verbatim to the assembler. It starts on the line after `{` (nothing else may follow `{` on its line) and ends at the first line holding only `}`.
+
+| Operand | Meaning |
+| --- | --- |
+| `in x: "reg"` | load local `x` into `reg` before the block |
+| `out x: "reg"` | store `reg` into local `x` after the block; `x` must be `let mut` |
+| `clobber "reg"` | the block overwrites `reg`; the compiler saves what it needs |
+
+**Rules**
+
+- Operands must be **scalar locals** (variables or parameters, not constants): any integer type, `float`, `rune`, `bool`. Owned values (`string`, `[]T`, `*T`) cannot be passed, so assembly can never free, alias or leak them.
+- The compiler checks register names against the target. x86-64 uses Intel syntax.
+
+  | Target | Registers |
+  | --- | --- |
+  | `amd64` | `rax` `rbx` `rcx` `rdx` `rsi` `rdi` `rbp` `rsp`, `r8`–`r15`, their 32-bit forms (`eax`…, `r8d`–`r15d`), `xmm0`–`xmm15` |
+  | `arm64` | `x0`–`x30`, `w0`–`w30`, `sp`, `d0`–`d31`, `s0`–`s31`, `v0`–`v31` |
+
+- Architecture-specific code goes in files suffixed with the target (`_amd64.honk`, `_arm64.honk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
+- Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
+- A tree-walking interpreter cannot run `asm`; it panics on reaching one. Assembly needs the compiled backend.
+
+### Trusted modules
+
+`asm` is allowed only in modules the project marks as trusted. Everywhere else it is a compile error, so a dependency cannot slip assembly in unnoticed.
+
+Trust is declared outside the language, in a plain-text `trusted` file at the project root, one module path per line:
+
+```
+// trusted
+std/runtime
+std/sys
+cpu
+```
+
+- Paths are relative to the root, as in imports; a module in the root directory itself is `.`. Blank lines and `//` comments are ignored. A missing file trusts nothing.
+- The standard library modules that need `asm` (runtime, syscalls) are trusted by default.
+- Trust is not inherited: importing a trusted module is always allowed, but the importer gains no right to use `asm` itself.
+- Trust is per module, not per function. Keep trusted modules small and expose safe, exported functions (like `cpu.Cycles()`) to the rest of the program.
+- The compiler can print the trusted list with every build, so it is visible in CI logs and code review.
+
+### Native functions
+
+A trusted module may also declare a plain function **without a body**, as Go does for functions written in assembly:
+
+```
+func Sqrt(x float) float
+```
+
+Its code comes from outside the language: the interpreter implements it in Go, and the compiled backend will link an implementation in assembly or LLVM IR. Methods cannot be native, and declaring one outside a trusted module, or one the implementation does not provide, is a compile error. This is how the standard library reaches the operating system.
+
+## Standard library
+
+The standard library ships with the compiler and is imported by `std/` paths: `import "std/strings"`, used as `strings.Split(s, ",")`. Its modules are trusted. It follows Go's packages and names wherever Honk can express them.
+
+| Module | Contents |
+| --- | --- |
+| `std/os` | `Args`, `Getenv`, `LookupEnv`, `Exit`; `ErrNotExist`, `ErrExist`, `ErrPermission`, `ErrClosed`; `File` (`Stdin`, `Stdout`, `Stderr`, `Open`, `Create`, `OpenAppend`; methods `Read`, `Write`, `WriteString`, `Close`, `Name`); `ReadFile`, `WriteFile`, `Remove`, `MkdirAll`, `Getwd` |
+| `std/bufio` | `Scanner` (`NewScanner`, `Scan`, `Text`, `Err`, `Split` with `ScanLines` or `ScanWords`), `Writer` (`NewWriter`, `WriteString`, `WriteRune`, `Flush`, `Buffered`) |
+| `std/strings` | `Contains`, `ContainsRune`, `ContainsAny`, `Index`, `LastIndex`, `IndexRune`, `IndexByte`, `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimFunc`, `Split`, `SplitN`, `Fields`, `Join`, `Repeat`, `Count`, `Replace`, `ReplaceAll`, `ToUpper`, `ToLower`, `EqualFold`, `Builder` |
+| `std/strconv` | `Itoa`, `Atoi`, `FormatInt`, `ParseInt`, `ParseFloat`, `FormatFloat`, `FormatBool`, `ParseBool`, `Quote`, `Unquote` |
+| `std/math` | constants (`Pi`, `E`, `MaxInt8` … `MaxUint64`, …), `Sqrt`, `Pow`, `Exp`, `Log*`, trigonometry, `Floor`, `Ceil`, `Round`, `Trunc`, `Abs`, `Mod`, `Max`, `Min`, `Inf`, `NaN`, `IsNaN`, `IsInf` |
+| `std/time` | `Nanosecond` … `Hour`, `Time` (`Now`, `Unix`; methods `Sub`, `Add`, `Before`, `After`, `Equal`, `Unix`, `UnixMilli`, `UnixNano`, `Format` with Go layouts), `Since`, `Until`, `Sleep`, `DurationString` |
+| `std/unicode` | `IsLetter`, `IsDigit`, `IsNumber`, `IsSpace`, `IsUpper`, `IsLower`, `IsPunct`, `IsControl`, `IsPrint`, `ToUpper`, `ToLower`, `ToTitle`, `MaxRune` |
+| `std/sort` | `Ints`, `Strings`, `Floats`, `IntsFunc`, `StringsFunc`, `FloatsFunc`, `IntsAreSorted`, `StringsAreSorted`, `SearchInts`, `SearchStrings` |
+| `std/path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
+| `std/errors` | `New`, `Is` |
+| `std/io` | `EOF`, `ErrUnexpectedEOF` |
+
+Where it differs from Go, the language is the reason:
+
+- **Durations** are plain `int` nanoseconds (`time.Sleep(2 * time.Second)`), since there are no named number types.
+- **No variadic functions**: `path.Join([]string{"a", "b"})`.
+- **No generics**: `sort` has one function per element type, and the `Func` variants take a `less` function.
+- **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `nil`.
+- **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
+- **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
+- **No interfaces yet**: files are a concrete `os.File` and `bufio` works on it directly. Interfaces are planned; `io.Reader` and `io.Writer` will come with them.
+- File errors read the same on every system: `open x.txt: no such file or directory`.
+
+## Grammar sketch
+
+EBNF, enough to write a recursive-descent parser. `NL` is a newline; `{ x }` is zero or more, `[ x ]` is optional.
+
+```
+program    = "module" IDENT NL { import NL } { decl } ;
+import     = "import" [ IDENT ] STRING ;
+decl       = func_decl | struct_decl | enum_decl | const_decl ;
+const_decl = "let" IDENT [ type ] "=" expr ;   // constant expression only
+
+struct_decl = "struct" IDENT "{" { IDENT type [ "," ] NL } "}" ;   // the comma is optional
+enum_decl   = "enum" IDENT "{" { IDENT [ "(" type { "," type } ")" ] [ "," ] NL } "}" ;
+
+func_decl    = "func" [ "(" param ")" ] IDENT "(" [ param { "," param } ] ")"
+             [ ret_type ] block ;
+param      = IDENT [ "mut" | "own" ] type ;
+ret_type   = type | "(" type { "," type } ")" ;
+type       = [ IDENT "." ] IDENT | "*" type | "[" "]" type | "chan" type
+           | "map" "[" type "]" type
+           | "func" "(" [ ptype { "," ptype } ] ")" [ ret_type ] ;
+ptype      = [ "mut" | "own" ] type ;
+
+block      = "{" { stmt NL } "}" ;
+stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
+           | go_stmt | select_stmt | handler
+           | "break" | "continue" | "return" [ expr { "," expr } ]
+           | expr ;
+let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" expr ] ;   // no "=" → zero value
+assign     = place "=" expr ;
+place      = IDENT { "." IDENT | "[" expr "]" } ;
+if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
+for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr ] block ;
+asm_stmt   = "asm" "(" [ operand { "," operand } ] ")" "{" ASM_TEXT "}" ;
+operand    = ( "in" | "out" ) IDENT ":" STRING | "clobber" STRING ;
+binding    = IDENT | "?" IDENT ;                // ?err: check and propagate
+handler    = "?" IDENT block ;                  // error handler for ?err below
+go_stmt    = "go" postfix ;                    // must end in a call
+select_stmt = "select" "{" { arm } [ "else" block ] "}" ;
+arm        = ( let_stmt | expr ) block ;        // a recv in a let, or a send
+
+expr       = or ;
+or         = and { "||" and } ;
+and        = cmp { "&&" cmp } ;
+cmp        = sum [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) sum ]
+           | sum "is" pattern ;
+sum        = term { ( "+" | "-" | "|" | "^" ) term } ;
+term       = unary { ( "*" | "/" | "%" | "<<" | ">>" | "&" ) unary } ;
+unary      = [ "!" | "-" | "^" ] postfix ;
+postfix    = primary { "." IDENT | "[" expr "]" | "(" [ args ] ")" } ;
+args       = arg { "," arg } ;
+arg        = [ "mut" | "own" ] expr | type ;     // a type arg only for make
+primary    = INT | FLOAT | RUNE | STRING | "true" | "false" | "nil"
+           | IDENT [ "{" { IDENT ":" expr "," } "}" ]
+           | "[" "]" type "{" [ expr { "," expr } ] "}"
+           | "go" postfix                      // chan error, for error-returning calls
+           | "(" expr ")" ;
+pattern    = IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ] ;
+```
+
+One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. Like Go, forbid struct literals directly in `if`, `for` and `select` arm headers unless parenthesized: `if p == (Point{ x: 1 }) {`. The compiler recognizes the mistake (`T{ name: ...` or `T{} {`) and asks for the parentheses.
+
+## Example program
+
+An arithmetic evaluator that exercises every feature: a recursive enum, heap pointers, methods, `is` chains, `?err` propagation, arrays and all loop shapes. It prints `15`, then fails with `error: division by zero` and exit status 1.
+
+```
+module main
+
+enum Expr {
+    Num(int),
+    Add(*Expr, *Expr),
+    Div(*Expr, *Expr),
+}
+
+func (e Expr) eval() (int, error) {
+    if e is Num(n) {
+        return n, nil
+    } else if e is Add(l, r) {
+        let a, ?err = l.eval()
+        let b, ?err = r.eval()
+        return a + b, nil
+    } else if e is Div(l, r) {
+        let a, ?err = l.eval()
+        let b, ?err = r.eval()
+        if b == 0 {
+            return 0, error("division by zero")
+        }
+        return a / b, nil
+    }
+    // exhaustive is-chain: no fall-through possible
+}
+
+func sum(xs []int) int {
+    let mut total = 0
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        total = total + xs[i]
+    }
+    return total
+}
+
+func main() error {
+    let mut xs []int
+    for let mut i = 1; i <= 5; i = i + 1 {
+        append(mut xs, i)
+    }
+    print(sum(xs))                       // 15
+
+    let e = Div(new(Num(10)), new(Add(new(Num(3)), new(Num(-3)))))
+    let v, ?err = e.eval()               // fails: main returns the error
+    print(v)
+    return nil
+}                                        // e and xs dropped here
+```
+
+Note what the checker sees: `xs` is passed as `mut` inside the loop (allowed, it is `let mut`) and as a read borrow to `sum`; `e` is a read-borrowed receiver; the early return hidden in `?err` drops `e` and `xs` before leaving `main`, and the runtime prints the error.
+
+## Proof-of-concept scope
+
+The interpreter (written in Go) implements the left column; the right column is specified but not built yet.
+
+| In the interpreter today | Later |
+| --- | --- |
+| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
+| structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
+| functions, methods, function values, constants; native functions | interfaces (then `io.Reader` / `io.Writer`) |
+| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors` | more of the standard library (networking, `fmt`-style formatting, …) |
+| `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
+| **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
+| modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | wrapping arithmetic |
+| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
+| `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
+
+**Done when** the example program above runs, and the checker rejects each of these: a use after move, two `mut` borrows of one value in a call, a missing return, and a non-exhaustive `is` chain.
+
+## Open questions
+
+- [x] **Shadowing.** Decided: allowed in nested blocks, an error in the same block (see Bindings).
+- [ ] **`own` receivers.** A method that consumes its receiver (`func (c own Conn) close()`) hides the move at `c.close()`. Require `(own c).close()`, or allow it silently?
+- [ ] **Wrapping arithmetic.** Overflow panics (decided). Hashing and checksums need wrapping arithmetic too; options are wrapping built-ins (wrap\_add, wrap\_mul) or separate operators.
+- [ ] **Shared ownership.** With no generics, there is no library `Rc`. Add a built-in `rc T`, or rely on indices into arrays?
+- [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
+- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Still open: `parse_float`, maps in `print`, and ordering or map keys for structs and enums.
+
+### Suggested build order
+
+1. Lexer and recursive-descent parser for the grammar above.
+2. Tree-walking interpreter, no checks: get the example program running.
+3. Type checker: struct/enum resolution, parameter modes, `is` exhaustiveness.
+4. Ownership checker: the three-state analysis and rule 6.
+5. Drop insertion, then a backend that emits **LLVM IR directly** (textual `.ll`, compiled and linked by `clang`), with no C step in between.

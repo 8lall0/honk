@@ -1,0 +1,40 @@
+// Package path manipulates slash-separated paths, like Go's path.
+module path
+
+import "std/strings"
+
+// Clean returns the shortest equivalent path: "a/./b/../c/" is "a/c".
+func Clean(p string) string
+
+// Base returns the last element: Base("a/b.txt") is "b.txt".
+func Base(p string) string
+
+// Dir returns all but the last element, cleaned: Dir("a/b/c") is "a/b".
+func Dir(p string) string
+
+// Ext returns the extension of the last element, dot included, or "".
+func Ext(p string) string
+
+func IsAbs(p string) bool
+
+// Join joins the non-empty elements with slashes and cleans the result;
+// it returns "" if every element is empty. Honk has no variadic
+// functions, so the elements come as a slice: Join([]string{"a", "b"}).
+func Join(elems []string) string {
+    let mut parts []string
+    for let mut i = 0; i < len(elems); i = i + 1 {
+        if len(elems[i]) > 0 {
+            append(mut parts, clone(elems[i]))
+        }
+    }
+    if len(parts) == 0 {
+        return ""
+    }
+    return Clean(strings.Join(parts, "/"))
+}
+
+// Split splits p after its last slash: Split("a/b.txt") is ("a/", "b.txt").
+func Split(p string) (string, string) {
+    let i = strings.LastIndex(p, "/")
+    return substr(p, 0, i + 1), substr(p, i + 1, len(p))
+}

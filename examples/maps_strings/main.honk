@@ -1,0 +1,89 @@
+// Maps (m.has/get/set/del/keys), strings, runes and formatting.
+module main
+
+enum Color { Red, Green, Blue }
+
+func count_words(text string) map[string]int {
+    let mut counts map[string]int
+    let mut word = ""
+    for let mut i = 0; i <= len(text); i = i + 1 {
+        if i == len(text) || text[i] == ' ' {
+            if len(word) > 0 {
+                let n, _ = counts.get(word)
+                counts.set(own word, n + 1)
+                word = ""
+            }
+        } else {
+            append(mut word, substr(text, i, i + 1))
+        }
+    }
+    return counts
+}
+
+func main() {
+    // maps
+    let mut ages map[string]int
+    ages.set("ada", 36)
+    ages.set("alan", 41)
+    ages.set("ada", 37)
+    if ages.has("ada") {
+        let a, _ = ages.get("ada")
+        print(format("ada is {}", a))
+    }
+    let missing, found = ages.get("grace")
+    print(format("grace: {} {}", missing, found))
+    let old, ok = ages.del("alan")
+    print(format("deleted alan={} ok={} len={}", old, ok, len(ages)))
+
+    let counts = count_words("the cat and the hat and the bat")
+    let ks = counts.keys()
+    for let mut i = 0; i < len(ks); i = i + 1 {
+        let n, _ = counts.get(ks[i])
+        print(format("{} x{}", ks[i], n))
+    }
+
+    // enums as keys
+    let mut votes map[Color]int
+    votes.set(Green, 2)
+    votes.set(Blue, 5)
+    let g, _ = votes.get(Green)
+    print(format("green {}", g))
+
+    // strings
+    let s = "héllo, world"
+    print(len(s))
+    print(index(s, "world"))
+    print(substr(s, 0, 6))
+    print(concat("foo", "bar"))
+    print("abc" < "abd")
+    let mut b = "x"
+    append(mut b, "yz")
+    print(b)
+
+    // runes
+    let mut out = ""
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        if r == 'l' {
+            append_rune(mut out, 'L')
+        } else {
+            append_rune(mut out, r)
+        }
+        i = i + size
+    }
+    print(out)
+    print(string('é'))
+    let raw = bytes("hé")
+    print(len(raw))
+    let back, err = string(raw)
+    print(format("{} {}", back, err == nil))
+
+    // formatting
+    print(str(42))
+    print(str_base(255, 16))
+    print(str_base(5, 2))
+    let n, perr = parse_int("0x1F")
+    print(format("{} {}", n, perr == nil))
+    print(format("{{literal}} {} + {} = {}", 2, 3, 2 + 3))
+    eprint("this goes to stderr")
+}
