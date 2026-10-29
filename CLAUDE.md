@@ -146,8 +146,23 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   (`str_value` via the type descriptor's text fn, `error_from`),
   strconv.strtod/FormatFloat (snprintf), strings.Repeat. std functions are
   compiled only when referenced; fmt is compiled from its Honk source.
-  Not yet: chans/go/select/pools and the routine/thread natives,
-  time.format_ns, os.MkdirAll, FormatFloat 'x'; nested-string quoting in
+  **Goroutines natively** (`codegen_sched.go`): one OS thread per goroutine
+  (CreateThread / pthreads, 64 MB stacks), one global lock + a condition
+  variable per goroutine, pools as slot counters (a goroutine releases its
+  slot while parked, sleeping or in a native read), deadlock = every live
+  goroutine parked. `go` builds a heap env + a per-site trampoline (read
+  args are copies, dropped after the call; `chan error` result: cap 1,
+  refs 2). Chans: ptr to `%chan` (refcount, ring buffer, recv/send queues
+  of waiters; null = zero chan, blocks forever, close panics). Copying a
+  value holding chans from a place retains them (`move` → cloneFn; chans
+  need drop though copy: `plainCopy`). Stop: in programs with `go`,
+  `stopCheck` after calls/chan ops/loop iterations unwinds like a return
+  once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
+  all but those in a native read); a thread-local `@honk_unwinding` depth
+  lets the drops run to completion. `select`: runtime picks a random ready
+  arm; send arms move a variable only if their arm runs. No watchdog
+  (`-max-run`) natively.
+  Not yet: time.format_ns, os.MkdirAll, FormatFloat 'x'; nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
 - **std in Honk instead of natives** (exact ports of Go, checked against Go
@@ -220,6 +235,18 @@ dispatch on `Info.Calls[call].Kind`.
 - A stopped goroutine does not drop values held only by a half-evaluated
   expression (e.g. a struct literal whose next field calls a function that
   gets stopped). A goroutine that panics drops nothing (the program aborts).
+- **M:N scheduler natively** (decided; build after self-hosting, the
+  thread-per-goroutine version stays until then): goroutines multiplexed on
+  their pool's worker threads. Stackful coroutines with a hand-written
+  context switch (x86-64 SysV, Win64 incl. xmm6-15 + TIB stack bounds,
+  arm64); fixed stacks reserved ~1 MB, committed lazily, guard page;
+  preemption at the existing stopCheck points (a monitor thread flags
+  goroutines running > ~10 ms; it also does -max-run); a blocking native
+  call releases the slot and a spare OS thread takes over the pool; sleep
+  parks in a timer heap; goroutines may migrate within their pool (one
+  run queue per pool under the global lock), so per-goroutine state lives
+  in the G record, read through a non-inlinable call (no cached TLS
+  addresses); the main OS thread is a worker of pool 0.
 - Routine-safe map: deferred until after self-hosting (user's call). Options
   on the table: a built-in `syncmap[K]V` (ref-counted handle like chan,
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
@@ -227,9 +254,12 @@ dispatch on `Info.Calls[call].Kind`.
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
-- Backend gaps: channels/goroutines/pools (and routine/thread natives),
-  time.format_ns, os.MkdirAll, FormatFloat 'x', variadic interface
-  methods; Windows argv/getenv are ANSI, not UTF-8. Native panics don't print
+- Backend gaps: time.format_ns, os.MkdirAll, FormatFloat 'x', variadic
+  interface methods, `go` with variadic/interface-method calls, the
+  -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
+  name for `go f()` through a func value is the expression, not the
+  function. Next toward self-hosting: os/exec, flags, big-int constants,
+  then port the compiler. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
 - Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

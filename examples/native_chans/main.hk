@@ -1,0 +1,113 @@
+// Goroutines and channels in compiled programs: stopping at the end of
+// main (with drops), select send arms, methods and function values as
+// goroutines, sleep, Yield and Count.
+module main
+
+import "fmt"
+import "routine"
+import "thread"
+import "time"
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    fmt.Println(format("drop {}", r.name))
+}
+
+// waiter holds a Res while it blocks forever: when main ends it is stopped
+// and its Res is dropped.
+func waiter(ready chan bool, never chan int) {
+    let r = Res{ name: "held by a blocked goroutine" }
+    send(ready, true)
+    let _, _ = recv(never)
+    fmt.Println("never printed", r.name)
+}
+
+// spinner loops without blocking; it is stopped too.
+func spinner(ready chan bool) {
+    send(ready, true)
+    let mut n = 0
+    for {
+        n = wrap_add(n, 1)
+    }
+}
+
+struct Counter {
+    base int
+}
+
+func (c Counter) add(n int, out chan int) {
+    send(out, c.base + n)
+}
+
+func double(n int, out chan int) {
+    send(out, n * 2)
+}
+
+func selectSends() {
+    let full = make(chan Res, 1)
+    send(full, Res{ name: "fills the buffer" })
+    let open = make(chan Res, 1)
+    let a = Res{ name: "sent by select" }
+    // only the open channel has room: a temporary sent to the full one is
+    // dropped, the variable is moved into the open one
+    select {
+        send(full, Res{ name: "not sent" }) {
+            fmt.Println("full?")
+        }
+        send(open, own a) {
+            fmt.Println("sent to open")
+        }
+    }
+    let got, _ = recv(open)
+    fmt.Println(format("received {}", got.name))
+}
+
+func closedArms() {
+    let ch = make(chan string, 2)
+    send(ch, "one")
+    close(ch)
+    let mut n = 0
+    for n < 3 {
+        select {
+            let s, ok = recv(ch) {
+                fmt.Println(format("{} {}", s, ok))
+            }
+        }
+        n = n + 1
+    }
+}
+
+func main() {
+    let out = make(chan int)
+    let c = Counter{ base: 100 }
+    go c.add(5, out)
+    let v, _ = recv(out)
+    fmt.Println(v)
+    let f = double
+    go f(21, out)
+    let w, _ = recv(out)
+    fmt.Println(w)
+
+    let pool = thread.NewPool(1)
+    pool.Go(double(4, out))
+    let x, _ = recv(out)
+    fmt.Println(x)
+
+    selectSends()
+    closedArms()
+
+    time.Sleep(time.Millisecond)
+    routine.Yield()
+
+    let ready = make(chan bool)
+    let never = make(chan int)
+    go waiter(ready, never)
+    let _, _ = recv(ready)
+    go spinner(ready)
+    let _, _ = recv(ready)
+    fmt.Println(format("goroutines: {}", routine.Count()))
+    fmt.Println("main ends")
+}

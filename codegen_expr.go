@@ -66,6 +66,9 @@ func (g *gen) expr(e Expr) (string, Type, bool) {
 		return g.arrayLit(e), &SliceT{Elem: g.info.ArrayElems[e]}, true
 	case *IsExpr:
 		return g.isExpr(e), tBool, false
+	case *GoExpr:
+		v, t := g.goStart(e, "0")
+		return v, t, true
 	case *IndexExpr:
 		if g.info.Types[e.X] == tString {
 			return g.stringByte(e), tU8, false
@@ -91,6 +94,15 @@ func (g *gen) value(e Expr) string {
 
 // move evaluates e in a consuming position.
 func (g *gen) move(e Expr) (string, Type) {
+	if t := g.info.Types[e]; t != nil && g.tp.isCopy(t) && !g.plainCopy(t) {
+		// a copy of chan handles held by a variable, field or element counts
+		// as new handles; the original keeps its own
+		if addr, pt, ok := g.place(e); ok {
+			v := g.newTmp()
+			g.emit("%s = call %s %s(ptr %s)", v, g.typeOf(pt, e.exprPos()), g.cloneFn(pt), addr)
+			return v, pt
+		}
+	}
 	if id, ok := e.(*Ident); ok {
 		if c := g.locals[g.info.Uses[id]]; c != nil {
 			v := g.newTmp()
@@ -683,7 +695,18 @@ func (g *gen) call(call *CallExpr) (string, []Type) {
 	case CallMapMethod:
 		return g.mapMethod(call, ci)
 	case CallIface:
-		return g.ifaceCall(call, ci)
+		v, types := g.ifaceCall(call, ci)
+		g.stopCheck()
+		return v, types
+	case CallPoolGo:
+		p := g.value(call.Fun.(*SelectorExpr).X)
+		id := g.newTmp()
+		g.emit("%s = extractvalue %s %s, 0", id, g.typeOf(ci.Recv.T, call.Pos), p)
+		v, t := g.goStart(g.info.PoolGos[call], id)
+		if v == "" {
+			return "", nil
+		}
+		return v, []Type{t}
 	}
 	g.errorf(call.Pos, "calling %s", exprString(call.Fun))
 	return "0", []Type{tInt}
@@ -770,6 +793,7 @@ func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
 	if borrowed != "" {
 		g.emit("call void @free(ptr %s)", borrowed)
 	}
+	g.stopCheck()
 	if v == "" {
 		return "", nil
 	}
@@ -1003,6 +1027,8 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 	}
 	one := func(v string, t Type) (string, []Type) { return v, []Type{t} }
 	switch ci.Name {
+	case "send", "recv", "close":
+		return g.chanBuiltin(call, ci)
 	case "print", "eprint":
 		fd := 1
 		if ci.Name == "eprint" {
@@ -1030,6 +1056,12 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 			m, n := g.newTmp(), g.newTmp()
 			g.emit("%s = load ptr, ptr %s", m, addr)
 			g.emit("%s = call i64 @honk_map_len(ptr %s)", n, m)
+			return one(n, tInt)
+		}
+		if _, ok := t.(*ChanT); ok {
+			c, n := g.newTmp(), g.newTmp()
+			g.emit("%s = load ptr, ptr %s", c, addr)
+			g.emit("%s = call i64 @honk_chan_len(ptr %s)", n, c)
 			return one(n, tInt)
 		}
 		lt := "%str"
@@ -1107,6 +1139,9 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 	case "make":
 		if mt, ok := g.info.TypeArgs[args[0].X.(*TypeArg)].(*MapT); ok {
 			return one("null", mt) // allocated by the first set
+		}
+		if _, ok := g.info.TypeArgs[args[0].X.(*TypeArg)].(*ChanT); ok {
+			return g.chanBuiltin(call, ci)
 		}
 		st, ok := g.info.TypeArgs[args[0].X.(*TypeArg)].(*SliceT)
 		if !ok {

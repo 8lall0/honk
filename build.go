@@ -97,7 +97,7 @@ func findClang(explicit string) string {
 // is used, so no Visual Studio environment is needed.
 func targetFlags(arch string) []string {
 	if runtime.GOOS != "windows" {
-		return nil
+		return []string{"-pthread", "-lm"}
 	}
 	cpu := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[arch]
 	return []string{"--target=" + cpu + "-w64-windows-gnu"}

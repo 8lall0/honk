@@ -817,7 +817,7 @@ let serial = thread.New()              // one thread: its goroutines take turns
 - Plain `go f()` runs on the **default pool**, with one thread per CPU; `routine.SetMaxThreads(n)` (or `thread.Default().Resize(n)`) changes it. `p.Resize(n)` resizes any pool.
 - A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
 - The `routine` module reports on goroutines: `routine.ID()` (main is 1), `Name()`, `Count()`, `Yield()`.
-- The interpreter enforces the limit on how many goroutines run at once; a compiled backend gives each pool its own OS threads.
+- Both runners enforce the limit on how many goroutines run at once. A compiled program currently runs each goroutine on its own OS thread, and a pool's slots bound how many of those threads run Honk code at once. Planned (after self-hosting): goroutines multiplexed on each pool's worker threads, with their own stacks and preemption at loop iterations and calls.
 
 ### Channels: `chan T`
 
@@ -1181,13 +1181,13 @@ The interpreter (written in Go) implements the left column; the right column is 
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
 | functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
-| thread pools (`thread`, `routine`) | real per-pool OS threads (backend) |
+| thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors` | more of the standard library (networking, `fmt`-style formatting, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops | channels, goroutines and the scheduler in the backend (the rest of the standard library compiles natively, except time formatting and `os.MkdirAll`) |
+| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively | time formatting and `os.MkdirAll` natively; the `-max-run` watchdog natively; `os/exec`, command-line flags; a self-hosted compiler |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
 | `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
 

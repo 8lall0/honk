@@ -48,7 +48,7 @@ func (g *gen) llType(t Type) string {
 			return "%iface"
 		}
 		return g.namedType(t)
-	case *Pointer, *FuncT, *MapT:
+	case *Pointer, *FuncT, *MapT, *ChanT:
 		return "ptr"
 	case *SliceT:
 		return "%slice"
@@ -196,8 +196,8 @@ func (g *gen) needsDrop(t Type) bool {
 	switch t := t.(type) {
 	case *Basic:
 		r = t == tString || t == tError
-	case *SliceT, *Pointer, *MapT:
-		r = true
+	case *SliceT, *Pointer, *MapT, *ChanT:
+		r = true // a chan handle is a copy type, but counted
 	case *Named:
 		g.dropMemo[t] = false // recursion goes through pointers, which are true
 		r = t.Methods["drop"] != nil || t.Iface != nil
@@ -213,6 +213,10 @@ func (g *gen) needsDrop(t Type) bool {
 	g.dropMemo[t] = r
 	return r
 }
+
+// plainCopy reports whether a t is copied by copying its bits: a copy type
+// holding no chan handles (copying those retains them).
+func (g *gen) plainCopy(t Type) bool { return g.tp.isCopy(t) && !g.needsDrop(t) }
 
 // hasUserDrop reports whether t or something it holds by value has a drop
 // method (a zero value of it still needs dropping).
@@ -385,6 +389,10 @@ func (g *gen) dropFn(t Type) string {
 			})
 		}
 		h.line("call void @honk_map_free(ptr %s)", m)
+	case *ChanT:
+		c := h.t()
+		h.line("%s = load ptr, ptr %%p", c)
+		h.line("call void @honk_chan_release(ptr %s)", c)
 	case *Named:
 		if t.Iface != nil {
 			// an owned interface: drop the boxed value with its type's drop
@@ -603,14 +611,14 @@ func (g *gen) cloneFn(t Type) string {
 		m, c := h.t(), h.t()
 		h.line("%s = load ptr, ptr %%p", m)
 		h.line("%s = call ptr @honk_map_copy(ptr %s, i64 %s, i1 %s)", c, m, es, isStr)
-		if t.Key == tString || !g.tp.isCopy(t.Val) {
+		if t.Key == tString || !g.plainCopy(t.Val) {
 			g.eachEntry(h, t, c, func(e string) {
 				if t.Key == tString {
 					k := h.t()
 					h.line("%s = call %%str @honk_str_clone_at(ptr %s)", k, e)
 					h.line("store %%str %s, ptr %s", k, e)
 				}
-				if !g.tp.isCopy(t.Val) {
+				if !g.plainCopy(t.Val) {
 					vt := g.llType(t.Val)
 					vp, v := h.t(), h.t()
 					h.line("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e)
@@ -619,6 +627,11 @@ func (g *gen) cloneFn(t Type) string {
 				}
 			})
 		}
+		h.line("ret ptr %s", c)
+	case *ChanT:
+		c := h.t()
+		h.line("%s = load ptr, ptr %%p", c)
+		h.line("call void @honk_chan_retain(ptr %s)", c)
 		h.line("ret ptr %s", c)
 	case *Named:
 		if fd := t.Methods["clone"]; fd != nil {

@@ -49,6 +49,9 @@ type gen struct {
 	utabs           map[string]int  // unicode tables emitted → their length
 	methodIDs       map[string]int  // interface method keys → ids (see codegen_iface.go)
 	ifaceMethodKeys map[string]bool // the keys of every interface's methods
+	usesGo          bool            // the program starts goroutines: emit stop checks
+	schedUsed       bool            // the scheduler is needed (goroutines, channels, routine, thread)
+	goSites         int             // go statements compiled (their trampolines)
 
 	// the function being emitted
 	fd      *FuncDecl
@@ -87,7 +90,8 @@ func Generate(prog *Program, goos string) (string, []string) {
 		tp:   &typeProps{copyMemo: map[*Named]int{}, cloneMemo: map[*Named]int{}},
 		strs: map[string]string{}, types: map[*Named]string{}, helpers: map[string]bool{}, dropMemo: map[Type]bool{},
 		intrinsics: map[string]bool{}, modOf: map[*FuncDecl]*Module{}, stdUsed: map[*FuncDecl]bool{},
-		methodIDs: map[string]int{}, sentinels: map[*ErrVal]int{}, utabs: map[string]int{}}
+		methodIDs: map[string]int{}, sentinels: map[*ErrVal]int{}, utabs: map[string]int{},
+		usesGo: usesGoroutines(prog.Info)}
 	for _, m := range prog.Modules {
 		for _, f := range m.Files {
 			for _, fd := range f.Funcs {
@@ -132,11 +136,16 @@ func Generate(prog *Program, goos string) (string, []string) {
 		// read and write bytes as they are, like the interpreter (no "\r\n" translation)
 		setup += "  call i32 @_setmode(i32 0, i32 32768)\n  call i32 @_setmode(i32 1, i32 32768)\n  call i32 @_setmode(i32 2, i32 32768)\n"
 	}
+	end := ""
+	if g.usesGo || g.schedUsed {
+		setup += "  call void @honk_sched_init()\n"
+		end = "  call void @honk_shutdown()\n" // stop the other goroutines
+	}
 	if len(prog.Info.Sigs[mainFn].Results) == 0 {
-		fmt.Fprintf(&out, "define i32 @main(i32 %%argc, ptr %%argv) {\n%s  call void %s()\n  ret i32 0\n}\n", setup, g.fnName(mainFn))
+		fmt.Fprintf(&out, "define i32 @main(i32 %%argc, ptr %%argv) {\n%s  call void %s()\n%s  ret i32 0\n}\n", setup, g.fnName(mainFn), end)
 	} else {
 		// func main() error: print "error: msg" and exit 1 if it fails
-		fmt.Fprintf(&out, "define i32 @main(i32 %%argc, ptr %%argv) {\n%s  %%e = call %%err %s()\n  call void @honk_exit_error(%%err %%e)\n  ret i32 0\n}\n", setup, g.fnName(mainFn))
+		fmt.Fprintf(&out, "define i32 @main(i32 %%argc, ptr %%argv) {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  ret i32 0\n}\n", setup, g.fnName(mainFn), end)
 	}
 	return out.String(), nil
 }
@@ -457,7 +466,13 @@ func (g *gen) stmt0(s Stmt) {
 		g.terminate("br label %%%s", l.cont)
 	case *ReturnStmt:
 		g.returnStmt(s)
+	case *SelectStmt:
+		g.selectStmt(s)
 	case *ExprStmt:
+		if ge, ok := s.Expr.(*GoExpr); ok {
+			g.goStart(ge, "0")
+			return
+		}
 		call, ok := s.Expr.(*CallExpr)
 		if !ok {
 			g.errorf(s.Pos, "this statement")
@@ -675,6 +690,7 @@ func (g *gen) forStmt(s *ForStmt) {
 	if s.Post != nil {
 		g.stmt(s.Post)
 	}
+	g.stopCheck()
 	g.terminate("br label %%%s", head)
 	g.startBlock(end)
 	top := g.scopes[len(g.scopes)-1]

@@ -62,7 +62,9 @@ func init() {
 	}
 	nativeBodies["std/os.read_fd"] = func(g *gen) string {
 		return fmt.Sprintf(`
+  call void @honk_enter_native()
   %%r = call { i64, %%err } @honk_os_read(i64 %%p0, ptr %%p1, i64 %d)
+  call void @honk_leave_native()
   ret { i64, %%err } %%r`, g.sentinelBits("std/io", "EOF"))
 	}
 	nativeBodies["std/os.write_fd"] = ir(`

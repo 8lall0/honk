@@ -93,11 +93,15 @@ func selects() {
     let stop = make(chan bool, 1)
     go pinger(pings, 3)
     let mut count = 0
+    let mut stopping = false
     for {
         select {
             let msg, ok = recv(pings) {
                 if !ok {
-                    send(stop, true)
+                    if !stopping {         // a closed pings stays ready: stop only once
+                        send(stop, true)
+                        stopping = true
+                    }
                 } else {
                     count = count + 1
                 }
