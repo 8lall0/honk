@@ -368,7 +368,7 @@ func (o *owner) call(call *CallExpr, st *ostate) {
 	var borrows []brec
 	name := exprString(call.Fun)
 	switch ci.Kind {
-	case CallMethod, CallMapMethod:
+	case CallMethod, CallMapMethod, CallIface:
 		sel := call.Fun.(*SelectorExpr)
 		o.arg(sel.X, ci.Recv.Mode, &borrows, st, name)
 	case CallValue:

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"math/big"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -40,6 +42,10 @@ var (
 	tUntypedNil  = &Basic{Name: "nil", Untyped: true}
 )
 
+// tAny is the predeclared empty interface: every value implements it.
+var tAny = &Named{Name: "any", Iface: &InterfaceDecl{Name: "any"}, IMSigs: map[string]*FuncT{},
+	Methods: map[string]*FuncDecl{}, MSigs: map[string]*FuncT{}}
+
 var intTypes = map[IntKind]*Basic{KInt: tInt, KI8: tI8, KI16: tI16, KI32: tI32, KU8: tU8, KU16: tU16, KU32: tU32, KU64: tU64}
 
 var basicByName = map[string]*Basic{
@@ -59,6 +65,80 @@ type Named struct {
 	VFields [][]Type // enum variant field types
 	Methods map[string]*FuncDecl
 	MSigs   map[string]*FuncT // method signatures, receiver first
+
+	// interfaces: the declaration and the method set (embedded ones
+	// included), each signature with the receiver first
+	Iface  *InterfaceDecl
+	IMSigs map[string]*FuncT
+}
+
+func isIface(t Type) bool {
+	n, ok := t.(*Named)
+	return ok && n.Iface != nil
+}
+
+// implements returns "" if a value of type t can be used as interface
+// iface, or why not. Satisfaction is implicit, as in Go: t needs every
+// method, with the same parameters and results, and a receiver mode that
+// can serve the interface's (a read method serves a mut one).
+func implements(t Type, iface *Named) string {
+	if identical(t, iface) {
+		return ""
+	}
+	names := make([]string, 0, len(iface.IMSigs))
+	for name := range iface.IMSigs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		want := iface.IMSigs[name]
+		var have *FuncT
+		if n, ok := t.(*Named); ok {
+			if n.Iface != nil {
+				have = n.IMSigs[name]
+			} else {
+				have = n.MSigs[name]
+			}
+		}
+		if have == nil {
+			return fmt.Sprintf("%s has no method %s", t, name)
+		}
+		if !sameMethod(have, want) {
+			return fmt.Sprintf("%s.%s is %s, but %s needs %s", t, name, methodString(have), iface, methodString(want))
+		}
+	}
+	return ""
+}
+
+func sameMethod(have, want *FuncT) bool {
+	hr, wr := have.Params[0].Mode, want.Params[0].Mode
+	if hr != wr && !(hr == ModeRead && wr == ModeMut) {
+		return false
+	}
+	if len(have.Params) != len(want.Params) || len(have.Results) != len(want.Results) || have.Variadic != want.Variadic {
+		return false
+	}
+	for i := 1; i < len(have.Params); i++ {
+		if have.Params[i].Mode != want.Params[i].Mode || !identical(have.Params[i].T, want.Params[i].T) {
+			return false
+		}
+	}
+	for i := range have.Results {
+		if !identical(have.Results[i], want.Results[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (int, error)".
+func methodString(f *FuncT) string {
+	rest := &FuncT{Params: f.Params[1:], Results: f.Results}
+	s := strings.TrimPrefix(rest.String(), "func")
+	if m := f.Params[0].Mode; m != ModeRead {
+		return m.String() + " " + s
+	}
+	return s
 }
 
 func (n *Named) String() string {
@@ -79,8 +159,9 @@ type PType struct {
 }
 
 type FuncT struct {
-	Params  []PType
-	Results []Type
+	Params   []PType
+	Results  []Type
+	Variadic bool // the last parameter is ...T; its PType.T is []T
 }
 
 // Tuple is the result of a call with zero or several results.
@@ -94,8 +175,11 @@ func (m *MapT) String() string    { return "map[" + m.Key.String() + "]" + m.Val
 func (c *ChanT) String() string   { return "chan " + c.Elem.String() }
 func (f *FuncT) String() string {
 	var ps []string
-	for _, p := range f.Params {
+	for i, p := range f.Params {
 		s := p.T.String()
+		if st, ok := p.T.(*SliceT); ok && f.Variadic && i == len(f.Params)-1 {
+			s = "..." + st.Elem.String()
+		}
 		if p.Mode != ModeRead {
 			s = p.Mode.String() + " " + s
 		}
@@ -147,7 +231,7 @@ func identical(a, b Type) bool {
 		return ok && identical(x.Elem, y.Elem)
 	case *FuncT:
 		y, ok := b.(*FuncT)
-		if !ok || len(x.Params) != len(y.Params) || len(x.Results) != len(y.Results) {
+		if !ok || len(x.Params) != len(y.Params) || len(x.Results) != len(y.Results) || x.Variadic != y.Variadic {
 			return false
 		}
 		for i := range x.Params {
@@ -188,6 +272,12 @@ func isNumeric(t Type) bool {
 func assignable(from, to Type) bool {
 	if identical(from, to) {
 		return true
+	}
+	if n, ok := to.(*Named); ok && n.Iface != nil && from != tUntypedNil && from != tInvalid {
+		if isUntyped(from) {
+			from = defaultType(from)
+		}
+		return implements(from, n) == ""
 	}
 	switch from {
 	case tUntypedInt:
@@ -276,6 +366,8 @@ const (
 	CallVariant                    // Circle(...)
 	CallBuiltin                    // len(...), print(...), conversions
 	CallMapMethod                  // m.get(k) ...
+	CallPoolGo                     // p.Go(f(args)) on a thread.Pool
+	CallIface                      // x.M(...) where x is an interface value
 )
 
 type CallInfo struct {
@@ -286,6 +378,13 @@ type CallInfo struct {
 	Params  []PType
 	Results []Type
 	Recv    *PType // receiver mode for CallMethod / CallMapMethod
+
+	// variadic calls: Params has one entry per argument; the arguments from
+	// VarStart on are collected into a VarSlice (unless Spread: xs...)
+	Variadic bool
+	VarStart int
+	VarMode  Mode
+	Spread   bool
 }
 
 type Info struct {
@@ -308,6 +407,10 @@ type Info struct {
 	CheckHandlers map[*Binding]*HandlerStmt
 	// Forwards marks `return f()` statements that return all of f's results
 	Forwards map[*ReturnStmt]bool
+	// PoolGos maps each p.Go(f(args)) call to the go it stands for
+	PoolGos map[*CallExpr]*GoExpr
+	// IsTypes maps type tests on interface values (w is os.File(f)) to the type
+	IsTypes map[*IsExpr]Type
 	// ConstVals holds folded values of untyped constant expressions
 	ConstVals map[Expr]*big.Int
 }
@@ -319,7 +422,7 @@ func newInfo() *Info {
 		Calls: map[*CallExpr]*CallInfo{}, StructLits: map[*StructLit]*Named{}, IsVariants: map[*IsExpr]*variantRef{},
 		LetTypes: map[*LetStmt]Type{}, TypeArgs: map[*TypeArg]Type{}, Sigs: map[*FuncDecl]*FuncT{},
 		ConstTypes: map[*ConstDecl]Type{}, NamedOf: map[any]*Named{}, ArrayElems: map[*ArrayLit]Type{},
-		CheckHandlers: map[*Binding]*HandlerStmt{}, ConstVals: map[Expr]*big.Int{}, Forwards: map[*ReturnStmt]bool{},
+		CheckHandlers: map[*Binding]*HandlerStmt{}, ConstVals: map[Expr]*big.Int{}, Forwards: map[*ReturnStmt]bool{}, PoolGos: map[*CallExpr]*GoExpr{}, IsTypes: map[*IsExpr]Type{},
 	}
 }
 
@@ -337,6 +440,9 @@ func (tp *typeProps) isCopy(t Type) bool {
 	case *FuncT, *ChanT:
 		return true
 	case *Named:
+		if t.Iface != nil {
+			return false // it may hold anything, so it moves
+		}
 		switch tp.copyMemo[t] {
 		case 1:
 			return true
@@ -374,6 +480,9 @@ func (tp *typeProps) clonable(t Type) string {
 		}
 		return tp.clonable(t.Val)
 	case *Named:
+		if t.Iface != nil {
+			return "cannot clone an interface value (its concrete type is not known)"
+		}
 		if t.Methods["clone"] != nil {
 			return ""
 		}
@@ -406,7 +515,7 @@ func (tp *typeProps) clonable(t Type) string {
 // of a struct or enum, recursively) that ok rejects, or nil.
 func badPart(t Type, ok func(Type) bool, seen map[*Named]bool) Type {
 	n, isNamed := t.(*Named)
-	if !isNamed {
+	if !isNamed || n.Iface != nil {
 		if ok(t) {
 			return nil
 		}

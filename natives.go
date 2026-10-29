@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,50 @@ func init() {
 	add("std/math.IsNaN", func(in *Interp, a []*Value, pos Pos) []Value { return one(math.IsNaN(argFloat(a, 0))) })
 	add("std/math.IsInf", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(math.IsInf(argFloat(a, 0), int(argInt(a, 1))))
+	})
+
+	// thread pools and goroutines
+	add("std/thread.new_pool", func(in *Interp, a []*Value, pos Pos) []Value {
+		n := in.threadCount(argInt(a, 0), pos)
+		rt := in.rt
+		rt.poolsMu.Lock()
+		defer rt.poolsMu.Unlock()
+		rt.pools = append(rt.pools, newThreadPool(n))
+		return one(intv(len(rt.pools) - 1))
+	})
+	add("std/thread.pool_size", func(in *Interp, a []*Value, pos Pos) []Value {
+		return one(intv(in.rt.pool(argInt(a, 0)).size()))
+	})
+	add("std/thread.pool_resize", func(in *Interp, a []*Value, pos Pos) []Value {
+		in.rt.pool(argInt(a, 0)).resize(in.threadCount(argInt(a, 1), pos))
+		return nil
+	})
+	add("std/routine.ID", func(in *Interp, a []*Value, pos Pos) []Value { return one(intv(in.g.id)) })
+	add("std/routine.Name", func(in *Interp, a []*Value, pos Pos) []Value { return one(in.g.name) })
+	add("std/routine.Count", func(in *Interp, a []*Value, pos Pos) []Value {
+		s := in.rt.sched
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return one(intv(len(s.gs)))
+	})
+	add("std/routine.Yield", func(in *Interp, a []*Value, pos Pos) []Value {
+		runtime.Gosched() // the call itself gave the thread back to the pool
+		return nil
+	})
+	add("std/routine.NumCPU", func(in *Interp, a []*Value, pos Pos) []Value { return one(intv(runtime.NumCPU())) })
+
+	// fmt
+	add("std/fmt.str_value", func(in *Interp, a []*Value, pos Pos) []Value { return one(formatOne(*a[0])) })
+	add("std/fmt.error_from", func(in *Interp, a []*Value, pos Pos) []Value {
+		// Errorf keeps the sentinels of the errors it formats, so errors.Is
+		// still finds them
+		var kinds []*ErrVal
+		for _, v := range (*a[1]).(*SliceVal).Elems {
+			if ev, ok := v.(*ErrVal); ok && !ev.IsNil {
+				kinds = append(kinds, ev.Kinds...)
+			}
+		}
+		return one(&ErrVal{Msg: argStr(a, 0), Kinds: kinds})
 	})
 
 	// errors
@@ -290,6 +335,14 @@ func (in *Interp) sentinel(path, name string) *ErrVal {
 	}
 	ev, _ := (*in.constRef(k)).(*ErrVal)
 	return ev
+}
+
+// threadCount checks a pool size: at least 1, at most 4096.
+func (in *Interp) threadCount(n int64, pos Pos) int {
+	if n < 1 || n > 4096 {
+		in.fail(pos, "thread: a pool needs between 1 and 4096 threads, not %d", n)
+	}
+	return int(n)
 }
 
 // sleep blocks for d, or until the program ends.

@@ -401,6 +401,46 @@ func writeValue(sb *strings.Builder, v Value, nested bool) {
 			}
 			sb.WriteByte(')')
 		}
+	// the rest only reaches here through fmt (any), not the built-ins
+	case *ErrVal:
+		if x.IsNil {
+			sb.WriteString("<nil>")
+		} else {
+			sb.WriteString(x.Msg)
+		}
+	case *SliceVal:
+		sb.WriteByte('[')
+		for i, e := range x.Elems {
+			if i > 0 {
+				sb.WriteByte(' ')
+			}
+			writeValue(sb, e, true)
+		}
+		sb.WriteByte(']')
+	case *MapVal:
+		sb.WriteString("map[")
+		for i, e := range x.ents {
+			if i > 0 {
+				sb.WriteByte(' ')
+			}
+			writeValue(sb, e.K, true)
+			sb.WriteByte(':')
+			writeValue(sb, e.V, true)
+		}
+		sb.WriteByte(']')
+	case *BoxVal:
+		sb.WriteByte('&')
+		if x.V == nil {
+			sb.WriteString(x.T.String() + "{}")
+		} else {
+			writeValue(sb, x.V, true)
+		}
+	case *ChanVal:
+		sb.WriteString("chan")
+	case *FuncVal:
+		sb.WriteString("func")
+	case *NilIface:
+		sb.WriteString("<nil>")
 	default:
 		sb.WriteString("?")
 	}

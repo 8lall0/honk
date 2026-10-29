@@ -34,8 +34,9 @@ type FuncType struct {
 
 // ParamType is a parameter mode plus type, as in func(mut []int, own string).
 type ParamType struct {
-	Mode Mode
-	Type TypeExpr
+	Mode     Mode
+	Type     TypeExpr
+	Variadic bool
 }
 
 func (t *NamedType) typePos() Pos { return t.Pos }
@@ -73,10 +74,11 @@ type ImportDecl struct {
 }
 
 type Param struct {
-	Pos  Pos
-	Name string
-	Mode Mode
-	Type TypeExpr
+	Pos      Pos
+	Name     string
+	Mode     Mode
+	Type     TypeExpr // the element type when Variadic
+	Variadic bool     // name ...T: the rest of the arguments, as a []T
 }
 
 type FuncDecl struct {
@@ -112,6 +114,24 @@ type EnumDecl struct {
 	Variants []Variant
 }
 
+// InterfaceDecl is interface Name { [mode] Method(params) results ... }.
+// A line holding only an interface name embeds that interface's methods.
+type InterfaceDecl struct {
+	Pos     Pos
+	Name    string
+	Methods []IfaceMethod
+	Embeds  []*NamedType
+}
+
+// IfaceMethod is one method of an interface; Recv is the receiver mode.
+type IfaceMethod struct {
+	Pos     Pos
+	Name    string
+	Recv    Mode
+	Params  []Param
+	Results []TypeExpr
+}
+
 type ConstDecl struct {
 	Pos   Pos
 	Name  string
@@ -121,14 +141,15 @@ type ConstDecl struct {
 
 // File is one parsed .honk source file.
 type File struct {
-	Path      string
-	Module    string
-	ModulePos Pos
-	Imports   []*ImportDecl
-	Funcs     []*FuncDecl
-	Structs   []*StructDecl
-	Enums     []*EnumDecl
-	Consts    []*ConstDecl
+	Path       string
+	Module     string
+	ModulePos  Pos
+	Imports    []*ImportDecl
+	Funcs      []*FuncDecl
+	Structs    []*StructDecl
+	Enums      []*EnumDecl
+	Interfaces []*InterfaceDecl
+	Consts     []*ConstDecl
 }
 
 // ---------- Statements ----------
@@ -291,8 +312,9 @@ type UnaryExpr struct {
 
 // Arg is a call argument with its call-site mode marker.
 type Arg struct {
-	Mode Mode
-	X    Expr
+	Mode   Mode
+	X      Expr
+	Spread bool // xs...: a slice passed as the variadic arguments
 }
 
 type CallExpr struct {

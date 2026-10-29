@@ -1,0 +1,139 @@
+// Interfaces: implicit satisfaction, borrowed and owned interface values,
+// receiver modes, embedding, type tests with is, and the zero interface.
+module main
+
+interface Shape {
+    Area() int
+    Name() string
+}
+
+interface Counter {
+    mut Add(n int)
+    Total() int
+}
+
+// embedding: a Tally is a Counter and a Shape
+interface Tally {
+    Counter
+    Shape
+}
+
+interface Any {
+}
+
+struct Rect {
+    w int
+    h int
+}
+
+func (r Rect) Area() int {
+    return r.w * r.h
+}
+
+func (r Rect) Name() string {
+    return "rect"
+}
+
+enum Blob {
+    Small,
+    Big(int),
+}
+
+func (b Blob) Area() int {
+    if b is Big(n) {
+        return n
+    } else {
+        return 1
+    }
+}
+
+func (b Blob) Name() string {
+    return "blob"
+}
+
+struct Res {
+    label string
+    n     int
+}
+
+func (r mut Res) drop() {
+    print(format("drop {}", r.label))
+}
+
+func (r mut Res) Add(n int) {
+    r.n = r.n + n
+}
+
+func (r Res) Total() int {
+    return r.n
+}
+
+func (r Res) Area() int {
+    return r.n * r.n
+}
+
+func (r Res) Name() string {
+    return clone(r.label)
+}
+
+// borrowed interfaces: no allocation, the caller keeps its value
+func describe(s Shape) string {
+    return format("{} of area {}", s.Name(), s.Area())
+}
+
+func addTwice(c mut Counter, n int) {
+    c.Add(n)
+    c.Add(n)
+}
+
+func kind(a Any) string {
+    if a is int(n) {
+        return format("int {}", n)
+    } else if a is string(s) {
+        return format("string {}", s)
+    } else if a is Rect(r) {
+        return format("rect {}x{}", r.w, r.h)
+    } else if a is Shape {
+        return "some other shape"
+    }
+    return "something else"
+}
+
+func main() {
+    let r = Rect{ w: 3, h: 4 }
+    print(describe(r))
+    print(describe(Big(10)))
+
+    let mut res = Res{ label: "res", n: 1 }
+    addTwice(mut res, 5)          // borrows res as a Counter
+    print(res.Total())
+
+    // owned interfaces: a slice of mixed shapes
+    let mut shapes []Shape
+    append(mut shapes, Rect{ w: 2, h: 5 })
+    append(mut shapes, Small)
+    append(mut shapes, Res{ label: "owned", n: 3 })
+    let mut total = 0
+    for let mut i = 0; i < len(shapes); i = i + 1 {
+        total = total + shapes[i].Area()
+    }
+    print(format("total area {}", total))
+
+    let mut t Tally = Res{ label: "tally", n: 0 }
+    t.Add(7)
+    print(format("{} {} {}", t.Name(), t.Total(), t.Area()))
+
+    print(kind(42))
+    print(kind("hi"))
+    print(kind(Rect{ w: 1, h: 2 }))
+    print(kind(Big(3)))
+    print(kind(true))
+
+    if shapes[0] is Rect(first) {
+        print(format("first is a rect of width {}", first.w))
+    }
+
+    let z Shape
+    print(z is Rect)
+    print("done")
+}   // drops: t's Res, the owned Res in shapes, then res

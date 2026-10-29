@@ -1,0 +1,82 @@
+// io, fmt and bytes: interfaces tie the standard library together.
+module main
+
+import "bufio"
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "strings"
+
+struct Point {
+    x int
+    y int
+}
+
+func (p Point) String() string {
+    return fmt.Sprintf("({}, {})", p.x, p.y)
+}
+
+// an io.Writer of our own: counts what goes through it
+struct Counting {
+    bytes int
+    writes int
+}
+
+func (c mut Counting) Write(data []u8) (int, error) {
+    c.bytes = c.bytes + len(data)
+    c.writes = c.writes + 1
+    return len(data), nil
+}
+
+func upper(r mut io.Reader, w mut io.Writer) error {
+    let data, ?err = io.ReadAll(mut r)
+    let text, ?err = string(data)
+    let _, ?err = io.WriteString(mut w, strings.ToUpper(text))
+    return nil
+}
+
+func main() error {
+    // fmt: Stringer, Sprint spacing, Printf templates, values of any type
+    let p = Point{ x: 1, y: 2 }
+    fmt.Println("point", p, 3, true)
+    fmt.Println(fmt.Sprint(1, 2, "a", "b", 3))
+    fmt.Printf("{} + {} = {}\n", 1, 2, 3)
+    fmt.Println([]int{1, 2, 3}, []string{"x", "y"})
+    fmt.Println(fmt.Sprintf("{} {}", "only one"))
+    fmt.Println(fmt.Sprintf("{}", 1, 2))
+
+    // scanning lines from any io.Reader
+    let mut sc = bufio.NewScanner(strings.NewReader("alpha\nbeta gamma\ndelta"))
+    sc.Split(bufio.ScanWords)
+    let mut words []string
+    for sc.Scan() {
+        append(mut words, sc.Text())
+    }
+    fmt.Println(len(words), "words:", strings.Join(words, ","))
+
+    // bytes.Buffer is a Reader and a Writer
+    let mut in = bytes.NewBufferString("make me loud\n")
+    let mut out bytes.Buffer
+    let ?err = upper(mut in, mut out)
+    fmt.Print(out.String())
+
+    // io.Copy into our own Writer
+    let mut src = strings.NewReader(strings.Repeat("honk ", 1000))
+    let mut counter Counting
+    let n, ?err = io.Copy(mut counter, mut src)
+    fmt.Println("copied", n, "bytes in", counter.writes, "write(s)")
+
+    // a bufio.Writer over stdout
+    let mut w = bufio.NewWriter(os.Stdout())
+    let _, ?err = fmt.Fprintf(mut w, "buffered {}\n", "output")
+    let ?err = w.Flush()
+
+    // Errorf keeps sentinels
+    let _, e = os.Open("missing.txt")
+    let wrapped = fmt.Errorf("loading config: {}", e)
+    fmt.Println(wrapped)
+    fmt.Println(errors.Is(wrapped, os.ErrNotExist))
+    return nil
+}

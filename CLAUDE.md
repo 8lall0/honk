@@ -16,6 +16,8 @@ go build -o honk .
 ./honk run -max-run 2s dir     # warn about goroutines running >2s without blocking (default 10s, 0 = off)
 ./honk check examples/modules  # type-check + ownership-check only
 ./honk check -arch arm64 examples/asm   # target for _arm64.honk files and asm registers (default: host)
+./honk build -o native.exe examples/native   # compile to a native executable via LLVM IR + clang
+./honk build -emit-llvm examples/native       # write the .ll instead
 go test ./...                  # all examples and rejection cases
 go test -run TestExamples -update ./...   # rewrite examples/*/expected.out after an intended output change
 ```
@@ -27,8 +29,8 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
 - **Syntax** is Go-like: `func`, results after params with no `->`
   (`func f(a int, b int) (int, error)`), declarations are `name type` with no
   colon (params, fields, `let n int = 0`); only struct literals use `x: 1`.
-- **18 keywords**: module import func struct enum let mut if else for break
-  continue return is own go select asm. `in/out/clobber` are contextual (asm).
+- **19 keywords**: module import func struct enum interface let mut if else for
+  break continue return is own go select asm. `in/out/clobber` are contextual.
 - `let` / `let mut`; top-level `let` is a compile-time constant (copy type,
   string, or a sentinel `error("literal")`). No global mutable state.
   `let mut f, ?err = g()`: mut applies to the named variables only.
@@ -106,22 +108,53 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   `_amd64.honk` / `_arm64.honk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
 - Struct literals in `if`/`for`/`select` headers need parentheses.
-- **Backend** (not built): emit LLVM IR directly (textual `.ll` → clang), no
-  C transpile step.
+- **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
+  clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
+  `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed. Files:
+  `codegen.go` (functions, statements, scopes, drops), `codegen_expr.go`
+  (expressions, calls, built-ins), `codegen_types.go` (layouts, drop/clone
+  helpers), `codegen_rt.go` (runtime in IR over libc calloc/realloc/free/
+  memcmp/write/exit). Supported: integers (overflow panics), bool, rune,
+  float arithmetic, strings (owned; cap 0 = static literal), errors (null
+  ptr = nil) with ?err and handlers, structs, enums with is, []T, *T (null =
+  zero, allocated on first use), methods, function values, constants, the
+  core built-ins. Not yet: maps, chans/go/select, interfaces, variadics,
+  float formatting, the std library (natives), moving fields out of
+  temporaries. Every type's zero value is all-zero bits. Owning variables
+  get drop flags (cleared on move); scopes drop at end/return/break/continue;
+  temporaries at statement end. `TestNativeBuild` diffs every supported
+  example against `honk run` (skips without a usable clang).
 - **Native functions**: a function declared without a body (`func Sqrt(x
   float) float`) is implemented natively — by `natives.go` in the
   interpreter, by the backend later. Only in trusted modules, only plain
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, embedded in the binary with go:embed; edit
   then rebuild): Go-like `os bufio strings strconv math time unicode sort
-  path errors io`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
+  path errors io fmt bytes thread routine`; io/bufio/fmt are built on
+  `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
   (`Interp.errVal`). Deviations forced by the language: durations are `int`
-  ns, `path.Join([]string)`, per-type `sort`, `strings.Builder` methods
-  return nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
-- **Interfaces** are wanted later (then `io.Reader`/`io.Writer`); keep std
-  APIs shaped so concrete types can satisfy them.
+  ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
+  `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
+- **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
+  Method receiver modes must match (a read method serves a mut one).
+  Borrowed (interface params: no allocation; never assigned whole) and owned
+  (vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`,
+  `v is int(n)`, `v is Stringer(s)`. Zero value holds nothing (NilIface;
+  method call panics). `any` = empty interface. Not copy, not clonable, no ==.
+  In the interpreter an interface value IS the concrete value (dynType).
+- **Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
+  never mut. Callee sees `[]T`; `xs...` spreads a slice (only argument for
+  the variadic part). CallInfo.Params is expanded per argument.
+- **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread)/`Default()`;
+  `p.Go(f(args))` = `go` on that pool (CallPoolGo, PoolGos); `go f()` = default
+  pool (NumCPU threads, `routine.SetMaxThreads`). A goroutine holds a pool slot
+  while running and releases it while waiting (park, native call). Pools are
+  detached handles. `routine`: ID, Name, Count, Yield, NumCPU.
+- **std imports have no prefix**: `import "strings"`; `std/x` is an error; a
+  project dir named like a std module makes the import ambiguous (error).
+  Internally std modules keep the path `std/<name>` (natives, trust).
 
 ## Code map
 
@@ -133,6 +166,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
 | `typecheck.go`, `typecheck_builtins.go` | type checker |
 | `asm.go` | asm checks: trusted modules, operands, register tables |
 | `natives.go` | native functions of the standard library, file table |
+| `codegen.go`, `build.go` | LLVM IR backend and `honk build` (clang driver) |
 | `std/<pkg>/` | the standard library, in Honk (embedded at build time) |
 | `own.go` | static ownership checker (runs only if typing succeeded) |
 | `interp.go`, `types.go`, `builtins.go` | interpreter driven by `Info` |
@@ -149,9 +183,11 @@ dispatch on `Info.Calls[call].Kind`.
 - A stopped goroutine does not drop values held only by a half-evaluated
   expression (e.g. a struct literal whose next field calls a function that
   gets stopped). A goroutine that panics drops nothing (the program aborts).
-- Open spec questions: shadowing, `own` receivers hiding the move at call
+- Open spec questions: `own` receivers hiding the move at call
   sites, wrapping/checked arithmetic, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
-- Not built: running asm, FFI, interfaces, slices/views, `[N]T`, a
-  compiler backend.
+- Backend gaps: maps, channels/goroutines/pools, interfaces, variadics,
+  float formatting, the std library (needs FFI). Native panics don't print
+  operand values or a stack yet; no recursion-depth limit natively.
+- Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

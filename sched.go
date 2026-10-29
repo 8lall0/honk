@@ -32,11 +32,104 @@ type G struct {
 	warned   atomic.Bool // a long-run warning was printed for this stretch
 	inNative atomic.Bool // inside a native call (it may block in I/O)
 	exited   atomic.Bool // its Go goroutine has returned
+	pool     *threadPool // the pool whose threads run it
+	slot     bool        // holds one of pool's threads (used only by g)
 
 	// guarded by Sched.mu
 	blockedOn string
 	blockedAt Pos
 	abandoned bool // stopped while waiting: its waiters are dead
+}
+
+// threadPool is a thread.Pool: a number of threads that run goroutines.
+// A goroutine holds one of its pool's threads while it runs and gives it
+// back while it waits (channel, native call, sleep), so a pool of n threads
+// never runs more than n goroutines at once. (The interpreter bounds the
+// parallelism; a compiled backend gives each pool its own OS threads.)
+type threadPool struct {
+	mu      sync.Mutex
+	limit   int
+	running int
+	waiters []chan struct{}
+}
+
+func newThreadPool(n int) *threadPool { return &threadPool{limit: n} }
+
+func (p *threadPool) size() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.limit
+}
+
+// grant hands free threads to waiting goroutines. Needs p.mu.
+func (p *threadPool) grant() {
+	for p.running < p.limit && len(p.waiters) > 0 {
+		ch := p.waiters[0]
+		p.waiters = p.waiters[1:]
+		p.running++
+		ch <- struct{}{}
+	}
+}
+
+func (p *threadPool) resize(n int) {
+	p.mu.Lock()
+	p.limit = n
+	p.grant()
+	p.mu.Unlock()
+}
+
+// acquire waits for a thread of g's pool. Once the program has ended the
+// limits no longer apply, so stopped goroutines can unwind.
+func (s *Sched) acquire(g *G) {
+	p := g.pool
+	if g.slot || s.dead.Load() {
+		return
+	}
+	p.mu.Lock()
+	if p.running < p.limit {
+		p.running++
+		p.mu.Unlock()
+		g.slot = true
+		return
+	}
+	ch := make(chan struct{}, 1)
+	p.waiters = append(p.waiters, ch)
+	p.mu.Unlock()
+	since := g.runSince.Swap(0) // waiting for a thread is not running
+	select {
+	case <-ch:
+		g.slot = true
+	case <-s.kill:
+		p.mu.Lock()
+		for i, w := range p.waiters {
+			if w == ch {
+				p.waiters = append(p.waiters[:i], p.waiters[i+1:]...)
+				break
+			}
+		}
+		p.mu.Unlock()
+		select {
+		case <-ch: // granted just before the end
+			g.slot = true
+		default:
+		}
+	}
+	if since != 0 {
+		g.runSince.Store(s.clock())
+	}
+}
+
+// release gives g's thread back to its pool.
+func (s *Sched) release(g *G) {
+	if !g.slot {
+		return
+	}
+	g.slot = false
+	p := g.pool
+	p.mu.Lock()
+	p.running--
+	p.grant()
+	p.mu.Unlock()
 }
 
 // errStopped is the panic that unwinds a goroutine stopped at the end of
@@ -97,6 +190,8 @@ func (s *Sched) start(g *G, body func()) {
 	go func() {
 		defer s.wg.Done()
 		defer g.exited.Store(true)
+		defer s.release(g)
+		s.acquire(g)
 		body()
 	}()
 }
@@ -178,6 +273,7 @@ func (in *Interp) park(pos Pos, what string) bool {
 		in.failAll(pos, gs, "all goroutines are asleep - deadlock!")
 	}
 	s.mu.Unlock()
+	s.release(g) // a waiting goroutine leaves its thread to others
 	select {
 	case <-g.wake:
 	case <-s.kill:
@@ -192,6 +288,7 @@ func (in *Interp) park(pos Pos, what string) bool {
 		}
 		s.mu.Unlock()
 	}
+	s.acquire(g)
 	g.warned.Store(false)
 	g.runSince.Store(s.clock())
 	return true

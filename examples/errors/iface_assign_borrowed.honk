@@ -1,0 +1,40 @@
+// expect: cannot assign to c: a borrowed interface may hold a value of another type
+module main
+
+interface Shape {
+    Area() int
+    Name() string
+}
+
+interface Counter {
+    mut Add(n int)
+    Total() int
+}
+
+struct Rect {
+    w int
+}
+
+func (r Rect) Area() int {
+    return r.w
+}
+
+struct Tally {
+    n int
+}
+
+func (t mut Tally) Add(n int) {
+    t.n = t.n + n
+}
+
+func (t Tally) Total() int {
+    return t.n
+}
+func reset(c mut Counter) {
+    c = Tally{}
+}
+
+func main() {
+    let mut t = Tally{}
+    reset(mut t)
+}

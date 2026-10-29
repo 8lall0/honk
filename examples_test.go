@@ -233,9 +233,9 @@ func TestStdinArgsExit(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
 
-import "std/bufio"
-import "std/os"
-import "std/strings"
+import "bufio"
+import "os"
+import "strings"
 
 func main() {
     let args = os.Args()
@@ -275,9 +275,9 @@ func TestExitWhileReadingStdin(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "honk.mod"), []byte("module test\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "main.honk"), []byte(`module main
 
-import "std/bufio"
-import "std/os"
-import "std/time"
+import "bufio"
+import "os"
+import "time"
 
 func reader() {
     let mut sc = bufio.NewScanner(os.Stdin())

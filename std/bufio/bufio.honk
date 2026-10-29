@@ -1,17 +1,17 @@
-// Package bufio buffers input and output on an os.File, like Go's bufio.
+// Package bufio buffers input and output on any io.Reader or io.Writer,
+// like Go's bufio.
 module bufio
 
-import "std/errors"
-import "std/io"
-import "std/os"
-import "std/strings"
+import "errors"
+import "io"
+import "strings"
 
 // split modes for Scanner.Split
 let ScanLines = 0
 let ScanWords = 1
 
-// Scanner reads a file line by line (or word by word). It owns the file,
-// which is closed when the Scanner is dropped (Stdin never is).
+// Scanner reads an io.Reader line by line (or word by word). It owns the
+// reader, which is dropped with it (an os.File is closed; Stdin never is).
 //
 //     let mut sc = bufio.NewScanner(os.Stdin())
 //     for sc.Scan() {
@@ -19,7 +19,7 @@ let ScanWords = 1
 //     }
 //     let ?err = sc.Err()
 struct Scanner {
-    f     os.File
+    r     io.Reader
     buf   []u8
     start int     // unread bytes are buf[start:end]
     end   int
@@ -31,8 +31,8 @@ struct Scanner {
     err   error
 }
 
-func NewScanner(f own os.File) Scanner {
-    return Scanner{ f: f, buf: make([]u8, 4096) }
+func NewScanner(r own io.Reader) Scanner {
+    return Scanner{ r: r, buf: make([]u8, 4096) }
 }
 
 // Split sets how Scan cuts the input: ScanLines (the default) or ScanWords.
@@ -135,7 +135,7 @@ func (s mut Scanner) fill() {
         s.buf = bigger
     }
     let mut chunk = make([]u8, len(s.buf) - s.end)
-    let n, err = s.f.Read(mut chunk)
+    let n, err = s.r.Read(mut chunk)
     if errors.Is(err, io.EOF) || (err == nil && n == 0) {
         s.eof = true
         return
@@ -151,38 +151,41 @@ func (s mut Scanner) fill() {
     s.end = s.end + n
 }
 
-// Writer buffers writes to a file. Dropping it flushes what is left
-// (ignoring errors) and closes the file; call Flush to see errors.
-// After os.Exit nothing is flushed, as in Go.
+// Writer buffers writes to an io.Writer, and is one itself. Dropping it
+// flushes what is left (ignoring errors) and drops the writer it owns (an
+// os.File is closed); call Flush to see errors. After os.Exit nothing is
+// flushed, as in Go.
 struct Writer {
-    f   os.File
-    buf string
+    w   io.Writer
+    buf []u8
 }
 
-func NewWriter(f own os.File) Writer {
-    return Writer{ f: f }
+func NewWriter(w own io.Writer) Writer {
+    return Writer{ w: w }
 }
 
 func (w mut Writer) drop() {
     let _ = w.Flush()
 }
 
-func (w mut Writer) WriteString(s string) (int, error) {
-    append(mut w.buf, s)
+func (w mut Writer) Write(data []u8) (int, error) {
+    for let mut i = 0; i < len(data); i = i + 1 {
+        append(mut w.buf, data[i])
+    }
     if len(w.buf) >= 4096 {
         let ?err = w.Flush()
     }
-    return len(s), nil
+    return len(data), nil
+}
+
+func (w mut Writer) WriteString(s string) (int, error) {
+    return w.Write(bytes(s))
 }
 
 func (w mut Writer) WriteRune(r rune) (int, error) {
-    let before = len(w.buf)
-    append_rune(mut w.buf, r)
-    let n = len(w.buf) - before
-    if len(w.buf) >= 4096 {
-        let ?err = w.Flush()
-    }
-    return n, nil
+    let mut s = ""
+    append_rune(mut s, r)
+    return w.Write(bytes(s))
 }
 
 // Buffered returns how many bytes wait to be flushed.
@@ -190,12 +193,12 @@ func (w Writer) Buffered() int {
     return len(w.buf)
 }
 
-// Flush writes the buffered data to the file.
+// Flush writes the buffered data to the underlying writer.
 func (w mut Writer) Flush() error {
     if len(w.buf) == 0 {
         return nil
     }
     let data = take(mut w.buf)
-    let _, ?err = w.f.WriteString(data)
+    let _, ?err = w.w.Write(data)
     return nil
 }

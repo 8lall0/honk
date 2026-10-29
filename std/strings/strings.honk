@@ -2,7 +2,8 @@
 // new strings: Honk has no views into another string.
 module strings
 
-import "std/unicode"
+import "io"
+import "unicode"
 
 func ToUpper(s string) string
 func ToLower(s string) string
@@ -313,10 +314,46 @@ func hasAt(s string, sub string, at int) bool {
     return true
 }
 
-// Builder builds a string piece by piece. Unlike Go's, its methods return
-// nothing: they cannot fail, and Honk does not let errors go unused.
+// Reader reads from a string: an io.Reader.
+struct Reader {
+    s   string
+    pos int
+}
+
+func NewReader(s string) Reader {
+    return Reader{ s: clone(s) }
+}
+
+func (r mut Reader) Read(buf mut []u8) (int, error) {
+    if r.pos >= len(r.s) {
+        return 0, io.EOF
+    }
+    let mut n = 0
+    for n < len(buf) && r.pos < len(r.s) {
+        buf[n] = r.s[r.pos]
+        n = n + 1
+        r.pos = r.pos + 1
+    }
+    return n, nil
+}
+
+// Len returns how many bytes are left to read.
+func (r Reader) Len() int {
+    return len(r.s) - r.pos
+}
+
+// Builder builds a string piece by piece. Unlike Go's, WriteString and
+// WriteRune return nothing: they cannot fail, and Honk does not let errors
+// go unused. Write makes a Builder an io.Writer.
 struct Builder {
     buf string
+}
+
+// Write appends data, which must be valid UTF-8.
+func (b mut Builder) Write(data []u8) (int, error) {
+    let s, ?err = string(data)
+    append(mut b.buf, s)
+    return len(data), nil
 }
 
 func (b mut Builder) WriteString(s string) {

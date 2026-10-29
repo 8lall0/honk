@@ -69,6 +69,13 @@ func CheckProgram(p *Program) []*CompileError {
 		c.resolveNamed(m)
 	}
 	for _, m := range p.Modules {
+		for _, f := range m.Files {
+			for _, id := range f.Interfaces {
+				c.ifaceMethods(c.info.NamedOf[id], map[*Named]bool{})
+			}
+		}
+	}
+	for _, m := range p.Modules {
 		c.checkRecursion(m)
 		c.signatures(m)
 	}
@@ -113,7 +120,7 @@ func (c *Checker) declare(m *Module) {
 	m.scope = map[string]*Symbol{}
 	m.imports = map[*File]map[string]*Symbol{}
 	add := func(sym *Symbol) {
-		if basicByName[sym.Name] != nil {
+		if basicByName[sym.Name] != nil || sym.Name == "any" {
 			c.errorf(sym.Pos, "%s shadows a built-in type", sym.Name)
 			return
 		}
@@ -140,6 +147,11 @@ func (c *Checker) declare(m *Module) {
 			for i, v := range ed.Variants {
 				add(&Symbol{Kind: SymVariant, Name: v.Name, Pos: v.Pos, Mod: m, Variant: &variantRef{Enum: ed, Named: n, Index: i}, Type: n})
 			}
+		}
+		for _, id := range f.Interfaces {
+			n := &Named{Mod: m, Name: id.Name, Iface: id, File: f, Methods: map[string]*FuncDecl{}, MSigs: map[string]*FuncT{}}
+			c.info.NamedOf[id] = n
+			add(&Symbol{Kind: SymType, Name: id.Name, Pos: id.Pos, Mod: m, Named: n, Type: n})
 		}
 		for _, k := range f.Consts {
 			c.declMod[k], c.declFile[k] = m, f
@@ -203,6 +215,74 @@ func (c *Checker) resolveNamed(m *Module) {
 	}
 }
 
+// paramTypes resolves a parameter list; a final ...T parameter becomes a
+// []T and makes the signature variadic.
+func (c *Checker) paramTypes(params []Param, m *Module, f *File, sig *FuncT) {
+	for i, p := range params {
+		t := c.resolveType(p.Type, m, f)
+		if p.Variadic {
+			switch {
+			case i != len(params)-1:
+				c.errorf(p.Pos, "only the last parameter can be variadic (...%s)", typeString(p.Type))
+			case p.Mode == ModeMut:
+				c.errorf(p.Pos, "a variadic parameter cannot be mut: take the values as read borrows (...T) or own (own ...T)")
+			}
+			t = &SliceT{Elem: t}
+			sig.Variadic = true
+		}
+		sig.Params = append(sig.Params, PType{Mode: p.Mode, T: t})
+	}
+}
+
+// ifaceMethods builds an interface's method set: its own methods, then the
+// methods of the interfaces it embeds.
+func (c *Checker) ifaceMethods(n *Named, visiting map[*Named]bool) map[string]*FuncT {
+	if n.IMSigs != nil {
+		return n.IMSigs
+	}
+	id := n.Iface
+	if visiting[n] {
+		c.errorf(id.Pos, "interface %s embeds itself", n.Name)
+		return map[string]*FuncT{}
+	}
+	visiting[n] = true
+	set := map[string]*FuncT{}
+	add := func(name string, sig *FuncT, pos Pos) {
+		if prev, dup := set[name]; dup && !sameMethod(prev, sig) {
+			c.errorf(pos, "interface %s has two different methods %s", n.Name, name)
+			return
+		}
+		set[name] = sig
+	}
+	for _, im := range id.Methods {
+		sig := &FuncT{Params: []PType{{Mode: im.Recv, T: n}}}
+		c.paramTypes(im.Params, n.Mod, n.File, sig)
+		for _, r := range im.Results {
+			sig.Results = append(sig.Results, c.resolveType(r, n.Mod, n.File))
+		}
+		if im.Name == "drop" || im.Name == "clone" {
+			c.errorf(im.Pos, "an interface cannot require %s", im.Name)
+		}
+		add(im.Name, sig, im.Pos)
+	}
+	for _, e := range id.Embeds {
+		et, ok := c.resolveType(e, n.Mod, n.File).(*Named)
+		if !ok || et.Iface == nil {
+			if ok {
+				c.errorf(e.Pos, "%s is not an interface, so it cannot be embedded", et)
+			}
+			continue
+		}
+		for name, sig := range c.ifaceMethods(et, visiting) {
+			// the receiver of an embedded method is now this interface
+			own := &FuncT{Params: append([]PType{{Mode: sig.Params[0].Mode, T: n}}, sig.Params[1:]...), Results: sig.Results, Variadic: sig.Variadic}
+			add(name, own, e.Pos)
+		}
+	}
+	n.IMSigs = set
+	return set
+}
+
 func (c *Checker) resolveType(te TypeExpr, m *Module, f *File) Type {
 	switch t := te.(type) {
 	case *NamedType:
@@ -225,6 +305,9 @@ func (c *Checker) resolveType(te TypeExpr, m *Module, f *File) Type {
 		if b := basicByName[t.Name]; b != nil {
 			return b
 		}
+		if t.Name == "any" {
+			return tAny
+		}
 		if s := m.scope[t.Name]; s != nil && s.Kind == SymType {
 			return s.Named
 		}
@@ -244,8 +327,16 @@ func (c *Checker) resolveType(te TypeExpr, m *Module, f *File) Type {
 		return &ChanT{Elem: c.resolveType(t.Elem, m, f)}
 	case *FuncType:
 		ft := &FuncT{}
-		for _, p := range t.Params {
-			ft.Params = append(ft.Params, PType{Mode: p.Mode, T: c.resolveType(p.Type, m, f)})
+		for i, p := range t.Params {
+			pt := c.resolveType(p.Type, m, f)
+			if p.Variadic {
+				if i != len(t.Params)-1 || p.Mode == ModeMut {
+					c.errorf(t.Pos, "only the last parameter can be variadic, and it cannot be mut")
+				}
+				pt = &SliceT{Elem: pt}
+				ft.Variadic = true
+			}
+			ft.Params = append(ft.Params, PType{Mode: p.Mode, T: pt})
 		}
 		for _, r := range t.Results {
 			ft.Results = append(ft.Results, c.resolveType(r, m, f))
@@ -276,8 +367,11 @@ func (c *Checker) checkRecursion(m *Module) {
 }
 
 func declPos(n *Named) Pos {
-	if n.Struct != nil {
+	switch {
+	case n.Struct != nil:
 		return n.Struct.Pos
+	case n.Iface != nil:
+		return n.Iface.Pos
 	}
 	return n.Enum.Pos
 }
@@ -348,6 +442,10 @@ func (c *Checker) signatures(m *Module) {
 			if fd.Recv != nil {
 				rt := c.resolveType(fd.Recv.Type, m, f)
 				n, ok := rt.(*Named)
+				if ok && n.Iface != nil {
+					c.errorf(fd.Pos, "methods cannot be declared on an interface")
+					continue
+				}
 				if !ok || n.Mod != m {
 					if rt != tInvalid {
 						c.errorf(fd.Pos, "methods can only be declared on a struct or enum of this module")
@@ -373,9 +471,7 @@ func (c *Checker) signatures(m *Module) {
 					}
 				}
 			}
-			for _, p := range fd.Params {
-				sig.Params = append(sig.Params, PType{Mode: p.Mode, T: c.resolveType(p.Type, m, f)})
-			}
+			c.paramTypes(fd.Params, m, f, sig)
 			for _, r := range fd.Results {
 				sig.Results = append(sig.Results, c.resolveType(r, m, f))
 			}
@@ -646,6 +742,9 @@ func (c *Checker) stmt(s Stmt, sc *tscope) {
 			if hasErrorResult(t) {
 				c.errorf(s.Pos, "unused error result from %s: handle it, propagate it with ?err, or discard it with let _ = ...", exprString(x.Fun))
 			}
+			if _, ok := t.(*ChanT); ok && c.info.PoolGos[x] != nil {
+				c.errorf(s.Pos, "%s returns a chan error: receive from it, or discard it with let _ = ...", exprString(x))
+			}
 		case *GoExpr:
 			if _, ok := c.goExpr(x, sc).(*ChanT); ok {
 				c.errorf(s.Pos, "go %s returns a chan error: receive from it, or discard it with let _ = go ...", exprString(x.Call.Fun))
@@ -799,6 +898,9 @@ func (c *Checker) assign(s *AssignStmt, sc *tscope) {
 		c.errorf(s.Pos, "cannot assign to %s: declare it with let mut", exprString(s.Target))
 	case !pl.mutable:
 		c.errorf(s.Pos, "cannot assign to %s: it is not mutable (let mut, or a mut parameter)", exprString(s.Target))
+	case pl.direct && pl.root != nil && pl.root.Borrow && isIface(tt):
+		// it may borrow a value of another concrete type, which must keep its type
+		c.errorf(s.Pos, "cannot assign to %s: a borrowed interface may hold a value of another type; call its methods instead", exprString(s.Target))
 	}
 	c.valueOf(s.Value, sc, tt, "assignment")
 }
@@ -882,11 +984,19 @@ func (c *Checker) valueOf(e Expr, sc *tscope, want Type, ctx string) Type {
 	}
 	if want != nil {
 		if !assignable(t, want) {
-			c.errorf(e.exprPos(), "cannot use %s (%s) as %s in %s", exprString(e), t, want, ctx)
+			if n, ok := want.(*Named); ok && n.Iface != nil && t != tUntypedNil {
+				c.errorf(e.exprPos(), "cannot use %s as %s in %s: %s", exprString(e), want, ctx, implements(defaultType(t), n))
+			} else {
+				c.errorf(e.exprPos(), "cannot use %s (%s) as %s in %s", exprString(e), t, want, ctx)
+			}
 			return want
 		}
 		if isUntyped(t) {
-			c.convert(e, want)
+			if isIface(want) {
+				c.convert(e, defaultType(t)) // the interface holds an int, a rune, ...
+			} else {
+				c.convert(e, want)
+			}
 		}
 		return want
 	}
@@ -1247,6 +1357,9 @@ func (c *Checker) structLit(e *StructLit, sc *tscope) Type {
 
 func (c *Checker) isExpr(e *IsExpr, sc *tscope) Type {
 	xt := derefAll(c.expr(e.X, sc))
+	if n, ok := xt.(*Named); ok && n.Iface != nil {
+		return c.isType(e, n, sc)
+	}
 	var vsym *Symbol
 	if e.Mod != "" {
 		imp := c.lookup(e.Mod, nil)
@@ -1288,6 +1401,37 @@ func (c *Checker) isExpr(e *IsExpr, sc *tscope) Type {
 			continue
 		}
 		sym := &Symbol{Kind: SymVar, Name: b.Name, Pos: b.Pos, Type: fields[i], Mut: mut, Borrow: true}
+		c.declareVar(sc, sym)
+		c.info.Defs[b] = sym
+	}
+	return tBool
+}
+
+// isType checks a type test on an interface value: w is os.File(f). The
+// binding, if any, borrows the concrete value (mut if w is mutable).
+func (c *Checker) isType(e *IsExpr, iface *Named, sc *tscope) Type {
+	target := c.resolveType(&NamedType{Pos: e.Pos, Mod: e.Mod, Name: e.Variant}, c.mod, c.file)
+	if target == tInvalid {
+		return tBool
+	}
+	if n, ok := target.(*Named); !ok || n.Iface == nil {
+		if why := implements(target, iface); why != "" {
+			c.errorf(e.Pos, "%s can never be %s: %s", exprString(e.X), target, why)
+			return tBool
+		}
+	}
+	c.info.IsTypes[e] = target
+	if len(e.Bindings) > 1 {
+		c.errorf(e.Pos, "a type test binds the whole value: %s is %s(v)", exprString(e.X), exprString(&Ident{Name: e.Variant}))
+		return tBool
+	}
+	pl := placeOf(c.info, e.X)
+	for i := range e.Bindings {
+		b := &e.Bindings[i]
+		if b.Name == "_" {
+			continue
+		}
+		sym := &Symbol{Kind: SymVar, Name: b.Name, Pos: b.Pos, Type: target, Mut: pl.isPlace && pl.mutable, Borrow: true}
 		c.declareVar(sc, sym)
 		c.info.Defs[b] = sym
 	}
@@ -1540,8 +1684,16 @@ func (c *Checker) callSig(call *CallExpr, sc *tscope, sig *FuncT, ci *CallInfo, 
 		return tInvalid
 	}
 	params := sig.Params
-	if ci.Kind == CallMethod || ci.Kind == CallMapMethod {
+	if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface {
 		params = params[1:]
+	}
+	if sig.Variadic {
+		return c.variadicCall(call, sc, sig, params, ci, name)
+	}
+	for _, a := range call.Args {
+		if a.Spread {
+			c.errorf(a.X.exprPos(), "%s is not variadic, so %s... cannot be spread into it", name, exprString(a.X))
+		}
 	}
 	if len(call.Args) != len(params) {
 		c.errorf(call.Pos, "%s takes %d argument(s), got %d", name, len(params), len(call.Args))
@@ -1554,6 +1706,46 @@ func (c *Checker) callSig(call *CallExpr, sc *tscope, sig *FuncT, ci *CallInfo, 
 	ci.Params = params
 	ci.Results = sig.Results
 	c.info.Calls[call] = ci
+	return resultType(sig.Results)
+}
+
+// variadicCall checks a call of a function whose last parameter is ...T:
+// the extra arguments are each checked as a T (read or own, like the
+// parameter), or a single xs... passes a []T.
+func (c *Checker) variadicCall(call *CallExpr, sc *tscope, sig *FuncT, params []PType, ci *CallInfo, name string) Type {
+	fixed := len(params) - 1
+	vp := params[fixed]
+	elem := vp.T.(*SliceT).Elem
+	ci.Results = sig.Results
+	c.info.Calls[call] = ci
+	if len(call.Args) < fixed {
+		c.errorf(call.Pos, "%s takes at least %d argument(s), got %d", name, fixed, len(call.Args))
+		c.argsOnly(call, sc)
+		return resultType(sig.Results)
+	}
+	ci.Variadic, ci.VarStart, ci.VarMode = true, fixed, vp.Mode
+	for i := 0; i < fixed; i++ {
+		if call.Args[i].Spread {
+			c.errorf(call.Args[i].X.exprPos(), "only the last argument can be spread with ...")
+		}
+		c.checkArg(call.Args[i], params[i], name, i, sc)
+		ci.Params = append(ci.Params, params[i])
+	}
+	rest := call.Args[fixed:]
+	if len(rest) == 1 && rest[0].Spread {
+		ci.Spread = true
+		c.checkArg(rest[0], vp, name, fixed, sc)
+		ci.Params = append(ci.Params, vp)
+		return resultType(sig.Results)
+	}
+	for j, a := range rest {
+		if a.Spread {
+			c.errorf(a.X.exprPos(), "%s... must be the only variadic argument", exprString(a.X))
+		}
+		p := PType{Mode: vp.Mode, T: elem}
+		c.checkArg(a, p, name, fixed+j, sc)
+		ci.Params = append(ci.Params, p)
+	}
 	return resultType(sig.Results)
 }
 
@@ -1576,7 +1768,14 @@ func (c *Checker) checkArg(a Arg, p PType, fname string, i int, sc *tscope) Type
 	if p.Mode == ModeMut {
 		t = c.expr(a.X, sc)
 		if t != tInvalid && p.T != nil && p.T != tInvalid && !identical(t, p.T) {
-			c.errorf(pos, "%s: cannot pass %s (%s) as mut %s", fname, exprString(a.X), t, p.T)
+			// a mut interface parameter can borrow any value that implements it
+			if n, ok := p.T.(*Named); ok && n.Iface != nil {
+				if why := implements(t, n); why != "" {
+					c.errorf(pos, "%s: cannot pass %s as mut %s: %s", fname, exprString(a.X), p.T, why)
+				}
+			} else {
+				c.errorf(pos, "%s: cannot pass %s (%s) as mut %s", fname, exprString(a.X), t, p.T)
+			}
 		}
 		pl := placeOf(c.info, a.X)
 		switch {
@@ -1618,7 +1817,13 @@ func (c *Checker) methodCall(call *CallExpr, f *SelectorExpr, sc *tscope) Type {
 		c.argsOnly(call, sc)
 		return tInvalid
 	}
+	if n.Iface != nil {
+		return c.ifaceCall(call, f, n, sc)
+	}
 	fd := n.Methods[f.Name]
+	if fd == nil && f.Name == "Go" && isThreadPool(n) {
+		return c.poolGo(call, n, sc)
+	}
 	if fd == nil {
 		if n.Struct != nil {
 			if i := fieldIndex(n.Struct, f.Name); i >= 0 {
@@ -1687,6 +1892,48 @@ func (c *Checker) mapMethod(call *CallExpr, f *SelectorExpr, mt *MapT, sc *tscop
 	return c.callSig(call, sc, sig, &CallInfo{Kind: CallMapMethod, Name: f.Name, Recv: &recv}, exprString(f))
 }
 
+// ifaceCall checks x.M(args) on an interface value; the method is found
+// at run time from the concrete value.
+func (c *Checker) ifaceCall(call *CallExpr, f *SelectorExpr, n *Named, sc *tscope) Type {
+	sig := n.IMSigs[f.Name]
+	if sig == nil {
+		c.errorf(f.Pos, "interface %s has no method %s", n, f.Name)
+		c.argsOnly(call, sc)
+		return tInvalid
+	}
+	if n.Mod != c.mod && !exported(f.Name) {
+		c.errorf(f.Pos, "method %s.%s is not exported", n, f.Name)
+	}
+	recv := sig.Params[0]
+	if pl := placeOf(c.info, f.X); recv.Mode == ModeMut && pl.isPlace && (pl.constant || !pl.mutable) {
+		c.errorf(f.Pos, "cannot call mut method %s.%s on %s: declare it with let mut", n.Name, f.Name, exprString(f.X))
+	}
+	return c.callSig(call, sc, sig, &CallInfo{Kind: CallIface, Name: f.Name, Recv: &recv}, n.Name+"."+f.Name)
+}
+
+func isThreadPool(n *Named) bool {
+	return n.Mod != nil && n.Mod.Path == "std/thread" && n.Name == "Pool"
+}
+
+// poolGo checks p.Go(f(args)): a go statement that runs f on pool p.
+func (c *Checker) poolGo(call *CallExpr, n *Named, sc *tscope) Type {
+	var inner *CallExpr
+	if len(call.Args) == 1 && call.Args[0].Mode == ModeRead {
+		inner, _ = call.Args[0].X.(*CallExpr)
+	}
+	if inner == nil {
+		c.errorf(call.Pos, "Pool.Go takes one function call: p.Go(f(args))")
+		c.argsOnly(call, sc)
+		return tInvalid
+	}
+	ge := &GoExpr{Pos: call.Pos, Call: inner}
+	c.info.PoolGos[call] = ge
+	c.info.Calls[call] = &CallInfo{Kind: CallPoolGo, Name: "Go", Recv: &PType{Mode: ModeRead, T: n}}
+	t := c.goExpr(ge, sc)
+	c.info.Types[call.Args[0].X] = t
+	return t
+}
+
 func (c *Checker) goExpr(e *GoExpr, sc *tscope) Type {
 	c.call(e.Call, sc)
 	ci := c.info.Calls[e.Call]
@@ -1695,7 +1942,7 @@ func (c *Checker) goExpr(e *GoExpr, sc *tscope) Type {
 	}
 	name := exprString(e.Call.Fun)
 	switch ci.Kind {
-	case CallFunc, CallMethod, CallTypeMethod, CallValue:
+	case CallFunc, CallMethod, CallTypeMethod, CallValue, CallIface:
 	default:
 		c.errorf(e.Pos, "go needs a function or method call, not %s", name)
 		return tInvalid
@@ -1708,7 +1955,7 @@ func (c *Checker) goExpr(e *GoExpr, sc *tscope) Type {
 			c.errorf(e.Pos, "go %s: %s is borrowed, but a goroutine outlives the call; take it own (or use a copy type)", name, what)
 		}
 	}
-	if ci.Kind == CallMethod {
+	if ci.Kind == CallMethod || ci.Kind == CallIface {
 		check(*ci.Recv, "the receiver")
 	}
 	for i, p := range ci.Params {

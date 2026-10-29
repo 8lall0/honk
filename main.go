@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const usage = "usage: honk run [-arch amd64|arm64] [-max-run duration] [dir [args...]] | honk check [-arch amd64|arm64] [dir]"
+const usage = "usage: honk run [-arch amd64|arm64] [-max-run duration] [dir [args...]] | honk check [-arch amd64|arm64] [dir] | honk build [-o file] [-emit-llvm] [dir]"
 
 // hostArch is the default target: the host's, when Honk supports it.
 func hostArch() string {
@@ -31,6 +31,9 @@ func hostArch() string {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "build" {
+		os.Exit(buildMain(args[1:]))
+	}
 	if len(args) == 0 || (args[0] != "run" && args[0] != "check") {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -54,6 +57,26 @@ func main() {
 	opts.Args = append([]string{dir}, fs.Args()[min(1, fs.NArg()):]...)
 	opts.Stdin = os.Stdin
 	os.Exit(runDir(args[0], dir, opts, os.Stdout, os.Stderr))
+}
+
+// buildMain parses honk build's flags.
+func buildMain(args []string) int {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: "+buildUsage) }
+	var opts BuildOptions
+	fs.StringVar(&opts.Arch, "arch", hostArch(), "target architecture: amd64 or arm64")
+	fs.StringVar(&opts.Output, "o", "", "the executable to write (default: the directory's name)")
+	fs.BoolVar(&opts.EmitLLVM, "emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
+	fs.StringVar(&opts.CC, "cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+	if fs.Parse(args) != nil || fs.NArg() > 1 {
+		fmt.Fprintln(os.Stderr, "usage: "+buildUsage)
+		return 2
+	}
+	dir := "."
+	if fs.NArg() == 1 {
+		dir = fs.Arg(0)
+	}
+	return buildDir(dir, opts, os.Stderr)
 }
 
 // runDir returns the process exit code: 0 ok, 1 compile error or main

@@ -106,6 +106,8 @@ type Runtime struct {
 	sentinels map[string]*ConstDecl // "std/os.ErrNotExist" → its constant
 	files     *fileTable
 	stdin     io.Reader
+	poolsMu   sync.Mutex
+	pools     []*threadPool // thread.Pool ids index this; 0 is the default pool
 	sched     *Sched
 	opts      RunOptions
 }
@@ -191,10 +193,12 @@ func (rt *Runtime) Run() error {
 	if rt.stdin == nil {
 		rt.stdin = strings.NewReader("")
 	}
+	rt.pools = []*threadPool{newThreadPool(runtime.NumCPU())}
 	s := newSched()
 	rt.sched = s
 	mainDecl := rt.prog.Main.scope["main"].Func
 	g := s.newG("main")
+	g.pool = rt.pools[0]
 	in := &Interp{rt: rt, g: g}
 	s.start(g, func() {
 		defer in.recoverInto()
@@ -330,6 +334,12 @@ func (in *Interp) prepareCall(call *CallExpr, sc *Scope, forGo bool) (*FuncDecl,
 		fd = ci.Func
 		sel := call.Fun.(*SelectorExpr)
 		slots = append(slots, in.bindRecv(ci.Recv.Mode, sel.X, sc, forGo))
+	case CallIface:
+		// the method comes from the concrete value the interface holds
+		sel := call.Fun.(*SelectorExpr)
+		recv := in.bindRecv(ci.Recv.Mode, sel.X, sc, forGo)
+		slots = append(slots, recv)
+		fd = in.ifaceMethod(*recv.Ref, ci.Name, call.Pos)
 	case CallValue:
 		fv, ok := in.evalRead(call.Fun, sc).(*FuncVal)
 		if !ok || fv.Decl == nil {
@@ -339,10 +349,61 @@ func (in *Interp) prepareCall(call *CallExpr, sc *Scope, forGo bool) (*FuncDecl,
 	default:
 		in.fail(call.Pos, "internal: not a user call")
 	}
+	if ci.Variadic && !ci.Spread {
+		for i := 0; i < ci.VarStart; i++ {
+			slots = append(slots, in.bindArg(ci.Params[i].Mode, call.Args[i].X, sc, forGo))
+		}
+		return fd, append(slots, in.bindVariadic(ci, call.Args[ci.VarStart:], sc, forGo))
+	}
 	for i, a := range call.Args {
 		slots = append(slots, in.bindArg(ci.Params[i].Mode, a.X, sc, forGo))
 	}
 	return fd, slots
+}
+
+// bindVariadic collects the variadic arguments into a slice. With own (or
+// for a goroutine) the slice owns them; otherwise it is a read borrow whose
+// elements are the arguments themselves (or temporaries of the statement),
+// so it is never dropped.
+func (in *Interp) bindVariadic(ci *CallInfo, args []Arg, sc *Scope, forGo bool) *Slot {
+	sv := &SliceVal{Elems: make([]Value, len(args))}
+	var v Value = sv
+	if ci.VarMode == ModeOwn || forGo {
+		for i, a := range args {
+			if ci.VarMode == ModeOwn {
+				sv.Elems[i] = in.evalMove(a.X, sc)
+			} else {
+				sv.Elems[i] = in.copyVal(in.readOperand(a.X, sc))
+			}
+		}
+		return &Slot{Ref: &v}
+	}
+	for i, a := range args {
+		x := in.readOperand(a.X, sc)
+		if in.isCopyVal(x) {
+			x = in.copyVal(x)
+			in.addTemp(x) // a copied chan handle must be released
+		}
+		sv.Elems[i] = x
+	}
+	return &Slot{Ref: &v, Borrowed: true}
+}
+
+// ifaceMethod finds method name on the concrete value v held by an interface.
+func (in *Interp) ifaceMethod(v Value, name string, pos Pos) *FuncDecl {
+	var n *Named
+	switch x := v.(type) {
+	case *StructVal:
+		n = x.N
+	case *EnumVal:
+		n = x.N
+	case *NilIface:
+		in.fail(pos, "call of method %s on a zero %s (it holds no value)", name, x.N)
+	}
+	if n == nil || n.Methods[name] == nil {
+		in.fail(pos, "internal: %s has no method %s", typeNameOf(v), name)
+	}
+	return n.Methods[name]
 }
 
 // bindRecv binds a method receiver; pointers are dereferenced automatically.
@@ -419,8 +480,10 @@ func (in *Interp) runNative(fd *FuncDecl, args []*Value, pos Pos) []Value {
 	g, s := in.g, in.rt.sched
 	g.inNative.Store(true)
 	g.runSince.Store(0)
+	s.release(g) // the call may block: leave the thread to others
 	defer func() {
 		g.inNative.Store(false)
+		s.acquire(g)
 		g.warned.Store(false)
 		g.runSince.Store(s.clock())
 	}()
@@ -430,7 +493,7 @@ func (in *Interp) runNative(fd *FuncDecl, args []*Value, pos Pos) []Value {
 func (in *Interp) evalCall(call *CallExpr, sc *Scope) []Value {
 	ci := in.rt.info.Calls[call]
 	switch ci.Kind {
-	case CallFunc, CallMethod, CallTypeMethod, CallValue:
+	case CallFunc, CallMethod, CallTypeMethod, CallValue, CallIface:
 		fd, slots := in.prepareCall(call, sc, false)
 		return in.invoke(fd, slots, call.Pos)
 	case CallVariant:
@@ -444,13 +507,33 @@ func (in *Interp) evalCall(call *CallExpr, sc *Scope) []Value {
 		return in.builtin(ci, call, sc)
 	case CallMapMethod:
 		return in.mapMethod(ci, call, sc)
+	case CallPoolGo:
+		p := in.readOperand(call.Fun.(*SelectorExpr).X, sc).(*StructVal)
+		res := in.goStartOn(in.rt.info.PoolGos[call], sc, in.rt.pool(p.Fields[0].(IntVal).V))
+		if res == nil {
+			return nil
+		}
+		return []Value{res}
 	}
 	in.fail(call.Pos, "internal: unknown call")
 	return nil
 }
 
-// goStart starts a goroutine and returns its chan error (or nil).
+// pool returns the thread pool with the given id.
+func (rt *Runtime) pool(id int64) *threadPool {
+	rt.poolsMu.Lock()
+	defer rt.poolsMu.Unlock()
+	return rt.pools[id]
+}
+
+// goStart starts a goroutine on the default pool and returns its chan
+// error (or nil).
 func (in *Interp) goStart(e *GoExpr, sc *Scope) Value {
+	return in.goStartOn(e, sc, in.rt.pool(0))
+}
+
+// goStartOn starts a goroutine on pool: go f() or p.Go(f()).
+func (in *Interp) goStartOn(e *GoExpr, sc *Scope, pool *threadPool) Value {
 	fd, slots := in.prepareCall(e.Call, sc, true)
 	var res *ChanVal
 	if ct, ok := in.rt.info.Types[e].(*ChanT); ok {
@@ -458,6 +541,7 @@ func (in *Interp) goStart(e *GoExpr, sc *Scope) Value {
 	}
 	s := in.rt.sched
 	g := s.newG(funcName(fd))
+	g.pool = pool
 	child := &Interp{rt: in.rt, g: g}
 	pos := e.Pos
 	s.start(g, func() {
@@ -1071,6 +1155,19 @@ func (in *Interp) constOfType(n *big.Int, t Type, pos Pos) Value {
 
 func (in *Interp) evalIs(e *IsExpr, sc *Scope) bool {
 	pl := in.deref(in.subjectPlace(e.X, sc))
+	if target := in.rt.info.IsTypes[e]; target != nil {
+		// a type test on an interface value
+		dt := dynType(*pl.loc)
+		ok := dt != nil && identical(dt, target)
+		if n, isIface := target.(*Named); isIface && n.Iface != nil {
+			ok = dt != nil && implements(dt, n) == ""
+		}
+		if ok && len(e.Bindings) == 1 && e.Bindings[0].Name != "_" {
+			sym := in.rt.info.Defs[&e.Bindings[0]]
+			sc.bind(&Slot{Sym: sym, Ref: pl.loc, Borrowed: true})
+		}
+		return ok
+	}
 	ev := (*pl.loc).(*EnumVal)
 	vr := in.rt.info.IsVariants[e]
 	if ev.Idx != vr.Index {

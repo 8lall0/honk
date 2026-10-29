@@ -1,0 +1,115 @@
+// Package bytes works on byte slices ([]u8), like Go's bytes.
+module bytes
+
+import "io"
+
+// Equal reports whether a and b hold the same bytes.
+func Equal(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for let mut i = 0; i < len(a); i = i + 1 {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// Index returns the offset of the first sub in s, or -1.
+func Index(s []u8, sub []u8) int {
+    for let mut i = 0; i + len(sub) <= len(s); i = i + 1 {
+        if hasAt(s, sub, i) {
+            return i
+        }
+    }
+    return -1
+}
+
+func Contains(s []u8, sub []u8) bool {
+    return Index(s, sub) >= 0
+}
+
+func HasPrefix(s []u8, prefix []u8) bool {
+    return len(s) >= len(prefix) && hasAt(s, prefix, 0)
+}
+
+func HasSuffix(s []u8, suffix []u8) bool {
+    return len(s) >= len(suffix) && hasAt(s, suffix, len(s) - len(suffix))
+}
+
+func hasAt(s []u8, sub []u8, at int) bool {
+    for let mut j = 0; j < len(sub); j = j + 1 {
+        if s[at + j] != sub[j] {
+            return false
+        }
+    }
+    return true
+}
+
+// Buffer is a growable buffer of bytes you can write to and read from: an
+// io.Reader and an io.Writer. The zero Buffer is empty and ready to use.
+struct Buffer {
+    data []u8
+    pos  int     // bytes before pos have been read
+}
+
+func NewBuffer(data own []u8) Buffer {
+    return Buffer{ data: data }
+}
+
+func NewBufferString(s string) Buffer {
+    return Buffer{ data: bytes(s) }
+}
+
+func (b mut Buffer) Write(data []u8) (int, error) {
+    for let mut i = 0; i < len(data); i = i + 1 {
+        append(mut b.data, data[i])
+    }
+    return len(data), nil
+}
+
+func (b mut Buffer) WriteString(s string) (int, error) {
+    return b.Write(bytes(s))
+}
+
+func (b mut Buffer) Read(buf mut []u8) (int, error) {
+    if b.pos >= len(b.data) {
+        return 0, io.EOF
+    }
+    let mut n = 0
+    for n < len(buf) && b.pos < len(b.data) {
+        buf[n] = b.data[b.pos]
+        n = n + 1
+        b.pos = b.pos + 1
+    }
+    return n, nil
+}
+
+// Len returns how many unread bytes the buffer holds.
+func (b Buffer) Len() int {
+    return len(b.data) - b.pos
+}
+
+// Bytes returns a copy of the unread bytes.
+func (b Buffer) Bytes() []u8 {
+    let mut out = make([]u8, 0)
+    for let mut i = b.pos; i < len(b.data); i = i + 1 {
+        append(mut out, b.data[i])
+    }
+    return out
+}
+
+// String returns the unread bytes as a string (invalid UTF-8 becomes "").
+func (b Buffer) String() string {
+    let s, err = string(b.Bytes())
+    if err != nil {
+        return ""
+    }
+    return s
+}
+
+func (b mut Buffer) Reset() {
+    truncate(mut b.data, 0)
+    b.pos = 0
+}

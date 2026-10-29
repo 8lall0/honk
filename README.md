@@ -12,6 +12,7 @@ go build -o honk .
 ./honk check examples/modules     # type-check and ownership-check only
 ./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
 go test ./...                     # all examples and rejection cases
+./honk build -o app.exe examples/native   # native executable (LLVM IR + clang)
 ```
 
 Exit codes: `0` success, `1` compile error or `main` returned an error
@@ -41,13 +42,16 @@ program exits.
 
 ## Standard library
 
-Built into the binary and imported like Go's: `import "std/strings"`. It
+Built into the binary and imported like Go's: `import "strings"`. It
 mirrors Go's packages where Honk can express them; see `examples/stdlib`.
 
 ```
 os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Close, ReadFile, WriteFile, Remove
-bufio     Scanner (lines or words), Writer
-strings   Contains, Index, Split, Fields, Join, Trim*, Replace, ToUpper, Builder, ...
+io        Reader, Writer, Closer, ReadWriter, ...; Copy, ReadAll, WriteString; EOF
+fmt       Println, Printf("{} items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
+bufio     Scanner (lines or words) over any io.Reader, Writer over any io.Writer
+strings   Contains, Index, Split, Fields, Join, Trim*, Replace, ToUpper, Builder, Reader, ...
+bytes     Buffer (a Reader and a Writer), Equal, Index, Contains
 strconv   Atoi, Itoa, ParseInt, ParseFloat, FormatFloat, ParseBool, Quote
 math      Pi, MaxInt..., Sqrt, Pow, Floor, Sin, Inf, NaN, ...
 time      Now, Since, Sleep, Unix, Time.Format, Second/Millisecond/...
@@ -55,7 +59,8 @@ unicode   IsLetter, IsDigit, IsSpace, ToUpper, ...
 sort      Ints, Strings, Floats, *Func variants, SearchInts
 path      Join, Base, Dir, Ext, Clean, Split
 errors    New, Is
-io        EOF, ErrUnexpectedEOF
+thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
+routine   ID, Name, Count, Yield, SetMaxThreads
 ```
 
 Errors are tested like in Go: sentinel errors are top-level constants made
@@ -63,11 +68,32 @@ with `error("...")` (`io.EOF`, `os.ErrNotExist`, or your own), and
 `errors.Is(err, os.ErrNotExist)` sees through `wrap`.
 
 Differences from Go come from the language: a duration is an `int` of
-nanoseconds, `path.Join` takes a `[]string` (no variadic functions), `sort`
-has one function per element type (no generics), and a dropped
-`bufio.Writer` flushes itself. Most of
-the library is Honk; functions declared without a body (allowed only in
-trusted modules) are native, implemented in `natives.go`.
+nanoseconds, `sort` has one function per element type (no generics), `fmt`
+templates use `{}` and `fmt.Print*` return nothing (errors cannot go unused),
+and a dropped `bufio.Writer` flushes itself. Most of the library is Honk;
+functions declared without a body (allowed only in trusted modules) are
+native, implemented in `natives.go`.
+
+The language also has Go-style interfaces (implicit, owned or borrowed,
+type tests with `is`), `any`, variadic parameters (`args ...any`, spread
+with `xs...`) and thread pools (`thread.NewPool(4).Go(work(x))`); see
+`examples/interfaces`, `examples/variadics`, `examples/threads` and
+`examples/stdlib_io`.
+
+## Compiling
+
+`honk build` compiles a program to a native executable: it emits LLVM IR
+directly (no C step) and runs `clang` on it (`-cc path`, or `HONK_CC`, else
+`clang` on PATH; on Windows it targets MinGW, so a Scoop/LLVM clang plus
+MinGW is enough). `-emit-llvm` writes the `.ll` instead. The backend
+supports integers (with Honk's overflow panics), strings, errors and `?err`,
+structs, enums, slices, pointers, methods, function values and drops: the
+`native`, `ints_funcs`, `ownership`, `eval` and `modules` examples compile and
+print exactly what `honk run` prints. Maps, channels and goroutines,
+interfaces, variadics and the standard library come next; a program that
+uses them says what is not supported yet.
+`TestNativeBuild` checks that compiled programs print exactly what `honk run`
+prints.
 
 ## Projects and modules
 
@@ -127,8 +153,7 @@ almost no checks of its own beyond what the spec defines as panics
 
 ## Not yet
 
-- Running `asm` (needs a compiler backend), FFI, interfaces (then `io.Reader`
-  and `io.Writer` in the standard library).
+- Running `asm` (needs a compiler backend), FFI, generics.
 - Slices/views and fixed-size arrays.
 - Wrapping or checked arithmetic (overflow always panics).
 - `<` on structs and enums; structs and enums with payloads as map keys.

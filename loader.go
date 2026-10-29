@@ -262,8 +262,22 @@ func (l *loader) load(importPath, dir string, from Pos) *Module {
 				l.errorf(imp.Pos, "invalid import path %q: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", p)
 				continue
 			}
-			if std && !isStd(p) {
-				l.errorf(imp.Pos, "a standard library module can only import other standard library modules")
+			if isStd(p) {
+				l.errorf(imp.Pos, "standard library modules are imported without std/: import %q", strings.TrimPrefix(p, "std/"))
+				continue
+			}
+			// the standard library is imported like Go's: import "strings"
+			if stdHas(p) {
+				if !std && l.hasProjectModule(p) {
+					l.errorf(imp.Pos, "import %q is ambiguous: the project has a %s directory and the standard library has a %s module; rename the directory", p, p, p)
+					continue
+				}
+				imp.Path = "std/" + p // the checker resolves imports by this path
+				l.load(imp.Path, imp.Path, imp.Pos)
+				continue
+			}
+			if std {
+				l.errorf(imp.Pos, "no standard library module %s", p)
 				continue
 			}
 			l.load(p, filepath.Join(l.root, filepath.FromSlash(p)), imp.Pos)
@@ -278,7 +292,21 @@ func (l *loader) load(importPath, dir string, from Pos) *Module {
 //go:embed std
 var stdFS embed.FS
 
-func isStd(importPath string) bool { return strings.HasPrefix(importPath, "std/") }
+// isStd reports whether a module path (as stored in Module.Path) is in the
+// standard library; such paths start with std/, which imports leave out.
+func isStd(modPath string) bool { return strings.HasPrefix(modPath, "std/") }
+
+// stdHas reports whether the standard library has a module at path.
+func stdHas(path string) bool {
+	st, err := fs.Stat(stdFS, "std/"+path)
+	return err == nil && st.IsDir()
+}
+
+// hasProjectModule reports whether the project has a directory at path.
+func (l *loader) hasProjectModule(path string) bool {
+	st, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(path)))
+	return err == nil && st.IsDir()
+}
 
 func displayPath(p string) string {
 	if p == "" {

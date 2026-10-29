@@ -314,6 +314,34 @@ func (m *MapVal) remove(key any) (mapEntry, bool) {
 	return e, true
 }
 
+// An interface value is simply the concrete value it holds: values know
+// their type (StructVal.N, IntVal.K, ...). NilIface is the zero value of
+// an interface type, which holds nothing; calling a method on it panics.
+type NilIface struct{ N *Named }
+
+// dynType returns the type of the value an interface holds, or nil.
+func dynType(v Value) Type {
+	switch x := v.(type) {
+	case IntVal:
+		return intTypes[x.K]
+	case FloatVal:
+		return tFloat
+	case RuneVal:
+		return tRune
+	case bool:
+		return tBool
+	case string:
+		return tString
+	case *ErrVal:
+		return tError
+	case *StructVal:
+		return x.N
+	case *EnumVal:
+		return x.N
+	}
+	return nil
+}
+
 // FuncVal points to a top-level function or method; Decl is nil for the
 // zero function, which panics when called.
 type FuncVal struct{ Decl *FuncDecl }
@@ -346,6 +374,8 @@ func typeNameOf(v Value) string {
 		return "chan"
 	case *FuncVal:
 		return "func"
+	case *NilIface:
+		return v.N.String()
 	case nil:
 		return "nothing"
 	}

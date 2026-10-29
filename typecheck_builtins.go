@@ -8,6 +8,11 @@ func (c *Checker) builtin(name string, call *CallExpr, sc *tscope) Type {
 	ci := &CallInfo{Kind: CallBuiltin, Name: name}
 	c.info.Calls[call] = ci
 	args := call.Args
+	for _, a := range args {
+		if a.Spread {
+			c.errorf(a.X.exprPos(), "%s is a built-in: %s... cannot be spread into it", name, exprString(a.X))
+		}
+	}
 	bad := false
 	arity := func(min, max int) bool {
 		if len(args) < min || len(args) > max {

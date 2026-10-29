@@ -20,6 +20,9 @@ func (in *Interp) zeroOf(t Type) Value {
 		}
 		return nilError
 	case *Named:
+		if t.Iface != nil {
+			return &NilIface{N: t}
+		}
 		if t.Struct != nil {
 			sv := &StructVal{N: t, Fields: make([]Value, len(t.Fields))}
 			for i, f := range t.Fields {
@@ -75,6 +78,8 @@ func (in *Interp) zeroLike(v Value) Value {
 		return newChan(0, v.elem, 1)
 	case *FuncVal:
 		return &FuncVal{}
+	case *NilIface:
+		return v
 	}
 	return nil
 }

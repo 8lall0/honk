@@ -6,7 +6,7 @@ Oct 29, 2026 · @Blallo
 
 Honk is a small, C-like, Turing-complete language with Rust-level memory safety and no garbage collector, built from a minimal core so that everything else lives in the standard library.
 
-- **Few keywords.** 18 in total. If a feature can be a library function, it is not syntax.
+- **Few keywords.** 19 in total. If a feature can be a library function, it is not syntax.
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
 - **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside channel handles (see Channels).
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
@@ -16,12 +16,12 @@ The key trick: **borrows are second-class.** They exist only as function paramet
 
 ## Lexical structure
 
-The language has 18 keywords, 3 literal words, and C-style operators and comments.
+The language has 19 keywords, 3 literal words, and C-style operators and comments.
 
 | Group | Words | Purpose |
 | --- | --- | --- |
 | Modules | `module` `import` | declare a file's module, use another module |
-| Declarations | `func` `struct` `enum` | functions, record types, tagged unions |
+| Declarations | `func` `struct` `enum` `interface` | functions, record types, tagged unions, method sets |
 | Bindings | `let` `mut` | name a value; `mut` allows reassignment and mutation |
 | Control flow | `if` `else` `for` `break` `continue` `return` | branching and the single loop form |
 | Patterns | `is` | test an enum variant and bind its fields |
@@ -43,7 +43,7 @@ The language has 18 keywords, 3 literal words, and C-style operators and comment
 | 2 | `&&` |
 | 1 | `\|\|` |
 
-Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`. No compound assignment (`+=`) and no `++`; that is sugar.
+Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`, and `...` (variadic parameters and spread arguments). No compound assignment (`+=`) and no `++`; that is sugar.
 
 Integer literals: `42`, `0xFF`, `0b1010`, `0o755`, with optional `_` separators (`1_000_000`).
 
@@ -200,6 +200,34 @@ sort(mut nums, less)
 - Parameter modes are part of the type: `func(mut []int, own string) error`.
 - A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
 - Two function values compare equal with `==` if they point to the same function.
+
+### Interfaces
+
+An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.
+
+```
+interface Writer {
+    mut Write(data []u8) (int, error)      // a mut receiver
+}
+
+interface Shape {
+    Area() int                             // a read receiver
+    Name() string
+}
+
+interface ReadWriter {
+    Reader                                 // embedding: all of Reader's methods
+    Writer
+}
+```
+
+- **Receiver modes** are part of a method: `mut Write` needs a type whose `Write` takes `mut` or read; `own Close` needs `own`. Parameters and results must match exactly.
+- **Borrowed interfaces.** A parameter of interface type borrows a value of any type that implements it, with no allocation: `func copy(dst mut io.Writer, src mut io.Reader)` is called as `copy(mut out, mut file)`. Because such a parameter may hold a value of another type, it can be used through its methods but never assigned a whole new value.
+- **Owned interfaces.** A variable, field, slice element, map value or channel element of interface type owns its value, moved in (and allocated on the heap by a compiled backend): `let mut shapes []Shape`, `append(mut shapes, Rect{ w: 2, h: 5 })`. Dropping it drops the value it holds.
+- **Type tests** reuse `is`: `if w is os.File(f) { ... }` tests the concrete type and binds `f` as a borrow of the value (mutable if `w` is). The target may be another interface (`if v is Stringer(s)`) or a built-in type (`if v is int(n)`). An `is` chain over an interface needs no `else`.
+- **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
+- `any` is the predeclared empty interface: every value implements it.
+- Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
 
 ### Maps: `map[K]V`
 
@@ -418,6 +446,22 @@ Every parameter has a **mode**. Reading is the default; mutation and ownership t
 | ownership | `s own string` | `f(own s)` | anything; drops or keeps it | `s` is unusable |
 
 Copy types (`int`, `float`, `byte`, `bool`, all-copy structs) passed in read mode are simply copied. Passing `mut s` requires `s` to be bound with `let mut`.
+
+### Variadic functions
+
+The last parameter may be written `name ...T`: the call passes any number of `T` values, which the function sees as a `[]T`. A slice can be passed instead, spread with `...`.
+
+```
+func sum(label string, nums ...int) int { ... }
+
+sum("none")
+sum("three", 1, 2, 3)
+sum("spread", xs...)       // xs is a []int
+```
+
+- By default the arguments are **read borrows**, like any read parameter: the caller keeps them. With `own ...T` the function takes ownership of every argument (`own` at the call site for named values), and the slice it receives is its own.
+- A variadic parameter cannot be `mut`, and `xs...` must be the only argument for the variadic part.
+- `...any` accepts values of every type, as `fmt.Println(args ...any)` does.
 
 ### Multiple returns
 
@@ -751,6 +795,26 @@ for let mut i = 0; i < len(done); i = i + 1 {
 
 There is no cancellation: if `a` fails, `b` keeps running. To stop workers early, pass them a `chan bool` and have them check it in a `select`.
 
+### Thread pools
+
+Goroutines run on **threads**, and you choose how many. A `thread.Pool` (from the `thread` module) is a fixed number of threads; goroutines started on it run only on those threads, so a pool of `n` never runs more than `n` of its goroutines at once. A goroutine that waits (on a channel, a sleep, input) leaves its thread to the others.
+
+```
+import "thread"
+
+let workers = thread.NewPool(4)        // 4 threads
+workers.Go(process(job, results))      // like go, on the pool
+let done = workers.Go(fetch(own url))  // chan error, as with go
+
+let serial = thread.New()              // one thread: its goroutines take turns
+```
+
+- `p.Go(f(args))` follows every rule of `go`: arguments are copy types or `own`, and an error-returning `f` gives a `chan error`.
+- Plain `go f()` runs on the **default pool**, with one thread per CPU; `routine.SetMaxThreads(n)` (or `thread.Default().Resize(n)`) changes it. `p.Resize(n)` resizes any pool.
+- A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
+- The `routine` module reports on goroutines: `routine.ID()` (main is 1), `Name()`, `Count()`, `Yield()`.
+- The interpreter enforces the limit on how many goroutines run at once; a compiled backend gives each pool its own OS threads.
+
 ### Channels: `chan T`
 
 | Operation | Behavior |
@@ -826,7 +890,7 @@ myapp/
 // geometry/shape.honk
 module geometry
 
-import "std/math"
+import "math"
 
 enum Shape { Circle(float), Rect(float, float) }     // exported, with its variants
 
@@ -931,9 +995,8 @@ Trust is declared outside the language, in a plain-text `trusted` file at the pr
 
 ```
 // trusted
-std/runtime
-std/sys
 cpu
+platform/simd
 ```
 
 - Paths are relative to the root, as in imports; a module in the root directory itself is `.`. Blank lines and `//` comments are ignored. A missing file trusts nothing.
@@ -954,31 +1017,33 @@ Its code comes from outside the language: the interpreter implements it in Go, a
 
 ## Standard library
 
-The standard library ships with the compiler and is imported by `std/` paths: `import "std/strings"`, used as `strings.Split(s, ",")`. Its modules are trusted. It follows Go's packages and names wherever Honk can express them.
+The standard library ships with the compiler and is imported by name, as in Go: `import "strings"`, used as `strings.Split(s, ",")`. Its modules are trusted. A project directory with the same name as a standard library module makes that import ambiguous, which is a compile error. It follows Go's packages and names wherever Honk can express them.
 
 | Module | Contents |
 | --- | --- |
-| `std/os` | `Args`, `Getenv`, `LookupEnv`, `Exit`; `ErrNotExist`, `ErrExist`, `ErrPermission`, `ErrClosed`; `File` (`Stdin`, `Stdout`, `Stderr`, `Open`, `Create`, `OpenAppend`; methods `Read`, `Write`, `WriteString`, `Close`, `Name`); `ReadFile`, `WriteFile`, `Remove`, `MkdirAll`, `Getwd` |
-| `std/bufio` | `Scanner` (`NewScanner`, `Scan`, `Text`, `Err`, `Split` with `ScanLines` or `ScanWords`), `Writer` (`NewWriter`, `WriteString`, `WriteRune`, `Flush`, `Buffered`) |
-| `std/strings` | `Contains`, `ContainsRune`, `ContainsAny`, `Index`, `LastIndex`, `IndexRune`, `IndexByte`, `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimFunc`, `Split`, `SplitN`, `Fields`, `Join`, `Repeat`, `Count`, `Replace`, `ReplaceAll`, `ToUpper`, `ToLower`, `EqualFold`, `Builder` |
-| `std/strconv` | `Itoa`, `Atoi`, `FormatInt`, `ParseInt`, `ParseFloat`, `FormatFloat`, `FormatBool`, `ParseBool`, `Quote`, `Unquote` |
-| `std/math` | constants (`Pi`, `E`, `MaxInt8` … `MaxUint64`, …), `Sqrt`, `Pow`, `Exp`, `Log*`, trigonometry, `Floor`, `Ceil`, `Round`, `Trunc`, `Abs`, `Mod`, `Max`, `Min`, `Inf`, `NaN`, `IsNaN`, `IsInf` |
-| `std/time` | `Nanosecond` … `Hour`, `Time` (`Now`, `Unix`; methods `Sub`, `Add`, `Before`, `After`, `Equal`, `Unix`, `UnixMilli`, `UnixNano`, `Format` with Go layouts), `Since`, `Until`, `Sleep`, `DurationString` |
-| `std/unicode` | `IsLetter`, `IsDigit`, `IsNumber`, `IsSpace`, `IsUpper`, `IsLower`, `IsPunct`, `IsControl`, `IsPrint`, `ToUpper`, `ToLower`, `ToTitle`, `MaxRune` |
-| `std/sort` | `Ints`, `Strings`, `Floats`, `IntsFunc`, `StringsFunc`, `FloatsFunc`, `IntsAreSorted`, `StringsAreSorted`, `SearchInts`, `SearchStrings` |
-| `std/path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
-| `std/errors` | `New`, `Is` |
-| `std/io` | `EOF`, `ErrUnexpectedEOF` |
+| `os` | `Args`, `Getenv`, `LookupEnv`, `Exit`; `ErrNotExist`, `ErrExist`, `ErrPermission`, `ErrClosed`; `File` (`Stdin`, `Stdout`, `Stderr`, `Open`, `Create`, `OpenAppend`; methods `Read`, `Write`, `WriteString`, `Close`, `Name`); `ReadFile`, `WriteFile`, `Remove`, `MkdirAll`, `Getwd` |
+| `bufio` | `Scanner` over any `io.Reader` (`NewScanner`, `Scan`, `Text`, `Err`, `Split` with `ScanLines` or `ScanWords`), `Writer` over any `io.Writer` (`NewWriter`, `Write`, `WriteString`, `WriteRune`, `Flush`, `Buffered`) |
+| `strings` | `Contains`, `ContainsRune`, `ContainsAny`, `Index`, `LastIndex`, `IndexRune`, `IndexByte`, `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Trim`, `TrimLeft`, `TrimRight`, `TrimFunc`, `Split`, `SplitN`, `Fields`, `Join`, `Repeat`, `Count`, `Replace`, `ReplaceAll`, `ToUpper`, `ToLower`, `EqualFold`, `Builder`, `Reader` (`NewReader`) |
+| `strconv` | `Itoa`, `Atoi`, `FormatInt`, `ParseInt`, `ParseFloat`, `FormatFloat`, `FormatBool`, `ParseBool`, `Quote`, `Unquote` |
+| `math` | constants (`Pi`, `E`, `MaxInt8` … `MaxUint64`, …), `Sqrt`, `Pow`, `Exp`, `Log*`, trigonometry, `Floor`, `Ceil`, `Round`, `Trunc`, `Abs`, `Mod`, `Max`, `Min`, `Inf`, `NaN`, `IsNaN`, `IsInf` |
+| `time` | `Nanosecond` … `Hour`, `Time` (`Now`, `Unix`; methods `Sub`, `Add`, `Before`, `After`, `Equal`, `Unix`, `UnixMilli`, `UnixNano`, `Format` with Go layouts), `Since`, `Until`, `Sleep`, `DurationString` |
+| `unicode` | `IsLetter`, `IsDigit`, `IsNumber`, `IsSpace`, `IsUpper`, `IsLower`, `IsPunct`, `IsControl`, `IsPrint`, `ToUpper`, `ToLower`, `ToTitle`, `MaxRune` |
+| `sort` | `Ints`, `Strings`, `Floats`, `IntsFunc`, `StringsFunc`, `FloatsFunc`, `IntsAreSorted`, `StringsAreSorted`, `SearchInts`, `SearchStrings` |
+| `path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
+| `errors` | `New`, `Is` |
+| `io` | interfaces `Reader`, `Writer`, `Closer`, `StringWriter`, `ReadWriter`, `ReadCloser`, `WriteCloser`; `Copy`, `ReadAll`, `WriteString`; `EOF`, `ErrUnexpectedEOF`, `ErrShortWrite` |
+| `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (templates use `{}`; `Errorf` keeps sentinels) |
+| `bytes` | `Buffer` (`NewBuffer`, `NewBufferString`; a Reader and a Writer), `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix` |
+| `thread` | `Pool` (`NewPool`, `New`, `Default`; methods `Go`, `Size`, `Resize`) |
+| `routine` | `ID`, `Name`, `Count`, `Yield`, `NumCPU`, `SetMaxThreads`, `MaxThreads` |
 
 Where it differs from Go, the language is the reason:
 
 - **Durations** are plain `int` nanoseconds (`time.Sleep(2 * time.Second)`), since there are no named number types.
-- **No variadic functions**: `path.Join([]string{"a", "b"})`.
 - **No generics**: `sort` has one function per element type, and the `Func` variants take a `less` function.
 - **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `nil`.
 - **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
-- **No interfaces yet**: files are a concrete `os.File` and `bufio` works on it directly. Interfaces are planned; `io.Reader` and `io.Writer` will come with them.
 - File errors read the same on every system: `open x.txt: no such file or directory`.
 
 ## Grammar sketch
@@ -988,7 +1053,10 @@ EBNF, enough to write a recursive-descent parser. `NL` is a newline; `{ x }` is 
 ```
 program    = "module" IDENT NL { import NL } { decl } ;
 import     = "import" [ IDENT ] STRING ;
-decl       = func_decl | struct_decl | enum_decl | const_decl ;
+decl       = func_decl | struct_decl | enum_decl | iface_decl | const_decl ;
+iface_decl = "interface" IDENT "{" { iface_item NL } "}" ;
+iface_item = [ "mut" | "own" ] IDENT "(" [ param { "," param } ] ")" [ ret_type ]
+           | [ IDENT "." ] IDENT ;                      // an embedded interface
 const_decl = "let" IDENT [ type ] "=" expr ;   // constant expression only
 
 struct_decl = "struct" IDENT "{" { IDENT type [ "," ] NL } "}" ;   // the comma is optional
@@ -996,12 +1064,12 @@ enum_decl   = "enum" IDENT "{" { IDENT [ "(" type { "," type } ")" ] [ "," ] NL 
 
 func_decl    = "func" [ "(" param ")" ] IDENT "(" [ param { "," param } ] ")"
              [ ret_type ] block ;
-param      = IDENT [ "mut" | "own" ] type ;
+param      = IDENT [ "mut" | "own" ] [ "..." ] type ;   // ...T only last, not mut
 ret_type   = type | "(" type { "," type } ")" ;
 type       = [ IDENT "." ] IDENT | "*" type | "[" "]" type | "chan" type
            | "map" "[" type "]" type
            | "func" "(" [ ptype { "," ptype } ] ")" [ ret_type ] ;
-ptype      = [ "mut" | "own" ] type ;
+ptype      = [ "mut" | "own" ] [ "..." ] type ;
 
 block      = "{" { stmt NL } "}" ;
 stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
@@ -1031,7 +1099,7 @@ term       = unary { ( "*" | "/" | "%" | "<<" | ">>" | "&" ) unary } ;
 unary      = [ "!" | "-" | "^" ] postfix ;
 postfix    = primary { "." IDENT | "[" expr "]" | "(" [ args ] ")" } ;
 args       = arg { "," arg } ;
-arg        = [ "mut" | "own" ] expr | type ;     // a type arg only for make
+arg        = [ "mut" | "own" ] expr [ "..." ] | type ;   // xs... spreads; a type arg only for make
 primary    = INT | FLOAT | RUNE | STRING | "true" | "false" | "nil"
            | IDENT [ "{" { IDENT ":" expr "," } "}" ]
            | "[" "]" type "{" [ expr { "," expr } ] "}"
@@ -1105,11 +1173,13 @@ The interpreter (written in Go) implements the left column; the right column is 
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
-| functions, methods, function values, constants; native functions | interfaces (then `io.Reader` / `io.Writer`) |
+| functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
+| thread pools (`thread`, `routine`) | real per-pool OS threads (backend) |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors` | more of the standard library (networking, `fmt`-style formatting, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | wrapping arithmetic |
+| `honk build`: LLVM IR backend for integers, strings, errors and `?err`, structs, enums, slices, `*T`, methods, function values, drops | the rest of the language in the backend; its runtime (allocator, strings, maps, channels, scheduler) |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
 | `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
 

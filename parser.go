@@ -135,12 +135,14 @@ func (ps *parser) file() *File {
 			f.Structs = append(f.Structs, ps.structDecl())
 		case ps.isKw("enum"):
 			f.Enums = append(f.Enums, ps.enumDecl())
+		case ps.isKw("interface"):
+			f.Interfaces = append(f.Interfaces, ps.interfaceDecl())
 		case ps.isKw("let"):
 			f.Consts = append(f.Consts, ps.constDecl())
 		case ps.isKw("import"):
 			ps.fail(ps.tok().Pos, "imports must come right after the module line")
 		default:
-			ps.fail(ps.tok().Pos, "expected func, struct, enum or let at top level, found %s", ps.tok())
+			ps.fail(ps.tok().Pos, "expected func, struct, enum, interface or let at top level, found %s", ps.tok())
 		}
 		ps.endStmt()
 		ps.skipSemis()
@@ -163,7 +165,12 @@ func (ps *parser) mode() Mode {
 func (ps *parser) param() Param {
 	name := ps.expectIdent()
 	m := ps.mode()
-	return Param{Pos: name.Pos, Name: name.Text, Mode: m, Type: ps.typeExpr()}
+	variadic := false
+	if ps.isOp("...") {
+		ps.advance()
+		variadic = true
+	}
+	return Param{Pos: name.Pos, Name: name.Text, Mode: m, Type: ps.typeExpr(), Variadic: variadic}
 }
 
 func (ps *parser) funcDecl() *FuncDecl {
@@ -259,6 +266,47 @@ func (ps *parser) enumDecl() *EnumDecl {
 	return ed
 }
 
+// interfaceDecl parses interface Name { [mut|own] M(params) results  or  Embedded }.
+func (ps *parser) interfaceDecl() *InterfaceDecl {
+	kw := ps.expectKw("interface")
+	id := &InterfaceDecl{Pos: kw.Pos, Name: ps.expectIdent().Text}
+	ps.expectOp("{")
+	ps.skipSemis()
+	for !ps.isOp("}") {
+		if ps.tok().Kind == tokEOF {
+			ps.fail(kw.Pos, "unclosed interface %s", id.Name)
+		}
+		pos := ps.tok().Pos
+		mode := ps.mode()
+		name := ps.expectIdent()
+		if mode == ModeRead && !ps.isOp("(") {
+			// an embedded interface: Reader or io.Reader
+			nt := &NamedType{Pos: name.Pos, Name: name.Text}
+			if ps.isOp(".") {
+				ps.advance()
+				nt.Mod, nt.Name = name.Text, ps.expectIdent().Text
+			}
+			id.Embeds = append(id.Embeds, nt)
+		} else {
+			m := IfaceMethod{Pos: pos, Name: name.Text, Recv: mode}
+			ps.expectOp("(")
+			for !ps.isOp(")") {
+				m.Params = append(m.Params, ps.param())
+				if !ps.isOp(")") {
+					ps.expectOp(",")
+				}
+			}
+			ps.advance()
+			m.Results = ps.results()
+			id.Methods = append(id.Methods, m)
+		}
+		ps.endStmt()
+		ps.skipSemis()
+	}
+	ps.advance()
+	return id
+}
+
 func (ps *parser) constDecl() *ConstDecl {
 	kw := ps.expectKw("let")
 	if ps.isKw("mut") {
@@ -291,7 +339,12 @@ func (ps *parser) typeExpr() TypeExpr {
 		ft := &FuncType{Pos: t.Pos}
 		for !ps.isOp(")") {
 			m := ps.mode()
-			ft.Params = append(ft.Params, ParamType{Mode: m, Type: ps.typeExpr()})
+			variadic := false
+			if ps.isOp("...") {
+				ps.advance()
+				variadic = true
+			}
+			ft.Params = append(ft.Params, ParamType{Mode: m, Type: ps.typeExpr(), Variadic: variadic})
 			if !ps.isOp(")") {
 				ps.expectOp(",")
 			}
@@ -681,7 +734,12 @@ func (ps *parser) args() []Arg {
 	ps.skipSemis()
 	for !ps.isOp(")") {
 		m := ps.mode()
-		args = append(args, Arg{Mode: m, X: ps.argExpr()})
+		a := Arg{Mode: m, X: ps.argExpr()}
+		if ps.isOp("...") {
+			ps.advance()
+			a.Spread = true
+		}
+		args = append(args, a)
 		ps.skipSemis()
 		if !ps.isOp(")") {
 			ps.expectOp(",")

@@ -62,13 +62,13 @@ var keywords = map[string]bool{
 	"module": true, "import": true, "func": true, "struct": true, "enum": true,
 	"let": true, "mut": true, "if": true, "else": true, "for": true,
 	"break": true, "continue": true, "return": true, "is": true, "own": true,
-	"go": true, "select": true, "asm": true,
+	"go": true, "select": true, "asm": true, "interface": true,
 	"true": true, "false": true, "nil": true,
 }
 
 // Longest operators first.
 var operators = []string{
-	"<<", ">>", "==", "!=", "<=", ">=", "&&", "||",
+	"...", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||",
 	"+", "-", "*", "/", "%", "&", "|", "^", "!", "<", ">", "=",
 	".", ",", ":", "(", ")", "{", "}", "[", "]", "?", ";",
 }
