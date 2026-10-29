@@ -13,7 +13,9 @@ import (
 // the value; a borrowed one (read or mut parameter) points to the caller's
 // value. A descriptor is one global per concrete type:
 //
-//	{ ptr drop, ptr methods, i64 count }   methods: [count x { i64 id, i64 mut, ptr thunk }]
+//	{ ptr drop, ptr methods, i64 count, ptr text }   methods: [count x { i64 id, i64 mut, ptr thunk }]
+//
+// (text is the type's textFn, which formats the held value for fmt).
 //
 // It lists the methods whose name and signature appear in some interface
 // of the program; a thunk calls one with the receiver passed as a ptr. A
@@ -86,7 +88,8 @@ func (g *gen) typeDesc(t Type, pos Pos) string {
 		table = "@\"mtab." + mangle(t) + "\""
 		fmt.Fprintf(&g.globals, "%s = private constant [%d x { i64, i64, ptr }] [ %s ]\n", table, len(entries), strings.Join(entries, ", "))
 	}
-	fmt.Fprintf(&g.globals, "%s = private constant { ptr, ptr, i64 } { ptr %s, ptr %s, i64 %d }\n", name, drop, table, len(entries))
+	fmt.Fprintf(&g.globals, "%s = private constant { ptr, ptr, i64, ptr } { ptr %s, ptr %s, i64 %d, ptr %s }\n",
+		name, drop, table, len(entries), g.textFn(t))
 	return name
 }
 

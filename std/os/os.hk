@@ -2,6 +2,7 @@
 // codes and files, like Go's os.
 module os
 
+import "errors"
 import "io"
 
 // Sentinel errors; test for them with errors.Is, since the errors returned
@@ -136,10 +137,34 @@ func (f mut File) Close() error {
 }
 
 // ReadFile reads a whole file.
-func ReadFile(name string) ([]u8, error)
+func ReadFile(name string) ([]u8, error) {
+    let mut f, ?err = Open(name)
+    let mut data []u8
+    let mut buf = make([]u8, 16384)
+    for {
+        let n, err = f.Read(mut buf)
+        for let mut i = 0; i < n; i = i + 1 {
+            append(mut data, buf[i])
+        }
+        if err != nil {
+            if errors.Is(err, io.EOF) {
+                return data, nil
+            }
+            return data, err
+        }
+    }
+}
 
 // WriteFile writes data to a file, creating or truncating it.
-func WriteFile(name string, data []u8) error
+func WriteFile(name string, data []u8) error {
+    let mut f, ?err = Create(name)
+    let _, werr = f.Write(data)
+    let cerr = f.Close()
+    if werr != nil {
+        return werr
+    }
+    return cerr
+}
 
 // Remove removes a file or an empty directory.
 func Remove(name string) error

@@ -27,6 +27,9 @@ func (g *gen) runtime() string {
 	sb.WriteString(decl)
 	sb.WriteString(strings.Replace(runtimeIR, "{{WRITE}}", write, 1))
 	sb.WriteString(ifaceRuntimeIR)
+	sb.WriteString(unicodeRuntimeIR)
+	sb.WriteString(g.osRuntime())
+	sb.WriteString(g.timeRuntime())
 	return sb.String()
 }
 
@@ -478,44 +481,87 @@ define private %slice @honk_bytes(%str %s) {
 
 ; ---------- errors ----------
 
+; An error is an %err { %str msg, i64 kinds }: a null msg pointer is nil;
+; kinds has one bit per sentinel error constant the error is (a sentinel
+; has its own bit, wrap keeps the inner error's bits), for errors.Is.
+
 ; error(msg): never the nil (null) pointer, even for an empty message
-define private %str @honk_error_new(%str %s) {
+define private %err @honk_error_new(%str %s) {
   %p = extractvalue %str %s, 0
   %null = icmp eq ptr %p, null
   %q = select i1 %null, ptr @.empty, ptr %p
   %r = insertvalue %str %s, ptr %q, 0
-  ret %str %r
+  %e = insertvalue %err zeroinitializer, %str %r, 0
+  ret %err %e
 }
 
-define private %str @honk_wrap(%str %err, %str %msg) {
+define private %err @honk_wrap(%err %e0, %str %msg) {
 entry:
-  %ep = extractvalue %str %err, 0
+  %ep = extractvalue %err %e0, 0, 0
   %nil = icmp eq ptr %ep, null
   br i1 %nil, label %isnil, label %wrap
 isnil:
-  ret %str zeroinitializer
+  ret %err zeroinitializer
 wrap:
+  %inner = extractvalue %err %e0, 0
   %colon = call %str @honk_static(ptr @.colon, i64 2)
   %a = call %str @honk_str_concat(%str %msg, %str %colon)
-  %b = call %str @honk_str_concat(%str %a, %str %err)
+  %b = call %str @honk_str_concat(%str %a, %str %inner)
   call void @honk_str_free_val(%str %a)
-  call void @honk_str_free_val(%str %err)
-  ret %str %b
+  call void @honk_str_free_val(%str %inner)
+  %r = insertvalue %err %e0, %str %b, 0
+  ret %err %r
 }
 
-define private %str @honk_error_text(%str %e) {
-  %p = extractvalue %str %e, 0
+define private %str @honk_error_text(%err %e) {
+  %p = extractvalue %err %e, 0, 0
   %nil = icmp eq ptr %p, null
   br i1 %nil, label %isnil, label %msg
 isnil:
   %s = call %str @honk_static(ptr @.nil, i64 5)
   ret %str %s
 msg:
-  ret %str %e
+  %m = extractvalue %err %e, 0
+  ret %str %m
+}
+
+; errors.Is(err, target): both nil, or a sentinel in common
+define private i1 @honk_errors_is(ptr %a, ptr %b) {
+entry:
+  %x = load %err, ptr %a
+  %y = load %err, ptr %b
+  %xp = extractvalue %err %x, 0, 0
+  %yp = extractvalue %err %y, 0, 0
+  %xnil = icmp eq ptr %xp, null
+  %ynil = icmp eq ptr %yp, null
+  %either = or i1 %xnil, %ynil
+  br i1 %either, label %nils, label %kinds
+nils:
+  %both = and i1 %xnil, %ynil
+  ret i1 %both
+kinds:
+  %xk = extractvalue %err %x, 1
+  %yk = extractvalue %err %y, 1
+  %common = and i64 %xk, %yk
+  %r = icmp ne i64 %common, 0
+  ret i1 %r
+}
+
+define private void @honk_err_free(ptr %p) {
+  call void @honk_str_free(ptr %p)
+  ret void
+}
+
+define private %err @honk_err_clone_at(ptr %p) {
+  %e = load %err, ptr %p
+  %m = call %str @honk_str_clone_at(ptr %p)
+  %r = insertvalue %err %e, %str %m, 0
+  ret %err %r
 }
 
 ; func main() error returned e: print "error: msg" and exit 1 if not nil
-define private void @honk_exit_error(%str %e) {
+define private void @honk_exit_error(%err %e0) {
+  %e = extractvalue %err %e0, 0
   %p = extractvalue %str %e, 0
   %nil = icmp eq ptr %p, null
   br i1 %nil, label %ok, label %fail
@@ -664,7 +710,7 @@ ok:
 
 ; honk_bytes_str is string(bs): a copy of the bytes, or an error if they
 ; are not valid UTF-8.
-define private { %str, %str } @honk_bytes_str(%slice %b) {
+define private { %str, %err } @honk_bytes_str(%slice %b) {
 entry:
   %p = extractvalue %slice %b, 0
   %n = extractvalue %slice %b, 1
@@ -688,13 +734,13 @@ valid:
   br label %loop
 fail:
   %msg = call %str @honk_static(ptr @.bad_utf8, i64 21)
-  %err = call %str @honk_error_new(%str %msg)
-  %f = insertvalue { %str, %str } zeroinitializer, %str %err, 1
-  ret { %str, %str } %f
+  %e = call %err @honk_error_new(%str %msg)
+  %f = insertvalue { %str, %err } zeroinitializer, %err %e, 1
+  ret { %str, %err } %f
 done:
   %s = call %str @honk_str_new(ptr %p, i64 %n)
-  %o = insertvalue { %str, %str } zeroinitializer, %str %s, 0
-  ret { %str, %str } %o
+  %o = insertvalue { %str, %err } zeroinitializer, %str %s, 0
+  ret { %str, %err } %o
 }
 
 ; ---------- str_base ----------
@@ -876,6 +922,54 @@ done:
   ret void
 }
 
+; ---------- strings.Repeat ----------
+
+@.repeat_neg = private unnamed_addr constant [30 x i8] c"strings: negative Repeat count"
+@.repeat_big = private unnamed_addr constant [38 x i8] c"strings: Repeat output length overflow"
+
+define private %str @honk_repeat(%str %s, i64 %n) {
+entry:
+  %neg = icmp slt i64 %n, 0
+  br i1 %neg, label %negative, label %sized
+negative:
+  %m1 = call %str @honk_static(ptr @.repeat_neg, i64 30)
+  call void @honk_panic(%str %m1, %str zeroinitializer)
+  unreachable
+sized:
+  %p = extractvalue %str %s, 0
+  %len = extractvalue %str %s, 1
+  %some = icmp sgt i64 %len, 0
+  %safe = select i1 %some, i64 %len, i64 1
+  %limit = sdiv i64 2147483647, %safe
+  %over = icmp sgt i64 %n, %limit
+  %bad = and i1 %some, %over
+  br i1 %bad, label %overflow, label %build
+overflow:
+  %m2 = call %str @honk_static(ptr @.repeat_big, i64 38)
+  call void @honk_panic(%str %m2, %str zeroinitializer)
+  unreachable
+build:
+  %total = mul i64 %len, %n
+  %buf = call ptr @honk_alloc(i64 %total)
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %build ], [ %k1, %copy ]
+  %more = icmp slt i64 %k, %n
+  br i1 %more, label %copy, label %done
+copy:
+  %off = mul i64 %k, %len
+  %dst = getelementptr i8, ptr %buf, i64 %off
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %p, i64 %len, i1 false)
+  %k1 = add i64 %k, 1
+  br label %loop
+done:
+  %cap = call i64 @llvm.umax.i64(i64 %total, i64 1)
+  %a = insertvalue %str undef, ptr %buf, 0
+  %b = insertvalue %str %a, i64 %total, 1
+  %c = insertvalue %str %b, i64 %cap, 2
+  ret %str %c
+}
+
 ; ---------- floats ----------
 
 declare i32 @snprintf(ptr, i64, ptr, ...)
@@ -892,6 +986,229 @@ declare i32 @llvm.smax.i32(i32, i32)
 @.fnan = private unnamed_addr constant [3 x i8] c"NaN"
 @.fpinf = private unnamed_addr constant [4 x i8] c"+Inf"
 @.fninf = private unnamed_addr constant [4 x i8] c"-Inf"
+
+@.fmt_E = private unnamed_addr constant [5 x i8] c"%.*E\00"
+@.fmt_g = private unnamed_addr constant [5 x i8] c"%.*g\00"
+@.fmt_G = private unnamed_addr constant [5 x i8] c"%.*G\00"
+@.fmt_b = private unnamed_addr constant [9 x i8] c"%lldp%+d\00"
+@.fmt_bneg = private unnamed_addr constant [10 x i8] c"-%lldp%+d\00"
+@.ff_hex = private unnamed_addr constant [60 x i8] c"strconv.FormatFloat: format x is not supported by honk build"
+@.ff_bad = private unnamed_addr constant [64 x i8] c"strconv.FormatFloat: unknown format (use one of b e E f g G x X)"
+
+; honk_shortest returns { p, x }: f needs p+1 significant digits to read
+; back the same (printed as %.*e with precision p), and x is its decimal
+; exponent.
+define private { i32, i32 } @honk_shortest(double %f) {
+entry:
+  %buf = alloca [64 x i8]
+  br label %loop
+loop:
+  %p = phi i32 [ 0, %entry ], [ %p1, %loop ]
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_e, i32 %p, double %f)
+  %back = call double @strtod(ptr %buf, ptr null)
+  %same = fcmp oeq double %back, %f
+  %p1 = add i32 %p, 1
+  %last = icmp sge i32 %p, 16
+  %stop = or i1 %same, %last
+  br i1 %stop, label %found, label %loop
+found:
+  %e = call ptr @strchr(ptr %buf, i32 101)
+  %e1 = getelementptr i8, ptr %e, i64 1
+  %x = call i32 @atoi(ptr %e1)
+  %r1 = insertvalue { i32, i32 } undef, i32 %p, 0
+  %r2 = insertvalue { i32, i32 } %r1, i32 %x, 1
+  ret { i32, i32 } %r2
+}
+
+; honk_snprintf_f formats f with a "%.*X" format and precision prec into a
+; new string of any length.
+define private %str @honk_snprintf_f(ptr %fmt, i32 %prec, double %f) {
+entry:
+  %buf = alloca [64 x i8]
+  %n = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr %fmt, i32 %prec, double %f)
+  %n64 = sext i32 %n to i64
+  %fits = icmp slt i64 %n64, 64
+  br i1 %fits, label %small, label %big
+small:
+  %s = call %str @honk_str_new(ptr %buf, i64 %n64)
+  ret %str %s
+big:
+  %size = add i64 %n64, 1
+  %heap = call ptr @honk_alloc(i64 %size)
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %heap, i64 %size, ptr %fmt, i32 %prec, double %f)
+  %a = insertvalue %str undef, ptr %heap, 0
+  %b = insertvalue %str %a, i64 %n64, 1
+  %c = insertvalue %str %b, i64 %size, 2
+  ret %str %c
+}
+
+; honk_fixed_padded writes f (x >= p) as its p+1 significant digits
+; followed by x-p zeros: 1.7976931348623157e+308 -> 17976931348623157000...
+define private %str @honk_fixed_padded(double %f, i32 %p, i32 %x) {
+entry:
+  %buf = alloca [64 x i8]
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_e, i32 %p, double %f)
+  %x64 = sext i32 %x to i64
+  %size = add i64 %x64, 2
+  %out = call ptr @honk_alloc(i64 %size)
+  br label %loop
+loop:
+  ; copy the sign and digits, skipping the '.', up to the 'e'
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %n = phi i64 [ 0, %entry ], [ %n1, %next ]
+  %cp = getelementptr i8, ptr %buf, i64 %i
+  %c = load i8, ptr %cp
+  %ise = icmp eq i8 %c, 101
+  br i1 %ise, label %zeros, label %char
+char:
+  %isdot = icmp eq i8 %c, 46
+  %op = getelementptr i8, ptr %out, i64 %n
+  br i1 %isdot, label %next, label %keep
+keep:
+  store i8 %c, ptr %op
+  br label %next
+next:
+  %add = phi i64 [ 0, %char ], [ 1, %keep ]
+  %n1 = add i64 %n, %add
+  %i1 = add i64 %i, 1
+  br label %loop
+zeros:
+  %p64 = sext i32 %p to i64
+  %z = sub i64 %x64, %p64
+  %zp = getelementptr i8, ptr %out, i64 %n
+  call void @llvm.memset.p0.i64(ptr %zp, i8 48, i64 %z, i1 false)
+  %len = add i64 %n, %z
+  %a = insertvalue %str undef, ptr %out, 0
+  %b = insertvalue %str %a, i64 %len, 1
+  %r = insertvalue %str %b, i64 %size, 2
+  ret %str %r
+}
+
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+
+; honk_format_float is strconv.FormatFloat(f, verb, prec) for the verbs
+; b e E f g G (prec -1: the fewest digits that read back the same).
+define private %str @honk_format_float(double %f, i32 %verb, i64 %prec, %str %pos) {
+entry:
+  %nan = fcmp uno double %f, %f
+  br i1 %nan, label %isnan, label %notnan
+isnan:
+  %sn = call %str @honk_static(ptr @.fnan, i64 3)
+  ret %str %sn
+notnan:
+  %pinf = fcmp oeq double %f, 0x7FF0000000000000
+  br i1 %pinf, label %ispinf, label %notpinf
+ispinf:
+  %sp = call %str @honk_static(ptr @.fpinf, i64 4)
+  ret %str %sp
+notpinf:
+  %ninf = fcmp oeq double %f, 0xFFF0000000000000
+  br i1 %ninf, label %isninf, label %finite
+isninf:
+  %sm = call %str @honk_static(ptr @.fninf, i64 4)
+  ret %str %sm
+finite:
+  switch i32 %verb, label %badverb [ i32 98, label %binary  i32 101, label %ve  i32 69, label %vE
+                                     i32 102, label %vf  i32 103, label %vg  i32 71, label %vG
+                                     i32 120, label %hex  i32 88, label %hex ]
+badverb:
+  %mb = call %str @honk_static(ptr @.ff_bad, i64 64)
+  call void @honk_panic(%str %mb, %str %pos)
+  unreachable
+hex:
+  %mh = call %str @honk_static(ptr @.ff_hex, i64 60)
+  call void @honk_panic(%str %mh, %str %pos)
+  unreachable
+binary:
+  %bits = bitcast double %f to i64
+  %bneg = icmp slt i64 %bits, 0
+  %bexp0 = lshr i64 %bits, 52
+  %bexp = and i64 %bexp0, 2047
+  %mant0 = and i64 %bits, 4503599627370495
+  %denorm = icmp eq i64 %bexp, 0
+  %mant1 = or i64 %mant0, 4503599627370496
+  %mant = select i1 %denorm, i64 %mant0, i64 %mant1
+  %bexp1 = select i1 %denorm, i64 1, i64 %bexp
+  %e64 = sub i64 %bexp1, 1075
+  %e32 = trunc i64 %e64 to i32
+  %bfmt = select i1 %bneg, ptr @.fmt_bneg, ptr @.fmt_b
+  %bbuf = alloca [64 x i8]
+  %bn = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %bbuf, i64 64, ptr %bfmt, i64 %mant, i32 %e32)
+  %bn64 = sext i32 %bn to i64
+  %bs = call %str @honk_str_new(ptr %bbuf, i64 %bn64)
+  ret %str %bs
+ve:
+  br label %expo
+vE:
+  br label %expo
+vf:
+  br label %fixed
+vg:
+  br label %general
+vG:
+  br label %general
+expo:
+  %efmt = phi ptr [ @.fmt_e, %ve ], [ @.fmt_E, %vE ]
+  %eshort = icmp slt i64 %prec, 0
+  br i1 %eshort, label %eshortest, label %eprec
+eprec:
+  %ep = trunc i64 %prec to i32
+  %es = call %str @honk_snprintf_f(ptr %efmt, i32 %ep, double %f)
+  ret %str %es
+eshortest:
+  %esh = call { i32, i32 } @honk_shortest(double %f)
+  %esp = extractvalue { i32, i32 } %esh, 0
+  %ess = call %str @honk_snprintf_f(ptr %efmt, i32 %esp, double %f)
+  ret %str %ess
+fixed:
+  %fshort = icmp slt i64 %prec, 0
+  br i1 %fshort, label %fshortest, label %fprec
+fprec:
+  %fp = trunc i64 %prec to i32
+  %fs = call %str @honk_snprintf_f(ptr @.fmt_f, i32 %fp, double %f)
+  ret %str %fs
+fshortest:
+  %fsh = call { i32, i32 } @honk_shortest(double %f)
+  %fsp = extractvalue { i32, i32 } %fsh, 0
+  %fsx = extractvalue { i32, i32 } %fsh, 1
+  %fsd = sub i32 %fsp, %fsx
+  %padded = icmp slt i32 %fsd, 0
+  br i1 %padded, label %fpad, label %fdec
+fpad:
+  ; more integer digits than significant ones: the digits, then zeros (Go
+  ; does not print the exact expansion)
+  %fps = call %str @honk_fixed_padded(double %f, i32 %fsp, i32 %fsx)
+  ret %str %fps
+fdec:
+  %fss = call %str @honk_snprintf_f(ptr @.fmt_f, i32 %fsd, double %f)
+  ret %str %fss
+general:
+  %isG = phi i1 [ false, %vg ], [ true, %vG ]
+  %gshort = icmp slt i64 %prec, 0
+  br i1 %gshort, label %gshortest, label %gprec
+gprec:
+  %gfmt = select i1 %isG, ptr @.fmt_G, ptr @.fmt_g
+  %gp = trunc i64 %prec to i32
+  %gs = call %str @honk_snprintf_f(ptr %gfmt, i32 %gp, double %f)
+  ret %str %gs
+gshortest:
+  %gsh = call { i32, i32 } @honk_shortest(double %f)
+  %gsp = extractvalue { i32, i32 } %gsh, 0
+  %gsx = extractvalue { i32, i32 } %gsh, 1
+  %small = icmp slt i32 %gsx, -4
+  %large = icmp sge i32 %gsx, 6
+  %useexp = or i1 %small, %large
+  br i1 %useexp, label %gexp, label %gfix
+gexp:
+  %gefmt = select i1 %isG, ptr @.fmt_E, ptr @.fmt_e
+  %ges = call %str @honk_snprintf_f(ptr %gefmt, i32 %gsp, double %f)
+  ret %str %ges
+gfix:
+  %gfd = sub i32 %gsp, %gsx
+  %gfd0 = call i32 @llvm.smax.i32(i32 %gfd, i32 0)
+  %gfs = call %str @honk_snprintf_f(ptr @.fmt_f, i32 %gfd0, double %f)
+  ret %str %gfs
+}
 
 ; honk_float_str formats f like the interpreter (Go's %v): the fewest
 ; significant digits that read back as f, in exponent form when the

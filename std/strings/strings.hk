@@ -5,11 +5,65 @@ module strings
 import "io"
 import "unicode"
 
-func ToUpper(s string) string
-func ToLower(s string) string
+// ToUpper maps every rune to upper case (unicode.ToUpper).
+func ToUpper(s string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        append_rune(mut out, unicode.ToUpper(r))
+        i = i + size
+    }
+    return out
+}
 
-// EqualFold reports whether a and b are equal under Unicode case folding.
-func EqualFold(a string, b string) bool
+// ToLower maps every rune to lower case (unicode.ToLower).
+func ToLower(s string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        append_rune(mut out, unicode.ToLower(r))
+        i = i + size
+    }
+    return out
+}
+
+// EqualFold reports whether a and b are equal under Unicode simple case
+// folding (Go's algorithm).
+func EqualFold(a string, b string) bool {
+    let mut i = 0
+    let mut j = 0
+    for i < len(a) && j < len(b) {
+        let ra, na = decode_rune(a, i)
+        let rb, nb = decode_rune(b, j)
+        i = i + na
+        j = j + nb
+        if ra == rb {
+            continue
+        }
+        let mut sr = ra
+        let mut tr = rb
+        if tr < sr {
+            sr = rb
+            tr = ra
+        }
+        if tr < '\u{80}' {
+            // ASCII: only the two cases of a letter
+            if sr >= 'A' && sr <= 'Z' && int(tr) == int(sr) + 32 {
+                continue
+            }
+            return false
+        }
+        // SimpleFold goes around the runes equivalent to sr
+        let mut r = unicode.SimpleFold(sr)
+        for r != sr && r < tr {
+            r = unicode.SimpleFold(r)
+        }
+        if r != tr {
+            return false
+        }
+    }
+    return i == len(a) && j == len(b)
+}
 
 func Contains(s string, sub string) bool {
     return index(s, sub) >= 0

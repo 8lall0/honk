@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -54,25 +53,27 @@ func init() {
 			return one(f((*a[0]).(RuneVal).V))
 		}
 	}
-	for name, f := range map[string]func(rune) rune{"ToUpper": unicode.ToUpper, "ToLower": unicode.ToLower, "ToTitle": unicode.ToTitle} {
+	for name, f := range map[string]func(rune) rune{"ToUpper": unicode.ToUpper, "ToLower": unicode.ToLower, "ToTitle": unicode.ToTitle, "SimpleFold": unicode.SimpleFold} {
 		f := f
 		natives[nativeKey("std/unicode", name)] = func(in *Interp, a []*Value, pos Pos) []Value {
 			return one(RuneVal{V: f((*a[0]).(RuneVal).V)})
 		}
 	}
-	for name, f := range map[string]func(string) string{
-		"std/strings.ToUpper": strings.ToUpper, "std/strings.ToLower": strings.ToLower, "std/strconv.Quote": strconv.Quote,
-		"std/path.Clean": path.Clean, "std/path.Base": path.Base, "std/path.Dir": path.Dir, "std/path.Ext": path.Ext,
-	} {
-		f := f
-		natives[name] = func(in *Interp, a []*Value, pos Pos) []Value { return one(f(argStr(a, 0))) }
-	}
-
 	add := func(key string, f nativeFunc) { natives[key] = f }
 
 	// math
 	add("std/math.Inf", func(in *Interp, a []*Value, pos Pos) []Value { return one(FloatVal(math.Inf(int(argInt(a, 0))))) })
 	add("std/math.NaN", func(in *Interp, a []*Value, pos Pos) []Value { return one(FloatVal(math.NaN())) })
+	add("std/math.Float64bits", func(in *Interp, a []*Value, pos Pos) []Value {
+		return one(IntVal{V: int64(math.Float64bits(argFloat(a, 0))), K: KU64})
+	})
+	add("std/math.Float64frombits", func(in *Interp, a []*Value, pos Pos) []Value {
+		return one(FloatVal(math.Float64frombits(uint64(argInt(a, 0)))))
+	})
+	add("std/strconv.strtod", func(in *Interp, a []*Value, pos Pos) []Value {
+		f, _ := strconv.ParseFloat(argStr(a, 0), 64) // checked by ParseFloat; out of range gives ±Inf
+		return one(FloatVal(f))
+	})
 	add("std/math.IsNaN", func(in *Interp, a []*Value, pos Pos) []Value { return one(math.IsNaN(argFloat(a, 0))) })
 	add("std/math.IsInf", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(math.IsInf(argFloat(a, 0), int(argInt(a, 1))))
@@ -127,10 +128,7 @@ func init() {
 		return one((*a[0]).(*ErrVal).is((*a[1]).(*ErrVal)))
 	})
 
-	// strings and paths
-	add("std/strings.EqualFold", func(in *Interp, a []*Value, pos Pos) []Value {
-		return one(strings.EqualFold(argStr(a, 0), argStr(a, 1)))
-	})
+	// strings
 	add("std/strings.Repeat", func(in *Interp, a []*Value, pos Pos) []Value {
 		n := argInt(a, 1)
 		if n < 0 {
@@ -141,31 +139,14 @@ func init() {
 		}
 		return one(strings.Repeat(argStr(a, 0), int(n)))
 	})
-	add("std/path.IsAbs", func(in *Interp, a []*Value, pos Pos) []Value { return one(path.IsAbs(argStr(a, 0))) })
 
-	// strconv: Go's own error messages, e.g. strconv.Atoi: parsing "x": invalid syntax
-	add("std/strconv.ParseInt", func(in *Interp, a []*Value, pos Pos) []Value {
-		n, err := strconv.ParseInt(argStr(a, 0), int(argInt(a, 1)), 64)
-		return []Value{intv64(n), in.errVal(err)}
-	})
-	add("std/strconv.Atoi", func(in *Interp, a []*Value, pos Pos) []Value {
-		n, err := strconv.Atoi(argStr(a, 0))
-		return []Value{intv(n), in.errVal(err)}
-	})
-	add("std/strconv.ParseFloat", func(in *Interp, a []*Value, pos Pos) []Value {
-		f, err := strconv.ParseFloat(argStr(a, 0), 64)
-		return []Value{FloatVal(f), in.errVal(err)}
-	})
+	// strconv: Go's own error messages, e.g. strconv.ParseFloat: parsing "x": invalid syntax
 	add("std/strconv.FormatFloat", func(in *Interp, a []*Value, pos Pos) []Value {
 		f, verb, prec := argFloat(a, 0), (*a[1]).(RuneVal).V, int(argInt(a, 2))
 		if !strings.ContainsRune("beEfgGxX", verb) {
 			in.fail(pos, "strconv.FormatFloat: unknown format %q (use one of b e E f g G x X)", verb)
 		}
 		return one(strconv.FormatFloat(f, byte(verb), prec, 64))
-	})
-	add("std/strconv.Unquote", func(in *Interp, a []*Value, pos Pos) []Value {
-		s, err := strconv.Unquote(argStr(a, 0))
-		return []Value{s, in.errVal(err)}
 	})
 
 	// os
@@ -219,13 +200,6 @@ func init() {
 	add("std/os.close_fd", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(in.errVal(in.rt.files.close(int(argInt(a, 0)))))
 	})
-	add("std/os.ReadFile", func(in *Interp, a []*Value, pos Pos) []Value {
-		data, err := os.ReadFile(argStr(a, 0))
-		return []Value{bytesSlice(data), in.errVal(err)}
-	})
-	add("std/os.WriteFile", func(in *Interp, a []*Value, pos Pos) []Value {
-		return one(in.errVal(os.WriteFile(argStr(a, 0), sliceBytes((*a[1]).(*SliceVal)), 0o644)))
-	})
 	add("std/os.Remove", func(in *Interp, a []*Value, pos Pos) []Value { return one(in.errVal(os.Remove(argStr(a, 0)))) })
 	add("std/os.MkdirAll", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(in.errVal(os.MkdirAll(argStr(a, 0), 0o755)))
@@ -244,9 +218,6 @@ func init() {
 	})
 	add("std/time.format_ns", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(time.Unix(0, argInt(a, 0)).Format(argStr(a, 1)))
-	})
-	add("std/time.DurationString", func(in *Interp, a []*Value, pos Pos) []Value {
-		return one(time.Duration(argInt(a, 0)).String())
 	})
 }
 

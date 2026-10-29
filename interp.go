@@ -163,6 +163,22 @@ func (in *Interp) failAll(pos Pos, goroutines []string, format string, a ...any)
 	panic(&RuntimeError{Pos: pos, Msg: fmt.Sprintf(format, a...), Stack: st, Goroutines: goroutines})
 }
 
+// indexSentinels records the standard library's constants, so natives can
+// attach sentinels (os.ErrNotExist, io.EOF) to the errors they make.
+func (rt *Runtime) indexSentinels() {
+	rt.sentinels = map[string]*ConstDecl{}
+	for _, m := range rt.prog.Modules {
+		if !isStd(m.Path) {
+			continue
+		}
+		for _, f := range m.Files {
+			for _, k := range f.Consts {
+				rt.sentinels[m.Path+"."+k.Name] = k
+			}
+		}
+	}
+}
+
 // Run executes main and returns nil, an *ExitError or a *RuntimeError.
 // When main ends, the other goroutines are stopped before Run returns.
 func (rt *Runtime) Run() error {
@@ -172,7 +188,6 @@ func (rt *Runtime) Run() error {
 	}
 	rt.lits = literals(rt.info)
 	rt.natives = map[*FuncDecl]nativeFunc{}
-	rt.sentinels = map[string]*ConstDecl{}
 	for _, m := range rt.prog.Modules {
 		for _, f := range m.Files {
 			for _, fd := range f.Funcs {
@@ -180,13 +195,9 @@ func (rt *Runtime) Run() error {
 					rt.natives[fd] = natives[nativeKey(m.Path, fd.Name)]
 				}
 			}
-			if isStd(m.Path) {
-				for _, k := range f.Consts {
-					rt.sentinels[m.Path+"."+k.Name] = k
-				}
-			}
 		}
 	}
+	rt.indexSentinels()
 	rt.files = newFileTable()
 	defer rt.files.closeAll()
 	rt.stdin = rt.opts.Stdin

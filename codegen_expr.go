@@ -440,7 +440,7 @@ func (g *gen) binary(e *BinaryExpr) (string, Type) {
 			x = r
 		}
 		p, v := g.newTmp(), g.newTmp()
-		g.emit("%s = extractvalue %%str %s, 0", p, x)
+		g.emit("%s = extractvalue %%err %s, 0, 0", p, x)
 		g.emit("%s = icmp %s ptr %s, null", v, map[string]string{"==": "eq", "!=": "ne"}[e.Op], p)
 		return v, tBool
 	}
@@ -713,18 +713,11 @@ func (g *gen) arg(x Expr, p PType) string {
 }
 
 func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
-	if ci.Kind == CallFunc && g.modOf[ci.Func].Path == "std/fmt" && fmtFuncs[funcName(ci.Func)] {
-		return g.fmtCall(call, funcName(ci.Func))
-	}
 	var args []string
 	var callee string
 	var sig *FuncT
 	switch ci.Kind {
 	case CallFunc, CallTypeMethod:
-		if ci.Func.Body == nil {
-			g.errorf(call.Pos, "calling %s (the standard library)", funcName(ci.Func))
-			return "0", ci.Results
-		}
 		callee, sig = g.fnName(ci.Func), g.info.Sigs[ci.Func]
 	case CallMethod:
 		callee, sig = g.fnName(ci.Func), g.info.Sigs[ci.Func]
@@ -1196,13 +1189,13 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 	case "error":
 		v, _ := g.move(args[0].X)
 		e := g.newTmp()
-		g.emit("%s = call %%str @honk_error_new(%%str %s)", e, v)
+		g.emit("%s = call %%err @honk_error_new(%%str %s)", e, v)
 		return one(e, tError)
 	case "wrap":
 		err, _ := g.move(args[0].X)
 		msg := g.value(args[1].X)
 		v := g.newTmp()
-		g.emit("%s = call %%str @honk_wrap(%%str %s, %%str %s)", v, err, msg)
+		g.emit("%s = call %%err @honk_wrap(%%err %s, %%str %s)", v, err, msg)
 		return one(v, tError)
 	case "string":
 		t := g.info.Types[args[0].X]
@@ -1215,7 +1208,7 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		if _, ok := t.(*SliceT); ok {
 			b := g.value(args[0].X)
 			v := g.newTmp()
-			g.emit("%s = call { %%str, %%str } @honk_bytes_str(%%slice %s)", v, b)
+			g.emit("%s = call { %%str, %%err } @honk_bytes_str(%%slice %s)", v, b)
 			return v, []Type{tString, tError}
 		}
 	case "str_base":
@@ -1297,7 +1290,7 @@ func (g *gen) toStr(x Expr) (string, bool) {
 		if owned {
 			g.spill(v, t, true, pos)
 		}
-		g.emit("%s = call %%str @honk_error_text(%%str %s)", s, v)
+		g.emit("%s = call %%str @honk_error_text(%%err %s)", s, v)
 		return s, false
 	case t == tBool:
 		g.emit("%s = call %%str @honk_bool_str(i1 %s)", s, v)
@@ -1309,7 +1302,7 @@ func (g *gen) toStr(x Expr) (string, bool) {
 	case isNamedValue(t):
 		addr := g.spill(v, t, owned, pos)
 		out := g.newStrBuf()
-		g.emit("call void %s(ptr %s, ptr %s)", g.fmtFn(t.(*Named)), out, addr)
+		g.emit("call void %s(ptr %s, ptr %s, i1 false)", g.textFn(t), out, addr)
 		g.emit("%s = load %%str, ptr %s", s, out)
 	case isIntType(t):
 		b, signed := signedness(t)
@@ -1391,65 +1384,6 @@ func (g *gen) appendTemplate(out, tmpl string, args []Arg) {
 		}
 	}
 	flush()
-}
-
-// fmtFuncs are the functions of the fmt module that the backend compiles
-// inline, since it cannot compile the standard library yet (no FFI): the
-// arguments' types are known statically, so no any values are needed.
-var fmtFuncs = map[string]bool{
-	"Print": true, "Println": true, "Printf": true,
-	"Sprint": true, "Sprintln": true, "Sprintf": true,
-}
-
-// fmtCall compiles fmt.Print, Println, Printf and their S variants.
-func (g *gen) fmtCall(call *CallExpr, name string) (string, []Type) {
-	args := call.Args
-	for _, a := range args {
-		if a.Spread {
-			g.errorf(call.Pos, "fmt.%s(xs...)", name)
-			return g.strConst(""), []Type{tString}
-		}
-		if n, ok := g.info.Types[a.X].(*Named); ok && n.Methods["String"] != nil {
-			g.errorf(a.X.exprPos(), "formatting a Stringer (%s)", n)
-		}
-	}
-	out := g.newStrBuf()
-	switch name {
-	case "Print", "Sprint":
-		for i, a := range args {
-			if i > 0 && g.info.Types[args[i-1].X] != tString && g.info.Types[a.X] != tString {
-				g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(" "))
-			}
-			g.appendText(out, a.X)
-		}
-	case "Println", "Sprintln":
-		for i, a := range args {
-			if i > 0 {
-				g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(" "))
-			}
-			g.appendText(out, a.X)
-		}
-		g.emit("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst("\n"))
-	case "Printf", "Sprintf":
-		lit, ok := args[0].X.(*StringLit)
-		if !ok {
-			g.errorf(call.Pos, "fmt.%s with a template that is not a string literal", name)
-			return g.strConst(""), []Type{tString}
-		}
-		if n, msg := countPlaceholders(lit.Val); msg != "" || n != len(args)-1 {
-			g.errorf(call.Pos, "fmt.%s whose {} do not match its arguments", name)
-			return g.strConst(""), []Type{tString}
-		}
-		g.appendTemplate(out, lit.Val, args[1:])
-	}
-	v := g.newTmp()
-	g.emit("%s = load %%str, ptr %s", v, out)
-	if strings.HasPrefix(name, "S") {
-		return v, []Type{tString}
-	}
-	g.emit("call void @honk_write_str(i32 1, %%str %s)", v)
-	g.emit("call void @honk_str_free_val(%%str %s)", v)
-	return "", nil
 }
 
 // convertInt converts to kind k, panicking when the value does not fit.

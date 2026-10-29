@@ -1,0 +1,50 @@
+// The os natives compiled over libc: files, EOF, closed files, missing
+// files and their sentinels, the environment, arguments, the working directory.
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "os"
+import "strconv"
+
+func main() error {
+    let name = "honk_os_test.txt"
+    ?err {
+        return wrap(own err, "main")
+    }
+    let ?err = os.WriteFile(name, bytes("line one\nline two\n"))
+    let data, ?err = os.ReadFile(name)
+    let text, ?err = string(data)
+    fmt.Print(text)
+    let mut f, ?err = os.Open(name)
+    let mut buf = make([]u8, 5)
+    let n, ?err = f.Read(mut buf)
+    fmt.Println(n, buf[0], buf[4])
+    let mut total = n
+    for {
+        let k, rerr = f.Read(mut buf)
+        total = total + k
+        if rerr != nil {
+            fmt.Println("end:", rerr, errors.Is(rerr, io.EOF), total)
+            break
+        }
+    }
+    let ?err = f.Close()
+    let cerr = f.Close()
+    fmt.Println(cerr, errors.Is(cerr, os.ErrClosed))
+    let _, merr = os.ReadFile("does/not/exist.txt")
+    fmt.Println(merr, errors.Is(merr, os.ErrNotExist), errors.Is(merr, os.ErrExist))
+    let ?err = os.Remove(name)
+    let rerr = os.Remove(name)
+    fmt.Println(rerr, errors.Is(rerr, os.ErrNotExist))
+    let v, set = os.LookupEnv("HONK_TEST_UNSET_VAR")
+    fmt.Println(len(v), set, len(os.Getenv("PATH")) > 0, len(os.Args()) <= 1)
+    let wd, ?err = os.Getwd()
+    fmt.Println(len(wd) > 0)
+    let _, aerr = strconv.Atoi("12x")
+    fmt.Println(aerr)
+    let mut out = os.Stdout()
+    let _, ?err = out.WriteString("direct write\n")
+    return error("done")
+}

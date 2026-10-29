@@ -134,10 +134,30 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   addressing index), interfaces (%iface {data, desc}; per-type descriptor
   with drop + method table of thunks; owned = boxed, borrowed = points to
   the caller's value), variadics, methods, function values, constants,
-  moving fields out of temporaries, the built-ins except chans. Not yet:
-  chans/go/select/pools, the std library natives (FFI); nested-string
-  quoting treats every valid rune >= U+00A0 as printable (Go's IsPrint
-  tables are not ported). Every type's zero value is all-zero bits. Owning variables
+  moving fields out of temporaries, the built-ins except chans. Errors are
+  `%err = { %str msg, i64 kinds }`: one bit per sentinel constant of the
+  program (max 64; `wrap` keeps them, `Errorf` ORs its error args'),
+  `errors.Is` tests a common bit. **std natives** (`codegen_natives.go`,
+  `nativeBodies` keyed like `natives.go`): a bodyless function compiles
+  with an IR body over the runtime/libc: os (`codegen_os.go`: fds, args,
+  env, exit, remove, getwd; stdin/out/err are never closed), math (LLVM
+  intrinsics + libm), unicode (`codegen_unicode.go`: tables generated from
+  Go's unicode over all code points), time (`codegen_time.go`), fmt
+  (`str_value` via the type descriptor's text fn, `error_from`),
+  strconv.strtod/FormatFloat (snprintf), strings.Repeat. std functions are
+  compiled only when referenced; fmt is compiled from its Honk source.
+  Not yet: chans/go/select/pools and the routine/thread natives,
+  time.format_ns, os.MkdirAll, FormatFloat 'x'; nested-string quoting in
+  formatted structs treats every valid rune >= U+00A0 as printable (Quote
+  itself is exact). Every type's zero value is all-zero bits.
+- **std in Honk instead of natives** (exact ports of Go, checked against Go
+  by `TestStdPorts` in `std_test.go`): path.*, strings.ToUpper/ToLower/
+  EqualFold (over unicode natives; `unicode.SimpleFold` added),
+  strconv.Atoi/ParseInt/Quote/Unquote/ParseFloat (syntax in Honk, value by
+  the `strconv.strtod` native), time.DurationString, os.ReadFile/WriteFile.
+  Deviation: Unquote of escapes making invalid UTF-8 (`"\xff"`) is
+  ErrSyntax (Honk strings are always valid UTF-8). `math.Float64bits/
+  Float64frombits` added (the self-hosted compiler needs them). Owning variables
   get drop flags (cleared on move); scopes drop at end/return/break/continue;
   temporaries at statement end. `TestNativeBuild` diffs every supported
   example against `honk run` (skips without a usable clang).
@@ -207,8 +227,9 @@ dispatch on `Info.Calls[call].Kind`.
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
-- Backend gaps: channels/goroutines/pools, the std library (needs FFI),
-  variadic interface methods, fmt.Print* of Stringers or with xs.... Native panics don't print
+- Backend gaps: channels/goroutines/pools (and routine/thread natives),
+  time.format_ns, os.MkdirAll, FormatFloat 'x', variadic interface
+  methods; Windows argv/getenv are ANSI, not UTF-8. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
 - Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

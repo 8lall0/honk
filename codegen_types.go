@@ -12,7 +12,7 @@ import (
 //
 //	int kinds  iN          bool  i1        rune  i32     float  double
 //	string     %str = { ptr, i64 len, i64 cap }  (cap 0: static, never freed)
-//	error      %str        (a null ptr is nil)
+//	error      %err = { %str msg, i64 kinds }  (a null msg ptr is nil; kinds: sentinel bits)
 //	[]T        %slice = { ptr, i64 len, i64 cap }
 //	*T         ptr         (null until first use)
 //	func(...)  ptr         (null is the zero function)
@@ -38,8 +38,10 @@ func (g *gen) llType(t Type) string {
 			return "i32"
 		case tFloat:
 			return "double"
-		case tString, tError:
+		case tString:
 			return "%str"
+		case tError:
+			return "%err"
 		}
 	case *Named:
 		if t.Iface != nil {
@@ -129,8 +131,11 @@ func (g *gen) payloadWords(n *Named) int {
 func (g *gen) words(t Type) int {
 	switch t := t.(type) {
 	case *Basic:
-		if t == tString || t == tError {
+		if t == tString {
 			return 3
+		}
+		if t == tError {
+			return 4
 		}
 		return 1
 	case *SliceT:
@@ -311,7 +316,7 @@ func (g *gen) emitDrop(addr string, t Type) {
 // dropFn returns the function that drops a t stored at its argument.
 func (g *gen) dropFn(t Type) string {
 	if b, ok := t.(*Basic); ok && (b == tString || b == tError) {
-		return "@honk_str_free"
+		return "@honk_str_free" // an error's message is its first field
 	}
 	name := "@\"drop." + mangle(t) + "\""
 	if g.helpers[name] {
@@ -437,120 +442,6 @@ func (g *gen) dropFn(t Type) string {
 	return name
 }
 
-// fmtFn returns the function that appends the text of the struct or enum
-// stored at its second argument to the string at its first, like the
-// interpreter: Point{x: 1, y: 2}, Circle(1.5), with nested strings and
-// runes quoted.
-func (g *gen) fmtFn(n *Named) string {
-	name := "@\"fmt." + mangle(n) + "\""
-	if g.helpers[name] {
-		return name
-	}
-	g.helpers[name] = true
-	lt := g.llType(n)
-	h := &helper{}
-	fmt.Fprintf(&h.sb, "define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name)
-	text := func(s string) {
-		h.line("call void @honk_str_append(ptr %%out, %%str %s)", g.strConst(s))
-	}
-	field := func(fp string, ft Type) {
-		v, s := h.t(), h.t()
-		switch {
-		case ft == tString:
-			h.line("%s = load %%str, ptr %s", v, fp)
-			h.line("call void @honk_quote(ptr %%out, %%str %s, i8 34)", v)
-			return
-		case ft == tRune:
-			h.line("%s = load i32, ptr %s", v, fp)
-			h.line("%s = call %%str @honk_rune_str(i32 %s)", s, v)
-			h.line("call void @honk_quote(ptr %%out, %%str %s, i8 39)", s)
-		case ft == tBool:
-			h.line("%s = load i1, ptr %s", v, fp)
-			h.line("%s = call %%str @honk_bool_str(i1 %s)", s, v)
-		case ft == tFloat:
-			h.line("%s = load double, ptr %s", v, fp)
-			h.line("%s = call %%str @honk_float_str(double %s)", s, v)
-		case isIntType(ft):
-			flt := g.llType(ft)
-			h.line("%s = load %s, ptr %s", v, flt, fp)
-			w := v
-			if flt != "i64" {
-				w = h.t()
-				ext := "zext"
-				if _, signed := signedness(ft); signed {
-					ext = "sext"
-				}
-				h.line("%s = %s %s %s to i64", w, ext, flt, v)
-			}
-			h.line("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, w, ft == tU64)
-		default:
-			if fn, ok := ft.(*Named); ok && fn.Iface == nil {
-				h.line("call void %s(ptr %%out, ptr %s)", g.fmtFn(fn), fp)
-				return
-			}
-			g.errorf(declPos(n), "formatting %s", ft)
-			return
-		}
-		if ft != tRune {
-			h.line("call void @honk_str_append(ptr %%out, %%str %s)", s)
-		}
-		h.line("call void @honk_str_free_val(%%str %s)", s)
-	}
-	if n.Struct != nil {
-		text(n.String() + "{")
-		for i, ft := range n.Fields {
-			if i > 0 {
-				text(", ")
-			}
-			text(n.Struct.Fields[i].Name + ": ")
-			fp := h.t()
-			h.line("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, i)
-			field(fp, ft)
-		}
-		text("}")
-	} else {
-		prefix := ""
-		if n.Mod != nil && n.Mod.Name != "main" {
-			prefix = n.Mod.Name + "."
-		}
-		tag, pp := h.t(), h.t()
-		h.line("%s = load i64, ptr %%p", tag)
-		h.line("%s = getelementptr %s, ptr %%p, i32 0, i32 1", pp, lt)
-		done := h.label("done")
-		var cases []string
-		var labels []string
-		for vi := range n.VFields {
-			l := h.label("v")
-			labels = append(labels, l)
-			cases = append(cases, fmt.Sprintf("i64 %d, label %%%s", vi, l))
-		}
-		h.line("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " "))
-		for vi, fields := range n.VFields {
-			fmt.Fprintf(&h.sb, "%s:\n", labels[vi])
-			text(prefix + n.Enum.Variants[vi].Name)
-			if len(fields) > 0 {
-				text("(")
-				vt := g.variantType(n, vi)
-				for fi, ft := range fields {
-					if fi > 0 {
-						text(", ")
-					}
-					fp := h.t()
-					h.line("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, fi)
-					field(fp, ft)
-				}
-				text(")")
-			}
-			h.line("br label %%%s", done)
-		}
-		fmt.Fprintf(&h.sb, "%s:\n", done)
-	}
-	h.line("ret void")
-	h.sb.WriteString("}\n\n")
-	g.helperDefs.WriteString(h.sb.String())
-	return name
-}
-
 // eqFn returns the function that compares two structs or enums of type n
 // stored at its arguments: field by field; for enums the variant, then its
 // payload. Floats compare as IEEE (NaN != NaN).
@@ -643,8 +534,11 @@ func (g *gen) eqFn(n *Named) string {
 // cloneFn returns the function that deep-copies the t stored at its
 // argument and returns the copy.
 func (g *gen) cloneFn(t Type) string {
-	if b, ok := t.(*Basic); ok && (b == tString || b == tError) {
+	if b, ok := t.(*Basic); ok && b == tString {
 		return "@honk_str_clone_at"
+	}
+	if b, ok := t.(*Basic); ok && b == tError {
+		return "@honk_err_clone_at"
 	}
 	name := "@\"clone." + mangle(t) + "\""
 	if g.helpers[name] {

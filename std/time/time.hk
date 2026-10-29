@@ -34,7 +34,67 @@ func sleep_ns(d int)
 func format_ns(ns int, layout string) string
 
 // DurationString formats a duration like Go: "1h2m0.5s", "1.5ms".
-func DurationString(d int) string
+func DurationString(d int) string {
+    let neg = d < 0
+    let mut u = u64(0)
+    if neg {
+        u = u64(-(d + 1)) + 1 // -d overflows for the minimum int
+    } else {
+        u = u64(d)
+    }
+    let mut out = ""
+    if u < u64(Second) {
+        if u == 0 {
+            return "0s"
+        }
+        let mut prec = 6
+        let mut unit = "ms"
+        if u < u64(Microsecond) {
+            prec = 0
+            unit = "ns"
+        } else if u < u64(Millisecond) {
+            prec = 3
+            unit = "µs"
+        }
+        let frac, whole = fmtFrac(u, prec)
+        out = concat(concat(str(whole), frac), unit)
+    } else {
+        let frac, secs = fmtFrac(u, 9)
+        out = concat(concat(str(secs % 60), frac), "s")
+        let mins = secs / 60
+        if mins > 0 {
+            out = concat(concat(str(mins % 60), "m"), out)
+            let hours = mins / 60
+            if hours > 0 {
+                out = concat(concat(str(hours), "h"), out)
+            }
+        }
+    }
+    if neg {
+        return concat("-", out)
+    }
+    return out
+}
+
+// fmtFrac returns the fraction of v / 10^prec as ".123" (without trailing
+// zeros, "" if it is 0) and the integer part.
+func fmtFrac(v0 u64, prec int) (string, u64) {
+    let mut v = v0
+    let mut digits = ""
+    let mut print = false
+    for let mut i = 0; i < prec; i = i + 1 {
+        let digit = v % 10
+        print = print || digit != 0
+        if print {
+            digits = concat(str(digit), digits)
+        }
+        v = v / 10
+    }
+    if print {
+        return concat(".", digits), v
+    }
+    return "", v
+}
 
 func Now() Time {
     return Time{ wall: wall_ns(), mono: mono_ns() }
