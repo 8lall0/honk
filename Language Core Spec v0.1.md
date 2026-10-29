@@ -1187,7 +1187,7 @@ The interpreter (written in Go) implements the left column; the right column is 
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build`: LLVM IR backend for integers, strings, errors and `?err`, structs, enums, slices, `*T`, methods, function values, drops | the rest of the language in the backend; its runtime (allocator, strings, maps, channels, scheduler) |
+| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops | channels, goroutines and the scheduler in the backend; the standard library natively (FFI) |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
 | `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
 

@@ -1,0 +1,73 @@
+// Variadics and float formatting compiled by honk build.
+module main
+
+import "fmt"
+
+struct Res { name string }
+
+func (r mut Res) drop() {
+    fmt.Println("drop", r.name)
+}
+
+func sum(xs ...int) int {
+    let mut t = 0
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        t = t + xs[i]
+    }
+    return t
+}
+
+func join(sep string, parts ...string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(parts); i = i + 1 {
+        if i > 0 {
+            append(mut out, sep)
+        }
+        append(mut out, parts[i])
+    }
+    return out
+}
+
+func keep(rs own ...Res) int {
+    return len(rs)
+}
+
+func names(rs ...Res) string {
+    let mut out = ""
+    for let mut i = 0; i < len(rs); i = i + 1 {
+        append(mut out, rs[i].name)
+    }
+    return out
+}
+
+func main() {
+    fmt.Println(sum())
+    fmt.Println(sum(1, 2, 3))
+    let xs = []int{4, 5}
+    fmt.Println(sum(xs...))
+    fmt.Println(join(", ", "a", concat("b", "c"), "d"))
+    fmt.Println(join("-"))
+    let f = sum
+    fmt.Println(f(10, 20))
+    let a = Res{name: "a"}
+    fmt.Println(names(a, Res{name: "tmp"}))
+    fmt.Println(keep(own a, Res{name: "b"}))
+    floats()
+    fmt.Println("end")
+}
+
+func floats() {
+    let zero = 0.0
+    let xs = []float{0.0, -zero, 1.0, -1.5, 0.1, 0.2 + 0.1, 1.0 / 3.0, 2.0 / 3.0, 100.0, 1e20, 1e21, 123456789012345678901.0,
+        1e-4, 1e-5, 0.00012345, 1.5e-7, 5e-324, 1.7976931348623157e308, 2.2250738585072014e-308,
+        3.14159265358979, 1e100, 123.456, 9007199254740993.0, 0.3, 4.35, 1e15, 1e16, 1e17, 12345.6789e10,
+        zero / zero, 1.0 / zero, -1.0 / zero}
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        fmt.Println(xs[i])
+    }
+    let mut x = 1.0
+    for let mut i = 0; i < 60; i = i + 1 {
+        x = x * 1.7
+        fmt.Println(x, 1.0 / x)
+    }
+}

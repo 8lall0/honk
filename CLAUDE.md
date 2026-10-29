@@ -123,14 +123,21 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed. Files:
   `codegen.go` (functions, statements, scopes, drops), `codegen_expr.go`
   (expressions, calls, built-ins), `codegen_types.go` (layouts, drop/clone
-  helpers), `codegen_rt.go` (runtime in IR over libc calloc/realloc/free/
-  memcmp/write/exit). Supported: integers (overflow panics), bool, rune,
-  float arithmetic, strings (owned; cap 0 = static literal), errors (null
-  ptr = nil) with ?err and handlers, structs, enums with is, []T, *T (null =
-  zero, allocated on first use), methods, function values, constants, the
-  core built-ins. Not yet: maps, chans/go/select, interfaces, variadics,
-  float formatting, the std library (natives), moving fields out of
-  temporaries. Every type's zero value is all-zero bits. Owning variables
+  helpers, fmt/eq helpers per struct/enum), `codegen_iface.go` (interfaces),
+  `codegen_rt.go` (runtime in IR over libc: calloc/realloc/free/memcmp/
+  write/exit, snprintf/strtod for floats). Supported: integers (overflow
+  panics), bool, rune, floats (formatting: shortest round-trip via
+  snprintf+strtod, Go's %v rule), strings (owned; cap 0 = static literal),
+  errors (null ptr = nil) with ?err and handlers, structs, enums with is,
+  == and formatting of both, []T, *T (null = zero, allocated on first use),
+  maps (ptr to %maphdr, null = empty; insertion-ordered entries + open
+  addressing index), interfaces (%iface {data, desc}; per-type descriptor
+  with drop + method table of thunks; owned = boxed, borrowed = points to
+  the caller's value), variadics, methods, function values, constants,
+  moving fields out of temporaries, the built-ins except chans. Not yet:
+  chans/go/select/pools, the std library natives (FFI); nested-string
+  quoting treats every valid rune >= U+00A0 as printable (Go's IsPrint
+  tables are not ported). Every type's zero value is all-zero bits. Owning variables
   get drop flags (cleared on move); scopes drop at end/return/break/continue;
   temporaries at statement end. `TestNativeBuild` diffs every supported
   example against `honk run` (skips without a usable clang).
@@ -176,7 +183,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
 | `typecheck.go`, `typecheck_builtins.go` | type checker |
 | `asm.go` | asm checks: trusted modules, operands, register tables |
 | `natives.go` | native functions of the standard library, file table |
-| `codegen.go`, `build.go` | LLVM IR backend and `honk build` (clang driver) |
+| `codegen*.go`, `build.go` | LLVM IR backend and `honk build` (clang driver) |
 | `std/<pkg>/` | the standard library, in Honk (embedded at build time) |
 | `own.go` | static ownership checker (runs only if typing succeeded) |
 | `interp.go`, `types.go`, `builtins.go` | interpreter driven by `Info` |
@@ -193,11 +200,15 @@ dispatch on `Info.Calls[call].Kind`.
 - A stopped goroutine does not drop values held only by a half-evaluated
   expression (e.g. a struct literal whose next field calls a function that
   gets stopped). A goroutine that panics drops nothing (the program aborts).
+- Routine-safe map: deferred until after self-hosting (user's call). Options
+  on the table: a built-in `syncmap[K]V` (ref-counted handle like chan,
+  locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
+  goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
-- Backend gaps: maps, channels/goroutines/pools, interfaces, variadics,
-  float formatting, the std library (needs FFI). Native panics don't print
+- Backend gaps: channels/goroutines/pools, the std library (needs FFI),
+  variadic interface methods, fmt.Print* of Stringers or with xs.... Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
 - Not built: running asm, FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

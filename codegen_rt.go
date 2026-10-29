@@ -26,6 +26,7 @@ func (g *gen) runtime() string {
 	}
 	sb.WriteString(decl)
 	sb.WriteString(strings.Replace(runtimeIR, "{{WRITE}}", write, 1))
+	sb.WriteString(ifaceRuntimeIR)
 	return sb.String()
 }
 
@@ -546,6 +547,417 @@ define private void @honk_write_str(i32 %fd, %str %s) {
   ret void
 }
 
+; ---------- UTF-8 ----------
+
+; honk_decode decodes the rune at p (n >= 1 bytes left) like Go's
+; utf8.DecodeRune: { rune, size }, or { U+FFFD, 1 } for invalid input.
+define private { i32, i64 } @honk_decode(ptr %p, i64 %n) {
+entry:
+  %b0 = load i8, ptr %p
+  %c0 = zext i8 %b0 to i32
+  %ascii = icmp ult i32 %c0, 128
+  br i1 %ascii, label %one, label %multi
+one:
+  %r1 = insertvalue { i32, i64 } undef, i32 %c0, 0
+  %r1b = insertvalue { i32, i64 } %r1, i64 1, 1
+  ret { i32, i64 } %r1b
+multi:
+  %ge2 = icmp uge i32 %c0, 194
+  %lt5 = icmp ult i32 %c0, 245
+  %okl = and i1 %ge2, %lt5
+  br i1 %okl, label %lead, label %bad
+lead:
+  %s2 = icmp ult i32 %c0, 224
+  %s3 = icmp ult i32 %c0, 240
+  %sz34 = select i1 %s3, i64 3, i64 4
+  %size = select i1 %s2, i64 2, i64 %sz34
+  %enough = icmp uge i64 %n, %size
+  br i1 %enough, label %first, label %bad
+first:
+  %p1 = getelementptr i8, ptr %p, i64 1
+  %b1 = load i8, ptr %p1
+  %c1 = zext i8 %b1 to i32
+  %isE0 = icmp eq i32 %c0, 224
+  %isED = icmp eq i32 %c0, 237
+  %isF0 = icmp eq i32 %c0, 240
+  %isF4 = icmp eq i32 %c0, 244
+  %lo1 = select i1 %isE0, i32 160, i32 128
+  %lo = select i1 %isF0, i32 144, i32 %lo1
+  %hi1 = select i1 %isED, i32 159, i32 191
+  %hi = select i1 %isF4, i32 143, i32 %hi1
+  %ge = icmp uge i32 %c1, %lo
+  %le = icmp ule i32 %c1, %hi
+  %ok1 = and i1 %ge, %le
+  br i1 %ok1, label %rest, label %bad
+rest:
+  %m1 = and i32 %c1, 63
+  br i1 %s2, label %two, label %second
+two:
+  %h2 = and i32 %c0, 31
+  %h2s = shl i32 %h2, 6
+  %v2 = or i32 %h2s, %m1
+  %r2 = insertvalue { i32, i64 } undef, i32 %v2, 0
+  %r2b = insertvalue { i32, i64 } %r2, i64 2, 1
+  ret { i32, i64 } %r2b
+second:
+  %p2 = getelementptr i8, ptr %p, i64 2
+  %b2 = load i8, ptr %p2
+  %c2 = zext i8 %b2 to i32
+  %t2 = and i32 %c2, 192
+  %k2 = icmp eq i32 %t2, 128
+  br i1 %k2, label %ok2, label %bad
+ok2:
+  %m2 = and i32 %c2, 63
+  br i1 %s3, label %three, label %third
+three:
+  %h3 = and i32 %c0, 15
+  %h3s = shl i32 %h3, 12
+  %m1s3 = shl i32 %m1, 6
+  %v3a = or i32 %h3s, %m1s3
+  %v3 = or i32 %v3a, %m2
+  %r3 = insertvalue { i32, i64 } undef, i32 %v3, 0
+  %r3b = insertvalue { i32, i64 } %r3, i64 3, 1
+  ret { i32, i64 } %r3b
+third:
+  %p3 = getelementptr i8, ptr %p, i64 3
+  %b3 = load i8, ptr %p3
+  %c3 = zext i8 %b3 to i32
+  %t3 = and i32 %c3, 192
+  %k3 = icmp eq i32 %t3, 128
+  br i1 %k3, label %four, label %bad
+four:
+  %m3 = and i32 %c3, 63
+  %h4 = and i32 %c0, 7
+  %h4s = shl i32 %h4, 18
+  %m1s4 = shl i32 %m1, 12
+  %m2s4 = shl i32 %m2, 6
+  %v4a = or i32 %h4s, %m1s4
+  %v4b = or i32 %v4a, %m2s4
+  %v4 = or i32 %v4b, %m3
+  %r4 = insertvalue { i32, i64 } undef, i32 %v4, 0
+  %r4b = insertvalue { i32, i64 } %r4, i64 4, 1
+  ret { i32, i64 } %r4b
+bad:
+  ret { i32, i64 } { i32 65533, i64 1 }
+}
+
+; honk_decode_rune is decode_rune(s, i): the index must be in range.
+define private { i32, i64 } @honk_decode_rune(%str %s, i64 %i, %str %pos) {
+entry:
+  %p = extractvalue %str %s, 0
+  %n = extractvalue %str %s, 1
+  %bad = icmp uge i64 %i, %n
+  br i1 %bad, label %oob, label %ok
+oob:
+  %msg = call %str @honk_static(ptr @.decode_oob, i64 31)
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+ok:
+  %at = getelementptr i8, ptr %p, i64 %i
+  %left = sub i64 %n, %i
+  %r = call { i32, i64 } @honk_decode(ptr %at, i64 %left)
+  ret { i32, i64 } %r
+}
+
+@.decode_oob = private unnamed_addr constant [31 x i8] c"decode_rune: index out of range"
+@.bad_utf8 = private unnamed_addr constant [21 x i8] c"string: invalid UTF-8"
+
+; honk_bytes_str is string(bs): a copy of the bytes, or an error if they
+; are not valid UTF-8.
+define private { %str, %str } @honk_bytes_str(%slice %b) {
+entry:
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %valid ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %check, label %done
+check:
+  %at = getelementptr i8, ptr %p, i64 %i
+  %left = sub i64 %n, %i
+  %d = call { i32, i64 } @honk_decode(ptr %at, i64 %left)
+  %r = extractvalue { i32, i64 } %d, 0
+  %sz = extractvalue { i32, i64 } %d, 1
+  %rerr = icmp eq i32 %r, 65533
+  %one = icmp eq i64 %sz, 1
+  %invalid = and i1 %rerr, %one
+  %i1 = add i64 %i, %sz
+  br i1 %invalid, label %fail, label %valid
+valid:
+  br label %loop
+fail:
+  %msg = call %str @honk_static(ptr @.bad_utf8, i64 21)
+  %err = call %str @honk_error_new(%str %msg)
+  %f = insertvalue { %str, %str } zeroinitializer, %str %err, 1
+  ret { %str, %str } %f
+done:
+  %s = call %str @honk_str_new(ptr %p, i64 %n)
+  %o = insertvalue { %str, %str } zeroinitializer, %str %s, 0
+  ret { %str, %str } %o
+}
+
+; ---------- str_base ----------
+
+@.digits36 = private unnamed_addr constant [36 x i8] c"0123456789abcdefghijklmnopqrstuvwxyz"
+@.badbase = private unnamed_addr constant [39 x i8] c"str_base: base must be between 2 and 36"
+
+; honk_int_base formats v (a u64 if isu64) in base 2 to 36.
+define private %str @honk_int_base(i64 %v, i1 %isu64, i64 %base, %str %pos) {
+entry:
+  %buf = alloca [65 x i8]
+  %lo = icmp slt i64 %base, 2
+  %hi = icmp sgt i64 %base, 36
+  %badb = or i1 %lo, %hi
+  br i1 %badb, label %bad, label %ok
+bad:
+  %msg = call %str @honk_static(ptr @.badbase, i64 39)
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+ok:
+  %negv = icmp slt i64 %v, 0
+  %notu = xor i1 %isu64, true
+  %neg = and i1 %negv, %notu
+  %minus = sub i64 0, %v
+  %mag = select i1 %neg, i64 %minus, i64 %v
+  br label %loop
+loop:
+  %x = phi i64 [ %mag, %ok ], [ %q, %loop ]
+  %at = phi i64 [ 65, %ok ], [ %at1, %loop ]
+  %q = udiv i64 %x, %base
+  %d = urem i64 %x, %base
+  %dp = getelementptr i8, ptr @.digits36, i64 %d
+  %c = load i8, ptr %dp
+  %at1 = sub i64 %at, 1
+  %cp = getelementptr i8, ptr %buf, i64 %at1
+  store i8 %c, ptr %cp
+  %more = icmp ne i64 %q, 0
+  br i1 %more, label %loop, label %sign
+sign:
+  br i1 %neg, label %addminus, label %done
+addminus:
+  %at2 = sub i64 %at1, 1
+  %mp = getelementptr i8, ptr %buf, i64 %at2
+  store i8 45, ptr %mp
+  br label %done
+done:
+  %start = phi i64 [ %at1, %sign ], [ %at2, %addminus ]
+  %sp = getelementptr i8, ptr %buf, i64 %start
+  %n = sub i64 65, %start
+  %s = call %str @honk_str_new(ptr %sp, i64 %n)
+  ret %str %s
+}
+
+; ---------- quoting (nested strings and runes in formatted structs) ----------
+
+@.hexdigits = private unnamed_addr constant [16 x i8] c"0123456789abcdef"
+@.esc = private unnamed_addr constant [7 x i8] c"abtnvfr" ; the letters of \a ... \r (7 ... 13)
+
+define private void @honk_append_bytes(ptr %out, ptr %p, i64 %n) {
+  %s = call %str @honk_static(ptr %p, i64 %n)
+  call void @honk_str_append(ptr %out, %str %s)
+  ret void
+}
+
+; honk_append_esc appends a backslash, the letter x or u, and the low
+; 2 (x) or 4 (u) hex digits of v.
+define private void @honk_append_esc(ptr %out, i8 %letter, i32 %v, i64 %digits) {
+entry:
+  %buf = alloca [6 x i8]
+  store i8 92, ptr %buf
+  %lp = getelementptr i8, ptr %buf, i64 1
+  store i8 %letter, ptr %lp
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %body ]
+  %more = icmp slt i64 %k, %digits
+  br i1 %more, label %body, label %done
+body:
+  %left = sub i64 %digits, %k
+  %sh0 = sub i64 %left, 1
+  %sh1 = mul i64 %sh0, 4
+  %sh = trunc i64 %sh1 to i32
+  %nib0 = lshr i32 %v, %sh
+  %nib = and i32 %nib0, 15
+  %ni = zext i32 %nib to i64
+  %hp = getelementptr i8, ptr @.hexdigits, i64 %ni
+  %h = load i8, ptr %hp
+  %at = add i64 %k, 2
+  %dp = getelementptr i8, ptr %buf, i64 %at
+  store i8 %h, ptr %dp
+  %k1 = add i64 %k, 1
+  br label %loop
+done:
+  %n = add i64 %digits, 2
+  call void @honk_append_bytes(ptr %out, ptr %buf, i64 %n)
+  ret void
+}
+
+; honk_quote appends s quoted with q (34 for strings, 39 for runes), like
+; Go's strconv.Quote; every valid rune from U+00A0 on counts as printable.
+define private void @honk_quote(ptr %out, %str %s, i8 %q) {
+entry:
+  %qb = alloca i8
+  store i8 %q, ptr %qb
+  %two = alloca [2 x i8]
+  store i8 92, ptr %two
+  %second = getelementptr i8, ptr %two, i64 1
+  call void @honk_append_bytes(ptr %out, ptr %qb, i64 1)
+  %p = extractvalue %str %s, 0
+  %n = extractvalue %str %s, 1
+  %qw = zext i8 %q to i32
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %char, label %done
+char:
+  %at = getelementptr i8, ptr %p, i64 %i
+  %left = sub i64 %n, %i
+  %d = call { i32, i64 } @honk_decode(ptr %at, i64 %left)
+  %r = extractvalue { i32, i64 } %d, 0
+  %sz = extractvalue { i32, i64 } %d, 1
+  %i1 = add i64 %i, %sz
+  %rerr = icmp eq i32 %r, 65533
+  %one = icmp eq i64 %sz, 1
+  %invalid = and i1 %rerr, %one
+  br i1 %invalid, label %badbyte, label %valid
+badbyte:
+  %bb = load i8, ptr %at
+  %bw = zext i8 %bb to i32
+  call void @honk_append_esc(ptr %out, i8 120, i32 %bw, i64 2)
+  br label %next
+valid:
+  %isq = icmp eq i32 %r, %qw
+  %isbs = icmp eq i32 %r, 92
+  %needbs = or i1 %isq, %isbs
+  br i1 %needbs, label %backslash, label %notbs
+backslash:
+  %rb = trunc i32 %r to i8
+  store i8 %rb, ptr %second
+  call void @honk_append_bytes(ptr %out, ptr %two, i64 2)
+  br label %next
+notbs:
+  %ctl = icmp ult i32 %r, 32
+  %del = icmp eq i32 %r, 127
+  %isctl = or i1 %ctl, %del
+  br i1 %isctl, label %control, label %notctl
+control:
+  %short = icmp uge i32 %r, 7
+  %short2 = icmp ule i32 %r, 13
+  %named = and i1 %short, %short2
+  br i1 %named, label %letter, label %hex2
+letter:
+  %li = sub i32 %r, 7
+  %lw = zext i32 %li to i64
+  %lp = getelementptr i8, ptr @.esc, i64 %lw
+  %l = load i8, ptr %lp
+  store i8 %l, ptr %second
+  call void @honk_append_bytes(ptr %out, ptr %two, i64 2)
+  br label %next
+hex2:
+  call void @honk_append_esc(ptr %out, i8 120, i32 %r, i64 2)
+  br label %next
+notctl:
+  %c1lo = icmp uge i32 %r, 128
+  %c1hi = icmp ult i32 %r, 160
+  %c1 = and i1 %c1lo, %c1hi
+  br i1 %c1, label %hex4, label %plain
+hex4:
+  call void @honk_append_esc(ptr %out, i8 117, i32 %r, i64 4)
+  br label %next
+plain:
+  call void @honk_append_bytes(ptr %out, ptr %at, i64 %sz)
+  br label %next
+next:
+  br label %loop
+done:
+  call void @honk_append_bytes(ptr %out, ptr %qb, i64 1)
+  ret void
+}
+
+; ---------- floats ----------
+
+declare i32 @snprintf(ptr, i64, ptr, ...)
+declare double @strtod(ptr, ptr)
+declare i32 @atoi(ptr)
+declare ptr @strchr(ptr, i32)
+declare ptr @strpbrk(ptr, ptr)
+declare i64 @strlen(ptr)
+declare i32 @llvm.smax.i32(i32, i32)
+
+@.fmt_e = private unnamed_addr constant [5 x i8] c"%.*e\00"
+@.fmt_f = private unnamed_addr constant [5 x i8] c"%.*f\00"
+@.dot_e = private unnamed_addr constant [3 x i8] c".e\00"
+@.fnan = private unnamed_addr constant [3 x i8] c"NaN"
+@.fpinf = private unnamed_addr constant [4 x i8] c"+Inf"
+@.fninf = private unnamed_addr constant [4 x i8] c"-Inf"
+
+; honk_float_str formats f like the interpreter (Go's %v): the fewest
+; significant digits that read back as f, in exponent form when the
+; exponent is < -4 or >= 6 (strconv's shortest 'g'), and always with a '.'
+; or an exponent.
+define private %str @honk_float_str(double %f) {
+entry:
+  %buf = alloca [64 x i8]
+  %nan = fcmp uno double %f, %f
+  br i1 %nan, label %isnan, label %notnan
+isnan:
+  %sn = call %str @honk_static(ptr @.fnan, i64 3)
+  ret %str %sn
+notnan:
+  %pinf = fcmp oeq double %f, 0x7FF0000000000000
+  br i1 %pinf, label %ispinf, label %notpinf
+ispinf:
+  %sp = call %str @honk_static(ptr @.fpinf, i64 4)
+  ret %str %sp
+notpinf:
+  %ninf = fcmp oeq double %f, 0xFFF0000000000000
+  br i1 %ninf, label %isninf, label %loop
+isninf:
+  %sm = call %str @honk_static(ptr @.fninf, i64 4)
+  ret %str %sm
+loop:
+  %p = phi i32 [ 0, %notpinf ], [ %p1, %loop ]
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_e, i32 %p, double %f)
+  %back = call double @strtod(ptr %buf, ptr null)
+  %same = fcmp oeq double %back, %f
+  %p1 = add i32 %p, 1
+  %last = icmp sge i32 %p, 16
+  %stop = or i1 %same, %last
+  br i1 %stop, label %found, label %loop
+found:
+  %e = call ptr @strchr(ptr %buf, i32 101)
+  %e1 = getelementptr i8, ptr %e, i64 1
+  %x = call i32 @atoi(ptr %e1)
+  %small = icmp slt i32 %x, -4
+  %big = icmp sge i32 %x, 6
+  %sci = or i1 %small, %big
+  br i1 %sci, label %done, label %fixed
+fixed:
+  %d = sub i32 %p, %x
+  %d0 = call i32 @llvm.smax.i32(i32 %d, i32 0)
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_f, i32 %d0, double %f)
+  br label %done
+done:
+  %n = call i64 @strlen(ptr %buf)
+  %mark = call ptr @strpbrk(ptr %buf, ptr @.dot_e)
+  %plain = icmp eq ptr %mark, null
+  br i1 %plain, label %addzero, label %out
+addzero:
+  %end = getelementptr i8, ptr %buf, i64 %n
+  store i8 46, ptr %end
+  %end1 = getelementptr i8, ptr %end, i64 1
+  store i8 48, ptr %end1
+  %n2 = add i64 %n, 2
+  br label %out
+out:
+  %len = phi i64 [ %n, %done ], [ %n2, %addzero ]
+  %st = call %str @honk_static(ptr %buf, i64 %len)
+  %r = call %str @honk_str_new_from(%str %st)
+  ret %str %r
+}
+
 define private void @honk_panic_index(i64 %i, i64 %n, %str %pos) noreturn {
   %a = call %str @honk_static(ptr @.oob, i64 20)
   %is = call %str @honk_int_str(i64 %i, i1 false)
@@ -595,6 +1007,296 @@ room:
   %r3 = insertvalue %slice %r2, i64 %cap, 2
   store %slice %r3, ptr %sp
   ret ptr %slot
+}
+
+; ---------- maps ----------
+;
+; A map is a ptr to a %maphdr (null: the empty map, allocated by the first
+; set). Its entries are kept in insertion order in a slice of { key, value }
+; records of es bytes each; a key is stored first, as an i64 (integer kinds,
+; bool, rune, enum tags) or as a %str (isstr). slots is an open-addressing
+; index of nslots i64 (entry index + 1, 0 for free), rebuilt when the
+; entries grow and on delete (which shifts the later entries down, keeping
+; the order, like the interpreter).
+
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
+
+define private i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr) {
+entry:
+  br i1 %isstr, label %s, label %i
+i:
+  %m = mul i64 %ik, -7046029254386353131
+  %sh = lshr i64 %m, 29
+  %x = xor i64 %m, %sh
+  ret i64 %x
+s:
+  %p = extractvalue %str %sk, 0
+  %n = extractvalue %str %sk, 1
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %s ], [ %k1, %body ]
+  %h = phi i64 [ -3750763034362895579, %s ], [ %h1, %body ]
+  %more = icmp slt i64 %k, %n
+  br i1 %more, label %body, label %done
+body:
+  %bp = getelementptr i8, ptr %p, i64 %k
+  %b = load i8, ptr %bp
+  %bw = zext i8 %b to i64
+  %hx = xor i64 %h, %bw
+  %h1 = mul i64 %hx, 1099511628211
+  %k1 = add i64 %k, 1
+  br label %loop
+done:
+  %sh2 = lshr i64 %h, 29
+  %x2 = xor i64 %h, %sh2
+  ret i64 %x2
+}
+
+define private i64 @honk_map_entry_hash(ptr %e, i1 %isstr) {
+entry:
+  br i1 %isstr, label %s, label %i
+i:
+  %v = load i64, ptr %e
+  %hi = call i64 @honk_hash(i64 %v, %str zeroinitializer, i1 false)
+  ret i64 %hi
+s:
+  %sv = load %str, ptr %e
+  %hs = call i64 @honk_hash(i64 0, %str %sv, i1 true)
+  ret i64 %hs
+}
+
+define private i1 @honk_map_keyeq(ptr %e, i64 %ik, %str %sk, i1 %isstr) {
+entry:
+  br i1 %isstr, label %s, label %i
+i:
+  %v = load i64, ptr %e
+  %eq = icmp eq i64 %v, %ik
+  ret i1 %eq
+s:
+  %sv = load %str, ptr %e
+  %seq = call i1 @honk_str_eq(%str %sv, %str %sk)
+  ret i1 %seq
+}
+
+define private i64 @honk_map_len(ptr %m) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %zero, label %have
+zero:
+  ret i64 0
+have:
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  ret i64 %n
+}
+
+; honk_map_entry returns the address of entry idx.
+define private ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es) {
+  %bp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 0
+  %buf = load ptr, ptr %bp
+  %off = mul i64 %idx, %es
+  %e = getelementptr i8, ptr %buf, i64 %off
+  ret ptr %e
+}
+
+; honk_map_find returns the index of the entry with the key, or -1.
+define private i64 @honk_map_find(ptr %m, i64 %ik, %str %sk, i1 %isstr, i64 %es) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %miss, label %have
+have:
+  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
+  %ns = load i64, ptr %nsp
+  %empty = icmp eq i64 %ns, 0
+  br i1 %empty, label %miss, label %start
+start:
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %slots = load ptr, ptr %slp
+  %mask = sub i64 %ns, 1
+  %h = call i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr)
+  %h0 = and i64 %h, %mask
+  br label %probe
+probe:
+  %i = phi i64 [ %h0, %start ], [ %i1, %next ]
+  %sp = getelementptr i64, ptr %slots, i64 %i
+  %s = load i64, ptr %sp
+  %free = icmp eq i64 %s, 0
+  br i1 %free, label %miss, label %check
+check:
+  %idx = sub i64 %s, 1
+  %e = call ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es)
+  %eq = call i1 @honk_map_keyeq(ptr %e, i64 %ik, %str %sk, i1 %isstr)
+  br i1 %eq, label %hit, label %next
+next:
+  %ia = add i64 %i, 1
+  %i1 = and i64 %ia, %mask
+  br label %probe
+hit:
+  ret i64 %idx
+miss:
+  ret i64 -1
+}
+
+; honk_map_reindex rebuilds the index: twice as many slots as the entries'
+; capacity (a power of two, at least 4), so it is at most half full.
+define private void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr) {
+entry:
+  %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
+  %cap = load i64, ptr %cp
+  %ns = mul i64 %cap, 2
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %old = load ptr, ptr %slp
+  call void @free(ptr %old)
+  %bytes = mul i64 %ns, 8
+  %slots = call ptr @honk_alloc(i64 %bytes)
+  store ptr %slots, ptr %slp
+  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
+  store i64 %ns, ptr %nsp
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %mask = sub i64 %ns, 1
+  br label %loop
+loop:
+  %k = phi i64 [ 0, %entry ], [ %k1, %place ]
+  %more = icmp slt i64 %k, %n
+  br i1 %more, label %body, label %done
+body:
+  %e = call ptr @honk_map_entry(ptr %m, i64 %k, i64 %es)
+  %h = call i64 @honk_map_entry_hash(ptr %e, i1 %isstr)
+  %h0 = and i64 %h, %mask
+  br label %probe
+probe:
+  %i = phi i64 [ %h0, %body ], [ %i1, %taken ]
+  %sp = getelementptr i64, ptr %slots, i64 %i
+  %s = load i64, ptr %sp
+  %free = icmp eq i64 %s, 0
+  br i1 %free, label %place, label %taken
+taken:
+  %ia = add i64 %i, 1
+  %i1 = and i64 %ia, %mask
+  br label %probe
+place:
+  %k1 = add i64 %k, 1
+  store i64 %k1, ptr %sp
+  br label %loop
+done:
+  ret void
+}
+
+; honk_map_insert appends an entry for a key that is not in the map at mp
+; (allocating the map if needed), stores the key in it and returns its
+; address; the caller stores the value.
+define private ptr @honk_map_insert(ptr %mp, i64 %ik, %str %sk, i1 %isstr, i64 %es) {
+entry:
+  %m0 = load ptr, ptr %mp
+  %null = icmp eq ptr %m0, null
+  br i1 %null, label %new, label %have
+new:
+  %mn = call ptr @honk_alloc(i64 40)
+  store ptr %mn, ptr %mp
+  br label %have
+have:
+  %m = phi ptr [ %m0, %entry ], [ %mn, %new ]
+  %cp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 2
+  %cap0 = load i64, ptr %cp
+  %e = call ptr @honk_slice_push(ptr %m, i64 %es)
+  br i1 %isstr, label %skey, label %ikey
+skey:
+  store %str %sk, ptr %e
+  br label %stored
+ikey:
+  store i64 %ik, ptr %e
+  br label %stored
+stored:
+  %cap1 = load i64, ptr %cp
+  %grew = icmp ne i64 %cap0, %cap1
+  br i1 %grew, label %rebuild, label %slot
+rebuild:
+  call void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr)
+  ret ptr %e
+slot:
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %slots = load ptr, ptr %slp
+  %nsp = getelementptr %maphdr, ptr %m, i32 0, i32 2
+  %ns = load i64, ptr %nsp
+  %mask = sub i64 %ns, 1
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %h = call i64 @honk_hash(i64 %ik, %str %sk, i1 %isstr)
+  %h0 = and i64 %h, %mask
+  br label %probe
+probe:
+  %i = phi i64 [ %h0, %slot ], [ %i1, %taken ]
+  %sp = getelementptr i64, ptr %slots, i64 %i
+  %s = load i64, ptr %sp
+  %free = icmp eq i64 %s, 0
+  br i1 %free, label %place, label %taken
+taken:
+  %ia = add i64 %i, 1
+  %i1 = and i64 %ia, %mask
+  br label %probe
+place:
+  store i64 %n, ptr %sp
+  ret ptr %e
+}
+
+; honk_map_remove deletes entry idx (already dropped or moved out), shifting
+; the later ones down.
+define private void @honk_map_remove(ptr %m, i64 %idx, i64 %es, i1 %isstr) {
+  %lp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 1
+  %n = load i64, ptr %lp
+  %dst = call ptr @honk_map_entry(ptr %m, i64 %idx, i64 %es)
+  %src = getelementptr i8, ptr %dst, i64 %es
+  %after = sub i64 %n, %idx
+  %rest = sub i64 %after, 1
+  %bytes = mul i64 %rest, %es
+  call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 %bytes, i1 false)
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr %lp
+  call void @honk_map_reindex(ptr %m, i64 %es, i1 %isstr)
+  ret void
+}
+
+; honk_map_copy returns a map with the same entries, bit for bit (the
+; caller then clones the keys and values that own memory).
+define private ptr @honk_map_copy(ptr %m, i64 %es, i1 %isstr) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %zero, label %have
+zero:
+  ret ptr null
+have:
+  %c = call ptr @honk_alloc(i64 40)
+  %s = load %slice, ptr %m
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %cap = extractvalue %slice %s, 2
+  %capb = mul i64 %cap, %es
+  %nb = call ptr @honk_alloc(i64 %capb)
+  %used = mul i64 %n, %es
+  call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %buf, i64 %used, i1 false)
+  %s1 = insertvalue %slice %s, ptr %nb, 0
+  store %slice %s1, ptr %c
+  call void @honk_map_reindex(ptr %c, i64 %es, i1 %isstr)
+  ret ptr %c
+}
+
+; honk_map_free frees a map whose entries were dropped.
+define private void @honk_map_free(ptr %m) {
+entry:
+  %null = icmp eq ptr %m, null
+  br i1 %null, label %done, label %have
+have:
+  %bp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 0
+  %buf = load ptr, ptr %bp
+  call void @free(ptr %buf)
+  %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
+  %slots = load ptr, ptr %slp
+  call void @free(ptr %slots)
+  call void @free(ptr %m)
+  br label %done
+done:
+  ret void
 }
 
 `

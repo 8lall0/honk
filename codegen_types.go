@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,8 @@ import (
 //	[]T        %slice = { ptr, i64 len, i64 cap }
 //	*T         ptr         (null until first use)
 //	func(...)  ptr         (null is the zero function)
+//	map[K]V    ptr         (to a %maphdr; null is the empty map)
+//	interface  %iface = { ptr data, ptr desc }  (null desc: holds nothing)
 //	struct     %"S.mod.Name" = { fields }
 //	enum       %"E.mod.Name" = { i64 tag, [W x i64] payload }
 
@@ -40,15 +43,34 @@ func (g *gen) llType(t Type) string {
 		}
 	case *Named:
 		if t.Iface != nil {
-			return ""
+			return "%iface"
 		}
 		return g.namedType(t)
-	case *Pointer, *FuncT:
+	case *Pointer, *FuncT, *MapT:
 		return "ptr"
 	case *SliceT:
 		return "%slice"
 	}
 	return ""
+}
+
+// ---------- maps (see the runtime) ----------
+
+// mapEntryType is the LLVM type of one entry: the key (as an i64, or a
+// %str for string keys), then the value.
+func (g *gen) mapEntryType(mt *MapT) string {
+	k := "i64"
+	if mt.Key == tString {
+		k = "%str"
+	}
+	return fmt.Sprintf("{ %s, %s }", k, g.llType(mt.Val))
+}
+
+// mapArgs are the arguments that describe a map's entries to the runtime:
+// the entry size (a constant) and whether keys are strings.
+func (g *gen) mapArgs(mt *MapT) (es, isStr string) {
+	es = fmt.Sprintf("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
+	return es, strconv.FormatBool(mt.Key == tString)
 }
 
 func (g *gen) typeOf(t Type, pos Pos) string {
@@ -114,6 +136,9 @@ func (g *gen) words(t Type) int {
 	case *SliceT:
 		return 3
 	case *Named:
+		if t.Iface != nil {
+			return 2
+		}
 		if t.Struct != nil {
 			w := 0
 			for _, f := range t.Fields {
@@ -166,11 +191,11 @@ func (g *gen) needsDrop(t Type) bool {
 	switch t := t.(type) {
 	case *Basic:
 		r = t == tString || t == tError
-	case *SliceT, *Pointer:
+	case *SliceT, *Pointer, *MapT:
 		r = true
 	case *Named:
 		g.dropMemo[t] = false // recursion goes through pointers, which are true
-		r = t.Methods["drop"] != nil
+		r = t.Methods["drop"] != nil || t.Iface != nil
 		for _, f := range t.Fields {
 			r = r || g.needsDrop(f)
 		}
@@ -251,6 +276,30 @@ func (h *helper) label(name string) string {
 	return fmt.Sprintf("%s%d", name, h.tmp)
 }
 
+// eachEntry emits, in helper h, a loop over the entries of map m (a ptr,
+// possibly null); body receives each entry's address.
+func (g *gen) eachEntry(h *helper, mt *MapT, m string, body func(e string)) {
+	es, _ := g.mapArgs(mt)
+	n := h.t()
+	h.line("%s = call i64 @honk_map_len(ptr %s)", n, m)
+	pre, loop, more, done := h.label("pre"), h.label("loop"), h.label("each"), h.label("done")
+	h.line("br label %%%s", pre)
+	fmt.Fprintf(&h.sb, "%s:\n", pre)
+	h.line("br label %%%s", loop)
+	fmt.Fprintf(&h.sb, "%s:\n", loop)
+	i, i1, ok := h.t(), h.t(), h.t()
+	h.line("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, pre, i1, more)
+	h.line("%s = icmp slt i64 %s, %s", ok, i, n)
+	h.line("br i1 %s, label %%%s, label %%%s", ok, more, done)
+	fmt.Fprintf(&h.sb, "%s:\n", more)
+	e := h.t()
+	h.line("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es)
+	body(e)
+	h.line("%s = add i64 %s, 1", i1, i)
+	h.line("br label %%%s", loop)
+	fmt.Fprintf(&h.sb, "%s:\n", done)
+}
+
 // emitDrop drops the value stored at addr.
 func (g *gen) emitDrop(addr string, t Type) {
 	if !g.needsDrop(t) {
@@ -315,7 +364,28 @@ func (g *gen) dropFn(t Type) string {
 			h.line("call void %s(ptr %s)", g.dropFn(t.Elem), q)
 		}
 		h.line("call void @free(ptr %s)", q)
+	case *MapT:
+		m := h.t()
+		h.line("%s = load ptr, ptr %%p", m)
+		if t.Key == tString || g.needsDrop(t.Val) {
+			g.eachEntry(h, t, m, func(e string) {
+				if t.Key == tString {
+					h.line("call void @honk_str_free(ptr %s)", e)
+				}
+				if g.needsDrop(t.Val) {
+					vp := h.t()
+					h.line("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e)
+					h.line("call void %s(ptr %s)", g.dropFn(t.Val), vp)
+				}
+			})
+		}
+		h.line("call void @honk_map_free(ptr %s)", m)
 	case *Named:
+		if t.Iface != nil {
+			// an owned interface: drop the boxed value with its type's drop
+			h.line("call void @honk_iface_drop(ptr %%p)")
+			break
+		}
 		lt := g.llType(t)
 		if fd := t.Methods["drop"]; fd != nil {
 			h.line("call void %s(ptr %%p)", g.fnName(fd))
@@ -362,6 +432,209 @@ func (g *gen) dropFn(t Type) string {
 		}
 	}
 	h.line("ret void")
+	h.sb.WriteString("}\n\n")
+	g.helperDefs.WriteString(h.sb.String())
+	return name
+}
+
+// fmtFn returns the function that appends the text of the struct or enum
+// stored at its second argument to the string at its first, like the
+// interpreter: Point{x: 1, y: 2}, Circle(1.5), with nested strings and
+// runes quoted.
+func (g *gen) fmtFn(n *Named) string {
+	name := "@\"fmt." + mangle(n) + "\""
+	if g.helpers[name] {
+		return name
+	}
+	g.helpers[name] = true
+	lt := g.llType(n)
+	h := &helper{}
+	fmt.Fprintf(&h.sb, "define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name)
+	text := func(s string) {
+		h.line("call void @honk_str_append(ptr %%out, %%str %s)", g.strConst(s))
+	}
+	field := func(fp string, ft Type) {
+		v, s := h.t(), h.t()
+		switch {
+		case ft == tString:
+			h.line("%s = load %%str, ptr %s", v, fp)
+			h.line("call void @honk_quote(ptr %%out, %%str %s, i8 34)", v)
+			return
+		case ft == tRune:
+			h.line("%s = load i32, ptr %s", v, fp)
+			h.line("%s = call %%str @honk_rune_str(i32 %s)", s, v)
+			h.line("call void @honk_quote(ptr %%out, %%str %s, i8 39)", s)
+		case ft == tBool:
+			h.line("%s = load i1, ptr %s", v, fp)
+			h.line("%s = call %%str @honk_bool_str(i1 %s)", s, v)
+		case ft == tFloat:
+			h.line("%s = load double, ptr %s", v, fp)
+			h.line("%s = call %%str @honk_float_str(double %s)", s, v)
+		case isIntType(ft):
+			flt := g.llType(ft)
+			h.line("%s = load %s, ptr %s", v, flt, fp)
+			w := v
+			if flt != "i64" {
+				w = h.t()
+				ext := "zext"
+				if _, signed := signedness(ft); signed {
+					ext = "sext"
+				}
+				h.line("%s = %s %s %s to i64", w, ext, flt, v)
+			}
+			h.line("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, w, ft == tU64)
+		default:
+			if fn, ok := ft.(*Named); ok && fn.Iface == nil {
+				h.line("call void %s(ptr %%out, ptr %s)", g.fmtFn(fn), fp)
+				return
+			}
+			g.errorf(declPos(n), "formatting %s", ft)
+			return
+		}
+		if ft != tRune {
+			h.line("call void @honk_str_append(ptr %%out, %%str %s)", s)
+		}
+		h.line("call void @honk_str_free_val(%%str %s)", s)
+	}
+	if n.Struct != nil {
+		text(n.String() + "{")
+		for i, ft := range n.Fields {
+			if i > 0 {
+				text(", ")
+			}
+			text(n.Struct.Fields[i].Name + ": ")
+			fp := h.t()
+			h.line("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, i)
+			field(fp, ft)
+		}
+		text("}")
+	} else {
+		prefix := ""
+		if n.Mod != nil && n.Mod.Name != "main" {
+			prefix = n.Mod.Name + "."
+		}
+		tag, pp := h.t(), h.t()
+		h.line("%s = load i64, ptr %%p", tag)
+		h.line("%s = getelementptr %s, ptr %%p, i32 0, i32 1", pp, lt)
+		done := h.label("done")
+		var cases []string
+		var labels []string
+		for vi := range n.VFields {
+			l := h.label("v")
+			labels = append(labels, l)
+			cases = append(cases, fmt.Sprintf("i64 %d, label %%%s", vi, l))
+		}
+		h.line("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " "))
+		for vi, fields := range n.VFields {
+			fmt.Fprintf(&h.sb, "%s:\n", labels[vi])
+			text(prefix + n.Enum.Variants[vi].Name)
+			if len(fields) > 0 {
+				text("(")
+				vt := g.variantType(n, vi)
+				for fi, ft := range fields {
+					if fi > 0 {
+						text(", ")
+					}
+					fp := h.t()
+					h.line("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, fi)
+					field(fp, ft)
+				}
+				text(")")
+			}
+			h.line("br label %%%s", done)
+		}
+		fmt.Fprintf(&h.sb, "%s:\n", done)
+	}
+	h.line("ret void")
+	h.sb.WriteString("}\n\n")
+	g.helperDefs.WriteString(h.sb.String())
+	return name
+}
+
+// eqFn returns the function that compares two structs or enums of type n
+// stored at its arguments: field by field; for enums the variant, then its
+// payload. Floats compare as IEEE (NaN != NaN).
+func (g *gen) eqFn(n *Named) string {
+	name := "@\"eq." + mangle(n) + "\""
+	if g.helpers[name] {
+		return name
+	}
+	g.helpers[name] = true
+	lt := g.llType(n)
+	h := &helper{}
+	fmt.Fprintf(&h.sb, "define private i1 %s(ptr %%a, ptr %%b) {\nentry:\n", name)
+	no := h.label("no")
+	// fields compares the fields at the two addresses, branching to no on
+	// the first difference.
+	fields := func(st string, a, b string, types []Type) {
+		for i, ft := range types {
+			ap, bp, eq := h.t(), h.t(), h.t()
+			h.line("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, i)
+			h.line("%s = getelementptr %s, ptr %s, i32 0, i32 %d", bp, st, b, i)
+			switch {
+			case ft == tString:
+				x, y := h.t(), h.t()
+				h.line("%s = load %%str, ptr %s", x, ap)
+				h.line("%s = load %%str, ptr %s", y, bp)
+				h.line("%s = call i1 @honk_str_eq(%%str %s, %%str %s)", eq, x, y)
+			case isNamedValue(ft):
+				h.line("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(ft.(*Named)), ap, bp)
+			default:
+				flt := g.llType(ft)
+				x, y := h.t(), h.t()
+				h.line("%s = load %s, ptr %s", x, flt, ap)
+				h.line("%s = load %s, ptr %s", y, flt, bp)
+				if flt == "double" {
+					h.line("%s = fcmp oeq double %s, %s", eq, x, y)
+				} else {
+					h.line("%s = icmp eq %s %s, %s", eq, flt, x, y)
+				}
+			}
+			next := h.label("f")
+			h.line("br i1 %s, label %%%s, label %%%s", eq, next, no)
+			fmt.Fprintf(&h.sb, "%s:\n", next)
+		}
+	}
+	if n.Struct != nil {
+		fields(lt, "%a", "%b", n.Fields)
+		h.line("ret i1 true")
+	} else {
+		ta, tb, same := h.t(), h.t(), h.t()
+		h.line("%s = load i64, ptr %%a", ta)
+		h.line("%s = load i64, ptr %%b", tb)
+		h.line("%s = icmp eq i64 %s, %s", same, ta, tb)
+		tags := h.label("tags")
+		h.line("br i1 %s, label %%%s, label %%%s", same, tags, no)
+		fmt.Fprintf(&h.sb, "%s:\n", tags)
+		pa, pb := h.t(), h.t()
+		h.line("%s = getelementptr %s, ptr %%a, i32 0, i32 1", pa, lt)
+		h.line("%s = getelementptr %s, ptr %%b, i32 0, i32 1", pb, lt)
+		yes := h.label("yes")
+		var cases, bodies []string
+		for vi, vf := range n.VFields {
+			if len(vf) == 0 {
+				continue
+			}
+			l := h.label("v")
+			cases = append(cases, fmt.Sprintf("i64 %d, label %%%s", vi, l))
+			bodies = append(bodies, l)
+		}
+		h.line("switch i64 %s, label %%%s [ %s ]", ta, yes, strings.Join(cases, " "))
+		k := 0
+		for vi, vf := range n.VFields {
+			if len(vf) == 0 {
+				continue
+			}
+			fmt.Fprintf(&h.sb, "%s:\n", bodies[k])
+			k++
+			fields(g.variantType(n, vi), pa, pb, vf)
+			h.line("br label %%%s", yes)
+		}
+		fmt.Fprintf(&h.sb, "%s:\n", yes)
+		h.line("ret i1 true")
+	}
+	fmt.Fprintf(&h.sb, "%s:\n", no)
+	h.line("ret i1 false")
 	h.sb.WriteString("}\n\n")
 	g.helperDefs.WriteString(h.sb.String())
 	return name
@@ -430,6 +703,29 @@ func (g *gen) cloneFn(t Type) string {
 		h.line("%s = call %s %s(ptr %s)", v, et, g.cloneFn(t.Elem), q)
 		h.line("store %s %s, ptr %s", et, v, nb)
 		h.line("ret ptr %s", nb)
+	case *MapT:
+		// copy the entries' bits, then replace what owns memory by clones
+		es, isStr := g.mapArgs(t)
+		m, c := h.t(), h.t()
+		h.line("%s = load ptr, ptr %%p", m)
+		h.line("%s = call ptr @honk_map_copy(ptr %s, i64 %s, i1 %s)", c, m, es, isStr)
+		if t.Key == tString || !g.tp.isCopy(t.Val) {
+			g.eachEntry(h, t, c, func(e string) {
+				if t.Key == tString {
+					k := h.t()
+					h.line("%s = call %%str @honk_str_clone_at(ptr %s)", k, e)
+					h.line("store %%str %s, ptr %s", k, e)
+				}
+				if !g.tp.isCopy(t.Val) {
+					vt := g.llType(t.Val)
+					vp, v := h.t(), h.t()
+					h.line("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e)
+					h.line("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(t.Val), vp)
+					h.line("store %s %s, ptr %s", vt, v, vp)
+				}
+			})
+		}
+		h.line("ret ptr %s", c)
 	case *Named:
 		if fd := t.Methods["clone"]; fd != nil {
 			v := h.t()

@@ -101,6 +101,14 @@ func (g *gen) move(e Expr) (string, Type) {
 			return v, c.t
 		}
 	}
+	if sel, ok := e.(*SelectorExpr); ok && g.info.Sels[sel] == nil && g.rootIsTemp(sel.X) {
+		// a field moved out of a temporary: the rest of it is dropped at
+		// the end of the statement, the field is not
+		addr, t := g.tempField(sel)
+		v := g.newTmp()
+		g.emit("%s = load %s, ptr %s", v, g.typeOf(t, sel.Pos), addr)
+		return v, t
+	}
 	v, t, owned := g.expr(e)
 	if !owned && !g.tp.isCopy(t) && t != tString && t != tError {
 		if _, isConst := g.info.Types[e].(*Basic); !isConst || g.isPlaceExpr(e) {
@@ -108,6 +116,54 @@ func (g *gen) move(e Expr) (string, Type) {
 		}
 	}
 	return v, t
+}
+
+// rootIsTemp reports whether e is a temporary, or a field of one, through
+// struct fields only (no pointers or elements).
+func (g *gen) rootIsTemp(e Expr) bool {
+	switch e := e.(type) {
+	case *Ident, *IndexExpr:
+		return false
+	case *SelectorExpr:
+		if g.info.Sels[e] != nil {
+			return false
+		}
+		if _, isPtr := g.info.Types[e.X].(*Pointer); isPtr {
+			return false
+		}
+		return g.rootIsTemp(e.X)
+	case *CallExpr, *StructLit:
+		return true
+	}
+	return false
+}
+
+// tempField returns the address of field sel of a temporary (see
+// rootIsTemp). The temporary is not dropped as a whole: its other fields
+// become temporaries of the statement.
+func (g *gen) tempField(sel *SelectorExpr) (string, Type) {
+	var base string
+	var bt Type
+	if inner, ok := sel.X.(*SelectorExpr); ok {
+		base, bt = g.tempField(inner)
+	} else {
+		v, t, _ := g.expr(sel.X)
+		base, bt = g.spill(v, t, false, sel.Pos), t
+	}
+	n := bt.(*Named)
+	lt := g.typeOf(n, sel.Pos)
+	idx := fieldIndex(n.Struct, sel.Name)
+	var field string
+	for i, ft := range n.Fields {
+		fp := g.newTmp()
+		g.emit("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, lt, base, i)
+		if i == idx {
+			field = fp
+		} else if g.needsDrop(ft) {
+			g.temps = append(g.temps, cvar{addr: fp, t: ft})
+		}
+	}
+	return field, n.Fields[idx]
 }
 
 func (g *gen) isPlaceExpr(e Expr) bool {
@@ -250,7 +306,7 @@ func (g *gen) structLit(e *StructLit) string {
 	vals := make([]string, len(n.Fields))
 	for _, f := range e.Fields {
 		i := fieldIndex(n.Struct, f.Name)
-		vals[i], _ = g.move(f.Value)
+		vals[i], _ = g.moveTo(f.Value, n.Fields[i])
 	}
 	acc := "zeroinitializer"
 	for i, v := range vals {
@@ -276,7 +332,7 @@ func (g *gen) variant(vr *variantRef, args []Arg, pos Pos) string {
 		g.emit("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, addr)
 		vt := g.variantType(n, vr.Index)
 		for i, a := range args {
-			v, t := g.move(a.X)
+			v, t := g.moveTo(a.X, n.VFields[vr.Index][i])
 			fp := g.newTmp()
 			g.emit("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, i)
 			g.emit("store %s %s, ptr %s", g.typeOf(t, pos), v, fp)
@@ -295,7 +351,7 @@ func (g *gen) arrayLit(e *ArrayLit) string {
 	g.emit("%s = mul i64 %s, %d", total, size, n)
 	g.emit("%s = call ptr @honk_alloc(i64 %s)", buf, total)
 	for i, x := range e.Elems {
-		v, _ := g.move(x)
+		v, _ := g.moveTo(x, g.info.ArrayElems[e])
 		ep := g.newTmp()
 		g.emit("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, i)
 		g.emit("store %s %s, ptr %s", et, v, ep)
@@ -312,11 +368,10 @@ func (g *gen) sliceValue(buf, n, c string) string {
 }
 
 func (g *gen) isExpr(e *IsExpr) string {
-	vr := g.info.IsVariants[e]
-	if vr == nil {
-		g.errorf(e.Pos, "type tests on interfaces")
-		return "false"
+	if target := g.info.IsTypes[e]; target != nil {
+		return g.isType(e, target)
 	}
+	vr := g.info.IsVariants[e]
 	addr, _ := g.subject(e.X)
 	lt := g.typeOf(vr.Named, e.Pos)
 	tag, ok := g.newTmp(), g.newTmp()
@@ -348,16 +403,15 @@ func (g *gen) binary(e *BinaryExpr) (string, Type) {
 	}
 	lt := g.info.Types[e.L]
 	if n, ok := lt.(*Named); ok {
-		if n.Enum == nil || !payloadFree(n.Enum) {
-			g.errorf(e.Pos, "== on %s", n)
-			return "false", tBool
-		}
 		la, _ := g.subject(e.L)
 		ra, _ := g.subject(e.R)
-		l, r, v := g.newTmp(), g.newTmp(), g.newTmp()
-		g.emit("%s = load i64, ptr %s", l, la)
-		g.emit("%s = load i64, ptr %s", r, ra)
-		g.emit("%s = icmp %s i64 %s, %s", v, map[string]string{"==": "eq", "!=": "ne"}[e.Op], l, r)
+		eq := g.newTmp()
+		g.emit("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(n), la, ra)
+		if e.Op == "==" {
+			return eq, tBool
+		}
+		v := g.newTmp()
+		g.emit("%s = xor i1 %s, true", v, eq)
 		return v, tBool
 	}
 	l := g.value(e.L)
@@ -626,6 +680,10 @@ func (g *gen) call(call *CallExpr) (string, []Type) {
 		return g.variant(ci.Variant, call.Args, call.Pos), []Type{ci.Variant.Named}
 	case CallBuiltin:
 		return g.builtin(call, ci)
+	case CallMapMethod:
+		return g.mapMethod(call, ci)
+	case CallIface:
+		return g.ifaceCall(call, ci)
 	}
 	g.errorf(call.Pos, "calling %s", exprString(call.Fun))
 	return "0", []Type{tInt}
@@ -635,6 +693,8 @@ func (g *gen) call(call *CallExpr) (string, []Type) {
 func (g *gen) arg(x Expr, p PType) string {
 	pos := x.exprPos()
 	switch {
+	case isIface(p.T) && p.Mode != ModeOwn:
+		return "ptr " + g.borrowIface(x)
 	case p.Mode == ModeMut:
 		addr, _, ok := g.place(x)
 		if !ok {
@@ -643,7 +703,7 @@ func (g *gen) arg(x Expr, p PType) string {
 		}
 		return "ptr " + addr
 	case p.Mode == ModeOwn:
-		v, t := g.move(x)
+		v, t := g.moveTo(x, p.T)
 		return g.typeOf(t, pos) + " " + v
 	case g.byPtr(p.T):
 		addr, _ := g.subject(x)
@@ -655,10 +715,6 @@ func (g *gen) arg(x Expr, p PType) string {
 func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
 	if ci.Kind == CallFunc && g.modOf[ci.Func].Path == "std/fmt" && fmtFuncs[funcName(ci.Func)] {
 		return g.fmtCall(call, funcName(ci.Func))
-	}
-	if ci.Variadic {
-		g.errorf(call.Pos, "variadic calls")
-		return "0", ci.Results
 	}
 	var args []string
 	var callee string
@@ -697,17 +753,251 @@ func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
 		g.panicIf(zero, "call of zero function", call.Pos)
 		callee = f
 	}
-	for i, a := range call.Args {
+	fixed := call.Args
+	if ci.Variadic && !ci.Spread {
+		fixed = call.Args[:ci.VarStart]
+	}
+	for i, a := range fixed {
 		args = append(args, g.arg(a.X, ci.Params[i]))
 	}
+	borrowed := ""
+	if ci.Variadic && !ci.Spread {
+		var a string
+		a, borrowed = g.varArgs(call.Args[ci.VarStart:], ci.Params[ci.VarStart:], ci.VarMode, call.Pos)
+		args = append(args, a)
+	}
 	rt := g.resultTypeOf(sig.Results, call.Pos)
+	v := ""
 	if len(sig.Results) == 0 {
 		g.emit("call void %s(%s)", callee, strings.Join(args, ", "))
+	} else {
+		v = g.newTmp()
+		g.emit("%s = call %s %s(%s)", v, rt, callee, strings.Join(args, ", "))
+	}
+	if borrowed != "" {
+		g.emit("call void @free(ptr %s)", borrowed)
+	}
+	if v == "" {
 		return "", nil
 	}
-	v := g.newTmp()
-	g.emit("%s = call %s %s(%s)", v, rt, callee, strings.Join(args, ", "))
 	return v, sig.Results
+}
+
+// varArgs collects the variadic arguments of a call into a []T. With own the
+// slice owns them and is passed by value; otherwise it borrows them: its
+// buffer holds copies of the arguments' bits, is passed by pointer, and is
+// freed (returned as borrowed) after the call, without dropping anything.
+func (g *gen) varArgs(args []Arg, params []PType, mode Mode, pos Pos) (arg, borrowed string) {
+	if len(args) == 0 {
+		if mode == ModeOwn {
+			return "%slice zeroinitializer", ""
+		}
+		return "ptr " + g.spill("zeroinitializer", &SliceT{Elem: tInt}, false, pos), "" // any element type: it is empty
+	}
+	et := g.typeOf(params[0].T, pos)
+	size := g.sizeOf(et)
+	total, buf := g.newTmp(), g.newTmp()
+	g.emit("%s = mul i64 %s, %d", total, size, len(args))
+	g.emit("%s = call ptr @honk_alloc(i64 %s)", buf, total)
+	for i, a := range args {
+		var v string
+		switch {
+		case mode == ModeOwn:
+			v, _ = g.moveTo(a.X, params[i].T)
+		case isIface(params[i].T):
+			// a borrowed interface element: points to the argument
+			v = g.newTmp()
+			g.emit("%s = load %%iface, ptr %s", v, g.borrowIface(a.X))
+		default:
+			v = g.value(a.X)
+		}
+		ep := g.newTmp()
+		g.emit("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, i)
+		g.emit("store %s %s, ptr %s", et, v, ep)
+	}
+	n := strconv.Itoa(len(args))
+	s := g.sliceValue(buf, n, n)
+	if mode == ModeOwn {
+		return "%slice " + s, ""
+	}
+	return "ptr " + g.spill(s, &SliceT{Elem: params[0].T}, false, pos), buf
+}
+
+// ---------- maps ----------
+
+// mapKey evaluates a key for the runtime: an i64 (integer kinds, bool,
+// rune, an enum's tag) or a %str. A string key is moved if own is set.
+func (g *gen) mapKey(x Expr, mt *MapT, own bool) (ik, sk string) {
+	if mt.Key == tString {
+		if own {
+			sk, _ = g.move(x)
+		} else {
+			sk = g.value(x)
+		}
+		return "0", sk
+	}
+	if n, ok := mt.Key.(*Named); ok && n.Enum != nil {
+		addr, _ := g.subject(x)
+		ik = g.newTmp()
+		g.emit("%s = load i64, ptr %s", ik, addr)
+		return ik, "zeroinitializer"
+	}
+	v, t, _ := g.expr(x)
+	lt := g.typeOf(t, x.exprPos())
+	if lt == "i64" {
+		return v, "zeroinitializer"
+	}
+	_, signed := signedness(t)
+	ext := "zext"
+	if signed && t != tBool {
+		ext = "sext"
+	}
+	ik = g.newTmp()
+	g.emit("%s = %s %s %s to i64", ik, ext, lt, v)
+	return ik, "zeroinitializer"
+}
+
+// keyFrom turns a key stored as an i64 back into a value of type k.
+func (g *gen) keyFrom(v string, k Type, pos Pos) string {
+	lt := g.typeOf(k, pos)
+	r := g.newTmp()
+	switch {
+	case lt == "i64":
+		return v
+	case lt[0] == 'i':
+		g.emit("%s = trunc i64 %s to %s", r, v, lt)
+	default: // a payload-free enum: its tag
+		g.emit("%s = insertvalue %s zeroinitializer, i64 %s, 0", r, lt, v)
+	}
+	return r
+}
+
+// mapMethod compiles m.has, get, set, del and keys.
+func (g *gen) mapMethod(call *CallExpr, ci *CallInfo) (string, []Type) {
+	pos := call.Pos
+	sel := call.Fun.(*SelectorExpr)
+	addr, t := g.subject(sel.X)
+	mt := t.(*MapT)
+	es, isStr := g.mapArgs(mt)
+	et := g.mapEntryType(mt)
+	vt := g.typeOf(mt.Val, pos)
+	args := call.Args
+	find := func(ik, sk string) (m, idx, found string) {
+		m, idx, found = g.newTmp(), g.newTmp(), g.newTmp()
+		g.emit("%s = load ptr, ptr %s", m, addr)
+		g.emit("%s = call i64 @honk_map_find(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", idx, m, ik, sk, isStr, es)
+		g.emit("%s = icmp sge i64 %s, 0", found, idx)
+		return
+	}
+	valueAt := func(m, idx string) string {
+		e, vp := g.newTmp(), g.newTmp()
+		g.emit("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es)
+		g.emit("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, et, e)
+		return vp
+	}
+	// valueOr returns (the value made by hit, found) as a { V, i1 }: the zero
+	// value when the key is missing.
+	valueOr := func(found string, hit func() string) string {
+		out := g.alloca(vt)
+		g.emit("store %s zeroinitializer, ptr %s", vt, out)
+		yes, end := g.newLabel("map.hit"), g.newLabel("map.end")
+		g.terminate("br i1 %s, label %%%s, label %%%s", found, yes, end)
+		g.startBlock(yes)
+		g.emit("store %s %s, ptr %s", vt, hit(), out)
+		g.terminate("br label %%%s", end)
+		g.startBlock(end)
+		v, a, r := g.newTmp(), g.newTmp(), g.newTmp()
+		g.emit("%s = load %s, ptr %s", v, vt, out)
+		rt := g.resultTypeOf(ci.Results, pos)
+		g.emit("%s = insertvalue %s undef, %s %s, 0", a, rt, vt, v)
+		g.emit("%s = insertvalue %s %s, i1 %s, 1", r, rt, a, found)
+		return r
+	}
+	switch ci.Name {
+	case "has":
+		ik, sk := g.mapKey(args[0].X, mt, false)
+		_, _, found := find(ik, sk)
+		return found, ci.Results
+	case "get":
+		ik, sk := g.mapKey(args[0].X, mt, false)
+		m, idx, found := find(ik, sk)
+		return valueOr(found, func() string {
+			v := g.newTmp()
+			g.emit("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(mt.Val), valueAt(m, idx))
+			return v
+		}), ci.Results
+	case "set":
+		ik, sk := g.mapKey(args[0].X, mt, true)
+		v, _ := g.moveTo(args[1].X, mt.Val)
+		m, idx, found := find(ik, sk)
+		have, add, end := g.newLabel("map.have"), g.newLabel("map.add"), g.newLabel("map.set")
+		g.terminate("br i1 %s, label %%%s, label %%%s", found, have, add)
+		g.startBlock(have)
+		// the map keeps its key: drop the new one and the old value
+		if mt.Key == tString {
+			g.emit("call void @honk_str_free_val(%%str %s)", sk)
+		}
+		vp := valueAt(m, idx)
+		g.emitDrop(vp, mt.Val)
+		g.emit("store %s %s, ptr %s", vt, v, vp)
+		g.terminate("br label %%%s", end)
+		g.startBlock(add)
+		e, np := g.newTmp(), g.newTmp()
+		g.emit("%s = call ptr @honk_map_insert(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", e, addr, ik, sk, isStr, es)
+		g.emit("%s = getelementptr %s, ptr %s, i32 0, i32 1", np, et, e)
+		g.emit("store %s %s, ptr %s", vt, v, np)
+		g.terminate("br label %%%s", end)
+		g.startBlock(end)
+		return "", nil
+	case "del":
+		ik, sk := g.mapKey(args[0].X, mt, false)
+		m, idx, found := find(ik, sk)
+		return valueOr(found, func() string {
+			v := g.newTmp()
+			g.emit("%s = load %s, ptr %s", v, vt, valueAt(m, idx))
+			if mt.Key == tString {
+				e := g.newTmp()
+				g.emit("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es)
+				g.emit("call void @honk_str_free(ptr %s)", e)
+			}
+			g.emit("call void @honk_map_remove(ptr %s, i64 %s, i64 %s, i1 %s)", m, idx, es, isStr)
+			return v
+		}), ci.Results
+	case "keys":
+		kt := g.typeOf(mt.Key, pos)
+		m, n := g.newTmp(), g.newTmp()
+		g.emit("%s = load ptr, ptr %s", m, addr)
+		g.emit("%s = call i64 @honk_map_len(ptr %s)", n, m)
+		size := g.sizeOf(kt)
+		total, buf := g.newTmp(), g.newTmp()
+		g.emit("%s = mul i64 %s, %s", total, size, n)
+		g.emit("%s = call ptr @honk_alloc(i64 %s)", buf, total)
+		start := g.curLabel()
+		head, body, done := g.newLabel("keys"), g.newLabel("keys.body"), g.newLabel("keys.done")
+		g.terminate("br label %%%s", head)
+		g.startBlock(head)
+		i, i1, more := g.newTmp(), g.newTmp(), g.newTmp()
+		g.emit("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, start, i1, body)
+		g.emit("%s = icmp slt i64 %s, %s", more, i, n)
+		g.terminate("br i1 %s, label %%%s, label %%%s", more, body, done)
+		g.startBlock(body)
+		e, k, kp := g.newTmp(), g.newTmp(), g.newTmp()
+		g.emit("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es)
+		if mt.Key == tString {
+			g.emit("%s = call %%str @honk_str_clone_at(ptr %s)", k, e)
+		} else {
+			g.emit("%s = load i64, ptr %s", k, e)
+			k = g.keyFrom(k, mt.Key, pos)
+		}
+		g.emit("%s = getelementptr %s, ptr %s, i64 %s", kp, kt, buf, i)
+		g.emit("store %s %s, ptr %s", kt, k, kp)
+		g.emit("%s = add i64 %s, 1", i1, i)
+		g.terminate("br label %%%s", head)
+		g.startBlock(done)
+		return g.sliceValue(buf, n, n), ci.Results
+	}
+	g.errorf(pos, "the map method %s", ci.Name)
+	return "0", ci.Results
 }
 
 // ---------- built-ins ----------
@@ -743,6 +1033,12 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		return one(g.format(call), tString)
 	case "len":
 		addr, t := g.subject(args[0].X)
+		if _, ok := t.(*MapT); ok {
+			m, n := g.newTmp(), g.newTmp()
+			g.emit("%s = load ptr, ptr %s", m, addr)
+			g.emit("%s = call i64 @honk_map_len(ptr %s)", n, m)
+			return one(n, tInt)
+		}
 		lt := "%str"
 		if _, ok := t.(*SliceT); ok {
 			lt = "%slice"
@@ -766,7 +1062,7 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		}
 		switch t := g.info.Types[args[0].X].(type) {
 		case *SliceT:
-			v, _ := g.move(args[1].X)
+			v, _ := g.moveTo(args[1].X, t.Elem)
 			et := g.typeOf(t.Elem, pos)
 			size := g.sizeOf(et)
 			ep := g.newTmp()
@@ -816,6 +1112,9 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		g.emit("store %s %s, ptr %s", lt, v, nb)
 		return one(nb, &Pointer{Elem: t})
 	case "make":
+		if mt, ok := g.info.TypeArgs[args[0].X.(*TypeArg)].(*MapT); ok {
+			return one("null", mt) // allocated by the first set
+		}
 		st, ok := g.info.TypeArgs[args[0].X.(*TypeArg)].(*SliceT)
 		if !ok {
 			g.errorf(pos, "make of %s", g.info.TypeArgs[args[0].X.(*TypeArg)])
@@ -913,6 +1212,34 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 			g.emit("%s = call %%str @honk_rune_str(i32 %s)", v, r)
 			return one(v, tString)
 		}
+		if _, ok := t.(*SliceT); ok {
+			b := g.value(args[0].X)
+			v := g.newTmp()
+			g.emit("%s = call { %%str, %%str } @honk_bytes_str(%%slice %s)", v, b)
+			return v, []Type{tString, tError}
+		}
+	case "str_base":
+		v, t, _ := g.expr(args[0].X)
+		lt := g.typeOf(t, pos)
+		w := v
+		if lt != "i64" {
+			w = g.newTmp()
+			ext := "zext"
+			if _, signed := signedness(t); signed {
+				ext = "sext"
+			}
+			g.emit("%s = %s %s %s to i64", w, ext, lt, v)
+		}
+		base := g.indexInt(args[1].X)
+		s := g.newTmp()
+		g.emit("%s = call %%str @honk_int_base(i64 %s, i1 %t, i64 %s, %%str %s)", s, w, t == tU64, base, g.strConst(pos.String()))
+		return one(s, tString)
+	case "decode_rune":
+		s := g.value(args[0].X)
+		i := g.indexInt(args[1].X)
+		v := g.newTmp()
+		g.emit("%s = call { i32, i64 } @honk_decode_rune(%%str %s, i64 %s, %%str %s)", v, s, i, g.strConst(pos.String()))
+		return v, []Type{tRune, tInt}
 	case "bytes":
 		s := g.value(args[0].X)
 		v := g.newTmp()
@@ -977,6 +1304,13 @@ func (g *gen) toStr(x Expr) (string, bool) {
 		return s, false
 	case t == tRune || t == tUntypedRune:
 		g.emit("%s = call %%str @honk_rune_str(i32 %s)", s, v)
+	case t == tFloat:
+		g.emit("%s = call %%str @honk_float_str(double %s)", s, v)
+	case isNamedValue(t):
+		addr := g.spill(v, t, owned, pos)
+		out := g.newStrBuf()
+		g.emit("call void %s(ptr %s, ptr %s)", g.fmtFn(t.(*Named)), out, addr)
+		g.emit("%s = load %%str, ptr %s", s, out)
 	case isIntType(t):
 		b, signed := signedness(t)
 		lt := g.typeOf(t, pos)
@@ -995,6 +1329,12 @@ func (g *gen) toStr(x Expr) (string, bool) {
 		return g.strConst(""), false
 	}
 	return s, true
+}
+
+// isNamedValue reports whether t is a struct or enum (not an interface).
+func isNamedValue(t Type) bool {
+	n, ok := t.(*Named)
+	return ok && n.Iface == nil
 }
 
 // format builds format("...{}...", args) by appending the pieces.

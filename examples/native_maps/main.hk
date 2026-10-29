@@ -1,0 +1,104 @@
+// Maps compiled by honk build: keys of every kind, insertion order across
+// deletes, growth, clone, nested maps, values with drop.
+module main
+
+import "fmt"
+
+enum Color { Red, Green, Blue }
+
+struct Res { name string }
+
+func (r mut Res) drop() {
+    fmt.Println("drop", r.name)
+}
+
+struct Inventory {
+    counts map[string]int
+    owner string
+}
+
+func show(ks []string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(ks); i = i + 1 {
+        append(mut out, ks[i])
+        append(mut out, " ")
+    }
+    return out
+}
+
+func main() {
+    let mut m map[string]int
+    fmt.Println(len(m), m.has("a"))
+    m.set("b", 2)
+    m.set("a", 1)
+    m.set(concat("c", "c"), 3)
+    m.set("b", 20)
+    fmt.Println(len(m), m.has("a"), m.has("z"))
+    let v, ok = m.get("b")
+    fmt.Println(v, ok)
+    let w, ok2 = m.get("nope")
+    fmt.Println(w, ok2)
+    fmt.Println(show(m.keys()))
+    let d, okd = m.del("a")
+    fmt.Println(d, okd, len(m), show(m.keys()))
+    let d2, okd2 = m.del("a")
+    fmt.Println(d2, okd2)
+
+    let mut big = make(map[int]int)
+    for let mut i = 0; i < 5000; i = i + 1 {
+        big.set(i * 7919 % 10007, i)
+    }
+    let mut sum = 0
+    for let mut i = 0; i < 5000; i = i + 1 {
+        let x, _ = big.get(i * 7919 % 10007)
+        sum = sum + x
+    }
+    for let mut i = 0; i < 5000; i = i + 2 {
+        let _, _ = big.del(i * 7919 % 10007)
+    }
+    let ks = big.keys()
+    fmt.Println(len(big), sum, ks[0], ks[1], ks[len(ks) - 1])
+
+    let mut cm map[Color]string
+    cm.set(Blue, "b")
+    cm.set(Red, "r")
+    let s, _ = cm.get(Blue)
+    fmt.Println(s, cm.has(Green), len(cm.keys()))
+    let ck = cm.keys()
+    fmt.Println(ck[0] == Blue, ck[1] == Red)
+
+    let mut bm map[bool]i8
+    bm.set(true, -1)
+    bm.set(false, 1)
+    let bv, _ = bm.get(true)
+    fmt.Println(bv, bm.keys()[1])
+
+    let mut um map[u8]rune
+    um.set(u8(255), 'x')
+    let uv, uok = um.get(255)
+    fmt.Println(uv, uok, um.keys()[0])
+
+    let mut rm map[string]Res
+    rm.set("one", Res{name: "first"})
+    rm.set("one", Res{name: "second"})
+    rm.set("two", Res{name: "third"})
+    let r, _ = rm.del("two")
+    fmt.Println("deleted", r.name)
+
+    let mut inv = Inventory{owner: "me"}
+    inv.counts.set("apples", 3)
+    let mut copy = clone(inv)
+    copy.counts.set("pears", 4)
+    copy.counts.set("apples", 30)
+    let a1, _ = inv.counts.get("apples")
+    let a2, _ = copy.counts.get("apples")
+    fmt.Println(len(inv.counts), len(copy.counts), a1, a2)
+
+    let mut nested map[int]map[string]int
+    let mut inner map[string]int
+    inner.set("x", 1)
+    nested.set(1, own inner)
+    let got, _ = nested.get(1)
+    fmt.Println(len(got), got.has("x"))
+    fmt.Println("end")
+}

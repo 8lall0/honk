@@ -1,0 +1,38 @@
+// Text built-ins compiled by honk build: str_base, decode_rune, string([]u8),
+// formatting of structs and enums (quoted nested strings and runes), ==.
+module main
+
+import "fmt"
+
+struct Label {
+    text string
+    mark rune
+    n i8
+    big u64
+}
+
+enum Tok { Word(string), Sym(rune), End }
+
+func main() {
+    fmt.Println(str_base(255, 16), str_base(-255, 2), str_base(0, 36), str_base(u64(18446744073709551615), 36), str_base(i8(-128), 10))
+    let s = "aé€😀!"
+    let mut i = 0
+    for i < len(s) {
+        let r, n = decode_rune(s, i)
+        fmt.Println(r, n, int(r))
+        i = i + n
+    }
+    let good, e1 = string([]u8{104, 195, 169})
+    fmt.Println(good, e1 == nil)
+    let bad, e2 = string([]u8{104, 255})
+    fmt.Println(len(bad), e2)
+    let mut t = "q\"b\\s\n\t"
+    append_rune(mut t, rune(1))
+    append_rune(mut t, rune(127))
+    append_rune(mut t, rune(133))
+    append(mut t, "é€")
+    fmt.Println(Label{text: t, mark: '\'', n: -3, big: 18446744073709551615})
+    fmt.Println(Label{text: "", mark: '"', n: 0, big: 0})
+    fmt.Println(Word("hi"), Sym('\n'), End)
+    fmt.Println(Word("x") == Word("x"), Word("x") == Word("y"), Sym('a') != End)
+}
