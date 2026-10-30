@@ -1,0 +1,54 @@
+# Builds honk from the seed (clang only) and runs every test, on Linux,
+# macOS and Windows (MinGW clang from MSYS2).
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            seed: seed/honk-linux.ll
+          - os: macos-latest
+            seed: seed/honk-darwin.ll
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: clang
+        run: clang --version
+      - name: stage0 from the seed
+        run: clang -O2 -Wno-override-module -pthread -lm ${{ matrix.seed }} -o honk0
+      - name: build honk with itself
+        run: ./honk0 build -o honk .
+      - name: tests
+        env:
+          HONK_CC: clang
+        run: ./honk run tests -bootstrap -seed
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          install: mingw-w64-clang-x86_64-clang
+      - name: clang
+        run: clang --version
+      - name: stage0 from the seed
+        run: clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
+      - name: build honk with itself
+        run: ./honk0.exe build -o honk.exe .
+      - name: tests
+        env:
+          HONK_CC: clang
+        run: ./honk.exe run tests -bootstrap -seed

@@ -93,8 +93,13 @@ func main() error {
         }
     }
     sort.Strings(mut names)
+    let ci = os.Getenv("GITHUB_ACTIONS") == "true"
     for let mut i = 0; i < len(names); i = i + 1 {
         fmt.Println(names[i])
+        if ci {
+            // a GitHub annotation, readable from the run's summary
+            fmt.Println(format("::error::{}", strings.ReplaceAll(strings.ReplaceAll(names[i], "%", "%25"), "\n", "%0A")))
+        }
     }
     failed = failed + len(names)
     if fs.GetBool("bootstrap") {
