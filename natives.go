@@ -226,6 +226,8 @@ func init() {
 		d, err := os.Getwd()
 		return []Value{d, in.errVal(err)}
 	})
+	add("std/os.GOOS", func(in *Interp, a []*Value, pos Pos) []Value { return one(runtime.GOOS) })
+	add("std/os.GOARCH", func(in *Interp, a []*Value, pos Pos) []Value { return one(runtime.GOARCH) })
 
 	// time: wall clock for dates, monotonic clock for durations
 	add("std/time.wall_ns", func(in *Interp, a []*Value, pos Pos) []Value { return one(intv64(time.Now().UnixNano())) })

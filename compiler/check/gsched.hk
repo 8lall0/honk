@@ -1,0 +1,451 @@
+// Goroutines, channels and select in the backend (the port of
+// codegen_sched.go; the runtime itself is fixed text in irtext.hk).
+module check
+
+import "load"
+import "strings"
+import "syntax"
+
+// stopCheck unwinds the current function if the program has ended: it drops
+// what the function owns and returns zero values. Emitted after calls,
+// channel operations and at the end of each loop iteration, only in
+// programs that start goroutines.
+func (g mut Gen) stopCheck() {
+    if !g.usesGo {
+        return
+    }
+    let d = g.newTmp()
+    g.emit(sp("%s = call i1 @honk_should_stop()", d))
+    let stop = g.newLabel("stop")
+    let cont = g.newLabel("live")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", d, stop, cont))
+    g.startBlock(stop)
+    // the drops run normally: what they call does not stop again
+    g.emit("call void @honk_unwind(i64 1)")
+    g.dropTemps(0)
+    g.dropScopes(0)
+    g.emit("call void @honk_unwind(i64 -1)")
+    if len(g.results) == 0 {
+        g.terminate("ret void")
+    } else {
+        g.terminate(sp("ret %s zeroinitializer", g.resultType(syntax.Pos{})))
+    }
+    g.startBlock(cont)
+}
+
+// ifThenStart opens the body of an if without else on cond; ifThenEnd
+// closes it.
+func (g mut Gen) ifThenStart(cond string) string {
+    let yes = g.newLabel("then")
+    let done = g.newLabel("endthen")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", cond, yes, done))
+    g.startBlock(yes)
+    return done
+}
+
+func (g mut Gen) ifThenEnd(done string) {
+    if !g.term {
+        g.terminate(sp("br label %%%s", done))
+    }
+    g.startBlock(done)
+}
+
+struct goArg {
+    t    int
+    v    string
+    drop bool // a copy the goroutine owns but the callee only reads
+}
+
+// goStart starts call on the thread pool with the given id: go f(args) or
+// p.Go(f(args)); id is the go expression. The arguments are evaluated here
+// and moved into an environment that a per-site trampoline unpacks on the
+// new thread; read arguments (copy types) are copies, dropped after the
+// call. If f returns error, the result is a chan error (buffered, one
+// handle for each side) that receives it.
+func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr, pool string) (string, int) {
+    g.schedUsed = true
+    let ci, _ = g.c.info.Calls.get(call.Id)
+    let mut args []goArg
+    let mut callee = ""
+    let mut name = ""
+    let mut sig = 0
+    if ci.Kind == CallFunc || ci.Kind == CallTypeMethod || ci.Kind == CallMethod {
+        callee = g.fnNameById(ci.Func)
+        let s, _ = g.c.info.Sigs.get(ci.Func)
+        sig = s
+        let n, _ = g.fnNames.get(ci.Func)
+        name = n
+        if ci.Kind == CallMethod {
+            if call.Fun is syntax.ESelector(sel) {
+                if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer {
+                    g.errorf(pos, "go with a method called through a pointer")
+                }
+                let v, t = g.move(p, sel.X)
+                append(mut args, goArg{ t: t, v: v, drop: ci.Recv.Mode == syntax.ModeRead })
+            }
+        }
+    } else if ci.Kind == CallValue {
+        callee = g.value(p, call.Fun)
+        let zero = g.newTmp()
+        g.emit(sp("%s = icmp eq ptr %s, null", zero, callee))
+        g.panicIf(zero, "call of zero function", pos)
+        sig = g.c.typeOf(call.Fun)
+        name = exprString(call.Fun)
+    } else {
+        g.errorf(pos, sp("go %s", exprString(call.Fun)))
+        return "null", TVoid
+    }
+    if ci.Variadic {
+        g.errorf(pos, "go with a variadic function")
+        return "null", TVoid
+    }
+    for let mut i = 0; i < len(call.Args); i = i + 1 {
+        let pt = ci.Params[i]
+        let mut v = ""
+        if g.c.info.DerefArgs.has(exprId(call.Args[i].X)) {
+            // a *T read as a copy-type T: the goroutine gets a copy of the value
+            let addr, _ = g.subject(p, call.Args[i].X)
+            v = g.newTmp()
+            let lt = g.typeOf(pt.T, pos)
+            g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(pt.T), addr))
+        } else {
+            let x, _ = g.moveTo(p, call.Args[i].X, pt.T)
+            v = x
+        }
+        append(mut args, goArg{ t: pt.T, v: v, drop: pt.Mode == syntax.ModeRead })
+    }
+    let resT, _ = g.c.info.Types.get(id)
+    let hasRes = g.c.ts.kind(resT) == KChan
+
+    let mut fields []string
+    append(mut fields, "ptr")
+    for let mut i = 0; i < len(args); i = i + 1 {
+        append(mut fields, g.typeOf(args[i].t, pos))
+    }
+    append(mut fields, "ptr")
+    let envT = sp("{ %s }", strings.Join(fields, ", "))
+
+    // the trampoline
+    g.goSites = g.goSites + 1
+    let tramp = sp("@\"go.%d\"", str(g.goSites))
+    let mut h = Helper{}
+    h.put(sp("define private void %s(ptr %%env) {\nentry:\n", tramp))
+    let f = h.t()
+    h.line(sp("%s = load ptr, ptr %%env", f))
+    let mut callArgs []string
+    let mut addrs []string
+    for let mut i = 0; i < len(args); i = i + 1 {
+        let ap = h.t()
+        let v = h.t()
+        let lt = g.typeOf(args[i].t, pos)
+        h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", ap, envT, str(i + 1)))
+        h.line(sp("%s = load %s, ptr %s", v, lt, ap))
+        append(mut callArgs, sp("%s %s", lt, v))
+        append(mut addrs, own ap)
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    let rt = g.resultTypeOf(results, pos)
+    let mut r = ""
+    if rt == "void" {
+        h.line(sp("call void %s(%s)", f, strings.Join(callArgs, ", ")))
+    } else {
+        r = h.t()
+        h.line(sp("%s = call %s %s(%s)", r, rt, f, strings.Join(callArgs, ", ")))
+    }
+    h.line("call void @honk_unwind(i64 1)") // whether f ended or was stopped
+    for let mut i = 0; i < len(args); i = i + 1 {
+        if args[i].drop && g.needsDrop(args[i].t) {
+            h.line(sp("call void %s(ptr %s)", g.dropFn(args[i].t), addrs[i]))
+        }
+    }
+    h.line("call void @honk_unwind(i64 -1)")
+    if hasRes {
+        let rp = h.t()
+        let rc = h.t()
+        let slot = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", rp, envT, str(len(args) + 1)))
+        h.line(sp("%s = load ptr, ptr %s", rc, rp))
+        h.line(sp("%s = alloca %%err", slot))
+        h.line(sp("store %%err %s, ptr %s", r, slot))
+        let ps = g.strConst(g.c.posText(pos))
+        h.line(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr @honk_str_free, %%str %s)", rc, slot, ps))
+        h.line(sp("call void @honk_chan_close(ptr %s, %%str %s)", rc, ps))
+        h.line(sp("call void @honk_chan_release(ptr %s)", rc))
+    }
+    h.line("call void @free(ptr %env)")
+    h.line("ret void")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+
+    // the environment
+    let env = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
+    g.emit(sp("store ptr %s, ptr %s", callee, env))
+    for let mut i = 0; i < len(args); i = i + 1 {
+        let ap = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, envT, env, str(i + 1)))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(args[i].t, pos), args[i].v, ap))
+    }
+    let mut res = ""
+    if hasRes {
+        res = g.newTmp()
+        g.emit(sp("%s = call ptr @honk_chan_new(i64 1, i64 %s, ptr @honk_str_free)", res, g.sizeOf("%err")))
+        g.emit(sp("call void @honk_chan_retain(ptr %s)", res)) // one handle for each side
+        let rp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", rp, envT, env, str(len(args) + 1)))
+        g.emit(sp("store ptr %s, ptr %s", res, rp))
+    }
+    g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, g.strConst(name)))
+    if !hasRes {
+        return "", TVoid
+    }
+    return res, resT
+}
+
+// chanBuiltin compiles make(chan T, n), send, recv and close.
+func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    g.schedUsed = true
+    let pos = call.Pos
+    let ps = g.strConst(g.c.posText(pos))
+    if ci.Name == "make" {
+        let mut ct = TInvalid
+        if call.Args[0].X is syntax.ETypeArg(ta) {
+            let x, _ = g.c.info.TypeArgs.get(ta.Id)
+            ct = x
+        }
+        let elem = g.c.ts.elem(ct)
+        let mut n = "0"
+        if len(call.Args) == 2 {
+            n = g.indexInt(p, call.Args[1].X)
+            let neg = g.newTmp()
+            g.emit(sp("%s = icmp slt i64 %s, 0", neg, n))
+            g.panicIf(neg, "make: negative channel buffer", pos)
+        }
+        let c = g.newTmp()
+        let size = g.sizeOf(g.typeOf(elem, pos))
+        g.emit(sp("%s = call ptr @honk_chan_new(i64 %s, i64 %s, ptr %s)", c, n, size, g.elemDrop(elem)))
+        return c, oneT(ct)
+    } else if ci.Name == "send" {
+        let ch = g.value(p, call.Args[0].X)
+        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
+        let v, _ = g.moveTo(p, call.Args[1].X, elem)
+        let et = g.typeOf(elem, pos)
+        let addr = g.alloca(et)
+        g.emit(sp("store %s %s, ptr %s", et, v, addr))
+        g.emit(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr %s, %%str %s)", ch, addr, g.elemDrop(elem), ps))
+        g.stopCheck()
+        return "", noTypes()
+    } else if ci.Name == "recv" {
+        let ch = g.value(p, call.Args[0].X)
+        let elem = ci.Results[0]
+        let et = g.typeOf(elem, pos)
+        let out = g.alloca(et)
+        let ok = g.newTmp()
+        g.emit(sp("%s = call i1 @honk_chan_recv(ptr %s, ptr %s, i64 %s, %%str %s)", ok, ch, out, g.sizeOf(et), ps))
+        g.stopCheck()
+        let v = g.newTmp()
+        let a = g.newTmp()
+        let b = g.newTmp()
+        g.emit(sp("%s = load %s, ptr %s", v, et, out))
+        let rt = g.resultTypeOf(clone(ci.Results), pos)
+        g.emit(sp("%s = insertvalue %s undef, %s %s, 0", a, rt, et, v))
+        g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", b, rt, a, ok))
+        return b, clone(ci.Results)
+    } else if ci.Name == "close" {
+        let ch = g.value(p, call.Args[0].X)
+        g.emit(sp("call void @honk_chan_close(ptr %s, %%str %s)", ch, ps))
+        return "", noTypes()
+    }
+    g.errorf(pos, sp("the built-in %s on channels", ci.Name))
+    return "0", clone(ci.Results)
+}
+
+// elemDrop is the drop function of a channel's elements, or null.
+func (g mut Gen) elemDrop(t int) string {
+    if g.needsDrop(t) {
+        return g.dropFn(t)
+    }
+    return "null"
+}
+
+// sendVal is the value of a send arm: a variable's (cleared by its flag if
+// the arm runs) or a temporary's (dropped if it does not).
+struct sendVal {
+    has   bool
+    addr  string
+    flag  string
+    t     int
+    owned bool
+}
+
+// selectArm evaluates the channel and the value or result slot of one
+// arm, and stores the arm's descriptor.
+func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, pos syntax.Pos, i int, n int, arms string, sv mut sendVal, out mut string) int {
+    let armT = "{ ptr, ptr, i64, i64 }"
+    let ch = g.value(p, call.Args[0].X)
+    let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
+    let et = g.typeOf(elem, pos)
+    let mut val = ""
+    let mut send = "0"
+    if isSend {
+        send = "1"
+        sv.has = true
+        sv.t = elem
+        let mut c = cvar{}
+        let mut found = false
+        if call.Args[1].X is syntax.EIdent(id) {
+            let sym = g.c.useOf(id.Id)
+            if g.locals.has(sym) {
+                let lc, _ = g.locals.get(sym)
+                c = lc
+                found = true
+            }
+        }
+        if found && c.flag != "" && !g.c.isCopy(c.t) && (!g.c.ts.isIface(elem) || g.c.ts.isIface(c.t)) {
+            sv.addr = clone(c.addr)
+            sv.flag = clone(c.flag)
+        } else {
+            let v, _ = g.moveTo(p, call.Args[1].X, elem)
+            sv.addr = g.alloca(et)
+            g.emit(sp("store %s %s, ptr %s", et, v, sv.addr))
+            sv.owned = g.needsDrop(elem)
+        }
+        val = clone(sv.addr)
+    } else {
+        out = g.alloca(et)
+        val = clone(out)
+    }
+    let a1 = g.newTmp()
+    let a2 = g.newTmp()
+    let a3 = g.newTmp()
+    g.emit(sp("%s = insertvalue %s { ptr null, ptr null, i64 0, i64 0 }, ptr %s, 0", a1, armT, ch))
+    g.emit(sp("%s = insertvalue %s %s, ptr %s, 1", a2, armT, a1, val))
+    g.emit(sp("%s = insertvalue %s %s, i64 %d, 2", a3, armT, a2, send))
+    let ap = g.newTmp()
+    g.emit(sp("%s = getelementptr [%d x %s], ptr %s, i32 0, i32 %d", ap, str(n), armT, arms, str(i)))
+    g.emit(sp("store %s %s, ptr %s", armT, a3, ap))
+    return elem
+}
+
+// selectStmt compiles select: the runtime picks a ready arm (at random
+// among several), or else, or waits for one. A send arm's value is moved
+// only if its arm runs: a variable keeps it otherwise, a temporary is
+// dropped.
+func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
+    g.schedUsed = true
+    let n = len(s.Arms)
+    let armT = "{ ptr, ptr, i64, i64 }"
+    let arms = g.alloca(sp("[%d x %s]", str(n), armT))
+    let mut sends []sendVal
+    let mut outs []string
+    let mut elems []int
+    for let mut i = 0; i < n; i = i + 1 {
+        let mut sv = sendVal{}
+        let mut out = ""
+        let mut elem = TInvalid
+        if s.Arms[i].IsRecv {
+            if s.Arms[i].Recv.Value is syntax.ECall(call) {
+                elem = g.selectArm(p, call, false, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
+            }
+        } else {
+            elem = g.selectArm(p, s.Arms[i].Send, true, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
+        }
+        append(mut sends, own sv)
+        append(mut outs, own out)
+        append(mut elems, elem)
+    }
+    let idx = g.newTmp()
+    g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(g.c.posText(s.Pos))))
+    for let mut i = 0; i < n; i = i + 1 {
+        if !sends[i].has {
+            continue
+        }
+        if sends[i].owned {
+            let ne = g.newTmp()
+            g.emit(sp("%s = icmp ne i64 %s, %d", ne, idx, str(i)))
+            let done = g.ifThenStart(ne)
+            g.emit("call void @honk_unwind(i64 1)") // also when the select was stopped
+            g.emitDrop(sends[i].addr, sends[i].t)
+            g.emit("call void @honk_unwind(i64 -1)")
+            g.ifThenEnd(done)
+        }
+        if sends[i].flag != "" {
+            let eq = g.newTmp()
+            g.emit(sp("%s = icmp eq i64 %s, %d", eq, idx, str(i)))
+            let done = g.ifThenStart(eq)
+            g.emit(sp("store i1 false, ptr %s", sends[i].flag))
+            g.ifThenEnd(done)
+        }
+    }
+    g.stopCheck()
+    let end = g.newLabel("select.end")
+    let mut other = clone(end)
+    if s.HasElse {
+        other = g.newLabel("select.else")
+    }
+    let mut cases []string
+    let mut labels []string
+    for let mut i = 0; i < n; i = i + 1 {
+        let l = g.newLabel("select.arm")
+        append(mut cases, sp("i64 %d, label %%%s", str(i), l))
+        append(mut labels, own l)
+    }
+    g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
+    for let mut i = 0; i < n; i = i + 1 {
+        g.startBlock(labels[i])
+        let mut top []cvar
+        append(mut g.scopes, own top)
+        if s.Arms[i].IsRecv {
+            let pos = s.Arms[i].Pos
+            let et = g.typeOf(elems[i], pos)
+            for let mut j = 0; j < len(s.Arms[i].Recv.Names); j = j + 1 {
+                let b = s.Arms[i].Recv.Names[j].Id
+                if s.Arms[i].Recv.Names[j].Check {
+                    g.errorf(pos, "?err in a select arm")
+                    continue
+                }
+                let blank = s.Arms[i].Recv.Names[j].Name == "_"
+                if j == 0 {
+                    if blank {
+                        g.emitDrop(outs[i], elems[i])
+                        continue
+                    }
+                    let v = g.newTmp()
+                    g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
+                    let sym, _ = g.c.info.Defs.get(b)
+                    g.declare(sym, v, elems[i], pos, true)
+                    continue
+                }
+                if blank {
+                    continue
+                }
+                let okp = g.newTmp()
+                let ok64 = g.newTmp()
+                let ok = g.newTmp()
+                g.emit(sp("%s = getelementptr [%d x %s], ptr %s, i32 0, i32 %d, i32 3", okp, str(n), armT, arms, str(i)))
+                g.emit(sp("%s = load i64, ptr %s", ok64, okp))
+                g.emit(sp("%s = icmp ne i64 %s, 0", ok, ok64))
+                let sym, _ = g.c.info.Defs.get(b)
+                g.declare(sym, ok, TBool, pos, true)
+            }
+        }
+        g.block(p, s.Arms[i].Body, false)
+        if !g.term {
+            let last = len(g.scopes) - 1
+            for let mut j = len(g.scopes[last]) - 1; j >= 0; j = j - 1 {
+                let c = clone(g.scopes[last][j])
+                g.dropVar(c)
+            }
+            g.terminate(sp("br label %%%s", end))
+        }
+        truncate(mut g.scopes, len(g.scopes) - 1)
+    }
+    if s.HasElse {
+        g.startBlock(other)
+        g.block(p, s.Else, false)
+        if !g.term {
+            g.terminate(sp("br label %%%s", end))
+        }
+    }
+    g.startBlock(end)
+}

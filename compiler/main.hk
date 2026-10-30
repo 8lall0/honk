@@ -4,18 +4,37 @@
 //     honkc ast file...      print each file's syntax tree
 //     honkc load dir [arch]  print the modules a program loads
 //     honkc check dir...     print the type checker's errors
+//     honkc ir goos dir...   print the LLVM IR of each program (or what is unsupported)
+//     honkc build [-arch a] [-o file] [-emit-llvm] [-cc clang] [dir]
+//                            compile a program like honk build
 module main
 
 import "check"
+import "exec"
+import "flag"
 import "fmt"
 import "load"
 import "os"
+import "path"
 import "strconv"
 import "strings"
 import "syntax"
 
 func main() error {
     let args = os.Args()
+    if len(args) >= 2 && args[1] == "build" {
+        let mut rest []string
+        for let mut i = 2; i < len(args); i = i + 1 {
+            append(mut rest, clone(args[i]))
+        }
+        os.Exit(build(rest))
+    }
+    if len(args) >= 4 && args[1] == "ir" {
+        for let mut i = 3; i < len(args); i = i + 1 {
+            dumpIR(args[i], args[2])
+        }
+        return nil
+    }
     if len(args) >= 3 && args[1] == "check" {
         for let mut i = 2; i < len(args); i = i + 1 {
             dumpCheck(args[i])
@@ -127,4 +146,153 @@ func dumpCheck(dir string) {
         sb.WriteString("ok\n")
     }
     fmt.Print(sb.String())
+}
+// dumpIR prints the LLVM IR of the program in dir for goos, or the errors
+// of loading, checking or generating it.
+func dumpIR(dir string, goos string) {
+    let p, errs = load.Load(dir, "amd64")
+    let mut sb = strings.Builder{}
+    sb.WriteString(format("== {}\n", dir))
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            sb.WriteString(format("error: {}\n", load.FormatDiag(p.FileNames, errs[i])))
+        }
+        fmt.Print(sb.String())
+        return
+    }
+    let c = check.Check(p)
+    let cerrs = c.Errors()
+    let names = c.FileNames()
+    if len(cerrs) > 0 {
+        for let mut i = 0; i < len(cerrs); i = i + 1 {
+            sb.WriteString(format("error: {}\n", load.FormatDiag(names, cerrs[i])))
+        }
+        fmt.Print(sb.String())
+        return
+    }
+    let ir, gerrs = check.Generate(p, own c, goos)
+    for let mut i = 0; i < len(gerrs); i = i + 1 {
+        sb.WriteString(format("error: {}\n", gerrs[i]))
+    }
+    sb.WriteString(ir)
+    fmt.Print(sb.String())
+}
+// build compiles the main module of a directory to a native executable
+// with clang, like honk build, and returns the exit code.
+func build(args []string) int {
+    let mut stderr = os.Stderr()
+    let mut fs = flag.NewFlagSet("build")
+    fs.String("arch", "", "the target architecture: amd64 or arm64 (default: the host's)")
+    fs.String("o", "", "the `file` to write (default: the directory's name)")
+    fs.Bool("emit-llvm", false, "write the LLVM IR instead of an executable")
+    fs.String("cc", "", "the clang to run (default: $HONK_CC, then clang on PATH)")
+    let perr = fs.Parse(args)
+    if perr != nil {
+        let _, _ = fmt.Fprintln(mut stderr, perr)
+        return 2
+    }
+    let mut dir = "."
+    if fs.NArg() > 0 {
+        dir = fs.Arg(0)
+    }
+    let mut arch = fs.GetString("arch")
+    if arch == "" {
+        arch = os.GOARCH()
+    }
+    let goos = os.GOOS()
+    let p, errs = load.Load(dir, arch)
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            let _, _ = fmt.Fprintln(mut stderr, load.FormatDiag(p.FileNames, errs[i]))
+        }
+        return 1
+    }
+    let c = check.Check(p)
+    let cerrs = c.Errors()
+    if len(cerrs) > 0 {
+        let names = c.FileNames()
+        for let mut i = 0; i < len(cerrs); i = i + 1 {
+            let _, _ = fmt.Fprintln(mut stderr, load.FormatDiag(names, cerrs[i]))
+        }
+        return 1
+    }
+    let ir, unsupported = check.Generate(p, own c, goos)
+    if len(unsupported) > 0 {
+        for let mut i = 0; i < len(unsupported); i = i + 1 {
+            let _, _ = fmt.Fprintln(mut stderr, unsupported[i])
+        }
+        return 1
+    }
+    let emit = fs.GetBool("emit-llvm")
+    let mut out = fs.GetString("o")
+    if out == "" {
+        out = dirName(dir)
+        if emit {
+            append(mut out, ".ll")
+        } else if goos == "windows" {
+            append(mut out, ".exe")
+        }
+    }
+    if emit {
+        let err = os.WriteFile(out, bytes(ir))
+        if err != nil {
+            let _, _ = fmt.Fprintln(mut stderr, err)
+            return 1
+        }
+        return 0
+    }
+    let llPath = concat(out, ".honk.ll")
+    let werr = os.WriteFile(llPath, bytes(ir))
+    if werr != nil {
+        let _, _ = fmt.Fprintln(mut stderr, werr)
+        return 1
+    }
+    let mut cc = fs.GetString("cc")
+    if cc == "" {
+        cc = os.Getenv("HONK_CC")
+    }
+    if cc == "" {
+        cc = "clang"
+    }
+    let mut ccArgs []string
+    if goos == "windows" {
+        let mut cpu = "x86_64"
+        if arch == "arm64" {
+            cpu = "aarch64"
+        }
+        append(mut ccArgs, concat(concat("--target=", cpu), "-w64-windows-gnu"))
+    } else {
+        append(mut ccArgs, "-pthread")
+        append(mut ccArgs, "-lm")
+    }
+    append(mut ccArgs, "-O2")
+    append(mut ccArgs, "-Wno-override-module")
+    append(mut ccArgs, clone(llPath))
+    append(mut ccArgs, "-o")
+    append(mut ccArgs, clone(out))
+    let mut cmd = exec.Command(cc, ccArgs...)
+    cmd.Stdout = os.Stderr()
+    cmd.Stderr = os.Stderr()
+    let rerr = cmd.Run()
+    let _ = os.Remove(llPath)
+    if rerr != nil {
+        let _, _ = fmt.Fprintln(mut stderr, format("honk build: {} failed:", cc), rerr)
+        return 1
+    }
+    return 0
+}
+
+// dirName is the last element of dir made absolute (filepath.Base of
+// filepath.Abs).
+func dirName(dir string) string {
+    let d = strings.ReplaceAll(dir, "\\", "/")
+    let abs = len(d) > 0 && d[0] == '/' || len(d) > 1 && d[1] == ':'
+    if abs {
+        return path.Base(d)
+    }
+    let wd, err = os.Getwd()
+    if err != nil {
+        return path.Base(d)
+    }
+    return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
 }

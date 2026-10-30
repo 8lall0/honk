@@ -61,6 +61,16 @@ func (g *gen) unicodeTable(name string) (string, int) {
 	if n, ok := g.utabs[name]; ok {
 		return global, n
 	}
+	text, n := unicodeTableText(name)
+	g.globals.WriteString(text)
+	g.utabs[name] = n
+	return global, n
+}
+
+// unicodeTableText is the global holding the table of a predicate or case
+// mapping, and its length.
+func unicodeTableText(name string) (string, int) {
+	global := "@\"utab." + name + "\""
 	var rs []runeRange
 	var entries []string
 	if p, ok := unicodePreds[name]; ok {
@@ -68,17 +78,14 @@ func (g *gen) unicodeTable(name string) (string, int) {
 		for _, x := range rs {
 			entries = append(entries, fmt.Sprintf("{ i32, i32, i32 } { i32 %d, i32 %d, i32 %d }", x.lo, x.hi, x.stride))
 		}
-		fmt.Fprintf(&g.globals, "%s = private constant [%d x { i32, i32, i32 }] [ %s ]\n", global, len(rs), strings.Join(entries, ", "))
-	} else {
-		m := unicodeMaps[name]
-		rs = runeRanges(func(r rune) (rune, bool) { d := m(r) - r; return d, d != 0 })
-		for _, x := range rs {
-			entries = append(entries, fmt.Sprintf("{ i32, i32, i32, i32 } { i32 %d, i32 %d, i32 %d, i32 %d }", x.lo, x.hi, x.stride, x.delta))
-		}
-		fmt.Fprintf(&g.globals, "%s = private constant [%d x { i32, i32, i32, i32 }] [ %s ]\n", global, len(rs), strings.Join(entries, ", "))
+		return fmt.Sprintf("%s = private constant [%d x { i32, i32, i32 }] [ %s ]\n", global, len(rs), strings.Join(entries, ", ")), len(rs)
 	}
-	g.utabs[name] = len(rs)
-	return global, len(rs)
+	m := unicodeMaps[name]
+	rs = runeRanges(func(r rune) (rune, bool) { d := m(r) - r; return d, d != 0 })
+	for _, x := range rs {
+		entries = append(entries, fmt.Sprintf("{ i32, i32, i32, i32 } { i32 %d, i32 %d, i32 %d, i32 %d }", x.lo, x.hi, x.stride, x.delta))
+	}
+	return fmt.Sprintf("%s = private constant [%d x { i32, i32, i32, i32 }] [ %s ]\n", global, len(rs), strings.Join(entries, ", ")), len(rs)
 }
 
 // unicodeNative is the body of unicode.<name>: a table lookup.

@@ -1486,7 +1486,7 @@ func (g *gen) appendTemplate(out, tmpl string, args []Arg) {
 			next++
 			i++
 		default:
-			piece += string(tmpl[i])
+			piece += tmpl[i : i+1] // the byte itself (string(tmpl[i]) would re-encode it)
 		}
 	}
 	flush()

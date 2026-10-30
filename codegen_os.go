@@ -103,6 +103,13 @@ func init() {
 	nativeBodies["std/os.Getwd"] = ir(`
   %r = call { %str, %err } @honk_os_getwd()
   ret { %str, %err } %r`)
+	// the target's, fixed when the program is built
+	nativeBodies["std/os.GOOS"] = func(g *gen) string {
+		return fmt.Sprintf("\n  ret %%str %s", g.strConst(g.goos))
+	}
+	nativeBodies["std/os.GOARCH"] = func(g *gen) string {
+		return fmt.Sprintf("\n  ret %%str %s", g.strConst(g.prog.Arch))
+	}
 }
 
 // osRuntime is the IR of the os support for the target.
@@ -123,7 +130,33 @@ func (g *gen) osRuntime() string {
 // FindFirstFileW on Windows, access/opendir/readdir elsewhere (the name in
 // a struct dirent starts at byte 19 on Linux, 21 on macOS).
 func (g *gen) osDirIR() string {
-	common := `
+	common := osDirCommonIR
+	if g.goos == "windows" {
+		return common + osDirWindowsIR
+	}
+	off := "19"
+	if g.goos == "darwin" {
+		off = "21"
+	}
+	return common + strings.ReplaceAll(osDirPosixIR, "{{DNAME}}", off)
+}
+
+func osRuntimeIR(windows bool) string {
+	// read and write take and return an int on Windows, a size_t elsewhere
+	read := `  %got = call i64 @{{read}}(i32 %fd32, ptr %at, i64 %want)`
+	write := `  %put = call i64 @write(i32 %fd32, ptr %at, i64 %left)`
+	if windows {
+		read = `  %want32 = trunc i64 %want to i32
+  %got32 = call i32 @_read(i32 %fd32, ptr %at, i32 %want32)
+  %got = sext i32 %got32 to i64`
+		write = `  %left32 = trunc i64 %left to i32
+  %put32 = call i32 @_write(i32 %fd32, ptr %at, i32 %left32)
+  %put = sext i32 %put32 to i64`
+	}
+	return strings.NewReplacer("{{READ}}", read, "{{WRITE_CALL}}", write).Replace(osRuntimeTemplate)
+}
+
+const osDirCommonIR = `
 @.op_stat = private unnamed_addr constant [4 x i8] c"stat"
 @.dot = private unnamed_addr constant [1 x i8] c"."
 @.dotdot = private unnamed_addr constant [2 x i8] c".."
@@ -150,8 +183,8 @@ define private { %slice, %err } @honk_read_dir_fail(%str %name, i32 %errno, i64 
   ret { %slice, %err } %r
 }
 `
-	if g.goos == "windows" {
-		return common + `
+
+const osDirWindowsIR = `
 declare ptr @FindFirstFileW(ptr, ptr)
 declare i32 @FindNextFileW(ptr, ptr)
 declare i32 @FindClose(ptr)
@@ -247,12 +280,8 @@ done:
   ret { %slice, %err } %r
 }
 `
-	}
-	off := "19"
-	if g.goos == "darwin" {
-		off = "21"
-	}
-	return common + strings.ReplaceAll(`
+
+const osDirPosixIR = `
 declare ptr @readdir(ptr)
 
 define private { i1, %err } @honk_os_stat(%str %name, i64 %notexist, i64 %perm) {
@@ -314,22 +343,10 @@ done:
   %r = insertvalue { %slice, %err } zeroinitializer, %slice %list, 0
   ret { %slice, %err } %r
 }
-`, "{{DNAME}}", off)
-}
+`
 
-func osRuntimeIR(windows bool) string {
-	// read and write take and return an int on Windows, a size_t elsewhere
-	read := `  %got = call i64 @{{read}}(i32 %fd32, ptr %at, i64 %want)`
-	write := `  %put = call i64 @write(i32 %fd32, ptr %at, i64 %left)`
-	if windows {
-		read = `  %want32 = trunc i64 %want to i32
-  %got32 = call i32 @_read(i32 %fd32, ptr %at, i32 %want32)
-  %got = sext i32 %got32 to i64`
-		write = `  %left32 = trunc i64 %left to i32
-  %put32 = call i32 @_write(i32 %fd32, ptr %at, i32 %left32)
-  %put = sext i32 %put32 to i64`
-	}
-	return strings.NewReplacer("{{READ}}", read, "{{WRITE_CALL}}", write).Replace(`
+// osRuntimeTemplate is the os runtime, with {{...}} for the target's names.
+const osRuntimeTemplate = `
 ; ---------- os (see codegen_os.go) ----------
 
 declare ptr @{{errno}}()
@@ -605,5 +622,4 @@ fail:
   %f = insertvalue { %str, %err } zeroinitializer, %err %e, 1
   ret { %str, %err } %f
 }
-`)
-}
+`

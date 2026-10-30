@@ -1,0 +1,303 @@
+// Constant values for the backend: the literals and folded constant
+// expressions the checker typed, and the values of constant declarations
+// (what the Go backend gets from the interpreter: literals, constRef).
+module check
+
+import "big"
+import "load"
+import "strconv"
+import "strings"
+import "syntax"
+
+// constant kinds
+let CNone = 0
+let CInt = 1
+let CFloat = 2
+let CBool = 3
+let CString = 4
+let CRune = 5
+let CError = 6
+
+// CVal is a constant: an integer of a kind (its bits, as in IntVal), a
+// float, a bool, a string, a rune, or an error (nil, or a message and the
+// sentinel constants it carries).
+struct CVal {
+    Kind  int
+    I     int
+    IK    int
+    F     float
+    B     bool
+    S     string
+    Nil   bool
+    Kinds []int // an error's sentinels: ConstDecl ids
+}
+
+func intConst(v int, k int) CVal {
+    return CVal{ Kind: CInt, I: v, IK: k }
+}
+
+// fitInt converts a big integer to kind k (its bits), reporting false when
+// it does not fit.
+func fitInt(n big.Int, k int) (CVal, bool) {
+    if !fits(n, k) {
+        return CVal{}, false
+    }
+    if intSigned(k) {
+        return intConst(n.Int64(), k), true
+    }
+    // u64 above the int range: the same bits
+    return intConst(n.Int64(), k), true
+}
+
+// constOf is Go's constValue: a folded integer as a value of type t.
+func (c Checker) constOf(n big.Int, t int) (CVal, bool) {
+    if t == TFloat {
+        let f, _ = strconv.ParseFloat(n.String())
+        return CVal{ Kind: CFloat, F: f }, true
+    }
+    if t == TRune || t == TUntypedRune {
+        return CVal{ Kind: CRune, I: n.Int64() }, true
+    }
+    let mut k = IKInt
+    if c.ts.isTypedInt(t) {
+        k = c.ts.list[t].Int
+    }
+    return fitInt(n, k)
+}
+
+// litVal is the value of a literal or folded constant expression, if e is
+// one (Go's literals).
+func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
+    let id = exprId(e)
+    let t = c.typeOf(e)
+    if c.info.ConstVals.has(id) {
+        let n, _ = c.info.ConstVals.get(id)
+        let v, ok = c.constOf(n, t)
+        if ok {
+            return v, true
+        }
+    }
+    if !c.info.Types.has(id) {
+        return CVal{}, false
+    }
+    if e is syntax.EInt(l) {
+        let n, _ = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+        return c.constOf(n, t)
+    } else if e is syntax.ERune(r) {
+        return c.constOf(big.NewInt(int(r.Val)), t)
+    } else if e is syntax.EFloat(f) {
+        let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
+        return CVal{ Kind: CFloat, F: v }, true
+    } else {
+        return CVal{}, false
+    }
+}
+
+// ConstValue is the value of constant declaration k (memoized). An error
+// constant is a sentinel: its own kind.
+func (c mut Checker) ConstValue(p load.Program, k int) CVal {
+    if c.constVals.has(k) {
+        let v, _ = c.constVals.get(k)
+        return v
+    }
+    let loc, _ = c.constLoc.get(k)
+    let mut v = c.evalConst(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+    if v.Kind == CError && !v.Nil && len(v.Kinds) == 0 {
+        append(mut v.Kinds, k)
+    }
+    c.constVals.set(k, clone(v))
+    return v
+}
+
+// evalConst evaluates a constant expression (the checker accepted it).
+func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
+    let lv, isLit = c.litVal(e)
+    if isLit {
+        return lv
+    }
+    if e is syntax.EString(s) {
+        return CVal{ Kind: CString, S: clone(s.Val) }
+    } else if e is syntax.EBool(b) {
+        return CVal{ Kind: CBool, B: b.Val }
+    } else if e is syntax.ENil(n) {
+        return CVal{ Kind: CError, Nil: true }
+    } else if e is syntax.EIdent(id) {
+        let sym = c.useOf(id.Id)
+        if sym >= 0 && c.syms[sym].Kind == SymConst {
+            return c.ConstValue(p, c.syms[sym].Const)
+        }
+    } else if e is syntax.ESelector(s) {
+        if c.info.Sels.has(s.Id) {
+            let sym, _ = c.info.Sels.get(s.Id)
+            if c.syms[sym].Kind == SymConst {
+                return c.ConstValue(p, c.syms[sym].Const)
+            }
+        }
+    } else if e is syntax.EUnary(u) {
+        let x = c.evalConst(p, u.X)
+        if u.Op == "!" {
+            return CVal{ Kind: CBool, B: !x.B }
+        }
+        if x.Kind == CFloat {
+            return CVal{ Kind: CFloat, F: -x.F }
+        }
+        if u.Op == "-" {
+            return normInt(wrap_sub(0, x.I), x.IK)
+        }
+        return normInt(^x.I, x.IK)
+    } else if e is syntax.EBinary(b) {
+        return c.evalBinary(p, b)
+    } else if e is syntax.ECall(call) {
+        return c.evalConvert(p, call)
+    } else {
+    }
+    return CVal{}
+}
+
+// normInt truncates bits to kind k, sign-extending the signed kinds.
+func normInt(v int, k int) CVal {
+    let bits = intBits(k)
+    if bits == 64 {
+        return intConst(v, k)
+    }
+    let mask = (1 << bits) - 1
+    let mut x = v & mask
+    if intSigned(k) && x >= (1 << (bits - 1)) {
+        x = x - (1 << bits)
+    }
+    return intConst(x, k)
+}
+
+func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
+    let op = clone(b.Op)
+    if op == "&&" {
+        return CVal{ Kind: CBool, B: c.evalConst(p, b.L).B && c.evalConst(p, b.R).B }
+    }
+    if op == "||" {
+        return CVal{ Kind: CBool, B: c.evalConst(p, b.L).B || c.evalConst(p, b.R).B }
+    }
+    let l = c.evalConst(p, b.L)
+    let r = c.evalConst(p, b.R)
+    if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
+        let cmp = compareConst(l, r)
+        let mut res = false
+        if op == "==" {
+            res = cmp == 0
+        } else if op == "!=" {
+            res = cmp != 0
+        } else if op == "<" {
+            res = cmp < 0
+        } else if op == "<=" {
+            res = cmp <= 0
+        } else if op == ">" {
+            res = cmp > 0
+        } else {
+            res = cmp >= 0
+        }
+        return CVal{ Kind: CBool, B: res }
+    }
+    if l.Kind == CFloat {
+        let mut f = 0.0
+        if op == "+" {
+            f = l.F + r.F
+        } else if op == "-" {
+            f = l.F - r.F
+        } else if op == "*" {
+            f = l.F * r.F
+        } else if op == "/" {
+            f = l.F / r.F
+        }
+        return CVal{ Kind: CFloat, F: f }
+    }
+    let k = l.IK
+    let mut v = 0
+    if op == "+" {
+        v = wrap_add(l.I, r.I)
+    } else if op == "-" {
+        v = wrap_sub(l.I, r.I)
+    } else if op == "*" {
+        v = wrap_mul(l.I, r.I)
+    } else if op == "/" {
+        v = l.I / r.I
+    } else if op == "%" {
+        v = l.I % r.I
+    } else if op == "&" {
+        v = l.I & r.I
+    } else if op == "|" {
+        v = l.I | r.I
+    } else if op == "^" {
+        v = l.I ^ r.I
+    } else if op == "<<" {
+        v = l.I << r.I
+    } else if op == ">>" {
+        v = l.I >> r.I
+    }
+    let mut out = normInt(v, k)
+    if l.Kind == CRune {
+        out.Kind = CRune
+    }
+    return out
+}
+
+// compareConst orders two constants of one kind: -1, 0 or 1.
+func compareConst(a CVal, b CVal) int {
+    if a.Kind == CFloat {
+        if a.F < b.F {
+            return -1
+        }
+        if a.F > b.F {
+            return 1
+        }
+        return 0
+    }
+    if a.Kind == CString {
+        if a.S < b.S {
+            return -1
+        }
+        if a.S > b.S {
+            return 1
+        }
+        return 0
+    }
+    if a.Kind == CBool {
+        if a.B == b.B {
+            return 0
+        }
+        return 1
+    }
+    if a.I < b.I {
+        return -1
+    }
+    if a.I > b.I {
+        return 1
+    }
+    return 0
+}
+
+// evalConvert evaluates T(x) and error("literal") in a constant.
+func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
+    let mut name = ""
+    if call.Fun is syntax.EIdent(id) {
+        name = clone(id.Name)
+    }
+    if name == "error" {
+        let mut msg = c.evalConst(p, call.Args[0].X)
+        return CVal{ Kind: CError, S: take(mut msg.S) }
+    }
+    let x = c.evalConst(p, call.Args[0].X)
+    let to = basicByName(name)
+    if to == TFloat {
+        if x.Kind == CFloat {
+            return x
+        }
+        return CVal{ Kind: CFloat, F: float(x.I) }
+    }
+    if to == TRune {
+        return CVal{ Kind: CRune, I: x.I }
+    }
+    let k = c.ts.list[to].Int
+    if x.Kind == CFloat {
+        return normInt(int(x.F), k)
+    }
+    return normInt(x.I, k)
+}

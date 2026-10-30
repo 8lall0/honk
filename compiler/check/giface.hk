@@ -1,0 +1,564 @@
+// Interfaces and value text in the backend (the port of codegen_iface.go
+// and codegen_text.go).
+module check
+
+import "load"
+import "sort"
+import "strings"
+import "syntax"
+
+// methodKey identifies a method by name and signature (without receiver).
+func (g Gen) methodKey(name string, sig int) string {
+    return concat(name, g.c.ts.funcString(sig, 1))
+}
+
+func (g mut Gen) methodID(key string) int {
+    if g.methodIDs.has(key) {
+        let id, _ = g.methodIDs.get(key)
+        return id
+    }
+    let id = len(g.methodIDs) + 1
+    g.methodIDs.set(clone(key), id)
+    return id
+}
+
+// ifaceKeysHas reports whether some interface of the program has a method
+// with this key.
+func (g mut Gen) ifaceKeysHas(key string) bool {
+    if !g.ifaceDone {
+        g.ifaceDone = true
+        for let mut n = 0; n < len(g.c.ts.named); n = n + 1 {
+            if g.c.ts.named[n].Kind == NIface && g.c.ts.named[n].Decl >= 0 {
+                let names = g.c.ts.named[n].IMSigs.keys()
+                for let mut i = 0; i < len(names); i = i + 1 {
+                    let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
+                    g.ifaceKeys.set(g.methodKey(names[i], sig), true)
+                }
+            }
+        }
+    }
+    return g.ifaceKeys.has(key)
+}
+
+// typeDesc returns the descriptor of concrete type t, emitting it once.
+func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
+    let name = sp("@\"desc.%s\"", mangle(g.c.ts.str(t)))
+    if g.helpers.has(name) {
+        return name
+    }
+    g.helpers.set(clone(name), true)
+    let mut drop = "null"
+    if g.needsDrop(t) {
+        drop = g.dropFn(t)
+    }
+    let mut entries []string
+    let n = g.c.ts.namedOf(t)
+    if n >= 0 {
+        let mut names = g.c.ts.named[n].Methods.keys()
+        sort.Strings(mut names)
+        for let mut i = 0; i < len(names); i = i + 1 {
+            if !g.c.ts.named[n].MSigs.has(names[i]) {
+                continue
+            }
+            let sig, _ = g.c.ts.named[n].MSigs.get(names[i])
+            if !g.ifaceKeysHas(g.methodKey(names[i], sig)) {
+                continue
+            }
+            let mut mut_ = 0
+            if g.c.ts.list[sig].Params[0].Mode == syntax.ModeMut {
+                mut_ = 1
+            }
+            let id = g.methodID(g.methodKey(names[i], sig))
+            let fd, _ = g.c.ts.named[n].Methods.get(names[i])
+            let th = g.thunk(t, fd, names[i], sig, pos)
+            append(mut entries, sp("{ i64, i64, ptr } { i64 %d, i64 %d, ptr %s }", str(id), str(mut_), th))
+        }
+    }
+    let mut table = "null"
+    if len(entries) > 0 {
+        table = sp("@\"mtab.%s\"", mangle(g.c.ts.str(t)))
+        append(mut g.globals, sp("%s = private constant [%d x { i64, i64, ptr }] [ %s ]\n", table, str(len(entries)), strings.Join(entries, ", ")))
+    }
+    let text = g.textFn(t)
+    append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr } { ptr %s, ptr %s, i64 %d, ptr %s }\n",
+        name, drop, table, str(len(entries)), text))
+    return name
+}
+
+// thunk returns a function that calls method fd of t with the receiver
+// passed as a ptr, whatever fd's receiver mode.
+func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) string {
+    let fname, _ = g.fnNames.get(fd)
+    let name = sp("@\"thunk.%s.%s\"", mangle(g.c.ts.str(t)), fname)
+    if g.helpers.has(name) {
+        return name
+    }
+    g.helpers.set(clone(name), true)
+    let mut params []string
+    let mut args []string
+    append(mut params, "ptr %self")
+    let mut h = Helper{}
+    let recv = g.c.ts.list[sig].Params[0]
+    if recv.Mode == syntax.ModeMut || (recv.Mode == syntax.ModeRead && g.byPtr(t)) {
+        append(mut args, "ptr %self")
+    } else {
+        let v = h.t()
+        h.line(sp("%s = load %s, ptr %%self", v, g.typeOf(t, pos)))
+        append(mut args, sp("%s %s", g.typeOf(t, pos), v))
+    }
+    for let mut i = 1; i < len(g.c.ts.list[sig].Params); i = i + 1 {
+        let a = sp("%s %%a%d", g.paramType(g.c.ts.list[sig].Params[i], pos), str(i - 1))
+        append(mut params, clone(a))
+        append(mut args, own a)
+    }
+    let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), pos)
+    let callee = g.fnNameById(fd)
+    let mut sb = sp("define private %s %s(%s) {\nentry:\n", rt, name, strings.Join(params, ", "))
+    append(mut sb, h.sb)
+    if rt == "void" {
+        append(mut sb, sp("  call void %s(%s)\n  ret void\n}\n\n", callee, strings.Join(args, ", ")))
+    } else {
+        append(mut sb, sp("  %%r = call %s %s(%s)\n  ret %s %%r\n}\n\n", rt, callee, strings.Join(args, ", "), rt))
+    }
+    append(mut g.helperDefs, sb)
+    return name
+}
+
+// ---------- conversions ----------
+
+// moveTo evaluates e in a consuming position whose type is to: a concrete
+// value going into an interface is boxed.
+func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to int) (string, int) {
+    let v, t = g.move(p, e)
+    if !g.c.ts.isIface(to) || g.c.ts.isIface(t) {
+        return v, t
+    }
+    return g.box(v, t, exprPos(e)), to
+}
+
+// box moves the concrete value v into a new owned interface value.
+func (g mut Gen) box(v string, t int, pos syntax.Pos) string {
+    let lt = g.typeOf(t, pos)
+    let b = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", b, g.sizeOf(lt)))
+    g.emit(sp("store %s %s, ptr %s", lt, v, b))
+    return g.ifaceValue(b, g.typeDesc(t, pos))
+}
+
+func (g mut Gen) ifaceValue(data string, desc string) string {
+    let a = g.newTmp()
+    let r = g.newTmp()
+    g.emit(sp("%s = insertvalue %%iface undef, ptr %s, 0", a, data))
+    g.emit(sp("%s = insertvalue %%iface %s, ptr %s, 1", r, a, desc))
+    return r
+}
+
+// borrowIface returns the address of an interface value that borrows e:
+// e itself if it is an interface, else a new one pointing to e.
+func (g mut Gen) borrowIface(p load.Program, e syntax.Expr) string {
+    let addr, t = g.subject(p, e)
+    if g.c.ts.isIface(t) {
+        return addr
+    }
+    let desc = g.typeDesc(t, exprPos(e))
+    let v = g.ifaceValue(addr, desc)
+    return g.spill(v, TAny, false, exprPos(e))
+}
+
+// ifaceParts loads the data and desc of the interface value at addr.
+func (g mut Gen) ifaceParts(addr string) (string, string) {
+    let v = g.newTmp()
+    g.emit(sp("%s = load %%iface, ptr %s", v, addr))
+    let data = g.newTmp()
+    let desc = g.newTmp()
+    g.emit(sp("%s = extractvalue %%iface %s, 0", data, v))
+    g.emit(sp("%s = extractvalue %%iface %s, 1", desc, v))
+    return data, desc
+}
+
+// ifaceCall calls x.M(args) on an interface value through its thunk.
+func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    if ci.Variadic {
+        g.errorf(call.Pos, "variadic interface methods")
+        return "0", clone(ci.Results)
+    }
+    let mut addr = ""
+    let mut t = 0
+    if call.Fun is syntax.ESelector(sel) {
+        let a, st = g.subject(p, sel.X)
+        addr = a
+        t = st
+    }
+    let n = g.c.ts.namedOf(t)
+    let sig, _ = g.c.ts.named[n].IMSigs.get(ci.Name)
+    let data, desc = g.ifaceParts(addr)
+    let zero = g.newTmp()
+    g.emit(sp("%s = icmp eq ptr %s, null", zero, desc))
+    g.panicIf(zero, sp("call of method %s on a zero %s (it holds no value)", ci.Name, g.c.ts.str(t)), call.Pos)
+    let fn = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_method(ptr %s, i64 %d)", fn, desc, str(g.methodID(g.methodKey(ci.Name, sig)))))
+    let mut args []string
+    append(mut args, concat("ptr ", data))
+    for let mut i = 0; i < len(call.Args); i = i + 1 {
+        append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    if len(results) == 0 {
+        g.emit(sp("call void %s(%s)", fn, strings.Join(args, ", ")))
+        let mut none []int
+        return "", none
+    }
+    let v = g.newTmp()
+    g.emit(sp("%s = call %s %s(%s)", v, g.resultTypeOf(results, call.Pos), fn, strings.Join(args, ", ")))
+    return v, results
+}
+
+// isType compiles a type test on an interface value: x is T(v) or x is I(v).
+// The binding borrows the concrete value (or, for I, the same value as I).
+func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target int) string {
+    let addr, _ = g.subject(p, e.X)
+    let data, desc = g.ifaceParts(addr)
+    let mut ok = g.newTmp()
+    if g.c.ts.isIface(target) {
+        g.emit(sp("%s = icmp ne ptr %s, null", ok, desc))
+        let n = g.c.ts.namedOf(target)
+        let mut names = g.c.ts.named[n].IMSigs.keys()
+        sort.Strings(mut names)
+        for let mut i = 0; i < len(names); i = i + 1 {
+            let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
+            let mut mut_ = 0
+            if g.c.ts.list[sig].Params[0].Mode == syntax.ModeMut {
+                mut_ = 1
+            }
+            let has = g.newTmp()
+            let both = g.newTmp()
+            g.emit(sp("%s = call i1 @honk_has_method(ptr %s, i64 %d, i64 %d)", has, desc, str(g.methodID(g.methodKey(names[i], sig))), str(mut_)))
+            g.emit(sp("%s = and i1 %s, %s", both, ok, has))
+            ok = both
+        }
+    } else {
+        g.emit(sp("%s = icmp eq ptr %s, %s", ok, desc, g.typeDesc(target, e.Pos)))
+    }
+    if len(e.Bindings) == 1 && e.Bindings[0].Name != "_" {
+        let sym = g.c.defOf(e.Bindings[0].Id)
+        if g.c.ts.isIface(target) {
+            g.locals.set(sym, cvar{ addr: addr, t: target })
+        } else {
+            g.locals.set(sym, cvar{ addr: data, t: target })
+        }
+    }
+    return ok
+}
+
+// ---------- text ----------
+
+// textFn returns the function that appends the text of the value of type t
+// stored at its second argument to the string at its first. Strings and
+// runes are quoted when the third argument (nested) is true.
+func (g mut Gen) textFn(t int) string {
+    let name = sp("@\"text.%s\"", mangle(g.c.ts.str(t)))
+    if g.helpers.has(name) {
+        return name
+    }
+    g.helpers.set(clone(name), true)
+    let mut h = Helper{}
+    h.put(sp("define private void %s(ptr %%out, ptr %%p, i1 %%nested) {\nentry:\n", name))
+    let k = g.c.ts.kind(t)
+    if k == KBasic {
+        let v = h.t()
+        let s = h.t()
+        if t == TString {
+            h.line(sp("%s = load %%str, ptr %%p", v))
+            let q = h.label("quote")
+            let plain = h.label("plain")
+            h.line(sp("br i1 %%nested, label %%%s, label %%%s", q, plain))
+            h.put(sp("%s:\n", q))
+            h.line(sp("call void @honk_quote(ptr %%out, %%str %s, i8 34)", v))
+            h.line("ret void")
+            h.put(sp("%s:\n", plain))
+            h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", v))
+        } else if t == TRune {
+            h.line(sp("%s = load i32, ptr %%p", v))
+            h.line(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
+            let q = h.label("quote")
+            let plain = h.label("plain")
+            h.line(sp("br i1 %%nested, label %%%s, label %%%s", q, plain))
+            h.put(sp("%s:\n", q))
+            h.line(sp("call void @honk_quote(ptr %%out, %%str %s, i8 39)", s))
+            h.line(sp("call void @honk_str_free_val(%%str %s)", s))
+            h.line("ret void")
+            h.put(sp("%s:\n", plain))
+            appendOwned(mut h, s)
+        } else if t == TError {
+            h.line(sp("%s = load %%err, ptr %%p", v))
+            h.line(sp("%s = call %%str @honk_error_text(%%err %s)", s, v))
+            h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
+        } else if t == TBool {
+            h.line(sp("%s = load i1, ptr %%p", v))
+            h.line(sp("%s = call %%str @honk_bool_str(i1 %s)", s, v))
+            h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
+        } else if t == TFloat {
+            h.line(sp("%s = load double, ptr %%p", v))
+            h.line(sp("%s = call %%str @honk_float_str(double %s)", s, v))
+            appendOwned(mut h, s)
+        } else if g.c.ts.list[t].IsInt {
+            let lt = g.llType(t)
+            h.line(sp("%s = load %s, ptr %%p", v, lt))
+            let mut w = clone(v)
+            if lt != "i64" {
+                w = h.t()
+                let mut ext = "zext"
+                if intSigned(g.c.ts.list[t].Int) {
+                    ext = "sext"
+                }
+                h.line(sp("%s = %s %s %s to i64", w, ext, lt, v))
+            }
+            h.line(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, w, boolStr(t == TU64)))
+            appendOwned(mut h, s)
+        } else {
+            g.text(mut h, "?")
+        }
+    } else if k == KSlice {
+        g.sliceText(mut h, t)
+    } else if k == KMap {
+        g.mapText(mut h, t)
+    } else if k == KPointer {
+        let elem = g.c.ts.elem(t)
+        let q = h.t()
+        let null = h.t()
+        h.line(sp("%s = load ptr, ptr %%p", q))
+        h.line(sp("%s = icmp eq ptr %s, null", null, q))
+        g.text(mut h, "&")
+        let zero = h.label("zero")
+        let live = h.label("live")
+        let done = h.label("done")
+        h.line(sp("br i1 %s, label %%%s, label %%%s", null, zero, live))
+        h.put(sp("%s:\n", zero))
+        g.text(mut h, concat(g.c.ts.str(elem), "{}"))
+        h.line(sp("br label %%%s", done))
+        h.put(sp("%s:\n", live))
+        g.child(mut h, q, elem)
+        h.line(sp("br label %%%s", done))
+        h.put(sp("%s:\n", done))
+    } else if k == KChan {
+        g.text(mut h, "chan")
+    } else if k == KFunc {
+        g.text(mut h, "func")
+    } else if k == KNamed {
+        g.namedText(mut h, t)
+    }
+    h.line("ret void")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+    return name
+}
+
+func (g mut Gen) text(h mut Helper, s string) {
+    h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", g.strConst(s)))
+}
+
+// child appends the text of the value of type ct at addr, nested.
+func (g mut Gen) child(h mut Helper, addr string, ct int) {
+    h.line(sp("call void %s(ptr %%out, ptr %s, i1 true)", g.textFn(ct), addr))
+}
+
+// appendOwned appends a new string and frees it.
+func appendOwned(h mut Helper, s string) {
+    h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
+    h.line(sp("call void @honk_str_free_val(%%str %s)", s))
+}
+
+func (g mut Gen) sliceText(h mut Helper, t int) {
+    let elemT = g.c.ts.elem(t)
+    let et = g.llType(elemT)
+    let s = h.t()
+    let buf = h.t()
+    let n = h.t()
+    h.line(sp("%s = load %%slice, ptr %%p", s))
+    h.line(sp("%s = extractvalue %%slice %s, 0", buf, s))
+    h.line(sp("%s = extractvalue %%slice %s, 1", n, s))
+    g.text(mut h, "[")
+    let pre = h.label("pre")
+    let loop = h.label("loop")
+    let body = h.label("body")
+    let sep = h.label("sep")
+    let elem = h.label("elem")
+    let done = h.label("done")
+    h.line(sp("br label %%%s", pre))
+    h.put(sp("%s:\n", pre))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", loop))
+    let i = h.t()
+    let i1 = h.t()
+    let more = h.t()
+    let first = h.t()
+    h.line(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, pre, i1, elem))
+    h.line(sp("%s = icmp slt i64 %s, %s", more, i, n))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", more, body, done))
+    h.put(sp("%s:\n", body))
+    h.line(sp("%s = icmp eq i64 %s, 0", first, i))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", first, elem, sep))
+    h.put(sp("%s:\n", sep))
+    g.text(mut h, " ")
+    h.line(sp("br label %%%s", elem))
+    h.put(sp("%s:\n", elem))
+    let ep = h.t()
+    h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, buf, i))
+    g.child(mut h, ep, elemT)
+    h.line(sp("%s = add i64 %s, 1", i1, i))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", done))
+    g.text(mut h, "]")
+}
+
+func (g mut Gen) mapText(h mut Helper, t int) {
+    let keyT = g.c.ts.list[t].Elem
+    let valT = g.c.ts.list[t].Val
+    let m = h.t()
+    let key = h.t()
+    h.line(sp("%s = load ptr, ptr %%p", m))
+    h.line(sp("%s = alloca %s", key, g.llType(keyT)))
+    g.text(mut h, "map[")
+    let es, _ = g.mapArgs(t)
+    let n = h.t()
+    h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
+    let pre = h.label("pre")
+    let loop = h.label("loop")
+    let body = h.label("body")
+    let sep = h.label("sep")
+    let elem = h.label("elem")
+    let done = h.label("done")
+    h.line(sp("br label %%%s", pre))
+    h.put(sp("%s:\n", pre))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", loop))
+    let i = h.t()
+    let i1 = h.t()
+    let more = h.t()
+    let first = h.t()
+    h.line(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, pre, i1, elem))
+    h.line(sp("%s = icmp slt i64 %s, %s", more, i, n))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", more, body, done))
+    h.put(sp("%s:\n", body))
+    h.line(sp("%s = icmp eq i64 %s, 0", first, i))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", first, elem, sep))
+    h.put(sp("%s:\n", sep))
+    g.text(mut h, " ")
+    h.line(sp("br label %%%s", elem))
+    h.put(sp("%s:\n", elem))
+    let e = h.t()
+    h.line(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
+    if keyT == TString {
+        g.child(mut h, e, TString)
+    } else {
+        // keys are stored as an i64: rebuild a K to format it
+        let k = h.t()
+        h.line(sp("%s = load i64, ptr %s", k, e))
+        let klt = g.llType(keyT)
+        if klt == "i64" {
+            h.line(sp("store i64 %s, ptr %s", k, key))
+        } else if klt[0] == 'i' {
+            let kt = h.t()
+            h.line(sp("%s = trunc i64 %s to %s", kt, k, klt))
+            h.line(sp("store %s %s, ptr %s", klt, kt, key))
+        } else {
+            // an enum's tag
+            h.line(sp("store %s zeroinitializer, ptr %s", klt, key))
+            h.line(sp("store i64 %s, ptr %s", k, key))
+        }
+        g.child(mut h, key, keyT)
+    }
+    g.text(mut h, ":")
+    let vp = h.t()
+    h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, g.mapEntryType(t), e))
+    g.child(mut h, vp, valT)
+    h.line(sp("%s = add i64 %s, 1", i1, i))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", done))
+    g.text(mut h, "]")
+}
+
+// namedText emits the body of textFn for a struct, an enum or an interface.
+func (g mut Gen) namedText(h mut Helper, t int) {
+    let n = g.c.ts.namedOf(t)
+    if g.c.ts.named[n].Kind == NIface {
+        // the held value formats itself through its type's descriptor
+        let v = h.t()
+        let data = h.t()
+        let desc = h.t()
+        let none = h.t()
+        h.line(sp("%s = load %%iface, ptr %%p", v))
+        h.line(sp("%s = extractvalue %%iface %s, 0", data, v))
+        h.line(sp("%s = extractvalue %%iface %s, 1", desc, v))
+        h.line(sp("%s = icmp eq ptr %s, null", none, desc))
+        let empty = h.label("empty")
+        let held = h.label("held")
+        let done = h.label("done")
+        h.line(sp("br i1 %s, label %%%s, label %%%s", none, empty, held))
+        h.put(sp("%s:\n", empty))
+        g.text(mut h, "<nil>")
+        h.line(sp("br label %%%s", done))
+        h.put(sp("%s:\n", held))
+        let fp = h.t()
+        let f = h.t()
+        h.line(sp("%s = getelementptr { ptr, ptr, i64, ptr }, ptr %s, i32 0, i32 3", fp, desc))
+        h.line(sp("%s = load ptr, ptr %s", f, fp))
+        h.line(sp("call void %s(ptr %%out, ptr %s, i1 %%nested)", f, data))
+        h.line(sp("br label %%%s", done))
+        h.put(sp("%s:\n", done))
+        return
+    }
+    let lt = g.llType(t)
+    if g.c.ts.named[n].Kind == NStruct {
+        g.text(mut h, concat(g.c.ts.str(t), "{"))
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+            if i > 0 {
+                g.text(mut h, ", ")
+            }
+            g.text(mut h, concat(g.c.ts.named[n].FieldNames[i], ": "))
+            let fp = h.t()
+            h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, str(i)))
+            g.child(mut h, fp, g.c.ts.named[n].Fields[i])
+        }
+        g.text(mut h, "}")
+        return
+    }
+    let mut prefix = ""
+    let m = g.c.ts.named[n].Mod
+    if m >= 0 && g.c.modNames[m] != "main" {
+        prefix = concat(g.c.modNames[m], ".")
+    }
+    let tag = h.t()
+    let pp = h.t()
+    h.line(sp("%s = load i64, ptr %%p", tag))
+    h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 1", pp, lt))
+    let done = h.label("done")
+    let mut cases []string
+    let mut labels []string
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        let l = h.label("v")
+        append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
+        append(mut labels, own l)
+    }
+    h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        h.put(sp("%s:\n", labels[vi]))
+        g.text(mut h, concat(prefix, g.c.ts.named[n].VariantNames[vi]))
+        let nf = len(g.c.ts.named[n].VFields[vi])
+        if nf > 0 {
+            g.text(mut h, "(")
+            let vt = g.variantType(n, vi)
+            for let mut fi = 0; fi < nf; fi = fi + 1 {
+                if fi > 0 {
+                    g.text(mut h, ", ")
+                }
+                let fp = h.t()
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(fi)))
+                g.child(mut h, fp, g.c.ts.named[n].VFields[vi][fi])
+            }
+            g.text(mut h, ")")
+        }
+        h.line(sp("br label %%%s", done))
+    }
+    h.put(sp("%s:\n", done))
+}
