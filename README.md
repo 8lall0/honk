@@ -90,6 +90,7 @@ path      Join, Base, Dir, Ext, Clean, Split
 errors    New, Is
 thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
 routine   ID, Name, Count, Yield, SetMaxThreads
+sync      Mutex[T] (Lock lends the value), Map[K, V], WaitGroup
 os/exec   Command, Cmd.Run/Output/CombinedOutput, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
 math/big  Int: arbitrary-precision integers

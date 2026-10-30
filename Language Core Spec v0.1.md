@@ -228,6 +228,36 @@ each(names, func(s string) {     // borrows total, mutably
 })
 ```
 
+### Generics
+
+Functions and structs can take **type parameters**, written in brackets after the name, each with a **constraint**:
+
+```
+func Max[T ordered](a own T, b own T) T {
+    if a < b {
+        return b
+    }
+    return a
+}
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s mut Stack[T]) Push(v own T) {
+    append(mut s.items, own v)
+}
+
+let m = Max(3, 7)              // T inferred: int
+let b = Max[u8](200, 100)      // explicit type arguments
+let mut s = Stack[string]{}    // a generic struct's instance
+```
+
+- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
+- A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under `any`, `T` is not a copy type, so a read parameter of type `T` can be read or passed on but not returned or stored (take it `own`, or require `copy`). The body is checked once, at its definition.
+- Type arguments are inferred from the arguments' types, or written explicitly: `f[int](x)`, `Pair[string, int]{...}`. A generic function used as a value needs them: `let f = Max[int]`.
+- A method of a generic struct names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
+- Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
 ### Interfaces
 
 An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.
@@ -1239,9 +1269,9 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
-| functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
+| functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions and structs | generic enums |
 | thread pools (`thread`, `routine`) | |
-| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers) | more of the standard library (networking, …) |
+| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |

@@ -272,6 +272,9 @@ func (ps mut parser) funcDecl() FuncDecl {
     }
     let name, _ = ps.expectIdent()
     fd.Name = name
+    if ps.isOp("[") {
+        fd.TypeParams = ps.typeParams()
+    }
     fd.Params = ps.params()
     fd.Results = ps.results()
     if ps.isOp("{") {
@@ -279,6 +282,38 @@ func (ps mut parser) funcDecl() FuncDecl {
         fd.Body = ps.block()
     } // else a native function (trusted modules only; checked later)
     return fd
+}
+
+// typeParams parses [T any, K, V comparable]: names without a constraint
+// take the next one (as in Go).
+func (ps mut parser) typeParams() []TypeParam {
+    let mut list []TypeParam
+    let mut pending []TypeParam
+    ps.expectOp("[")
+    for ps.until("]") {
+        let name, np = ps.expectIdent()
+        let mut tp = TypeParam{ Id: ps.id(), Pos: np, Name: name }
+        if ps.isOp(",") || ps.isOp("]") {
+            append(mut pending, own tp)
+        } else {
+            tp.Constraint = ps.typeExpr()
+            for let mut i = 0; i < len(pending); i = i + 1 {
+                let mut q = take(mut pending[i])
+                q.Constraint = clone(tp.Constraint)
+                append(mut list, own q)
+            }
+            truncate(mut pending, 0)
+            append(mut list, own tp)
+        }
+        if !ps.isOp("]") {
+            ps.expectOp(",")
+        }
+    }
+    ps.advance()
+    if len(pending) > 0 {
+        ps.fail(pending[0].Pos, "a type parameter needs a constraint: [T any]")
+    }
+    return list
 }
 
 // results parses an optional result list: T, or (T, U). Stops at '{', ';', ')' or ','.
@@ -308,6 +343,9 @@ func (ps mut parser) structDecl() StructDecl {
     let p = ps.expectKw("struct")
     let name, _ = ps.expectIdent()
     let mut sd = StructDecl{ Id: ps.id(), Pos: p, Name: name }
+    if ps.isOp("[") {
+        sd.TypeParams = ps.typeParams()
+    }
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {
@@ -462,12 +500,18 @@ func (ps mut parser) typeExpr() TypeExpr {
             return TChan(ChanType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
         }
         ps.advance()
+        let mut nt = NamedType{ Id: ps.id(), Pos: p, Name: name }
         if ps.isOp(".") {
             ps.advance()
             let sel, _ = ps.expectIdent()
-            return TNamed(NamedType{ Id: ps.id(), Pos: p, Mod: name, Name: sel })
+            nt.Mod = nt.Name
+            nt.Name = sel
         }
-        return TNamed(NamedType{ Id: ps.id(), Pos: p, Name: name })
+        if ps.isOp("[") {
+            ps.advance()
+            nt.Args = ps.typeList()
+        }
+        return TNamed(own nt)
     }
     ps.fail(p, concat("expected a type, found ", ps.describe()))
     return TNone
@@ -828,7 +872,31 @@ func (ps mut parser) postfixExpr() Expr {
             ps.advance()
             let saved = ps.noLit
             ps.noLit = 0
+            if ps.isOp("[") || ps.isOp("*") || ps.isKw("func") || ps.isTypeWord() {
+                // type arguments: f[[]int], f[*T], f[map[K]V]
+                let args = ps.typeList()
+                ps.noLit = saved
+                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(own x), Args: args })
+                continue
+            }
             let idx = ps.expr()
+            if ps.isOp(",") {
+                // f[A, B]: type arguments
+                let mut args []TypeExpr
+                let first, ok = ExprToType(idx)
+                if !ok {
+                    ps.fail(p, "type arguments must be types")
+                }
+                append(mut args, own first)
+                ps.advance()
+                let rest = ps.typeList()
+                for let mut i = 0; i < len(rest); i = i + 1 {
+                    append(mut args, clone(rest[i]))
+                }
+                ps.noLit = saved
+                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(own x), Args: args })
+                continue
+            }
             ps.noLit = saved
             ps.expectOp("]")
             x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx) })
@@ -838,16 +906,54 @@ func (ps mut parser) postfixExpr() Expr {
         } else if ps.isOp("{") && ps.noLit > 0 && ps.looksLikeStructLit(x) {
             ps.fail(p, format("a struct literal in an if, for or select header must be in parentheses: ({}{{...}})", litName(x)))
         } else if ps.isOp("{") && ps.noLit == 0 {
-            let ok, lp, mod, name = litTarget(x)
+            let ok, lp, mod, name, args = litTargetArgs(x)
             if !ok {
                 return x
             }
             x = ps.structLit(lp, own mod, own name)
+            if x is EStructLit(sl) {
+                sl.Args = args
+            }
         } else {
             return x
         }
     }
     return x
+}
+
+// isTypeWord: map or chan, which start a type, not an expression.
+func (ps parser) isTypeWord() bool {
+    let i = ps.cur()
+    return ps.toks[i].Kind == TokIdent && (ps.toks[i].Text == "map" || ps.toks[i].Text == "chan")
+}
+
+// typeList parses types up to and including ']'.
+func (ps mut parser) typeList() []TypeExpr {
+    let mut list []TypeExpr
+    for ps.until("]") {
+        let t = ps.typeExpr()
+        append(mut list, own t)
+        if !ps.isOp("]") {
+            ps.expectOp(",")
+        }
+    }
+    ps.advance()
+    return list
+}
+
+// ExprToType reads an expression as a type: T or mod.T.
+func ExprToType(e Expr) (TypeExpr, bool) {
+    if e is EIdent(id) {
+        return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: clone(id.Name) }), true
+    } else if e is ESelector(s) {
+        if s.X is EIdent(m) {
+            return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: clone(m.Name), Name: clone(s.Name) }), true
+        } else {
+            return TNone, false
+        }
+    } else {
+        return TNone, false
+    }
 }
 
 // litTarget reports whether x can name a struct type (Ident or
@@ -863,6 +969,31 @@ func litTarget(x Expr) (bool, Pos, string, string) {
         }
     } else {
         return false, Pos{}, "", ""
+    }
+}
+
+// litTargetArgs is litTarget that also accepts type arguments: Stack[int]
+// or Pair[int, string] before a struct literal.
+func litTargetArgs(x Expr) (bool, Pos, string, string, []TypeExpr) {
+    let mut none []TypeExpr
+    if x is EIndex(ix) {
+        let ok, lp, mod, name = litTarget(ix.X)
+        let t, tok = ExprToType(ix.Index)
+        if ok && tok {
+            let mut args []TypeExpr
+            append(mut args, own t)
+            return true, lp, mod, name, args
+        }
+        return false, Pos{}, "", "", none
+    } else if x is EInst(in) {
+        let ok, lp, mod, name = litTarget(in.X)
+        if ok {
+            return true, lp, mod, name, clone(in.Args)
+        }
+        return false, Pos{}, "", "", none
+    } else {
+        let ok, lp, mod, name = litTarget(x)
+        return ok, lp, mod, name, none
     }
 }
 

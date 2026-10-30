@@ -502,6 +502,9 @@ func (ts Types) mapKeyOK(t int) bool {
         return ts.list[t].IsInt || t == TBool || t == TRune || t == TString
     }
     let n = ts.namedOf(t)
+    if n >= 0 && ts.named[n].Decl == -1 {
+        return true // a type parameter's archetype: each instance checks its own key type
+    }
     return n >= 0 && ts.named[n].Kind == NEnum && ts.payloadFree(n)
 }
 

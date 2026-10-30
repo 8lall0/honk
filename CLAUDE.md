@@ -112,6 +112,18 @@ changed) before committing.
   env first; named functions via `.fv` thunks with null env; own env on the
   heap `{ refs, drop, captures }` with atomic counts (`honk_fn_retain/release`);
   borrowing env on the stack holding pointers.
+- **Generics** (decided 2026-10-30, Go-style, monomorphized): type params on funcs
+  and structs (`[T any]`, `[K, V comparable]`; constraints any copy comparable
+  ordered number clonable or an interface); inference by unifying param types
+  with arg types (`unifyType`), explicit `f[T]`/`EInst`. generics.hk: an instance
+  is a `syntax.Renumber`ed copy of the template (fresh node ids) checked with
+  `c.binds` (type param → type), stored in `c.insts` (`funcLoc` Idx < 0,
+  `declOf`); templates are checked via archetype instances (opaque named types,
+  Decl -1, for any/copy/comparable/interfaces; int+string for ordered, int+float
+  for number). Generic structs: `genTypes` symbols, `instType` makes a Named per
+  type-argument list (key without archetype flag) and instantiates its methods
+  (receiver `Stack[T]` names the params). The backend compiles instances on
+  first use (like std). Not yet: generic enums.
 - **Methods** Go-style: `func (c mut Counter) inc()`; calling a mut method
   needs `let mut`. `drop` (`func (x mut T) drop()`) runs automatically and
   can't be called; a type with `drop` isn't copy and isn't clonable unless it
@@ -247,7 +259,7 @@ changed) before committing.
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, compiled into the compiler via the generated
   embedded in the compiler; `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big sync` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -377,7 +389,11 @@ borrows; most others are real conflicts with `g mut` methods).
   run queue per pool under the global lock), so per-goroutine state lives
   in the G record, read through a non-inlinable call (no cached TLS
   addresses); the main OS thread is a worker of pool 0.
-- Routine-safe map: deferred until after self-hosting (user's call; now due). Options
+- **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
+  one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
+  copy handle, counted like chans); `Map[K comparable, V clonable]` behind a
+  Mutex (Set/Get/Has/Delete/Len/Keys/Update); `WaitGroup` (Add/Done/Wait).
+- (was: routine-safe map, now `sync.Map`.) Options
   on the table: a built-in `syncmap[K]V` (ref-counted handle like chan,
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
@@ -390,5 +406,5 @@ borrows; most others are real conflicts with `g mut` methods).
   name for `go f()` through a func value is the expression, not the
   function. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
-- Not built: FFI, generics, slices/views, `[N]T`.
+- Not built: FFI, generic enums, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

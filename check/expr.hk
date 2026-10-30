@@ -233,6 +233,19 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     } else if e is syntax.ESelector(s) {
         return c.selector(p, s)
     } else if e is syntax.EIndex(x) {
+        if c.genericSym(x.X) >= 0 {
+            // Max[int]: a generic function's instance as a value
+            let args, ok = indexAsType(x.Index)
+            if ok {
+                let inst = c.explicitInst(p, x.X, args, x.Pos)
+                if inst < 0 {
+                    return TInvalid
+                }
+                c.info.Insts.set(x.Id, inst)
+                let sig, _ = c.info.Sigs.get(inst)
+                return sig
+            }
+        }
         let xt = c.ts.derefAll(c.expr(p, x.X))
         c.valueOf(p, x.Index, -1, "index")
         let it = c.typeOf(x.Index)
@@ -276,6 +289,15 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
         return TInvalid
     } else if e is syntax.EFunc(fl) {
         return c.funcLit(p, fl)
+    } else if e is syntax.EInst(x) {
+        let inst = c.explicitInst(p, x.X, x.Args, x.Pos)
+        if inst < 0 {
+            c.errorf(x.Pos, format("{} is not a generic function", exprString(x.X)))
+            return TInvalid
+        }
+        c.info.Insts.set(x.Id, inst)
+        let sig, _ = c.info.Sigs.get(inst)
+        return sig
     } else if e is syntax.EGo(g) {
         c.goExprs.set(g.Id, true)
         let t = c.goExpr(p, g.Id, g.Pos, g.Call)
@@ -399,7 +421,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     } else {
         sym = c.lookup(e.Type, true)
     }
-    if sym < 0 || c.syms[sym].Kind != SymType || !c.ts.isStruct(c.syms[sym].Type) {
+    if sym < 0 || c.syms[sym].Kind != SymType || (!c.genTypes.has(sym) && !c.ts.isStruct(c.syms[sym].Type)) {
         if sym >= 0 && c.syms[sym].Kind == SymVariant {
             c.errorf(e.Pos, format("{} is an enum variant: construct it with {}(...)", e.Type, e.Type))
         } else {
@@ -410,8 +432,17 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
         }
         return TInvalid
     }
-    let t = c.syms[sym].Type
-    let n = c.syms[sym].Named
+    let mut t = c.syms[sym].Type
+    if c.genTypes.has(sym) {
+        t = c.genericType(p, sym, syntax.NamedType{ Id: e.Id, Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Type), Args: clone(e.Args) }, c.mod, c.file)
+        if t == TInvalid {
+            for let mut i = 0; i < len(e.Fields); i = i + 1 {
+                c.expr(p, e.Fields[i].Value)
+            }
+            return TInvalid
+        }
+    }
+    let n = c.ts.namedOf(t)
     c.info.StructLits.set(e.Id, t)
     let mut set map[string]bool
     for let mut i = 0; i < len(e.Fields); i = i + 1 {

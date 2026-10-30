@@ -1,0 +1,59 @@
+// Generic structs and their methods.
+module main
+
+import "fmt"
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s mut Stack[T]) Push(v own T) {
+    append(mut s.items, own v)
+}
+
+func (s mut Stack[T]) Pop() (T, bool) {
+    let n = len(s.items)
+    if n == 0 {
+        let zero T
+        return zero, false
+    }
+    let v = take(mut s.items[n - 1])
+    truncate(mut s.items, n - 1)
+    return v, true
+}
+
+func (s Stack[T]) Len() int {
+    return len(s.items)
+}
+
+struct Pair[K comparable, V any] {
+    key K
+    val V
+}
+
+func (p Pair[K, V]) Matches(k K) bool {
+    return p.key == k
+}
+
+func NewPair[K comparable, V any](k own K, v own V) Pair[K, V] {
+    return Pair[K, V]{ key: k, val: v }
+}
+
+func main() {
+    let mut ints = Stack[int]{}
+    ints.Push(1)
+    ints.Push(2)
+    ints.Push(3)
+    let top, ok = ints.Pop()
+    fmt.Println(top, ok, ints.Len())
+
+    let mut words Stack[string]
+    words.Push("honk")
+    words.Push("go")
+    fmt.Println(words.Len(), words)
+    let w, _ = words.Pop()
+    fmt.Println(w)
+
+    let p = NewPair("ada", 36)
+    fmt.Println(p, p.Matches("ada"), p.Matches("grace"))
+}

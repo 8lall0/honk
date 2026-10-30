@@ -123,7 +123,9 @@ func Generate(p load.Program, c own Checker, goos string) (string, []string) {
         }
         for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
             for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
-                append(mut funcs, g.function(p, p.Modules[m].Files[f].Funcs[i]))
+                if !g.c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                    append(mut funcs, g.function(p, p.Modules[m].Files[f].Funcs[i]))
+                }
             }
         }
     }
@@ -134,8 +136,8 @@ func Generate(p load.Program, c own Checker, goos string) (string, []string) {
             append(mut rest, g.stdQueue[i])
         }
         g.stdQueue = rest
-        let loc, _ = g.c.funcLoc.get(fd)
-        append(mut funcs, g.function(p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]))
+        let decl = g.c.declOf(p, fd)
+        append(mut funcs, g.function(p, decl))
     }
     if len(g.errs) > 0 {
         let mut errs = take(mut g.errs)
@@ -256,9 +258,14 @@ func (g mut Gen) fnName(p load.Program, fd int) string {
 func (g mut Gen) fnNameById(fd int) string {
     let loc, _ = g.c.funcLoc.get(fd)
     let path = g.c.modPaths[loc.Mod]
-    if isStdPath(path) && !g.stdUsed.has(fd) {
+    let inst = loc.Idx < 0
+    if (isStdPath(path) || inst) && !g.stdUsed.has(fd) {
+        // std functions and generic instances are compiled when used
         g.stdUsed.set(fd, true)
         append(mut g.stdQueue, fd)
+    }
+    if inst && !g.fnNames.has(fd) {
+        g.fnNames.set(fd, g.c.instName(fd))
     }
     let mut mod = strings.ReplaceAll(path, "/", ".")
     if path == "" {
@@ -732,8 +739,8 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
             let lb = clone(g.litBodies[len(g.litBodies) - 1])
             g.handlerBody(p, lb, h)
         } else {
-            let loc, _ = g.c.funcLoc.get(g.fd)
-            g.handlerBody(p, p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Body, h)
+            let decl = g.c.declOf(p, g.fd)
+            g.handlerBody(p, decl.Body, h)
         }
         if !g.term {
             g.terminate("unreachable") // handlers always return

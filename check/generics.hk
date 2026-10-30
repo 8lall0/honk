@@ -1,0 +1,530 @@
+// Generic functions: type parameters, inference, constraints and
+// instantiation. An instance is a renumbered copy of the template's
+// declaration (fresh node ids, so its checked types have their own
+// entries), checked with each type parameter bound to its type argument:
+// to the rest of the checker and to the backend, it is an ordinary
+// function (monomorphization). A template is checked once through
+// archetype instances: each type parameter bound to an opaque type that
+// allows only what its constraint promises (or, for ordered and number, to
+// each representative type: int and string, int and float), so errors
+// show at the definition.
+module check
+
+import "load"
+import "strings"
+import "syntax"
+
+struct InstInfo {
+    Tmpl      int // the template's FuncDecl id
+    Mod       int
+    File      int
+    Binds     map[string]int // type parameter → type argument
+    Name      string         // Max[int], for the backend
+    Archetype bool           // checked only, never compiled
+}
+
+func (c Checker) isGeneric(fd int) bool {
+    return c.generics.has(fd)
+}
+
+// declOf returns a function's declaration (an instance's copy, or the
+// program's).
+func (c Checker) declOf(p load.Program, id int) syntax.FuncDecl {
+    let loc, _ = c.funcLoc.get(id)
+    if loc.Idx < 0 {
+        return clone(c.insts[-1 - loc.Idx])
+    }
+    return clone(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
+}
+
+// instName is the name of instance id, or "".
+func (c Checker) instName(id int) string {
+    let loc, _ = c.funcLoc.get(id)
+    if loc.Idx < 0 {
+        return clone(c.instInfo[-1 - loc.Idx].Name)
+    }
+    return ""
+}
+
+// constraintName is a built-in constraint's name, or "" (an interface).
+func constraintName(te syntax.TypeExpr) string {
+    if te is syntax.TNamed(n) {
+        if n.Mod == "" && (n.Name == "any" || n.Name == "copy" || n.Name == "comparable" || n.Name == "ordered" || n.Name == "number" || n.Name == "clonable") {
+            return clone(n.Name)
+        }
+    }
+    return ""
+}
+
+// satisfies reports why t does not satisfy constraint te ("" if it does).
+func (c mut Checker) satisfies(p load.Program, t int, te syntax.TypeExpr, m int, f int) string {
+    let name = constraintName(te)
+    if name == "any" {
+        return ""
+    } else if name == "copy" {
+        if c.isCopy(t) {
+            return ""
+        }
+        return "it is not a copy type"
+    } else if name == "comparable" {
+        let bad = c.ts.uncomparable(t)
+        if bad >= 0 {
+            return format("{} has no ==", c.ts.str(bad))
+        }
+        return ""
+    } else if name == "ordered" {
+        if c.ts.isTypedInt(t) || t == TFloat || t == TString || t == TRune {
+            return ""
+        }
+        return "it is not ordered (an integer, float, rune or string)"
+    } else if name == "number" {
+        if c.ts.isTypedInt(t) || t == TFloat {
+            return ""
+        }
+        return "it is not a number (an integer or float)"
+    } else if name == "clonable" {
+        return c.clonable(t)
+    }
+    let it = c.resolveType(p, te, m, f)
+    if it == TInvalid {
+        return ""
+    }
+    if !c.ts.isIface(it) {
+        return format("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it))
+    }
+    return c.ts.implements(t, it)
+}
+
+// instantiate returns the instance of template tmpl for targs, made (and
+// queued for checking) on first use.
+func (c mut Checker) instantiate(p load.Program, tmpl int, targs []int, pos syntax.Pos, archetype bool) int {
+    let mut parts []string
+    for let mut i = 0; i < len(targs); i = i + 1 {
+        append(mut parts, str(targs[i]))
+    }
+    let mut key = format("{}:{}", tmpl, strings.Join(parts, ","))
+    if archetype {
+        append(mut key, ":a")
+    }
+    if c.instKeys.has(key) {
+        let id, _ = c.instKeys.get(key)
+        return id
+    }
+    let loc, _ = c.funcLoc.get(tmpl)
+    let mut fd = clone(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
+    syntax.Renumber(mut fd, mut c.nextId)
+    let mut binds map[string]int
+    let mut names []string
+    for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i = i + 1 {
+        binds.set(clone(fd.TypeParams[i].Name), targs[i])
+        append(mut names, c.ts.str(targs[i]))
+        if !archetype {
+            let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
+            if why != "" {
+                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint),
+                    fd.TypeParams[i].Name, fd.Name, why))
+            }
+        }
+    }
+    let id = fd.Id
+    let k = len(c.insts)
+    c.instKeys.set(own key, id)
+    c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
+    let name = format("{}[{}]", funcName(fd), strings.Join(names, ", "))
+    append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
+    append(mut c.insts, clone(fd))
+    // the signature, with the type parameters bound
+    append(mut c.binds, own binds)
+    c.signature(p, fd, loc.Mod, loc.File)
+    truncate(mut c.binds, len(c.binds) - 1)
+    append(mut c.instQueue, k)
+    return id
+}
+
+// drainInstances checks the bodies of the queued instances (which may
+// queue more).
+func (c mut Checker) drainInstances(p load.Program) {
+    for len(c.instQueue) > 0 {
+        let k = c.instQueue[0]
+        let mut rest []int
+        for let mut i = 1; i < len(c.instQueue); i = i + 1 {
+            append(mut rest, c.instQueue[i])
+        }
+        c.instQueue = rest
+        let fd = clone(c.insts[k])
+        let m = c.instInfo[k].Mod
+        let f = c.instInfo[k].File
+        let savedMod = c.mod
+        let savedFile = c.file
+        let savedFn = c.fn
+        let savedResults = take(mut c.results)
+        let savedLast = c.lastIsError
+        let savedHandler = c.inHandler
+        let savedLoops = c.loops
+        let savedHandlers = take(mut c.handlers)
+        let savedScopes = take(mut c.scopes)
+        append(mut c.binds, clone(c.instInfo[k].Binds))
+        c.funcBody(p, fd, m, f)
+        truncate(mut c.binds, len(c.binds) - 1)
+        c.mod = savedMod
+        c.file = savedFile
+        c.fn = savedFn
+        c.results = savedResults
+        c.lastIsError = savedLast
+        c.inHandler = savedHandler
+        c.loops = savedLoops
+        c.handlers = savedHandlers
+        c.scopes = savedScopes
+    }
+}
+
+// archetypes checks every generic template once against its constraints.
+func (c mut Checker) archetypes(p load.Program) {
+    let tmpls = c.generics.keys()
+    for let mut t = 0; t < len(tmpls); t = t + 1 {
+        if c.genMethodOf.has(tmpls[t]) {
+            continue // checked with its struct's archetype
+        }
+        let loc, _ = c.funcLoc.get(tmpls[t])
+        let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+        // ordered and number are checked with each representative type
+        let mut reps = 1
+        for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+            let cn = constraintName(fd.TypeParams[i].Constraint)
+            if cn == "ordered" || cn == "number" {
+                reps = 2
+            }
+        }
+        for let mut r = 0; r < reps; r = r + 1 {
+            let mut targs []int
+            for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+                append(mut targs, c.archetype(p, fd.TypeParams[i], r, loc.Mod, loc.File))
+            }
+            c.instantiate(p, tmpls[t], targs, fd.Pos, true)
+        }
+    }
+    // generic structs and their methods
+    let syms = c.genTypes.keys()
+    for let mut s = 0; s < len(syms); s = s + 1 {
+        let gt, _ = c.genTypes.get(syms[s])
+        let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
+        let mut reps = 1
+        for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
+            let cn = constraintName(sd.TypeParams[i].Constraint)
+            if cn == "ordered" || cn == "number" {
+                reps = 2
+            }
+        }
+        for let mut r = 0; r < reps; r = r + 1 {
+            let mut targs []int
+            for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
+                append(mut targs, c.archetype(p, sd.TypeParams[i], r, gt.Mod, gt.File))
+            }
+            c.instType(p, syms[s], targs, sd.Pos, true)
+        }
+    }
+}
+
+// archetype is the type that stands for type parameter tp when checking
+// its template: an opaque struct named like it, which is copy, comparable
+// or has the interface's methods as the constraint says; for ordered and
+// number, the r-th representative type.
+func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int, f int) int {
+    let cn = constraintName(tp.Constraint)
+    if cn == "ordered" {
+        let reps = []int{TInt, TString}
+        return reps[r % 2]
+    }
+    if cn == "number" {
+        let reps = []int{TInt, TFloat}
+        return reps[r % 2]
+    }
+    let mut n = Named{ Kind: NStruct, Mod: m, File: f, Name: clone(tp.Name), Pos: tp.Pos, Decl: -1 }
+    append(mut n.FieldNames, "")
+    let t = c.ts.newNamed(own n)
+    let idx = c.ts.namedOf(t)
+    if cn == "copy" {
+        append(mut c.ts.named[idx].Fields, TInt)
+    } else if cn == "comparable" {
+        append(mut c.ts.named[idx].Fields, TString)
+    } else {
+        append(mut c.ts.named[idx].Fields, c.ts.slice(TU8))
+    }
+    if cn == "" {
+        let it = c.resolveType(p, tp.Constraint, m, f)
+        let ni = c.ts.namedOf(it)
+        if ni >= 0 && c.ts.named[ni].Kind == NIface {
+            let names = c.ts.named[ni].IMSigs.keys()
+            for let mut i = 0; i < len(names); i = i + 1 {
+                let sig, _ = c.ts.named[ni].IMSigs.get(names[i])
+                c.ts.named[idx].Methods.set(clone(names[i]), -1)
+                c.ts.named[idx].MSigs.set(clone(names[i]), sig)
+            }
+        } else if it != TInvalid {
+            c.errorf(tp.Pos, format("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
+        }
+    }
+    return t
+}
+
+// inferTypeArgs finds a generic call's type arguments from its arguments'
+// types.
+func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl int) ([]int, bool) {
+    let loc, _ = c.funcLoc.get(tmpl)
+    let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+    let mut index map[string]int
+    let mut targs []int
+    for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+        index.set(clone(fd.TypeParams[i].Name), i)
+        append(mut targs, TInvalid)
+    }
+    for let mut i = 0; i < len(call.Args) && i < len(fd.Params); i = i + 1 {
+        if isTypeArg(call.Args[i].X) {
+            continue
+        }
+        let mut t = c.expr(p, call.Args[i].X)
+        t = defaultType(t)
+        c.unifyType(fd.Params[i].Type, t, index, mut targs)
+    }
+    for let mut i = 0; i < len(targs); i = i + 1 {
+        if targs[i] == TInvalid {
+            c.errorf(call.Pos, format("cannot infer {} for {}: write {}[...](...) with the type arguments", fd.TypeParams[i].Name, fd.Name, fd.Name))
+            return targs, false
+        }
+    }
+    return targs, true
+}
+
+// unifyType binds the type parameters in te by matching it against t.
+func (c mut Checker) unifyType(te syntax.TypeExpr, t int, index map[string]int, targs mut []int) {
+    if t == TInvalid {
+        return
+    }
+    if te is syntax.TNamed(n) {
+        if n.Mod == "" && index.has(n.Name) {
+            let i, _ = index.get(n.Name)
+            if targs[i] == TInvalid {
+                targs[i] = t
+            }
+        }
+    } else if te is syntax.TPtr(x) {
+        if c.ts.kind(t) == KPointer {
+            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+        }
+    } else if te is syntax.TSlice(x) {
+        if c.ts.kind(t) == KSlice {
+            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+        }
+    } else if te is syntax.TChan(x) {
+        if c.ts.kind(t) == KChan {
+            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+        }
+    } else if te is syntax.TMap(x) {
+        if c.ts.kind(t) == KMap {
+            c.unifyType(x.Key, c.ts.list[t].Elem, index, mut targs)
+            c.unifyType(x.Val, c.ts.list[t].Val, index, mut targs)
+        }
+    } else if te is syntax.TFunc(x) {
+        if c.ts.kind(t) == KFunc {
+            for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i = i + 1 {
+                c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
+            }
+            for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i = i + 1 {
+                c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+            }
+        }
+    } else {
+    }
+}
+
+// genericCall checks a call of generic function tmpl: its type arguments
+// are explicit (targs) or inferred.
+func (c mut Checker) genericCall(p load.Program, call syntax.CallExpr, tmpl int, explicit []int, hasExplicit bool, name string) int {
+    let mut targs = clone(explicit)
+    if !hasExplicit {
+        let inferred, ok = c.inferTypeArgs(p, call, tmpl)
+        if !ok {
+            c.argsOnly(p, call)
+            return TInvalid
+        }
+        targs = inferred
+    }
+    let loc, _ = c.funcLoc.get(tmpl)
+    let want = len(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeParams)
+    if len(targs) != want {
+        c.errorf(call.Pos, format("{} takes {} type argument(s), not {}", name, want, len(targs)))
+        c.argsOnly(p, call)
+        return TInvalid
+    }
+    let inst = c.instantiate(p, tmpl, targs, call.Pos, false)
+    let sig, _ = c.info.Sigs.get(inst)
+    let mut ci = newCallInfo(CallFunc)
+    ci.Func = inst
+    return c.callSig(p, call, sig, own ci, name)
+}
+
+// explicitInst resolves f[T, ...] where f is generic: the instance's
+// FuncDecl id, or -1.
+func (c mut Checker) explicitInst(p load.Program, fun syntax.Expr, args []syntax.TypeExpr, pos syntax.Pos) int {
+    let sym = c.genericSym(fun)
+    if sym < 0 {
+        return -1
+    }
+    let mut targs []int
+    for let mut i = 0; i < len(args); i = i + 1 {
+        append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
+    }
+    let tmpl = c.syms[sym].Func
+    let loc, _ = c.funcLoc.get(tmpl)
+    let want = len(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeParams)
+    if len(targs) != want {
+        c.errorf(pos, format("{} takes {} type argument(s), not {}", c.syms[sym].Name, want, len(targs)))
+        return -1
+    }
+    return c.instantiate(p, tmpl, targs, pos, false)
+}
+
+// genericSym is the generic function fun names (f or mod.F), or -1.
+func (c mut Checker) genericSym(fun syntax.Expr) int {
+    let mut sym = -1
+    if fun is syntax.EIdent(id) {
+        sym = c.lookup(id.Name, true)
+        if sym >= 0 {
+            c.info.Uses.set(id.Id, sym)
+        }
+    } else if fun is syntax.ESelector(s) {
+        if s.X is syntax.EIdent(m) {
+            let ms = c.lookup(m.Name, true)
+            if ms >= 0 && c.syms[ms].Kind == SymModule {
+                c.info.Uses.set(m.Id, ms)
+                sym = c.member(c.syms[ms].Import, m.Name, s.Name, s.Pos)
+                if sym >= 0 {
+                    c.info.Sels.set(s.Id, sym)
+                }
+            }
+        }
+    } else {
+    }
+    if sym < 0 || c.syms[sym].Kind != SymFunc || !c.isGeneric(c.syms[sym].Func) {
+        return -1
+    }
+    return sym
+}
+
+// indexAsType reads the index of f[T] as a type argument list.
+func indexAsType(e syntax.Expr) ([]syntax.TypeExpr, bool) {
+    let mut out []syntax.TypeExpr
+    let t, ok = syntax.ExprToType(e)
+    if ok {
+        append(mut out, own t)
+    }
+    return out, ok
+}
+
+// ---------- generic structs ----------
+
+struct GenType {
+    Mod  int
+    File int
+    Idx  int // in the file's Structs
+}
+
+// genericType resolves Stack[int]: the instance of generic struct sym.
+func (c mut Checker) genericType(p load.Program, sym int, t syntax.NamedType, m int, f int) int {
+    let gt, _ = c.genTypes.get(sym)
+    let want = len(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx].TypeParams)
+    if len(t.Args) == 0 {
+        c.errorf(t.Pos, format("{} is generic: write {}[...] with its type arguments", t.Name, t.Name))
+        return TInvalid
+    }
+    if len(t.Args) != want {
+        c.errorf(t.Pos, format("{} takes {} type argument(s), not {}", t.Name, want, len(t.Args)))
+        return TInvalid
+    }
+    let mut targs []int
+    for let mut i = 0; i < len(t.Args); i = i + 1 {
+        let a = c.resolveType(p, t.Args[i], m, f)
+        if a == TInvalid {
+            return TInvalid
+        }
+        append(mut targs, a)
+    }
+    return c.instType(p, sym, targs, t.Pos, false)
+}
+
+// instType returns the instance of generic struct sym for targs: a named
+// type of its own, its fields resolved and its methods instantiated.
+func (c mut Checker) instType(p load.Program, sym int, targs []int, pos syntax.Pos, archetype bool) int {
+    let mut parts []string
+    for let mut i = 0; i < len(targs); i = i + 1 {
+        append(mut parts, str(targs[i]))
+    }
+    let key = format("{}:{}", sym, strings.Join(parts, ","))
+    if c.typeInsts.has(key) {
+        let t, _ = c.typeInsts.get(key)
+        return t
+    }
+    let gt, _ = c.genTypes.get(sym)
+    let sd = clone(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx])
+    let mut names []string
+    let mut binds map[string]int
+    for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
+        binds.set(clone(sd.TypeParams[i].Name), targs[i])
+        append(mut names, c.ts.str(targs[i]))
+        if !archetype {
+            let why = c.satisfies(p, targs[i], sd.TypeParams[i].Constraint, gt.Mod, gt.File)
+            if why != "" {
+                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(sd.TypeParams[i].Constraint),
+                    sd.TypeParams[i].Name, sd.Name, why))
+            }
+        }
+    }
+    let mut n = Named{ Kind: NStruct, Mod: gt.Mod, File: gt.File, Name: format("{}[{}]", sd.Name, strings.Join(names, ", ")), Decl: sd.Id, Pos: sd.Pos }
+    for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+        append(mut n.FieldNames, clone(sd.Fields[j].Name))
+    }
+    let t = c.ts.newNamed(own n)
+    c.typeInsts.set(own key, t)
+    let idx = c.ts.namedOf(t)
+    append(mut c.binds, clone(binds))
+    for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+        let ft = c.resolveType(p, sd.Fields[j].Type, gt.Mod, gt.File)
+        append(mut c.ts.named[idx].Fields, ft)
+    }
+    truncate(mut c.binds, len(c.binds) - 1)
+    let methods, _ = c.genMethods.get(sym)
+    for let mut i = 0; i < len(methods); i = i + 1 {
+        c.instMethod(p, methods[i], targs, archetype, idx)
+    }
+    return t
+}
+
+// instMethod instantiates a generic struct's method for targs; the
+// receiver's type arguments name the type parameters (func (s Stack[T]) ...).
+func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype bool, named int) {
+    let loc, _ = c.funcLoc.get(tmpl)
+    let mut fd = clone(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
+    let mut binds map[string]int
+    let rt = fd.Recv.Type
+    if rt is syntax.TNamed(nt) {
+        for let mut i = 0; i < len(nt.Args) && i < len(targs); i = i + 1 {
+            if nt.Args[i] is syntax.TNamed(a) {
+                binds.set(clone(a.Name), targs[i])
+            } else {
+                c.errorf(fd.Pos, "a method's receiver names the type parameters: func (x T[A, B]) ...")
+            }
+        }
+    } else {
+    }
+    syntax.Renumber(mut fd, mut c.nextId)
+    let id = fd.Id
+    let k = len(c.insts)
+    c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
+    let name = format("{}.{}", c.ts.named[named].Name, fd.Name)
+    append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
+    append(mut c.insts, clone(fd))
+    append(mut c.binds, own binds)
+    c.signature(p, fd, loc.Mod, loc.File)
+    truncate(mut c.binds, len(c.binds) - 1)
+    append(mut c.instQueue, k)
+}

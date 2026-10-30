@@ -35,6 +35,7 @@ struct NamedType {
     Pos  Pos
     Mod  string // import name for mod.Type, else ""
     Name string
+    Args []TypeExpr // type arguments: Stack[int]
 }
 
 struct PtrType {
@@ -95,15 +96,24 @@ struct Param {
 }
 
 struct FuncDecl {
-    Id      int
-    Pos     Pos
-    HasRecv bool
-    Recv    Param
-    Name    string
-    Params  []Param
-    Results []TypeExpr
-    HasBody bool // false: a native function
-    Body    Block
+    Id         int
+    Pos        Pos
+    HasRecv    bool
+    Recv       Param
+    Name       string
+    Params     []Param
+    Results    []TypeExpr
+    HasBody    bool // false: a native function
+    Body       Block
+    TypeParams []TypeParam // a generic function: func Max[T ordered](...)
+}
+
+// TypeParam is a type parameter of a generic declaration: T any.
+struct TypeParam {
+    Id         int
+    Pos        Pos
+    Name       string
+    Constraint TypeExpr // any, copy, comparable, ordered, number, clonable, or an interface
 }
 
 struct Field {
@@ -114,10 +124,11 @@ struct Field {
 }
 
 struct StructDecl {
-    Id     int
-    Pos    Pos
-    Name   string
-    Fields []Field
+    Id         int
+    Pos        Pos
+    Name       string
+    Fields     []Field
+    TypeParams []TypeParam // a generic struct: struct Stack[T any]
 }
 
 struct Variant {
@@ -321,6 +332,7 @@ enum Expr {
     EIs(IsExpr)
     EGo(GoExpr)
     EFunc(FuncLit)
+    EInst(InstExpr)
 }
 
 struct Ident {
@@ -415,6 +427,7 @@ struct StructLit {
     Mod    string // import name for mod.Type{...}
     Type   string
     Fields []FieldInit
+    Args   []TypeExpr // Stack[int]{...}
 }
 
 struct ArrayLit {
@@ -453,6 +466,14 @@ struct FuncLit {
     Results []TypeExpr
     Body    Block
     End     int // the last node id inside it (its nodes are Id..End)
+}
+
+// InstExpr is an explicit instantiation of a generic function: Max[int].
+struct InstExpr {
+    Id   int
+    Pos  Pos
+    X    *Expr
+    Args []TypeExpr
 }
 
 struct GoExpr {

@@ -74,10 +74,19 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         return g.isExpr(p, x), TBool, false
     } else if e is syntax.EFunc(fl) {
         return g.funcLit(p, fl)
+    } else if e is syntax.EInst(x) {
+        let inst, _ = g.c.info.Insts.get(x.Id)
+        let sig, _ = g.c.info.Sigs.get(inst)
+        return g.fnValue(inst, sig), sig, false
     } else if e is syntax.EGo(ge) {
         let v, t = g.goStart(p, ge.Id, ge.Pos, ge.Call, "0")
         return v, t, true
     } else if e is syntax.EIndex(x) {
+        if g.c.info.Insts.has(x.Id) {
+            let inst, _ = g.c.info.Insts.get(x.Id)
+            let sig, _ = g.c.info.Sigs.get(inst)
+            return g.fnValue(inst, sig), sig, false
+        }
         if g.c.typeOf(x.X) == TString {
             return g.stringByte(p, x), TU8, false
         }
@@ -241,7 +250,7 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
     if e is syntax.ESelector(s) {
         return !g.c.info.Sels.has(s.Id)
     } else if e is syntax.EIndex(x) {
-        return true
+        return !g.c.info.Insts.has(x.Id) // Max[int] is a value
     } else {
         return false
     }
@@ -249,6 +258,9 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
 
 // place returns the address of a variable, field or element.
 func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
+    if !g.isPlaceExpr(e) && !isIdent(e) {
+        return "", 0, false
+    }
     if e is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {

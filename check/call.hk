@@ -15,6 +15,30 @@ func newCallInfo(kind int) CallInfo {
 }
 
 func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
+    // f[T](...): a generic function with explicit type arguments
+    if call.Fun is syntax.EInst(x) {
+        let sym = c.genericSym(x.X)
+        if sym >= 0 {
+            let mut targs []int
+            for let mut i = 0; i < len(x.Args); i = i + 1 {
+                append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
+            }
+            return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
+        }
+    } else if call.Fun is syntax.EIndex(x) {
+        let sym = c.genericSym(x.X)
+        if sym >= 0 {
+            let args, ok = indexAsType(x.Index)
+            if ok {
+                let mut targs []int
+                for let mut i = 0; i < len(args); i = i + 1 {
+                    append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
+                }
+                return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
+            }
+        }
+    } else {
+    }
     if call.Fun is syntax.EIdent(f) {
         let sym = c.lookup(f.Name, true)
         if sym < 0 {
@@ -83,6 +107,10 @@ func isTypeArg(e syntax.Expr) bool {
 
 func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name string) int {
     let k = c.syms[sym].Kind
+    if k == SymFunc && c.isGeneric(c.syms[sym].Func) {
+        let none []int
+        return c.genericCall(p, call, c.syms[sym].Func, none, false, name)
+    }
     if k == SymFunc {
         let sig, _ = c.info.Sigs.get(c.syms[sym].Func)
         let mut ci = newCallInfo(CallFunc)

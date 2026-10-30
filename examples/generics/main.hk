@@ -1,0 +1,100 @@
+// Generic functions: type parameters with constraints, inferred or explicit
+// type arguments, one compiled copy per instance.
+module main
+
+import "fmt"
+import "sort"
+import "strings"
+
+// Max takes its arguments own: T may be a string, which a borrow cannot return.
+func Max[T ordered](a own T, b own T) T {
+    if a < b {
+        return b
+    }
+    return a
+}
+
+func Sum[T number](xs []T) T {
+    let mut total T
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        total = total + xs[i]
+    }
+    return total
+}
+
+func Map[T any, U any](xs []T, f func(T) U) []U {
+    let mut out []U
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        append(mut out, f(xs[i]))
+    }
+    return out
+}
+
+func Filter[T clonable](xs []T, keep func(T) bool) []T {
+    let mut out []T
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if keep(xs[i]) {
+            append(mut out, clone(xs[i]))
+        }
+    }
+    return out
+}
+
+func Index[T comparable](xs []T, x T) int {
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if xs[i] == x {
+            return i
+        }
+    }
+    return -1
+}
+
+func Keys[K ordered, V any](m map[K]V) []K {
+    return m.keys()
+}
+
+interface Shower {
+    Show() string
+}
+
+struct Point {
+    x int
+    y int
+}
+
+func (p Point) Show() string {
+    return format("({}, {})", p.x, p.y)
+}
+
+func Join[T Shower](xs []T, sep string) string {
+    let mut parts []string
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        append(mut parts, xs[i].Show())
+    }
+    return strings.Join(parts, sep)
+}
+
+func main() {
+    fmt.Println(Max(3, 7), Max(2.5, 1.5), Max("pear", "apple"))
+    fmt.Println(Sum([]int{1, 2, 3}), Sum([]float{0.5, 0.25}))
+    let words = []string{"go", "honk", "rust", "c"}
+    fmt.Println(Map(words, func(w string) int {
+        return len(w)
+    }))
+    let min = 2
+    fmt.Println(Filter(words, func(w string) bool {
+        return len(w) > min
+    }))
+    fmt.Println(Index(words, "rust"), Index([]int{4, 5, 6}, 7))
+    let mut ages map[string]int
+    ages.set("ada", 36)
+    ages.set("grace", 45)
+    let mut ks = Keys(ages)
+    sort.Strings(mut ks)
+    fmt.Println(ks)
+    fmt.Println(Join([]Point{Point{ x: 1, y: 2 }, Point{ x: 3, y: 4 }}, " "))
+    // explicit type arguments, and an instance as a value
+    fmt.Println(Max[u8](200, 100))
+    let biggest = Max[int]
+    fmt.Println(biggest(-1, -5))
+}

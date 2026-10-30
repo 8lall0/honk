@@ -1,0 +1,41 @@
+// Shared state between goroutines with sync: a Mutex lends its value to one
+// goroutine at a time, Map is a goroutine-safe map, WaitGroup waits.
+module main
+
+import "fmt"
+import "sort"
+import "sync"
+
+func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.WaitGroup) {
+    for let mut i = 0; i < 1000; i = i + 1 {
+        counter.Lock(func(n mut int) {
+            n = n + 1
+        })
+    }
+    let name = format("worker{}", id % 3)
+    words.Update(own name, func(n mut int) {
+        n = n + 1
+    })
+    wg.Done()
+}
+
+func main() {
+    let counter = sync.NewMutex(0)
+    let words = sync.NewMap[string, int]()
+    let wg = sync.NewWaitGroup()
+    wg.Add(8)
+    for let mut id = 0; id < 8; id = id + 1 {
+        go work(id, counter, words, wg)
+    }
+    wg.Wait()
+    counter.Lock(func(n mut int) {
+        fmt.Println("counter", n)
+    })
+    let mut keys = words.Keys()
+    sort.Strings(mut keys)
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let n, _ = words.Get(keys[i])
+        fmt.Println(keys[i], n)
+    }
+    fmt.Println(words.Len(), words.Has("worker1"), words.Has("nobody"))
+}

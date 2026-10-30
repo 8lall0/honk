@@ -1,0 +1,170 @@
+// Package sync shares values between goroutines. A Mutex owns a value and
+// lends it to one goroutine at a time; Map is a map behind a Mutex;
+// WaitGroup waits for goroutines to finish. They are handles: copying one
+// (or passing it to a goroutine) shares the same state, which is dropped
+// with the last copy.
+//
+// A Mutex is a channel with room for its one value: Lock receives the value
+// (waiting while another goroutine has it), lends it, and sends it back.
+module sync
+
+// Mutex holds a T shared by goroutines; Lock lends it to one at a time.
+struct Mutex[T any] {
+    ch chan T
+}
+
+// NewMutex makes a Mutex holding v.
+func NewMutex[T any](v own T) Mutex[T] {
+    let ch = make(chan T, 1)
+    send(ch, own v)
+    return Mutex[T]{ ch: ch }
+}
+
+// Lock runs f with the value, while no other goroutine can use it. The
+// value cannot escape f: f borrows it.
+func (m Mutex[T]) Lock(f func(mut T)) {
+    let mut v, ok = recv(m.ch)
+    if !ok {
+        return
+    }
+    f(mut v)
+    send(m.ch, own v)
+}
+
+// Map is a map shared by goroutines; every method locks it.
+struct Map[K comparable, V clonable] {
+    m Mutex[map[K]V]
+}
+
+// NewMap makes an empty Map.
+func NewMap[K comparable, V clonable]() Map[K, V] {
+    let empty map[K]V
+    return Map[K, V]{ m: NewMutex(own empty) }
+}
+
+// Set sets the value of k.
+func (s Map[K, V]) Set(k own K, v own V) {
+    let mut key = k
+    let mut val = v
+    s.m.Lock(func(m mut map[K]V) {
+        m.set(take(mut key), take(mut val))
+    })
+}
+
+// Get returns a copy of the value of k, and whether it is there.
+func (s Map[K, V]) Get(k K) (V, bool) {
+    let mut out V
+    let mut found = false
+    s.m.Lock(func(m mut map[K]V) {
+        if m.has(k) {
+            let v, _ = m.get(k)
+            out = v
+            found = true
+        }
+    })
+    return out, found
+}
+
+// Has reports whether k is in the map.
+func (s Map[K, V]) Has(k K) bool {
+    let mut found = false
+    s.m.Lock(func(m mut map[K]V) {
+        found = m.has(k)
+    })
+    return found
+}
+
+// Delete removes k.
+func (s Map[K, V]) Delete(k K) {
+    s.m.Lock(func(m mut map[K]V) {
+        let _, _ = m.del(k)
+    })
+}
+
+// Len is the number of entries.
+func (s Map[K, V]) Len() int {
+    let mut n = 0
+    s.m.Lock(func(m mut map[K]V) {
+        n = len(m)
+    })
+    return n
+}
+
+// Keys returns the keys, in insertion order.
+func (s Map[K, V]) Keys() []K {
+    let mut out []K
+    s.m.Lock(func(m mut map[K]V) {
+        out = m.keys()
+    })
+    return out
+}
+
+// Update runs f on the value of k (the zero value if k is missing), as one
+// step that no other goroutine can interleave with.
+func (s Map[K, V]) Update(k own K, f func(mut V)) {
+    let mut key = k
+    s.m.Lock(func(m mut map[K]V) {
+        let mut v V
+        if m.has(key) {
+            let cur, _ = m.get(key)
+            v = cur
+        }
+        f(mut v)
+        m.set(take(mut key), own v)
+    })
+}
+
+// WaitGroup waits for a number of goroutines: Add counts them, each calls
+// Done, and Wait returns once the count is back to zero.
+struct WaitGroup {
+    m Mutex[wgState]
+}
+
+struct wgState {
+    count   int
+    waiters []chan bool
+}
+
+// NewWaitGroup makes a WaitGroup with a count of zero.
+func NewWaitGroup() WaitGroup {
+    return WaitGroup{ m: NewMutex(wgState{}) }
+}
+
+// Add adds n to the count.
+func (w WaitGroup) Add(n int) {
+    w.m.Lock(func(s mut wgState) {
+        s.count = s.count + n
+        wake(mut s)
+    })
+}
+
+// Done subtracts one from the count.
+func (w WaitGroup) Done() {
+    w.Add(-1)
+}
+
+// Wait waits until the count is zero.
+func (w WaitGroup) Wait() {
+    let ch = make(chan bool, 1)
+    let mut ready = false
+    w.m.Lock(func(s mut wgState) {
+        if s.count <= 0 {
+            ready = true
+        } else {
+            append(mut s.waiters, ch)
+        }
+    })
+    if !ready {
+        let _, _ = recv(ch)
+    }
+}
+
+func wake(s mut wgState) {
+    if s.count > 0 {
+        return
+    }
+    for let mut i = 0; i < len(s.waiters); i = i + 1 {
+        send(s.waiters[i], true)
+    }
+    truncate(mut s.waiters, 0)
+}

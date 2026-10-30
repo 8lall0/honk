@@ -1,0 +1,231 @@
+// Renumbering: a copy of a declaration with fresh node ids, so that each
+// instance of a generic function has its own entries in the checker's
+// tables (keyed by node id). Ids are given in the parser's order around
+// function literals: a literal's nodes stay within Id..End.
+module syntax
+
+// Renumber gives every node of fd a fresh id from next.
+func Renumber(fd mut FuncDecl, next mut int) {
+    fd.Id = nid(mut next)
+    if fd.HasRecv {
+        rnParam(mut fd.Recv, mut next)
+    }
+    for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+        fd.TypeParams[i].Id = nid(mut next)
+        rnType(mut fd.TypeParams[i].Constraint, mut next)
+    }
+    for let mut i = 0; i < len(fd.Params); i = i + 1 {
+        rnParam(mut fd.Params[i], mut next)
+    }
+    for let mut i = 0; i < len(fd.Results); i = i + 1 {
+        rnType(mut fd.Results[i], mut next)
+    }
+    rnBlock(mut fd.Body, mut next)
+}
+
+func nid(next mut int) int {
+    let i = next
+    next = next + 1
+    return i
+}
+
+func rnParam(p mut Param, next mut int) {
+    p.Id = nid(mut next)
+    rnType(mut p.Type, mut next)
+}
+
+func rnType(t mut TypeExpr, next mut int) {
+    if t is TNamed(n) {
+        n.Id = nid(mut next)
+        for let mut i = 0; i < len(n.Args); i = i + 1 {
+            rnType(mut n.Args[i], mut next)
+        }
+    } else if t is TPtr(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Elem, mut next)
+    } else if t is TSlice(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Elem, mut next)
+    } else if t is TMap(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Key, mut next)
+        rnType(mut x.Val, mut next)
+    } else if t is TChan(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Elem, mut next)
+    } else if t is TFunc(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Params); i = i + 1 {
+            rnType(mut x.Params[i].Type, mut next)
+        }
+        for let mut i = 0; i < len(x.Results); i = i + 1 {
+            rnType(mut x.Results[i], mut next)
+        }
+    } else {
+    }
+}
+
+func rnBlock(b mut Block, next mut int) {
+    b.Id = nid(mut next)
+    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+        rnStmt(mut b.Stmts[i], mut next)
+    }
+}
+
+func rnLet(l mut LetStmt, next mut int) {
+    l.Id = nid(mut next)
+    for let mut i = 0; i < len(l.Names); i = i + 1 {
+        l.Names[i].Id = nid(mut next)
+    }
+    rnType(mut l.Type, mut next)
+    rnExpr(mut l.Value, mut next)
+}
+
+func rnCall(c mut CallExpr, next mut int) {
+    c.Id = nid(mut next)
+    rnExpr(mut c.Fun, mut next)
+    for let mut i = 0; i < len(c.Args); i = i + 1 {
+        rnExpr(mut c.Args[i].X, mut next)
+    }
+}
+
+func rnStmt(s mut Stmt, next mut int) {
+    if s is SBlock(b) {
+        rnBlock(mut b, mut next)
+    } else if s is SLet(l) {
+        rnLet(mut l, mut next)
+    } else if s is SAssign(a) {
+        a.Id = nid(mut next)
+        rnExpr(mut a.Target, mut next)
+        rnExpr(mut a.Value, mut next)
+    } else if s is SIf(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.Cond, mut next)
+        rnBlock(mut x.Then, mut next)
+        rnStmt(mut x.Else, mut next)
+    } else if s is SFor(x) {
+        x.Id = nid(mut next)
+        if x.HasInit {
+            rnLet(mut x.Init, mut next)
+        }
+        rnExpr(mut x.Cond, mut next)
+        rnStmt(mut x.Post, mut next)
+        rnBlock(mut x.Body, mut next)
+    } else if s is SBreak(x) {
+        x.Id = nid(mut next)
+    } else if s is SContinue(x) {
+        x.Id = nid(mut next)
+    } else if s is SReturn(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Values); i = i + 1 {
+            rnExpr(mut x.Values[i], mut next)
+        }
+    } else if s is SExpr(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+    } else if s is SHandler(x) {
+        x.Id = nid(mut next)
+        rnBlock(mut x.Body, mut next)
+    } else if s is SSelect(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Arms); i = i + 1 {
+            x.Arms[i].Id = nid(mut next)
+            if x.Arms[i].IsRecv {
+                rnLet(mut x.Arms[i].Recv, mut next)
+            } else {
+                rnCall(mut x.Arms[i].Send, mut next)
+            }
+            rnBlock(mut x.Arms[i].Body, mut next)
+        }
+        if x.HasElse {
+            rnBlock(mut x.Else, mut next)
+        }
+    } else if s is SAsm(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Operands); i = i + 1 {
+            x.Operands[i].Id = nid(mut next)
+            if x.Operands[i].HasVar {
+                x.Operands[i].Var.Id = nid(mut next)
+            }
+        }
+    } else {
+    }
+}
+
+func rnExpr(e mut Expr, next mut int) {
+    if e is EIdent(x) {
+        x.Id = nid(mut next)
+    } else if e is EInt(x) {
+        x.Id = nid(mut next)
+    } else if e is EFloat(x) {
+        x.Id = nid(mut next)
+    } else if e is EString(x) {
+        x.Id = nid(mut next)
+    } else if e is ERune(x) {
+        x.Id = nid(mut next)
+    } else if e is EBool(x) {
+        x.Id = nid(mut next)
+    } else if e is ENil(x) {
+        x.Id = nid(mut next)
+    } else if e is EBinary(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.L, mut next)
+        rnExpr(mut x.R, mut next)
+    } else if e is EUnary(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+    } else if e is ECall(x) {
+        rnCall(mut x, mut next)
+    } else if e is ESelector(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+    } else if e is EIndex(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+        rnExpr(mut x.Index, mut next)
+    } else if e is EStructLit(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Args); i = i + 1 {
+            rnType(mut x.Args[i], mut next)
+        }
+        for let mut i = 0; i < len(x.Fields); i = i + 1 {
+            x.Fields[i].Id = nid(mut next)
+            rnExpr(mut x.Fields[i].Value, mut next)
+        }
+    } else if e is EArrayLit(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Elem, mut next)
+        for let mut i = 0; i < len(x.Elems); i = i + 1 {
+            rnExpr(mut x.Elems[i], mut next)
+        }
+    } else if e is ETypeArg(x) {
+        x.Id = nid(mut next)
+        rnType(mut x.Type, mut next)
+    } else if e is EIs(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+        for let mut i = 0; i < len(x.Bindings); i = i + 1 {
+            x.Bindings[i].Id = nid(mut next)
+        }
+    } else if e is EGo(x) {
+        x.Id = nid(mut next)
+        rnCall(mut x.Call, mut next)
+    } else if e is EFunc(x) {
+        x.Id = nid(mut next)
+        for let mut i = 0; i < len(x.Params); i = i + 1 {
+            rnParam(mut x.Params[i], mut next)
+        }
+        for let mut i = 0; i < len(x.Results); i = i + 1 {
+            rnType(mut x.Results[i], mut next)
+        }
+        rnBlock(mut x.Body, mut next)
+        x.End = nid(mut next)
+    } else if e is EInst(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.X, mut next)
+        for let mut i = 0; i < len(x.Args); i = i + 1 {
+            rnType(mut x.Args[i], mut next)
+        }
+    } else {
+    }
+}

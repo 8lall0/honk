@@ -95,6 +95,7 @@ struct Info {
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
+    Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
     MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
     EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
     TypeArgs      map[int]int
@@ -146,14 +147,24 @@ struct Checker {
     lastIsError  bool
     inHandler    int
     loops        int
-    handlers     []map[string]int // active handler scopes, innermost last
-    ownLoops     []LoopCtx        // the ownership checker's enclosing loops
-    ownLocks     []OLock          // borrows in scope (let borrows, is bindings)
-    ownCaps      []map[int]bool   // the captures of the closures being walked, innermost last
-    ownLits      []int            // ... and their FuncLit ids
-    ownLitBodies []syntax.Block   // ... and their bodies (for ?err handlers)
-    closureSyms  map[int]int      // a let-bound closure that borrows → its FuncLit id
-    lockWhy      map[int]string   // an invalidated borrow → what changed
+    handlers     []map[string]int  // active handler scopes, innermost last
+    ownLoops     []LoopCtx         // the ownership checker's enclosing loops
+    ownLocks     []OLock           // borrows in scope (let borrows, is bindings)
+    ownCaps      []map[int]bool    // the captures of the closures being walked, innermost last
+    ownLits      []int             // ... and their FuncLit ids
+    ownLitBodies []syntax.Block    // ... and their bodies (for ?err handlers)
+    closureSyms  map[int]int       // a let-bound closure that borrows → its FuncLit id
+    lockWhy      map[int]string    // an invalidated borrow → what changed
+    generics     map[int]bool      // generic templates (FuncDecl ids)
+    insts        []syntax.FuncDecl // instances of generic functions (renumbered copies)
+    instInfo     []InstInfo
+    instKeys     map[string]int   // template and type arguments → instance id
+    instQueue    []int            // instances whose bodies are to be checked
+    binds        []map[string]int // type parameters bound while checking an instance
+    genTypes     map[int]GenType  // generic struct symbols
+    genMethods   map[int][]int    // generic struct symbol → its methods (templates)
+    genMethodOf  map[int]int      // a generic method's FuncDecl id → its struct symbol
+    typeInsts    map[string]int   // generic struct and type arguments → the instance type
     scopes       []map[string]int // local scopes, innermost last
 }
 
@@ -236,18 +247,29 @@ func Check(p load.Program) Checker {
     for let mut m = 0; m < len(p.Modules); m = m + 1 {
         for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
             for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
-                c.funcBody(p, p.Modules[m].Files[f].Funcs[i], m, f)
+                if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                    c.funcBody(p, p.Modules[m].Files[f].Funcs[i], m, f)
+                }
             }
         }
     }
+    c.archetypes(p)
+    c.drainInstances(p)
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m = m + 1 {
             for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
                 for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
-                    c.fn = p.Modules[m].Files[f].Funcs[i].Id
-                    c.ownFunc(p, p.Modules[m].Files[f].Funcs[i])
+                    if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                        c.fn = p.Modules[m].Files[f].Funcs[i].Id
+                        c.ownFunc(p, p.Modules[m].Files[f].Funcs[i])
+                    }
                 }
             }
+        }
+        for let mut k = 0; k < len(c.insts); k = k + 1 {
+            let fd = clone(c.insts[k])
+            c.fn = fd.Id
+            c.ownFunc(p, fd)
         }
     }
     c.sortErrors()
@@ -339,6 +361,9 @@ func (c mut Checker) declare(p load.Program, m int) {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
             let fd = p.Modules[m].Files[f].Funcs[i].Id
             c.funcLoc.set(fd, Loc{ Mod: m, File: f, Idx: i })
+            if len(p.Modules[m].Files[f].Funcs[i].TypeParams) > 0 {
+                c.generics.set(fd, true)
+            }
             if !p.Modules[m].Files[f].Funcs[i].HasRecv {
                 let mut s = emptySym(SymFunc, clone(p.Modules[m].Files[f].Funcs[i].Name), p.Modules[m].Files[f].Funcs[i].Pos, m)
                 s.Func = fd
@@ -376,10 +401,45 @@ func (c mut Checker) declare(p load.Program, m int) {
         append(mut imports, own imps)
     }
     append(mut c.fileImports, own imports)
+    // methods of generic structs are generic too
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+            if !p.Modules[m].Files[f].Funcs[i].HasRecv {
+                continue
+            }
+            let rt = p.Modules[m].Files[f].Funcs[i].Recv.Type
+            if rt is syntax.TNamed(nt) {
+                let s = c.scopeSym(m, nt.Name)
+                if nt.Mod == "" && s >= 0 && c.genTypes.has(s) {
+                    let fd = p.Modules[m].Files[f].Funcs[i].Id
+                    c.generics.set(fd, true)
+                    c.genMethodOf.set(fd, s)
+                    let mut list, _ = c.genMethods.get(s)
+                    append(mut list, fd)
+                    c.genMethods.set(s, own list)
+                }
+            } else {
+            }
+        }
+    }
 }
 
 // declareNamed declares the struct, enum or interface i of a file.
 func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int) {
+    if kind == NStruct && len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
+        // a generic struct: its instances are made when used (Stack[int])
+        let mut s = emptySym(SymType, clone(p.Modules[m].Files[f].Structs[i].Name), p.Modules[m].Files[f].Structs[i].Pos, m)
+        s.Type = TInvalid
+        let sym = c.newSym(own s)
+        let name = clone(c.syms[sym].Name)
+        if c.modScopes[m].has(name) {
+            c.errorf(c.syms[sym].Pos, format("{} redeclared in this module", name))
+        } else {
+            c.modScopes[m].set(own name, sym)
+        }
+        c.genTypes.set(sym, GenType{ Mod: m, File: f, Idx: i })
+        return
+    }
     let mut n = Named{ Kind: kind, Mod: m, File: f }
     if kind == NStruct {
         n.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
@@ -423,6 +483,9 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
 func (c mut Checker) resolveNamed(p load.Program, m int) {
     for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
+                continue // resolved per instance
+            }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
             let n = c.ts.namedOf(t)
             let mut seen map[string]bool
@@ -625,6 +688,9 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
         let imp, _ = c.fileImports[m][f].get(t.Mod)
         let target = c.syms[imp].Import
         let s = c.scopeSym(target, t.Name)
+        if s >= 0 && c.genTypes.has(s) && exported(t.Name) {
+            return c.genericType(p, s, t, m, f)
+        }
         if s < 0 || c.syms[s].Kind != SymType {
             c.errorf(t.Pos, format("module {} has no type {}", t.Mod, t.Name))
             return TInvalid
@@ -634,6 +700,11 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
         }
         return c.syms[s].Type
     }
+    let nb = len(c.binds)
+    if nb > 0 && c.binds[nb - 1].has(t.Name) {
+        let bt, _ = c.binds[nb - 1].get(t.Name) // a type parameter of the instance being checked
+        return bt
+    }
     let b = basicByName(t.Name)
     if b >= 0 {
         return b
@@ -642,7 +713,13 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
         return TAny
     }
     let s = c.scopeSym(m, t.Name)
+    if s >= 0 && c.genTypes.has(s) {
+        return c.genericType(p, s, t, m, f)
+    }
     if s >= 0 && c.syms[s].Kind == SymType {
+        if len(t.Args) > 0 {
+            c.errorf(t.Pos, format("{} is not generic: it takes no type arguments", t.Name))
+        }
         return c.syms[s].Type
     }
     c.errorf(t.Pos, format("unknown type {}", t.Name))
@@ -671,6 +748,9 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
     for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
         let mut named []int
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
+                continue
+            }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
             append(mut named, c.ts.namedOf(t))
         }
@@ -756,7 +836,9 @@ func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
 func (c mut Checker) signatures(p load.Program, m int) {
     for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
-            c.signature(p, p.Modules[m].Files[f].Funcs[i], m, f)
+            if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                c.signature(p, p.Modules[m].Files[f].Funcs[i], m, f)
+            }
         }
     }
 }
