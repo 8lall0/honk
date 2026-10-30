@@ -463,6 +463,19 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
     for let mut i = 0; i < len(ci.Params); i = i + 1 {
         c.goParam(pos, name, ci.Params[i], format("argument {}", i + 1))
     }
+    if k == CallValue {
+        // the function value itself goes to the goroutine: it must not borrow
+        let pl = c.placeOf(call.Fun)
+        if pl.isPlace && pl.root >= 0 && c.syms[pl.root].Borrow {
+            c.errorf(pos, format("go {}: {} is a borrowed function (a read parameter, or a closure that borrows), but a goroutine outlives it; take it own", name, exprString(call.Fun)))
+        }
+        if call.Fun is syntax.EFunc(fl) {
+            let caps, _ = c.info.Captures.get(fl.Id)
+            if !fl.Own && len(caps) > 0 {
+                c.errorf(pos, "go func() {...}(): the closure borrows its captures, but a goroutine outlives them; write go own func() {...}()")
+            }
+        }
+    }
     let mut t = TVoid
     if len(ci.Results) == 0 {
     } else if len(ci.Results) == 1 && ci.Results[0] == TError {
@@ -481,6 +494,8 @@ func (c mut Checker) goParam(pos syntax.Pos, name string, pt PType, what string)
         c.errorf(pos, format("go {}: {} is a mut borrow, which cannot outlive the call", name, what))
     } else if pt.Mode == syntax.ModeRead && !c.isCopy(pt.T) {
         c.errorf(pos, format("go {}: {} is borrowed, but a goroutine outlives the call; take it own (or use a copy type)", name, what))
+    } else if pt.Mode == syntax.ModeRead && c.ts.kind(pt.T) == KFunc {
+        c.errorf(pos, format("go {}: {} is a function taken as a read parameter, which may borrow, but a goroutine outlives the call; take it own", name, what))
     }
 }
 

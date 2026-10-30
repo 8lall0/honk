@@ -31,7 +31,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                 return s, t, false
             } else if k == SymFunc {
                 let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
-                return g.fnNameById(g.c.syms[sym].Func), sig, false
+                return g.fnValue(g.c.syms[sym].Func, sig), sig, false
             } else if k == SymVariant {
                 return g.variant(p, g.c.syms[sym].VNamed, g.c.syms[sym].VIndex, -1, id.Pos), g.c.syms[sym].Type, true
             }
@@ -46,7 +46,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                 return s, t, false
             } else if k == SymFunc {
                 let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
-                return g.fnNameById(g.c.syms[sym].Func), sig, false
+                return g.fnValue(g.c.syms[sym].Func, sig), sig, false
             } else if k == SymVariant {
                 return g.variant(p, g.c.syms[sym].VNamed, g.c.syms[sym].VIndex, -1, sel.Pos), g.c.syms[sym].Type, true
             }
@@ -72,6 +72,8 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         return g.arrayLit(p, a), g.c.ts.slice(et), true
     } else if e is syntax.EIs(x) {
         return g.isExpr(p, x), TBool, false
+    } else if e is syntax.EFunc(fl) {
+        return g.funcLit(p, fl)
     } else if e is syntax.EGo(ge) {
         let v, t = g.goStart(p, ge.Id, ge.Pos, ge.Call, "0")
         return v, t, true
@@ -548,8 +550,25 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
         return v, TBool
     }
     if g.c.ts.kind(t) == KFunc {
+        // the same code and the same environment
+        let lc = g.newTmp()
+        let rc = g.newTmp()
+        let le = g.newTmp()
+        let re = g.newTmp()
+        let c1 = g.newTmp()
+        let c2 = g.newTmp()
         let v = g.newTmp()
-        g.emit(sp("%s = icmp %s ptr %s, %s", v, eqPred(e.Op), l, r))
+        g.emit(sp("%s = extractvalue %%fn %s, 0", lc, l))
+        g.emit(sp("%s = extractvalue %%fn %s, 0", rc, r))
+        g.emit(sp("%s = extractvalue %%fn %s, 1", le, l))
+        g.emit(sp("%s = extractvalue %%fn %s, 1", re, r))
+        g.emit(sp("%s = icmp %s ptr %s, %s", c1, eqPred(e.Op), lc, rc))
+        g.emit(sp("%s = icmp %s ptr %s, %s", c2, eqPred(e.Op), le, re))
+        if e.Op == "==" {
+            g.emit(sp("%s = and i1 %s, %s", v, c1, c2))
+        } else {
+            g.emit(sp("%s = or i1 %s, %s", v, c1, c2))
+        }
         return v, TBool
     }
     return g.intOp(p, e, l, r, t)
@@ -1041,10 +1060,15 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     } else if ci.Kind == CallValue {
         let f = g.value(p, call.Fun)
         sig = g.c.typeOf(call.Fun)
+        let code = g.newTmp()
+        let env = g.newTmp()
+        g.emit(sp("%s = extractvalue %%fn %s, 0", code, f))
+        g.emit(sp("%s = extractvalue %%fn %s, 1", env, f))
         let zero = g.newTmp()
-        g.emit(sp("%s = icmp eq ptr %s, null", zero, f))
+        g.emit(sp("%s = icmp eq ptr %s, null", zero, code))
         g.panicIf(zero, "call of zero function", call.Pos)
-        callee = f
+        callee = code
+        append(mut args, concat("ptr ", env)) // the code takes its environment first
     }
     let mut nfixed = len(call.Args)
     if ci.Variadic && !ci.Spread {

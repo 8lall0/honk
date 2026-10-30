@@ -1,0 +1,108 @@
+// Closures: function literals that capture variables.
+//
+// A closure borrows what it captures (read, or mut if it changes it), so it
+// can be called or passed to functions, but not stored or returned. An own
+// closure moves its captures in instead: it is a value like any other, which
+// can be returned, stored, copied, or run by a goroutine.
+module main
+
+import "fmt"
+import "strconv"
+
+func apply(xs []int, f func(int) int) []int {
+    let mut out []int
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        append(mut out, f(xs[i]))
+    }
+    return out
+}
+
+func each(names []string, f func(string)) {
+    for let mut i = 0; i < len(names); i = i + 1 {
+        f(names[i])
+    }
+}
+
+// counter returns a function with its own state.
+func counter() func() int {
+    let mut n = 0
+    return own func() int {
+        n = n + 1
+        return n
+    }
+}
+
+// greeter owns its greeting.
+func greeter(greeting own string) func(string) string {
+    return own func(name string) string {
+        return format("{}, {}!", greeting, name)
+    }
+}
+
+func parseAll(xs []string, parse func(string) (int, error)) error {
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        let n, ?err = parse(xs[i])
+        fmt.Println("parsed", n)
+    }
+    return nil
+}
+
+func main() {
+    let factor = 3
+    fmt.Println(apply([]int{1, 2, 3, 4}, func(x int) int {
+        return x * factor
+    }))
+
+    // a closure that changes what it captures
+    let mut total = 0
+    let mut longest = ""
+    let names = []string{"ada", "grace", "barbara"}
+    each(names, func(s string) {
+        total = total + len(s)
+        if len(s) > len(longest) {
+            longest = clone(s)
+        }
+    })
+    fmt.Println(total, longest)
+
+    // bound to a name, still a borrow
+    let offset = 100
+    let add = func(x int) int {
+        return x + offset
+    }
+    fmt.Println(add(1), add(2))
+
+    // own closures are values
+    let next = counter()
+    next()
+    next()
+    fmt.Println("counter", next())
+    let other = counter()
+    fmt.Println("another counter", other())
+
+    let hi = greeter("hello")
+    let copy = hi // a copy shares the closure
+    fmt.Println(hi("ada"), copy("grace"))
+    fmt.Println(hi == copy, hi == greeter("hello"))
+
+    // a named function is a value too
+    let f = strconv.Itoa
+    fmt.Println(f(42))
+
+    // ?err inside a closure
+    let base = 10
+    let err = parseAll([]string{"1", "2", "x"}, func(s string) (int, error) {
+        let n, ?err = strconv.Atoi(s)
+        return n * base, nil
+    })
+    fmt.Println("error:", err)
+
+    // a goroutine runs an own closure, which owns msg
+    let ch = make(chan int, 1)
+    let msg = "from a goroutine"
+    go own func() {
+        send(ch, len(msg))
+    }()
+    let n, _ = recv(ch)
+    fmt.Println(n)
+}

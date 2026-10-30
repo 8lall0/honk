@@ -100,6 +100,18 @@ changed) before committing.
 - **`*T` zero value is lazy**: no allocation until first use (the
   interpreter allocates on first access; a never-used box still drops a
   zero T).
+- **Closures** (decided 2026-10-30): `func(params) results { body }` borrows its
+  captures (read, or mut if it changes them): second-class (call, pass, let;
+  not store/return/send/own); `own func` moves non-copy captures in (copy
+  types copied): a first-class value. Function-typed read params are borrows
+  too (can't be stored; take `own`); `go` needs own functions. Checker:
+  `funcLit` (captures = Uses in the literal's node-id range Id..End of
+  outer locals), `Info.Captures`/`MutCaptures`; own.hk: borrowing closures
+  lock their captures, calls invalidate other borrows of mut captures, no
+  moving captures out. Backend (gclosure.hk): `%fn = { code, env }`, code takes
+  env first; named functions via `.fv` thunks with null env; own env on the
+  heap `{ refs, drop, captures }` with atomic counts (`honk_fn_retain/release`);
+  borrowing env on the stack holding pointers.
 - **Methods** Go-style: `func (c mut Counter) inc()`; calling a mut method
   needs `let mut`. `drop` (`func (x mut T) drop()`) runs automatically and
   can't be called; a type with `drop` isn't copy and isn't clonable unless it

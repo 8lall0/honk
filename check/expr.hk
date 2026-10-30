@@ -3,6 +3,7 @@ module check
 
 import "math/big"
 import "load"
+import "sort"
 import "strconv"
 import "strings"
 import "syntax"
@@ -273,6 +274,8 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     } else if e is syntax.ETypeArg(t) {
         c.errorf(t.Pos, "a type is not a value here")
         return TInvalid
+    } else if e is syntax.EFunc(fl) {
+        return c.funcLit(p, fl)
     } else if e is syntax.EGo(g) {
         c.goExprs.set(g.Id, true)
         let t = c.goExpr(p, g.Id, g.Pos, g.Call)
@@ -666,4 +669,69 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
         return t
     }
     return TInvalid
+}
+
+// funcLit checks a function literal: its body is checked like a function's
+// (its own results, no outer handlers or loops), with the outer scopes
+// visible; the outer variables it uses are its captures.
+func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
+    let mut ps []PType
+    for let mut i = 0; i < len(fl.Params); i = i + 1 {
+        if fl.Params[i].Variadic {
+            c.errorf(fl.Params[i].Pos, "a function literal cannot be variadic")
+        }
+        let t = c.resolveType(p, fl.Params[i].Type, c.mod, c.file)
+        append(mut ps, PType{ Mode: fl.Params[i].Mode, T: t })
+    }
+    let mut rs []int
+    for let mut i = 0; i < len(fl.Results); i = i + 1 {
+        append(mut rs, c.resolveType(p, fl.Results[i], c.mod, c.file))
+    }
+    let sig = c.ts.function(clone(ps), clone(rs), false)
+    c.info.Sigs.set(fl.Id, sig)
+    // the literal's own function context
+    let savedResults = take(mut c.results)
+    let savedLast = c.lastIsError
+    let savedHandler = c.inHandler
+    let savedLoops = c.loops
+    let savedHandlers = take(mut c.handlers)
+    c.results = clone(rs)
+    let nr = len(rs)
+    c.lastIsError = nr > 0 && rs[nr - 1] == TError
+    c.inHandler = 0
+    c.loops = 0
+    let symStart = len(c.syms)
+    c.push()
+    let mut syms []int
+    for let mut i = 0; i < len(fl.Params); i = i + 1 {
+        append(mut syms, c.addParam(fl.Params[i].Name, fl.Params[i].Pos, ps[i]))
+    }
+    c.info.Params.set(fl.Id, own syms)
+    c.blockIn(p, fl.Body)
+    if nr > 0 && !c.alwaysReturns(fl.Body) {
+        c.errorf(fl.Pos, "missing return: the function literal does not return a value on every path")
+    }
+    c.pop()
+    c.results = savedResults
+    c.lastIsError = savedLast
+    c.inHandler = savedHandler
+    c.loops = savedLoops
+    c.handlers = savedHandlers
+    // captures: uses inside the literal of variables declared before it
+    let mut ids = c.info.Uses.keys()
+    sort.Ints(mut ids)
+    let mut caps []int
+    let mut seen map[int]bool
+    for let mut i = 0; i < len(ids); i = i + 1 {
+        if ids[i] <= fl.Id || ids[i] > fl.End {
+            continue
+        }
+        let s, _ = c.info.Uses.get(ids[i])
+        if s < symStart && c.syms[s].Kind == SymVar && c.syms[s].Mod < 0 && !seen.has(s) {
+            seen.set(s, true)
+            append(mut caps, s)
+        }
+    }
+    c.info.Captures.set(fl.Id, own caps)
+    return sig
 }

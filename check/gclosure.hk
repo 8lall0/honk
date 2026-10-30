@@ -1,0 +1,238 @@
+// Function values and closures in the backend. A function value is a %fn
+// { code, env }: code takes env first, then the parameters. A named function
+// as a value is a thunk with a null env; a closure's code is its literal
+// lifted into a function of its own, and env holds its captures: pointers
+// to them for a closure that borrows (env on the stack), the values for an
+// own one (env on the heap, counted; see fnRuntimeIR).
+module check
+
+import "load"
+import "strings"
+import "syntax"
+
+// fnValue is the named function fd as a value.
+func (g mut Gen) fnValue(fd int, sig int) string {
+    let name = g.fnNameById(fd)
+    let thunk = concat(substr(name, 0, len(name) - 1), ".fv\"")
+    if !g.helpers.has(thunk) {
+        g.helpers.set(clone(thunk), true)
+        let mut params []string
+        let mut args []string
+        append(mut params, "ptr %env")
+        let n = len(g.c.ts.list[sig].Params)
+        for let mut i = 0; i < n; i = i + 1 {
+            let pt = g.paramType(g.c.ts.list[sig].Params[i], syntax.Pos{})
+            append(mut params, sp("%s %%p%d", pt, str(i)))
+            append(mut args, sp("%s %%p%d", pt, str(i)))
+        }
+        let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), syntax.Pos{})
+        let mut body = ""
+        if rt == "void" {
+            body = sp("  call void %s(%s)\n  ret void", name, strings.Join(args, ", "))
+        } else {
+            body = sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
+        }
+        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
+    }
+    return sp("{ ptr %s, ptr null }", thunk)
+}
+
+// genFn is the state of the function being emitted, saved while a
+// literal's own function is emitted.
+struct genFn {
+    fd        int
+    results   []int
+    tmp       int
+    label     int
+    locals    map[int]cvar
+    scopes    [][]cvar
+    temps     []cvar
+    loops     []genLoop
+    term      bool
+    cur       string
+    body      string
+    allocas   string
+    condDepth int
+}
+
+func (g mut Gen) saveFn() genFn {
+    return genFn{ fd: g.fd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
+        scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
+        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth }
+}
+
+func (g mut Gen) restoreFn(s own genFn) {
+    let mut st = s
+    g.fd = st.fd
+    g.results = take(mut st.results)
+    g.tmp = st.tmp
+    g.label = st.label
+    g.locals = take(mut st.locals)
+    g.scopes = take(mut st.scopes)
+    g.temps = take(mut st.temps)
+    g.loops = take(mut st.loops)
+    g.term = st.term
+    g.cur = take(mut st.cur)
+    g.body = take(mut st.body)
+    g.allocas = take(mut st.allocas)
+    g.condDepth = st.condDepth
+}
+
+// funcLit emits a function literal: its environment here, its code as a
+// function of its own. An own closure's value is owned (dropping it
+// releases the env); a borrowing one's is not.
+func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) {
+    let sig, _ = g.c.info.Sigs.get(fl.Id)
+    let caps, _ = g.c.info.Captures.get(fl.Id)
+    g.lits = g.lits + 1
+    let name = sp("@\"lit.%d\"", str(g.lits))
+    let mut fields []string
+    append(mut fields, "i64")
+    append(mut fields, "ptr")
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        if fl.Own {
+            append(mut fields, g.typeOf(g.c.syms[caps[i]].Type, fl.Pos))
+        } else {
+            append(mut fields, "ptr")
+        }
+    }
+    let envT = sp("{ %s }", strings.Join(fields, ", "))
+
+    // the environment, built where the literal is
+    let mut env = "null"
+    if len(caps) > 0 {
+        let mut dropName = "null"
+        let mut anyDrop = false
+        for let mut i = 0; i < len(caps); i = i + 1 {
+            anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
+        }
+        if fl.Own {
+            if anyDrop {
+                dropName = sp("@\"lit.%d.drop\"", str(g.lits))
+            }
+            env = g.newTmp()
+            g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
+            g.emit(sp("store i64 1, ptr %s", env))
+        } else {
+            env = g.alloca(envT)
+            g.emit(sp("store i64 -4611686018427387904, ptr %s", env))
+        }
+        let dp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", dp, envT, env))
+        g.emit(sp("store ptr %s, ptr %s", dropName, dp))
+        for let mut i = 0; i < len(caps); i = i + 1 {
+            let c, _ = g.locals.get(caps[i])
+            let t = g.c.syms[caps[i]].Type
+            let fp = g.newTmp()
+            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 2)))
+            if !fl.Own {
+                g.emit(sp("store ptr %s, ptr %s", c.addr, fp))
+                continue
+            }
+            let lt = g.typeOf(t, fl.Pos)
+            let v = g.newTmp()
+            if g.c.isCopy(t) && !g.plainCopy(t) {
+                g.emit(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), c.addr))
+            } else {
+                g.emit(sp("%s = load %s, ptr %s", v, lt, c.addr))
+                if !g.c.isCopy(t) && c.flag != "" {
+                    g.emit(sp("store i1 false, ptr %s", c.flag)) // moved into the closure
+                }
+            }
+            g.emit(sp("store %s %s, ptr %s", lt, v, fp))
+        }
+        if fl.Own && anyDrop {
+            g.envDrop(dropName, envT, caps, fl.Pos)
+        }
+    }
+
+    // the literal's code
+    let saved = g.saveFn()
+    g.fd = -1
+    g.results = clone(g.c.ts.list[sig].Results)
+    g.tmp = 0
+    g.label = 0
+    g.term = false
+    g.cur = "start"
+    let mut top []cvar
+    append(mut g.scopes, own top)
+    g.body = "start:\n"
+    g.allocas = ""
+    g.condDepth = 0
+    append(mut g.litBodies, clone(fl.Body))
+    let mut params []string
+    append(mut params, "ptr %env")
+    let np = len(g.c.ts.list[sig].Params)
+    for let mut i = 0; i < np; i = i + 1 {
+        let pt = g.c.ts.list[sig].Params[i]
+        append(mut params, sp("%s %%p%d", g.paramType(pt, fl.Pos), str(i)))
+    }
+    let header = sp("define private %s %s(%s) {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "))
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        let t = g.c.syms[caps[i]].Type
+        let fp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 2)))
+        if fl.Own {
+            g.locals.set(caps[i], cvar{ addr: fp, t: t })
+        } else {
+            let a = g.newTmp()
+            g.emit(sp("%s = load ptr, ptr %s", a, fp))
+            g.locals.set(caps[i], cvar{ addr: a, t: t })
+        }
+    }
+    let syms, _ = g.c.info.Params.get(fl.Id)
+    for let mut i = 0; i < np; i = i + 1 {
+        let pt = g.c.ts.list[sig].Params[i]
+        if g.paramType(pt, fl.Pos) == "ptr" && (pt.Mode == syntax.ModeMut || g.byPtr(pt.T)) {
+            g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
+            continue
+        }
+        g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
+    }
+    g.block(p, fl.Body, true)
+    if !g.term {
+        if len(g.results) == 0 {
+            g.dropScopes(0)
+            g.terminate("ret void")
+        } else {
+            g.terminate("unreachable")
+        }
+    }
+    let text = sp("%s%s  br label %%start\n%s}\n\n", header, g.allocas, g.body)
+    truncate(mut g.litBodies, len(g.litBodies) - 1)
+    g.restoreFn(own saved)
+    append(mut g.helperDefs, text)
+
+    // the value
+    let a = g.newTmp()
+    let b = g.newTmp()
+    g.emit(sp("%s = insertvalue %%fn undef, ptr %s, 0", a, name))
+    g.emit(sp("%s = insertvalue %%fn %s, ptr %s, 1", b, a, env))
+    return b, sig, fl.Own
+}
+
+// envDrop emits the drop function of an own closure's env: it drops the
+// captures that need it (honk_fn_release frees the env).
+func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
+    let mut h = Helper{}
+    h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        let t = g.c.syms[caps[i]].Type
+        if !g.needsDrop(t) {
+            continue
+        }
+        let fp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, envT, str(i + 2)))
+        h.line(sp("call void %s(ptr %s)", g.dropFn(t), fp))
+    }
+    h.line("ret void")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+}
+
+func isFuncLit(e syntax.Expr) bool {
+    if e is syntax.EFunc(fl) {
+        return true
+    }
+    return false
+}

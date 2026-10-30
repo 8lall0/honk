@@ -893,6 +893,31 @@ func (ps parser) looksLikeStructLit(x Expr) bool {
     return ps.isOpAt(1, "}") && ps.isOpAt(2, "{")
 }
 
+// funcLit parses a function literal after its position p: func(params)
+// results { body }.
+func (ps mut parser) funcLit(p Pos, own_ bool) Expr {
+    ps.expectKw("func")
+    let mut fl = FuncLit{ Id: ps.id(), Pos: p, Own: own_ }
+    fl.Params = ps.params()
+    fl.Results = ps.results()
+    let saved = ps.noLit
+    ps.noLit = 0
+    fl.Body = ps.block()
+    ps.noLit = saved
+    fl.End = ps.id()
+    return EFunc(own fl)
+}
+
+// ownLit marks a function literal as own (its captures move in).
+func ownLit(x own Expr) Expr {
+    if x is EFunc(fl) {
+        let mut l = clone(fl)
+        l.Own = true
+        return EFunc(own l)
+    }
+    return x
+}
+
 func (ps mut parser) args() []Arg {
     ps.expectOp("(")
     let saved = ps.noLit
@@ -901,7 +926,10 @@ func (ps mut parser) args() []Arg {
     ps.skipSemis()
     for ps.until(")") {
         let m = ps.mode()
-        let x = ps.argExpr()
+        let mut x = ps.argExpr()
+        if m == ModeOwn {
+            x = ownLit(own x) // f(own func() {...}): the closure moves its captures
+        }
         let mut a = Arg{ Mode: m, X: x }
         if ps.isOp("...") {
             ps.advance()
@@ -1019,6 +1047,13 @@ func (ps mut parser) primaryExpr() Expr {
         if kw == "nil" {
             ps.advance()
             return ENil(NilLit{ Id: ps.id(), Pos: p })
+        }
+        if kw == "func" {
+            return ps.funcLit(p, false)
+        }
+        if kw == "own" && ps.kindAt(1) == TokKeyword && ps.toks[ps.cur() + 1].Text == "func" {
+            ps.advance()
+            return ps.funcLit(p, true)
         }
         if kw == "go" {
             ps.advance()

@@ -153,7 +153,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     } else if s is syntax.SLet(l) {
         return c.olet(p, l, own st)
     } else if s is syntax.SAssign(a) {
-        c.omove(a.Value, mut st)
+        c.omove(p, a.Value, mut st)
         c.ochange(a.Target, a.Pos, mut st)
         if a.Target is syntax.EIdent(id) {
             let sym = c.useOf(id.Id)
@@ -163,7 +163,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                 c.orestore(sym, "", mut st)
             }
         } else {
-            c.oassignField(a.Target, mut st)
+            c.oassignField(p, a.Target, mut st)
         }
         return st
     } else if s is syntax.SIf(x) {
@@ -186,12 +186,12 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         return st
     } else if s is syntax.SReturn(r) {
         for let mut i = 0; i < len(r.Values); i = i + 1 {
-            c.omove(r.Values[i], mut st)
+            c.omove(p, r.Values[i], mut st)
         }
         st.dead = true
         return st
     } else if s is syntax.SExpr(x) {
-        c.oread(x.X, mut st)
+        c.oread(p, x.X, mut st)
         return st
     } else if s is syntax.SSelect(x) {
         let mut out = OState{}
@@ -201,7 +201,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             if x.Arms[i].IsRecv {
                 as = c.olet(p, x.Arms[i].Recv, own as)
             } else {
-                c.ocall(x.Arms[i].Send, mut as)
+                c.ocall(p, x.Arms[i].Send, mut as)
             }
             as = c.oblock(p, x.Arms[i].Body, own as)
             if !have {
@@ -232,7 +232,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
 func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState {
     let mut st = st0
     let mark = len(c.ownLocks)
-    c.oread(s.Cond, mut st)
+    c.oread(p, s.Cond, mut st)
     let thenSt = c.oblock(p, s.Then, clone(st))
     truncate(mut c.ownLocks, mark)
     if s.Else is syntax.SIf(e) {
@@ -251,13 +251,22 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
     let borrow = c.info.LetBorrows.has(s.Id)
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow {
-            c.oread(s.Value, mut st)
+            c.oread(p, s.Value, mut st)
         } else {
-            c.omove(s.Value, mut st)
+            c.omove(p, s.Value, mut st)
         }
     }
     if borrow {
-        c.olock(c.defOf(s.Names[0].Id), s.Value, "", mut st)
+        let f = c.defOf(s.Names[0].Id)
+        if s.Value is syntax.EFunc(fl) {
+            let caps, _ = c.info.Captures.get(fl.Id)
+            for let mut i = 0; i < len(caps); i = i + 1 {
+                c.olockSym(f, caps[i], mut st)
+            }
+            c.closureSyms.set(f, fl.Id)
+        } else {
+            c.olock(f, s.Value, "", mut st)
+        }
         return st
     }
     for let mut i = 0; i < len(s.Names); i = i + 1 {
@@ -281,9 +290,16 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
 // ohandler checks the body of handler h (found by its id in the function
 // being checked).
 func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
+    let n = len(c.ownLitBodies)
+    if n > 0 {
+        let b = clone(c.ownLitBodies[n - 1])
+        if c.findHandler(p, b, h, clone(st)) {
+            return
+        }
+    }
     let loc, _ = c.funcLoc.get(c.fn)
     let fd = loc
-    c.findHandler(p, p.Modules[fd.Mod].Files[fd.File].Funcs[fd.Idx].Body, h, own st)
+    let _ = c.findHandler(p, p.Modules[fd.Mod].Files[fd.File].Funcs[fd.Idx].Body, h, own st)
 }
 
 // findHandler looks for handler h among b's statements (nested blocks
@@ -345,7 +361,7 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
     for let mut iter = 0; iter < 4; iter = iter + 1 {
         let mut cs = clone(head)
         if !isNone(s.Cond) {
-            c.oread(s.Cond, mut cs)
+            c.oread(p, s.Cond, mut cs)
         }
         append(mut c.ownLoops, LoopCtx{})
         let body = c.oblock(p, s.Body, clone(cs))
@@ -420,39 +436,39 @@ func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
 }
 
 // oread walks e as a read: every variable it mentions must be usable.
-func (c mut Checker) oread(e syntax.Expr, st mut OState) {
+func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
     if e is syntax.EIdent(id) {
         c.ouse(c.useOf(id.Id), id.Pos, mut st)
     } else if e is syntax.ESelector(s) {
-        if c.oplaceRead(e, mut st) {
+        if c.oplaceRead(p, e, mut st) {
             return
         }
         if !c.info.Sels.has(s.Id) {
-            c.oread(s.X, mut st)
+            c.oread(p, s.X, mut st)
         }
     } else if e is syntax.EIndex(x) {
-        if c.oplaceRead(e, mut st) {
+        if c.oplaceRead(p, e, mut st) {
             return
         }
-        c.oread(x.X, mut st)
-        c.oread(x.Index, mut st)
+        c.oread(p, x.X, mut st)
+        c.oread(p, x.Index, mut st)
     } else if e is syntax.EBinary(b) {
-        c.oread(b.L, mut st)
-        c.oread(b.R, mut st)
+        c.oread(p, b.L, mut st)
+        c.oread(p, b.R, mut st)
     } else if e is syntax.EUnary(u) {
-        c.oread(u.X, mut st)
+        c.oread(p, u.X, mut st)
     } else if e is syntax.ECall(call) {
-        c.ocall(call, mut st)
+        c.ocall(p, call, mut st)
     } else if e is syntax.EStructLit(s) {
         for let mut i = 0; i < len(s.Fields); i = i + 1 {
-            c.omove(s.Fields[i].Value, mut st)
+            c.omove(p, s.Fields[i].Value, mut st)
         }
     } else if e is syntax.EArrayLit(a) {
         for let mut i = 0; i < len(a.Elems); i = i + 1 {
-            c.omove(a.Elems[i], mut st)
+            c.omove(p, a.Elems[i], mut st)
         }
     } else if e is syntax.EIs(x) {
-        c.oread(x.X, mut st)
+        c.oread(p, x.X, mut st)
         let mut sub = ""
         if c.info.IsVariants.has(x.Id) {
             let v, _ = c.info.IsVariants.get(x.Id)
@@ -466,19 +482,101 @@ func (c mut Checker) oread(e syntax.Expr, st mut OState) {
             c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
         }
     } else if e is syntax.EGo(g) {
-        c.ocall(g.Call, mut st)
+        c.ocall(p, g.Call, mut st)
+    } else if e is syntax.EFunc(fl) {
+        c.ofuncLit(p, fl, mut st)
     } else {
     }
 }
 
+// ofuncLit: an own closure moves its non-copy captures in, a borrowing one
+// needs them usable; then its body is checked on its own, where captures
+// cannot be moved (the closure may be called again).
+func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) {
+    let caps, _ = c.info.Captures.get(fl.Id)
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        let s = caps[i]
+        c.ouse(s, fl.Pos, mut st)
+        if fl.Own && c.tracked(s) {
+            if c.syms[s].Borrow {
+                c.errorf(fl.Pos, format("own func cannot move {} in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
+                continue
+            }
+            c.ochangeSym(s, fl.Pos, -1, mut st)
+            st.st.set(s, sMoved)
+            st.at.set(s, fl.Pos)
+        }
+    }
+    let mut set map[int]bool
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        set.set(caps[i], true)
+    }
+    append(mut c.ownCaps, own set)
+    append(mut c.ownLits, fl.Id)
+    append(mut c.ownLitBodies, clone(fl.Body))
+    let savedLoops = take(mut c.ownLoops)
+    let _ = c.oblock(p, fl.Body, OState{})
+    c.ownLoops = savedLoops
+    truncate(mut c.ownCaps, len(c.ownCaps) - 1)
+    truncate(mut c.ownLits, len(c.ownLits) - 1)
+    truncate(mut c.ownLitBodies, len(c.ownLitBodies) - 1)
+}
+
+// olockSym starts a borrow of variable target by binding sym (a closure).
+func (c mut Checker) olockSym(sym int, target int, st mut OState) {
+    if sym < 0 || target < 0 {
+        return
+    }
+    let mut chain []int
+    let root, path = c.resolve(target, "", mut chain)
+    append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: clone(c.syms[target].Name) })
+    let _, _ = c.lockWhy.del(sym)
+    st.st.set(sym, sOwned)
+    let _, _ = st.at.del(sym)
+}
+
+// ochangeSym is ochange for a whole variable; the borrow by except stays.
+func (c mut Checker) ochangeSym(target int, pos syntax.Pos, except int, st mut OState) {
+    let mut chain []int
+    let root, path = c.resolve(target, "", mut chain)
+    for let mut i = 0; i < len(c.ownLocks); i = i + 1 {
+        let l = c.ownLocks[i].sym
+        if l != except && l != target && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
+            st.st.set(l, sMoved)
+            st.at.set(l, pos)
+            c.lockWhy.set(l, clone(c.syms[target].Name))
+        }
+    }
+}
+
+// closureChanges: calling a closure that changes its captures changes them.
+func (c mut Checker) closureChanges(lit int, pos syntax.Pos, except int, st mut OState) {
+    if !c.info.MutCaptures.has(lit) {
+        return
+    }
+    let changed, _ = c.info.MutCaptures.get(lit)
+    for let mut i = 0; i < len(changed); i = i + 1 {
+        c.ochangeSym(changed[i], pos, except, mut st)
+    }
+}
+
 // omove walks e in a consuming position.
-func (c mut Checker) omove(e syntax.Expr, st mut OState) {
+func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let id = exprId(e)
     let known = c.info.Types.has(id)
     let t = c.typeOf(e)
     let pl = c.placeOf(e)
+    if e is syntax.EFunc(fl) {
+        let caps, _ = c.info.Captures.get(fl.Id)
+        if !fl.Own && len(caps) > 0 {
+            c.errorf(fl.Pos, format("this closure borrows {}: it can be called or passed to a function, not stored or returned; write own func(...) to move its captures in", c.names(caps)))
+        }
+    } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && pl.root >= 0 && c.syms[pl.root].Kind == SymVar && c.syms[pl.root].Borrow {
+        let name = exprString(e)
+        c.errorf(exprPos(e), format("{} is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
+    }
     if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) {
-        c.oread(e, mut st)
+        c.oread(p, e, mut st)
         return
     }
     let name = exprString(e)
@@ -487,23 +585,25 @@ func (c mut Checker) omove(e syntax.Expr, st mut OState) {
         // a constant is never moved: a string constant is a static literal
         // (copying it copies a pointer, dropping it frees nothing), and a
         // sentinel error is shared by every use
-        c.oread(e, mut st)
+        c.oread(p, e, mut st)
     } else if !pl.direct && pl.derefed {
-        c.oread(e, mut st)
+        c.oread(p, e, mut st)
         c.errorf(pos, format("cannot move {} out of a pointer; use take(mut {}) or clone({})", name, name, name))
     } else if !pl.direct && c.canMoveField(e, pl) {
         // a field of an owned local: moved out, the rest stays usable
-        c.oread(e, mut st)
+        c.oread(p, e, mut st)
         c.ochange(e, pos, mut st)
         let key = format("{}|{}", pl.root, pl.path)
         st.pm.set(clone(key), sMoved)
         st.pat.set(own key, pos)
         c.info.PartialMoves.set(id, true)
     } else if !pl.direct {
-        c.oread(e, mut st)
+        c.oread(p, e, mut st)
         c.errorf(pos, format("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
     } else if c.syms[pl.root].Borrow {
         c.errorf(pos, format("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
+    } else if c.capturedHere(pl.root) {
+        c.errorf(pos, format("cannot move {} out of the closure that captures it (it may be called again); clone it", name))
     } else {
         c.ouse(pl.root, pos, mut st)
         c.ochange(e, pos, mut st)
@@ -521,7 +621,7 @@ struct BRec {
     desc string
 }
 
-func (c mut Checker) ocall(call syntax.CallExpr, st mut OState) {
+func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) {
     if !c.info.Calls.has(call.Id) {
         return
     }
@@ -530,10 +630,10 @@ func (c mut Checker) ocall(call syntax.CallExpr, st mut OState) {
     let name = exprString(call.Fun)
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface {
         if call.Fun is syntax.ESelector(sel) {
-            c.oarg(sel.X, ci.Recv.Mode, mut borrows, mut st, name)
+            c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name)
         }
     } else if ci.Kind == CallValue {
-        c.oread(call.Fun, mut st)
+        c.oread(p, call.Fun, mut st)
     }
     for let mut i = 0; i < len(call.Args); i = i + 1 {
         let mut mode = call.Args[i].Mode
@@ -543,11 +643,19 @@ func (c mut Checker) ocall(call syntax.CallExpr, st mut OState) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
-        c.oarg(call.Args[i].X, mode, mut borrows, mut st, name)
+        c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name)
+    }
+    // calling a closure that changes its captures changes them; so does
+    // passing one to a function, which may call it
+    if ci.Kind == CallValue {
+        c.closureCall(call.Fun, call.Pos, mut st)
+    }
+    for let mut i = 0; i < len(call.Args); i = i + 1 {
+        c.closureCall(call.Args[i].X, call.Pos, mut st)
     }
 }
 
-func (c mut Checker) oarg(x syntax.Expr, mode int, borrows mut []BRec, st mut OState, fname string) {
+func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut []BRec, st mut OState, fname string) {
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
@@ -561,10 +669,10 @@ func (c mut Checker) oarg(x syntax.Expr, mode int, borrows mut []BRec, st mut OS
                 }
             }
         }
-        c.omove(x, mut st)
+        c.omove(p, x, mut st)
         return
     }
-    c.oread(x, mut st)
+    c.oread(p, x, mut st)
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
@@ -648,6 +756,7 @@ func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
+    c.noteMutCapture(pl.root)
     let mut chain []int
     let root, path = c.resolve(pl.root, pl.path, mut chain)
     for let mut i = 0; i < len(c.ownLocks); i = i + 1 {
@@ -674,7 +783,11 @@ func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)
     let name = clone(c.syms[sym].Name)
-    let base = clone(c.ownLocks[k].desc)
+    let mut base = clone(c.ownLocks[k].desc)
+    if c.lockWhy.has(sym) {
+        let w, _ = c.lockWhy.get(sym)
+        base = w
+    }
     if s == sMoved {
         c.errorf(pos, format("{} borrows {}, which was changed at {}:{} (the change may have dropped what {} points to)", name, base, at.Line, at.Col, name))
     } else if s == sMaybe {
@@ -746,7 +859,7 @@ func (c mut Checker) orestore(sym int, path string, st mut OState) {
 
 // oplaceRead checks a read of a field or element chain against the moves
 // of its root, by path; false if e is not such a place.
-func (c mut Checker) oplaceRead(e syntax.Expr, st mut OState) bool {
+func (c mut Checker) oplaceRead(p load.Program, e syntax.Expr, st mut OState) bool {
     let pl = c.placeOf(e)
     if !pl.isPlace || pl.root < 0 || pl.constant || !c.tracked(pl.root) {
         return false
@@ -758,33 +871,89 @@ func (c mut Checker) oplaceRead(e syntax.Expr, st mut OState) bool {
     } else {
         c.opartUse(pl.root, pl.path, pos, mut st)
     }
-    c.oindexes(e, mut st)
+    c.oindexes(p, e, mut st)
     return true
 }
 
 // oindexes reads the index expressions of a place chain.
-func (c mut Checker) oindexes(e syntax.Expr, st mut OState) {
+func (c mut Checker) oindexes(p load.Program, e syntax.Expr, st mut OState) {
     if e is syntax.ESelector(s) {
-        c.oindexes(s.X, mut st)
+        c.oindexes(p, s.X, mut st)
     } else if e is syntax.EIndex(x) {
-        c.oindexes(x.X, mut st)
-        c.oread(x.Index, mut st)
+        c.oindexes(p, x.X, mut st)
+        c.oread(p, x.Index, mut st)
     } else {
     }
 }
 
 // oassignField handles an assignment to a field or element: the root must
 // still be there; a field moved out is owned again.
-func (c mut Checker) oassignField(target syntax.Expr, st mut OState) {
+func (c mut Checker) oassignField(p load.Program, target syntax.Expr, st mut OState) {
     let pl = c.placeOf(target)
     if !pl.isPlace || pl.root < 0 || !c.tracked(pl.root) {
-        c.oread(target, mut st)
+        c.oread(p, target, mut st)
         return
     }
     let s, _ = st.st.get(pl.root)
     if s != sOwned {
         c.ouse(pl.root, exprPos(target), mut st)
     }
-    c.oindexes(target, mut st)
+    c.oindexes(p, target, mut st)
     c.orestore(pl.root, pl.path, mut st)
+}
+
+// capturedHere reports whether sym is captured by a closure being walked.
+func (c Checker) capturedHere(sym int) bool {
+    for let mut i = 0; i < len(c.ownCaps); i = i + 1 {
+        if c.ownCaps[i].has(sym) {
+            return true
+        }
+    }
+    return false
+}
+
+// noteMutCapture records that the closures being walked change sym, if
+// they capture it.
+func (c mut Checker) noteMutCapture(sym int) {
+    for let mut i = 0; i < len(c.ownCaps); i = i + 1 {
+        if !c.ownCaps[i].has(sym) {
+            continue
+        }
+        let lit = c.ownLits[i]
+        let mut list, _ = c.info.MutCaptures.get(lit)
+        let mut found = false
+        for let mut j = 0; j < len(list); j = j + 1 {
+            if list[j] == sym {
+                found = true
+            }
+        }
+        if !found {
+            append(mut list, sym)
+            c.info.MutCaptures.set(lit, own list)
+        }
+    }
+}
+
+func (c Checker) names(syms []int) string {
+    let mut out []string
+    for let mut i = 0; i < len(syms); i = i + 1 {
+        append(mut out, clone(c.syms[syms[i]].Name))
+    }
+    return strings.Join(out, ", ")
+}
+// closureCall applies closureChanges when e is a closure that borrows: a
+// let-bound one, or a literal.
+func (c mut Checker) closureCall(e syntax.Expr, pos syntax.Pos, st mut OState) {
+    if e is syntax.EIdent(id) {
+        let f = c.useOf(id.Id)
+        if c.closureSyms.has(f) {
+            let lit, _ = c.closureSyms.get(f)
+            c.closureChanges(lit, pos, f, mut st)
+        }
+    } else if e is syntax.EFunc(fl) {
+        if !fl.Own {
+            c.closureChanges(fl.Id, pos, -1, mut st)
+        }
+    } else {
+    }
 }

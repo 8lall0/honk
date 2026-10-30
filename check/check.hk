@@ -94,6 +94,8 @@ struct Info {
     LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
     Embeds        map[int]string      // embed.File call → the file's contents
+    Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
+    MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
     EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
     TypeArgs      map[int]int
     Sigs          map[int]int // FuncDecl → its func type, receiver first
@@ -137,17 +139,22 @@ struct Checker {
     goExprs     map[int]bool // the ids of go expressions
 
     // current context
-    mod         int
-    file        int
-    fn          int // FuncDecl id, -1 outside functions
-    results     []int
-    lastIsError bool
-    inHandler   int
-    loops       int
-    handlers    []map[string]int // active handler scopes, innermost last
-    ownLoops    []LoopCtx        // the ownership checker's enclosing loops
-    ownLocks    []OLock          // borrows in scope (let borrows, is bindings)
-    scopes      []map[string]int // local scopes, innermost last
+    mod          int
+    file         int
+    fn           int // FuncDecl id, -1 outside functions
+    results      []int
+    lastIsError  bool
+    inHandler    int
+    loops        int
+    handlers     []map[string]int // active handler scopes, innermost last
+    ownLoops     []LoopCtx        // the ownership checker's enclosing loops
+    ownLocks     []OLock          // borrows in scope (let borrows, is bindings)
+    ownCaps      []map[int]bool   // the captures of the closures being walked, innermost last
+    ownLits      []int            // ... and their FuncLit ids
+    ownLitBodies []syntax.Block   // ... and their bodies (for ?err handlers)
+    closureSyms  map[int]int      // a let-bound closure that borrows → its FuncLit id
+    lockWhy      map[int]string   // an invalidated borrow → what changed
+    scopes       []map[string]int // local scopes, innermost last
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {

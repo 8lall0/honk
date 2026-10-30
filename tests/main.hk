@@ -444,22 +444,28 @@ func seedCheck(honk string) string {
         let s, _ = string(cout)
         return format("  clang on the seed: {}\n{}", fmt.Sprint(cerr), s)
     }
-    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
-    let _, e1, c1 = honkRun(seed, ea, "")
-    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
-    let _, e2, c2 = honkRun(honk, eb, "")
-    let same = readText(a) == readText(b)
+    // the seed builds this compiler (stage1), which must emit the same IR
+    // as honk: the fixed point
+    let stage1 = exeName(format("{}/honk-seed1-{}", tmp, stamp))
+    let s1 = []string{"build", "-o", clone(stage1), "."}
+    let _, e1, c1 = honkRun(seed, s1, "")
     let _ = os.Remove(seed)
-    let _ = os.Remove(a)
-    let _ = os.Remove(b)
     if c1 != 0 {
         return format("  the seed cannot build this compiler (exit {}): regenerate it with -update-seed\n{}", c1, e1)
     }
-    if c2 != 0 {
-        return format("  honk build -emit-llvm: exit {}\n{}", c2, e2)
+    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
+    let _, e2, c2 = honkRun(stage1, ea, "")
+    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
+    let _, e3, c3 = honkRun(honk, eb, "")
+    let same = readText(a) == readText(b)
+    let _ = os.Remove(stage1)
+    let _ = os.Remove(a)
+    let _ = os.Remove(b)
+    if c2 != 0 || c3 != 0 {
+        return format("  build -emit-llvm: exit {} / {}\n{}{}", c2, c3, e2, e3)
     }
     if !same {
-        return "  the seed builds a compiler that differs from honk's build of it (fine after a change; -update-seed to refresh)"
+        return "  the compiler built by the seed emits different IR than honk"
     }
     return ""
 }

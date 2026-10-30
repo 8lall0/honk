@@ -207,6 +207,7 @@ func (g mut Gen) runtime() string {
     append(mut sb, decl)
     append(mut sb, strings.Replace(runtimeIR(), "{{WRITE}}", write, 1))
     append(mut sb, ifaceRuntimeIR())
+    append(mut sb, fnRuntimeIR())
     append(mut sb, unicodeRuntimeIR())
     append(mut sb, g.osRuntime())
     append(mut sb, g.timeRuntime())
@@ -399,6 +400,50 @@ good:
   ret %str %s
 bad:
   ret %str zeroinitializer
+}
+
+`
+}
+
+// fnRuntimeIR handles closure environments: { i64 refs, ptr drop, the
+// captures... }. A function value { code, env } with a null env (a named
+// function) owns nothing; copying one retains its env, dropping releases
+// it, and the last release drops the captures and frees it. The count is
+// atomic: closures can go to other goroutines. A borrowing closure's env is
+// on the stack with a huge negative count, so it is never freed.
+func fnRuntimeIR() string {
+    return `define private void @honk_fn_retain(ptr %env) {
+entry:
+  %none = icmp eq ptr %env, null
+  br i1 %none, label %done, label %count
+count:
+  %old = atomicrmw add ptr %env, i64 1 seq_cst
+  br label %done
+done:
+  ret void
+}
+
+define private void @honk_fn_release(ptr %env) {
+entry:
+  %none = icmp eq ptr %env, null
+  br i1 %none, label %done, label %count
+count:
+  %old = atomicrmw sub ptr %env, i64 1 seq_cst
+  %last = icmp eq i64 %old, 1
+  br i1 %last, label %free, label %done
+free:
+  %dp = getelementptr { i64, ptr }, ptr %env, i32 0, i32 1
+  %drop = load ptr, ptr %dp
+  %hasdrop = icmp ne ptr %drop, null
+  br i1 %hasdrop, label %dropit, label %freeit
+dropit:
+  call void %drop(ptr %env)
+  br label %freeit
+freeit:
+  call void @free(ptr %env)
+  br label %done
+done:
+  ret void
 }
 
 `

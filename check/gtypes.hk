@@ -34,7 +34,10 @@ func (g mut Gen) llType(t int) string {
         }
         return g.namedType(t)
     }
-    if k == KPointer || k == KFunc || k == KMap || k == KChan {
+    if k == KFunc {
+        return "%fn" // { code, environment }
+    }
+    if k == KPointer || k == KMap || k == KChan {
         return "ptr"
     }
     if k == KSlice {
@@ -192,8 +195,8 @@ func (g mut Gen) needsDrop(t int) bool {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         r = t == TString || t == TError
-    } else if k == KSlice || k == KPointer || k == KMap || k == KChan {
-        r = true // a chan handle is a copy type, but counted
+    } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc {
+        r = true // chan handles and closure environments are copy types, but counted
     } else if k == KNamed {
         g.dropMemo.set(t, false) // recursion goes through pointers, which are true
         let n = g.c.ts.namedOf(t)
@@ -425,6 +428,12 @@ func (g mut Gen) dropFn(t int) string {
         let ch = h.t()
         h.line(sp("%s = load ptr, ptr %%p", ch))
         h.line(sp("call void @honk_chan_release(ptr %s)", ch))
+    } else if k == KFunc {
+        let fv = h.t()
+        let env = h.t()
+        h.line(sp("%s = load %%fn, ptr %%p", fv))
+        h.line(sp("%s = extractvalue %%fn %s, 1", env, fv))
+        h.line(sp("call void @honk_fn_release(ptr %s)", env))
     } else if k == KNamed {
         g.dropNamed(mut h, t)
     }
@@ -718,6 +727,13 @@ func (g mut Gen) cloneFn(t int) string {
         h.line(sp("%s = load ptr, ptr %%p", ch))
         h.line(sp("call void @honk_chan_retain(ptr %s)", ch))
         h.line(sp("ret ptr %s", ch))
+    } else if k == KFunc {
+        let fv = h.t()
+        let env = h.t()
+        h.line(sp("%s = load %%fn, ptr %%p", fv))
+        h.line(sp("%s = extractvalue %%fn %s, 1", env, fv))
+        h.line(sp("call void @honk_fn_retain(ptr %s)", env))
+        h.line(sp("ret %%fn %s", fv))
     } else if k == KNamed {
         g.cloneNamed(mut h, t, lt)
     } else {

@@ -69,6 +69,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let mut callee = ""
     let mut name = ""
     let mut sig = 0
+    let mut isValue = false
     if ci.Kind == CallFunc || ci.Kind == CallTypeMethod || ci.Kind == CallMethod {
         callee = g.fnNameById(ci.Func)
         let s, _ = g.c.info.Sigs.get(ci.Func)
@@ -85,9 +86,14 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
             }
         }
     } else if ci.Kind == CallValue {
-        callee = g.value(p, call.Fun)
+        // the goroutine holds the function value: a counted reference
+        let fv, _ = g.move(p, call.Fun)
+        callee = fv
+        isValue = true
+        let code = g.newTmp()
+        g.emit(sp("%s = extractvalue %%fn %s, 0", code, callee))
         let zero = g.newTmp()
-        g.emit(sp("%s = icmp eq ptr %s, null", zero, callee))
+        g.emit(sp("%s = icmp eq ptr %s, null", zero, code))
         g.panicIf(zero, "call of zero function", pos)
         sig = g.c.typeOf(call.Fun)
         name = exprString(call.Fun)
@@ -118,7 +124,11 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let hasRes = g.c.ts.kind(resT) == KChan
 
     let mut fields []string
-    append(mut fields, "ptr")
+    if isValue {
+        append(mut fields, "%fn")
+    } else {
+        append(mut fields, "ptr")
+    }
     for let mut i = 0; i < len(args); i = i + 1 {
         append(mut fields, g.typeOf(args[i].t, pos))
     }
@@ -130,10 +140,21 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let tramp = sp("@\"go.%d\"", str(g.goSites))
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%env) {\nentry:\n", tramp))
-    let f = h.t()
-    h.line(sp("%s = load ptr, ptr %%env", f))
+    let mut f = h.t()
+    let mut fenv = ""
     let mut callArgs []string
     let mut addrs []string
+    if isValue {
+        let fv = clone(f)
+        f = h.t()
+        fenv = h.t()
+        h.line(sp("%s = load %%fn, ptr %%env", fv))
+        h.line(sp("%s = extractvalue %%fn %s, 0", f, fv))
+        h.line(sp("%s = extractvalue %%fn %s, 1", fenv, fv))
+        append(mut callArgs, sp("ptr %s", fenv))
+    } else {
+        h.line(sp("%s = load ptr, ptr %%env", f))
+    }
     for let mut i = 0; i < len(args); i = i + 1 {
         let ap = h.t()
         let v = h.t()
@@ -153,6 +174,9 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         h.line(sp("%s = call %s %s(%s)", r, rt, f, strings.Join(callArgs, ", ")))
     }
     h.line("call void @honk_unwind(i64 1)") // whether f ended or was stopped
+    if isValue {
+        h.line(sp("call void @honk_fn_release(ptr %s)", fenv))
+    }
     for let mut i = 0; i < len(args); i = i + 1 {
         if args[i].drop && g.needsDrop(args[i].t) {
             h.line(sp("call void %s(ptr %s)", g.dropFn(args[i].t), addrs[i]))
@@ -180,7 +204,11 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     // the environment
     let env = g.newTmp()
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", env, g.sizeOf(envT)))
-    g.emit(sp("store ptr %s, ptr %s", callee, env))
+    if isValue {
+        g.emit(sp("store %%fn %s, ptr %s", callee, env))
+    } else {
+        g.emit(sp("store ptr %s, ptr %s", callee, env))
+    }
     for let mut i = 0; i < len(args); i = i + 1 {
         let ap = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, envT, env, str(i + 1)))

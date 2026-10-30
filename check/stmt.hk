@@ -317,6 +317,19 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
     if t == TInvalid || len(s.Names) != 1 || s.Names[0].Check {
         return
     }
+    if s.Value is syntax.EFunc(fl) {
+        // a closure that borrows its captures is itself a borrow
+        let caps, _ = c.info.Captures.get(fl.Id)
+        if fl.Own || len(caps) == 0 || s.MutBorrow {
+            return
+        }
+        if s.Mut {
+            c.errorf(s.Pos, format("{} is a closure that borrows, so it cannot be let mut (write own func(...) to make it a value)", s.Names[0].Name))
+            return
+        }
+        c.info.LetBorrows.set(s.Id, true)
+        return
+    }
     let pl = c.placeOf(s.Value)
     let what = exprString(s.Value)
     let name = s.Names[0].Name

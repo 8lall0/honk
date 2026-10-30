@@ -320,6 +320,7 @@ enum Expr {
     ETypeArg(TypeArg)
     EIs(IsExpr)
     EGo(GoExpr)
+    EFunc(FuncLit)
 }
 
 struct Ident {
@@ -442,6 +443,18 @@ struct IsExpr {
 }
 
 // GoExpr is go f(args): a statement, or an expression of type chan error.
+// FuncLit is a function literal (a closure): func(params) results { body },
+// or own func(...) to move its captures in.
+struct FuncLit {
+    Id      int
+    Pos     Pos
+    Own     bool
+    Params  []Param
+    Results []TypeExpr
+    Body    Block
+    End     int // the last node id inside it (its nodes are Id..End)
+}
+
 struct GoExpr {
     Id   int
     Pos  Pos

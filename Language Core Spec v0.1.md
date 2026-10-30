@@ -182,7 +182,7 @@ Variant names are in scope wherever the enum is. Fields are reached only through
 
 ### Function types
 
-A function type such as `func(int, int) bool` holds a pointer to a **top-level function or method**. It captures nothing, so it is a plain copy value that can be stored, passed, returned and sent on channels.
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values are copy values: copying one that owns captured values shares them (they are counted, like channel handles).
 
 ```
 func less(a int, b int) bool {
@@ -202,7 +202,31 @@ sort(mut nums, less)
 
 - Parameter modes are part of the type: `func(mut []int, own string) error`.
 - A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
-- Two function values compare equal with `==` if they point to the same function.
+- Two function values compare equal with `==` if they are the same function, or copies of the same closure.
+
+### Closures
+
+A **function literal** is a function written as an expression: `func(params) results { body }`. It can use the variables around it, its **captures**. Ownership decides how:
+
+- A plain literal **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class: it can be called, passed to a parameter, or bound with `let`, but not stored in a struct or slice, returned, sent, or passed `own`. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
+- An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `go`. It may change its own captures (when they were `let mut`); the state persists between calls.
+- A closure body cannot move a captured variable out, since the closure may be called again (clone it).
+- A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `go` needs its function and function arguments `own`.
+
+```
+func counter() func() int {
+    let mut n = 0
+    return own func() int {      // owns n
+        n = n + 1
+        return n
+    }
+}
+
+let mut total = 0
+each(names, func(s string) {     // borrows total, mutably
+    total = total + len(s)
+})
+```
 
 ### Interfaces
 
@@ -776,7 +800,7 @@ func main() {
 `go f(args)` starts `f` running concurrently and returns immediately. `f` must return either **nothing** or **just `error`**; a goroutine that produces data sends it on a channel you pass in.
 
 - **Every argument must be a copy type or passed `own`.** A spawned goroutine outlives the call, and borrows cannot outlive a call. `go f(own buf)` hands `buf` to the goroutine; `go f(buf)` with a read-borrow parameter is a compile error.
-- `go` takes a named function or method call only; there are no closures.
+- `go` takes a function call: a named function, a method, or a function value (an `own` closure: `go own func() { ... }()`).
 - When `main` returns, remaining goroutines are stopped. Each stops at its next loop iteration, function call or channel wait, then unwinds: everything it owns is dropped, innermost scope first, including a value it was blocked sending. The program exits once all of them have unwound. A `drop` method that would block on a channel during this is abandoned, and a panic inside one is ignored.
 - A panic in any goroutine ends the whole program; the other goroutines are stopped the same way. The goroutine that panicked drops nothing.
 - A goroutine blocked inside a native call (reading stdin, say) cannot be interrupted: at the end of the program it is abandoned, as Go abandons its goroutines, and its values are not dropped.
