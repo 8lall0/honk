@@ -94,9 +94,9 @@ path      Join, Base, Dir, Ext, Clean, Split
 errors    New, Is
 thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
 routine   ID, Name, Count, Yield, SetMaxThreads
-exec      Command, Cmd.Run/Output/CombinedOutput, LookPath
+os/exec   Command, Cmd.Run/Output/CombinedOutput, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
-big       Int: arbitrary-precision integers
+math/big  Int: arbitrary-precision integers
 ```
 
 Errors are tested like in Go: sentinel errors are top-level constants made

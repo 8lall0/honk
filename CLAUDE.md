@@ -223,14 +223,14 @@ changed) before committing.
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, compiled into the compiler via the generated
   std/ next to the honk executable or in ``): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine exec flag big`; io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
   (`sentinelBits`). Deviations forced by the language: durations are `int`
   ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
-- **exec** (`std/exec`, Go's os/exec subset): `Command(name, args...)`
+- **os/exec** (`std/os/exec`, Go's os/exec subset; `import "os/exec"`, used as `exec.`): `Command(name, args...)`
   (LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,
   Stdout, Stderr}`, `Run`, `Output`, `CombinedOutput`, `ExitCode()`,
   `String`, `LookPath` (PATHEXT on Windows), `ErrNotFound`; `os.Environ`.
@@ -250,7 +250,7 @@ changed) before committing.
   texts; Parse returns the error instead of printing (no global
   CommandLine: no global mutable state). `examples/flag_port` holds Go's
   output. `time.ParseDuration` added (exact port, in std_ports).
-- **big** (`std/big`, Honk only; decided over capping untyped constants):
+- **math/big** (`std/math/big`, `import "math/big"`, used as `big.`; Honk only; decided over capping untyped constants):
   `big.Int` = sign + `[]u32` limbs (normalized; zero has none). Values,
   not receivers (Go's `z.Add(x, y)` aliasing can't be expressed):
   `x.Add(y)`, Sub, Mul, Quo/Rem (truncated, like `/ %`), Div/Mod/DivMod
@@ -277,7 +277,7 @@ changed) before committing.
   pool (NumCPU threads, `routine.SetMaxThreads`). A goroutine holds a pool slot
   while running and releases it while waiting (park, native call). Pools are
   detached handles. `routine`: ID, Name, Count, Yield, NumCPU.
-- **std imports have no prefix**: `import "strings"`; `std/x` is an error; a
+- **std imports have no prefix**: `import "strings"`, `import "math/big"`; `std/x` is an error; a
   project dir named like a std module makes the import ambiguous (error).
   Internally std modules keep the path `std/<name>` (natives, trust).
 

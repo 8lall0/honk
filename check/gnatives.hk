@@ -13,7 +13,7 @@ import "syntax"
 // error) if the backend does not provide it.
 func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
     let loc, _ = g.c.funcLoc.get(fd.Id)
-    let key = canonNative(sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd)))
+    let key = sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd))
     if !g.hasNative(key) {
         g.errorf(fd.Pos, sp("native function %s (the standard library)", key))
         return ""
@@ -28,22 +28,13 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     return sp("define private %s %s(%s) {\nentry:%s\n}\n\n", rt, name, strings.Join(params, ", "), body)
 }
 
-// canonNative maps a native's key to its name in the tables: os/exec was
-// exec (temporary, while the standard library moves to Go's paths).
-func canonNative(key string) string {
-    if strings.HasPrefix(key, "std/os/exec.") {
-        return concat("std/exec.", substr(key, 12, len(key)))
-    }
-    return clone(key)
-}
-
 func (g Gen) hasNative(key string) bool {
     let _, fixed = fixedNativeBody(key)
     return fixed || isDynamicNative(key)
 }
 
 func isDynamicNative(key string) bool {
-    if key == "std/exec.run" || key == "std/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.FormatFloat" {
+    if key == "std/os/exec.run" || key == "std/os/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.FormatFloat" {
         return true
     }
     if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
@@ -135,10 +126,10 @@ func (g mut Gen) nativeBody(key string) string {
     if key == "std/os.GOARCH" {
         return sp("\n  ret %%str %s", g.strConst(clone(g.arch)))
     }
-    if key == "std/exec.windows" {
+    if key == "std/os/exec.windows" {
         return sp("\n  ret i1 %t", boolStr(g.goos == "windows"))
     }
-    if key == "std/exec.run" {
+    if key == "std/os/exec.run" {
         g.schedUsed = true // waiting leaves the pool slot to others
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
         let b = str(g.sentinelBits("std/os", "ErrPermission"))
