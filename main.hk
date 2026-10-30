@@ -161,6 +161,7 @@ func build(args []string) int {
     let mut fs = flag.NewFlagSet("build")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("o", "", "the executable to write (default: the directory's name)")
+    fs.String("os", os.GOOS(), "target operating system: windows, linux or darwin")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     let pe = parseFlags("build", mut fs, args)
@@ -176,7 +177,11 @@ func build(args []string) int {
         dir = fs.Arg(0)
     }
     let arch = fs.GetString("arch")
-    let goos = os.GOOS()
+    let goos = fs.GetString("os")
+    if goos != "windows" && goos != "linux" && goos != "darwin" {
+        eprintln(format("honk build: unsupported -os {} (windows, linux or darwin)", goos))
+        return usageError("build")
+    }
     let ir, ok = compile(dir, arch, goos, true)
     if !ok {
         return 1
@@ -199,11 +204,11 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, arch, fs.GetString("cc"))
+    return clang(ir, out, goos, arch, fs.GetString("cc"))
 }
 
 // clang compiles ir to the executable out.
-func clang(ir string, out string, arch string, explicit string) int {
+func clang(ir string, out string, goos string, arch string, explicit string) int {
     let llPath = concat(out, ".honk.ll")
     let werr = os.WriteFile(llPath, bytes(ir))
     if werr != nil {
@@ -219,7 +224,7 @@ func clang(ir string, out string, arch string, explicit string) int {
         cc = "clang"
     }
     let mut ccArgs []string
-    if os.GOOS() == "windows" {
+    if goos == "windows" {
         let mut cpu = "x86_64"
         if arch == "arm64" {
             cpu = "aarch64"
@@ -271,7 +276,7 @@ func run(args []string) int {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, arch, fs.GetString("cc"))
+    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"))
     if code != 0 {
         return code
     }

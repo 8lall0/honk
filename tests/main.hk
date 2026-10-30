@@ -47,7 +47,8 @@ func main() error {
     fs.String("run", "", "run only the tests whose name contains this")
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
-    fs.Bool("stage0", false, "also check the from-scratch chain: Go stage0 builds the compiler of bootstrap/STAGE1, which builds this one (needs go and git)")
+    fs.Bool("seed", false, "also check that the seed (seed/honk-<os>.ll, compiled by clang) builds this compiler")
+    fs.Bool("update-seed", false, "regenerate seed/ from this compiler (when the seed can no longer build it)")
     let mut args []string
     let all = os.Args()
     for let mut i = 1; i < len(all); i = i + 1 {
@@ -103,10 +104,17 @@ func main() error {
             failed = failed + 1
         }
     }
-    if fs.GetBool("stage0") {
-        let msg = stage0()
+    if fs.GetBool("update-seed") {
+        let msg = updateSeed(honk)
         if msg != "" {
-            fmt.Println(format("FAIL stage0\n{}", msg))
+            fmt.Println(format("FAIL update-seed\n{}", msg))
+            failed = failed + 1
+        }
+    }
+    if fs.GetBool("seed") {
+        let msg = seedCheck(honk)
+        if msg != "" {
+            fmt.Println(format("FAIL seed\n{}", msg))
             failed = failed + 1
         }
     }
@@ -405,89 +413,69 @@ func bootstrap(honk string) string {
     return ""
 }
 
-// stage0 checks the from-scratch chain: the frozen Go stage0 (bootstrap/)
-// builds the compiler at the first commit of bootstrap/CHAIN, each compiler
-// builds the next commit's (checked out in git worktrees), and the last one
-// builds the current compiler. A compiler builds a tree with that tree's
-// standard library (HONKROOT).
-func stage0() string {
-    let mut commits []string
-    let lines = strings.Split(readText("bootstrap/CHAIN"), "\n")
-    for let mut i = 0; i < len(lines); i = i + 1 {
-        let c = strings.TrimSpace(lines[i])
-        if c != "" && !strings.HasPrefix(c, "#") {
-            append(mut commits, clone(c))
-        }
-    }
-    if len(commits) == 0 {
-        return "  bootstrap/CHAIN names no commit"
-    }
+// seedCheck compiles the host's seed (the compiler as LLVM IR, in seed/)
+// with clang and checks that it builds the current compiler, emitting the
+// same IR as honk: building from scratch needs only clang.
+func seedCheck(honk string) string {
     let tmp = tempDir()
     let stamp = time.Now().UnixNano()
-    let mut exe = ""
-    let mut trees []string
-    let mut exes []string
-    let mut msg = ""
-    for let mut i = 0; i < len(commits) && msg == ""; i = i + 1 {
-        let tree = format("{}/honk-chain-{}-{}", tmp, i, stamp)
-        let mut add = exec.Command("git", "worktree", "add", "--detach", tree, commits[i])
-        let aout, aerr = add.CombinedOutput()
-        if aerr != nil {
-            let s, _ = string(aout)
-            msg = format("  git worktree add {}: {}\n{}", commits[i], fmt.Sprint(aerr), s)
-            break
-        }
-        append(mut trees, clone(tree))
-        let next = exeName(format("{}/honk-chain-{}-{}", tmp, i, stamp))
-        if i == 0 {
-            let mut gob = exec.Command("go", "build", "-o", clone(next), ".")
-            gob.Dir = format("{}/bootstrap", tree)
-            let gout, gerr = gob.CombinedOutput()
-            if gerr != nil {
-                let s, _ = string(gout)
-                msg = format("  go build: {}\n{}", fmt.Sprint(gerr), s)
-                break
-            }
-            append(mut exes, clone(next))
-            let built = exeName(format("{}/honk-chain-{}b-{}", tmp, i, stamp))
-            let args = []string{"build", "-o", clone(built), clone(tree)}
-            let _, e, c = honkRunIn(next, args, "", tree)
-            append(mut exes, clone(built))
-            if c != 0 {
-                msg = format("  stage0 cannot build {} (exit {}):\n{}", commits[i], c, e)
-            }
-            exe = built
-        } else {
-            let args = []string{"build", "-o", clone(next), clone(tree)}
-            let _, e, c = honkRunIn(exe, args, "", tree)
-            append(mut exes, clone(next))
-            if c != 0 {
-                msg = format("  the compiler of {} cannot build {} (exit {}):\n{}", commits[i - 1], commits[i], c, e)
-            }
-            exe = next
-        }
+    let seed = exeName(format("{}/honk-seed-{}", tmp, stamp))
+    let a = format("{}/honk-seed-a-{}.ll", tmp, stamp)
+    let b = format("{}/honk-seed-b-{}.ll", tmp, stamp)
+    let mut cc = os.Getenv("HONK_CC")
+    if cc == "" {
+        cc = "clang"
     }
-    if msg == "" {
-        let wd, _ = os.Getwd()
-        let last = exeName(format("{}/honk-chain-last-{}", tmp, stamp))
-        let args = []string{"build", "-o", clone(last), "."}
-        let _, e, c = honkRunIn(exe, args, "", wd)
-        append(mut exes, own last)
-        if c != 0 {
-            msg = format("  the compiler of {} cannot build this one (exit {}): add the last commit it can build to bootstrap/CHAIN\n{}",
-                commits[len(commits) - 1], c, e)
-        }
+    let mut args []string
+    if os.GOOS() == "windows" {
+        append(mut args, "--target=x86_64-w64-windows-gnu")
+    } else {
+        append(mut args, "-pthread")
+        append(mut args, "-lm")
     }
-    for let mut i = 0; i < len(trees); i = i + 1 {
-        let mut rm = exec.Command("git", "worktree", "remove", "--force", trees[i])
-        let _, _ = rm.CombinedOutput()
+    append(mut args, "-O2")
+    append(mut args, "-Wno-override-module")
+    append(mut args, format("seed/honk-{}.ll", os.GOOS()))
+    append(mut args, "-o")
+    append(mut args, clone(seed))
+    let mut cmd = exec.Command(cc, args...)
+    let cout, cerr = cmd.CombinedOutput()
+    if cerr != nil {
+        let s, _ = string(cout)
+        return format("  clang on the seed: {}\n{}", fmt.Sprint(cerr), s)
     }
-    for let mut i = 0; i < len(exes); i = i + 1 {
-        let _ = os.Remove(exes[i])
+    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
+    let _, e1, c1 = honkRun(seed, ea, "")
+    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
+    let _, e2, c2 = honkRun(honk, eb, "")
+    let same = readText(a) == readText(b)
+    let _ = os.Remove(seed)
+    let _ = os.Remove(a)
+    let _ = os.Remove(b)
+    if c1 != 0 {
+        return format("  the seed cannot build this compiler (exit {}): regenerate it with -update-seed\n{}", c1, e1)
     }
-    return msg
+    if c2 != 0 {
+        return format("  honk build -emit-llvm: exit {}\n{}", c2, e2)
+    }
+    if !same {
+        return "  the seed builds a compiler that differs from honk's build of it (fine after a change; -update-seed to refresh)"
+    }
+    return ""
 }
 
+// updateSeed writes seed/honk-<os>.ll for each system, built by honk.
+func updateSeed(honk string) string {
+    let systems = []string{"windows", "linux", "darwin"}
+    for let mut i = 0; i < len(systems); i = i + 1 {
+        let args = []string{"build", "-os", clone(systems[i]), "-emit-llvm", "-o", format("seed/honk-{}.ll", systems[i]), "."}
+        let _, e, c = honkRun(honk, args, "")
+        if c != 0 {
+            return format("  build -os {}: exit {}\n{}", systems[i], c, e)
+        }
+    }
+    return ""
+}
 func exeName(base string) string {
     if os.GOOS() == "windows" {
         return concat(base, ".exe")

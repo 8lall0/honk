@@ -3,8 +3,9 @@
 Honk is a small, C-like, Turing-complete language with Rust-level memory
 safety (single ownership, no GC, no lifetimes) and Go-like syntax. This repo
 is its compiler, written in Honk (self-hosted since 2026-10-30), compiling
-to LLVM IR + clang; `bootstrap/` holds stage0, the original Go interpreter
-and compiler, frozen. The language spec is the
+to LLVM IR + clang; `seed/` holds the compiler itself as LLVM IR, to build it
+from scratch with clang alone (the original Go implementation is in the git
+history, up to commit 7953829). The language spec is the
 **Honk Core Spec v0.1**: `Language Core Spec v0.1.md` in this repo (also at
 https://claude.ai/artifact/EC43EcjBohyJjNrQpLyYbr). Where the spec and the
 decisions below disagree, the decisions below are newer.
@@ -25,13 +26,15 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
 ./honk run tests               # all examples, error cases, formatting (~40s, parallel)
 ./honk run tests -update       # rewrite expected.out files
-./honk run tests -run text -bootstrap -stage0   # filter; self-build IR fixed point; the from-scratch chain (needs go, git)
-# from scratch: see README (Building from source); bootstrap/CHAIN lists the commits
+./honk run tests -run text -bootstrap -seed   # filter; self-build IR fixed point; the seed still builds HEAD
+./honk run tests -update-seed  # regenerate seed/honk-{windows,linux,darwin}.ll from this compiler
+./honk build -os linux -emit-llvm -o x.ll .   # IR for another OS
+# from scratch: clang seed/honk-<os>.ll (flags in README), then ./honk0 build -o honk .
 ```
 
 std/ is embedded in the compiler (`embed.Dir("std")` in load.hk): after
 editing std, rebuild the compiler, or set `HONKROOT` to the repository to
-use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT). Always run `./honk run tests` (and `-bootstrap -stage0` when the compiler
+use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT). Always run `./honk run tests` (and `-bootstrap -seed` when the compiler
 changed) before committing.
 
 ## Language decisions (settled; don't change without asking)
@@ -302,7 +305,7 @@ changed) before committing.
 | `tests/` | the test runner (`honk run tests`) |
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`) |
 | `examples/errors/` | must-fail programs; first line `// expect: <message>`, optional `// skip: <why>` |
-| `bootstrap/` | stage0: the Go interpreter + checker + backend (with its own copy of std/ for go:embed), frozen |
+| `seed/` | the compiler as LLVM IR per OS (`honk run tests -update-seed`): clang builds a first honk from it |
 
 The backend lives in the checker's module so it reads the checker's
 private state. The checker never holds the AST: every method takes
@@ -315,22 +318,19 @@ byte-identical to the Go implementation (tokens, AST dumps, loader, checker
 errors on every example + a 48-program corpus, then LLVM IR on every example
 for windows/linux/darwin), then a stage1 → stage2 bootstrap whose IR is the
 fixed point (executables differ only by the PE link timestamp). Then
-(user's call) Go was frozen in `bootstrap/` and the compiler moved to the
+(user's call) Go was frozen (later removed: the seed replaces it) and the compiler moved to the
 root; tests became `honk run tests`. Lost with the Go tests: the -max-run
 watchdog test, the stop-drops-goroutine-values test (unordered output),
 exec argument round-tripping (needed the test binary as helper), and the
 interpreter's richer panic messages (operand values, deadlock goroutine
-list); the error cases now expect the native messages. Bootstrap chain (user's call, 2026-10-30): the compiler evolves freely,
-built by the previous honk binary; a feature reaches the compiler's own
-sources in two steps (add it, rebuild, then use it). From scratch, Go
-stage0 builds the compiler at the first commit of `bootstrap/CHAIN` (the
-last one it can build), each compiler builds the next listed commit, and
-the last builds HEAD; `honk run tests -stage0` checks it in git worktrees,
-running each compiler with HONKROOT = the tree it builds. When HEAD needs
-something the last compiler lacks (a std function the compiler calls, a
-native key, syntax), commit a stepping stone that adds it without using it,
-and append that commit to CHAIN (e.g. a7baee7: os.Executable in the
-embedded std, needed by the disk-reading loader).
+list); the error cases now expect the native messages. Bootstrap (user's call, 2026-10-30): full self-hosting with a seed. The
+compiler evolves freely, built by the previous honk binary; a feature
+reaches the compiler's own sources in two steps (add it, rebuild, then use
+it). From scratch: clang compiles seed/honk-<os>.ll (the compiler as IR,
+std embedded) and that builds HEAD. `honk run tests -seed` checks it; when
+the seed can no longer build HEAD (HEAD uses something newer), regenerate
+it with `-update-seed` (after building HEAD with the current binary). The Go
+stage0 and the commit chain were removed (they live in the history).
 Porting found backend bugs, now fixed: clone of a `*T` cloned the pointee;
 moving a string out of an element of a temporary double-freed; temporaries
 in the right operand of `&&`/`||` were dropped when it did not run.

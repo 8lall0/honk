@@ -41,26 +41,20 @@ The standard library is embedded in the honk executable (`embed.Dir`), so
 the binary works anywhere. To work on `std/`, set `HONKROOT` to the
 repository: honk then reads `$HONKROOT/std` instead, without a rebuild.
 
-From scratch, `bootstrap/` holds stage0: the original Go implementation
-(interpreter and compiler, Go 1.22+), frozen. It can build the compiler as
-of the first commit listed in `bootstrap/CHAIN`; each compiler builds the
-next listed commit's, and the last one builds the current compiler:
+From scratch, with only clang: `seed/` holds the compiler compiled to LLVM
+IR (one file per OS, standard library included). clang turns it into a
+first honk, which builds the current one:
 
 ```
-# 1. the Go stage0 builds the compiler of the first commit in bootstrap/CHAIN
-git worktree add --detach ../hk1 <first commit>
-(cd ../hk1/bootstrap && go build -o ../../honk-go .)
-./honk-go build -o honk-step ../hk1
-# 2. each compiler builds the next commit's (with that tree's std/)
-git worktree add --detach ../hk2 <next commit>
-HONKROOT=../hk2 ./honk-step build -o honk-next ../hk2 && mv honk-next honk-step
-# 3. the last one builds the current compiler
-HONKROOT=. ./honk-step build -o honk .
+clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0      # Linux
+clang -O2 -Wno-override-module -pthread -lm seed/honk-darwin.ll -o honk0     # macOS
+clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows.ll -o honk0.exe
+./honk0 build -o honk .
 ```
 
-`./honk run tests -stage0` runs exactly this (`stage0` in `tests/main.hk`)
-and checks that the chain still works.
-
+`./honk run tests -seed` checks that the seed still builds the compiler;
+when it no longer can (the compiler started using something newer),
+`./honk run tests -update-seed` regenerates it from the current compiler.
 ## Goroutines
 
 Each goroutine runs on its own OS thread, so goroutines run in parallel on
@@ -153,7 +147,7 @@ check/           type checker (types.hk, check.hk, stmt.hk, expr.hk, call.hk,
                  LLVM IR backend (gen*.hk, g*.hk; irtext.hk: the runtime in IR)
 std/             the standard library, in Honk
 tests/           the test runner
-bootstrap/       stage0: the frozen Go implementation
+seed/            the compiler as LLVM IR, to build honk from scratch with clang
 ```
 
 The ownership checker is flow-sensitive (moved / maybe-moved states over
@@ -179,7 +173,8 @@ deadlock).
 
 `-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
 also checks that the compiler built by honk emits the same IR for itself,
-and `-stage0` that the frozen Go stage0 still builds the compiler.
+`-seed` that the seed still builds the compiler, and `-update-seed`
+regenerates the seed.
 
 ## Not yet
 
@@ -187,7 +182,7 @@ and `-stage0` that the frozen Go stage0 still builds the compiler.
 - Slices/views and fixed-size arrays.
 - `<` on structs and enums; structs and enums with payloads as map keys.
 - A recursion-depth limit, operand values in overflow panics, and the
-  `-max-run` watchdog (the frozen interpreter has them).
+  `-max-run` watchdog (the original Go interpreter, in the git history, had them).
 - A stopped goroutine does not drop values held only by a half-evaluated
   expression; a goroutine that panics drops nothing.
 - Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant

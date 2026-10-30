@@ -889,7 +889,7 @@ In a `send` arm, the value is moved only if that arm runs; otherwise the sender 
 
 The runtime schedules goroutines M:N onto OS threads, like Go, and preempts long-running ones, so a goroutine that never blocks cannot starve the others. Since goroutines share no memory, this changes no program's meaning. The global allocator must be thread-safe.
 
-A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. (Only the frozen interpreter in `bootstrap/` has it so far.)
+A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. (Not built in the compiler yet; the original Go interpreter had it.)
 
 ## Modules
 
@@ -1013,7 +1013,7 @@ func Add(a int, b int) int {
 
 - Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
 - Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
-- The compiler does not compile `asm` yet: `honk build` reports it as unsupported (the frozen interpreter in `bootstrap/` panics on reaching one).
+- The compiler does not compile `asm` yet: `honk build` reports it as unsupported.
 
 ### Trusted modules
 
@@ -1209,7 +1209,7 @@ Note what the checker sees: `xs` is passed as `mut` inside the loop (allowed, it
 
 ## Proof-of-concept scope
 
-The compiler (written in Honk, compiling itself; `bootstrap/` keeps the frozen Go interpreter and compiler that built it first) implements the left column; the right column is specified but not built yet.
+The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to build it from scratch with clang) implements the left column; the right column is specified but not built yet.
 
 | Built today | Later |
 | --- | --- |
