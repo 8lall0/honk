@@ -200,9 +200,12 @@ func (l *loader) load(importPath, dir string, from Pos) *Module {
 	}
 	entries, err := readDir(dir)
 	if err != nil {
-		if std {
+		switch {
+		case std:
 			l.errorf(from, "no standard library module %s", importPath)
-		} else {
+		case os.IsNotExist(err):
+			l.errorf(from, "cannot read module %s: no such directory %s", displayPath(importPath), relSlash(l.root, dir))
+		default:
 			l.errorf(from, "cannot read module %s: %v", displayPath(importPath), err)
 		}
 		return m

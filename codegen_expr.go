@@ -122,6 +122,21 @@ func (g *gen) move(e Expr) (string, Type) {
 		g.emit("%s = load %s, ptr %s", v, g.typeOf(t, sel.Pos), addr)
 		return v, t
 	}
+	if t := g.info.Types[e]; t != nil && !g.tp.isCopy(t) && g.isPlaceExpr(e) {
+		// an element (or a field through a box) of a temporary: the checker
+		// lets only those move, and the temporary still drops its own, so
+		// the value moved out is a clone: the same unless a drop method
+		// would see both (the interpreter skips the moved element instead)
+		if g.hasUserDrop(t) || g.tp.clonable(t) != "" {
+			g.errorf(e.exprPos(), "moving %s, which has a drop method, out of an element of a temporary", exprString(e))
+			return "zeroinitializer", t
+		}
+		if addr, pt, ok := g.place(e); ok {
+			v := g.newTmp()
+			g.emit("%s = call %s %s(ptr %s)", v, g.typeOf(pt, e.exprPos()), g.cloneFn(pt), addr)
+			return v, pt
+		}
+	}
 	v, t, owned := g.expr(e)
 	if !owned && !g.tp.isCopy(t) && t != tString && t != tError {
 		if _, isConst := g.info.Types[e].(*Basic); !isConst || g.isPlaceExpr(e) {
@@ -173,7 +188,7 @@ func (g *gen) tempField(sel *SelectorExpr) (string, Type) {
 		if i == idx {
 			field = fp
 		} else if g.needsDrop(ft) {
-			g.temps = append(g.temps, cvar{addr: fp, t: ft})
+			g.addTemp(fp, ft)
 		}
 	}
 	return field, n.Fields[idx]
@@ -493,7 +508,10 @@ func (g *gen) logical(e *BinaryExpr) (string, Type) {
 		g.terminate("br i1 %s, label %%%s, label %%%s", l, end, rhs)
 	}
 	g.startBlock(rhs)
+	// the right operand may not run: its temporaries get drop flags
+	g.condDepth++
 	r := g.value(e.R)
+	g.condDepth--
 	rEnd := g.curLabel()
 	g.terminate("br label %%%s", end)
 	g.startBlock(end)
@@ -1154,7 +1172,12 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		g.emit("%s = call i64 @honk_str_index(%%str %s, %%str %s)", v, s, sub)
 		return one(v, tInt)
 	case "clone":
-		addr, t := g.subject(args[0].X)
+		// the value itself: clone of a *T is a new box (subject would deref it)
+		addr, t, ok := g.place(args[0].X)
+		if !ok {
+			x, xt, owned := g.expr(args[0].X)
+			addr, t = g.spill(x, xt, owned, pos), xt
+		}
 		v := g.newTmp()
 		g.emit("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr)
 		return one(v, t)

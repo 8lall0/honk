@@ -4,6 +4,7 @@ module os
 
 import "errors"
 import "io"
+import "sort"
 
 // Sentinel errors; test for them with errors.Is, since the errors returned
 // carry context: errors.Is(err, os.ErrNotExist).
@@ -170,6 +171,70 @@ func WriteFile(name string, data []u8) error {
         return werr
     }
     return cerr
+}
+
+func stat(name string) (bool, error)
+func read_dir(name string) ([]string, error)
+
+// FileInfo describes a file (a subset of Go's fs.FileInfo).
+struct FileInfo {
+    name string
+    dir  bool
+}
+
+// Name returns the last element of the path the info was taken from.
+func (fi FileInfo) Name() string {
+    return clone(fi.name)
+}
+
+func (fi FileInfo) IsDir() bool {
+    return fi.dir
+}
+
+// Stat describes the named file; a missing one gives an error that is
+// ErrNotExist.
+func Stat(name string) (FileInfo, error) {
+    let dir, ?err = stat(name)
+    return FileInfo{ name: baseName(name), dir: dir }, nil
+}
+
+func baseName(p string) string {
+    let mut end = len(p)
+    for end > 1 && (p[end - 1] == '/' || p[end - 1] == '\\') {
+        end = end - 1
+    }
+    let mut start = end
+    for start > 0 && p[start - 1] != '/' && p[start - 1] != '\\' {
+        start = start - 1
+    }
+    return substr(p, start, end)
+}
+
+// DirEntry is one entry of a directory (a subset of Go's fs.DirEntry).
+struct DirEntry {
+    name string
+    dir  bool
+}
+
+func (e DirEntry) Name() string {
+    return clone(e.name)
+}
+
+func (e DirEntry) IsDir() bool {
+    return e.dir
+}
+
+// ReadDir returns the entries of a directory, sorted by name.
+func ReadDir(name string) ([]DirEntry, error) {
+    let mut names, ?err = read_dir(name)
+    sort.Strings(mut names)
+    let mut entries []DirEntry
+    for let mut i = 0; i < len(names); i = i + 1 {
+        let full = concat(concat(name, "/"), names[i])
+        let dir, _ = stat(full)
+        append(mut entries, DirEntry{ name: clone(names[i]), dir: dir })
+    }
+    return entries, nil
 }
 
 // Remove removes a file or an empty directory.

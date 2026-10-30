@@ -52,6 +52,7 @@ type gen struct {
 	usesGo          bool            // the program starts goroutines: emit stop checks
 	schedUsed       bool            // the scheduler is needed (goroutines, channels, routine, thread)
 	goSites         int             // go statements compiled (their trampolines)
+	condDepth       int             // >0 inside the right operand of && or ||
 
 	// the function being emitted
 	fd      *FuncDecl
@@ -395,6 +396,11 @@ func (g *gen) dropScopes(depth int) {
 
 func (g *gen) dropTemps(mark int) {
 	for i := len(g.temps) - 1; i >= mark; i-- {
+		if g.temps[i].flag != "" {
+			c := g.temps[i]
+			g.dropVar(&c) // only if it was created; clears the flag
+			continue
+		}
 		g.emitDrop(g.temps[i].addr, g.temps[i].t)
 	}
 }
@@ -406,9 +412,22 @@ func (g *gen) spill(v string, t Type, owned bool, pos Pos) string {
 	addr := g.alloca(lt)
 	g.emit("store %s %s, ptr %s", lt, v, addr)
 	if owned && g.needsDrop(t) {
-		g.temps = append(g.temps, cvar{addr: addr, t: t})
+		g.addTemp(addr, t)
 	}
 	return addr
+}
+
+// addTemp makes the value at addr a temporary of the current statement.
+func (g *gen) addTemp(addr string, t Type) {
+	c := cvar{addr: addr, t: t}
+	if g.condDepth > 0 {
+		// created only if the right operand of && or || runs: a flag,
+		// false from the function's entry and after each drop, says so
+		c.flag = g.alloca("i1")
+		fmt.Fprintf(&g.allocas, "  store i1 false, ptr %s\n", c.flag)
+		g.emit("store i1 true, ptr %s", c.flag)
+	}
+	g.temps = append(g.temps, c)
 }
 
 // ---------- statements ----------

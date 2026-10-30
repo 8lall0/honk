@@ -2,9 +2,11 @@
 //
 //     honkc tokens file...   print each file's tokens (to check the port)
 //     honkc ast file...      print each file's syntax tree
+//     honkc load dir [arch]  print the modules a program loads
 module main
 
 import "fmt"
+import "load"
 import "os"
 import "strconv"
 import "strings"
@@ -12,6 +14,14 @@ import "syntax"
 
 func main() error {
     let args = os.Args()
+    if len(args) >= 3 && args[1] == "load" {
+        let mut arch = "amd64"
+        if len(args) >= 4 {
+            arch = clone(args[3])
+        }
+        dumpLoad(args[2], arch)
+        return nil
+    }
     if len(args) >= 2 && args[1] == "ast" {
         for let mut i = 2; i < len(args); i = i + 1 {
             let ?err = dumpAST(args[i])
@@ -57,4 +67,33 @@ func dumpAST(path string) error {
     }
     fmt.Print(format("== {}\n{}", path, syntax.Dump(f)))
     return nil
+}
+// dumpLoad prints the modules of the program in dir, dependencies first,
+// or the loader's errors.
+func dumpLoad(dir string, arch string) {
+    let p, errs = load.Load(dir, arch)
+    let mut sb = strings.Builder{}
+    sb.WriteString(format("== {}\n", dir))
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            sb.WriteString(format("error: {}\n", load.FormatDiag(p.FileNames, errs[i])))
+        }
+        fmt.Print(sb.String())
+        return
+    }
+    sb.WriteString(format("program {} {} main={}\n", p.Name, p.Arch, p.Main))
+    for let mut i = 0; i < len(p.Modules); i = i + 1 {
+        let mut names []string
+        for let mut j = 0; j < len(p.Modules[i].Files); j = j + 1 {
+            append(mut names, clone(p.Modules[i].Files[j].Path))
+        }
+        sb.WriteString(format("module {} {} trusted={} files={}\n", strconv.Quote(p.Modules[i].Path), p.Modules[i].Name,
+            p.Modules[i].Trusted, strings.Join(names, ",")))
+        for let mut j = 0; j < len(p.Modules[i].Files); j = j + 1 {
+            for let mut k = 0; k < len(p.Modules[i].Files[j].Imports); k = k + 1 {
+                sb.WriteString(format("  import {}\n", p.Modules[i].Files[j].Imports[k].Path))
+            }
+        }
+    }
+    fmt.Print(sb.String())
 }

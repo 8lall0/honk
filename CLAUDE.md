@@ -190,7 +190,7 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   then rebuild): Go-like `os bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine exec flag big`; io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
-  `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
+  `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
   (`Interp.errVal`). Deviations forced by the language: durations are `int`
   ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
@@ -274,8 +274,17 @@ dispatch on `Info.Calls[call].Kind`.
 ## Self-hosting (in progress)
 
 `compiler/` (`honk.mod`: `module honkc`) is the compiler ported to Honk:
-`compiler/syntax` = lexer.hk, ast.hk, parser.hk, dump.hk; `main.hk` has
-dump commands (`honkc tokens|ast file...`). Decisions: port only the
+`compiler/syntax` = lexer.hk, ast.hk, parser.hk, dump.hk; `compiler/load`
+= the loader (paths with '/' everywhere; modules by index, main last);
+`compiler/stdlib/stdlib.hk` = std sources as string constants, generated
+by `go test -run TestStdlibGenerated -update` (the test fails when stale);
+`main.hk` has dump commands (`honkc tokens|ast file...`, `honkc load dir
+[arch]`). The tests build honkc natively once (clang) and fall back to the
+interpreter. Porting it found backend bugs, now fixed: clone of a `*T`
+cloned the pointee; moving a string out of an element of a temporary
+double-freed (now cloned; with a drop method: unsupported natively);
+temporaries in the right operand of `&&`/`||` were dropped even when it
+did not run (now drop flags). Decisions: port only the
 compiler (`build`, `check`; the interpreter stays Go); AST = owned tree of
 structs/enums, every node with a program-wide `Id` (side tables keyed by
 id), optional nodes = the enum's first variant (`TNone/SNone/ENone`),

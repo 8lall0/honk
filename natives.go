@@ -204,6 +204,24 @@ func init() {
 	add("std/os.MkdirAll", func(in *Interp, a []*Value, pos Pos) []Value {
 		return one(in.errVal(os.MkdirAll(argStr(a, 0), 0o755)))
 	})
+	add("std/os.stat", func(in *Interp, a []*Value, pos Pos) []Value {
+		fi, err := os.Stat(argStr(a, 0))
+		if err != nil {
+			return []Value{false, in.errVal(renameOp(err, "stat"))}
+		}
+		return []Value{fi.IsDir(), nilError}
+	})
+	add("std/os.read_dir", func(in *Interp, a []*Value, pos Pos) []Value {
+		entries, err := os.ReadDir(argStr(a, 0))
+		if err != nil {
+			return []Value{&SliceVal{}, in.errVal(renameOp(err, "open"))}
+		}
+		sv := &SliceVal{}
+		for _, e := range entries {
+			sv.Elems = append(sv.Elems, e.Name())
+		}
+		return []Value{sv, nilError}
+	})
 	add("std/os.Getwd", func(in *Interp, a []*Value, pos Pos) []Value {
 		d, err := os.Getwd()
 		return []Value{d, in.errVal(err)}
@@ -295,6 +313,16 @@ func (in *Interp) errVal(err error) Value {
 		msg = pe.Op + " " + pe.Path + ": " + reason
 	}
 	return &ErrVal{Msg: msg, Kinds: kinds}
+}
+
+// renameOp gives a path error the operation name a compiled program
+// reports (Go on Windows says CreateFile where others say stat).
+func renameOp(err error, op string) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return &fs.PathError{Op: op, Path: pe.Path, Err: pe.Err}
+	}
+	return err
 }
 
 // sentinel returns the error constant name of the standard library module

@@ -88,6 +88,18 @@ func init() {
   %%r = call %%err @honk_os_remove(%%str %%n, i64 %d, i64 %d, i64 %d)
   ret %%err %%r`, g.sentinelBits("std/os", "ErrNotExist"), g.sentinelBits("std/os", "ErrExist"), g.sentinelBits("std/os", "ErrPermission"))
 	}
+	nativeBodies["std/os.stat"] = func(g *gen) string {
+		return fmt.Sprintf(`
+  %%n = load %%str, ptr %%p0
+  %%r = call { i1, %%err } @honk_os_stat(%%str %%n, i64 %d, i64 %d)
+  ret { i1, %%err } %%r`, g.sentinelBits("std/os", "ErrNotExist"), g.sentinelBits("std/os", "ErrPermission"))
+	}
+	nativeBodies["std/os.read_dir"] = func(g *gen) string {
+		return fmt.Sprintf(`
+  %%n = load %%str, ptr %%p0
+  %%r = call { %%slice, %%err } @honk_os_read_dir(%%str %%n, i64 %d, i64 %d)
+  ret { %%slice, %%err } %%r`, g.sentinelBits("std/os", "ErrNotExist"), g.sentinelBits("std/os", "ErrPermission"))
+	}
 	nativeBodies["std/os.Getwd"] = ir(`
   %r = call { %str, %err } @honk_os_getwd()
   ret { %str, %err } %r`)
@@ -104,7 +116,205 @@ func (g *gen) osRuntime() string {
 		// _write is declared with the rest of the runtime on Windows
 		decls = "declare i32 @{{open}}(ptr, i32, ...)\ndeclare i64 @{{read}}(i32, ptr, i64)\ndeclare i32 @{{close}}(i32)\n"
 	}
-	return r.Replace(decls + osRuntimeIR(g.goos == "windows"))
+	return r.Replace(decls+osRuntimeIR(g.goos == "windows")) + g.osDirIR()
+}
+
+// osDirIR is the IR of stat and read_dir: GetFileAttributesW and
+// FindFirstFileW on Windows, access/opendir/readdir elsewhere (the name in
+// a struct dirent starts at byte 19 on Linux, 21 on macOS).
+func (g *gen) osDirIR() string {
+	common := `
+@.op_stat = private unnamed_addr constant [4 x i8] c"stat"
+@.dot = private unnamed_addr constant [1 x i8] c"."
+@.dotdot = private unnamed_addr constant [2 x i8] c".."
+
+; honk_dir_skip reports whether a directory entry name is . or ..
+define private i1 @honk_dir_skip(%str %s) {
+  %d = call %str @honk_static(ptr @.dot, i64 1)
+  %dd = call %str @honk_static(ptr @.dotdot, i64 2)
+  %a = call i1 @honk_str_eq(%str %s, %str %d)
+  %b = call i1 @honk_str_eq(%str %s, %str %dd)
+  %r = or i1 %a, %b
+  ret i1 %r
+}
+
+define private { i1, %err } @honk_stat_fail(%str %name, i32 %errno, i64 %notexist, i64 %perm) {
+  %e = call %err @honk_os_error(ptr @.op_stat, i64 4, %str %name, i32 %errno, i64 %notexist, i64 0, i64 %perm)
+  %r = insertvalue { i1, %err } zeroinitializer, %err %e, 1
+  ret { i1, %err } %r
+}
+
+define private { %slice, %err } @honk_read_dir_fail(%str %name, i32 %errno, i64 %notexist, i64 %perm) {
+  %e = call %err @honk_os_error(ptr @.op_open, i64 4, %str %name, i32 %errno, i64 %notexist, i64 0, i64 %perm)
+  %r = insertvalue { %slice, %err } zeroinitializer, %err %e, 1
+  ret { %slice, %err } %r
+}
+`
+	if g.goos == "windows" {
+		return common + `
+declare ptr @FindFirstFileW(ptr, ptr)
+declare i32 @FindNextFileW(ptr, ptr)
+declare i32 @FindClose(ptr)
+declare i32 @WideCharToMultiByte(i32, i32, ptr, i32, ptr, i32, ptr, ptr)
+@.star = private unnamed_addr constant [2 x i8] c"/*"
+
+; Win32 errors as errno: not found 2, 3 and 123 (bad name) are ENOENT,
+; access denied is EACCES, the rest EINVAL
+define private i32 @honk_win_errno() {
+entry:
+  %e = call i32 @GetLastError()
+  switch i32 %e, label %other [ i32 2, label %enoent  i32 3, label %enoent  i32 123, label %enoent  i32 5, label %eacces ]
+enoent:
+  ret i32 2
+eacces:
+  ret i32 13
+other:
+  ret i32 22
+}
+
+define private { i1, %err } @honk_os_stat(%str %name, i64 %notexist, i64 %perm) {
+entry:
+  %w = call ptr @honk_wide_str(%str %name)
+  %a = call i32 @GetFileAttributesW(ptr %w)
+  call void @free(ptr %w)
+  %missing = icmp eq i32 %a, -1
+  br i1 %missing, label %fail, label %ok
+fail:
+  %e = call i32 @honk_win_errno()
+  %f = call { i1, %err } @honk_stat_fail(%str %name, i32 %e, i64 %notexist, i64 %perm)
+  ret { i1, %err } %f
+ok:
+  %bit = and i32 %a, 16
+  %dir = icmp ne i32 %bit, 0
+  %r = insertvalue { i1, %err } zeroinitializer, i1 %dir, 0
+  ret { i1, %err } %r
+}
+
+; the UTF-8 form of a NUL-terminated UTF-16 string
+define private %str @honk_narrow(ptr %w) {
+  %n = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %w, i32 -1, ptr null, i32 0, ptr null, ptr null)
+  %n64 = sext i32 %n to i64
+  %buf = call ptr @honk_alloc(i64 %n64)
+  %m = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %w, i32 -1, ptr %buf, i32 %n, ptr null, ptr null)
+  %len = sub i64 %n64, 1
+  %s = call %str @honk_str_new(ptr %buf, i64 %len)
+  call void @free(ptr %buf)
+  ret %str %s
+}
+
+define private { %slice, %err } @honk_os_read_dir(%str %name, i64 %notexist, i64 %perm) {
+entry:
+  %data = alloca [592 x i8]
+  %out = alloca %slice
+  store %slice zeroinitializer, ptr %out
+  %pat = alloca %str
+  %copy = call %str @honk_str_new_from(%str %name)
+  store %str %copy, ptr %pat
+  %star = call %str @honk_static(ptr @.star, i64 2)
+  call void @honk_str_append(ptr %pat, %str %star)
+  %ps = load %str, ptr %pat
+  %w = call ptr @honk_wide_str(%str %ps)
+  call void @honk_str_free_val(%str %ps)
+  %h = call ptr @FindFirstFileW(ptr %w, ptr %data)
+  call void @free(ptr %w)
+  %hi = ptrtoint ptr %h to i64
+  %bad = icmp eq i64 %hi, -1
+  br i1 %bad, label %fail, label %entry1
+fail:
+  %e = call i32 @honk_win_errno()
+  %f = call { %slice, %err } @honk_read_dir_fail(%str %name, i32 %e, i64 %notexist, i64 %perm)
+  ret { %slice, %err } %f
+entry1:
+  %np = getelementptr i8, ptr %data, i64 44
+  %s = call %str @honk_narrow(ptr %np)
+  %skip = call i1 @honk_dir_skip(%str %s)
+  br i1 %skip, label %drop, label %keep
+drop:
+  call void @honk_str_free_val(%str %s)
+  br label %next
+keep:
+  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  store %str %s, ptr %slot
+  br label %next
+next:
+  %more = call i32 @FindNextFileW(ptr %h, ptr %data)
+  %any = icmp ne i32 %more, 0
+  br i1 %any, label %entry1, label %done
+done:
+  %c = call i32 @FindClose(ptr %h)
+  %list = load %slice, ptr %out
+  %r = insertvalue { %slice, %err } zeroinitializer, %slice %list, 0
+  ret { %slice, %err } %r
+}
+`
+	}
+	off := "19"
+	if g.goos == "darwin" {
+		off = "21"
+	}
+	return common + strings.ReplaceAll(`
+declare ptr @readdir(ptr)
+
+define private { i1, %err } @honk_os_stat(%str %name, i64 %notexist, i64 %perm) {
+entry:
+  %c = call ptr @honk_cstr(%str %name)
+  %a = call i32 @access(ptr %c, i32 0)
+  %ok = icmp eq i32 %a, 0
+  br i1 %ok, label %exists, label %fail
+fail:
+  call void @free(ptr %c)
+  %e = call i32 @honk_errno()
+  %f = call { i1, %err } @honk_stat_fail(%str %name, i32 %e, i64 %notexist, i64 %perm)
+  ret { i1, %err } %f
+exists:
+  %d = call ptr @opendir(ptr %c)
+  call void @free(ptr %c)
+  %dir = icmp ne ptr %d, null
+  br i1 %dir, label %close, label %out
+close:
+  %cd = call i32 @closedir(ptr %d)
+  br label %out
+out:
+  %r = insertvalue { i1, %err } zeroinitializer, i1 %dir, 0
+  ret { i1, %err } %r
+}
+
+define private { %slice, %err } @honk_os_read_dir(%str %name, i64 %notexist, i64 %perm) {
+entry:
+  %out = alloca %slice
+  store %slice zeroinitializer, ptr %out
+  %c = call ptr @honk_cstr(%str %name)
+  %d = call ptr @opendir(ptr %c)
+  call void @free(ptr %c)
+  %bad = icmp eq ptr %d, null
+  br i1 %bad, label %fail, label %loop
+fail:
+  %e = call i32 @honk_errno()
+  %f = call { %slice, %err } @honk_read_dir_fail(%str %name, i32 %e, i64 %notexist, i64 %perm)
+  ret { %slice, %err } %f
+loop:
+  %ent = call ptr @readdir(ptr %d)
+  %end = icmp eq ptr %ent, null
+  br i1 %end, label %done, label %one
+one:
+  %np = getelementptr i8, ptr %ent, i64 {{DNAME}}
+  %s = call %str @honk_from_cstr(ptr %np)
+  %skip = call i1 @honk_dir_skip(%str %s)
+  br i1 %skip, label %drop, label %keep
+drop:
+  call void @honk_str_free_val(%str %s)
+  br label %loop
+keep:
+  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  store %str %s, ptr %slot
+  br label %loop
+done:
+  %cd = call i32 @closedir(ptr %d)
+  %list = load %slice, ptr %out
+  %r = insertvalue { %slice, %err } zeroinitializer, %slice %list, 0
+  ret { %slice, %err } %r
+}
+`, "{{DNAME}}", off)
 }
 
 func osRuntimeIR(windows bool) string {
