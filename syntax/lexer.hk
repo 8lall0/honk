@@ -254,6 +254,10 @@ func (l mut lexer) run() bool {
             if !l.str(pos) {
                 return false
             }
+        } else if c == '`' {
+            if !l.rawStr(pos) {
+                return false
+            }
         } else if c == '\'' {
             if !l.runeLit(pos) {
                 return false
@@ -483,6 +487,28 @@ func (l mut lexer) str(pos Pos) bool {
             continue
         }
         append_rune(mut sb, c)
+    }
+    append(mut l.toks, Token{ Kind: TokString, Text: substr(l.src, start, l.off), Str: sb, Pos: pos })
+    return true
+}
+
+// rawStr lexes a raw string literal: `text`, spanning lines, without
+// escapes; carriage returns are dropped (as in Go).
+func (l mut lexer) rawStr(pos Pos) bool {
+    let start = l.off
+    l.next()
+    let mut sb = ""
+    for {
+        if l.off >= len(l.src) {
+            return l.fail(pos, "unterminated raw string literal")
+        }
+        let c = l.next()
+        if c == '`' {
+            break
+        }
+        if c != '\r' {
+            append_rune(mut sb, c)
+        }
     }
     append(mut l.toks, Token{ Kind: TokString, Text: substr(l.src, start, l.off), Str: sb, Pos: pos })
     return true

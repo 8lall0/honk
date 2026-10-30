@@ -1,0 +1,82 @@
+// Local borrows and partial moves.
+//
+// let t = xs[i] (or a field) of a non-copy value borrows it until the end
+// of the block; let t = mut place borrows it mutably. Changing the place
+// (assigning, moving, passing it mut) invalidates the borrow. A field of an
+// owned local can be moved out where a value is consumed; the rest of the
+// local stays usable.
+module main
+
+import "fmt"
+import "strings"
+
+struct Item {
+    name string
+    tags []string
+}
+
+struct Pair {
+    left  string
+    right string
+}
+
+func longest(items []Item) string {
+    let mut best = ""
+    for let mut i = 0; i < len(items); i = i + 1 {
+        let it = items[i] // a borrow: no clone, no helper function
+        if len(it.name) > len(best) {
+            best = clone(it.name)
+        }
+    }
+    return best
+}
+
+func main() {
+    let mut items []Item
+    append(mut items, Item{ name: "pear", tags: []string{"fruit"} })
+    append(mut items, Item{ name: "artichoke", tags: []string{"vegetable", "green"} })
+    fmt.Println(longest(items))
+
+    // read borrows of an element and of a field
+    let first = items[0]
+    let tags = first.tags
+    fmt.Println(first.name, len(tags), strings.Join(tags, ","))
+
+    // a mut borrow: changes go to the element
+    let second = mut items[1]
+    append(mut second.tags, "spiky")
+    second.name = "globe artichoke"
+    fmt.Println(items[1])
+
+    // a borrow ends with its block: the slice can change afterwards
+    {
+        let b = items[0]
+        fmt.Println(b.name)
+    }
+    append(mut items, Item{ name: "fig" })
+    fmt.Println(len(items))
+
+    // partial moves: fields of an owned local
+    let p = Pair{ left: "l", right: "r" }
+    let q = Pair{ left: p.right, right: p.left }
+    fmt.Println(q)
+
+    let mut r = Pair{ left: "a", right: "b" }
+    let moved = Item{ name: r.left }
+    fmt.Println(moved.name, r.right)
+    r.left = "again" // assigning the field makes r whole again
+    fmt.Println(r)
+
+    // is bindings are borrows too
+    let mut opt = Some(Item{ name: "kiwi" })
+    if opt is Some(it) {
+        fmt.Println(it.name)
+    }
+    opt = None
+    fmt.Println(opt is None)
+}
+
+enum Opt {
+    None
+    Some(Item)
+}

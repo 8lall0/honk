@@ -85,6 +85,8 @@ struct Info {
     StructLits    map[int]int // StructLit → its type
     IsVariants    map[int]VRef
     LetTypes      map[int]int
+    LetBorrows    map[int]bool // LetStmt → its single name borrows the value's place
+    PartialMoves  map[int]bool // a field moved out of an owned local (left zeroed)
     TypeArgs      map[int]int
     Sigs          map[int]int // FuncDecl → its func type, receiver first
     ConstTypes    map[int]int
@@ -136,6 +138,7 @@ struct Checker {
     loops       int
     handlers    []map[string]int // active handler scopes, innermost last
     ownLoops    []LoopCtx        // the ownership checker's enclosing loops
+    ownLocks    []OLock          // borrows in scope (let borrows, is bindings)
     scopes      []map[string]int // local scopes, innermost last
 }
 

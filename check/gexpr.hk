@@ -135,6 +135,18 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
             return v, c.t
         }
     }
+    if g.c.info.PartialMoves.has(exprId(e)) {
+        // a field moved out of an owned local: it is left zeroed, so the
+        // local still drops the rest (no type on the way has a drop method)
+        let addr, pt, ok = g.place(p, e)
+        if ok {
+            let lt = g.typeOf(pt, exprPos(e))
+            let v = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, lt, addr))
+            g.emit(sp("store %s zeroinitializer, ptr %s", lt, addr))
+            return v, pt
+        }
+    }
     if e is syntax.ESelector(sel) {
         if !g.c.info.Sels.has(sel.Id) && g.rootIsTemp(sel.X) {
             // a field moved out of a temporary: the rest of it is dropped at

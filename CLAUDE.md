@@ -23,7 +23,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
 ./honk run tests               # all examples, error cases, stdlib.hk staleness (~40s, parallel)
 ./honk run tests -update       # rewrite expected.out files and stdlib/stdlib.hk
-./honk run tests -run text -bootstrap   # filter; check the self-build IR fixed point
+./honk run tests -run text -bootstrap -stage0   # filter; self-build IR fixed point; frozen Go stage0 still builds the compiler (needs go)
 cd bootstrap; go build -o honk0.exe .; ./honk0.exe build -o ../honk1.exe ..   # from scratch (stage0)
 ```
 
@@ -31,8 +31,8 @@ std/ is compiled into the compiler through `stdlib/stdlib.hk` (generated):
 after editing std, run `./honk run tests -update -run none` (regenerates it),
 then rebuild the compiler. A program that the current binary cannot build
 (e.g. the test runner using a std function that changed) may need a
-throwaway generator first. Always run `./honk run tests` (and
-`-bootstrap` when the compiler changed) before committing.
+throwaway generator first. Always run `./honk run tests` (and `-bootstrap -stage0` when the compiler
+changed) before committing.
 
 ## Language decisions (settled; don't change without asking)
 
@@ -47,7 +47,8 @@ throwaway generator first. Always run `./honk run tests` (and
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).
 - `return f()` forwards all results of f when they match the function's.
-- Float literals take exponents: `1e9`, `2.5E-3`.
+- Float literals take exponents: `1e9`, `2.5E-3`. **Raw strings** (2026-10-30):
+  Go backticks, multi-line, no escapes, `\r` dropped.
 - `if / else if / else`; one loop keyword `for` (C-style, while, forever).
   No ternary, no match, no generics, no `+` on strings (use `concat`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
@@ -62,7 +63,26 @@ throwaway generator first. Always run `./honk run tests` (and
   not for own parameters).
 - **Parameter modes**: read borrow by default, `mut T`, `own T`. Call sites
   repeat `mut x` / `own x` (`own` required only for named non-copy values).
-  Borrows are second-class: only parameters, never stored or returned.
+  Borrows are second-class: parameters and local bindings, never stored,
+  returned, sent or passed own.
+- **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy
+  field/element (not a direct variable) borrows it read-only to the end of
+  the block; `let t = mut place` borrows mutably (place must be mutable;
+  parser: `LetStmt.MutBorrow`); a borrow can't be `let mut`. Recorded in
+  `Info.LetBorrows`; the backend binds the name to the place's address.
+  Soundness (own.hk `OLock`): a borrow (let borrow or `is` binding) whose
+  base changes (assigned, moved, passed mut; resolved through other borrows,
+  so changes made through a borrow count for its base) is invalidated in
+  OState like a move; using it afterwards is an error (flow-sensitive: only
+  uses after the change). Reads and non-overlapping changes are fine. This
+  also fixed is-bindings, which used to dangle after reassigning the subject.
+- **Partial moves** (decided 2026-10-30): a field (of fields) of an owned
+  local, with no drop method on the way and no element/pointer, moves out
+  in consuming positions (own args, struct literal fields, return,
+  assigned values); `let n = p.name` is a borrow instead. Tracked per path
+  in `OState.pm`; the whole value is unusable until the field is assigned
+  again. The backend zeroes the moved field (`Info.PartialMoves`), so the
+  normal drop of the rest is correct.
   One `mut` borrow or many read borrows per call (overlapping fields count);
   copy-type values in read mode are copies, not borrows (`add(mut c, c.n)`).
 - **`*T` zero value is lazy**: no allocation until first use (the
@@ -302,11 +322,10 @@ in the right operand of `&&`/`||` were dropped when it did not run.
 Decisions: AST = owned tree of structs/enums, every node with a
 program-wide `Id` (side tables keyed by id), optional nodes = the enum's
 first variant (`TNone/SNone/ENone`), recursive children `*T`. Language gaps
-found while porting, to revisit now: no local borrows (`let t = xs[i]` of a
-non-copy value is a move error: use helpers taking parameters, or clone);
-no raw string literals (irtext.hk is one escaped line per piece); moving a
-field out of a local struct needs `take`. Fixed 2026-10-30: `unbox`, `*T`
-arguments, single `is` tests without else.
+found while porting, all addressed 2026-10-30: `unbox`, `*T` arguments,
+single `is` tests without else, local borrows, raw strings, partial moves.
+The compiler's own sources don't use the last three yet (stage0 can't
+parse them).
 ## Known gaps / next steps
 
 - A stopped goroutine does not drop values held only by a half-evaluated

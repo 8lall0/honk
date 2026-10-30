@@ -12,7 +12,7 @@ Honk is a small, C-like, Turing-complete language with Rust-level memory safety 
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
 - **Little syntactic sugar.** No ternary, no generics, no operator overloading, no `match`, no exceptions.
 
-The key trick: **borrows are second-class.** They exist only as function parameters, never stored in a struct or returned. A borrow therefore can never outlive its owner, so no lifetime analysis is needed.
+The key trick: **borrows are second-class.** They exist only as function parameters and local bindings (`let t = xs[i]`, `is` bindings), never stored in a struct, returned, or sent to a goroutine. A borrow therefore can never outlive its owner, so no lifetime analysis is needed; the checker only makes sure the owner does not change underneath a local borrow while it is used.
 
 ## Lexical structure
 
@@ -101,6 +101,8 @@ append_rune(mut out, 'é')     // encodes to 2 bytes
 ```
 
 Invalid UTF-8 decodes to `'\u{FFFD}'` with size 1, so `decode_rune` never fails. Conversions: `rune(b)` from a byte, `int(r)` for the code point, `rune(n)` from an int (panics if not a valid code point).
+
+**Raw strings** are written between backticks, as in Go: `` `C:\dir\file` `` has no escapes and may span lines (carriage returns are dropped). A raw string cannot contain a backtick.
 
 `*T` is the only way to build recursive types, since a struct cannot contain itself directly. Because `*T` is never null, every cycle of `*T` must pass through an enum whose first variant does not contain it (e.g. `enum List { Nil, Cons(int, *List) }`). Otherwise the zero value would be infinite; the compiler rejects such types.
 
@@ -522,10 +524,10 @@ Primitives the library cannot write itself:
 Six rules, all checkable one function at a time with no lifetime annotations.
 
 1. **Single owner.** Every non-copy value is owned by exactly one variable, field, or array slot.
-2. **Moves.** `let b = a`, `f(own a)`, and returning `a` move it. Using `a` after a move is a compile error, unless it is reassigned first.
+2. **Moves.** `let b = a`, `f(own a)`, and returning `a` move it. Using `a` after a move is a compile error, unless it is reassigned first. A field of an owned local can be moved out where a value is consumed (see *Moving out of fields and arrays*).
 3. **Copies.** Copy types are duplicated instead of moved.
 4. **Drops.** When an owner goes out of scope (end of block, `break`, `continue`, `return`), its value is freed, recursively, in reverse declaration order. A moved-from variable is not dropped.
-5. **Second-class borrows.** Borrows exist only as parameters. They cannot be stored in a variable, struct, or array, and cannot be returned.
+5. **Second-class borrows.** Borrows exist only as parameters and local bindings (see *Local borrows*). They cannot be stored in a struct or array, returned, or passed `own`.
 6. **Exclusive mutation.** In one call, a value may be passed as many read borrows **or** as one `mut` borrow, never both. `f(mut a, a)` and `f(mut a, mut a)` are rejected. This also applies to parts: `f(mut a.x, a)` is rejected. A copy-type value passed in read mode is a copy, not a borrow, so it never conflicts: `add(mut c, c.n)` is fine when `c.n` is an `int`.
 
 ### What the checker tracks
@@ -542,13 +544,33 @@ At a join point (after `if`/`else`, loop back-edges), the states merge: owned + 
 
 ### Moving out of fields and arrays
 
-You cannot move a field out of a struct, or an element out of an array, and leave a hole. Use the built-in `take(mut x)`, which returns the value and leaves the zero value behind:
+You cannot move an element out of an array, or a field out of a borrowed value, and leave a hole. A **field of an owned local** can be moved out where a value is consumed (`f(own p.name)`, a struct literal field, `return`, an assignment's value) when no type on the way has a `drop` method: the field is then moved, the other fields stay usable, and the whole value cannot be used until the field is assigned again (`p.name = ...`). The rest is dropped as usual. Elsewhere, use the built-in `take(mut x)`, which returns the value and leaves the zero value behind:
 
 ```
 let name = take(mut person.name)   // person.name is now ""
 ```
 
 The one exception is a **temporary**: a field of a value that has no name can be moved out, since nothing can observe the hole. `let b = pair().b` keeps `b` and drops the rest of the pair.
+
+### Local borrows
+
+`let t = place` where the place is a field or element of a non-copy type (`xs[i]`, `p.name`, `p.items[0].tags`) does not move: `t` **borrows** it, read-only, until the end of the block. `let t = mut place` borrows it mutably (the place must be mutable), so assignments and `mut` calls on `t` change the place. `is` bindings are borrows of the same kind. A local borrow cannot be `let mut`, returned, stored, sent, or passed `own`.
+
+```
+let it = items[i]          // a read borrow: no copy
+let last = mut items[n-1]  // a mut borrow
+append(mut last.tags, "new")
+```
+
+Changing the borrowed place, or anything containing it, while the borrow is in use is an error: assigning it, moving it, or passing it as `mut` (which could drop or reallocate what the borrow points to). The checker reports a use of the borrow after such a change, on every path:
+
+```
+let first = names[0]
+append(mut names, "x")     // may reallocate names
+fmt.Println(first)         // error: first borrows names[0], which was changed
+```
+
+Reading the place, and changing places that do not overlap it (`p.a` while `p.b` is borrowed), are fine.
 
 ### Temporaries
 
@@ -1082,7 +1104,7 @@ stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
            | go_stmt | select_stmt | handler
            | "break" | "continue" | "return" [ expr { "," expr } ]
            | expr ;
-let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" expr ] ;   // no "=" → zero value
+let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" [ "mut" ] expr ] ;   // = mut place: a mut borrow
 assign     = place "=" expr ;
 place      = IDENT { "." IDENT | "[" expr "]" } ;
 if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;

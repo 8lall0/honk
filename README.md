@@ -159,7 +159,8 @@ deadlock).
 - a check that `stdlib/stdlib.hk` matches `std/` (`-update` regenerates it).
 
 `-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
-also checks that the compiler built by honk emits the same IR for itself.
+also checks that the compiler built by honk emits the same IR for itself,
+and `-stage0` that the frozen Go stage0 still builds the compiler.
 
 ## Not yet
 

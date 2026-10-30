@@ -240,6 +240,9 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         if !isNoType(s.Type) {
             c.errorf(s.Pos, "a type annotation needs a single name")
         }
+        if s.MutBorrow {
+            c.errorf(s.Pos, "let ... = mut needs a single name")
+        }
         let mut t = TInvalid
         if s.Value is syntax.ECall(call) {
             t = c.call(p, call)
@@ -269,7 +272,9 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             c.info.LetTypes.set(s.Id, want)
         }
         append(mut types, c.valueOf(p, s.Value, want, "let"))
+        c.letBorrow(s, types[0])
     }
+    let borrow = c.info.LetBorrows.has(s.Id)
     for let mut i = 0; i < len(s.Names); i = i + 1 {
         let t = types[i]
         let bpos = s.Names[i].Pos
@@ -295,9 +300,44 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         sym.Type = t
         sym.Mut = s.Mut
         sym.Owned = true
+        if borrow {
+            sym.Mut = s.MutBorrow
+            sym.Owned = false
+            sym.Borrow = true
+        }
         let id = c.declareVar(own sym)
         c.info.Defs.set(s.Names[i].Id, id)
     }
+}
+
+// letBorrow decides whether let name = value borrows value's place: always
+// with = mut, and for a non-copy field or element (which cannot be moved
+// out). The borrow lasts until the end of the block (see own.hk).
+func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
+    if t == TInvalid || len(s.Names) != 1 || s.Names[0].Check {
+        return
+    }
+    let pl = c.placeOf(s.Value)
+    let what = exprString(s.Value)
+    let name = clone(s.Names[0].Name)
+    if s.MutBorrow {
+        if !pl.isPlace || pl.constant || pl.stringByte {
+            c.errorf(s.Pos, format("let {} = mut {}: only a variable, field or element can be borrowed", name, what))
+            return
+        }
+        if !pl.mutable {
+            c.errorf(s.Pos, format("cannot borrow {} as mut: it is not mutable (let mut, or a mut parameter)", what))
+            return
+        }
+    } else if !pl.isPlace || pl.direct || pl.constant || pl.stringByte || c.isCopy(t) {
+        return
+    }
+    if s.Mut {
+        c.errorf(s.Pos, format("{} borrows {}, so it cannot be let mut: write let {} = mut {} to change it through the borrow, or clone it",
+            name, what, name, what))
+        return
+    }
+    c.info.LetBorrows.set(s.Id, true)
 }
 
 func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {

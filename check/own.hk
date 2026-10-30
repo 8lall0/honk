@@ -6,6 +6,7 @@
 module check
 
 import "load"
+import "strings"
 import "syntax"
 
 let sOwned = 0
@@ -16,6 +17,8 @@ let sMaybe = 2
 struct OState {
     st   map[int]int        // symbol → sOwned, sMoved or sMaybe
     at   map[int]syntax.Pos // where it was moved
+    pm   map[string]int        // "sym|path" of a field moved out → sMoved or sMaybe
+    pat  map[string]syntax.Pos // where
     dead bool               // unreachable (after return, break, continue)
 }
 
@@ -56,6 +59,31 @@ func merge(a own OState, b own OState) OState {
             n.at.set(k, p)
         }
     }
+    // partial moves: a field moved on one side only is maybe moved
+    let mut pk = a.pm.keys()
+    let pb = b.pm.keys()
+    for let mut i = 0; i < len(pb); i = i + 1 {
+        if !a.pm.has(pb[i]) {
+            append(mut pk, clone(pb[i]))
+        }
+    }
+    for let mut i = 0; i < len(pk); i = i + 1 {
+        let k = clone(pk[i])
+        let va, ina = a.pm.get(k)
+        let vb, inb = b.pm.get(k)
+        if ina && inb && va == vb {
+            n.pm.set(clone(k), va)
+        } else {
+            n.pm.set(clone(k), sMaybe)
+        }
+        if ina {
+            let p, _ = a.pat.get(k)
+            n.pat.set(clone(k), p)
+        } else {
+            let p, _ = b.pat.get(k)
+            n.pat.set(clone(k), p)
+        }
+    }
     return n
 }
 
@@ -79,6 +107,17 @@ func sameState(a OState, b OState) bool {
             return false
         }
     }
+    if len(a.pm) != len(b.pm) {
+        return false
+    }
+    let pk = a.pm.keys()
+    for let mut i = 0; i < len(pk); i = i + 1 {
+        let va, _ = a.pm.get(pk[i])
+        let vb, inb = b.pm.get(pk[i])
+        if !inb || va != vb {
+            return false
+        }
+    }
     return true
 }
 
@@ -96,12 +135,14 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
 
 func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
     let mut st = st0
+    let mark = len(c.ownLocks)
     for let mut i = 0; i < len(b.Stmts); i = i + 1 {
         if st.dead {
             break
         }
         st = c.ostmt(p, b.Stmts[i], own st)
     }
+    truncate(mut c.ownLocks, mark)
     return st
 }
 
@@ -113,14 +154,16 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         return c.olet(p, l, own st)
     } else if s is syntax.SAssign(a) {
         c.omove(a.Value, mut st)
+        c.ochange(a.Target, a.Pos, mut st)
         if a.Target is syntax.EIdent(id) {
             let sym = c.useOf(id.Id)
             if c.tracked(sym) {
                 st.st.set(sym, sOwned)
                 let _, _ = st.at.del(sym)
+                c.orestore(sym, "", mut st)
             }
         } else {
-            c.oread(a.Target, mut st)
+            c.oassignField(a.Target, mut st)
         }
         return st
     } else if s is syntax.SIf(x) {
@@ -188,8 +231,10 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
 
 func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState {
     let mut st = st0
+    let mark = len(c.ownLocks)
     c.oread(s.Cond, mut st)
     let thenSt = c.oblock(p, s.Then, clone(st))
+    truncate(mut c.ownLocks, mark)
     if s.Else is syntax.SIf(e) {
         let elseSt = c.oif(p, e, clone(st))
         return merge(own thenSt, own elseSt)
@@ -203,12 +248,17 @@ func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState
 
 func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OState {
     let mut st = st0
+    let borrow = c.info.LetBorrows.has(s.Id)
     if !isNone(s.Value) {
-        if len(s.Names) > 1 {
+        if len(s.Names) > 1 || borrow {
             c.oread(s.Value, mut st)
         } else {
             c.omove(s.Value, mut st)
         }
+    }
+    if borrow {
+        c.olock(c.defOf(s.Names[0].Id), s.Value, "", mut st)
+        return st
     }
     for let mut i = 0; i < len(s.Names); i = i + 1 {
         if s.Names[i].Check {
@@ -352,9 +402,14 @@ func (c Checker) defOf(id int) int {
 // ---------- expressions ----------
 
 func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
+    if sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Borrow {
+        c.oborrowUse(sym, pos, mut st)
+        return
+    }
     if !c.tracked(sym) {
         return
     }
+    c.opartUse(sym, "", pos, mut st)
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)
     if s == sMoved {
@@ -369,10 +424,16 @@ func (c mut Checker) oread(e syntax.Expr, st mut OState) {
     if e is syntax.EIdent(id) {
         c.ouse(c.useOf(id.Id), id.Pos, mut st)
     } else if e is syntax.ESelector(s) {
+        if c.oplaceRead(e, mut st) {
+            return
+        }
         if !c.info.Sels.has(s.Id) {
             c.oread(s.X, mut st)
         }
     } else if e is syntax.EIndex(x) {
+        if c.oplaceRead(e, mut st) {
+            return
+        }
         c.oread(x.X, mut st)
         c.oread(x.Index, mut st)
     } else if e is syntax.EBinary(b) {
@@ -392,6 +453,18 @@ func (c mut Checker) oread(e syntax.Expr, st mut OState) {
         }
     } else if e is syntax.EIs(x) {
         c.oread(x.X, mut st)
+        let mut sub = ""
+        if c.info.IsVariants.has(x.Id) {
+            let v, _ = c.info.IsVariants.get(x.Id)
+            sub = format(".{}", c.ts.named[v.Named].VariantNames[v.Index])
+        }
+        for let mut i = 0; i < len(x.Bindings); i = i + 1 {
+            let mut bsub = clone(sub)
+            if sub != "" {
+                append(mut bsub, format(".{}", i))
+            }
+            c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
+        }
     } else if e is syntax.EGo(g) {
         c.ocall(g.Call, mut st)
     } else {
@@ -417,6 +490,14 @@ func (c mut Checker) omove(e syntax.Expr, st mut OState) {
     } else if !pl.direct && pl.derefed {
         c.oread(e, mut st)
         c.errorf(pos, format("cannot move {} out of a pointer; use take(mut {}) or clone({})", name, name, name))
+    } else if !pl.direct && c.canMoveField(e, pl) {
+        // a field of an owned local: moved out, the rest stays usable
+        c.oread(e, mut st)
+        c.ochange(e, pos, mut st)
+        let key = format("{}|{}", pl.root, pl.path)
+        st.pm.set(clone(key), sMoved)
+        st.pat.set(own key, pos)
+        c.info.PartialMoves.set(id, true)
     } else if !pl.direct {
         c.oread(e, mut st)
         c.errorf(pos, format("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
@@ -424,6 +505,7 @@ func (c mut Checker) omove(e syntax.Expr, st mut OState) {
         c.errorf(pos, format("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
     } else {
         c.ouse(pl.root, pos, mut st)
+        c.ochange(e, pos, mut st)
         if c.tracked(pl.root) {
             st.st.set(pl.root, sMoved)
             st.at.set(pl.root, pos)
@@ -489,6 +571,9 @@ func (c mut Checker) oarg(x syntax.Expr, mode int, borrows mut []BRec, st mut OS
         return // a copy-type value passed in read mode is a copy, not a borrow
     }
     let isMut = mode == syntax.ModeMut
+    if isMut {
+        c.ochange(x, exprPos(x), mut st)
+    }
     let desc = exprString(x)
     for let mut i = 0; i < len(borrows); i = i + 1 {
         if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) && (isMut || borrows[i].mut_) {
@@ -501,4 +586,204 @@ func (c mut Checker) oarg(x syntax.Expr, mode int, borrows mut []BRec, st mut OS
         }
     }
     append(mut borrows, BRec{ root: pl.root, path: clone(pl.path), mut_: isMut, desc: desc })
+}
+
+// ---------- local borrows ----------
+
+// OLock is a borrow in scope: binding sym points into root at path (both
+// resolved through other borrows). Changing an overlapping place (assigning
+// it, moving it, passing it mut) invalidates the borrow: the change may
+// drop or reallocate what it points to. Using it afterwards is an error.
+// The invalid state lives in OState like a move, so it follows branches.
+struct OLock {
+    sym  int
+    root int
+    path string
+    desc string
+}
+
+func (c Checker) lockOf(sym int) int {
+    for let mut i = len(c.ownLocks) - 1; i >= 0; i = i - 1 {
+        if c.ownLocks[i].sym == sym {
+            return i
+        }
+    }
+    return -1
+}
+
+// resolve maps a place to the storage it names: through borrows to their
+// roots. chain receives the borrows it went through.
+func (c Checker) resolve(root0 int, path0 string, chain mut []int) (int, string) {
+    let mut root = root0
+    let mut path = clone(path0)
+    for {
+        let k = c.lockOf(root)
+        if k < 0 {
+            return root, path
+        }
+        append(mut chain, root)
+        path = concat(c.ownLocks[k].path, path)
+        root = c.ownLocks[k].root
+    }
+}
+
+// olock starts a borrow: binding sym of the place e, plus sub (a payload).
+func (c mut Checker) olock(sym int, e syntax.Expr, sub string, st mut OState) {
+    let pl = c.placeOf(e)
+    if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    let mut chain []int
+    let root, path = c.resolve(pl.root, concat(pl.path, sub), mut chain)
+    append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: exprString(e) })
+    st.st.set(sym, sOwned)
+    let _, _ = st.at.del(sym)
+}
+
+// ochange records that the place e changes at pos: every other borrow of
+// an overlapping place becomes invalid.
+func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    let mut chain []int
+    let root, path = c.resolve(pl.root, pl.path, mut chain)
+    for let mut i = 0; i < len(c.ownLocks); i = i + 1 {
+        let l = c.ownLocks[i].sym
+        let mut through = false
+        for let mut j = 0; j < len(chain); j = j + 1 {
+            if chain[j] == l {
+                through = true
+            }
+        }
+        if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
+            st.st.set(l, sMoved)
+            st.at.set(l, pos)
+        }
+    }
+}
+
+// oborrowUse checks a use of a borrow binding.
+func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
+    let k = c.lockOf(sym)
+    if k < 0 || !st.st.has(sym) {
+        return
+    }
+    let s, _ = st.st.get(sym)
+    let at, _ = st.at.get(sym)
+    let name = clone(c.syms[sym].Name)
+    let base = clone(c.ownLocks[k].desc)
+    if s == sMoved {
+        c.errorf(pos, format("{} borrows {}, which was changed at {}:{} (the change may have dropped what {} points to)", name, base, at.Line, at.Col, name))
+    } else if s == sMaybe {
+        c.errorf(pos, format("{} borrows {}, which may have been changed at {}:{} on another path", name, base, at.Line, at.Col))
+    }
+}
+// ---------- partial moves ----------
+
+// canMoveField: e is a field (of fields) of an owned local, with no element,
+// pointer or drop method on the way.
+func (c mut Checker) canMoveField(e syntax.Expr, pl PlaceInfo) bool {
+    if pl.root < 0 || !c.tracked(pl.root) || c.syms[pl.root].Borrow || pl.derefed || strings.Contains(pl.path, "[") {
+        return false
+    }
+    return c.noDropOnPath(e)
+}
+
+func (c Checker) noDropOnPath(e syntax.Expr) bool {
+    if e is syntax.ESelector(s) {
+        return !c.userDrop(c.typeOf(s.X)) && c.noDropOnPath(s.X)
+    }
+    return true
+}
+
+func (c Checker) userDrop(t int) bool {
+    let n = c.ts.namedOf(t)
+    return n >= 0 && c.ts.named[n].Methods.has("drop")
+}
+
+// opartUse reports a use of sym at path (whole value: "") overlapping a
+// field moved out of it.
+func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OState) {
+    if len(st.pm) == 0 {
+        return
+    }
+    let prefix = format("{}|", sym)
+    let keys = st.pm.keys()
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        if !strings.HasPrefix(keys[i], prefix) {
+            continue
+        }
+        let moved = substr(keys[i], len(prefix), len(keys[i]))
+        if !pathsOverlap(moved, path) {
+            continue
+        }
+        let s, _ = st.pm.get(keys[i])
+        let at, _ = st.pat.get(keys[i])
+        let field = concat(c.syms[sym].Name, moved)
+        if s == sMoved {
+            c.errorf(pos, format("use of moved value {} (moved at {}:{})", field, at.Line, at.Col))
+        } else {
+            c.errorf(pos, format("{} may have been moved (at {}:{}) on another path; it is only usable where it is known to be owned", field, at.Line, at.Col))
+        }
+        return
+    }
+}
+
+// orestore marks sym's fields at or below path as owned again (assigned).
+func (c mut Checker) orestore(sym int, path string, st mut OState) {
+    let prefix = format("{}|{}", sym, path)
+    let keys = st.pm.keys()
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        if strings.HasPrefix(keys[i], prefix) {
+            let _, _ = st.pm.del(keys[i])
+            let _, _ = st.pat.del(keys[i])
+        }
+    }
+}
+
+// oplaceRead checks a read of a field or element chain against the moves
+// of its root, by path; false if e is not such a place.
+func (c mut Checker) oplaceRead(e syntax.Expr, st mut OState) bool {
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || pl.constant || !c.tracked(pl.root) {
+        return false
+    }
+    let pos = exprPos(e)
+    let s, _ = st.st.get(pl.root)
+    if s != sOwned {
+        c.ouse(pl.root, pos, mut st) // the whole value moved: reported as before
+    } else {
+        c.opartUse(pl.root, pl.path, pos, mut st)
+    }
+    c.oindexes(e, mut st)
+    return true
+}
+
+// oindexes reads the index expressions of a place chain.
+func (c mut Checker) oindexes(e syntax.Expr, st mut OState) {
+    if e is syntax.ESelector(s) {
+        c.oindexes(s.X, mut st)
+    } else if e is syntax.EIndex(x) {
+        c.oindexes(x.X, mut st)
+        c.oread(x.Index, mut st)
+    } else {
+    }
+}
+
+// oassignField handles an assignment to a field or element: the root must
+// still be there; a field moved out is owned again.
+func (c mut Checker) oassignField(target syntax.Expr, st mut OState) {
+    let pl = c.placeOf(target)
+    if !pl.isPlace || pl.root < 0 || !c.tracked(pl.root) {
+        c.oread(target, mut st)
+        return
+    }
+    let s, _ = st.st.get(pl.root)
+    if s != sOwned {
+        c.ouse(pl.root, exprPos(target), mut st)
+    }
+    c.oindexes(target, mut st)
+    c.orestore(pl.root, pl.path, mut st)
 }

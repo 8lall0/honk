@@ -623,6 +623,16 @@ func zeroScalar(lt string) string {
 }
 
 func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
+    if g.c.info.LetBorrows.has(s.Id) {
+        // a borrow: the name points into the place, which keeps owning it
+        let addr, t, ok = g.place(p, s.Value)
+        if !ok {
+            g.errorf(s.Pos, "this borrow")
+            return
+        }
+        g.locals.set(g.c.defOf(s.Names[0].Id), cvar{ addr: addr, t: t })
+        return
+    }
     if len(s.Names) == 1 && !s.Names[0].Check {
         let mut v = ""
         let mut t = 0

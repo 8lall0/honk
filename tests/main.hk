@@ -47,6 +47,7 @@ func main() error {
     fs.String("run", "", "run only the tests whose name contains this")
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
+    fs.Bool("stage0", false, "also check that the frozen Go stage0 (bootstrap/, needs go) still builds the compiler")
     let mut args []string
     let all = os.Args()
     for let mut i = 1; i < len(all); i = i + 1 {
@@ -99,6 +100,13 @@ func main() error {
         let msg = bootstrap(honk)
         if msg != "" {
             fmt.Println(format("FAIL bootstrap\n{}", msg))
+            failed = failed + 1
+        }
+    }
+    if fs.GetBool("stage0") {
+        let msg = stage0()
+        if msg != "" {
+            fmt.Println(format("FAIL stage0\n{}", msg))
             failed = failed + 1
         }
     }
@@ -444,6 +452,34 @@ func bootstrap(honk string) string {
     }
     if !same {
         return "  stage2 emits different IR for the compiler"
+    }
+    return ""
+}
+
+// stage0 builds bootstrap/ with go and checks that it builds the compiler:
+// the compiler's sources must stay within what the frozen Go accepts.
+func stage0() string {
+    let tmp = tempDir()
+    let stamp = time.Now().UnixNano()
+    let mut exe = format("{}/honk-stage0-{}", tmp, stamp)
+    let mut out = format("{}/honk-stage1-{}", tmp, stamp)
+    if os.GOOS() == "windows" {
+        append(mut exe, ".exe")
+        append(mut out, ".exe")
+    }
+    let mut gob = exec.Command("go", "build", "-o", exe, ".")
+    gob.Dir = "bootstrap"
+    let gout, gerr = gob.CombinedOutput()
+    if gerr != nil {
+        let s, _ = string(gout)
+        return format("  go build: {}\n{}", fmt.Sprint(gerr), s)
+    }
+    let args = []string{"build", "-o", clone(out), "."}
+    let _, eout, code = honkRun(exe, args, "")
+    let _ = os.Remove(exe)
+    let _ = os.Remove(out)
+    if code != 0 {
+        return format("  stage0 cannot build the compiler (exit {}):\n{}", code, eout)
     }
     return ""
 }
