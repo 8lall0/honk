@@ -1,0 +1,256 @@
+// Places (what can be assigned, mutated or moved) and how expressions are
+// written in messages.
+module check
+
+import "strconv"
+import "strings"
+import "syntax"
+
+struct PlaceInfo {
+    isPlace    bool
+    root       int // the root symbol, or -1
+    mutable    bool
+    constant   bool
+    path       string
+    direct     bool
+    derefed    bool
+    stringByte bool
+}
+
+func noPlace() PlaceInfo {
+    return PlaceInfo{ root: -1 }
+}
+
+// placeOf describes e as a storage location, using checked info.
+func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
+    if e is syntax.EIdent(id) {
+        if !c.info.Uses.has(id.Id) {
+            return noPlace()
+        }
+        let sym, _ = c.info.Uses.get(id.Id)
+        if c.syms[sym].Kind == SymVar {
+            return PlaceInfo{ isPlace: true, root: sym, mutable: c.syms[sym].Mut, direct: true }
+        }
+        if c.syms[sym].Kind == SymConst {
+            return PlaceInfo{ isPlace: true, root: sym, constant: true, direct: true }
+        }
+        return noPlace()
+    } else if e is syntax.ESelector(s) {
+        if c.info.Sels.has(s.Id) {
+            let sym, _ = c.info.Sels.get(s.Id)
+            if c.syms[sym].Kind == SymConst {
+                return PlaceInfo{ isPlace: true, root: sym, constant: true, direct: true }
+            }
+            return noPlace()
+        }
+        let mut base = c.placeOf(s.X)
+        if !base.isPlace {
+            return noPlace()
+        }
+        if c.ts.kind(c.typeOf(s.X)) == KPointer {
+            base.derefed = true
+            append(mut base.path, ".*")
+        }
+        append(mut base.path, ".")
+        append(mut base.path, s.Name)
+        base.direct = false
+        return base
+    } else if e is syntax.EIndex(x) {
+        let mut base = c.placeOf(x.X)
+        if !base.isPlace {
+            return noPlace()
+        }
+        let xt = c.typeOf(x.X)
+        if c.ts.derefAll(xt) == TString {
+            return PlaceInfo{ isPlace: true, root: base.root, stringByte: true, path: concat(base.path, "[*]") }
+        }
+        if c.ts.kind(xt) == KPointer {
+            base.derefed = true
+            append(mut base.path, ".*")
+        }
+        if x.Index is syntax.EInt(lit) {
+            append(mut base.path, format("[{}]", lit.Text))
+        } else {
+            append(mut base.path, "[*]")
+        }
+        base.direct = false
+        return base
+    } else {
+    }
+    return noPlace()
+}
+
+// pathsOverlap: one path is a prefix of the other, with [*] matching any index.
+func pathsOverlap(a string, b string) bool {
+    let sa = splitPath(a)
+    let sb = splitPath(b)
+    let mut n = len(sa)
+    if len(sb) < n {
+        n = len(sb)
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        if sa[i] == sb[i] {
+            continue
+        }
+        if strings.HasPrefix(sa[i], "[") && strings.HasPrefix(sb[i], "[") && (sa[i] == "[*]" || sb[i] == "[*]") {
+            continue
+        }
+        return false
+    }
+    return true
+}
+
+func splitPath(p string) []string {
+    let mut segs []string
+    let mut i = 0
+    for i < len(p) {
+        let mut j = i + 1
+        for j < len(p) && p[j] != '.' && p[j] != '[' {
+            j = j + 1
+        }
+        append(mut segs, substr(p, i, j))
+        i = j
+    }
+    return segs
+}
+
+// ---------- expressions in messages ----------
+
+func exprString(e syntax.Expr) string {
+    if e is syntax.EIdent(id) {
+        return clone(id.Name)
+    } else if e is syntax.ESelector(s) {
+        return format("{}.{}", exprString(s.X), s.Name)
+    } else if e is syntax.EIndex(x) {
+        return format("{}[{}]", exprString(x.X), exprString(x.Index))
+    } else if e is syntax.EInt(l) {
+        return clone(l.Text)
+    } else if e is syntax.EString(s) {
+        return strconv.Quote(s.Val)
+    } else if e is syntax.ECall(call) {
+        return concat(exprString(call.Fun), "(...)")
+    } else if e is syntax.EBool(b) {
+        return strconv.FormatBool(b.Val)
+    } else if e is syntax.ENil(n) {
+        return "nil"
+    } else if e is syntax.EUnary(u) {
+        return concat(u.Op, exprString(u.X))
+    } else if e is syntax.EBinary(b) {
+        return format("{} {} {}", exprString(b.L), b.Op, exprString(b.R))
+    } else if e is syntax.EStructLit(s) {
+        return concat(s.Type, "{...}")
+    } else if e is syntax.EGo(g) {
+        return format("go {}(...)", exprString(g.Call.Fun))
+    } else {
+    }
+    return "expression"
+}
+
+func typeString(t syntax.TypeExpr) string {
+    if t is syntax.TNamed(n) {
+        if n.Mod != "" {
+            return format("{}.{}", n.Mod, n.Name)
+        }
+        return clone(n.Name)
+    } else if t is syntax.TPtr(x) {
+        return concat("*", typeString(x.Elem))
+    } else if t is syntax.TSlice(x) {
+        return concat("[]", typeString(x.Elem))
+    } else if t is syntax.TMap(x) {
+        return format("map[{}]{}", typeString(x.Key), typeString(x.Val))
+    } else if t is syntax.TChan(x) {
+        return concat("chan ", typeString(x.Elem))
+    } else if t is syntax.TFunc(x) {
+        return "func(...)"
+    } else {
+    }
+    return "?"
+}
+
+func isNone(e syntax.Expr) bool {
+    if e is syntax.ENone {
+        return true
+    }
+    return false
+}
+
+// exprId is an expression's node id (-1 for none).
+func exprId(e syntax.Expr) int {
+    if e is syntax.EIdent(x) {
+        return x.Id
+    } else if e is syntax.EInt(x) {
+        return x.Id
+    } else if e is syntax.EFloat(x) {
+        return x.Id
+    } else if e is syntax.EString(x) {
+        return x.Id
+    } else if e is syntax.ERune(x) {
+        return x.Id
+    } else if e is syntax.EBool(x) {
+        return x.Id
+    } else if e is syntax.ENil(x) {
+        return x.Id
+    } else if e is syntax.EBinary(x) {
+        return x.Id
+    } else if e is syntax.EUnary(x) {
+        return x.Id
+    } else if e is syntax.ECall(x) {
+        return x.Id
+    } else if e is syntax.ESelector(x) {
+        return x.Id
+    } else if e is syntax.EIndex(x) {
+        return x.Id
+    } else if e is syntax.EStructLit(x) {
+        return x.Id
+    } else if e is syntax.EArrayLit(x) {
+        return x.Id
+    } else if e is syntax.ETypeArg(x) {
+        return x.Id
+    } else if e is syntax.EIs(x) {
+        return x.Id
+    } else if e is syntax.EGo(x) {
+        return x.Id
+    } else {
+        return -1
+    }
+}
+
+func exprPos(e syntax.Expr) syntax.Pos {
+    if e is syntax.EIdent(x) {
+        return x.Pos
+    } else if e is syntax.EInt(x) {
+        return x.Pos
+    } else if e is syntax.EFloat(x) {
+        return x.Pos
+    } else if e is syntax.EString(x) {
+        return x.Pos
+    } else if e is syntax.ERune(x) {
+        return x.Pos
+    } else if e is syntax.EBool(x) {
+        return x.Pos
+    } else if e is syntax.ENil(x) {
+        return x.Pos
+    } else if e is syntax.EBinary(x) {
+        return x.Pos
+    } else if e is syntax.EUnary(x) {
+        return x.Pos
+    } else if e is syntax.ECall(x) {
+        return x.Pos
+    } else if e is syntax.ESelector(x) {
+        return x.Pos
+    } else if e is syntax.EIndex(x) {
+        return x.Pos
+    } else if e is syntax.EStructLit(x) {
+        return x.Pos
+    } else if e is syntax.EArrayLit(x) {
+        return x.Pos
+    } else if e is syntax.ETypeArg(x) {
+        return x.Pos
+    } else if e is syntax.EIs(x) {
+        return x.Pos
+    } else if e is syntax.EGo(x) {
+        return x.Pos
+    } else {
+        return syntax.Pos{}
+    }
+}

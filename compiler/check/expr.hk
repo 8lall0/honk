@@ -1,0 +1,668 @@
+// Expressions: values, constants, selectors, literals, is, operators.
+module check
+
+import "big"
+import "load"
+import "strconv"
+import "strings"
+import "syntax"
+
+// valueOf checks e as a single value. With want >= 0 it must be assignable
+// to want (untyped values take that type); otherwise untyped values take
+// their default type.
+func (c mut Checker) valueOf(p load.Program, e syntax.Expr, want int, ctx string) int {
+    let t = c.expr(p, e)
+    return c.valueOfType(e, t, want, ctx)
+}
+
+// valueOfType is valueOf for an expression already checked as type t.
+func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int {
+    if t == TInvalid || want == TInvalid {
+        if want >= 0 {
+            return want
+        }
+        return t
+    }
+    if want >= 0 {
+        if !c.ts.assignable(t, want) {
+            if c.ts.isIface(want) && t != TUntypedNil {
+                c.errorf(exprPos(e), format("cannot use {} as {} in {}: {}", exprString(e), c.ts.str(want), ctx, c.ts.implements(defaultType(t), want)))
+            } else {
+                c.errorf(exprPos(e), format("cannot use {} ({}) as {} in {}", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+            }
+            return want
+        }
+        if c.ts.isUntyped(t) {
+            if c.ts.isIface(want) {
+                c.convert(e, defaultType(t)) // the interface holds an int, a rune, ...
+            } else {
+                c.convert(e, want)
+            }
+        }
+        return want
+    }
+    if t == TUntypedNil {
+        c.errorf(exprPos(e), "nil needs a context: it is only an error value")
+        return TInvalid
+    }
+    if c.ts.isUntyped(t) {
+        let d = defaultType(t)
+        c.convert(e, d)
+        return d
+    }
+    return t
+}
+
+func (c Checker) typeOf(e syntax.Expr) int {
+    let id = exprId(e)
+    if c.info.Types.has(id) {
+        let t, _ = c.info.Types.get(id)
+        return t
+    }
+    return TInvalid
+}
+
+// convert gives an untyped expression its final type. Constant expressions
+// are folded and range-checked as a whole (so i8(-128) is fine).
+func (c mut Checker) convert(e syntax.Expr, to int) {
+    if !c.ts.isUntyped(c.typeOf(e)) {
+        return
+    }
+    let v, ok = c.constValue(e)
+    if ok {
+        c.info.ConstVals.set(exprId(e), clone(v))
+        if c.ts.isTypedInt(to) {
+            if !fits(v, c.ts.list[to].Int) {
+                c.errorf(exprPos(e), format("constant {} overflows {}", v.String(), c.ts.str(to)))
+            }
+        }
+        if to == TRune && (v.Sign() < 0 || v.Cmp(big.NewInt(1114111)) > 0) {
+            c.errorf(exprPos(e), format("constant {} is not a valid rune", v.String()))
+        }
+    }
+    c.setTypes(e, to)
+}
+
+// fits reports whether v is in the range of integer kind k.
+func fits(v big.Int, k int) bool {
+    let bits = intBits(k)
+    if intSigned(k) {
+        let max = big.NewInt(1).Lsh(bits - 1)
+        return v.Cmp(max.Neg()) >= 0 && v.Cmp(max.Sub(big.NewInt(1))) <= 0
+    }
+    let max = big.NewInt(1).Lsh(bits)
+    return v.Sign() >= 0 && v.Cmp(max.Sub(big.NewInt(1))) <= 0
+}
+
+func (c mut Checker) setTypes(e syntax.Expr, to int) {
+    if !c.ts.isUntyped(c.typeOf(e)) {
+        return
+    }
+    c.info.Types.set(exprId(e), to)
+    if e is syntax.EUnary(u) {
+        c.setTypes(u.X, to)
+    } else if e is syntax.EBinary(b) {
+        let op = clone(b.Op)
+        if op == "<<" || op == ">>" {
+            c.setTypes(b.L, to)
+        } else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" {
+            c.setTypes(b.L, to)
+            c.setTypes(b.R, to)
+        }
+    } else {
+    }
+}
+
+// constValue folds an untyped integer or rune constant expression.
+func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
+    if e is syntax.EInt(l) {
+        return big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+    } else if e is syntax.ERune(r) {
+        return big.NewInt(int(r.Val)), true
+    } else if e is syntax.EUnary(u) {
+        let x, ok = c.constValue(u.X)
+        if !ok {
+            return big.Int{}, false
+        }
+        if u.Op == "-" {
+            return x.Neg(), true
+        }
+        if u.Op == "^" {
+            return x.Not(), true
+        }
+    } else if e is syntax.EBinary(b) {
+        let l, ok1 = c.constValue(b.L)
+        let r, ok2 = c.constValue(b.R)
+        if !ok1 || !ok2 {
+            return big.Int{}, false
+        }
+        let op = clone(b.Op)
+        if op == "+" {
+            return l.Add(r), true
+        } else if op == "-" {
+            return l.Sub(r), true
+        } else if op == "*" {
+            return l.Mul(r), true
+        } else if op == "/" || op == "%" {
+            if r.Sign() == 0 {
+                c.errorf(b.Pos, "division by zero in constant expression")
+                return big.Int{}, false
+            }
+            if op == "/" {
+                return l.Quo(r), true
+            }
+            return l.Rem(r), true
+        } else if op == "&" {
+            return l.And(r), true
+        } else if op == "|" {
+            return l.Or(r), true
+        } else if op == "^" {
+            return l.Xor(r), true
+        } else if op == "<<" || op == ">>" {
+            if r.Sign() < 0 || r.Cmp(big.NewInt(1024)) > 0 {
+                c.errorf(b.Pos, format("invalid shift count {} in constant expression", r.String()))
+                return big.Int{}, false
+            }
+            if op == "<<" {
+                return l.Lsh(r.Int64()), true
+            }
+            return l.Rsh(r.Int64()), true
+        }
+    } else {
+    }
+    return big.Int{}, false
+}
+
+// expr checks an expression and records its type; a call with zero or
+// several results is not a value.
+func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
+    let mut t = c.expr0(p, e)
+    if c.ts.kind(t) == KTuple {
+        let n = len(c.ts.list[t].Results)
+        if n == 0 {
+            c.errorf(exprPos(e), format("{} has no value", exprString(e)))
+        } else if n == 1 {
+            t = c.ts.list[t].Results[0]
+        } else {
+            c.errorf(exprPos(e), format("{} returns {} values; use let a, b = ...", exprString(e), n))
+        }
+        if n != 1 {
+            t = TInvalid
+        }
+    }
+    c.info.Types.set(exprId(e), t)
+    return t
+}
+
+func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
+    if e is syntax.EInt(l) {
+        let _, ok = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+        if !ok {
+            c.errorf(l.Pos, format("malformed integer literal {}", l.Text))
+        }
+        return TUntypedInt
+    } else if e is syntax.EFloat(l) {
+        let _, err = strconv.ParseFloat(strings.ReplaceAll(l.Text, "_", ""))
+        if err != nil {
+            c.errorf(l.Pos, format("malformed float literal {}", l.Text))
+        }
+        return TFloat
+    } else if e is syntax.EString(s) {
+        return TString
+    } else if e is syntax.ERune(r) {
+        return TUntypedRune
+    } else if e is syntax.EBool(b) {
+        return TBool
+    } else if e is syntax.ENil(n) {
+        return TUntypedNil
+    } else if e is syntax.EIdent(id) {
+        let sym = c.lookup(id.Name, true)
+        if sym < 0 {
+            if isBuiltinFunc(id.Name) {
+                c.errorf(id.Pos, format("built-in {} must be called; it is not a function value", id.Name))
+            } else if basicByName(id.Name) >= 0 {
+                c.errorf(id.Pos, format("{} is a type, not a value", id.Name))
+            } else {
+                c.errorf(id.Pos, format("undefined: {}", id.Name))
+            }
+            return TInvalid
+        }
+        c.info.Uses.set(id.Id, sym)
+        return c.symValue(p, sym, id.Pos)
+    } else if e is syntax.ESelector(s) {
+        return c.selector(p, s)
+    } else if e is syntax.EIndex(x) {
+        let xt = c.ts.derefAll(c.expr(p, x.X))
+        c.valueOf(p, x.Index, -1, "index")
+        let it = c.typeOf(x.Index)
+        if it != TInvalid && !c.ts.isIntType(it) {
+            c.errorf(exprPos(x.Index), format("index must be an integer, not {}", c.ts.str(it)))
+        }
+        let k = c.ts.kind(xt)
+        if k == KSlice {
+            return c.ts.elem(xt)
+        }
+        if k == KMap {
+            c.errorf(x.Pos, "maps have no [] syntax: use m.get(k), m.set(k, v), m.has(k), m.del(k)")
+            return TInvalid
+        }
+        if xt == TString {
+            return TU8
+        }
+        if xt != TInvalid {
+            c.errorf(x.Pos, format("cannot index {}", c.ts.str(xt)))
+        }
+        return TInvalid
+    } else if e is syntax.ECall(call) {
+        return c.call(p, call)
+    } else if e is syntax.EBinary(b) {
+        return c.binary(p, b)
+    } else if e is syntax.EUnary(u) {
+        return c.unary(p, u)
+    } else if e is syntax.EStructLit(s) {
+        return c.structLit(p, s)
+    } else if e is syntax.EArrayLit(a) {
+        let et = c.resolveType(p, a.Elem, c.mod, c.file)
+        c.info.ArrayElems.set(a.Id, et)
+        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+            c.valueOf(p, a.Elems[i], et, "array literal")
+        }
+        return c.ts.slice(et)
+    } else if e is syntax.EIs(x) {
+        return c.isExpr(p, x)
+    } else if e is syntax.ETypeArg(t) {
+        c.errorf(t.Pos, "a type is not a value here")
+        return TInvalid
+    } else if e is syntax.EGo(g) {
+        let t = c.goExpr(p, g.Id, g.Pos, g.Call)
+        if t == TVoid {
+            c.errorf(g.Pos, format("go {} has no value: the function returns nothing", exprString(g.Call.Fun)))
+            return TInvalid
+        }
+        return t
+    } else {
+    }
+    c.errorf(exprPos(e), "unexpected expression")
+    return TInvalid
+}
+
+func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos) int {
+    let k = c.syms[sym].Kind
+    if k == SymVar {
+        return c.syms[sym].Type
+    } else if k == SymConst {
+        let loc, _ = c.constLoc.get(c.syms[sym].Const)
+        return c.constType(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx])
+    } else if k == SymFunc {
+        let t, _ = c.info.Sigs.get(c.syms[sym].Func)
+        return t
+    } else if k == SymVariant {
+        let n = len(c.ts.named[c.syms[sym].VNamed].VFields[c.syms[sym].VIndex])
+        if n > 0 {
+            c.errorf(pos, format("{} needs {} value(s): {}(...)", c.syms[sym].Name, n, c.syms[sym].Name))
+        }
+        return c.syms[sym].Type
+    } else if k == SymType {
+        c.errorf(pos, format("{} is a type, not a value", c.syms[sym].Name))
+    } else if k == SymModule {
+        c.errorf(pos, format("module {} is not a value", c.syms[sym].Name))
+    }
+    return TInvalid
+}
+
+func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
+    if e.X is syntax.EIdent(id) {
+        let sym = c.lookup(id.Name, true)
+        if sym >= 0 {
+            let k = c.syms[sym].Kind
+            if k == SymModule {
+                c.info.Uses.set(id.Id, sym)
+                let m = c.member(c.syms[sym].Import, id.Name, e.Name, e.Pos)
+                if m < 0 {
+                    return TInvalid
+                }
+                c.info.Sels.set(e.Id, m)
+                return c.symValue(p, m, e.Pos)
+            }
+            if k == SymType {
+                c.info.Uses.set(id.Id, sym)
+                let n = c.syms[sym].Named
+                let tname = c.ts.str(c.syms[sym].Type)
+                if !c.ts.named[n].Methods.has(e.Name) {
+                    c.errorf(e.Pos, format("{} has no method {}", tname, e.Name))
+                    return TInvalid
+                }
+                let fd, _ = c.ts.named[n].Methods.get(e.Name)
+                if c.ts.named[n].Mod != c.mod && !exported(e.Name) {
+                    c.errorf(e.Pos, format("{}.{} is not exported", tname, e.Name))
+                }
+                if e.Name == "drop" {
+                    c.errorf(e.Pos, "drop is called automatically and can never be called by hand")
+                }
+                let mut fs = emptySym(SymFunc, clone(e.Name), syntax.Pos{}, -1)
+                fs.Func = fd
+                let fsym = c.newSym(own fs)
+                c.info.Sels.set(e.Id, fsym)
+                let sig, _ = c.info.Sigs.get(fd)
+                return sig
+            }
+        }
+    }
+    let xt = c.expr(p, e.X)
+    if xt == TInvalid {
+        return TInvalid
+    }
+    let base = c.ts.derefAll(xt)
+    let n = c.ts.namedOf(base)
+    if n >= 0 {
+        if c.ts.named[n].Kind == NStruct {
+            let i = fieldIndex(c.ts.named[n].FieldNames, e.Name)
+            if i >= 0 {
+                if c.ts.named[n].Mod != c.mod && !exported(e.Name) {
+                    c.errorf(e.Pos, format("field {} of {} is not exported", e.Name, c.ts.str(base)))
+                }
+                return c.ts.named[n].Fields[i]
+            }
+        }
+        if c.ts.named[n].Methods.has(e.Name) {
+            c.errorf(e.Pos, format("{} is a method: call it, or use {}.{} as a function value", c.selString(e), c.ts.named[n].Name, e.Name))
+            return TInvalid
+        }
+        c.errorf(e.Pos, format("{} has no field {}", c.ts.str(base), e.Name))
+        return TInvalid
+    }
+    if c.ts.kind(base) == KMap {
+        c.errorf(e.Pos, format("map methods must be called: {}(...)", c.selString(e)))
+        return TInvalid
+    }
+    c.errorf(e.Pos, format("{} ({}) has no field {}", exprString(e.X), c.ts.str(xt), e.Name))
+    return TInvalid
+}
+
+func (c Checker) selString(e syntax.SelectorExpr) string {
+    return format("{}.{}", exprString(e.X), e.Name)
+}
+
+func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
+    let mut sym = -1
+    if e.Mod != "" {
+        let imp = c.lookup(e.Mod, false)
+        if imp < 0 || c.syms[imp].Kind != SymModule {
+            c.errorf(e.Pos, format("unknown module {}", e.Mod))
+            return TInvalid
+        }
+        sym = c.member(c.syms[imp].Import, e.Mod, e.Type, e.Pos)
+    } else {
+        sym = c.lookup(e.Type, true)
+    }
+    if sym < 0 || c.syms[sym].Kind != SymType || !c.ts.isStruct(c.syms[sym].Type) {
+        if sym >= 0 && c.syms[sym].Kind == SymVariant {
+            c.errorf(e.Pos, format("{} is an enum variant: construct it with {}(...)", e.Type, e.Type))
+        } else {
+            c.errorf(e.Pos, format("{} is not a struct type", e.Type))
+        }
+        for let mut i = 0; i < len(e.Fields); i = i + 1 {
+            c.expr(p, e.Fields[i].Value)
+        }
+        return TInvalid
+    }
+    let t = c.syms[sym].Type
+    let n = c.syms[sym].Named
+    c.info.StructLits.set(e.Id, t)
+    let mut set map[string]bool
+    for let mut i = 0; i < len(e.Fields); i = i + 1 {
+        let name = clone(e.Fields[i].Name)
+        let fi = fieldIndex(c.ts.named[n].FieldNames, name)
+        if fi < 0 {
+            c.errorf(e.Fields[i].Pos, format("{} has no field {}", c.ts.str(t), name))
+            c.expr(p, e.Fields[i].Value)
+            continue
+        }
+        if set.has(name) {
+            c.errorf(e.Fields[i].Pos, format("field {} set twice", name))
+        }
+        set.set(clone(name), true)
+        if c.ts.named[n].Mod != c.mod && !exported(name) {
+            c.errorf(e.Fields[i].Pos, format("field {} of {} is not exported; outside its module it starts at its zero value", name, c.ts.str(t)))
+        }
+        c.valueOf(p, e.Fields[i].Value, c.ts.named[n].Fields[fi], concat("field ", name))
+    }
+    return t
+}
+
+func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
+    let xt = c.ts.derefAll(c.expr(p, e.X))
+    if c.ts.isIface(xt) {
+        return c.isType(p, e, xt)
+    }
+    let mut vsym = -1
+    if e.Mod != "" {
+        let imp = c.lookup(e.Mod, false)
+        if imp >= 0 && c.syms[imp].Kind == SymModule {
+            vsym = c.member(c.syms[imp].Import, e.Mod, e.Variant, e.Pos)
+        } else {
+            c.errorf(e.Pos, format("unknown module {}", e.Mod))
+        }
+    } else {
+        vsym = c.lookup(e.Variant, true)
+    }
+    if vsym < 0 || c.syms[vsym].Kind != SymVariant {
+        if vsym >= 0 || e.Mod == "" {
+            c.errorf(e.Pos, format("{} is not an enum variant", e.Variant))
+        }
+        return TBool
+    }
+    let vn = c.syms[vsym].VNamed
+    let vi = c.syms[vsym].VIndex
+    let vt = c.syms[vsym].Type
+    if xt != TInvalid {
+        if !c.ts.isEnum(xt) {
+            c.errorf(e.Pos, format("is needs an enum value, but {} is {}", exprString(e.X), c.ts.str(xt)))
+            return TBool
+        } else if xt != vt {
+            c.errorf(e.Pos, format("{} is a variant of {}, but {} is {}", e.Variant, c.ts.str(vt), exprString(e.X), c.ts.str(xt)))
+            return TBool
+        }
+    }
+    c.info.IsVariants.set(e.Id, VRef{ Named: vn, Index: vi })
+    let nf = len(c.ts.named[vn].VFields[vi])
+    if e.HasParen && len(e.Bindings) != nf {
+        c.errorf(e.Pos, format("{} has {} field(s), but the pattern binds {}", e.Variant, nf, len(e.Bindings)))
+        return TBool
+    }
+    let pl = c.placeOf(e.X)
+    let mut_ = pl.isPlace && pl.mutable
+    for let mut i = 0; i < len(e.Bindings); i = i + 1 {
+        if e.Bindings[i].Name == "_" {
+            continue
+        }
+        let mut sym = emptySym(SymVar, clone(e.Bindings[i].Name), e.Bindings[i].Pos, -1)
+        sym.Type = c.ts.named[vn].VFields[vi][i]
+        sym.Mut = mut_
+        sym.Borrow = true
+        let id = c.declareVar(own sym)
+        c.info.Defs.set(e.Bindings[i].Id, id)
+    }
+    return TBool
+}
+
+// isType checks a type test on an interface value: w is os.File(f). The
+// binding, if any, borrows the concrete value (mut if w is mutable).
+func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
+    let target = c.resolveNamedType(p, syntax.NamedType{ Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Variant) }, c.mod, c.file)
+    if target == TInvalid {
+        return TBool
+    }
+    if !c.ts.isIface(target) {
+        let why = c.ts.implements(target, iface)
+        if why != "" {
+            c.errorf(e.Pos, format("{} can never be {}: {}", exprString(e.X), c.ts.str(target), why))
+            return TBool
+        }
+    }
+    c.info.IsTypes.set(e.Id, target)
+    if len(e.Bindings) > 1 {
+        c.errorf(e.Pos, format("a type test binds the whole value: {} is {}(v)", exprString(e.X), e.Variant))
+        return TBool
+    }
+    let pl = c.placeOf(e.X)
+    for let mut i = 0; i < len(e.Bindings); i = i + 1 {
+        if e.Bindings[i].Name == "_" {
+            continue
+        }
+        let mut sym = emptySym(SymVar, clone(e.Bindings[i].Name), e.Bindings[i].Pos, -1)
+        sym.Type = target
+        sym.Mut = pl.isPlace && pl.mutable
+        sym.Borrow = true
+        let id = c.declareVar(own sym)
+        c.info.Defs.set(e.Bindings[i].Id, id)
+    }
+    return TBool
+}
+
+// ---------- operators ----------
+
+func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
+    let op = clone(e.Op)
+    if op == "&&" || op == "||" {
+        c.valueOf(p, e.L, TBool, op)
+        c.valueOf(p, e.R, TBool, op)
+        return TBool
+    }
+    let lt = c.expr(p, e.L)
+    let rt = c.expr(p, e.R)
+    if lt == TInvalid || rt == TInvalid {
+        return TInvalid
+    }
+    if op == "<<" || op == ">>" {
+        if !c.ts.isIntType(lt) {
+            c.errorf(e.Pos, format("{} needs an integer on the left, not {}", op, c.ts.str(lt)))
+            return TInvalid
+        }
+        if !c.ts.isIntType(rt) {
+            c.errorf(e.Pos, format("shift count must be an integer, not {}", c.ts.str(rt)))
+        } else if c.ts.isUntyped(rt) {
+            c.convert(e.R, TInt)
+        }
+        return lt
+    }
+    if lt == TString && rt == TString && op == "+" {
+        c.errorf(e.Pos, "Honk has no + on strings: use concat(a, b) or append(mut s, t)")
+        return TInvalid
+    }
+    let t = c.unify(e, lt, rt)
+    if t == TInvalid {
+        return TInvalid
+    }
+    if op == "==" || op == "!=" {
+        c.defaultOperands(e, t)
+        if t == TUntypedNil {
+            c.errorf(e.Pos, "cannot compare nil with nil")
+        } else if t == TError {
+            if lt != TUntypedNil && rt != TUntypedNil {
+                c.errorf(e.Pos, "errors can only be compared with nil; to test for a sentinel error use errors.Is(err, target)")
+            }
+        } else {
+            let bad = c.ts.uncomparable(t)
+            if bad >= 0 {
+                if bad != t {
+                    c.errorf(e.Pos, format("cannot compare {} values: it contains a {}, which has no ==", c.ts.str(t), c.ts.str(bad)))
+                } else {
+                    c.errorf(e.Pos, format("cannot compare {} values", c.ts.str(t)))
+                }
+            }
+        }
+        return TBool
+    }
+    if op == "<" || op == "<=" || op == ">" || op == ">=" {
+        c.defaultOperands(e, t)
+        if !c.ts.ordered(t) {
+            c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
+        }
+        return TBool
+    }
+    if op == "+" || op == "-" {
+        if !c.ts.isNumeric(t) {
+            c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
+            return TInvalid
+        }
+        return t
+    }
+    if op == "*" || op == "/" {
+        if !c.ts.isIntType(t) && t != TFloat {
+            c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
+            return TInvalid
+        }
+        return t
+    }
+    if op == "%" || op == "&" || op == "|" || op == "^" {
+        if !c.ts.isIntType(t) {
+            c.errorf(e.Pos, format("{} is only defined on integers, not {}", op, c.ts.str(t)))
+            return TInvalid
+        }
+        return t
+    }
+    c.errorf(e.Pos, format("unknown operator {}", op))
+    return TInvalid
+}
+
+// unify finds the common type of two operands, converting an untyped side.
+func (c mut Checker) unify(e syntax.BinaryExpr, lt int, rt int) int {
+    if lt == rt {
+        return lt
+    }
+    if c.ts.isUntyped(lt) && c.ts.isUntyped(rt) {
+        if lt != TUntypedNil && rt != TUntypedNil {
+            return TUntypedRune // untyped int with untyped rune
+        }
+    } else if c.ts.isUntyped(lt) {
+        if c.ts.assignable(lt, rt) {
+            c.convert(e.L, rt)
+            return rt
+        }
+    } else if c.ts.isUntyped(rt) {
+        if c.ts.assignable(rt, lt) {
+            c.convert(e.R, lt)
+            return lt
+        }
+    }
+    c.errorf(e.Pos, format("mismatched types {} and {} in {} (convert one side, e.g. {}(x))", c.ts.str(lt), c.ts.str(rt), e.Op, c.ts.str(defaultType(lt))))
+    return TInvalid
+}
+
+func (c mut Checker) defaultOperands(e syntax.BinaryExpr, t int) {
+    if c.ts.isUntyped(t) && t != TUntypedNil {
+        let d = defaultType(t)
+        c.convert(e.L, d)
+        c.convert(e.R, d)
+    }
+}
+
+func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
+    let t = c.expr(p, e.X)
+    if t == TInvalid {
+        return t
+    }
+    if e.Op == "!" {
+        if t != TBool {
+            c.errorf(e.Pos, format("! needs a bool, not {}", c.ts.str(t)))
+            return TInvalid
+        }
+        return TBool
+    }
+    if e.Op == "-" {
+        if !c.ts.isIntType(t) && t != TFloat {
+            c.errorf(e.Pos, format("unary - is not defined on {}", c.ts.str(t)))
+            return TInvalid
+        }
+        return t
+    }
+    if e.Op == "^" {
+        if !c.ts.isIntType(t) {
+            c.errorf(e.Pos, format("unary ^ is only defined on integers, not {}", c.ts.str(t)))
+            return TInvalid
+        }
+        return t
+    }
+    return TInvalid
+}

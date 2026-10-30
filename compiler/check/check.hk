@@ -1,0 +1,982 @@
+// The checker's state and the declarations: modules' scopes, named types,
+// interfaces' method sets, signatures, constants.
+module check
+
+import "big"
+import "load"
+import "sort"
+import "stdlib"
+import "strings"
+import "syntax"
+import "unicode"
+
+// symbol kinds
+let SymVar = 0
+let SymConst = 1
+let SymFunc = 2
+let SymType = 3
+let SymVariant = 4
+let SymModule = 5
+
+struct Symbol {
+    Kind   int
+    Name   string
+    Pos    syntax.Pos
+    Type   int
+    Mod    int
+    Mut    bool // can be assigned, mutated, passed as mut
+    Borrow bool // a borrowed parameter or is-binding: never moved out of
+    Owned  bool // owns its value: moves are tracked
+    Const  int  // ConstDecl id
+    Func   int  // FuncDecl id
+    VNamed int  // a variant's enum (named index) ...
+    VIndex int  // ... and its index
+    Named  int  // a type's named index
+    Import int  // an imported module's index
+}
+
+// Loc locates a declaration: module, file and index in the file's list.
+struct Loc {
+    Mod  int
+    File int
+    Idx  int
+}
+
+// call kinds
+let CallFunc = 0       // f(...) or mod.F(...)
+let CallMethod = 1     // x.m(...)
+let CallTypeMethod = 2 // T.m(recv, ...)
+let CallValue = 3      // calling a func value
+let CallVariant = 4    // Circle(...)
+let CallBuiltin = 5    // len(...), conversions
+let CallMapMethod = 6  // m.get(k) ...
+let CallPoolGo = 7     // p.Go(f(args)) on a thread.Pool
+let CallIface = 8      // x.M(...) on an interface value
+
+struct CallInfo {
+    Kind     int
+    Func     int // FuncDecl id, or -1
+    VNamed   int
+    VIndex   int
+    Name     string
+    Params   []PType
+    Results  []int
+    HasRecv  bool
+    Recv     PType
+    Variadic bool
+    VarStart int
+    VarMode  int
+    Spread   bool
+}
+
+struct VRef {
+    Named int
+    Index int
+}
+
+// Info is what the checker records, keyed by syntax node ids.
+struct Info {
+    Types         map[int]int
+    Uses          map[int]int // Ident → symbol
+    Sels          map[int]int // SelectorExpr → symbol
+    Defs          map[int]int // Binding → symbol
+    Params        map[int][]int // FuncDecl → parameter symbols, receiver first
+    Handlers      map[int]int // HandlerStmt → its error symbol
+    Calls         map[int]CallInfo
+    StructLits    map[int]int // StructLit → its type
+    IsVariants    map[int]VRef
+    LetTypes      map[int]int
+    TypeArgs      map[int]int
+    Sigs          map[int]int // FuncDecl → its func type, receiver first
+    ConstTypes    map[int]int
+    NamedOf       map[int]int // struct, enum or interface decl → its type
+    ArrayElems    map[int]int
+    CheckHandlers map[int]int // ?err binding → HandlerStmt id, or -1 (return the error)
+    Forwards      map[int]bool
+    DerefArgs     map[int]bool
+    PoolGos       map[int]int // p.Go call → the synthetic GoExpr's id
+    PoolGoCalls   map[int]int // that GoExpr → its inner call's id
+    IsTypes       map[int]int
+    ConstVals     map[int]big.Int
+}
+
+struct Checker {
+    ts        Types
+    info      Info
+    syms      []Symbol
+    errs      []syntax.Diag
+    errSeen   map[string]bool
+    fileNames []string
+    copyMemo  map[int]int
+    natives   map[string]bool
+    nextId    int
+    arch      string
+    root      string
+    mainMod   int
+    modNames  []string
+    modPaths  []string
+    modDirs   []string
+    trusted   []bool
+
+    byPath      map[string]int // module path → index
+    modScopes   []map[string]int
+    fileImports [][]map[string]int
+    constLoc    map[int]Loc
+    funcLoc     map[int]Loc
+    constBusy   map[int]bool
+
+    // current context
+    mod         int
+    file        int
+    fn          int // FuncDecl id, -1 outside functions
+    results     []int
+    lastIsError bool
+    inHandler   int
+    loops       int
+    handlers    []map[string]int // active handler scopes, innermost last
+    ownLoops    []LoopCtx        // the ownership checker's enclosing loops
+    scopes      []map[string]int // local scopes, innermost last
+}
+
+func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
+    let key = format("{}:{}:{}|{}", pos.File, pos.Line, pos.Col, msg)
+    if c.errSeen.has(key) {
+        return
+    }
+    c.errSeen.set(own key, true)
+    append(mut c.errs, syntax.Diag{ Pos: pos, Msg: msg })
+}
+
+// posText writes a position as Go's Pos.String does.
+func (c Checker) posText(p syntax.Pos) string {
+    if p.File <= 0 || p.File >= len(c.fileNames) || c.fileNames[p.File] == "" {
+        return format("{}:{}", p.Line, p.Col)
+    }
+    return format("{}:{}:{}", c.fileNames[p.File], p.Line, p.Col)
+}
+
+func (c mut Checker) newSym(s own Symbol) int {
+    append(mut c.syms, own s)
+    return len(c.syms) - 1
+}
+
+func (c mut Checker) freshId() int {
+    let id = c.nextId
+    c.nextId = c.nextId + 1
+    return id
+}
+
+func emptySym(kind int, name own string, pos syntax.Pos, mod int) Symbol {
+    return Symbol{ Kind: kind, Name: name, Pos: pos, Mod: mod, Const: -1, Func: -1, VNamed: -1, Named: -1, Import: -1 }
+}
+
+// Check type-checks a program. The ownership checker runs only if there
+// is no type error. The errors are sorted by file and position.
+func Check(p load.Program) Checker {
+    let mut c = Checker{ ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
+        root: clone(p.Root), mainMod: p.Main, fn: -1 }
+    let natives = stdlib.Natives()
+    for let mut i = 0; i < len(natives); i = i + 1 {
+        c.natives.set(clone(natives[i]), true)
+    }
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        c.byPath.set(clone(p.Modules[m].Path), m)
+        append(mut c.modNames, clone(p.Modules[m].Name))
+        append(mut c.modPaths, clone(p.Modules[m].Path))
+        append(mut c.modDirs, clone(p.Modules[m].Dir))
+        append(mut c.trusted, p.Modules[m].Trusted)
+    }
+    c.ts.modNames = clone(c.modNames)
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        c.declare(p, m)
+    }
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        c.resolveNamed(p, m)
+    }
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+                let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Interfaces[i].Id)
+                let mut visiting map[int]bool
+                c.ifaceMethods(p, c.ts.namedOf(t), mut visiting)
+            }
+        }
+    }
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        c.checkRecursion(p, m)
+        c.signatures(p, m)
+    }
+    c.checkMain(p)
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i = i + 1 {
+                c.constType(p, p.Modules[m].Files[f].Consts[i])
+            }
+        }
+    }
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+                c.funcBody(p, p.Modules[m].Files[f].Funcs[i], m, f)
+            }
+        }
+    }
+    if len(c.errs) == 0 {
+        for let mut m = 0; m < len(p.Modules); m = m + 1 {
+            for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+                for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+                    c.fn = p.Modules[m].Files[f].Funcs[i].Id
+                    c.ownFunc(p, p.Modules[m].Files[f].Funcs[i])
+                }
+            }
+        }
+    }
+    c.sortErrors()
+    return c
+}
+
+// Errors returns the errors found, sorted.
+func (c Checker) Errors() []syntax.Diag {
+    return clone(c.errs)
+}
+
+func (c Checker) FileNames() []string {
+    return clone(c.fileNames)
+}
+
+// sortErrors orders the errors by file name, then position (stable).
+func (c mut Checker) sortErrors() {
+    for let mut i = 1; i < len(c.errs); i = i + 1 {
+        let mut j = i
+        for j > 0 && c.before(c.errs[j].Pos, c.errs[j - 1].Pos) {
+            swap(mut c.errs, j, j - 1)
+            j = j - 1
+        }
+    }
+}
+
+func (c Checker) before(a syntax.Pos, b syntax.Pos) bool {
+    let fa = c.fileName(a.File)
+    let fb = c.fileName(b.File)
+    if fa != fb {
+        return fa < fb
+    }
+    return a.Line < b.Line || (a.Line == b.Line && a.Col < b.Col)
+}
+
+func (c Checker) fileName(f int) string {
+    if f <= 0 || f >= len(c.fileNames) {
+        return ""
+    }
+    return clone(c.fileNames[f])
+}
+
+// ---------- declarations ----------
+
+func isBuiltinType(name string) bool {
+    return basicByName(name) >= 0 || name == "any"
+}
+
+func (c mut Checker) addDecl(m int, s own Symbol) {
+    if isBuiltinType(s.Name) {
+        c.errorf(s.Pos, format("{} shadows a built-in type", s.Name))
+        return
+    }
+    if isBuiltinFunc(s.Name) {
+        c.errorf(s.Pos, format("{} shadows a built-in function", s.Name))
+        return
+    }
+    if c.modScopes[m].has(s.Name) {
+        let prev, _ = c.modScopes[m].get(s.Name)
+        c.errorf(s.Pos, format("{} redeclared in module {} (previous declaration at {})", s.Name, c.modNames[m], c.posText(c.syms[prev].Pos)))
+        return
+    }
+    let name = clone(s.Name)
+    let id = c.newSym(own s)
+    c.modScopes[m].set(own name, id)
+}
+
+func (c mut Checker) declare(p load.Program, m int) {
+    let mut scope map[string]int
+    append(mut c.modScopes, own scope)
+    let mut imports []map[string]int
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            c.declareNamed(p, m, f, NStruct, i)
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            c.declareNamed(p, m, f, NEnum, i)
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+            c.declareNamed(p, m, f, NIface, i)
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i = i + 1 {
+            let k = p.Modules[m].Files[f].Consts[i].Id
+            c.constLoc.set(k, Loc{ Mod: m, File: f, Idx: i })
+            let mut s = emptySym(SymConst, clone(p.Modules[m].Files[f].Consts[i].Name), p.Modules[m].Files[f].Consts[i].Pos, m)
+            s.Const = k
+            c.addDecl(m, own s)
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+            let fd = p.Modules[m].Files[f].Funcs[i].Id
+            c.funcLoc.set(fd, Loc{ Mod: m, File: f, Idx: i })
+            if !p.Modules[m].Files[f].Funcs[i].HasRecv {
+                let mut s = emptySym(SymFunc, clone(p.Modules[m].Files[f].Funcs[i].Name), p.Modules[m].Files[f].Funcs[i].Pos, m)
+                s.Func = fd
+                c.addDecl(m, own s)
+            }
+        }
+    }
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        let mut imps map[string]int
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Imports); i = i + 1 {
+            let path = clone(p.Modules[m].Files[f].Imports[i].Path)
+            if !c.byPath.has(path) {
+                continue
+            }
+            let target, _ = c.byPath.get(path)
+            let mut alias = clone(p.Modules[m].Files[f].Imports[i].Alias)
+            if alias == "" {
+                alias = clone(c.modNames[target])
+            }
+            let ipos = p.Modules[m].Files[f].Imports[i].Pos
+            if imps.has(alias) {
+                c.errorf(ipos, format("{} imported twice in this file", alias))
+                continue
+            }
+            if c.modScopes[m].has(alias) {
+                let s, _ = c.modScopes[m].get(alias)
+                c.errorf(ipos, format("import {} conflicts with {} declared at {}", alias, alias, c.posText(c.syms[s].Pos)))
+                continue
+            }
+            let mut sym = emptySym(SymModule, clone(alias), ipos, -1)
+            sym.Import = target
+            let id = c.newSym(own sym)
+            imps.set(own alias, id)
+        }
+        append(mut imports, own imps)
+    }
+    append(mut c.fileImports, own imports)
+}
+
+// declareNamed declares the struct, enum or interface i of a file.
+func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int) {
+    let mut n = Named{ Kind: kind, Mod: m, File: f }
+    if kind == NStruct {
+        n.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
+        n.Decl = p.Modules[m].Files[f].Structs[i].Id
+        n.Pos = p.Modules[m].Files[f].Structs[i].Pos
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j = j + 1 {
+            append(mut n.FieldNames, clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name))
+        }
+    } else if kind == NEnum {
+        n.Name = clone(p.Modules[m].Files[f].Enums[i].Name)
+        n.Decl = p.Modules[m].Files[f].Enums[i].Id
+        n.Pos = p.Modules[m].Files[f].Enums[i].Pos
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+            append(mut n.VariantNames, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name))
+        }
+    } else {
+        n.Name = clone(p.Modules[m].Files[f].Interfaces[i].Name)
+        n.Decl = p.Modules[m].Files[f].Interfaces[i].Id
+        n.Pos = p.Modules[m].Files[f].Interfaces[i].Pos
+    }
+    let decl = n.Decl
+    let name = clone(n.Name)
+    let pos = n.Pos
+    let t = c.ts.newNamed(own n)
+    c.info.NamedOf.set(decl, t)
+    let mut s = emptySym(SymType, clone(name), pos, m)
+    s.Named = c.ts.namedOf(t)
+    s.Type = t
+    c.addDecl(m, own s)
+    if kind == NEnum {
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+            let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
+            v.VNamed = c.ts.namedOf(t)
+            v.VIndex = j
+            v.Type = t
+            c.addDecl(m, own v)
+        }
+    }
+}
+
+func (c mut Checker) resolveNamed(p load.Program, m int) {
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
+            let n = c.ts.namedOf(t)
+            let mut seen map[string]bool
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j = j + 1 {
+                let name = clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name)
+                if seen.has(name) {
+                    c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, format("duplicate field {} in struct {}", name, p.Modules[m].Files[f].Structs[i].Name))
+                }
+                seen.set(own name, true)
+                let ft = c.resolveType(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f)
+                append(mut c.ts.named[n].Fields, ft)
+            }
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
+            let n = c.ts.namedOf(t)
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+                let mut ts []int
+                for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k = k + 1 {
+                    append(mut ts, c.resolveType(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f))
+                }
+                append(mut c.ts.named[n].VFields, own ts)
+            }
+        }
+    }
+}
+
+// paramTypes resolves a parameter list; a final ...T parameter becomes a
+// []T and makes the signature variadic.
+func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f int, out mut []PType) bool {
+    let mut variadic = false
+    for let mut i = 0; i < len(params); i = i + 1 {
+        let mut t = c.resolveType(p, params[i].Type, m, f)
+        if params[i].Variadic {
+            if i != len(params) - 1 {
+                c.errorf(params[i].Pos, format("only the last parameter can be variadic (...{})", typeString(params[i].Type)))
+            } else if params[i].Mode == syntax.ModeMut {
+                c.errorf(params[i].Pos, "a variadic parameter cannot be mut: take the values as read borrows (...T) or own (own ...T)")
+            }
+            t = c.ts.slice(t)
+            // only a last ...T makes calls variadic (an error was reported otherwise)
+            variadic = variadic || i == len(params) - 1
+        }
+        append(mut out, PType{ Mode: params[i].Mode, T: t })
+    }
+    return variadic
+}
+
+// ifaceMethods builds an interface's method set: its own methods, then the
+// methods of the interfaces it embeds.
+func (c mut Checker) ifaceMethods(p load.Program, n int, visiting mut map[int]bool) {
+    if c.ts.named[n].IMDone {
+        return
+    }
+    let loc = c.declLoc(p, n)
+    if visiting.has(n) {
+        c.errorf(c.ts.named[n].Pos, format("interface {} embeds itself", c.ts.named[n].Name))
+        c.ts.named[n].IMDone = true
+        return
+    }
+    visiting.set(n, true)
+    c.ifaceOwn(p, n, p.Modules[loc.Mod].Files[loc.File].Interfaces[loc.Idx], mut visiting)
+    c.ts.named[n].IMDone = true
+}
+
+func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, visiting mut map[int]bool) {
+    let m = c.ts.named[n].Mod
+    let f = c.ts.named[n].File
+    let self = c.ts.named[n].T
+    let mut set map[string]int
+    for let mut i = 0; i < len(id.Methods); i = i + 1 {
+        let mut ps []PType
+        append(mut ps, PType{ Mode: id.Methods[i].Recv, T: self })
+        let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
+        let mut rs []int
+        for let mut j = 0; j < len(id.Methods[i].Results); j = j + 1 {
+            append(mut rs, c.resolveType(p, id.Methods[i].Results[j], m, f))
+        }
+        let sig = c.ts.function(own ps, own rs, variadic)
+        if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
+            c.errorf(id.Methods[i].Pos, format("an interface cannot require {}", id.Methods[i].Name))
+        }
+        c.addMethod(n, mut set, id.Methods[i].Name, sig, id.Methods[i].Pos)
+    }
+    for let mut i = 0; i < len(id.Embeds); i = i + 1 {
+        let et = c.resolveNamedType(p, id.Embeds[i], m, f)
+        if !c.ts.isIface(et) {
+            if c.ts.namedOf(et) >= 0 {
+                c.errorf(id.Embeds[i].Pos, format("{} is not an interface, so it cannot be embedded", c.ts.str(et)))
+            }
+            continue
+        }
+        let en = c.ts.namedOf(et)
+        // the embedded interface's set may need building first
+        c.ifaceMethods(p, en, mut visiting)
+        let names = c.ts.named[en].IMSigs.keys()
+        for let mut j = 0; j < len(names); j = j + 1 {
+            let sig, _ = c.ts.named[en].IMSigs.get(names[j])
+            // the receiver of an embedded method is now this interface
+            let mut ps []PType
+            append(mut ps, PType{ Mode: c.ts.list[sig].Params[0].Mode, T: self })
+            for let mut k = 1; k < len(c.ts.list[sig].Params); k = k + 1 {
+                append(mut ps, c.ts.list[sig].Params[k])
+            }
+            let own_ = c.ts.function(own ps, clone(c.ts.list[sig].Results), c.ts.list[sig].Variadic)
+            c.addMethod(n, mut set, names[j], own_, id.Embeds[i].Pos)
+        }
+    }
+    c.ts.named[n].IMSigs = set
+}
+
+func (c mut Checker) addMethod(n int, set mut map[string]int, name string, sig int, pos syntax.Pos) {
+    if set.has(name) {
+        let prev, _ = set.get(name)
+        if !c.ts.sameMethod(prev, sig) {
+            c.errorf(pos, format("interface {} has two different methods {}", c.ts.named[n].Name, name))
+            return
+        }
+    }
+    set.set(clone(name), sig)
+}
+
+// declLoc finds the declaration of named type n.
+func (c Checker) declLoc(p load.Program, n int) Loc {
+    let m = c.ts.named[n].Mod
+    let f = c.ts.named[n].File
+    let decl = c.ts.named[n].Decl
+    let kind = c.ts.named[n].Kind
+    if kind == NStruct {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            if p.Modules[m].Files[f].Structs[i].Id == decl {
+                return Loc{ Mod: m, File: f, Idx: i }
+            }
+        }
+    } else if kind == NEnum {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            if p.Modules[m].Files[f].Enums[i].Id == decl {
+                return Loc{ Mod: m, File: f, Idx: i }
+            }
+        }
+    } else {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+            if p.Modules[m].Files[f].Interfaces[i].Id == decl {
+                return Loc{ Mod: m, File: f, Idx: i }
+            }
+        }
+    }
+    return Loc{ Mod: m, File: f, Idx: -1 }
+}
+
+func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f int) int {
+    if te is syntax.TNamed(nt) {
+        return c.resolveNamedType(p, nt, m, f)
+    } else if te is syntax.TPtr(pt) {
+        let e = c.resolveType(p, pt.Elem, m, f)
+        return c.ts.pointer(e)
+    } else if te is syntax.TSlice(st) {
+        let e = c.resolveType(p, st.Elem, m, f)
+        return c.ts.slice(e)
+    } else if te is syntax.TMap(mt) {
+        let k = c.resolveType(p, mt.Key, m, f)
+        if k != TInvalid && !c.ts.mapKeyOK(k) {
+            c.errorf(mt.Pos, format("{} cannot be a map key (integers, bool, rune, string, payload-free enums)", c.ts.str(k)))
+        }
+        let v = c.resolveType(p, mt.Val, m, f)
+        return c.ts.mapOf(k, v)
+    } else if te is syntax.TChan(ct) {
+        let e = c.resolveType(p, ct.Elem, m, f)
+        return c.ts.chanOf(e)
+    } else if te is syntax.TFunc(ft) {
+        let mut ps []PType
+        let mut variadic = false
+        for let mut i = 0; i < len(ft.Params); i = i + 1 {
+            let mut pt = c.resolveType(p, ft.Params[i].Type, m, f)
+            if ft.Params[i].Variadic {
+                if i != len(ft.Params) - 1 || ft.Params[i].Mode == syntax.ModeMut {
+                    c.errorf(ft.Pos, "only the last parameter can be variadic, and it cannot be mut")
+                }
+                pt = c.ts.slice(pt)
+                variadic = true
+            }
+            append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
+        }
+        let mut rs []int
+        for let mut i = 0; i < len(ft.Results); i = i + 1 {
+            append(mut rs, c.resolveType(p, ft.Results[i], m, f))
+        }
+        return c.ts.function(own ps, own rs, variadic)
+    } else {
+    }
+    return TInvalid
+}
+
+func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int, f int) int {
+    if t.Mod != "" {
+        if !c.fileImports[m][f].has(t.Mod) {
+            c.errorf(t.Pos, format("unknown module {} (missing import?)", t.Mod))
+            return TInvalid
+        }
+        let imp, _ = c.fileImports[m][f].get(t.Mod)
+        let target = c.syms[imp].Import
+        let s = c.scopeSym(target, t.Name)
+        if s < 0 || c.syms[s].Kind != SymType {
+            c.errorf(t.Pos, format("module {} has no type {}", t.Mod, t.Name))
+            return TInvalid
+        }
+        if !exported(t.Name) {
+            c.errorf(t.Pos, format("{}.{} is not exported (names starting with a capital letter are)", t.Mod, t.Name))
+        }
+        return c.syms[s].Type
+    }
+    let b = basicByName(t.Name)
+    if b >= 0 {
+        return b
+    }
+    if t.Name == "any" {
+        return TAny
+    }
+    let s = c.scopeSym(m, t.Name)
+    if s >= 0 && c.syms[s].Kind == SymType {
+        return c.syms[s].Type
+    }
+    c.errorf(t.Pos, format("unknown type {}", t.Name))
+    return TInvalid
+}
+
+// scopeSym looks a name up in a module's scope: a symbol, or -1.
+func (c Checker) scopeSym(m int, name string) int {
+    if c.modScopes[m].has(name) {
+        let s, _ = c.modScopes[m].get(name)
+        return s
+    }
+    return -1
+}
+
+func exported(name string) bool {
+    if len(name) == 0 {
+        return false
+    }
+    let r, _ = decode_rune(name, 0)
+    return unicode.IsUpper(r)
+}
+
+// checkRecursion rejects types of infinite size and infinite zero values.
+func (c mut Checker) checkRecursion(p load.Program, m int) {
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        let mut named []int
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+            let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
+            append(mut named, c.ts.namedOf(t))
+        }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
+            append(mut named, c.ts.namedOf(t))
+        }
+        for let mut i = 0; i < len(named); i = i + 1 {
+            let n = named[i]
+            let mut seen map[int]bool
+            let mut seen2 map[int]bool
+            if c.directlyContains(n, n, mut seen) {
+                c.errorf(c.ts.named[n].Pos, format("{} contains itself without indirection; use *{}", c.ts.named[n].Name, c.ts.named[n].Name))
+            } else if c.zeroCycle(n, n, mut seen2) {
+                c.errorf(c.ts.named[n].Pos, format("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+            }
+        }
+    }
+}
+
+func (c Checker) directlyContains(target int, n int, seen mut map[int]bool) bool {
+    if seen.has(n) {
+        return false
+    }
+    seen.set(n, true)
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        if c.containsVia(target, c.ts.named[n].Fields[i], mut seen) {
+            return true
+        }
+    }
+    for let mut i = 0; i < len(c.ts.named[n].VFields); i = i + 1 {
+        for let mut j = 0; j < len(c.ts.named[n].VFields[i]); j = j + 1 {
+            if c.containsVia(target, c.ts.named[n].VFields[i][j], mut seen) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+func (c Checker) containsVia(target int, t int, seen mut map[int]bool) bool {
+    let x = c.ts.namedOf(t)
+    if x < 0 {
+        return false
+    }
+    return x == target || c.directlyContains(target, x, mut seen)
+}
+
+// zeroCycle follows what a zero value must build: all struct fields, the
+// first variant of an enum, and the target of *T.
+func (c Checker) zeroCycle(target int, n int, seen mut map[int]bool) bool {
+    if seen.has(n) {
+        return false
+    }
+    seen.set(n, true)
+    if c.ts.named[n].Kind == NStruct {
+        for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+            if c.zeroWalk(target, c.ts.named[n].Fields[i], mut seen) {
+                return true
+            }
+        }
+    } else if len(c.ts.named[n].VFields) > 0 {
+        for let mut i = 0; i < len(c.ts.named[n].VFields[0]); i = i + 1 {
+            if c.zeroWalk(target, c.ts.named[n].VFields[0][i], mut seen) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
+    let x = c.ts.namedOf(t)
+    if x >= 0 {
+        return x == target || c.zeroCycle(target, x, mut seen)
+    }
+    if c.ts.kind(t) == KPointer {
+        return c.zeroWalk(target, c.ts.elem(t), mut seen)
+    }
+    return false
+}
+
+func (c mut Checker) signatures(p load.Program, m int) {
+    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+            c.signature(p, p.Modules[m].Files[f].Funcs[i], m, f)
+        }
+    }
+}
+
+func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int) {
+    let mut ps []PType
+    let mut n = -1
+    if fd.HasRecv {
+        let rt = c.resolveType(p, fd.Recv.Type, m, f)
+        n = c.ts.namedOf(rt)
+        if n >= 0 && c.ts.named[n].Kind == NIface {
+            c.errorf(fd.Pos, "methods cannot be declared on an interface")
+            return
+        }
+        if n < 0 || c.ts.named[n].Mod != m {
+            if rt != TInvalid {
+                c.errorf(fd.Pos, "methods can only be declared on a struct or enum of this module")
+            }
+            return
+        }
+        if c.ts.named[n].Methods.has(fd.Name) {
+            c.errorf(fd.Pos, format("method {}.{} redeclared", c.ts.named[n].Name, fd.Name))
+        }
+        if c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, fd.Name) >= 0 {
+            c.errorf(fd.Pos, format("{} has both a field and a method named {}", c.ts.named[n].Name, fd.Name))
+        }
+        c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
+        append(mut ps, PType{ Mode: fd.Recv.Mode, T: rt })
+        if fd.Name == "drop" {
+            if fd.Recv.Mode != syntax.ModeMut || len(fd.Params) != 0 || len(fd.Results) != 0 {
+                c.errorf(fd.Pos, format("a drop method must be exactly: func (x mut {}) drop()", c.ts.named[n].Name))
+            }
+        } else if fd.Name == "clone" {
+            if fd.Recv.Mode != syntax.ModeRead || len(fd.Params) != 0 || len(fd.Results) != 1 || isNoType(fd.Results[0]) {
+                c.errorf(fd.Pos, format("a clone method must be exactly: func (x {}) clone() {}", c.ts.named[n].Name, c.ts.named[n].Name))
+            }
+        }
+    }
+    let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
+    let mut rs []int
+    for let mut i = 0; i < len(fd.Results); i = i + 1 {
+        append(mut rs, c.resolveType(p, fd.Results[i], m, f))
+    }
+    let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
+    let sig = c.ts.function(own ps, own rs, variadic)
+    if fd.HasRecv && n >= 0 {
+        c.ts.named[n].MSigs.set(clone(fd.Name), sig)
+        if cloneBad {
+            c.errorf(fd.Pos, format("a clone method must return {}", c.ts.named[n].Name))
+        }
+    }
+    c.info.Sigs.set(fd.Id, sig)
+}
+
+func isNoType(t syntax.TypeExpr) bool {
+    if t is syntax.TNone {
+        return true
+    }
+    return false
+}
+
+func fieldIndex(names []string, name string) int {
+    for let mut i = 0; i < len(names); i = i + 1 {
+        if names[i] == name {
+            return i
+        }
+    }
+    return -1
+}
+
+func (c mut Checker) checkMain(p load.Program) {
+    let m = c.mainMod
+    let s = c.scopeSym(m, "main")
+    if s < 0 || c.syms[s].Kind != SymFunc {
+        let mut pos = syntax.Pos{}
+        if len(p.Modules[m].Files) > 0 {
+            pos = p.Modules[m].Files[0].ModulePos
+        }
+        c.errorf(pos, "module main has no func main()")
+        return
+    }
+    let sig, _ = c.info.Sigs.get(c.syms[s].Func)
+    let np = len(c.ts.list[sig].Params)
+    let nr = len(c.ts.list[sig].Results)
+    if np != 0 || nr > 1 || (nr == 1 && c.ts.list[sig].Results[0] != TError) {
+        c.errorf(c.syms[s].Pos, "main must be declared as func main() or func main() error")
+    }
+}
+
+// ---------- constants ----------
+
+func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
+    if c.info.ConstTypes.has(k.Id) {
+        let t, _ = c.info.ConstTypes.get(k.Id)
+        return t
+    }
+    if c.constBusy.has(k.Id) {
+        c.errorf(k.Pos, format("constant {} refers to itself", k.Name))
+        return TInvalid
+    }
+    c.constBusy.set(k.Id, true)
+    let loc, _ = c.constLoc.get(k.Id)
+    // a constant is checked in its own module, with no local names
+    let savedMod = c.mod
+    let savedFile = c.file
+    let savedFn = c.fn
+    let savedScopes = take(mut c.scopes)
+    c.mod = loc.Mod
+    c.file = loc.File
+    c.fn = -1
+    let mut empty map[string]int
+    append(mut c.scopes, own empty)
+    c.constExprOK(k.Value)
+    let mut want = -1
+    if !isNoType(k.Type) {
+        want = c.resolveType(p, k.Type, c.mod, c.file)
+    }
+    let t = c.valueOf(p, k.Value, want, "constant")
+    if t != TInvalid && !c.isCopy(t) && t != TString && t != TError {
+        c.errorf(k.Pos, format("constant {} must be a copy type, a string or a sentinel error, not {}", k.Name, c.ts.str(t)))
+    }
+    c.scopes = savedScopes
+    c.mod = savedMod
+    c.file = savedFile
+    c.fn = savedFn
+    c.info.ConstTypes.set(k.Id, t)
+    let _, _ = c.constBusy.del(k.Id)
+    return t
+}
+
+func (c mut Checker) isCopy(t int) bool {
+    return c.ts.isCopy(t, mut c.copyMemo)
+}
+
+func (c mut Checker) clonable(t int) string {
+    let mut busy map[int]bool
+    return c.ts.clonable(t, mut busy)
+}
+
+func (c mut Checker) constExprOK(e syntax.Expr) {
+    if e is syntax.ECall(call) {
+        if call.Fun is syntax.EIdent(id) {
+            if isConversion(id.Name) && id.Name != "string" {
+                for let mut i = 0; i < len(call.Args); i = i + 1 {
+                    c.constExprOK(call.Args[i].X)
+                }
+                return
+            }
+            if id.Name == "error" && len(call.Args) == 1 && isStringLit(call.Args[0].X) {
+                return // a sentinel error: let ErrNotFound = error("not found")
+            }
+        }
+        c.errorf(call.Pos, "constants must be computable at compile time: no function calls (conversions and error(\"literal\") are fine)")
+    } else if e is syntax.EBinary(b) {
+        c.constExprOK(b.L)
+        c.constExprOK(b.R)
+    } else if e is syntax.EUnary(u) {
+        c.constExprOK(u.X)
+    } else if isAggregate(e) {
+        c.errorf(exprPos(e), "constants must be a copy type or string built from literals and other constants")
+    }
+}
+
+func isStringLit(e syntax.Expr) bool {
+    if e is syntax.EString(s) {
+        return true
+    }
+    return false
+}
+
+func isAggregate(e syntax.Expr) bool {
+    if e is syntax.EStructLit(s) {
+        return true
+    } else if e is syntax.EArrayLit(a) {
+        return true
+    } else if e is syntax.EIs(x) {
+        return true
+    } else if e is syntax.EGo(g) {
+        return true
+    } else if e is syntax.EIndex(x) {
+        return true
+    } else {
+    }
+    return false
+}
+
+// ---------- lookup ----------
+
+// lookup finds a name in the local scopes (unless locals is false), then
+// the file's imports, then the module: a symbol, or -1.
+func (c Checker) lookup(name string, locals bool) int {
+    if locals {
+        for let mut i = len(c.scopes) - 1; i >= 0; i = i - 1 {
+            if c.scopes[i].has(name) {
+                let s, _ = c.scopes[i].get(name)
+                return s
+            }
+        }
+    }
+    if c.fileImports[c.mod][c.file].has(name) {
+        let s, _ = c.fileImports[c.mod][c.file].get(name)
+        return s
+    }
+    return c.scopeSym(c.mod, name)
+}
+
+// member resolves mod.Name.
+func (c mut Checker) member(imp int, alias string, name string, pos syntax.Pos) int {
+    let s = c.scopeSym(imp, name)
+    if s < 0 {
+        c.errorf(pos, format("module {} has no {}", alias, name))
+        return -1
+    }
+    if !exported(name) {
+        c.errorf(pos, format("{}.{} is not exported (names starting with a capital letter are)", alias, name))
+        return -1
+    }
+    return s
+}
+
+// declareVar adds a variable to the innermost scope.
+func (c mut Checker) declareVar(s own Symbol) int {
+    let top = len(c.scopes) - 1
+    if c.scopes[top].has(s.Name) {
+        let prev, _ = c.scopes[top].get(s.Name)
+        c.errorf(s.Pos, format("{} redeclared in this block (previous declaration at {})", s.Name, c.posText(c.syms[prev].Pos)))
+        return c.newSym(own s)
+    }
+    let name = clone(s.Name)
+    let id = c.newSym(own s)
+    c.scopes[top].set(own name, id)
+    return id
+}
+
+func (c mut Checker) push() {
+    let mut s map[string]int
+    append(mut c.scopes, own s)
+}
+
+func (c mut Checker) pop() {
+    truncate(mut c.scopes, len(c.scopes) - 1)
+}

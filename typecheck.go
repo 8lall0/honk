@@ -51,6 +51,10 @@ func (c *Checker) errorf(pos Pos, format string, a ...any) {
 	c.errs = append(c.errs, &CompileError{Pos: pos, Msg: msg})
 }
 
+// checkOwnership runs the ownership checker after type checking (a test
+// turns it off to compare the type checker alone).
+var checkOwnership = true
+
 // CheckProgram type-checks every module, then runs the ownership checker.
 func CheckProgram(p *Program) []*CompileError {
 	c := &Checker{
@@ -94,7 +98,7 @@ func CheckProgram(p *Program) []*CompileError {
 			}
 		}
 	}
-	if len(c.errs) == 0 {
+	if len(c.errs) == 0 && checkOwnership {
 		o := newOwner(c)
 		for _, m := range p.Modules {
 			for _, f := range m.Files {
@@ -228,7 +232,8 @@ func (c *Checker) paramTypes(params []Param, m *Module, f *File, sig *FuncT) {
 				c.errorf(p.Pos, "a variadic parameter cannot be mut: take the values as read borrows (...T) or own (own ...T)")
 			}
 			t = &SliceT{Elem: t}
-			sig.Variadic = true
+			// only a last ...T makes calls variadic (an error was reported otherwise)
+			sig.Variadic = sig.Variadic || i == len(params)-1
 		}
 		sig.Params = append(sig.Params, PType{Mode: p.Mode, T: t})
 	}

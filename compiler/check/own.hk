@@ -1,0 +1,504 @@
+// The static ownership checker (the port of own.go): a flow-sensitive pass
+// over each function, run after type checking. It tracks, for every owned
+// local of a move type, whether it is owned, moved, or maybe moved (moved
+// on some path), and rejects uses after moves, moves out of fields,
+// borrows and constants, and conflicting borrows within one call.
+module check
+
+import "load"
+import "syntax"
+
+let sOwned = 0
+let sMoved = 1
+let sMaybe = 2
+
+// OState is the move state at one point of a function.
+struct OState {
+    st   map[int]int        // symbol → sOwned, sMoved or sMaybe
+    at   map[int]syntax.Pos // where it was moved
+    dead bool               // unreachable (after return, break, continue)
+}
+
+struct LoopCtx {
+    breaks []OState
+    conts  []OState
+}
+
+func merge(a own OState, b own OState) OState {
+    if a.dead {
+        return b
+    }
+    if b.dead {
+        return a
+    }
+    let mut n = OState{}
+    let mut keys = a.st.keys()
+    let bk = b.st.keys()
+    for let mut i = 0; i < len(bk); i = i + 1 {
+        if !a.st.has(bk[i]) {
+            append(mut keys, bk[i])
+        }
+    }
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let k = keys[i]
+        let va, _ = a.st.get(k)
+        let vb, _ = b.st.get(k)
+        if va == vb {
+            n.st.set(k, va)
+        } else {
+            n.st.set(k, sMaybe)
+        }
+        if a.at.has(k) && va != sOwned {
+            let p, _ = a.at.get(k)
+            n.at.set(k, p)
+        } else if b.at.has(k) {
+            let p, _ = b.at.get(k)
+            n.at.set(k, p)
+        }
+    }
+    return n
+}
+
+func sameState(a OState, b OState) bool {
+    if a.dead != b.dead {
+        return false
+    }
+    let ak = a.st.keys()
+    for let mut i = 0; i < len(ak); i = i + 1 {
+        let va, _ = a.st.get(ak[i])
+        let vb, _ = b.st.get(ak[i])
+        if va != vb {
+            return false
+        }
+    }
+    let bk = b.st.keys()
+    for let mut i = 0; i < len(bk); i = i + 1 {
+        let va, _ = a.st.get(bk[i])
+        let vb, _ = b.st.get(bk[i])
+        if va != vb {
+            return false
+        }
+    }
+    return true
+}
+
+func (c mut Checker) tracked(sym int) bool {
+    return sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Owned && !c.isCopy(c.syms[sym].Type)
+}
+
+func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
+    if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
+        return
+    }
+    truncate(mut c.ownLoops, 0)
+    let _ = c.oblock(p, fd.Body, OState{})
+}
+
+func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
+    let mut st = st0
+    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+        if st.dead {
+            break
+        }
+        st = c.ostmt(p, b.Stmts[i], own st)
+    }
+    return st
+}
+
+func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState {
+    let mut st = st0
+    if s is syntax.SBlock(b) {
+        return c.oblock(p, b, own st)
+    } else if s is syntax.SLet(l) {
+        return c.olet(p, l, own st)
+    } else if s is syntax.SAssign(a) {
+        c.omove(a.Value, mut st)
+        if a.Target is syntax.EIdent(id) {
+            let sym = c.useOf(id.Id)
+            if c.tracked(sym) {
+                st.st.set(sym, sOwned)
+                let _, _ = st.at.del(sym)
+            }
+        } else {
+            c.oread(a.Target, mut st)
+        }
+        return st
+    } else if s is syntax.SIf(x) {
+        return c.oif(p, x, own st)
+    } else if s is syntax.SFor(f) {
+        return c.ofor(p, f, own st)
+    } else if s is syntax.SBreak(b) {
+        let n = len(c.ownLoops)
+        if n > 0 {
+            append(mut c.ownLoops[n - 1].breaks, clone(st))
+        }
+        st.dead = true
+        return st
+    } else if s is syntax.SContinue(b) {
+        let n = len(c.ownLoops)
+        if n > 0 {
+            append(mut c.ownLoops[n - 1].conts, clone(st))
+        }
+        st.dead = true
+        return st
+    } else if s is syntax.SReturn(r) {
+        for let mut i = 0; i < len(r.Values); i = i + 1 {
+            c.omove(r.Values[i], mut st)
+        }
+        st.dead = true
+        return st
+    } else if s is syntax.SExpr(x) {
+        c.oread(x.X, mut st)
+        return st
+    } else if s is syntax.SSelect(x) {
+        let mut out = OState{}
+        let mut have = false
+        for let mut i = 0; i < len(x.Arms); i = i + 1 {
+            let mut as = clone(st)
+            if x.Arms[i].IsRecv {
+                as = c.olet(p, x.Arms[i].Recv, own as)
+            } else {
+                c.ocall(x.Arms[i].Send, mut as)
+            }
+            as = c.oblock(p, x.Arms[i].Body, own as)
+            if !have {
+                out = as
+                have = true
+            } else {
+                out = merge(own out, own as)
+            }
+        }
+        if x.HasElse {
+            let es = c.oblock(p, x.Else, clone(st))
+            if !have {
+                out = es
+                have = true
+            } else {
+                out = merge(own out, own es)
+            }
+        }
+        if !have {
+            return st
+        }
+        return out
+    } else {
+        return st // a handler is checked where each ?err uses it
+    }
+}
+
+func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState {
+    let mut st = st0
+    c.oread(s.Cond, mut st)
+    let thenSt = c.oblock(p, s.Then, clone(st))
+    if s.Else is syntax.SIf(e) {
+        let elseSt = c.oif(p, e, clone(st))
+        return merge(own thenSt, own elseSt)
+    } else if s.Else is syntax.SBlock(b) {
+        let elseSt = c.oblock(p, b, clone(st))
+        return merge(own thenSt, own elseSt)
+    } else {
+        return merge(own thenSt, own st)
+    }
+}
+
+func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OState {
+    let mut st = st0
+    if !isNone(s.Value) {
+        if len(s.Names) > 1 {
+            c.oread(s.Value, mut st)
+        } else {
+            c.omove(s.Value, mut st)
+        }
+    }
+    for let mut i = 0; i < len(s.Names); i = i + 1 {
+        if s.Names[i].Check {
+            // the error path runs the handler (or returns) and never continues here
+            let h, found = c.info.CheckHandlers.get(s.Names[i].Id)
+            if found && h >= 0 {
+                c.ohandler(p, h, clone(st))
+            }
+            continue
+        }
+        let sym = c.defOf(s.Names[i].Id)
+        if c.tracked(sym) {
+            st.st.set(sym, sOwned)
+            let _, _ = st.at.del(sym)
+        }
+    }
+    return st
+}
+
+// ohandler checks the body of handler h (found by its id in the function
+// being checked).
+func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
+    let loc, _ = c.funcLoc.get(c.fn)
+    let fd = loc
+    c.findHandler(p, p.Modules[fd.Mod].Files[fd.File].Funcs[fd.Idx].Body, h, own st)
+}
+
+// findHandler looks for handler h among b's statements (nested blocks
+// included) and checks its body.
+func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own OState) bool {
+    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+        if c.handlerIn(p, b.Stmts[i], h, clone(st)) {
+            return true
+        }
+    }
+    return false
+}
+
+func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OState) bool {
+    if s is syntax.SHandler(x) {
+        if x.Id == h {
+            let _ = c.oblock(p, x.Body, own st)
+            return true
+        }
+        return c.findHandler(p, x.Body, h, own st)
+    } else if s is syntax.SBlock(b) {
+        return c.findHandler(p, b, h, own st)
+    } else if s is syntax.SIf(x) {
+        return c.handlerInIf(p, x, h, own st)
+    } else if s is syntax.SFor(f) {
+        return c.findHandler(p, f.Body, h, own st)
+    } else if s is syntax.SSelect(x) {
+        for let mut i = 0; i < len(x.Arms); i = i + 1 {
+            if c.findHandler(p, x.Arms[i].Body, h, clone(st)) {
+                return true
+            }
+        }
+        return x.HasElse && c.findHandler(p, x.Else, h, own st)
+    } else {
+        return false
+    }
+}
+
+func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h int, st own OState) bool {
+    if c.findHandler(p, s.Then, h, clone(st)) {
+        return true
+    }
+    if s.Else is syntax.SIf(e) {
+        return c.handlerInIf(p, e, h, own st)
+    } else if s.Else is syntax.SBlock(b) {
+        return c.findHandler(p, b, h, own st)
+    } else {
+        return false
+    }
+}
+
+func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OState {
+    let mut st = st0
+    if s.HasInit {
+        st = c.olet(p, s.Init, own st)
+    }
+    let mut head = clone(st)
+    let mut exit = OState{}
+    for let mut iter = 0; iter < 4; iter = iter + 1 {
+        let mut cs = clone(head)
+        if !isNone(s.Cond) {
+            c.oread(s.Cond, mut cs)
+        }
+        append(mut c.ownLoops, LoopCtx{})
+        let body = c.oblock(p, s.Body, clone(cs))
+        let n = len(c.ownLoops)
+        let mut ctx = take(mut c.ownLoops[n - 1])
+        truncate(mut c.ownLoops, n - 1)
+        let mut end = body
+        for let mut i = 0; i < len(ctx.conts); i = i + 1 {
+            end = merge(own end, take(mut ctx.conts[i]))
+        }
+        if !isNoStmt(s.Post) && !end.dead {
+            end = c.ostmt(p, s.Post, own end)
+        }
+        if !isNone(s.Cond) {
+            exit = clone(cs)
+        } else {
+            exit = OState{ dead: true }
+        }
+        for let mut i = 0; i < len(ctx.breaks); i = i + 1 {
+            exit = merge(own exit, take(mut ctx.breaks[i]))
+        }
+        let next = merge(clone(head), own end)
+        if sameState(next, head) {
+            break
+        }
+        head = next
+    }
+    return exit
+}
+
+func isNoStmt(s syntax.Stmt) bool {
+    if s is syntax.SNone {
+        return true
+    }
+    return false
+}
+
+func (c Checker) useOf(id int) int {
+    if c.info.Uses.has(id) {
+        let s, _ = c.info.Uses.get(id)
+        return s
+    }
+    return -1
+}
+
+func (c Checker) defOf(id int) int {
+    if c.info.Defs.has(id) {
+        let s, _ = c.info.Defs.get(id)
+        return s
+    }
+    return -1
+}
+
+// ---------- expressions ----------
+
+func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
+    if !c.tracked(sym) {
+        return
+    }
+    let s, _ = st.st.get(sym)
+    let at, _ = st.at.get(sym)
+    if s == sMoved {
+        c.errorf(pos, format("use of moved value {} (moved at {}:{})", c.syms[sym].Name, at.Line, at.Col))
+    } else if s == sMaybe {
+        c.errorf(pos, format("{} may have been moved (at {}:{}) on another path; it is only usable where it is known to be owned", c.syms[sym].Name, at.Line, at.Col))
+    }
+}
+
+// oread walks e as a read: every variable it mentions must be usable.
+func (c mut Checker) oread(e syntax.Expr, st mut OState) {
+    if e is syntax.EIdent(id) {
+        c.ouse(c.useOf(id.Id), id.Pos, mut st)
+    } else if e is syntax.ESelector(s) {
+        if !c.info.Sels.has(s.Id) {
+            c.oread(s.X, mut st)
+        }
+    } else if e is syntax.EIndex(x) {
+        c.oread(x.X, mut st)
+        c.oread(x.Index, mut st)
+    } else if e is syntax.EBinary(b) {
+        c.oread(b.L, mut st)
+        c.oread(b.R, mut st)
+    } else if e is syntax.EUnary(u) {
+        c.oread(u.X, mut st)
+    } else if e is syntax.ECall(call) {
+        c.ocall(call, mut st)
+    } else if e is syntax.EStructLit(s) {
+        for let mut i = 0; i < len(s.Fields); i = i + 1 {
+            c.omove(s.Fields[i].Value, mut st)
+        }
+    } else if e is syntax.EArrayLit(a) {
+        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+            c.omove(a.Elems[i], mut st)
+        }
+    } else if e is syntax.EIs(x) {
+        c.oread(x.X, mut st)
+    } else if e is syntax.EGo(g) {
+        c.ocall(g.Call, mut st)
+    } else {
+    }
+}
+
+// omove walks e in a consuming position.
+func (c mut Checker) omove(e syntax.Expr, st mut OState) {
+    let id = exprId(e)
+    let known = c.info.Types.has(id)
+    let t = c.typeOf(e)
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) {
+        c.oread(e, mut st)
+        return
+    }
+    let name = exprString(e)
+    let pos = exprPos(e)
+    if pl.stringByte || (pl.constant && t == TError) {
+        c.oread(e, mut st) // a sentinel error constant is immutable: each use shares it
+    } else if pl.constant {
+        c.errorf(pos, format("cannot move constant {}; use clone({})", name, name))
+    } else if !pl.direct && pl.derefed {
+        c.oread(e, mut st)
+        c.errorf(pos, format("cannot move {} out of a pointer; use take(mut {}) or clone({})", name, name, name))
+    } else if !pl.direct {
+        c.oread(e, mut st)
+        c.errorf(pos, format("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
+    } else if c.syms[pl.root].Borrow {
+        c.errorf(pos, format("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
+    } else {
+        c.ouse(pl.root, pos, mut st)
+        if c.tracked(pl.root) {
+            st.st.set(pl.root, sMoved)
+            st.at.set(pl.root, pos)
+        }
+    }
+}
+
+struct BRec {
+    root int
+    path string
+    mut_ bool
+    desc string
+}
+
+func (c mut Checker) ocall(call syntax.CallExpr, st mut OState) {
+    if !c.info.Calls.has(call.Id) {
+        return
+    }
+    let ci, _ = c.info.Calls.get(call.Id)
+    let mut borrows []BRec
+    let name = exprString(call.Fun)
+    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface {
+        if call.Fun is syntax.ESelector(sel) {
+            c.oarg(sel.X, ci.Recv.Mode, mut borrows, mut st, name)
+        }
+    } else if ci.Kind == CallValue {
+        c.oread(call.Fun, mut st)
+    }
+    for let mut i = 0; i < len(call.Args); i = i + 1 {
+        let mut mode = call.Args[i].Mode
+        if i < len(ci.Params) {
+            mode = ci.Params[i].Mode
+        }
+        if isTypeArg(call.Args[i].X) {
+            continue
+        }
+        c.oarg(call.Args[i].X, mode, mut borrows, mut st, name)
+    }
+}
+
+func (c mut Checker) oarg(x syntax.Expr, mode int, borrows mut []BRec, st mut OState, fname string) {
+    let pl = c.placeOf(x)
+    let known = c.info.Types.has(exprId(x))
+    let t = c.typeOf(x)
+    if mode == syntax.ModeOwn {
+        if pl.isPlace && pl.root >= 0 {
+            if known && !c.isCopy(t) {
+                for let mut i = 0; i < len(borrows); i = i + 1 {
+                    if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) {
+                        c.errorf(exprPos(x), format("{}: cannot move {} while {} is borrowed in the same call", fname, exprString(x), borrows[i].desc))
+                    }
+                }
+            }
+        }
+        c.omove(x, mut st)
+        return
+    }
+    c.oread(x, mut st)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    if mode == syntax.ModeRead && known && c.isCopy(t) {
+        return // a copy-type value passed in read mode is a copy, not a borrow
+    }
+    let isMut = mode == syntax.ModeMut
+    let desc = exprString(x)
+    for let mut i = 0; i < len(borrows); i = i + 1 {
+        if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) && (isMut || borrows[i].mut_) {
+            let mut word = "read"
+            if isMut {
+                word = "mut"
+            }
+            c.errorf(exprPos(x), format("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)",
+                fname, desc, word, borrows[i].desc))
+        }
+    }
+    append(mut borrows, BRec{ root: pl.root, path: clone(pl.path), mut_: isMut, desc: desc })
+}

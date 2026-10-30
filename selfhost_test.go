@@ -146,6 +146,17 @@ func genStdlib(t *testing.T) string {
 		fmt.Fprintf(&sb, "    append(mut files, File{ Path: %s, Src: %s })\n", honkLit(f), honkLit(string(src)))
 	}
 	sb.WriteString("    return files\n}\n")
+	// the native functions the checker accepts (the interpreter's)
+	var keys []string
+	for k := range natives {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sb.WriteString("\n// Natives lists the native functions (\"<module path>.<name>\").\nfunc Natives() []string {\n    return []string{\n")
+	for _, k := range keys {
+		fmt.Fprintf(&sb, "        %s,\n", honkLit(k))
+	}
+	sb.WriteString("    }\n}\n")
 	return sb.String()
 }
 
@@ -255,6 +266,116 @@ func TestSelfHostLoader(t *testing.T) {
 		got.WriteString(runCompiler(t, "load", d[0], d[1]))
 	}
 	compareDumps(t, got.String(), want.String())
+}
+
+// checkCorpus are programs (after module main and import "fmt") for the
+// checker's corners and errors.
+var checkCorpus = []string{
+	"let A = 1 << 70\nlet B = A >> 68\nfunc main() { let x i8 = -128; let y = i8(-129); fmt.Println(x, y, B) }",
+	"let C = C + 1\nfunc main() {}",
+	"let D = f()\nfunc f() int { return 1 }\nfunc main() {}",
+	"let E = []int{1}\nfunc main() {}",
+	"func main() { let x = 1 / 0; let y = 1 << 2000; let z = 'a' + 1; fmt.Println(x, y, z) }",
+	"func main() { let r = rune(1114112); let s = 0x; fmt.Println(r) }",
+	"struct S { a int, a string }\nfunc main() {}",
+	"struct S { next S }\nfunc main() {}",
+	"enum L { Cons(int, *L), Nil }\nfunc main() {}",
+	"interface I { Read() int; Read() string }\nfunc main() {}",
+	"interface I { J }\ninterface J { I }\nfunc main() {}",
+	"interface I { drop() }\nfunc main() {}",
+	"struct T { x int }\nfunc (t T) x() {}\nfunc (t mut T) drop(a int) {}\nfunc (t T) clone() int { return 0 }\nfunc main() {}",
+	"func main() int { return 1 }",
+	"func f(a ...int, b int) {}\nfunc g(a mut ...int) {}\nfunc main() { f(1, 2); g() }",
+	"func f(a ...int) int { return len(a) }\nfunc main() { let xs = []int{1}; fmt.Println(f(xs...), f(1, xs...), f()) }",
+	"func f(a int) {}\nfunc main() { f(1, 2); f(); f(own 1); f(mut 1) }",
+	"func f(a mut int) {}\nfunc main() { let x = 1; f(mut x); f(x); let mut s = \"x\"; f(mut s[0]) }",
+	"func main() { let m map[string]int; m.set(\"a\", 1); let v = m.get(\"a\"); m.zap(); let k map[[]int]int }",
+	"func main() { let m = make(map[string]int); let x = m[\"a\"] }",
+	"interface W { Write(b []u8) int }\nstruct F {}\nfunc (f mut F) Write(b []u8) int { return 0 }\nfunc use(w W) {}\nfunc main() { let f = F{}; use(f) }",
+	"interface S { String() string }\nstruct P { x int }\nfunc main() { let s S = P{x: 1}; if s is P(p) { fmt.Println(p.x) }; if s is int(n) {} }",
+	"enum Sh { Ci(int), Sq(int) }\nfunc area(s Sh) int { if s is Ci(r) { return r } else if s is Sq(w) { return w } }\nfunc main() { fmt.Println(area(Ci(1))) }",
+	"enum Sh { Ci(int), Sq(int), Tr }\nfunc area(s Sh) int { if s is Ci(r) { return r } else if s is Sq(w) { return w } }\nfunc main() {}",
+	"enum Sh { Ci(int) }\nfunc main() { let s = Ci(1); if s is Ci(a, b) {}; if s is Nope {}; let x = 1; if x is Ci(r) {} }",
+	"func f() (int, error) { return 1, nil }\nfunc main() error { let a, ?err = f(); let b, c, d = f(); return f() }",
+	"func f() (int, error) { return 1, nil }\nfunc g() (int, error) { ?err { return 0, wrap(own err, \"x\") }; let a, ?err = f(); return a, nil }\nfunc main() {}",
+	"func f() (int, error) { ?e { fmt.Println(\"no return\") }; return 0, nil }\nfunc main() { let ?err = error(\"x\") }",
+	"func main() { for { break }; continue; let x = go f(); go f() }\nfunc f() error { return nil }",
+	"func w(s string) {}\nfunc main() { go w(\"x\"); let c = make(chan int); send(c, \"x\"); let v, ok = recv(c); close(1) }",
+	"func main() { asm(in x: \"rax\") {\n    nop\n}\n}",
+	"struct P { x int }\nfunc main() { let p = P{x: 1, y: 2, x: 3}; let q = Q{}; fmt.Println(p.z) }",
+	"struct P { f func(int) int }\nfunc main() { let p = P{f: double}; fmt.Println(p.f(2)) }\nfunc double(n int) int { return n * 2 }",
+	"func main() { let a = [3]; let b = format(\"{} {}\", 1); let c = format(\"{\"); let s = str([]int{1}) }",
+	"struct B { b []int }\nfunc main() { let x = B{}; let y = x == x; let e = error(\"a\"); let f = e == e; let n = nil == nil }",
+	"func main() { let x = 1 + \"a\"; let y = \"a\" + \"b\"; let z = true < false; let w = -true; let v = !1; let u = ^1.5 }",
+	"func main() { let s = \"abc\"; s[0] = 'x'; let t = s[\"a\"]; let n = len(5); let c = clone(1) }",
+	"func f() {}\nfunc main() { let x = f(); f; len; int; fmt }",
+	"struct R { n string }\nfunc (r mut R) drop() {}\nfunc main() { let r = R{}; let s = clone(r); let t = r; let u = r }",
+	"func take(s own string) {}\nfunc main() { let s = \"x\"; take(own s); take(own s) }",
+	"func main() { let xs = []string{\"a\"}; let s = xs[0]; let p = new(\"x\"); let q = p.x }",
+	"func f(a mut []int, b []int) {}\nfunc main() { let mut xs = []int{1}; f(mut xs, xs) }",
+	"func main() { let x = wrap_add(1, 2.0); let y = wrap_mul(i8(1), 2); let z = wrap_sub(u8(1), i8(2)) }",
+	"func main() { let x = int(\"a\"); let y = float('a'); let z = rune(1.5); let w = u8(own 1) }",
+	"func main() { print(\"x\"); let p = parse_int(\"1\"); has(1) }",
+	"func f(n int) (int, int) { if n > 0 { return 1 } else { return 1, 2, 3 } }\nfunc main() {}",
+	"func f() int { for let mut i = 0; i < 3; i = i + 1 { return i } }\nfunc g() int { for { if true { break } } }\nfunc main() {}",
+	"func main() { let mut x = 1; x = \"a\"; let y = 2; y = 3; 4 = 5; fmt.Println(x) }",
+}
+
+// checkDirs returns every program to check: the examples, the module error
+// cases and, copied into a module each, the single-file error programs.
+func checkDirs(t *testing.T) []string {
+	var dirs []string
+	mods, _ := filepath.Glob("examples/*/honk.mod")
+	errMods, _ := filepath.Glob("examples/errors/*/honk.mod")
+	for _, m := range append(mods, errMods...) {
+		dirs = append(dirs, filepath.ToSlash(filepath.Dir(m)))
+	}
+	files, _ := filepath.Glob("examples/errors/*.hk")
+	tmp := t.TempDir()
+	for i, src := range checkCorpus {
+		f := filepath.Join(tmp, fmt.Sprintf("corpus%d.hk", i))
+		os.WriteFile(f, []byte("module main\n\nimport \"fmt\"\n\n"+src+"\n"), 0o644)
+		files = append(files, f)
+	}
+	for _, f := range files {
+		d := filepath.Join(tmp, strings.TrimSuffix(filepath.Base(f), ".hk"))
+		os.MkdirAll(d, 0o755)
+		src, _ := os.ReadFile(f)
+		os.WriteFile(filepath.Join(d, "honk.mod"), []byte("module test\n"), 0o644)
+		os.WriteFile(filepath.Join(d, "main.hk"), src, 0o644)
+		dirs = append(dirs, filepath.ToSlash(d))
+	}
+	return append(dirs, "compiler")
+}
+
+// checkDump writes what Load and CheckProgram report, in the format of honkc check.
+func checkDump(dir string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "== %s\n", dir)
+	prog, errs := Load(dir, "amd64")
+	if len(errs) == 0 {
+		errs = CheckProgram(prog)
+		if len(errs) == 0 {
+			sb.WriteString("ok\n")
+		}
+	}
+	for _, e := range errs {
+		fmt.Fprintf(&sb, "error: %s\n", e.Error())
+	}
+	return sb.String()
+}
+
+func TestSelfHostCheck(t *testing.T) {
+	dirs := checkDirs(t)
+	var want strings.Builder
+	for _, d := range dirs {
+		want.WriteString(checkDump(d))
+	}
+	got := runCompiler(t, append([]string{"check"}, dirs...)...)
+	compareDumps(t, got, want.String())
+	if os.Getenv("HONK_SHOW_CHECK") != "" {
+		t.Log(want.String())
+	}
 }
 
 func TestSelfHostLexer(t *testing.T) {

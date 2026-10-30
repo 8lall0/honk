@@ -3,8 +3,10 @@
 //     honkc tokens file...   print each file's tokens (to check the port)
 //     honkc ast file...      print each file's syntax tree
 //     honkc load dir [arch]  print the modules a program loads
+//     honkc check dir...     print the type checker's errors
 module main
 
+import "check"
 import "fmt"
 import "load"
 import "os"
@@ -14,6 +16,12 @@ import "syntax"
 
 func main() error {
     let args = os.Args()
+    if len(args) >= 3 && args[1] == "check" {
+        for let mut i = 2; i < len(args); i = i + 1 {
+            dumpCheck(args[i])
+        }
+        return nil
+    }
     if len(args) >= 3 && args[1] == "load" {
         let mut arch = "amd64"
         if len(args) >= 4 {
@@ -94,6 +102,29 @@ func dumpLoad(dir string, arch string) {
                 sb.WriteString(format("  import {}\n", p.Modules[i].Files[j].Imports[k].Path))
             }
         }
+    }
+    fmt.Print(sb.String())
+}
+// dumpCheck prints the errors of loading and checking a program, or ok.
+func dumpCheck(dir string) {
+    let p, errs = load.Load(dir, "amd64")
+    let mut sb = strings.Builder{}
+    sb.WriteString(format("== {}\n", dir))
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            sb.WriteString(format("error: {}\n", load.FormatDiag(p.FileNames, errs[i])))
+        }
+        fmt.Print(sb.String())
+        return
+    }
+    let c = check.Check(p)
+    let cerrs = c.Errors()
+    let names = c.FileNames()
+    for let mut i = 0; i < len(cerrs); i = i + 1 {
+        sb.WriteString(format("error: {}\n", load.FormatDiag(names, cerrs[i])))
+    }
+    if len(cerrs) == 0 {
+        sb.WriteString("ok\n")
     }
     fmt.Print(sb.String())
 }

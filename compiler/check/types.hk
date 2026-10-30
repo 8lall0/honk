@@ -1,0 +1,658 @@
+// Package check type-checks a program (the port of typecheck.go,
+// typecheck_builtins.go, types_def.go and asm.go).
+//
+// Types live in one table and are referred to by index. Composite types
+// are interned, so two types are identical exactly when their indexes are
+// equal; every named type (struct, enum, interface) is its own entry.
+module check
+
+import "sort"
+import "strings"
+import "syntax"
+
+// type kinds
+let KBasic = 0
+let KNamed = 1
+let KPointer = 2
+let KSlice = 3
+let KMap = 4
+let KChan = 5
+let KFunc = 6
+let KTuple = 7
+
+// the predeclared types, at fixed indexes
+let TInvalid = 0
+let TInt = 1
+let TI8 = 2
+let TI16 = 3
+let TI32 = 4
+let TU8 = 5
+let TU16 = 6
+let TU32 = 7
+let TU64 = 8
+let TFloat = 9
+let TBool = 10
+let TRune = 11
+let TString = 12
+let TError = 13
+let TUntypedInt = 14
+let TUntypedRune = 15
+let TUntypedNil = 16
+let TVoid = 17 // the empty tuple: a call with no results
+let TAny = 18  // the empty interface
+
+// integer kinds, as in values.go
+let IKInt = 0
+let IKI8 = 1
+let IKI16 = 2
+let IKI32 = 3
+let IKU8 = 4
+let IKU16 = 5
+let IKU32 = 6
+let IKU64 = 7
+
+struct PType {
+    Mode int
+    T    int
+}
+
+struct TypeInfo {
+    Kind     int
+    Name     string // a basic type's name
+    IsInt    bool
+    Int      int // the integer kind
+    Untyped  bool
+    Elem     int // pointer, slice and chan element; map key
+    Val      int // map value
+    Params   []PType
+    Results  []int // function results; tuple elements
+    Variadic bool
+    Named    int // index in Types.named
+}
+
+// named kinds
+let NStruct = 0
+let NEnum = 1
+let NIface = 2
+
+// Named is a struct, enum or interface declared in a module.
+struct Named {
+    Kind     int
+    Mod      int    // module index; -1 for any
+    Name     string
+    File     int    // file index in the module
+    Decl     int    // the declaration's node id
+    Pos      syntax.Pos
+    T        int    // its type
+    Fields   []int  // struct field types
+    FieldNames []string
+    VFields  [][]int // enum variant field types
+    VariantNames []string
+    Methods  map[string]int // method name → FuncDecl id
+    MSigs    map[string]int // method signatures (func types), receiver first
+    IMSigs   map[string]int // an interface's method set, receiver first
+    IMDone   bool
+}
+
+// Types is the type table.
+struct Types {
+    list     []TypeInfo
+    intern   map[string]int
+    named    []Named
+    modNames []string
+}
+
+func newTypes() Types {
+    let mut ts = Types{}
+    let names = []string{"invalid", "int", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "float", "bool", "rune",
+        "string", "error", "untyped int", "untyped rune", "nil"}
+    for let mut i = 0; i < len(names); i = i + 1 {
+        let mut b = TypeInfo{ Kind: KBasic, Name: clone(names[i]) }
+        if i >= TInt && i <= TU64 {
+            b.IsInt = true
+            b.Int = i - TInt
+        }
+        if i == TUntypedInt {
+            b.IsInt = true
+            b.Untyped = true
+        }
+        if i == TUntypedRune || i == TUntypedNil {
+            b.Untyped = true
+        }
+        append(mut ts.list, own b)
+    }
+    let mut none []int
+    let void = ts.tuple(own none)
+    let anyT = ts.newNamed(Named{ Kind: NIface, Mod: -1, Name: "any", Decl: -1, IMDone: true })
+    return ts
+}
+
+// basicByName is the predeclared type of a name, or -1.
+func basicByName(name string) int {
+    if name == "int" || name == "i64" {
+        return TInt
+    } else if name == "i8" {
+        return TI8
+    } else if name == "i16" {
+        return TI16
+    } else if name == "i32" {
+        return TI32
+    } else if name == "u8" || name == "byte" {
+        return TU8
+    } else if name == "u16" {
+        return TU16
+    } else if name == "u32" {
+        return TU32
+    } else if name == "u64" {
+        return TU64
+    } else if name == "float" {
+        return TFloat
+    } else if name == "bool" {
+        return TBool
+    } else if name == "rune" {
+        return TRune
+    } else if name == "string" {
+        return TString
+    } else if name == "error" {
+        return TError
+    }
+    return -1
+}
+
+func intType(k int) int {
+    return TInt + k
+}
+
+func intBits(k int) int {
+    if k == IKI8 || k == IKU8 {
+        return 8
+    } else if k == IKI16 || k == IKU16 {
+        return 16
+    } else if k == IKI32 || k == IKU32 {
+        return 32
+    }
+    return 64
+}
+
+func intSigned(k int) bool {
+    return k <= IKI32
+}
+
+// ---------- construction ----------
+
+func (ts mut Types) add(key own string, t own TypeInfo) int {
+    if ts.intern.has(key) {
+        let id, _ = ts.intern.get(key)
+        return id
+    }
+    let id = len(ts.list)
+    append(mut ts.list, own t)
+    ts.intern.set(own key, id)
+    return id
+}
+
+func (ts mut Types) pointer(elem int) int {
+    return ts.add(format("p{}", elem), TypeInfo{ Kind: KPointer, Elem: elem })
+}
+
+func (ts mut Types) slice(elem int) int {
+    return ts.add(format("s{}", elem), TypeInfo{ Kind: KSlice, Elem: elem })
+}
+
+func (ts mut Types) mapOf(key int, val int) int {
+    return ts.add(format("m{},{}", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
+}
+
+func (ts mut Types) chanOf(elem int) int {
+    return ts.add(format("c{}", elem), TypeInfo{ Kind: KChan, Elem: elem })
+}
+
+func intsKey(xs []int) string {
+    let mut s = ""
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if i > 0 {
+            append(mut s, ",")
+        }
+        append(mut s, str(xs[i]))
+    }
+    return s
+}
+
+func (ts mut Types) function(params own []PType, results own []int, variadic bool) int {
+    let mut key = "f"
+    for let mut i = 0; i < len(params); i = i + 1 {
+        append(mut key, format("{}:{},", params[i].Mode, params[i].T))
+    }
+    append(mut key, format(")({})", intsKey(results)))
+    if variadic {
+        append(mut key, "v")
+    }
+    return ts.add(own key, TypeInfo{ Kind: KFunc, Params: params, Results: results, Variadic: variadic })
+}
+
+func (ts mut Types) tuple(elems own []int) int {
+    return ts.add(concat("t", intsKey(elems)), TypeInfo{ Kind: KTuple, Results: elems })
+}
+
+// resultType is a function's results as one type: the single result, or a tuple.
+func (ts mut Types) resultType(rs []int) int {
+    if len(rs) == 1 {
+        return rs[0]
+    }
+    return ts.tuple(clone(rs))
+}
+
+func (ts mut Types) newNamed(n own Named) int {
+    let idx = len(ts.named)
+    let t = len(ts.list)
+    append(mut ts.list, TypeInfo{ Kind: KNamed, Named: idx })
+    append(mut ts.named, own n)
+    ts.named[idx].T = t
+    return t
+}
+
+// ---------- queries ----------
+
+func (ts Types) kind(t int) int {
+    return ts.list[t].Kind
+}
+
+// namedOf returns the Named index of t, or -1.
+func (ts Types) namedOf(t int) int {
+    if ts.list[t].Kind != KNamed {
+        return -1
+    }
+    return ts.list[t].Named
+}
+
+func (ts Types) isIface(t int) bool {
+    let n = ts.namedOf(t)
+    return n >= 0 && ts.named[n].Kind == NIface
+}
+
+func (ts Types) isStruct(t int) bool {
+    let n = ts.namedOf(t)
+    return n >= 0 && ts.named[n].Kind == NStruct
+}
+
+func (ts Types) isEnum(t int) bool {
+    let n = ts.namedOf(t)
+    return n >= 0 && ts.named[n].Kind == NEnum
+}
+
+func (ts Types) isIntType(t int) bool {
+    return ts.list[t].Kind == KBasic && ts.list[t].IsInt
+}
+
+func (ts Types) isTypedInt(t int) bool {
+    return ts.isIntType(t) && !ts.list[t].Untyped
+}
+
+func (ts Types) isUntyped(t int) bool {
+    return ts.list[t].Kind == KBasic && ts.list[t].Untyped
+}
+
+func (ts Types) isNumeric(t int) bool {
+    return ts.isIntType(t) || t == TFloat || t == TRune || t == TUntypedRune
+}
+
+func (ts Types) elem(t int) int {
+    return ts.list[t].Elem
+}
+
+func (ts Types) derefAll(t0 int) int {
+    let mut t = t0
+    for ts.list[t].Kind == KPointer {
+        t = ts.list[t].Elem
+    }
+    return t
+}
+
+func defaultType(t int) int {
+    if t == TUntypedInt {
+        return TInt
+    }
+    if t == TUntypedRune {
+        return TRune
+    }
+    return t
+}
+
+// ---------- strings ----------
+
+func (ts Types) str(t int) string {
+    let k = ts.list[t].Kind
+    if k == KBasic {
+        return clone(ts.list[t].Name)
+    } else if k == KNamed {
+        let n = ts.list[t].Named
+        let m = ts.named[n].Mod
+        if m >= 0 && ts.modNames[m] != "main" {
+            return format("{}.{}", ts.modNames[m], ts.named[n].Name)
+        }
+        return clone(ts.named[n].Name)
+    } else if k == KPointer {
+        return concat("*", ts.str(ts.list[t].Elem))
+    } else if k == KSlice {
+        return concat("[]", ts.str(ts.list[t].Elem))
+    } else if k == KMap {
+        return format("map[{}]{}", ts.str(ts.list[t].Elem), ts.str(ts.list[t].Val))
+    } else if k == KChan {
+        return concat("chan ", ts.str(ts.list[t].Elem))
+    } else if k == KFunc {
+        return ts.funcString(t, 0)
+    }
+    if len(ts.list[t].Results) == 0 {
+        return "no value"
+    }
+    return format("({})", ts.typesString(ts.list[t].Results))
+}
+
+func modeName(m int) string {
+    if m == 1 {
+        return "mut"
+    }
+    if m == 2 {
+        return "own"
+    }
+    return "read"
+}
+
+// funcString writes a function type, leaving out its first skip parameters.
+func (ts Types) funcString(t int, skip int) string {
+    let mut ps []string
+    let n = len(ts.list[t].Params)
+    for let mut i = skip; i < n; i = i + 1 {
+        let pt = ts.list[t].Params[i].T
+        let mut s = ts.str(pt)
+        if ts.list[pt].Kind == KSlice && ts.list[t].Variadic && i == n - 1 {
+            s = concat("...", ts.str(ts.list[pt].Elem))
+        }
+        let m = ts.list[t].Params[i].Mode
+        if m != 0 {
+            s = format("{} {}", modeName(m), s)
+        }
+        append(mut ps, own s)
+    }
+    return format("func({}){}", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
+}
+
+func (ts Types) typesString(xs []int) string {
+    let mut s []string
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        append(mut s, ts.str(xs[i]))
+    }
+    return strings.Join(s, ", ")
+}
+
+func (ts Types) resultsString(rs []int) string {
+    if len(rs) == 0 {
+        return ""
+    }
+    if len(rs) == 1 {
+        return concat(" ", ts.str(rs[0]))
+    }
+    return format(" ({})", ts.typesString(rs))
+}
+
+// methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (int, error)".
+func (ts Types) methodString(f int) string {
+    let s = strings.TrimPrefix(ts.funcString(f, 1), "func")
+    let m = ts.list[f].Params[0].Mode
+    if m != 0 {
+        return format("{} {}", modeName(m), s)
+    }
+    return s
+}
+
+// ---------- relations ----------
+
+// assignable reports whether a value of type from can be used as type to.
+func (ts Types) assignable(from0 int, to int) bool {
+    let mut from = from0
+    if from == to {
+        return true
+    }
+    if ts.isIface(to) && from != TUntypedNil && from != TInvalid {
+        if ts.isUntyped(from) {
+            from = defaultType(from)
+        }
+        return ts.implements(from, to) == ""
+    }
+    if from == TUntypedInt {
+        return ts.isTypedInt(to) || to == TFloat
+    }
+    if from == TUntypedRune {
+        return to == TRune || ts.isTypedInt(to)
+    }
+    if from == TUntypedNil {
+        return to == TError
+    }
+    return false
+}
+
+// implements returns "" if a value of type t can be used as interface
+// iface, or why not.
+func (ts Types) implements(t int, iface int) string {
+    if t == iface {
+        return ""
+    }
+    let ni = ts.namedOf(iface)
+    let mut names = ts.named[ni].IMSigs.keys()
+    sort.Strings(mut names)
+    let nt = ts.namedOf(t)
+    for let mut i = 0; i < len(names); i = i + 1 {
+        let want, _ = ts.named[ni].IMSigs.get(names[i])
+        let mut have = -1
+        if nt >= 0 {
+            if ts.named[nt].Kind == NIface {
+                if ts.named[nt].IMSigs.has(names[i]) {
+                    let h, _ = ts.named[nt].IMSigs.get(names[i])
+                    have = h
+                }
+            } else if ts.named[nt].MSigs.has(names[i]) {
+                let h, _ = ts.named[nt].MSigs.get(names[i])
+                have = h
+            }
+        }
+        if have < 0 {
+            return format("{} has no method {}", ts.str(t), names[i])
+        }
+        if !ts.sameMethod(have, want) {
+            return format("{}.{} is {}, but {} needs {}", ts.str(t), names[i], ts.methodString(have), ts.str(iface), ts.methodString(want))
+        }
+    }
+    return ""
+}
+
+func (ts Types) sameMethod(have int, want int) bool {
+    let hr = ts.list[have].Params[0].Mode
+    let wr = ts.list[want].Params[0].Mode
+    if hr != wr && !(hr == 0 && wr == 1) {
+        return false
+    }
+    if len(ts.list[have].Params) != len(ts.list[want].Params) || len(ts.list[have].Results) != len(ts.list[want].Results) ||
+        ts.list[have].Variadic != ts.list[want].Variadic {
+        return false
+    }
+    for let mut i = 1; i < len(ts.list[have].Params); i = i + 1 {
+        if ts.list[have].Params[i].Mode != ts.list[want].Params[i].Mode || ts.list[have].Params[i].T != ts.list[want].Params[i].T {
+            return false
+        }
+    }
+    for let mut i = 0; i < len(ts.list[have].Results); i = i + 1 {
+        if ts.list[have].Results[i] != ts.list[want].Results[i] {
+            return false
+        }
+    }
+    return true
+}
+
+func (ts Types) payloadFree(n int) bool {
+    for let mut i = 0; i < len(ts.named[n].VFields); i = i + 1 {
+        if len(ts.named[n].VFields[i]) > 0 {
+            return false
+        }
+    }
+    return true
+}
+
+func (ts Types) mapKeyOK(t int) bool {
+    if ts.list[t].Kind == KBasic {
+        return ts.list[t].IsInt || t == TBool || t == TRune || t == TString
+    }
+    let n = ts.namedOf(t)
+    return n >= 0 && ts.named[n].Kind == NEnum && ts.payloadFree(n)
+}
+
+func (ts Types) ordered(t int) bool {
+    return ts.isIntType(t) || t == TFloat || t == TRune || t == TUntypedRune || t == TString
+}
+
+// ---------- type properties ----------
+
+// isCopy reports whether values of t are copied rather than moved. memo:
+// 1 copy, 2 not, 3 being computed (a cycle: not decided here).
+func (ts Types) isCopy(t int, memo mut map[int]int) bool {
+    let k = ts.list[t].Kind
+    if k == KBasic {
+        return t != TString && t != TError && t != TUntypedNil
+    }
+    if k == KFunc || k == KChan {
+        return true
+    }
+    if k != KNamed {
+        return false
+    }
+    let n = ts.list[t].Named
+    if ts.named[n].Kind == NIface {
+        return false // it may hold anything, so it moves
+    }
+    let m, known = memo.get(n)
+    if known {
+        return m == 1
+    }
+    memo.set(n, 3)
+    let mut ok = !ts.named[n].Methods.has("drop")
+    for let mut i = 0; i < len(ts.named[n].Fields); i = i + 1 {
+        ok = ok && ts.isCopy(ts.named[n].Fields[i], mut memo)
+    }
+    for let mut i = 0; i < len(ts.named[n].VFields); i = i + 1 {
+        for let mut j = 0; j < len(ts.named[n].VFields[i]); j = j + 1 {
+            ok = ok && ts.isCopy(ts.named[n].VFields[i][j], mut memo)
+        }
+    }
+    if ok {
+        memo.set(n, 1)
+    } else {
+        memo.set(n, 2)
+    }
+    return ok
+}
+
+// clonable returns "" if t can be cloned, else why not.
+func (ts Types) clonable(t int, busy mut map[int]bool) string {
+    let k = ts.list[t].Kind
+    if k == KBasic || k == KFunc || k == KChan {
+        return ""
+    }
+    if k == KPointer || k == KSlice {
+        return ts.clonable(ts.list[t].Elem, mut busy)
+    }
+    if k == KMap {
+        let r = ts.clonable(ts.list[t].Elem, mut busy)
+        if r != "" {
+            return r
+        }
+        return ts.clonable(ts.list[t].Val, mut busy)
+    }
+    if k == KNamed {
+        let n = ts.list[t].Named
+        if ts.named[n].Kind == NIface {
+            return "cannot clone an interface value (its concrete type is not known)"
+        }
+        if ts.named[n].Methods.has("clone") {
+            return ""
+        }
+        if ts.named[n].Methods.has("drop") {
+            return format("{} has a drop method and no clone method, so it cannot be cloned", ts.str(t))
+        }
+        if busy.has(n) {
+            return ""
+        }
+        busy.set(n, true)
+        for let mut i = 0; i < len(ts.named[n].Fields); i = i + 1 {
+            let r = ts.clonable(ts.named[n].Fields[i], mut busy)
+            if r != "" {
+                let _, _ = busy.del(n)
+                return r
+            }
+        }
+        for let mut i = 0; i < len(ts.named[n].VFields); i = i + 1 {
+            for let mut j = 0; j < len(ts.named[n].VFields[i]); j = j + 1 {
+                let r = ts.clonable(ts.named[n].VFields[i][j], mut busy)
+                if r != "" {
+                    let _, _ = busy.del(n)
+                    return r
+                }
+            }
+        }
+        let _, _ = busy.del(n)
+        return ""
+    }
+    return concat("cannot clone ", ts.str(t))
+}
+
+// badPart returns the first type inside t (t itself, or a field or payload
+// of a struct or enum, recursively) that a test rejects, or -1. test 0:
+// comparable with ==; 1: formattable by str and format.
+func (ts Types) badPart(t int, test int, seen mut map[int]bool) int {
+    let n = ts.namedOf(t)
+    if n < 0 || ts.named[n].Kind == NIface {
+        if ts.passes(t, test) {
+            return -1
+        }
+        return t
+    }
+    if seen.has(n) {
+        return -1
+    }
+    seen.set(n, true)
+    for let mut i = 0; i < len(ts.named[n].Fields); i = i + 1 {
+        let b = ts.badPart(ts.named[n].Fields[i], test, mut seen)
+        if b >= 0 {
+            return b
+        }
+    }
+    for let mut i = 0; i < len(ts.named[n].VFields); i = i + 1 {
+        for let mut j = 0; j < len(ts.named[n].VFields[i]); j = j + 1 {
+            let b = ts.badPart(ts.named[n].VFields[i][j], test, mut seen)
+            if b >= 0 {
+                return b
+            }
+        }
+    }
+    return -1
+}
+
+func (ts Types) passes(t int, test int) bool {
+    if test == 0 {
+        if ts.list[t].Kind == KBasic {
+            return t != TError && t != TUntypedNil
+        }
+        return ts.list[t].Kind == KFunc
+    }
+    return ts.isIntType(t) || t == TFloat || t == TString || t == TRune || t == TUntypedRune || t == TBool
+}
+
+// uncomparable returns the part of t that has no ==, or -1.
+func (ts Types) uncomparable(t int) int {
+    let mut seen map[int]bool
+    return ts.badPart(t, 0, mut seen)
+}
+
+// unformattable returns the part of t that str and format cannot show, or -1.
+func (ts Types) unformattable(t int) int {
+    let mut seen map[int]bool
+    return ts.badPart(t, 1, mut seen)
+}

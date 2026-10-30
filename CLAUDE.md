@@ -278,8 +278,15 @@ dispatch on `Info.Calls[call].Kind`.
 = the loader (paths with '/' everywhere; modules by index, main last);
 `compiler/stdlib/stdlib.hk` = std sources as string constants, generated
 by `go test -run TestStdlibGenerated -update` (the test fails when stale);
+`compiler/check` = the type checker and the ownership checker (types.hk:
+interned type table, ids compare for identity; check.hk: state, Info keyed
+by node ids, declarations; stmt.hk, expr.hk, call.hk, builtins.hk,
+place.hk, own.hk). The checker never holds the AST: every method takes
+`p load.Program` as a read parameter; local scopes are a stack. The
+interpreter's native keys are generated into stdlib.hk (`Natives()`).
 `main.hk` has dump commands (`honkc tokens|ast file...`, `honkc load dir
-[arch]`). The tests build honkc natively once (clang) and fall back to the
+[arch]`, `honkc check dir...`). `TestSelfHostCheck` compares errors on
+every example, error case and a 48-program corpus (`checkCorpus`). The tests build honkc natively once (clang) and fall back to the
 interpreter. Porting it found backend bugs, now fixed: clone of a `*T`
 cloned the pointee; moving a string out of an element of a temporary
 double-freed (now cloned; with a drop method: unsupported natively);
