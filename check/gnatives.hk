@@ -13,7 +13,7 @@ import "syntax"
 // error) if the backend does not provide it.
 func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
     let loc, _ = g.c.funcLoc.get(fd.Id)
-    let key = sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd))
+    let key = canonNative(sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd)))
     if !g.hasNative(key) {
         g.errorf(fd.Pos, sp("native function %s (the standard library)", key))
         return ""
@@ -28,6 +28,15 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     return sp("define private %s %s(%s) {\nentry:%s\n}\n\n", rt, name, strings.Join(params, ", "), body)
 }
 
+// canonNative maps a native's key to its name in the tables: os/exec was
+// exec (temporary, while the standard library moves to Go's paths).
+func canonNative(key string) string {
+    if strings.HasPrefix(key, "std/os/exec.") {
+        return concat("std/exec.", substr(key, 12, len(key)))
+    }
+    return clone(key)
+}
+
 func (g Gen) hasNative(key string) bool {
     let _, fixed = fixedNativeBody(key)
     return fixed || isDynamicNative(key)
@@ -37,7 +46,7 @@ func isDynamicNative(key string) bool {
     if key == "std/exec.run" || key == "std/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.FormatFloat" {
         return true
     }
-    if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" {
+    if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
         return true
     }
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
@@ -150,6 +159,9 @@ func (g mut Gen) nativeBody(key string) string {
         let b = str(g.sentinelBits("std/os", "ErrExist"))
         let c = str(g.sentinelBits("std/os", "ErrPermission"))
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_remove(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
+    }
+    if key == "std/os.executable" {
+        return "\n  %r = call %str @honk_os_executable()\n  ret %str %r"
     }
     if key == "std/os.mkdir" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
@@ -267,7 +279,7 @@ func (g Gen) osRuntime() string {
     s = strings.ReplaceAll(s, "{{create}}", create)
     s = strings.ReplaceAll(s, "{{append}}", appendFl)
     s = strings.ReplaceAll(s, "{{perm}}", perm)
-    return concat(concat(s, g.mkdirIR()), g.osDirIR())
+    return concat(concat(concat(s, g.mkdirIR()), g.executableIR()), g.osDirIR())
 }
 
 // mkdirIR is honk_os_mkdir, which creates one directory (mode 0777 before
@@ -339,4 +351,64 @@ func (g Gen) execRuntime() string {
         environ = "declare ptr @_NSGetEnviron()\n\ndefine private ptr @honk_environ_ptr() {\n  %p = call ptr @_NSGetEnviron()\n  ret ptr %p\n}\n"
     }
     return concat(execCommonIR(), strings.ReplaceAll(execPosixIR(), "{{ENVIRON}}", environ))
+}
+
+// executableIR is honk_os_executable: the path of the running executable,
+// or "" if the system does not tell.
+func (g Gen) executableIR() string {
+    if g.goos == "windows" {
+        return `declare i32 @GetModuleFileNameW(ptr, ptr, i32)
+
+define private %str @honk_os_executable() {
+entry:
+  %buf = alloca [32768 x i16]
+  %n = call i32 @GetModuleFileNameW(ptr null, ptr %buf, i32 32768)
+  %ok = icmp ugt i32 %n, 0
+  br i1 %ok, label %good, label %bad
+good:
+  %s = call %str @honk_narrow(ptr %buf)
+  ret %str %s
+bad:
+  ret %str zeroinitializer
+}
+
+`
+    }
+    if g.goos == "darwin" {
+        return `declare i32 @_NSGetExecutablePath(ptr, ptr)
+
+define private %str @honk_os_executable() {
+entry:
+  %buf = alloca [4096 x i8]
+  %size = alloca i32
+  store i32 4096, ptr %size
+  %r = call i32 @_NSGetExecutablePath(ptr %buf, ptr %size)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %good, label %bad
+good:
+  %s = call %str @honk_from_cstr(ptr %buf)
+  ret %str %s
+bad:
+  ret %str zeroinitializer
+}
+
+`
+    }
+    return `@.proc_self_exe = private unnamed_addr constant [15 x i8] c"/proc/self/exe\00"
+declare i64 @readlink(ptr, ptr, i64)
+
+define private %str @honk_os_executable() {
+entry:
+  %buf = alloca [4096 x i8]
+  %n = call i64 @readlink(ptr @.proc_self_exe, ptr %buf, i64 4096)
+  %ok = icmp sgt i64 %n, 0
+  br i1 %ok, label %good, label %bad
+good:
+  %s = call %str @honk_str_new(ptr %buf, i64 %n)
+  ret %str %s
+bad:
+  ret %str zeroinitializer
+}
+
+`
 }
