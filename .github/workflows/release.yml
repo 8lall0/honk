@@ -16,20 +16,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: stage0 from the seed
-        run: clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0
+        run: clang-15 -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0
       - name: build honk with itself (static, to run on most distributions)
         run: |
           ./honk0 build -emit-llvm -o honk.ll .
-          clang -O2 -Wno-override-module -static -pthread honk.ll -lm -o honk || clang -O2 -Wno-override-module -pthread honk.ll -lm -o honk
+          clang-15 -O2 -Wno-override-module -static -pthread honk.ll -lm -o honk || clang-15 -O2 -Wno-override-module -pthread honk.ll -lm -o honk
           ./honk version
       - name: smoke test
         env:
-          HONK_CC: clang
+          HONK_CC: clang-15
         run: ./honk run examples/eval || true
       - name: tests (informational)
         continue-on-error: true
         env:
-          HONK_CC: clang
+          HONK_CC: clang-15
         run: ./honk run tests
       - name: package
         run: |
@@ -104,7 +104,7 @@ jobs:
             - Windows (amd64): `honk-*-windows-amd64.zip`.
             - VS Code: `honk-*.vsix` (Extensions: Install from VSIX...).
 
-            honk compiles through LLVM IR, so it needs `clang` on PATH (or `HONK_CC`); on Windows, a clang with the MinGW target (e.g. MSYS2 CLANG64, or Scoop's LLVM plus MinGW). Try `honk init hello && honk run hello`.
+            honk compiles through LLVM IR, so it needs `clang` 15 or newer on PATH (or `clang-NN`, or `HONK_CC`); on Windows, a clang with the MinGW target (e.g. MSYS2 CLANG64, or Scoop's LLVM plus MinGW). Try `honk init hello && honk run hello`.
           files: |
             dist/*.tar.gz
             dist/*.zip

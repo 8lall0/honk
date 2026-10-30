@@ -31,7 +31,7 @@ as you save, formatting with `honk fmt`. See its README to install it.
 
 ## Building from source
 
-honk needs `clang` (`-cc path`, or `HONK_CC`, else `clang` on PATH; on
+honk needs `clang` 15 or newer (`-cc path`, or `HONK_CC`, else `clang` on PATH, or the newest `clang-NN` when `clang` is older; on
 Windows it targets MinGW, so a Scoop/LLVM clang plus MinGW is enough).
 With a honk binary, rebuild it with itself:
 

@@ -232,7 +232,7 @@ func clang(ir string, out string, goos string, arch string, explicit string) int
         cc = os.Getenv("HONK_CC")
     }
     if cc == "" {
-        cc = "clang"
+        cc = defaultClang()
     }
     let mut ccArgs []string
     if goos == "windows" {
@@ -308,6 +308,45 @@ func run(args []string) int {
         return 2
     }
     return cmd.ExitCode()
+}
+
+// minClang is the oldest clang that reads the IR honk writes (opaque
+// pointers, `ptr`).
+let minClang = 15
+
+// defaultClang is clang on PATH if it is new enough, else the newest
+// clang-NN on PATH (as Linux distributions install them), else clang.
+func defaultClang() string {
+    if clangMajor("clang") >= minClang {
+        return "clang"
+    }
+    for let mut v = 25; v >= minClang; v = v - 1 {
+        let name = format("clang-{}", v)
+        let _, err = exec.LookPath(name)
+        if err == nil && clangMajor(name) >= minClang {
+            return name
+        }
+    }
+    return "clang"
+}
+
+// clangMajor is the major version of a clang, or 0 if it does not run.
+func clangMajor(cc string) int {
+    let mut cmd = exec.Command(cc, "--version")
+    let out, err = cmd.Output()
+    if err != nil {
+        return 0
+    }
+    let text, _ = string(out)
+    let at = strings.Index(text, "version ")
+    if at < 0 {
+        return 0
+    }
+    let mut n = 0
+    for let mut i = at + 8; i < len(text) && text[i] >= '0' && text[i] <= '9'; i = i + 1 {
+        n = n * 10 + int(text[i] - '0')
+    }
+    return n
 }
 
 // tempDir is the directory for temporary files.
