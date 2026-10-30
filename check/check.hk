@@ -34,6 +34,12 @@ struct Symbol {
     Import int  // an imported module's index
 }
 
+// EmbedFile is a file read for embed.Dir.
+struct EmbedFile {
+    Path string
+    Data string
+}
+
 // Loc locates a declaration: module, file and index in the file's list.
 struct Loc {
     Mod  int
@@ -85,8 +91,10 @@ struct Info {
     StructLits    map[int]int // StructLit → its type
     IsVariants    map[int]VRef
     LetTypes      map[int]int
-    LetBorrows    map[int]bool // LetStmt → its single name borrows the value's place
-    PartialMoves  map[int]bool // a field moved out of an owned local (left zeroed)
+    LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
+    PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
+    Embeds        map[int]string      // embed.File call → the file's contents
+    EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
     TypeArgs      map[int]int
     Sigs          map[int]int // FuncDecl → its func type, receiver first
     ConstTypes    map[int]int
@@ -897,7 +905,15 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
                 return // a sentinel error: let ErrNotFound = error("not found")
             }
         }
-        c.errorf(call.Pos, "constants must be computable at compile time: no function calls (conversions and error(\"literal\") are fine)")
+        if call.Fun is syntax.ESelector(sel) {
+            if sel.X is syntax.EIdent(m) {
+                let s = c.lookup(m.Name, false)
+                if s >= 0 && c.syms[s].Kind == SymModule && c.modPaths[c.syms[s].Import] == "std/embed" && sel.Name == "File" {
+                    return // let usage = embed.File("usage.txt")
+                }
+            }
+        }
+        c.errorf(call.Pos, "constants must be computable at compile time: no function calls (conversions, error(\"literal\") and embed.File(\"path\") are fine)")
     } else if e is syntax.EBinary(b) {
         c.constExprOK(b.L)
         c.constExprOK(b.R)

@@ -483,10 +483,11 @@ func (c mut Checker) omove(e syntax.Expr, st mut OState) {
     }
     let name = exprString(e)
     let pos = exprPos(e)
-    if pl.stringByte || (pl.constant && t == TError) {
-        c.oread(e, mut st) // a sentinel error constant is immutable: each use shares it
-    } else if pl.constant {
-        c.errorf(pos, format("cannot move constant {}; use clone({})", name, name))
+    if pl.stringByte || pl.constant {
+        // a constant is never moved: a string constant is a static literal
+        // (copying it copies a pointer, dropping it frees nothing), and a
+        // sentinel error is shared by every use
+        c.oread(e, mut st)
     } else if !pl.direct && pl.derefed {
         c.oread(e, mut st)
         c.errorf(pos, format("cannot move {} out of a pointer; use take(mut {}) or clone({})", name, name, name))

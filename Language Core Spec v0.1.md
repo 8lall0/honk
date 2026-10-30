@@ -287,10 +287,10 @@ let Greeting = "hello"               // stored read-only in the binary
 let mask = 0xFF << 8                 // private
 ```
 
-- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, and conversions. No function calls, no `new`, `make` or `clone`.
+- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`.
 - The type must be a copy type, `string`, or `error` made with `error("literal")`: a **sentinel error** (see Errors). No `let mut` at module level: there is **no global mutable state**, which is what keeps goroutines race-free.
 - Constants are exported by capitalization like everything else (`math.Pi`).
-- Using a copy-type constant copies it. A `string` constant can be read or passed as a read borrow, but never moved or passed `mut`/`own`; use `clone(Greeting)` for an owned copy. A sentinel error constant is immutable and shared, so it can be returned or passed `own` freely, without writing `own`.
+- **A constant is never moved.** Using it anywhere a value is consumed (returning it, passing it to an `own` parameter, storing it in a field or slice) gives a copy, with no `clone` and no `own` at the call site. A `string` constant is a static literal, so the copy costs nothing and dropping it frees nothing; a sentinel error constant is shared by every use. Constants cannot be passed `mut` or assigned.
 
 ## Creating values and allocation
 
@@ -1074,6 +1074,18 @@ Where it differs from Go, the language is the reason:
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
 - File errors read the same on every system: `open x.txt: no such file or directory`.
 
+### Embedding files
+
+The `embed` module puts files of the project into the program when it is compiled, like Go's `embed` package. Paths are **string literals**, relative to the project root (the directory of `honk.mod`, like imports), with `/`; they cannot leave the project. A missing or unreadable file, or a file that is not UTF-8 text, is a compile error.
+
+```
+import "embed"
+
+let usage = embed.File("usage.txt")   // a constant: the file's contents
+let pages = embed.Dir("docs")         // []embed.Entry{Path, Data}, every file below docs/, sorted by path
+```
+
+The data is part of the executable as static strings, so it costs nothing at run time. The compiler embeds its own standard library this way.
 ## Grammar sketch
 
 EBNF, enough to write a recursive-descent parser. `NL` is a newline; `{ x }` is zero or more, `[ x ]` is optional.

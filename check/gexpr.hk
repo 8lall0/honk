@@ -908,7 +908,15 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
 // call emits a call and returns its result: a value, an aggregate for
 // several results, or "" for none.
 func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
+    if g.c.info.Embeds.has(call.Id) {
+        // embed.File: the contents, read when compiling, as a static string
+        let text, _ = g.c.info.Embeds.get(call.Id)
+        return g.strConst(text), oneT(TString)
+    }
     let ci, _ = g.c.info.Calls.get(call.Id)
+    if g.c.info.EmbedDirs.has(call.Id) {
+        return g.embedDir(call, ci), clone(ci.Results)
+    }
     let k = ci.Kind
     if k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue {
         return g.userCall(p, call, ci)
@@ -1387,4 +1395,25 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
     let r = g.newTmp()
     g.emit(sp("%s = trunc i128 %s to %s", r, wide, tlt))
     return r
+}
+
+// embedDir builds the []embed.Entry of an embed.Dir call: static strings,
+// so the slice owns nothing but its buffer.
+func (g mut Gen) embedDir(call syntax.CallExpr, ci CallInfo) string {
+    let files, _ = g.c.info.EmbedDirs.get(call.Id)
+    let et = g.c.ts.elem(ci.Results[0])
+    let lt = g.typeOf(et, call.Pos)
+    let n = len(files)
+    let buf = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, g.sizeOf(sp("[%d x %s]", str(n), lt))))
+    for let mut i = 0; i < n; i = i + 1 {
+        let a = g.newTmp()
+        let b = g.newTmp()
+        let at = g.newTmp()
+        g.emit(sp("%s = insertvalue %s zeroinitializer, %%str %s, 0", a, lt, g.strConst(files[i].Path)))
+        g.emit(sp("%s = insertvalue %s %s, %%str %s, 1", b, lt, a, g.strConst(files[i].Data)))
+        g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", at, lt, buf, str(i)))
+        g.emit(sp("store %s %s, ptr %s", lt, b, at))
+    }
+    return g.sliceValue(buf, str(n), str(n))
 }

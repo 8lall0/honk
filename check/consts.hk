@@ -148,6 +148,10 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
     } else if e is syntax.EBinary(b) {
         return c.evalBinary(p, b)
     } else if e is syntax.ECall(call) {
+        if c.info.Embeds.has(call.Id) {
+            let text, _ = c.info.Embeds.get(call.Id)
+            return CVal{ Kind: CString, S: text }
+        }
         return c.evalConvert(p, call)
     } else {
     }

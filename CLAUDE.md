@@ -42,7 +42,14 @@ changed) before committing.
 - **19 keywords**: module import func struct enum interface let mut if else for
   break continue return is own go select asm. `in/out/clobber` are contextual.
 - `let` / `let mut`; top-level `let` is a compile-time constant (copy type,
-  string, or a sentinel `error("literal")`). No global mutable state.
+  string, or a sentinel `error("literal")`; `embed.File("path")` allowed). No
+  global mutable state. **Constants are never moved** (decided 2026-10-30):
+  consuming one needs no clone and no `own` (own.hk omove, call.hk).
+- **embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
+  (also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,
+  sorted). Literal, root-relative paths (no `..`); read at check time
+  (`Checker.embedCall` → `Info.Embeds`/`EmbedDirs`); the backend emits static
+  strings. Text must be UTF-8.
   `let mut f, ?err = g()`: mut applies to the named variables only.
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).

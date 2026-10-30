@@ -2,7 +2,12 @@
 // goroutines and the built-ins.
 module check
 
+import "fmt"
 import "load"
+import "os"
+import "path"
+import "strconv"
+import "strings"
 import "syntax"
 
 func newCallInfo(kind int) CallInfo {
@@ -82,7 +87,11 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         let sig, _ = c.info.Sigs.get(c.syms[sym].Func)
         let mut ci = newCallInfo(CallFunc)
         ci.Func = c.syms[sym].Func
-        return c.callSig(p, call, sig, own ci, name)
+        let t = c.callSig(p, call, sig, own ci, name)
+        if c.syms[sym].Mod >= 0 && c.modPaths[c.syms[sym].Mod] == "std/embed" {
+            c.embedCall(p, call, clone(c.syms[sym].Name))
+        }
+        return t
     } else if k == SymVariant {
         let vn = c.syms[sym].VNamed
         let vi = c.syms[sym].VIndex
@@ -246,8 +255,8 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     let t = c.valueOfType(a.X, t0, pt.T, format("argument {} to {}", i + 1, fname))
     if pt.Mode == syntax.ModeOwn && a.Mode != syntax.ModeOwn {
         let pl = c.placeOf(a.X)
-        // a sentinel error constant is shared, not moved: no own needed
-        if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !(pl.constant && t == TError) {
+        // a constant is never moved (see omove): no own needed
+        if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !pl.constant {
             c.errorf(pos, format("{} takes argument {} by ownership: write own {}", fname, i + 1, exprString(a.X)))
         }
     }
@@ -473,4 +482,80 @@ func (c mut Checker) goParam(pos syntax.Pos, name string, pt PType, what string)
     } else if pt.Mode == syntax.ModeRead && !c.isCopy(pt.T) {
         c.errorf(pos, format("go {}: {} is borrowed, but a goroutine outlives the call; take it own (or use a copy type)", name, what))
     }
+}
+
+// embedCall reads what embed.File or embed.Dir names, when compiling.
+func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname string) {
+    let mut rel = ""
+    if len(call.Args) == 1 {
+        if call.Args[0].X is syntax.EString(s) {
+            rel = clone(s.Val)
+        }
+    }
+    if rel == "" {
+        c.errorf(call.Pos, format("embed.{} needs a string literal: the path is read when compiling", fname))
+        return
+    }
+    let clean = path.Clean(rel)
+    if strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, ":") || clean == ".." || strings.HasPrefix(clean, "../") {
+        c.errorf(call.Pos, format("embed.{}: {} must be a path inside the project, relative to its root, with /", fname, strconv.Quote(rel)))
+        return
+    }
+    let full = path.Join(p.Root, clean)
+    if fname == "File" {
+        let text, why = readText(full)
+        if why != "" {
+            c.errorf(call.Pos, format("embed.File: cannot read {}: {}", clean, why))
+            return
+        }
+        c.info.Embeds.set(call.Id, own text)
+        return
+    }
+    let mut files []EmbedFile
+    let why = c.embedWalk(full, clean, mut files)
+    if why != "" {
+        c.errorf(call.Pos, format("embed.Dir: cannot read {}: {}", clean, why))
+        return
+    }
+    c.info.EmbedDirs.set(call.Id, own files)
+}
+
+// embedWalk appends the files under dir (shown as rel), sorted by path; it
+// returns why it failed, or "".
+func (c mut Checker) embedWalk(dir string, rel string, files mut []EmbedFile) string {
+    let entries, err = os.ReadDir(dir)
+    if err != nil {
+        return fmt.Sprint(err)
+    }
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let name = entries[i].Name()
+        let p = concat(concat(rel, "/"), name)
+        let full = concat(concat(dir, "/"), name)
+        if entries[i].IsDir() {
+            let why = c.embedWalk(full, p, mut files)
+            if why != "" {
+                return why
+            }
+            continue
+        }
+        let text, why = readText(full)
+        if why != "" {
+            return why
+        }
+        append(mut files, EmbedFile{ Path: p, Data: text })
+    }
+    return ""
+}
+
+// readText reads a file as text: Honk strings are UTF-8.
+func readText(file string) (string, string) {
+    let data, err = os.ReadFile(file)
+    if err != nil {
+        return "", fmt.Sprint(err)
+    }
+    let s, serr = string(data)
+    if serr != nil {
+        return "", "not valid UTF-8 text"
+    }
+    return s, ""
 }

@@ -1,0 +1,40 @@
+// Top-level constants: copy types, strings and sentinel errors. A constant
+// is never moved: it can be returned, passed own or stored as often as
+// needed (a string constant is a static literal, so this costs nothing).
+module main
+
+import "errors"
+import "fmt"
+
+let Greeting = "hello"
+let Limit = 3
+let ErrFull = error("full")
+
+struct Note {
+    text string
+}
+
+func greeting() string {
+    return Greeting
+}
+
+func keep(s own string) Note {
+    return Note{ text: s }
+}
+
+func add(n int) error {
+    if n > Limit {
+        return ErrFull
+    }
+    return nil
+}
+
+func main() {
+    let a = keep(Greeting) // own is not needed: a constant is not moved
+    let b = Note{ text: Greeting }
+    let mut all []string
+    append(mut all, Greeting)
+    append(mut all, greeting())
+    fmt.Println(a, b, all)
+    fmt.Println(add(1), add(4), errors.Is(add(5), ErrFull))
+}

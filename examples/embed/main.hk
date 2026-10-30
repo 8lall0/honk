@@ -1,0 +1,17 @@
+// embed puts files of the project into the program when it is compiled.
+// Paths are relative to the project root (where honk.mod is), like imports.
+module main
+
+import "embed"
+import "fmt"
+
+let usage = embed.File("usage.txt") // a constant, read when compiling
+
+func main() {
+    fmt.Print(usage)
+    let files = embed.Dir("data")
+    for let mut i = 0; i < len(files); i = i + 1 {
+        let f = files[i]
+        fmt.Printf("{} ({} bytes): {}", f.Path, len(f.Data), f.Data)
+    }
+}
