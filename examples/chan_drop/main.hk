@@ -20,7 +20,7 @@ func leftovers() {
     let r, _ = recv(ch)
     fmt.Println(format("got {}", r.name))
     fmt.Println("leaving leftovers")
-}   // r dropped, then ch: its last handle, so b and c are dropped
+} // r dropped, then ch: its last handle, so b and c are dropped
 
 func fill(ch chan Res) error {
     send(ch, Res{ name: "from goroutine" })
@@ -29,11 +29,11 @@ func fill(ch chan Res) error {
 
 func shared() error {
     let ch = make(chan Res, 1)
-    let done = go fill(ch)    // the goroutine holds its own handle
+    let done = go fill(ch) // the goroutine holds its own handle
     let ?err, _ = recv(done)
     fmt.Println("goroutine finished, its handle is gone")
     return nil
-}   // ch was the last handle
+} // ch was the last handle
 
 struct Mailbox {
     inbox chan Res
@@ -43,12 +43,12 @@ func nested() {
     let outer = make(chan chan Res, 1)
     let inner = make(chan Res, 1)
     send(inner, Res{ name: "inside inner" })
-    send(outer, inner)        // a second handle to inner, buffered in outer
+    send(outer, inner) // a second handle to inner, buffered in outer
     let box = Mailbox{ inbox: inner }
-    let copy = box            // Mailbox is a copy type: a third handle
+    let copy = box // Mailbox is a copy type: a third handle
     fmt.Println(len(copy.inbox))
     fmt.Println("leaving nested")
-}   // inner's handles go one by one; the last goes with outer's buffer
+} // inner's handles go one by one; the last goes with outer's buffer
 
 func main() error {
     leftovers()

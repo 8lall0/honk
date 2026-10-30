@@ -12,6 +12,8 @@ LLVM IR and clang.
 ./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
 ./honk build -o app.exe examples/native   # native executable
 ./honk build -emit-llvm examples/native   # the LLVM IR (.ll) instead
+./honk fmt -w .                   # format every .hk file below .
+./honk help run                   # a command's help (honk help: the overview)
 ./honk run tests                  # all examples and rejection cases (see Tests)
 ```
 
@@ -19,6 +21,11 @@ Exit codes: `0` success, `1` compile error or `main` returned an error
 (`error: <message>` on stderr), `2` runtime panic (message and position on
 stderr). Integer overflow is a runtime panic: arithmetic, negation,
 `MIN / -1` and out-of-range conversions all stop the program.
+
+## Editor support
+
+`editors/vscode` is a VS Code extension: highlighting, `honk check`'s errors
+as you save, formatting with `honk fmt`. See its README to install it.
 
 ## Building from source
 
@@ -31,16 +38,18 @@ With a honk binary, rebuild it with itself:
 ```
 
 From scratch, `bootstrap/` holds stage0: the original Go implementation
-(interpreter and compiler, Go 1.22+), frozen. It builds the compiler once:
+(interpreter and compiler, Go 1.22+), frozen. It can build the compiler as
+of the commit named in `bootstrap/STAGE1`, which in turn builds the current
+one:
 
 ```
-cd bootstrap && go build -o honk0 . && cd ..
-bootstrap/honk0 build -o honk1 .   # stage1, built by Go
-./honk1 build -o honk .            # stage2, built by Honk
+git worktree add --detach ../stage1 $(cat bootstrap/STAGE1)
+(cd ../stage1/bootstrap && go build -o honk0 . && ./honk0 build -o ../honk1 ..)
+../stage1/honk1 build -o honk .    # the current compiler
+git worktree remove ../stage1
 ```
 
-stage0 is not kept in sync with the language, so it builds the compiler
-only as long as the compiler's own sources stay within what it accepts.
+`./honk run tests -stage0` checks that this chain still works.
 ## Goroutines
 
 Each goroutine runs on its own OS thread, so goroutines run in parallel on

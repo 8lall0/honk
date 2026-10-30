@@ -102,7 +102,7 @@ func (c mut Checker) setTypes(e syntax.Expr, to int) {
     if e is syntax.EUnary(u) {
         c.setTypes(u.X, to)
     } else if e is syntax.EBinary(b) {
-        let op = clone(b.Op)
+        let op = b.Op
         if op == "<<" || op == ">>" {
             c.setTypes(b.L, to)
         } else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" {
@@ -136,7 +136,7 @@ func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
         if !ok1 || !ok2 {
             return big.Int{}, false
         }
-        let op = clone(b.Op)
+        let op = b.Op
         if op == "+" {
             return l.Add(r), true
         } else if op == "-" {
@@ -412,7 +412,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     c.info.StructLits.set(e.Id, t)
     let mut set map[string]bool
     for let mut i = 0; i < len(e.Fields); i = i + 1 {
-        let name = clone(e.Fields[i].Name)
+        let name = e.Fields[i].Name
         let fi = fieldIndex(c.ts.named[n].FieldNames, name)
         if fi < 0 {
             c.errorf(e.Fields[i].Pos, format("{} has no field {}", c.ts.str(t), name))
@@ -524,7 +524,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
 // ---------- operators ----------
 
 func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
-    let op = clone(e.Op)
+    let op = e.Op
     if op == "&&" || op == "||" {
         c.valueOf(p, e.L, TBool, op)
         c.valueOf(p, e.R, TBool, op)

@@ -279,7 +279,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         let t = types[i]
         let bpos = s.Names[i].Pos
         if s.Names[i].Check {
-            let name = clone(s.Names[i].Name)
+            let name = s.Names[i].Name
             if !c.lastIsError {
                 c.errorf(bpos, format("?{} can only be used in a function whose last result is error", name))
             }
@@ -319,7 +319,7 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
     }
     let pl = c.placeOf(s.Value)
     let what = exprString(s.Value)
-    let name = clone(s.Names[0].Name)
+    let name = s.Names[0].Name
     if s.MutBorrow {
         if !pl.isPlace || pl.constant || pl.stringByte {
             c.errorf(s.Pos, format("let {} = mut {}: only a variable, field or element can be borrowed", name, what))
@@ -651,7 +651,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
             continue
         }
         let sym, _ = c.info.Uses.get(vid)
-        let name = clone(s.Operands[i].Var.Name)
+        let name = s.Operands[i].Var.Name
         if c.syms[sym].Kind != SymVar {
             c.errorf(s.Operands[i].Pos, format("asm operand {} must be a local variable", name))
         } else if !(c.ts.isTypedInt(t) || t == TFloat || t == TRune || t == TBool) {

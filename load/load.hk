@@ -19,7 +19,7 @@ struct Module {
     Path    string // import path relative to the root ("" for the main module)
     Dir     string
     Files   []syntax.File
-    Trusted bool   // may use asm: listed in the root's trusted file, or std
+    Trusted bool // may use asm: listed in the root's trusted file, or std
 }
 
 // Program is a loaded set of modules, dependencies first.
@@ -27,7 +27,7 @@ struct Program {
     Root      string
     Name      string // from honk.mod
     Arch      string
-    Main      int    // index of the main module in Modules (the last)
+    Main      int // index of the main module in Modules (the last)
     Modules   []Module
     FileNames []string // positions' File index → display path; 0 is ""
     NextId    int      // the next free syntax node id
@@ -74,6 +74,16 @@ func (l mut loader) fileIndex(name string) int {
 // Load finds honk.mod above dir, loads dir as the main module and every
 // module it imports (transitively), keeping only the files for arch.
 func Load(dir string, arch string) (Program, []syntax.Diag) {
+    return loadDir(dir, arch, true)
+}
+
+// LoadModule is Load for any module, main or not (for checking a library
+// module and what it imports).
+func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
+    return loadDir(dir, arch, false)
+}
+
+func loadDir(dir string, arch string, needMain bool) (Program, []syntax.Diag) {
     let mut l = loader{ arch: clone(arch), nextId: 1 }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
@@ -104,7 +114,7 @@ func Load(dir string, arch string) (Program, []syntax.Diag) {
     if len(l.errs) > 0 {
         return l.failed()
     }
-    if l.mods[main].Name != "main" {
+    if needMain && l.mods[main].Name != "main" {
         l.errorf(l.mods[main].Files[0].ModulePos, format("the module you run must be 'module main' (found module {})", l.mods[main].Name))
         return l.failed()
     }

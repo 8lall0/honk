@@ -1,0 +1,484 @@
+// The formatter (honk fmt). It works on tokens, comments included, and
+// keeps the source's line structure: it re-indents (4 spaces per brace,
+// one more for a line continuing a bracket or a binary operator), keeps at
+// most one blank line, normalizes the spacing between tokens, and aligns
+// struct field types and trailing comments of consecutive lines. Where the
+// spacing depends on a parse (p *T against a * b, xs[i] against x []T), it
+// keeps what the source has. The result must lex to the same tokens, or
+// Format fails: formatting never changes a program.
+module syntax
+
+import "strings"
+
+// Format returns src formatted, or the lexer's error.
+func Format(src string) (string, Diag, bool) {
+    let all, diag, ok = LexComments(0, src)
+    if !ok {
+        return "", diag, false
+    }
+    let mut f = formatter{}
+    for let mut i = 0; i < len(all); i = i + 1 {
+        if all[i].Kind == TokEOF || (all[i].Kind == TokSemi && all[i].Text == "\n") {
+            continue
+        }
+        append(mut f.toks, clone(all[i]))
+    }
+    f.analyze()
+    let out = f.print()
+    let again, adiag, aok = LexComments(0, out)
+    if !aok {
+        return "", Diag{ Pos: adiag.Pos, Msg: concat("internal error: formatted source does not lex: ", adiag.Msg) }, false
+    }
+    let bad = sameTokens(all, again)
+    if bad >= 0 {
+        return "", Diag{ Pos: all[bad].Pos, Msg: "internal error: formatting would change the tokens here" }, false
+    }
+    return out, Diag{}, true
+}
+
+// sameTokens returns the index of the first token that differs, or -1.
+func sameTokens(a []Token, b []Token) int {
+    let mut i = 0
+    for i < len(a) && i < len(b) {
+        if a[i].Kind != b[i].Kind || a[i].Text != b[i].Text || a[i].Str != b[i].Str {
+            return i
+        }
+        i = i + 1
+    }
+    if len(a) != len(b) {
+        if i < len(a) {
+            return i
+        }
+        return len(a) - 1
+    }
+    return -1
+}
+
+let openBlock = 0
+let openKeyed = 1 // a struct literal: Point{ x: 1 }
+let openPlain = 2 // a list literal: []int{1, 2}
+
+struct formatter {
+    toks     []Token
+    match    []int  // the matching bracket, or -1
+    unary    []bool // an operator used as a prefix
+    typeBr   []bool // a ']' ending [] or map[K]: a type follows
+    openKind []int  // for '{'
+    spaced   []bool // the source has a space before the token (same line)
+    endLine  []int
+    lines    []fline
+}
+
+struct fline {
+    blank    bool // a blank line before it
+    indent   int
+    code     string
+    comment  string // a trailing comment
+    multi    bool   // ends inside a multi-line token: not aligned
+    field    bool   // a struct field: name, then the rest
+    nameLen  int
+    structId int // which struct body (for alignment runs)
+}
+
+func (t Token) isOp(s string) bool {
+    return t.Kind == TokOp && t.Text == s
+}
+
+func runeLen(s string) int {
+    let mut n = 0
+    let mut i = 0
+    for i < len(s) {
+        let _, size = decode_rune(s, i)
+        i = i + size
+        n = n + 1
+    }
+    return n
+}
+
+func newlines(s string) int {
+    let mut n = 0
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] == '\n' {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+func (f formatter) operand(i int) bool {
+    if i < 0 {
+        return false
+    }
+    let k = f.toks[i].Kind
+    if k == TokIdent || k == TokInt || k == TokFloat || k == TokString || k == TokRune {
+        return true
+    }
+    if k == TokKeyword {
+        return f.toks[i].Text == "true" || f.toks[i].Text == "false" || f.toks[i].Text == "nil"
+    }
+    if k == TokOp {
+        let t = f.toks[i].Text
+        if t == "]" && f.typeBr[i] {
+            return false
+        }
+        return t == ")" || t == "]" || t == "}"
+    }
+    return false
+}
+
+func ambiguous(t Token) bool {
+    return t.Kind == TokOp && (t.Text == "*" || t.Text == "-" || t.Text == "&" || t.Text == "^" || t.Text == "+")
+}
+
+func binaryOp(t Token) bool {
+    if t.Kind != TokOp {
+        return false
+    }
+    let s = t.Text
+    return s == "+" || s == "-" || s == "*" || s == "/" || s == "%" || s == "&" || s == "|" || s == "^" ||
+        s == "<<" || s == ">>" || s == "==" || s == "!=" || s == "<" || s == "<=" || s == ">" || s == ">=" ||
+        s == "&&" || s == "||" || s == "="
+}
+
+// analyze computes brackets, operator kinds and the source spacing.
+func (f mut formatter) analyze() {
+    let n = len(f.toks)
+    let mut stack []int
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut f.match, -1)
+        append(mut f.unary, false)
+        append(mut f.typeBr, false)
+        append(mut f.openKind, openBlock)
+        append(mut f.spaced, false)
+        append(mut f.endLine, f.toks[i].Pos.Line + newlines(f.toks[i].Text))
+        if f.toks[i].Kind == TokAsm {
+            f.endLine[i] = f.toks[i].Pos.Line + newlines(f.toks[i].Str) + 1
+        }
+    }
+    for let mut i = 1; i < n; i = i + 1 {
+        let p = i - 1
+        if f.endLine[p] == f.toks[i].Pos.Line && f.toks[p].Kind != TokAsm {
+            let endCol = f.toks[p].Pos.Col + runeLen(f.toks[p].Text)
+            f.spaced[i] = f.toks[i].Pos.Col > endCol
+        }
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        if f.toks[i].Kind != TokOp {
+            continue
+        }
+        let t = f.toks[i].Text
+        if t == "(" || t == "[" || t == "{" {
+            append(mut stack, i)
+        } else if (t == ")" || t == "]" || t == "}") && len(stack) > 0 {
+            let o = stack[len(stack) - 1]
+            truncate(mut stack, len(stack) - 1)
+            f.match[o] = i
+            f.match[i] = o
+            if t == "]" && (o == i - 1 || (o > 0 && f.toks[o - 1].Kind == TokIdent && f.toks[o - 1].Text == "map")) {
+                f.typeBr[i] = true
+            }
+        }
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        if ambiguous(f.toks[i]) || f.toks[i].isOp("!") {
+            let prefix = !f.operand(i - 1) || (f.spaced[i] && i + 1 < n && !f.spaced[i + 1] && f.toks[i].Text != "!")
+            f.unary[i] = prefix || f.toks[i].Text == "!"
+        }
+        if f.toks[i].isOp("{") {
+            f.openKind[i] = f.braceKind(i)
+        }
+    }
+}
+
+// braceKind tells a block from a literal: a block's '{' follows ')', a
+// keyword, or a space in the source.
+func (f formatter) braceKind(i int) int {
+    if i == 0 {
+        return openBlock
+    }
+    let p = i - 1
+    if f.toks[p].isOp(")") || f.toks[p].Kind == TokKeyword || f.spaced[i] {
+        return openBlock
+    }
+    let close = f.match[i]
+    if close < 0 {
+        return openPlain
+    }
+    let mut depth = 0
+    for let mut j = i + 1; j < close; j = j + 1 {
+        let t = f.toks[j]
+        if t.isOp("(") || t.isOp("[") || t.isOp("{") {
+            depth = depth + 1
+        } else if t.isOp(")") || t.isOp("]") || t.isOp("}") {
+            depth = depth - 1
+        } else if depth == 0 && t.isOp(":") {
+            return openKeyed
+        }
+    }
+    return openPlain
+}
+
+// space reports whether a space separates tokens a and b = a + 1 on a line.
+func (f formatter) space(b int) bool {
+    let a = b - 1
+    let ta = f.toks[a]
+    let tb = f.toks[b]
+    let src = f.spaced[b]
+    if tb.Kind == TokComment || ta.Kind == TokComment {
+        return true
+    }
+    if ta.isOp("(") || ta.isOp("[") || tb.isOp(")") || tb.isOp("]") {
+        return false
+    }
+    if tb.isOp(",") || tb.Kind == TokSemi || tb.isOp(":") {
+        return false
+    }
+    if ta.isOp(",") || ta.Kind == TokSemi || ta.isOp(":") {
+        return true
+    }
+    if ta.isOp(".") || tb.isOp(".") {
+        return false
+    }
+    if ta.isOp("?") || ta.isOp("...") {
+        return false
+    }
+    if tb.isOp("...") {
+        return src
+    }
+    if ta.isOp("{") {
+        if tb.isOp("}") {
+            return false
+        }
+        return f.openKind[a] != openPlain
+    }
+    if tb.isOp("}") {
+        if ta.isOp("{") {
+            return false
+        }
+        let o = f.match[b]
+        return o < 0 || f.openKind[o] != openPlain
+    }
+    if (ambiguous(ta) || ta.isOp("!")) && f.unary[a] {
+        return false
+    }
+    if (ambiguous(tb) || tb.isOp("!")) && f.unary[b] {
+        return !(ta.isOp("]") && f.typeBr[a])
+    }
+    if binaryOp(ta) || binaryOp(tb) {
+        return true
+    }
+    if ta.isOp("]") && f.typeBr[a] {
+        return false
+    }
+    if tb.isOp("(") {
+        if ta.Kind == TokKeyword {
+            if ta.Text == "asm" {
+                return false
+            }
+            if ta.Text == "func" {
+                return src
+            }
+            return true
+        }
+        if ta.isOp(")") || ta.isOp("}") {
+            return src // f()(x), or func f() (int, error)
+        }
+        if f.operand(a) {
+            return false
+        }
+        return src
+    }
+    if tb.isOp("[") {
+        if ta.Kind == TokIdent || ta.isOp(")") || ta.isOp("]") {
+            return src
+        }
+        return ta.Kind == TokKeyword || src
+    }
+    if tb.isOp("{") {
+        if ta.isOp(")") || ta.Kind == TokKeyword {
+            return true
+        }
+        return src
+    }
+    if tb.isOp("?") {
+        return true
+    }
+    return true
+}
+
+// print lays the tokens out line by line, then aligns.
+func (f mut formatter) print() string {
+    let n = len(f.toks)
+    let mut open []int // open brackets: token index
+    let mut cur = fline{}
+    let mut have = false
+    let mut prevEnd = 0
+    let mut structs = 0
+    let mut structOf []int // per open bracket: struct body id, or 0
+    let mut contOp = false // the last line ended with a binary operator
+    for let mut i = 0; i < n; i = i + 1 {
+        let t = f.toks[i]
+        let newLine = !have || t.Pos.Line > prevEnd
+        if newLine {
+            if have {
+                append(mut f.lines, own cur)
+                cur = fline{}
+            }
+            cur.blank = have && t.Pos.Line > prevEnd + 1
+            // closers at the start of the line count as closed for the indent
+            let mut k = i
+            let mut popped = 0
+            for k < n && f.toks[k].Pos.Line == t.Pos.Line && (f.toks[k].isOp(")") || f.toks[k].isOp("]") || f.toks[k].isOp("}")) {
+                popped = popped + 1
+                k = k + 1
+            }
+            let keep = len(open) - popped
+            let mut level = 0
+            let mut lastLine = -1
+            for let mut j = 0; j < keep && j < len(open); j = j + 1 {
+                let l = f.toks[open[j]].Pos.Line
+                if l != lastLine {
+                    level = level + 1
+                    lastLine = l
+                }
+            }
+            if contOp && popped == 0 && (len(open) == 0 || f.toks[open[len(open) - 1]].Pos.Line < f.toks[i - 1].Pos.Line) {
+                level = level + 1
+            }
+            cur.indent = level
+            if keep > 0 && keep <= len(structOf) && structOf[keep - 1] > 0 && t.Kind == TokIdent && popped == 0 {
+                cur.field = true
+                cur.nameLen = runeLen(t.Text)
+                cur.structId = structOf[keep - 1]
+            }
+            have = true
+        } else if t.Kind == TokAsm {
+            // verbatim lines, then the closing '}' on its own line
+        } else if t.Kind == TokComment && i + 1 < n && f.toks[i + 1].Pos.Line > t.Pos.Line {
+            cur.comment = clone(t.Text)
+            prevEnd = f.endLine[i]
+            continue
+        } else if f.space(i) {
+            append(mut cur.code, " ")
+        }
+        if t.Kind == TokAsm {
+            append(mut cur.code, "\n")
+            append(mut cur.code, t.Str)
+            cur.multi = true
+        } else if t.Kind == TokComment && cur.code == "" {
+            append(mut cur.code, t.Text)
+        } else if t.Kind == TokComment && i + 1 == n {
+            cur.comment = clone(t.Text)
+        } else {
+            append(mut cur.code, t.Text)
+        }
+        if newlines(t.Text) > 0 {
+            cur.multi = true
+        }
+        if t.isOp("(") || t.isOp("[") || t.isOp("{") {
+            append(mut open, i)
+            let mut sid = 0
+            if t.isOp("{") && i >= 2 && f.toks[i - 1].Kind == TokIdent && f.toks[i - 2].Kind == TokKeyword && f.toks[i - 2].Text == "struct" {
+                structs = structs + 1
+                sid = structs
+            }
+            append(mut structOf, sid)
+        } else if (t.isOp(")") || t.isOp("]") || t.isOp("}")) && len(open) > 0 {
+            truncate(mut open, len(open) - 1)
+            truncate(mut structOf, len(structOf) - 1)
+        }
+        contOp = binaryOp(t) && !f.unary[i]
+        prevEnd = f.endLine[i]
+    }
+    if have {
+        append(mut f.lines, own cur)
+    }
+    f.alignFields()
+    f.alignComments()
+    let mut out = strings.Builder{}
+    for let mut i = 0; i < len(f.lines); i = i + 1 {
+        if f.lines[i].blank && i > 0 {
+            out.WriteString("\n")
+        }
+        let ind = strings.Repeat("    ", f.lines[i].indent)
+        let mut line = concat(ind, f.lines[i].code)
+        if f.lines[i].comment != "" {
+            if f.lines[i].code != "" {
+                append(mut line, " ")
+            }
+            append(mut line, f.lines[i].comment)
+        }
+        out.WriteString(strings.TrimRight(line, " "))
+        out.WriteString("\n")
+    }
+    return out.String()
+}
+
+// alignFields pads struct field names in runs of consecutive field lines.
+func (f mut formatter) alignFields() {
+    let mut i = 0
+    for i < len(f.lines) {
+        if !f.lines[i].field || f.lines[i].multi {
+            i = i + 1
+            continue
+        }
+        let mut j = i
+        let mut width = 0
+        for j < len(f.lines) && f.lines[j].field && !f.lines[j].multi && f.lines[j].structId == f.lines[i].structId && (j == i || !f.lines[j].blank) {
+            if f.lines[j].nameLen > width {
+                width = f.lines[j].nameLen
+            }
+            j = j + 1
+        }
+        for let mut k = i; k < j; k = k + 1 {
+            let code = clone(f.lines[k].code)
+            let nl = f.lines[k].nameLen
+            let name = substrRunes(code, nl)
+            let rest = strings.TrimLeft(substr(code, len(name), len(code)), " ")
+            if rest != "" {
+                f.lines[k].code = concat(concat(name, strings.Repeat(" ", width - nl + 1)), rest)
+            }
+        }
+        i = j
+    }
+}
+
+// substrRunes is the prefix of s with n runes.
+func substrRunes(s string, n int) string {
+    let mut i = 0
+    let mut k = 0
+    for i < len(s) && k < n {
+        let _, size = decode_rune(s, i)
+        i = i + size
+        k = k + 1
+    }
+    return substr(s, 0, i)
+}
+
+// alignComments pads the code of consecutive lines with trailing comments.
+func (f mut formatter) alignComments() {
+    let mut i = 0
+    for i < len(f.lines) {
+        if f.lines[i].comment == "" || f.lines[i].code == "" || f.lines[i].multi {
+            i = i + 1
+            continue
+        }
+        let mut j = i
+        let mut width = 0
+        for j < len(f.lines) && f.lines[j].comment != "" && f.lines[j].code != "" && !f.lines[j].multi &&
+            f.lines[j].indent == f.lines[i].indent && (j == i || !f.lines[j].blank) {
+            let w = runeLen(f.lines[j].code)
+            if w > width {
+                width = w
+            }
+            j = j + 1
+        }
+        if j - i > 1 {
+            for let mut k = i; k < j; k = k + 1 {
+                let pad = width - runeLen(f.lines[k].code)
+                append(mut f.lines[k].code, strings.Repeat(" ", pad))
+            }
+        }
+        i = j
+    }
+}

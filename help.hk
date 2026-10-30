@@ -1,0 +1,203 @@
+// The help texts of the honk command, and the flag handling they share.
+module main
+
+import "errors"
+import "flag"
+import "fmt"
+import "os"
+
+let overview = `Honk is a small language with Rust-level memory safety (single ownership,
+no garbage collector, no lifetimes) and Go-like syntax. honk is its compiler:
+it builds native executables through LLVM IR and clang.
+
+Usage:
+
+    honk <command> [arguments]
+
+Commands:
+
+    run      build a program and run it
+    build    compile a program to an executable
+    check    check a program for errors, without building it
+    fmt      format Honk source files
+    help     show the help of a command
+
+Debugging commands:
+
+    tokens   print the tokens of source files
+    ast      print the syntax trees of source files
+    ir       print the LLVM IR of programs
+
+A program is a directory holding its main module (module main), inside a
+project: the nearest honk.mod above it marks the project's root.
+
+Run "honk help <command>" for more about a command.
+`
+
+let helpRun = `Usage: honk run [-arch amd64|arm64] [-cc clang] [dir [args...]]
+
+Run builds the program whose main module is in dir (default: the current
+directory) into a temporary executable, runs it, and exits with its exit
+code. The arguments after dir go to the program: its os.Args() is
+[dir, args...]. Standard input and output are the program's.
+
+Flags:
+
+    -arch a     the target architecture: amd64 or arm64 (default: the host's)
+    -cc clang   the clang to use (default: $HONK_CC, else clang on PATH)
+
+Exit codes: 0 success; 1 a compile error, or main returned an error
+("error: <message>" on stderr); 2 a panic (message and position on stderr).
+
+Examples:
+
+    honk run                       run the program in the current directory
+    honk run examples/eval         run another one
+    honk run mytool in.txt out.txt pass two arguments to it
+`
+
+let helpBuild = `Usage: honk build [-arch amd64|arm64] [-o file] [-emit-llvm] [-cc clang] [dir]
+
+Build compiles the program whose main module is in dir (default: the current
+directory) to a native executable. It emits LLVM IR and runs clang on it; on
+Windows the target is MinGW (x86_64-w64-windows-gnu), so a clang with the
+MinGW libraries is enough (no Visual Studio).
+
+Flags:
+
+    -o file     the file to write (default: the directory's name, plus .exe
+                on Windows, or .ll with -emit-llvm)
+    -emit-llvm  write the LLVM IR (.ll) instead of an executable
+    -arch a     the target architecture: amd64 or arm64 (default: the host's);
+                it picks the _amd64.hk or _arm64.hk files of each module
+    -cc clang   the clang to use (default: $HONK_CC, else clang on PATH)
+
+Examples:
+
+    honk build                         build the program in the current directory
+    honk build -o app.exe examples/eval
+    honk build -o . -emit-llvm         just the IR
+`
+
+let helpCheck = `Usage: honk check [-arch amd64|arm64] [dir]
+
+Check loads the module in dir (default: the current directory) and the
+modules it imports, and runs the type checker and the ownership checker on
+them, without generating code. dir can be any module: a program's main
+module or a library one. Errors go to stderr, one per line, as
+"file:line:column: message" (file relative to the project root), and the
+exit code is 1 if there are any.
+
+Flags:
+
+    -arch a     the target architecture: amd64 or arm64 (default: the host's);
+                it picks the _amd64.hk or _arm64.hk files of each module
+`
+
+let helpFmt = `Usage: honk fmt [-l] [-w] [path...]
+
+Fmt formats Honk source files: indentation (4 spaces), spacing, at most one
+blank line in a row, aligned struct fields and trailing comments. It keeps
+the line breaks of the source, and never changes what a program means (it
+checks that the formatted file has the same tokens).
+
+A path is a file, or a directory: its .hk files, recursively. Without a
+path, fmt formats standard input to standard output. Without -l or -w, the
+formatted files are printed.
+
+Flags:
+
+    -l   list the files whose formatting differs from fmt's
+    -w   write the result back to the files
+
+Examples:
+
+    honk fmt -w .          format every .hk file of the current directory tree
+    honk fmt -l src        list the files that need formatting
+    honk fmt < a.hk        format one file to stdout
+`
+
+let helpTokens = `Usage: honk tokens file...
+
+Tokens prints, for each file, one line per token: position, kind, text,
+decoded string value and rune value. For debugging the lexer.
+`
+
+let helpAST = `Usage: honk ast file...
+
+Ast prints the syntax tree of each file, or the parser's error. For
+debugging the parser.
+`
+
+let helpIR = `Usage: honk ir goos dir...
+
+Ir prints the LLVM IR of each program for the operating system goos
+(windows, linux or darwin) and amd64, or what does not compile. For
+debugging the backend; honk build -emit-llvm writes the IR of one program
+for the host.
+`
+
+let helpHelp = `Usage: honk help [command]
+
+Help prints the overview of honk, or the help of a command. "honk <command>
+-h" does the same.
+`
+
+// helpOf returns the help of a command, or "".
+func helpOf(cmd string) string {
+    if cmd == "run" {
+        return clone(helpRun)
+    } else if cmd == "build" {
+        return clone(helpBuild)
+    } else if cmd == "check" {
+        return clone(helpCheck)
+    } else if cmd == "fmt" {
+        return clone(helpFmt)
+    } else if cmd == "tokens" {
+        return clone(helpTokens)
+    } else if cmd == "ast" {
+        return clone(helpAST)
+    } else if cmd == "ir" {
+        return clone(helpIR)
+    } else if cmd == "help" {
+        return clone(helpHelp)
+    }
+    return ""
+}
+
+// helpCmd is honk help [command].
+func helpCmd(args []string) int {
+    if len(args) == 0 {
+        fmt.Print(overview)
+        return 0
+    }
+    let text = helpOf(args[0])
+    if text == "" {
+        eprintln(format("honk help: unknown command {}. Run \"honk help\" for the list.", args[0]))
+        return 2
+    }
+    fmt.Print(text)
+    return 0
+}
+
+// parseFlags parses a command's flags: -1 to go on, or the exit code (0
+// after printing the help for -h, 2 after a bad flag).
+func parseFlags(cmd string, fs mut flag.FlagSet, args []string) int {
+    let err = fs.Parse(args)
+    if err == nil {
+        return -1
+    }
+    if errors.Is(err, flag.ErrHelp) {
+        fmt.Print(helpOf(cmd))
+        return 0
+    }
+    let mut stderr = os.Stderr()
+    let _, _ = fmt.Fprintln(mut stderr, format("honk {}:", cmd), err)
+    return usageError(cmd)
+}
+
+// usageError points to the help of cmd and returns 2.
+func usageError(cmd string) int {
+    eprintln(format("Run \"honk help {}\" for usage.", cmd))
+    return 2
+}

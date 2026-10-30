@@ -1,25 +1,12 @@
-// Command honk is the Honk compiler, written in Honk.
-//
-//     honk build [-arch a] [-o file] [-emit-llvm] [-cc clang] [dir]
-//                             compile the main module in dir (default .) to an executable
-//     honk run [-arch a] [-cc clang] [dir [args...]]
-//                             build to a temporary file and run it
-//     honk check [-arch a] [dir]
-//                             type-check and ownership-check only
-//     honk tokens file...     print each file's tokens (debugging)
-//     honk ast file...        print each file's syntax tree (debugging)
-//     honk ir goos dir...     print the LLVM IR of each program for goos (debugging)
-//
-// -arch (amd64 or arm64, default the host's) picks the target: which
-// _amd64/_arm64 files are part of their module and which registers asm may
-// name. The executable is made by clang: -cc, else $HONK_CC, else clang on
-// PATH; on Windows it targets MinGW (x86_64-w64-windows-gnu).
+// Command honk is the Honk compiler, written in Honk. Its commands and their
+// flags are described in help.hk (honk help).
 module main
 
 import "check"
 import "exec"
 import "flag"
 import "fmt"
+import "io"
 import "load"
 import "os"
 import "path"
@@ -27,8 +14,6 @@ import "strconv"
 import "strings"
 import "syntax"
 import "time"
-
-let usage = "usage: honk build [-arch a] [-o file] [-emit-llvm] [-cc clang] [dir] | honk run [-arch a] [-cc clang] [dir [args...]] | honk check [-arch a] [dir]"
 
 func main() {
     let args = os.Args()
@@ -40,18 +25,34 @@ func main() {
     if len(args) >= 2 {
         cmd = clone(args[1])
     }
+    if cmd == "" || cmd == "-h" || cmd == "-help" || cmd == "--help" {
+        fmt.Print(overview)
+        if cmd == "" {
+            os.Exit(2)
+        }
+        return
+    }
+    if cmd == "help" {
+        os.Exit(helpCmd(rest))
+    }
+    if (cmd == "tokens" || cmd == "ast" || cmd == "ir") && len(rest) > 0 && (rest[0] == "-h" || rest[0] == "-help" || rest[0] == "--help") {
+        fmt.Print(helpOf(cmd))
+        return
+    }
     if cmd == "build" {
         os.Exit(build(rest))
     } else if cmd == "run" {
         os.Exit(run(rest))
     } else if cmd == "check" {
         os.Exit(checkCmd(rest))
-    } else if cmd == "tokens" {
+    } else if cmd == "fmt" {
+        os.Exit(fmtCmd(rest))
+    } else if cmd == "tokens" && len(rest) > 0 {
         for let mut i = 0; i < len(rest); i = i + 1 {
             dumpTokens(rest[i])
         }
         return
-    } else if cmd == "ast" {
+    } else if cmd == "ast" && len(rest) > 0 {
         for let mut i = 0; i < len(rest); i = i + 1 {
             dumpAST(rest[i])
         }
@@ -62,7 +63,12 @@ func main() {
         }
         return
     }
-    eprintln(usage)
+    if helpOf(cmd) != "" {
+        eprintln(format("honk {}: missing arguments", cmd))
+        os.Exit(usageError(cmd))
+    }
+    eprintln(format("honk: unknown command {}", strconv.Quote(cmd)))
+    eprintln("Run \"honk help\" for the list of commands.")
     os.Exit(2)
 }
 
@@ -85,10 +91,19 @@ func hostArch() string {
     return "amd64"
 }
 
+// loadFor loads a program to build (dir must be module main), or any module
+// to check.
+func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) {
+    if build {
+        return load.Load(dir, arch)
+    }
+    return load.LoadModule(dir, arch)
+}
+
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
 func compile(dir string, arch string, goos string, gen bool) (string, bool) {
-    let p, errs = load.Load(dir, arch)
+    let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for let mut i = 0; i < len(errs); i = i + 1 {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
@@ -121,9 +136,13 @@ func compile(dir string, arch string, goos string, gen bool) (string, bool) {
 func checkCmd(args []string) int {
     let mut fs = flag.NewFlagSet("check")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
-    if fs.Parse(args) != nil || fs.NArg() > 1 {
-        eprintln(usage)
-        return 2
+    let pe = parseFlags("check", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    if fs.NArg() > 1 {
+        eprintln("honk check: one directory at most (the program's main module)")
+        return usageError("check")
     }
     let mut dir = "."
     if fs.NArg() == 1 {
@@ -144,9 +163,13 @@ func build(args []string) int {
     fs.String("o", "", "the executable to write (default: the directory's name)")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
-    if fs.Parse(args) != nil || fs.NArg() > 1 {
-        eprintln(usage)
-        return 2
+    let pe = parseFlags("build", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    if fs.NArg() > 1 {
+        eprintln("honk build: one directory at most (the program's main module)")
+        return usageError("build")
     }
     let mut dir = "."
     if fs.NArg() == 1 {
@@ -231,9 +254,9 @@ func run(args []string) int {
     let mut fs = flag.NewFlagSet("run")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
-    if fs.Parse(args) != nil {
-        eprintln(usage)
-        return 2
+    let pe = parseFlags("run", mut fs, args)
+    if pe >= 0 {
+        return pe
     }
     let mut dir = "."
     if fs.NArg() >= 1 {
@@ -296,6 +319,98 @@ func dirName(dir string) string {
         return path.Base(d)
     }
     return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
+}
+
+// ---------- fmt ----------
+
+// fmtCmd is honk fmt: -l lists the files whose formatting differs, -w
+// rewrites them; otherwise the formatted source goes to stdout.
+func fmtCmd(args []string) int {
+    let mut fs = flag.NewFlagSet("fmt")
+    fs.Bool("l", false, "list the files whose formatting differs")
+    fs.Bool("w", false, "write the result to the files")
+    let pe = parseFlags("fmt", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    if fs.NArg() == 0 {
+        let mut stdin = os.Stdin()
+        let data, err = io.ReadAll(mut stdin)
+        if err != nil {
+            eprintErr(err)
+            return 1
+        }
+        let src, _ = string(data)
+        let out, diag, ok = syntax.Format(src)
+        if !ok {
+            eprintln(format("<stdin>:{}:{}: {}", diag.Pos.Line, diag.Pos.Col, diag.Msg))
+            return 1
+        }
+        fmt.Print(out)
+        return 0
+    }
+    let mut files []string
+    for let mut i = 0; i < fs.NArg(); i = i + 1 {
+        let p = fs.Arg(i)
+        let info, err = os.Stat(p)
+        if err != nil {
+            eprintErr(err)
+            return 1
+        }
+        if info.IsDir() {
+            hkFiles(p, mut files)
+        } else {
+            append(mut files, own p)
+        }
+    }
+    let list = fs.GetBool("l")
+    let write = fs.GetBool("w")
+    let mut code = 0
+    for let mut i = 0; i < len(files); i = i + 1 {
+        let data, err = os.ReadFile(files[i])
+        if err != nil {
+            eprintErr(err)
+            code = 1
+            continue
+        }
+        let src, _ = string(data)
+        let out, diag, ok = syntax.Format(src)
+        if !ok {
+            eprintln(format("{}:{}:{}: {}", files[i], diag.Pos.Line, diag.Pos.Col, diag.Msg))
+            code = 1
+            continue
+        }
+        if list && out != src {
+            fmt.Println(files[i])
+        }
+        if write && out != src {
+            let werr = os.WriteFile(files[i], bytes(out))
+            if werr != nil {
+                eprintErr(werr)
+                code = 1
+            }
+        }
+        if !list && !write {
+            fmt.Print(out)
+        }
+    }
+    return code
+}
+
+// hkFiles appends the .hk files under dir.
+func hkFiles(dir string, files mut []string) {
+    let entries, err = os.ReadDir(dir)
+    if err != nil {
+        return
+    }
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let p = format("{}/{}", dir, entries[i].Name())
+        if entries[i].IsDir() {
+            hkFiles(p, mut files)
+        } else if strings.HasSuffix(p, ".hk") {
+            append(mut files, own p)
+        }
+    }
 }
 
 // ---------- debugging dumps ----------

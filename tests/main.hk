@@ -47,7 +47,7 @@ func main() error {
     fs.String("run", "", "run only the tests whose name contains this")
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
-    fs.Bool("stage0", false, "also check that the frozen Go stage0 (bootstrap/, needs go) still builds the compiler")
+    fs.Bool("stage0", false, "also check the from-scratch chain: Go stage0 builds the compiler of bootstrap/STAGE1, which builds this one (needs go and git)")
     let mut args []string
     let all = os.Args()
     for let mut i = 1; i < len(all); i = i + 1 {
@@ -62,6 +62,12 @@ func main() error {
     let ok, ?err = checkStdlib(update)
     if !ok {
         fmt.Println("FAIL stdlib: stdlib/stdlib.hk is out of date with std/ (run with -update)")
+        failed = failed + 1
+    }
+
+    let unformatted = checkFormat(honk)
+    if unformatted != "" {
+        fmt.Println(format("FAIL fmt: not formatted (run honk fmt -w on them):\n{}", unformatted))
         failed = failed + 1
     }
 
@@ -111,9 +117,9 @@ func main() error {
         }
     }
     if failed > 0 {
-        return error(format("{} of {} tests failed", failed, n + 1))
+        return error(format("{} of {} tests failed", failed, n + 2))
     }
-    fmt.Println(format("ok: {} tests", n + 1))
+    fmt.Println(format("ok: {} tests", n + 2))
     return nil
 }
 
@@ -353,6 +359,14 @@ func tempDir() string {
     return "/tmp"
 }
 
+// checkFormat lists the repository's .hk files that honk fmt would change
+// (files that do not lex, like some must-fail programs, are skipped).
+func checkFormat(honk string) string {
+    let args = []string{"fmt", "-l", "syntax", "load", "check", "std", "tests", "examples", "main.hk", "help.hk"}
+    let out, _, _ = honkRun(honk, args, "")
+    return strings.TrimSpace(out)
+}
+
 // ---------- stdlib.hk ----------
 
 // checkStdlib compares stdlib/stdlib.hk with what std/ gives (or rewrites
@@ -456,30 +470,57 @@ func bootstrap(honk string) string {
     return ""
 }
 
-// stage0 builds bootstrap/ with go and checks that it builds the compiler:
-// the compiler's sources must stay within what the frozen Go accepts.
+// stage0 checks the from-scratch chain: the frozen Go stage0 (bootstrap/)
+// builds the compiler at the commit named in bootstrap/STAGE1 (checked out
+// in a git worktree), which must build the current compiler.
 func stage0() string {
+    let commit = strings.TrimSpace(readText("bootstrap/STAGE1"))
+    if commit == "" {
+        return "  bootstrap/STAGE1 names no commit"
+    }
     let tmp = tempDir()
     let stamp = time.Now().UnixNano()
-    let mut exe = format("{}/honk-stage0-{}", tmp, stamp)
-    let mut out = format("{}/honk-stage1-{}", tmp, stamp)
+    let tree = format("{}/honk-stage1-src-{}", tmp, stamp)
+    let mut exe0 = format("{}/honk-stage0-{}", tmp, stamp)
+    let mut exe1 = format("{}/honk-stage1-{}", tmp, stamp)
+    let mut exe2 = format("{}/honk-stage2-{}", tmp, stamp)
     if os.GOOS() == "windows" {
-        append(mut exe, ".exe")
-        append(mut out, ".exe")
+        append(mut exe0, ".exe")
+        append(mut exe1, ".exe")
+        append(mut exe2, ".exe")
     }
-    let mut gob = exec.Command("go", "build", "-o", exe, ".")
-    gob.Dir = "bootstrap"
+    let mut add = exec.Command("git", "worktree", "add", "--detach", tree, commit)
+    let aout, aerr = add.CombinedOutput()
+    if aerr != nil {
+        let s, _ = string(aout)
+        return format("  git worktree add: {}\n{}", fmt.Sprint(aerr), s)
+    }
+    let msg = chain(tree, exe0, exe1, exe2)
+    let mut rm = exec.Command("git", "worktree", "remove", "--force", tree)
+    let _, _ = rm.CombinedOutput()
+    let _ = os.Remove(exe0)
+    let _ = os.Remove(exe1)
+    let _ = os.Remove(exe2)
+    return msg
+}
+
+func chain(tree string, exe0 string, exe1 string, exe2 string) string {
+    let mut gob = exec.Command("go", "build", "-o", exe0, ".")
+    gob.Dir = format("{}/bootstrap", tree)
     let gout, gerr = gob.CombinedOutput()
     if gerr != nil {
         let s, _ = string(gout)
         return format("  go build: {}\n{}", fmt.Sprint(gerr), s)
     }
-    let args = []string{"build", "-o", clone(out), "."}
-    let _, eout, code = honkRun(exe, args, "")
-    let _ = os.Remove(exe)
-    let _ = os.Remove(out)
-    if code != 0 {
-        return format("  stage0 cannot build the compiler (exit {}):\n{}", code, eout)
+    let a1 = []string{"build", "-o", clone(exe1), clone(tree)}
+    let _, e1, c1 = honkRun(exe0, a1, "")
+    if c1 != 0 {
+        return format("  stage0 cannot build the STAGE1 compiler (exit {}):\n{}", c1, e1)
+    }
+    let a2 = []string{"build", "-o", clone(exe2), "."}
+    let _, e2, c2 = honkRun(exe1, a2, "")
+    if c2 != 0 {
+        return format("  the STAGE1 compiler cannot build this one (exit {}): move bootstrap/STAGE1 forward\n{}", c2, e2)
     }
     return ""
 }

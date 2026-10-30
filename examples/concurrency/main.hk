@@ -8,7 +8,7 @@ func worker(jobs chan int, results chan int) {
     for {
         let j, ok = recv(jobs)
         if !ok {
-            return                 // jobs closed and drained
+            return // jobs closed and drained
         }
         send(results, j * j)
     }
@@ -29,7 +29,7 @@ func pool() {
         let r, _ = recv(results)
         total = total + r
     }
-    fmt.Println(format("pool total {}", total))   // 55
+    fmt.Println(format("pool total {}", total)) // 55
 }
 
 func fetch(id int) error {
@@ -58,7 +58,7 @@ struct Msg {
 func producer(out chan Msg, name own string, n int) {
     for let mut i = 0; i < n; i = i + 1 {
         let m = Msg{ from: clone(name), body: format("message {}", i) }
-        send(out, own m)          // m is moved into the channel
+        send(out, own m) // m is moved into the channel
     }
 }
 
@@ -98,7 +98,7 @@ func selects() {
         select {
             let msg, ok = recv(pings) {
                 if !ok {
-                    if !stopping {         // a closed pings stays ready: stop only once
+                    if !stopping { // a closed pings stays ready: stop only once
                         send(stop, true)
                         stopping = true
                     }

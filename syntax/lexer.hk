@@ -16,7 +16,8 @@ let TokString = 5
 let TokRune = 6
 let TokKeyword = 7
 let TokOp = 8
-let TokAsm = 9 // the verbatim text of an asm block, between its { and }
+let TokAsm = 9      // the verbatim text of an asm block, between its { and }
+let TokComment = 10 // a comment (only from LexComments, for the formatter)
 
 // Pos is a source position; File indexes the program's file names.
 struct Pos {
@@ -85,6 +86,8 @@ struct lexer {
 
     failed bool
     diag   Diag
+
+    comments bool // keep comments as TokComment tokens
 }
 
 // Lex turns source into tokens, inserting statement terminators at
@@ -93,6 +96,17 @@ struct lexer {
 // It stops at the first error.
 func Lex(file int, src string) ([]Token, Diag, bool) {
     let mut l = lexer{ file: file, src: clone(src), line: 1, col: 1, ops: operators() }
+    if !l.run() {
+        let mut none []Token
+        return none, clone(l.diag), false
+    }
+    return take(mut l.toks), Diag{}, true
+}
+
+// LexComments is Lex that also returns the comments, as TokComment tokens
+// (they do not change where terminators go).
+func LexComments(file int, src string) ([]Token, Diag, bool) {
+    let mut l = lexer{ file: file, src: clone(src), line: 1, col: 1, ops: operators(), comments: true }
     if !l.run() {
         let mut none []Token
         return none, clone(l.diag), false
@@ -134,10 +148,13 @@ func (l mut lexer) next() rune {
 }
 
 func (l lexer) needSemi() bool {
-    if len(l.toks) == 0 {
+    let mut last = len(l.toks) - 1
+    for last >= 0 && l.toks[last].Kind == TokComment {
+        last = last - 1
+    }
+    if last < 0 {
         return false
     }
-    let last = len(l.toks) - 1
     let k = l.toks[last].Kind
     if k == TokIdent || k == TokInt || k == TokFloat || k == TokString || k == TokRune {
         return true
@@ -188,13 +205,19 @@ func (l mut lexer) run() bool {
                 continue
             }
             if c == '/' && l.peekAt(1) == '/' {
+                let cpos = l.here()
+                let cstart = l.off
                 for l.off < len(l.src) && l.peek() != '\n' {
                     l.next()
+                }
+                if l.comments {
+                    l.emit(TokComment, strings.TrimRight(substr(l.src, cstart, l.off), " \t\r"), cpos)
                 }
                 continue
             }
             if c == '/' && l.peekAt(1) == '*' {
                 let start = l.here()
+                let cstart = l.off
                 l.next()
                 l.next()
                 let mut hadNewline = false
@@ -213,6 +236,9 @@ func (l mut lexer) run() bool {
                 }
                 if hadNewline && l.needSemi() {
                     l.semi(start)
+                }
+                if l.comments {
+                    l.emit(TokComment, substr(l.src, cstart, l.off), start)
                 }
                 continue
             }

@@ -76,11 +76,11 @@ struct VRef {
 // Info is what the checker records, keyed by syntax node ids.
 struct Info {
     Types         map[int]int
-    Uses          map[int]int // Ident → symbol
-    Sels          map[int]int // SelectorExpr → symbol
-    Defs          map[int]int // Binding → symbol
+    Uses          map[int]int   // Ident → symbol
+    Sels          map[int]int   // SelectorExpr → symbol
+    Defs          map[int]int   // Binding → symbol
     Params        map[int][]int // FuncDecl → parameter symbols, receiver first
-    Handlers      map[int]int // HandlerStmt → its error symbol
+    Handlers      map[int]int   // HandlerStmt → its error symbol
     Calls         map[int]CallInfo
     StructLits    map[int]int // StructLit → its type
     IsVariants    map[int]VRef
@@ -125,8 +125,8 @@ struct Checker {
     constLoc    map[int]Loc
     funcLoc     map[int]Loc
     constBusy   map[int]bool
-    constVals   map[int]CVal  // the backend's constant values
-    goExprs     map[int]bool  // the ids of go expressions
+    constVals   map[int]CVal // the backend's constant values
+    goExprs     map[int]bool // the ids of go expressions
 
     // current context
     mod         int
@@ -334,7 +334,7 @@ func (c mut Checker) declare(p load.Program, m int) {
     for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
         let mut imps map[string]int
         for let mut i = 0; i < len(p.Modules[m].Files[f].Imports); i = i + 1 {
-            let path = clone(p.Modules[m].Files[f].Imports[i].Path)
+            let path = p.Modules[m].Files[f].Imports[i].Path
             if !c.byPath.has(path) {
                 continue
             }
@@ -814,6 +814,9 @@ func fieldIndex(names []string, name string) int {
 
 func (c mut Checker) checkMain(p load.Program) {
     let m = c.mainMod
+    if p.Modules[m].Name != "main" {
+        return // honk check of a library module
+    }
     let s = c.scopeSym(m, "main")
     if s < 0 || c.syms[s].Kind != SymFunc {
         let mut pos = syntax.Pos{}
