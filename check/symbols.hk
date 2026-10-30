@@ -1,0 +1,184 @@
+// Symbols for editors (honk symbols): what the checker knows about a
+// program, as tab-separated lines, for completion.
+//
+//     this    <path>                         the module asked about
+//     mod     <path> <name>                  a loaded module
+//     member  <path> <kind> <name> <detail>  a top-level declaration (func,
+//                                            type, const, variant); other
+//                                            modules' only when exported
+//     field   <typekey> <name> <type>        a struct field
+//     method  <typekey> <name> <signature>   a method
+//     import  <file> <name> <path>           an import of a file of the module
+//     stdmod  <path>                         a standard library module (honk symbols)
+//     local   <file> <name> <type> <typekey> <line> <endline>
+//                                            a variable of the module (endline
+//                                            approximates its scope)
+//
+// A typekey is "<module path>.<Name>" of a named type ("" for others).
+module check
+
+import "load"
+import "strings"
+
+func (c mut Checker) Symbols(p load.Program) string {
+    let mut sb = strings.Builder{}
+    let main = p.Main
+    sb.WriteString(format("this\t{}\n", c.modPaths[main]))
+    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+        sb.WriteString(format("mod\t{}\t{}\n", c.modPaths[m], p.Modules[m].Name))
+    }
+    // top-level declarations
+    for let mut s = 0; s < len(c.syms); s = s + 1 {
+        let k = c.syms[s].Kind
+        let mod = c.syms[s].Mod
+        if mod < 0 || (k != SymFunc && k != SymConst && k != SymType && k != SymVariant) {
+            continue
+        }
+        if mod != main && !exported(c.syms[s].Name) {
+            continue
+        }
+        let mut kind = "func"
+        let mut detail = ""
+        if k == SymFunc {
+            if c.info.Sigs.has(c.syms[s].Func) {
+                let sig, _ = c.info.Sigs.get(c.syms[s].Func)
+                detail = c.ts.funcString(sig, 0)
+            }
+        } else if k == SymConst {
+            kind = "const"
+            detail = c.typeText(c.syms[s].Type)
+        } else if k == SymType {
+            kind = "type"
+            detail = c.typeText(c.syms[s].Type)
+        } else {
+            kind = "variant"
+            detail = c.typeText(c.syms[s].Type)
+        }
+        sb.WriteString(format("member\t{}\t{}\t{}\t{}\n", c.modPaths[mod], kind, c.syms[s].Name, detail))
+    }
+    // fields and methods of named types
+    for let mut n = 0; n < len(c.ts.named); n = n + 1 {
+        let mod = c.ts.named[n].Mod
+        if mod < 0 || mod >= len(c.modPaths) {
+            continue
+        }
+        let key = format("{}.{}", c.modPaths[mod], c.ts.named[n].Name)
+        let local = mod == main
+        for let mut i = 0; i < len(c.ts.named[n].FieldNames); i = i + 1 {
+            let name = c.ts.named[n].FieldNames[i]
+            if local || exported(name) {
+                sb.WriteString(format("field\t{}\t{}\t{}\n", key, name, c.typeText(c.ts.named[n].Fields[i])))
+            }
+        }
+        let names = c.ts.named[n].MSigs.keys()
+        for let mut i = 0; i < len(names); i = i + 1 {
+            if names[i] == "drop" || !(local || exported(names[i])) {
+                continue
+            }
+            let sig, _ = c.ts.named[n].MSigs.get(names[i])
+            sb.WriteString(format("method\t{}\t{}\t{}\n", key, names[i], c.ts.funcString(sig, 1)))
+        }
+        let inames = c.ts.named[n].IMSigs.keys()
+        for let mut i = 0; i < len(inames); i = i + 1 {
+            let sig, _ = c.ts.named[n].IMSigs.get(inames[i])
+            sb.WriteString(format("method\t{}\t{}\t{}\n", key, inames[i], c.ts.funcString(sig, 1)))
+        }
+    }
+    // the imports and variables of the module's files
+    for let mut f = 0; f < len(p.Modules[main].Files); f = f + 1 {
+        let file = p.Modules[main].Files[f].Path
+        for let mut i = 0; i < len(p.Modules[main].Files[f].Imports); i = i + 1 {
+            let path = p.Modules[main].Files[f].Imports[i].Path
+            let mut name = clone(p.Modules[main].Files[f].Imports[i].Alias)
+            if name == "" {
+                let parts = strings.Split(path, "/")
+                name = clone(parts[len(parts) - 1])
+            }
+            let mut modPath = clone(path)
+            if !c.byPath.has(modPath) {
+                modPath = concat("std/", path)
+            }
+            sb.WriteString(format("import\t{}\t{}\t{}\n", file, name, modPath))
+        }
+    }
+    let starts = c.declStarts(p)
+    for let mut s = 0; s < len(c.syms); s = s + 1 {
+        if c.syms[s].Kind != SymVar || c.syms[s].Mod >= 0 || c.syms[s].Name == "_" {
+            continue
+        }
+        let fi = c.syms[s].Pos.File
+        if fi <= 0 || fi >= len(c.fileNames) || !starts.has(fi) {
+            continue
+        }
+        let line = c.syms[s].Pos.Line
+        let ls, _ = starts.get(fi)
+        let mut end = 1000000000
+        for let mut i = 0; i < len(ls); i = i + 1 {
+            if ls[i] > line && ls[i] - 1 < end {
+                end = ls[i] - 1
+            }
+        }
+        let t = c.syms[s].Type
+        sb.WriteString(format("local\t{}\t{}\t{}\t{}\t{}\t{}\n", c.fileNames[fi], c.syms[s].Name, c.typeText(t), c.typeKey(t), line, end))
+    }
+    return sb.String()
+}
+
+func (c Checker) typeText(t int) string {
+    if t < 0 || t >= len(c.ts.list) {
+        return ""
+    }
+    return c.ts.str(t)
+}
+
+// typeKey is the key of t's named type, through pointers, or "".
+func (c Checker) typeKey(t0 int) string {
+    if t0 < 0 || t0 >= len(c.ts.list) {
+        return ""
+    }
+    let mut t = t0
+    for c.ts.kind(t) == KPointer {
+        t = c.ts.elem(t)
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 || c.ts.named[n].Mod < 0 {
+        return ""
+    }
+    return format("{}.{}", c.modPaths[c.ts.named[n].Mod], c.ts.named[n].Name)
+}
+
+// declStarts maps each file of the main module (by file index) to the
+// lines where its top-level declarations start.
+func (c Checker) declStarts(p load.Program) map[int][]int {
+    let mut out map[int][]int
+    let main = p.Main
+    for let mut f = 0; f < len(p.Modules[main].Files); f = f + 1 {
+        let mut lines []int
+        let mut fi = -1
+        let file = p.Modules[main].Files[f]
+        for let mut i = 0; i < len(file.Funcs); i = i + 1 {
+            append(mut lines, file.Funcs[i].Pos.Line)
+            fi = file.Funcs[i].Pos.File
+        }
+        for let mut i = 0; i < len(file.Structs); i = i + 1 {
+            append(mut lines, file.Structs[i].Pos.Line)
+            fi = file.Structs[i].Pos.File
+        }
+        for let mut i = 0; i < len(file.Enums); i = i + 1 {
+            append(mut lines, file.Enums[i].Pos.Line)
+            fi = file.Enums[i].Pos.File
+        }
+        for let mut i = 0; i < len(file.Interfaces); i = i + 1 {
+            append(mut lines, file.Interfaces[i].Pos.Line)
+            fi = file.Interfaces[i].Pos.File
+        }
+        for let mut i = 0; i < len(file.Consts); i = i + 1 {
+            append(mut lines, file.Consts[i].Pos.Line)
+            fi = file.Consts[i].Pos.File
+        }
+        if fi >= 0 {
+            out.set(fi, own lines)
+        }
+    }
+    return out
+}

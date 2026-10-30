@@ -47,6 +47,8 @@ func main() {
         os.Exit(checkCmd(rest))
     } else if cmd == "fmt" {
         os.Exit(fmtCmd(rest))
+    } else if cmd == "symbols" {
+        os.Exit(symbolsCmd(rest))
     } else if cmd == "tokens" && len(rest) > 0 {
         for let mut i = 0; i < len(rest); i = i + 1 {
             dumpTokens(rest[i])
@@ -324,6 +326,37 @@ func dirName(dir string) string {
         return path.Base(d)
     }
     return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
+}
+
+// ---------- symbols ----------
+
+// symbolsCmd prints what the checker knows about the module in dir, for
+// editors (see check/symbols.hk); type errors do not stop it.
+func symbolsCmd(args []string) int {
+    let mut fs = flag.NewFlagSet("symbols")
+    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    let pe = parseFlags("symbols", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    let mut dir = "."
+    if fs.NArg() >= 1 {
+        dir = fs.Arg(0)
+    }
+    let p, errs = load.LoadModule(dir, fs.GetString("arch"))
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            eprintln(load.FormatDiag(p.FileNames, errs[i]))
+        }
+        return 1
+    }
+    let mut c = check.Check(p)
+    fmt.Print(c.Symbols(p))
+    let std = load.StdModules()
+    for let mut i = 0; i < len(std); i = i + 1 {
+        fmt.Print(format("stdmod\t{}\n", std[i]))
+    }
+    return 0
 }
 
 // ---------- fmt ----------

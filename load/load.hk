@@ -300,6 +300,27 @@ func stdSources() ([]embed.Entry, string) {
     return files, ""
 }
 
+// StdModules lists the standard library's module paths (like "math/big").
+func StdModules() []string {
+    let files, _ = stdSources()
+    let mut seen map[string]bool
+    let mut out []string
+    for let mut i = 0; i < len(files); i = i + 1 {
+        let p = files[i].Path
+        let slash = strings.LastIndex(p, "/")
+        if slash <= 4 {
+            continue
+        }
+        let mod = substr(p, 4, slash)
+        if !seen.has(mod) {
+            seen.set(clone(mod), true)
+            append(mut out, own mod)
+        }
+    }
+    sort.Strings(mut out)
+    return out
+}
+
 // readStd appends the files under dir (shown as rel).
 func readStd(dir string, rel string, files mut []embed.Entry) string {
     let entries, err = os.ReadDir(dir)

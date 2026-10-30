@@ -27,6 +27,7 @@ Debugging commands:
     tokens   print the tokens of source files
     ast      print the syntax trees of source files
     ir       print the LLVM IR of programs
+    symbols  print what the checker knows about a module (for editors)
 
 A program is a directory holding its main module (module main), inside a
 project: the nearest honk.mod above it marks the project's root.
@@ -140,6 +141,16 @@ debugging the backend; honk build -emit-llvm writes the IR of one program
 for the host.
 `
 
+let helpSymbols = `Usage: honk symbols [-arch amd64|arm64] [dir]
+
+Symbols prints what the checker knows about the module in dir (default: the
+current directory) and the modules it imports, one tab-separated line per
+fact, for editor completion: modules, top-level declarations (exported ones
+only for other modules), struct fields, methods, the module's imports, and
+its variables with their types and lines. Type errors do not stop it. See
+check/symbols.hk for the format.
+`
+
 let helpHelp = `Usage: honk help [command]
 
 Help prints the overview of honk, or the help of a command. "honk <command>
@@ -162,6 +173,8 @@ func helpOf(cmd string) string {
         return helpAST
     } else if cmd == "ir" {
         return helpIR
+    } else if cmd == "symbols" {
+        return helpSymbols
     } else if cmd == "help" {
         return helpHelp
     }

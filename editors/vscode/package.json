@@ -1,8 +1,8 @@
 {
   "name": "honk",
   "displayName": "Honk",
-  "description": "Honk language support: syntax highlighting, diagnostics from honk check, formatting with honk fmt",
-  "version": "0.1.0",
+  "description": "Honk language support: syntax highlighting, completion, diagnostics from honk check, formatting with honk fmt, running programs",
+  "version": "0.2.0",
   "publisher": "8lall0",
   "license": "MIT",
   "repository": {
@@ -13,15 +13,24 @@
   "engines": {
     "vscode": "^1.75.0"
   },
-  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
   "main": "./extension.js",
   "activationEvents": [],
   "contributes": {
     "languages": [
       {
         "id": "honk",
-        "aliases": ["Honk", "honk"],
-        "extensions": [".hk"],
+        "aliases": [
+          "Honk",
+          "honk"
+        ],
+        "extensions": [
+          ".hk"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -35,11 +44,13 @@
     "commands": [
       {
         "command": "honk.check",
-        "title": "Honk: Check the Current Module"
+        "title": "Honk: Check the Current Module",
+        "icon": "$(check)"
       },
       {
         "command": "honk.run",
-        "title": "Honk: Run the Current Program"
+        "title": "Honk: Run the Current Program",
+        "icon": "$(play)"
       }
     ],
     "configuration": {
@@ -68,6 +79,59 @@
         "editor.insertSpaces": true,
         "editor.defaultFormatter": "8lall0.honk"
       }
-    }
+    },
+    "menus": {
+      "editor/title": [
+        {
+          "command": "honk.run",
+          "when": "resourceLangId == honk",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "honk.run",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == honk"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "honk",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "run",
+              "build",
+              "check"
+            ],
+            "description": "The honk command, run on the module of the active file"
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "honk",
+        "owner": "honk",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.*?):(\\d+):(\\d+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "message": 4
+        }
+      }
+    ]
   }
 }

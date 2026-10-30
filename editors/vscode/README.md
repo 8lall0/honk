@@ -7,9 +7,19 @@ Support for the [Honk](../../README.md) language:
 - **Diagnostics**: when a `.hk` file is opened or saved, `honk check` runs on
   its module (and what it imports) and its errors show in the editor and in
   the Problems panel.
+- **Completion** from `honk symbols` (refreshed when a file is opened or
+  saved): after `x.` the fields and methods of `x`'s type (through
+  `a.b[i].c` chains), after `module.` its exported declarations, inside
+  `import "` the standard library's modules and the project's directories,
+  and otherwise the variables in scope, the module's declarations, the
+  imports, keywords, types and built-ins. Names declared in unsaved text
+  are offered too.
 - **Formatting** with `honk fmt` (*Format Document*, or `editor.formatOnSave`).
-- **Commands**: *Honk: Check the Current Module*, *Honk: Run the Current
-  Program* (runs `honk run` in a terminal).
+- **Running**: the ▶ button in the editor title bar, the *▶ Run* lens above
+  `func main()`, or `Ctrl+F5` (`Cmd+F5`) in a `.hk` file: saves the file and
+  runs `honk run` on its module in the *Honk* terminal. *Terminal → Run
+  Task...* also offers `honk: run`, `honk: build` and `honk: check`, whose
+  errors go to the Problems panel.
 
 It needs the `honk` compiler: on PATH, or set `honk.path`.
 

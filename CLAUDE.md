@@ -23,6 +23,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk build -emit-llvm examples/native       # write the .ll instead
 ./honk fmt -w .                # format (also: -l to list, no path = stdin to stdout)
 ./honk help [command]          # overview / a command's help (also honk <command> -h)
+./honk symbols dir             # what the checker knows, tab-separated, for editor completion
 ./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
 ./honk run tests               # all examples, error cases, formatting (~40s, parallel)
 ./honk run tests -update       # rewrite expected.out files
@@ -297,7 +298,8 @@ changed) before committing.
 | --- | --- |
 | `honk.mod`, `main.hk`, `help.hk` | the `honk` command: build, run (build to temp + exec), check (any module: `load.LoadModule`), fmt, help texts, dumps |
 | `syntax/format.hk` | the formatter (token-based, comments via `LexComments`; keeps line breaks, re-indents, normalizes spacing, aligns struct fields and trailing comments; refuses unless the output lexes to the same tokens) |
-| `editors/vscode/` | VS Code extension (plain JS, no build): TextMate grammar, diagnostics from `honk check` of the file's module on open/save, formatting via `honk fmt` on stdin, Check/Run commands |
+| `check/symbols.hk` | `honk symbols`: modules, members, fields, methods, imports and locals (with type keys and approximate scope lines) as tab-separated lines; plus `stdmod` lines from `load.StdModules` |
+| `editors/vscode/` | VS Code extension (plain JS, no build; `npx @vscode/vsce package`): TextMate grammar, diagnostics from `honk check` on open/save, completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
 | `syntax/` | lexer.hk, ast.hk, parser.hk, dump.hk (AST dump for debugging) |
 | `load/` | honk.mod discovery, module loading (paths with '/'; modules by index, main last), imports, cycles, `_arch` files |
 | `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, own.hk (ownership), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
