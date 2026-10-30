@@ -29,9 +29,9 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 # from scratch: see README (Building from source); bootstrap/CHAIN lists the commits
 ```
 
-std/ is read from disk at compile time: `std/` next to the honk executable,
-or `/std` (`load.stdDir`); edits to std take effect at once. The
-compiler binary must ship with std/ beside it. Always run `./honk run tests` (and `-bootstrap -stage0` when the compiler
+std/ is embedded in the compiler (`embed.Dir("std")` in load.hk): after
+editing std, rebuild the compiler, or set `HONKROOT` to the repository to
+use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT). Always run `./honk run tests` (and `-bootstrap -stage0` when the compiler
 changed) before committing.
 
 ## Language decisions (settled; don't change without asking)
@@ -229,7 +229,7 @@ changed) before committing.
   natives above). Only in trusted modules, only plain
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, compiled into the compiler via the generated
-  std/ next to the honk executable or in ``): Go-like `os bufio strings strconv math time unicode sort
+  embedded in the compiler; `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/

@@ -1,8 +1,9 @@
 // Package load finds a program's modules and parses their files (the port
 // of loader.go). Paths use '/' on every system; the standard library comes
-// from the std/ directory next to the executable (or in $HONKROOT).
+// embedded in the compiler (or, with $HONKROOT set, from $HONKROOT/std).
 module load
 
+import "embed"
 import "errors"
 import "fmt"
 import "os"
@@ -57,7 +58,7 @@ struct loader {
     errs      []syntax.Diag
     fileNames []string
     nextId    int
-    stdDir    string // the directory holding the standard library's modules
+    std       []embed.Entry // the standard library's files
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -107,12 +108,12 @@ func loadDir(dir string, arch string, needMain bool) (Program, []syntax.Diag) {
     if !l.readTrusted() {
         return l.failed()
     }
-    let sd, found = stdDir()
-    if !found {
-        l.errorf(syntax.Pos{}, format("cannot find the standard library: no {} (honk looks for std/ next to its executable; set HONKROOT to the directory that holds std/)", sd))
+    let std, why = stdSources()
+    if why != "" {
+        l.errorf(syntax.Pos{}, own why)
         return l.failed()
     }
-    l.stdDir = sd
+    l.std = std
     let mainFile = l.fileIndex(relSlash(l.root, abs))
     let main = l.load("", abs, syntax.Pos{ File: mainFile })
     if len(l.errs) > 0 {
@@ -282,20 +283,48 @@ func displayPath(p string) string {
     return clone(p)
 }
 
-// stdDir finds the standard library: $HONKROOT/std, else std next to the
-// executable. It returns the directory looked at, and whether it is there.
-func stdDir() (string, bool) {
-    let mut root = os.Getenv("HONKROOT")
+// stdSources is the standard library: the copy embedded in the compiler,
+// or, with $HONKROOT set (to work on std), the files of $HONKROOT/std.
+// The paths are std/<module>/<file>.
+func stdSources() ([]embed.Entry, string) {
+    let root = os.Getenv("HONKROOT")
     if root == "" {
-        let exe, err = os.Executable()
-        if err != nil {
-            return "std", false
-        }
-        root = path.Dir(strings.ReplaceAll(exe, "\\", "/"))
+        return embed.Dir("std"), ""
     }
+    let mut files []embed.Entry
     let dir = path.Join(strings.ReplaceAll(root, "\\", "/"), "std")
-    let st, err = os.Stat(path.Join(dir, "fmt"))
-    return dir, err == nil && st.IsDir()
+    let why = readStd(dir, "std", mut files)
+    if why != "" {
+        return files, format("cannot read the standard library in {} (HONKROOT): {}", dir, why)
+    }
+    return files, ""
+}
+
+// readStd appends the files under dir (shown as rel).
+func readStd(dir string, rel string, files mut []embed.Entry) string {
+    let entries, err = os.ReadDir(dir)
+    if err != nil {
+        return fmt.Sprint(err)
+    }
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let name = entries[i].Name()
+        let full = concat(concat(dir, "/"), name)
+        let p = concat(concat(rel, "/"), name)
+        if entries[i].IsDir() {
+            let why = readStd(full, p, mut files)
+            if why != "" {
+                return why
+            }
+        } else if strings.HasSuffix(name, ".hk") {
+            let data, rerr = os.ReadFile(full)
+            if rerr != nil {
+                return fmt.Sprint(rerr)
+            }
+            let src, _ = string(data)
+            append(mut files, embed.Entry{ Path: p, Data: src })
+        }
+    }
+    return ""
 }
 
 // stdHas reports whether the standard library has a module at p.
@@ -307,30 +336,28 @@ func (l loader) stdHas(p string) bool {
 // stdFiles returns the names of the .hk files of a standard library module
 // (dir is std/<name>), or false if there is no such module.
 func (l loader) stdFiles(dir string) ([]string, bool) {
+    let prefix = concat(dir, "/")
     let mut names []string
-    let entries, err = os.ReadDir(path.Join(l.stdDir, substr(dir, 4, len(dir))))
-    if err != nil {
-        return names, false
-    }
-    for let mut i = 0; i < len(entries); i = i + 1 {
-        let name = entries[i].Name()
-        if !entries[i].IsDir() && strings.HasSuffix(name, ".hk") {
-            append(mut names, own name)
+    for let mut i = 0; i < len(l.std); i = i + 1 {
+        let p = l.std[i].Path
+        if strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".hk") && !strings.Contains(substr(p, len(prefix), len(p)), "/") {
+            append(mut names, substr(p, len(prefix), len(p)))
         }
     }
     let found = len(names) > 0
     return names, found
 }
 
-// stdSource reads a standard library file (p is std/<module>/<file>).
+// stdSource returns a standard library file (p is std/<module>/<file>).
 func (l loader) stdSource(p string) string {
-    let data, err = os.ReadFile(path.Join(l.stdDir, substr(p, 4, len(p))))
-    if err != nil {
-        return ""
+    for let mut i = 0; i < len(l.std); i = i + 1 {
+        if l.std[i].Path == p {
+            return clone(l.std[i].Data)
+        }
     }
-    let src, _ = string(data)
-    return src
+    return ""
 }
+
 // hasProjectModule reports whether the project has a directory at p.
 func (l loader) hasProjectModule(p string) bool {
     let st, err = os.Stat(path.Join(l.root, p))

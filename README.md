@@ -37,9 +37,9 @@ With a honk binary, rebuild it with itself:
 ./honk build -o honk.new . && mv honk.new honk
 ```
 
-honk reads the standard library from the `std/` directory next to its
-executable, or from `$HONKROOT/std`: keep the binary in the repository root
-(or set `HONKROOT` to it).
+The standard library is embedded in the honk executable (`embed.Dir`), so
+the binary works anywhere. To work on `std/`, set `HONKROOT` to the
+repository: honk then reads `$HONKROOT/std` instead, without a rebuild.
 
 From scratch, `bootstrap/` holds stage0: the original Go implementation
 (interpreter and compiler, Go 1.22+), frozen. It can build the compiler as
