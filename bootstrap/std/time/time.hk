@@ -1,0 +1,320 @@
+// Package time measures and displays time, like Go's time. Honk has no
+// named number types, so a duration is a plain int of nanoseconds:
+// time.Sleep(2 * time.Second).
+module time
+
+let Nanosecond = 1
+let Microsecond = 1000
+let Millisecond = 1000000
+let Second = 1000000000
+let Minute = 60000000000
+let Hour = 3600000000000
+
+// layouts for Format, as in Go: the reference time is Mon Jan 2 15:04:05 2006
+let Layout = "01/02 03:04:05PM '06 -0700"
+let RFC1123 = "Mon, 02 Jan 2006 15:04:05 MST"
+let RFC3339 = "2006-01-02T15:04:05Z07:00"
+let RFC3339Nano = "2006-01-02T15:04:05.999999999Z07:00"
+let Kitchen = "3:04PM"
+let DateTime = "2006-01-02 15:04:05"
+let DateOnly = "2006-01-02"
+let TimeOnly = "15:04:05"
+
+// Time is an instant. It keeps the wall clock, for dates, and (when it
+// comes from Now) a monotonic reading, for measuring durations that the
+// wall clock being changed cannot disturb.
+struct Time {
+    wall int
+    mono int
+}
+
+func wall_ns() int
+func mono_ns() int
+func sleep_ns(d int)
+func format_ns(ns int, layout string) string
+
+// DurationString formats a duration like Go: "1h2m0.5s", "1.5ms".
+func DurationString(d int) string {
+    let neg = d < 0
+    let mut u = u64(0)
+    if neg {
+        u = u64(-(d + 1)) + 1 // -d overflows for the minimum int
+    } else {
+        u = u64(d)
+    }
+    let mut out = ""
+    if u < u64(Second) {
+        if u == 0 {
+            return "0s"
+        }
+        let mut prec = 6
+        let mut unit = "ms"
+        if u < u64(Microsecond) {
+            prec = 0
+            unit = "ns"
+        } else if u < u64(Millisecond) {
+            prec = 3
+            unit = "µs"
+        }
+        let frac, whole = fmtFrac(u, prec)
+        out = concat(concat(str(whole), frac), unit)
+    } else {
+        let frac, secs = fmtFrac(u, 9)
+        out = concat(concat(str(secs % 60), frac), "s")
+        let mins = secs / 60
+        if mins > 0 {
+            out = concat(concat(str(mins % 60), "m"), out)
+            let hours = mins / 60
+            if hours > 0 {
+                out = concat(concat(str(hours), "h"), out)
+            }
+        }
+    }
+    if neg {
+        return concat("-", out)
+    }
+    return out
+}
+
+// ParseDuration parses a duration like "300ms", "-1.5h" or "2h45m", as
+// Go's time.ParseDuration: a sign, then numbers with optional fractions,
+// each with a unit (ns, us, µs, ms, s, m, h).
+func ParseDuration(s string) (int, error) {
+    let max = u64(9223372036854775808) // 1<<63
+    let mut rest = clone(s)
+    let mut d = u64(0)
+    let mut neg = false
+    if rest != "" && (rest[0] == u8('-') || rest[0] == u8('+')) {
+        neg = rest[0] == u8('-')
+        rest = substr(rest, 1, len(rest))
+    }
+    if rest == "0" {
+        return 0, nil
+    }
+    if rest == "" {
+        return 0, error(concat("time: invalid duration ", quote(s)))
+    }
+    for rest != "" {
+        let c0 = rest[0]
+        if !(c0 == u8('.') || (c0 >= u8('0') && c0 <= u8('9'))) {
+            return 0, error(concat("time: invalid duration ", quote(s)))
+        }
+        // the integer part
+        let mut v = u64(0)
+        let mut i = 0
+        for i < len(rest) && rest[i] >= u8('0') && rest[i] <= u8('9') {
+            if v > max / 10 {
+                return 0, error(concat("time: invalid duration ", quote(s)))
+            }
+            v = v * 10 + u64(rest[i] - u8('0'))
+            if v > max {
+                return 0, error(concat("time: invalid duration ", quote(s)))
+            }
+            i = i + 1
+        }
+        let pre = i > 0
+        rest = substr(rest, i, len(rest))
+        // the fraction
+        let mut f = u64(0)
+        let mut scale = 1.0
+        let mut post = false
+        if rest != "" && rest[0] == u8('.') {
+            rest = substr(rest, 1, len(rest))
+            let mut j = 0
+            let mut overflow = false
+            for j < len(rest) && rest[j] >= u8('0') && rest[j] <= u8('9') {
+                if !overflow {
+                    if f > (max - 1) / 10 {
+                        overflow = true
+                    } else {
+                        let y = f * 10 + u64(rest[j] - u8('0'))
+                        if y > max {
+                            overflow = true
+                        } else {
+                            f = y
+                            scale = scale * 10.0
+                        }
+                    }
+                }
+                j = j + 1
+            }
+            post = j > 0
+            rest = substr(rest, j, len(rest))
+        }
+        if !pre && !post {
+            return 0, error(concat("time: invalid duration ", quote(s)))
+        }
+        // the unit
+        let mut k = 0
+        for k < len(rest) && rest[k] != u8('.') && !(rest[k] >= u8('0') && rest[k] <= u8('9')) {
+            k = k + 1
+        }
+        if k == 0 {
+            return 0, error(concat("time: missing unit in duration ", quote(s)))
+        }
+        let u = substr(rest, 0, k)
+        rest = substr(rest, k, len(rest))
+        let unit = unitOf(u)
+        if unit == 0 {
+            return 0, error(format("time: unknown unit {} in duration {}", quote(u), quote(s)))
+        }
+        if v > max / unit {
+            return 0, error(concat("time: invalid duration ", quote(s)))
+        }
+        v = v * unit
+        if f > 0 {
+            // a float is precise enough for fractions of hours
+            v = v + u64(float(f) * (float(unit) / scale))
+            if v > max {
+                return 0, error(concat("time: invalid duration ", quote(s)))
+            }
+        }
+        d = d + v
+        if d > max {
+            return 0, error(concat("time: invalid duration ", quote(s)))
+        }
+    }
+    if neg {
+        if d == max {
+            return -9223372036854775807 - 1, nil
+        }
+        return -int(d), nil
+    }
+    if d > max - 1 {
+        return 0, error(concat("time: invalid duration ", quote(s)))
+    }
+    return int(d), nil
+}
+
+func unitOf(u string) u64 {
+    if u == "ns" {
+        return 1
+    } else if u == "us" || u == "µs" || u == "μs" {
+        return 1000
+    } else if u == "ms" {
+        return 1000000
+    } else if u == "s" {
+        return 1000000000
+    } else if u == "m" {
+        return 60000000000
+    } else if u == "h" {
+        return 3600000000000
+    }
+    return 0
+}
+
+// quote quotes s like Go's time package: bytes outside printable ASCII
+// as \x escapes.
+func quote(s string) string {
+    let hex = "0123456789abcdef"
+    let mut out []u8
+    append(mut out, u8('"'))
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if c >= u8(128) || c < u8(' ') {
+            append(mut out, u8('\\'))
+            append(mut out, u8('x'))
+            append(mut out, hex[int(c >> 4)])
+            append(mut out, hex[int(c & u8(15))])
+        } else {
+            if c == u8('"') || c == u8('\\') {
+                append(mut out, u8('\\'))
+            }
+            append(mut out, c)
+        }
+    }
+    append(mut out, u8('"'))
+    let r, _ = string(out)
+    return r
+}
+
+// fmtFrac returns the fraction of v / 10^prec as ".123" (without trailing
+// zeros, "" if it is 0) and the integer part.
+func fmtFrac(v0 u64, prec int) (string, u64) {
+    let mut v = v0
+    let mut digits = ""
+    let mut print = false
+    for let mut i = 0; i < prec; i = i + 1 {
+        let digit = v % 10
+        print = print || digit != 0
+        if print {
+            digits = concat(str(digit), digits)
+        }
+        v = v / 10
+    }
+    if print {
+        return concat(".", digits), v
+    }
+    return "", v
+}
+
+func Now() Time {
+    return Time{ wall: wall_ns(), mono: mono_ns() }
+}
+
+// Unix returns the time sec seconds and nsec nanoseconds after January 1, 1970 UTC.
+func Unix(sec int, nsec int) Time {
+    return Time{ wall: sec * Second + nsec }
+}
+
+// Since returns the time elapsed since t.
+func Since(t Time) int {
+    return Now().Sub(t)
+}
+
+// Until returns the time left until t.
+func Until(t Time) int {
+    return t.Sub(Now())
+}
+
+// Sleep pauses the goroutine for at least d nanoseconds.
+func Sleep(d int) {
+    if d > 0 {
+        sleep_ns(d)
+    }
+}
+
+// Sub returns t - u, using the monotonic readings when both have one.
+func (t Time) Sub(u Time) int {
+    if t.mono != 0 && u.mono != 0 {
+        return t.mono - u.mono
+    }
+    return t.wall - u.wall
+}
+
+func (t Time) Add(d int) Time {
+    let mut mono = t.mono
+    if mono != 0 {
+        mono = mono + d
+    }
+    return Time{ wall: t.wall + d, mono: mono }
+}
+
+func (t Time) Before(u Time) bool {
+    return t.Sub(u) < 0
+}
+
+func (t Time) After(u Time) bool {
+    return t.Sub(u) > 0
+}
+
+func (t Time) Equal(u Time) bool {
+    return t.Sub(u) == 0
+}
+
+func (t Time) Unix() int {
+    return t.wall / Second
+}
+
+func (t Time) UnixMilli() int {
+    return t.wall / Millisecond
+}
+
+func (t Time) UnixNano() int {
+    return t.wall
+}
+
+// Format formats t in the local time zone with a Go layout: "2006-01-02".
+func (t Time) Format(layout string) string {
+    return format_ns(t.wall, layout)
+}

@@ -1,0 +1,29 @@
+// Program arguments, stdin through bufio.Scanner (lines, then words), and
+// os.Exit, which sets the status without flushing a bufio.Writer (as in Go).
+module main
+
+import "bufio"
+import "fmt"
+import "os"
+import "strings"
+
+func main() {
+    let args = os.Args()
+    fmt.Println(strings.Join(args, ","))
+    let mut lines = bufio.NewScanner(os.Stdin())
+    let mut n = 0
+    for lines.Scan() {
+        n = n + 1
+        fmt.Printf("{}: {}\n", n, lines.Text())
+        if n == 2 {
+            break
+        }
+    }
+    lines.Split(bufio.ScanWords)
+    for lines.Scan() {
+        fmt.Println("word", lines.Text())
+    }
+    let mut w = bufio.NewWriter(os.Stdout())
+    let _, _ = w.WriteString("never flushed\n")
+    os.Exit(3)
+}

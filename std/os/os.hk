@@ -240,8 +240,36 @@ func ReadDir(name string) ([]DirEntry, error) {
 // Remove removes a file or an empty directory.
 func Remove(name string) error
 
-// MkdirAll creates a directory and any missing parents.
-func MkdirAll(path string) error
+func mkdir(name string) error
+
+// MkdirAll creates a directory and any missing parents; it does nothing if
+// path is already a directory.
+func MkdirAll(path string) error {
+    let info, serr = Stat(path)
+    if serr == nil && info.IsDir() {
+        return nil
+    }
+    let mut end = len(path)
+    for end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+        end = end - 1
+    }
+    let mut start = end
+    for start > 0 && path[start - 1] != '/' && path[start - 1] != '\\' {
+        start = start - 1
+    }
+    if start > 1 {
+        let ?err = MkdirAll(substr(path, 0, start - 1))
+    }
+    let err = mkdir(path)
+    if err != nil {
+        let again, aerr = Stat(path)
+        if aerr == nil && again.IsDir() {
+            return nil // made meanwhile
+        }
+        return err
+    }
+    return nil
+}
 
 // Getwd returns the current directory.
 func Getwd() (string, error)

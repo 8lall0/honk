@@ -867,7 +867,7 @@ In a `send` arm, the value is moved only if that arm runs; otherwise the sender 
 
 The runtime schedules goroutines M:N onto OS threads, like Go, and preempts long-running ones, so a goroutine that never blocks cannot starve the others. Since goroutines share no memory, this changes no program's meaning. The global allocator must be thread-safe.
 
-A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine.
+A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. (Only the frozen interpreter in `bootstrap/` has it so far.)
 
 ## Modules
 
@@ -889,7 +889,7 @@ myapp/
         text.hk        module text      (imported as "util/text")
 ```
 
-`honk run <dir> [args...]` runs the module in that directory, like `go run .`; it must be `module main`, and the arguments after the directory are the program's (`os.Args()` returns the directory, then them). `honk check <dir>` type-checks and ownership-checks without running.
+`honk run <dir> [args...]` builds the module in that directory to a temporary executable and runs it, like `go run .`; it must be `module main`, and the arguments after the directory are the program's (`os.Args()` returns the directory, then them). `honk check <dir>` type-checks and ownership-checks without running.
 
 ```
 // geometry/shape.hk
@@ -991,7 +991,7 @@ func Add(a int, b int) int {
 
 - Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
 - Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
-- A tree-walking interpreter cannot run `asm`; it panics on reaching one. Assembly needs the compiled backend.
+- The compiler does not compile `asm` yet: `honk build` reports it as unsupported (the frozen interpreter in `bootstrap/` panics on reaching one).
 
 ### Trusted modules
 
@@ -1019,7 +1019,7 @@ A trusted module may also declare a plain function **without a body**, as Go doe
 func Sqrt(x float) float
 ```
 
-Its code comes from outside the language: the interpreter implements it in Go, and the compiled backend will link an implementation in assembly or LLVM IR. Methods cannot be native, and declaring one outside a trusted module, or one the implementation does not provide, is a compile error. This is how the standard library reaches the operating system.
+Its code comes from outside the language: the compiler emits its body in LLVM IR over the runtime and libc. Methods cannot be native, and declaring one outside a trusted module, or one the implementation does not provide, is a compile error. This is how the standard library reaches the operating system.
 
 ## Standard library
 
@@ -1175,22 +1175,22 @@ Note what the checker sees: `xs` is passed as `mut` inside the loop (allowed, it
 
 ## Proof-of-concept scope
 
-The interpreter (written in Go) implements the left column; the right column is specified but not built yet.
+The compiler (written in Honk, compiling itself; `bootstrap/` keeps the frozen Go interpreter and compiler that built it first) implements the left column; the right column is specified but not built yet.
 
-| In the interpreter today | Later |
+| Built today | Later |
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
 | functions, methods, function values, constants; native functions; interfaces, `any`, variadics | generic code beyond interfaces |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `exec` (running commands), `flag` (command-line flags), `big` (arbitrary-precision integers) | more of the standard library (networking, …) |
-| `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | a compiler backend |
+| `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively | time formatting and `os.MkdirAll` natively; the `-max-run` watchdog natively; a self-hosted compiler |
-| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, watchdog | |
-| `asm` parsing and checking, trusted modules (reaching `asm` panics) | |
+| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | time formatting natively; the `-max-run` watchdog; a recursion-depth limit; operand values in overflow panics |
+| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, deadlock detection | an M:N scheduler |
+| `asm` parsing and checking, trusted modules | compiling `asm` |
 
 **Done when** the example program above runs, and the checker rejects each of these: a use after move, two `mut` borrows of one value in a call, a missing return, and a non-exhaustive `is` chain.
 

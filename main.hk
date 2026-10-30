@@ -1,0 +1,349 @@
+// Command honk is the Honk compiler, written in Honk.
+//
+//     honk build [-arch a] [-o file] [-emit-llvm] [-cc clang] [dir]
+//                             compile the main module in dir (default .) to an executable
+//     honk run [-arch a] [-cc clang] [dir [args...]]
+//                             build to a temporary file and run it
+//     honk check [-arch a] [dir]
+//                             type-check and ownership-check only
+//     honk tokens file...     print each file's tokens (debugging)
+//     honk ast file...        print each file's syntax tree (debugging)
+//     honk ir goos dir...     print the LLVM IR of each program for goos (debugging)
+//
+// -arch (amd64 or arm64, default the host's) picks the target: which
+// _amd64/_arm64 files are part of their module and which registers asm may
+// name. The executable is made by clang: -cc, else $HONK_CC, else clang on
+// PATH; on Windows it targets MinGW (x86_64-w64-windows-gnu).
+module main
+
+import "check"
+import "exec"
+import "flag"
+import "fmt"
+import "load"
+import "os"
+import "path"
+import "strconv"
+import "strings"
+import "syntax"
+import "time"
+
+let usage = "usage: honk build [-arch a] [-o file] [-emit-llvm] [-cc clang] [dir] | honk run [-arch a] [-cc clang] [dir [args...]] | honk check [-arch a] [dir]"
+
+func main() {
+    let args = os.Args()
+    let mut rest []string
+    for let mut i = 2; i < len(args); i = i + 1 {
+        append(mut rest, clone(args[i]))
+    }
+    let mut cmd = ""
+    if len(args) >= 2 {
+        cmd = clone(args[1])
+    }
+    if cmd == "build" {
+        os.Exit(build(rest))
+    } else if cmd == "run" {
+        os.Exit(run(rest))
+    } else if cmd == "check" {
+        os.Exit(checkCmd(rest))
+    } else if cmd == "tokens" {
+        for let mut i = 0; i < len(rest); i = i + 1 {
+            dumpTokens(rest[i])
+        }
+        return
+    } else if cmd == "ast" {
+        for let mut i = 0; i < len(rest); i = i + 1 {
+            dumpAST(rest[i])
+        }
+        return
+    } else if cmd == "ir" && len(rest) >= 2 {
+        for let mut i = 1; i < len(rest); i = i + 1 {
+            dumpIR(rest[i], rest[0])
+        }
+        return
+    }
+    eprintln(usage)
+    os.Exit(2)
+}
+
+func eprintln(s string) {
+    let mut stderr = os.Stderr()
+    let _, _ = fmt.Fprintln(mut stderr, s)
+}
+
+func eprintErr(err error) {
+    let mut stderr = os.Stderr()
+    let _, _ = fmt.Fprintln(mut stderr, err)
+}
+
+// hostArch is the default target: the host's, when Honk supports it.
+func hostArch() string {
+    let a = os.GOARCH()
+    if a == "arm64" {
+        return a
+    }
+    return "amd64"
+}
+
+// compile loads, checks and generates the program in dir; it prints the
+// errors on stderr and returns false if there are any.
+func compile(dir string, arch string, goos string, gen bool) (string, bool) {
+    let p, errs = load.Load(dir, arch)
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            eprintln(load.FormatDiag(p.FileNames, errs[i]))
+        }
+        return "", false
+    }
+    let c = check.Check(p)
+    let cerrs = c.Errors()
+    if len(cerrs) > 0 {
+        let names = c.FileNames()
+        for let mut i = 0; i < len(cerrs); i = i + 1 {
+            eprintln(load.FormatDiag(names, cerrs[i]))
+        }
+        return "", false
+    }
+    if !gen {
+        return "", true
+    }
+    let ir, unsupported = check.Generate(p, own c, goos)
+    if len(unsupported) > 0 {
+        for let mut i = 0; i < len(unsupported); i = i + 1 {
+            eprintln(unsupported[i])
+        }
+        return "", false
+    }
+    return ir, true
+}
+
+// checkCmd is honk check: errors on stderr, exit 1 if there are any.
+func checkCmd(args []string) int {
+    let mut fs = flag.NewFlagSet("check")
+    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    if fs.Parse(args) != nil || fs.NArg() > 1 {
+        eprintln(usage)
+        return 2
+    }
+    let mut dir = "."
+    if fs.NArg() == 1 {
+        dir = fs.Arg(0)
+    }
+    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false)
+    if !ok {
+        return 1
+    }
+    return 0
+}
+
+// build compiles the main module of a directory to a native executable
+// with clang and returns the exit code.
+func build(args []string) int {
+    let mut fs = flag.NewFlagSet("build")
+    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("o", "", "the executable to write (default: the directory's name)")
+    fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
+    fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    if fs.Parse(args) != nil || fs.NArg() > 1 {
+        eprintln(usage)
+        return 2
+    }
+    let mut dir = "."
+    if fs.NArg() == 1 {
+        dir = fs.Arg(0)
+    }
+    let arch = fs.GetString("arch")
+    let goos = os.GOOS()
+    let ir, ok = compile(dir, arch, goos, true)
+    if !ok {
+        return 1
+    }
+    let emit = fs.GetBool("emit-llvm")
+    let mut out = fs.GetString("o")
+    if out == "" {
+        out = dirName(dir)
+        if emit {
+            append(mut out, ".ll")
+        } else if goos == "windows" {
+            append(mut out, ".exe")
+        }
+    }
+    if emit {
+        let err = os.WriteFile(out, bytes(ir))
+        if err != nil {
+            eprintErr(err)
+            return 1
+        }
+        return 0
+    }
+    return clang(ir, out, arch, fs.GetString("cc"))
+}
+
+// clang compiles ir to the executable out.
+func clang(ir string, out string, arch string, explicit string) int {
+    let llPath = concat(out, ".honk.ll")
+    let werr = os.WriteFile(llPath, bytes(ir))
+    if werr != nil {
+        let mut stderr = os.Stderr()
+        let _, _ = fmt.Fprintln(mut stderr, werr)
+        return 1
+    }
+    let mut cc = clone(explicit)
+    if cc == "" {
+        cc = os.Getenv("HONK_CC")
+    }
+    if cc == "" {
+        cc = "clang"
+    }
+    let mut ccArgs []string
+    if os.GOOS() == "windows" {
+        let mut cpu = "x86_64"
+        if arch == "arm64" {
+            cpu = "aarch64"
+        }
+        append(mut ccArgs, concat(concat("--target=", cpu), "-w64-windows-gnu"))
+    } else {
+        append(mut ccArgs, "-pthread")
+        append(mut ccArgs, "-lm")
+    }
+    append(mut ccArgs, "-O2")
+    append(mut ccArgs, "-Wno-override-module")
+    append(mut ccArgs, clone(llPath))
+    append(mut ccArgs, "-o")
+    append(mut ccArgs, clone(out))
+    let mut cmd = exec.Command(cc, ccArgs...)
+    cmd.Stdout = os.Stderr()
+    cmd.Stderr = os.Stderr()
+    let rerr = cmd.Run()
+    let _ = os.Remove(llPath)
+    if rerr != nil {
+        let mut stderr = os.Stderr()
+        let _, _ = fmt.Fprintln(mut stderr, format("honk build: {} failed:", cc), rerr)
+        return 1
+    }
+    return 0
+}
+
+// run builds the program in dir to a temporary executable and runs it with
+// the arguments after dir; os.Args() in the program is [dir, args...]. It
+// returns the program's exit code.
+func run(args []string) int {
+    let mut fs = flag.NewFlagSet("run")
+    fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    if fs.Parse(args) != nil {
+        eprintln(usage)
+        return 2
+    }
+    let mut dir = "."
+    if fs.NArg() >= 1 {
+        dir = fs.Arg(0)
+    }
+    let arch = fs.GetString("arch")
+    let ir, ok = compile(dir, arch, os.GOOS(), true)
+    if !ok {
+        return 1
+    }
+    let mut exe = path.Join(tempDir(), format("honk-run-{}-{}", dirName(dir), time.Now().UnixNano()))
+    if os.GOOS() == "windows" {
+        append(mut exe, ".exe")
+    }
+    let code = clang(ir, exe, arch, fs.GetString("cc"))
+    if code != 0 {
+        return code
+    }
+    let mut progArgs []string
+    for let mut i = 1; i < fs.NArg(); i = i + 1 {
+        append(mut progArgs, fs.Arg(i))
+    }
+    let mut cmd = exec.Command(exe, progArgs...)
+    cmd.Args[0] = clone(dir)
+    cmd.Stdin = os.Stdin()
+    cmd.Stdout = os.Stdout()
+    cmd.Stderr = os.Stderr()
+    let err = cmd.Run()
+    let _ = os.Remove(exe)
+    if err != nil && cmd.ExitCode() < 0 {
+        let mut stderr = os.Stderr()
+        let _, _ = fmt.Fprintln(mut stderr, err)
+        return 2
+    }
+    return cmd.ExitCode()
+}
+
+// tempDir is the directory for temporary files.
+func tempDir() string {
+    let names = []string{"TMPDIR", "TEMP", "TMP"}
+    for let mut i = 0; i < len(names); i = i + 1 {
+        let d = os.Getenv(names[i])
+        if d != "" {
+            return strings.ReplaceAll(d, "\\", "/")
+        }
+    }
+    return "/tmp"
+}
+
+// dirName is the last element of dir made absolute (filepath.Base of
+// filepath.Abs).
+func dirName(dir string) string {
+    let d = strings.ReplaceAll(dir, "\\", "/")
+    let abs = len(d) > 0 && d[0] == '/' || len(d) > 1 && d[1] == ':'
+    if abs {
+        return path.Base(d)
+    }
+    let wd, err = os.Getwd()
+    if err != nil {
+        return path.Base(d)
+    }
+    return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
+}
+
+// ---------- debugging dumps ----------
+
+// dumpTokens prints one line per token: position, kind, text, decoded
+// string and rune; or the lexer's error.
+func dumpTokens(file string) {
+    let data, rerr = os.ReadFile(file)
+    if rerr != nil {
+        eprintErr(rerr)
+        return
+    }
+    let src, _ = string(data)
+    let toks, diag, ok = syntax.Lex(0, src)
+    let mut sb = strings.Builder{}
+    sb.WriteString(format("== {}\n", file))
+    if !ok {
+        sb.WriteString(format("error: {}:{}: {}\n", diag.Pos.Line, diag.Pos.Col, diag.Msg))
+    }
+    for let mut i = 0; i < len(toks); i = i + 1 {
+        sb.WriteString(format("{}:{} {} {} {} {}\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text),
+            strconv.Quote(toks[i].Str), int(toks[i].Rune)))
+    }
+    fmt.Print(sb.String())
+}
+
+// dumpAST prints a file's syntax tree, or the parser's error.
+func dumpAST(file string) {
+    let data, rerr = os.ReadFile(file)
+    if rerr != nil {
+        eprintErr(rerr)
+        return
+    }
+    let src, _ = string(data)
+    let f, _, diag, ok = syntax.Parse(0, file, src, 1)
+    if !ok {
+        fmt.Print(format("== {}\nerror: {}:{}: {}\n", file, diag.Pos.Line, diag.Pos.Col, diag.Msg))
+        return
+    }
+    fmt.Print(format("== {}\n{}", file, syntax.Dump(f)))
+}
+
+// dumpIR prints the LLVM IR of the program in dir for goos, or the errors
+// of loading, checking or generating it.
+func dumpIR(dir string, goos string) {
+    fmt.Print(format("== {}\n", dir))
+    let ir, ok = compile(dir, "amd64", goos, true)
+    if ok {
+        fmt.Print(ir)
+    }
+}

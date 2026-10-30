@@ -1,0 +1,644 @@
+// Package big implements arbitrary-precision integers, like Go's
+// math/big.Int. Honk has no pointers to share between operands, so the
+// operations return new values instead of setting a receiver:
+//
+//     let a, _ = big.Parse("123456789012345678901234567890", 10)
+//     let b = a.Mul(big.NewInt(1000)).Add(big.NewInt(7))
+//     fmt.Println(b.String(), b.Cmp(a), b.BitLen())
+//
+// Division (Quo, Rem, Div, Mod) by zero panics, like integer division.
+// Bitwise operations treat negative values as infinite two's complement,
+// as Go does.
+module big
+
+let mask = u64(4294967295)
+
+// Int is an integer of any size: a sign and the magnitude in 32-bit
+// limbs, least significant first, with no leading zero limbs (zero has
+// none and is never negative).
+struct Int {
+    neg bool
+    abs []u32
+}
+
+// NewInt returns x as an Int.
+func NewInt(x int) Int {
+    if x < 0 {
+        return mk(true, fromU64(u64(-(x + 1)) + 1))
+    }
+    return mk(false, fromU64(u64(x)))
+}
+
+// NewUint64 returns x as an Int.
+func NewUint64(x u64) Int {
+    return mk(false, fromU64(x))
+}
+
+func fromU64(u u64) []u32 {
+    let mut a []u32
+    append(mut a, u32(u & mask))
+    append(mut a, u32(u >> 32))
+    return a
+}
+
+// mk builds a normalized Int.
+func mk(neg bool, abs own []u32) Int {
+    let mut a = abs
+    for len(a) > 0 && a[len(a) - 1] == 0 {
+        truncate(mut a, len(a) - 1)
+    }
+    let isNeg = neg && len(a) > 0
+    return Int{ neg: isNeg, abs: a }
+}
+
+// ---------- magnitudes ----------
+
+func cmpAbs(a []u32, b []u32) int {
+    if len(a) != len(b) {
+        if len(a) < len(b) {
+            return -1
+        }
+        return 1
+    }
+    for let mut i = len(a) - 1; i >= 0; i = i - 1 {
+        if a[i] != b[i] {
+            if a[i] < b[i] {
+                return -1
+            }
+            return 1
+        }
+    }
+    return 0
+}
+
+func limb(a []u32, i int) u64 {
+    if i < len(a) {
+        return u64(a[i])
+    }
+    return 0
+}
+
+func addAbs(a []u32, b []u32) []u32 {
+    let mut n = len(a)
+    if len(b) > n {
+        n = len(b)
+    }
+    let mut r []u32
+    let mut carry = u64(0)
+    for let mut i = 0; i < n; i = i + 1 {
+        let s = limb(a, i) + limb(b, i) + carry
+        append(mut r, u32(s & mask))
+        carry = s >> 32
+    }
+    if carry != 0 {
+        append(mut r, u32(carry))
+    }
+    return r
+}
+
+// subAbs returns a - b for a >= b.
+func subAbs(a []u32, b []u32) []u32 {
+    let mut r []u32
+    let mut borrow = u64(0)
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let d = u64(a[i]) + 4294967296 - limb(b, i) - borrow
+        append(mut r, u32(d & mask))
+        if d >> 32 == 0 {
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+    }
+    return r
+}
+
+func mulAbs(a []u32, b []u32) []u32 {
+    if len(a) == 0 || len(b) == 0 {
+        let mut none []u32
+        return none
+    }
+    let mut r []u32
+    for let mut k = 0; k < len(a) + len(b); k = k + 1 {
+        append(mut r, u32(0))
+    }
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let mut carry = u64(0)
+        let ai = u64(a[i])
+        for let mut j = 0; j < len(b); j = j + 1 {
+            let t = ai * u64(b[j]) + u64(r[i + j]) + carry
+            r[i + j] = u32(t & mask)
+            carry = t >> 32
+        }
+        r[i + len(b)] = u32(carry)
+    }
+    return r
+}
+
+// divSmall divides a by d (not 0): quotient and remainder.
+func divSmall(a []u32, d u32) ([]u32, u32) {
+    let mut q []u32
+    for let mut k = 0; k < len(a); k = k + 1 {
+        append(mut q, u32(0))
+    }
+    let dd = u64(d)
+    let mut rem = u64(0)
+    for let mut i = len(a) - 1; i >= 0; i = i - 1 {
+        let cur = (rem << 32) | u64(a[i])
+        q[i] = u32(cur / dd)
+        rem = cur % dd
+    }
+    return q, u32(rem)
+}
+
+func bitLenAbs(a []u32) int {
+    if len(a) == 0 {
+        return 0
+    }
+    let mut top = a[len(a) - 1]
+    let mut n = 0
+    for top != 0 {
+        top = top >> 1
+        n = n + 1
+    }
+    return (len(a) - 1) * 32 + n
+}
+
+func bitAt(a []u32, i int) bool {
+    return (a[i / 32] >> u32(i % 32)) & 1 == 1
+}
+
+func lshAbs(a []u32, n int) []u32 {
+    let mut r []u32
+    if len(a) == 0 {
+        return r
+    }
+    let limbs = n / 32
+    let bits = u64(n % 32)
+    for let mut i = 0; i < limbs; i = i + 1 {
+        append(mut r, u32(0))
+    }
+    let mut carry = u64(0)
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let v = (u64(a[i]) << bits) | carry
+        append(mut r, u32(v & mask))
+        carry = v >> 32
+    }
+    append(mut r, u32(carry))
+    return r
+}
+
+func rshAbs(a []u32, n int) []u32 {
+    let mut r []u32
+    let limbs = n / 32
+    let bits = u64(n % 32)
+    for let mut i = limbs; i < len(a); i = i + 1 {
+        let lo = u64(a[i]) >> bits
+        let hi = (limb(a, i + 1) << (32 - bits)) & mask
+        append(mut r, u32(lo | hi))
+    }
+    return r
+}
+
+// divAbs divides magnitudes: one limb by short division, more bit by bit.
+func divAbs(a []u32, b []u32) ([]u32, []u32) {
+    if cmpAbs(a, b) < 0 {
+        let mut none []u32
+        return none, clone(a)
+    }
+    if len(b) == 1 {
+        let q, r = divSmall(a, b[0])
+        let mut rem []u32
+        append(mut rem, r)
+        return q, rem
+    }
+    let mut q []u32
+    for let mut k = 0; k < len(a); k = k + 1 {
+        append(mut q, u32(0))
+    }
+    let mut r []u32
+    for let mut i = bitLenAbs(a) - 1; i >= 0; i = i - 1 {
+        r = trim(lshAbs(r, 1))
+        if bitAt(a, i) {
+            if len(r) == 0 {
+                append(mut r, u32(1))
+            } else {
+                r[0] = r[0] | 1
+            }
+        }
+        if cmpAbs(r, b) >= 0 {
+            r = trim(subAbs(r, b))
+            q[i / 32] = q[i / 32] | (u32(1) << u32(i % 32))
+        }
+    }
+    return q, r
+}
+
+func trim(a own []u32) []u32 {
+    let mut x = a
+    for len(x) > 0 && x[len(x) - 1] == 0 {
+        truncate(mut x, len(x) - 1)
+    }
+    return x
+}
+
+func divZero() {
+    let zero = len("")
+    let _ = 1 / zero // big: division by zero
+}
+
+// ---------- arithmetic ----------
+
+// Sign returns -1, 0 or 1.
+func (x Int) Sign() int {
+    if len(x.abs) == 0 {
+        return 0
+    }
+    if x.neg {
+        return -1
+    }
+    return 1
+}
+
+// Cmp returns -1, 0 or 1 as x is less than, equal to or greater than y.
+func (x Int) Cmp(y Int) int {
+    if x.neg != y.neg {
+        if x.neg {
+            return -1
+        }
+        return 1
+    }
+    let c = cmpAbs(x.abs, y.abs)
+    if x.neg {
+        return -c
+    }
+    return c
+}
+
+// CmpAbs compares the absolute values.
+func (x Int) CmpAbs(y Int) int {
+    return cmpAbs(x.abs, y.abs)
+}
+
+func (x Int) Neg() Int {
+    return mk(!x.neg, clone(x.abs))
+}
+
+func (x Int) Abs() Int {
+    return mk(false, clone(x.abs))
+}
+
+func (x Int) Add(y Int) Int {
+    if x.neg == y.neg {
+        return mk(x.neg, addAbs(x.abs, y.abs))
+    }
+    if cmpAbs(x.abs, y.abs) >= 0 {
+        return mk(x.neg, subAbs(x.abs, y.abs))
+    }
+    return mk(y.neg, subAbs(y.abs, x.abs))
+}
+
+func (x Int) Sub(y Int) Int {
+    return x.Add(y.Neg())
+}
+
+func (x Int) Mul(y Int) Int {
+    return mk(x.neg != y.neg, mulAbs(x.abs, y.abs))
+}
+
+// QuoRem returns x / y truncated toward zero and x - y*q (with x's sign).
+func (x Int) QuoRem(y Int) (Int, Int) {
+    if len(y.abs) == 0 {
+        divZero()
+    }
+    let q, r = divAbs(x.abs, y.abs)
+    return mk(x.neg != y.neg, own q), mk(x.neg, own r)
+}
+
+// Quo returns x / y truncated toward zero, as Honk's / does.
+func (x Int) Quo(y Int) Int {
+    let q, _ = x.QuoRem(y)
+    return q
+}
+
+// Rem returns the remainder of Quo, with x's sign, as Honk's % does.
+func (x Int) Rem(y Int) Int {
+    let _, r = x.QuoRem(y)
+    return r
+}
+
+// DivMod returns the Euclidean quotient and modulus: m is in [0, |y|).
+func (x Int) DivMod(y Int) (Int, Int) {
+    let q, r = x.QuoRem(y)
+    if r.neg {
+        if y.neg {
+            return q.Add(NewInt(1)), r.Add(y.Abs())
+        }
+        return q.Sub(NewInt(1)), r.Add(y.Abs())
+    }
+    return q, r
+}
+
+// Div returns the Euclidean quotient.
+func (x Int) Div(y Int) Int {
+    let q, _ = x.DivMod(y)
+    return q
+}
+
+// Mod returns the Euclidean modulus, in [0, |y|).
+func (x Int) Mod(y Int) Int {
+    let _, m = x.DivMod(y)
+    return m
+}
+
+// Lsh returns x << n.
+func (x Int) Lsh(n int) Int {
+    return mk(x.neg, lshAbs(x.abs, n))
+}
+
+// Rsh returns x >> n, rounding toward negative infinity like an
+// arithmetic shift.
+func (x Int) Rsh(n int) Int {
+    if !x.neg {
+        return mk(false, rshAbs(x.abs, n))
+    }
+    // -((|x| - 1) >> n) - 1
+    let one = NewInt(1)
+    let m = subAbs(x.abs, one.abs)
+    let s = mk(false, rshAbs(m, n))
+    return s.Add(one).Neg()
+}
+
+// ---------- bits ----------
+
+// twos returns x as n limbs of two's complement.
+func twos(x Int, n int) []u32 {
+    let mut r []u32
+    if !x.neg {
+        for let mut i = 0; i < n; i = i + 1 {
+            append(mut r, u32(limb(x.abs, i)))
+        }
+        return r
+    }
+    let mut one []u32
+    append(mut one, u32(1))
+    let m = subAbs(x.abs, one)
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, ^u32(limb(m, i)))
+    }
+    return r
+}
+
+// fromTwos reads n limbs of two's complement.
+func fromTwos(t own []u32) Int {
+    if len(t) == 0 || t[len(t) - 1] >> 31 == 0 {
+        return mk(false, own t)
+    }
+    let mut m []u32
+    for let mut i = 0; i < len(t); i = i + 1 {
+        append(mut m, ^t[i])
+    }
+    let mut one []u32
+    append(mut one, u32(1))
+    return mk(true, addAbs(m, one))
+}
+
+func width(x Int, y Int) int {
+    if len(x.abs) > len(y.abs) {
+        return len(x.abs) + 1
+    }
+    return len(y.abs) + 1
+}
+
+func (x Int) And(y Int) Int {
+    let n = width(x, y)
+    let a = twos(x, n)
+    let b = twos(y, n)
+    let mut r []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, a[i] & b[i])
+    }
+    return fromTwos(own r)
+}
+
+func (x Int) Or(y Int) Int {
+    let n = width(x, y)
+    let a = twos(x, n)
+    let b = twos(y, n)
+    let mut r []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, a[i] | b[i])
+    }
+    return fromTwos(own r)
+}
+
+func (x Int) Xor(y Int) Int {
+    let n = width(x, y)
+    let a = twos(x, n)
+    let b = twos(y, n)
+    let mut r []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, a[i] ^ b[i])
+    }
+    return fromTwos(own r)
+}
+
+// AndNot returns x &^ y.
+func (x Int) AndNot(y Int) Int {
+    return x.And(y.Not())
+}
+
+// Not returns ^x, which is -x - 1.
+func (x Int) Not() Int {
+    return x.Neg().Sub(NewInt(1))
+}
+
+// BitLen returns the length of |x| in bits (0 for 0).
+func (x Int) BitLen() int {
+    return bitLenAbs(x.abs)
+}
+
+// ---------- conversions ----------
+
+// low64 returns the low 64 bits of |x|.
+func low64(a []u32) u64 {
+    return limb(a, 0) | (limb(a, 1) << 32)
+}
+
+// IsInt64 reports whether x fits in an int.
+func (x Int) IsInt64() bool {
+    if len(x.abs) > 2 {
+        return false
+    }
+    let u = low64(x.abs)
+    if x.neg {
+        return u <= u64(9223372036854775808)
+    }
+    return u <= u64(9223372036854775807)
+}
+
+// IsUint64 reports whether x fits in a u64.
+func (x Int) IsUint64() bool {
+    return !x.neg && len(x.abs) <= 2
+}
+
+// Uint64 returns the low 64 bits of |x| (like Go: only meaningful when
+// IsUint64).
+func (x Int) Uint64() u64 {
+    return low64(x.abs)
+}
+
+// Int64 returns the low 64 bits of x in two's complement, as an int.
+func (x Int) Int64() int {
+    let mut u = low64(x.abs)
+    if x.neg {
+        u = wrap_sub(u64(0), u)
+    }
+    if u < u64(9223372036854775808) {
+        return int(u)
+    }
+    return int(u - u64(9223372036854775808)) + (-9223372036854775807 - 1)
+}
+
+// String returns x in base 10.
+func (x Int) String() string {
+    return x.Text(10)
+}
+
+// Text returns x in a base from 2 to 36, with lower-case letters.
+func (x Int) Text(base int) string {
+    if len(x.abs) == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let mut rev []u8
+    let mut m = clone(x.abs)
+    for len(m) > 0 {
+        let q, r = divSmall(m, u32(base))
+        append(mut rev, digits[int(r)])
+        m = trim(own q)
+    }
+    let mut out []u8
+    if x.neg {
+        append(mut out, '-')
+    }
+    for let mut i = len(rev) - 1; i >= 0; i = i - 1 {
+        append(mut out, rev[i])
+    }
+    let s, _ = string(out)
+    return s
+}
+
+// Parse reads an integer in a base from 2 to 36, with an optional sign.
+// Base 0 reads Go's literal syntax: 0x, 0o, 0b and 0 (octal) prefixes,
+// and underscores between digits. It reports false for anything else.
+func Parse(s string, base0 int) (Int, bool) {
+    let mut base = base0
+    if base != 0 && (base < 2 || base > 36) {
+        return Int{}, false
+    }
+    let mut i = 0
+    let mut neg = false
+    if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
+        neg = s[0] == '-'
+        i = 1
+    }
+    let underscores = base == 0
+    if base == 0 {
+        if !underscoreOK(substr(s, i, len(s))) {
+            return Int{}, false
+        }
+        base = 10
+        if len(s) - i >= 2 && s[i] == '0' {
+            let c = lower(s[i + 1])
+            if c == 'x' {
+                base = 16
+                i = i + 2
+            } else if c == 'b' {
+                base = 2
+                i = i + 2
+            } else if c == 'o' {
+                base = 8
+                i = i + 2
+            } else {
+                base = 8
+                i = i + 1
+            }
+        }
+    }
+    let mut abs []u32
+    let mut any = false
+    for i < len(s) {
+        let c = s[i]
+        i = i + 1
+        if c == '_' && underscores {
+            continue
+        }
+        let mut d = 99
+        if c >= '0' && c <= '9' {
+            d = int(c - '0')
+        } else if lower(c) >= 'a' && lower(c) <= 'z' {
+            d = int(lower(c) - 'a') + 10
+        }
+        if d >= base {
+            return Int{}, false
+        }
+        abs = mulAddSmall(abs, u64(base), u64(d))
+        any = true
+    }
+    if !any {
+        return Int{}, false
+    }
+    return mk(neg, own abs), true
+}
+
+// mulAddSmall returns a * m + d for small m and d.
+func mulAddSmall(a []u32, m u64, d u64) []u32 {
+    let mut r []u32
+    let mut carry = d
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let t = u64(a[i]) * m + carry
+        append(mut r, u32(t & mask))
+        carry = t >> 32
+    }
+    if carry != 0 {
+        append(mut r, u32(carry))
+    }
+    return r
+}
+
+func lower(c u8) u8 {
+    if c >= 'A' && c <= 'Z' {
+        return c + 32
+    }
+    return c
+}
+
+// underscoreOK reports whether the underscores in s (after the sign) sit
+// between digits or after a base prefix, as in Go's literals.
+func underscoreOK(s string) bool {
+    let mut saw = '^'
+    let mut i = 0
+    let mut hex = false
+    if len(s) >= 2 && s[0] == '0' && (lower(s[1]) == 'b' || lower(s[1]) == 'o' || lower(s[1]) == 'x') {
+        i = 2
+        saw = '0'
+        hex = lower(s[1]) == 'x'
+    }
+    for i < len(s) {
+        let c = s[i]
+        i = i + 1
+        if c >= '0' && c <= '9' || hex && lower(c) >= 'a' && lower(c) <= 'f' {
+            saw = '0'
+        } else if c == '_' {
+            if saw != '0' {
+                return false
+            }
+            saw = '_'
+        } else if saw == '_' {
+            return false
+        } else {
+            saw = '!'
+        }
+    }
+    return saw != '_'
+}

@@ -1,0 +1,152 @@
+module main
+
+import "flag"
+import "fmt"
+import "os"
+import "strconv"
+import "strings"
+import "time"
+
+func newSet() flag.FlagSet {
+    let mut fs = flag.NewFlagSet("tool")
+    fs.String("o", "a.out", "the `file` to write")
+    fs.Bool("v", false, "verbose")
+    fs.Bool("strict", true, "be strict")
+    fs.Int("n", 3, "how many")
+    fs.Float("scale", 1.5, "scale factor")
+    fs.Float("zero", 0.0, "a float")
+    fs.Duration("timeout", 10 * time.Second, "give up after this long\nsecond line")
+    fs.String("empty", "", "no default")
+    return fs
+}
+
+func parse(args []string) {
+    let mut fs = newSet()
+    let err = fs.Parse(args)
+    if err != nil {
+        fmt.Println("error:", err)
+        return
+    }
+    fmt.Println(fs.GetString("o"), fs.GetBool("v"), fs.GetBool("strict"), fs.GetInt("n"),
+        strconv.FormatFloat(fs.GetFloat("scale"), 'g', -1), fs.GetDuration("timeout"), fs.NFlag(), strings.Join(fs.Args(), "|"))
+}
+
+func main() {
+    let mut out = os.Stdout()
+    newSet().PrintDefaults(mut out)
+    {
+        let mut args []string
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-v")
+        append(mut args, "--n=0x10")
+        append(mut args, "-o")
+        append(mut args, "x.exe")
+        append(mut args, "-timeout=1m30s")
+        append(mut args, "dir")
+        append(mut args, "-x")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-n")
+        append(mut args, "abc")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-n=99999999999999999999")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-q")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-h")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-help")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-o")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "---o=x")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-=x")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-v=maybe")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "--")
+        append(mut args, "-v")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-")
+        append(mut args, "-v")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-v=false")
+        append(mut args, "-scale")
+        append(mut args, "2")
+        append(mut args, "-timeout")
+        append(mut args, "bad")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-scale=1e400")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-v")
+        append(mut args, "-v=0")
+        append(mut args, "a")
+        append(mut args, "b")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-timeout=-1.5h")
+        append(mut args, "-n=-0b101")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-scale")
+        append(mut args, "0x1p-2")
+        append(mut args, "--o")
+        append(mut args, "--")
+        parse(args)
+    }
+    {
+        let mut args []string
+        append(mut args, "-n")
+        append(mut args, "1_000")
+        parse(args)
+    }
+}

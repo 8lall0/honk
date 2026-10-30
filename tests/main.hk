@@ -1,0 +1,449 @@
+// Command tests runs the repository's tests with a honk compiler:
+//
+//     honk run tests [-honk path] [-update] [-run text] [-j n] [-bootstrap]
+//
+// from the repository root. It checks that stdlib/stdlib.hk is up to date
+// with std/; runs every examples/<name>/ and compares stdout, stderr and the
+// exit code with its expected.out (an args file gives the program's
+// arguments, one per line; a stdin file its input; a check-only file makes
+// it a type-check for each target instead); and runs every must-fail
+// program in examples/errors (a file x.hk is the main module of a fresh
+// project, a directory is a project), whose first line is
+// "// expect: <text>" that stderr must contain. -update rewrites
+// stdlib.hk and the expected.out files; -bootstrap also checks that the
+// compiler built by -honk builds itself into one emitting the same IR.
+module main
+
+import bb "bytes"
+import "exec"
+import "flag"
+import "fmt"
+import "os"
+import "routine"
+import "sort"
+import "strings"
+import "time"
+
+struct Job {
+    kind int // 0 example, 1 must-fail program, 2 check-only example
+    name string
+    dir  string
+}
+
+struct Result {
+    name string
+    ok   bool
+    msg  string
+}
+
+func main() error {
+    let mut fs = flag.NewFlagSet("tests")
+    let mut defHonk = "./honk"
+    if os.GOOS() == "windows" {
+        defHonk = "./honk.exe"
+    }
+    fs.String("honk", defHonk, "the compiler to test")
+    fs.Bool("update", false, "rewrite stdlib/stdlib.hk and examples/*/expected.out")
+    fs.String("run", "", "run only the tests whose name contains this")
+    fs.Int("j", routine.NumCPU(), "how many tests run at once")
+    fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
+    let mut args []string
+    let all = os.Args()
+    for let mut i = 1; i < len(all); i = i + 1 {
+        append(mut args, clone(all[i]))
+    }
+    let ?err = fs.Parse(args)
+    let honk = fs.GetString("honk")
+    let update = fs.GetBool("update")
+    let filter = fs.GetString("run")
+    let mut failed = 0
+
+    let ok, ?err = checkStdlib(update)
+    if !ok {
+        fmt.Println("FAIL stdlib: stdlib/stdlib.hk is out of date with std/ (run with -update)")
+        failed = failed + 1
+    }
+
+    let jobs, ?err = listJobs(filter)
+    let n = len(jobs)
+    let todo = make(chan Job, n)
+    let results = make(chan Result, n)
+    for let mut i = 0; i < len(jobs); i = i + 1 {
+        send(todo, clone(jobs[i]))
+    }
+    close(todo)
+    let workers = fs.GetInt("j")
+    for let mut i = 0; i < workers; i = i + 1 {
+        go worker(todo, results, clone(honk), update)
+    }
+    let mut out []Result
+    for let mut i = 0; i < n; i = i + 1 {
+        let r, _ = recv(results)
+        append(mut out, own r)
+    }
+    let mut names []string
+    for let mut i = 0; i < len(out); i = i + 1 {
+        if strings.HasPrefix(out[i].msg, "SKIP ") {
+            fmt.Println(format("SKIP {}: {}", out[i].name, strings.TrimPrefix(out[i].msg, "SKIP ")))
+        }
+        if !out[i].ok {
+            append(mut names, format("FAIL {}\n{}", out[i].name, out[i].msg))
+        }
+    }
+    sort.Strings(mut names)
+    for let mut i = 0; i < len(names); i = i + 1 {
+        fmt.Println(names[i])
+    }
+    failed = failed + len(names)
+    if fs.GetBool("bootstrap") {
+        let msg = bootstrap(honk)
+        if msg != "" {
+            fmt.Println(format("FAIL bootstrap\n{}", msg))
+            failed = failed + 1
+        }
+    }
+    if failed > 0 {
+        return error(format("{} of {} tests failed", failed, n + 1))
+    }
+    fmt.Println(format("ok: {} tests", n + 1))
+    return nil
+}
+
+func worker(todo chan Job, results chan Result, honk own string, update bool) {
+    for {
+        let job, more = recv(todo)
+        if !more {
+            return
+        }
+        let mut r = Result{ name: clone(job.name) }
+        if job.kind == 0 {
+            r.msg = runExample(job.dir, honk, update)
+        } else if job.kind == 1 {
+            r.msg = runFailing(job.dir, job.name, honk)
+        } else {
+            r.msg = checkOnly(job.dir, honk)
+        }
+        r.ok = r.msg == "" || strings.HasPrefix(r.msg, "SKIP ")
+        send(results, own r)
+    }
+}
+
+// listJobs finds the examples and the must-fail programs.
+func listJobs(filter string) ([]Job, error) {
+    let mut jobs []Job
+    let entries, ?err = os.ReadDir("examples")
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let name = entries[i].Name()
+        let dir = concat("examples/", name)
+        if !entries[i].IsDir() || name == "errors" || !strings.Contains(dir, filter) {
+            continue
+        }
+        if !exists(concat(dir, "/honk.mod")) {
+            continue
+        }
+        let mut kind = 0
+        if exists(concat(dir, "/check-only")) {
+            kind = 2
+        }
+        append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
+    }
+    let errs, ?err = os.ReadDir("examples/errors")
+    for let mut i = 0; i < len(errs); i = i + 1 {
+        let name = errs[i].Name()
+        let path = concat("examples/errors/", name)
+        if !strings.Contains(path, filter) {
+            continue
+        }
+        if errs[i].IsDir() || strings.HasSuffix(name, ".hk") {
+            append(mut jobs, Job{ kind: 1, name: clone(path), dir: path })
+        }
+    }
+    return jobs, nil
+}
+
+func exists(path string) bool {
+    let _, err = os.Stat(path)
+    return err == nil
+}
+
+func readText(path string) string {
+    let data, err = os.ReadFile(path)
+    if err != nil {
+        return ""
+    }
+    let s, _ = string(data)
+    return s
+}
+
+// honkRun runs honk with args and returns stdout, stderr and the exit code.
+func honkRun(honk string, args []string, stdin string) (string, string, int) {
+    let mut cmd = exec.Command(honk, args...)
+    cmd.Stderr = bb.Buffer{}
+    if stdin != "" {
+        let f, err = os.Open(stdin)
+        if err == nil {
+            cmd.Stdin = f
+        }
+    }
+    let out, err = cmd.Output()
+    let mut code = cmd.ExitCode()
+    let mut eout = ""
+    if cmd.Stderr is bb.Buffer(b) {
+        eout = b.String()
+    }
+    if code < 0 {
+        append(mut eout, fmt.Sprintln(err))
+        code = 2
+    }
+    let s, _ = string(out)
+    return s, eout, code
+}
+
+// runExample runs an example and compares with its expected.out; "" if
+// they match.
+func runExample(dir string, honk string, update bool) string {
+    let mut args []string
+    append(mut args, "run")
+    append(mut args, clone(dir))
+    let extra = readText(concat(dir, "/args"))
+    let lines = strings.Split(extra, "\n")
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        if lines[i] != "" || i < len(lines) - 1 {
+            append(mut args, clone(lines[i]))
+        }
+    }
+    let mut stdin = ""
+    if exists(concat(dir, "/stdin")) {
+        stdin = concat(dir, "/stdin")
+    }
+    let out, eout, code = honkRun(honk, args, stdin)
+    let got = format("{}--- stderr\n{}--- exit {}\n", out, eout, code)
+    let golden = concat(dir, "/expected.out")
+    if update {
+        let err = os.WriteFile(golden, bytes(got))
+        if err != nil {
+            return fmt.Sprint(err)
+        }
+        return ""
+    }
+    let want = readText(golden)
+    if got != want {
+        return diff(got, want)
+    }
+    return ""
+}
+
+// diff describes the first lines that differ.
+func diff(got string, want string) string {
+    let g = strings.Split(got, "\n")
+    let w = strings.Split(want, "\n")
+    let mut sb = strings.Builder{}
+    let mut shown = 0
+    let mut n = len(g)
+    if len(w) > n {
+        n = len(w)
+    }
+    for let mut i = 0; i < n && shown < 5; i = i + 1 {
+        let mut gl = "<missing>"
+        let mut wl = "<missing>"
+        if i < len(g) {
+            gl = clone(g[i])
+        }
+        if i < len(w) {
+            wl = clone(w[i])
+        }
+        if gl != wl {
+            sb.WriteString(format("  line {}:\n    got  {}\n    want {}\n", i + 1, gl, wl))
+            shown = shown + 1
+        }
+    }
+    return strings.TrimSuffix(sb.String(), "\n")
+}
+
+// runFailing runs a must-fail program; "" if it fails as expected.
+func runFailing(path string, name string, honk string) string {
+    let mut dir = clone(path)
+    let mut mainFile = concat(path, "/main.hk")
+    let mut temp = ""
+    if strings.HasSuffix(path, ".hk") {
+        temp = format("{}/honk-test-{}-{}", tempDir(), strings.TrimSuffix(lastElem(name), ".hk"), time.Now().UnixNano())
+        let merr = os.MkdirAll(temp)
+        if merr != nil {
+            return fmt.Sprint(merr)
+        }
+        let src = readText(path)
+        let _ = os.WriteFile(concat(temp, "/honk.mod"), bytes("module test\n"))
+        let _ = os.WriteFile(concat(temp, "/main.hk"), bytes(src))
+        dir = clone(temp)
+        mainFile = clone(path)
+    }
+    let src = readText(mainFile)
+    let first = strings.Split(src, "\n")[0]
+    if !strings.HasPrefix(first, "// expect: ") {
+        return "the first line must be // expect: <text>"
+    }
+    let want = strings.TrimPrefix(first, "// expect: ")
+    let lines = strings.Split(src, "\n")
+    if len(lines) > 1 && strings.HasPrefix(lines[1], "// skip: ") {
+        if temp != "" {
+            let _ = os.Remove(concat(temp, "/honk.mod"))
+            let _ = os.Remove(concat(temp, "/main.hk"))
+            let _ = os.Remove(temp)
+        }
+        return concat("SKIP ", strings.TrimPrefix(lines[1], "// skip: "))
+    }
+    let mut args []string
+    append(mut args, "run")
+    append(mut args, clone(dir))
+    let out, eout, code = honkRun(honk, args, "")
+    if temp != "" {
+        let _ = os.Remove(concat(temp, "/honk.mod"))
+        let _ = os.Remove(concat(temp, "/main.hk"))
+        let _ = os.Remove(temp)
+    }
+    if code == 0 {
+        return format("  expected a failure containing {}, but it succeeded; stdout:\n{}", want, out)
+    }
+    if !strings.Contains(eout, want) {
+        return format("  stderr does not contain {}:\n{}", want, eout)
+    }
+    return ""
+}
+
+// checkOnly type-checks an example for each target, and checks that an
+// unknown target is rejected.
+func checkOnly(dir string, honk string) string {
+    let archs = []string{"amd64", "arm64"}
+    for let mut i = 0; i < len(archs); i = i + 1 {
+        let args = []string{"check", "-arch", clone(archs[i]), clone(dir)}
+        let _, eout, code = honkRun(honk, args, "")
+        if code != 0 {
+            return format("  check -arch {}: exit {}\n{}", archs[i], code, eout)
+        }
+    }
+    let args = []string{"check", "-arch", "riscv64", clone(dir)}
+    let _, eout, code = honkRun(honk, args, "")
+    if code == 0 || !strings.Contains(eout, "unsupported target architecture \"riscv64\"") {
+        return format("  check -arch riscv64: exit {}\n{}", code, eout)
+    }
+    return ""
+}
+
+func lastElem(p string) string {
+    let parts = strings.Split(p, "/")
+    return clone(parts[len(parts) - 1])
+}
+
+func tempDir() string {
+    let names = []string{"TMPDIR", "TEMP", "TMP"}
+    for let mut i = 0; i < len(names); i = i + 1 {
+        let d = os.Getenv(names[i])
+        if d != "" {
+            return strings.ReplaceAll(d, "\\", "/")
+        }
+    }
+    return "/tmp"
+}
+
+// ---------- stdlib.hk ----------
+
+// checkStdlib compares stdlib/stdlib.hk with what std/ gives (or rewrites
+// it); true if it is up to date.
+func checkStdlib(update bool) (bool, error) {
+    let mut files []string
+    let ?err = walk("std", mut files)
+    sort.Strings(mut files)
+    let mut sb = strings.Builder{}
+    sb.WriteString("// Code generated by the tests (honk run tests -update) from std/; DO NOT EDIT.\n\n")
+    sb.WriteString("// Package stdlib holds the standard library's sources.\nmodule stdlib\n\n")
+    sb.WriteString("struct File {\n    Path string // std/<module>/<file>.hk\n    Src  string\n}\n\n")
+    sb.WriteString("func Files() []File {\n    let mut files []File\n")
+    for let mut i = 0; i < len(files); i = i + 1 {
+        let data, ?err = os.ReadFile(files[i])
+        let src, ?err = string(data)
+        sb.WriteString(format("    append(mut files, File{{ Path: {}, Src: {} }})\n", honkLit(files[i]), honkLit(src)))
+    }
+    sb.WriteString("    return files\n}\n")
+    let want = sb.String()
+    let target = "stdlib/stdlib.hk"
+    if update {
+        let ?err = os.WriteFile(target, bytes(want))
+        return true, nil
+    }
+    return readText(target) == want, nil
+}
+
+// walk appends the .hk files under dir.
+func walk(dir string, files mut []string) error {
+    let entries, ?err = os.ReadDir(dir)
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let p = format("{}/{}", dir, entries[i].Name())
+        if entries[i].IsDir() {
+            let ?err = walk(p, mut files)
+        } else if strings.HasSuffix(p, ".hk") {
+            append(mut files, own p)
+        }
+    }
+    return nil
+}
+
+// honkLit quotes s as a Honk string literal.
+func honkLit(s string) string {
+    let mut out []u8
+    append(mut out, '"')
+    let mut i = 0
+    for i < len(s) {
+        let r, size = decode_rune(s, i)
+        if r == '"' || r == '\\' {
+            append(mut out, '\\')
+            append(mut out, u8(r))
+        } else if r >= ' ' && r < rune(127) {
+            append(mut out, u8(r))
+        } else {
+            let hex = str_base(int(r), 16)
+            let esc = format("\\u{{{}}}", hex)
+            for let mut j = 0; j < len(esc); j = j + 1 {
+                append(mut out, esc[j])
+            }
+        }
+        i = i + size
+    }
+    append(mut out, '"')
+    let lit, _ = string(out)
+    return lit
+}
+
+// ---------- bootstrap ----------
+
+// bootstrap builds the compiler with honk (stage2) and checks that stage2
+// emits the same IR for the compiler as honk; "" if it does.
+func bootstrap(honk string) string {
+    let tmp = tempDir()
+    let stamp = time.Now().UnixNano()
+    let mut stage2 = format("{}/honk-stage2-{}", tmp, stamp)
+    if os.GOOS() == "windows" {
+        append(mut stage2, ".exe")
+    }
+    let a = format("{}/honk-a-{}.ll", tmp, stamp)
+    let b = format("{}/honk-b-{}.ll", tmp, stamp)
+    let steps = []string{"build", "-o", clone(stage2), "."}
+    let _, e1, c1 = honkRun(honk, steps, "")
+    if c1 != 0 {
+        return format("  build stage2: exit {}\n{}", c1, e1)
+    }
+    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
+    let _, e2, c2 = honkRun(honk, ea, "")
+    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
+    let _, e3, c3 = honkRun(stage2, eb, "")
+    let same = readText(a) == readText(b)
+    let _ = os.Remove(a)
+    let _ = os.Remove(b)
+    let _ = os.Remove(stage2)
+    if c2 != 0 || c3 != 0 {
+        return format("  emit-llvm: exit {} / {}\n{}{}", c2, c3, e2, e3)
+    }
+    if !same {
+        return "  stage2 emits different IR for the compiler"
+    }
+    return ""
+}

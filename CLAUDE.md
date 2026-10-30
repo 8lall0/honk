@@ -2,7 +2,9 @@
 
 Honk is a small, C-like, Turing-complete language with Rust-level memory
 safety (single ownership, no GC, no lifetimes) and Go-like syntax. This repo
-is its interpreter, written in Go. The language spec is the
+is its compiler, written in Honk (self-hosted since 2026-10-30), compiling
+to LLVM IR + clang; `bootstrap/` holds stage0, the original Go interpreter
+and compiler, frozen. The language spec is the
 **Honk Core Spec v0.1**: `Language Core Spec v0.1.md` in this repo (also at
 https://claude.ai/artifact/EC43EcjBohyJjNrQpLyYbr). Where the spec and the
 decisions below disagree, the decisions below are newer.
@@ -10,19 +12,27 @@ decisions below disagree, the decisions below are newer.
 ## Commands
 
 ```
-go build -o honk .
-./honk run examples/eval       # run the main module in a directory (needs honk.mod above it)
+$env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # clang (Windows: MinGW target)
+./honk build -o honk_new.exe . ; mv -Force honk_new.exe honk.exe   # rebuild the compiler with itself
+./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
-./honk run -max-run 2s dir     # warn about goroutines running >2s without blocking (default 10s, 0 = off)
 ./honk check examples/modules  # type-check + ownership-check only
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
-./honk build -o native.exe examples/native   # compile to a native executable via LLVM IR + clang
+./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
-go test ./...                  # all examples and rejection cases
-go test -run TestExamples -update ./...   # rewrite examples/*/expected.out after an intended output change
+./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
+./honk run tests               # all examples, error cases, stdlib.hk staleness (~40s, parallel)
+./honk run tests -update       # rewrite expected.out files and stdlib/stdlib.hk
+./honk run tests -run text -bootstrap   # filter; check the self-build IR fixed point
+cd bootstrap; go build -o honk0.exe .; ./honk0.exe build -o ../honk1.exe ..   # from scratch (stage0)
 ```
 
-Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
+std/ is compiled into the compiler through `stdlib/stdlib.hk` (generated):
+after editing std, run `./honk run tests -update -run none` (regenerates it),
+then rebuild the compiler. A program that the current binary cannot build
+(e.g. the test runner using a std function that changed) may need a
+throwaway generator first. Always run `./honk run tests` (and
+`-bootstrap` when the compiler changed) before committing.
 
 ## Language decisions (settled; don't change without asking)
 
@@ -119,19 +129,23 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target); the
-  interpreter panics on reaching it. Trusted modules are listed in a
+  backend does not compile it yet (unsupported). Trusted modules are listed in a
   `trusted` file at the root (root-relative paths, `.` for the root dir).
   `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
 - Struct literals in `if`/`for`/`select` headers need parentheses.
 - **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
   clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
-  `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed. Files:
-  `codegen.go` (functions, statements, scopes, drops), `codegen_expr.go`
-  (expressions, calls, built-ins), `codegen_types.go` (layouts, drop/clone
-  helpers, fmt/eq helpers per struct/enum), `codegen_iface.go` (interfaces),
-  `codegen_rt.go` (runtime in IR over libc: calloc/realloc/free/memcmp/
-  write/exit, snprintf/strtod for floats). Supported: integers (overflow
+  `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed. Files
+  (`check/`): `gen.hk` (Generate, functions, statements, scopes, drops),
+  `gexpr.hk` (expressions, calls), `gbuiltins.hk` (built-ins, formatting),
+  `gtypes.hk` (layouts, drop/clone helpers, eq helpers), `giface.hk`
+  (interfaces, text fns), `gsched.hk` (go, chans, select, stopCheck),
+  `gnatives.hk` (native bodies that depend on the program, runtime assembly
+  per OS), `consts.hk` (constant values), `irtext.hk` (the runtime in IR
+  over libc: calloc/realloc/free/memcmp/write/exit, snprintf/strtod for
+  floats, os, time, sched, exec; fixed native bodies; Unicode tables;
+  generated once from Go, now edited by hand; one escaped string per piece). Supported: integers (overflow
   panics), bool, rune, floats (formatting: shortest round-trip via
   snprintf+strtod, Go's %v rule), strings (owned; cap 0 = static literal),
   errors (null ptr = nil) with ?err and handlers, structs, enums with is,
@@ -143,16 +157,17 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   moving fields out of temporaries, the built-ins except chans. Errors are
   `%err = { %str msg, i64 kinds }`: one bit per sentinel constant of the
   program (max 64; `wrap` keeps them, `Errorf` ORs its error args'),
-  `errors.Is` tests a common bit. **std natives** (`codegen_natives.go`,
-  `nativeBodies` keyed like `natives.go`): a bodyless function compiles
-  with an IR body over the runtime/libc: os (`codegen_os.go`: fds, args,
-  env, exit, remove, getwd; stdin/out/err are never closed), math (LLVM
-  intrinsics + libm), unicode (`codegen_unicode.go`: tables generated from
-  Go's unicode over all code points), time (`codegen_time.go`), fmt
+  `errors.Is` tests a common bit. **std natives** (`fixedNativeBody` in
+  irtext.hk, `nativeBody` in gnatives.hk; the checker accepts the keys in
+  `check/natives.hk`): a bodyless function compiles with an IR body over
+  the runtime/libc: os (fds, args, env, exit, remove, mkdir, getwd, stat,
+  read_dir, GOOS/GOARCH; stdin/out/err are never closed), math (LLVM
+  intrinsics + libm), unicode (tables from Go's unicode over all code
+  points), time, fmt
   (`str_value` via the type descriptor's text fn, `error_from`),
   strconv.strtod/FormatFloat (snprintf), strings.Repeat. std functions are
   compiled only when referenced; fmt is compiled from its Honk source.
-  **Goroutines natively** (`codegen_sched.go`): one OS thread per goroutine
+  **Goroutines natively** (gsched.hk + the sched runtime): one OS thread per goroutine
   (CreateThread / pthreads, 64 MB stacks), one global lock + a condition
   variable per goroutine, pools as slot counters (a goroutine releases its
   slot while parked, sleeping or in a native read), deadlock = every live
@@ -168,33 +183,31 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   lets the drops run to completion. `select`: runtime picks a random ready
   arm; send arms move a variable only if their arm runs. No watchdog
   (`-max-run`) natively.
-  Not yet: time.format_ns, os.MkdirAll, FormatFloat 'x'; nested-string quoting in
+  Not yet: time.format_ns, FormatFloat 'x'; nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
-- **std in Honk instead of natives** (exact ports of Go, checked against Go
-  by `TestStdPorts` in `std_test.go`): path.*, strings.ToUpper/ToLower/
+- **std in Honk instead of natives** (exact ports of Go; `examples/std_ports`,
+  `flag_port`, `big_port` hold Go's output as expected.out): path.*, strings.ToUpper/ToLower/
   EqualFold (over unicode natives; `unicode.SimpleFold` added),
   strconv.Atoi/ParseInt/Quote/Unquote/ParseFloat (syntax in Honk, value by
   the `strconv.strtod` native), time.DurationString, os.ReadFile/WriteFile.
   Deviation: Unquote of escapes making invalid UTF-8 (`"\xff"`) is
   ErrSyntax (Honk strings are always valid UTF-8). `math.Float64bits/
   Float64frombits` added (the self-hosted compiler needs them); `os.GOOS()`/
-  `os.GOARCH()` (natives: the host's in the interpreter, the target's when
-  built) for honkc build. Owning variables
-  get drop flags (cleared on move); scopes drop at end/return/break/continue;
-  temporaries at statement end. `TestNativeBuild` diffs every supported
-  example against `honk run` (skips without a usable clang).
+  `os.GOARCH()` (the target's) for honk build; `os.MkdirAll` is Honk over
+  an `os.mkdir` native. Owning variables get drop flags (cleared on move);
+  scopes drop at end/return/break/continue; temporaries at statement end.
 - **Native functions**: a function declared without a body (`func Sqrt(x
-  float) float`) is implemented natively â€” by `natives.go` in the
-  interpreter, by the backend later. Only in trusted modules, only plain
+  float) float`) is implemented natively by the backend (see std
+  natives above). Only in trusted modules, only plain
   functions (no methods); keyed `"<module path>.<name>"`.
-- **Standard library** (`std/`, embedded in the binary with go:embed; edit
-  then rebuild): Go-like `os bufio strings strconv math time unicode sort
+- **Standard library** (`std/`, compiled into the compiler via the generated
+  `stdlib/stdlib.hk`; edit, regenerate, then rebuild): Go-like `os bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine exec flag big`; io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
-  (`Interp.errVal`). Deviations forced by the language: durations are `int`
+  (`sentinelBits`). Deviations forced by the language: durations are `int`
   ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
 - **exec** (`std/exec`, Go's os/exec subset): `Command(name, args...)`
@@ -205,11 +218,9 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   passed as is (streamed), any other Writer gets the output after the
   command exits, any other Reader is read whole first, a zero stream is
   the null device; empty Env inherits (no nil/empty distinction); no
-  Start/Wait yet. One native `exec.run` (`natives_exec.go`; backend
-  `codegen_exec.go`: CreateProcessW + exec.cmdLine quoting (Go's
-  EscapeArg) / posix_spawn, pipes drained by threads, spawn lock against
-  handle leaks). `TestExecArgs` round-trips tricky arguments through the
-  test binary as helper.
+  Start/Wait yet. One native `exec.run` (runtime: CreateProcessW +
+  exec.cmdLine quoting (Go's EscapeArg) / posix_spawn, pipes drained by
+  threads, spawn lock against handle leaks).
 - **flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):
   `NewFlagSet(name)`, define with `fs.String/Bool/Int/Float/Duration(name,
   default, usage)`, `fs.Parse(args)` (args without the program name),
@@ -217,8 +228,8 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   for an unknown name), `Args/NArg/Arg/NFlag/IsSet/Set/Parsed/Name`,
   `PrintDefaults(mut w)`, `Usage(mut w)`, `ErrHelp`. Go's syntax and error
   texts; Parse returns the error instead of printing (no global
-  CommandLine: no global mutable state). `TestFlagPort` compares with Go's
-  flag. `time.ParseDuration` added (exact port, in `TestStdPorts`).
+  CommandLine: no global mutable state). `examples/flag_port` holds Go's
+  output. `time.ParseDuration` added (exact port, in std_ports).
 - **big** (`std/big`, Honk only; decided over capping untyped constants):
   `big.Int` = sign + `[]u32` limbs (normalized; zero has none). Values,
   not receivers (Go's `z.Add(x, y)` aliasing can't be expressed):
@@ -230,15 +241,14 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   Go literal syntax with prefixes and underscores). Division: schoolbook
   multiply, short division for one limb, else bit-by-bit (fine for
   constants). Division by zero panics through an integer division.
-  `TestBigPort` compares every operation on 20 edge values pairwise (and
-  Parse cases) with Go's math/big.
+  `examples/big_port`: every operation on 20 edge values pairwise (and
+  Parse cases), with Go's math/big output.
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned
   (vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`,
   `v is int(n)`, `v is Stringer(s)`. Zero value holds nothing (NilIface;
   method call panics). `any` = empty interface. Not copy, not clonable, no ==.
-  In the interpreter an interface value IS the concrete value (dynType).
 - **Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
   never mut. Callee sees `[]T`; `xs...` spreads a slice (only argument for
   the variadic part). CallInfo.Params is expanded per argument.
@@ -253,75 +263,50 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
 
 ## Code map
 
-| File | Role |
+| Path | Role |
 | --- | --- |
-| `loader.go` | honk.mod discovery, module loading, import resolution, cycles |
-| `lexer.go`, `parser.go`, `ast.go` | syntax |
-| `types_def.go` | static types, symbols, `Info` (everything the checkers record) |
-| `typecheck.go`, `typecheck_builtins.go` | type checker |
-| `asm.go` | asm checks: trusted modules, operands, register tables |
-| `natives.go` | native functions of the standard library, file table |
-| `codegen*.go`, `build.go` | LLVM IR backend and `honk build` (clang driver) |
-| `std/<pkg>/` | the standard library, in Honk (embedded at build time) |
-| `own.go` | static ownership checker (runs only if typing succeeded) |
-| `interp.go`, `types.go`, `builtins.go` | interpreter driven by `Info` |
-| `sched.go` | goroutines (parallel), deadlock detection, watchdog, channels |
-| `examples/<name>/` | runnable projects + `expected.out` |
-| `examples/errors/` | must-fail programs; first line `// expect: <message>` |
+| `honk.mod`, `main.hk` | the `honk` command: build, run (build to temp + exec), check, dumps |
+| `syntax/` | lexer.hk, ast.hk, parser.hk, dump.hk (AST dump for debugging) |
+| `load/` | honk.mod discovery, module loading (paths with '/'; modules by index, main last), imports, cycles, `_arch` files |
+| `stdlib/stdlib.hk` | std sources as string constants (generated by `honk run tests -update`) |
+| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, own.hk (ownership), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
+| `std/<pkg>/` | the standard library, in Honk |
+| `tests/` | the test runner (`honk run tests`) |
+| `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`) |
+| `examples/errors/` | must-fail programs; first line `// expect: <message>`, optional `// skip: <why>` |
+| `bootstrap/` | stage0: the Go interpreter + checker + backend (with its own copy of std/ for go:embed), frozen |
 
-The interpreter trusts the checkers: it resolves names via `Info.Uses`,
-scopes are keyed by `*Symbol`, literals take their checked types, and calls
-dispatch on `Info.Calls[call].Kind`.
+The backend lives in the checker's module so it reads the checker's
+private state. The checker never holds the AST: every method takes
+`p load.Program` as a read parameter; local scopes are a stack.
 
-## Self-hosting (done 2026-10-30: honkc builds itself)
+## Self-hosting (done 2026-10-30)
 
-`compiler/` (`honk.mod`: `module honkc`) is the compiler ported to Honk:
-`compiler/syntax` = lexer.hk, ast.hk, parser.hk, dump.hk; `compiler/load`
-= the loader (paths with '/' everywhere; modules by index, main last);
-`compiler/stdlib/stdlib.hk` = std sources as string constants, generated
-by `go test -run TestStdlibGenerated -update` (the test fails when stale);
-`compiler/check` = the type checker and the ownership checker (types.hk:
-interned type table, ids compare for identity; check.hk: state, Info keyed
-by node ids, declarations; stmt.hk, expr.hk, call.hk, builtins.hk,
-place.hk, own.hk) and the LLVM backend, in the same module so it reads the
-checker's state (gen.hk: Generate, functions, statements, scopes, drops;
-gexpr.hk, gbuiltins.hk, giface.hk, gtypes.hk, gsched.hk, gnatives.hk
-(native bodies that depend on the program, runtime assembly per OS),
-consts.hk (constant values); irtext.hk = the Go backend's fixed IR text
-and fixed native bodies, generated by go test -run TestIRTextGenerated
--update). The checker never holds the AST: every method takes
-`p load.Program` as a read parameter; local scopes are a stack. The
-interpreter's native keys are generated into stdlib.hk (`Natives()`).
-`main.hk` has dump commands (`honkc tokens|ast file...`, `honkc load dir
-[arch]`, `honkc check dir...`, `honkc ir goos dir...`) and `honkc build
-[-arch a] [-o file] [-emit-llvm] [-cc clang] [dir]` (like honk build; the
-.ll goes next to the output, not in a temp dir). `TestSelfHostCheck` compares errors on
-every example, error case and a 48-program corpus (`checkCorpus`).
-`TestSelfHostIR` compares the IR of every example for windows, linux and
-darwin (`HONK_IR_DIRS`/`HONK_IR_GOOS` narrow it); `TestSelfHostBootstrap`
-(skipped with -short) builds stage2 with stage1 and checks that stage2's IR
-for the compiler equals the Go backend's (the IR is the fixed point; the
-executables differ only by the PE link timestamp). A new dynamic native
-body (one that needs the gen state) must be ported by hand in gnatives.hk
-(`TestDynamicNatives` lists them). The tests build honkc natively once (clang) and fall back to the
-interpreter. Porting it found backend bugs, now fixed: clone of a `*T`
-cloned the pointee; moving a string out of an element of a temporary
-double-freed (now cloned; with a drop method: unsupported natively);
-temporaries in the right operand of `&&`/`||` were dropped even when it
-did not run (now drop flags). Decisions: port only the
-compiler (`build`, `check`; the interpreter stays Go); AST = owned tree of
-structs/enums, every node with a program-wide `Id` (side tables keyed by
-id), optional nodes = the enum's first variant (`TNone/SNone/ENone`),
-recursive children `*T`; types/symbols will live in tables referenced by
-index; std sources to come from a generated Honk file of string constants;
-validation = byte-identical output to the Go implementation, phase by
-phase (`selfhost_test.go`: tokens, then AST via `selfhost_dump_test.go`'s
-Go dumper mirroring `dump.hk`), then identical LLVM IR, then a stage2 =
-stage3 bootstrap. Revisit the language gaps found after self-hosting:
-no local borrows (`let t = xs[i]` of a
-non-copy value is a move error: use helpers taking parameters). Fixed
-2026-10-30: `unbox`, `*T` arguments, single `is` tests without else.
-
+The compiler was ported from Go phase by phase, each validated as
+byte-identical to the Go implementation (tokens, AST dumps, loader, checker
+errors on every example + a 48-program corpus, then LLVM IR on every example
+for windows/linux/darwin), then a stage1 → stage2 bootstrap whose IR is the
+fixed point (executables differ only by the PE link timestamp). Then
+(user's call) Go was frozen in `bootstrap/` and the compiler moved to the
+root; tests became `honk run tests`. Lost with the Go tests: the -max-run
+watchdog test, the stop-drops-goroutine-values test (unordered output),
+exec argument round-tripping (needed the test binary as helper), and the
+interpreter's richer panic messages (operand values, deadlock goroutine
+list); the error cases now expect the native messages. stage0 builds the
+compiler only while its sources stay within what the frozen Go accepts
+(e.g. no new std functions or syntax in the compiler itself); when that
+breaks, cut a seed (e.g. a committed .ll) or chain through a tagged commit.
+Porting found backend bugs, now fixed: clone of a `*T` cloned the pointee;
+moving a string out of an element of a temporary double-freed; temporaries
+in the right operand of `&&`/`||` were dropped when it did not run.
+Decisions: AST = owned tree of structs/enums, every node with a
+program-wide `Id` (side tables keyed by id), optional nodes = the enum's
+first variant (`TNone/SNone/ENone`), recursive children `*T`. Language gaps
+found while porting, to revisit now: no local borrows (`let t = xs[i]` of a
+non-copy value is a move error: use helpers taking parameters, or clone);
+no raw string literals (irtext.hk is one escaped line per piece); moving a
+field out of a local struct needs `take`. Fixed 2026-10-30: `unbox`, `*T`
+arguments, single `is` tests without else.
 ## Known gaps / next steps
 
 - A stopped goroutine does not drop values held only by a half-evaluated
@@ -339,18 +324,18 @@ non-copy value is a move error: use helpers taking parameters). Fixed
   run queue per pool under the global lock), so per-goroutine state lives
   in the G record, read through a non-inlinable call (no cached TLS
   addresses); the main OS thread is a worker of pool 0.
-- Routine-safe map: deferred until after self-hosting (user's call). Options
+- Routine-safe map: deferred until after self-hosting (user's call; now due). Options
   on the table: a built-in `syncmap[K]V` (ref-counted handle like chan,
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) and map keys for structs/enums.
-- Backend gaps: time.format_ns, os.MkdirAll, FormatFloat 'x', variadic
+- Backend gaps: time.format_ns, FormatFloat 'x', compiling asm, variadic
   interface methods, `go` with variadic/interface-method calls, the
   -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
   name for `go f()` through a func value is the expression, not the
   function. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
-- Not built: running asm, FFI, generics, slices/views, `[N]T`.
+- Not built: FFI, generics, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

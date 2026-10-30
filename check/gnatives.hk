@@ -37,7 +37,7 @@ func isDynamicNative(key string) bool {
     if key == "std/exec.run" || key == "std/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.FormatFloat" {
         return true
     }
-    if key == "std/os.GOOS" || key == "std/os.GOARCH" {
+    if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" {
         return true
     }
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
@@ -151,6 +151,12 @@ func (g mut Gen) nativeBody(key string) string {
         let c = str(g.sentinelBits("std/os", "ErrPermission"))
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_remove(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
     }
+    if key == "std/os.mkdir" {
+        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
+        let b = str(g.sentinelBits("std/os", "ErrExist"))
+        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_mkdir(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
+    }
     if key == "std/os.stat" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
         let b = str(g.sentinelBits("std/os", "ErrPermission"))
@@ -261,7 +267,19 @@ func (g Gen) osRuntime() string {
     s = strings.ReplaceAll(s, "{{create}}", create)
     s = strings.ReplaceAll(s, "{{append}}", appendFl)
     s = strings.ReplaceAll(s, "{{perm}}", perm)
-    return concat(s, g.osDirIR())
+    return concat(concat(s, g.mkdirIR()), g.osDirIR())
+}
+
+// mkdirIR is honk_os_mkdir, which creates one directory (mode 0777 before
+// the umask on POSIX).
+func (g Gen) mkdirIR() string {
+    let mut decl = "declare i32 @mkdir(ptr, i32)\n"
+    let mut call = "call i32 @mkdir(ptr %c, i32 511)"
+    if g.goos == "windows" {
+        decl = "declare i32 @_mkdir(ptr)\n"
+        call = "call i32 @_mkdir(ptr %c)"
+    }
+    return sp("%s@.op_mkdir = private unnamed_addr constant [5 x i8] c\"mkdir\"\n\ndefine private %%err @honk_os_mkdir(%%str %%name, i64 %%notexist, i64 %%exist, i64 %%perm) {\nentry:\n  %%c = call ptr @honk_cstr(%%str %%name)\n  %%r = %s\n  %%ok1 = icmp eq i32 %%r, 0\n  br i1 %%ok1, label %%ok, label %%fail\nok:\n  call void @free(ptr %%c)\n  ret %%err zeroinitializer\nfail:\n  %%en = call i32 @honk_errno()\n  call void @free(ptr %%c)\n  %%e = call %%err @honk_os_error(ptr @.op_mkdir, i64 5, %%str %%name, i32 %%en, i64 %%notexist, i64 %%exist, i64 %%perm)\n  ret %%err %%e\n}\n\n", decl, call)
 }
 
 // osDirIR is the IR of stat and read_dir.

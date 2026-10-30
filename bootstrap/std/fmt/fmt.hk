@@ -1,0 +1,122 @@
+// Package fmt formats values, like Go's fmt. Templates use Honk's {}
+// placeholders instead of %v: fmt.Printf("{} has {} items\n", name, n).
+// A value whose type has a String() string method (a Stringer) is printed
+// with it. Unlike Go, Print, Println and Printf return nothing: writing to
+// stdout cannot be handled meaningfully, and Honk does not let errors go
+// unused. Fprint* write to any io.Writer and do return (int, error).
+module fmt
+
+import "io"
+import "os"
+
+// Stringer is implemented by types that know how to print themselves.
+interface Stringer {
+    String() string
+}
+
+func str_value(v any) string
+func error_from(msg string, args []any) error
+
+// formatted returns v as text: its String method if it has one.
+func formatted(v any) string {
+    if v is Stringer(s) {
+        return s.String()
+    }
+    return str_value(v)
+}
+
+// Sprint formats its arguments, with a space between two that are not
+// strings.
+func Sprint(args ...any) string {
+    let mut out = ""
+    for let mut i = 0; i < len(args); i = i + 1 {
+        if i > 0 && !(args[i - 1] is string) && !(args[i] is string) {
+            append(mut out, " ")
+        }
+        append(mut out, formatted(args[i]))
+    }
+    return out
+}
+
+// Sprintln formats its arguments with spaces between them and a newline.
+func Sprintln(args ...any) string {
+    let mut out = ""
+    for let mut i = 0; i < len(args); i = i + 1 {
+        if i > 0 {
+            append(mut out, " ")
+        }
+        append(mut out, formatted(args[i]))
+    }
+    append(mut out, "\n")
+    return out
+}
+
+// Sprintf replaces each {} in tmpl with the next argument; {{ and }} are
+// literal braces. A missing argument shows as {MISSING}, extra ones are
+// appended as {EXTRA value}.
+func Sprintf(tmpl string, args ...any) string {
+    let mut out = ""
+    let mut next = 0
+    let mut start = 0
+    for let mut i = 0; i < len(tmpl); {
+        let c = tmpl[i]
+        if (c == '{' || c == '}') && i + 1 < len(tmpl) && tmpl[i + 1] == c {
+            append(mut out, substr(tmpl, start, i + 1))
+            i = i + 2
+            start = i
+        } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
+            append(mut out, substr(tmpl, start, i))
+            if next < len(args) {
+                append(mut out, formatted(args[next]))
+            } else {
+                append(mut out, "{MISSING}")
+            }
+            next = next + 1
+            i = i + 2
+            start = i
+        } else {
+            i = i + 1
+        }
+    }
+    append(mut out, substr(tmpl, start, len(tmpl)))
+    for next < len(args) {
+        append(mut out, format("{{EXTRA {}}}", formatted(args[next])))
+        next = next + 1
+    }
+    return out
+}
+
+// Errorf formats an error. It keeps the sentinels of the errors among its
+// arguments: errors.Is(fmt.Errorf("load {}: {}", path, err), os.ErrNotExist).
+func Errorf(tmpl string, args ...any) error {
+    return error_from(Sprintf(tmpl, args...), args)
+}
+
+func Print(args ...any) {
+    write(Sprint(args...))
+}
+
+func Println(args ...any) {
+    write(Sprintln(args...))
+}
+
+func Printf(tmpl string, args ...any) {
+    write(Sprintf(tmpl, args...))
+}
+
+func write(s string) {
+    let mut out = os.Stdout()
+    let _, _ = out.WriteString(s)
+}
+
+func Fprint(w mut io.Writer, args ...any) (int, error) {
+    return io.WriteString(mut w, Sprint(args...))
+}
+
+func Fprintln(w mut io.Writer, args ...any) (int, error) {
+    return io.WriteString(mut w, Sprintln(args...))
+}
+
+func Fprintf(w mut io.Writer, tmpl string, args ...any) (int, error) {
+    return io.WriteString(mut w, Sprintf(tmpl, args...))
+}

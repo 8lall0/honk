@@ -1,0 +1,1 @@
+module stdin_args

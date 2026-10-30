@@ -1,0 +1,466 @@
+// Package flag parses command-line flags, like Go's flag with a FlagSet.
+// Honk has no global mutable state and no pointers into a FlagSet, so
+// flags are defined on a FlagSet and read back by name after Parse:
+//
+//     let mut fs = flag.NewFlagSet("build")
+//     fs.String("o", "", "the `file` to write")
+//     fs.Bool("v", false, "verbose")
+//     fs.Duration("timeout", 10 * time.Second, "give up after this long")
+//     let ?err = fs.Parse(args)        // args without the program name
+//     let out = fs.GetString("o")
+//     let dir = fs.Arg(0)
+//
+// The syntax is Go's: -flag, --flag, -flag=value, -flag value (not for
+// booleans: -flag=false); parsing stops at the first argument that is not
+// a flag, after "--", or at a lone "-". Parse returns errors instead of
+// printing them: print the error and fs.Usage(mut w) yourself. -h and
+// -help give ErrHelp unless defined. A getter for a name that is not
+// defined with that type returns the zero value.
+module flag
+
+import "errors"
+import "io"
+import "strconv"
+import "strings"
+import "time"
+
+// ErrHelp is returned by Parse for -h or -help when they are not defined.
+let ErrHelp = error("flag: help requested")
+
+enum value {
+    stringV(string)
+    boolV(bool)
+    intV(int)
+    floatV(float)
+    durationV(int)
+}
+
+struct flagDef {
+    name  string
+    usage string
+    def   value
+    val   value
+    set   bool
+}
+
+struct FlagSet {
+    name   string
+    flags  []flagDef
+    args   []string
+    parsed bool
+}
+
+// NewFlagSet returns an empty set of flags; name appears in Usage.
+func NewFlagSet(name string) FlagSet {
+    return FlagSet{ name: clone(name) }
+}
+
+// Name returns the set's name.
+func (f FlagSet) Name() string {
+    return clone(f.name)
+}
+
+// String defines a string flag with a default value and a usage text. A
+// word in backquotes in the usage names the flag's argument in Usage.
+func (f mut FlagSet) String(name string, def string, usage string) {
+    f.define(name, stringV(clone(def)), usage)
+}
+
+// Bool defines a boolean flag.
+func (f mut FlagSet) Bool(name string, def bool, usage string) {
+    f.define(name, boolV(def), usage)
+}
+
+// Int defines an integer flag; values take Go's prefixes (0x1f, 0o17, 0b101).
+func (f mut FlagSet) Int(name string, def int, usage string) {
+    f.define(name, intV(def), usage)
+}
+
+// Float defines a float flag.
+func (f mut FlagSet) Float(name string, def float, usage string) {
+    f.define(name, floatV(def), usage)
+}
+
+// Duration defines a duration flag (nanoseconds; values like "1.5s").
+func (f mut FlagSet) Duration(name string, def int, usage string) {
+    f.define(name, durationV(def), usage)
+}
+
+// define adds a flag, replacing one of the same name.
+func (f mut FlagSet) define(name string, v own value, usage string) {
+    let d = flagDef{ name: clone(name), usage: clone(usage), def: clone(v), val: v, set: false }
+    let i = f.find(name)
+    if i >= 0 {
+        f.flags[i] = d
+        return
+    }
+    append(mut f.flags, own d)
+}
+
+func (f FlagSet) find(name string) int {
+    for let mut i = 0; i < len(f.flags); i = i + 1 {
+        if f.flags[i].name == name {
+            return i
+        }
+    }
+    return -1
+}
+
+// GetString returns the value of a string flag.
+func (f FlagSet) GetString(name string) string {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is stringV(s) {
+            return clone(s)
+        } else {
+            return ""
+        }
+    }
+    return ""
+}
+
+// GetBool returns the value of a boolean flag.
+func (f FlagSet) GetBool(name string) bool {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is boolV(b) {
+            return b
+        } else {
+            return false
+        }
+    }
+    return false
+}
+
+// GetInt returns the value of an integer flag.
+func (f FlagSet) GetInt(name string) int {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is intV(n) {
+            return n
+        } else {
+            return 0
+        }
+    }
+    return 0
+}
+
+// GetFloat returns the value of a float flag.
+func (f FlagSet) GetFloat(name string) float {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is floatV(x) {
+            return x
+        } else {
+            return 0.0
+        }
+    }
+    return 0.0
+}
+
+// GetDuration returns the value of a duration flag.
+func (f FlagSet) GetDuration(name string) int {
+    let i = f.find(name)
+    if i >= 0 {
+        if f.flags[i].val is durationV(d) {
+            return d
+        } else {
+            return 0
+        }
+    }
+    return 0
+}
+
+// IsSet reports whether the flag was given on the command line (or by Set).
+func (f FlagSet) IsSet(name string) bool {
+    let i = f.find(name)
+    return i >= 0 && f.flags[i].set
+}
+
+// NFlag returns how many flags were set.
+func (f FlagSet) NFlag() int {
+    let mut n = 0
+    for let mut i = 0; i < len(f.flags); i = i + 1 {
+        if f.flags[i].set {
+            n = n + 1
+        }
+    }
+    return n
+}
+
+// Parsed reports whether Parse has been called.
+func (f FlagSet) Parsed() bool {
+    return f.parsed
+}
+
+// Args returns the arguments left after the flags.
+func (f FlagSet) Args() []string {
+    return clone(f.args)
+}
+
+// NArg returns how many arguments are left after the flags.
+func (f FlagSet) NArg() int {
+    return len(f.args)
+}
+
+// Arg returns argument i left after the flags, or "" if there is none.
+func (f FlagSet) Arg(i int) string {
+    if i < 0 || i >= len(f.args) {
+        return ""
+    }
+    return clone(f.args[i])
+}
+
+// Set sets a flag from its text, as if it were on the command line.
+func (f mut FlagSet) Set(name string, text string) error {
+    let i = f.find(name)
+    if i < 0 {
+        return error(format("no such flag -{}", name))
+    }
+    let v, ?err = parseAs(f.flags[i].val, text)
+    f.flags[i].val = v
+    f.flags[i].set = true
+    return nil
+}
+
+// Parse parses flags from arguments, which must not include the program
+// name: fs.Parse(args[1:]) in Go is fs.Parse(rest of os.Args()) here.
+func (f mut FlagSet) Parse(arguments []string) error {
+    f.parsed = true
+    f.args = make([]string, 0)
+    let mut i = 0
+    for i < len(arguments) {
+        let s = clone(arguments[i])
+        if len(s) < 2 || s[0] != u8('-') {
+            break
+        }
+        let mut minuses = 1
+        if s[1] == u8('-') {
+            minuses = 2
+            if len(s) == 2 {
+                i = i + 1 // "--" ends the flags
+                break
+            }
+        }
+        let mut name = substr(s, minuses, len(s))
+        if len(name) == 0 || name[0] == u8('-') || name[0] == u8('=') {
+            return error(format("bad flag syntax: {}", s))
+        }
+        i = i + 1
+        let mut text = ""
+        let mut hasValue = false
+        let eq = strings.IndexByte(name, u8('='))
+        if eq > 0 {
+            text = substr(name, eq + 1, len(name))
+            hasValue = true
+            name = substr(name, 0, eq)
+        }
+        let k = f.find(name)
+        if k < 0 {
+            if name == "help" || name == "h" {
+                return ErrHelp
+            }
+            return error(format("flag provided but not defined: -{}", name))
+        }
+        if isBool(f.flags[k].val) {
+            if !hasValue {
+                text = "true"
+            }
+            let b, err = strconv.ParseBool(text)
+            if err != nil {
+                return error(format("invalid boolean value {} for -{}: parse error", strconv.Quote(text), name))
+            }
+            f.flags[k].val = boolV(b)
+        } else {
+            if !hasValue && i < len(arguments) {
+                text = clone(arguments[i])
+                hasValue = true
+                i = i + 1
+            }
+            if !hasValue {
+                return error(format("flag needs an argument: -{}", name))
+            }
+            let v, err = parseAs(f.flags[k].val, text)
+            if err != nil {
+                return wrap(own err, format("invalid value {} for flag -{}", strconv.Quote(text), name))
+            }
+            f.flags[k].val = v
+        }
+        f.flags[k].set = true
+    }
+    for i < len(arguments) {
+        append(mut f.args, clone(arguments[i]))
+        i = i + 1
+    }
+    return nil
+}
+
+func isBool(v value) bool {
+    if v is boolV(b) {
+        return true
+    } else {
+        return false
+    }
+}
+
+// parseAs parses text as a value of v's kind; the error is "parse error"
+// or "value out of range", like Go's flag.
+func parseAs(v value, text string) (value, error) {
+    if v is stringV(s) {
+        return stringV(clone(text)), nil
+    } else if v is boolV(b) {
+        let nb, err = strconv.ParseBool(text)
+        if err != nil {
+            return boolV(false), error("parse error")
+        }
+        return boolV(nb), nil
+    } else if v is intV(n) {
+        let nn, err = strconv.ParseInt(text, 0)
+        if err != nil {
+            return intV(0), numError(err)
+        }
+        return intV(nn), nil
+    } else if v is floatV(x) {
+        let nx, err = strconv.ParseFloat(text)
+        if err != nil {
+            return floatV(0.0), numError(err)
+        }
+        return floatV(nx), nil
+    } else {
+        let nd, err = time.ParseDuration(text)
+        if err != nil {
+            return durationV(0), error("parse error")
+        }
+        return durationV(nd), nil
+    }
+}
+
+func durationOf(v value) int {
+    if v is durationV(d) {
+        return d
+    } else {
+        return 0
+    }
+}
+
+func numError(err error) error {
+    if errors.Is(err, strconv.ErrRange) {
+        return error("value out of range")
+    }
+    return error("parse error")
+}
+
+// Usage writes "Usage of name:" and the flags' descriptions to w.
+func (f FlagSet) Usage(w mut io.Writer) {
+    if f.name == "" {
+        let _, _ = io.WriteString(mut w, "Usage:\n")
+    } else {
+        let _, _ = io.WriteString(mut w, format("Usage of {}:\n", f.name))
+    }
+    f.PrintDefaults(mut w)
+}
+
+// PrintDefaults writes each flag's description to w, sorted by name, in
+// Go's format:
+//
+//     -o file
+//         the file to write (default "a.out")
+func (f FlagSet) PrintDefaults(w mut io.Writer) {
+    let mut order []int
+    for let mut i = 0; i < len(f.flags); i = i + 1 {
+        let mut j = len(order)
+        append(mut order, i)
+        for j > 0 && f.flags[order[j - 1]].name > f.flags[i].name {
+            order[j] = order[j - 1]
+            j = j - 1
+        }
+        order[j] = i
+    }
+    for let mut k = 0; k < len(order); k = k + 1 {
+        let _, _ = io.WriteString(mut w, describe(f.flags[order[k]]))
+    }
+}
+
+func describe(fl flagDef) string {
+    let mut s = concat("  -", fl.name)
+    let argName, usage = unquoteUsage(fl)
+    if len(argName) > 0 {
+        append(mut s, " ")
+        append(mut s, argName)
+    }
+    // a one-letter boolean flag fits on the same line as its usage
+    if len(s) <= 4 {
+        append(mut s, "\t")
+    } else {
+        append(mut s, "\n    \t")
+    }
+    append(mut s, strings.ReplaceAll(usage, "\n", "\n    \t"))
+    if !isZero(fl.def) {
+        if fl.def is stringV(d) {
+            append(mut s, format(" (default {})", strconv.Quote(d)))
+        } else {
+            append(mut s, format(" (default {})", text(fl.def)))
+        }
+    }
+    append(mut s, "\n")
+    return s
+}
+
+// unquoteUsage returns the name of a flag's argument (a backquoted word
+// of the usage, else its kind; none for booleans) and the usage without
+// the backquotes, as Go's flag.UnquoteUsage.
+func unquoteUsage(fl flagDef) (string, string) {
+    let first = strings.IndexByte(fl.usage, u8('`'))
+    if first >= 0 {
+        let after = substr(fl.usage, first + 1, len(fl.usage))
+        let second = strings.IndexByte(after, u8('`'))
+        if second >= 0 {
+            let name = substr(after, 0, second)
+            let mut usage = substr(fl.usage, 0, first)
+            append(mut usage, name)
+            append(mut usage, substr(after, second + 1, len(after)))
+            return name, usage
+        }
+    }
+    let mut kind = ""
+    if fl.def is stringV(s) {
+        kind = "string"
+    } else if fl.def is boolV(b) {
+        kind = ""
+    } else if fl.def is intV(n) {
+        kind = "int"
+    } else if fl.def is floatV(x) {
+        kind = "float"
+    } else if fl.def is durationV(d) {
+        kind = "duration"
+    }
+    return kind, clone(fl.usage)
+}
+
+func isZero(v value) bool {
+    if v is stringV(s) {
+        return s == ""
+    } else if v is boolV(b) {
+        return !b
+    } else if v is intV(n) {
+        return n == 0
+    } else if v is floatV(x) {
+        return x == 0.0
+    } else {
+        return durationOf(v) == 0
+    }
+}
+
+func text(v value) string {
+    if v is stringV(s) {
+        return clone(s)
+    } else if v is boolV(b) {
+        return strconv.FormatBool(b)
+    } else if v is intV(n) {
+        return strconv.Itoa(n)
+    } else if v is floatV(x) {
+        return strconv.FormatFloat(x, 'g', -1)
+    } else {
+        return time.DurationString(durationOf(v))
+    }
+}

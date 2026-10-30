@@ -1,0 +1,122 @@
+// Package path manipulates slash-separated paths, like Go's path.
+module path
+
+import "strings"
+
+// Clean returns the shortest equivalent path: "a/./b/../c/" is "a/c".
+// It follows Go's rules: drop empty and "." elements, remove an element
+// followed by "..", drop ".." at the start of a rooted path, and return "."
+// for an empty result.
+func Clean(p string) string {
+    if p == "" {
+        return "."
+    }
+    let rooted = p[0] == '/'
+    let n = len(p)
+    let mut out = ""
+    let mut r = 0
+    let mut dotdot = 0 // where out can no longer backtrack
+    if rooted {
+        out = "/"
+        r = 1
+        dotdot = 1
+    }
+    for r < n {
+        if p[r] == '/' {
+            r = r + 1
+        } else if p[r] == '.' && (r + 1 == n || p[r + 1] == '/') {
+            r = r + 1
+        } else if p[r] == '.' && p[r + 1] == '.' && (r + 2 == n || p[r + 2] == '/') {
+            r = r + 2
+            if len(out) > dotdot {
+                let mut w = len(out) - 1
+                for w > dotdot && out[w] != '/' {
+                    w = w - 1
+                }
+                out = substr(out, 0, w)
+            } else if !rooted {
+                if len(out) > 0 {
+                    append(mut out, "/")
+                }
+                append(mut out, "..")
+                dotdot = len(out)
+            }
+        } else {
+            if rooted && len(out) != 1 || !rooted && len(out) != 0 {
+                append(mut out, "/")
+            }
+            let mut e = r
+            for e < n && p[e] != '/' {
+                e = e + 1
+            }
+            append(mut out, substr(p, r, e))
+            r = e
+        }
+    }
+    if out == "" {
+        return "."
+    }
+    return out
+}
+
+// Base returns the last element: Base("a/b.txt") is "b.txt". Trailing
+// slashes are ignored; Base("") is "." and Base("///") is "/".
+func Base(p string) string {
+    if p == "" {
+        return "."
+    }
+    let mut end = len(p)
+    for end > 0 && p[end - 1] == '/' {
+        end = end - 1
+    }
+    if end == 0 {
+        return "/"
+    }
+    let mut start = end
+    for start > 0 && p[start - 1] != '/' {
+        start = start - 1
+    }
+    return substr(p, start, end)
+}
+
+// Dir returns all but the last element, cleaned: Dir("a/b/c") is "a/b".
+func Dir(p string) string {
+    let dir, _ = Split(p)
+    return Clean(dir)
+}
+
+// Ext returns the extension of the last element, dot included, or "".
+func Ext(p string) string {
+    for let mut i = len(p) - 1; i >= 0 && p[i] != '/'; i = i - 1 {
+        if p[i] == '.' {
+            return substr(p, i, len(p))
+        }
+    }
+    return ""
+}
+
+// IsAbs reports whether p starts with a slash.
+func IsAbs(p string) bool {
+    return len(p) > 0 && p[0] == '/'
+}
+
+// Join joins the non-empty elements with slashes and cleans the result;
+// it returns "" if every element is empty: Join("a", "b/../c") is "a/c".
+func Join(elems ...string) string {
+    let mut parts []string
+    for let mut i = 0; i < len(elems); i = i + 1 {
+        if len(elems[i]) > 0 {
+            append(mut parts, clone(elems[i]))
+        }
+    }
+    if len(parts) == 0 {
+        return ""
+    }
+    return Clean(strings.Join(parts, "/"))
+}
+
+// Split splits p after its last slash: Split("a/b.txt") is ("a/", "b.txt").
+func Split(p string) (string, string) {
+    let i = strings.LastIndex(p, "/")
+    return substr(p, 0, i + 1), substr(p, i + 1, len(p))
+}

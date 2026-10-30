@@ -1,0 +1,57 @@
+// Package thread controls the threads that run goroutines.
+//
+// A Pool is a fixed number of threads. Goroutines started on it with
+// p.Go(f(args)) run on its threads only, so a pool of n threads never runs
+// more than n of them at once; a goroutine that waits (on a channel, a
+// sleep, or input) leaves its thread to the others. `go f(args)` uses the
+// default pool, which has one thread per CPU.
+//
+//     let workers = thread.NewPool(4)
+//     for let mut i = 0; i < 100; i = i + 1 {
+//         workers.Go(work(i, results))
+//     }
+//     let done = workers.Go(fetch(own url))    // chan error, as with go
+//
+// A Pool is a handle: copying it shares the pool. Goroutines are detached:
+// they keep running when the handle is dropped, and the pool lives as long
+// as they do.
+module thread
+
+struct Pool {
+    id int      // 0 is the default pool, so the zero Pool is the default
+}
+
+func new_pool(threads int) int
+func pool_size(id int) int
+func pool_resize(id int, threads int)
+
+// NewPool creates a pool of threads (1 to 4096).
+func NewPool(threads int) Pool {
+    return Pool{ id: new_pool(threads) }
+}
+
+// New creates a single thread: a pool of one, whose goroutines run one at
+// a time.
+func New() Pool {
+    return NewPool(1)
+}
+
+// Default returns the pool that `go` uses.
+func Default() Pool {
+    return Pool{}
+}
+
+// Size returns how many threads the pool has.
+func (p Pool) Size() int {
+    return pool_size(p.id)
+}
+
+// Resize changes the number of threads (1 to 4096). Goroutines already
+// running keep running; the new limit applies as they wait and resume.
+func (p Pool) Resize(threads int) {
+    pool_resize(p.id, threads)
+}
+
+// p.Go(f(args)) starts f as a goroutine on the pool. It is built into the
+// language, like go: arguments must be copy types or own, and if f returns
+// error, p.Go returns the chan error that receives it.
