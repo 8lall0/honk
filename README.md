@@ -6,7 +6,9 @@ listed under *Not yet* below, and compiles to native executables through
 LLVM IR and clang.
 
 ```
-./honk run examples/eval          # build the main module in a directory and run it
+./honk init hello                 # start a project: hello/honk.mod and hello/main.hk
+./honk run hello                  # build the main module in a directory and run it
+./honk run examples/eval          # another one
 ./honk run mytool in.txt out.txt  # arguments after the directory go to the program
 ./honk check examples/modules     # type-check and ownership-check only
 ./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
@@ -112,7 +114,8 @@ with `xs...`) and thread pools (`thread.NewPool(4).Go(work(x))`); see
 
 ## Projects and modules
 
-A project has a `honk.mod` at its root (`module <project name>`). Every
+A project has a `honk.mod` at its root (`module <project name>`); `honk init`
+writes one. Every
 directory of `.hk` files is one module; all files in it must declare the
 same `module` name, which must match the directory's last segment. Imports
 are relative to the root, as in Go:

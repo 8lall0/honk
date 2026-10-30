@@ -16,6 +16,7 @@ Usage:
 
 Commands:
 
+    init     start a project: honk.mod and a main.hk
     run      build a program and run it
     build    compile a program to an executable
     check    check a program for errors, without building it
@@ -151,6 +152,25 @@ its variables with their types and lines. Type errors do not stop it. See
 check/symbols.hk for the format.
 `
 
+let helpInit = `Usage: honk init [-name n] [dir]
+
+Init starts a project in dir (default: the current directory; made if it
+does not exist): it writes honk.mod, "module <name>", which marks the
+project's root, and, if dir holds no .hk file yet, a main.hk that prints a
+greeting, so that "honk run dir" works at once. The name defaults to the
+directory's name. Init does nothing if honk.mod exists.
+
+Flags:
+
+    -name n     the project's name (one word)
+
+Examples:
+
+    honk init                start a project in the current directory
+    honk init hello          in ./hello, named hello
+    honk init -name app src
+`
+
 let helpHelp = `Usage: honk help [command]
 
 Help prints the overview of honk, or the help of a command. "honk <command>
@@ -159,7 +179,9 @@ Help prints the overview of honk, or the help of a command. "honk <command>
 
 // helpOf returns the help of a command, or "".
 func helpOf(cmd string) string {
-    if cmd == "run" {
+    if cmd == "init" {
+        return helpInit
+    } else if cmd == "run" {
         return helpRun
     } else if cmd == "build" {
         return helpBuild

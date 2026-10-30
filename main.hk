@@ -49,6 +49,8 @@ func main() {
         os.Exit(fmtCmd(rest))
     } else if cmd == "symbols" {
         os.Exit(symbolsCmd(rest))
+    } else if cmd == "init" {
+        os.Exit(initCmd(rest))
     } else if cmd == "tokens" && len(rest) > 0 {
         for let mut i = 0; i < len(rest); i = i + 1 {
             dumpTokens(rest[i])
@@ -326,6 +328,70 @@ func dirName(dir string) string {
         return path.Base(d)
     }
     return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
+}
+
+// ---------- init ----------
+
+// initCmd is honk init: a new project in dir (made if missing), with a
+// honk.mod and, if dir has no .hk files, a main.hk to start from.
+func initCmd(args []string) int {
+    let mut fs = flag.NewFlagSet("init")
+    fs.String("name", "", "the project's name (default: the directory's name)")
+    let pe = parseFlags("init", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    if fs.NArg() > 1 {
+        eprintln("honk init: one directory at most")
+        return usageError("init")
+    }
+    let mut dir = "."
+    if fs.NArg() == 1 {
+        dir = fs.Arg(0)
+    }
+    let mut name = fs.GetString("name")
+    if name == "" {
+        name = dirName(dir)
+    }
+    if name == "" || strings.ContainsAny(name, " \t\r\n") {
+        eprintln(format("honk init: {} cannot be a project name (one word, no spaces); use -name", strconv.Quote(name)))
+        return 2
+    }
+    let modFile = path.Join(dir, "honk.mod")
+    let _, serr = os.Stat(modFile)
+    if serr == nil {
+        eprintln(format("honk init: {} already exists", modFile))
+        return 1
+    }
+    let merr = os.MkdirAll(dir)
+    if merr != nil {
+        eprintErr(merr)
+        return 1
+    }
+    let werr = os.WriteFile(modFile, bytes(format("module {}\n", name)))
+    if werr != nil {
+        eprintErr(werr)
+        return 1
+    }
+    fmt.Println(format("created {}", modFile))
+    let mut sources []string
+    hkFiles(dir, mut sources)
+    if len(sources) == 0 {
+        let mainFile = path.Join(dir, "main.hk")
+        let src = format("module main\n\nimport \"fmt\"\n\nfunc main() {{\n    fmt.Println(\"hello from {}\")\n}}\n", name)
+        let err = os.WriteFile(mainFile, bytes(src))
+        if err != nil {
+            eprintErr(err)
+            return 1
+        }
+        fmt.Println(format("created {}", mainFile))
+    }
+    if dir == "." {
+        fmt.Println("run it with: honk run")
+    } else {
+        fmt.Println(format("run it with: honk run {}", dir))
+    }
+    return 0
 }
 
 // ---------- symbols ----------

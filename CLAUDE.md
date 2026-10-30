@@ -15,6 +15,7 @@ decisions below disagree, the decisions below are newer.
 ```
 $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # clang (Windows: MinGW target)
 ./honk build -o honk_new.exe . ; mv -Force honk_new.exe honk.exe   # rebuild the compiler with itself
+./honk init [-name n] [dir]    # start a project: honk.mod (+ main.hk if the dir has no .hk files)
 ./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
 ./honk check examples/modules  # type-check + ownership-check only
