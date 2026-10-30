@@ -11,7 +11,7 @@ import (
 
 var builtinFuncs = map[string]bool{
 	"new": true, "make": true, "clone": true, "error": true, "wrap": true,
-	"len": true, "append": true, "truncate": true, "swap": true, "take": true,
+	"len": true, "append": true, "truncate": true, "swap": true, "take": true, "unbox": true,
 	"concat": true, "substr": true, "index": true, "bytes": true, "string": true,
 	"decode_rune": true, "append_rune": true,
 	"str": true, "str_base": true, "format": true,
@@ -155,6 +155,9 @@ func (in *Interp) runBuiltin(ci *CallInfo, b *bargs) []Value {
 		old := *loc
 		*loc = in.zeroLike(old)
 		return one(old)
+	case "unbox":
+		// the box is consumed; its value (a zero T if never used) moves out
+		return one(*in.boxValue(b.own(0).(*BoxVal)))
 	case "concat":
 		return one(b.str(0) + b.str(1))
 	case "substr":

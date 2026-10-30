@@ -108,7 +108,15 @@ func (g *gen) goStart(e *GoExpr, pool string) (string, Type) {
 	}
 	for i, a := range call.Args {
 		p := ci.Params[i]
-		v, _ := g.moveTo(a.X, p.T)
+		var v string
+		if g.info.DerefArgs[a.X] {
+			// a *T read as a copy-type T: the goroutine gets a copy of the value
+			addr, _ := g.subject(a.X)
+			v = g.newTmp()
+			g.emit("%s = call %s %s(ptr %s)", v, g.typeOf(p.T, pos), g.cloneFn(p.T), addr)
+		} else {
+			v, _ = g.moveTo(a.X, p.T)
+		}
 		args = append(args, goArg{t: p.T, v: v, drop: p.Mode == ModeRead})
 	}
 	resT := g.info.Types[e]

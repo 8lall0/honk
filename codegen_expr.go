@@ -720,10 +720,13 @@ func (g *gen) arg(x Expr, p PType) string {
 	case isIface(p.T) && p.Mode != ModeOwn:
 		return "ptr " + g.borrowIface(x)
 	case p.Mode == ModeMut:
-		addr, _, ok := g.place(x)
+		addr, t, ok := g.place(x)
 		if !ok {
 			g.errorf(pos, "passing mut %s", exprString(x))
 			return "null"
+		}
+		if g.info.DerefArgs[x] {
+			addr = g.throughBoxes(addr, t, pos)
 		}
 		return "ptr " + addr
 	case p.Mode == ModeOwn:
@@ -733,7 +736,32 @@ func (g *gen) arg(x Expr, p PType) string {
 		addr, _ := g.subject(x)
 		return "ptr " + addr
 	}
-	return g.typeOf(p.T, pos) + " " + g.value(x)
+	return g.typeOf(p.T, pos) + " " + g.readArg(x, p.T)
+}
+
+// readArg evaluates a by-value read argument; a *T passed as a T is read
+// through its box.
+func (g *gen) readArg(x Expr, t Type) string {
+	if !g.info.DerefArgs[x] {
+		return g.value(x)
+	}
+	addr, _ := g.subject(x)
+	v := g.newTmp()
+	g.emit("%s = load %s, ptr %s", v, g.typeOf(t, x.exprPos()), addr)
+	return v
+}
+
+// throughBoxes follows the boxes of the *T (or **T...) stored at addr to
+// the value, allocating a never-used one.
+func (g *gen) throughBoxes(addr string, t Type, pos Pos) string {
+	for {
+		p, isPtr := t.(*Pointer)
+		if !isPtr {
+			return addr
+		}
+		addr = g.derefBox(addr, p.Elem, pos)
+		t = p.Elem
+	}
 }
 
 func (g *gen) userCall(call *CallExpr, ci *CallInfo) (string, []Type) {
@@ -827,7 +855,7 @@ func (g *gen) varArgs(args []Arg, params []PType, mode Mode, pos Pos) (arg, borr
 			v = g.newTmp()
 			g.emit("%s = load %%iface, ptr %s", v, g.borrowIface(a.X))
 		default:
-			v = g.value(a.X)
+			v = g.readArg(a.X, params[i].T)
 		}
 		ep := g.newTmp()
 		g.emit("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, i)
@@ -1158,6 +1186,25 @@ func (g *gen) builtin(call *CallExpr, ci *CallInfo) (string, []Type) {
 		g.emit("%s = mul i64 %s, %s", total, size, n)
 		g.emit("%s = call ptr @honk_alloc(i64 %s)", buf, total)
 		return one(g.sliceValue(buf, n, n), st)
+	case "unbox":
+		// the box is consumed: its value (a zero T if it was never used)
+		// moves out, and the box is freed
+		v, t := g.move(args[0].X)
+		elem := t.(*Pointer).Elem
+		et := g.typeOf(elem, pos)
+		out := g.alloca(et)
+		g.emit("store %s zeroinitializer, ptr %s", et, out)
+		used := g.newTmp()
+		g.emit("%s = icmp ne ptr %s, null", used, v)
+		g.ifThen(used, func() {
+			x := g.newTmp()
+			g.emit("%s = load %s, ptr %s", x, et, v)
+			g.emit("store %s %s, ptr %s", et, x, out)
+		})
+		g.emit("call void @free(ptr %s)", v)
+		r := g.newTmp()
+		g.emit("%s = load %s, ptr %s", r, et, out)
+		return one(r, elem)
 	case "take":
 		addr, t, _ := g.place(args[0].X)
 		lt := g.typeOf(t, pos)

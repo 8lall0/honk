@@ -975,7 +975,11 @@ func (c *Checker) returnStmt(s *ReturnStmt, sc *tscope) {
 // assignable to want (untyped values take that type); otherwise untyped
 // values take their default type.
 func (c *Checker) valueOf(e Expr, sc *tscope, want Type, ctx string) Type {
-	t := c.expr(e, sc)
+	return c.valueOfType(e, c.expr(e, sc), want, ctx)
+}
+
+// valueOfType is valueOf for an expression already checked as type t.
+func (c *Checker) valueOfType(e Expr, t Type, want Type, ctx string) Type {
 	if t == tInvalid || want == tInvalid {
 		if want != nil {
 			return want
@@ -1767,6 +1771,9 @@ func (c *Checker) checkArg(a Arg, p PType, fname string, i int, sc *tscope) Type
 	var t Type
 	if p.Mode == ModeMut {
 		t = c.expr(a.X, sc)
+		if c.derefArg(a.X, t, p.T) {
+			t = derefAll(t)
+		}
 		if t != tInvalid && p.T != nil && p.T != tInvalid && !identical(t, p.T) {
 			// a mut interface parameter can borrow any value that implements it
 			if n, ok := p.T.(*Named); ok && n.Iface != nil {
@@ -1790,7 +1797,11 @@ func (c *Checker) checkArg(a Arg, p PType, fname string, i int, sc *tscope) Type
 		}
 		return t
 	}
-	t = c.valueOf(a.X, sc, p.T, fmt.Sprintf("argument %d to %s", i+1, fname))
+	t = c.expr(a.X, sc)
+	if p.Mode == ModeRead && c.derefArg(a.X, t, p.T) {
+		return p.T
+	}
+	t = c.valueOfType(a.X, t, p.T, fmt.Sprintf("argument %d to %s", i+1, fname))
 	if p.Mode == ModeOwn && a.Mode != ModeOwn {
 		pl := placeOf(c.info, a.X)
 		// a sentinel error constant is shared, not moved: no own needed
@@ -1799,6 +1810,24 @@ func (c *Checker) checkArg(a Arg, p PType, fname string, i int, sc *tscope) Type
 		}
 	}
 	return t
+}
+
+// derefArg reports whether an argument of type t (a *T, or **T...) is
+// passed to a read or mut parameter of type want by borrowing through the
+// box, as . and is do, and records it.
+func (c *Checker) derefArg(x Expr, t, want Type) bool {
+	if _, isPtr := t.(*Pointer); !isPtr || want == nil || want == tInvalid || assignable(t, want) {
+		return false
+	}
+	inner := derefAll(t)
+	ok := identical(inner, want)
+	if n, isNamed := want.(*Named); isNamed && n.Iface != nil {
+		ok = implements(inner, n) == ""
+	}
+	if ok {
+		c.info.DerefArgs[x] = true
+	}
+	return ok
 }
 
 func (c *Checker) methodCall(call *CallExpr, f *SelectorExpr, sc *tscope) Type {
@@ -2017,8 +2046,8 @@ func (c *Checker) isChainEnum(conds []Expr) (*EnumDecl, map[int]bool, bool) {
 
 func (c *Checker) checkIsChain(s *IfStmt) {
 	conds, _, final := ifChain(s)
-	if final != nil {
-		return
+	if final != nil || len(conds) == 1 {
+		return // a single test is a plain condition; a chain of two or more dispatches
 	}
 	enum, covered, ok := c.isChainEnum(conds)
 	if !ok {

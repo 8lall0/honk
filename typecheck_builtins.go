@@ -147,6 +147,18 @@ func (c *Checker) builtin(name string, call *CallExpr, sc *tscope) Type {
 		if arity(1, 1) {
 			return done(arg(0, ModeMut, nil))
 		}
+	case "unbox":
+		if arity(1, 1) {
+			t := arg(0, ModeOwn, nil)
+			p, ok := t.(*Pointer)
+			if !ok {
+				if t != tInvalid {
+					c.errorf(call.Pos, "unbox needs a *T, not %s", t)
+				}
+				return done(tInvalid)
+			}
+			return done(p.Elem)
+		}
 	case "concat":
 		if arity(2, 2) {
 			arg(0, ModeRead, tString)

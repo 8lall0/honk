@@ -1,0 +1,81 @@
+// Boxes (*T): unbox takes the value out, and a *T can be passed where a
+// read or mut T is expected (borrowed through the box, like . and is).
+// A single is test needs no else.
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(int)
+    Add(*Expr, *Expr)
+    Neg(*Expr)
+}
+
+func eval(e Expr) int {
+    if e is Num(n) {
+        return n
+    } else if e is Add(a, b) {
+        return eval(a) + eval(b) // a and b are *Expr: borrowed through the box
+    } else if e is Neg(x) {
+        return -eval(x)
+    }
+}
+
+struct Counter {
+    n    int
+    name string
+}
+
+func bump(c mut Counter) {
+    c.n = c.n + 1
+}
+
+func show(c Counter) string {
+    return format("{} = {}", c.name, c.n)
+}
+
+func double(n int) int {
+    return n * 2
+}
+
+func isNum(e Expr) bool {
+    if e is Num(n) {
+        return true
+    }
+    return false
+}
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    fmt.Println(format("drop {}", r.name))
+}
+
+func main() {
+    let e = Add(new(Num(40)), new(Neg(new(Num(-2)))))
+    fmt.Println(eval(e))
+
+    let mut c = new(Counter{ name: "clicks" })
+    bump(mut c)
+    bump(mut c)
+    fmt.Println(show(c))
+
+    let n = new(21)
+    fmt.Println(double(n))
+
+    // unbox moves the value out and frees the box
+    let inner = unbox(own c)
+    fmt.Println(inner.n, inner.name)
+    let lazy = new(Counter{})
+    let mut zero *Counter
+    let z = unbox(own zero) // a never-used box gives a zero value
+    fmt.Println(z.n, len(z.name), unbox(own lazy).n)
+
+    let boxed = new(Res{ name: "moved out" })
+    let r = unbox(own boxed) // dropped once, at the end of main
+    fmt.Println(r.name)
+
+    fmt.Println(isNum(e), isNum(Num(3)))
+}

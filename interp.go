@@ -300,9 +300,16 @@ func (in *Interp) bindArg(mode Mode, x Expr, sc *Scope, forGo bool) *Slot {
 		if !ok {
 			in.fail(x.exprPos(), "internal: mut argument is not a place")
 		}
+		if in.rt.info.DerefArgs[x] {
+			pl = in.deref(pl) // a *T passed as mut T: borrow through the box
+		}
 		return &Slot{Ref: pl.loc, Borrowed: true}
 	}
+	deref := in.rt.info.DerefArgs[x]
 	if pl, ok := in.evalPlace(x, sc); ok {
+		if deref {
+			pl = in.deref(pl)
+		}
 		// a copy-type value is copied (the checker does not count it as a
 		// borrow, so a mut argument of the same call may change the original)
 		if forGo || in.isCopyVal(*pl.loc) {
@@ -312,6 +319,9 @@ func (in *Interp) bindArg(mode Mode, x Expr, sc *Scope, forGo bool) *Slot {
 		return &Slot{Ref: pl.loc, Borrowed: true}
 	}
 	v := in.evalRead(x, sc)
+	if deref {
+		v = in.derefVal(v)
+	}
 	if forGo {
 		return &Slot{Ref: &v}
 	}
@@ -391,6 +401,9 @@ func (in *Interp) bindVariadic(ci *CallInfo, args []Arg, sc *Scope, forGo bool) 
 	}
 	for i, a := range args {
 		x := in.readOperand(a.X, sc)
+		if in.rt.info.DerefArgs[a.X] {
+			x = in.derefVal(x)
+		}
 		if in.isCopyVal(x) {
 			x = in.copyVal(x)
 			in.addTemp(x) // a copied chan handle must be released

@@ -42,8 +42,14 @@ Always run `gofmt -w .`, `go vet ./...` and `go test ./...` before committing.
   No ternary, no match, no generics, no `+` on strings (use `concat`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable; payloads can't be
-  moved out). An `is` chain must cover every variant or end in `else`
-  (strict on purpose; the user may relax it later).
+  moved out). An `is` chain of two or more tests must cover every variant
+  or end in `else`; a single `if x is V(...)` is a plain condition and
+  needs no else (relaxed 2026-10-30).
+- **Boxes** (decided 2026-10-30): `unbox(own p) T` consumes a `*T` and
+  moves its value out (a never-used box gives a zero T); a `*T` (or `**T`)
+  argument for a read or mut `T` parameter (or an interface T implements)
+  is borrowed through the box, like `.`/`is`/method calls (`Info.DerefArgs`;
+  not for own parameters).
 - **Parameter modes**: read borrow by default, `mut T`, `own T`. Call sites
   repeat `mut x` / `own x` (`own` required only for named non-copy values).
   Borrows are second-class: only parameters, never stored or returned.
@@ -279,10 +285,9 @@ validation = byte-identical output to the Go implementation, phase by
 phase (`selfhost_test.go`: tokens, then AST via `selfhost_dump_test.go`'s
 Go dumper mirroring `dump.hk`), then identical LLVM IR, then a stage2 =
 stage3 bootstrap. Revisit the language gaps found after self-hosting:
-no way to take a value out of a `*T` box (only `.`/`is`/methods deref;
-`clone` of the box works), no local borrows (`let t = xs[i]` of a
-non-copy value is a move error: use helpers taking parameters), `is`
-needs an `else` unless every variant is covered.
+no local borrows (`let t = xs[i]` of a
+non-copy value is a move error: use helpers taking parameters). Fixed
+2026-10-30: `unbox`, `*T` arguments, single `is` tests without else.
 
 ## Known gaps / next steps
 

@@ -407,6 +407,9 @@ type Info struct {
 	CheckHandlers map[*Binding]*HandlerStmt
 	// Forwards marks `return f()` statements that return all of f's results
 	Forwards map[*ReturnStmt]bool
+	// DerefArgs marks *T arguments passed to read or mut T parameters by
+	// borrowing through the box
+	DerefArgs map[Expr]bool
 	// PoolGos maps each p.Go(f(args)) call to the go it stands for
 	PoolGos map[*CallExpr]*GoExpr
 	// IsTypes maps type tests on interface values (w is os.File(f)) to the type
@@ -422,7 +425,7 @@ func newInfo() *Info {
 		Calls: map[*CallExpr]*CallInfo{}, StructLits: map[*StructLit]*Named{}, IsVariants: map[*IsExpr]*variantRef{},
 		LetTypes: map[*LetStmt]Type{}, TypeArgs: map[*TypeArg]Type{}, Sigs: map[*FuncDecl]*FuncT{},
 		ConstTypes: map[*ConstDecl]Type{}, NamedOf: map[any]*Named{}, ArrayElems: map[*ArrayLit]Type{},
-		CheckHandlers: map[*Binding]*HandlerStmt{}, ConstVals: map[Expr]*big.Int{}, Forwards: map[*ReturnStmt]bool{}, PoolGos: map[*CallExpr]*GoExpr{}, IsTypes: map[*IsExpr]Type{},
+		CheckHandlers: map[*Binding]*HandlerStmt{}, ConstVals: map[Expr]*big.Int{}, Forwards: map[*ReturnStmt]bool{}, PoolGos: map[*CallExpr]*GoExpr{}, IsTypes: map[*IsExpr]Type{}, DerefArgs: map[Expr]bool{},
 	}
 }
 

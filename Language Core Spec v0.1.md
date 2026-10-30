@@ -301,6 +301,7 @@ There is no allocation keyword and no `free`. *What* you create decides *where* 
 | `Circle(2.0)` | an enum value (tag + largest variant) | stack, or inline in its owner |
 | `"hi"` | a string | heap (bytes) |
 | `new(v)` | a `*T` pointing at `v` | heap |
+| `unbox(own p)` | the `T` that box `p` held, moved out (the box is freed; a never-used box gives a zero `T`) | as for `T` |
 | `[]int{1, 2, 3}` | an array with those elements | heap (buffer) |
 | `make([]int, n)` | an array of `n` zero values | heap (buffer) |
 | `let x T` | the zero value of `T` | as for `T` |
@@ -395,7 +396,7 @@ if s is Circle(r) {
 }
 ```
 
-**Exhaustiveness rule:** an `if` chain whose every condition is an `is` test on the same enum must either cover every variant or end in a plain `else`.
+**Exhaustiveness rule:** an `if` chain of two or more conditions, every one an `is` test on the same enum, must either cover every variant or end in a plain `else`. A single `if x is V(...)` is a plain condition and needs no `else`.
 
 **What a binding allows.** Fields bound by `is` are borrows of `v`, valid only inside that `if` block:
 
@@ -514,7 +515,7 @@ Primitives the library cannot write itself:
 | Formatting | `str(x) string`, `str_base(n, base) string`, `format(tmpl, args...) string` |
 | Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
 
-**Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. And `*T` dereferences automatically for `.`, `is` and method calls.
+**Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. And `*T` dereferences automatically for `.`, `is`, method calls and arguments: a `*T` passed to a read or `mut` parameter of type `T` (or an interface `T` implements) is borrowed through the box. An `own T` parameter needs the value itself: `unbox(own p)` moves it out of the box.
 
 ## Memory model
 
