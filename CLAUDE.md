@@ -265,6 +265,25 @@ The interpreter trusts the checkers: it resolves names via `Info.Uses`,
 scopes are keyed by `*Symbol`, literals take their checked types, and calls
 dispatch on `Info.Calls[call].Kind`.
 
+## Self-hosting (in progress)
+
+`compiler/` (`honk.mod`: `module honkc`) is the compiler ported to Honk:
+`compiler/syntax` = lexer.hk, ast.hk, parser.hk, dump.hk; `main.hk` has
+dump commands (`honkc tokens|ast file...`). Decisions: port only the
+compiler (`build`, `check`; the interpreter stays Go); AST = owned tree of
+structs/enums, every node with a program-wide `Id` (side tables keyed by
+id), optional nodes = the enum's first variant (`TNone/SNone/ENone`),
+recursive children `*T`; types/symbols will live in tables referenced by
+index; std sources to come from a generated Honk file of string constants;
+validation = byte-identical output to the Go implementation, phase by
+phase (`selfhost_test.go`: tokens, then AST via `selfhost_dump_test.go`'s
+Go dumper mirroring `dump.hk`), then identical LLVM IR, then a stage2 =
+stage3 bootstrap. Revisit the language gaps found after self-hosting:
+no way to take a value out of a `*T` box (only `.`/`is`/methods deref;
+`clone` of the box works), no local borrows (`let t = xs[i]` of a
+non-copy value is a move error: use helpers taking parameters), `is`
+needs an `else` unless every variant is covered.
+
 ## Known gaps / next steps
 
 - A stopped goroutine does not drop values held only by a half-evaluated

@@ -1,0 +1,546 @@
+// Dump writes a syntax tree as S-expressions, one declaration per line;
+// TestSelfHostParser compares it with the same dump of Go's tree.
+module syntax
+
+import "strconv"
+
+func Dump(f File) string {
+    let mut o = ""
+    append(mut o, "(module ")
+    pos(mut o, f.ModulePos)
+    append(mut o, " ")
+    q(mut o, f.Module)
+    append(mut o, ")\n")
+    for let mut i = 0; i < len(f.Imports); i = i + 1 {
+        append(mut o, "(import ")
+        pos(mut o, f.Imports[i].Pos)
+        append(mut o, " ")
+        q(mut o, f.Imports[i].Alias)
+        append(mut o, " ")
+        q(mut o, f.Imports[i].Path)
+        append(mut o, ")\n")
+    }
+    for let mut i = 0; i < len(f.Funcs); i = i + 1 {
+        funcDecl(mut o, f.Funcs[i])
+        append(mut o, "\n")
+    }
+    for let mut i = 0; i < len(f.Structs); i = i + 1 {
+        append(mut o, "(struct ")
+        pos(mut o, f.Structs[i].Pos)
+        append(mut o, " ")
+        q(mut o, f.Structs[i].Name)
+        for let mut j = 0; j < len(f.Structs[i].Fields); j = j + 1 {
+            append(mut o, " (field ")
+            pos(mut o, f.Structs[i].Fields[j].Pos)
+            append(mut o, " ")
+            q(mut o, f.Structs[i].Fields[j].Name)
+            append(mut o, " ")
+            f.Structs[i].Fields[j].Type.dumpTo(mut o)
+            append(mut o, ")")
+        }
+        append(mut o, ")\n")
+    }
+    for let mut i = 0; i < len(f.Enums); i = i + 1 {
+        append(mut o, "(enum ")
+        pos(mut o, f.Enums[i].Pos)
+        append(mut o, " ")
+        q(mut o, f.Enums[i].Name)
+        for let mut j = 0; j < len(f.Enums[i].Variants); j = j + 1 {
+            append(mut o, " (variant ")
+            pos(mut o, f.Enums[i].Variants[j].Pos)
+            append(mut o, " ")
+            q(mut o, f.Enums[i].Variants[j].Name)
+            for let mut k = 0; k < len(f.Enums[i].Variants[j].Fields); k = k + 1 {
+                append(mut o, " ")
+                f.Enums[i].Variants[j].Fields[k].dumpTo(mut o)
+            }
+            append(mut o, ")")
+        }
+        append(mut o, ")\n")
+    }
+    for let mut i = 0; i < len(f.Interfaces); i = i + 1 {
+        iface(mut o, f.Interfaces[i])
+        append(mut o, "\n")
+    }
+    for let mut i = 0; i < len(f.Consts); i = i + 1 {
+        append(mut o, "(const ")
+        pos(mut o, f.Consts[i].Pos)
+        append(mut o, " ")
+        q(mut o, f.Consts[i].Name)
+        append(mut o, " ")
+        f.Consts[i].Type.dumpTo(mut o)
+        append(mut o, " ")
+        f.Consts[i].Value.dumpTo(mut o)
+        append(mut o, ")\n")
+    }
+    return o
+}
+
+func pos(o mut string, p Pos) {
+    append(mut o, format("{}:{}", p.Line, p.Col))
+}
+
+func q(o mut string, s string) {
+    append(mut o, strconv.Quote(s))
+}
+
+func boolText(o mut string, b bool) {
+    if b {
+        append(mut o, "true")
+    } else {
+        append(mut o, "false")
+    }
+}
+
+func funcDecl(o mut string, fd FuncDecl) {
+    append(mut o, "(func ")
+    pos(mut o, fd.Pos)
+    append(mut o, " ")
+    if fd.HasRecv {
+        param(mut o, fd.Recv)
+    } else {
+        append(mut o, "_")
+    }
+    append(mut o, " ")
+    q(mut o, fd.Name)
+    append(mut o, " ")
+    params(mut o, fd.Params)
+    append(mut o, " ")
+    results(mut o, fd.Results)
+    append(mut o, " ")
+    if fd.HasBody {
+        block(mut o, fd.Body)
+    } else {
+        append(mut o, "_")
+    }
+    append(mut o, ")")
+}
+
+func iface(o mut string, d InterfaceDecl) {
+    append(mut o, "(interface ")
+    pos(mut o, d.Pos)
+    append(mut o, " ")
+    q(mut o, d.Name)
+    for let mut i = 0; i < len(d.Methods); i = i + 1 {
+        append(mut o, " (method ")
+        pos(mut o, d.Methods[i].Pos)
+        append(mut o, " ")
+        q(mut o, d.Methods[i].Name)
+        append(mut o, " ")
+        append(mut o, ModeName(d.Methods[i].Recv))
+        append(mut o, " ")
+        params(mut o, d.Methods[i].Params)
+        append(mut o, " ")
+        results(mut o, d.Methods[i].Results)
+        append(mut o, ")")
+    }
+    for let mut i = 0; i < len(d.Embeds); i = i + 1 {
+        append(mut o, " (embed ")
+        named(mut o, d.Embeds[i])
+        append(mut o, ")")
+    }
+    append(mut o, ")")
+}
+
+func param(o mut string, p Param) {
+    append(mut o, "(param ")
+    pos(mut o, p.Pos)
+    append(mut o, " ")
+    q(mut o, p.Name)
+    append(mut o, " ")
+    append(mut o, ModeName(p.Mode))
+    append(mut o, " ")
+    boolText(mut o, p.Variadic)
+    append(mut o, " ")
+    p.Type.dumpTo(mut o)
+    append(mut o, ")")
+}
+
+func params(o mut string, ps []Param) {
+    append(mut o, "(params")
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        append(mut o, " ")
+        param(mut o, ps[i])
+    }
+    append(mut o, ")")
+}
+
+func results(o mut string, rs []TypeExpr) {
+    append(mut o, "(results")
+    for let mut i = 0; i < len(rs); i = i + 1 {
+        append(mut o, " ")
+        rs[i].dumpTo(mut o)
+    }
+    append(mut o, ")")
+}
+
+func named(o mut string, n NamedType) {
+    append(mut o, "(named ")
+    pos(mut o, n.Pos)
+    append(mut o, " ")
+    q(mut o, n.Mod)
+    append(mut o, " ")
+    q(mut o, n.Name)
+    append(mut o, ")")
+}
+
+func (t TypeExpr) dumpTo(o mut string) {
+    if t is TNone {
+        append(mut o, "_")
+    } else if t is TNamed(n) {
+        named(mut o, n)
+    } else if t is TPtr(p) {
+        append(mut o, "(ptr ")
+        pos(mut o, p.Pos)
+        append(mut o, " ")
+        p.Elem.dumpTo(mut o)
+        append(mut o, ")")
+    } else if t is TSlice(s) {
+        append(mut o, "(slice ")
+        pos(mut o, s.Pos)
+        append(mut o, " ")
+        s.Elem.dumpTo(mut o)
+        append(mut o, ")")
+    } else if t is TMap(m) {
+        append(mut o, "(map ")
+        pos(mut o, m.Pos)
+        append(mut o, " ")
+        m.Key.dumpTo(mut o)
+        append(mut o, " ")
+        m.Val.dumpTo(mut o)
+        append(mut o, ")")
+    } else if t is TChan(c) {
+        append(mut o, "(chan ")
+        pos(mut o, c.Pos)
+        append(mut o, " ")
+        c.Elem.dumpTo(mut o)
+        append(mut o, ")")
+    } else if t is TFunc(f) {
+        append(mut o, "(func ")
+        pos(mut o, f.Pos)
+        append(mut o, " (params")
+        for let mut i = 0; i < len(f.Params); i = i + 1 {
+            append(mut o, " (pt ")
+            append(mut o, ModeName(f.Params[i].Mode))
+            append(mut o, " ")
+            boolText(mut o, f.Params[i].Variadic)
+            append(mut o, " ")
+            f.Params[i].Type.dumpTo(mut o)
+            append(mut o, ")")
+        }
+        append(mut o, ") ")
+        results(mut o, f.Results)
+        append(mut o, ")")
+    }
+}
+
+func binding(o mut string, b Binding) {
+    append(mut o, "(bind ")
+    pos(mut o, b.Pos)
+    append(mut o, " ")
+    q(mut o, b.Name)
+    append(mut o, " ")
+    boolText(mut o, b.Check)
+    append(mut o, ")")
+}
+
+func call(o mut string, c CallExpr) {
+    append(mut o, "(call ")
+    pos(mut o, c.Pos)
+    append(mut o, " ")
+    c.Fun.dumpTo(mut o)
+    for let mut i = 0; i < len(c.Args); i = i + 1 {
+        append(mut o, " (arg ")
+        append(mut o, ModeName(c.Args[i].Mode))
+        append(mut o, " ")
+        boolText(mut o, c.Args[i].Spread)
+        append(mut o, " ")
+        c.Args[i].X.dumpTo(mut o)
+        append(mut o, ")")
+    }
+    append(mut o, ")")
+}
+
+func ident(o mut string, id Ident) {
+    append(mut o, "(ident ")
+    pos(mut o, id.Pos)
+    append(mut o, " ")
+    q(mut o, id.Name)
+    append(mut o, ")")
+}
+
+func (e Expr) dumpTo(o mut string) {
+    if e is ENone {
+        append(mut o, "_")
+    } else if e is EIdent(id) {
+        ident(mut o, id)
+    } else if e is EInt(l) {
+        append(mut o, "(int ")
+        pos(mut o, l.Pos)
+        append(mut o, " ")
+        append(mut o, l.Text)
+        append(mut o, ")")
+    } else if e is EFloat(l) {
+        append(mut o, "(float ")
+        pos(mut o, l.Pos)
+        append(mut o, " ")
+        append(mut o, l.Text)
+        append(mut o, ")")
+    } else if e is EString(s) {
+        append(mut o, "(string ")
+        pos(mut o, s.Pos)
+        append(mut o, " ")
+        q(mut o, s.Val)
+        append(mut o, ")")
+    } else if e is ERune(r) {
+        append(mut o, "(rune ")
+        pos(mut o, r.Pos)
+        append(mut o, format(" {})", int(r.Val)))
+    } else if e is EBool(b) {
+        append(mut o, "(bool ")
+        pos(mut o, b.Pos)
+        append(mut o, " ")
+        boolText(mut o, b.Val)
+        append(mut o, ")")
+    } else if e is ENil(n) {
+        append(mut o, "(nil ")
+        pos(mut o, n.Pos)
+        append(mut o, ")")
+    } else if e is EBinary(b) {
+        append(mut o, "(binary ")
+        pos(mut o, b.Pos)
+        append(mut o, " ")
+        append(mut o, b.Op)
+        append(mut o, " ")
+        b.L.dumpTo(mut o)
+        append(mut o, " ")
+        b.R.dumpTo(mut o)
+        append(mut o, ")")
+    } else if e is EUnary(u) {
+        append(mut o, "(unary ")
+        pos(mut o, u.Pos)
+        append(mut o, " ")
+        append(mut o, u.Op)
+        append(mut o, " ")
+        u.X.dumpTo(mut o)
+        append(mut o, ")")
+    } else if e is ECall(c) {
+        call(mut o, c)
+    } else if e is ESelector(s) {
+        append(mut o, "(sel ")
+        pos(mut o, s.Pos)
+        append(mut o, " ")
+        s.X.dumpTo(mut o)
+        append(mut o, " ")
+        q(mut o, s.Name)
+        append(mut o, ")")
+    } else if e is EIndex(x) {
+        append(mut o, "(index ")
+        pos(mut o, x.Pos)
+        append(mut o, " ")
+        x.X.dumpTo(mut o)
+        append(mut o, " ")
+        x.Index.dumpTo(mut o)
+        append(mut o, ")")
+    } else if e is EStructLit(s) {
+        append(mut o, "(structlit ")
+        pos(mut o, s.Pos)
+        append(mut o, " ")
+        q(mut o, s.Mod)
+        append(mut o, " ")
+        q(mut o, s.Type)
+        for let mut i = 0; i < len(s.Fields); i = i + 1 {
+            append(mut o, " (fi ")
+            pos(mut o, s.Fields[i].Pos)
+            append(mut o, " ")
+            q(mut o, s.Fields[i].Name)
+            append(mut o, " ")
+            s.Fields[i].Value.dumpTo(mut o)
+            append(mut o, ")")
+        }
+        append(mut o, ")")
+    } else if e is EArrayLit(a) {
+        append(mut o, "(array ")
+        pos(mut o, a.Pos)
+        append(mut o, " ")
+        a.Elem.dumpTo(mut o)
+        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+            append(mut o, " ")
+            a.Elems[i].dumpTo(mut o)
+        }
+        append(mut o, ")")
+    } else if e is ETypeArg(t) {
+        append(mut o, "(typearg ")
+        pos(mut o, t.Pos)
+        append(mut o, " ")
+        t.Type.dumpTo(mut o)
+        append(mut o, ")")
+    } else if e is EIs(x) {
+        append(mut o, "(is ")
+        pos(mut o, x.Pos)
+        append(mut o, " ")
+        x.X.dumpTo(mut o)
+        append(mut o, " ")
+        q(mut o, x.Mod)
+        append(mut o, " ")
+        q(mut o, x.Variant)
+        append(mut o, " ")
+        boolText(mut o, x.HasParen)
+        for let mut i = 0; i < len(x.Bindings); i = i + 1 {
+            append(mut o, " ")
+            binding(mut o, x.Bindings[i])
+        }
+        append(mut o, ")")
+    } else if e is EGo(g) {
+        append(mut o, "(go ")
+        pos(mut o, g.Pos)
+        append(mut o, " ")
+        call(mut o, g.Call)
+        append(mut o, ")")
+    }
+}
+
+func block(o mut string, b Block) {
+    append(mut o, "(block ")
+    pos(mut o, b.Pos)
+    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+        append(mut o, " ")
+        b.Stmts[i].dumpTo(mut o)
+    }
+    append(mut o, ")")
+}
+
+func letStmt(o mut string, s LetStmt) {
+    append(mut o, "(let ")
+    pos(mut o, s.Pos)
+    append(mut o, " ")
+    boolText(mut o, s.Mut)
+    for let mut i = 0; i < len(s.Names); i = i + 1 {
+        append(mut o, " ")
+        binding(mut o, s.Names[i])
+    }
+    append(mut o, " ")
+    s.Type.dumpTo(mut o)
+    append(mut o, " ")
+    s.Value.dumpTo(mut o)
+    append(mut o, ")")
+}
+
+func (s Stmt) dumpTo(o mut string) {
+    if s is SNone {
+        append(mut o, "_")
+    } else if s is SBlock(b) {
+        block(mut o, b)
+    } else if s is SLet(l) {
+        letStmt(mut o, l)
+    } else if s is SAssign(a) {
+        append(mut o, "(assign ")
+        pos(mut o, a.Pos)
+        append(mut o, " ")
+        a.Target.dumpTo(mut o)
+        append(mut o, " ")
+        a.Value.dumpTo(mut o)
+        append(mut o, ")")
+    } else if s is SIf(x) {
+        append(mut o, "(if ")
+        pos(mut o, x.Pos)
+        append(mut o, " ")
+        x.Cond.dumpTo(mut o)
+        append(mut o, " ")
+        block(mut o, x.Then)
+        append(mut o, " ")
+        x.Else.dumpTo(mut o)
+        append(mut o, ")")
+    } else if s is SFor(f) {
+        append(mut o, "(for ")
+        pos(mut o, f.Pos)
+        append(mut o, " ")
+        if f.HasInit {
+            letStmt(mut o, f.Init)
+        } else {
+            append(mut o, "_")
+        }
+        append(mut o, " ")
+        f.Cond.dumpTo(mut o)
+        append(mut o, " ")
+        f.Post.dumpTo(mut o)
+        append(mut o, " ")
+        block(mut o, f.Body)
+        append(mut o, ")")
+    } else if s is SBreak(b) {
+        append(mut o, "(break ")
+        pos(mut o, b.Pos)
+        append(mut o, ")")
+    } else if s is SContinue(c) {
+        append(mut o, "(continue ")
+        pos(mut o, c.Pos)
+        append(mut o, ")")
+    } else if s is SReturn(r) {
+        append(mut o, "(return ")
+        pos(mut o, r.Pos)
+        for let mut i = 0; i < len(r.Values); i = i + 1 {
+            append(mut o, " ")
+            r.Values[i].dumpTo(mut o)
+        }
+        append(mut o, ")")
+    } else if s is SExpr(x) {
+        append(mut o, "(expr ")
+        pos(mut o, x.Pos)
+        append(mut o, " ")
+        x.X.dumpTo(mut o)
+        append(mut o, ")")
+    } else if s is SHandler(h) {
+        append(mut o, "(handler ")
+        pos(mut o, h.Pos)
+        append(mut o, " ")
+        q(mut o, h.Name)
+        append(mut o, " ")
+        block(mut o, h.Body)
+        append(mut o, ")")
+    } else if s is SSelect(x) {
+        append(mut o, "(select ")
+        pos(mut o, x.Pos)
+        for let mut i = 0; i < len(x.Arms); i = i + 1 {
+            append(mut o, " (arm ")
+            pos(mut o, x.Arms[i].Pos)
+            if x.Arms[i].IsRecv {
+                append(mut o, " recv ")
+                letStmt(mut o, x.Arms[i].Recv)
+            } else {
+                append(mut o, " send ")
+                call(mut o, x.Arms[i].Send)
+            }
+            append(mut o, " ")
+            block(mut o, x.Arms[i].Body)
+            append(mut o, ")")
+        }
+        append(mut o, " ")
+        if x.HasElse {
+            block(mut o, x.Else)
+        } else {
+            append(mut o, "_")
+        }
+        append(mut o, ")")
+    } else if s is SAsm(a) {
+        append(mut o, "(asm ")
+        pos(mut o, a.Pos)
+        for let mut i = 0; i < len(a.Operands); i = i + 1 {
+            append(mut o, " (op ")
+            pos(mut o, a.Operands[i].Pos)
+            append(mut o, " ")
+            q(mut o, a.Operands[i].Kind)
+            append(mut o, " ")
+            if a.Operands[i].HasVar {
+                ident(mut o, a.Operands[i].Var)
+            } else {
+                append(mut o, "_")
+            }
+            append(mut o, " ")
+            q(mut o, a.Operands[i].Reg)
+            append(mut o, ")")
+        }
+        append(mut o, " ")
+        q(mut o, a.Text)
+        append(mut o, ")")
+    }
+}

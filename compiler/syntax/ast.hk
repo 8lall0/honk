@@ -1,0 +1,448 @@
+// The syntax tree (the port of ast.go). Every node has an Id, unique in
+// the program, that keys what the checkers record about it. A missing
+// optional node is the enum's first variant (TNone, SNone, ENone).
+module syntax
+
+// parameter modes
+let ModeRead = 0
+let ModeMut = 1
+let ModeOwn = 2
+
+func ModeName(m int) string {
+    if m == ModeMut {
+        return "mut"
+    }
+    if m == ModeOwn {
+        return "own"
+    }
+    return "read"
+}
+
+// ---------- types ----------
+
+enum TypeExpr {
+    TNone
+    TNamed(NamedType)
+    TPtr(PtrType)
+    TSlice(SliceType)
+    TMap(MapType)
+    TChan(ChanType)
+    TFunc(FuncType)
+}
+
+struct NamedType {
+    Id   int
+    Pos  Pos
+    Mod  string // import name for mod.Type, else ""
+    Name string
+}
+
+struct PtrType {
+    Id   int
+    Pos  Pos
+    Elem *TypeExpr
+}
+
+struct SliceType {
+    Id   int
+    Pos  Pos
+    Elem *TypeExpr
+}
+
+struct MapType {
+    Id  int
+    Pos Pos
+    Key *TypeExpr
+    Val *TypeExpr
+}
+
+struct ChanType {
+    Id   int
+    Pos  Pos
+    Elem *TypeExpr
+}
+
+struct FuncType {
+    Id      int
+    Pos     Pos
+    Params  []ParamType
+    Results []TypeExpr
+}
+
+// ParamType is a parameter mode plus type, as in func(mut []int, own string).
+struct ParamType {
+    Mode     int
+    Type     TypeExpr
+    Variadic bool
+}
+
+// ---------- declarations ----------
+
+struct ImportDecl {
+    Id    int
+    Pos   Pos
+    Alias string // "" means the last path segment
+    Path  string
+}
+
+struct Param {
+    Id       int
+    Pos      Pos
+    Name     string
+    Mode     int
+    Type     TypeExpr // the element type when Variadic
+    Variadic bool
+}
+
+struct FuncDecl {
+    Id      int
+    Pos     Pos
+    HasRecv bool
+    Recv    Param
+    Name    string
+    Params  []Param
+    Results []TypeExpr
+    HasBody bool // false: a native function
+    Body    Block
+}
+
+struct Field {
+    Id   int
+    Pos  Pos
+    Name string
+    Type TypeExpr
+}
+
+struct StructDecl {
+    Id     int
+    Pos    Pos
+    Name   string
+    Fields []Field
+}
+
+struct Variant {
+    Id     int
+    Pos    Pos
+    Name   string
+    Fields []TypeExpr
+}
+
+struct EnumDecl {
+    Id       int
+    Pos      Pos
+    Name     string
+    Variants []Variant
+}
+
+struct InterfaceDecl {
+    Id      int
+    Pos     Pos
+    Name    string
+    Methods []IfaceMethod
+    Embeds  []NamedType
+}
+
+struct IfaceMethod {
+    Id      int
+    Pos     Pos
+    Name    string
+    Recv    int // the receiver mode
+    Params  []Param
+    Results []TypeExpr
+}
+
+struct ConstDecl {
+    Id    int
+    Pos   Pos
+    Name  string
+    Type  TypeExpr
+    Value Expr
+}
+
+struct File {
+    Path       string
+    Module     string
+    ModulePos  Pos
+    Imports    []ImportDecl
+    Funcs      []FuncDecl
+    Structs    []StructDecl
+    Enums      []EnumDecl
+    Interfaces []InterfaceDecl
+    Consts     []ConstDecl
+}
+
+// ---------- statements ----------
+
+enum Stmt {
+    SNone
+    SBlock(Block)
+    SLet(LetStmt)
+    SAssign(AssignStmt)
+    SIf(IfStmt)
+    SFor(ForStmt)
+    SBreak(BranchStmt)
+    SContinue(BranchStmt)
+    SReturn(ReturnStmt)
+    SExpr(ExprStmt)
+    SHandler(HandlerStmt)
+    SSelect(SelectStmt)
+    SAsm(AsmStmt)
+}
+
+struct Block {
+    Id    int
+    Pos   Pos
+    Stmts []Stmt
+}
+
+// Binding is one name on the left of a let: x, _, or ?err.
+struct Binding {
+    Id    int
+    Pos   Pos
+    Name  string
+    Check bool
+}
+
+struct LetStmt {
+    Id    int
+    Pos   Pos
+    Mut   bool
+    Names []Binding
+    Type  TypeExpr // optional
+    Value Expr     // optional: the zero value
+}
+
+struct AssignStmt {
+    Id     int
+    Pos    Pos
+    Target Expr
+    Value  Expr
+}
+
+struct IfStmt {
+    Id   int
+    Pos  Pos
+    Cond Expr
+    Then Block
+    Else *Stmt // SIf, SBlock or SNone
+}
+
+struct ForStmt {
+    Id      int
+    Pos     Pos
+    HasInit bool
+    Init    LetStmt
+    Cond    Expr  // optional
+    Post    *Stmt // optional SAssign
+    Body    Block
+}
+
+struct BranchStmt {
+    Id  int
+    Pos Pos
+}
+
+struct ReturnStmt {
+    Id     int
+    Pos    Pos
+    Values []Expr
+}
+
+struct ExprStmt {
+    Id  int
+    Pos Pos
+    X   Expr
+}
+
+// HandlerStmt is ?err { ... }.
+struct HandlerStmt {
+    Id   int
+    Pos  Pos
+    Name string
+    Body Block
+}
+
+// SelectArm is a receive (let v, ok = recv(ch)) or a send (send(ch, own v)).
+struct SelectArm {
+    Id     int
+    Pos    Pos
+    IsRecv bool
+    Recv   LetStmt
+    Send   CallExpr
+    Body   Block
+}
+
+struct SelectStmt {
+    Id      int
+    Pos     Pos
+    Arms    []SelectArm
+    HasElse bool
+    Else    Block
+}
+
+// AsmStmt is asm(operands) { text }.
+struct AsmStmt {
+    Id       int
+    Pos      Pos
+    Operands []AsmOperand
+    Text     string
+}
+
+// AsmOperand is in x: "reg", out x: "reg" or clobber "reg" (no Var).
+struct AsmOperand {
+    Id     int
+    Pos    Pos
+    Kind   string
+    HasVar bool
+    Var    Ident
+    Reg    string
+}
+
+// ---------- expressions ----------
+
+enum Expr {
+    ENone
+    EIdent(Ident)
+    EInt(BasicLit)
+    EFloat(BasicLit)
+    EString(StringLit)
+    ERune(RuneLit)
+    EBool(BoolLit)
+    ENil(NilLit)
+    EBinary(BinaryExpr)
+    EUnary(UnaryExpr)
+    ECall(CallExpr)
+    ESelector(SelectorExpr)
+    EIndex(IndexExpr)
+    EStructLit(StructLit)
+    EArrayLit(ArrayLit)
+    ETypeArg(TypeArg)
+    EIs(IsExpr)
+    EGo(GoExpr)
+}
+
+struct Ident {
+    Id   int
+    Pos  Pos
+    Name string
+}
+
+// BasicLit is an integer or float literal, as written.
+struct BasicLit {
+    Id   int
+    Pos  Pos
+    Text string
+}
+
+struct StringLit {
+    Id  int
+    Pos Pos
+    Val string
+}
+
+struct RuneLit {
+    Id  int
+    Pos Pos
+    Val rune
+}
+
+struct BoolLit {
+    Id  int
+    Pos Pos
+    Val bool
+}
+
+struct NilLit {
+    Id  int
+    Pos Pos
+}
+
+struct BinaryExpr {
+    Id  int
+    Pos Pos
+    Op  string
+    L   *Expr
+    R   *Expr
+}
+
+struct UnaryExpr {
+    Id  int
+    Pos Pos
+    Op  string
+    X   *Expr
+}
+
+// Arg is a call argument with its call-site mode marker.
+struct Arg {
+    Mode   int
+    X      Expr
+    Spread bool // xs...: a slice passed as the variadic arguments
+}
+
+struct CallExpr {
+    Id   int
+    Pos  Pos
+    Fun  *Expr
+    Args []Arg
+}
+
+struct SelectorExpr {
+    Id   int
+    Pos  Pos
+    X    *Expr
+    Name string
+}
+
+struct IndexExpr {
+    Id    int
+    Pos   Pos
+    X     *Expr
+    Index *Expr
+}
+
+struct FieldInit {
+    Id    int
+    Pos   Pos
+    Name  string
+    Value Expr
+}
+
+struct StructLit {
+    Id     int
+    Pos    Pos
+    Mod    string // import name for mod.Type{...}
+    Type   string
+    Fields []FieldInit
+}
+
+struct ArrayLit {
+    Id    int
+    Pos   Pos
+    Elem  *TypeExpr
+    Elems []Expr
+}
+
+// TypeArg is a type used as a call argument, as in make([]int, 3).
+struct TypeArg {
+    Id   int
+    Pos  Pos
+    Type TypeExpr
+}
+
+// IsExpr is v is Variant(a, b), or v is mod.Variant(a, b).
+struct IsExpr {
+    Id       int
+    Pos      Pos
+    X        *Expr
+    Mod      string
+    Variant  string
+    Bindings []Binding // "_" ignores a field
+    HasParen bool
+}
+
+// GoExpr is go f(args): a statement, or an expression of type chan error.
+struct GoExpr {
+    Id   int
+    Pos  Pos
+    Call CallExpr
+}

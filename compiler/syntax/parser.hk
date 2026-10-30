@@ -1,0 +1,1124 @@
+// The parser (the port of parser.go): recursive descent over the tokens.
+// The first error ends parsing: it is recorded, the current token reads as
+// end of file from then on, and every loop also stops once failed is set,
+// so the parse unwinds without cascading errors.
+module syntax
+
+struct parser {
+    toks   []Token
+    p      int
+    noLit  int // >0 while parsing an if/for header: Ident{ is not a struct literal
+    nextId int
+    failed bool
+    diag   Diag
+    eof    Token
+}
+
+// Parse parses a whole .hk file. Node ids start at firstId; the next free
+// id is returned with the file.
+func Parse(file int, path string, src string, firstId int) (File, int, Diag, bool) {
+    let toks, ldiag, ok = Lex(file, src)
+    if !ok {
+        return File{}, firstId, ldiag, false
+    }
+    let mut ps = parser{ toks: toks, nextId: firstId }
+    let mut f = ps.file()
+    if ps.failed {
+        return File{}, ps.nextId, clone(ps.diag), false
+    }
+    f.Path = clone(path)
+    return f, ps.nextId, Diag{}, true
+}
+
+// ---------- token helpers ----------
+
+func (ps mut parser) id() int {
+    let i = ps.nextId
+    ps.nextId = ps.nextId + 1
+    return i
+}
+
+// cur is the index of the current token; after an error, the last one
+// (always end of file).
+func (ps parser) cur() int {
+    if ps.failed {
+        return len(ps.toks) - 1
+    }
+    return ps.p
+}
+
+func (ps parser) kind() int {
+    return ps.toks[ps.cur()].Kind
+}
+
+func (ps parser) text() string {
+    return clone(ps.toks[ps.cur()].Text)
+}
+
+func (ps parser) pos() Pos {
+    return ps.toks[ps.cur()].Pos
+}
+
+func (ps parser) describe() string {
+    return ps.toks[ps.cur()].Describe()
+}
+
+func (ps parser) kindAt(k int) int {
+    let mut i = ps.cur() + k
+    if i > len(ps.toks) - 1 {
+        i = len(ps.toks) - 1
+    }
+    return ps.toks[i].Kind
+}
+
+func (ps parser) isOpAt(k int, text string) bool {
+    let mut i = ps.cur() + k
+    if i > len(ps.toks) - 1 {
+        i = len(ps.toks) - 1
+    }
+    return ps.toks[i].Kind == TokOp && ps.toks[i].Text == text
+}
+
+func (ps mut parser) advance() {
+    if !ps.failed && ps.p < len(ps.toks) - 1 {
+        ps.p = ps.p + 1
+    }
+}
+
+func (ps mut parser) fail(pos Pos, msg own string) {
+    if !ps.failed {
+        ps.failed = true
+        ps.diag = Diag{ Pos: pos, Msg: msg }
+    }
+}
+
+func (ps parser) isOp(text string) bool {
+    return ps.isOpAt(0, text)
+}
+
+func (ps parser) isKw(text string) bool {
+    let i = ps.cur()
+    return ps.toks[i].Kind == TokKeyword && ps.toks[i].Text == text
+}
+
+func (ps parser) isSemi() bool {
+    return ps.kind() == TokSemi
+}
+
+// until reports whether a list goes on: no error and not at the closing op.
+func (ps parser) until(close string) bool {
+    return !ps.failed && !ps.isOp(close)
+}
+
+func (ps mut parser) expectOp(text string) Pos {
+    let p = ps.pos()
+    if !ps.isOp(text) {
+        ps.fail(p, format("expected '{}', found {}", text, ps.describe()))
+    }
+    ps.advance()
+    return p
+}
+
+func (ps mut parser) expectKw(text string) Pos {
+    let p = ps.pos()
+    if !ps.isKw(text) {
+        ps.fail(p, format("expected '{}', found {}", text, ps.describe()))
+    }
+    ps.advance()
+    return p
+}
+
+// expectIdent returns the name and its position.
+func (ps mut parser) expectIdent() (string, Pos) {
+    let p = ps.pos()
+    if ps.kind() != TokIdent {
+        ps.fail(p, concat("expected a name, found ", ps.describe()))
+        return "", p
+    }
+    let name = ps.text()
+    ps.advance()
+    return name, p
+}
+
+func (ps mut parser) skipSemis() {
+    for !ps.failed && ps.isSemi() {
+        ps.advance()
+    }
+}
+
+// endStmt requires a statement terminator (newline or ';') or a closing '}'.
+func (ps mut parser) endStmt() {
+    if ps.isSemi() {
+        ps.advance()
+        return
+    }
+    if ps.isOp("}") || ps.kind() == TokEOF {
+        return
+    }
+    ps.fail(ps.pos(), concat("expected end of statement, found ", ps.describe()))
+}
+
+// ---------- file and declarations ----------
+
+func (ps mut parser) file() File {
+    let mut f = File{}
+    ps.skipSemis()
+    if !ps.isKw("module") {
+        ps.fail(ps.pos(), "a .hk file must start with 'module <name>'")
+        return f
+    }
+    ps.advance()
+    let name, p = ps.expectIdent()
+    f.Module = name
+    f.ModulePos = p
+    ps.endStmt()
+    ps.skipSemis()
+    for !ps.failed && ps.isKw("import") {
+        let imp = ps.importDecl()
+        append(mut f.Imports, own imp)
+        ps.endStmt()
+        ps.skipSemis()
+    }
+    for !ps.failed && ps.kind() != TokEOF {
+        if ps.isKw("func") {
+            let fd = ps.funcDecl()
+            append(mut f.Funcs, own fd)
+        } else if ps.isKw("struct") {
+            let sd = ps.structDecl()
+            append(mut f.Structs, own sd)
+        } else if ps.isKw("enum") {
+            let ed = ps.enumDecl()
+            append(mut f.Enums, own ed)
+        } else if ps.isKw("interface") {
+            let id = ps.interfaceDecl()
+            append(mut f.Interfaces, own id)
+        } else if ps.isKw("let") {
+            let cd = ps.constDecl()
+            append(mut f.Consts, own cd)
+        } else if ps.isKw("import") {
+            ps.fail(ps.pos(), "imports must come right after the module line")
+        } else {
+            ps.fail(ps.pos(), concat("expected func, struct, enum, interface or let at top level, found ", ps.describe()))
+        }
+        ps.endStmt()
+        ps.skipSemis()
+    }
+    return f
+}
+
+func (ps mut parser) importDecl() ImportDecl {
+    let p = ps.pos()
+    ps.advance()
+    let mut imp = ImportDecl{ Id: ps.id(), Pos: p }
+    if ps.kind() == TokIdent {
+        imp.Alias = ps.text()
+        ps.advance()
+    }
+    if ps.kind() != TokString {
+        ps.fail(ps.pos(), concat("expected an import path string, found ", ps.describe()))
+        return imp
+    }
+    imp.Path = clone(ps.toks[ps.cur()].Str)
+    ps.advance()
+    return imp
+}
+
+func (ps mut parser) mode() int {
+    if ps.isKw("mut") {
+        ps.advance()
+        return ModeMut
+    }
+    if ps.isKw("own") {
+        ps.advance()
+        return ModeOwn
+    }
+    return ModeRead
+}
+
+func (ps mut parser) param() Param {
+    let name, p = ps.expectIdent()
+    let m = ps.mode()
+    let mut variadic = false
+    if ps.isOp("...") {
+        ps.advance()
+        variadic = true
+    }
+    let t = ps.typeExpr()
+    return Param{ Id: ps.id(), Pos: p, Name: name, Mode: m, Type: t, Variadic: variadic }
+}
+
+func (ps mut parser) params() []Param {
+    let mut list []Param
+    ps.expectOp("(")
+    for ps.until(")") {
+        let pm = ps.param()
+        append(mut list, own pm)
+        if !ps.isOp(")") {
+            ps.expectOp(",")
+        }
+    }
+    ps.advance()
+    return list
+}
+
+func (ps mut parser) funcDecl() FuncDecl {
+    let p = ps.expectKw("func")
+    let mut fd = FuncDecl{ Id: ps.id(), Pos: p }
+    if ps.isOp("(") {
+        ps.advance()
+        fd.HasRecv = true
+        fd.Recv = ps.param()
+        ps.expectOp(")")
+    }
+    let name, _ = ps.expectIdent()
+    fd.Name = name
+    fd.Params = ps.params()
+    fd.Results = ps.results()
+    if ps.isOp("{") {
+        fd.HasBody = true
+        fd.Body = ps.block()
+    } // else a native function (trusted modules only; checked later)
+    return fd
+}
+
+// results parses an optional result list: T, or (T, U). Stops at '{', ';', ')' or ','.
+func (ps mut parser) results() []TypeExpr {
+    let mut rs []TypeExpr
+    if ps.isOp("{") || ps.isSemi() || ps.isOp(")") || ps.isOp(",") || ps.isOp("}") || ps.isOp("]") {
+        return rs
+    }
+    if ps.isOp("(") {
+        ps.advance()
+        for ps.until(")") {
+            let t = ps.typeExpr()
+            append(mut rs, own t)
+            if !ps.isOp(")") {
+                ps.expectOp(",")
+            }
+        }
+        ps.advance()
+        return rs
+    }
+    let t = ps.typeExpr()
+    append(mut rs, own t)
+    return rs
+}
+
+func (ps mut parser) structDecl() StructDecl {
+    let p = ps.expectKw("struct")
+    let name, _ = ps.expectIdent()
+    let mut sd = StructDecl{ Id: ps.id(), Pos: p, Name: name }
+    ps.expectOp("{")
+    ps.skipSemis()
+    for ps.until("}") {
+        let fname, fp = ps.expectIdent()
+        let t = ps.typeExpr()
+        append(mut sd.Fields, Field{ Id: ps.id(), Pos: fp, Name: fname, Type: t })
+        if ps.isOp(",") {
+            ps.advance()
+        }
+        ps.skipSemis()
+    }
+    ps.advance()
+    return sd
+}
+
+func (ps mut parser) enumDecl() EnumDecl {
+    let p = ps.expectKw("enum")
+    let name, _ = ps.expectIdent()
+    let mut ed = EnumDecl{ Id: ps.id(), Pos: p, Name: name }
+    ps.expectOp("{")
+    ps.skipSemis()
+    for ps.until("}") {
+        let vname, vp = ps.expectIdent()
+        let mut v = Variant{ Id: ps.id(), Pos: vp, Name: vname }
+        if ps.isOp("(") {
+            ps.advance()
+            for ps.until(")") {
+                let t = ps.typeExpr()
+                append(mut v.Fields, own t)
+                if !ps.isOp(")") {
+                    ps.expectOp(",")
+                }
+            }
+            ps.advance()
+        }
+        append(mut ed.Variants, own v)
+        if ps.isOp(",") {
+            ps.advance()
+        }
+        ps.skipSemis()
+    }
+    ps.advance()
+    if len(ed.Variants) == 0 {
+        ps.fail(ed.Pos, format("enum {} needs at least one variant", ed.Name))
+    }
+    return ed
+}
+
+// interfaceDecl parses interface Name { [mut|own] M(params) results  or  Embedded }.
+func (ps mut parser) interfaceDecl() InterfaceDecl {
+    let kw = ps.expectKw("interface")
+    let name, _ = ps.expectIdent()
+    let mut id = InterfaceDecl{ Id: ps.id(), Pos: kw, Name: name }
+    ps.expectOp("{")
+    ps.skipSemis()
+    for ps.until("}") {
+        if ps.kind() == TokEOF {
+            ps.fail(kw, format("unclosed interface {}", id.Name))
+            break
+        }
+        let p = ps.pos()
+        let mode = ps.mode()
+        let mname, np = ps.expectIdent()
+        if mode == ModeRead && !ps.isOp("(") {
+            // an embedded interface: Reader or io.Reader
+            let mut nt = NamedType{ Id: ps.id(), Pos: np, Name: clone(mname) }
+            if ps.isOp(".") {
+                ps.advance()
+                let sel, _ = ps.expectIdent()
+                nt.Mod = mname
+                nt.Name = sel
+            }
+            append(mut id.Embeds, own nt)
+        } else {
+            let mut m = IfaceMethod{ Id: ps.id(), Pos: p, Name: mname, Recv: mode }
+            m.Params = ps.params()
+            m.Results = ps.results()
+            append(mut id.Methods, own m)
+        }
+        ps.endStmt()
+        ps.skipSemis()
+    }
+    ps.advance()
+    return id
+}
+
+func (ps mut parser) constDecl() ConstDecl {
+    let p = ps.expectKw("let")
+    if ps.isKw("mut") {
+        ps.fail(ps.pos(), "no 'let mut' at module level: Honk has no global mutable state")
+    }
+    let name, _ = ps.expectIdent()
+    let mut cd = ConstDecl{ Id: ps.id(), Pos: p, Name: name }
+    if !ps.isOp("=") {
+        cd.Type = ps.typeExpr()
+    }
+    ps.expectOp("=")
+    cd.Value = ps.expr()
+    return cd
+}
+
+// ---------- types ----------
+
+func (ps mut parser) typeExpr() TypeExpr {
+    let p = ps.pos()
+    let k = ps.kind()
+    if ps.isOp("*") {
+        ps.advance()
+        let elem = ps.typeExpr()
+        return TPtr(PtrType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+    }
+    if ps.isOp("[") {
+        ps.advance()
+        ps.expectOp("]")
+        let elem = ps.typeExpr()
+        return TSlice(SliceType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+    }
+    if ps.isKw("func") {
+        ps.advance()
+        ps.expectOp("(")
+        let mut ft = FuncType{ Id: ps.id(), Pos: p }
+        for ps.until(")") {
+            let m = ps.mode()
+            let mut variadic = false
+            if ps.isOp("...") {
+                ps.advance()
+                variadic = true
+            }
+            let t = ps.typeExpr()
+            append(mut ft.Params, ParamType{ Mode: m, Type: t, Variadic: variadic })
+            if !ps.isOp(")") {
+                ps.expectOp(",")
+            }
+        }
+        ps.advance()
+        ft.Results = ps.results()
+        return TFunc(own ft)
+    }
+    if k == TokIdent {
+        let name = ps.text()
+        if name == "map" {
+            ps.advance()
+            ps.expectOp("[")
+            let key = ps.typeExpr()
+            ps.expectOp("]")
+            let val = ps.typeExpr()
+            return TMap(MapType{ Id: ps.id(), Pos: p, Key: new(own key), Val: new(own val) })
+        }
+        if name == "chan" {
+            ps.advance()
+            let elem = ps.typeExpr()
+            return TChan(ChanType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+        }
+        ps.advance()
+        if ps.isOp(".") {
+            ps.advance()
+            let sel, _ = ps.expectIdent()
+            return TNamed(NamedType{ Id: ps.id(), Pos: p, Mod: name, Name: sel })
+        }
+        return TNamed(NamedType{ Id: ps.id(), Pos: p, Name: name })
+    }
+    ps.fail(p, concat("expected a type, found ", ps.describe()))
+    return TNone
+}
+
+// ---------- statements ----------
+
+func (ps mut parser) block() Block {
+    let open = ps.expectOp("{")
+    let mut b = Block{ Id: ps.id(), Pos: open }
+    ps.skipSemis()
+    for ps.until("}") {
+        if ps.kind() == TokEOF {
+            ps.fail(open, "unclosed '{'")
+            break
+        }
+        let s = ps.stmt()
+        append(mut b.Stmts, own s)
+        ps.endStmt()
+        ps.skipSemis()
+    }
+    ps.advance()
+    return b
+}
+
+func (ps mut parser) stmt() Stmt {
+    let p = ps.pos()
+    if ps.kind() == TokKeyword {
+        let kw = ps.text()
+        if kw == "let" {
+            return SLet(ps.letStmt())
+        } else if kw == "if" {
+            return SIf(ps.ifStmt())
+        } else if kw == "for" {
+            return SFor(ps.forStmt())
+        } else if kw == "break" {
+            ps.advance()
+            return SBreak(BranchStmt{ Id: ps.id(), Pos: p })
+        } else if kw == "continue" {
+            ps.advance()
+            return SContinue(BranchStmt{ Id: ps.id(), Pos: p })
+        } else if kw == "return" {
+            ps.advance()
+            let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }
+            if !ps.isSemi() && !ps.isOp("}") {
+                let v = ps.expr()
+                append(mut rs.Values, own v)
+                for !ps.failed && ps.isOp(",") {
+                    ps.advance()
+                    let w = ps.expr()
+                    append(mut rs.Values, own w)
+                }
+            }
+            return SReturn(own rs)
+        } else if kw == "select" {
+            return SSelect(ps.selectStmt())
+        } else if kw == "asm" {
+            return SAsm(ps.asmStmt())
+        }
+    }
+    if ps.isOp("?") {
+        ps.advance()
+        let name, _ = ps.expectIdent()
+        let id = ps.id()
+        let body = ps.block()
+        return SHandler(HandlerStmt{ Id: id, Pos: p, Name: name, Body: body })
+    }
+    if ps.isOp("{") {
+        return SBlock(ps.block())
+    }
+    return ps.simpleStmt()
+}
+
+// asmStmt parses asm(in x: "reg", out y: "reg", clobber "reg") { text }.
+func (ps mut parser) asmStmt() AsmStmt {
+    let kw = ps.expectKw("asm")
+    let mut as = AsmStmt{ Id: ps.id(), Pos: kw }
+    ps.expectOp("(")
+    for ps.until(")") {
+        let p = ps.pos()
+        let t = ps.text()
+        if ps.kind() != TokIdent || (t != "in" && t != "out" && t != "clobber") {
+            ps.fail(p, concat("expected an asm operand (in x: \"reg\", out x: \"reg\" or clobber \"reg\"), found ", ps.describe()))
+            break
+        }
+        ps.advance()
+        let mut op = AsmOperand{ Id: ps.id(), Pos: p, Kind: clone(t) }
+        if t != "clobber" {
+            let name, np = ps.expectIdent()
+            op.HasVar = true
+            op.Var = Ident{ Id: ps.id(), Pos: np, Name: name }
+            ps.expectOp(":")
+        }
+        if ps.kind() != TokString {
+            ps.fail(ps.pos(), concat("expected a register name string, found ", ps.describe()))
+            break
+        }
+        op.Reg = clone(ps.toks[ps.cur()].Str)
+        ps.advance()
+        append(mut as.Operands, own op)
+        if !ps.isOp(")") {
+            ps.expectOp(",")
+        }
+    }
+    ps.advance()
+    ps.expectOp("{")
+    if ps.kind() != TokAsm {
+        ps.fail(ps.pos(), "expected asm text after '{'")
+        return as
+    }
+    as.Text = clone(ps.toks[ps.cur()].Str)
+    ps.advance()
+    ps.expectOp("}")
+    return as
+}
+
+func (ps mut parser) simpleStmt() Stmt {
+    let p = ps.pos()
+    let x = ps.expr()
+    if ps.isOp("=") {
+        ps.advance()
+        let v = ps.expr()
+        return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: v })
+    }
+    return SExpr(ExprStmt{ Id: ps.id(), Pos: p, X: x })
+}
+
+func (ps mut parser) letStmt() LetStmt {
+    let kw = ps.expectKw("let")
+    let mut ls = LetStmt{ Id: ps.id(), Pos: kw }
+    if ps.isKw("mut") {
+        ps.advance()
+        ls.Mut = true
+    }
+    for !ps.failed {
+        let mut b = Binding{ Pos: ps.pos() }
+        if ps.isOp("?") {
+            ps.advance()
+            b.Check = true
+        }
+        let name, _ = ps.expectIdent()
+        b.Name = name
+        b.Id = ps.id()
+        append(mut ls.Names, own b)
+        if !ps.isOp(",") {
+            break
+        }
+        ps.advance()
+    }
+    if !ps.isOp("=") && !ps.isSemi() && !ps.isOp("}") {
+        ls.Type = ps.typeExpr()
+    }
+    if ps.isOp("=") {
+        ps.advance()
+        ls.Value = ps.expr()
+    }
+    return ls
+}
+
+func (ps mut parser) ifStmt() IfStmt {
+    let kw = ps.expectKw("if")
+    ps.noLit = ps.noLit + 1
+    let cond = ps.expr()
+    ps.noLit = ps.noLit - 1
+    let id = ps.id()
+    let then = ps.block()
+    let mut st = IfStmt{ Id: id, Pos: kw, Cond: cond, Then: then, Else: new(SNone) }
+    if ps.isKw("else") {
+        ps.advance()
+        if ps.isKw("if") {
+            st.Else = new(SIf(ps.ifStmt()))
+        } else {
+            st.Else = new(SBlock(ps.block()))
+        }
+    }
+    return st
+}
+
+func (ps mut parser) forStmt() ForStmt {
+    let kw = ps.expectKw("for")
+    let mut fs = ForStmt{ Id: ps.id(), Pos: kw, Post: new(SNone) }
+    if ps.isOp("{") {
+        fs.Body = ps.block()
+        return fs
+    }
+    ps.noLit = ps.noLit + 1
+    if ps.isKw("let") {
+        fs.HasInit = true
+        fs.Init = ps.letStmt()
+        ps.expectSemiInHeader()
+        fs.Cond = ps.expr()
+        ps.expectSemiInHeader()
+        if !ps.failed && !ps.isOp("{") {
+            let post = ps.simpleStmt()
+            if !isAssign(post) {
+                ps.fail(kw, "the third clause of a for header must be an assignment")
+            }
+            fs.Post = new(own post)
+        }
+    } else {
+        fs.Cond = ps.expr()
+    }
+    ps.noLit = ps.noLit - 1
+    fs.Body = ps.block()
+    return fs
+}
+
+func isAssign(s Stmt) bool {
+    if s is SAssign(a) {
+        return true
+    } else {
+        return false
+    }
+}
+
+func (ps mut parser) expectSemiInHeader() {
+    let i = ps.cur()
+    if ps.toks[i].Kind == TokSemi && ps.toks[i].Text == ";" {
+        ps.advance()
+        return
+    }
+    ps.fail(ps.pos(), concat("expected ';' in for header, found ", ps.describe()))
+}
+
+// ---------- expressions ----------
+
+func (ps mut parser) expr() Expr {
+    return ps.orExpr()
+}
+
+func (ps mut parser) binary(p Pos, op own string, l own Expr, r own Expr) Expr {
+    return EBinary(BinaryExpr{ Id: ps.id(), Pos: p, Op: op, L: new(own l), R: new(own r) })
+}
+
+func (ps mut parser) orExpr() Expr {
+    let mut x = ps.andExpr()
+    for !ps.failed && ps.isOp("||") {
+        let p = ps.pos()
+        ps.advance()
+        let r = ps.andExpr()
+        x = ps.binary(p, "||", own x, own r)
+    }
+    return x
+}
+
+func (ps mut parser) andExpr() Expr {
+    let mut x = ps.cmpExpr()
+    for !ps.failed && ps.isOp("&&") {
+        let p = ps.pos()
+        ps.advance()
+        let r = ps.cmpExpr()
+        x = ps.binary(p, "&&", own x, own r)
+    }
+    return x
+}
+
+func isCmpOp(t string) bool {
+    return t == "==" || t == "!=" || t == "<" || t == "<=" || t == ">" || t == ">="
+}
+
+func (ps mut parser) cmpExpr() Expr {
+    let x = ps.sumExpr()
+    if ps.isKw("is") {
+        let kw = ps.pos()
+        ps.advance()
+        let name, _ = ps.expectIdent()
+        let mut ie = IsExpr{ Id: ps.id(), Pos: kw, Variant: name }
+        if ps.isOp(".") {
+            ps.advance()
+            let sel, _ = ps.expectIdent()
+            ie.Mod = take(mut ie.Variant)
+            ie.Variant = sel
+        }
+        if ps.isOp("(") {
+            ps.advance()
+            ie.HasParen = true
+            for ps.until(")") {
+                let bname, bp = ps.expectIdent()
+                append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname })
+                if !ps.isOp(")") {
+                    ps.expectOp(",")
+                }
+            }
+            ps.advance()
+        }
+        ie.X = new(own x)
+        return EIs(own ie)
+    }
+    if ps.kind() == TokOp && isCmpOp(ps.toks[ps.cur()].Text) {
+        let p = ps.pos()
+        let op = ps.text()
+        ps.advance()
+        let y = ps.sumExpr()
+        if ps.kind() == TokOp && isCmpOp(ps.toks[ps.cur()].Text) {
+            ps.fail(ps.pos(), "comparisons cannot be chained; use &&")
+        }
+        return ps.binary(p, own op, own x, own y)
+    }
+    return x
+}
+
+func isSumOp(t string) bool {
+    return t == "+" || t == "-" || t == "|" || t == "^"
+}
+
+func (ps mut parser) sumExpr() Expr {
+    let mut x = ps.termExpr()
+    for !ps.failed && ps.kind() == TokOp && isSumOp(ps.toks[ps.cur()].Text) {
+        let p = ps.pos()
+        let op = ps.text()
+        ps.advance()
+        let r = ps.termExpr()
+        x = ps.binary(p, own op, own x, own r)
+    }
+    return x
+}
+
+func isTermOp(t string) bool {
+    return t == "*" || t == "/" || t == "%" || t == "<<" || t == ">>" || t == "&"
+}
+
+func (ps mut parser) termExpr() Expr {
+    let mut x = ps.unaryExpr()
+    for !ps.failed && ps.kind() == TokOp && isTermOp(ps.toks[ps.cur()].Text) {
+        let p = ps.pos()
+        let op = ps.text()
+        ps.advance()
+        let r = ps.unaryExpr()
+        x = ps.binary(p, own op, own x, own r)
+    }
+    return x
+}
+
+func (ps mut parser) unaryExpr() Expr {
+    if ps.isOp("!") || ps.isOp("-") || ps.isOp("^") {
+        let p = ps.pos()
+        let op = ps.text()
+        ps.advance()
+        let x = ps.unaryExpr()
+        return EUnary(UnaryExpr{ Id: ps.id(), Pos: p, Op: op, X: new(own x) })
+    }
+    return ps.postfixExpr()
+}
+
+func (ps mut parser) postfixExpr() Expr {
+    let mut x = ps.primaryExpr()
+    for !ps.failed {
+        let p = ps.pos()
+        if ps.isOp(".") {
+            ps.advance()
+            let name, np = ps.expectIdent()
+            x = ESelector(SelectorExpr{ Id: ps.id(), Pos: np, X: new(own x), Name: name })
+        } else if ps.isOp("[") {
+            ps.advance()
+            let saved = ps.noLit
+            ps.noLit = 0
+            let idx = ps.expr()
+            ps.noLit = saved
+            ps.expectOp("]")
+            x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx) })
+        } else if ps.isOp("(") {
+            let args = ps.args()
+            x = ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(own x), Args: args })
+        } else if ps.isOp("{") && ps.noLit > 0 && ps.looksLikeStructLit(x) {
+            ps.fail(p, format("a struct literal in an if, for or select header must be in parentheses: ({}{{...}})", litName(x)))
+        } else if ps.isOp("{") && ps.noLit == 0 {
+            let ok, lp, mod, name = litTarget(x)
+            if !ok {
+                return x
+            }
+            x = ps.structLit(lp, own mod, own name)
+        } else {
+            return x
+        }
+    }
+    return x
+}
+
+// litTarget reports whether x can name a struct type (Ident or
+// mod.Ident), with its position, module and name.
+func litTarget(x Expr) (bool, Pos, string, string) {
+    if x is EIdent(v) {
+        return true, v.Pos, "", clone(v.Name)
+    } else if x is ESelector(v) {
+        if v.X is EIdent(m) {
+            return true, m.Pos, clone(m.Name), clone(v.Name)
+        } else {
+            return false, Pos{}, "", ""
+        }
+    } else {
+        return false, Pos{}, "", ""
+    }
+}
+
+// litName is how the parser writes Ident or mod.Ident in a message.
+func litName(x Expr) string {
+    let _, _, mod, name = litTarget(x)
+    if mod == "" {
+        return name
+    }
+    return format("{}.{}", mod, name)
+}
+
+// looksLikeStructLit reports whether x followed by the current '{' reads as
+// a struct literal rather than a block: T{ name: ...  or  T{} {.
+func (ps parser) looksLikeStructLit(x Expr) bool {
+    if x is EIdent(v) {
+    } else if x is ESelector(v) {
+        if v.X is EIdent(m) {
+        } else {
+            return false
+        }
+    } else {
+        return false
+    }
+    if ps.kindAt(1) == TokIdent && ps.isOpAt(2, ":") {
+        return true
+    }
+    return ps.isOpAt(1, "}") && ps.isOpAt(2, "{")
+}
+
+func (ps mut parser) args() []Arg {
+    ps.expectOp("(")
+    let saved = ps.noLit
+    ps.noLit = 0
+    let mut args []Arg
+    ps.skipSemis()
+    for ps.until(")") {
+        let m = ps.mode()
+        let x = ps.argExpr()
+        let mut a = Arg{ Mode: m, X: x }
+        if ps.isOp("...") {
+            ps.advance()
+            a.Spread = true
+        }
+        append(mut args, own a)
+        ps.skipSemis()
+        if !ps.isOp(")") {
+            ps.expectOp(",")
+            ps.skipSemis()
+        }
+    }
+    ps.advance()
+    ps.noLit = saved
+    return args
+}
+
+// argExpr parses an argument, which may also be a bare type (make([]int, 3)).
+func (ps mut parser) argExpr() Expr {
+    let p = ps.pos()
+    if ps.isOp("[") && ps.isOpAt(1, "]") {
+        let typ = ps.typeExpr()
+        if ps.isOp("{") {
+            return ps.arrayLitBody(p, sliceElem(typ))
+        }
+        return ETypeArg(TypeArg{ Id: ps.id(), Pos: p, Type: typ })
+    }
+    if ps.kind() == TokIdent && (ps.toks[ps.cur()].Text == "map" || ps.toks[ps.cur()].Text == "chan") {
+        let typ = ps.typeExpr()
+        return ETypeArg(TypeArg{ Id: ps.id(), Pos: p, Type: typ })
+    }
+    return ps.expr()
+}
+
+// sliceElem returns the element type of a slice type (TNone otherwise).
+func sliceElem(t TypeExpr) *TypeExpr {
+    if t is TSlice(s) {
+        return clone(s.Elem)
+    } else {
+        return new(TNone)
+    }
+}
+
+func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
+    ps.expectOp("{")
+    let saved = ps.noLit
+    ps.noLit = 0
+    let mut sl = StructLit{ Id: ps.id(), Pos: pos, Mod: mod, Type: name }
+    ps.skipSemis()
+    for ps.until("}") {
+        let fname, fp = ps.expectIdent()
+        ps.expectOp(":")
+        let v = ps.expr()
+        append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: fp, Name: fname, Value: v })
+        ps.skipSemis()
+        if !ps.isOp("}") {
+            ps.expectOp(",")
+            ps.skipSemis()
+        }
+    }
+    ps.advance()
+    ps.noLit = saved
+    return EStructLit(own sl)
+}
+
+func (ps mut parser) arrayLitBody(pos Pos, elem own *TypeExpr) Expr {
+    ps.expectOp("{")
+    let saved = ps.noLit
+    ps.noLit = 0
+    let mut al = ArrayLit{ Id: ps.id(), Pos: pos, Elem: elem }
+    ps.skipSemis()
+    for ps.until("}") {
+        let e = ps.expr()
+        append(mut al.Elems, own e)
+        ps.skipSemis()
+        if !ps.isOp("}") {
+            ps.expectOp(",")
+            ps.skipSemis()
+        }
+    }
+    ps.advance()
+    ps.noLit = saved
+    return EArrayLit(own al)
+}
+
+func (ps mut parser) primaryExpr() Expr {
+    let p = ps.pos()
+    let k = ps.kind()
+    if k == TokInt {
+        let text = ps.text()
+        ps.advance()
+        return EInt(BasicLit{ Id: ps.id(), Pos: p, Text: text })
+    } else if k == TokFloat {
+        let text = ps.text()
+        ps.advance()
+        return EFloat(BasicLit{ Id: ps.id(), Pos: p, Text: text })
+    } else if k == TokString {
+        let s = clone(ps.toks[ps.cur()].Str)
+        ps.advance()
+        return EString(StringLit{ Id: ps.id(), Pos: p, Val: s })
+    } else if k == TokRune {
+        let r = ps.toks[ps.cur()].Rune
+        ps.advance()
+        return ERune(RuneLit{ Id: ps.id(), Pos: p, Val: r })
+    } else if k == TokIdent {
+        let name = ps.text()
+        ps.advance()
+        return EIdent(Ident{ Id: ps.id(), Pos: p, Name: name })
+    } else if k == TokKeyword {
+        let kw = ps.text()
+        if kw == "true" || kw == "false" {
+            ps.advance()
+            return EBool(BoolLit{ Id: ps.id(), Pos: p, Val: kw == "true" })
+        }
+        if kw == "nil" {
+            ps.advance()
+            return ENil(NilLit{ Id: ps.id(), Pos: p })
+        }
+        if kw == "go" {
+            ps.advance()
+            let x = ps.postfixExpr()
+            if x is ECall(c) {
+                return EGo(GoExpr{ Id: ps.id(), Pos: p, Call: clone(c) })
+            } else {
+                ps.fail(p, "go needs a function call: go f(args)")
+                return ENone
+            }
+        }
+    } else if k == TokOp {
+        if ps.isOp("(") {
+            ps.advance()
+            let saved = ps.noLit
+            ps.noLit = 0
+            let x = ps.expr()
+            ps.noLit = saved
+            ps.expectOp(")")
+            return x
+        }
+        if ps.isOp("[") {
+            let typ = ps.typeExpr()
+            if !isSlice(typ) || !ps.isOp("{") {
+                ps.fail(p, "expected an array literal like []int{1, 2}")
+                return ENone
+            }
+            return ps.arrayLitBody(p, sliceElem(typ))
+        }
+    }
+    ps.fail(p, concat("expected an expression, found ", ps.describe()))
+    return ENone
+}
+
+func isSlice(t TypeExpr) bool {
+    if t is TSlice(s) {
+        return true
+    } else {
+        return false
+    }
+}
+
+func (ps mut parser) selectStmt() SelectStmt {
+    let kw = ps.expectKw("select")
+    let mut ss = SelectStmt{ Id: ps.id(), Pos: kw }
+    ps.expectOp("{")
+    ps.skipSemis()
+    for ps.until("}") {
+        if ps.kind() == TokEOF {
+            ps.fail(kw, "unclosed select")
+            break
+        }
+        if ps.isKw("else") {
+            let e = ps.pos()
+            ps.advance()
+            if ss.HasElse {
+                ps.fail(e, "select has two else arms")
+            }
+            ss.HasElse = true
+            ss.Else = ps.block()
+            ps.skipSemis()
+            continue
+        }
+        let mut arm = SelectArm{ Id: ps.id(), Pos: ps.pos() }
+        ps.noLit = ps.noLit + 1
+        if ps.isKw("let") {
+            arm.IsRecv = true
+            arm.Recv = ps.letStmt()
+            if !isCallOf(arm.Recv.Value, "recv") {
+                ps.fail(arm.Pos, "a select arm must be 'let v, ok = recv(ch)' or 'send(ch, own v)'")
+            }
+        } else {
+            let x = ps.expr()
+            if !isCallOf(x, "send") {
+                ps.fail(arm.Pos, "a select arm must be 'let v, ok = recv(ch)' or 'send(ch, own v)'")
+            }
+            arm.Send = callOf(own x)
+        }
+        ps.noLit = ps.noLit - 1
+        arm.Body = ps.block()
+        append(mut ss.Arms, own arm)
+        ps.skipSemis()
+    }
+    ps.advance()
+    return ss
+}
+
+// isCallOf reports whether x is a call of the plain name.
+func isCallOf(x Expr, name string) bool {
+    if x is ECall(c) {
+        if c.Fun is EIdent(id) {
+            return id.Name == name
+        } else {
+            return false
+        }
+    } else {
+        return false
+    }
+}
+
+func callOf(x own Expr) CallExpr {
+    if x is ECall(c) {
+        return clone(c)
+    } else {
+        return CallExpr{ Fun: new(ENone) }
+    }
+}

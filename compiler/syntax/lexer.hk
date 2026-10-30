@@ -1,0 +1,511 @@
+// Package syntax turns Honk source into tokens and syntax trees. It is the
+// self-hosted port of lexer.go, parser.go and ast.go.
+module syntax
+
+import "strconv"
+import "strings"
+import "unicode"
+
+// token kinds
+let TokEOF = 0
+let TokSemi = 1 // explicit ';' or an automatically inserted newline terminator
+let TokIdent = 2
+let TokInt = 3
+let TokFloat = 4
+let TokString = 5
+let TokRune = 6
+let TokKeyword = 7
+let TokOp = 8
+let TokAsm = 9 // the verbatim text of an asm block, between its { and }
+
+// Pos is a source position; File indexes the program's file names.
+struct Pos {
+    File int
+    Line int
+    Col  int
+}
+
+// Token is one lexical token.
+struct Token {
+    Kind int
+    Text string // identifier, keyword, operator, or raw literal text
+    Str  string // decoded value for string literals (and asm text)
+    Rune rune   // decoded value for rune literals
+    Pos  Pos
+}
+
+// Describe names a token in error messages.
+func (t Token) Describe() string {
+    if t.Kind == TokEOF {
+        return "end of file"
+    }
+    if t.Kind == TokSemi {
+        if t.Text == "\n" {
+            return "newline"
+        }
+        return "';'"
+    }
+    return strconv.Quote(t.Text)
+}
+
+// Diag is a compile error.
+struct Diag {
+    Pos Pos
+    Msg string
+}
+
+func isKeyword(w string) bool {
+    return w == "module" || w == "import" || w == "func" || w == "struct" || w == "enum" ||
+        w == "let" || w == "mut" || w == "if" || w == "else" || w == "for" ||
+        w == "break" || w == "continue" || w == "return" || w == "is" || w == "own" ||
+        w == "go" || w == "select" || w == "asm" || w == "interface" ||
+        w == "true" || w == "false" || w == "nil"
+}
+
+// operators, longest first
+func operators() []string {
+    return []string{"...", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||",
+        "+", "-", "*", "/", "%", "&", "|", "^", "!", "<", ">", "=",
+        ".", ",", ":", "(", ")", "{", "}", "[", "]", "?", ";"}
+}
+
+struct lexer {
+    file int
+    src  string
+    off  int
+    line int
+    col  int
+    toks []Token
+    ops  []string
+
+    // asm blocks: 1 after 'asm' (in its operand list while depth > 0),
+    // 2 after the operand list's ')': the next '{' starts verbatim text
+    asmState int
+    asmDepth int
+
+    failed bool
+    diag   Diag
+}
+
+// Lex turns source into tokens, inserting statement terminators at
+// newlines with Go's rule: after an identifier, literal, one of the
+// keywords break/continue/return/true/false/nil, or a closing ) ] }.
+// It stops at the first error.
+func Lex(file int, src string) ([]Token, Diag, bool) {
+    let mut l = lexer{ file: file, src: clone(src), line: 1, col: 1, ops: operators() }
+    if !l.run() {
+        let mut none []Token
+        return none, clone(l.diag), false
+    }
+    return take(mut l.toks), Diag{}, true
+}
+
+func (l mut lexer) fail(p Pos, msg own string) bool {
+    l.failed = true
+    l.diag = Diag{ Pos: p, Msg: msg }
+    return false
+}
+
+func (l lexer) peek() rune {
+    if l.off >= len(l.src) {
+        return rune(0)
+    }
+    let r, _ = decode_rune(l.src, l.off)
+    return r
+}
+
+func (l lexer) peekAt(n int) u8 {
+    if l.off + n >= len(l.src) {
+        return 0
+    }
+    return l.src[l.off + n]
+}
+
+func (l mut lexer) next() rune {
+    let r, size = decode_rune(l.src, l.off)
+    l.off = l.off + size
+    if r == '\n' {
+        l.line = l.line + 1
+        l.col = 1
+    } else {
+        l.col = l.col + 1
+    }
+    return r
+}
+
+func (l lexer) needSemi() bool {
+    if len(l.toks) == 0 {
+        return false
+    }
+    let last = len(l.toks) - 1
+    let k = l.toks[last].Kind
+    if k == TokIdent || k == TokInt || k == TokFloat || k == TokString || k == TokRune {
+        return true
+    }
+    if k == TokKeyword {
+        return endsStatement(l.toks[last].Text)
+    }
+    if k == TokOp {
+        return closes(l.toks[last].Text)
+    }
+    return false
+}
+
+func endsStatement(w string) bool {
+    return w == "break" || w == "continue" || w == "return" || w == "true" || w == "false" || w == "nil"
+}
+
+func closes(w string) bool {
+    return w == ")" || w == "]" || w == "}"
+}
+
+func (l lexer) here() Pos {
+    return Pos{ File: l.file, Line: l.line, Col: l.col }
+}
+
+func (l mut lexer) emit(kind int, text own string, p Pos) {
+    append(mut l.toks, Token{ Kind: kind, Text: text, Pos: p })
+}
+
+func (l mut lexer) semi(p Pos) {
+    l.emit(TokSemi, "\n", p)
+}
+
+func (l mut lexer) run() bool {
+    for {
+        // skip whitespace and comments, inserting terminators at newlines
+        for l.off < len(l.src) {
+            let c = l.peek()
+            if c == '\n' {
+                if l.needSemi() {
+                    l.semi(l.here())
+                }
+                l.next()
+                continue
+            }
+            if c == ' ' || c == '\t' || c == '\r' {
+                l.next()
+                continue
+            }
+            if c == '/' && l.peekAt(1) == '/' {
+                for l.off < len(l.src) && l.peek() != '\n' {
+                    l.next()
+                }
+                continue
+            }
+            if c == '/' && l.peekAt(1) == '*' {
+                let start = l.here()
+                l.next()
+                l.next()
+                let mut hadNewline = false
+                for {
+                    if l.off >= len(l.src) {
+                        return l.fail(start, "unterminated block comment")
+                    }
+                    if l.peek() == '*' && l.peekAt(1) == '/' {
+                        l.next()
+                        l.next()
+                        break
+                    }
+                    if l.next() == '\n' {
+                        hadNewline = true
+                    }
+                }
+                if hadNewline && l.needSemi() {
+                    l.semi(start)
+                }
+                continue
+            }
+            break
+        }
+        if l.off >= len(l.src) {
+            if l.needSemi() {
+                l.semi(l.here())
+            }
+            l.emit(TokEOF, "", l.here())
+            return true
+        }
+        let pos = l.here()
+        let c = l.peek()
+        if c == '_' || unicode.IsLetter(c) {
+            let start = l.off
+            for l.off < len(l.src) {
+                let r = l.peek()
+                if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+                    l.next()
+                } else {
+                    break
+                }
+            }
+            let word = substr(l.src, start, l.off)
+            let mut kind = TokIdent
+            if isKeyword(word) {
+                kind = TokKeyword
+            }
+            let isAsm = word == "asm"
+            l.emit(kind, own word, pos)
+            if isAsm {
+                l.asmState = 1
+                l.asmDepth = 0
+            }
+        } else if c >= '0' && c <= '9' {
+            l.number(pos)
+        } else if c == '"' {
+            if !l.str(pos) {
+                return false
+            }
+        } else if c == '\'' {
+            if !l.runeLit(pos) {
+                return false
+            }
+        } else {
+            let op = l.operatorAt()
+            if op == "" {
+                return l.fail(pos, concat("unexpected character ", strconv.QuoteRune(c)))
+            }
+            for let mut i = 0; i < len(op); i = i + 1 {
+                l.next()
+            }
+            if op == ";" {
+                l.emit(TokSemi, ";", pos)
+            } else {
+                l.emit(TokOp, clone(op), pos)
+            }
+            if !l.trackAsm(op, pos) {
+                return false
+            }
+        }
+    }
+}
+
+// operatorAt returns the longest operator at the current offset, or "".
+func (l lexer) operatorAt() string {
+    for let mut i = 0; i < len(l.ops); i = i + 1 {
+        if hasAt(l.src, l.off, l.ops[i]) {
+            return clone(l.ops[i])
+        }
+    }
+    return ""
+}
+
+func hasAt(s string, at int, sub string) bool {
+    if at + len(sub) > len(s) {
+        return false
+    }
+    for let mut i = 0; i < len(sub); i = i + 1 {
+        if s[at + i] != sub[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// trackAsm follows asm(operands) { ... }: after the '{' that ends the
+// header, the text up to the first line holding only '}' is one TokAsm.
+func (l mut lexer) trackAsm(op string, pos Pos) bool {
+    if l.asmState == 1 && op == "(" {
+        l.asmDepth = l.asmDepth + 1
+    } else if l.asmState == 1 && op == ")" {
+        l.asmDepth = l.asmDepth - 1
+        if l.asmDepth == 0 {
+            l.asmState = 2
+        }
+    } else if l.asmState == 1 && l.asmDepth == 0 {
+        l.asmState = 0 // not an asm header; the parser reports it
+    } else if l.asmState == 2 && op == "{" {
+        l.asmState = 0
+        return l.asmText(pos)
+    } else if l.asmState == 2 {
+        l.asmState = 0
+    }
+    return true
+}
+
+func (l mut lexer) asmText(open Pos) bool {
+    let rest = substr(l.src, l.off, len(l.src))
+    let nl = strings.IndexByte(rest, '\n')
+    if nl < 0 || strings.TrimSpace(strings.TrimSuffix(substr(rest, 0, nl), "\r")) != "" {
+        return l.fail(open, "asm text starts on the line after '{' and ends at a line holding only '}'")
+    }
+    for l.off < len(l.src) && l.next() != '\n' {
+    }
+    let mut lines []string
+    for l.off < len(l.src) {
+        let start = l.off
+        let end = strings.IndexByte(substr(l.src, start, len(l.src)), '\n')
+        let mut line = substr(l.src, start, len(l.src))
+        if end >= 0 {
+            line = substr(l.src, start, start + end)
+        }
+        if strings.TrimSpace(line) == "}" {
+            for l.peek() != '}' {
+                l.next()
+            }
+            append(mut l.toks, Token{ Kind: TokAsm, Str: strings.Join(lines, "\n"), Pos: open })
+            return true // the '}' is lexed as usual
+        }
+        append(mut lines, strings.TrimSuffix(line, "\r"))
+        for l.off < len(l.src) && l.next() != '\n' {
+        }
+    }
+    return l.fail(open, "unterminated asm block: it ends at a line holding only '}'")
+}
+
+func isHexLetter(r rune) bool {
+    return (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')
+}
+
+func (l mut lexer) number(pos Pos) {
+    let start = l.off
+    let mut isFloat = false
+    if l.peek() == '0' && (l.peekAt(1) == 'x' || l.peekAt(1) == 'b' || l.peekAt(1) == 'o') {
+        l.next()
+        l.next()
+        for l.off < len(l.src) {
+            let r = l.peek()
+            if r == '_' || unicode.IsDigit(r) || isHexLetter(r) {
+                l.next()
+            } else {
+                break
+            }
+        }
+    } else {
+        for l.off < len(l.src) {
+            let r = l.peek()
+            if r == '_' || unicode.IsDigit(r) {
+                l.next()
+            } else if r == '.' && !isFloat && l.peekAt(1) >= '0' && l.peekAt(1) <= '9' {
+                isFloat = true
+                l.next()
+            } else {
+                break
+            }
+        }
+        // an exponent makes a float: 1e9, 2.5E-3
+        let c = l.peek()
+        if c == 'e' || c == 'E' {
+            let mut n = 1
+            let s = l.peekAt(1)
+            if s == '+' || s == '-' {
+                n = 2
+            }
+            let d = l.peekAt(n)
+            if d >= '0' && d <= '9' {
+                isFloat = true
+                for let mut i = 0; i < n; i = i + 1 {
+                    l.next()
+                }
+                for l.off < len(l.src) && (unicode.IsDigit(l.peek()) || l.peek() == '_') {
+                    l.next()
+                }
+            }
+        }
+    }
+    let mut kind = TokInt
+    if isFloat {
+        kind = TokFloat
+    }
+    l.emit(kind, substr(l.src, start, l.off), pos)
+}
+
+func validRune(v int) bool {
+    return v >= 0 && v <= 1114111 && !(v >= 55296 && v <= 57343)
+}
+
+// escape decodes the escape after a backslash; false on error.
+func (l mut lexer) escape(pos Pos) (rune, bool) {
+    if l.off >= len(l.src) {
+        return rune(0), l.fail(pos, "unterminated escape")
+    }
+    let c = l.next()
+    if c == 'n' {
+        return '\n', true
+    } else if c == 't' {
+        return '\t', true
+    } else if c == 'r' {
+        return '\r', true
+    } else if c == '0' {
+        return rune(0), true
+    } else if c == '\\' || c == '\'' || c == '"' {
+        return c, true
+    } else if c == 'u' {
+        if l.peek() != '{' {
+            return rune(0), l.fail(pos, "expected '{' after \\u")
+        }
+        l.next()
+        let mut v = i32(0) // wraps on overflow, like the Go lexer's rune
+        let mut digits = 0
+        for l.off < len(l.src) && l.peek() != '}' {
+            let d = l.next()
+            let mut n = 0
+            if d >= '0' && d <= '9' {
+                n = int(d) - int('0')
+            } else if d >= 'a' && d <= 'f' {
+                n = int(d) - int('a') + 10
+            } else if d >= 'A' && d <= 'F' {
+                n = int(d) - int('A') + 10
+            } else {
+                return rune(0), l.fail(pos, concat(concat("invalid hex digit ", strconv.QuoteRune(d)), " in \\u{...}"))
+            }
+            v = wrap_add(wrap_mul(v, 16), i32(n))
+            digits = digits + 1
+        }
+        if l.off >= len(l.src) || digits == 0 {
+            return rune(0), l.fail(pos, "malformed \\u{...} escape")
+        }
+        l.next()
+        if !validRune(int(v)) {
+            return rune(0), l.fail(pos, "invalid code point in \\u{...}")
+        }
+        return rune(int(v)), true
+    }
+    return rune(0), l.fail(pos, concat("unknown escape \\", string(c)))
+}
+
+func (l mut lexer) str(pos Pos) bool {
+    let start = l.off
+    l.next()
+    let mut sb = ""
+    for {
+        if l.off >= len(l.src) || l.peek() == '\n' {
+            return l.fail(pos, "unterminated string literal")
+        }
+        let c = l.next()
+        if c == '"' {
+            break
+        }
+        if c == '\\' {
+            let r, ok = l.escape(pos)
+            if !ok {
+                return false
+            }
+            append_rune(mut sb, r)
+            continue
+        }
+        append_rune(mut sb, c)
+    }
+    append(mut l.toks, Token{ Kind: TokString, Text: substr(l.src, start, l.off), Str: sb, Pos: pos })
+    return true
+}
+
+func (l mut lexer) runeLit(pos Pos) bool {
+    let start = l.off
+    l.next()
+    if l.off >= len(l.src) || l.peek() == '\'' || l.peek() == '\n' {
+        return l.fail(pos, "empty or unterminated rune literal")
+    }
+    let mut c = l.next()
+    if c == '\\' {
+        let r, ok = l.escape(pos)
+        if !ok {
+            return false
+        }
+        c = r
+    }
+    if l.off >= len(l.src) || l.peek() != '\'' {
+        return l.fail(pos, "rune literal must hold exactly one character")
+    }
+    l.next()
+    append(mut l.toks, Token{ Kind: TokRune, Text: substr(l.src, start, l.off), Rune: c, Pos: pos })
+    return true
+}
