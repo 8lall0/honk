@@ -1,6 +1,6 @@
 // Package load finds a program's modules and parses their files (the port
 // of loader.go). Paths use '/' on every system; the standard library comes
-// from the generated stdlib module.
+// from the std/ directory next to the executable (or in $HONKROOT).
 module load
 
 import "errors"
@@ -8,7 +8,6 @@ import "fmt"
 import "os"
 import "path"
 import "sort"
-import "stdlib"
 import "strconv"
 import "strings"
 import "syntax"
@@ -58,7 +57,7 @@ struct loader {
     errs      []syntax.Diag
     fileNames []string
     nextId    int
-    std       []stdlib.File
+    stdDir    string // the directory holding the standard library's modules
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -108,7 +107,12 @@ func loadDir(dir string, arch string, needMain bool) (Program, []syntax.Diag) {
     if !l.readTrusted() {
         return l.failed()
     }
-    l.std = stdlib.Files()
+    let sd, found = stdDir()
+    if !found {
+        l.errorf(syntax.Pos{}, format("cannot find the standard library: no {} (honk looks for std/ next to its executable; set HONKROOT to the directory that holds std/)", sd))
+        return l.failed()
+    }
+    l.stdDir = sd
     let mainFile = l.fileIndex(relSlash(l.root, abs))
     let main = l.load("", abs, syntax.Pos{ File: mainFile })
     if len(l.errs) > 0 {
@@ -278,41 +282,55 @@ func displayPath(p string) string {
     return clone(p)
 }
 
-// stdHas reports whether the standard library has a module at p.
-func (l loader) stdHas(p string) bool {
-    let prefix = format("std/{}/", p)
-    for let mut i = 0; i < len(l.std); i = i + 1 {
-        if strings.HasPrefix(l.std[i].Path, prefix) {
-            return true
+// stdDir finds the standard library: $HONKROOT/std, else std next to the
+// executable. It returns the directory looked at, and whether it is there.
+func stdDir() (string, bool) {
+    let mut root = os.Getenv("HONKROOT")
+    if root == "" {
+        let exe, err = os.Executable()
+        if err != nil {
+            return "std", false
         }
+        root = path.Dir(strings.ReplaceAll(exe, "\\", "/"))
     }
-    return false
+    let dir = path.Join(strings.ReplaceAll(root, "\\", "/"), "std")
+    let st, err = os.Stat(path.Join(dir, "fmt"))
+    return dir, err == nil && st.IsDir()
 }
 
-// stdFiles returns the names of a standard library module's files, or
-// false if there is no such module.
+// stdHas reports whether the standard library has a module at p.
+func (l loader) stdHas(p string) bool {
+    let _, found = l.stdFiles(concat("std/", p))
+    return found
+}
+
+// stdFiles returns the names of the .hk files of a standard library module
+// (dir is std/<name>), or false if there is no such module.
 func (l loader) stdFiles(dir string) ([]string, bool) {
-    let prefix = concat(dir, "/")
     let mut names []string
-    for let mut i = 0; i < len(l.std); i = i + 1 {
-        let p = clone(l.std[i].Path)
-        if strings.HasPrefix(p, prefix) && !strings.Contains(substr(p, len(prefix), len(p)), "/") {
-            append(mut names, substr(p, len(prefix), len(p)))
+    let entries, err = os.ReadDir(path.Join(l.stdDir, substr(dir, 4, len(dir))))
+    if err != nil {
+        return names, false
+    }
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let name = entries[i].Name()
+        if !entries[i].IsDir() && strings.HasSuffix(name, ".hk") {
+            append(mut names, own name)
         }
     }
     let found = len(names) > 0
     return names, found
 }
 
+// stdSource reads a standard library file (p is std/<module>/<file>).
 func (l loader) stdSource(p string) string {
-    for let mut i = 0; i < len(l.std); i = i + 1 {
-        if l.std[i].Path == p {
-            return clone(l.std[i].Src)
-        }
+    let data, err = os.ReadFile(path.Join(l.stdDir, substr(p, 4, len(p))))
+    if err != nil {
+        return ""
     }
-    return ""
+    let src, _ = string(data)
+    return src
 }
-
 // hasProjectModule reports whether the project has a directory at p.
 func (l loader) hasProjectModule(p string) bool {
     let st, err = os.Stat(path.Join(l.root, p))

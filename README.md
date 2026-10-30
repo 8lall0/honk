@@ -37,19 +37,30 @@ With a honk binary, rebuild it with itself:
 ./honk build -o honk.new . && mv honk.new honk
 ```
 
+honk reads the standard library from the `std/` directory next to its
+executable, or from `$HONKROOT/std`: keep the binary in the repository root
+(or set `HONKROOT` to it).
+
 From scratch, `bootstrap/` holds stage0: the original Go implementation
 (interpreter and compiler, Go 1.22+), frozen. It can build the compiler as
-of the commit named in `bootstrap/STAGE1`, which in turn builds the current
-one:
+of the first commit listed in `bootstrap/CHAIN`; each compiler builds the
+next listed commit's, and the last one builds the current compiler:
 
 ```
-git worktree add --detach ../stage1 $(cat bootstrap/STAGE1)
-(cd ../stage1/bootstrap && go build -o honk0 . && ./honk0 build -o ../honk1 ..)
-../stage1/honk1 build -o honk .    # the current compiler
-git worktree remove ../stage1
+# 1. the Go stage0 builds the compiler of the first commit in bootstrap/CHAIN
+git worktree add --detach ../hk1 <first commit>
+(cd ../hk1/bootstrap && go build -o ../../honk-go .)
+./honk-go build -o honk-step ../hk1
+# 2. each compiler builds the next commit's (with that tree's std/)
+git worktree add --detach ../hk2 <next commit>
+HONKROOT=../hk2 ./honk-step build -o honk-next ../hk2 && mv honk-next honk-step
+# 3. the last one builds the current compiler
+HONKROOT=. ./honk-step build -o honk .
 ```
 
-`./honk run tests -stage0` checks that this chain still works.
+`./honk run tests -stage0` runs exactly this (`stage0` in `tests/main.hk`)
+and checks that the chain still works.
+
 ## Goroutines
 
 Each goroutine runs on its own OS thread, so goroutines run in parallel on
@@ -64,7 +75,7 @@ drops what it owns, including a value it was blocked sending, before the
 program exits.
 ## Standard library
 
-Built into the binary and imported like Go's: `import "strings"`. It
+In `std/`, imported like Go's: `import "strings"`. It
 mirrors Go's packages where Honk can express them; see `examples/stdlib`.
 
 ```
@@ -137,7 +148,6 @@ syntax/          lexer (Go-style automatic statement terminators), AST,
                  recursive-descent parser
 load/            find honk.mod, load each directory as a module, resolve
                  imports, detect cycles
-stdlib/          the standard library's sources (std/), generated
 check/           type checker (types.hk, check.hk, stmt.hk, expr.hk, call.hk,
                  builtins.hk, place.hk), ownership checker (own.hk), and the
                  LLVM IR backend (gen*.hk, g*.hk; irtext.hk: the runtime in IR)
@@ -165,7 +175,7 @@ deadlock).
   one-file project; a directory is a project of its own. The first line of
   the (main) file is `// expect: <message>`; a second line `// skip: <why>`
   skips it.
-- a check that `stdlib/stdlib.hk` matches `std/` (`-update` regenerates it).
+- a check that every source file is formatted (`honk fmt -l`).
 
 `-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
 also checks that the compiler built by honk emits the same IR for itself,
