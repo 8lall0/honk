@@ -10,7 +10,7 @@ Honk is a small, C-like, Turing-complete language with Rust-level memory safety 
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
 - **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside channel handles (see Channels).
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
-- **Little syntactic sugar.** No ternary, no generics, no operator overloading, no `match`, no exceptions.
+- **Little syntactic sugar.** No ternary, no operator overloading, no `match`, no exceptions.
 
 The key trick: **borrows are second-class.** They exist only as function parameters and local bindings (`let t = xs[i]`, `is` bindings), never stored in a struct, returned, or sent to a goroutine. A borrow therefore can never outlive its owner, so no lifetime analysis is needed; the checker only makes sure the owner does not change underneath a local borrow while it is used.
 
@@ -53,7 +53,7 @@ Integer literals: `42`, `0xFF`, `0b1010`, `0o755`, with optional `_` separators 
 
 ## Types
 
-There are no user generics. The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` and function types; everything else is concrete.
+The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` and function types; functions, structs and enums can take type parameters of their own (see Generics).
 
 ### Built-in types
 
@@ -230,7 +230,7 @@ each(names, func(s string) {     // borrows total, mutably
 
 ### Generics
 
-Functions and structs can take **type parameters**, written in brackets after the name, each with a **constraint**:
+Functions, structs and enums can take **type parameters**, written in brackets after the name, each with a **constraint**:
 
 ```
 func Max[T ordered](a own T, b own T) T {
@@ -251,12 +251,23 @@ func (s mut Stack[T]) Push(v own T) {
 let m = Max(3, 7)              // T inferred: int
 let b = Max[u8](200, 100)      // explicit type arguments
 let mut s = Stack[string]{}    // a generic struct's instance
+
+enum Option[T any] {
+    None
+    Some(T)
+}
+
+let o = Some(42)               // Option[int], inferred from the payload
+let n Option[string] = None    // from the expected type
+let z = None[float]            // explicit
+if o is Some(v) { ... }
 ```
 
 - Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
 - A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under `any`, `T` is not a copy type, so a read parameter of type `T` can be read or passed on but not returned or stored (take it `own`, or require `copy`). The body is checked once, at its definition.
 - Type arguments are inferred from the arguments' types, or written explicitly: `f[int](x)`, `Pair[string, int]{...}`. A generic function used as a value needs them: `let f = Max[int]`.
-- A method of a generic struct names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
+- A method of a generic struct or enum names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
+- A generic enum's variant finds its instance from explicit type arguments (`None[int]`, `Some[u8](7)`), else from the expected type (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`/`!=` such as `o == None`, `new(None)` where a `*Option[int]` is expected), else by inference from its payload (`Some(42)`). A variant that none of these settles is an error (`let x = None`). In `x is Some(v)`, the instance is `x`'s type.
 - Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
 ### Interfaces
 
@@ -1122,7 +1133,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 Where it differs from Go, the language is the reason:
 
 - **Durations** are plain `int` nanoseconds (`time.Sleep(2 * time.Second)`), since there are no named number types.
-- **No generics**: `sort` has one function per element type, and the `Func` variants take a `less` function.
+- **Per-type `sort`**: `sort` predates generics, so it has one function per element type, and the `Func` variants take a `less` function.
 - **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `nil`.
 - **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
@@ -1269,7 +1280,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
 | structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
-| functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions and structs | generic enums |
+| functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
@@ -1288,7 +1299,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [ ] **`own` receivers.** A method that consumes its receiver (`func (c own Conn) close()`) hides the move at `c.close()`. Require `(own c).close()`, or allow it silently?
 - [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
-- [ ] **Shared ownership.** With no generics, there is no library `Rc`. Add a built-in `rc T`, or rely on indices into arrays?
+- [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
 - [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
 - [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Still open: `parse_float` as a built-in, and ordering or map keys for structs and enums.
 

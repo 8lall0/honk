@@ -17,6 +17,10 @@ func newCallInfo(kind int) CallInfo {
 func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
     // f[T](...): a generic function with explicit type arguments
     if call.Fun is syntax.EInst(x) {
+        let vsym = c.genVariantSym(x.X)
+        if vsym >= 0 {
+            return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, clone(c.syms[vsym].Name))
+        }
         let sym = c.genericSym(x.X)
         if sym >= 0 {
             let mut targs []int
@@ -26,6 +30,13 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
         }
     } else if call.Fun is syntax.EIndex(x) {
+        let vsym = c.genVariantSym(x.X)
+        if vsym >= 0 {
+            let args, ok = indexAsType(x.Index)
+            if ok {
+                return c.genVariantCall(p, call, vsym, c.typeArgs(p, args), true, clone(c.syms[vsym].Name))
+            }
+        }
         let sym = c.genericSym(x.X)
         if sym >= 0 {
             let args, ok = indexAsType(x.Index)
@@ -121,22 +132,13 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         }
         return t
     } else if k == SymVariant {
-        let vn = c.syms[sym].VNamed
-        let vi = c.syms[sym].VIndex
-        let mut ps []PType
-        for let mut i = 0; i < len(c.ts.named[vn].VFields[vi]); i = i + 1 {
-            append(mut ps, PType{ Mode: syntax.ModeOwn, T: c.ts.named[vn].VFields[vi][i] })
+        if c.genVariantOf.has(sym) {
+            let none []int
+            return c.genVariantCall(p, call, sym, none, false, name)
         }
-        let mut rs []int
-        append(mut rs, c.syms[sym].Type)
-        let sig = c.ts.function(own ps, own rs, false)
-        let mut ci = newCallInfo(CallVariant)
-        ci.VNamed = vn
-        ci.VIndex = vi
-        c.callSig(p, call, sig, own ci, name)
-        return c.syms[sym].Type
+        return c.variantCall(p, call, c.syms[sym].VNamed, c.syms[sym].VIndex, name)
     } else if k == SymVar || k == SymConst {
-        let t = c.symValue(p, sym, call.Pos)
+        let t = c.symValue(p, sym, call.Pos, exprId(call.Fun))
         if c.ts.kind(t) == KFunc {
             c.info.Types.set(exprId(call.Fun), t)
             return c.callSig(p, call, t, newCallInfo(CallValue), name)
@@ -275,6 +277,9 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.errorf(pos, format("{}: cannot pass {} as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
         }
         return t
+    }
+    if pt.T > 0 {
+        c.hint = pt.T // for generic variants: f(None)
     }
     let t0 = c.expr(p, a.X)
     if pt.Mode == syntax.ModeRead && c.derefArg(a.X, t0, pt.T) {

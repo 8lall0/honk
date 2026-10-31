@@ -203,24 +203,24 @@ func (c mut Checker) archetypes(p load.Program) {
             c.instantiate(p, tmpls[t], targs, fd.Pos, true)
         }
     }
-    // generic structs and their methods
+    // generic structs and enums, and their methods
     let syms = c.genTypes.keys()
     for let mut s = 0; s < len(syms); s = s + 1 {
         let gt, _ = c.genTypes.get(syms[s])
-        let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
+        let tps = genTypeParams(p, gt)
         let mut reps = 1
-        for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
-            let cn = constraintName(sd.TypeParams[i].Constraint)
+        for let mut i = 0; i < len(tps); i = i + 1 {
+            let cn = constraintName(tps[i].Constraint)
             if cn == "ordered" || cn == "number" {
                 reps = 2
             }
         }
         for let mut r = 0; r < reps; r = r + 1 {
             let mut targs []int
-            for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
-                append(mut targs, c.archetype(p, sd.TypeParams[i], r, gt.Mod, gt.File))
+            for let mut i = 0; i < len(tps); i = i + 1 {
+                append(mut targs, c.archetype(p, tps[i], r, gt.Mod, gt.File))
             }
-            c.instType(p, syms[s], targs, sd.Pos, true)
+            c.instType(p, syms[s], targs, c.syms[syms[s]].Pos, true)
         }
     }
 }
@@ -421,18 +421,27 @@ func indexAsType(e syntax.Expr) ([]syntax.TypeExpr, bool) {
     return out, ok
 }
 
-// ---------- generic structs ----------
+// ---------- generic structs and enums ----------
 
 struct GenType {
+    Kind int // NStruct or NEnum
     Mod  int
     File int
-    Idx  int // in the file's Structs
+    Idx  int // in the file's Structs or Enums
 }
 
-// genericType resolves Stack[int]: the instance of generic struct sym.
+// genTypeParams is a generic struct's or enum's type parameter list.
+func genTypeParams(p load.Program, gt GenType) []syntax.TypeParam {
+    if gt.Kind == NEnum {
+        return clone(p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx].TypeParams)
+    }
+    return clone(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx].TypeParams)
+}
+
+// genericType resolves Stack[int]: the instance of generic type sym.
 func (c mut Checker) genericType(p load.Program, sym int, t syntax.NamedType, m int, f int) int {
     let gt, _ = c.genTypes.get(sym)
-    let want = len(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx].TypeParams)
+    let want = len(genTypeParams(p, gt))
     if len(t.Args) == 0 {
         c.errorf(t.Pos, format("{} is generic: write {}[...] with its type arguments", t.Name, t.Name))
         return TInvalid
@@ -465,31 +474,56 @@ func (c mut Checker) instType(p load.Program, sym int, targs []int, pos syntax.P
         return t
     }
     let gt, _ = c.genTypes.get(sym)
-    let sd = clone(p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx])
+    let tps = genTypeParams(p, gt)
+    let tname = clone(c.syms[sym].Name)
     let mut names []string
     let mut binds map[string]int
-    for let mut i = 0; i < len(sd.TypeParams); i = i + 1 {
-        binds.set(clone(sd.TypeParams[i].Name), targs[i])
+    for let mut i = 0; i < len(tps); i = i + 1 {
+        binds.set(clone(tps[i].Name), targs[i])
         append(mut names, c.ts.str(targs[i]))
         if !archetype {
-            let why = c.satisfies(p, targs[i], sd.TypeParams[i].Constraint, gt.Mod, gt.File)
+            let why = c.satisfies(p, targs[i], tps[i].Constraint, gt.Mod, gt.File)
             if why != "" {
-                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(sd.TypeParams[i].Constraint),
-                    sd.TypeParams[i].Name, sd.Name, why))
+                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(tps[i].Constraint),
+                    tps[i].Name, tname, why))
             }
         }
     }
-    let mut n = Named{ Kind: NStruct, Mod: gt.Mod, File: gt.File, Name: format("{}[{}]", sd.Name, strings.Join(names, ", ")), Decl: sd.Id, Pos: sd.Pos }
-    for let mut j = 0; j < len(sd.Fields); j = j + 1 {
-        append(mut n.FieldNames, clone(sd.Fields[j].Name))
+    let mut n = Named{ Kind: gt.Kind, Mod: gt.Mod, File: gt.File, Name: format("{}[{}]", tname, strings.Join(names, ", ")), Pos: c.syms[sym].Pos }
+    if gt.Kind == NEnum {
+        let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
+        n.Decl = ed.Id
+        for let mut j = 0; j < len(ed.Variants); j = j + 1 {
+            append(mut n.VariantNames, clone(ed.Variants[j].Name))
+        }
+    } else {
+        let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
+        n.Decl = sd.Id
+        for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+            append(mut n.FieldNames, clone(sd.Fields[j].Name))
+        }
     }
     let t = c.ts.newNamed(own n)
     c.typeInsts.set(own key, t)
     let idx = c.ts.namedOf(t)
+    c.instOf.set(idx, sym)
+    c.instArgs.set(idx, clone(targs))
     append(mut c.binds, clone(binds))
-    for let mut j = 0; j < len(sd.Fields); j = j + 1 {
-        let ft = c.resolveType(p, sd.Fields[j].Type, gt.Mod, gt.File)
-        append(mut c.ts.named[idx].Fields, ft)
+    if gt.Kind == NEnum {
+        let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
+        for let mut j = 0; j < len(ed.Variants); j = j + 1 {
+            let mut vts []int
+            for let mut k = 0; k < len(ed.Variants[j].Fields); k = k + 1 {
+                append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
+            }
+            append(mut c.ts.named[idx].VFields, own vts)
+        }
+    } else {
+        let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
+        for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+            let ft = c.resolveType(p, sd.Fields[j].Type, gt.Mod, gt.File)
+            append(mut c.ts.named[idx].Fields, ft)
+        }
     }
     truncate(mut c.binds, len(c.binds) - 1)
     let methods, _ = c.genMethods.get(sym)
@@ -527,4 +561,172 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)
     append(mut c.instQueue, k)
+}
+
+// ---------- generic enums' variants ----------
+
+// typeArgs resolves a type argument list.
+func (c mut Checker) typeArgs(p load.Program, args []syntax.TypeExpr) []int {
+    let mut targs []int
+    for let mut i = 0; i < len(args); i = i + 1 {
+        append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
+    }
+    return targs
+}
+
+// genVariantSym is the generic enum variant fun names (V or mod.V), or -1.
+func (c mut Checker) genVariantSym(fun syntax.Expr) int {
+    let mut sym = -1
+    if fun is syntax.EIdent(id) {
+        sym = c.lookup(id.Name, true)
+        if sym >= 0 && c.genVariantOf.has(sym) {
+            c.info.Uses.set(id.Id, sym)
+        }
+    } else if fun is syntax.ESelector(s) {
+        if s.X is syntax.EIdent(m) {
+            let ms = c.lookup(m.Name, true)
+            if ms >= 0 && c.syms[ms].Kind == SymModule && c.scopeSym(c.syms[ms].Import, s.Name) >= 0 {
+                sym = c.scopeSym(c.syms[ms].Import, s.Name)
+                if c.genVariantOf.has(sym) && exported(s.Name) {
+                    c.info.Uses.set(m.Id, ms)
+                    c.info.Sels.set(s.Id, sym)
+                } else {
+                    sym = -1
+                }
+            }
+        }
+    } else {
+    }
+    if sym < 0 || !c.genVariantOf.has(sym) {
+        return -1
+    }
+    return sym
+}
+
+// bareGenVariant reports whether e names a generic enum's variant with no
+// type arguments (None, mod.None, or boxed: new(None)): its type comes
+// from its context.
+func (c Checker) bareGenVariant(e syntax.Expr) bool {
+    if e is syntax.ECall(call) {
+        if call.Fun is syntax.EIdent(f) {
+            if f.Name == "new" && c.lookup("new", true) < 0 && len(call.Args) == 1 {
+                return c.bareGenVariant(call.Args[0].X)
+            }
+        }
+    } else if e is syntax.EIdent(id) {
+        let sym = c.lookup(id.Name, true)
+        return sym >= 0 && c.genVariantOf.has(sym)
+    } else if e is syntax.ESelector(s) {
+        if s.X is syntax.EIdent(m) {
+            let ms = c.lookup(m.Name, true)
+            if ms >= 0 && c.syms[ms].Kind == SymModule {
+                let sym = c.scopeSym(c.syms[ms].Import, s.Name)
+                return sym >= 0 && c.genVariantOf.has(sym)
+            }
+        }
+    } else {
+    }
+    return false
+}
+
+// variantInst finds the enum instance of generic variant vsym (its named
+// index, or -1): from explicit type arguments, else the expected type,
+// else by inference from the call's arguments.
+func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasExplicit bool, call syntax.CallExpr, hasCall bool, pos syntax.Pos) int {
+    let esym, _ = c.genVariantOf.get(vsym)
+    let gt, _ = c.genTypes.get(esym)
+    let tps = genTypeParams(p, gt)
+    let ename = clone(c.syms[esym].Name)
+    let vname = clone(c.syms[vsym].Name)
+    let mut targs []int
+    if hasExplicit {
+        if len(explicit) != len(tps) {
+            c.errorf(pos, format("{} takes {} type argument(s), not {}", ename, len(tps), len(explicit)))
+            return -1
+        }
+        for let mut i = 0; i < len(explicit); i = i + 1 {
+            if explicit[i] == TInvalid {
+                return -1
+            }
+        }
+        targs = clone(explicit)
+    } else {
+        let wn = c.ts.namedOf(c.want)
+        if wn >= 0 && c.instOf.has(wn) {
+            let ws, _ = c.instOf.get(wn)
+            if ws == esym {
+                return wn
+            }
+        }
+        let mut index map[string]int
+        for let mut i = 0; i < len(tps); i = i + 1 {
+            index.set(clone(tps[i].Name), i)
+            append(mut targs, TInvalid)
+        }
+        if hasCall {
+            let v = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx].Variants[c.syms[vsym].VIndex]
+            for let mut i = 0; i < len(call.Args) && i < len(v.Fields); i = i + 1 {
+                if c.bareGenVariant(call.Args[i].X) {
+                    continue // typed by the argument check, from the instance (Cons(1, Nil))
+                }
+                let t = defaultType(c.expr(p, call.Args[i].X))
+                c.unifyType(v.Fields[i], t, index, mut targs)
+            }
+        }
+        for let mut i = 0; i < len(targs); i = i + 1 {
+            if targs[i] == TInvalid {
+                c.errorf(pos, format("cannot infer {} for {} ({}): write {}[...] with the type arguments, or give the value a type", tps[i].Name, vname, ename, vname))
+                return -1
+            }
+        }
+    }
+    return c.ts.namedOf(c.instType(p, esym, targs, pos, false))
+}
+
+// variantValue checks a variant used as a value (None, None[int]); a
+// generic enum's is recorded in Info.GenVariants under id.
+func (c mut Checker) variantValue(p load.Program, vsym int, explicit []int, hasExplicit bool, pos syntax.Pos, id int) int {
+    let mut vn = c.syms[vsym].VNamed
+    let vi = c.syms[vsym].VIndex
+    if c.genVariantOf.has(vsym) {
+        let none syntax.CallExpr
+        vn = c.variantInst(p, vsym, explicit, hasExplicit, none, false, pos)
+        if vn < 0 {
+            return TInvalid
+        }
+        c.info.GenVariants.set(id, VRef{ Named: vn, Index: vi })
+    }
+    let n = len(c.ts.named[vn].VFields[vi])
+    if n > 0 {
+        c.errorf(pos, format("{} needs {} value(s): {}(...)", c.syms[vsym].Name, n, c.syms[vsym].Name))
+    }
+    return c.ts.named[vn].T
+}
+
+// variantCall checks V(args), constructing variant vi of enum vn.
+func (c mut Checker) variantCall(p load.Program, call syntax.CallExpr, vn int, vi int, name string) int {
+    let mut ps []PType
+    for let mut i = 0; i < len(c.ts.named[vn].VFields[vi]); i = i + 1 {
+        append(mut ps, PType{ Mode: syntax.ModeOwn, T: c.ts.named[vn].VFields[vi][i] })
+    }
+    let mut rs []int
+    let t = c.ts.named[vn].T
+    append(mut rs, t)
+    let sig = c.ts.function(own ps, own rs, false)
+    let mut ci = newCallInfo(CallVariant)
+    ci.VNamed = vn
+    ci.VIndex = vi
+    c.callSig(p, call, sig, own ci, name)
+    return t
+}
+
+// genVariantCall checks a call of generic variant vsym (explicit type
+// arguments or inferred).
+func (c mut Checker) genVariantCall(p load.Program, call syntax.CallExpr, vsym int, explicit []int, hasExplicit bool, name string) int {
+    let vn = c.variantInst(p, vsym, explicit, hasExplicit, call, true, call.Pos)
+    if vn < 0 {
+        c.argsOnly(p, call)
+        return TInvalid
+    }
+    return c.variantCall(p, call, vn, c.syms[vsym].VIndex, name)
 }

@@ -62,7 +62,7 @@ changed) before committing.
 - Float literals take exponents: `1e9`, `2.5E-3`. **Raw strings** (2026-10-30):
   Go backticks, multi-line, no escapes, `\r` dropped.
 - `if / else if / else`; one loop keyword `for` (C-style, while, forever).
-  No ternary, no match, no generics, no `+` on strings (use `concat`).
+  No ternary, no match, no `+` on strings (use `concat`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable; payloads can't be
   moved out). An `is` chain of two or more tests must cover every variant
@@ -112,8 +112,8 @@ changed) before committing.
   env first; named functions via `.fv` thunks with null env; own env on the
   heap `{ refs, drop, captures }` with atomic counts (`honk_fn_retain/release`);
   borrowing env on the stack holding pointers.
-- **Generics** (decided 2026-10-30, Go-style, monomorphized): type params on funcs
-  and structs (`[T any]`, `[K, V comparable]`; constraints any copy comparable
+- **Generics** (decided 2026-10-30, Go-style, monomorphized): type params on funcs,
+  structs and enums (`[T any]`, `[K, V comparable]`; constraints any copy comparable
   ordered number clonable or an interface); inference by unifying param types
   with arg types (`unifyType`), explicit `f[T]`/`EInst`. generics.hk: an instance
   is a `syntax.Renumber`ed copy of the template (fresh node ids) checked with
@@ -123,7 +123,14 @@ changed) before committing.
   for number). Generic structs: `genTypes` symbols, `instType` makes a Named per
   type-argument list (key without archetype flag) and instantiates its methods
   (receiver `Stack[T]` names the params). The backend compiles instances on
-  first use (like std). Not yet: generic enums.
+  first use (like std). Generic enums (2026-10-31) share `genTypes`/`instType`
+  (`GenType.Kind`); their variant symbols have `VNamed -1` (`genVariantOf` →
+  enum symbol) and each use finds its instance (`variantInst`): explicit
+  `None[int]`/`Some[u8](7)`, else the expected type (`c.hint`, set by
+  valueOf/checkArg/`==` right operand/`new`, becomes `c.want` for one
+  `expr`), else unification with the payload's types; `is` takes the
+  subject's instance (`instOf`). Values are recorded in `Info.GenVariants`
+  (ident/selector/index id → VRef), calls in CallInfo.
 - **Methods** Go-style: `func (c mut Counter) inc()`; calling a mut method
   needs `let mut`. `drop` (`func (x mut T) drop()`) runs automatically and
   can't be called; a type with `drop` isn't copy and isn't clonable unless it
@@ -406,5 +413,5 @@ borrows; most others are real conflicts with `g mut` methods).
   name for `go f()` through a func value is the expression, not the
   function. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.
-- Not built: FFI, generic enums, slices/views, `[N]T`.
+- Not built: FFI, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

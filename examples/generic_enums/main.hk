@@ -1,0 +1,117 @@
+// Generic enums: Option, Result, a recursive list, methods, inference
+// from the arguments or the expected type, explicit type arguments.
+module main
+
+import "fmt"
+import "opt"
+import "strconv"
+
+enum Option[T any] {
+    None
+    Some(T)
+}
+
+func (o Option[T]) IsSome() bool {
+    if o is Some(_) {
+        return true
+    }
+    return false
+}
+
+func (o Option[T]) Or(d own T) T {
+    if o is Some(v) {
+        return clone(v)
+    }
+    return d
+}
+
+enum Result[T any, E any] {
+    Ok(T)
+    Err(E)
+}
+
+enum List[T any] {
+    Nil
+    Cons(T, *List[T])
+}
+
+func sum(l List[int]) int {
+    if l is Cons(h, t) {
+        return h + sum(t)
+    }
+    return 0
+}
+
+func find[T comparable](xs []T, x T) Option[int] {
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if xs[i] == x {
+            return Some(i)
+        }
+    }
+    return None
+}
+
+func parse(s string) Result[int, string] {
+    let n, err = strconv.Atoi(s)
+    if err != nil {
+        return Err(format("bad number {}", s))
+    }
+    return Ok(n)
+}
+
+func main() {
+    let a = Some(42)
+    let b Option[string] = None
+    fmt.Println(a, b)
+    fmt.Println(a.IsSome(), b.IsSome(), b.Or("default"))
+    let c = None[float]
+    let d = Some[u8](7)
+    fmt.Println(c, d)
+    if a == Some(42) && b == None {
+        fmt.Println("equal")
+    }
+    let names = []string{"ann", "bob", "cy"}
+    fmt.Println(find(names, "bob"), find(names, "zed"))
+    let rs = []string{"12", "x3"}
+    for let mut i = 0; i < len(rs); i = i + 1 {
+        let r = parse(rs[i])
+        if r is Ok(n) {
+            fmt.Println("ok", n)
+        } else if r is Err(e) {
+            fmt.Println("err", e)
+        }
+    }
+    let mut l List[int] = Nil
+    for let mut i = 1; i <= 4; i = i + 1 {
+        l = Cons(i, new(own l))
+    }
+    fmt.Println(sum(l), sum(Cons(9, new(Nil))))
+    let mut opts []Option[string]
+    append(mut opts, Some("x"))
+    append(mut opts, None)
+    fmt.Println(opts)
+
+    // from another module
+    let mut m opt.Maybe[string] = opt.Nothing
+    fmt.Println(m)
+    m.Set("hi")
+    fmt.Println(m, opt.FromBool(false, 3), opt.Just[int](5))
+    if m is opt.Just(s) {
+        fmt.Println(len(s))
+    }
+    // nested, and an exhaustive is chain
+    let nn = Some(Some("deep"))
+    if nn is Some(inner) {
+        if inner is Some(s) {
+            fmt.Println(s)
+        } else if inner is None {
+            fmt.Println("none")
+        }
+    }
+    let rr Result[string, int] = Err(3)
+    if rr is Ok(s) {
+        fmt.Println(s)
+    } else if rr is Err(code) {
+        fmt.Println("code", code)
+    }
+}

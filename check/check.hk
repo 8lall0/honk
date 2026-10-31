@@ -96,6 +96,7 @@ struct Info {
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
     Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
+    GenVariants   map[int]VRef        // a generic enum's variant used as a value (None, None[int]) → its instance's variant
     MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
     EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
     TypeArgs      map[int]int
@@ -164,7 +165,12 @@ struct Checker {
     genTypes     map[int]GenType  // generic struct symbols
     genMethods   map[int][]int    // generic struct symbol → its methods (templates)
     genMethodOf  map[int]int      // a generic method's FuncDecl id → its struct symbol
-    typeInsts    map[string]int   // generic struct and type arguments → the instance type
+    typeInsts    map[string]int   // generic struct or enum and type arguments → the instance type
+    instOf       map[int]int      // an instance's named index → its generic type symbol
+    instArgs     map[int][]int    // ... and its type arguments
+    genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
+    hint         int              // the type valueOf expects of the next expression (TInvalid: none)
+    want         int              // the expected type of the expression being checked (TInvalid: none)
     scopes       []map[string]int // local scopes, innermost last
 }
 
@@ -255,6 +261,7 @@ func Check(p load.Program) Checker {
     }
     c.archetypes(p)
     c.drainInstances(p)
+    c.checkInstRecursion()
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m = m + 1 {
             for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
@@ -426,9 +433,18 @@ func (c mut Checker) declare(p load.Program, m int) {
 
 // declareNamed declares the struct, enum or interface i of a file.
 func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int) {
-    if kind == NStruct && len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
-        // a generic struct: its instances are made when used (Stack[int])
-        let mut s = emptySym(SymType, clone(p.Modules[m].Files[f].Structs[i].Name), p.Modules[m].Files[f].Structs[i].Pos, m)
+    let genStruct = kind == NStruct && len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0
+    let genEnum = kind == NEnum && len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0
+    if genStruct || genEnum {
+        // a generic struct or enum: its instances are made when used (Stack[int])
+        let mut s = emptySym(SymType, "", syntax.Pos{}, m)
+        if genStruct {
+            s.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
+            s.Pos = p.Modules[m].Files[f].Structs[i].Pos
+        } else {
+            s.Name = clone(p.Modules[m].Files[f].Enums[i].Name)
+            s.Pos = p.Modules[m].Files[f].Enums[i].Pos
+        }
         s.Type = TInvalid
         let sym = c.newSym(own s)
         let name = clone(c.syms[sym].Name)
@@ -437,7 +453,24 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         } else {
             c.modScopes[m].set(own name, sym)
         }
-        c.genTypes.set(sym, GenType{ Mod: m, File: f, Idx: i })
+        c.genTypes.set(sym, GenType{ Kind: kind, Mod: m, File: f, Idx: i })
+        if genEnum {
+            // its variants name no type: each use finds its instance
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+                let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
+                v.VNamed = -1
+                v.VIndex = j
+                v.Type = TInvalid
+                let vname = clone(v.Name)
+                c.addDecl(m, own v)
+                if c.modScopes[m].has(vname) {
+                    let vs, _ = c.modScopes[m].get(vname)
+                    if c.syms[vs].Kind == SymVariant && c.syms[vs].VNamed == -1 && !c.genVariantOf.has(vs) {
+                        c.genVariantOf.set(vs, sym)
+                    }
+                }
+            }
+        }
         return
     }
     let mut n = Named{ Kind: kind, Mod: m, File: f }
@@ -500,6 +533,9 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
             }
         }
         for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            if len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0 {
+                continue // resolved per instance
+            }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             let n = c.ts.namedOf(t)
             for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
@@ -755,6 +791,9 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
             append(mut named, c.ts.namedOf(t))
         }
         for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+            if len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0 {
+                continue
+            }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             append(mut named, c.ts.namedOf(t))
         }
@@ -767,6 +806,30 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
             } else if c.zeroCycle(n, n, mut seen2) {
                 c.errorf(c.ts.named[n].Pos, format("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
             }
+        }
+    }
+}
+
+// checkInstRecursion is checkRecursion for the instances of generic
+// structs and enums (complete only once every instance is made), reported
+// once per generic type.
+func (c mut Checker) checkInstRecursion() {
+    let insts = c.instOf.keys()
+    let mut reported map[int]bool
+    for let mut i = 0; i < len(insts); i = i + 1 {
+        let n = insts[i]
+        let sym, _ = c.instOf.get(n)
+        if reported.has(sym) {
+            continue
+        }
+        let mut seen map[int]bool
+        let mut seen2 map[int]bool
+        if c.directlyContains(n, n, mut seen) {
+            c.errorf(c.ts.named[n].Pos, format("{} contains itself without indirection; use *{}", c.ts.named[n].Name, c.ts.named[n].Name))
+            reported.set(sym, true)
+        } else if c.zeroCycle(n, n, mut seen2) {
+            c.errorf(c.ts.named[n].Pos, format("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+            reported.set(sym, true)
         }
     }
 }

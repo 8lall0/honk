@@ -33,6 +33,9 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                 let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
                 return g.fnValue(g.c.syms[sym].Func, sig), sig, false
             } else if k == SymVariant {
+                if g.c.info.GenVariants.has(id.Id) {
+                    return g.genVariant(p, id.Id, id.Pos)
+                }
                 return g.variant(p, g.c.syms[sym].VNamed, g.c.syms[sym].VIndex, -1, id.Pos), g.c.syms[sym].Type, true
             }
         }
@@ -48,6 +51,9 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                 let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
                 return g.fnValue(g.c.syms[sym].Func, sig), sig, false
             } else if k == SymVariant {
+                if g.c.info.GenVariants.has(sel.Id) {
+                    return g.genVariant(p, sel.Id, sel.Pos)
+                }
                 return g.variant(p, g.c.syms[sym].VNamed, g.c.syms[sym].VIndex, -1, sel.Pos), g.c.syms[sym].Type, true
             }
         }
@@ -75,6 +81,9 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
     } else if e is syntax.EFunc(fl) {
         return g.funcLit(p, fl)
     } else if e is syntax.EInst(x) {
+        if g.c.info.GenVariants.has(x.Id) {
+            return g.genVariant(p, x.Id, x.Pos)
+        }
         let inst, _ = g.c.info.Insts.get(x.Id)
         let sig, _ = g.c.info.Sigs.get(inst)
         return g.fnValue(inst, sig), sig, false
@@ -82,6 +91,9 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         let v, t = g.goStart(p, ge.Id, ge.Pos, ge.Call, "0")
         return v, t, true
     } else if e is syntax.EIndex(x) {
+        if g.c.info.GenVariants.has(x.Id) {
+            return g.genVariant(p, x.Id, x.Pos)
+        }
         if g.c.info.Insts.has(x.Id) {
             let inst, _ = g.c.info.Insts.get(x.Id)
             let sig, _ = g.c.info.Sigs.get(inst)
@@ -250,10 +262,16 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
     if e is syntax.ESelector(s) {
         return !g.c.info.Sels.has(s.Id)
     } else if e is syntax.EIndex(x) {
-        return !g.c.info.Insts.has(x.Id) // Max[int] is a value
+        return !g.c.info.Insts.has(x.Id) && !g.c.info.GenVariants.has(x.Id) // Max[int], None[int] are values
     } else {
         return false
     }
+}
+
+// genVariant is a generic enum's variant used as a value (None, None[int]).
+func (g mut Gen) genVariant(p load.Program, id int, pos syntax.Pos) (string, int, bool) {
+    let vr, _ = g.c.info.GenVariants.get(id)
+    return g.variant(p, vr.Named, vr.Index, -1, pos), g.c.ts.named[vr.Named].T, true
 }
 
 // place returns the address of a variable, field or element.

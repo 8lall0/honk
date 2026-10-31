@@ -12,6 +12,9 @@ import "syntax"
 // to want (untyped values take that type); otherwise untyped values take
 // their default type.
 func (c mut Checker) valueOf(p load.Program, e syntax.Expr, want int, ctx string) int {
+    if want > 0 {
+        c.hint = want // for generic variants: None, Some(x)
+    }
     let t = c.expr(p, e)
     return c.valueOfType(e, t, want, ctx)
 }
@@ -177,7 +180,11 @@ func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
 // expr checks an expression and records its type; a call with zero or
 // several results is not a value.
 func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
+    let savedWant = c.want
+    c.want = c.hint
+    c.hint = TInvalid
     let mut t = c.expr0(p, e)
+    c.want = savedWant
     if c.ts.kind(t) == KTuple {
         let n = len(c.ts.list[t].Results)
         if n == 0 {
@@ -229,10 +236,17 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
             return TInvalid
         }
         c.info.Uses.set(id.Id, sym)
-        return c.symValue(p, sym, id.Pos)
+        return c.symValue(p, sym, id.Pos, id.Id)
     } else if e is syntax.ESelector(s) {
         return c.selector(p, s)
     } else if e is syntax.EIndex(x) {
+        if c.genVariantSym(x.X) >= 0 {
+            // None[int]: a generic enum's variant with its type arguments
+            let args, ok = indexAsType(x.Index)
+            if ok {
+                return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, args), true, x.Pos, x.Id)
+            }
+        }
         if c.genericSym(x.X) >= 0 {
             // Max[int]: a generic function's instance as a value
             let args, ok = indexAsType(x.Index)
@@ -290,6 +304,9 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     } else if e is syntax.EFunc(fl) {
         return c.funcLit(p, fl)
     } else if e is syntax.EInst(x) {
+        if c.genVariantSym(x.X) >= 0 {
+            return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, x.Args), true, x.Pos, x.Id)
+        }
         let inst = c.explicitInst(p, x.X, x.Args, x.Pos)
         if inst < 0 {
             c.errorf(x.Pos, format("{} is not a generic function", exprString(x.X)))
@@ -312,7 +329,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     return TInvalid
 }
 
-func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos) int {
+func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) int {
     let k = c.syms[sym].Kind
     if k == SymVar {
         return c.syms[sym].Type
@@ -323,11 +340,8 @@ func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos) int {
         let t, _ = c.info.Sigs.get(c.syms[sym].Func)
         return t
     } else if k == SymVariant {
-        let n = len(c.ts.named[c.syms[sym].VNamed].VFields[c.syms[sym].VIndex])
-        if n > 0 {
-            c.errorf(pos, format("{} needs {} value(s): {}(...)", c.syms[sym].Name, n, c.syms[sym].Name))
-        }
-        return c.syms[sym].Type
+        let none []int
+        return c.variantValue(p, sym, none, false, pos, id)
     } else if k == SymType {
         c.errorf(pos, format("{} is a type, not a value", c.syms[sym].Name))
     } else if k == SymModule {
@@ -348,7 +362,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
                     return TInvalid
                 }
                 c.info.Sels.set(e.Id, m)
-                return c.symValue(p, m, e.Pos)
+                return c.symValue(p, m, e.Pos, e.Id)
             }
             if k == SymType {
                 c.info.Uses.set(id.Id, sym)
@@ -487,9 +501,29 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         }
         return TBool
     }
-    let vn = c.syms[vsym].VNamed
+    let mut vn = c.syms[vsym].VNamed
     let vi = c.syms[vsym].VIndex
-    let vt = c.syms[vsym].Type
+    let mut vt = c.syms[vsym].Type
+    if c.genVariantOf.has(vsym) {
+        // a generic enum's variant: the subject's type is the instance
+        let esym, _ = c.genVariantOf.get(vsym)
+        let xn = c.ts.namedOf(xt)
+        if xt == TInvalid {
+            c.declareBindings(e, -1, vi, false)
+            return TBool
+        }
+        let mut xs = -1
+        if xn >= 0 && c.instOf.has(xn) {
+            let s, _ = c.instOf.get(xn)
+            xs = s
+        }
+        if xs != esym {
+            c.errorf(e.Pos, format("{} is a variant of {}, but {} is {}", e.Variant, c.syms[esym].Name, exprString(e.X), c.ts.str(xt)))
+            return TBool
+        }
+        vn = xn
+        vt = xt
+    }
     if xt != TInvalid {
         if !c.ts.isEnum(xt) {
             c.errorf(e.Pos, format("is needs an enum value, but {} is {}", exprString(e.X), c.ts.str(xt)))
@@ -506,19 +540,27 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         return TBool
     }
     let pl = c.placeOf(e.X)
-    let mut_ = pl.isPlace && pl.mutable
+    c.declareBindings(e, vn, vi, pl.isPlace && pl.mutable)
+    return TBool
+}
+
+// declareBindings declares an is pattern's bindings: borrows of variant
+// vi's fields of enum vn (TInvalid if vn < 0).
+func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool) {
     for let mut i = 0; i < len(e.Bindings); i = i + 1 {
         if e.Bindings[i].Name == "_" {
             continue
         }
         let mut sym = emptySym(SymVar, clone(e.Bindings[i].Name), e.Bindings[i].Pos, -1)
-        sym.Type = c.ts.named[vn].VFields[vi][i]
+        sym.Type = TInvalid
+        if vn >= 0 {
+            sym.Type = c.ts.named[vn].VFields[vi][i]
+        }
         sym.Mut = mut_
         sym.Borrow = true
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
     }
-    return TBool
 }
 
 // isType checks a type test on an interface value: w is os.File(f). The
@@ -565,6 +607,9 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
         return TBool
     }
     let lt = c.expr(p, e.L)
+    if op == "==" || op == "!=" {
+        c.hint = lt // x == None
+    }
     let rt = c.expr(p, e.R)
     if lt == TInvalid || rt == TInvalid {
         return TInvalid

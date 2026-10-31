@@ -95,6 +95,9 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
     }
     if name == "new" {
         if c.arity(p, name, call, 1, 1) {
+            if c.ts.kind(c.want) == KPointer {
+                c.hint = c.ts.elem(c.want) // new(None) for a *Option[int]
+            }
             let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
             return done(mut ci, mut c.ts, one(c.ts.pointer(t)))
         }
@@ -196,6 +199,9 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         }
     } else if name == "unbox" {
         if c.arity(p, name, call, 1, 1) {
+            if c.ts.kind(c.want) == KPointer {
+                c.hint = c.ts.elem(c.want) // new(None) for a *Option[int]
+            }
             let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
             if c.ts.kind(t) != KPointer {
                 if t != TInvalid {

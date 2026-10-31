@@ -365,6 +365,9 @@ func (ps mut parser) enumDecl() EnumDecl {
     let p = ps.expectKw("enum")
     let name, _ = ps.expectIdent()
     let mut ed = EnumDecl{ Id: ps.id(), Pos: p, Name: name }
+    if ps.isOp("[") {
+        ed.TypeParams = ps.typeParams()
+    }
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {

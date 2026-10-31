@@ -101,7 +101,7 @@ with `error("...")` (`io.EOF`, `os.ErrNotExist`, or your own), and
 `errors.Is(err, os.ErrNotExist)` sees through `wrap`.
 
 Differences from Go come from the language: a duration is an `int` of
-nanoseconds, `sort` has one function per element type (no generics), `fmt`
+nanoseconds, `sort` has one function per element type (it predates generics), `fmt`
 templates use `{}` and `fmt.Print*` return nothing (errors cannot go unused),
 and a dropped `bufio.Writer` flushes itself. Most of the library is Honk;
 functions declared without a body (allowed only in trusted modules) are
