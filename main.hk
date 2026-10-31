@@ -272,6 +272,7 @@ func run(args []string) int {
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
+    fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
         return pe
@@ -299,6 +300,9 @@ func run(args []string) int {
     }
     let mut cmd = exec.Command(exe, progArgs...)
     cmd.Args[0] = clone(dir)
+    // the watchdog of the program's runtime (goroutines' monitor thread)
+    cmd.Env = os.Environ()
+    append(mut cmd.Env, format("HONK_MAX_RUN={}", fs.GetDuration("max-run")))
     cmd.Stdin = os.Stdin()
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()

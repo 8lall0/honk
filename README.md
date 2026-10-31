@@ -188,8 +188,6 @@ regenerates the seed.
 - Compiling `asm`, FFI.
 - Slices/views and fixed-size arrays.
 - `<` on structs and enums.
-- The `-max-run` watchdog (the original Go interpreter, in the git history,
-  had it).
 - A goroutine that panics drops nothing.
 - Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant
   indices as the same element (conservative); `xs[0]` and `xs[1]` are distinct.

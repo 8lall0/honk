@@ -1,0 +1,72 @@
+// The -max-run watchdog: honk run passes its limit as HONK_MAX_RUN, and
+// the runtime warns on stderr, once, about a goroutine that runs longer
+// than that without blocking (sleeping, waiting on a channel or in a native
+// call pauses the clock; being preempted does not). The program runs
+// itself with a 100 ms limit and checks what it printed.
+module main
+
+import "fmt"
+import "os"
+import "os/exec"
+import "strings"
+import "time"
+
+func spin(stop chan bool, done chan bool) {
+    let mut n = 0
+    for {
+        n = n + 1
+        if n % 1000 == 0 && len(stop) > 0 {
+            send(done, true)
+            return
+        }
+    }
+}
+
+func napper(done chan bool) {
+    for let mut i = 0; i < 6; i = i + 1 {
+        time.Sleep(50 * time.Millisecond)
+    }
+    send(done, true)
+}
+
+func child() {
+    let stop = make(chan bool, 1)
+    let done = make(chan bool, 2)
+    go spin(stop, done)
+    go napper(done)
+    let _, _ = recv(done) // the napper
+    send(stop, true)
+    let _, _ = recv(done)
+}
+
+func main() error {
+    let args = os.Args()
+    if len(args) > 1 && args[1] == "child" {
+        child()
+        return nil
+    }
+    let self, ?err = os.Executable()
+    let mut cmd = exec.Command(self, "child")
+    // replace the limit honk run set
+    let env = os.Environ()
+    for let mut i = 0; i < len(env); i = i + 1 {
+        if !strings.HasPrefix(env[i], "HONK_MAX_RUN=") {
+            append(mut cmd.Env, clone(env[i]))
+        }
+    }
+    append(mut cmd.Env, "HONK_MAX_RUN=100000000")
+    let out, ?err = cmd.CombinedOutput()
+    let text, ?err = string(out)
+    let lines = strings.Split(strings.TrimSpace(text), "\n")
+    fmt.Println(len(lines), "warning(s)")
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        // the durations vary: show the rest
+        let at = strings.Index(lines[i], " has been running for ")
+        if at >= 0 {
+            fmt.Println(substr(lines[i], 0, at), "has been running for ... without blocking (alive for ...)")
+        } else {
+            fmt.Println(lines[i])
+        }
+    }
+    return nil
+}

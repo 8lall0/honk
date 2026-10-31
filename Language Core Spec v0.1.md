@@ -954,7 +954,7 @@ In a `send` arm, the value is moved only if that arm runs; otherwise the sender 
 
 The runtime schedules goroutines M:N onto OS threads, like Go, and preempts long-running ones, so a goroutine that never blocks cannot starve the others. Since goroutines share no memory, this changes no program's meaning. The global allocator must be thread-safe.
 
-A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. (Not built in the compiler yet; the original Go interpreter had it.)
+A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. Sleeping, waiting on a channel and a blocking read pause the clock; being preempted does not. The program gets the limit as the `HONK_MAX_RUN` environment variable (nanoseconds), so an executable from `honk build` can be watched too; a program that starts no goroutine is not watched.
 
 ## Modules
 
@@ -1286,7 +1286,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog |
+| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted | |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; M:N scheduler with preemption, goroutine ids, deadlock detection | |
 | `asm` parsing and checking, trusted modules | compiling `asm` |
 

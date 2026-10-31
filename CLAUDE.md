@@ -277,8 +277,13 @@ changed) before committing.
   once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
   all but those in a native read); a thread-local `@honk_unwinding` depth
   lets the drops run to completion (in the G record). `select`: runtime picks a random ready
-  arm; send arms move a variable only if their arm runs. No watchdog
-  (`-max-run`) natively.
+  arm; send arms move a variable only if their arm runs. Watchdog
+  (2026-10-31): `honk run -max-run d` (default 10s) passes HONK_MAX_RUN
+  (ns) to the program; the monitor thread warns once per goroutine that
+  runs longer without blocking (G.busy: set when a worker starts it,
+  cleared by park/sleep/native, kept across preemption); only programs
+  with the scheduler (goroutines) are watched. time.Sleep goes through
+  `honk_sleep` (parks a goroutine; it used to block the thread).
   Not yet: nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
@@ -428,7 +433,7 @@ borrows; most others are real conflicts with `g mut` methods).
   Fibers instead of assembly, the main goroutine keeps its own thread (not
   a worker of pool 0), sleepers are a list the monitor scans (not a heap).
   arm64 and macOS are only assembled, not run (no such CI runner). The
-  -max-run watchdog can now live in the monitor thread.
+  -max-run watchdog lives in the monitor thread.
 - **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
   one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
   copy handle, counted like chans); `Map[K comparable, V clonable]` behind a
@@ -440,7 +445,7 @@ borrows; most others are real conflicts with `g mut` methods).
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) for structs/enums.
-- Backend gaps: compiling asm, the -max-run watchdog. (`go f()` through a
+- Backend gaps: compiling asm. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is
   `func literal at file:line`, also its frame name in traces.)

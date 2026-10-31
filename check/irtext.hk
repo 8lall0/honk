@@ -2413,8 +2413,9 @@ func schedIR() string {
 
 ; a goroutine: id, name, pool id, -, woken, unwinding, condition variable
 ; (the main goroutine's), context, stack, stack size, state, preempt, its
-; frames for stack traces, function, environment, sleep deadline
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64 }
+; frames for stack traces, function, environment, sleep deadline, running
+; without blocking since (0: blocked), started at, warned by the watchdog
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64 }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
@@ -2447,6 +2448,10 @@ func schedIR() string {
 @honk_sleepers = internal global %slice zeroinitializer
 @honk_mon = internal global [8 x i64] zeroinitializer
 @honk_mon_on = internal global i64 0
+; -max-run: warn about a goroutine running longer than this (ns) without
+; blocking; from HONK_MAX_RUN (honk run sets it), 0 = off
+@honk_max_run = internal global i64 0
+@.s.maxrunenv = private unnamed_addr constant [13 x i8] c"HONK_MAX_RUN\00"
 @honk_rng = internal global i64 88172645463325252
 
 declare i64 @llvm.smin.i64(i64, i64)
@@ -2728,6 +2733,11 @@ run:
   %now = call i64 @honk_mono_raw()
   store i64 %now, ptr %wsince
   store ptr %g, ptr @honk_cur
+  %bp = getelementptr %gr, ptr %g, i32 0, i32 16
+  %busy = load i64, ptr %bp
+  %fresh = icmp eq i64 %busy, 0
+  %busy1 = select i1 %fresh, i64 %now, i64 %busy
+  store i64 %busy1, ptr %bp
   %gcp = getelementptr %gr, ptr %g, i32 0, i32 7
   %gctx = load ptr, ptr %gcp
   call void @honk_ctx_switch(ptr %wctx, ptr %gctx)
@@ -2795,11 +2805,24 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   %ring = call ptr @honk_alloc(i64 1024) ; 64 frames
   %rp = getelementptr %gr, ptr %g, i32 0, i32 12, i32 2
   store ptr %ring, ptr %rp
+  %now = call i64 @honk_mono_raw()
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 17
+  store i64 %now, ptr %stp
   %l = load i64, ptr @honk_live
   %l1 = add i64 %l, 1
   store i64 %l1, ptr @honk_live
   call void @honk_ptrs_push(ptr @honk_gs, ptr %g)
   ret ptr %g
+}
+
+; busy marks g as running without blocking from now on (on: true), or as
+; blocked (the lock is held)
+define private void @honk_busy(ptr %g, i1 %on) {
+  %now = call i64 @honk_mono_raw()
+  %v = select i1 %on, i64 %now, i64 0
+  %bp = getelementptr %gr, ptr %g, i32 0, i32 16
+  store i64 %v, ptr %bp
+  ret void
 }
 
 ; free_g frees a finished goroutine (from its worker, off its stack)
@@ -2823,7 +2846,47 @@ define private void @honk_sched_init() {
   %g = call ptr @honk_new_g(%str %name, i64 0)
   store ptr %g, ptr @honk_main_g
   store ptr %g, ptr @honk_cur
+  call void @honk_busy(ptr %g, i1 true)
+  %ev = call ptr @getenv(ptr @.s.maxrunenv)
+  %lim = call i64 @honk_parse_ns(ptr %ev)
+  store i64 %lim, ptr @honk_max_run
+  %watch = icmp sgt i64 %lim, 0
+  br i1 %watch, label %mon, label %done
+mon:
+  call void @honk_monitor_on()
+  br label %done
+done:
   ret void
+}
+
+; parse_ns reads a decimal number of nanoseconds (null or not a number: 0)
+define private i64 @honk_parse_ns(ptr %c) {
+entry:
+  %none = icmp eq ptr %c, null
+  br i1 %none, label %zero, label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %digit ]
+  %acc = phi i64 [ 0, %entry ], [ %acc1, %digit ]
+  %p = getelementptr i8, ptr %c, i64 %i
+  %ch = load i8, ptr %p
+  %end = icmp eq i8 %ch, 0
+  br i1 %end, label %done, label %check
+check:
+  %lo = icmp uge i8 %ch, 48
+  %hi = icmp ule i8 %ch, 57
+  %isd = and i1 %lo, %hi
+  br i1 %isd, label %digit, label %zero
+digit:
+  %d = sub i8 %ch, 48
+  %d64 = zext i8 %d to i64
+  %a10 = mul i64 %acc, 10
+  %acc1 = add i64 %a10, %d64
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret i64 %acc
+zero:
+  ret i64 0
 }
 
 ; monitor_on starts the monitor thread once (the lock is held)
@@ -2906,6 +2969,7 @@ entry:
 over:
   ret i1 false
 start:
+  call void @honk_busy(ptr %g, i1 false)
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   store i64 0, ptr %wp
   %b = load i64, ptr @honk_blocked
@@ -2944,8 +3008,10 @@ stopped:
   %b2 = load i64, ptr @honk_blocked
   %b3 = sub i64 %b2, 1
   store i64 %b3, ptr @honk_blocked
+  call void @honk_busy(ptr %g, i1 true)
   ret i1 false
 resumed:
+  call void @honk_busy(ptr %g, i1 true)
   ret i1 true
 }
 
@@ -3001,6 +3067,7 @@ start:
   %ismain = icmp eq ptr %g, %m
   call void @honk_lock()
   store i64 %end, ptr %dlp
+  call void @honk_busy(ptr %g, i1 false)
   br label %loop
 loop:
   %dead = call i1 @honk_is_dead()
@@ -3023,6 +3090,7 @@ cowait:
   call void @honk_to_sched(ptr %g)
   br label %loop
 out:
+  call void @honk_busy(ptr %g, i1 true)
   call void @honk_unlock()
   ret void
 }
@@ -3097,10 +3165,150 @@ preempt:
   store atomic i64 1, ptr %pp monotonic, align 8
   br label %wloop
 rest:
+  call void @honk_watchdog(i64 %now)
   %wait = load i64, ptr %waitp
   %wait1 = call i64 @llvm.smax.i64(i64 %wait, i64 1)
   call void @honk_cond_wait_ns(ptr @honk_mon, i64 %wait1)
   br label %tick
+}
+
+; watchdog (-max-run) warns once about each goroutine that has run longer
+; than the limit without blocking (the lock is held)
+define private void @honk_watchdog(i64 %now) {
+entry:
+  %ip = alloca i64
+  %lim = load i64, ptr @honk_max_run
+  %on = icmp sgt i64 %lim, 0
+  br i1 %on, label %start, label %done
+start:
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %gs = load %slice, ptr @honk_gs
+  %gbuf = extractvalue %slice %gs, 0
+  %gn = extractvalue %slice %gs, 1
+  %more = icmp slt i64 %i, %gn
+  br i1 %more, label %body, label %done
+body:
+  %i1 = add i64 %i, 1
+  store i64 %i1, ptr %ip
+  %gp = getelementptr ptr, ptr %gbuf, i64 %i
+  %g = load ptr, ptr %gp
+  %bp = getelementptr %gr, ptr %g, i32 0, i32 16
+  %busy = load i64, ptr %bp
+  %wp = getelementptr %gr, ptr %g, i32 0, i32 18
+  %warned = load i64, ptr %wp
+  %running = icmp ne i64 %busy, 0
+  %fresh = icmp eq i64 %warned, 0
+  %ran = sub i64 %now, %busy
+  %long = icmp sgt i64 %ran, %lim
+  %a = and i1 %running, %fresh
+  %warn = and i1 %a, %long
+  br i1 %warn, label %say, label %loop
+say:
+  store i64 1, ptr %wp
+  %stp = getelementptr %gr, ptr %g, i32 0, i32 17
+  %started = load i64, ptr %stp
+  %alive = sub i64 %now, %started
+  %id = load i64, ptr %g
+  %np = getelementptr %gr, ptr %g, i32 0, i32 1
+  %name = load %str, ptr %np
+  %s0 = load %str, ptr @.s.w1
+  %ids = call %str @honk_int_str(i64 %id, i1 false)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %ids)
+  %w2 = load %str, ptr @.s.w2
+  %s2 = call %str @honk_str_concat(%str %s1, %str %w2)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %name)
+  %w3 = load %str, ptr @.s.w3
+  %s4 = call %str @honk_str_concat(%str %s3, %str %w3)
+  %rs = call %str @honk_dur_str(i64 %ran)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %rs)
+  %w4 = load %str, ptr @.s.w4
+  %s6 = call %str @honk_str_concat(%str %s5, %str %w4)
+  %as = call %str @honk_dur_str(i64 %alive)
+  %s7 = call %str @honk_str_concat(%str %s6, %str %as)
+  %w5 = load %str, ptr @.s.w5
+  %s8 = call %str @honk_str_concat(%str %s7, %str %w5)
+  %mp = extractvalue %str %s8, 0
+  %mn = extractvalue %str %s8, 1
+  call void @honk_write(i32 2, ptr %mp, i64 %mn)
+  br label %loop
+done:
+  ret void
+}
+
+; dur_str formats ns like Go's Duration rounded to milliseconds: 250ms,
+; 10.5s, 1m30.002s, 2h0m0s
+define private %str @honk_dur_str(i64 %ns) {
+entry:
+  %r = add i64 %ns, 500000
+  %ms = sdiv i64 %r, 1000000
+  %small = icmp slt i64 %ms, 1000
+  br i1 %small, label %millis, label %secs
+millis:
+  %iszero = icmp eq i64 %ms, 0
+  br i1 %iszero, label %zero, label %msout
+zero:
+  %z = load %str, ptr @.s.d0
+  ret %str %z
+msout:
+  %mss = call %str @honk_int_str(i64 %ms, i1 false)
+  %msu = load %str, ptr @.s.dms
+  %msr = call %str @honk_str_concat(%str %mss, %str %msu)
+  ret %str %msr
+secs:
+  %h = sdiv i64 %ms, 3600000
+  %m0 = sdiv i64 %ms, 60000
+  %m = srem i64 %m0, 60
+  %s0 = sdiv i64 %ms, 1000
+  %s = srem i64 %s0, 60
+  %f = srem i64 %ms, 1000
+  %out = alloca %str
+  store %str zeroinitializer, ptr %out
+  %hasH = icmp sgt i64 %h, 0
+  br i1 %hasH, label %hours, label %mins
+hours:
+  %hs = call %str @honk_int_str(i64 %h, i1 false)
+  call void @honk_str_append(ptr %out, %str %hs)
+  %hu = load %str, ptr @.s.dh
+  call void @honk_str_append(ptr %out, %str %hu)
+  br label %minsalways
+mins:
+  %hasM = icmp sgt i64 %m, 0
+  br i1 %hasM, label %minsalways, label %seconds
+minsalways:
+  %mstr = call %str @honk_int_str(i64 %m, i1 false)
+  call void @honk_str_append(ptr %out, %str %mstr)
+  %mu = load %str, ptr @.s.dm
+  call void @honk_str_append(ptr %out, %str %mu)
+  br label %seconds
+seconds:
+  %sstr = call %str @honk_int_str(i64 %s, i1 false)
+  call void @honk_str_append(ptr %out, %str %sstr)
+  %hasF = icmp sgt i64 %f, 0
+  br i1 %hasF, label %frac, label %unit
+frac:
+  ; the fraction's digits, without trailing zeros
+  %f1000 = add i64 %f, 1000
+  %fs = call %str @honk_int_str(i64 %f1000, i1 false)
+  %fp = extractvalue %str %fs, 0
+  %digits = getelementptr i8, ptr %fp, i64 1
+  %t2 = srem i64 %f, 10
+  %t1 = srem i64 %f, 100
+  %no2 = icmp eq i64 %t1, 0
+  %no3 = icmp eq i64 %t2, 0
+  %n2 = select i1 %no3, i64 2, i64 3
+  %n = select i1 %no2, i64 1, i64 %n2
+  %dot = load %str, ptr @.s.ddot
+  call void @honk_str_append(ptr %out, %str %dot)
+  call void @honk_append_bytes(ptr %out, ptr %digits, i64 %n)
+  br label %unit
+unit:
+  %su = load %str, ptr @.s.ds
+  call void @honk_str_append(ptr %out, %str %su)
+  %res = load %str, ptr %out
+  ret %str %res
 }
 
 ; a native call that may block (a read): the goroutine's thread stops
@@ -3114,6 +3322,7 @@ entry:
 some:
   %g = call ptr @honk_cur_g()
   call void @honk_lock()
+  call void @honk_busy(ptr %g, i1 false)
   %n = load i64, ptr @honk_native
   %n1 = add i64 %n, 1
   store i64 %n1, ptr @honk_native
@@ -3148,6 +3357,7 @@ entry:
 some:
   %g = call ptr @honk_cur_g()
   call void @honk_lock()
+  call void @honk_busy(ptr %g, i1 true)
   %n = load i64, ptr @honk_native
   %n1 = sub i64 %n, 1
   store i64 %n1, ptr @honk_native
@@ -5428,7 +5638,7 @@ held:
     }
     if key == "std/time.sleep_ns" {
         return `
-  call void @honk_sleep_ns(i64 %p0)
+  call void @honk_sleep(i64 %p0)
   ret void`, true
     }
     if key == "std/time.wall_ns" {

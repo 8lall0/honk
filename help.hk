@@ -37,7 +37,7 @@ project: the nearest honk.mod above it marks the project's root.
 Run "honk help <command>" for more about a command.
 `
 
-let helpRun = `Usage: honk run [-arch amd64|arm64] [-cc clang] [-notrace] [dir [args...]]
+let helpRun = `Usage: honk run [-arch amd64|arm64] [-cc clang] [-notrace] [-max-run d] [dir [args...]]
 
 Run builds the program whose main module is in dir (default: the current
 directory) into a temporary executable, runs it, and exits with its exit
@@ -50,6 +50,11 @@ Flags:
     -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
                 newest clang-NN if clang is older than 15)
     -notrace    no stack traces in panics (calls get a little faster)
+    -max-run d  warn on stderr, once per goroutine, about one that runs longer
+                than d without blocking (default 10s, 0: off); the program
+                gets it as HONK_MAX_RUN (nanoseconds), so an executable from
+                honk build can be watched too. Programs that start no
+                goroutine are not watched.
 
 Exit codes: 0 success; 1 a compile error, or main returned an error
 ("error: <message>" on stderr); 2 a panic (message, position and stack

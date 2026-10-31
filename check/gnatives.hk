@@ -668,9 +668,12 @@ func (g Gen) timeRuntime() string {
 // schedRuntime is the IR of the scheduler and channels for the target.
 func (g Gen) schedRuntime() string {
     let mut sb = ""
-    let names = []string{"main", "deadlock", "sendclosed", "closeclosed", "closezero", "nothread", "threads"}
+    let names = []string{"main", "deadlock", "sendclosed", "closeclosed", "closezero", "nothread", "threads", "w1", "w2", "w3",
+        "w4", "w5", "d0", "dms", "dh", "dm", "ds", "ddot"}
     let texts = []string{"main", "all goroutines are asleep - deadlock!", "send on closed channel", "close of closed channel",
-        "close of zero channel", "cannot start a thread", "thread: a pool needs between 1 and 4096 threads, not "}
+        "close of zero channel", "cannot start a thread", "thread: a pool needs between 1 and 4096 threads, not ",
+        "honk: goroutine ", " (", ") has been running for ", " without blocking (alive for ", ")\n", "0s", "ms", "h", "m",
+        "s", "."}
     for let mut i = 0; i < len(names); i = i + 1 {
         append(mut sb, sp("@.sb.%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", names[i], str(len(texts[i])), llEscape(texts[i])))
         append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
