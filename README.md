@@ -59,8 +59,11 @@ when it no longer can (the compiler started using something newer),
 `./honk run tests -update-seed` regenerates it from the current compiler.
 ## Goroutines
 
-Each goroutine runs on its own OS thread, so goroutines run in parallel on
-all processors and a busy one cannot starve the others. Every goroutine has
+Goroutines are scheduled M:N, like Go's: each is a coroutine with its own
+stack, run by the worker threads of its pool (one per processor by
+default), so a program can have many thousands of them; they run in
+parallel on all processors, and a busy one is preempted so it cannot starve
+the others. Every goroutine has
 an id (`main` is 1). A deadlock (every goroutine blocked) panics. Channel
 handles are reference-counted: when the last handle is dropped, values
 still buffered in the channel are dropped as well.

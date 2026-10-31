@@ -236,7 +236,12 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let rt = g.resultTypeOf(results, pos)
     let mut r = ""
     if g.trace {
-        h.line(sp("store ptr %s, ptr @honk_callpos", g.posGlobal(sp("go at %s", g.c.posText(pos))))) // the goroutine's first frame
+        // the goroutine's first frame
+        let fs = h.t()
+        let cpp = h.t()
+        h.line(sp("%s = call ptr @honk_cur_fst()", fs))
+        h.line(sp("%s = getelementptr %%fst, ptr %s, i32 0, i32 1", cpp, fs))
+        h.line(sp("store ptr %s, ptr %s", g.posGlobal(sp("go at %s", g.c.posText(pos))), cpp))
     }
     if rt == "void" {
         h.line(sp("call void %s(%s)", f, strings.Join(callArgs, ", ")))

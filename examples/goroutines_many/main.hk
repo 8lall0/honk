@@ -1,0 +1,58 @@
+// Goroutines are coroutines (M:N): many of them run on a pool's few
+// threads, and one that computes without pausing is preempted, so it does
+// not starve the others of its pool.
+module main
+
+import "fmt"
+import "thread"
+import "time"
+
+func count(id int, done chan int) {
+    send(done, id)
+}
+
+// spin computes for a long time without blocking
+func spin(stop chan bool, done chan int) {
+    let mut n = 0
+    for {
+        n = n + 1
+        if n % 1000 == 0 && len(stop) > 0 {
+            send(done, -1)
+            return
+        }
+    }
+}
+
+func tick(times int, done chan int) {
+    for let mut i = 0; i < times; i = i + 1 {
+        time.Sleep(time.Millisecond)
+    }
+    send(done, times)
+}
+
+func main() {
+    // 20000 goroutines at once
+    let n = 20000
+    let done = make(chan int, n)
+    for let mut i = 0; i < n; i = i + 1 {
+        go count(i, done)
+    }
+    let mut sum = 0
+    for let mut i = 0; i < n; i = i + 1 {
+        let v, _ = recv(done)
+        sum = sum + v
+    }
+    fmt.Println(sum)
+
+    // a pool of one thread: the spinning goroutine is preempted, so tick runs
+    let one = thread.New()
+    let stop = make(chan bool, 1)
+    let out = make(chan int, 2)
+    one.Go(spin(stop, out))
+    one.Go(tick(20, out))
+    let t, _ = recv(out)
+    fmt.Println("tick done:", t)
+    send(stop, true)
+    let s, _ = recv(out)
+    fmt.Println("spin stopped:", s)
+}

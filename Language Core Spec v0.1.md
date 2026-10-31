@@ -905,7 +905,7 @@ let serial = thread.New()              // one thread: its goroutines take turns
 - Plain `go f()` runs on the **default pool**, with one thread per CPU; `routine.SetMaxThreads(n)` (or `thread.Default().Resize(n)`) changes it. `p.Resize(n)` resizes any pool.
 - A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
 - The `routine` module reports on goroutines: `routine.ID()` (main is 1), `Name()`, `Count()`, `Yield()`.
-- Both runners enforce the limit on how many goroutines run at once. A compiled program currently runs each goroutine on its own OS thread, and a pool's slots bound how many of those threads run Honk code at once. Planned (after self-hosting): goroutines multiplexed on each pool's worker threads, with their own stacks and preemption at loop iterations and calls.
+- Both runners enforce the limit on how many goroutines run at once. A compiled program multiplexes goroutines on each pool's worker threads (as many as the pool's size): each goroutine is a coroutine with its own stack, preempted at loop iterations and calls when it has run for 10 ms.
 
 ### Channels: `chan T`
 
@@ -1286,8 +1286,8 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog |
-| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, deadlock detection | an M:N scheduler |
+| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog |
+| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; M:N scheduler with preemption, goroutine ids, deadlock detection | |
 | `asm` parsing and checking, trusted modules | compiling `asm` |
 
 **Done when** the example program above runs, and the checker rejects each of these: a use after move, two `mut` borrows of one value in a call, a missing return, and a non-exhaustive `is` chain.

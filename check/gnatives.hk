@@ -248,7 +248,7 @@ ok:
   %a = load ptr, ptr %addr
   %low = ptrtoint ptr %a to i64
   %lim = add i64 %low, 262144
-  store i64 %lim, ptr @honk_stack_limit
+  call void @honk_set_limit(i64 %lim)
   %r3 = call i32 @pthread_attr_destroy(ptr %attr)
   br label %done
 done:
@@ -268,7 +268,7 @@ define private void @honk_stack_init() {
   %t = ptrtoint ptr %top to i64
   %low = sub i64 %t, %size
   %lim = add i64 %low, 262144
-  store i64 %lim, ptr @honk_stack_limit
+  call void @honk_set_limit(i64 %lim)
   ret void
 }
 `
@@ -282,7 +282,7 @@ define private void @honk_stack_init() {
   call void @GetCurrentThreadStackLimits(ptr %lo, ptr %hi)
   %low = load i64, ptr %lo
   %lim = add i64 %low, 262144
-  store i64 %lim, ptr @honk_stack_limit
+  call void @honk_set_limit(i64 %lim)
   ret void
 }
 `
@@ -290,10 +290,32 @@ define private void @honk_stack_init() {
     let mut sb = `
 ; ---------- panics with values, and the stack limit ----------
 
-@honk_stack_limit = internal thread_local global i64 0
-@honk_depth = internal thread_local global i64 0
-@honk_callpos = internal thread_local global ptr null
-@honk_frames = internal thread_local global [1024 x { ptr, ptr }] zeroinitializer
+; the frame state (%fst: depth, call position, ring of frames, stack
+; limit) of the code running: a thread-local for a program without
+; goroutines, else the goroutine's (they move between threads)
+@honk_fst = internal thread_local global %fst zeroinitializer
+@honk_ring = internal thread_local global [64 x { ptr, ptr }] zeroinitializer
+{{CURFST}}
+; set_limit sets the stack limit of the code running (its frames ring too,
+; the first time)
+define private void @honk_set_limit(i64 %lim) {
+entry:
+  %s = call ptr @honk_cur_fst()
+  %none = icmp eq ptr %s, null
+  br i1 %none, label %done, label %some
+some:
+  %lp = getelementptr %fst, ptr %s, i32 0, i32 3
+  store i64 %lim, ptr %lp
+  %rp = getelementptr %fst, ptr %s, i32 0, i32 2
+  %r = load ptr, ptr %rp
+  %noring = icmp eq ptr %r, null
+  br i1 %noring, label %ring, label %done
+ring:
+  store ptr @honk_ring, ptr %rp
+  br label %done
+done:
+  ret void
+}
 @.tr.in = private unnamed_addr constant [7 x i8] c"    in "
 @.tr.open = private unnamed_addr constant [2 x i8] c" ("
 @.tr.close = private unnamed_addr constant [2 x i8] c")\0A"
@@ -305,19 +327,29 @@ define private void @honk_stack_init() {
 
 ; honk_trace prints the panicking thread's stack, innermost first: up to
 ; 30 lines, a run of the same frame (recursion) as one line and a count,
-; then how many calls are left (the ring keeps the latest 1024 frames)
+; then how many calls are left (the ring keeps the latest 64 frames)
 define private void @honk_trace() {
 entry:
   %kp = alloca i64
   %shownp = alloca i64
   %prevp = alloca ptr
   %repp = alloca i64
-  %d = load i64, ptr @honk_depth
+  %fs = call ptr @honk_cur_fst()
+  %nofs = icmp eq ptr %fs, null
+  br i1 %nofs, label %done, label %have
+have:
+  %ringp = getelementptr %fst, ptr %fs, i32 0, i32 2
+  %ring = load ptr, ptr %ringp
+  %noring = icmp eq ptr %ring, null
+  br i1 %noring, label %done, label %start
+start:
+  %dp = getelementptr %fst, ptr %fs, i32 0, i32 0
+  %d = load i64, ptr %dp
   store i64 %d, ptr %kp
   store i64 0, ptr %shownp
   store ptr null, ptr %prevp
   store i64 0, ptr %repp
-  %oldest0 = sub i64 %d, 1024
+  %oldest0 = sub i64 %d, 64
   %oldneg = icmp slt i64 %oldest0, 0
   %oldest = select i1 %oldneg, i64 0, i64 %oldest0
   br label %loop
@@ -332,8 +364,8 @@ check:
 frame:
   %k1 = sub i64 %k, 1
   store i64 %k1, ptr %kp
-  %i = and i64 %k1, 1023
-  %slot = getelementptr [1024 x { ptr, ptr }], ptr @honk_frames, i64 0, i64 %i
+  %i = and i64 %k1, 63
+  %slot = getelementptr { ptr, ptr }, ptr %ring, i64 %i
   %np = load ptr, ptr %slot
   %cpp = getelementptr { ptr, ptr }, ptr %slot, i32 0, i32 1
   %cp = load ptr, ptr %cpp
@@ -521,7 +553,7 @@ define private void @honk_panic_conv(i128 %x, %str %kind, %str %pos) noreturn {
 
 ; stack overflow in f (the function whose entry found the stack exhausted)
 define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
-  store i64 0, ptr @honk_stack_limit
+  call void @honk_set_limit(i64 0)
   %s0 = call %str @honk_static(ptr @.ov.stack, i64 18)
   %s1 = call %str @honk_str_concat(%str %s0, %str %f)
   call void @honk_panic(%str %s1, %str %pos)
@@ -529,7 +561,11 @@ define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
 }
 `
     append(mut sb, init)
-    return sb
+    let mut cur = "define private ptr @honk_cur_fst() {\n  ret ptr @honk_fst\n}\n"
+    if g.usesGo {
+        cur = "define private ptr @honk_cur_fst() noinline {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
+    }
+    return strings.Replace(sb, "{{CURFST}}", cur, 1)
 }
 
 // osRuntime is the IR of the os support for the target.
@@ -649,8 +685,101 @@ func (g Gen) schedRuntime() string {
             detached = "2"
             nproc = "58"
         }
-        append(mut sb, strings.ReplaceAll(strings.ReplaceAll(schedPosixIR(), "{{DETACHED}}", detached), "{{NPROC}}", nproc))
+        let mut mapFlags = "16418" // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+        if g.goos == "darwin" {
+            mapFlags = "4098" // MAP_PRIVATE | MAP_ANON
+        }
+        let mut px = strings.ReplaceAll(strings.ReplaceAll(schedPosixIR(), "{{DETACHED}}", detached), "{{NPROC}}", nproc)
+        px = strings.ReplaceAll(px, "{{MAPFLAGS}}", mapFlags)
+        // MADV_NOHUGEPAGE on Linux; macOS has no transparent huge pages (0: MADV_NORMAL)
+        let mut noHuge = "15"
+        if g.goos == "darwin" {
+            noHuge = "0"
+        }
+        px = strings.ReplaceAll(px, "{{NOHUGE}}", noHuge)
+        append(mut sb, px)
+        append(mut sb, g.ctxIR())
     }
+    return sb
+}
+
+// ctxIR is the context switch of coroutines on POSIX targets, in assembly:
+// honk_ctx_switch(save, to) saves the callee-saved registers on the
+// current stack and its stack pointer at save, then takes the stack at to
+// and restores its registers. A new context (honk_ctx_init) is a frame
+// that "returns" to honk_ctx_entry, which calls g_start(g).
+func (g Gen) ctxIR() string {
+    let mut p = "" // symbol prefix
+    if g.goos == "darwin" {
+        p = "_"
+    }
+    let mut lines []string
+    let mut init = ""
+    if g.arch == "arm64" {
+        lines = []string{
+            ".text", ".p2align 4", sp(".globl %shonk_ctx_switch", p), sp("%shonk_ctx_switch:", p),
+            "  sub sp, sp, #176",
+            "  stp x19, x20, [sp, #0]", "  stp x21, x22, [sp, #16]", "  stp x23, x24, [sp, #32]",
+            "  stp x25, x26, [sp, #48]", "  stp x27, x28, [sp, #64]", "  stp x29, x30, [sp, #80]",
+            "  stp d8, d9, [sp, #96]", "  stp d10, d11, [sp, #112]", "  stp d12, d13, [sp, #128]", "  stp d14, d15, [sp, #144]",
+            "  mov x2, sp", "  str x2, [x0]", "  mov sp, x1",
+            "  ldp x19, x20, [sp, #0]", "  ldp x21, x22, [sp, #16]", "  ldp x23, x24, [sp, #32]",
+            "  ldp x25, x26, [sp, #48]", "  ldp x27, x28, [sp, #64]", "  ldp x29, x30, [sp, #80]",
+            "  ldp d8, d9, [sp, #96]", "  ldp d10, d11, [sp, #112]", "  ldp d12, d13, [sp, #128]", "  ldp d14, d15, [sp, #144]",
+            "  add sp, sp, #176", "  ret",
+            ".p2align 4", sp(".globl %shonk_ctx_entry", p), sp("%shonk_ctx_entry:", p),
+            "  mov x0, x19", "  blr x20", "  brk #0",
+        }
+        // 176 bytes: x19 = g, x20 = g_start, x29 = 0, x30 = ctx_entry, the rest 0
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 176
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 176, i1 false)
+  store ptr %g, ptr %sp
+  %x20 = getelementptr i8, ptr %sp, i64 8
+  store ptr @honk_g_start, ptr %x20
+  %x30 = getelementptr i8, ptr %sp, i64 88
+  store ptr @honk_ctx_entry, ptr %x30
+  ret ptr %sp
+}
+`
+    } else {
+        lines = []string{
+            ".text", ".p2align 4", sp(".globl %shonk_ctx_switch", p), sp("%shonk_ctx_switch:", p),
+            "  pushq %rbp", "  pushq %rbx", "  pushq %r12", "  pushq %r13", "  pushq %r14", "  pushq %r15",
+            "  movq %rsp, (%rdi)", "  movq %rsi, %rsp",
+            "  popq %r15", "  popq %r14", "  popq %r13", "  popq %r12", "  popq %rbx", "  popq %rbp",
+            "  retq",
+            ".p2align 4", sp(".globl %shonk_ctx_entry", p), sp("%shonk_ctx_entry:", p),
+            "  movq %r12, %rdi", "  andq $-16, %rsp", "  callq *%r13", "  ud2",
+        }
+        // r15 r14 r13 r12 rbx rbp, then the return address: r13 = g_start, r12 = g
+        init = `
+define private ptr @honk_ctx_init(ptr %top, ptr %g) {
+  %t = ptrtoint ptr %top to i64
+  %a = and i64 %t, -16
+  %si = sub i64 %a, 64
+  %sp = inttoptr i64 %si to ptr
+  call void @llvm.memset.p0.i64(ptr %sp, i8 0, i64 64, i1 false)
+  %r13 = getelementptr i8, ptr %sp, i64 16
+  store ptr @honk_g_start, ptr %r13
+  %r12 = getelementptr i8, ptr %sp, i64 24
+  store ptr %g, ptr %r12
+  %ret = getelementptr i8, ptr %sp, i64 48
+  store ptr @honk_ctx_entry, ptr %ret
+  ret ptr %sp
+}
+`
+    }
+    let mut sb = "\n; ---------- coroutine context switch ----------\n\n"
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        append(mut sb, sp("module asm \"%s\"\n", lines[i]))
+    }
+    append(mut sb, "\ndeclare void @honk_ctx_switch(ptr, ptr)\ndeclare void @honk_ctx_entry()\n")
+    append(mut sb, init)
     return sb
 }
 

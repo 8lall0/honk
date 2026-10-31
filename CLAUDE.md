@@ -241,11 +241,33 @@ changed) before committing.
   `Time.Format`/`String` are Go's appendFormat ported to Honk (civil
   dates by Hinnant's algorithm; all of Go's layout constants). std functions are
   compiled only when referenced; fmt is compiled from its Honk source.
-  **Goroutines natively** (gsched.hk + the sched runtime): one OS thread per goroutine
-  (CreateThread / pthreads, 64 MB stacks), one global lock + a condition
-  variable per goroutine, pools as slot counters (a goroutine releases its
-  slot while parked, sleeping or in a native read), deadlock = every live
-  goroutine parked. `go` builds a heap env + a per-site trampoline (read
+  **Goroutines natively, M:N** (2026-10-31; gsched.hk + the sched runtime in
+  irtext.hk): a goroutine is a coroutine with its own stack (64 MB
+  reserved, committed as used, 16 KB guard; POSIX: mmap + a hand-written
+  `honk_ctx_switch` in `module asm` per arch, `ctxIR` in gnatives.hk,
+  x86-64 SysV / arm64, freed stacks cached (64); Windows: Fibers, which
+  switch the TIB stack bounds and xmm6-15 themselves). Each pool has a run
+  queue and worker threads (up to its limit, started lazily by
+  `honk_pool_fill`; a worker loop switches to a goroutine and back); the
+  main goroutine keeps the main thread (its park/sleep are a condition
+  variable). One global lock, held across every switch. park/ready keep
+  their meaning (park switches to the worker, ready enqueues). A monitor
+  thread wakes sleepers (sleep = state 4 + `@honk_sleepers`) and marks
+  goroutines that ran > 10 ms (`preempt`), which yield at their next
+  stopCheck (`honk_should_stop`). A native call (read, exec) takes its
+  thread out of the pool's count (`pool.native`) so another worker can
+  start; a surplus worker retires (passing on queued work: a lost wakeup
+  bug once). Goroutines migrate between their pool's threads, so per-
+  goroutine state lives in the G record: `%fst` (frame depth, call
+  position, frames ring of 64, stack limit; `honk_cur_fst`, noinline) and
+  the unwinding depth; only `@honk_cur`/`@honk_wkp` are thread-locals, read
+  in noinline functions (compilers cache TLS addresses across calls).
+  Programs without `go` keep `%fst` in a thread-local. Deadlock = every
+  live goroutine parked. Memory: a parked goroutine costs ~5.6 KB (one 4 KB
+  stack page, the 1 KB ring, the record); stacks get MADV_NOHUGEPAGE, since
+  with transparent huge pages = always a stack top could take 2 MB.
+  Growable (copied) stacks were considered and dropped: they need precise
+  stack maps for borrows (pointers into stacks) and would save ~2 KB. `go` builds a heap env + a per-site trampoline (read
   args are copies, dropped after the call; `chan error` result: cap 1,
   refs 2). Chans: ptr to `%chan` (refcount, ring buffer, recv/send queues
   of waiters; null = zero chan, blocks forever, close panics). Copying a
@@ -254,7 +276,7 @@ changed) before committing.
   `stopCheck` after calls/chan ops/loop iterations unwinds like a return
   once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
   all but those in a native read); a thread-local `@honk_unwinding` depth
-  lets the drops run to completion. `select`: runtime picks a random ready
+  lets the drops run to completion (in the G record). `select`: runtime picks a random ready
   arm; send arms move a variable only if their arm runs. No watchdog
   (`-max-run`) natively.
   Not yet: nested-string quoting in
@@ -401,18 +423,12 @@ borrows; most others are real conflicts with `g mut` methods).
   goroutine now drops the owned arguments and struct-literal fields it had
   already evaluated: `pend`/`unpend` register them as flagged temporaries,
   only in programs with `go`; examples/stop_drops.)
-- **M:N scheduler natively** (decided; build after self-hosting, the
-  thread-per-goroutine version stays until then): goroutines multiplexed on
-  their pool's worker threads. Stackful coroutines with a hand-written
-  context switch (x86-64 SysV, Win64 incl. xmm6-15 + TIB stack bounds,
-  arm64); fixed stacks reserved ~1 MB, committed lazily, guard page;
-  preemption at the existing stopCheck points (a monitor thread flags
-  goroutines running > ~10 ms; it also does -max-run); a blocking native
-  call releases the slot and a spare OS thread takes over the pool; sleep
-  parks in a timer heap; goroutines may migrate within their pool (one
-  run queue per pool under the global lock), so per-goroutine state lives
-  in the G record, read through a non-inlinable call (no cached TLS
-  addresses); the main OS thread is a worker of pool 0.
+- M:N scheduler: built (see Goroutines natively). Deviations from the plan:
+  64 MB stacks (not 1 MB: deep recursion keeps working), Windows uses
+  Fibers instead of assembly, the main goroutine keeps its own thread (not
+  a worker of pool 0), sleepers are a list the monitor scans (not a heap).
+  arm64 and macOS are only assembled, not run (no such CI runner). The
+  -max-run watchdog can now live in the monitor thread.
 - **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
   one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
   copy handle, counted like chans); `Map[K comparable, V clonable]` behind a
@@ -432,11 +448,12 @@ borrows; most others are real conflicts with `g mut` methods).
   frames like the interpreter (`    in f (called at file:line)`, a
   goroutine's first frame `(go at file:line)`), innermost first, up to 30
   lines, runs of the same frame as `... repeated N more times`, then
-  `... N more calls`. Shadow stack: thread-local `@honk_depth`, a ring
-  `@honk_frames` of the latest 1024 `{ name, callpos }` (ptrs to %str
-  globals, `posGlobal`), `@honk_callpos` set at each call site
-  (`markCall`); `pushFrame` at entry, depth restored before every `ret`
-  (a textual rewrite of the body). Cost: ~8% at run time, ~9% clang time,
+  `... N more calls`. Shadow stack in `%fst` (depth, call position, a
+  ring of the latest 64 `{ name, callpos }`, ptrs to %str globals,
+  `posGlobal`; a thread-local, or the goroutine's): `pushFrame` at entry
+  (`%fr.s = honk_cur_fst()`), the call position set at each call site
+  (`markCall`), depth restored before every `ret` (a textual rewrite of
+  the body). Cost: ~8% at run time, ~9% clang time,
   +44% binary size (the compiler); `honk build/run -notrace` (Gen.trace) turns it off.
 - **Windows UTF-8** (2026-10-31): argv from GetCommandLineW +
   CommandLineToArgvW (`@honk_win_args` at startup), getenv from
