@@ -85,7 +85,7 @@ strconv   Atoi, Itoa, ParseInt, ParseFloat, FormatFloat, ParseBool, Quote
 math      Pi, MaxInt..., Sqrt, Pow, Floor, Sin, Inf, NaN, ...
 time      Now, Since, Sleep, Unix, Time.Format, Second/Millisecond/...
 unicode   IsLetter, IsDigit, IsSpace, ToUpper, ...
-sort      Ints, Strings, Floats, *Func variants, SearchInts
+sort      Slice, SliceFunc, SliceStable(Func), SliceIsSorted(Func), BinarySearch (generic); Ints, Strings, Floats, *Func, SearchInts
 path      Join, Base, Dir, Ext, Clean, Split
 errors    New, Is
 thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
@@ -101,7 +101,7 @@ with `error("...")` (`io.EOF`, `os.ErrNotExist`, or your own), and
 `errors.Is(err, os.ErrNotExist)` sees through `wrap`.
 
 Differences from Go come from the language: a duration is an `int` of
-nanoseconds, `sort` has one function per element type (it predates generics), `fmt`
+nanoseconds, `fmt`
 templates use `{}` and `fmt.Print*` return nothing (errors cannot go unused),
 and a dropped `bufio.Writer` flushes itself. Most of the library is Honk;
 functions declared without a body (allowed only in trusted modules) are

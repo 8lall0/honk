@@ -249,6 +249,11 @@ changed) before committing.
   Not yet: time.format_ns, FormatFloat 'x'; nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
+- **sort is generic** (2026-10-31): `Slice[T ordered]`, `SliceFunc[T any](mut xs,
+  less)` (heapsort), `SliceStable`/`SliceStableFunc` (bottom-up merge sort
+  moving elements with `take`), `SliceIsSorted(Func)`, `BinarySearch (int,
+  bool)`; natural order is `<` with NaN first. Ints/Strings/Floats/*Func/
+  SearchInts/SearchStrings stay as wrappers (the compiler uses them).
 - **std in Honk instead of natives** (exact ports of Go; `examples/std_ports`,
   `flag_port`, `big_port` hold Go's output as expected.out): path.*, strings.ToUpper/ToLower/
   EqualFold (over unicode natives; `unicode.SimpleFold` added),
@@ -271,7 +276,7 @@ changed) before committing.
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
   (`sentinelBits`). Deviations forced by the language: durations are `int`
-  ns, per-type `sort`, fmt templates use `{}` and Print* return nothing,
+  ns, fmt templates use `{}` and Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
 - **os/exec** (`std/os/exec`, Go's os/exec subset; `import "os/exec"`, used as `exec.`): `Command(name, args...)`
   (LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,

@@ -1,167 +1,176 @@
-// Package sort sorts and searches slices, like Go's sort. Honk has no
-// generics, so there is one set of functions per element type; the Func
-// variants take a less function instead of the natural order.
+// Package sort sorts and searches slices, like Go's sort (and, for the
+// generic functions, Go's slices.Sort, SortFunc, SortStableFunc, IsSorted
+// and BinarySearch). The natural order puts NaN first, as Go does. Ints,
+// Strings, Floats and their Func variants are the generic functions for
+// one element type.
 module sort
 
-func intLess(a int, b int) bool {
-    return a < b
-}
-
-func stringLess(a string, b string) bool {
-    return a < b
-}
-
-// floatLess orders NaN first, as Go does.
-func floatLess(a float, b float) bool {
+// less is the natural order: < with NaN first.
+func less[T ordered](a T, b T) bool {
     return a < b || (a != a && b == b)
 }
 
+// Slice sorts xs in its natural order. It is a heapsort: O(n log n), in
+// place, not stable.
+func Slice[T ordered](xs mut []T) {
+    SliceFunc(mut xs, less[T])
+}
+
+// SliceFunc sorts xs by less. Not stable.
+func SliceFunc[T any](xs mut []T, less func(T, T) bool) {
+    let n = len(xs)
+    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
+        sift(mut xs, i, n, less)
+    }
+    for let mut end = n - 1; end > 0; end = end - 1 {
+        swap(mut xs, 0, end)
+        sift(mut xs, 0, end, less)
+    }
+}
+
+func sift[T any](xs mut []T, root int, n int, less func(T, T) bool) {
+    let mut r = root
+    for {
+        let mut child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && less(xs[child], xs[child + 1]) {
+            child = child + 1
+        }
+        if !less(xs[r], xs[child]) {
+            return
+        }
+        swap(mut xs, r, child)
+        r = child
+    }
+}
+
+// SliceStable sorts xs in its natural order, keeping equal elements in
+// their order.
+func SliceStable[T ordered](xs mut []T) {
+    SliceStableFunc(mut xs, less[T])
+}
+
+// SliceStableFunc sorts xs by less, keeping equal elements in their
+// order. It is a merge sort: O(n log n), with a buffer of len(xs).
+func SliceStableFunc[T any](xs mut []T, less func(T, T) bool) {
+    let n = len(xs)
+    let mut buf []T
+    for let mut width = 1; width < n; width = width * 2 {
+        for let mut lo = 0; lo < n - width; lo = lo + 2 * width {
+            let mid = lo + width
+            let mut hi = mid + width
+            if hi > n {
+                hi = n
+            }
+            merge(mut xs, mut buf, lo, mid, hi, less)
+        }
+    }
+}
+
+// merge merges the sorted runs xs[lo:mid] and xs[mid:hi].
+func merge[T any](xs mut []T, buf mut []T, lo int, mid int, hi int, less func(T, T) bool) {
+    if !less(xs[mid], xs[mid - 1]) {
+        return // already in order
+    }
+    truncate(mut buf, 0)
+    let mut i = lo
+    let mut j = mid
+    for i < mid && j < hi {
+        if less(xs[j], xs[i]) {
+            append(mut buf, take(mut xs[j]))
+            j = j + 1
+        } else {
+            append(mut buf, take(mut xs[i]))
+            i = i + 1
+        }
+    }
+    for i < mid {
+        append(mut buf, take(mut xs[i]))
+        i = i + 1
+    }
+    for j < hi {
+        append(mut buf, take(mut xs[j]))
+        j = j + 1
+    }
+    for let mut k = 0; k < len(buf); k = k + 1 {
+        xs[lo + k] = take(mut buf[k])
+    }
+}
+
+// SliceIsSorted reports whether xs is in its natural order.
+func SliceIsSorted[T ordered](xs []T) bool {
+    return SliceIsSortedFunc(xs, less[T])
+}
+
+// SliceIsSortedFunc reports whether xs is sorted by less.
+func SliceIsSortedFunc[T any](xs []T, less func(T, T) bool) bool {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        if less(xs[i], xs[i - 1]) {
+            return false
+        }
+    }
+    return true
+}
+
+// BinarySearch finds x in sorted xs: the index of the first element >= x
+// (len(xs) if there is none), and whether it is x.
+func BinarySearch[T ordered](xs []T, x T) (int, bool) {
+    let mut lo = 0
+    let mut hi = len(xs)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if less(xs[mid], x) {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo, lo < len(xs) && !less(x, xs[lo])
+}
+
 func Ints(xs mut []int) {
-    IntsFunc(mut xs, intLess)
+    Slice(mut xs)
 }
 
 func Strings(xs mut []string) {
-    StringsFunc(mut xs, stringLess)
+    Slice(mut xs)
 }
 
 func Floats(xs mut []float) {
-    FloatsFunc(mut xs, floatLess)
+    Slice(mut xs)
+}
+
+func IntsFunc(xs mut []int, less func(int, int) bool) {
+    SliceFunc(mut xs, less)
+}
+
+func StringsFunc(xs mut []string, less func(string, string) bool) {
+    SliceFunc(mut xs, less)
+}
+
+func FloatsFunc(xs mut []float, less func(float, float) bool) {
+    SliceFunc(mut xs, less)
 }
 
 func IntsAreSorted(xs []int) bool {
-    for let mut i = 1; i < len(xs); i = i + 1 {
-        if xs[i] < xs[i - 1] {
-            return false
-        }
-    }
-    return true
+    return SliceIsSorted(xs)
 }
 
 func StringsAreSorted(xs []string) bool {
-    for let mut i = 1; i < len(xs); i = i + 1 {
-        if xs[i] < xs[i - 1] {
-            return false
-        }
-    }
-    return true
+    return SliceIsSorted(xs)
 }
 
 // SearchInts returns the index of the first element >= x in sorted xs
 // (len(xs) if there is none).
 func SearchInts(xs []int, x int) int {
-    let mut lo = 0
-    let mut hi = len(xs)
-    for lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if xs[mid] < x {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
-    }
-    return lo
+    let i, _ = BinarySearch(xs, x)
+    return i
 }
 
 // SearchStrings is SearchInts for strings.
 func SearchStrings(xs []string, x string) int {
-    let mut lo = 0
-    let mut hi = len(xs)
-    for lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if xs[mid] < x {
-            lo = mid + 1
-        } else {
-            hi = mid
-        }
-    }
-    return lo
-}
-
-// The sorts are heapsorts: O(n log n), in place, not stable.
-
-func IntsFunc(xs mut []int, less func(int, int) bool) {
-    let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
-        siftInts(mut xs, i, n, less)
-    }
-    for let mut end = n - 1; end > 0; end = end - 1 {
-        swap(mut xs, 0, end)
-        siftInts(mut xs, 0, end, less)
-    }
-}
-
-func siftInts(xs mut []int, root int, n int, less func(int, int) bool) {
-    let mut r = root
-    for {
-        let mut child = 2 * r + 1
-        if child >= n {
-            return
-        }
-        if child + 1 < n && less(xs[child], xs[child + 1]) {
-            child = child + 1
-        }
-        if !less(xs[r], xs[child]) {
-            return
-        }
-        swap(mut xs, r, child)
-        r = child
-    }
-}
-
-func StringsFunc(xs mut []string, less func(string, string) bool) {
-    let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
-        siftStrings(mut xs, i, n, less)
-    }
-    for let mut end = n - 1; end > 0; end = end - 1 {
-        swap(mut xs, 0, end)
-        siftStrings(mut xs, 0, end, less)
-    }
-}
-
-func siftStrings(xs mut []string, root int, n int, less func(string, string) bool) {
-    let mut r = root
-    for {
-        let mut child = 2 * r + 1
-        if child >= n {
-            return
-        }
-        if child + 1 < n && less(xs[child], xs[child + 1]) {
-            child = child + 1
-        }
-        if !less(xs[r], xs[child]) {
-            return
-        }
-        swap(mut xs, r, child)
-        r = child
-    }
-}
-
-func FloatsFunc(xs mut []float, less func(float, float) bool) {
-    let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i = i - 1 {
-        siftFloats(mut xs, i, n, less)
-    }
-    for let mut end = n - 1; end > 0; end = end - 1 {
-        swap(mut xs, 0, end)
-        siftFloats(mut xs, 0, end, less)
-    }
-}
-
-func siftFloats(xs mut []float, root int, n int, less func(float, float) bool) {
-    let mut r = root
-    for {
-        let mut child = 2 * r + 1
-        if child >= n {
-            return
-        }
-        if child + 1 < n && less(xs[child], xs[child + 1]) {
-            child = child + 1
-        }
-        if !less(xs[r], xs[child]) {
-            return
-        }
-        swap(mut xs, r, child)
-        r = child
-    }
+    let i, _ = BinarySearch(xs, x)
+    return i
 }

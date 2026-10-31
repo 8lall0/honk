@@ -1,0 +1,79 @@
+// The generic sort functions: natural order (NaN first), by a less
+// function, stable, sortedness and binary search.
+module main
+
+import "fmt"
+import "math"
+import "sort"
+
+struct Person {
+    name string
+    age  int
+    seq  int
+}
+
+func main() {
+    let mut xs = []int{5, 2, 9, 1, 5, 6}
+    sort.Slice(mut xs)
+    fmt.Println(xs, sort.SliceIsSorted(xs))
+    let targets = []int{5, 7, 10, 0}
+    for let mut i = 0; i < len(targets); i = i + 1 {
+        let at, found = sort.BinarySearch(xs, targets[i])
+        fmt.Println(targets[i], at, found)
+    }
+
+    let mut fs = []float{2.5, math.NaN(), -1.0, math.Inf(1), 0.0}
+    sort.Slice(mut fs)
+    fmt.Println(fs)
+
+    let mut ws = []string{"pear", "fig", "apple", "kiwi", "banana"}
+    sort.SliceFunc(mut ws, func(a string, b string) bool {
+        return len(a) < len(b)
+    })
+    fmt.Println(sort.SliceIsSortedFunc(ws, func(a string, b string) bool {
+        return len(a) < len(b)
+    }))
+    sort.SliceStable(mut ws)
+    fmt.Println(ws)
+
+    let mut bs = []u8{200, 3, 77}
+    sort.Slice(mut bs)
+    fmt.Println(bs)
+
+    // stable: equal ages keep their order
+    let mut ps = []Person{
+        Person{ name: "ann", age: 30 },
+        Person{ name: "bob", age: 25 },
+        Person{ name: "cy", age: 30 },
+        Person{ name: "dee", age: 25 },
+        Person{ name: "eve", age: 41 },
+        Person{ name: "fay", age: 30 },
+    }
+    sort.SliceStableFunc(mut ps, func(a Person, b Person) bool {
+        return a.age < b.age
+    })
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        fmt.Println(ps[i].name, ps[i].age)
+    }
+
+    // a bigger stable sort, checked against the order of insertion
+    let mut ks []Person
+    for let mut i = 0; i < 1000; i = i + 1 {
+        append(mut ks, Person{ name: str(i), age: (i * 7919) % 13, seq: i })
+    }
+    sort.SliceStableFunc(mut ks, func(a Person, b Person) bool {
+        return a.age < b.age
+    })
+    let mut ok = true
+    for let mut i = 1; i < len(ks); i = i + 1 {
+        if ks[i].age < ks[i - 1].age || (ks[i].age == ks[i - 1].age && ks[i].seq < ks[i - 1].seq) {
+            ok = false
+        }
+    }
+    fmt.Println(ok)
+    let mut empty []int
+    sort.Slice(mut empty)
+    sort.SliceStable(mut empty)
+    let at, found = sort.BinarySearch(empty, 1)
+    fmt.Println(empty, at, found)
+}

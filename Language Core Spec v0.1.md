@@ -1121,7 +1121,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `math` | constants (`Pi`, `E`, `MaxInt8` … `MaxUint64`, …), `Sqrt`, `Pow`, `Exp`, `Log*`, trigonometry, `Floor`, `Ceil`, `Round`, `Trunc`, `Abs`, `Mod`, `Max`, `Min`, `Inf`, `NaN`, `IsNaN`, `IsInf` |
 | `time` | `Nanosecond` … `Hour`, `Time` (`Now`, `Unix`; methods `Sub`, `Add`, `Before`, `After`, `Equal`, `Unix`, `UnixMilli`, `UnixNano`, `Format` with Go layouts), `Since`, `Until`, `Sleep`, `DurationString` |
 | `unicode` | `IsLetter`, `IsDigit`, `IsNumber`, `IsSpace`, `IsUpper`, `IsLower`, `IsPunct`, `IsControl`, `IsPrint`, `ToUpper`, `ToLower`, `ToTitle`, `MaxRune` |
-| `sort` | `Ints`, `Strings`, `Floats`, `IntsFunc`, `StringsFunc`, `FloatsFunc`, `IntsAreSorted`, `StringsAreSorted`, `SearchInts`, `SearchStrings` |
+| `sort` | generic: `Slice[T ordered]`, `SliceFunc[T any](xs, less)`, `SliceStable`, `SliceStableFunc` (merge sort), `SliceIsSorted`, `SliceIsSortedFunc`, `BinarySearch(xs, x) (int, bool)` (Go's `slices.Sort`, `SortFunc`, … with a `less` function instead of `cmp`); per type: `Ints`, `Strings`, `Floats`, `IntsFunc`, `StringsFunc`, `FloatsFunc`, `IntsAreSorted`, `StringsAreSorted`, `SearchInts`, `SearchStrings`. The natural order puts NaN first, as Go does |
 | `path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
 | `errors` | `New`, `Is` |
 | `io` | interfaces `Reader`, `Writer`, `Closer`, `StringWriter`, `ReadWriter`, `ReadCloser`, `WriteCloser`; `Copy`, `ReadAll`, `WriteString`; `EOF`, `ErrUnexpectedEOF`, `ErrShortWrite` |
@@ -1133,7 +1133,6 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 Where it differs from Go, the language is the reason:
 
 - **Durations** are plain `int` nanoseconds (`time.Sleep(2 * time.Second)`), since there are no named number types.
-- **Per-type `sort`**: `sort` predates generics, so it has one function per element type, and the `Func` variants take a `less` function.
 - **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `nil`.
 - **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
