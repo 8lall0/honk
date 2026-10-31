@@ -12,10 +12,21 @@ let Hour = 3600000000000
 
 // layouts for Format, as in Go: the reference time is Mon Jan 2 15:04:05 2006
 let Layout = "01/02 03:04:05PM '06 -0700"
+let ANSIC = "Mon Jan _2 15:04:05 2006"
+let UnixDate = "Mon Jan _2 15:04:05 MST 2006"
+let RubyDate = "Mon Jan 02 15:04:05 -0700 2006"
+let RFC822 = "02 Jan 06 15:04 MST"
+let RFC822Z = "02 Jan 06 15:04 -0700"
+let RFC850 = "Monday, 02-Jan-06 15:04:05 MST"
 let RFC1123 = "Mon, 02 Jan 2006 15:04:05 MST"
+let RFC1123Z = "Mon, 02 Jan 2006 15:04:05 -0700"
 let RFC3339 = "2006-01-02T15:04:05Z07:00"
 let RFC3339Nano = "2006-01-02T15:04:05.999999999Z07:00"
 let Kitchen = "3:04PM"
+let Stamp = "Jan _2 15:04:05"
+let StampMilli = "Jan _2 15:04:05.000"
+let StampMicro = "Jan _2 15:04:05.000000"
+let StampNano = "Jan _2 15:04:05.000000000"
 let DateTime = "2006-01-02 15:04:05"
 let DateOnly = "2006-01-02"
 let TimeOnly = "15:04:05"
@@ -31,7 +42,8 @@ struct Time {
 func wall_ns() int
 func mono_ns() int
 func sleep_ns(d int)
-func format_ns(ns int, layout string) string
+func zone_offset(sec int) int  // the local zone's offset from UTC at Unix time sec, in seconds
+func zone_name(sec int) string // its abbreviation ("CET"), or "" if unknown
 
 // DurationString formats a duration like Go: "1h2m0.5s", "1.5ms".
 func DurationString(d int) string {
@@ -314,7 +326,441 @@ func (t Time) UnixNano() int {
     return t.wall
 }
 
-// Format formats t in the local time zone with a Go layout: "2006-01-02".
+// Format formats t in the local time zone with a Go layout: "2006-01-02",
+// time.RFC3339, ... (Go's Time.Format).
 func (t Time) Format(layout string) string {
-    return format_ns(t.wall, layout)
+    let mut sec = t.wall / Second
+    let mut nsec = t.wall % Second
+    if nsec < 0 {
+        nsec = nsec + Second
+        sec = sec - 1
+    }
+    let offset = zone_offset(sec)
+    return formatTime(sec + offset, nsec, offset, zone_name(sec), layout)
+}
+
+// String is t.Format("2006-01-02 15:04:05.999999999 -0700 MST"), like
+// Go's (without the monotonic reading).
+func (t Time) String() string {
+    return t.Format("2006-01-02 15:04:05.999999999 -0700 MST")
+}
+
+// The layout elements (Go's std values: the flags say what they need).
+let stdNeedDate = 256
+let stdNeedYday = 512
+let stdNeedClock = 1024
+let stdLongMonth = 257
+let stdMonth = 258
+let stdNumMonth = 259
+let stdZeroMonth = 260
+let stdLongWeekDay = 261
+let stdWeekDay = 262
+let stdDay = 263
+let stdUnderDay = 264
+let stdZeroDay = 265
+let stdUnderYearDay = 522
+let stdZeroYearDay = 523
+let stdHour = 1036
+let stdHour12 = 1037
+let stdZeroHour12 = 1038
+let stdMinute = 1039
+let stdZeroMinute = 1040
+let stdSecond = 1041
+let stdZeroSecond = 1042
+let stdLongYear = 275
+let stdYear = 276
+let stdPM = 1045
+let stdpm = 1046
+let stdTZ = 23
+let stdISO8601TZ = 24
+let stdISO8601SecondsTZ = 25
+let stdISO8601ShortTZ = 26
+let stdISO8601ColonTZ = 27
+let stdISO8601ColonSecondsTZ = 28
+let stdNumTZ = 29
+let stdNumSecondsTz = 30
+let stdNumShortTZ = 31
+let stdNumColonTZ = 32
+let stdNumColonSecondsTZ = 33
+let stdFracSecond0 = 34
+let stdFracSecond9 = 35
+let stdArgShift = 16
+let stdSeparatorShift = 28
+let stdMask = 65535
+
+func startsWithLowerCase(s string) bool {
+    return len(s) > 0 && s[0] >= 'a' && s[0] <= 'z'
+}
+
+func isDigitAt(s string, i int) bool {
+    return i < len(s) && s[i] >= '0' && s[i] <= '9'
+}
+
+// holds reports whether layout holds lit at i.
+func holds(layout string, i int, lit string) bool {
+    return len(layout) >= i + len(lit) && substr(layout, i, i + len(lit)) == lit
+}
+
+// nextStdChunk finds the first layout element in layout: the text before
+// it, the element, and the text after it (Go's).
+func nextStdChunk(layout string) (string, int, string) {
+    let n = len(layout)
+    for let mut i = 0; i < n; i = i + 1 {
+        let c = layout[i]
+        let before = substr(layout, 0, i)
+        if c == 'J' {
+            if holds(layout, i, "Jan") {
+                if holds(layout, i, "January") {
+                    return before, stdLongMonth, substr(layout, i + 7, n)
+                }
+                if !startsWithLowerCase(substr(layout, i + 3, n)) {
+                    return before, stdMonth, substr(layout, i + 3, n)
+                }
+            }
+        } else if c == 'M' {
+            if holds(layout, i, "Mon") {
+                if holds(layout, i, "Monday") {
+                    return before, stdLongWeekDay, substr(layout, i + 6, n)
+                }
+                if !startsWithLowerCase(substr(layout, i + 3, n)) {
+                    return before, stdWeekDay, substr(layout, i + 3, n)
+                }
+            }
+            if holds(layout, i, "MST") {
+                return before, stdTZ, substr(layout, i + 3, n)
+            }
+        } else if c == '0' {
+            if n >= i + 2 && layout[i + 1] >= '1' && layout[i + 1] <= '6' {
+                let std0x = []int{stdZeroMonth, stdZeroDay, stdZeroHour12, stdZeroMinute, stdZeroSecond, stdYear}
+                return before, std0x[int(layout[i + 1] - '1')], substr(layout, i + 2, n)
+            }
+            if holds(layout, i, "002") {
+                return before, stdZeroYearDay, substr(layout, i + 3, n)
+            }
+        } else if c == '1' {
+            if n >= i + 2 && layout[i + 1] == '5' {
+                return before, stdHour, substr(layout, i + 2, n)
+            }
+            return before, stdNumMonth, substr(layout, i + 1, n)
+        } else if c == '2' {
+            if holds(layout, i, "2006") {
+                return before, stdLongYear, substr(layout, i + 4, n)
+            }
+            return before, stdDay, substr(layout, i + 1, n)
+        } else if c == '_' {
+            if n >= i + 2 && layout[i + 1] == '2' {
+                // _2006 is really a literal _, followed by stdLongYear
+                if holds(layout, i + 1, "2006") {
+                    return substr(layout, 0, i + 1), stdLongYear, substr(layout, i + 5, n)
+                }
+                return before, stdUnderDay, substr(layout, i + 2, n)
+            }
+            if holds(layout, i, "__2") {
+                return before, stdUnderYearDay, substr(layout, i + 3, n)
+            }
+        } else if c == '3' {
+            return before, stdHour12, substr(layout, i + 1, n)
+        } else if c == '4' {
+            return before, stdMinute, substr(layout, i + 1, n)
+        } else if c == '5' {
+            return before, stdSecond, substr(layout, i + 1, n)
+        } else if c == 'P' {
+            if n >= i + 2 && layout[i + 1] == 'M' {
+                return before, stdPM, substr(layout, i + 2, n)
+            }
+        } else if c == 'p' {
+            if n >= i + 2 && layout[i + 1] == 'm' {
+                return before, stdpm, substr(layout, i + 2, n)
+            }
+        } else if c == '-' {
+            if holds(layout, i, "-070000") {
+                return before, stdNumSecondsTz, substr(layout, i + 7, n)
+            }
+            if holds(layout, i, "-07:00:00") {
+                return before, stdNumColonSecondsTZ, substr(layout, i + 9, n)
+            }
+            if holds(layout, i, "-0700") {
+                return before, stdNumTZ, substr(layout, i + 5, n)
+            }
+            if holds(layout, i, "-07:00") {
+                return before, stdNumColonTZ, substr(layout, i + 6, n)
+            }
+            if holds(layout, i, "-07") {
+                return before, stdNumShortTZ, substr(layout, i + 3, n)
+            }
+        } else if c == 'Z' {
+            if holds(layout, i, "Z070000") {
+                return before, stdISO8601SecondsTZ, substr(layout, i + 7, n)
+            }
+            if holds(layout, i, "Z07:00:00") {
+                return before, stdISO8601ColonSecondsTZ, substr(layout, i + 9, n)
+            }
+            if holds(layout, i, "Z0700") {
+                return before, stdISO8601TZ, substr(layout, i + 5, n)
+            }
+            if holds(layout, i, "Z07:00") {
+                return before, stdISO8601ColonTZ, substr(layout, i + 6, n)
+            }
+            if holds(layout, i, "Z07") {
+                return before, stdISO8601ShortTZ, substr(layout, i + 3, n)
+            }
+        } else if c == '.' || c == ',' {
+            // ,000 or .000, ,999 or .999: a fractional second
+            if i + 1 < n && (layout[i + 1] == '0' || layout[i + 1] == '9') {
+                let ch = layout[i + 1]
+                let mut j = i + 1
+                for j < n && layout[j] == ch {
+                    j = j + 1
+                }
+                // the digits must end here
+                if !isDigitAt(layout, j) {
+                    let mut code = stdFracSecond0
+                    if ch == '9' {
+                        code = stdFracSecond9
+                    }
+                    let mut std = code | (((j - (i + 1)) & 0xfff) << stdArgShift)
+                    if c == ',' {
+                        std = std | (1 << stdSeparatorShift)
+                    }
+                    return before, std, substr(layout, j, n)
+                }
+            }
+        }
+    }
+    return clone(layout), 0, ""
+}
+
+// appendInt appends x in decimal, zero-padded to width digits.
+func appendInt(out mut string, x int, width int) {
+    let mut u = x
+    if x < 0 {
+        append(mut out, "-")
+        u = -x
+    }
+    let s = str(u)
+    for let mut pad = width - len(s); pad > 0; pad = pad - 1 {
+        append(mut out, "0")
+    }
+    append(mut out, s)
+}
+
+// appendNano appends a fractional second (nanosec in [0, 999999999]).
+func appendNano(out mut string, nanosec int, std int) {
+    let trim = std & stdMask == stdFracSecond9
+    let n = (std >> stdArgShift) & 0xfff
+    if trim && (n == 0 || nanosec == 0) {
+        return
+    }
+    let mut dot = "."
+    if std >> stdSeparatorShift != 0 {
+        dot = ","
+    }
+    let mut digits = ""
+    appendInt(mut digits, nanosec, 9)
+    if n < 9 {
+        digits = substr(digits, 0, n)
+    }
+    if trim {
+        let mut k = len(digits)
+        for k > 0 && digits[k - 1] == '0' {
+            k = k - 1
+        }
+        digits = substr(digits, 0, k)
+        if k == 0 {
+            return
+        }
+    }
+    append(mut out, dot)
+    append(mut out, digits)
+}
+
+// floorDiv is a / b rounded down (b > 0).
+func floorDiv(a int, b int) int {
+    let q = a / b
+    if a % b < 0 {
+        return q - 1
+    }
+    return q
+}
+
+// civil converts days since 1970-01-01 to year, month (1-12) and day
+// (Howard Hinnant's days_from_civil, inverted).
+func civil(days int) (int, int, int) {
+    let z = days + 719468
+    let era = floorDiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let mut m = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    let mut y = yoe + era * 400
+    if m <= 2 {
+        y = y + 1
+    }
+    return y, m, d
+}
+
+// daysFrom is the number of days from 1970-01-01 to y-m-d.
+func daysFrom(year int, m int, d int) int {
+    let mut y = year
+    if m <= 2 {
+        y = y - 1
+    }
+    let era = floorDiv(y, 400)
+    let yoe = y - era * 400
+    let mut mp = m - 3
+    if m <= 2 {
+        mp = m + 9
+    }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// formatTime formats the local time sec (Unix seconds plus the zone's
+// offset) and nsec with layout (Go's appendFormat).
+func formatTime(sec int, nsec int, offset int, name string, layout0 string) string {
+    let longDays = []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+    let longMonths = []string{"January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December"}
+    let days = floorDiv(sec, 86400)
+    let clock = sec - days * 86400
+    let year, month, day = civil(days)
+    let yday = days - daysFrom(year, 1, 1) + 1
+    let weekday = (days % 7 + 11) % 7 // 1970-01-01 was a Thursday
+    let hour = clock / 3600
+    let min = clock / 60 % 60
+    let s = clock % 60
+    let mut out = ""
+    let mut layout = clone(layout0)
+    for layout != "" {
+        let prefix, std, suffix = nextStdChunk(layout)
+        append(mut out, prefix)
+        if std == 0 {
+            break
+        }
+        layout = suffix
+        let k = std & stdMask
+        if k == stdYear {
+            let mut y = year
+            if y < 0 {
+                y = -y
+            }
+            appendInt(mut out, y % 100, 2)
+        } else if k == stdLongYear {
+            appendInt(mut out, year, 4)
+        } else if k == stdMonth {
+            append(mut out, substr(longMonths[month - 1], 0, 3))
+        } else if k == stdLongMonth {
+            append(mut out, longMonths[month - 1])
+        } else if k == stdNumMonth {
+            appendInt(mut out, month, 0)
+        } else if k == stdZeroMonth {
+            appendInt(mut out, month, 2)
+        } else if k == stdWeekDay {
+            append(mut out, substr(longDays[weekday], 0, 3))
+        } else if k == stdLongWeekDay {
+            append(mut out, longDays[weekday])
+        } else if k == stdDay {
+            appendInt(mut out, day, 0)
+        } else if k == stdUnderDay {
+            if day < 10 {
+                append(mut out, " ")
+            }
+            appendInt(mut out, day, 0)
+        } else if k == stdZeroDay {
+            appendInt(mut out, day, 2)
+        } else if k == stdUnderYearDay {
+            if yday < 100 {
+                append(mut out, " ")
+                if yday < 10 {
+                    append(mut out, " ")
+                }
+            }
+            appendInt(mut out, yday, 0)
+        } else if k == stdZeroYearDay {
+            appendInt(mut out, yday, 3)
+        } else if k == stdHour {
+            appendInt(mut out, hour, 2)
+        } else if k == stdHour12 || k == stdZeroHour12 {
+            // noon is 12PM, midnight is 12AM
+            let mut hr = hour % 12
+            if hr == 0 {
+                hr = 12
+            }
+            if k == stdHour12 {
+                appendInt(mut out, hr, 0)
+            } else {
+                appendInt(mut out, hr, 2)
+            }
+        } else if k == stdMinute {
+            appendInt(mut out, min, 0)
+        } else if k == stdZeroMinute {
+            appendInt(mut out, min, 2)
+        } else if k == stdSecond {
+            appendInt(mut out, s, 0)
+        } else if k == stdZeroSecond {
+            appendInt(mut out, s, 2)
+        } else if k == stdPM || k == stdpm {
+            if hour >= 12 && k == stdPM {
+                append(mut out, "PM")
+            } else if hour >= 12 {
+                append(mut out, "pm")
+            } else if k == stdPM {
+                append(mut out, "AM")
+            } else {
+                append(mut out, "am")
+            }
+        } else if k >= stdISO8601TZ && k <= stdNumColonSecondsTZ {
+            let iso = k >= stdISO8601TZ && k <= stdISO8601ColonSecondsTZ
+            if offset == 0 && iso {
+                append(mut out, "Z")
+                continue
+            }
+            let mut zone = offset / 60 // in minutes
+            let mut absoffset = offset
+            if zone < 0 {
+                append(mut out, "-")
+                zone = -zone
+                absoffset = -absoffset
+            } else {
+                append(mut out, "+")
+            }
+            appendInt(mut out, zone / 60, 2)
+            if k == stdISO8601ColonTZ || k == stdNumColonTZ || k == stdISO8601ColonSecondsTZ || k == stdNumColonSecondsTZ {
+                append(mut out, ":")
+            }
+            if k != stdNumShortTZ && k != stdISO8601ShortTZ {
+                appendInt(mut out, zone % 60, 2)
+            }
+            if k == stdISO8601SecondsTZ || k == stdNumSecondsTz || k == stdNumColonSecondsTZ || k == stdISO8601ColonSecondsTZ {
+                if k == stdNumColonSecondsTZ || k == stdISO8601ColonSecondsTZ {
+                    append(mut out, ":")
+                }
+                appendInt(mut out, absoffset % 60, 2)
+            }
+        } else if k == stdTZ {
+            if name != "" {
+                append(mut out, name)
+                continue
+            }
+            // no zone name known: the -0700 form
+            let mut zone = offset / 60
+            if zone < 0 {
+                append(mut out, "-")
+                zone = -zone
+            } else {
+                append(mut out, "+")
+            }
+            appendInt(mut out, zone / 60, 2)
+            appendInt(mut out, zone % 60, 2)
+        } else if k == stdFracSecond0 || k == stdFracSecond9 {
+            appendNano(mut out, nsec, std)
+        }
+    }
+    return out
 }

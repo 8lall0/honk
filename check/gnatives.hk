@@ -34,10 +34,13 @@ func (g Gen) hasNative(key string) bool {
 }
 
 func isDynamicNative(key string) bool {
-    if key == "std/os/exec.run" || key == "std/os/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.FormatFloat" {
+    if key == "std/os/exec.run" || key == "std/os/exec.windows" || key == "std/fmt.error_from" || key == "std/strconv.formatFloat" {
         return true
     }
     if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
+        return true
+    }
+    if key == "std/time.zone_offset" || key == "std/time.zone_name" {
         return true
     }
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
@@ -114,11 +117,14 @@ func (g mut Gen) nativeBody(key string) string {
         }
         return sp("\n  %%r = call i32 @honk_case_map(i32 %%p0, ptr %s, i64 %d)\n  ret i32 %%r", table, str(n))
     }
-    if key == "std/strconv.FormatFloat" {
+    if key == "std/strconv.formatFloat" {
         return sp("\n  %%r = call %%str @honk_format_float(double %%p0, i32 %%p1, i64 %%p2, %%str %s)\n  ret %%str %%r", g.strConst("strconv.FormatFloat"))
     }
     if key == "std/fmt.error_from" {
         return sp("\n  %%m = load %%str, ptr %%p0\n  %%c = call %%str @honk_str_new_from(%%str %%m)\n  %%e = call %%err @honk_error_new(%%str %%c)\n  %%s = load %%slice, ptr %%p1\n  %%buf = extractvalue %%slice %%s, 0\n  %%n = extractvalue %%slice %%s, 1\n  br label %%loop\nloop:\n  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]\n  %%k = phi i64 [ 0, %%entry ], [ %%k1, %%next ]\n  %%more = icmp slt i64 %%i, %%n\n  br i1 %%more, label %%body, label %%done\nbody:\n  %%ip = getelementptr %%iface, ptr %%buf, i64 %%i\n  %%iv = load %%iface, ptr %%ip\n  %%d = extractvalue %%iface %%iv, 1\n  %%iserr = icmp eq ptr %%d, %s\n  br i1 %%iserr, label %%iserror, label %%other\niserror:\n  %%data = extractvalue %%iface %%iv, 0\n  %%ev = load %%err, ptr %%data\n  %%ek = extractvalue %%err %%ev, 1\n  br label %%next\nother:\n  br label %%next\nnext:\n  %%add = phi i64 [ %%ek, %%iserror ], [ 0, %%other ]\n  %%k1 = or i64 %%k, %%add\n  %%i1 = add i64 %%i, 1\n  br label %%loop\ndone:\n  %%r = insertvalue %%err %%e, i64 %%k, 1\n  ret %%err %%r", g.typeDesc(TError, syntax.Pos{}))
+    }
+    if key == "std/time.zone_offset" || key == "std/time.zone_name" {
+        return g.zoneNative(key == "std/time.zone_name")
     }
     if key == "std/os.GOOS" {
         return sp("\n  ret %%str %s", g.strConst(clone(g.goos)))
@@ -447,4 +453,74 @@ done:
 }
 
 `
+}
+
+// zoneNative is time.zone_offset(sec) (the local zone's offset from UTC,
+// in seconds, at Unix time sec) or time.zone_name(sec) (its abbreviation:
+// tm_zone; "" on Windows, which has none, so formatting shows the offset).
+func (g mut Gen) zoneNative(name bool) string {
+    let mut b = `
+  %t = alloca i64
+  store i64 %p0, ptr %t
+  %tm = alloca [64 x i8], align 8
+  store [64 x i8] zeroinitializer, ptr %tm`
+    if g.goos == "windows" {
+        if name {
+            return `
+  %r = call %str @honk_static(ptr null, i64 0)
+  ret %str %r`
+        }
+        g.useIntrinsic("declare void @_tzset()")
+        g.useIntrinsic("declare i32 @_localtime64_s(ptr, ptr)")
+        g.useIntrinsic("declare i64 @_mkgmtime64(ptr)")
+        // msvcrt rejects instants before 1970: they get 1970's offset
+        append(mut b, `
+  %neg = icmp slt i64 %p0, 0
+  %q = select i1 %neg, i64 0, i64 %p0
+  store i64 %q, ptr %t
+  call void @_tzset()
+  %e = call i32 @_localtime64_s(ptr %tm, ptr %t)
+  %bad = icmp ne i32 %e, 0
+  br i1 %bad, label %none, label %ok
+ok:
+  %g = call i64 @_mkgmtime64(ptr %tm)
+  %off = sub i64 %g, %q
+  ret i64 %off
+none:
+  ret i64 0`)
+        return b
+    }
+    // struct tm on Linux and macOS: nine ints, then long tm_gmtoff (at 40)
+    // and char *tm_zone (at 48)
+    g.useIntrinsic("declare void @tzset()")
+    g.useIntrinsic("declare ptr @localtime_r(ptr, ptr)")
+    append(mut b, `
+  call void @tzset()
+  %lt = call ptr @localtime_r(ptr %t, ptr %tm)
+  %bad = icmp eq ptr %lt, null
+  br i1 %bad, label %none, label %ok`)
+    if name {
+        append(mut b, `
+ok:
+  %zp = getelementptr i8, ptr %tm, i64 48
+  %z = load ptr, ptr %zp
+  %nz = icmp eq ptr %z, null
+  br i1 %nz, label %none, label %have
+have:
+  %n = call i64 @strlen(ptr %z)
+  %r = call %str @honk_str_new(ptr %z, i64 %n)
+  ret %str %r
+none:
+  %e = call %str @honk_static(ptr null, i64 0)
+  ret %str %e`)
+    } else {
+        append(mut b, `
+ok:
+  %op = getelementptr i8, ptr %tm, i64 40
+  %off = load i64, ptr %op
+  ret i64 %off
+none:
+  ret i64 0`)
+    }
+    return b
 }

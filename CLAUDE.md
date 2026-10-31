@@ -234,7 +234,12 @@ changed) before committing.
   intrinsics + libm), unicode (tables from Go's unicode over all code
   points), time, fmt
   (`str_value` via the type descriptor's text fn, `error_from`),
-  strconv.strtod/FormatFloat (snprintf), strings.Repeat. std functions are
+  strconv.strtod/formatFloat (snprintf; FormatFloat is Honk: 'x'/'X' is
+  Go's fmtX ported, the other verbs call formatFloat), time.zone_offset/
+  zone_name (localtime_r tm_gmtoff/tm_zone; Windows: _localtime64_s +
+  _mkgmtime64, no name, before 1970 = 1970's offset), strings.Repeat.
+  `Time.Format`/`String` are Go's appendFormat ported to Honk (civil
+  dates by Hinnant's algorithm; all of Go's layout constants). std functions are
   compiled only when referenced; fmt is compiled from its Honk source.
   **Goroutines natively** (gsched.hk + the sched runtime): one OS thread per goroutine
   (CreateThread / pthreads, 64 MB stacks), one global lock + a condition
@@ -252,7 +257,7 @@ changed) before committing.
   lets the drops run to completion. `select`: runtime picks a random ready
   arm; send arms move a variable only if their arm runs. No watchdog
   (`-max-run`) natively.
-  Not yet: time.format_ns, FormatFloat 'x'; nested-string quoting in
+  Not yet: nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
 - **sort is generic** (2026-10-31): `Slice[T ordered]`, `SliceFunc[T any](mut xs,
@@ -417,10 +422,9 @@ borrows; most others are real conflicts with `g mut` methods).
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
-  ordering (`<`) and map keys for structs/enums.
-- Backend gaps: time.format_ns, FormatFloat 'x', compiling asm, variadic
-  interface methods, `go` with variadic/interface-method calls, the
-  -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
+  ordering (`<`) for structs/enums.
+- Backend gaps: compiling asm, `go` with interface-method calls (and own
+  methods through a pointer), the -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
   name for `go f()` through a func value is the expression, not the
   function. Native panics don't print
   operand values or a stack yet; no recursion-depth limit natively.

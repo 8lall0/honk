@@ -327,7 +327,101 @@ func floatText(s string) (string, bool) {
 // FormatFloat formats f with Go's verbs: 'f' (no exponent), 'e', 'g'
 // (shortest of the two), 'b', 'x'; prec -1 uses the fewest digits that
 // read back the same value.
-func FormatFloat(f float, fmt rune, prec int) string
+func FormatFloat(f float, fmt rune, prec int) string {
+    if fmt == 'x' || fmt == 'X' {
+        return formatHex(f, fmt, prec)
+    }
+    return formatFloat(f, fmt, prec)
+}
+
+// formatFloat is FormatFloat for the other verbs (snprintf and strtod).
+func formatFloat(f float, fmt rune, prec int) string
+
+// formatHex is Go's %x and %X (fmtX): -0x1.yyyyp±dd, or 0x0p+00.
+func formatHex(f float, fmt rune, prec int) string {
+    let bits = math.Float64bits(f)
+    let neg = bits >> 63 != 0
+    let mut exp = int((bits >> 52) & 0x7ff)
+    let mut mant = bits & ((u64(1) << 52) - 1)
+    if exp == 0x7ff {
+        if mant != 0 {
+            return "NaN"
+        } else if neg {
+            return "-Inf"
+        }
+        return "+Inf"
+    }
+    if exp == 0 {
+        exp = exp + 1 // denormalized
+    } else {
+        mant = mant | (u64(1) << 52) // the implicit top bit
+    }
+    exp = exp - 1023
+    if mant == 0 {
+        exp = 0
+    }
+    // shift the digits so that the leading 1 (if any) is at bit 60
+    mant = mant << 8
+    for mant != 0 && mant & (u64(1) << 60) == 0 {
+        mant = mant << 1
+        exp = exp - 1
+    }
+    // round to prec digits, if given
+    if prec >= 0 && prec < 15 {
+        let shift = prec * 4
+        let extra = (mant << shift) & ((u64(1) << 60) - 1)
+        mant = mant >> (60 - shift)
+        if extra | (mant & 1) > u64(1) << 59 {
+            mant = mant + 1
+        }
+        mant = mant << (60 - shift)
+        if mant & (u64(1) << 61) != 0 {
+            mant = mant >> 1 // it carried into a new digit
+            exp = exp + 1
+        }
+    }
+    let mut hex = "0123456789abcdef"
+    let mut p = "p"
+    if fmt == 'X' {
+        hex = "0123456789ABCDEF"
+        p = "P"
+    }
+    let mut out = ""
+    if neg {
+        append(mut out, "-")
+    }
+    append(mut out, "0")
+    append_rune(mut out, fmt)
+    append(mut out, str((mant >> 60) & 1))
+    mant = mant << 4 // drop the leading digit
+    if prec < 0 && mant != 0 {
+        append(mut out, ".")
+        for mant != 0 {
+            let d = int((mant >> 60) & 15)
+            append(mut out, substr(hex, d, d + 1))
+            mant = mant << 4
+        }
+    } else if prec > 0 {
+        append(mut out, ".")
+        for let mut i = 0; i < prec; i = i + 1 {
+            let d = int((mant >> 60) & 15)
+            append(mut out, substr(hex, d, d + 1))
+            mant = mant << 4
+        }
+    }
+    append(mut out, p)
+    if exp < 0 {
+        append(mut out, "-")
+        exp = -exp
+    } else {
+        append(mut out, "+")
+    }
+    if exp < 10 {
+        append(mut out, "0")
+    }
+    append(mut out, str(exp))
+    return out
+}
 
 func FormatBool(b bool) string {
     return str(b)

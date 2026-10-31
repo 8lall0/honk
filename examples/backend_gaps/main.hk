@@ -1,0 +1,116 @@
+// Calls that honk build used to reject: variadic interface methods, go with
+// variadic functions and with methods through a pointer, ?err in select.
+module main
+
+import "fmt"
+
+interface Logger {
+    Log(prefix string, parts ...string) int
+    mut Collect(items own ...string)
+}
+
+struct Console {
+    lines []string
+}
+
+func (c Console) Log(prefix string, parts ...string) int {
+    fmt.Println(prefix, parts)
+    return len(parts)
+}
+
+func (c mut Console) Collect(items own ...string) {
+    for let mut i = 0; i < len(items); i = i + 1 {
+        append(mut c.lines, take(mut items[i]))
+    }
+}
+
+func use(l mut Logger) {
+    fmt.Println(l.Log("a:"))
+    fmt.Println(l.Log("b:", "x"))
+    fmt.Println(l.Log("c:", "x", "y", "z"))
+    let more = []string{"p", "q"}
+    fmt.Println(l.Log("d:", more...))
+    l.Collect("one", "two")
+}
+
+func sum(done chan int, xs ...int) {
+    let mut t = 0
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        t = t + xs[i]
+    }
+    send(done, t)
+}
+
+func join(done chan string, parts own ...string) {
+    let mut s = ""
+    for let mut i = 0; i < len(parts); i = i + 1 {
+        append(mut s, parts[i])
+    }
+    send(done, own s)
+}
+
+struct Counter {
+    n int
+}
+
+func (c Counter) report(done chan int) {
+    send(done, c.n * 10)
+}
+
+func firstError(errs chan error, quit chan bool) error {
+    for {
+        select {
+            let ?err, ok = recv(errs) {
+                if !ok {
+                    return nil
+                }
+                fmt.Println("no error yet")
+            }
+            let _, _ = recv(quit) {
+                return nil
+            }
+        }
+    }
+}
+
+func withHandler(errs chan error) error {
+    ?err {
+        return wrap(own err, "handled")
+    }
+    select {
+        let ?err, _ = recv(errs) {
+            fmt.Println("unreachable")
+        }
+    }
+    return nil
+}
+
+func main() {
+    let mut c = Console{}
+    use(mut c)
+    fmt.Println(c.lines)
+
+    let ints = make(chan int, 4)
+    go sum(ints)
+    go sum(ints, 1, 2, 3)
+    let a, _ = recv(ints)
+    let b, _ = recv(ints)
+    fmt.Println(a + b, a * b) // in either order: 0 and 6
+    let strs = make(chan string, 1)
+    go join(strs, "go", "-", "lang")
+    let s, _ = recv(strs)
+    fmt.Println(s)
+
+    let box = new(Counter{ n: 4 })
+    go box.report(ints)
+    let r, _ = recv(ints)
+    fmt.Println(r)
+
+    let errs = make(chan error, 3)
+    let quit = make(chan bool, 1)
+    send(errs, nil)
+    send(errs, error("boom"))
+    fmt.Println(firstError(errs, quit))
+    send(errs, error("bad"))
+    fmt.Println(withHandler(errs))
+}

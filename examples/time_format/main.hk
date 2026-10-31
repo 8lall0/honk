@@ -1,0 +1,40 @@
+// Time.Format with Go's layouts. The output depends on the local time
+// zone, so the program runs itself once per zone, with TZ set to a POSIX
+// zone with a fixed offset (understood on Linux, macOS and Windows).
+module main
+
+import "fmt"
+import "os"
+import "os/exec"
+import "time"
+
+func show() {
+    let secs = []int{0, -1, 951782400, 1700000000, -2208988800, 4102444799}
+    let layouts = []string{time.RFC3339, time.RFC3339Nano, time.ANSIC, time.RFC1123Z, time.Kitchen, time.StampMilli, time.DateTime,
+        "Monday January 2 2006 __2 002 3:4:5 pm Z07 -07:00 .9 ,000 _2006 06"}
+    for let mut i = 0; i < len(secs); i = i + 1 {
+        for let mut l = 0; l < len(layouts); l = l + 1 {
+            fmt.Println(time.Unix(secs[i], 123450000 * l).Format(layouts[l]))
+        }
+    }
+}
+
+func main() error {
+    let args = os.Args()
+    if len(args) > 1 && args[1] == "show" {
+        show()
+        return nil
+    }
+    let self, ?err = os.Executable()
+    let zones = []string{"UTC0", "IST-5:30", "NPT-5:45", "HST10"}
+    for let mut i = 0; i < len(zones); i = i + 1 {
+        fmt.Println("TZ", zones[i])
+        let mut cmd = exec.Command(self, "show")
+        cmd.Env = os.Environ()
+        append(mut cmd.Env, concat("TZ=", zones[i]))
+        let out, ?err = cmd.Output()
+        let text, ?err = string(out)
+        fmt.Print(text)
+    }
+    return nil
+}

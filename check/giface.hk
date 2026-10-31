@@ -178,10 +178,6 @@ func (g mut Gen) ifaceParts(addr string) (string, string) {
 
 // ifaceCall calls x.M(args) on an interface value through its thunk.
 func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
-    if ci.Variadic {
-        g.errorf(call.Pos, "variadic interface methods")
-        return "0", clone(ci.Results)
-    }
     let mut addr = ""
     let mut t = 0
     if call.Fun is syntax.ESelector(sel) {
@@ -199,17 +195,34 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     g.emit(sp("%s = call ptr @honk_method(ptr %s, i64 %d)", fn, desc, str(g.methodID(g.methodKey(ci.Name, sig)))))
     let mut args []string
     append(mut args, concat("ptr ", data))
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    let mut nfixed = len(call.Args)
+    if ci.Variadic && !ci.Spread {
+        nfixed = ci.VarStart
+    }
+    for let mut i = 0; i < nfixed; i = i + 1 {
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
+    let mut borrowed = ""
+    if ci.Variadic && !ci.Spread {
+        let a, b = g.varArgs(p, call, ci, call.Pos)
+        borrowed = b
+        append(mut args, own a)
+    }
     let results = clone(g.c.ts.list[sig].Results)
+    let mut v = ""
     if len(results) == 0 {
         g.emit(sp("call void %s(%s)", fn, strings.Join(args, ", ")))
+    } else {
+        v = g.newTmp()
+        g.emit(sp("%s = call %s %s(%s)", v, g.resultTypeOf(results, call.Pos), fn, strings.Join(args, ", ")))
+    }
+    if borrowed != "" {
+        g.emit(sp("call void @free(ptr %s)", borrowed))
+    }
+    if v == "" {
         let mut none []int
         return "", none
     }
-    let v = g.newTmp()
-    g.emit(sp("%s = call %s %s(%s)", v, g.resultTypeOf(results, call.Pos), fn, strings.Join(args, ", ")))
     return v, results
 }
 
@@ -450,6 +463,10 @@ func (g mut Gen) mapText(h mut Helper, t int) {
     h.line(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
     if keyT == TString {
         g.child(mut h, e, TString)
+    } else if g.encodedKey(t) {
+        let kp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
+        g.child(mut h, kp, keyT)
     } else {
         // keys are stored as an i64: rebuild a K to format it
         let k = h.t()
@@ -463,10 +480,6 @@ func (g mut Gen) mapText(h mut Helper, t int) {
             h.line(sp("store %s %s, ptr %s", klt, kt, key))
         } else {
             // an enum's tag
-    } else if g.encodedKey(t) {
-        let kp = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
-        g.child(mut h, kp, keyT)
             h.line(sp("store %s zeroinitializer, ptr %s", klt, key))
             h.line(sp("store i64 %s, ptr %s", k, key))
         }

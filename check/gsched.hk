@@ -51,9 +51,10 @@ func (g mut Gen) ifThenEnd(done string) {
 }
 
 struct goArg {
-    t    int
-    v    string
-    drop bool // a copy the goroutine owns but the callee only reads
+    t     int
+    v     string
+    drop  bool // a copy the goroutine owns but the callee only reads
+    byRef bool // passed as the address of its slot (a read []T: variadic arguments)
 }
 
 // goStart starts call on the thread pool with the given id: go f(args) or
@@ -79,10 +80,18 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         if ci.Kind == CallMethod {
             if call.Fun is syntax.ESelector(sel) {
                 if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer {
-                    g.errorf(pos, "go with a method called through a pointer")
+                    if ci.Recv.Mode != syntax.ModeRead {
+                        g.errorf(pos, "go with an own method called through a pointer")
+                    }
+                    // a read receiver of a copy type: the goroutine gets a copy of the value
+                    let addr, t = g.subject(p, sel.X)
+                    let v = g.newTmp()
+                    g.emit(sp("%s = call %s %s(ptr %s)", v, g.typeOf(t, pos), g.cloneFn(t), addr))
+                    append(mut args, goArg{ t: t, v: v, drop: true })
+                } else {
+                    let v, t = g.move(p, sel.X)
+                    append(mut args, goArg{ t: t, v: v, drop: ci.Recv.Mode == syntax.ModeRead })
                 }
-                let v, t = g.move(p, sel.X)
-                append(mut args, goArg{ t: t, v: v, drop: ci.Recv.Mode == syntax.ModeRead })
             }
         }
     } else if ci.Kind == CallValue {
@@ -101,11 +110,11 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         g.errorf(pos, sp("go %s", exprString(call.Fun)))
         return "null", TVoid
     }
-    if ci.Variadic {
-        g.errorf(pos, "go with a variadic function")
-        return "null", TVoid
+    let mut nfixed = len(call.Args)
+    if ci.Variadic && !ci.Spread {
+        nfixed = ci.VarStart
     }
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < nfixed; i = i + 1 {
         let pt = ci.Params[i]
         let mut v = ""
         if g.c.info.DerefArgs.has(exprId(call.Args[i].X)) {
@@ -119,6 +128,13 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
             v = x
         }
         append(mut args, goArg{ t: pt.T, v: v, drop: pt.Mode == syntax.ModeRead })
+    }
+    if ci.Variadic && !ci.Spread {
+        // the goroutine owns a slice of the variadic arguments (copies, for
+        // read ones: they are copy types), lent to a read ...T
+        let read = ci.VarMode != syntax.ModeOwn
+        let st, v = g.goVarArgs(p, call, ci, pos)
+        append(mut args, goArg{ t: st, v: v, drop: read, byRef: read })
     }
     let resT, _ = g.c.info.Types.get(id)
     let hasRes = g.c.ts.kind(resT) == KChan
@@ -160,8 +176,12 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         let v = h.t()
         let lt = g.typeOf(args[i].t, pos)
         h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", ap, envT, str(i + 1)))
-        h.line(sp("%s = load %s, ptr %s", v, lt, ap))
-        append(mut callArgs, sp("%s %s", lt, v))
+        if args[i].byRef {
+            append(mut callArgs, sp("ptr %s", ap))
+        } else {
+            h.line(sp("%s = load %s, ptr %s", v, lt, ap))
+            append(mut callArgs, sp("%s %s", lt, v))
+        }
         append(mut addrs, own ap)
     }
     let results = clone(g.c.ts.list[sig].Results)
@@ -228,6 +248,31 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         return "", TVoid
     }
     return res, resT
+}
+
+// goVarArgs collects a go call's variadic arguments into a new slice that
+// the goroutine owns: its type and value.
+func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (int, string) {
+    let start = ci.VarStart
+    let n = len(call.Args) - start
+    if n == 0 {
+        return g.c.ts.slice(TInt), "zeroinitializer" // any element type: it is empty
+    }
+    let et0 = ci.Params[start].T
+    let et = g.typeOf(et0, pos)
+    let size = g.sizeOf(et)
+    let total = g.newTmp()
+    let buf = g.newTmp()
+    g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
+    g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
+    for let mut i = 0; i < n; i = i + 1 {
+        let v, _ = g.moveTo(p, call.Args[start + i].X, ci.Params[start + i].T)
+        let ep = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
+        g.emit(sp("store %s %s, ptr %s", et, v, ep))
+    }
+    let ns = str(n)
+    return g.c.ts.slice(et0), g.sliceValue(buf, ns, ns)
 }
 
 // chanBuiltin compiles make(chan T, n), send, recv and close.
@@ -429,7 +474,18 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
             for let mut j = 0; j < len(s.Arms[i].Recv.Names); j = j + 1 {
                 let b = s.Arms[i].Recv.Names[j].Id
                 if s.Arms[i].Recv.Names[j].Check {
-                    g.errorf(pos, "?err in a select arm")
+                    // let ?err, ok = recv(errs): return (or run the handler) if it is not nil
+                    if j == 0 {
+                        let v = g.newTmp()
+                        g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
+                        let mut vals []string
+                        append(mut vals, own v)
+                        let mut types []int
+                        append(mut types, elems[i])
+                        g.checkErr(p, s.Arms[i].Recv.Names[j], vals, types, 0, pos)
+                    } else {
+                        g.errorf(pos, "?err on the ok of a recv")
+                    }
                     continue
                 }
                 let blank = s.Arms[i].Recv.Names[j].Name == "_"
