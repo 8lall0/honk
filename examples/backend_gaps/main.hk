@@ -1,5 +1,7 @@
-// Calls that honk build used to reject: variadic interface methods, go with
-// variadic functions and with methods through a pointer, ?err in select.
+// Calls that honk build used to reject (or got wrong): variadic interface
+// methods, own interface methods, go with variadic functions, interface
+// values and methods through a pointer, own methods through a box, ?err in
+// select.
 module main
 
 import "fmt"
@@ -57,6 +59,34 @@ func (c Counter) report(done chan int) {
     send(done, c.n * 10)
 }
 
+interface Job {
+    own Run(done chan string, times int)
+}
+
+struct Task {
+    label string
+}
+
+func (t own Task) Run(done chan string, times int) {
+    let mut s = ""
+    for let mut i = 0; i < times; i = i + 1 {
+        append(mut s, t.label)
+    }
+    send(done, own s)
+}
+
+struct Note {
+    text string
+}
+
+func (n own Note) take() string {
+    return n.text
+}
+
+func (n own Note) post(done chan string) {
+    send(done, own n.text)
+}
+
 func firstError(errs chan error, quit chan bool) error {
     for {
         select {
@@ -105,6 +135,28 @@ func main() {
     go box.report(ints)
     let r, _ = recv(ints)
     fmt.Println(r)
+
+    // own interface methods consume the value (and free its box)
+    let jobs = make(chan string, 2)
+    let mut j Job = Task{ label: concat("a", "b") }
+    j.Run(jobs, 2)
+    let r1, _ = recv(jobs)
+    fmt.Println(r1)
+    j = Task{ label: "go" }
+    go j.Run(jobs, 3)
+    let r2, _ = recv(jobs)
+    fmt.Println(r2)
+    // own methods through a box consume the box
+    let note = new(Note{ text: concat("bo", "x") })
+    fmt.Println(note.take())
+    let posted = new(Note{ text: "posted" })
+    go posted.post(jobs)
+    let r4, _ = recv(jobs)
+    fmt.Println(r4)
+    let counter = new(Counter{ n: 9 })
+    go counter.report(ints)
+    let r3, _ = recv(ints)
+    fmt.Println(r3)
 
     let errs = make(chan error, 3)
     let quit = make(chan bool, 1)

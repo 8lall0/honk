@@ -423,10 +423,25 @@ borrows; most others are real conflicts with `g mut` methods).
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) for structs/enums.
-- Backend gaps: compiling asm, `go` with interface-method calls (and own
-  methods through a pointer), the -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
+- Backend gaps: compiling asm, the -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
   name for `go f()` through a func value is the expression, not the
-  function. Native panics don't print
-  operand values or a stack yet; no recursion-depth limit natively.
+  function. Native panics print no stack trace yet.
+- **Native panics** (2026-10-31): overflow messages show the operands and
+  the exact result, as the interpreter did (`integer overflow: 200 + 100 =
+  300 does not fit in u8`, `-(-128)`, `u8(300)`): computed in i128 on the
+  panic path only (`arithPanicIf`, `@honk_panic_arith/neg/conv`). Stack
+  overflow: every function's entry compares the stack pointer with a
+  thread-local `@honk_stack_limit` (lowest usable address + 256 KB, set by
+  `@honk_stack_init` on main and goroutine threads: pthread_getattr_np /
+  pthread_get_stackaddr_np / GetCurrentThreadStackLimits; 0 = unchecked)
+  and panics `stack overflow in f`; functions carry "disable-tail-calls"
+  so clang keeps runaway recursion recursive. No measurable cost on the
+  self-build.
+- **Own receivers** (2026-10-31): an own interface method call moves the
+  interface value (clearing its drop flag) and frees the box after the
+  thunk moved the value out (it used to double-free); `go x.M()` on an
+  interface does the same in its trampoline (`honk_method` lookup). An own
+  method through a box (`*T`, `**T`) consumes the boxes like `unbox`
+  (`unboxValue`), in calls and in `go`.
 - Not built: FFI, slices/views, `[N]T`.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

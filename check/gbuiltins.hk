@@ -39,6 +39,32 @@ func intKindOf(name string) int {
     return -1
 }
 
+// unboxValue consumes the box v (of type t, a *T): its value, a zero T if
+// the box was never used, and T; the box is freed.
+func (g mut Gen) unboxValue(v string, t int, pos syntax.Pos) (string, int) {
+    let elem = g.c.ts.elem(t)
+    let et = g.typeOf(elem, pos)
+    let out = g.alloca(et)
+    g.emit(sp("store %s zeroinitializer, ptr %s", et, out))
+    let used = g.newTmp()
+    g.emit(sp("%s = icmp ne ptr %s, null", used, v))
+    let yes = g.newLabel("then")
+    let done = g.newLabel("endthen")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", used, yes, done))
+    g.startBlock(yes)
+    let x = g.newTmp()
+    g.emit(sp("%s = load %s, ptr %s", x, et, v))
+    g.emit(sp("store %s %s, ptr %s", et, x, out))
+    if !g.term {
+        g.terminate(sp("br label %%%s", done))
+    }
+    g.startBlock(done)
+    g.emit(sp("call void @free(ptr %s)", v))
+    let r = g.newTmp()
+    g.emit(sp("%s = load %s, ptr %s", r, et, out))
+    return r, elem
+}
+
 func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let pos = call.Pos
     let name = ci.Name
@@ -199,26 +225,7 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         // the box is consumed: its value (a zero T if it was never used)
         // moves out, and the box is freed
         let v, t = g.move(p, call.Args[0].X)
-        let elem = g.c.ts.elem(t)
-        let et = g.typeOf(elem, pos)
-        let out = g.alloca(et)
-        g.emit(sp("store %s zeroinitializer, ptr %s", et, out))
-        let used = g.newTmp()
-        g.emit(sp("%s = icmp ne ptr %s, null", used, v))
-        let yes = g.newLabel("then")
-        let done = g.newLabel("endthen")
-        g.terminate(sp("br i1 %s, label %%%s, label %%%s", used, yes, done))
-        g.startBlock(yes)
-        let x = g.newTmp()
-        g.emit(sp("%s = load %s, ptr %s", x, et, v))
-        g.emit(sp("store %s %s, ptr %s", et, x, out))
-        if !g.term {
-            g.terminate(sp("br label %%%s", done))
-        }
-        g.startBlock(done)
-        g.emit(sp("call void @free(ptr %s)", v))
-        let r = g.newTmp()
-        g.emit(sp("%s = load %s, ptr %s", r, et, out))
+        let r, elem = g.unboxValue(v, t, pos)
         return r, oneT(elem)
     } else if name == "take" {
         let addr, t, _ = g.place(p, call.Args[0].X)

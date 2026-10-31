@@ -180,10 +180,19 @@ func (g mut Gen) ifaceParts(addr string) (string, string) {
 func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let mut addr = ""
     let mut t = 0
+    let owning = ci.Recv.Mode == syntax.ModeOwn
     if call.Fun is syntax.ESelector(sel) {
-        let a, st = g.subject(p, sel.X)
-        addr = a
-        t = st
+        if owning {
+            // an own method consumes the interface value: its thunk moves the
+            // value out of the box, which is freed after the call
+            let v, vt = g.move(p, sel.X)
+            addr = g.spill(v, vt, false, call.Pos)
+            t = vt
+        } else {
+            let a, st = g.subject(p, sel.X)
+            addr = a
+            t = st
+        }
     }
     let n = g.c.ts.namedOf(t)
     let sig, _ = g.c.ts.named[n].IMSigs.get(ci.Name)
@@ -218,6 +227,9 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     }
     if borrowed != "" {
         g.emit(sp("call void @free(ptr %s)", borrowed))
+    }
+    if owning {
+        g.emit(sp("call void @free(ptr %s)", data))
     }
     if v == "" {
         let mut none []int

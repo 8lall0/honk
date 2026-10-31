@@ -71,7 +71,28 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let mut name = ""
     let mut sig = 0
     let mut isValue = false
-    if ci.Kind == CallFunc || ci.Kind == CallTypeMethod || ci.Kind == CallMethod {
+    let mut ifaceID = -1 // go x.M() on an interface: M's method id
+    if ci.Kind == CallIface {
+        // the goroutine owns the interface value (M is own: the checker
+        // requires it); the trampoline finds M through its descriptor
+        let n = g.c.ts.namedOf(ci.Recv.T)
+        let s, _ = g.c.ts.named[n].IMSigs.get(ci.Name)
+        sig = s
+        ifaceID = g.methodID(g.methodKey(ci.Name, s))
+        name = exprString(call.Fun)
+        callee = "null"
+        if call.Fun is syntax.ESelector(sel) {
+            let v, t = g.move(p, sel.X)
+            let data = g.newTmp()
+            let desc = g.newTmp()
+            g.emit(sp("%s = extractvalue %%iface %s, 0", data, v))
+            g.emit(sp("%s = extractvalue %%iface %s, 1", desc, v))
+            let zero = g.newTmp()
+            g.emit(sp("%s = icmp eq ptr %s, null", zero, desc))
+            g.panicIf(zero, sp("call of method %s on a zero %s (it holds no value)", ci.Name, g.c.ts.str(t)), pos)
+            append(mut args, goArg{ t: t, v: v, drop: false })
+        }
+    } else if ci.Kind == CallFunc || ci.Kind == CallTypeMethod || ci.Kind == CallMethod {
         callee = g.fnNameById(ci.Func)
         let s, _ = g.c.info.Sigs.get(ci.Func)
         sig = s
@@ -79,10 +100,16 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         name = n
         if ci.Kind == CallMethod {
             if call.Fun is syntax.ESelector(sel) {
-                if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer {
-                    if ci.Recv.Mode != syntax.ModeRead {
-                        g.errorf(pos, "go with an own method called through a pointer")
+                if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer && ci.Recv.Mode == syntax.ModeOwn {
+                    // an own receiver through a box: the boxes are consumed, like unbox
+                    let mut v, t = g.move(p, sel.X)
+                    for g.c.ts.kind(t) == KPointer {
+                        let uv, ut = g.unboxValue(v, t, pos)
+                        v = uv
+                        t = ut
                     }
+                    append(mut args, goArg{ t: t, v: v, drop: false })
+                } else if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer {
                     // a read receiver of a copy type: the goroutine gets a copy of the value
                     let addr, t = g.subject(p, sel.X)
                     let v = g.newTmp()
@@ -171,7 +198,24 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     } else {
         h.line(sp("%s = load ptr, ptr %%env", f))
     }
+    let mut ifaceData = ""
     for let mut i = 0; i < len(args); i = i + 1 {
+        if i == 0 && ifaceID >= 0 {
+            // the receiver: M's thunk takes the box's data and moves the value out
+            let ap = h.t()
+            let iv = h.t()
+            let desc = h.t()
+            ifaceData = h.t()
+            f = h.t()
+            h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 1", ap, envT))
+            h.line(sp("%s = load %%iface, ptr %s", iv, ap))
+            h.line(sp("%s = extractvalue %%iface %s, 0", ifaceData, iv))
+            h.line(sp("%s = extractvalue %%iface %s, 1", desc, iv))
+            h.line(sp("%s = call ptr @honk_method(ptr %s, i64 %d)", f, desc, str(ifaceID)))
+            append(mut callArgs, sp("ptr %s", ifaceData))
+            append(mut addrs, own ap)
+            continue
+        }
         let ap = h.t()
         let v = h.t()
         let lt = g.typeOf(args[i].t, pos)
@@ -194,6 +238,9 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         h.line(sp("%s = call %s %s(%s)", r, rt, f, strings.Join(callArgs, ", ")))
     }
     h.line("call void @honk_unwind(i64 1)") // whether f ended or was stopped
+    if ifaceData != "" {
+        h.line(sp("call void @free(ptr %s)", ifaceData))
+    }
     if isValue {
         h.line(sp("call void @honk_fn_release(ptr %s)", fenv))
     }
