@@ -80,7 +80,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 - **Shifts** take an unsigned or non-negative count; shifting by the type's width or more gives `0` (or `-1` for a negative signed value under `>>`), never undefined behavior.
 - **Division** truncates toward zero: `-7 / 2 == -3` and `-7 % 2 == -1`. Division by zero panics.
 
-**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow.
+**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow. The panic shows the operands and the exact result: `integer overflow: 200 + 100 = 300 does not fit in u8`. Recursion that exhausts the stack panics with `stack overflow in f`.
 
 **Wrapping arithmetic** is explicit: `wrap_add(a, b)`, `wrap_sub(a, b)` and `wrap_mul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrap_add(u8(250), 10) == 4`, `wrap_add(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrap_mul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
 
@@ -1286,7 +1286,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | time formatting natively; the `-max-run` watchdog; a recursion-depth limit; operand values in overflow panics |
+| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog; a stack trace in panics |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, deadlock detection | an M:N scheduler |
 | `asm` parsing and checking, trusted modules | compiling `asm` |
 

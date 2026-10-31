@@ -797,7 +797,7 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
         g.useIntrinsic(sp("declare { %s, i1 } @llvm.%s%s.with.overflow.%s(%s, %s)", lt, pre, kind, lt, lt, lt))
         let of = g.newTmp()
         g.emit(sp("%s = extractvalue { %s, i1 } %s, 1", of, lt, agg))
-        g.panicIf(of, sp("integer overflow: %s does not fit in %s", op, bname), e.Pos)
+        g.arithPanicIf(of, l, op, r, lt, signed, bname, e.Pos)
         g.emit(sp("%s = extractvalue { %s, i1 } %s, 0", v, lt, agg))
         return v, t
     }
@@ -813,7 +813,7 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
             g.emit(sp("%s = icmp eq %s %s, %s", isMin, lt, l, g.kindMin(t)))
             g.emit(sp("%s = and i1 %s, %s", both, minus, isMin))
             if op == "/" {
-                g.panicIf(both, sp("integer overflow: / does not fit in %s", bname), e.Pos)
+                g.arithPanicIf(both, l, op, r, lt, signed, bname, e.Pos)
             } else {
                 let safe = g.newTmp() // MIN % -1 is 0, but srem traps on it
                 g.emit(sp("%s = select i1 %s, %s 1, %s %s", safe, both, lt, lt, r))
@@ -934,12 +934,57 @@ func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, int) {
         } else {
             g.emit(sp("%s = icmp ne %s %s, 0", bad, lt, x))
         }
-        g.panicIf(bad, sp("integer overflow: negation does not fit in %s", g.basicName(t)), e.Pos)
+        let bl = g.newLabel("panic")
+        let ok = g.newLabel("ok")
+        g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, bl, ok))
+        g.startBlock(bl)
+        let wide = g.widen(x, lt, g.signed(t))
+        g.terminate(sp("call void @honk_panic_neg(i128 %s, %%str %s, %%str %s)\n  unreachable", wide, g.strConst(g.basicName(t)),
+            g.strConst(g.c.posText(e.Pos))))
+        g.startBlock(ok)
         g.emit(sp("%s = sub %s 0, %s", v, lt, x))
     } else {
         g.emit(sp("%s = xor %s %s, -1", v, g.typeOf(t, e.Pos), x))
     }
     return v, t
+}
+
+// arithPanicIf branches, when cond is true, to the overflow panic of l op
+// r (integers of LLVM type lt): its message shows the operands and the
+// exact result, computed in i128 on the panic path only.
+func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt string, signed bool, kind string, pos syntax.Pos) {
+    let bad = g.newLabel("panic")
+    let ok = g.newLabel("ok")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", cond, bad, ok))
+    g.startBlock(bad)
+    let a = g.widen(l, lt, signed)
+    let b = g.widen(r, lt, signed)
+    let res = g.newTmp()
+    let mut name = "add"
+    if op == "-" {
+        name = "sub"
+    } else if op == "*" {
+        name = "mul"
+    } else if op == "/" {
+        name = "sdiv"
+    }
+    g.emit(sp("%s = %s i128 %s, %s", res, name, a, b))
+    // an unsigned product can need all 128 bits
+    let runs = boolStr(!signed && op == "*")
+    g.terminate(sp("call void @honk_panic_arith(i128 %s, %%str %s, i128 %s, i128 %s, i1 %s, %%str %s, %%str %s)\n  unreachable", a,
+        g.strConst(op), b, res, runs, g.strConst(kind), g.strConst(g.c.posText(pos))))
+    g.startBlock(ok)
+}
+
+// widen extends the integer v of LLVM type lt to i128.
+func (g mut Gen) widen(v string, lt string, signed bool) string {
+    let w = g.newTmp()
+    let mut ext = "zext"
+    if signed {
+        ext = "sext"
+    }
+    g.emit(sp("%s = %s %s %s to i128", w, ext, lt, v))
+    return w
 }
 
 // panicIf branches to a panic with msg when cond is true.
@@ -1502,7 +1547,12 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
     g.emit(sp("%s = icmp sgt i128 %s, %s", hi, wide, maxText))
     let bad = g.newTmp()
     g.emit(sp("%s = or i1 %s, %s", bad, lo, hi))
-    g.panicIf(bad, sp("integer overflow: %s(...) does not fit", kname), call.Pos)
+    let bl = g.newLabel("panic")
+    let ok = g.newLabel("ok")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, bl, ok))
+    g.startBlock(bl)
+    g.terminate(sp("call void @honk_panic_conv(i128 %s, %%str %s, %%str %s)\n  unreachable", wide, g.strConst(kname), g.strConst(g.c.posText(call.Pos))))
+    g.startBlock(ok)
     let r = g.newTmp()
     g.emit(sp("%s = trunc i128 %s to %s", r, wide, tlt))
     return r

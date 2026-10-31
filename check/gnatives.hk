@@ -219,6 +219,189 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.timeRuntime())
     append(mut sb, g.schedRuntime())
     append(mut sb, g.execRuntime())
+    append(mut sb, g.panicRuntime())
+    return sb
+}
+
+// panicRuntime is the IR of the overflow panics with their operands (Go's
+// interpreter's messages: integer overflow: 250 + 10 = 260 does not fit in
+// u8) and of the stack limit: each thread's lowest usable stack address,
+// which every function checks on entry.
+func (g Gen) panicRuntime() string {
+    let mut init = `
+declare i64 @pthread_self()
+declare i32 @pthread_getattr_np(i64, ptr)
+declare i32 @pthread_attr_getstack(ptr, ptr, ptr)
+declare i32 @pthread_attr_destroy(ptr)
+
+define private void @honk_stack_init() {
+entry:
+  %attr = alloca [16 x i64], align 8
+  %addr = alloca ptr
+  %size = alloca i64
+  %self = call i64 @pthread_self()
+  %r = call i32 @pthread_getattr_np(i64 %self, ptr %attr)
+  %bad = icmp ne i32 %r, 0
+  br i1 %bad, label %done, label %ok
+ok:
+  %r2 = call i32 @pthread_attr_getstack(ptr %attr, ptr %addr, ptr %size)
+  %a = load ptr, ptr %addr
+  %low = ptrtoint ptr %a to i64
+  %lim = add i64 %low, 262144
+  store i64 %lim, ptr @honk_stack_limit
+  %r3 = call i32 @pthread_attr_destroy(ptr %attr)
+  br label %done
+done:
+  ret void
+}
+`
+    if g.goos == "darwin" {
+        init = `
+declare ptr @pthread_self()
+declare ptr @pthread_get_stackaddr_np(ptr)
+declare i64 @pthread_get_stacksize_np(ptr)
+
+define private void @honk_stack_init() {
+  %self = call ptr @pthread_self()
+  %top = call ptr @pthread_get_stackaddr_np(ptr %self)
+  %size = call i64 @pthread_get_stacksize_np(ptr %self)
+  %t = ptrtoint ptr %top to i64
+  %low = sub i64 %t, %size
+  %lim = add i64 %low, 262144
+  store i64 %lim, ptr @honk_stack_limit
+  ret void
+}
+`
+    } else if g.goos == "windows" {
+        init = `
+declare void @GetCurrentThreadStackLimits(ptr, ptr)
+
+define private void @honk_stack_init() {
+  %lo = alloca i64
+  %hi = alloca i64
+  call void @GetCurrentThreadStackLimits(ptr %lo, ptr %hi)
+  %low = load i64, ptr %lo
+  %lim = add i64 %low, 262144
+  store i64 %lim, ptr @honk_stack_limit
+  ret void
+}
+`
+    }
+    let mut sb = `
+; ---------- panics with values, and the stack limit ----------
+
+@honk_stack_limit = internal thread_local global i64 0
+@.ov.int = private unnamed_addr constant [18 x i8] c"integer overflow: "
+@.ov.fit = private unnamed_addr constant [17 x i8] c" does not fit in "
+@.ov.fit0 = private unnamed_addr constant [13 x i8] c" does not fit"
+@.ov.eq = private unnamed_addr constant [3 x i8] c" = "
+@.ov.sp = private unnamed_addr constant [1 x i8] c" "
+@.ov.neg = private unnamed_addr constant [2 x i8] c"-("
+@.ov.open = private unnamed_addr constant [1 x i8] c"("
+@.ov.close = private unnamed_addr constant [1 x i8] c")"
+@.ov.stack = private unnamed_addr constant [18 x i8] c"stack overflow in "
+
+; honk_i128_str formats v in decimal (as unsigned if uns)
+define private %str @honk_i128_str(i128 %v, i1 %uns) {
+entry:
+  %buf = alloca [48 x i8]
+  %neg0 = icmp slt i128 %v, 0
+  %signed = xor i1 %uns, true
+  %neg = and i1 %neg0, %signed
+  %nv = sub i128 0, %v
+  %m = select i1 %neg, i128 %nv, i128 %v
+  br label %loop
+loop:
+  %i = phi i64 [ 48, %entry ], [ %i1, %loop ]
+  %x = phi i128 [ %m, %entry ], [ %q, %loop ]
+  %q = udiv i128 %x, 10
+  %r = urem i128 %x, 10
+  %d = trunc i128 %r to i8
+  %c = add i8 %d, 48
+  %i1 = sub i64 %i, 1
+  %p = getelementptr i8, ptr %buf, i64 %i1
+  store i8 %c, ptr %p
+  %more = icmp ne i128 %q, 0
+  br i1 %more, label %loop, label %sign
+sign:
+  br i1 %neg, label %minus, label %done
+minus:
+  %i2 = sub i64 %i1, 1
+  %pm = getelementptr i8, ptr %buf, i64 %i2
+  store i8 45, ptr %pm
+  br label %done
+done:
+  %s = phi i64 [ %i1, %sign ], [ %i2, %minus ]
+  %start = getelementptr i8, ptr %buf, i64 %s
+  %n = sub i64 48, %s
+  %out = call %str @honk_str_new(ptr %start, i64 %n)
+  ret %str %out
+}
+
+; integer overflow: a op b = r does not fit in kind
+define private void @honk_panic_arith(i128 %a, %str %op, i128 %b, i128 %r, i1 %runs, %str %kind, %str %pos) noreturn {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %as = call %str @honk_i128_str(i128 %a, i1 false)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %as)
+  %sp = call %str @honk_static(ptr @.ov.sp, i64 1)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %sp)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %op)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %sp)
+  %bs = call %str @honk_i128_str(i128 %b, i1 false)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %bs)
+  %eq = call %str @honk_static(ptr @.ov.eq, i64 3)
+  %s6 = call %str @honk_str_concat(%str %s5, %str %eq)
+  %rs = call %str @honk_i128_str(i128 %r, i1 %runs)
+  %s7 = call %str @honk_str_concat(%str %s6, %str %rs)
+  %fit = call %str @honk_static(ptr @.ov.fit, i64 17)
+  %s8 = call %str @honk_str_concat(%str %s7, %str %fit)
+  %s9 = call %str @honk_str_concat(%str %s8, %str %kind)
+  call void @honk_panic(%str %s9, %str %pos)
+  unreachable
+}
+
+; integer overflow: -(x) does not fit in kind
+define private void @honk_panic_neg(i128 %x, %str %kind, %str %pos) noreturn {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %ng = call %str @honk_static(ptr @.ov.neg, i64 2)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %ng)
+  %xs = call %str @honk_i128_str(i128 %x, i1 false)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %xs)
+  %cl = call %str @honk_static(ptr @.ov.close, i64 1)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %cl)
+  %fit = call %str @honk_static(ptr @.ov.fit, i64 17)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %fit)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %kind)
+  call void @honk_panic(%str %s5, %str %pos)
+  unreachable
+}
+
+; integer overflow: kind(x) does not fit
+define private void @honk_panic_conv(i128 %x, %str %kind, %str %pos) noreturn {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %kind)
+  %op = call %str @honk_static(ptr @.ov.open, i64 1)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %op)
+  %xs = call %str @honk_i128_str(i128 %x, i1 false)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %xs)
+  %cl = call %str @honk_static(ptr @.ov.close, i64 1)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %cl)
+  %fit = call %str @honk_static(ptr @.ov.fit0, i64 13)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %fit)
+  call void @honk_panic(%str %s5, %str %pos)
+  unreachable
+}
+
+; stack overflow in f (the function whose entry found the stack exhausted)
+define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
+  store i64 0, ptr @honk_stack_limit
+  %s0 = call %str @honk_static(ptr @.ov.stack, i64 18)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %f)
+  call void @honk_panic(%str %s1, %str %pos)
+  unreachable
+}
+`
+    append(mut sb, init)
     return sb
 }
 
