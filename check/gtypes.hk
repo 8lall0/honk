@@ -53,13 +53,28 @@ func (g mut Gen) mapEntryType(mt int) string {
     if g.c.ts.list[mt].Elem == TString {
         k = "%str"
     }
+    if g.encodedKey(mt) {
+        // the key's encoding (what the runtime hashes and compares), the
+        // value, then the key itself
+        return sp("{ %%str, %s, %s }", g.llType(g.c.ts.list[mt].Val), g.llType(g.c.ts.list[mt].Elem))
+    }
     return sp("{ %s, %s }", k, g.llType(g.c.ts.list[mt].Val))
+}
+
+// encodedKey reports whether map mt's keys are structs or enums with
+// payloads: the runtime keys them by their encoding (keyEncFn), a string.
+func (g Gen) encodedKey(mt int) bool {
+    let n = g.c.ts.namedOf(g.c.ts.list[mt].Elem)
+    if n < 0 {
+        return false
+    }
+    return g.c.ts.named[n].Kind == NStruct || (g.c.ts.named[n].Kind == NEnum && !g.c.ts.payloadFree(n))
 }
 
 // mapArgs are the entry size (a constant) and whether keys are strings.
 func (g mut Gen) mapArgs(mt int) (string, string) {
     let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
-    return es, boolStr(g.c.ts.list[mt].Elem == TString)
+    return es, boolStr(g.c.ts.list[mt].Elem == TString || g.encodedKey(mt))
 }
 
 func (g mut Gen) typeOf(t int, pos syntax.Pos) string {
@@ -411,10 +426,16 @@ func (g mut Gen) dropFn(t int) string {
         h.line(sp("%s = load ptr, ptr %%p", m))
         let key = g.c.ts.list[t].Elem
         let val = g.c.ts.list[t].Val
-        if key == TString || g.needsDrop(val) {
+        let enc = g.encodedKey(t)
+        if key == TString || enc || g.needsDrop(val) {
             let e, i, i1, loop, done = g.eachEntry(mut h, t, m)
-            if key == TString {
+            if key == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))
+            }
+            if enc && g.needsDrop(key) {
+                let kp = h.t()
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
+                h.line(sp("call void %s(ptr %s)", g.dropFn(key), kp))
             }
             if g.needsDrop(val) {
                 let vp = h.t()
@@ -602,6 +623,88 @@ func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []i
     }
 }
 
+// keyEncFn returns the function that appends the encoding of the map key
+// of type t stored at its second argument to the string at its first:
+// integers, bools and runes as their bytes, strings as their length then
+// their bytes, structs field by field, enums as their tag then the
+// variant's fields. Two keys are == exactly when their encodings are
+// equal (keys hold no floats).
+func (g mut Gen) keyEncFn(t int) string {
+    let name = sp("@\"key.%s\"", mangle(g.c.ts.str(t)))
+    if g.helpers.has(name) {
+        return name
+    }
+    g.helpers.set(clone(name), true)
+    let lt = g.llType(t)
+    let mut h = Helper{}
+    h.put(sp("define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name))
+    if t == TString {
+        let s = h.t()
+        let n = h.t()
+        let np = h.t()
+        h.line(sp("%s = load %%str, ptr %%p", s))
+        h.line(sp("%s = extractvalue %%str %s, 1", n, s))
+        h.line(sp("%s = alloca i64", np))
+        h.line(sp("store i64 %s, ptr %s", n, np))
+        h.line(sp("call void @honk_append_bytes(ptr %%out, ptr %s, i64 8)", np))
+        h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
+    } else if g.isNamedValue(t) {
+        let n = g.c.ts.namedOf(t)
+        if g.c.ts.named[n].Kind == NStruct {
+            let fields = clone(g.c.ts.named[n].Fields)
+            g.keyEncFields(mut h, lt, "%p", fields)
+        } else {
+            h.line("call void @honk_append_bytes(ptr %out, ptr %p, i64 8)") // the tag
+            let tag = h.t()
+            let pp = h.t()
+            h.line(sp("%s = load i64, ptr %%p", tag))
+            h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 1", pp, lt))
+            let done = h.label("done")
+            let mut cases []string
+            let mut bodies []string
+            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+                if len(g.c.ts.named[n].VFields[vi]) == 0 {
+                    continue
+                }
+                let l = h.label("v")
+                append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
+                append(mut bodies, own l)
+            }
+            h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
+            let mut k = 0
+            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+                if len(g.c.ts.named[n].VFields[vi]) == 0 {
+                    continue
+                }
+                h.put(sp("%s:\n", bodies[k]))
+                k = k + 1
+                let vt = g.variantType(n, vi)
+                let fields = clone(g.c.ts.named[n].VFields[vi])
+                g.keyEncFields(mut h, vt, pp, fields)
+                h.line(sp("br label %%%s", done))
+            }
+            h.put(sp("%s:\n", done))
+        }
+    } else {
+        // an integer, bool or rune: its bytes
+        h.line(sp("call void @honk_append_bytes(ptr %%out, ptr %%p, i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", lt))
+    }
+    h.line("ret void")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+    return name
+}
+
+// keyEncFields encodes the fields of the struct (or variant) of LLVM type
+// st at address a.
+func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
+    for let mut i = 0; i < len(types); i = i + 1 {
+        let fp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, st, a, str(i)))
+        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(types[i]), fp))
+    }
+}
+
 // isNamedValue reports whether t is a struct or enum (not an interface).
 func (g Gen) isNamedValue(t int) bool {
     let n = g.c.ts.namedOf(t)
@@ -704,12 +807,21 @@ func (g mut Gen) cloneFn(t int) string {
         h.line(sp("%s = call ptr @honk_map_copy(ptr %s, i64 %s, i1 %s)", cp, m, es, isStr))
         let key = g.c.ts.list[t].Elem
         let val = g.c.ts.list[t].Val
-        if key == TString || !g.plainCopy(val) {
+        let enc = g.encodedKey(t)
+        if key == TString || enc || !g.plainCopy(val) {
             let e, i, i1, loop, done = g.eachEntry(mut h, t, cp)
-            if key == TString {
+            if key == TString || enc {
                 let kv = h.t()
                 h.line(sp("%s = call %%str @honk_str_clone_at(ptr %s)", kv, e))
                 h.line(sp("store %%str %s, ptr %s", kv, e))
+            }
+            if enc && !g.plainCopy(key) {
+                let klt = g.llType(key)
+                let kp = h.t()
+                let kv = h.t()
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
+                h.line(sp("%s = call %s %s(ptr %s)", kv, klt, g.cloneFn(key), kp))
+                h.line(sp("store %s %s, ptr %s", klt, kv, kp))
             }
             if !g.plainCopy(val) {
                 let vt = g.llType(val)

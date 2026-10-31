@@ -326,7 +326,7 @@ let names = ages.keys()                 // []string, cloned keys
 
 - Maps are used **only** through these methods; there is no `m[k]` syntax. To change a value in place: `del` it, modify it, `set` it back.
 - `get` returns a copy because a borrow into the map cannot be returned. For large values, prefer `del` + `set`, or keep them in a `[]T` and store indices in the map.
-- **Keys** must be integers, `bool`, `rune`, `string`, or payload-free enums.
+- **Keys** must be integers, `bool`, `rune`, `string`, or structs and enums made only of those (any depth: `map[Point]int`, `map[Option[string]]int`). Keys compare with `==`; floats are excluded, since NaN is never equal to itself.
 - Iteration order of `m.keys()` is unspecified and may change between runs.
 - Values are owned by the map. Deleting a key or dropping the map drops its values.
 
@@ -1300,7 +1300,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
 - [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
-- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Still open: `parse_float` as a built-in, and ordering or map keys for structs and enums.
+- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Still open: `parse_float` as a built-in, and ordering (`<`) for structs and enums.
 
 ### Suggested build order
 

@@ -497,15 +497,36 @@ func (ts Types) payloadFree(n int) bool {
     return true
 }
 
+// mapKeyOK reports whether t can be a map key: an integer, bool, rune or
+// string, or a struct or enum made only of those (no floats, so == is
+// equality of the bits, which the backend's key encoding relies on).
 func (ts Types) mapKeyOK(t int) bool {
     if ts.list[t].Kind == KBasic {
         return ts.list[t].IsInt || t == TBool || t == TRune || t == TString
     }
     let n = ts.namedOf(t)
-    if n >= 0 && ts.named[n].Decl == -1 {
+    if n < 0 {
+        return false
+    }
+    if ts.named[n].Decl == -1 {
         return true // a type parameter's archetype: each instance checks its own key type
     }
-    return n >= 0 && ts.named[n].Kind == NEnum && ts.payloadFree(n)
+    if ts.named[n].Kind == NIface {
+        return false
+    }
+    for let mut i = 0; i < len(ts.named[n].Fields); i = i + 1 {
+        if !ts.mapKeyOK(ts.named[n].Fields[i]) {
+            return false
+        }
+    }
+    for let mut i = 0; i < len(ts.named[n].VFields); i = i + 1 {
+        for let mut j = 0; j < len(ts.named[n].VFields[i]); j = j + 1 {
+            if !ts.mapKeyOK(ts.named[n].VFields[i][j]) {
+                return false
+            }
+        }
+    }
+    return true
 }
 
 func (ts Types) ordered(t int) bool {

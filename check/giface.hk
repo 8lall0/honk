@@ -463,6 +463,10 @@ func (g mut Gen) mapText(h mut Helper, t int) {
             h.line(sp("store %s %s, ptr %s", klt, kt, key))
         } else {
             // an enum's tag
+    } else if g.encodedKey(t) {
+        let kp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, g.mapEntryType(t), e))
+        g.child(mut h, kp, keyT)
             h.line(sp("store %s zeroinitializer, ptr %s", klt, key))
             h.line(sp("store i64 %s, ptr %s", k, key))
         }

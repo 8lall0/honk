@@ -1195,6 +1195,10 @@ func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (strin
         }
         return "0", sk
     }
+    if g.encodedKey(mt) {
+        let addr, _ = g.subject(p, x)
+        return "0", g.encodeKey(addr, key)
+    }
     if g.c.ts.isEnum(key) {
         let addr, _ = g.subject(p, x)
         let ik = g.newTmp()
@@ -1213,6 +1217,28 @@ func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (strin
     let ik = g.newTmp()
     g.emit(sp("%s = %s %s %s to i64", ik, ext, lt, v))
     return ik, "zeroinitializer"
+}
+
+// encodeKey returns the encoding of the key of type key at addr: a new
+// string (keyEncFn).
+func (g mut Gen) encodeKey(addr string, key int) string {
+    let sp_ = g.alloca("%str")
+    g.emit(sp("store %%str zeroinitializer, ptr %s", sp_))
+    g.emit(sp("call void %s(ptr %s, ptr %s)", g.keyEncFn(key), sp_, addr))
+    let enc = g.newTmp()
+    g.emit(sp("%s = load %%str, ptr %s", enc, sp_))
+    return enc
+}
+
+// lookupKey evaluates a key for a lookup (has, get, del) and finds it; an
+// encoded key's string is freed once found.
+func (g mut Gen) lookupKey(p load.Program, x syntax.Expr, mt int, addr string, isStr string, es string) (string, string, string) {
+    let ik, sk = g.mapKey(p, x, mt, false)
+    let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+    if g.encodedKey(mt) {
+        g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
+    }
+    return m, idx, found
 }
 
 // keyFrom turns a key stored as an i64 back into a value of type k.
@@ -1291,20 +1317,32 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     let val = g.c.ts.list[mt].Val
     let vt = g.typeOf(val, pos)
     let name = ci.Name
+    let enc = g.encodedKey(mt)
     if name == "has" {
-        let ik, sk = g.mapKey(p, call.Args[0].X, mt, false)
-        let _, _, found = g.mapFind(addr, ik, sk, isStr, es)
+        let _, _, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
         return found, clone(ci.Results)
     } else if name == "get" {
-        let ik, sk = g.mapKey(p, call.Args[0].X, mt, false)
-        let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+        let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
         let out, end = g.mapValueOrStart(found, vt)
         let v = g.newTmp()
         let at = g.mapValueAt(m, idx, es, et)
         g.emit(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(val), at))
         return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
     } else if name == "set" {
-        let ik, sk = g.mapKey(p, call.Args[0].X, mt, true)
+        let mut ik = "0"
+        let mut sk = ""
+        let mut kaddr = ""
+        if enc {
+            // the key is moved in: the map keeps it beside its encoding
+            let kv, _ = g.move(p, call.Args[0].X)
+            kaddr = g.alloca(g.typeOf(key, pos))
+            g.emit(sp("store %s %s, ptr %s", g.typeOf(key, pos), kv, kaddr))
+            sk = g.encodeKey(kaddr, key)
+        } else {
+            let ik0, sk0 = g.mapKey(p, call.Args[0].X, mt, true)
+            ik = ik0
+            sk = sk0
+        }
         let v, _ = g.moveTo(p, call.Args[1].X, val)
         let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
         let have = g.newLabel("map.have")
@@ -1313,8 +1351,11 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, have, add))
         g.startBlock(have)
         // the map keeps its key: drop the new one and the old value
-        if key == TString {
+        if key == TString || enc {
             g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
+        }
+        if enc {
+            g.emitDrop(kaddr, key)
         }
         let vp = g.mapValueAt(m, idx, es, et)
         g.emitDrop(vp, val)
@@ -1326,21 +1367,33 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         g.emit(sp("%s = call ptr @honk_map_insert(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", e, addr, ik, sk, isStr, es))
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", np, et, e))
         g.emit(sp("store %s %s, ptr %s", vt, v, np))
+        if enc {
+            let kp = g.newTmp()
+            let kv = g.newTmp()
+            let klt = g.typeOf(key, pos)
+            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
+            g.emit(sp("%s = load %s, ptr %s", kv, klt, kaddr))
+            g.emit(sp("store %s %s, ptr %s", klt, kv, kp))
+        }
         g.terminate(sp("br label %%%s", end))
         g.startBlock(end)
         let mut none []int
         return "", none
     } else if name == "del" {
-        let ik, sk = g.mapKey(p, call.Args[0].X, mt, false)
-        let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+        let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
         let out, end = g.mapValueOrStart(found, vt)
         let v = g.newTmp()
         let at = g.mapValueAt(m, idx, es, et)
         g.emit(sp("%s = load %s, ptr %s", v, vt, at))
-        if key == TString {
+        if key == TString || enc {
             let e = g.newTmp()
             g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es))
             g.emit(sp("call void @honk_str_free(ptr %s)", e))
+            if enc && g.needsDrop(key) {
+                let kp = g.newTmp()
+                g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
+                g.emitDrop(kp, key)
+            }
         }
         g.emit(sp("call void @honk_map_remove(ptr %s, i64 %s, i64 %s, i1 %s)", m, idx, es, isStr))
         return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
@@ -1374,6 +1427,10 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
         if key == TString {
             g.emit(sp("%s = call %%str @honk_str_clone_at(ptr %s)", k, e))
+        } else if enc {
+            let kp0 = g.newTmp()
+            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp0, et, e))
+            g.emit(sp("%s = call %s %s(ptr %s)", k, kt, g.cloneFn(key), kp0))
         } else {
             g.emit(sp("%s = load i64, ptr %s", k, e))
             k = g.keyFrom(k, key, pos)

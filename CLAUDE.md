@@ -142,7 +142,13 @@ changed) before committing.
   `wrap` keeps it; `errors.Is(err, ErrX)` tests it (ErrVal.Kinds). `==` on
   errors still only compares with nil. Sentinels are shared, never moved.
 - **Maps**: `m.has(k)`, `m.get(k)` (returns a clone), `m.set(k, v)`,
-  `m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`.
+  `m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`. Keys (2026-10-31): integers,
+  bool, rune, string, and structs/enums made of those (no floats, so ==
+  is bit equality); checked after all types resolve (`checkMapKeys`).
+  Backend: a struct or payload enum key (`encodedKey`) is stored as
+  `{ %str enc, V, K }`: the runtime hashes/compares `enc` (`keyEncFn`:
+  scalar bytes, string = len + bytes, enum = tag + variant fields) as a
+  string key; K is kept for keys()/formatting.
 - **Integers**: int (=i64), i8..i64, u8..u64 (byte=u8), no implicit
   conversions, shifts never overflow, division truncates. Untyped constants
   are folded before range checks (`i8(-128)` is fine).

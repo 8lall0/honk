@@ -182,9 +182,9 @@ regenerates the seed.
 
 ## Not yet
 
-- Compiling `asm`, FFI, generics.
+- Compiling `asm`, FFI.
 - Slices/views and fixed-size arrays.
-- `<` on structs and enums; structs and enums with payloads as map keys.
+- `<` on structs and enums.
 - A recursion-depth limit, operand values in overflow panics, and the
   `-max-run` watchdog (the original Go interpreter, in the git history, had them).
 - A stopped goroutine does not drop values held only by a half-evaluated

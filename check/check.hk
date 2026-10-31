@@ -169,6 +169,7 @@ struct Checker {
     instOf       map[int]int      // an instance's named index → its generic type symbol
     instArgs     map[int][]int    // ... and its type arguments
     genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
+    mapKeys      []MapKeyUse      // map key types, checked at the end
     hint         int              // the type valueOf expects of the next expression (TInvalid: none)
     want         int              // the expected type of the expression being checked (TInvalid: none)
     scopes       []map[string]int // local scopes, innermost last
@@ -262,6 +263,7 @@ func Check(p load.Program) Checker {
     c.archetypes(p)
     c.drainInstances(p)
     c.checkInstRecursion()
+    c.checkMapKeys()
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m = m + 1 {
             for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
@@ -683,8 +685,9 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
         return c.ts.slice(e)
     } else if te is syntax.TMap(mt) {
         let k = c.resolveType(p, mt.Key, m, f)
-        if k != TInvalid && !c.ts.mapKeyOK(k) {
-            c.errorf(mt.Pos, format("{} cannot be a map key (integers, bool, rune, string, payload-free enums)", c.ts.str(k)))
+        if k != TInvalid {
+            // checked once every type's fields are resolved
+            append(mut c.mapKeys, MapKeyUse{ T: k, Pos: mt.Pos })
         }
         let v = c.resolveType(p, mt.Val, m, f)
         return c.ts.mapOf(k, v)
@@ -806,6 +809,21 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
             } else if c.zeroCycle(n, n, mut seen2) {
                 c.errorf(c.ts.named[n].Pos, format("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
             }
+        }
+    }
+}
+
+// MapKeyUse is a map type's key, checked by checkMapKeys.
+struct MapKeyUse {
+    T   int
+    Pos syntax.Pos
+}
+
+// checkMapKeys rejects map types whose key cannot be a key.
+func (c mut Checker) checkMapKeys() {
+    for let mut i = 0; i < len(c.mapKeys); i = i + 1 {
+        if !c.ts.mapKeyOK(c.mapKeys[i].T) {
+            c.errorf(c.mapKeys[i].Pos, format("{} cannot be a map key (integers, bool, rune, string, and structs and enums made of those)", c.ts.str(c.mapKeys[i].T)))
         }
     }
 }
