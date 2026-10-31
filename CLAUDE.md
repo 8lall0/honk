@@ -397,9 +397,10 @@ borrows; most others are real conflicts with `g mut` methods).
   though a constant string is static and its clone is free: a candidate
   papercut to relax.
 
-- A stopped goroutine does not drop values held only by a half-evaluated
-  expression (e.g. a struct literal whose next field calls a function that
-  gets stopped). A goroutine that panics drops nothing (the program aborts).
+- A goroutine that panics drops nothing (the program aborts). (A stopped
+  goroutine now drops the owned arguments and struct-literal fields it had
+  already evaluated: `pend`/`unpend` register them as flagged temporaries,
+  only in programs with `go`; examples/stop_drops.)
 - **M:N scheduler natively** (decided; build after self-hosting, the
   thread-per-goroutine version stays until then): goroutines multiplexed on
   their pool's worker threads. Stackful coroutines with a hand-written
@@ -423,9 +424,10 @@ borrows; most others are real conflicts with `g mut` methods).
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) for structs/enums.
-- Backend gaps: compiling asm, the -max-run watchdog. A goroutine's
-  name for `go f()` through a func value is the expression, not the
-  function.
+- Backend gaps: compiling asm, the -max-run watchdog. (`go f()` through a
+  func value is named at run time after the function it holds:
+  `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is
+  `func literal at file:line`, also its frame name in traces.)
 - **Stack traces** (2026-10-31): panics print the panicking thread's
   frames like the interpreter (`    in f (called at file:line)`, a
   goroutine's first frame `(go at file:line)`), innermost first, up to 30

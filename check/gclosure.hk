@@ -33,8 +33,42 @@ func (g mut Gen) fnValue(fd int, sig int) string {
             body = sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
         }
         append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
+        let fname, _ = g.fnNames.get(fd)
+        append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", thunk, g.strConst(fname)))
     }
     return sp("{ ptr %s, ptr null }", thunk)
+}
+
+// fnNameTable emits honk_fn_name, which names the function whose code a
+// function value holds (a goroutine started through one is named after it):
+// a table of every named function used as a value and every literal.
+func (g mut Gen) fnNameTable() {
+    let n = len(g.fnTable)
+    append(mut g.globals, sp("@honk_fn_table = private constant [%d x { ptr, %%str }] [ %s ]\n", str(n), strings.Join(g.fnTable, ", ")))
+    append(mut g.helperDefs, sp(`define private %%str @honk_fn_name(ptr %%code, %%str %%dflt) {
+entry:
+  br label %%loop
+loop:
+  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]
+  %%more = icmp slt i64 %%i, %d
+  br i1 %%more, label %%check, label %%none
+check:
+  %%ep = getelementptr [%d x { ptr, %%str }], ptr @honk_fn_table, i64 0, i64 %%i
+  %%c = load ptr, ptr %%ep
+  %%hit = icmp eq ptr %%c, %%code
+  br i1 %%hit, label %%found, label %%next
+next:
+  %%i1 = add i64 %%i, 1
+  br label %%loop
+found:
+  %%np = getelementptr { ptr, %%str }, ptr %%ep, i32 0, i32 1
+  %%name = load %%str, ptr %%np
+  ret %%str %%name
+none:
+  ret %%str %%dflt
+}
+
+`, str(n), str(n)))
 }
 
 // genFn is the state of the function being emitted, saved while a
@@ -198,7 +232,10 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
             g.terminate("unreachable")
         }
     }
-    let text = sp("%s%s  br label %%start\n%s}\n\n", header, g.allocas, g.body)
+    // a frame (and the stack check) like a named function's
+    let lname = sp("func literal at %s", g.c.posText(fl.Pos))
+    append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
+    let text = sp("%s%s%s%s%s}\n\n", header, g.allocas, g.pushFrame(lname), g.stackCheck(lname, fl.Pos), g.popFrames(g.body))
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(own saved)
     append(mut g.helperDefs, text)

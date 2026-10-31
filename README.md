@@ -187,7 +187,6 @@ regenerates the seed.
 - `<` on structs and enums.
 - The `-max-run` watchdog (the original Go interpreter, in the git history,
   had it).
-- A stopped goroutine does not drop values held only by a half-evaluated
-  expression; a goroutine that panics drops nothing.
+- A goroutine that panics drops nothing.
 - Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant
   indices as the same element (conservative); `xs[0]` and `xs[1]` are distinct.

@@ -411,11 +411,14 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
     for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
         append(mut vals, "")
     }
+    let mut pending []string
     for let mut j = 0; j < len(e.Fields); j = j + 1 {
         let i = fieldIndex(g.c.ts.named[n].FieldNames, e.Fields[j].Name)
         let v, _ = g.moveTo(p, e.Fields[j].Value, g.c.ts.named[n].Fields[i])
+        append(mut pending, g.pend(v, g.c.ts.named[n].Fields[i], e.Pos))
         vals[i] = v
     }
+    g.unpend(pending)
     let mut acc = "zeroinitializer"
     for let mut i = 0; i < len(vals); i = i + 1 {
         if vals[i] == "" {
@@ -426,6 +429,34 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
         acc = next
     }
     return acc
+}
+
+// pend registers an owned value that an expression still being evaluated
+// will consume (an argument, a field): if the goroutine is stopped before
+// that (in a later argument's call), the unwind drops it. It returns the
+// flag that unpend clears ("" if there is nothing to do: no goroutines,
+// or nothing to drop).
+func (g mut Gen) pend(v string, t int, pos syntax.Pos) string {
+    if !g.usesGo || !g.needsDrop(t) {
+        return ""
+    }
+    let lt = g.typeOf(t, pos)
+    let addr = g.alloca(lt)
+    g.emit(sp("store %s %s, ptr %s", lt, v, addr))
+    let flag = g.alloca("i1")
+    append(mut g.allocas, sp("  store i1 false, ptr %s\n", flag))
+    g.emit(sp("store i1 true, ptr %s", flag))
+    append(mut g.temps, cvar{ addr: addr, t: t, flag: clone(flag) })
+    return flag
+}
+
+// unpend marks pending values as consumed.
+func (g mut Gen) unpend(flags []string) {
+    for let mut i = 0; i < len(flags); i = i + 1 {
+        if flags[i] != "" {
+            g.emit(sp("store i1 false, ptr %s", flags[i]))
+        }
+    }
 }
 
 // variant builds an enum value; call is the CallExpr of its payload, or -1.
@@ -1105,6 +1136,7 @@ func (g mut Gen) throughBoxes(addr0 string, t0 int, pos syntax.Pos) string {
 
 func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let mut args []string
+    let mut pending []string // flags of owned arguments not passed yet (see pend)
     let mut callee = ""
     let mut sig = 0
     if ci.Kind == CallFunc || ci.Kind == CallTypeMethod {
@@ -1128,6 +1160,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
                     t = ut
                 }
                 append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
+                append(mut pending, g.pend(v, t, call.Pos))
             } else {
                 let addr, t = g.subject(p, sel.X)
                 let v = g.newTmp()
@@ -1153,8 +1186,15 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         nfixed = ci.VarStart
     }
     for let mut i = 0; i < nfixed; i = i + 1 {
+        if ci.Params[i].Mode == syntax.ModeOwn {
+            let v, t = g.moveTo(p, call.Args[i].X, ci.Params[i].T)
+            append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
+            append(mut pending, g.pend(v, t, call.Pos))
+            continue
+        }
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
+    g.unpend(pending)
     let mut borrowed = ""
     if ci.Variadic && !ci.Spread {
         let a, b = g.varArgs(p, call, ci, call.Pos)

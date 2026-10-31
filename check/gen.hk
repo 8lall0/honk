@@ -62,7 +62,9 @@ struct Gen {
     c          Checker
     goos       string
     arch       string
-    trace      bool // record frames for panics' stack traces (honk build -notrace: off)
+    trace      bool     // record frames for panics' stack traces (honk build -notrace: off)
+    fnTable    []string // { code, name } of each function value's code, for honk_fn_name
+    fnLookup   bool     // honk_fn_name is used (go through a function value)
     typeDefs   string
     globals    string
     helperDefs string
@@ -144,6 +146,9 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
         let mut errs = take(mut g.errs)
         sort.Strings(mut errs)
         return "", errs
+    }
+    if g.fnLookup {
+        g.fnNameTable()
     }
     let mainSym = g.c.scopeSym(g.c.mainMod, "main")
     let mainFn = g.c.syms[mainSym].Func
@@ -437,24 +442,28 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
             g.terminate("unreachable")
         }
     }
-    // the frame is popped before every return
-    let mut body = clone(g.body)
-    if g.trace {
-        body = strings.ReplaceAll(body, "\n  ret ", "\n  store i64 %fr.d0, ptr @honk_depth\n  ret ")
+    let body = g.popFrames(g.body)
+    let mut fname = g.c.instName(fd.Id)
+    if fname == "" {
+        fname = funcName(fd)
     }
-    return sp("%s%s%s%s%s}\n\n", header, g.allocas, g.pushFrame(fd), g.stackCheck(fd), body)
+    return sp("%s%s%s%s%s}\n\n", header, g.allocas, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
+}
+
+// popFrames pops the frame before every return of body.
+func (g Gen) popFrames(body string) string {
+    if !g.trace {
+        return clone(body)
+    }
+    return strings.ReplaceAll(body, "\n  ret ", "\n  store i64 %fr.d0, ptr @honk_depth\n  ret ")
 }
 
 // pushFrame records the function's frame for panics' stack traces: its
 // name and where it was called from (honk_callpos), in the thread's ring
 // of the latest 1024 frames.
-func (g mut Gen) pushFrame(fd syntax.FuncDecl) string {
+func (g mut Gen) pushFrame(fname string) string {
     if !g.trace {
         return ""
-    }
-    let mut fname = g.c.instName(fd.Id)
-    if fname == "" {
-        fname = funcName(fd)
     }
     let info = g.posGlobal(fname)
     return sp("  %%fr.d0 = load i64, ptr @honk_depth\n  %%fr.i = and i64 %%fr.d0, 1023\n  %%fr.slot = getelementptr [1024 x { ptr, ptr }], ptr @honk_frames, i64 0, i64 %%fr.i\n  store ptr %s, ptr %%fr.slot\n  %%fr.cp = load ptr, ptr @honk_callpos\n  %%fr.pp = getelementptr { ptr, ptr }, ptr %%fr.slot, i32 0, i32 1\n  store ptr %%fr.cp, ptr %%fr.pp\n  %%fr.d1 = add i64 %%fr.d0, 1\n  store i64 %%fr.d1, ptr @honk_depth\n",
@@ -484,14 +493,10 @@ func (g mut Gen) posGlobal(s string) string {
 
 // stackCheck is the entry block's end: a panic if the stack is below the
 // thread's limit, else on to the body.
-func (g mut Gen) stackCheck(fd syntax.FuncDecl) string {
-    let mut fname = g.c.instName(fd.Id)
-    if fname == "" {
-        fname = funcName(fd)
-    }
+func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
     g.useIntrinsic("declare ptr @llvm.stacksave()")
     let f = g.strConst(fname)
-    let pos = g.strConst(g.c.posText(fd.Pos))
+    let pos = g.strConst(g.c.posText(at))
     return sp("  %%sp.at = call ptr @llvm.stacksave()\n  %%sp.a = ptrtoint ptr %%sp.at to i64\n  %%sp.lim = load i64, ptr @honk_stack_limit\n  %%sp.low = icmp ult i64 %%sp.a, %%sp.lim\n  br i1 %%sp.low, label %%stack.overflow, label %%start, !prof !0\nstack.overflow:\n  call void @honk_stack_overflow(%%str %s, %%str %s)\n  unreachable\n",
         f, pos)
 }

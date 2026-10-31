@@ -1,0 +1,34 @@
+// A goroutine started through a function value is named after the
+// function the value holds (found at run time), not the expression.
+module main
+
+import "fmt"
+import "routine"
+
+func worker(done chan string) {
+    send(done, routine.Name())
+}
+
+func pick(i int) func(chan string) {
+    if i == 0 {
+        return worker
+    }
+    return own func(done chan string) {
+        send(done, routine.Name())
+    }
+}
+
+func main() {
+    let done = make(chan string, 3)
+    go worker(done)
+    let a, _ = recv(done)
+    fmt.Println(a)
+    let f = pick(0)
+    go f(done)
+    let b, _ = recv(done)
+    fmt.Println(b)
+    let h = pick(1)
+    go h(done)
+    let c, _ = recv(done)
+    fmt.Println(c)
+}

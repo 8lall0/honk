@@ -1,0 +1,41 @@
+// When main returns, the other goroutines are stopped and unwound: values
+// held only by a half-evaluated expression (an argument already computed,
+// a struct field) are dropped too.
+module main
+
+import "fmt"
+import "time"
+
+struct Loud {
+    name string
+}
+
+func (l mut Loud) drop() {
+    fmt.Println("drop", l.name)
+}
+
+struct Pair {
+    a Loud
+    b int
+}
+
+func block(ch chan int) int {
+    let v, _ = recv(ch)
+    return v
+}
+
+func consume(l own Loud, n int) {
+    fmt.Println("consumed", l.name, n)
+}
+
+func worker(ch chan int) {
+    let held = Loud{ name: "variable" }
+    consume(Loud{ name: "argument" }, Pair{ a: Loud{ name: "field" }, b: block(ch) }.b)
+    fmt.Println(held.name)
+}
+
+func main() {
+    go worker(make(chan int))
+    time.Sleep(50 * time.Millisecond)
+    fmt.Println("main returns")
+}

@@ -132,7 +132,11 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         g.emit(sp("%s = icmp eq ptr %s, null", zero, code))
         g.panicIf(zero, "call of zero function", pos)
         sig = g.c.typeOf(call.Fun)
-        name = exprString(call.Fun)
+        // named after the function the value holds (found at run time)
+        g.fnLookup = true
+        let nv = g.newTmp()
+        g.emit(sp("%s = call %%str @honk_fn_name(ptr %s, %%str %s)", nv, code, g.strConst(exprString(call.Fun))))
+        name = nv // a value, not a constant
     } else {
         g.errorf(pos, sp("go %s", exprString(call.Fun)))
         return "null", TVoid
@@ -293,7 +297,13 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", rp, envT, env, str(len(args) + 1)))
         g.emit(sp("store ptr %s, ptr %s", res, rp))
     }
-    g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, g.strConst(name)))
+    let mut nameArg = ""
+    if isValue {
+        nameArg = clone(name)
+    } else {
+        nameArg = g.strConst(name)
+    }
+    g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, nameArg))
     if !hasRes {
         return "", TVoid
     }
