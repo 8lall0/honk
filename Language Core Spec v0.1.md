@@ -1286,7 +1286,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
-| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog; a stack trace in panics |
+| `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (OS threads), channels, `select`, thread pools; the standard library compiles natively; the compiler is self-hosted | the `-max-run` watchdog |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; multi-threaded scheduler, goroutine ids, deadlock detection | an M:N scheduler |
 | `asm` parsing and checking, trusted modules | compiling `asm` |
 

@@ -291,6 +291,133 @@ define private void @honk_stack_init() {
 ; ---------- panics with values, and the stack limit ----------
 
 @honk_stack_limit = internal thread_local global i64 0
+@honk_depth = internal thread_local global i64 0
+@honk_callpos = internal thread_local global ptr null
+@honk_frames = internal thread_local global [1024 x { ptr, ptr }] zeroinitializer
+@.tr.in = private unnamed_addr constant [7 x i8] c"    in "
+@.tr.open = private unnamed_addr constant [2 x i8] c" ("
+@.tr.close = private unnamed_addr constant [2 x i8] c")\0A"
+@.tr.nl = private unnamed_addr constant [1 x i8] c"\0A"
+@.tr.more = private unnamed_addr constant [8 x i8] c"    ... "
+@.tr.calls = private unnamed_addr constant [12 x i8] c" more calls\0A"
+@.tr.rep = private unnamed_addr constant [17 x i8] c"    ... repeated "
+@.tr.times = private unnamed_addr constant [12 x i8] c" more times\0A"
+
+; honk_trace prints the panicking thread's stack, innermost first: up to
+; 30 lines, a run of the same frame (recursion) as one line and a count,
+; then how many calls are left (the ring keeps the latest 1024 frames)
+define private void @honk_trace() {
+entry:
+  %kp = alloca i64
+  %shownp = alloca i64
+  %prevp = alloca ptr
+  %repp = alloca i64
+  %d = load i64, ptr @honk_depth
+  store i64 %d, ptr %kp
+  store i64 0, ptr %shownp
+  store ptr null, ptr %prevp
+  store i64 0, ptr %repp
+  %oldest0 = sub i64 %d, 1024
+  %oldneg = icmp slt i64 %oldest0, 0
+  %oldest = select i1 %oldneg, i64 0, i64 %oldest0
+  br label %loop
+loop:
+  %k = load i64, ptr %kp
+  %more = icmp sgt i64 %k, %oldest
+  br i1 %more, label %check, label %finish
+check:
+  %shown = load i64, ptr %shownp
+  %full = icmp sge i64 %shown, 30
+  br i1 %full, label %finish, label %frame
+frame:
+  %k1 = sub i64 %k, 1
+  store i64 %k1, ptr %kp
+  %i = and i64 %k1, 1023
+  %slot = getelementptr [1024 x { ptr, ptr }], ptr @honk_frames, i64 0, i64 %i
+  %np = load ptr, ptr %slot
+  %cpp = getelementptr { ptr, ptr }, ptr %slot, i32 0, i32 1
+  %cp = load ptr, ptr %cpp
+  %prev = load ptr, ptr %prevp
+  %pslot = icmp ne ptr %prev, null
+  br i1 %pslot, label %cmp, label %print
+cmp:
+  %pn = load ptr, ptr %prev
+  %pcpp = getelementptr { ptr, ptr }, ptr %prev, i32 0, i32 1
+  %pcp = load ptr, ptr %pcpp
+  %samen = icmp eq ptr %pn, %np
+  %samec = icmp eq ptr %pcp, %cp
+  %same = and i1 %samen, %samec
+  br i1 %same, label %repeat, label %print
+repeat:
+  %r = load i64, ptr %repp
+  %r1 = add i64 %r, 1
+  store i64 %r1, ptr %repp
+  br label %loop
+print:
+  call void @honk_trace_rep(ptr %repp, ptr %shownp)
+  store ptr %slot, ptr %prevp
+  %name = load %str, ptr %np
+  %nb = extractvalue %str %name, 0
+  %nn = extractvalue %str %name, 1
+  call void @honk_write(i32 2, ptr @.tr.in, i64 7)
+  call void @honk_write(i32 2, ptr %nb, i64 %nn)
+  %nocp = icmp eq ptr %cp, null
+  br i1 %nocp, label %plain, label %called
+called:
+  %c = load %str, ptr %cp ; "called at file:line", or "go at file:line"
+  %cb = extractvalue %str %c, 0
+  %cn = extractvalue %str %c, 1
+  call void @honk_write(i32 2, ptr @.tr.open, i64 2)
+  call void @honk_write(i32 2, ptr %cb, i64 %cn)
+  call void @honk_write(i32 2, ptr @.tr.close, i64 2)
+  br label %counted
+plain:
+  call void @honk_write(i32 2, ptr @.tr.nl, i64 1)
+  br label %counted
+counted:
+  %sh = load i64, ptr %shownp
+  %sh1 = add i64 %sh, 1
+  store i64 %sh1, ptr %shownp
+  br label %loop
+finish:
+  call void @honk_trace_rep(ptr %repp, ptr %shownp)
+  %left = load i64, ptr %kp
+  %any = icmp sgt i64 %left, 0
+  br i1 %any, label %elide, label %done
+elide:
+  call void @honk_write(i32 2, ptr @.tr.more, i64 8)
+  %ks = call %str @honk_int_str(i64 %left, i1 false)
+  %kb = extractvalue %str %ks, 0
+  %kn = extractvalue %str %ks, 1
+  call void @honk_write(i32 2, ptr %kb, i64 %kn)
+  call void @honk_write(i32 2, ptr @.tr.calls, i64 12)
+  br label %done
+done:
+  ret void
+}
+
+; honk_trace_rep prints "    ... repeated N more times" for a run of the
+; same frame, if any, and resets the count
+define private void @honk_trace_rep(ptr %repp, ptr %shownp) {
+entry:
+  %r = load i64, ptr %repp
+  %any = icmp sgt i64 %r, 0
+  br i1 %any, label %say, label %done
+say:
+  call void @honk_write(i32 2, ptr @.tr.rep, i64 17)
+  %rs = call %str @honk_int_str(i64 %r, i1 false)
+  %rb = extractvalue %str %rs, 0
+  %rn = extractvalue %str %rs, 1
+  call void @honk_write(i32 2, ptr %rb, i64 %rn)
+  call void @honk_write(i32 2, ptr @.tr.times, i64 12)
+  store i64 0, ptr %repp
+  %sh = load i64, ptr %shownp
+  %sh1 = add i64 %sh, 1
+  store i64 %sh1, ptr %shownp
+  br label %done
+done:
+  ret void
+}
 @.ov.int = private unnamed_addr constant [18 x i8] c"integer overflow: "
 @.ov.fit = private unnamed_addr constant [17 x i8] c" does not fit in "
 @.ov.fit0 = private unnamed_addr constant [13 x i8] c" does not fit"
@@ -460,6 +587,10 @@ func (g Gen) osRuntime() string {
     s = strings.ReplaceAll(s, "{{create}}", create)
     s = strings.ReplaceAll(s, "{{append}}", appendFl)
     s = strings.ReplaceAll(s, "{{perm}}", perm)
+    if windows {
+        // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
+        s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
+    }
     return concat(concat(concat(s, g.mkdirIR()), g.executableIR()), g.osDirIR())
 }
 
@@ -587,10 +718,6 @@ entry:
 good:
   %s = call %str @honk_str_new(ptr %buf, i64 %n)
   ret %str %s
-    if windows {
-        // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
-        s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
-    }
 bad:
   ret %str zeroinitializer
 }

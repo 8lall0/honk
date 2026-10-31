@@ -423,9 +423,23 @@ borrows; most others are real conflicts with `g mut` methods).
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) for structs/enums.
-- Backend gaps: compiling asm, the -max-run watchdog; Windows argv/getenv are ANSI, not UTF-8. A goroutine's
+- Backend gaps: compiling asm, the -max-run watchdog. A goroutine's
   name for `go f()` through a func value is the expression, not the
-  function. Native panics print no stack trace yet.
+  function.
+- **Stack traces** (2026-10-31): panics print the panicking thread's
+  frames like the interpreter (`    in f (called at file:line)`, a
+  goroutine's first frame `(go at file:line)`), innermost first, up to 30
+  lines, runs of the same frame as `... repeated N more times`, then
+  `... N more calls`. Shadow stack: thread-local `@honk_depth`, a ring
+  `@honk_frames` of the latest 1024 `{ name, callpos }` (ptrs to %str
+  globals, `posGlobal`), `@honk_callpos` set at each call site
+  (`markCall`); `pushFrame` at entry, depth restored before every `ret`
+  (a textual rewrite of the body). Cost: ~8% at run time, ~9% clang time,
+  +44% binary size (the compiler); `honk build/run -notrace` (Gen.trace) turns it off.
+- **Windows UTF-8** (2026-10-31): argv from GetCommandLineW +
+  CommandLineToArgvW (`@honk_win_args` at startup), getenv from
+  GetEnvironmentVariableW, environ from GetEnvironmentStringsW (without
+  the hidden `=C:` entries), converted with `honk_narrow`.
 - **Native panics** (2026-10-31): overflow messages show the operands and
   the exact result, as the interpreter did (`integer overflow: 200 + 100 =
   300 does not fit in u8`, `-(-128)`, `u8(300)`): computed in i128 on the

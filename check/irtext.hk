@@ -52,6 +52,7 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
   call void @honk_write(i32 2, ptr @.at, i64 8)
   call void @honk_write(i32 2, ptr %pp, i64 %pn)
   call void @honk_write(i32 2, ptr @.nl, i64 1)
+  call void @honk_trace()
   call void @exit(i32 2)
   unreachable
 }
@@ -2101,7 +2102,6 @@ ok:
   ret { i1, %err } %r
 }
 
-; the UTF-8 form of a NUL-terminated UTF-16 string
 declare ptr @GetCommandLineW()
 declare ptr @CommandLineToArgvW(ptr, ptr)
 declare ptr @LocalFree(ptr)
@@ -2167,6 +2167,7 @@ yes:
   ret { %str, i1 } %r
 }
 
+; the UTF-8 form of a NUL-terminated UTF-16 string
 define private %str @honk_narrow(ptr %w) {
   %n = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %w, i32 -1, ptr null, i32 0, ptr null, ptr null)
   %n64 = sext i32 %n to i64
@@ -3854,9 +3855,9 @@ declare i64 @wcslen(ptr)
 @honk_spawn_mu = internal global ptr null
 @.nul16 = private unnamed_addr constant [4 x i16] [i16 78, i16 85, i16 76, i16 0]
 
-define private %slice @honk_os_environ() {
 ; the environment as UTF-8 (the C runtime's is in the ANSI code page),
 ; without the hidden "=C:=C:\dir" entries, as the C runtime does
+define private %slice @honk_os_environ() {
 entry:
   %out = alloca %slice
   store %slice zeroinitializer, ptr %out

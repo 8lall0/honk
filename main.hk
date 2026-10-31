@@ -113,7 +113,7 @@ func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) 
 
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
-func compile(dir string, arch string, goos string, gen bool) (string, bool) {
+func compile(dir string, arch string, goos string, gen bool, trace bool) (string, bool) {
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for let mut i = 0; i < len(errs); i = i + 1 {
@@ -133,7 +133,7 @@ func compile(dir string, arch string, goos string, gen bool) (string, bool) {
     if !gen {
         return "", true
     }
-    let ir, unsupported = check.Generate(p, own c, goos)
+    let ir, unsupported = check.Generate(p, own c, goos, trace)
     if len(unsupported) > 0 {
         for let mut i = 0; i < len(unsupported); i = i + 1 {
             eprintln(unsupported[i])
@@ -159,7 +159,7 @@ func checkCmd(args []string) int {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
-    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false)
+    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false, false)
     if !ok {
         return 1
     }
@@ -175,6 +175,7 @@ func build(args []string) int {
     fs.String("os", os.GOOS(), "target operating system: windows, linux or darwin")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -193,7 +194,7 @@ func build(args []string) int {
         eprintln(format("honk build: unsupported -os {} (windows, linux or darwin)", goos))
         return usageError("build")
     }
-    let ir, ok = compile(dir, arch, goos, true)
+    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"))
     if !ok {
         return 1
     }
@@ -270,6 +271,7 @@ func run(args []string) int {
     let mut fs = flag.NewFlagSet("run")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
         return pe
@@ -279,7 +281,7 @@ func run(args []string) int {
         dir = fs.Arg(0)
     }
     let arch = fs.GetString("arch")
-    let ir, ok = compile(dir, arch, os.GOOS(), true)
+    let ir, ok = compile(dir, arch, os.GOOS(), true, !fs.GetBool("notrace"))
     if !ok {
         return 1
     }
@@ -607,7 +609,7 @@ func dumpAST(file string) {
 // of loading, checking or generating it.
 func dumpIR(dir string, goos string) {
     fmt.Print(format("== {}\n", dir))
-    let ir, ok = compile(dir, "amd64", goos, true)
+    let ir, ok = compile(dir, "amd64", goos, true, true)
     if ok {
         fmt.Print(ir)
     }

@@ -37,7 +37,7 @@ project: the nearest honk.mod above it marks the project's root.
 Run "honk help <command>" for more about a command.
 `
 
-let helpRun = `Usage: honk run [-arch amd64|arm64] [-cc clang] [dir [args...]]
+let helpRun = `Usage: honk run [-arch amd64|arm64] [-cc clang] [-notrace] [dir [args...]]
 
 Run builds the program whose main module is in dir (default: the current
 directory) into a temporary executable, runs it, and exits with its exit
@@ -49,9 +49,11 @@ Flags:
     -arch a     the target architecture: amd64 or arm64 (default: the host's)
     -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
                 newest clang-NN if clang is older than 15)
+    -notrace    no stack traces in panics (calls get a little faster)
 
 Exit codes: 0 success; 1 a compile error, or main returned an error
-("error: <message>" on stderr); 2 a panic (message and position on stderr).
+("error: <message>" on stderr); 2 a panic (message, position and stack
+trace on stderr).
 
 Examples:
 
@@ -60,7 +62,7 @@ Examples:
     honk run mytool in.txt out.txt pass two arguments to it
 `
 
-let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-o file] [-emit-llvm] [-cc clang] [dir]
+let helpBuild = `Usage: honk build [-os o] [-arch amd64|arm64] [-o file] [-emit-llvm] [-cc clang] [-notrace] [dir]
 
 Build compiles the program whose main module is in dir (default: the current
 directory) to a native executable. It emits LLVM IR and runs clang on it; on
@@ -79,6 +81,9 @@ Flags:
                 it picks the _amd64.hk or _arm64.hk files of each module
     -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
                 newest clang-NN if clang is older than 15)
+    -notrace    no stack traces in panics: functions do not record their
+                frames, which makes calls a little faster (about 10% for
+                the compiler itself); panics still show message and position
 
 Examples:
 
