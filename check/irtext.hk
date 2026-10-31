@@ -2102,6 +2102,71 @@ ok:
 }
 
 ; the UTF-8 form of a NUL-terminated UTF-16 string
+declare ptr @GetCommandLineW()
+declare ptr @CommandLineToArgvW(ptr, ptr)
+declare ptr @LocalFree(ptr)
+declare i32 @GetEnvironmentVariableW(ptr, ptr, i32)
+
+; honk_win_args replaces argc and argv with the UTF-8 arguments (the C
+; runtime's are in the ANSI code page)
+define private void @honk_win_args() {
+entry:
+  %np = alloca i32
+  %cl = call ptr @GetCommandLineW()
+  %wv = call ptr @CommandLineToArgvW(ptr %cl, ptr %np)
+  %none = icmp eq ptr %wv, null
+  br i1 %none, label %done, label %have
+have:
+  %n = load i32, ptr %np
+  %n64 = sext i32 %n to i64
+  %bytes = mul i64 %n64, 8
+  %av = call ptr @honk_alloc(i64 %bytes)
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %have ], [ %i1, %body ]
+  %more = icmp slt i64 %i, %n64
+  br i1 %more, label %body, label %end
+body:
+  %wp = getelementptr ptr, ptr %wv, i64 %i
+  %w = load ptr, ptr %wp
+  %s = call %str @honk_narrow(ptr %w)
+  %c = call ptr @honk_cstr(%str %s)
+  call void @honk_str_free_val(%str %s)
+  %ap = getelementptr ptr, ptr %av, i64 %i
+  store ptr %c, ptr %ap
+  %i1 = add i64 %i, 1
+  br label %loop
+end:
+  %f = call ptr @LocalFree(ptr %wv)
+  store i32 %n, ptr @honk_argc
+  store ptr %av, ptr @honk_argv
+  br label %done
+done:
+  ret void
+}
+
+; os.LookupEnv through the UTF-16 environment
+define private { %str, i1 } @honk_os_getenv(%str %key) {
+entry:
+  %wk = call ptr @honk_wide_str(%str %key)
+  %need = call i32 @GetEnvironmentVariableW(ptr %wk, ptr null, i32 0)
+  %unset = icmp eq i32 %need, 0
+  br i1 %unset, label %no, label %yes
+no:
+  call void @free(ptr %wk)
+  ret { %str, i1 } zeroinitializer
+yes:
+  %n64 = zext i32 %need to i64
+  %bytes = mul i64 %n64, 2
+  %buf = call ptr @honk_alloc(i64 %bytes)
+  %got = call i32 @GetEnvironmentVariableW(ptr %wk, ptr %buf, i32 %need)
+  call void @free(ptr %wk)
+  %s = call %str @honk_narrow(ptr %buf)
+  call void @free(ptr %buf)
+  %r = insertvalue { %str, i1 } { %str zeroinitializer, i1 true }, %str %s, 0
+  ret { %str, i1 } %r
+}
+
 define private %str @honk_narrow(ptr %w) {
   %n = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %w, i32 -1, ptr null, i32 0, ptr null, ptr null)
   %n64 = sext i32 %n to i64
@@ -3782,15 +3847,45 @@ declare i32 @GetLastError()
 declare i32 @ReadFile(ptr, ptr, i32, ptr, ptr)
 declare i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
 declare i32 @GetFileAttributesW(ptr)
-declare ptr @__p__environ()
+declare ptr @GetEnvironmentStringsW()
+declare i32 @FreeEnvironmentStringsW(ptr)
+declare i64 @wcslen(ptr)
 
 @honk_spawn_mu = internal global ptr null
 @.nul16 = private unnamed_addr constant [4 x i16] [i16 78, i16 85, i16 76, i16 0]
 
 define private %slice @honk_os_environ() {
-  %pp = call ptr @__p__environ()
-  %list = load ptr, ptr %pp
-  %r = call %slice @honk_cstr_list(ptr %list)
+; the environment as UTF-8 (the C runtime's is in the ANSI code page),
+; without the hidden "=C:=C:\dir" entries, as the C runtime does
+entry:
+  %out = alloca %slice
+  store %slice zeroinitializer, ptr %out
+  %blk = call ptr @GetEnvironmentStringsW()
+  %none = icmp eq ptr %blk, null
+  br i1 %none, label %done, label %loop
+loop:
+  %p = phi ptr [ %blk, %entry ], [ %next, %step ]
+  %c = load i16, ptr %p
+  %end = icmp eq i16 %c, 0
+  br i1 %end, label %free, label %body
+body:
+  %hidden = icmp eq i16 %c, 61
+  br i1 %hidden, label %step, label %keep
+keep:
+  %s = call %str @honk_narrow(ptr %p)
+  %slot = call ptr @honk_slice_push(ptr %out, i64 24)
+  store %str %s, ptr %slot
+  br label %step
+step:
+  %len = call i64 @wcslen(ptr %p)
+  %adv = add i64 %len, 1
+  %next = getelementptr i16, ptr %p, i64 %adv
+  br label %loop
+free:
+  %f = call i32 @FreeEnvironmentStringsW(ptr %blk)
+  br label %done
+done:
+  %r = load %slice, ptr %out
   ret %slice %r
 }
 
