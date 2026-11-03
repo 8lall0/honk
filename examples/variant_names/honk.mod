@@ -1,0 +1,1 @@
+module variant_names

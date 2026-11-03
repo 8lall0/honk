@@ -579,10 +579,22 @@ func (c mut Checker) genVariantSym(fun syntax.Expr) int {
     let mut sym = -1
     if fun is syntax.EIdent(id) {
         sym = c.lookup(id.Name, true)
+        if sym >= 0 && c.variantSets.has(sym) && c.want > 0 {
+            sym = c.variantFor(sym, c.want, id.Pos) // None[int] where two enums have None
+        }
         if sym >= 0 && c.genVariantOf.has(sym) {
             c.info.Uses.set(id.Id, sym)
         }
     } else if fun is syntax.ESelector(s) {
+        // Maybe.None[string]: through the enum
+        let qv = c.qualifiedVariant(s)
+        if qv >= 0 {
+            if !c.genVariantOf.has(qv) {
+                return -1
+            }
+            c.info.Sels.set(s.Id, qv)
+            return qv
+        }
         if s.X is syntax.EIdent(m) {
             let ms = c.lookup(m.Name, true)
             if ms >= 0 && c.syms[ms].Kind == SymModule && c.scopeSym(c.syms[ms].Import, s.Name) >= 0 {
@@ -615,7 +627,7 @@ func (c Checker) bareGenVariant(e syntax.Expr) bool {
         }
     } else if e is syntax.EIdent(id) {
         let sym = c.lookup(id.Name, true)
-        return sym >= 0 && c.genVariantOf.has(sym)
+        return sym >= 0 && (c.genVariantOf.has(sym) || c.variantSets.has(sym))
     } else if e is syntax.ESelector(s) {
         if s.X is syntax.EIdent(m) {
             let ms = c.lookup(m.Name, true)

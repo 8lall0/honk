@@ -70,6 +70,13 @@ changed) before committing.
   `.val`, compiled from the entry index), decode_rune, or recv; own.hk and
   the backend run the expansion. Length read once, `.i < len` rechecked.
   No ternary, no match, no `+` on strings (use `concat`).
+- **Shared variant names** (2026-11-03): enums of one module may share a
+  variant name; the module scope then holds a placeholder (`variantSets`),
+  resolved at each use by `variantFor` (the expected type `c.want`, or an is
+  subject's type) and recorded as the real variant in Uses/Sels, so later
+  passes see no difference; `Shape.Circle`, `mod.Shape.Circle`,
+  `Maybe.None[T]` and `x is Shape.Circle(r)` name one through its enum
+  (`enumVariants`, `qualifiedVariant`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable; payloads can't be
   moved out). An `is` chain of two or more tests must cover every variant

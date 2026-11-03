@@ -236,6 +236,14 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
             return TInvalid
         }
         c.info.Uses.set(id.Id, sym)
+        if c.variantSets.has(sym) {
+            let v = c.variantFor(sym, c.want, id.Pos)
+            if v < 0 {
+                return TInvalid
+            }
+            c.info.Uses.set(id.Id, v)
+            return c.symValue(p, v, id.Pos, id.Id)
+        }
         return c.symValue(p, sym, id.Pos, id.Id)
     } else if e is syntax.ESelector(s) {
         return c.selector(p, s)
@@ -351,6 +359,12 @@ func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) i
 }
 
 func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
+    // Shape.Circle, mod.Shape.Circle: a variant named through its enum
+    let qv = c.qualifiedVariant(e)
+    if qv >= 0 {
+        c.info.Sels.set(e.Id, qv)
+        return c.symValue(p, qv, e.Pos, e.Id)
+    }
     if e.X is syntax.EIdent(id) {
         let sym = c.lookup(id.Name, true)
         if sym >= 0 {
@@ -361,8 +375,12 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
                 if m < 0 {
                     return TInvalid
                 }
-                c.info.Sels.set(e.Id, m)
-                return c.symValue(p, m, e.Pos, e.Id)
+                let v = c.variantFor(m, c.want, e.Pos)
+                if v < 0 {
+                    return TInvalid
+                }
+                c.info.Sels.set(e.Id, v)
+                return c.symValue(p, v, e.Pos, e.Id)
             }
             if k == SymType {
                 c.info.Uses.set(id.Id, sym)
@@ -489,11 +507,23 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         let imp = c.lookup(e.Mod, false)
         if imp >= 0 && c.syms[imp].Kind == SymModule {
             vsym = c.member(c.syms[imp].Import, e.Mod, e.Variant, e.Pos)
+        } else if imp >= 0 && c.syms[imp].Kind == SymType {
+            vsym = c.typeVariant(imp, e.Variant) // x is Shape.Circle(r)
+            if vsym < 0 {
+                c.errorf(e.Pos, format("{} has no variant {}", e.Mod, e.Variant))
+                return TBool
+            }
         } else {
             c.errorf(e.Pos, format("unknown module {}", e.Mod))
         }
     } else {
         vsym = c.lookup(e.Variant, true)
+    }
+    if vsym >= 0 && c.variantSets.has(vsym) {
+        vsym = c.variantFor(vsym, xt, e.Pos) // the subject's enum
+        if vsym < 0 {
+            return TBool
+        }
     }
     if vsym < 0 || c.syms[vsym].Kind != SymVariant {
         if vsym >= 0 || e.Mod == "" {

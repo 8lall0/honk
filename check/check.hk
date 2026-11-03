@@ -170,6 +170,8 @@ struct Checker {
     instOf       map[int]int      // an instance's named index → its generic type symbol
     instArgs     map[int][]int    // ... and its type arguments
     genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
+    variantSets  map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
     mapKeys      []MapKeyUse      // map key types, checked at the end
     hint         int              // the type valueOf expects of the next expression (TInvalid: none)
     want         int              // the expected type of the expression being checked (TInvalid: none)
@@ -459,20 +461,17 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         c.genTypes.set(sym, GenType{ Kind: kind, Mod: m, File: f, Idx: i })
         if genEnum {
             // its variants name no type: each use finds its instance
+            let mut vsyms []int
             for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
                 let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
                 v.VNamed = -1
                 v.VIndex = j
                 v.Type = TInvalid
-                let vname = clone(v.Name)
-                c.addDecl(m, own v)
-                if c.modScopes[m].has(vname) {
-                    let vs, _ = c.modScopes[m].get(vname)
-                    if c.syms[vs].Kind == SymVariant && c.syms[vs].VNamed == -1 && !c.genVariantOf.has(vs) {
-                        c.genVariantOf.set(vs, sym)
-                    }
-                }
+                let vs = c.addVariant(m, own v)
+                c.genVariantOf.set(vs, sym)
+                append(mut vsyms, vs)
             }
+            c.enumVariants.set(sym, own vsyms)
         }
         return
     }
@@ -506,14 +505,139 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
     s.Type = t
     c.addDecl(m, own s)
     if kind == NEnum {
+        let tsym = c.newestSym()
+        let mut vs []int
         for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
             let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
             v.VNamed = c.ts.namedOf(t)
             v.VIndex = j
             v.Type = t
-            c.addDecl(m, own v)
+            append(mut vs, c.addVariant(m, own v))
+        }
+        c.enumVariants.set(tsym, own vs)
+    }
+}
+
+func (c Checker) newestSym() int {
+    return len(c.syms) - 1
+}
+
+// addVariant declares an enum's variant in its module and returns its
+// symbol. Variants of different enums may share a name: the module scope
+// then holds a placeholder (variantSets) that each use resolves by its
+// context (variantFor), or by a qualification (Shape.Empty).
+func (c mut Checker) addVariant(m int, s own Symbol) int {
+    if isBuiltinType(s.Name) || isBuiltinFunc(s.Name) {
+        c.addDecl(m, own s) // reports it
+        return c.newestSym()
+    }
+    let name = clone(s.Name)
+    let pos = s.Pos
+    let id = c.newSym(own s)
+    if !c.modScopes[m].has(name) {
+        c.modScopes[m].set(own name, id)
+        return id
+    }
+    let prev, _ = c.modScopes[m].get(name)
+    if c.variantSets.has(prev) {
+        let mut list, _ = c.variantSets.get(prev)
+        append(mut list, id)
+        c.variantSets.set(prev, own list)
+        return id
+    }
+    if c.syms[prev].Kind == SymVariant {
+        let mut ph = emptySym(SymVariant, clone(name), pos, m)
+        ph.VNamed = -2
+        ph.Type = TInvalid
+        let phid = c.newSym(own ph)
+        let mut list []int
+        append(mut list, prev)
+        append(mut list, id)
+        c.variantSets.set(phid, own list)
+        c.modScopes[m].set(own name, phid)
+        return id
+    }
+    c.errorf(pos, format("{} redeclared in module {} (previous declaration at {})", name, c.modNames[m], c.posText(c.syms[prev].Pos)))
+    return id
+}
+
+// variantFor resolves a variant name shared by several enums (a
+// variantSets placeholder) by the enum that the context needs, t (the
+// expected type, or an is subject's type); any other symbol is itself.
+// -1 if it cannot tell (an error).
+func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
+    if !c.variantSets.has(sym) {
+        return sym
+    }
+    let cands, _ = c.variantSets.get(sym)
+    let n = c.ts.namedOf(c.ts.derefAll(t))
+    let mut names []string
+    for let mut i = 0; i < len(cands); i = i + 1 {
+        let v = cands[i]
+        if c.genVariantOf.has(v) {
+            let es, _ = c.genVariantOf.get(v)
+            if n >= 0 && c.instOf.has(n) {
+                let ns, _ = c.instOf.get(n)
+                if ns == es {
+                    return v
+                }
+            }
+            append(mut names, clone(c.syms[es].Name))
+        } else {
+            if n >= 0 && c.syms[v].VNamed == n {
+                return v
+            }
+            append(mut names, clone(c.ts.named[c.syms[v].VNamed].Name))
         }
     }
+    let name = clone(c.syms[sym].Name)
+    c.errorf(pos, format("{} is a variant of several enums ({}): write {}.{}, or use it where its type is known", name,
+        strings.Join(names, ", "), names[0], name))
+    return -1
+}
+
+// typeVariant is the variant name of enum type symbol tsym (a type, or a
+// generic enum), or -1.
+func (c Checker) typeVariant(tsym int, name string) int {
+    if !c.enumVariants.has(tsym) {
+        return -1
+    }
+    let vs, _ = c.enumVariants.get(tsym)
+    for let mut i = 0; i < len(vs); i = i + 1 {
+        if c.syms[vs[i]].Name == name {
+            return vs[i]
+        }
+    }
+    return -1
+}
+
+// qualifiedVariant resolves Shape.Circle or mod.Shape.Circle: the variant
+// symbol, or -1 if sel is something else.
+func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) int {
+    let mut tsym = -1
+    if sel.X is syntax.EIdent(id) {
+        let s = c.lookup(id.Name, true)
+        if s >= 0 && c.syms[s].Kind == SymType {
+            tsym = s
+            c.info.Uses.set(id.Id, s)
+        }
+    } else if sel.X is syntax.ESelector(inner) {
+        if inner.X is syntax.EIdent(mid) {
+            let ms = c.lookup(mid.Name, true)
+            if ms >= 0 && c.syms[ms].Kind == SymModule {
+                let s = c.scopeSym(c.syms[ms].Import, inner.Name)
+                if s >= 0 && c.syms[s].Kind == SymType && exported(inner.Name) {
+                    tsym = s
+                    c.info.Uses.set(mid.Id, ms)
+                }
+            }
+        }
+    } else {
+    }
+    if tsym < 0 {
+        return -1
+    }
+    return c.typeVariant(tsym, sel.Name)
 }
 
 func (c mut Checker) resolveNamed(p load.Program, m int) {

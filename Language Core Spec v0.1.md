@@ -180,6 +180,8 @@ let s = Circle(2.0)
 
 Variant names are in scope wherever the enum is. Fields are reached only through `is` (see Control flow).
 
+Several enums of a module may have a variant of the same name (`Empty`, `None`, `Off`). A use of such a name is resolved by its context: the type an `is` tests (`if s is Empty`), or the type expected where it appears (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`). Where nothing tells, it is an error that asks for the enum: `Shape.Empty`, `Shape.Circle(1.5)`, `geometry.Shape.Circle(2.0)`. That qualified form works for every variant. A variant name cannot also name a function, type or constant of the module.
+
 ### Function types
 
 A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own (a capture that cannot be cloned, such as a `File`, makes `clone` panic). Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
@@ -1232,7 +1234,7 @@ primary    = INT | FLOAT | RUNE | STRING | RAW_STRING | "true" | "false" | "nil"
            | [ "own" ] "func" "(" [ param { "," param } ] ")" [ ret_type ] block   // a function literal
            | "go" postfix                      // chan error, for error-returning calls
            | "(" expr ")" ;
-pattern    = [ IDENT "." ] IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ] ;
+pattern    = [ IDENT "." ] IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ] ;   // the qualifier: a module or the enum
 ```
 
 One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. Like Go, forbid struct literals directly in `if`, `for` and `select` arm headers unless parenthesized: `if p == (Point{ x: 1 }) {`. The compiler recognizes the mistake (`T{ name: ...` or `T{} {`) and asks for the parentheses. A second one: `x[a]` is an index, unless `x` names a generic function, struct or variant, or the brackets hold a type (`f[[]int]`) or several (`Pair[K, V]`): then they are type arguments.

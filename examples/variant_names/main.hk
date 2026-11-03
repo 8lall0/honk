@@ -1,0 +1,59 @@
+// Variant names shared by several enums of a module: each use is resolved
+// by its context (the expected type, an is subject), or written through its
+// enum: Light.On(3), Maybe.None[string], geo.Box.Full(7).
+module main
+
+import "fmt"
+import "geo"
+
+enum Light {
+    Off
+    On(int)
+}
+
+enum Switch {
+    Off
+    On
+}
+
+enum Option[T any] {
+    None
+    Some(T)
+}
+
+enum Maybe[T any] {
+    None
+    Just(T)
+}
+
+func describe(l Light) string {
+    if l is On(n) {
+        return format("on at {}", n)
+    } else if l is Off {
+        return "off"
+    }
+}
+
+func flip(s Switch) Switch {
+    if s is On {
+        return Off
+    }
+    return On
+}
+
+func main() {
+    let a Light = Off
+    let b = Light.On(3)
+    let c = Switch.On
+    fmt.Println(describe(a), describe(b), flip(c), flip(Off))
+    fmt.Println(a == Off, c == On)
+    let o Option[int] = None
+    let m = Maybe.None[string]
+    fmt.Println(o, m, Some(1), Just("x"))
+    let s geo.Shape = geo.Empty
+    let x = geo.Box.Full(7)
+    if x is geo.Full(n) {
+        fmt.Println("full", n)
+    }
+    fmt.Println(s, geo.Shape.Circle(2.0))
+}

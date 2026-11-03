@@ -61,6 +61,15 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             return TInvalid
         }
         c.info.Uses.set(f.Id, sym)
+        if c.variantSets.has(sym) {
+            let v = c.variantFor(sym, c.want, f.Pos)
+            if v < 0 {
+                c.argsOnly(p, call)
+                return TInvalid
+            }
+            c.info.Uses.set(f.Id, v)
+            return c.callSym(p, call, v, f.Name)
+        }
         return c.callSym(p, call, sym, f.Name)
     } else if call.Fun is syntax.ESelector(f) {
         if f.X is syntax.EIdent(id) {
@@ -73,8 +82,18 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                         c.argsOnly(p, call)
                         return TInvalid
                     }
-                    c.info.Sels.set(f.Id, m)
-                    return c.callSym(p, call, m, format("{}.{}", id.Name, f.Name))
+                    let v = c.variantFor(m, c.want, f.Pos)
+                    if v < 0 {
+                        c.argsOnly(p, call)
+                        return TInvalid
+                    }
+                    c.info.Sels.set(f.Id, v)
+                    return c.callSym(p, call, v, format("{}.{}", id.Name, f.Name))
+                }
+                let qv = c.qualifiedVariant(f)
+                if qv >= 0 {
+                    c.info.Sels.set(f.Id, qv)
+                    return c.callSym(p, call, qv, format("{}.{}", id.Name, f.Name))
                 }
                 let ft = c.selector(p, f)
                 if c.ts.kind(ft) != KFunc {
@@ -86,6 +105,12 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                 ci.Func = c.syms[fsym].Func
                 return c.callSig(p, call, ft, own ci, format("{}.{}", id.Name, f.Name))
             }
+        }
+        // mod.Shape.Circle(...)
+        let qv = c.qualifiedVariant(f)
+        if qv >= 0 {
+            c.info.Sels.set(f.Id, qv)
+            return c.callSym(p, call, qv, exprString(call.Fun))
         }
         return c.methodCall(p, call, f)
     } else {
