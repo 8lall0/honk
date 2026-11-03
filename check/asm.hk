@@ -1,0 +1,465 @@
+// The check of an asm block's text: what it does with registers and
+// memory, as far as the text shows. Every register the text names (by
+// any of its names: eax is rax, w0 is x0, d0 is v0) must be declared by
+// an operand; every register it writes, explicitly or implicitly (rdtsc
+// writes rax and rdx), must be declared out or clobber; the stack and
+// frame registers are the compiler's; there are no memory operands (lea
+// only computes an address), no instructions that use the stack or
+// memory or leave the block, and jumps go to labels of the block only.
+module check
+
+import "strings"
+import "syntax"
+
+// asmLine is one statement of asm text: a mnemonic and its operands.
+struct asmLine {
+    pos  syntax.Pos
+    mn   string
+    args []string
+}
+
+// asmText checks the text of asm block s against its operands.
+func (c mut Checker) asmText(s syntax.AsmStmt) {
+    let arch = clone(c.arch)
+    let mut declared map[string]string // canonical register → in, out or clobber (out wins)
+    for let mut i = 0; i < len(s.Operands); i = i + 1 {
+        let r = asmCanon(arch, strings.ToLower(s.Operands[i].Reg))
+        if r == "" {
+            continue // reported by asmStmt
+        }
+        if asmReserved(arch, r) {
+            c.errorf(s.Operands[i].Pos, format("asm cannot use {}: the stack and frame registers belong to the compiler", s.Operands[i].Reg))
+        }
+        if !declared.has(r) || s.Operands[i].Kind != "in" {
+            declared.set(own r, clone(s.Operands[i].Kind))
+        }
+    }
+    let lines, labels = c.asmLines(s)
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        let l = lines[i]
+        if arch == "amd64" {
+            c.asmAmd64(l, declared, labels)
+        } else {
+            c.asmArm64(l, declared, labels)
+        }
+    }
+}
+
+// asmLines splits asm text into statements (by lines and ';', without
+// comments), collecting the labels it defines.
+func (c mut Checker) asmLines(s syntax.AsmStmt) ([]asmLine, map[string]bool) {
+    let mut out []asmLine
+    let mut labels map[string]bool
+    let texts = strings.Split(s.Text, "\n")
+    for let mut k = 0; k < len(texts); k = k + 1 {
+        let mut text = clone(texts[k])
+        let cut = strings.Index(text, "//")
+        if cut >= 0 {
+            text = substr(text, 0, cut)
+        }
+        if c.arch == "amd64" {
+            let hash = strings.Index(text, "#")
+            if hash >= 0 {
+                text = substr(text, 0, hash)
+            }
+        }
+        let stmts = strings.Split(text, ";")
+        for let mut j = 0; j < len(stmts); j = j + 1 {
+            let mut st = strings.TrimSpace(stmts[j])
+            let col = strings.Index(texts[k], st) + 1
+            let pos = syntax.Pos{ File: s.TextPos.File, Line: s.TextPos.Line + 1 + k, Col: col }
+            // labels: name: or 1:, possibly followed by an instruction
+            for {
+                let colon = strings.Index(st, ":")
+                if colon <= 0 || !asmWord(substr(st, 0, colon)) {
+                    break
+                }
+                labels.set(substr(st, 0, colon), true)
+                st = strings.TrimSpace(substr(st, colon + 1, len(st)))
+            }
+            if st == "" {
+                continue
+            }
+            if strings.HasPrefix(st, ".") {
+                c.errorf(pos, format("asm: directives ({}) are not allowed: the checker cannot see what they emit", strings.Fields(st)[0]))
+                continue
+            }
+            let fields = strings.Fields(st)
+            let mn = strings.ToLower(fields[0])
+            let rest = strings.TrimSpace(substr(st, len(fields[0]), len(st)))
+            append(mut out, asmLine{ pos: pos, mn: mn, args: asmArgs(rest) })
+        }
+    }
+    return out, labels
+}
+
+// asmArgs splits operands at the commas outside brackets and braces.
+func asmArgs(s string) []string {
+    let mut out []string
+    if s == "" {
+        return out
+    }
+    let mut depth = 0
+    let mut start = 0
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let b = s[i]
+        if b == '[' || b == '{' || b == '(' {
+            depth = depth + 1
+        } else if b == ']' || b == '}' || b == ')' {
+            depth = depth - 1
+        } else if b == ',' && depth == 0 {
+            append(mut out, strings.TrimSpace(substr(s, start, i)))
+            start = i + 1
+        }
+    }
+    append(mut out, strings.TrimSpace(substr(s, start, len(s))))
+    return out
+}
+
+// asmWord reports whether s is a label name: letters, digits, '_', '.'
+// and '$'.
+func asmWord(s string) bool {
+    if s == "" {
+        return false
+    }
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let b = s[i]
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$') {
+            return false
+        }
+    }
+    return true
+}
+
+// asmWords returns the words of an operand: runs of letters, digits, '_'
+// and '.' (an arm64 v0.2d is the word v0.2d).
+func asmWords(s string) []string {
+    let mut out []string
+    let mut start = -1
+    for let mut i = 0; i <= len(s); i = i + 1 {
+        let mut w = false
+        if i < len(s) {
+            let b = s[i]
+            w = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$'
+        }
+        if w && start < 0 {
+            start = i
+        } else if !w && start >= 0 {
+            append(mut out, substr(s, start, i))
+            start = -1
+        }
+    }
+    return out
+}
+
+// asmNum is the number n of prefix+n (lo <= n <= hi), or -1.
+func asmNum(r string, prefix string, lo int, hi int) int {
+    if !strings.HasPrefix(r, prefix) || len(r) == len(prefix) || len(r) > len(prefix) + 2 {
+        return -1
+    }
+    let mut n = 0
+    for let mut i = len(prefix); i < len(r); i = i + 1 {
+        if r[i] < '0' || r[i] > '9' {
+            return -1
+        }
+        n = n * 10 + int(r[i] - '0')
+    }
+    if n < lo || n > hi || (len(r) - len(prefix) == 2 && r[len(prefix)] == '0') {
+        return -1
+    }
+    return n
+}
+
+// asmCanon is the register r names on arch (its 64-bit or vector name),
+// or "" if r is no register.
+func asmCanon(arch string, r string) string {
+    if arch == "amd64" {
+        let full = []string{"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp"}
+        let names = [][]string{
+            []string{"rax", "eax", "ax", "al", "ah"},
+            []string{"rbx", "ebx", "bx", "bl", "bh"},
+            []string{"rcx", "ecx", "cx", "cl", "ch"},
+            []string{"rdx", "edx", "dx", "dl", "dh"},
+            []string{"rsi", "esi", "si", "sil"},
+            []string{"rdi", "edi", "di", "dil"},
+            []string{"rbp", "ebp", "bp", "bpl"},
+            []string{"rsp", "esp", "sp", "spl"},
+        }
+        for let mut i = 0; i < len(names); i = i + 1 {
+            for let mut j = 0; j < len(names[i]); j = j + 1 {
+                if names[i][j] == r {
+                    return clone(full[i])
+                }
+            }
+        }
+        if r == "rip" || r == "eip" {
+            return "rip"
+        }
+        let suffixes = []string{"", "d", "w", "b", "l"}
+        for let mut i = 0; i < len(suffixes); i = i + 1 {
+            if strings.HasSuffix(r, suffixes[i]) {
+                let n = asmNum(substr(r, 0, len(r) - len(suffixes[i])), "r", 8, 15)
+                if n >= 0 {
+                    return format("r{}", n)
+                }
+            }
+        }
+        let vecs = []string{"xmm", "ymm", "zmm"}
+        for let mut i = 0; i < len(vecs); i = i + 1 {
+            let n = asmNum(r, vecs[i], 0, 31)
+            if n >= 0 {
+                return format("xmm{}", n)
+            }
+        }
+        return ""
+    }
+    if r == "sp" || r == "wsp" {
+        return "sp"
+    }
+    if r == "xzr" || r == "wzr" {
+        return "xzr"
+    }
+    if r == "fp" {
+        return "x29"
+    }
+    if r == "lr" {
+        return "x30"
+    }
+    let gp = []string{"x", "w"}
+    for let mut i = 0; i < len(gp); i = i + 1 {
+        let n = asmNum(r, gp[i], 0, 30)
+        if n >= 0 {
+            return format("x{}", n)
+        }
+    }
+    let vec = []string{"v", "q", "d", "s", "h", "b"}
+    for let mut i = 0; i < len(vec); i = i + 1 {
+        let n = asmNum(r, vec[i], 0, 31)
+        if n >= 0 {
+            return format("v{}", n)
+        }
+    }
+    return ""
+}
+
+// asmReserved reports whether canonical register r belongs to the
+// compiler: the stack and frame pointers (and arm64's link and platform
+// registers).
+func asmReserved(arch string, r string) bool {
+    if arch == "amd64" {
+        return r == "rsp" || r == "rbp" || r == "rip"
+    }
+    return r == "sp" || r == "x29" || r == "x30" || r == "x18"
+}
+
+func asmIn(xs []string, s string) bool {
+    for let mut i = 0; i < len(xs); i = i + 1 {
+        if xs[i] == s {
+            return true
+        }
+    }
+    return false
+}
+
+// asmUse checks a register the text reads or writes.
+func (c mut Checker) asmUse(l asmLine, arch string, name string, write bool, declared map[string]string) {
+    let r = asmCanon(arch, name)
+    if r == "" || r == "xzr" {
+        return
+    }
+    if asmReserved(arch, r) {
+        c.errorf(l.pos, format("asm cannot use {}: the stack and frame registers belong to the compiler", name))
+        return
+    }
+    if !declared.has(r) {
+        if name == r {
+            c.errorf(l.pos, format("asm: {} uses {}, which is not declared (name it in an in, out or clobber operand)", l.mn, name))
+        } else {
+            c.errorf(l.pos, format("asm: {} uses {} (part of {}), which is not declared (name {} in an in, out or clobber operand)", l.mn, name, r, r))
+        }
+        return
+    }
+    let kind, _ = declared.get(r)
+    if write && kind == "in" {
+        c.errorf(l.pos, format("asm: {} writes {}, which is declared only as in: declare it out or clobber too", l.mn, name))
+    }
+}
+
+// asmOperand checks the registers and names in operand a; written says
+// whether the instruction writes it.
+func (c mut Checker) asmOperand(l asmLine, a string, written bool, declared map[string]string, labels map[string]bool, skip []string) {
+    let arch = clone(c.arch)
+    let words = asmWords(a)
+    for let mut i = 0; i < len(words); i = i + 1 {
+        let mut w = strings.ToLower(words[i])
+        if arch == "arm64" {
+            let dot = strings.Index(w, ".")
+            if dot > 0 {
+                w = substr(w, 0, dot) // v0.2d, v1.s
+            }
+        }
+        if w == "" || (w[0] >= '0' && w[0] <= '9') || asmIn(skip, w) {
+            continue
+        }
+        if asmCanon(arch, w) != "" {
+            c.asmUse(l, arch, w, written, declared)
+        } else if !labels.has(words[i]) {
+            c.errorf(l.pos, format("asm: {} is neither a register nor a label of this block (asm may only use registers)", words[i]))
+        }
+    }
+}
+
+// asmJump checks the target of a jump: a label of the block, or a
+// numeric one (1b, 1f).
+func (c mut Checker) asmJump(l asmLine, target string, labels map[string]bool) {
+    let t = strings.TrimSpace(target)
+    if labels.has(t) {
+        return
+    }
+    if len(t) >= 2 && (strings.HasSuffix(t, "b") || strings.HasSuffix(t, "f")) && labels.has(substr(t, 0, len(t) - 1)) {
+        return
+    }
+    c.errorf(l.pos, format("asm: jumps may only go to a label of this block, not {}", t))
+}
+
+// asmImplicit checks the registers an amd64 instruction uses without
+// naming them.
+func (c mut Checker) asmImplicit(l asmLine, reads []string, writes []string, declared map[string]string) {
+    for let mut i = 0; i < len(reads); i = i + 1 {
+        c.asmUse(l, "amd64", reads[i], false, declared)
+    }
+    for let mut i = 0; i < len(writes); i = i + 1 {
+        c.asmUse(l, "amd64", writes[i], true, declared)
+    }
+}
+
+func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[string]bool) {
+    let mn = l.mn
+    let n = len(l.args)
+    let banned = []string{"push", "pop", "pushf", "popf", "pushfq", "popfq", "call", "ret", "leave", "enter", "int", "int3", "into",
+        "syscall", "sysenter", "sysexit", "sysret", "iret", "iretq", "hlt", "in", "out", "ins", "outs", "insb", "insw", "insd", "outsb",
+        "outsw", "outsd", "xlat", "xlatb", "movsb", "movsw", "movsq", "stosb", "stosw", "stosd", "stosq", "lodsb", "lodsw", "lodsd",
+        "lodsq", "scasb", "scasw", "scasd", "scasq", "cmpsb", "cmpsw", "cmpsq", "rep", "repe", "repz", "repne", "repnz", "lock", "ud2",
+        "rdmsr", "wrmsr", "cli", "sti", "lgdt", "lidt", "sgdt", "sidt", "invlpg", "wbinvd", "invd", "xsave", "xrstor", "fxsave", "fxrstor"}
+    if asmIn(banned, mn) || ((mn == "movsd" || mn == "cmpsd") && n == 0) {
+        c.errorf(l.pos, format("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
+        return
+    }
+    let sizes = []string{"byte", "word", "dword", "qword", "xmmword", "ymmword", "zmmword", "tbyte", "ptr", "offset", "short", "near"}
+    if strings.HasPrefix(mn, "j") || strings.HasPrefix(mn, "loop") {
+        if n != 1 {
+            c.errorf(l.pos, format("asm: {} needs a label", mn))
+            return
+        }
+        c.asmJump(l, l.args[0], labels)
+        if strings.HasPrefix(mn, "loop") || mn == "jrcxz" || mn == "jecxz" {
+            let mut w []string
+            if strings.HasPrefix(mn, "loop") {
+                append(mut w, "rcx")
+            }
+            let r = []string{"rcx"}
+            c.asmImplicit(l, r, w, declared)
+        }
+        return
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        if strings.Contains(l.args[i], "[") && !(mn == "lea" && i == 1) {
+            c.errorf(l.pos, format("asm cannot access memory ({}): pass values in registers (lea only computes an address)", l.args[i]))
+            return
+        }
+    }
+    // which operands it writes: the first, as a rule
+    let noWrite = []string{"cmp", "test", "bt", "ucomisd", "ucomiss", "comisd", "comiss", "ptest", "vptest", "vucomisd", "vucomiss",
+        "vcomisd", "vcomiss", "nop", "pause", "lfence", "mfence", "sfence", "emms", "clc", "stc", "cmc", "cld", "std", "sahf"}
+    let mut writes []bool
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut writes, i == 0 && !asmIn(noWrite, mn))
+    }
+    let one = n == 1 && (mn == "mul" || mn == "div" || mn == "idiv" || mn == "imul")
+    if one {
+        writes[0] = false
+    }
+    if (mn == "xchg" || mn == "xadd") && n == 2 {
+        writes[1] = true
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        c.asmOperand(l, l.args[i], writes[i], declared, labels, sizes)
+    }
+    let none []string
+    if one {
+        let r = []string{"rax"}
+        let w = []string{"rax", "rdx"}
+        if mn == "div" || mn == "idiv" {
+            let rr = []string{"rax", "rdx"}
+            c.asmImplicit(l, rr, w, declared)
+        } else {
+            c.asmImplicit(l, r, w, declared)
+        }
+    } else if mn == "rdtsc" || mn == "xgetbv" {
+        let w = []string{"rax", "rdx"}
+        if mn == "xgetbv" {
+            let r = []string{"rcx"}
+            c.asmImplicit(l, r, w, declared)
+        } else {
+            c.asmImplicit(l, none, w, declared)
+        }
+    } else if mn == "rdtscp" {
+        let w = []string{"rax", "rdx", "rcx"}
+        c.asmImplicit(l, none, w, declared)
+    } else if mn == "cpuid" {
+        let r = []string{"rax", "rcx"}
+        let w = []string{"rax", "rbx", "rcx", "rdx"}
+        c.asmImplicit(l, r, w, declared)
+    } else if mn == "cqo" || mn == "cdq" || mn == "cwd" {
+        let r = []string{"rax"}
+        let w = []string{"rdx"}
+        c.asmImplicit(l, r, w, declared)
+    } else if mn == "cdqe" || mn == "cwde" || mn == "cbw" || mn == "lahf" {
+        let r = []string{"rax"}
+        c.asmImplicit(l, r, r, declared)
+    } else if mn == "sahf" {
+        let r = []string{"rax"}
+        c.asmImplicit(l, r, none, declared)
+    } else if mn == "cmpxchg" {
+        let r = []string{"rax"}
+        c.asmImplicit(l, r, r, declared)
+    }
+}
+
+func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[string]bool) {
+    let mn = l.mn
+    let n = len(l.args)
+    let banned = []string{"bl", "blr", "br", "ret", "retaa", "retab", "braa", "brab", "blraa", "blrab", "svc", "hvc", "smc", "brk", "hlt",
+        "eret", "msr", "sys", "sysl", "at", "dc", "ic", "tlbi", "prfm", "prfum"}
+    if asmIn(banned, mn) || strings.HasPrefix(mn, "ld") || strings.HasPrefix(mn, "st") {
+        c.errorf(l.pos, format("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
+        return
+    }
+    let keywords = []string{"lsl", "lsr", "asr", "ror", "msl", "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx", "eq", "ne", "cs",
+        "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"}
+    for let mut i = 0; i < n; i = i + 1 {
+        if strings.HasPrefix(l.args[i], "[") || strings.HasPrefix(l.args[i], "=") {
+            c.errorf(l.pos, format("asm cannot access memory ({}): pass values in registers", l.args[i]))
+            return
+        }
+    }
+    if mn == "b" || strings.HasPrefix(mn, "b.") || strings.HasPrefix(mn, "bc.") || mn == "cbz" || mn == "cbnz" || mn == "tbz" || mn == "tbnz" {
+        if n == 0 {
+            c.errorf(l.pos, format("asm: {} needs a label", mn))
+            return
+        }
+        c.asmJump(l, l.args[n - 1], labels)
+        for let mut i = 0; i < n - 1; i = i + 1 {
+            c.asmOperand(l, l.args[i], false, declared, labels, keywords)
+        }
+        return
+    }
+    let noWrite = []string{"cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "fccmpe", "nop", "yield", "isb", "dmb", "dsb",
+        "wfe", "wfi", "sev", "sevl", "clrex"}
+    for let mut i = 0; i < n; i = i + 1 {
+        if mn == "mrs" && i == 1 {
+            continue // a system register: mrs x0, cntvct_el0
+        }
+        c.asmOperand(l, l.args[i], i == 0 && !asmIn(noWrite, mn), declared, labels, keywords)
+    }
+}

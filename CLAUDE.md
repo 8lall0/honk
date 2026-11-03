@@ -234,8 +234,12 @@ changed) before committing.
   x86-64); Intel syntax on x86-64 (`inteldialect`); bool travels as a
   byte; `$` in the text is doubled. The ownership pass reads `in`
   operands and treats `out` ones as assignments (borrows of them are
-  invalidated). The text itself is not checked: what it touches beyond
-  its declared registers is trusted. Trusted modules are listed in a
+  invalidated). The text is checked (2026-11-03, check/asm.hk, no
+  opt-out): registers named (any alias: `asmCanon`) must be declared,
+  registers written (first operand by rule, implicit ones by table) must
+  be out/clobber, rsp/rbp/rip and sp/x29/x30/x18 are reserved, no memory
+  operands (lea may), no loads/stores/stack/calls/syscalls/directives,
+  jumps only to labels of the block; arm64 adds `~{cc}`. Trusted modules are listed in a
   `trusted` file at the root (root-relative paths, `.` for the root dir).
   `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).

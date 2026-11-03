@@ -1107,7 +1107,7 @@ func main() {
 
 ## Inline assembly
 
-`asm` drops to raw machine instructions inside a function. It is the one place the compiler trusts you instead of checking, so its operands are restricted to keep everything around it checkable.
+`asm` drops to raw machine instructions inside a function. Its operands are restricted to keep everything around it checkable, and its text is checked to touch only registers: what it computes is trusted, what it touches is not.
 
 ```
 // cpu/cycles_amd64.hk
@@ -1133,7 +1133,7 @@ func Add(a int, b int) int {
 }
 ```
 
-**Syntax:** `asm(operands) { text }`. The text is not tokenized; it is passed verbatim to the assembler. It starts on the line after `{` (nothing else may follow `{` on its line) and ends at the first line holding only `}`.
+**Syntax:** `asm(operands) { text }`. The text is passed verbatim to the assembler (and checked, see below). It starts on the line after `{` (nothing else may follow `{` on its line) and ends at the first line holding only `}`.
 
 | Operand | Meaning |
 | --- | --- |
@@ -1148,11 +1148,20 @@ func Add(a int, b int) int {
 
   | Target | Registers |
   | --- | --- |
-  | `amd64` | `rax` `rbx` `rcx` `rdx` `rsi` `rdi` `rbp` `rsp`, `r8`–`r15`, their 32-bit forms (`eax`…, `r8d`–`r15d`), `xmm0`–`xmm15` |
-  | `arm64` | `x0`–`x30`, `w0`–`w30`, `sp`, `d0`–`d31`, `s0`–`s31`, `v0`–`v31` |
+  | `amd64` | `rax` `rbx` `rcx` `rdx` `rsi` `rdi`, `r8`–`r15`, their 32-bit forms (`eax`…, `r8d`–`r15d`), `xmm0`–`xmm15` |
+  | `arm64` | `x0`–`x28`, `w0`–`w28` (not `x18`), `d0`–`d31`, `s0`–`s31`, `v0`–`v31` |
+
+- **The text is checked** to stay in its registers (no opt-out; trust only allows `asm` at all):
+  - every register it names, by any of its names (`eax`, `al` are `rax`; `w0` is `x0`; `d0`, `s0`, `q0` are `v0`), must be declared by an operand;
+  - every register it writes must be declared `out` or `clobber`: the first operand of an instruction, as a rule (not of `cmp`, `test` and the like), both of `xchg`, and the implicit ones of `rdtsc`, `rdtscp`, `cpuid`, `xgetbv`, `cqo`/`cdq`, `cdqe`, one-operand `mul`/`div`/`idiv`/`imul`, `cmpxchg`, `loop`. An `in` register must not be changed unless it is also `out` or `clobber`;
+  - the stack and frame registers belong to the compiler: `rsp`, `rbp`, `rip`; `sp`, `x29` (`fp`), `x30` (`lr`), `x18`;
+  - no memory: no memory operands (`[rdi]`, `[x0, #8]`, `=literal`; `lea` may compute an address), no loads and stores (`ld*`/`st*` on arm64, string instructions on x86-64), no stack instructions (`push`, `pop`), no calls or returns, no system calls, no directives (`.byte`);
+  - jumps (`jmp`, `jcc`, `loop`; `b`, `b.cond`, `cbz`, `tbz`, ...) go to labels of the block (`1:` with `1b`/`1f`, or names); any other name in an operand is an error.
+
+  So a block can compute anything from its `in` registers into its `out` registers, and nothing else. What the instructions compute is not checked.
 
 - Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
-- Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
+- Memory safety holds for all code **outside** `asm` blocks, and the check above keeps a block from reaching memory; searching for `asm` still gives the list of code whose results to audit by hand.
 - `honk build` compiles the block in place: `in` operands are loaded into their registers, the text runs, `out` registers are stored into their variables. The compiler assumes the block also touches memory and the flags, and nothing else besides its `out` and `clobber` registers.
 - To the ownership checker, an `out` operand is an assignment: a borrow of that variable (a closure that captures it) is invalid afterwards, as after `x = ...`.
 
