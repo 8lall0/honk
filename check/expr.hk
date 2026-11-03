@@ -686,7 +686,12 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
     }
     if op == "<" || op == "<=" || op == ">" || op == ">=" {
         c.defaultOperands(e, t)
-        if !c.ts.ordered(t) {
+        if c.ts.namedOf(t) >= 0 && c.ts.named[c.ts.namedOf(t)].Kind != NIface && c.ts.named[c.ts.namedOf(t)].Decl >= 0 {
+            let bad = c.ts.unordered(t)
+            if bad >= 0 {
+                c.errorf(e.Pos, format("{} is not defined on {}: it contains a {}, which has no < (only integers, runes, strings, and structs and enums of those are ordered)", op, c.ts.str(t), c.ts.str(bad)))
+            }
+        } else if !c.ts.ordered(t) {
             c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
         }
         return TBool

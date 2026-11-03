@@ -201,6 +201,10 @@ changed) before committing.
 - **Equality**: `==` on scalars, funcs, and structs/enums whose fields are all
   comparable (field by field; variant, then payload). Floats are IEEE
   (NaN != NaN). Errors compare only with nil, so an error field blocks `==`.
+  **Ordering** (2026-11-03): `< <= > >=` on structs/enums made of
+  integers, runes and strings (no floats: NaN breaks sort's order; no
+  bools), field by field, enums by variant index then payload
+  (`ts.unordered`, `cmpFn` in gtypes.hk: -1/0/1); they satisfy `ordered`.
 - **Modules**: `honk.mod` at the root; one directory = one module; all files in
   a directory must declare the same module name, matching the directory's last
   segment; imports are root-relative paths (`import "util/text"`, alias
@@ -476,8 +480,7 @@ borrows; most others are real conflicts with `g mut` methods).
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
-  sites, shared ownership (`Rc`), cancellation,
-  ordering (`<`) for structs/enums.
+  sites, shared ownership (`Rc`), cancellation.
 - Backend gaps: none known. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is

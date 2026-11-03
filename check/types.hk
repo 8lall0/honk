@@ -631,7 +631,7 @@ func (ts Types) clonable(t int, busy mut map[int]bool) string {
 
 // badPart returns the first type inside t (t itself, or a field or payload
 // of a struct or enum, recursively) that a test rejects, or -1. test 0:
-// comparable with ==.
+// comparable with ==; 2: ordered by <.
 func (ts Types) badPart(t int, test int, seen mut map[int]bool) int {
     let n = ts.namedOf(t)
     if n < 0 || ts.named[n].Kind == NIface {
@@ -668,7 +668,23 @@ func (ts Types) passes(t int, test int) bool {
         }
         return ts.list[t].Kind == KFunc
     }
+    if test == 2 {
+        return ts.isIntType(t) || t == TRune || t == TUntypedRune || t == TString
+    }
     return false
+}
+
+// unordered returns the part of struct or enum t that has no <, or -1:
+// structs and enums are ordered when made of integers, runes and strings.
+func (ts Types) unordered(t int) int {
+    let mut seen map[int]bool
+    return ts.badPart(t, 2, mut seen)
+}
+
+// orderedNamed reports whether t is a struct or enum ordered by <.
+func (ts Types) orderedNamed(t int) bool {
+    let n = ts.namedOf(t)
+    return n >= 0 && ts.named[n].Kind != NIface && ts.named[n].Decl >= 0 && ts.unordered(t) < 0
 }
 
 // uncomparable returns the part of t that has no ==, or -1.

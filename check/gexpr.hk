@@ -613,6 +613,13 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
     if g.c.ts.namedOf(lt0) >= 0 {
         let la, _ = g.subject(p, e.L)
         let ra, _ = g.subject(p, e.R)
+        if e.Op != "==" && e.Op != "!=" {
+            let c = g.newTmp()
+            let v = g.newTmp()
+            g.emit(sp("%s = call i32 %s(ptr %s, ptr %s)", c, g.cmpFn(lt0), la, ra))
+            g.emit(sp("%s = icmp %s i32 %s, 0", v, relPred(e.Op), c))
+            return v, TBool
+        }
         let eq = g.newTmp()
         g.emit(sp("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(lt0), la, ra))
         if e.Op == "==" {
@@ -704,18 +711,20 @@ func (g mut Gen) stringCmp(e syntax.BinaryExpr, l string, r string) (string, int
     }
     let c = g.newTmp()
     g.emit(sp("%s = call i32 @honk_str_cmp(%%str %s, %%str %s)", c, l, r))
-    let mut pred = ""
-    if e.Op == "<" {
-        pred = "slt"
-    } else if e.Op == "<=" {
-        pred = "sle"
-    } else if e.Op == ">" {
-        pred = "sgt"
-    } else if e.Op == ">=" {
-        pred = "sge"
-    }
-    g.emit(sp("%s = icmp %s i32 %s, 0", v, pred, c))
+    g.emit(sp("%s = icmp %s i32 %s, 0", v, relPred(e.Op), c))
     return v, TBool
+}
+
+// relPred is the signed icmp predicate of a relational operator.
+func relPred(op string) string {
+    if op == "<" {
+        return "slt"
+    } else if op == "<=" {
+        return "sle"
+    } else if op == ">" {
+        return "sgt"
+    }
+    return "sge"
 }
 
 func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {

@@ -122,7 +122,20 @@ Strings are built and compared through built-ins. There is no `+` on strings, si
 
 A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
 
-**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, and structs and enums whose fields are all comparable. Structs compare field by field; enums compare the variant, then its payload. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map or channel) has no `==`. Ordering (`<` and the rest) stays limited to numbers, runes and strings.
+**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, and structs and enums whose fields are all comparable. Structs compare field by field; enums compare the variant, then its payload. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map or channel) has no `==`.
+
+**Ordering** (`<`, `<=`, `>`, `>=`) is defined for numbers, runes and strings, and for structs and enums made of integers, runes and strings (no floats, whose NaN has no place in an order, and no bools, which have no `<` either). Structs compare field by field in declaration order, the first difference deciding; enums compare the variant's position in the declaration, then its payload. Such types satisfy the `ordered` constraint, so `sort.Slice` sorts them.
+
+```
+enum Level {
+    Low
+    Mid(int)
+    High(string)
+}
+
+Level.Low < Level.Mid(-5)          // true: Low is declared first
+Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
+```
 
 ### Formatting and output
 
@@ -268,7 +281,7 @@ let z = None[float]            // explicit
 if o is Some(v) { ... }
 ```
 
-- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
+- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings, and the ordered structs and enums); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
 - A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under `any`, `T` is not a copy type, so a read parameter of type `T` can be read or passed on but not returned or stored (take it `own`, or require `copy`). The body is checked once, at its definition.
 - Type arguments are inferred from the arguments' types, or written explicitly: `f[int](x)`, `Pair[string, int]{...}`. A generic function used as a value needs them: `let f = Max[int]`.
 - A method of a generic struct or enum names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
@@ -1327,7 +1340,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
 - [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
-- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Still open: ordering (`<`) for structs and enums.
+- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Ordering (`<`) for structs and enums: decided, those made of integers, runes and strings, field by field (see Ordering).
 
 ### Build order (how the first compiler was built)
 

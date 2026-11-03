@@ -1,0 +1,50 @@
+// < on structs and enums: field by field in declaration order; enums by
+// variant order, then payload. sort.Slice takes them as ordered.
+module main
+
+import "fmt"
+import "sort"
+
+struct Version {
+    major int
+    minor u8
+    tag   string
+}
+
+enum Level {
+    Low
+    Mid(int)
+    High(string, rune)
+}
+
+struct Task {
+    level Level
+    name  string
+}
+
+func later[T ordered](a T, b T) bool {
+    return a > b
+}
+
+func main() {
+    let a = Version{ major: 1, minor: 2, tag: "beta" }
+    let b = Version{ major: 1, minor: 10, tag: "alpha" }
+    fmt.Println(a < b, a <= b, a > b, a >= b, a < a, a <= a)
+    fmt.Println(Version{ major: 2, minor: 0, tag: "" } > b, Version{ major: 1, minor: 200, tag: "" } > Version{ major: 1, minor: 100, tag: "" })
+    fmt.Println(Level.Low < Level.Mid(-5), Level.Mid(3) < Level.Mid(4), Level.High("a", 'z') < Level.High("b", 'a'), Level.High("a", 'b') > Level.High("a", 'a'))
+    let mut tasks = []Task{
+        Task{ level: Level.High("x", 'a'), name: "deploy" },
+        Task{ level: Level.Low, name: "tidy" },
+        Task{ level: Level.Mid(2), name: "review" },
+        Task{ level: Level.Mid(1), name: "test" },
+        Task{ level: Level.Low, name: "lint" },
+    }
+    sort.Slice(mut tasks)
+    for t in tasks {
+        fmt.Println(t)
+    }
+    fmt.Println(later(a, b), later(b, a))
+    let mut vs = []Version{clone(b), clone(a), Version{ major: 0, minor: 255, tag: "z" }}
+    sort.Slice(mut vs)
+    fmt.Println(vs, sort.SliceIsSorted(vs))
+}
