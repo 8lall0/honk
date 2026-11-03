@@ -477,6 +477,25 @@ func (s Stmt) dumpTo(o mut string) {
         x.Else.dumpTo(mut o)
         append(mut o, ")")
     } else if s is SFor(f) {
+        if f.IsRange {
+            append(mut o, "(for-in ")
+            pos(mut o, f.Pos)
+            if f.HasKey {
+                append(mut o, " ")
+                append(mut o, f.Key.Name)
+            }
+            append(mut o, " ")
+            append(mut o, f.Val.Name)
+            if f.RangeMut {
+                append(mut o, " mut")
+            }
+            append(mut o, " ")
+            f.Range.dumpTo(mut o)
+            append(mut o, " ")
+            block(mut o, f.Body)
+            append(mut o, ")")
+            return
+        }
         append(mut o, "(for ")
         pos(mut o, f.Pos)
         append(mut o, " ")

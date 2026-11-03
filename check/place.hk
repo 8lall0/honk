@@ -75,6 +75,21 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
         }
         base.direct = false
         return base
+    } else if e is syntax.ECall(call) {
+        // .key(m, i) and .val(m, i), a range loop's map entries: places in m
+        if call.Fun is syntax.EIdent(f) {
+            if (f.Name == ".key" || f.Name == ".val") && len(call.Args) == 2 {
+                let mut base = c.placeOf(call.Args[0].X)
+                if !base.isPlace {
+                    return noPlace()
+                }
+                append(mut base.path, "[*]")
+                // a key and a value do not overlap
+                append(mut base.path, concat(".", substr(f.Name, 1, len(f.Name))))
+                base.direct = false
+                return base
+            }
+        }
     } else {
     }
     return noPlace()
@@ -117,6 +132,23 @@ func splitPath(p string) []string {
 // ---------- expressions in messages ----------
 
 func exprString(e syntax.Expr) string {
+    if e is syntax.EIndex(x) {
+        if x.Index is syntax.EIdent(i) {
+            if i.Name == ".i" {
+                return concat("an element of ", exprString(x.X)) // a range loop's
+            }
+        }
+    }
+    if e is syntax.ECall(call) {
+        if call.Fun is syntax.EIdent(f) {
+            if (f.Name == ".key" || f.Name == ".val") && len(call.Args) == 2 {
+                if f.Name == ".key" {
+                    return concat("a key of ", exprString(call.Args[0].X))
+                }
+                return concat("a value of ", exprString(call.Args[0].X))
+            }
+        }
+    }
     if e is syntax.EIdent(id) {
         return clone(id.Name)
     } else if e is syntax.ESelector(s) {

@@ -29,7 +29,7 @@ The language has 19 keywords, 3 literal words, and C-style operators and comment
 | Concurrency | `go` `select` | start a goroutine, wait on several channels |
 | Escape hatch | `asm` | inline assembly block (trusted modules only) |
 
-`in`, `out` and `clobber` are contextual: they have meaning only inside an `asm(...)` operand list and remain usable as names elsewhere.
+`in`, `out` and `clobber` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, and all three remain usable as names elsewhere.
 
 **Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8).
 
@@ -328,7 +328,7 @@ let names = ages.keys()                 // []string, cloned keys
 - Maps are used **only** through these methods; there is no `m[k]` syntax. To change a value in place: `del` it, modify it, `set` it back.
 - `get` returns a copy because a borrow into the map cannot be returned. For large values, prefer `del` + `set`, or keep them in a `[]T` and store indices in the map.
 - **Keys** must be integers, `bool`, `rune`, `string`, or structs and enums made only of those (any depth: `map[Point]int`, `map[Option[string]]int`). Keys compare with `==`; floats are excluded, since NaN is never equal to itself.
-- Iteration order of `m.keys()` is unspecified and may change between runs.
+- Iterate with `for k, v in m` (borrows, no copies), or over `m.keys()` (cloned keys). The order is unspecified and may change between runs.
 - Values are owned by the map. Deleting a key or dropping the map drops its values.
 
 ### Zero values
@@ -474,15 +474,30 @@ if s is Circle(r) {
 
 ### for
 
-One loop keyword, three shapes:
+One loop keyword, four shapes:
 
 ```
 for let mut i = 0; i < 10; i = i + 1 { ... }   // counted
 for n > 0 { ... }                              // while
 for { ... }                                    // forever
+for x in xs { ... }                            // over a collection
 ```
 
 `break` and `continue` apply to the innermost `for`. There are no labels.
+
+**Range loops** walk a slice, a string, a map or a channel:
+
+| Loop | Gives |
+| --- | --- |
+| `for x in xs`, `for i, x in xs` | each element of a slice (and its index) |
+| `for x in mut xs` | each element as a mutable borrow: assigning `x` changes the slice |
+| `for r in s`, `for i, r in s` | each rune of a string (and its byte offset) |
+| `for k in m`, `for k, v in m`, `for k, v in mut m` | each key of a map (and its value; mutable with `mut`), in an unspecified order |
+| `for v in ch` | each value received, until the channel is closed and drained |
+
+- The variables are **borrows**, exactly like `let x = xs[i]` (a copy for copy types): they cannot be moved out or kept, and changing the collection inside the loop (an `append`, a `set`, an assignment) invalidates them for the rest of that iteration. A channel's values are received: `v` owns each one.
+- The subject is evaluated once (a call's result lives until the loop ends), and so is its length: a loop over a slice or map visits at most the elements it had at the start, and stops early if the body shrinks it.
+- `_` skips a variable: `for _, v in m`. `in` is a keyword only here (and in `asm`); it remains usable as a name elsewhere.
 
 ### return
 
@@ -1189,7 +1204,8 @@ let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" [ "mut" ] ex
 assign     = place "=" expr ;
 place      = IDENT { "." IDENT | "[" expr "]" } ;
 if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
-for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr ] block ;
+for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr | range ] block ;
+range      = IDENT [ "," IDENT ] "in" [ "mut" ] expr ;   // in is contextual
 asm_stmt   = "asm" "(" [ operand { "," operand } ] ")" "{" ASM_TEXT "}" ;
 operand    = ( "in" | "out" ) IDENT ":" STRING | "clobber" STRING ;
 binding    = IDENT | "?" IDENT ;                // ?err: check and propagate

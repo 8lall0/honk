@@ -1,0 +1,244 @@
+// Range loops: for x in xs, for i, x in xs, for x in mut xs, for k, v in m,
+// for i, r in s, for v in ch. The checker expands one, by the type of its
+// subject, into ordinary statements (Info.Ranges), which the ownership
+// checker and the backend process instead: element variables are let
+// borrows (copies for copy types), so borrowing, invalidation and drops
+// follow the rules for let. The subject's length is read once; a loop
+// stops early if the body shrinks it.
+module check
+
+import "load"
+import "syntax"
+
+// rangeStmt checks a range loop through its expansion.
+func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
+    let t = c.ts.derefAll(c.expr(p, f.Range))
+    if t == TInvalid {
+        return
+    }
+    let mut s = syntax.SNone
+    let k = c.ts.kind(t)
+    if k == KSlice {
+        s = c.rangeIndexed(f, false)
+    } else if t == TString {
+        if f.RangeMut {
+            c.errorf(f.Pos, "for ... in mut needs a slice or a map: the bytes of a string cannot be changed in place")
+            return
+        }
+        s = c.rangeString(f)
+    } else if k == KMap {
+        s = c.rangeIndexed(f, true)
+    } else if k == KChan {
+        if f.HasKey {
+            c.errorf(f.Pos, "a channel gives one value per iteration: for v in ch")
+            return
+        }
+        if f.RangeMut {
+            c.errorf(f.Pos, "for v in ch receives values: mut has no meaning here")
+            return
+        }
+        s = c.rangeChan(f)
+    } else {
+        c.errorf(exprPos(f.Range), format("cannot range over {} ({}): only slices, strings, maps and channels", exprString(f.Range), c.ts.str(t)))
+        return
+    }
+    c.info.Ranges.set(f.Id, clone(s))
+    c.stmt(p, s)
+}
+
+// rangeIndexed expands a loop over a slice (xs[i]) or a map (its entries):
+//
+//     { [let .r = subject]
+//       let .n = len(S)
+//       for let mut .i = 0; .i < .n && .i < len(S); .i = .i + 1 {
+//           let i = .i                     (or for a map: let k = .key(S, .i))
+//           let x = [mut] S[.i]            (or: let v = [mut] .val(S, .i))
+//           { body } } }
+func (c mut Checker) rangeIndexed(f syntax.ForStmt, isMap bool) syntax.Stmt {
+    let pos = f.Pos
+    let mut outer []syntax.Stmt
+    let subj = c.rangeSubject(f, mut outer)
+    append(mut outer, c.rLet(".n", false, c.rCall("len", c.rCopy(subj), pos), false, pos))
+    let cond = c.rBin("&&", c.rBin("<", c.rId(".i", pos), c.rId(".n", pos), pos),
+        c.rBin("<", c.rId(".i", pos), c.rCall("len", c.rCopy(subj), pos), pos), pos)
+    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
+        Value: c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos) })
+    let mut body []syntax.Stmt
+    let mut valName = clone(f.Val)
+    let mut keyName = clone(f.Key)
+    if isMap {
+        // for k in m: the key; for k, v in m: both
+        if !f.HasKey {
+            keyName = clone(f.Val)
+            valName = syntax.Binding{ Id: c.freshId(), Pos: pos, Name: "_" }
+        }
+        if keyName.Name != "_" {
+            append(mut body, c.rLetB(keyName, false, c.rCall2(".key", c.rCopy(subj), c.rId(".i", pos), pos), false, pos))
+        }
+        if valName.Name != "_" {
+            append(mut body, c.rLetB(valName, false, c.rCall2(".val", c.rCopy(subj), c.rId(".i", pos), pos), f.RangeMut, pos))
+        }
+    } else {
+        if f.HasKey && keyName.Name != "_" {
+            append(mut body, c.rLetB(keyName, false, c.rId(".i", pos), false, pos))
+        }
+        if valName.Name != "_" {
+            let elem = syntax.EIndex(syntax.IndexExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj)), Index: new(c.rId(".i", pos)) })
+            append(mut body, c.rLetB(valName, false, own elem, f.RangeMut, pos))
+        }
+    }
+    append(mut body, syntax.SBlock(clone(f.Body)))
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(own post),
+        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+}
+
+// rangeString expands a loop over a string's runes:
+//
+//     { [let .r = subject]
+//       for let mut .i = 0; .i < len(S); {
+//           let r, .w = decode_rune(S, .i)
+//           let i = .i
+//           .i = .i + .w
+//           { body } } }
+func (c mut Checker) rangeString(f syntax.ForStmt) syntax.Stmt {
+    let pos = f.Pos
+    let mut outer []syntax.Stmt
+    let subj = c.rangeSubject(f, mut outer)
+    let cond = c.rBin("<", c.rId(".i", pos), c.rCall("len", c.rCopy(subj), pos), pos)
+    let mut body []syntax.Stmt
+    let mut names []syntax.Binding
+    append(mut names, clone(f.Val))
+    append(mut names, syntax.Binding{ Id: c.freshId(), Pos: pos, Name: ".w" })
+    append(mut body, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Names: names,
+        Value: c.rCall2("decode_rune", c.rCopy(subj), c.rId(".i", pos), pos) }))
+    if f.HasKey && f.Key.Name != "_" {
+        append(mut body, c.rLetB(f.Key, false, c.rId(".i", pos), false, pos))
+    }
+    append(mut body, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
+        Value: c.rBin("+", c.rId(".i", pos), c.rId(".w", pos), pos) }))
+    append(mut body, syntax.SBlock(clone(f.Body)))
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(syntax.SNone),
+        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+}
+
+// rangeChan expands a loop over the values received from a channel, until
+// it is closed and drained:
+//
+//     { let .c = ch
+//       for { let v, .ok = recv(.c)
+//             if !.ok { break }
+//             { body } } }
+func (c mut Checker) rangeChan(f syntax.ForStmt) syntax.Stmt {
+    let pos = f.Pos
+    let mut outer []syntax.Stmt
+    append(mut outer, c.rLet(".c", false, clone(f.Range), false, pos))
+    let mut names []syntax.Binding
+    append(mut names, clone(f.Val))
+    append(mut names, syntax.Binding{ Id: c.freshId(), Pos: pos, Name: ".ok" })
+    let mut body []syntax.Stmt
+    append(mut body, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Names: names, Value: c.rCall("recv", c.rId(".c", pos), pos) }))
+    let mut brk []syntax.Stmt
+    append(mut brk, syntax.SBreak(syntax.BranchStmt{ Id: c.freshId(), Pos: pos }))
+    let notOk = syntax.EUnary(syntax.UnaryExpr{ Id: c.freshId(), Pos: pos, Op: "!", X: new(c.rId(".ok", pos)) })
+    append(mut body, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: notOk, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: brk },
+        Else: new(syntax.SNone) }))
+    append(mut body, syntax.SBlock(clone(f.Body)))
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Post: new(syntax.SNone),
+        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+}
+
+// rangeSubject is the expression a loop reads its subject through: the
+// subject itself when it is a simple path (a variable, fields, constant
+// indexes), else a hidden variable bound to it (an owned value for a call,
+// a borrow for a field or element: let's rules).
+func (c mut Checker) rangeSubject(f syntax.ForStmt, outer mut []syntax.Stmt) syntax.Expr {
+    if isPath(f.Range) {
+        return clone(f.Range)
+    }
+    append(mut outer, c.rLet(".r", f.RangeMut, clone(f.Range), f.RangeMut && !isCallExpr(f.Range), f.Pos))
+    return c.rId(".r", f.Pos)
+}
+
+// isPath reports whether e names a place without side effects: x, x.f,
+// x[0], and so on.
+func isPath(e syntax.Expr) bool {
+    if e is syntax.EIdent(id) {
+        return true
+    } else if e is syntax.ESelector(s) {
+        return isPath(s.X)
+    } else if e is syntax.EIndex(x) {
+        if x.Index is syntax.EInt(l) {
+            return isPath(x.X)
+        }
+        if x.Index is syntax.EIdent(i) {
+            return isPath(x.X)
+        }
+        return false
+    } else {
+        return false
+    }
+}
+
+func isCallExpr(e syntax.Expr) bool {
+    if e is syntax.ECall(call) {
+        return true
+    }
+    return false
+}
+
+// ---------- building the expansion ----------
+
+// rCopy is a copy of e with fresh node ids (each use is a node of its own).
+func (c mut Checker) rCopy(e syntax.Expr) syntax.Expr {
+    let mut x = clone(e)
+    syntax.RenumberExpr(mut x, mut c.nextId)
+    return x
+}
+
+func (c mut Checker) rId(name string, pos syntax.Pos) syntax.Expr {
+    return syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: pos, Name: clone(name) })
+}
+
+func (c mut Checker) rInt(text string, pos syntax.Pos) syntax.Expr {
+    return syntax.EInt(syntax.BasicLit{ Id: c.freshId(), Pos: pos, Text: clone(text) })
+}
+
+func (c mut Checker) rBin(op string, l own syntax.Expr, r own syntax.Expr, pos syntax.Pos) syntax.Expr {
+    return syntax.EBinary(syntax.BinaryExpr{ Id: c.freshId(), Pos: pos, Op: clone(op), L: new(own l), R: new(own r) })
+}
+
+func (c mut Checker) rCall(name string, arg own syntax.Expr, pos syntax.Pos) syntax.Expr {
+    let mut args []syntax.Arg
+    append(mut args, syntax.Arg{ X: arg })
+    return syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(c.rId(name, pos)), Args: args })
+}
+
+func (c mut Checker) rCall2(name string, a own syntax.Expr, b own syntax.Expr, pos syntax.Pos) syntax.Expr {
+    let mut args []syntax.Arg
+    append(mut args, syntax.Arg{ X: a })
+    append(mut args, syntax.Arg{ X: b })
+    return syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(c.rId(name, pos)), Args: args })
+}
+
+func (c mut Checker) rNames(name string, pos syntax.Pos) []syntax.Binding {
+    let mut names []syntax.Binding
+    append(mut names, syntax.Binding{ Id: c.freshId(), Pos: pos, Name: clone(name) })
+    return names
+}
+
+func (c mut Checker) rLet(name string, isMut bool, value own syntax.Expr, mutBorrow bool, pos syntax.Pos) syntax.Stmt {
+    return syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: isMut && !mutBorrow, Names: c.rNames(name, pos), Value: value,
+        MutBorrow: mutBorrow })
+}
+
+// rLetB is rLet with a binding of the source (its id and position).
+func (c mut Checker) rLetB(b syntax.Binding, isMut bool, value own syntax.Expr, mutBorrow bool, pos syntax.Pos) syntax.Stmt {
+    let mut names []syntax.Binding
+    append(mut names, clone(b))
+    return syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: isMut, Names: names, Value: value, MutBorrow: mutBorrow })
+}

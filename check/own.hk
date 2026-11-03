@@ -169,6 +169,13 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     } else if s is syntax.SIf(x) {
         return c.oif(p, x, own st)
     } else if s is syntax.SFor(f) {
+        if f.IsRange {
+            if !c.info.Ranges.has(f.Id) {
+                return st
+            }
+            let x, _ = c.info.Ranges.get(f.Id)
+            return c.ostmt(p, x, own st)
+        }
         return c.ofor(p, f, own st)
     } else if s is syntax.SBreak(b) {
         let n = len(c.ownLoops)

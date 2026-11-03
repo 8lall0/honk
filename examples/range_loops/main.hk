@@ -1,0 +1,121 @@
+// Range loops: for x in xs, for i, x in xs, for x in mut xs, strings (byte
+// offset and rune), maps (key, or key and value), channels (until closed).
+// The variables borrow each element, like let x = xs[i].
+module main
+
+import "fmt"
+
+struct Point {
+    x int
+    y int
+}
+
+struct Item {
+    name string
+    tags []string
+}
+
+func squares(n int) []int {
+    let mut out []int
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut out, i * i)
+    }
+    return out
+}
+
+func producer(n int, out chan int) {
+    for let mut i = 1; i <= n; i = i + 1 {
+        send(out, i * 10)
+    }
+    close(out)
+}
+
+func main() {
+    let names = []string{"ada", "grace", "barbara"}
+    for name in names {
+        fmt.Print(name, " ")
+    }
+    fmt.Println()
+    for i, name in names {
+        fmt.Println(i, name, len(name))
+    }
+
+    // mut: change the elements in place
+    let mut nums = []int{1, 2, 3}
+    for n in mut nums {
+        n = n * 10
+    }
+    fmt.Println(nums)
+    let mut items = []Item{Item{ name: "a" }, Item{ name: "b" }}
+    for it in mut items {
+        append(mut it.tags, concat(it.name, "!"))
+    }
+    fmt.Println(items[0].tags, items[1].tags)
+
+    // a call as the subject: evaluated once
+    let mut total = 0
+    for sq in squares(5) {
+        total = total + sq
+    }
+    fmt.Println("sum of squares", total)
+
+    // strings: byte offset and rune
+    for i, r in "héllo" {
+        fmt.Print(i, ":", str(r), " ")
+    }
+    fmt.Println()
+
+    // maps: insertion order
+    let mut ages map[string]int
+    ages.set("ada", 36)
+    ages.set("alan", 41)
+    for k in ages {
+        fmt.Print(k, " ")
+    }
+    fmt.Println()
+    for k, v in mut ages {
+        v = v + 1
+        fmt.Println(k, v)
+    }
+    let a, _ = ages.get("ada")
+    fmt.Println("ada is now", a)
+    let mut grid map[Point]string
+    grid.set(Point{ x: 1, y: 2 }, "one-two")
+    grid.set(Point{ x: 3, y: 4 }, "three-four")
+    for p, label in grid {
+        fmt.Println(p.x + p.y, label)
+    }
+
+    // channels: until closed
+    let ch = make(chan int, 2)
+    go producer(4, ch)
+    for v in ch {
+        fmt.Print(v, " ")
+    }
+    fmt.Println()
+
+    // break, continue, nesting
+    for i, x in []int{5, 6, 7, 8, 9} {
+        if x == 6 {
+            continue
+        }
+        if x == 9 {
+            break
+        }
+        for j, y in []int{100, 200} {
+            if j > 0 {
+                fmt.Println(i, x, y)
+            }
+        }
+    }
+
+    // the length is read once; shrinking stops the loop
+    let mut xs = []int{1, 2, 3, 4, 5}
+    for i, x in xs {
+        if i == 1 {
+            truncate(mut xs, 3)
+        }
+        fmt.Print(x, " ")
+    }
+    fmt.Println()
+}

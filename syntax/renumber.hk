@@ -5,6 +5,12 @@
 module syntax
 
 // Renumber gives every node of fd a fresh id from next.
+// RenumberExpr gives e and its children fresh ids (a copy used as a node of
+// its own).
+func RenumberExpr(e mut Expr, next mut int) {
+    rnExpr(mut e, mut next)
+}
+
 func Renumber(fd mut FuncDecl, next mut int) {
     fd.Id = nid(mut next)
     if fd.HasRecv {
@@ -110,6 +116,9 @@ func rnStmt(s mut Stmt, next mut int) {
         }
         rnExpr(mut x.Cond, mut next)
         rnStmt(mut x.Post, mut next)
+        x.Key.Id = nid(mut next)
+        x.Val.Id = nid(mut next)
+        rnExpr(mut x.Range, mut next)
         rnBlock(mut x.Body, mut next)
     } else if s is SBreak(x) {
         x.Id = nid(mut next)

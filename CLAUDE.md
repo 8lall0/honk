@@ -61,7 +61,14 @@ changed) before committing.
 - `return f()` forwards all results of f when they match the function's.
 - Float literals take exponents: `1e9`, `2.5E-3`. **Raw strings** (2026-10-30):
   Go backticks, multi-line, no escapes, `\r` dropped.
-- `if / else if / else`; one loop keyword `for` (C-style, while, forever).
+- `if / else if / else`; one loop keyword `for` (C-style, while, forever, and
+  range: `for x in xs`, `for i, x in xs`, `for x in mut xs`, `for i, r in s`,
+  `for k[, v] in [mut] m`, `for v in ch`; 2026-11-03). Range loops are
+  expanded by the checker by the subject's type (range.hk, `Info.Ranges`)
+  into a counted loop of let borrows (`let x = [mut] S[.i]`; maps through
+  the internal built-ins `.key(m, i)`/`.val(m, i)`, places at `m[*].key`/
+  `.val`, compiled from the entry index), decode_rune, or recv; own.hk and
+  the backend run the expansion. Length read once, `.i < len` rechecked.
   No ternary, no match, no `+` on strings (use `concat`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable; payloads can't be

@@ -266,9 +266,49 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
         return !g.c.info.Sels.has(s.Id)
     } else if e is syntax.EIndex(x) {
         return !g.c.info.Insts.has(x.Id) && !g.c.info.GenVariants.has(x.Id) // Max[int], None[int] are values
+    } else if e is syntax.ECall(call) {
+        return isEntryCall(call) // a range loop's map entry
     } else {
         return false
     }
+}
+
+// isEntryCall reports whether call is .key(m, i) or .val(m, i) (range.hk).
+func isEntryCall(call syntax.CallExpr) bool {
+    if call.Fun is syntax.EIdent(f) {
+        return (f.Name == ".key" || f.Name == ".val") && len(call.Args) == 2
+    }
+    return false
+}
+
+// entryPlace is the address of map entry i's key or value, .key(m, i) or
+// .val(m, i), and its type. An integer-like key is stored as an i64: its
+// address is the i64's (read it with keyFrom).
+func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, int, bool) {
+    let addr, mt = g.subject(p, call.Args[0].X)
+    let idx = g.value(p, call.Args[1].X)
+    let es, _ = g.mapArgs(mt)
+    let et = g.mapEntryType(mt)
+    let m = g.newTmp()
+    let e = g.newTmp()
+    g.emit(sp("%s = load ptr, ptr %s", m, addr))
+    g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es))
+    let mut isKey = false
+    if call.Fun is syntax.EIdent(f) {
+        isKey = f.Name == ".key"
+    }
+    if !isKey {
+        let vp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", vp, et, e))
+        return vp, g.c.ts.list[mt].Val, false
+    }
+    let key = g.c.ts.list[mt].Elem
+    if g.encodedKey(mt) {
+        let kp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
+        return kp, key, false
+    }
+    return e, key, key != TString
 }
 
 // genVariant is a generic enum's variant used as a value (None, None[int]).
@@ -305,6 +345,9 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, g.typeOf(bt, s.Pos), base, str(i)))
         return fp, g.c.ts.named[n].Fields[i], true
+    } else if e is syntax.ECall(call) {
+        let a, t, _ = g.entryPlace(p, call)
+        return a, t, true
     } else if e is syntax.EIndex(x) {
         let base, bt = g.subject(p, x.X)
         if g.c.ts.kind(bt) != KSlice {

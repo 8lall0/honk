@@ -6,7 +6,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{"new", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
+    let names = []string{".key", ".val", "new", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
@@ -132,6 +132,19 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             c.errorf(call.Pos, "the first argument to make must be a type, like []int")
             c.argsOnly(p, call)
             return TInvalid
+        }
+    } else if name == ".key" || name == ".val" {
+        // a range loop's map entry i (range.hk): its key or its value
+        if c.arity(p, name, call, 2, 2) {
+            let mt = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
+            c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
+            if c.ts.kind(mt) != KMap {
+                return TInvalid
+            }
+            if name == ".key" {
+                return done(mut ci, mut c.ts, one(c.ts.list[mt].Elem))
+            }
+            return done(mut ci, mut c.ts, one(c.ts.list[mt].Val))
         }
     } else if name == "clone" {
         if c.arity(p, name, call, 1, 1) {

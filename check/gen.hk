@@ -766,6 +766,11 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
     } else if s is syntax.SIf(x) {
         g.ifStmt(p, x)
     } else if s is syntax.SFor(f) {
+        if f.IsRange {
+            let x, _ = g.c.info.Ranges.get(f.Id)
+            g.stmt(p, x)
+            return
+        }
         g.forStmt(p, f)
     } else if s is syntax.SBreak(b) {
         let n = len(g.loops) - 1

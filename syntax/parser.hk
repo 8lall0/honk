@@ -704,6 +704,30 @@ func (ps mut parser) forStmt() ForStmt {
         fs.Body = ps.block()
         return fs
     }
+    if ps.isRangeHeader() {
+        // for x in xs { }, for i, x in xs { }, for x in mut xs { }
+        fs.IsRange = true
+        let first, fp = ps.expectIdent()
+        if ps.isOp(",") {
+            ps.advance()
+            let second, sp2 = ps.expectIdent()
+            fs.HasKey = true
+            fs.Key = Binding{ Id: ps.id(), Pos: fp, Name: first }
+            fs.Val = Binding{ Id: ps.id(), Pos: sp2, Name: second }
+        } else {
+            fs.Val = Binding{ Id: ps.id(), Pos: fp, Name: first }
+        }
+        ps.advance() // in
+        if ps.isKw("mut") {
+            ps.advance()
+            fs.RangeMut = true
+        }
+        ps.noLit = ps.noLit + 1
+        fs.Range = ps.expr()
+        ps.noLit = ps.noLit - 1
+        fs.Body = ps.block()
+        return fs
+    }
     ps.noLit = ps.noLit + 1
     if ps.isKw("let") {
         fs.HasInit = true
@@ -724,6 +748,26 @@ func (ps mut parser) forStmt() ForStmt {
     ps.noLit = ps.noLit - 1
     fs.Body = ps.block()
     return fs
+}
+
+// isRangeHeader reports whether a for header is x in ... or a, b in ...
+// (in is a name everywhere else).
+func (ps parser) isRangeHeader() bool {
+    if ps.kindAt(0) != TokIdent {
+        return false
+    }
+    if ps.isWordAt(1, "in") {
+        return true
+    }
+    return ps.isOpAt(1, ",") && ps.kindAt(2) == TokIdent && ps.isWordAt(3, "in")
+}
+
+func (ps parser) isWordAt(k int, word string) bool {
+    let mut i = ps.cur() + k
+    if i > len(ps.toks) - 1 {
+        i = len(ps.toks) - 1
+    }
+    return ps.toks[i].Kind == TokIdent && ps.toks[i].Text == word
 }
 
 func isAssign(s Stmt) bool {

@@ -117,6 +117,10 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
     } else if s is syntax.SIf(x) {
         c.ifStmt(p, x, true)
     } else if s is syntax.SFor(f) {
+        if f.IsRange {
+            c.rangeStmt(p, f)
+            return
+        }
         c.push()
         if f.HasInit {
             c.letStmt(p, f.Init)
@@ -552,7 +556,7 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
         let mut acc = newChainAcc()
         return c.ifReturns(x, mut acc)
     } else if s is syntax.SFor(f) {
-        return isNone(f.Cond) && !f.HasInit && !hasBreak(f.Body)
+        return !f.IsRange && isNone(f.Cond) && !f.HasInit && !hasBreak(f.Body)
     } else if s is syntax.SSelect(x) {
         for let mut i = 0; i < len(x.Arms); i = i + 1 {
             if !c.alwaysReturns(x.Arms[i].Body) {
