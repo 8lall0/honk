@@ -120,8 +120,10 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     let caps, _ = g.c.info.Captures.get(fl.Id)
     g.lits = g.lits + 1
     let name = sp("@\"lit.%d\"", str(g.lits))
+    // the env: references, drop, clone, then the captures
     let mut fields []string
     append(mut fields, "i64")
+    append(mut fields, "ptr")
     append(mut fields, "ptr")
     for let mut i = 0; i < len(caps); i = i + 1 {
         if fl.Own {
@@ -154,11 +156,19 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         let dp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", dp, envT, env))
         g.emit(sp("store ptr %s, ptr %s", dropName, dp))
+        let mut cloneName = "null"
+        if fl.Own {
+            cloneName = sp("@\"lit.%d.clone\"", str(g.lits))
+            g.envClone(cloneName, envT, caps, fl.Pos)
+        }
+        let cp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", cp, envT, env))
+        g.emit(sp("store ptr %s, ptr %s", cloneName, cp))
         for let mut i = 0; i < len(caps); i = i + 1 {
             let c, _ = g.locals.get(caps[i])
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
-            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 2)))
+            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
             if !fl.Own {
                 g.emit(sp("store ptr %s, ptr %s", c.addr, fp))
                 continue
@@ -205,7 +215,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     for let mut i = 0; i < len(caps); i = i + 1 {
         let t = g.c.syms[caps[i]].Type
         let fp = g.newTmp()
-        g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 2)))
+        g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 3)))
         if fl.Own {
             g.locals.set(caps[i], cvar{ addr: fp, t: t })
         } else {
@@ -259,10 +269,50 @@ func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
             continue
         }
         let fp = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, envT, str(i + 2)))
+        h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, envT, str(i + 3)))
         h.line(sp("call void %s(ptr %s)", g.dropFn(t), fp))
     }
     h.line("ret void")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+}
+
+// envClone emits the clone function of an own closure's env: a new env
+// (one reference) holding clones of the captures, so the clone has state
+// of its own. A capture that cannot be cloned panics (a function type does
+// not tell what it captures, so the checker cannot).
+func (g mut Gen) envClone(name string, envT string, caps []int, pos syntax.Pos) {
+    let mut h = Helper{}
+    h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))
+    let n = h.t()
+    h.line(sp("%s = call ptr @honk_alloc(i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", n, envT))
+    h.line(sp("call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %%p, i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64), i1 false)", n, envT))
+    h.line(sp("store i64 1, ptr %s", n))
+    for let mut i = 0; i < len(caps); i = i + 1 {
+        let t = g.c.syms[caps[i]].Type
+        if g.plainCopy(t) {
+            continue // copied with the bits
+        }
+        let src = h.t()
+        let dst = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", src, envT, str(i + 3)))
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", dst, envT, n, str(i + 3)))
+        let why = g.c.clonable(t)
+        if why != "" {
+            let msg = g.strConst(sp("cannot clone a closure that owns %s (%s): %s", g.c.syms[caps[i]].Name, g.c.ts.str(t), why))
+            let at = g.strConst(g.c.posText(pos))
+            h.line(sp("call void @honk_panic(%%str %s, %%str %s)", msg, at))
+            h.line("unreachable")
+            h.put("}\n\n")
+            append(mut g.helperDefs, h.sb)
+            return
+        }
+        let lt = g.llType(t)
+        let v = h.t()
+        h.line(sp("%s = call %s %s(ptr %s)", v, lt, g.cloneFn(t), src))
+        h.line(sp("store %s %s, ptr %s", lt, v, dst))
+    }
+    h.line(sp("ret ptr %s", n))
     h.put("}\n\n")
     append(mut g.helperDefs, h.sb)
 }

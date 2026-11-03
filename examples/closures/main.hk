@@ -81,9 +81,15 @@ func main() {
     fmt.Println("another counter", other())
 
     let hi = greeter("hello")
-    let copy = hi // a copy shares the closure
-    fmt.Println(hi("ada"), copy("grace"))
-    fmt.Println(hi == copy, hi == greeter("hello"))
+    let hey = clone(hi) // function values move; clone makes a new one
+    fmt.Println(hi("ada"), hey("grace"))
+    fmt.Println(hi == hi, hi == hey)
+
+    // a clone of a closure has state of its own
+    let mut a = counter()
+    a()
+    let b = clone(a)
+    fmt.Println(a(), b(), a(), b())
 
     // a named function is a value too
     let f = strconv.Itoa

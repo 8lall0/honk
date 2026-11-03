@@ -197,6 +197,9 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
         }
     }
     let v, t, owned = g.expr(p, e)
+    if g.c.ts.kind(t) == KFunc && !g.isPlaceExpr(e) {
+        return v, t // a named function (or method, or instance) as a value: a new one each time
+    }
     if !owned && !g.c.isCopy(t) && t != TString && t != TError {
         let isBasic = kt >= 0 && g.c.ts.kind(kt) == KBasic
         if !isBasic || g.isPlaceExpr(e) {

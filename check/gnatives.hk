@@ -864,7 +864,29 @@ bad:
 // atomic: closures can go to other goroutines. A borrowing closure's env is
 // on the stack with a huge negative count, so it is never freed.
 func fnRuntimeIR() string {
-    return `define private void @honk_fn_retain(ptr %env) {
+    return `; honk_fn_clone clones a function value: an own closure's env through
+; its clone function (a new env, captures cloned); a named function, a
+; literal without captures or a borrowing closure (env on the stack, no
+; clone function) is the same value
+define private %fn @honk_fn_clone(%fn %f) {
+entry:
+  %env = extractvalue %fn %f, 1
+  %none = icmp eq ptr %env, null
+  br i1 %none, label %same, label %has
+has:
+  %cp = getelementptr { i64, ptr, ptr }, ptr %env, i32 0, i32 2
+  %c = load ptr, ptr %cp
+  %noclone = icmp eq ptr %c, null
+  br i1 %noclone, label %same, label %copy
+copy:
+  %n = call ptr %c(ptr %env)
+  %r = insertvalue %fn %f, ptr %n, 1
+  ret %fn %r
+same:
+  ret %fn %f
+}
+
+define private void @honk_fn_retain(ptr %env) {
 entry:
   %none = icmp eq ptr %env, null
   br i1 %none, label %done, label %count

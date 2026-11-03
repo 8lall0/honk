@@ -211,7 +211,7 @@ func (g mut Gen) needsDrop(t int) bool {
     if k == KBasic {
         r = t == TString || t == TError
     } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc {
-        r = true // chan handles and closure environments are copy types, but counted
+        r = true // a chan handle is a copy type, but counted; a closure owns its env
     } else if k == KNamed {
         g.dropMemo.set(t, false) // recursion goes through pointers, which are true
         let n = g.c.ts.namedOf(t)
@@ -842,10 +842,10 @@ func (g mut Gen) cloneFn(t int) string {
     } else if k == KFunc {
         let fv = h.t()
         let env = h.t()
+        let r = h.t()
         h.line(sp("%s = load %%fn, ptr %%p", fv))
-        h.line(sp("%s = extractvalue %%fn %s, 1", env, fv))
-        h.line(sp("call void @honk_fn_retain(ptr %s)", env))
-        h.line(sp("ret %%fn %s", fv))
+        h.line(sp("%s = call %%fn @honk_fn_clone(%%fn %s)", r, fv))
+        h.line(sp("ret %%fn %s", r))
     } else if k == KNamed {
         g.cloneNamed(mut h, t, lt)
     } else {

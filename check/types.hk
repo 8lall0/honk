@@ -542,9 +542,11 @@ func (ts Types) isCopy(t int, memo mut map[int]int) bool {
     if k == KBasic {
         return t != TString && t != TError && t != TUntypedNil
     }
-    if k == KFunc || k == KChan {
+    if k == KChan {
         return true
     }
+    // a function value moves: an own closure owns its captures, and copies
+    // sharing them would be shared mutable state (clone gives a new one)
     if k != KNamed {
         return false
     }

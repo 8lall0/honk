@@ -1,0 +1,15 @@
+// expect: cannot clone f: f is a read parameter, which may be a closure that borrows; take it own (an own closure can be cloned)
+module main
+
+import "fmt"
+
+func keep(f func() int) func() int {
+    return clone(f)
+}
+
+func main() {
+    let n = 1
+    fmt.Println(keep(func() int {
+        return n
+        })())
+}

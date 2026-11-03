@@ -8,7 +8,7 @@ Honk is a small, C-like, Turing-complete language with Rust-level memory safety 
 
 - **Few keywords.** 19 in total. If a feature can be a library function, it is not syntax.
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
-- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside shared handles: channels (and the `sync` types built on them) and function values that own captures (see Channels and Closures).
+- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside channel handles (and the `sync` types built on them; see Channels).
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
 - **Little syntactic sugar.** No ternary, no operator overloading, no `match`, no exceptions.
 
@@ -71,7 +71,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 | `[]T` | owned growable array | empty | move |
 | `map[K]V` | owned hash map | empty | move |
 | `chan T` | handle to a channel of `T` | a new unbuffered channel | copy (shared handle) |
-| `func(A) R` | a function: top-level, a method, or a closure | a function that panics | copy |
+| `func(A) R` | a function: top-level, a method, or a closure | a function that panics | move |
 
 ### Integers and bitwise operations
 
@@ -182,7 +182,7 @@ Variant names are in scope wherever the enum is. Fields are reached only through
 
 ### Function types
 
-A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values are copy values: copying one that owns captured values shares them (they are counted, like channel handles).
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own (a capture that cannot be cloned, such as a `File`, makes `clone` panic). Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
 
 ```
 func less(a int, b int) bool {
@@ -202,7 +202,7 @@ sort(mut nums, less)
 
 - Parameter modes are part of the type: `func(mut []int, own string) error`.
 - A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
-- Two function values compare equal with `==` if they are the same function, or copies of the same closure.
+- Two function values compare equal with `==` if they are the same function with the same captures: the same named function, or the same closure value (a clone is a different closure).
 
 ### Closures
 
@@ -211,6 +211,7 @@ A **function literal** is a function written as an expression: `func(params) res
 - A plain literal **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class: it can be called, passed to a parameter, or bound with `let`, but not stored in a struct or slice, returned, sent, or passed `own`. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
 - An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `go`. It may change its own captures (when they were `let mut`); the state persists between calls.
 - A closure body cannot move a captured variable out, since the closure may be called again (clone it).
+- A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy.
 - A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `go` needs its function and function arguments `own`.
 
 ```
@@ -919,7 +920,7 @@ let serial = thread.New()              // one thread: its goroutines take turns
 
 - Sending on a closed channel and closing twice both **panic**.
 - `chan T` is a shared handle: copying it copies the handle, not the channel. The runtime frees the channel when the last handle drops, and drops the values still buffered in it. This is safe because every channel operation is synchronized, and the values inside still have single owners.
-- **The hidden cost:** a channel handle is reference-counted, so copying it (or a struct that holds one, such as a `sync.Mutex`) increments an atomic counter, and dropping it decrements one. The other counted copy is a function value that owns captures (an `own` closure). Everything else in Honk that looks like a copy is a plain memory copy.
+- **The hidden cost:** a channel handle is reference-counted, so copying it (or a struct that holds one, such as a `sync.Mutex`) increments an atomic counter, and dropping it decrements one. Everything else in Honk that looks like a copy is a plain memory copy.
 - Any type can be sent, including `*T`, `[]T` and other channels.
 
 ### Waiting on several channels: `select`

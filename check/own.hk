@@ -617,7 +617,9 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         c.oread(p, e, mut st)
         c.errorf(pos, format("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
     } else if c.syms[pl.root].Borrow {
-        c.errorf(pos, format("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
+        if c.ts.kind(t) != KFunc { // a borrowed function was reported above
+            c.errorf(pos, format("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
+        }
     } else if c.capturedHere(pl.root) {
         c.errorf(pos, format("cannot move {} out of the closure that captures it (it may be called again); clone it", name))
     } else {
@@ -644,6 +646,9 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     let ci, _ = c.info.Calls.get(call.Id)
     let mut borrows []BRec
     let name = exprString(call.Fun)
+    if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
+        c.ocloneFunc(call.Args[0].X)
+    }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface {
         if call.Fun is syntax.ESelector(sel) {
             c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name)
@@ -957,6 +962,34 @@ func (c Checker) names(syms []int) string {
     }
     return strings.Join(out, ", ")
 }
+// ocloneFunc rejects clone of a function value that may borrow: a clone
+// of a closure that borrows would point to the same captures and could be
+// kept, outliving them. Only owned function values (own closures, named
+// functions, function values that are owned) can be cloned.
+func (c mut Checker) ocloneFunc(e syntax.Expr) {
+    if c.ts.kind(c.typeOf(e)) != KFunc {
+        return
+    }
+    let mut why = ""
+    if e is syntax.EFunc(fl) {
+        let caps, _ = c.info.Captures.get(fl.Id)
+        if !fl.Own && len(caps) > 0 {
+            why = "this closure borrows its captures"
+        }
+    } else if e is syntax.EIdent(id) {
+        let f = c.useOf(id.Id)
+        if c.closureSyms.has(f) {
+            why = format("{} is a closure that borrows its captures", id.Name)
+        } else if f >= 0 && c.syms[f].Kind == SymVar && c.syms[f].Borrow {
+            why = format("{} is a read parameter, which may be a closure that borrows", id.Name)
+        }
+    } else {
+    }
+    if why != "" {
+        c.errorf(exprPos(e), format("cannot clone {}: {}; take it own (an own closure can be cloned)", exprString(e), why))
+    }
+}
+
 // closureCall applies closureChanges when e is a closure that borrows: a
 // let-bound one, or a literal.
 func (c mut Checker) closureCall(e syntax.Expr, pos syntax.Pos, st mut OState) {

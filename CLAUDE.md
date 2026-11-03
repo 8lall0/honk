@@ -110,8 +110,16 @@ changed) before committing.
   lock their captures, calls invalidate other borrows of mut captures, no
   moving captures out. Backend (gclosure.hk): `%fn = { code, env }`, code takes
   env first; named functions via `.fv` thunks with null env; own env on the
-  heap `{ refs, drop, captures }` with atomic counts (`honk_fn_retain/release`);
-  borrowing env on the stack holding pointers.
+  heap `{ refs, drop, clone, captures }` (`honk_fn_release` frees it);
+  borrowing env on the stack holding pointers (no clone).
+  **Function values move** (2026-11-03; they were copy types sharing a
+  counted env, which let two goroutines race on an own closure's
+  captures): `clone(f)` = `honk_fn_clone`, a new env from the literal's
+  `envClone` helper (captures cloned; a non-clonable capture panics, since
+  a func type does not tell its captures). Cloning a function value that
+  may borrow (a borrowing closure, a func-typed read param) is an error
+  (`ocloneFunc` in own.hk). Naming a function is a new value each time
+  (`move` returns it as is).
 - **Generics** (decided 2026-10-30, Go-style, monomorphized): type params on funcs,
   structs and enums (`[T any]`, `[K, V comparable]`; constraints any copy comparable
   ordered number clonable or an interface); inference by unifying param types

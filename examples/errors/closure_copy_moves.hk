@@ -1,0 +1,14 @@
+// expect: use of moved value counter
+module main
+
+import "fmt"
+
+func main() {
+    let mut n = 0
+    let counter = own func() int {
+        n = n + 1
+        return n
+    }
+    let a = counter // moves: copies would share n (and race in goroutines)
+    fmt.Println(a(), counter())
+}
