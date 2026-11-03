@@ -196,6 +196,32 @@ func relSlash(root string, p string) string {
 
 // ---------- honk.mod and trusted ----------
 
+// Links returns the libraries honk.mod above dir names for C functions:
+// its 'link <name>' lines (passed to clang as -l<name>).
+func Links(dir string) []string {
+    let mut out []string
+    let mut d = clone(dir)
+    for {
+        let data, err = os.ReadFile(path.Join(d, "honk.mod"))
+        if err == nil {
+            let src, _ = string(data)
+            let lines = strings.Split(src, "\n")
+            for let mut i = 0; i < len(lines); i = i + 1 {
+                let fields = strings.Fields(lines[i])
+                if len(fields) == 2 && fields[0] == "link" {
+                    append(mut out, clone(fields[1]))
+                }
+            }
+            return out
+        }
+        let up = parent(d)
+        if up == d {
+            return out
+        }
+        d = up
+    }
+}
+
 func (l mut loader) findRoot(dir string) (string, string, bool) {
     let mut d = clone(dir)
     for {

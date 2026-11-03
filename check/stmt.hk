@@ -31,7 +31,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     for let mut j = 0; j < len(fd.Params); j = j + 1 {
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
-        if !fd.HasBody && format("{}.{}", c.modPaths[m], fd.Name) != "std/os.read_fd" {
+        if !fd.HasBody && isStdPath(c.modPaths[m]) && format("{}.{}", c.modPaths[m], fd.Name) != "std/os.read_fd" {
             c.growParam(ps) // a native may do anything with it (read_fd only fills its buffer)
         }
         append(mut syms, ps)
@@ -69,6 +69,8 @@ func (c mut Checker) nativeDecl(fd syntax.FuncDecl, m int) {
         c.errorf(fd.Pos, format("{} has no body: only trusted modules can declare native functions", funcName(fd)))
     } else if fd.HasRecv {
         c.errorf(fd.Pos, format("method {} needs a body: only plain functions can be native", funcName(fd)))
+    } else if !c.natives.has(key) && !isStdPath(c.modPaths[m]) {
+        c.externDecl(fd) // a C function
     } else if !c.natives.has(key) {
         c.errorf(fd.Pos, format("{} has no body and this interpreter has no native implementation of {}", funcName(fd), key))
     }

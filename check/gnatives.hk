@@ -12,6 +12,9 @@ import "syntax"
 // nativeFunction returns the IR of native function fd, or "" (and an
 // error) if the backend does not provide it.
 func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
+    if g.c.info.Externs.has(fd.Id) {
+        return g.externFunction(p, fd, sig)
+    }
     let loc, _ = g.c.funcLoc.get(fd.Id)
     let key = sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd))
     if !g.hasNative(key) {

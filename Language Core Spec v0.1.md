@@ -1243,7 +1243,40 @@ A trusted module may also declare a plain function **without a body**, as Go doe
 func Sqrt(x float) float
 ```
 
-Its code comes from outside the language: the compiler emits its body in LLVM IR over the runtime and libc. Methods cannot be native, and declaring one outside a trusted module, or one the implementation does not provide, is a compile error. This is how the standard library reaches the operating system.
+Its code comes from outside the language. In the standard library, the compiler emits its body in LLVM IR over the runtime and libc; this is how the standard library reaches the operating system. Methods cannot be native, and declaring one outside a trusted module is a compile error.
+
+### C functions (FFI)
+
+In a trusted module of the project, a function without a body is a **C function of the same name**, from libc or from a library named in `honk.mod`:
+
+```
+// honk.mod
+module app
+link sqlite3                     // passed to clang as -lsqlite3
+
+// clib/clib.hk (clib is listed in trusted)
+module clib
+
+func strlen(s string) u64
+func toupper(c i32) i32
+func memset(buf mut []u8, c i32, n u64) u64
+
+func Upper(r rune) rune {        // export a safe wrapper
+    return rune(toupper(i32(r)))
+}
+```
+
+| Honk parameter | C sees |
+| --- | --- |
+| integers, `rune` | the integer of that size (`i32` = `int32_t`, `int` = `int64_t`, `u8` = `uint8_t`, ...) |
+| `float` | `double` |
+| `bool` | `_Bool` |
+| `s string` (read) | `const char *`: a NUL-terminated copy, freed after the call |
+| `b []u8` (read or `mut`, also a view) | `unsigned char *`: the buffer itself (pass its length separately) |
+
+- The result, if any, is one of the scalars. A C pointer can travel as an `int` (an opaque handle); C variadic functions (`printf`) are not supported.
+- What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
+- Names must not be the runtime's (`main`, `honk_...`).
 
 ## Standard library
 
@@ -1423,7 +1456,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | Built today | Later |
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | mutable views |
-| structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]`, `*T`, `map[K]V` with methods | FFI |
+| structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]`, `*T`, `map[K]V` with methods; C functions (FFI) | C callbacks, struct passing |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |

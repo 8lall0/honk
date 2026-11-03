@@ -1,0 +1,2 @@
+module ffidemo
+link m

@@ -1,0 +1,128 @@
+// FFI: a function declared without a body in a trusted module of the
+// project (not the standard library, whose bodyless functions are
+// natives) is a C function of the same name, linked from libc or from a
+// library named by a 'link' line in honk.mod. Its parameters are
+// integers, float (a C double), bool, rune, a read string (passed as a
+// NUL-terminated copy, a const char *) or a []u8 (read or mut: its
+// buffer, an unsigned char *); its result, if any, is one of the scalars.
+// What the C code does is trusted, like asm.
+module check
+
+import "load"
+import "strings"
+import "syntax"
+
+// externDecl checks the signature of C function fd.
+func (c mut Checker) externDecl(fd syntax.FuncDecl) {
+    if !c.info.Sigs.has(fd.Id) {
+        return
+    }
+    let sig, _ = c.info.Sigs.get(fd.Id)
+    if fd.Name == "main" || strings.HasPrefix(fd.Name, "honk_") || strings.HasPrefix(fd.Name, "llvm.") {
+        c.errorf(fd.Pos, format("{} cannot be a C function: the name is the runtime's", fd.Name))
+        return
+    }
+    if len(fd.TypeParams) > 0 {
+        c.errorf(fd.Pos, format("C function {} cannot be generic", fd.Name))
+        return
+    }
+    let ps = clone(c.ts.list[sig].Params)
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        let t = ps[i].T
+        let m = ps[i].Mode
+        if c.ffiScalar(t) && m == syntax.ModeRead {
+            continue
+        }
+        if t == TString && m == syntax.ModeRead {
+            continue
+        }
+        if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
+            continue
+        }
+        c.errorf(fd.Params[i].Pos, format("C function {}: parameter {} cannot be {}{} (integers, float, bool, rune, a read string, a []u8)",
+            fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
+    }
+    let rs = clone(c.ts.list[sig].Results)
+    if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0])) {
+        c.errorf(fd.Pos, format("C function {} can return one integer, float, bool or rune at most", fd.Name))
+        return
+    }
+    c.info.Externs.set(fd.Id, true)
+}
+
+func (c Checker) ffiScalar(t int) bool {
+    return c.ts.isTypedInt(t) || t == TFloat || t == TBool || t == TRune
+}
+
+func modePrefix(m int) string {
+    if m == syntax.ModeMut {
+        return "mut "
+    }
+    if m == syntax.ModeOwn {
+        return "own "
+    }
+    return ""
+}
+
+// cType is how a scalar travels to C: its LLVM type with the extension C
+// expects of small integers.
+func (g mut Gen) cType(t int) string {
+    let lt = g.llType(t)
+    if t == TBool {
+        return "i1 zeroext"
+    }
+    if lt == "i8" || lt == "i16" {
+        if g.signed(t) {
+            return concat(lt, " signext")
+        }
+        return concat(lt, " zeroext")
+    }
+    return lt
+}
+
+// externFunction is the IR of Honk function fd calling C function fd.Name.
+func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
+    let mut params []string
+    let mut cparams []string
+    let mut args []string
+    let mut body = ""
+    let mut frees = ""
+    let ps = clone(g.c.ts.list[sig].Params)
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        let t = ps[i].T
+        append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
+        if t == TString {
+            append(mut body, sp("  %%s%d = load %%str, ptr %%p%d\n  %%c%d = call ptr @honk_cstr(%%str %%s%d)\n", str(i), str(i), str(i), str(i)))
+            append(mut frees, sp("  call void @free(ptr %%c%d)\n", str(i)))
+            append(mut cparams, "ptr")
+            append(mut args, sp("ptr %%c%d", str(i)))
+        } else if g.c.ts.kind(t) == KSlice {
+            append(mut body, sp("  %%s%d = load %%slice, ptr %%p%d\n  %%c%d = extractvalue %%slice %%s%d, 0\n", str(i), str(i), str(i), str(i)))
+            append(mut cparams, "ptr")
+            append(mut args, sp("ptr %%c%d", str(i)))
+        } else {
+            append(mut cparams, g.cType(t))
+            append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
+        }
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    let mut crt = "void"
+    let mut rt = "void"
+    if len(results) == 1 {
+        crt = g.cType(results[0])
+        rt = g.llType(results[0])
+    }
+    let decl = sp("declare %s @%s(%s)\n", crt, fd.Name, strings.Join(cparams, ", "))
+    if !g.externs.has(fd.Name) {
+        g.externs.set(clone(fd.Name), own decl)
+    }
+    let name = g.fnName(p, fd.Id)
+    let mut call = sp("  call void @%s(%s)\n", fd.Name, strings.Join(args, ", "))
+    let mut ret = "  ret void\n"
+    if rt != "void" {
+        call = sp("  %%r = call %s @%s(%s)\n", crt, fd.Name, strings.Join(args, ", "))
+        ret = sp("  ret %s %%r\n", rt)
+    }
+    return sp("define private %s %s(%s) {\nentry:\n  call void @honk_enter_native()\n%s%s  call void @honk_leave_native()\n%s%s}\n\n", rt, name,
+        strings.Join(params, ", "), body, call, frees, ret)
+}

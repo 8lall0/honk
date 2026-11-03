@@ -347,7 +347,8 @@ changed) before committing.
 - **Native functions**: a function declared without a body (`func Sqrt(x
   float) float`) is implemented natively by the backend (see std
   natives above). Only in trusted modules, only plain
-  functions (no methods); keyed `"<module path>.<name>"`.
+  functions (no methods); keyed `"<module path>.<name>"`. In a project
+  module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, compiled into the compiler via the generated
   embedded in the compiler; `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big sync context` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
@@ -538,7 +539,15 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: FFI, mutable views.
+- Not built: C callbacks/structs over FFI, weak rc.
+- **FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
+  *project* module (std's are natives) is a C function of the same name
+  (`Info.Externs`, `externDecl` checks the types: scalars, read string
+  → `honk_cstr` copy freed after, []u8 read/mut → its buffer; one scalar
+  result). The backend wraps it (`externFunction`, enter/leave_native)
+  and declares the symbol unless the runtime already does. `link <lib>`
+  lines in honk.mod → `-l<lib>` (`load.Links`). C functions count as not
+  growing their []u8 (views can be passed).
 - **Views** (2026-11-03): `x[lo:hi]` (`IndexExpr.Slice`, `Hi`; bounds may
   be ENone) of a []T, [N]T (→ []T) or string (→ string), a read-only
   borrow: a place with `PlaceInfo.view` at path `base[*]`, so local

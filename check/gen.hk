@@ -59,6 +59,7 @@ struct cvar {
 }
 
 struct Gen {
+    externs    map[string]string // C function name → its declare line (ffi.hk)
     c          Checker
     goos       string
     arch       string
@@ -159,6 +160,14 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
     append(mut out, "\n")
     let rt = g.runtime()
     append(mut out, rt)
+    let names = g.externs.keys()
+    for let mut i = 0; i < len(names); i = i + 1 {
+        // a libc function the runtime uses is declared there already
+        if !strings.Contains(rt, sp("@%s(", names[i])) {
+            let d, _ = g.externs.get(names[i])
+            append(mut out, d)
+        }
+    }
     append(mut out, g.helperDefs)
     append(mut out, funcs)
     let mut setup = "  store i32 %argc, ptr @honk_argc\n  store ptr %argv, ptr @honk_argv\n  call void @honk_mono_init()\n"

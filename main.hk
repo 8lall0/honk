@@ -216,11 +216,11 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"))
+    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir))
 }
 
 // clang compiles ir to the executable out.
-func clang(ir string, out string, goos string, arch string, explicit string) int {
+func clang(ir string, out string, goos string, arch string, explicit string, links []string) int {
     let llPath = concat(out, ".honk.ll")
     let werr = os.WriteFile(llPath, bytes(ir))
     if werr != nil {
@@ -251,6 +251,9 @@ func clang(ir string, out string, goos string, arch string, explicit string) int
     append(mut ccArgs, clone(llPath))
     append(mut ccArgs, "-o")
     append(mut ccArgs, clone(out))
+    for let mut i = 0; i < len(links); i = i + 1 {
+        append(mut ccArgs, concat("-l", links[i]))
+    }
     let mut cmd = exec.Command(cc, ccArgs...)
     cmd.Stdout = os.Stderr()
     cmd.Stderr = os.Stderr()
@@ -290,7 +293,7 @@ func run(args []string) int {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"))
+    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir))
     if code != 0 {
         return code
     }
