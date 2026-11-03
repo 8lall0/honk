@@ -63,6 +63,7 @@ struct formatter {
     match    []int  // the matching bracket, or -1
     unary    []bool // an operator used as a prefix
     typeBr   []bool // a ']' ending [] or map[K]: a type follows
+    viewCol  []bool // a ':' of a view x[lo:hi]: no spaces
     openKind []int  // for '{'
     spaced   []bool // the source has a space before the token (same line)
     endLine  []int
@@ -148,6 +149,7 @@ func (f mut formatter) analyze() {
         append(mut f.match, -1)
         append(mut f.unary, false)
         append(mut f.typeBr, false)
+        append(mut f.viewCol, false)
         append(mut f.openKind, openBlock)
         append(mut f.spaced, false)
         append(mut f.endLine, f.toks[i].Pos.Line + newlines(f.toks[i].Text))
@@ -167,6 +169,9 @@ func (f mut formatter) analyze() {
             continue
         }
         let t = f.toks[i].Text
+        if t == ":" && len(stack) > 0 && f.toks[stack[len(stack) - 1]].isOp("[") {
+            f.viewCol[i] = true
+        }
         if t == "(" || t == "[" || t == "{" {
             append(mut stack, i)
         } else if (t == ")" || t == "]" || t == "}") && len(stack) > 0 {
@@ -235,6 +240,9 @@ func (f formatter) space(b int) bool {
         return false
     }
     if tb.isOp(",") || tb.Kind == TokSemi || tb.isOp(":") {
+        return false
+    }
+    if ta.isOp(":") && f.viewCol[a] {
         return false
     }
     if ta.isOp(",") || ta.Kind == TokSemi || ta.isOp(":") {

@@ -338,7 +338,25 @@ for i, x in b.cells { ... }       // range, as over a slice
 - A literal gives at most `N` elements; the rest are zero.
 - `==` compares element by element (when `T` has `==`), `<` orders them lexicographically (when `T` is ordered), and an array of key types can be a map key. `clone` clones each element; formatting prints `[1 2 0]`.
 - Elements are places like a slice's: assignable through a mutable array, borrowable, but not moved out (use `take` or `swap`). A struct containing itself through an array is infinite and rejected.
-- There is no conversion between `[N]T` and `[]T` yet.
+- `a[:]` views an array as a `[]T` (see Views); `clone(a[:])` copies it into a new `[]T`.
+
+### Views: `x[lo:hi]`
+
+A **view** borrows part of a `[]T`, a `[N]T` (both give a `[]T`) or a `string` (a `string`), without copying: `xs[1:3]`, `xs[:2]`, `s[4:]`, `a[:]`. It is a borrow, so it follows the borrow rules: second-class and **read only**.
+
+```
+func total(xs []int) int { ... }
+
+total(xs[1:3])                 // a read argument: no copy
+let head = line[:5]            // a local borrow of line's bytes
+for x in xs[2:] { ... }        // range over part of a slice
+let mine = clone(xs[1:3])      // a []int of its own
+```
+
+- A view can be used where a read borrow can: a read argument, `let v = x[lo:hi]` (a local borrow), a range subject, an operand, `len`, `str`, `format`. It cannot be moved, stored, returned, sent, passed `mut` or `own`, or assigned to; `clone` makes an owned copy.
+- Like any borrow, it is invalidated when its base changes (`append(mut xs, ...)`, assigning `xs`, ...), and using it afterwards is an error.
+- Missing bounds are `0` and `len(x)`. It panics unless `0 <= lo <= hi <= len(x)` (`slice bounds out of range [1:3] with length 2`); a string view must also cut between characters. Constant bounds are checked at compile time where they can be.
+- There are no mutable views: a `mut []T` parameter may grow its slice, which a view cannot. (`substr` still makes an owned copy of part of a string.)
 
 ### Maps: `map[K]V`
 
@@ -1342,8 +1360,8 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 
 | Built today | Later |
 | --- | --- |
-| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views |
-| structs, enums and `is`, `[]T`, `[N]T`, `*T`, `map[K]V` with methods | FFI |
+| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | mutable views |
+| structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]`, `*T`, `map[K]V` with methods | FFI |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |

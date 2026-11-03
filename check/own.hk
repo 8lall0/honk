@@ -475,6 +475,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
         }
         c.oread(p, x.X, mut st)
         c.oread(p, x.Index, mut st)
+        c.oread(p, x.Hi, mut st)
     } else if e is syntax.EBinary(b) {
         c.oread(p, b.L, mut st)
         c.oread(p, b.R, mut st)
@@ -589,6 +590,14 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let known = c.info.Types.has(id)
     let t = c.typeOf(e)
     let pl = c.placeOf(e)
+    if isView(e) {
+        c.oread(p, e, mut st)
+        if known && t != TInvalid {
+            c.errorf(exprPos(e), format("{} is a view: it borrows, so it can be read or passed as a read argument, not moved or stored; clone({}) makes a {} of its own",
+                exprString(e), exprString(e), c.ts.str(t)))
+        }
+        return
+    }
     if e is syntax.EFunc(fl) {
         let caps, _ = c.info.Captures.get(fl.Id)
         if !fl.Own && len(caps) > 0 {
@@ -910,6 +919,7 @@ func (c mut Checker) oindexes(p load.Program, e syntax.Expr, st mut OState) {
     } else if e is syntax.EIndex(x) {
         c.oindexes(p, x.X, mut st)
         c.oread(p, x.Index, mut st)
+        c.oread(p, x.Hi, mut st)
     } else {
     }
 }

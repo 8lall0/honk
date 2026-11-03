@@ -343,12 +343,20 @@ func (e Expr) dumpTo(o mut string) {
         q(mut o, s.Name)
         append(mut o, ")")
     } else if e is EIndex(x) {
-        append(mut o, "(index ")
+        if x.Slice {
+            append(mut o, "(view ")
+        } else {
+            append(mut o, "(index ")
+        }
         pos(mut o, x.Pos)
         append(mut o, " ")
         x.X.dumpTo(mut o)
         append(mut o, " ")
         x.Index.dumpTo(mut o)
+        if x.Slice {
+            append(mut o, " ")
+            x.Hi.dumpTo(mut o)
+        }
         append(mut o, ")")
     } else if e is EStructLit(s) {
         append(mut o, "(structlit ")

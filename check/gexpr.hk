@@ -103,7 +103,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
             let sig, _ = g.c.info.Sigs.get(inst)
             return g.fnValue(inst, sig), sig, false
         }
-        if g.c.typeOf(x.X) == TString {
+        if g.c.typeOf(x.X) == TString && !x.Slice {
             return g.stringByte(p, x), TU8, false
         }
     } else {
@@ -353,6 +353,9 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
         let a, t, _ = g.entryPlace(p, call)
         return a, t, true
     } else if e is syntax.EIndex(x) {
+        if x.Slice {
+            return g.view(p, x)
+        }
         let base, bt = g.subject(p, x.X)
         if g.c.ts.kind(bt) == KArray {
             let elem = g.c.ts.elem(bt)
@@ -385,6 +388,68 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
     } else {
     }
     return "", 0, false
+}
+
+// view makes the header of x[lo:hi] (a []T, or a string with cap -1: a
+// view is never dropped, and clone copies it) and returns its address.
+func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
+    let base, bt = g.subject(p, x.X)
+    let k = g.c.ts.kind(bt)
+    let mut buf = clone(base)
+    let mut n = ""
+    let mut elem = TU8
+    if k == KArray {
+        n = str(g.c.ts.list[bt].Len)
+        elem = g.c.ts.elem(bt)
+    } else {
+        let mut ht = "%slice"
+        if bt == TString {
+            ht = "%str"
+        } else {
+            elem = g.c.ts.elem(bt)
+        }
+        let h = g.newTmp()
+        buf = g.newTmp()
+        n = g.newTmp()
+        g.emit(sp("%s = load %s, ptr %s", h, ht, base))
+        g.emit(sp("%s = extractvalue %s %s, 0", buf, ht, h))
+        g.emit(sp("%s = extractvalue %s %s, 1", n, ht, h))
+    }
+    let mut lo = "0"
+    if !(x.Index is syntax.ENone) {
+        lo = g.indexInt(p, x.Index)
+    }
+    let mut hi = clone(n)
+    if !(x.Hi is syntax.ENone) {
+        hi = g.indexInt(p, x.Hi)
+    }
+    let pos = g.strConst(g.c.posText(x.Pos))
+    if bt == TString {
+        g.emit(sp("call void @honk_str_view_check(ptr %s, i64 %s, i64 %s, i64 %s, %%str %s)", buf, lo, hi, n, pos))
+    } else {
+        g.emit(sp("call void @honk_view_check(i64 %s, i64 %s, i64 %s, %%str %s)", lo, hi, n, pos))
+    }
+    let from = g.newTmp()
+    let size = g.newTmp()
+    g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", from, g.typeOf(elem, x.Pos), buf, lo))
+    g.emit(sp("%s = sub i64 %s, %s", size, hi, lo))
+    let mut ht = "%slice"
+    let mut cap = "0"
+    let mut t = g.c.ts.slice(elem)
+    if bt == TString {
+        ht = "%str"
+        cap = "-1"
+        t = TString
+    }
+    let a = g.newTmp()
+    let b = g.newTmp()
+    let r = g.newTmp()
+    g.emit(sp("%s = insertvalue %s undef, ptr %s, 0", a, ht, from))
+    g.emit(sp("%s = insertvalue %s %s, i64 %s, 1", b, ht, a, size))
+    g.emit(sp("%s = insertvalue %s %s, i64 %s, 2", r, ht, b, cap))
+    let addr = g.alloca(ht)
+    g.emit(sp("store %s %s, ptr %s", ht, r, addr))
+    return addr, t, true
 }
 
 // subject returns the address of what a field, index, method or is

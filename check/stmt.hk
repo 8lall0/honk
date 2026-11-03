@@ -338,8 +338,8 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
     let what = exprString(s.Value)
     let name = s.Names[0].Name
     if s.MutBorrow {
-        if !pl.isPlace || pl.constant || pl.stringByte {
-            c.errorf(s.Pos, format("let {} = mut {}: only a variable, field or element can be borrowed", name, what))
+        if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
+            c.errorf(s.Pos, format("let {} = mut {}: only a variable, field or element can be borrowed (views are read only)", name, what))
             return
         }
         if !pl.mutable {
@@ -347,6 +347,11 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
             return
         }
     } else if !pl.isPlace || pl.direct || pl.constant || pl.stringByte || c.isCopy(t) {
+        return
+    }
+    if s.Mut && pl.view {
+        c.errorf(s.Pos, format("{} borrows the view {}, so it cannot be let mut: views are read only (clone it to get a {} of its own)",
+            name, what, c.ts.str(t)))
         return
     }
     if s.Mut {
@@ -365,6 +370,8 @@ func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
         c.errorf(s.Pos, format("cannot assign to {}", target))
     } else if pl.stringByte {
         c.errorf(s.Pos, "string bytes cannot be assigned")
+    } else if pl.view {
+        c.errorf(s.Pos, format("cannot assign to the view {}: assign its elements", target))
     } else if pl.constant {
         c.errorf(s.Pos, format("cannot assign to constant {}", target))
     } else if !pl.mutable && pl.direct {

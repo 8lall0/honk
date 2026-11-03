@@ -117,6 +117,61 @@ func (c mut Checker) setTypes(e syntax.Expr, to int) {
     }
 }
 
+// view checks x[lo:hi]: a borrowed part of a []T, a [N]T (both give a
+// []T) or a string.
+func (c mut Checker) view(p load.Program, x syntax.IndexExpr) int {
+    let xt = c.ts.derefAll(c.expr(p, x.X))
+    let mut bounds []int
+    for let mut k = 0; k < 2; k = k + 1 {
+        let mut b = clone(x.Index)
+        if k == 1 {
+            b = clone(x.Hi)
+        }
+        if b is syntax.ENone {
+            continue
+        }
+        c.valueOf(p, b, -1, "view bound")
+        let bt = c.typeOf(b)
+        if bt != TInvalid && !c.ts.isIntType(bt) {
+            c.errorf(exprPos(b), format("a view bound must be an integer, not {}", c.ts.str(bt)))
+        }
+        let v, isConst = c.constValue(b)
+        if isConst {
+            if v.Sign() < 0 {
+                c.errorf(exprPos(b), format("view bound {} is negative", v.String()))
+            } else if c.ts.kind(xt) == KArray && v.Cmp(big.NewInt(c.ts.list[xt].Len)) > 0 {
+                c.errorf(exprPos(b), format("view bound {} out of range for {}", v.String(), c.ts.str(xt)))
+            }
+            append(mut bounds, v.Int64())
+        }
+    }
+    if len(bounds) == 2 && bounds[0] > bounds[1] {
+        c.errorf(x.Pos, format("view bounds out of order: {} > {}", bounds[0], bounds[1]))
+    }
+    let k = c.ts.kind(xt)
+    if k == KSlice {
+        return xt
+    }
+    if k == KArray {
+        return c.ts.slice(c.ts.elem(xt))
+    }
+    if xt == TString {
+        return TString
+    }
+    if xt != TInvalid {
+        c.errorf(x.Pos, format("cannot take a view of {}: only of a []T, [N]T or string", c.ts.str(xt)))
+    }
+    return TInvalid
+}
+
+// isView reports whether e is a view x[lo:hi].
+func isView(e syntax.Expr) bool {
+    if e is syntax.EIndex(x) {
+        return x.Slice
+    }
+    return false
+}
+
 // constValue folds an untyped integer or rune constant expression.
 func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
     if e is syntax.EInt(l) {
@@ -248,6 +303,9 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     } else if e is syntax.ESelector(s) {
         return c.selector(p, s)
     } else if e is syntax.EIndex(x) {
+        if x.Slice {
+            return c.view(p, x)
+        }
         if c.genVariantSym(x.X) >= 0 {
             // None[int]: a generic enum's variant with its type arguments
             let args, ok = indexAsType(x.Index)

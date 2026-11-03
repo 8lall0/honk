@@ -1,0 +1,45 @@
+// Views: x[lo:hi] borrows part of a []T, a [N]T or a string, read only.
+module main
+
+import "fmt"
+import "strings"
+
+func total(xs []int) int {
+    let mut s = 0
+    for x in xs {
+        s = s + x
+    }
+    return s
+}
+
+func shout(s string) string {
+    return strings.ToUpper(s)
+}
+
+struct Packet {
+    header [4]u8
+    body   []u8
+}
+
+func main() {
+    let xs = []int{1, 2, 3, 4, 5, 6}
+    fmt.Println(total(xs[1:3]), total(xs[:2]), total(xs[4:]), total(xs[:]))
+    let mid = xs[2:5]
+    fmt.Println(mid, len(mid), mid[0])
+    for i, x in xs[3:] {
+        fmt.Println(i, x)
+    }
+    let arr = [5]int{10, 20, 30, 40, 50}
+    fmt.Println(total(arr[:]), arr[1:4])
+    let s = "héllo, world"
+    fmt.Println(shout(s[0:6]), s[8:], len(s[1:3]))
+    let word = s[8:13]
+    let mut owned = clone(word)
+    append(mut owned, "!")
+    fmt.Println(owned, word, s)
+    let pk = Packet{ header: [4]u8{1, 2, 3, 4}, body: []u8{9, 8, 7} }
+    fmt.Println(pk.header[1:3], pk.body[1:])
+    let copy = clone(xs[1:4])
+    fmt.Println(copy, str(xs[0:1]), format("{}", s[:1]))
+    fmt.Println(s[0:1] == "h", s[1:3] < "z")
+}

@@ -518,14 +518,24 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: FFI, slices/views.
+- Not built: FFI, mutable views.
+- **Views** (2026-11-03): `x[lo:hi]` (`IndexExpr.Slice`, `Hi`; bounds may
+  be ENone) of a []T, [N]T (→ []T) or string (→ string), a read-only
+  borrow: a place with `PlaceInfo.view` at path `base[*]`, so local
+  borrows (`let v = xs[1:3]`), invalidation and range work as for
+  elements; `omove` rejects it (not moved/stored/returned/own), no mut
+  args, no assignment, no `let mut`. Backend (`view` in gexpr.hk): a
+  header in an alloca, bounds by `@honk_view_check` /
+  `@honk_str_view_check` (char boundaries); string views have cap -1
+  (cap 0 = static literal, whose clone is shallow), slice views cap 0;
+  never dropped. The formatter keeps `xs[1:3]` unspaced (`viewCol`).
 - **Fixed arrays** (2026-11-03): `[N]T` (`KArray`, `TypeInfo.Len`; N a
   constant expression, `arrayLen`/`lenValue` in check.hk, also through
   named constants), stored in place (LLVM `[N x T]`), copy iff T is;
   `[N]T{...}` (`ArrayLit.Fixed`/`Len`; missing elements zero), index
   bounds-checked (constant index checked at compile time), `len` constant,
   range like slices, ==/</map keys/clone/drop/format element by element
-  (`arrayLoop`/`arrayEnd` helpers loop, never unrolled). No []T
-  conversion yet; `is` patterns take names only (no `v is [2]int(x)`,
+  (`arrayLoop`/`arrayEnd` helpers loop, never unrolled). `a[:]` views it
+  as a []T; `is` patterns take names only (no `v is [2]int(x)`,
   as for slices).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

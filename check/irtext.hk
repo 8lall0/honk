@@ -27,6 +27,10 @@ declare i64 @llvm.umin.i64(i64, i64)
 @.withlen = private unnamed_addr constant [13 x i8] c" with length "
 @.substr1 = private unnamed_addr constant [35 x i8] c"substr: range out of bounds, start "
 @.substr2 = private unnamed_addr constant [51 x i8] c"substr: range does not fall on character boundaries"
+@.view1 = private unnamed_addr constant [27 x i8] c"slice bounds out of range ["
+@.view2 = private unnamed_addr constant [1 x i8] c":"
+@.view3 = private unnamed_addr constant [14 x i8] c"] with length "
+@.view4 = private unnamed_addr constant [49 x i8] c"string view does not fall on character boundaries"
 @.badrune = private unnamed_addr constant [30 x i8] c"rune: not a valid code point: "
 
 !0 = !{!"branch_weights", i32 1, i32 1000000}
@@ -279,6 +283,50 @@ check:
   ret i1 %cont
 no:
   ret i1 false
+}
+
+; honk_view_check panics unless 0 <= i <= j <= n (a view x[i:j]).
+define private void @honk_view_check(i64 %i, i64 %j, i64 %n, %str %pos) {
+entry:
+  %neg = icmp slt i64 %i, 0
+  %past = icmp sgt i64 %j, %n
+  %back = icmp sgt i64 %i, %j
+  %b1 = or i1 %neg, %past
+  %bad = or i1 %b1, %back
+  br i1 %bad, label %oob, label %ok
+oob:
+  %m1 = call %str @honk_static(ptr @.view1, i64 27)
+  %is = call %str @honk_int_str(i64 %i, i1 false)
+  %m2 = call %str @honk_str_concat(%str %m1, %str %is)
+  %colon = call %str @honk_static(ptr @.view2, i64 1)
+  %m3 = call %str @honk_str_concat(%str %m2, %str %colon)
+  %js = call %str @honk_int_str(i64 %j, i1 false)
+  %m4 = call %str @honk_str_concat(%str %m3, %str %js)
+  %wl = call %str @honk_static(ptr @.view3, i64 14)
+  %m5 = call %str @honk_str_concat(%str %m4, %str %wl)
+  %ns = call %str @honk_int_str(i64 %n, i1 false)
+  %m6 = call %str @honk_str_concat(%str %m5, %str %ns)
+  call void @honk_panic(%str %m6, %str %pos)
+  unreachable
+ok:
+  ret void
+}
+
+; honk_str_view_check is honk_view_check for a string's bytes p[0:n],
+; which must also cut it between characters.
+define private void @honk_str_view_check(ptr %p, i64 %i, i64 %j, i64 %n, %str %pos) {
+entry:
+  call void @honk_view_check(i64 %i, i64 %j, i64 %n, %str %pos)
+  %ci = call i1 @honk_continuation(ptr %p, i64 %n, i64 %i)
+  %cj = call i1 @honk_continuation(ptr %p, i64 %n, i64 %j)
+  %split = or i1 %ci, %cj
+  br i1 %split, label %mid, label %ok
+mid:
+  %m = call %str @honk_static(ptr @.view4, i64 49)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+ok:
+  ret void
 }
 
 define private %str @honk_substr(%str %s, i64 %i, i64 %j, %str %pos) {

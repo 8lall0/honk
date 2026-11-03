@@ -296,6 +296,8 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.errorf(pos, format("{}: a mut argument must be a variable, field or element", fname))
         } else if pl.stringByte {
             c.errorf(pos, format("{}: string bytes cannot be passed as mut", fname))
+        } else if pl.view {
+            c.errorf(pos, format("{}: the view {} is read only: it cannot be passed as mut", fname, exprString(a.X)))
         } else if pl.constant {
             c.errorf(pos, format("{}: cannot pass constant {} as mut", fname, exprString(a.X)))
         } else if !pl.mutable {
@@ -314,7 +316,8 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if pt.Mode == syntax.ModeOwn && a.Mode != syntax.ModeOwn {
         let pl = c.placeOf(a.X)
         // a constant is never moved (see omove): no own needed
-        if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !pl.constant {
+        // a view is reported by the ownership pass: it cannot be moved
+        if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !pl.constant && !pl.view {
             c.errorf(pos, format("{} takes argument {} by ownership: write own {}", fname, i + 1, exprString(a.X)))
         }
     }

@@ -928,6 +928,18 @@ func (ps mut parser) postfixExpr() Expr {
             ps.advance()
             let saved = ps.noLit
             ps.noLit = 0
+            if ps.isOp(":") {
+                // x[:hi]
+                ps.advance()
+                let mut hi = ENone
+                if !ps.isOp("]") {
+                    hi = ps.expr()
+                }
+                ps.noLit = saved
+                ps.expectOp("]")
+                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(ENone), Slice: true, Hi: new(own hi) })
+                continue
+            }
             if ps.isOp("[") || ps.isOp("*") || ps.isKw("func") || ps.isTypeWord() {
                 // type arguments: f[[]int], f[*T], f[map[K]V]
                 let args = ps.typeList()
@@ -953,9 +965,21 @@ func (ps mut parser) postfixExpr() Expr {
                 x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(own x), Args: args })
                 continue
             }
+            if ps.isOp(":") {
+                // x[lo:] and x[lo:hi]
+                ps.advance()
+                let mut hi = ENone
+                if !ps.isOp("]") {
+                    hi = ps.expr()
+                }
+                ps.noLit = saved
+                ps.expectOp("]")
+                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx), Slice: true, Hi: new(own hi) })
+                continue
+            }
             ps.noLit = saved
             ps.expectOp("]")
-            x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx) })
+            x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx), Hi: new(ENone) })
         } else if ps.isOp("(") {
             let args = ps.args()
             x = ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(own x), Args: args })

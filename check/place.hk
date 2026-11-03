@@ -15,6 +15,7 @@ struct PlaceInfo {
     direct     bool
     derefed    bool
     stringByte bool
+    view       bool // x[lo:hi]: read only, never moved
 }
 
 func noPlace() PlaceInfo {
@@ -61,6 +62,11 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
             return noPlace()
         }
         let xt = c.typeOf(x.X)
+        if x.Slice {
+            // a view borrows its elements (or bytes) of the base
+            return PlaceInfo{ isPlace: true, root: base.root, view: true, derefed: base.derefed || c.ts.kind(xt) == KPointer,
+                path: concat(base.path, "[*]") }
+        }
         if c.ts.derefAll(xt) == TString {
             return PlaceInfo{ isPlace: true, root: base.root, stringByte: true, path: concat(base.path, "[*]") }
         }
@@ -154,6 +160,17 @@ func exprString(e syntax.Expr) string {
     } else if e is syntax.ESelector(s) {
         return format("{}.{}", exprString(s.X), s.Name)
     } else if e is syntax.EIndex(x) {
+        if x.Slice {
+            let mut lo = ""
+            let mut hi = ""
+            if !(x.Index is syntax.ENone) {
+                lo = exprString(x.Index)
+            }
+            if !(x.Hi is syntax.ENone) {
+                hi = exprString(x.Hi)
+            }
+            return format("{}[{}:{}]", exprString(x.X), lo, hi)
+        }
         return format("{}[{}]", exprString(x.X), exprString(x.Index))
     } else if e is syntax.EInt(l) {
         return clone(l.Text)
