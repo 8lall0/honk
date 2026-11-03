@@ -29,7 +29,12 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
         i = 1
     }
     for let mut j = 0; j < len(fd.Params); j = j + 1 {
-        append(mut syms, c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j]))
+        let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
+        c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
+        if !fd.HasBody && format("{}.{}", c.modPaths[m], fd.Name) != "std/os.read_fd" {
+            c.growParam(ps) // a native may do anything with it (read_fd only fills its buffer)
+        }
+        append(mut syms, ps)
     }
     c.info.Params.set(fd.Id, own syms)
     if !fd.HasBody {
@@ -346,6 +351,9 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
             c.errorf(s.Pos, format("cannot borrow {} as mut: it is not mutable (let mut, or a mut parameter)", what))
             return
         }
+        if pl.direct {
+            c.growParam(pl.root) // what the borrow does is not followed
+        }
     } else if !pl.isPlace || pl.direct || pl.constant || pl.stringByte || c.isCopy(t) {
         return
     }
@@ -381,6 +389,9 @@ func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
     } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) {
         // it may borrow a value of another concrete type, which must keep its type
         c.errorf(s.Pos, format("cannot assign to {}: a borrowed interface may hold a value of another type; call its methods instead", target))
+    }
+    if pl.isPlace && pl.direct {
+        c.growParam(pl.root) // replacing a mut []T parameter
     }
     c.valueOf(p, s.Value, tt, "assignment")
 }

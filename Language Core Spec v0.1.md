@@ -311,7 +311,7 @@ interface ReadWriter {
 - **Receiver modes** are part of a method: `mut Write` needs a type whose `Write` takes `mut` or read; `own Close` needs `own`. Parameters and results must match exactly.
 - **Borrowed interfaces.** A parameter of interface type borrows a value of any type that implements it, with no allocation: `func copy(dst mut io.Writer, src mut io.Reader)` is called as `copy(mut out, mut file)`. Because such a parameter may hold a value of another type, it can be used through its methods but never assigned a whole new value.
 - **Owned interfaces.** A variable, field, slice element, map value or channel element of interface type owns its value, moved in (and allocated on the heap by a compiled backend): `let mut shapes []Shape`, `append(mut shapes, Rect{ w: 2, h: 5 })`. Dropping it drops the value it holds.
-- **Type tests** reuse `is`: `if w is os.File(f) { ... }` tests the concrete type and binds `f` as a borrow of the value (mutable if `w` is). The target may be another interface (`if v is Stringer(s)`) or a built-in type (`if v is int(n)`). An `is` chain over an interface needs no `else`.
+- **Type tests** reuse `is`: `if w is os.File(f) { ... }` tests the concrete type and binds `f` as a borrow of the value (mutable if `w` is). The target may be another interface (`if v is Stringer(s)`), a built-in type (`if v is int(n)`), or any composite type (`if v is []int(xs)`, `v is [2]string(p)`, `v is map[string]int(m)`, `v is func(int) int(f)`). An `is` chain over an interface needs no `else`.
 - **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
 - `any` is the predeclared empty interface: every value implements it.
 - Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
@@ -356,7 +356,7 @@ let mine = clone(xs[1:3])      // a []int of its own
 - A view can be used where a read borrow can: a read argument, `let v = x[lo:hi]` (a local borrow), a range subject, an operand, `len`, `str`, `format`. It cannot be moved, stored, returned, sent, passed `mut` or `own`, or assigned to; `clone` makes an owned copy.
 - Like any borrow, it is invalidated when its base changes (`append(mut xs, ...)`, assigning `xs`, ...), and using it afterwards is an error.
 - Missing bounds are `0` and `len(x)`. It panics unless `0 <= lo <= hi <= len(x)` (`slice bounds out of range [1:3] with length 2`); a string view must also cut between characters. Constant bounds are checked at compile time where they can be.
-- There are no mutable views: a `mut []T` parameter may grow its slice, which a view cannot. (`substr` still makes an owned copy of part of a string.)
+- **Mutable views**: `f(mut xs[2:5])` passes a view to a `mut []T` parameter **that never grows or replaces its slice**: it may change elements (`xs[i] = v`, `for x in mut xs`, `swap`), not `append`, `truncate`, `take` or assign the whole slice, nor pass it on as `mut` to a function that does (or to a function value or interface method, which the compiler cannot see). The compiler works this out over every function, so `sort.Slice(mut xs[2:5])` and `f.Read(mut buf[n:])` work, and a function that may grow its argument is an error at the call with a view. Views of strings stay read only, and two views of one slice cannot be passed `mut` to the same call. (`substr` still makes an owned copy of part of a string.)
 
 ### Maps: `map[K]V`
 

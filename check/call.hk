@@ -203,6 +203,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
         c.argsOnly(p, call)
     } else {
         for let mut i = 0; i < len(call.Args); i = i + 1 {
+            c.argCallee = ci.Func
             c.checkArg(p, call.Args[i], params[i], name, i)
         }
     }
@@ -235,6 +236,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
         if call.Args[i].Spread {
             c.errorf(exprPos(call.Args[i].X), "only the last argument can be spread with ...")
         }
+        c.argCallee = ci.Func
         c.checkArg(p, call.Args[i], params[i], name, i)
         append(mut ci.Params, params[i])
     }
@@ -262,6 +264,9 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
 // type, and that a mut argument is a mutable place. want -1: any type.
 func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname string, i int) int {
     let pos = exprPos(a.X)
+    let callee = c.argCallee // before nested calls change it
+    let builtin = clone(c.argBuiltin)
+    c.argCallee = -1
     if a.Mode == syntax.ModeMut && pt.Mode != syntax.ModeMut {
         c.errorf(pos, format("{}: argument {} is not mut; remove 'mut' at the call site", fname, i + 1))
     }
@@ -296,12 +301,14 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.errorf(pos, format("{}: a mut argument must be a variable, field or element", fname))
         } else if pl.stringByte {
             c.errorf(pos, format("{}: string bytes cannot be passed as mut", fname))
-        } else if pl.view {
-            c.errorf(pos, format("{}: the view {} is read only: it cannot be passed as mut", fname, exprString(a.X)))
+        } else if pl.view && pl.mutable {
+            c.viewArg(a.X, t, callee, builtin, fname, i, pos)
         } else if pl.constant {
             c.errorf(pos, format("{}: cannot pass constant {} as mut", fname, exprString(a.X)))
         } else if !pl.mutable {
             c.errorf(pos, format("{}: cannot pass {} as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
+        } else if pl.direct {
+            c.paramPassed(pl.root, callee, builtin, i)
         }
         return t
     }

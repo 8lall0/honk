@@ -574,6 +574,12 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
     if c.ts.isIface(xt) {
         return c.isType(p, e, xt)
     }
+    if e.HasType {
+        if xt != TInvalid {
+            c.errorf(e.Pos, format("is {} tests the type in an interface, but {} is {}", typeString(e.Type), exprString(e.X), c.ts.str(xt)))
+        }
+        return TBool
+    }
     let mut vsym = -1
     if e.Mod != "" {
         let imp = c.lookup(e.Mod, false)
@@ -668,7 +674,12 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
 // isType checks a type test on an interface value: w is os.File(f). The
 // binding, if any, borrows the concrete value (mut if w is mutable).
 func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
-    let target = c.resolveNamedType(p, syntax.NamedType{ Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Variant) }, c.mod, c.file)
+    let mut target = TInvalid
+    if e.HasType {
+        target = c.resolveType(p, e.Type, c.mod, c.file)
+    } else {
+        target = c.resolveNamedType(p, syntax.NamedType{ Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Variant) }, c.mod, c.file)
+    }
     if target == TInvalid {
         return TBool
     }
@@ -681,7 +692,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
     }
     c.info.IsTypes.set(e.Id, target)
     if len(e.Bindings) > 1 {
-        c.errorf(e.Pos, format("a type test binds the whole value: {} is {}(v)", exprString(e.X), e.Variant))
+        c.errorf(e.Pos, format("a type test binds the whole value: {} is {}(v)", exprString(e.X), c.ts.str(target)))
         return TBool
     }
     let pl = c.placeOf(e.X)

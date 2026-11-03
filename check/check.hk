@@ -142,9 +142,16 @@ struct Checker {
     goExprs     map[int]bool // the ids of go expressions
 
     // current context
-    mod          int
-    file         int
-    fn           int // FuncDecl id, -1 outside functions
+    mod  int
+    file int
+    fn   int // FuncDecl id, -1 outside functions
+    // mutable views (views.hk): which mut []T parameters may grow
+    paramOf      map[int]ParamRef // parameter symbol → its function and index
+    grows        map[string]bool  // ParamRef key → may grow or be replaced
+    growEdges    []GrowEdge       // a parameter passed mut to another
+    viewArgs     []ViewArg        // views passed mut, checked at the end
+    argCallee    int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
+    argBuiltin   string
     results      []int
     lastIsError  bool
     inHandler    int
@@ -283,6 +290,7 @@ func Check(p load.Program) Checker {
             c.fn = fd.Id
             c.ownFunc(p, fd)
         }
+        c.checkViewArgs()
     }
     c.sortErrors()
     return c

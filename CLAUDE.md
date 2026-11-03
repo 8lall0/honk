@@ -393,7 +393,7 @@ changed) before committing.
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned
-  (vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`,
+  (vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`, `v is []int(xs)` (any type: `IsExpr.HasType/Type`),
   `v is int(n)`, `v is Stringer(s)`. Zero value holds nothing (NilIface;
   method call panics). `any` = empty interface. Not copy, not clonable, no ==.
 - **Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
@@ -540,6 +540,12 @@ borrows; most others are real conflicts with `g mut` methods).
   `@honk_str_view_check` (char boundaries); string views have cap -1
   (cap 0 = static literal, whose clone is shallow), slice views cap 0;
   never dropped. The formatter keeps `xs[1:3]` unspaced (`viewCol`).
+  Mutable views (views.hk): `f(mut xs[a:b])` only if f's param never
+  grows: the checker records direct growth (append/truncate/take,
+  assignment, whole mut borrow, mut capture, natives except
+  os.read_fd) and param→param mut edges (`argCallee`, captured at the
+  top of checkArg), then a fixed point after the ownership pass
+  (`checkViewArgs`); function values/interface methods count as growing.
 - **Fixed arrays** (2026-11-03): `[N]T` (`KArray`, `TypeInfo.Len`; N a
   constant expression, `arrayLen`/`lenValue` in check.hk, also through
   named constants), stored in place (LLVM `[N x T]`), copy iff T is;

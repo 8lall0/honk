@@ -838,9 +838,17 @@ func (ps mut parser) cmpExpr() Expr {
     if ps.isKw("is") {
         let kw = ps.pos()
         ps.advance()
-        let name, _ = ps.expectIdent()
-        let mut ie = IsExpr{ Id: ps.id(), Pos: kw, Variant: name }
-        if ps.isOp(".") {
+        let composite = ps.isOp("[") || ps.isOp("*") || ps.isKw("func") ||
+            (ps.kind() == TokIdent && (ps.text() == "map" || ps.text() == "chan"))
+        let mut ie = IsExpr{ Id: ps.id(), Pos: kw }
+        if composite {
+            ie.Type = ps.typeExpr()
+            ie.HasType = true
+        } else {
+            let name, _ = ps.expectIdent()
+            ie.Variant = name
+        }
+        if !composite && ps.isOp(".") {
             ps.advance()
             let sel, _ = ps.expectIdent()
             ie.Mod = take(mut ie.Variant)

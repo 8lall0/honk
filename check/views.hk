@@ -1,0 +1,115 @@
+// Mutable views: a view x[lo:hi] can be passed to a mut []T parameter
+// that never grows or replaces its slice (it may change its elements).
+// A parameter grows if its function appends to it, truncates it, takes
+// it, assigns it, borrows it whole as mut, captures it in a closure that
+// changes it, is native, or passes it as mut to a parameter that grows
+// (or to a function value or interface method, which the compiler cannot
+// see). This is found over every function, then each view passed as mut
+// is checked against it.
+module check
+
+import "syntax"
+
+// ParamRef is a parameter of a function (receivers not counted).
+struct ParamRef {
+    Fn  int // FuncDecl id (of the instance, for a generic one)
+    Idx int
+}
+
+func (r ParamRef) key() string {
+    return format("{}.{}", r.Fn, r.Idx)
+}
+
+// GrowEdge is a mut []T parameter passed as mut to another parameter.
+struct GrowEdge {
+    From ParamRef
+    To   ParamRef
+}
+
+// ViewArg is a view passed as mut.
+struct ViewArg {
+    To   ParamRef
+    Pos  syntax.Pos
+    What string // the view, for messages
+    Name string // the function
+}
+
+// growParam records that parameter symbol sym (if it is a mut []T
+// parameter) may grow or be replaced.
+func (c mut Checker) growParam(sym int) {
+    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
+        return
+    }
+    let r, _ = c.paramOf.get(sym)
+    c.grows.set(r.key(), true)
+}
+
+// paramPassed records parameter symbol sym passed as mut argument i of a
+// call (callee: FuncDecl id, -1 unknown, -2 the built-in builtin).
+func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
+    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
+        return
+    }
+    if callee == -2 {
+        if builtin != "swap" {
+            c.growParam(sym) // append, truncate, take
+        }
+        return
+    }
+    if callee < 0 {
+        c.growParam(sym)
+        return
+    }
+    let from, _ = c.paramOf.get(sym)
+    append(mut c.growEdges, GrowEdge{ From: from, To: ParamRef{ Fn: callee, Idx: i } })
+}
+
+// viewArg checks view x passed as mut argument i of a call.
+func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, fname string, i int, pos syntax.Pos) {
+    let what = exprString(x)
+    if t == TString {
+        c.errorf(pos, format("{}: the string view {} is read only: string bytes cannot be changed", fname, what))
+    } else if callee == -2 {
+        if builtin != "swap" {
+            c.errorf(pos, format("{}: the view {} cannot grow or be replaced, so it cannot be passed to {}", fname, what, builtin))
+        }
+    } else if callee < 0 {
+        c.errorf(pos, format("{}: a view can be passed as mut only to a function the compiler can see, not a function value or interface method", fname))
+    } else {
+        append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: what, Name: clone(fname) })
+    }
+}
+
+// checkViewArgs finds every parameter that grows, then reports the views
+// passed as mut to one.
+func (c mut Checker) checkViewArgs() {
+    if len(c.viewArgs) == 0 {
+        return
+    }
+    // closures that change a captured mut []T parameter
+    let lits = c.info.MutCaptures.keys()
+    for let mut i = 0; i < len(lits); i = i + 1 {
+        let syms, _ = c.info.MutCaptures.get(lits[i])
+        for let mut j = 0; j < len(syms); j = j + 1 {
+            c.growParam(syms[j])
+        }
+    }
+    let mut changed = true
+    for changed {
+        changed = false
+        for let mut i = 0; i < len(c.growEdges); i = i + 1 {
+            let e = c.growEdges[i]
+            if !c.grows.has(e.From.key()) && c.grows.has(e.To.key()) {
+                c.grows.set(e.From.key(), true)
+                changed = true
+            }
+        }
+    }
+    for let mut i = 0; i < len(c.viewArgs); i = i + 1 {
+        let v = clone(c.viewArgs[i])
+        if c.grows.has(v.To.key()) {
+            c.errorf(v.Pos, format("{} may grow or replace argument {} (append, truncate, take, assignment, ...), so it cannot take the view {}; pass a slice of its own",
+                v.Name, v.To.Idx + 1, v.What))
+        }
+    }
+}
