@@ -43,6 +43,13 @@ func (g mut Gen) llType(t int) string {
     if k == KSlice {
         return "%slice"
     }
+    if k == KArray {
+        let et = g.llType(g.c.ts.elem(t))
+        if et == "" {
+            return ""
+        }
+        return sp("[%d x %s]", str(g.c.ts.list[t].Len), et)
+    }
     return ""
 }
 
@@ -61,9 +68,13 @@ func (g mut Gen) mapEntryType(mt int) string {
     return sp("{ %s, %s }", k, g.llType(g.c.ts.list[mt].Val))
 }
 
-// encodedKey reports whether map mt's keys are structs or enums with
-// payloads: the runtime keys them by their encoding (keyEncFn), a string.
+// encodedKey reports whether map mt's keys are structs, arrays or enums
+// with payloads: the runtime keys them by their encoding (keyEncFn), a
+// string.
 func (g Gen) encodedKey(mt int) bool {
+    if g.c.ts.kind(g.c.ts.list[mt].Elem) == KArray {
+        return true
+    }
     let n = g.c.ts.namedOf(g.c.ts.list[mt].Elem)
     if n < 0 {
         return false
@@ -151,6 +162,10 @@ func (g Gen) words(t int) int {
     if k == KSlice {
         return 3
     }
+    if k == KArray {
+        // a [N]u8 takes N bytes, not N words; this bounds it either way
+        return g.c.ts.list[t].Len * g.words(g.c.ts.elem(t))
+    }
     if k == KNamed {
         let n = g.c.ts.namedOf(t)
         let nk = g.c.ts.named[n].Kind
@@ -212,6 +227,8 @@ func (g mut Gen) needsDrop(t int) bool {
         r = t == TString || t == TError
     } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc {
         r = true // a chan handle is a copy type, but counted; a closure owns its env
+    } else if k == KArray {
+        r = g.c.ts.list[t].Len > 0 && g.needsDrop(g.c.ts.elem(t))
     } else if k == KNamed {
         g.dropMemo.set(t, false) // recursion goes through pointers, which are true
         let n = g.c.ts.namedOf(t)
@@ -238,6 +255,9 @@ func (g mut Gen) plainCopy(t int) bool {
 // hasUserDrop reports whether t or something it holds by value has a drop
 // method (a zero value of it still needs dropping).
 func (g Gen) hasUserDrop(t int) bool {
+    if g.c.ts.kind(t) == KArray {
+        return g.hasUserDrop(g.c.ts.elem(t))
+    }
     let n = g.c.ts.namedOf(t)
     if n < 0 {
         return false
@@ -311,6 +331,37 @@ func (h mut Helper) label(name string) string {
 
 func (h mut Helper) put(s string) {
     append(mut h.sb, s)
+}
+
+// arrayLoop emits, in helper h, the head of a loop over the n elements of
+// an array: it returns the index and the labels arrayEnd needs.
+func arrayLoop(h mut Helper, n int) (string, string, string, string, string) {
+    let pre = h.label("pre")
+    let loop = h.label("loop")
+    let body = h.label("body")
+    let step = h.label("step")
+    let done = h.label("done")
+    let i = h.t()
+    let i1 = h.t()
+    let ok = h.t()
+    h.line(sp("br label %%%s", pre))
+    h.put(sp("%s:\n", pre))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", loop))
+    h.line(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, pre, i1, step))
+    h.line(sp("%s = icmp slt i64 %s, %d", ok, i, str(n)))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", ok, body, done))
+    h.put(sp("%s:\n", body))
+    return i, i1, loop, step, done
+}
+
+// arrayEnd closes a loop opened by arrayLoop.
+func arrayEnd(h mut Helper, i string, i1 string, loop string, step string, done string) {
+    h.line(sp("br label %%%s", step))
+    h.put(sp("%s:\n", step))
+    h.line(sp("%s = add i64 %s, 1", i1, i))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", done))
 }
 
 // eachEntry emits, in helper h, the head of a loop over the entries of map
@@ -455,6 +506,13 @@ func (g mut Gen) dropFn(t int) string {
         h.line(sp("%s = load %%fn, ptr %%p", fv))
         h.line(sp("%s = extractvalue %%fn %s, 1", env, fv))
         h.line(sp("call void @honk_fn_release(ptr %s)", env))
+    } else if k == KArray {
+        let elem = g.c.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let ep = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 %s", ep, g.llType(elem), i))
+        h.line(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
+        arrayEnd(mut h, i, i1, loop, step, done)
     } else if k == KNamed {
         g.dropNamed(mut h, t)
     }
@@ -535,7 +593,18 @@ func (g mut Gen) eqFn(t int) string {
     let mut h = Helper{}
     h.put(sp("define private i1 %s(ptr %%a, ptr %%b) {\nentry:\n", name))
     let no = h.label("no")
-    if g.c.ts.named[n].Kind == NStruct {
+    if g.c.ts.kind(t) == KArray {
+        let elem = g.c.ts.elem(t)
+        let et = g.llType(elem)
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let ap = h.t()
+        let bp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 %s", ap, et, i))
+        h.line(sp("%s = getelementptr %s, ptr %%b, i64 %s", bp, et, i))
+        g.eqOne(mut h, elem, ap, bp, no)
+        arrayEnd(mut h, i, i1, loop, step, done)
+        h.line("ret i1 true")
+    } else if g.c.ts.named[n].Kind == NStruct {
         let fields = clone(g.c.ts.named[n].Fields)
         g.eqFields(mut h, lt, "%a", "%b", fields, no)
         h.line("ret i1 true")
@@ -604,7 +673,18 @@ func (g mut Gen) cmpFn(t int) string {
     h.put(sp("define private i32 %s(ptr %%a, ptr %%b) {\nentry:\n", name))
     let lo = h.label("lo")
     let hi = h.label("hi")
-    if g.c.ts.named[n].Kind == NStruct {
+    if g.c.ts.kind(t) == KArray {
+        let elem = g.c.ts.elem(t)
+        let et = g.llType(elem)
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let ap = h.t()
+        let bp = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 %s", ap, et, i))
+        h.line(sp("%s = getelementptr %s, ptr %%b, i64 %s", bp, et, i))
+        g.cmpOne(mut h, elem, ap, bp, lo, hi)
+        arrayEnd(mut h, i, i1, loop, step, done)
+        h.line("ret i32 0")
+    } else if g.c.ts.named[n].Kind == NStruct {
         let fields = clone(g.c.ts.named[n].Fields)
         g.cmpFields(mut h, lt, "%a", "%b", fields, lo, hi)
         h.line("ret i32 0")
@@ -658,30 +738,35 @@ func (g mut Gen) cmpFn(t int) string {
 // the first difference.
 func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []int, lo string, hi string) {
     for let mut i = 0; i < len(types); i = i + 1 {
-        let ft = types[i]
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", bp, st, b, str(i)))
-        let c = h.t()
-        if ft == TString {
-            let x = h.t()
-            let y = h.t()
-            h.line(sp("%s = load %%str, ptr %s", x, ap))
-            h.line(sp("%s = load %%str, ptr %s", y, bp))
-            h.line(sp("%s = call i32 @honk_str_cmp(%%str %s, %%str %s)", c, x, y))
-            g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
-        } else if g.isNamedValue(ft) {
-            h.line(sp("%s = call i32 %s(ptr %s, ptr %s)", c, g.cmpFn(ft), ap, bp))
-            g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
-        } else {
-            let flt = g.llType(ft)
-            let x = h.t()
-            let y = h.t()
-            h.line(sp("%s = load %s, ptr %s", x, flt, ap))
-            h.line(sp("%s = load %s, ptr %s", y, flt, bp))
-            g.cmpScalar(mut h, flt, g.signed(ft), x, y, lo, hi)
-        }
+        g.cmpOne(mut h, types[i], ap, bp, lo, hi)
+    }
+}
+
+// cmpOne orders the values of type ft at ap and bp, branching to lo or hi
+// if they differ.
+func (g mut Gen) cmpOne(h mut Helper, ft int, ap string, bp string, lo string, hi string) {
+    let c = h.t()
+    if ft == TString {
+        let x = h.t()
+        let y = h.t()
+        h.line(sp("%s = load %%str, ptr %s", x, ap))
+        h.line(sp("%s = load %%str, ptr %s", y, bp))
+        h.line(sp("%s = call i32 @honk_str_cmp(%%str %s, %%str %s)", c, x, y))
+        g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
+    } else if g.isAggr(ft) {
+        h.line(sp("%s = call i32 %s(ptr %s, ptr %s)", c, g.cmpFn(ft), ap, bp))
+        g.cmpScalar(mut h, "i32", true, c, "0", lo, hi)
+    } else {
+        let flt = g.llType(ft)
+        let x = h.t()
+        let y = h.t()
+        h.line(sp("%s = load %s, ptr %s", x, flt, ap))
+        h.line(sp("%s = load %s, ptr %s", y, flt, bp))
+        g.cmpScalar(mut h, flt, g.signed(ft), x, y, lo, hi)
     }
 }
 
@@ -709,36 +794,56 @@ func (g mut Gen) cmpScalar(h mut Helper, lt string, signed bool, x string, y str
 // first difference.
 func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []int, no string) {
     for let mut i = 0; i < len(types); i = i + 1 {
-        let ft = types[i]
         let ap = h.t()
         let bp = h.t()
-        let eq = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", bp, st, b, str(i)))
-        if ft == TString {
-            let x = h.t()
-            let y = h.t()
-            h.line(sp("%s = load %%str, ptr %s", x, ap))
-            h.line(sp("%s = load %%str, ptr %s", y, bp))
-            h.line(sp("%s = call i1 @honk_str_eq(%%str %s, %%str %s)", eq, x, y))
-        } else if g.isNamedValue(ft) {
-            h.line(sp("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(ft), ap, bp))
-        } else {
-            let flt = g.llType(ft)
-            let x = h.t()
-            let y = h.t()
-            h.line(sp("%s = load %s, ptr %s", x, flt, ap))
-            h.line(sp("%s = load %s, ptr %s", y, flt, bp))
-            if flt == "double" {
-                h.line(sp("%s = fcmp oeq double %s, %s", eq, x, y))
-            } else {
-                h.line(sp("%s = icmp eq %s %s, %s", eq, flt, x, y))
-            }
-        }
-        let next = h.label("f")
-        h.line(sp("br i1 %s, label %%%s, label %%%s", eq, next, no))
-        h.put(sp("%s:\n", next))
+        g.eqOne(mut h, types[i], ap, bp, no)
     }
+}
+
+// eqOne compares the values of type ft at ap and bp, branching to no if
+// they differ.
+func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
+    let eq = h.t()
+    if ft == TString {
+        let x = h.t()
+        let y = h.t()
+        h.line(sp("%s = load %%str, ptr %s", x, ap))
+        h.line(sp("%s = load %%str, ptr %s", y, bp))
+        h.line(sp("%s = call i1 @honk_str_eq(%%str %s, %%str %s)", eq, x, y))
+    } else if g.isAggr(ft) {
+        h.line(sp("%s = call i1 %s(ptr %s, ptr %s)", eq, g.eqFn(ft), ap, bp))
+    } else {
+        let flt = g.llType(ft)
+        let x = h.t()
+        let y = h.t()
+        h.line(sp("%s = load %s, ptr %s", x, flt, ap))
+        h.line(sp("%s = load %s, ptr %s", y, flt, bp))
+        if flt == "double" {
+            h.line(sp("%s = fcmp oeq double %s, %s", eq, x, y))
+        } else if flt == "%fn" {
+            // the same code and the same environment
+            let c1 = h.t()
+            let c2 = h.t()
+            let l1 = h.t()
+            let l2 = h.t()
+            let r1 = h.t()
+            let r2 = h.t()
+            h.line(sp("%s = extractvalue %%fn %s, 0", l1, x))
+            h.line(sp("%s = extractvalue %%fn %s, 0", r1, y))
+            h.line(sp("%s = extractvalue %%fn %s, 1", l2, x))
+            h.line(sp("%s = extractvalue %%fn %s, 1", r2, y))
+            h.line(sp("%s = icmp eq ptr %s, %s", c1, l1, r1))
+            h.line(sp("%s = icmp eq ptr %s, %s", c2, l2, r2))
+            h.line(sp("%s = and i1 %s, %s", eq, c1, c2))
+        } else {
+            h.line(sp("%s = icmp eq %s %s, %s", eq, flt, x, y))
+        }
+    }
+    let next = h.label("f")
+    h.line(sp("br i1 %s, label %%%s, label %%%s", eq, next, no))
+    h.put(sp("%s:\n", next))
 }
 
 // keyEncFn returns the function that appends the encoding of the map key
@@ -766,6 +871,13 @@ func (g mut Gen) keyEncFn(t int) string {
         h.line(sp("store i64 %s, ptr %s", n, np))
         h.line(sp("call void @honk_append_bytes(ptr %%out, ptr %s, i64 8)", np))
         h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
+    } else if g.c.ts.kind(t) == KArray {
+        let elem = g.c.ts.elem(t)
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let ep = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 %s", ep, g.llType(elem), i))
+        h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(elem), ep))
+        arrayEnd(mut h, i, i1, loop, step, done)
     } else if g.isNamedValue(t) {
         let n = g.c.ts.namedOf(t)
         if g.c.ts.named[n].Kind == NStruct {
@@ -827,6 +939,12 @@ func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
 func (g Gen) isNamedValue(t int) bool {
     let n = g.c.ts.namedOf(t)
     return n >= 0 && g.c.ts.named[n].Kind != NIface
+}
+
+// isAggr reports whether t is a struct, enum or array: compared by its
+// eqFn and cmpFn.
+func (g Gen) isAggr(t int) bool {
+    return g.isNamedValue(t) || g.c.ts.kind(t) == KArray
 }
 
 // cloneFn returns the function that deep-copies the t stored at its
@@ -964,6 +1082,23 @@ func (g mut Gen) cloneFn(t int) string {
         h.line(sp("%s = load %%fn, ptr %%p", fv))
         h.line(sp("%s = call %%fn @honk_fn_clone(%%fn %s)", r, fv))
         h.line(sp("ret %%fn %s", r))
+    } else if k == KArray && !g.plainCopy(g.c.ts.elem(t)) {
+        let elem = g.c.ts.elem(t)
+        let et = g.llType(elem)
+        let r = h.t()
+        h.line(sp("%s = alloca %s", r, lt))
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let src = h.t()
+        let dst = h.t()
+        let v = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 %s", src, et, i))
+        h.line(sp("%s = getelementptr %s, ptr %s, i64 %s", dst, et, r, i))
+        h.line(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), src))
+        h.line(sp("store %s %s, ptr %s", et, v, dst))
+        arrayEnd(mut h, i, i1, loop, step, done)
+        let rv = h.t()
+        h.line(sp("%s = load %s, ptr %s", rv, lt, r))
+        h.line(sp("ret %s %s", lt, rv))
     } else if k == KNamed {
         g.cloneNamed(mut h, t, lt)
     } else {

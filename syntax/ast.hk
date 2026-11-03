@@ -25,6 +25,7 @@ enum TypeExpr {
     TNamed(NamedType)
     TPtr(PtrType)
     TSlice(SliceType)
+    TArray(ArrayType)
     TMap(MapType)
     TChan(ChanType)
     TFunc(FuncType)
@@ -47,6 +48,14 @@ struct PtrType {
 struct SliceType {
     Id   int
     Pos  Pos
+    Elem *TypeExpr
+}
+
+// ArrayType is [N]T: N is a constant expression.
+struct ArrayType {
+    Id   int
+    Pos  Pos
+    Len  *Expr
     Elem *TypeExpr
 }
 
@@ -444,6 +453,8 @@ struct ArrayLit {
     Pos   Pos
     Elem  *TypeExpr
     Elems []Expr
+    Fixed bool  // [N]T{...}, not []T{...}
+    Len   *Expr // N, if Fixed
 }
 
 // TypeArg is a type used as a call argument, as in make([]int, 3).

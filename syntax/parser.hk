@@ -462,6 +462,15 @@ func (ps mut parser) typeExpr() TypeExpr {
     }
     if ps.isOp("[") {
         ps.advance()
+        if !ps.isOp("]") {
+            let saved = ps.noLit
+            ps.noLit = 0
+            let n = ps.expr()
+            ps.noLit = saved
+            ps.expectOp("]")
+            let elem = ps.typeExpr()
+            return TArray(ArrayType{ Id: ps.id(), Pos: p, Len: new(own n), Elem: new(own elem) })
+        }
         ps.expectOp("]")
         let elem = ps.typeExpr()
         return TSlice(SliceType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
@@ -1131,7 +1140,7 @@ func (ps mut parser) argExpr() Expr {
     if ps.isOp("[") && ps.isOpAt(1, "]") {
         let typ = ps.typeExpr()
         if ps.isOp("{") {
-            return ps.arrayLitBody(p, sliceElem(typ))
+            return ps.arrayLitBody(p, typ)
         }
         return ETypeArg(TypeArg{ Id: ps.id(), Pos: p, Type: typ })
     }
@@ -1140,15 +1149,6 @@ func (ps mut parser) argExpr() Expr {
         return ETypeArg(TypeArg{ Id: ps.id(), Pos: p, Type: typ })
     }
     return ps.expr()
-}
-
-// sliceElem returns the element type of a slice type (TNone otherwise).
-func sliceElem(t TypeExpr) *TypeExpr {
-    if t is TSlice(s) {
-        return clone(s.Elem)
-    } else {
-        return new(TNone)
-    }
 }
 
 func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
@@ -1173,11 +1173,21 @@ func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
     return EStructLit(own sl)
 }
 
-func (ps mut parser) arrayLitBody(pos Pos, elem own *TypeExpr) Expr {
+// arrayLitBody parses the elements of []T{...} or [N]T{...}, typ being
+// the slice or array type.
+func (ps mut parser) arrayLitBody(pos Pos, typ TypeExpr) Expr {
     ps.expectOp("{")
     let saved = ps.noLit
     ps.noLit = 0
-    let mut al = ArrayLit{ Id: ps.id(), Pos: pos, Elem: elem }
+    let mut al = ArrayLit{ Id: ps.id(), Pos: pos, Elem: new(TNone), Len: new(ENone) }
+    if typ is TSlice(s) {
+        al.Elem = clone(s.Elem)
+    } else if typ is TArray(a) {
+        al.Elem = clone(a.Elem)
+        al.Fixed = true
+        al.Len = clone(a.Len)
+    } else {
+    }
     ps.skipSemis()
     for ps.until("}") {
         let e = ps.expr()
@@ -1256,10 +1266,10 @@ func (ps mut parser) primaryExpr() Expr {
         if ps.isOp("[") {
             let typ = ps.typeExpr()
             if !isSlice(typ) || !ps.isOp("{") {
-                ps.fail(p, "expected an array literal like []int{1, 2}")
+                ps.fail(p, "expected an array literal like []int{1, 2} or [2]int{1, 2}")
                 return ENone
             }
-            return ps.arrayLitBody(p, sliceElem(typ))
+            return ps.arrayLitBody(p, typ)
         }
     }
     ps.fail(p, concat("expected an expression, found ", ps.describe()))
@@ -1268,6 +1278,8 @@ func (ps mut parser) primaryExpr() Expr {
 
 func isSlice(t TypeExpr) bool {
     if t is TSlice(s) {
+        return true
+    } else if t is TArray(a) {
         return true
     } else {
         return false

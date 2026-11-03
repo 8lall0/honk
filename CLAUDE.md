@@ -518,5 +518,14 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: FFI, slices/views, `[N]T`.
+- Not built: FFI, slices/views.
+- **Fixed arrays** (2026-11-03): `[N]T` (`KArray`, `TypeInfo.Len`; N a
+  constant expression, `arrayLen`/`lenValue` in check.hk, also through
+  named constants), stored in place (LLVM `[N x T]`), copy iff T is;
+  `[N]T{...}` (`ArrayLit.Fixed`/`Len`; missing elements zero), index
+  bounds-checked (constant index checked at compile time), `len` constant,
+  range like slices, ==/</map keys/clone/drop/format element by element
+  (`arrayLoop`/`arrayEnd` helpers loop, never unrolled). No []T
+  conversion yet; `is` patterns take names only (no `v is [2]int(x)`,
+  as for slices).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

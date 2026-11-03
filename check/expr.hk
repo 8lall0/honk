@@ -278,6 +278,13 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
         if k == KSlice {
             return c.ts.elem(xt)
         }
+        if k == KArray {
+            let iv, isConst = c.constValue(x.Index)
+            if isConst && (iv.Sign() < 0 || iv.Cmp(big.NewInt(c.ts.list[xt].Len)) >= 0) {
+                c.errorf(exprPos(x.Index), format("index {} out of range for {}", iv.String(), c.ts.str(xt)))
+            }
+            return c.ts.elem(xt)
+        }
         if k == KMap {
             c.errorf(x.Pos, "maps have no [] syntax: use m.get(k), m.set(k, v), m.has(k), m.del(k)")
             return TInvalid
@@ -302,6 +309,13 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
         c.info.ArrayElems.set(a.Id, et)
         for let mut i = 0; i < len(a.Elems); i = i + 1 {
             c.valueOf(p, a.Elems[i], et, "array literal")
+        }
+        if a.Fixed {
+            let n = c.arrayLen(p, a.Len, c.mod, c.file)
+            if len(a.Elems) > n {
+                c.errorf(a.Pos, format("{} elements in a [{}]{} literal", len(a.Elems), n, c.ts.str(et)))
+            }
+            return c.ts.array(n, et)
         }
         return c.ts.slice(et)
     } else if e is syntax.EIs(x) {
@@ -686,7 +700,7 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
     }
     if op == "<" || op == "<=" || op == ">" || op == ">=" {
         c.defaultOperands(e, t)
-        if c.ts.namedOf(t) >= 0 && c.ts.named[c.ts.namedOf(t)].Kind != NIface && c.ts.named[c.ts.namedOf(t)].Decl >= 0 {
+        if c.ts.isAggregate(t) {
             let bad = c.ts.unordered(t)
             if bad >= 0 {
                 c.errorf(e.Pos, format("{} is not defined on {}: it contains a {}, which has no < (only integers, runes, strings, and structs and enums of those are ordered)", op, c.ts.str(t), c.ts.str(bad)))

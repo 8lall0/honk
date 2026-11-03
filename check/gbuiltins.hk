@@ -108,6 +108,9 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         return g.format(p, call), oneT(TString)
     } else if name == "len" {
         let addr, t = g.subject(p, call.Args[0].X)
+        if g.c.ts.kind(t) == KArray {
+            return str(g.c.ts.list[t].Len), oneT(TInt)
+        }
         if g.c.ts.kind(t) == KMap {
             let m = g.newTmp()
             let n = g.newTmp()

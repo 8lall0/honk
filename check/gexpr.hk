@@ -75,6 +75,10 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         return g.structLit(p, s), t, true
     } else if e is syntax.EArrayLit(a) {
         let et, _ = g.c.info.ArrayElems.get(a.Id)
+        if a.Fixed {
+            let at, _ = g.c.info.Types.get(a.Id)
+            return g.fixedLit(p, a, at), at, true
+        }
         return g.arrayLit(p, a), g.c.ts.slice(et), true
     } else if e is syntax.EIs(x) {
         return g.isExpr(p, x), TBool, false
@@ -350,6 +354,17 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
         return a, t, true
     } else if e is syntax.EIndex(x) {
         let base, bt = g.subject(p, x.X)
+        if g.c.ts.kind(bt) == KArray {
+            let elem = g.c.ts.elem(bt)
+            let idx = g.indexInt(p, x.Index)
+            let n = str(g.c.ts.list[bt].Len)
+            let bad = g.newTmp()
+            g.emit(sp("%s = icmp uge i64 %s, %s", bad, idx, n))
+            g.boundsCheck(bad, idx, n, x.Pos)
+            let ep = g.newTmp()
+            g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, g.typeOf(elem, x.Pos), base, idx))
+            return ep, elem, true
+        }
         if g.c.ts.kind(bt) != KSlice {
             return "", 0, false
         }
@@ -563,6 +578,20 @@ func (g mut Gen) arrayLit(p load.Program, e syntax.ArrayLit) string {
     return g.sliceValue(buf, str(n), str(n))
 }
 
+// fixedLit builds [N]T{...}: the elements given, then zeros.
+func (g mut Gen) fixedLit(p load.Program, e syntax.ArrayLit, at int) string {
+    let elem = g.c.ts.elem(at)
+    let lt = g.typeOf(at, e.Pos)
+    let mut acc = "zeroinitializer"
+    for let mut i = 0; i < len(e.Elems); i = i + 1 {
+        let v, _ = g.moveTo(p, e.Elems[i], elem)
+        let r = g.newTmp()
+        g.emit(sp("%s = insertvalue %s %s, %s %s, %d", r, lt, acc, g.typeOf(elem, e.Pos), v, str(i)))
+        acc = r
+    }
+    return acc
+}
+
 func (g mut Gen) sliceValue(buf string, n string, c string) string {
     let a = g.newTmp()
     let b = g.newTmp()
@@ -610,7 +639,7 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
         return g.logical(p, e)
     }
     let lt0 = g.c.typeOf(e.L)
-    if g.c.ts.namedOf(lt0) >= 0 {
+    if g.isAggr(lt0) {
         let la, _ = g.subject(p, e.L)
         let ra, _ = g.subject(p, e.R)
         if e.Op != "==" && e.Op != "!=" {

@@ -345,7 +345,15 @@ func (g mut Gen) textFn(t int) string {
             g.text(mut h, "?")
         }
     } else if k == KSlice {
-        g.sliceText(mut h, t)
+        let s = h.t()
+        let buf = h.t()
+        let n = h.t()
+        h.line(sp("%s = load %%slice, ptr %%p", s))
+        h.line(sp("%s = extractvalue %%slice %s, 0", buf, s))
+        h.line(sp("%s = extractvalue %%slice %s, 1", n, s))
+        g.elemsText(mut h, g.c.ts.elem(t), buf, n)
+    } else if k == KArray {
+        g.elemsText(mut h, g.c.ts.elem(t), "%p", str(g.c.ts.list[t].Len))
     } else if k == KMap {
         g.mapText(mut h, t)
     } else if k == KPointer {
@@ -394,15 +402,10 @@ func appendOwned(h mut Helper, s string) {
     h.line(sp("call void @honk_str_free_val(%%str %s)", s))
 }
 
-func (g mut Gen) sliceText(h mut Helper, t int) {
-    let elemT = g.c.ts.elem(t)
+// elemsText appends [e0 e1 ...] for the n elements of type elemT at buf
+// (a slice's buffer or an array).
+func (g mut Gen) elemsText(h mut Helper, elemT int, buf string, n string) {
     let et = g.llType(elemT)
-    let s = h.t()
-    let buf = h.t()
-    let n = h.t()
-    h.line(sp("%s = load %%slice, ptr %%p", s))
-    h.line(sp("%s = extractvalue %%slice %s, 0", buf, s))
-    h.line(sp("%s = extractvalue %%slice %s, 1", n, s))
     g.text(mut h, "[")
     let pre = h.label("pre")
     let loop = h.label("loop")

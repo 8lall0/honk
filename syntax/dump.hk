@@ -201,6 +201,14 @@ func (t TypeExpr) dumpTo(o mut string) {
         append(mut o, " ")
         s.Elem.dumpTo(mut o)
         append(mut o, ")")
+    } else if t is TArray(a) {
+        append(mut o, "(fixed ")
+        pos(mut o, a.Pos)
+        append(mut o, " ")
+        a.Len.dumpTo(mut o)
+        append(mut o, " ")
+        a.Elem.dumpTo(mut o)
+        append(mut o, ")")
     } else if t is TMap(m) {
         append(mut o, "(map ")
         pos(mut o, m.Pos)
@@ -363,6 +371,10 @@ func (e Expr) dumpTo(o mut string) {
         append(mut o, "(array ")
         pos(mut o, a.Pos)
         append(mut o, " ")
+        if a.Fixed {
+            a.Len.dumpTo(mut o)
+            append(mut o, " ")
+        }
         a.Elem.dumpTo(mut o)
         for let mut i = 0; i < len(a.Elems); i = i + 1 {
             append(mut o, " ")

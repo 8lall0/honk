@@ -52,6 +52,10 @@ func rnType(t mut TypeExpr, next mut int) {
     } else if t is TSlice(x) {
         x.Id = nid(mut next)
         rnType(mut x.Elem, mut next)
+    } else if t is TArray(x) {
+        x.Id = nid(mut next)
+        rnExpr(mut x.Len, mut next)
+        rnType(mut x.Elem, mut next)
     } else if t is TMap(x) {
         x.Id = nid(mut next)
         rnType(mut x.Key, mut next)
@@ -204,6 +208,7 @@ func rnExpr(e mut Expr, next mut int) {
     } else if e is EArrayLit(x) {
         x.Id = nid(mut next)
         rnType(mut x.Elem, mut next)
+        rnExpr(mut x.Len, mut next)
         for let mut i = 0; i < len(x.Elems); i = i + 1 {
             rnExpr(mut x.Elems[i], mut next)
         }

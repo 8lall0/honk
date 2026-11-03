@@ -69,6 +69,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 | `error` | `nil` or an owned message | `nil` | move |
 | `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
 | `[]T` | owned growable array | empty | move |
+| `[N]T` | `N` values of `T` stored in place (no heap) | `N` zero values | copy if `T` is, else move |
 | `map[K]V` | owned hash map | empty | move |
 | `chan T` | handle to a channel of `T` | the zero channel: `send` and `recv` block forever, `close` panics (Go's nil channel); `make` creates a real one | copy (shared handle) |
 | `func(A) R` | a function: top-level, a method, or a closure | a function that panics | move |
@@ -124,7 +125,7 @@ A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `s
 
 **Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, and structs and enums whose fields are all comparable. Structs compare field by field; enums compare the variant, then its payload. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map or channel) has no `==`.
 
-**Ordering** (`<`, `<=`, `>`, `>=`) is defined for numbers, runes and strings, and for structs and enums made of integers, runes and strings (no floats, whose NaN has no place in an order, and no bools, which have no `<` either). Structs compare field by field in declaration order, the first difference deciding; enums compare the variant's position in the declaration, then its payload. Such types satisfy the `ordered` constraint, so `sort.Slice` sorts them.
+**Ordering** (`<`, `<=`, `>`, `>=`) is defined for numbers, runes and strings, and for structs, enums and arrays made of integers, runes and strings (no floats, whose NaN has no place in an order, and no bools, which have no `<` either). Structs compare field by field in declaration order, the first difference deciding; enums compare the variant's position in the declaration, then its payload. Such types satisfy the `ordered` constraint, so `sort.Slice` sorts them.
 
 ```
 enum Level {
@@ -314,6 +315,30 @@ interface ReadWriter {
 - **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
 - `any` is the predeclared empty interface: every value implements it.
 - Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
+
+### Fixed arrays: `[N]T`
+
+`[N]T` holds exactly `N` values of `T` in place: inside a struct, on the stack, in a slice's buffer. There is no allocation of its own, and it is a **copy type when `T` is one** (`[16]u8`, `[3]float`, `[4]Point`); otherwise it moves like a struct. `N` is an integer constant expression: a literal, a constant (`let N = 16`), or both combined with `+ - * / % << >>`.
+
+```
+let Size = 3
+struct Board {
+    cells [Size][Size]u8
+}
+
+let mut b Board                   // all zero
+b.cells[1][1] = 9
+let row = [3]int{1, 2}            // [1 2 0]: missing elements are zero
+let mut copy = row                // a copy: row is unchanged by what follows
+copy[0] = 7
+for i, x in b.cells { ... }       // range, as over a slice
+```
+
+- `a[i]` panics when `i` is out of range; a constant index out of range is a compile error. `len(a)` is the constant `N`.
+- A literal gives at most `N` elements; the rest are zero.
+- `==` compares element by element (when `T` has `==`), `<` orders them lexicographically (when `T` is ordered), and an array of key types can be a map key. `clone` clones each element; formatting prints `[1 2 0]`.
+- Elements are places like a slice's: assignable through a mutable array, borrowable, but not moved out (use `take` or `swap`). A struct containing itself through an array is infinite and rejected.
+- There is no conversion between `[N]T` and `[]T` yet.
 
 ### Maps: `map[K]V`
 
@@ -605,7 +630,7 @@ Primitives the library cannot write itself:
 | --- | --- |
 | Creation | `new(v) *T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
 | Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
-| Arrays | `len(x)`, `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
+| Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
 | Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
 | Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
@@ -1206,7 +1231,7 @@ func_decl    = "func" [ "(" param ")" ] IDENT [ tparams ] "(" [ param { "," para
              [ ret_type ] [ block ] ;                   // no body: a native function
 param      = IDENT [ "mut" | "own" ] [ "..." ] type ;   // ...T only last, not mut
 ret_type   = type | "(" type { "," type } ")" ;
-type       = [ IDENT "." ] IDENT [ targs ] | "*" type | "[" "]" type | "chan" type
+type       = [ IDENT "." ] IDENT [ targs ] | "*" type | "[" "]" type | "[" expr "]" type | "chan" type
            | "map" "[" type "]" type
            | "func" "(" [ ptype { "," ptype } ] ")" [ ret_type ] ;
 targs      = "[" type { "," type } "]" ;                // Stack[int], Pair[string, T]
@@ -1317,8 +1342,8 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 
 | Built today | Later |
 | --- | --- |
-| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
-| structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | FFI |
+| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views |
+| structs, enums and `is`, `[]T`, `[N]T`, `*T`, `map[K]V` with methods | FFI |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |

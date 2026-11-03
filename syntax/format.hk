@@ -177,6 +177,10 @@ func (f mut formatter) analyze() {
             if t == "]" && (o == i - 1 || (o > 0 && f.toks[o - 1].Kind == TokIdent && f.toks[o - 1].Text == "map")) {
                 f.typeBr[i] = true
             }
+            // [N]T: an index is never followed by a name on its line
+            if t == "]" && i + 1 < n && f.toks[i + 1].Kind == TokIdent && f.toks[i + 1].Pos.Line == f.toks[i].Pos.Line {
+                f.typeBr[i] = true
+            }
         }
     }
     for let mut i = 0; i < n; i = i + 1 {

@@ -808,6 +808,13 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
     } else if te is syntax.TSlice(st) {
         let e = c.resolveType(p, st.Elem, m, f)
         return c.ts.slice(e)
+    } else if te is syntax.TArray(at) {
+        let n = c.arrayLen(p, at.Len, m, f)
+        let e = c.resolveType(p, at.Elem, m, f)
+        if e == TInvalid {
+            return TInvalid
+        }
+        return c.ts.array(n, e)
     } else if te is syntax.TMap(mt) {
         let k = c.resolveType(p, mt.Key, m, f)
         if k != TInvalid {
@@ -998,6 +1005,9 @@ func (c Checker) directlyContains(target int, n int, seen mut map[int]bool) bool
 }
 
 func (c Checker) containsVia(target int, t int, seen mut map[int]bool) bool {
+    if c.ts.kind(t) == KArray {
+        return c.containsVia(target, c.ts.elem(t), mut seen)
+    }
     let x = c.ts.namedOf(t)
     if x < 0 {
         return false
@@ -1033,10 +1043,84 @@ func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
     if x >= 0 {
         return x == target || c.zeroCycle(target, x, mut seen)
     }
-    if c.ts.kind(t) == KPointer {
+    if c.ts.kind(t) == KPointer || c.ts.kind(t) == KArray {
         return c.zeroWalk(target, c.ts.elem(t), mut seen)
     }
     return false
+}
+
+// arrayLen evaluates the length of [N]T in module m: an integer constant
+// expression of literals and integer constants, 0 or more.
+func (c mut Checker) arrayLen(p load.Program, e syntax.Expr, m int, f int) int {
+    let v, ok = c.lenValue(p, e, m, f, 0)
+    if !ok {
+        c.errorf(exprPos(e), format("an array length must be an integer constant, not {}", exprString(e)))
+        return 0
+    }
+    if v.Sign() < 0 || v.Cmp(big.NewInt(1 << 32)) > 0 {
+        c.errorf(exprPos(e), format("array length {} out of range (0 to 2^32)", v.String()))
+        return 0
+    }
+    return v.Int64()
+}
+
+// lenValue folds an array length: literals, integer constants (also
+// mod.Name), and the integer operators.
+func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth int) (big.Int, bool) {
+    if depth > 50 {
+        return big.Int{}, false
+    }
+    let mut sym = -1
+    if e is syntax.EIdent(id) {
+        if c.fileImports[m][f].has(id.Name) {
+            return big.Int{}, false
+        }
+        sym = c.scopeSym(m, id.Name)
+    } else if e is syntax.ESelector(s) {
+        if s.X is syntax.EIdent(mi) {
+            if c.fileImports[m][f].has(mi.Name) && exported(s.Name) {
+                let imp, _ = c.fileImports[m][f].get(mi.Name)
+                sym = c.scopeSym(c.syms[imp].Import, s.Name)
+            }
+        }
+    } else if e is syntax.EUnary(u) {
+        let x, ok = c.lenValue(p, u.X, m, f, depth + 1)
+        if ok && u.Op == "-" {
+            return x.Neg(), true
+        }
+        return big.Int{}, false
+    } else if e is syntax.EBinary(b) {
+        let l, ok1 = c.lenValue(p, b.L, m, f, depth + 1)
+        let r, ok2 = c.lenValue(p, b.R, m, f, depth + 1)
+        if !ok1 || !ok2 {
+            return big.Int{}, false
+        }
+        if b.Op == "+" {
+            return l.Add(r), true
+        } else if b.Op == "-" {
+            return l.Sub(r), true
+        } else if b.Op == "*" {
+            return l.Mul(r), true
+        } else if (b.Op == "/" || b.Op == "%") && r.Sign() != 0 {
+            if b.Op == "/" {
+                return l.Quo(r), true
+            }
+            return l.Rem(r), true
+        } else if (b.Op == "<<" || b.Op == ">>") && r.Sign() >= 0 && r.Cmp(big.NewInt(64)) < 0 {
+            if b.Op == "<<" {
+                return l.Lsh(r.Int64()), true
+            }
+            return l.Rsh(r.Int64()), true
+        }
+        return big.Int{}, false
+    } else {
+        return c.constValue(e)
+    }
+    if sym < 0 || c.syms[sym].Kind != SymConst {
+        return big.Int{}, false
+    }
+    let loc, _ = c.constLoc.get(c.syms[sym].Const)
+    return c.lenValue(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, loc.Mod, loc.File, depth + 1)
 }
 
 func (c mut Checker) signatures(p load.Program, m int) {
