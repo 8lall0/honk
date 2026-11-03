@@ -415,7 +415,11 @@ root; tests became `honk run tests`. Lost with the Go tests: the -max-run
 watchdog test, the stop-drops-goroutine-values test (unordered output),
 exec argument round-tripping (needed the test binary as helper), and the
 interpreter's richer panic messages (operand values, deadlock goroutine
-list); the error cases now expect the native messages. Bootstrap (user's call, 2026-10-30): full self-hosting with a seed. The
+list); the error cases now expect the native messages. (Both are back
+natively: operand values, stack traces, and since 2026-11-03 the
+panicking goroutine's label `in goroutine 2 (worker)` and, for a
+deadlock, `goroutine N (name): blocked in recv at pos` per goroutine,
+from G fields set by `honk_park(g, op, pos)`; `honk_panic_more`.) Bootstrap (user's call, 2026-10-30): full self-hosting with a seed. The
 compiler evolves freely, built by the previous honk binary; a feature
 reaches the compiler's own sources in two steps (add it, rebuild, then use
 it). From scratch: clang compiles seed/honk-<os>.ll (the compiler as IR,

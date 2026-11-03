@@ -70,7 +70,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 | `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
 | `[]T` | owned growable array | empty | move |
 | `map[K]V` | owned hash map | empty | move |
-| `chan T` | handle to a channel of `T` | a new unbuffered channel | copy (shared handle) |
+| `chan T` | handle to a channel of `T` | the zero channel: `send` and `recv` block forever, `close` panics (Go's nil channel); `make` creates a real one | copy (shared handle) |
 | `func(A) R` | a function: top-level, a method, or a closure | a function that panics | move |
 
 ### Integers and bitwise operations
@@ -563,7 +563,7 @@ c.inc()
 fmt.Println(c.get())
 ```
 
-The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. Methods are plain functions; there is no inheritance (interfaces are satisfied implicitly, see Interfaces).
+The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. An `own` receiver consumes the value: after `c.close()`, `c` is moved. Methods are plain functions; there is no inheritance (interfaces are satisfied implicitly, see Interfaces).
 
 ### Built-in functions
 
@@ -844,7 +844,7 @@ func main() {
 - **Every argument must be a copy type or passed `own`.** A spawned goroutine outlives the call, and borrows cannot outlive a call. `go f(own buf)` hands `buf` to the goroutine; `go f(buf)` with a read-borrow parameter is a compile error.
 - `go` takes a function call: a named function, a method, or a function value (an `own` closure: `go own func() { ... }()`).
 - When `main` returns, remaining goroutines are stopped. Each stops at its next loop iteration, function call or channel wait, then unwinds: everything it owns is dropped, innermost scope first, including a value it was blocked sending. The program exits once all of them have unwound. A `drop` method that would block on a channel during this is abandoned, and a panic inside one is ignored.
-- A panic in any goroutine ends the whole program; the other goroutines are stopped the same way. The goroutine that panicked drops nothing.
+- A panic in any goroutine ends the whole program at once, as in Go: no drops run, in that goroutine or in any other.
 - A goroutine blocked inside a native call (reading stdin, say) cannot be interrupted: at the end of the program it is abandoned, as Go abandons its goroutines, and its values are not dropped.
 - Every goroutine has an id: `main` is 1, and each `go` takes the next number. Panics, deadlock reports and runtime warnings name goroutines as `goroutine 2 (worker)`.
 
@@ -1302,7 +1302,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 ## Open questions
 
 - [x] **Shadowing.** Decided: allowed in nested blocks, an error in the same block (see Bindings).
-- [ ] **`own` receivers.** A method that consumes its receiver (`func (c own Conn) close()`) hides the move at `c.close()`. Require `(own c).close()`, or allow it silently?
+- [x] **`own` receivers.** Decided: a method that consumes its receiver (`func (c own Conn) close()`) is called as `c.close()`, with no marker, like `mut` receivers; `c` is moved, and the checker rejects any use after it.
 - [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?

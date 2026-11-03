@@ -1,0 +1,17 @@
+// expect: goroutine 2 (waiter): blocked in recv at main.hk:7:20
+module main
+
+import "fmt"
+
+func waiter(in chan int, out chan int) {
+    let v, _ = recv(in)
+    send(out, v)
+}
+
+func main() {
+    let a = make(chan int)
+    let b = make(chan int)
+    go waiter(a, b)
+    let r, _ = recv(b)
+    fmt.Println(r)
+}

@@ -53,6 +53,7 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
   call void @honk_write(i32 2, ptr %pp, i64 %pn)
   call void @honk_write(i32 2, ptr @.nl, i64 1)
   call void @honk_trace()
+  call void @honk_panic_more()
   call void @exit(i32 2)
   unreachable
 }
@@ -2414,8 +2415,9 @@ func schedIR() string {
 ; a goroutine: id, name, pool id, -, woken, unwinding, condition variable
 ; (the main goroutine's), context, stack, stack size, state, preempt, its
 ; frames for stack traces, function, environment, sleep deadline, running
-; without blocking since (0: blocked), started at, warned by the watchdog
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64 }
+; without blocking since (0: blocked), started at, warned by the watchdog,
+; and where it waits (for a deadlock report): the operation, the position
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
@@ -2453,6 +2455,93 @@ func schedIR() string {
 @honk_max_run = internal global i64 0
 @.s.maxrunenv = private unnamed_addr constant [13 x i8] c"HONK_MAX_RUN\00"
 @honk_rng = internal global i64 88172645463325252
+@honk_deadlocked = internal global i64 0
+@.s.opsend = private unnamed_addr constant [5 x i8] c"send\00"
+@.s.oprecv = private unnamed_addr constant [5 x i8] c"recv\00"
+@.s.opselect = private unnamed_addr constant [7 x i8] c"select\00"
+@.s.gr1 = private unnamed_addr constant [10 x i8] c"goroutine "
+@.s.gr2 = private unnamed_addr constant [2 x i8] c" ("
+@.s.gr3 = private unnamed_addr constant [1 x i8] c")"
+@.s.gr4 = private unnamed_addr constant [13 x i8] c": blocked in "
+@.s.gr5 = private unnamed_addr constant [4 x i8] c" at "
+@.s.gr6 = private unnamed_addr constant [1 x i8] c"\0A"
+@.s.grin = private unnamed_addr constant [7 x i8] c"    in "
+
+; write_label writes "goroutine N (name)" to stderr
+define private void @honk_write_label(ptr %g) {
+  %id = load i64, ptr %g
+  %ids = call %str @honk_int_str(i64 %id, i1 false)
+  %ip = extractvalue %str %ids, 0
+  %in = extractvalue %str %ids, 1
+  %np = getelementptr %gr, ptr %g, i32 0, i32 1
+  %name = load %str, ptr %np
+  %nb = extractvalue %str %name, 0
+  %nn = extractvalue %str %name, 1
+  call void @honk_write(i32 2, ptr @.s.gr1, i64 10)
+  call void @honk_write(i32 2, ptr %ip, i64 %in)
+  call void @honk_write(i32 2, ptr @.s.gr2, i64 2)
+  call void @honk_write(i32 2, ptr %nb, i64 %nn)
+  call void @honk_write(i32 2, ptr @.s.gr3, i64 1)
+  ret void
+}
+
+; panic_more ends a panic's report: the goroutine that panicked (if not
+; main), and for a deadlock what each goroutine waits on
+define private void @honk_panic_more() {
+entry:
+  %ip = alloca i64
+  %g = load ptr, ptr @honk_cur
+  %m = load ptr, ptr @honk_main_g
+  %some = icmp ne ptr %g, null
+  %notmain = icmp ne ptr %g, %m
+  %label = and i1 %some, %notmain
+  br i1 %label, label %say, label %dl
+say:
+  call void @honk_write(i32 2, ptr @.s.grin, i64 7)
+  call void @honk_write_label(ptr %g)
+  call void @honk_write(i32 2, ptr @.s.gr6, i64 1)
+  br label %dl
+dl:
+  %d = load i64, ptr @honk_deadlocked
+  %isdl = icmp ne i64 %d, 0
+  br i1 %isdl, label %list, label %done
+list:
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %gs = load %slice, ptr @honk_gs
+  %gbuf = extractvalue %slice %gs, 0
+  %gn = extractvalue %slice %gs, 1
+  %more = icmp slt i64 %i, %gn
+  br i1 %more, label %one, label %done
+one:
+  %i1 = add i64 %i, 1
+  store i64 %i1, ptr %ip
+  %gp = getelementptr ptr, ptr %gbuf, i64 %i
+  %w = load ptr, ptr %gp
+  call void @honk_write_label(ptr %w)
+  %opp = getelementptr %gr, ptr %w, i32 0, i32 19
+  %op = load ptr, ptr %opp
+  %noop = icmp eq ptr %op, null
+  br i1 %noop, label %eol, label %where
+where:
+  %oplen = call i64 @strlen(ptr %op)
+  %atp = getelementptr %gr, ptr %w, i32 0, i32 20
+  %at = load %str, ptr %atp
+  %ab = extractvalue %str %at, 0
+  %an = extractvalue %str %at, 1
+  call void @honk_write(i32 2, ptr @.s.gr4, i64 13)
+  call void @honk_write(i32 2, ptr %op, i64 %oplen)
+  call void @honk_write(i32 2, ptr @.s.gr5, i64 4)
+  call void @honk_write(i32 2, ptr %ab, i64 %an)
+  br label %eol
+eol:
+  call void @honk_write(i32 2, ptr @.s.gr6, i64 1)
+  br label %loop
+done:
+  ret void
+}
 
 declare i64 @llvm.smin.i64(i64, i64)
 declare i64 @llvm.smax.i64(i64, i64)
@@ -2948,6 +3037,7 @@ check:
   %dl = and i1 %some, %all
   br i1 %dl, label %deadlock, label %out
 deadlock:
+  store i64 1, ptr @honk_deadlocked
   %msg = load %str, ptr @.s.deadlock
   %np = getelementptr %gr, ptr %g, i32 0, i32 1
   %name = load %str, ptr %np
@@ -2962,7 +3052,7 @@ out:
 
 ; park blocks g until a ready (the lock is held, and held again on return).
 ; It returns false if the program ended first.
-define private i1 @honk_park(ptr %g, %str %pos) {
+define private i1 @honk_park(ptr %g, ptr %op, %str %pos) {
 entry:
   %d0 = call i1 @honk_is_dead()
   br i1 %d0, label %over, label %start
@@ -2970,6 +3060,10 @@ over:
   ret i1 false
 start:
   call void @honk_busy(ptr %g, i1 false)
+  %opp = getelementptr %gr, ptr %g, i32 0, i32 19
+  store ptr %op, ptr %opp
+  %atp = getelementptr %gr, ptr %g, i32 0, i32 20
+  store %str %pos, ptr %atp
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   store i64 0, ptr %wp
   %b = load i64, ptr @honk_blocked
@@ -2979,6 +3073,7 @@ start:
   %all = icmp eq i64 %b1, %l
   br i1 %all, label %deadlock, label %sleep
 deadlock:
+  store i64 1, ptr @honk_deadlocked
   %msg = load %str, ptr @.s.deadlock
   call void @honk_panic(%str %msg, %str %pos)
   unreachable
@@ -3743,7 +3838,7 @@ entry:
   %null = icmp eq ptr %c, null
   br i1 %null, label %forever, label %open
 forever:
-  %ok0 = call i1 @honk_park(ptr %g, %str %pos)
+  %ok0 = call i1 @honk_park(ptr %g, ptr @.s.opsend, %str %pos)
   br label %stop
 open:
   %cp = getelementptr %chan, ptr %c, i32 0, i32 4
@@ -3766,7 +3861,7 @@ block:
   store ptr %st, ptr %ws
   %sq = getelementptr %chan, ptr %c, i32 0, i32 9
   call void @honk_ptrs_push(ptr %sq, ptr %w)
-  %ok = call i1 @honk_park(ptr %g, %str %pos)
+  %ok = call i1 @honk_park(ptr %g, ptr @.s.opsend, %str %pos)
   br i1 %ok, label %woke, label %abandon
 abandon:
   call void @honk_ptrs_remove(ptr %sq, ptr %w)
@@ -3801,7 +3896,7 @@ entry:
   %null = icmp eq ptr %c, null
   br i1 %null, label %forever, label %open
 forever:
-  %ok0 = call i1 @honk_park(ptr %g, %str %pos)
+  %ok0 = call i1 @honk_park(ptr %g, ptr @.s.oprecv, %str %pos)
   br label %fail
 open:
   %r = call i64 @honk_try_recv(ptr %c, ptr %out)
@@ -3822,7 +3917,7 @@ block:
   store ptr %st, ptr %ws
   %rq = getelementptr %chan, ptr %c, i32 0, i32 8
   call void @honk_ptrs_push(ptr %rq, ptr %w)
-  %ok = call i1 @honk_park(ptr %g, %str %pos)
+  %ok = call i1 @honk_park(ptr %g, ptr @.s.oprecv, %str %pos)
   br i1 %ok, label %woke, label %abandon
 abandon:
   call void @honk_ptrs_remove(ptr %rq, ptr %w)
@@ -4050,7 +4145,7 @@ enqone:
   call void @honk_ptrs_push(ptr %eq, ptr %w)
   br label %enq
 park:
-  %ok = call i1 @honk_park(ptr %g, %str %pos)
+  %ok = call i1 @honk_park(ptr %g, ptr @.s.opselect, %str %pos)
   store i64 0, ptr %ip
   br label %deq
 deq:
