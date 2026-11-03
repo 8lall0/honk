@@ -961,7 +961,26 @@ for let mut i = 0; i < len(done); i = i + 1 {
 }
 ```
 
-There is no cancellation: if `a` fails, `b` keeps running. To stop workers early, pass them a `chan bool` and have them check it in a `select`.
+Nothing stops `b` by itself when `a` fails. To stop workers early, pass them a `context.Context` and have them watch `ctx.Done()` in a `select`:
+
+```
+let ctx, cancel = context.WithCancel(context.Background())
+go worker(ctx, jobs)              // a Context is a copy type: a shared handle
+...
+cancel()                          // closes ctx.Done(); ctx.Err() is context.Canceled
+
+func worker(ctx context.Context, jobs chan Job) {
+    let done = ctx.Done()
+    for {
+        select {
+            let _, _ = recv(done) { return }
+            let j, ok = recv(jobs) { ... }
+        }
+    }
+}
+```
+
+`context.WithTimeout(parent, d)` and `WithDeadline(parent, t)` are done by themselves when the time comes (`ctx.Err()` is `context.DeadlineExceeded`), and a context is done when its parent is.
 
 ### Thread pools
 
@@ -1213,6 +1232,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (templates use `{}`; `Errorf` keeps sentinels) |
 | `bytes` | `Buffer` (`NewBuffer`, `NewBufferString`; a Reader and a Writer), `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix` |
 | `thread` | `Pool` (`NewPool`, `New`, `Default`; methods `Go`, `Size`, `Resize`) |
+| `context` | cancellation, Go's `context` without values: `Background`, `WithCancel(parent) (Context, func())`, `WithTimeout(parent, d)`, `WithDeadline(parent, t)`; methods `Done() chan bool` (closed when done), `Err()` (`nil`, `Canceled` or `DeadlineExceeded`), `Deadline() (time.Time, bool)`. A child is done with its parent; canceling it leaves the parent alone |
 | `routine` | `ID`, `Name`, `Count`, `Yield`, `NumCPU`, `SetMaxThreads`, `MaxThreads` |
 
 Where it differs from Go, the language is the reason:
@@ -1375,7 +1395,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
-| **static type checking** and **static ownership checking** | cancellation, `Rc`-style shared ownership |
+| **static type checking** and **static ownership checking**; cancellation (`context`) | `Rc`-style shared ownership |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted | |
@@ -1391,7 +1411,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
-- [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
+- [x] **Cancellation.** Decided: in the standard library, not the language: `context` (Go's, without values), on channels: a closed `Done()` channel is the signal every goroutine can wait on in a `select`.
 - [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Ordering (`<`) for structs and enums: decided, those made of integers, runes and strings, field by field (see Ordering).
 
 ### Build order (how the first compiler was built)

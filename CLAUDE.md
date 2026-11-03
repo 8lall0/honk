@@ -350,7 +350,7 @@ changed) before committing.
   functions (no methods); keyed `"<module path>.<name>"`.
 - **Standard library** (`std/`, compiled into the compiler via the generated
   embedded in the compiler; `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big sync` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big sync context` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -484,7 +484,14 @@ borrows; most others are real conflicts with `g mut` methods).
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
-  sites, shared ownership (`Rc`), cancellation.
+  sites, shared ownership (`Rc`).
+- **context** (decided 2026-11-03: cancellation is std, not language;
+  pure Honk on chans): Go's context without values. `Context` is a copy
+  handle (done chan, state in a one-slot `chan node` holding err + the
+  children's done/state chans); cancel closes done, then the children's;
+  a child canceled first removes itself from its parent. WithTimeout/
+  WithDeadline start an `expire` goroutine that sleeps in <= 50ms steps
+  (ends soon after an earlier cancel).
 - Backend gaps: none known. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is

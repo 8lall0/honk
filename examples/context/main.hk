@@ -1,0 +1,71 @@
+// Cancellation with context: workers stop when their context is done.
+module main
+
+import "context"
+import "errors"
+import "fmt"
+import "time"
+
+// worker counts until ctx is done, then reports how it ended.
+func worker(ctx context.Context, id int, out chan string) {
+    let done = ctx.Done()
+    let mut n = 0
+    for {
+        select {
+            let _, _ = recv(done) {
+                send(out, format("worker {} stopped: {}", id, str(ctx.Err())))
+                return
+            }
+            else {
+                n = n + 1
+                time.Sleep(time.Millisecond)
+            }
+        }
+    }
+}
+
+func main() {
+    let bg = context.Background()
+    fmt.Println(bg.Err() == nil)
+
+    // cancel by hand: the children stop too
+    let parent, cancel = context.WithCancel(bg)
+    let a, cancelA = context.WithCancel(parent)
+    let b, _ = context.WithCancel(parent)
+    let out = make(chan string, 4)
+    go worker(a, 1, out)
+    go worker(b, 2, out)
+    fmt.Println(parent.Err() == nil, a.Err() == nil)
+    cancel()
+    let mut got []string
+    let r1, _ = recv(out)
+    let r2, _ = recv(out)
+    append(mut got, own r1)
+    append(mut got, own r2)
+    if got[0] > got[1] {
+        swap(mut got, 0, 1)
+    }
+    fmt.Println(got)
+    fmt.Println(errors.Is(a.Err(), context.Canceled), errors.Is(b.Err(), context.Canceled))
+    cancelA() // already done: nothing more
+
+    // a child made from a done parent is done at once
+    let late, _ = context.WithCancel(parent)
+    fmt.Println(late.Err())
+
+    // a deadline
+    let t, stop = context.WithTimeout(bg, 20 * time.Millisecond)
+    let _, has = t.Deadline()
+    go worker(t, 3, out)
+    let r3, _ = recv(out)
+    fmt.Println(r3, has, errors.Is(t.Err(), context.DeadlineExceeded))
+    stop()
+
+    // canceling a child leaves its parent alone
+    let p2, cancel2 = context.WithCancel(bg)
+    let c2, cancelC2 = context.WithCancel(p2)
+    cancelC2()
+    fmt.Println(c2.Err(), p2.Err() == nil)
+    cancel2()
+    fmt.Println(p2.Err())
+}

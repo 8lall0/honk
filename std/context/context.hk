@@ -1,0 +1,199 @@
+// Package context carries cancellation across goroutines, like Go's
+// context (without values): a Context is done when its cancel function
+// is called, when its deadline passes, or when its parent is done; then
+// its Done channel is closed and Err says why. A Context is a handle:
+// copying it (or passing it to a goroutine) shares the same state.
+//
+// Each cancelable context keeps its state in a one-slot channel (taken to
+// read or change it, then put back) and the done channels of its children,
+// which it closes when it is canceled; a child canceled first removes
+// itself from its parent.
+module context
+
+import "time"
+
+// Canceled is the error of a context whose cancel function was called.
+let Canceled = error("context canceled")
+
+// DeadlineExceeded is the error of a context whose deadline passed.
+let DeadlineExceeded = error("context deadline exceeded")
+
+// kid is a child as its parent sees it.
+struct kid {
+    id   int
+    done chan bool
+    st   chan node
+}
+
+// node is the state of a cancelable context.
+struct node {
+    err    error
+    kids   []kid
+    nextId int
+}
+
+// Context is a cancelable context, or Background (never done).
+struct Context {
+    live        bool
+    done        chan bool
+    st          chan node
+    hasParent   bool // the parent is cancelable: parent is its state
+    parent      chan node
+    id          int // this context among its parent's children
+    deadline    time.Time
+    hasDeadline bool
+}
+
+// Background returns the context that is never done: the root of others.
+func Background() Context {
+    return Context{}
+}
+
+// Done returns a channel closed when ctx is done. Background's never is.
+func (ctx Context) Done() chan bool {
+    return ctx.done
+}
+
+// Err returns nil while ctx is not done, then Canceled or
+// DeadlineExceeded.
+func (ctx Context) Err() error {
+    if !ctx.live {
+        return nil
+    }
+    let s, ok = recv(ctx.st)
+    if !ok {
+        return nil
+    }
+    let err = clone(s.err)
+    send(ctx.st, own s)
+    return err
+}
+
+// Deadline returns when ctx will be done by itself, if it has a deadline.
+func (ctx Context) Deadline() (time.Time, bool) {
+    return ctx.deadline, ctx.hasDeadline
+}
+
+// WithCancel returns a child of parent and the function that cancels it
+// (and its children). Calling it more than once does nothing more.
+func WithCancel(parent Context) (Context, func()) {
+    let ctx = child(parent)
+    let c = ctx
+    return ctx, own func() {
+        cancel(c, Canceled, true)
+    }
+}
+
+// WithTimeout returns a child of parent that is done after d nanoseconds
+// (or sooner, with its parent or its cancel function).
+func WithTimeout(parent Context, d int) (Context, func()) {
+    return WithDeadline(parent, time.Now().Add(d))
+}
+
+// WithDeadline returns a child of parent that is done at t (or sooner,
+// with its parent or its cancel function).
+func WithDeadline(parent Context, t time.Time) (Context, func()) {
+    let mut ctx = child(parent)
+    if !ctx.hasDeadline || t.Before(ctx.deadline) {
+        ctx.deadline = t
+        ctx.hasDeadline = true
+    }
+    go expire(ctx, time.Until(ctx.deadline))
+    let c = ctx
+    return ctx, own func() {
+        cancel(c, Canceled, true)
+    }
+}
+
+// expire cancels ctx after d, unless it is done before: it sleeps in
+// steps of at most 50ms, so it ends soon after an earlier cancel.
+func expire(ctx Context, d int) {
+    let start = time.Now()
+    let done = ctx.done
+    for {
+        select {
+            let _, _ = recv(done) {
+                return
+            }
+            else {
+            }
+        }
+        let left = d - time.Since(start)
+        if left <= 0 {
+            break
+        }
+        if left > 50 * time.Millisecond {
+            time.Sleep(50 * time.Millisecond)
+        } else {
+            time.Sleep(left)
+        }
+    }
+    cancel(ctx, DeadlineExceeded, true)
+}
+
+// child makes a cancelable child of parent, registered with it (or done
+// at once, if the parent already is).
+func child(parent Context) Context {
+    let st = make(chan node, 1)
+    send(st, node{})
+    let mut ctx = Context{ live: true, done: make(chan bool, 0), st: st, deadline: parent.deadline, hasDeadline: parent.hasDeadline }
+    if !parent.live {
+        return ctx
+    }
+    let mut ps, ok = recv(parent.st)
+    if !ok {
+        return ctx
+    }
+    if ps.err != nil {
+        let err = clone(ps.err)
+        send(parent.st, own ps)
+        cancel(ctx, err, false)
+        return ctx
+    }
+    ctx.hasParent = true
+    ctx.parent = parent.st
+    ctx.id = ps.nextId
+    ps.nextId = ps.nextId + 1
+    append(mut ps.kids, kid{ id: ctx.id, done: ctx.done, st: ctx.st })
+    send(parent.st, own ps)
+    return ctx
+}
+
+// cancel makes ctx done with err, then its children; detach removes it
+// from its parent (not needed when the parent is canceling it).
+func cancel(ctx Context, err error, detach bool) {
+    cancelState(ctx.done, ctx.st, err)
+    if detach && ctx.hasParent {
+        let mut ps, ok = recv(ctx.parent)
+        if !ok {
+            return
+        }
+        for let mut i = 0; i < len(ps.kids); i = i + 1 {
+            if ps.kids[i].id == ctx.id {
+                swap(mut ps.kids, i, len(ps.kids) - 1)
+                truncate(mut ps.kids, len(ps.kids) - 1)
+                break
+            }
+        }
+        send(ctx.parent, own ps)
+    }
+}
+
+// cancelState closes done and cancels the children, the first time.
+func cancelState(done chan bool, st chan node, err error) {
+    let mut s, ok = recv(st)
+    if !ok {
+        return
+    }
+    if s.err != nil {
+        send(st, own s)
+        return
+    }
+    s.err = clone(err)
+    close(done)
+    let kids = take(mut s.kids)
+    send(st, own s)
+    for k in kids {
+        cancelState(k.done, k.st, err)
+    }
+}
