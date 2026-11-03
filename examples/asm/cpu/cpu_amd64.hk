@@ -1,0 +1,59 @@
+module cpu
+
+// Add is part of cpu only when the target is amd64.
+func Add(a int, b int) int {
+    let mut r int
+    asm(in a: "rdi", in b: "rsi", out r: "rax") {
+        mov rax, rdi
+        add rax, rsi
+    }
+    return r
+}
+
+// Cycles reads the time-stamp counter: rdtsc sets edx:eax.
+func Cycles() int {
+    let mut t int
+    asm(out t: "rax", clobber "rdx") {
+        rdtsc
+        shl rdx, 32
+        or rax, rdx
+    }
+    return t
+}
+
+// AddFloat adds in SSE registers.
+func AddFloat(a float, b float) float {
+    let mut r float
+    asm(in a: "xmm0", in b: "xmm1", out r: "xmm0") {
+        addsd xmm0, xmm1
+    }
+    return r
+}
+
+// Not flips a bool (a byte in a register).
+func Not(b bool) bool {
+    let mut r bool
+    asm(in b: "rdi", out r: "rax") {
+        mov eax, edi
+        xor eax, 1
+    }
+    return r
+}
+
+// DivMod gives two results: the quotient and the remainder.
+func DivMod(a int, b int) (int, int) {
+    let mut q int
+    let mut r int
+    asm(in a: "rax", in b: "rcx", out q: "rax", out r: "rdx") {
+        cqo
+        idiv rcx
+    }
+    return q, r
+}
+
+// Pause hints that this is a spin-wait loop.
+func Pause() {
+    asm() {
+        pause
+    }
+}

@@ -197,8 +197,15 @@ changed) before committing.
   temporary (`let b = pair().b`) is not dropped with it.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
-  scalar locals, `out` needs `let mut`, registers per target); the
-  backend does not compile it yet (unsupported). Trusted modules are listed in a
+  scalar locals, `out` needs `let mut`, registers per target). Compiled
+  (2026-10-31, `asmStmt` in gen.hk) to one LLVM inline-asm call: `in` =
+  `{reg}` inputs, `out` = `={reg}` outputs stored back (several: a
+  struct), `clobber` = `~{reg}`, plus `~{memory}` (and the flags on
+  x86-64); Intel syntax on x86-64 (`inteldialect`); bool travels as a
+  byte; `$` in the text is doubled. The ownership pass reads `in`
+  operands and treats `out` ones as assignments (borrows of them are
+  invalidated). The text itself is not checked: what it touches beyond
+  its declared registers is trusted. Trusted modules are listed in a
   `trusted` file at the root (root-relative paths, `.` for the root dir).
   `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
@@ -420,10 +427,6 @@ The compiler uses them (irtext.hk is raw strings; 15 clones became
 borrows; most others are real conflicts with `g mut` methods).
 ## Known gaps / next steps
 
-- Returning a string constant needs `clone` (constants are never moved),
-  though a constant string is static and its clone is free: a candidate
-  papercut to relax.
-
 - A goroutine that panics drops nothing (the program aborts). (A stopped
   goroutine now drops the owned arguments and struct-literal fields it had
   already evaluated: `pend`/`unpend` register them as flagged temporaries,
@@ -445,7 +448,7 @@ borrows; most others are real conflicts with `g mut` methods).
 - Open spec questions: `own` receivers hiding the move at call
   sites, shared ownership (`Rc`), cancellation,
   ordering (`<`) for structs/enums.
-- Backend gaps: compiling asm. (`go f()` through a
+- Backend gaps: none known. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is
   `func literal at file:line`, also its frame name in traces.)
@@ -468,11 +471,12 @@ borrows; most others are real conflicts with `g mut` methods).
   the exact result, as the interpreter did (`integer overflow: 200 + 100 =
   300 does not fit in u8`, `-(-128)`, `u8(300)`): computed in i128 on the
   panic path only (`arithPanicIf`, `@honk_panic_arith/neg/conv`). Stack
-  overflow: every function's entry compares the stack pointer with a
-  thread-local `@honk_stack_limit` (lowest usable address + 256 KB, set by
-  `@honk_stack_init` on main and goroutine threads: pthread_getattr_np /
-  pthread_get_stackaddr_np / GetCurrentThreadStackLimits; 0 = unchecked)
-  and panics `stack overflow in f`; functions carry "disable-tail-calls"
+  overflow: every function's entry compares the stack pointer with the
+  stack limit in `%fst` (lowest usable address + 256 KB: `@honk_stack_init`
+  on the main thread via pthread_getattr_np / pthread_get_stackaddr_np /
+  GetCurrentThreadStackLimits, also on a Windows goroutine's fiber; a POSIX
+  goroutine's from its mmap'd stack; 0 = unchecked) and panics `stack
+  overflow in f`; functions carry "disable-tail-calls"
   so clang keeps runaway recursion recursive. No measurable cost on the
   self-build.
 - **Own receivers** (2026-10-31): an own interface method call moves the

@@ -1,12 +1,19 @@
 // asm: allowed only in trusted modules (see the trusted file), checked
-// statically, and a panic when the interpreter reaches it.
+// statically, compiled to the target's instructions (cpu_amd64.hk or
+// cpu_arm64.hk, by -arch).
 module main
 
 import "cpu"
 import "fmt"
 
 func main() {
-    fmt.Println(cpu.Twice(21))
+    fmt.Println(cpu.Twice(21), cpu.Add(40, 2), cpu.AddFloat(1.25, 2.5))
+    fmt.Println(cpu.Not(true), cpu.Not(false))
+    let q, r = cpu.DivMod(47, 5)
+    fmt.Println(q, r)
+    let a = cpu.Cycles()
+    let b = cpu.Cycles()
+    fmt.Println(b >= a)
     cpu.Pause()
-    fmt.Println("not reached")
+    fmt.Println("done")
 }

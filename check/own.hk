@@ -193,6 +193,23 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     } else if s is syntax.SExpr(x) {
         c.oread(p, x.X, mut st)
         return st
+    } else if s is syntax.SAsm(a) {
+        // in operands are read, out operands assigned (like x = ...)
+        for let mut i = 0; i < len(a.Operands); i = i + 1 {
+            if !a.Operands[i].HasVar {
+                continue
+            }
+            let v = syntax.EIdent(clone(a.Operands[i].Var))
+            if a.Operands[i].Kind == "in" {
+                c.oread(p, v, mut st)
+            }
+        }
+        for let mut i = 0; i < len(a.Operands); i = i + 1 {
+            if a.Operands[i].HasVar && a.Operands[i].Kind == "out" {
+                c.ochange(syntax.EIdent(clone(a.Operands[i].Var)), a.Operands[i].Pos, mut st)
+            }
+        }
+        return st
     } else if s is syntax.SSelect(x) {
         let mut out = OState{}
         let mut have = false

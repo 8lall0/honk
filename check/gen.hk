@@ -596,6 +596,128 @@ func (g mut Gen) addTemp(addr string, t int) {
     append(mut g.temps, own c)
 }
 
+// ---------- asm ----------
+
+// asmStmt compiles asm(operands) { text } to LLVM inline assembly: in
+// operands are inputs in their registers ({reg}), out operands outputs
+// (={reg}) stored back into their variables, clobber ones ~{reg}; memory
+// and the flags count as clobbered too. x86-64 text is Intel syntax.
+func (g mut Gen) asmStmt(a syntax.AsmStmt) {
+    let mut outs []string // constraints
+    let mut outAddrs []string
+    let mut outTypes []string
+    let mut outBool []bool
+    let mut ins []string
+    let mut inArgs []string
+    let mut clobbers []string
+    for let mut i = 0; i < len(a.Operands); i = i + 1 {
+        let op = a.Operands[i]
+        if op.Kind == "clobber" {
+            append(mut clobbers, sp("~{%s}", op.Reg))
+            continue
+        }
+        let sym = g.c.useOf(op.Var.Id)
+        let c, _ = g.locals.get(sym)
+        let t = g.c.syms[sym].Type
+        let mut lt = g.typeOf(t, op.Pos)
+        let isBool = lt == "i1" // registers hold bytes, not bits
+        if isBool {
+            lt = "i8"
+        }
+        if op.Kind == "in" {
+            let v = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, op.Pos), c.addr))
+            let mut arg = clone(v)
+            if isBool {
+                arg = g.newTmp()
+                g.emit(sp("%s = zext i1 %s to i8", arg, v))
+            }
+            append(mut ins, sp("{%s}", op.Reg))
+            append(mut inArgs, sp("%s %s", lt, arg))
+        } else {
+            append(mut outs, sp("={%s}", op.Reg))
+            append(mut outAddrs, clone(c.addr))
+            append(mut outTypes, own lt)
+            append(mut outBool, isBool)
+        }
+    }
+    let mut cons []string
+    for let mut i = 0; i < len(outs); i = i + 1 {
+        append(mut cons, clone(outs[i]))
+    }
+    for let mut i = 0; i < len(ins); i = i + 1 {
+        append(mut cons, clone(ins[i]))
+    }
+    for let mut i = 0; i < len(clobbers); i = i + 1 {
+        append(mut cons, clone(clobbers[i]))
+    }
+    append(mut cons, "~{memory}")
+    let mut dialect = ""
+    if g.arch == "amd64" {
+        dialect = " inteldialect"
+        append(mut cons, "~{dirflag}")
+        append(mut cons, "~{fpsr}")
+        append(mut cons, "~{flags}")
+    }
+    let mut rt = "void"
+    if len(outTypes) == 1 {
+        rt = clone(outTypes[0])
+    } else if len(outTypes) > 1 {
+        rt = sp("{ %s }", strings.Join(outTypes, ", "))
+    }
+    let call = sp("call %s asm sideeffect%s \"%s\", \"%s\"(%s)", rt, dialect, asmText(a.Text), strings.Join(cons, ","),
+        strings.Join(inArgs, ", "))
+    if rt == "void" {
+        g.emit(call)
+        return
+    }
+    let r = g.newTmp()
+    g.emit(sp("%s = %s", r, call))
+    for let mut i = 0; i < len(outTypes); i = i + 1 {
+        let mut v = clone(r)
+        if len(outTypes) > 1 {
+            v = g.newTmp()
+            g.emit(sp("%s = extractvalue %s %s, %d", v, rt, r, str(i)))
+        }
+        if outBool[i] {
+            let b = g.newTmp()
+            g.emit(sp("%s = icmp ne i8 %s, 0", b, v))
+            v = b
+            g.emit(sp("store i1 %s, ptr %s", v, outAddrs[i]))
+        } else {
+            g.emit(sp("store %s %s, ptr %s", outTypes[i], v, outAddrs[i]))
+        }
+    }
+}
+
+// asmText escapes an asm block's text for an LLVM inline asm string: $ is
+// the template's operand marker, so it is doubled.
+func asmText(text string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(text); i = i + 1 {
+        let c = text[i]
+        if c == '$' {
+            append(mut out, "$$")
+        } else if c == '\n' {
+            append(mut out, "\\0A")
+        } else if c == '"' {
+            append(mut out, "\\22")
+        } else if c == '\\' {
+            append(mut out, "\\5C")
+        } else if c < 32 || c >= 127 {
+            append(mut out, sp("\\%s", hex2(int(c))))
+        } else {
+            append(mut out, substr(text, i, i + 1))
+        }
+    }
+    return out
+}
+
+func hex2(n int) string {
+    let digits = "0123456789ABCDEF"
+    return concat(substr(digits, n / 16, n / 16 + 1), substr(digits, n % 16, n % 16 + 1))
+}
+
 // ---------- statements ----------
 
 // block emits b in a new scope (or the function's scope, for its body).
@@ -664,7 +786,7 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
     } else if s is syntax.SHandler(h) {
         // emitted at each ?err that uses it
     } else if s is syntax.SAsm(a) {
-        g.errorf(a.Pos, "*main.AsmStmt")
+        g.asmStmt(a)
     } else {
     }
 }

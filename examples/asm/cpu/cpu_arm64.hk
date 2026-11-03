@@ -1,0 +1,55 @@
+module cpu
+
+// Add is part of cpu only when the target is arm64.
+func Add(a int, b int) int {
+    let mut r int
+    asm(in a: "x0", in b: "x1", out r: "x2") {
+        add x2, x0, x1
+    }
+    return r
+}
+
+// Cycles reads the virtual counter.
+func Cycles() int {
+    let mut t int
+    asm(out t: "x0") {
+        mrs x0, cntvct_el0
+    }
+    return t
+}
+
+// AddFloat adds in floating-point registers.
+func AddFloat(a float, b float) float {
+    let mut r float
+    asm(in a: "d0", in b: "d1", out r: "d0") {
+        fadd d0, d0, d1
+    }
+    return r
+}
+
+// Not flips a bool (a byte in a register).
+func Not(b bool) bool {
+    let mut r bool
+    asm(in b: "w0", out r: "w1") {
+        eor w1, w0, #1
+    }
+    return r
+}
+
+// DivMod gives two results: the quotient and the remainder.
+func DivMod(a int, b int) (int, int) {
+    let mut q int
+    let mut r int
+    asm(in a: "x0", in b: "x1", out q: "x2", out r: "x3") {
+        sdiv x2, x0, x1
+        msub x3, x2, x1, x0
+    }
+    return q, r
+}
+
+// Pause hints that this is a spin-wait loop.
+func Pause() {
+    asm() {
+        yield
+    }
+}
