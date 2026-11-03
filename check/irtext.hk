@@ -31,6 +31,9 @@ declare i64 @llvm.umin.i64(i64, i64)
 @.view2 = private unnamed_addr constant [1 x i8] c":"
 @.view3 = private unnamed_addr constant [14 x i8] c"] with length "
 @.view4 = private unnamed_addr constant [49 x i8] c"string view does not fall on character boundaries"
+@.rc1 = private unnamed_addr constant [40 x i8] c"use of a zero rc (make one with rc(v))\00\00"
+@.rc2 = private unnamed_addr constant [55 x i8] c"rc value is being updated, so it cannot be borrowed now"
+@.rc3 = private unnamed_addr constant [56 x i8] c"rc value is borrowed, so it cannot be updated or set now"
 @.badrune = private unnamed_addr constant [30 x i8] c"rune: not a valid code point: "
 
 !0 = !{!"branch_weights", i32 1, i32 1000000}
@@ -283,6 +286,93 @@ check:
   ret i1 %cont
 no:
   ret i1 false
+}
+
+; rc T: a ptr to { i64 refs, i64 state, T }; state 0 free, n > 0 read
+; by n, -1 updated. Conflicting borrows panic (they never wait).
+define private void @honk_rc_retain(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %done, label %inc
+inc:
+  %o = atomicrmw add ptr %p, i64 1 monotonic
+  br label %done
+done:
+  ret void
+}
+
+; honk_rc_release drops a handle: true if it was the last one.
+define private i1 @honk_rc_release(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %no, label %dec
+dec:
+  %o = atomicrmw sub ptr %p, i64 1 acq_rel
+  %last = icmp eq i64 %o, 1
+  ret i1 %last
+no:
+  ret i1 false
+}
+
+define private void @honk_rc_live(ptr %p, %str %pos) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %zero, label %ok
+zero:
+  %m = call %str @honk_static(ptr @.rc1, i64 38)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+ok:
+  ret void
+}
+
+define private void @honk_rc_read(ptr %p, %str %pos) {
+entry:
+  call void @honk_rc_live(ptr %p, %str %pos)
+  %st = getelementptr i64, ptr %p, i64 1
+  br label %loop
+loop:
+  %cur = load atomic i64, ptr %st acquire, align 8
+  %w = icmp slt i64 %cur, 0
+  br i1 %w, label %busy, label %try
+try:
+  %n = add i64 %cur, 1
+  %r = cmpxchg ptr %st, i64 %cur, i64 %n acq_rel acquire
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %done, label %loop
+busy:
+  %m = call %str @honk_static(ptr @.rc2, i64 55)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+done:
+  ret void
+}
+
+define private void @honk_rc_unread(ptr %p) {
+  %st = getelementptr i64, ptr %p, i64 1
+  %o = atomicrmw sub ptr %st, i64 1 release
+  ret void
+}
+
+define private void @honk_rc_write(ptr %p, %str %pos) {
+entry:
+  call void @honk_rc_live(ptr %p, %str %pos)
+  %st = getelementptr i64, ptr %p, i64 1
+  %r = cmpxchg ptr %st, i64 0, i64 -1 acq_rel acquire
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %done, label %busy
+busy:
+  %m = call %str @honk_static(ptr @.rc3, i64 56)
+  call void @honk_panic(%str %m, %str %pos)
+  unreachable
+done:
+  ret void
+}
+
+define private void @honk_rc_unwrite(ptr %p) {
+  %st = getelementptr i64, ptr %p, i64 1
+  store atomic i64 0, ptr %st release, align 8
+  ret void
 }
 
 ; honk_view_check panics unless 0 <= i <= j <= n (a view x[i:j]).

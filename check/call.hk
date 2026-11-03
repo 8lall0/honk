@@ -184,7 +184,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
     let mut ci = ci0
     let mut params []PType
     let mut first = 0
-    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface {
+    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         first = 1
     }
     for let mut i = first; i < len(c.ts.list[sig].Params); i = i + 1 {
@@ -356,6 +356,9 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         return TInvalid
     }
     let base = c.ts.derefAll(xt)
+    if c.ts.kind(base) == KRc {
+        return c.rcMethod(p, call, f, base)
+    }
     if c.ts.kind(base) == KMap {
         return c.mapMethod(p, call, f, base)
     }
@@ -454,6 +457,47 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     let recv = ps[0]
     let sig = c.ts.function(own ps, own rs, false)
     let mut ci = newCallInfo(CallMapMethod)
+    ci.Name = clone(f.Name)
+    ci.HasRecv = true
+    ci.Recv = recv
+    return c.callSig(p, call, sig, own ci, c.selString(f))
+}
+
+// rcMethod checks a method of an rc T: read(f func(T)), update(f
+// func(mut T)) lend the value; get() T clones it; set(own v) replaces it;
+// count() int is the number of handles.
+func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, rt int) int {
+    let elem = c.ts.elem(rt)
+    let mut ps []PType
+    let mut rs []int
+    append(mut ps, PType{ Mode: syntax.ModeRead, T: rt })
+    if f.Name == "read" || f.Name == "update" {
+        let mut fp []PType
+        let mut mode = syntax.ModeRead
+        if f.Name == "update" {
+            mode = syntax.ModeMut
+        }
+        append(mut fp, PType{ Mode: mode, T: elem })
+        let none []int
+        append(mut ps, PType{ Mode: syntax.ModeRead, T: c.ts.function(own fp, own none, false) })
+    } else if f.Name == "get" {
+        let r = c.clonable(elem)
+        if r != "" {
+            c.errorf(f.Pos, format("r.get returns a clone of the value, but {}; use r.read", r))
+        }
+        append(mut rs, elem)
+    } else if f.Name == "set" {
+        append(mut ps, PType{ Mode: syntax.ModeOwn, T: elem })
+    } else if f.Name == "count" {
+        append(mut rs, TInt)
+    } else {
+        c.errorf(f.Pos, format("rc has no method {} (read, update, get, set, count)", f.Name))
+        c.argsOnly(p, call)
+        return TInvalid
+    }
+    let recv = ps[0]
+    let sig = c.ts.function(own ps, own rs, false)
+    let mut ci = newCallInfo(CallRcMethod)
     ci.Name = clone(f.Name)
     ci.HasRecv = true
     ci.Recv = recv

@@ -6,7 +6,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", "new", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
+    let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
@@ -102,6 +102,14 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             }
             let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
             return done(mut ci, mut c.ts, one(c.ts.pointer(t)))
+        }
+    } else if name == "rc" {
+        if c.arity(p, name, call, 1, 1) {
+            if c.ts.kind(c.want) == KRc {
+                c.hint = c.ts.elem(c.want)
+            }
+            let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
+            return done(mut ci, mut c.ts, one(c.ts.rcOf(t)))
         }
     } else if name == "make" {
         if len(call.Args) == 0 {

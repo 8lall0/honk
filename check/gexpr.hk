@@ -757,6 +757,12 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
         g.emit(sp("%s = icmp %s ptr %s, null", v, eqPred(e.Op), ptr))
         return v, TBool
     }
+    if g.c.ts.kind(t) == KRc {
+        // the same shared value
+        let v = g.newTmp()
+        g.emit(sp("%s = icmp %s ptr %s, %s", v, eqPred(e.Op), l, r))
+        return v, TBool
+    }
     if g.c.ts.kind(t) == KFunc {
         // the same code and the same environment
         let lc = g.newTmp()
@@ -1202,6 +1208,8 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         return g.builtin(p, call, ci)
     } else if k == CallMapMethod {
         return g.mapMethod(p, call, ci)
+    } else if k == CallRcMethod {
+        return g.rcMethod(p, call, ci)
     } else if k == CallIface {
         let v, types = g.ifaceCall(p, call, ci)
         g.stopCheck()
@@ -1540,6 +1548,82 @@ func (g mut Gen) mapValueOrEnd(out string, end string, hit string, found string,
 }
 
 // mapMethod compiles m.has, get, set, del and keys.
+// rcMethod compiles r.read(f), r.update(f), r.get(), r.set(v), r.count().
+func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    let pos = call.Pos
+    let mut rt = 0
+    let mut q = ""
+    if call.Fun is syntax.ESelector(sel) {
+        let a, t = g.subject(p, sel.X)
+        rt = t
+        q = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", q, a))
+    }
+    let elem = g.c.ts.elem(rt)
+    let et = g.typeOf(elem, pos)
+    let at = g.strConst(g.c.posText(pos))
+    let name = ci.Name
+    let mut rs []int
+    if name == "count" {
+        g.emit(sp("call void @honk_rc_live(ptr %s, %%str %s)", q, at))
+        let n = g.newTmp()
+        g.emit(sp("%s = load atomic i64, ptr %s monotonic, align 8", n, q))
+        append(mut rs, TInt)
+        return n, rs
+    }
+    if name == "read" || name == "update" || name == "get" {
+        if name == "update" {
+            g.emit(sp("call void @honk_rc_write(ptr %s, %%str %s)", q, at))
+        } else {
+            g.emit(sp("call void @honk_rc_read(ptr %s, %%str %s)", q, at))
+        }
+        let vp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", vp, g.rcBlock(rt), q))
+        let mut v = ""
+        if name == "get" {
+            v = g.newTmp()
+            if g.plainCopy(elem) {
+                g.emit(sp("%s = load %s, ptr %s", v, et, vp))
+            } else {
+                g.emit(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), vp))
+            }
+            append(mut rs, elem)
+        } else {
+            let fv = g.value(p, call.Args[0].X)
+            let code = g.newTmp()
+            let env = g.newTmp()
+            g.emit(sp("%s = extractvalue %%fn %s, 0", code, fv))
+            g.emit(sp("%s = extractvalue %%fn %s, 1", env, fv))
+            let mut arg = concat("ptr ", vp)
+            if name == "read" && !g.byPtr(elem) {
+                let x = g.newTmp()
+                g.emit(sp("%s = load %s, ptr %s", x, et, vp))
+                arg = sp("%s %s", et, x)
+            }
+            g.markCall(pos)
+            g.emit(sp("call void %s(ptr %s, %s)", code, env, arg))
+        }
+        if name == "update" {
+            g.emit(sp("call void @honk_rc_unwrite(ptr %s)", q))
+        } else {
+            g.emit(sp("call void @honk_rc_unread(ptr %s)", q))
+        }
+        if name == "get" {
+            return v, rs
+        }
+        return "", rs
+    }
+    // set: replace the value (dropping the old one) while no one borrows it
+    let nv, _ = g.moveTo(p, call.Args[0].X, elem)
+    g.emit(sp("call void @honk_rc_write(ptr %s, %%str %s)", q, at))
+    let vp = g.newTmp()
+    g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", vp, g.rcBlock(rt), q))
+    g.emitDrop(vp, elem)
+    g.emit(sp("store %s %s, ptr %s", et, nv, vp))
+    g.emit(sp("call void @honk_rc_unwrite(ptr %s)", q))
+    return "", rs
+}
+
 func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let pos = call.Pos
     let mut addr = ""

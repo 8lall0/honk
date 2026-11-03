@@ -484,7 +484,16 @@ borrows; most others are real conflicts with `g mut` methods).
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
-  sites, shared ownership (`Rc`).
+  sites, weak rc handles.
+- **rc T** (decided 2026-11-03, built-in, `KRc`, parser: `rc` followed
+  by a type; `TRc`): a copy handle (like chan): ptr to `{ i64 refs, i64
+  state, T }` (`rcBlock`), copy = `@honk_rc_retain` (atomic), drop =
+  release, the last drops T and frees. `rc(own v)` built-in; methods
+  (`rcMethod`, CallRcMethod): read(f func(T)), update(f func(mut T)),
+  get() T (clone), set(own v), count(). State: 0 free, n readers, -1
+  updating; a conflicting access panics (`@honk_rc_read/write`, never
+  waits; sync.Mutex waits). == is identity; zero rc = null, methods
+  panic. Cycles leak (no weak handles yet).
 - **context** (decided 2026-11-03: cancellation is std, not language;
   pure Honk on chans): Go's context without values. `Context` is a copy
   handle (done chan, state in a one-slot `chan node` holding err + the

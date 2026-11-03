@@ -209,6 +209,17 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, g.sizeOf(lt)))
         g.emit(sp("store %s %s, ptr %s", lt, v, nb))
         return nb, oneT(g.c.ts.pointer(t))
+    } else if name == "rc" {
+        let v, t = g.move(p, call.Args[0].X)
+        let rt = g.c.ts.rcOf(t)
+        let bt = g.rcBlock(rt)
+        let nb = g.newTmp()
+        g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, g.sizeOf(bt)))
+        g.emit(sp("store i64 1, ptr %s", nb))
+        let vp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", vp, bt, nb))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(t, pos), v, vp))
+        return nb, oneT(rt)
     } else if name == "make" {
         let mut tt = TInvalid
         if call.Args[0].X is syntax.ETypeArg(ta) {

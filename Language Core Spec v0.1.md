@@ -71,6 +71,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 | `[]T` | owned growable array | empty | move |
 | `[N]T` | `N` values of `T` stored in place (no heap) | `N` zero values | copy if `T` is, else move |
 | `map[K]V` | owned hash map | empty | move |
+| `rc T` | shared handle to a counted `T` | holds nothing: using it panics; `rc(v)` makes one | copy (shared handle) |
 | `chan T` | handle to a channel of `T` | the zero channel: `send` and `recv` block forever, `close` panics (Go's nil channel); `make` creates a real one | copy (shared handle) |
 | `func(A) R` | a function: top-level, a method, or a closure | a function that panics | move |
 
@@ -357,6 +358,38 @@ let mine = clone(xs[1:3])      // a []int of its own
 - Like any borrow, it is invalidated when its base changes (`append(mut xs, ...)`, assigning `xs`, ...), and using it afterwards is an error.
 - Missing bounds are `0` and `len(x)`. It panics unless `0 <= lo <= hi <= len(x)` (`slice bounds out of range [1:3] with length 2`); a string view must also cut between characters. Constant bounds are checked at compile time where they can be.
 - **Mutable views**: `f(mut xs[2:5])` passes a view to a `mut []T` parameter **that never grows or replaces its slice**: it may change elements (`xs[i] = v`, `for x in mut xs`, `swap`), not `append`, `truncate`, `take` or assign the whole slice, nor pass it on as `mut` to a function that does (or to a function value or interface method, which the compiler cannot see). The compiler works this out over every function, so `sort.Slice(mut xs[2:5])` and `f.Read(mut buf[n:])` work, and a function that may grow its argument is an error at the call with a view. Views of strings stay read only, and two views of one slice cannot be passed `mut` to the same call. (`substr` still makes an owned copy of part of a string.)
+
+### Shared values: `rc T`
+
+`rc T` shares one `T` between owners. `rc(own v)` moves `v` into a counted block; **copying an `rc` makes another handle to the same value** (the count goes up, like a `chan` handle), and the last handle to go drops the value. Handles can be stored in fields, slices and maps, and sent to goroutines (the count is atomic).
+
+```
+struct Node {
+    name string
+    kids []rc Node                 // children shared between parents
+}
+
+let leaf = rc(Node{name: "leaf"})
+let a = rc(Node{name: "a", kids: []rc Node{leaf}})
+let b = rc(Node{name: "b", kids: []rc Node{leaf}})   // leaf.count() == 3
+
+leaf.update(func(n mut Node) { n.name = "shared" })  // a and b see it
+leaf.read(func(n Node) { fmt.Println(n.name) })
+let copy = leaf.get()             // a clone of the Node
+```
+
+| Method | Meaning |
+| --- | --- |
+| `r.read(f func(T))` | lends the value to `f` to read |
+| `r.update(f func(mut T))` | lends the value to `f` to change |
+| `r.get() T` | a clone of the value (`T` clonable) |
+| `r.set(own v)` | replaces the value (the old one is dropped) |
+| `r.count() int` | the number of handles |
+
+- The value is reached only through these lends, which the closure cannot keep (it borrows). A **conflicting access panics** instead of waiting: `update` or `set` while the value is lent, or `read`/`get` while it is being updated (in the same goroutine, such as `r.update` calling `r.get`, or in another). Several `read`s at once are fine. To wait for a turn instead, use `sync.Mutex`.
+- `==` on `rc` handles is identity: the same shared value. Formatting prints `rc(...)`.
+- The zero `rc T` holds nothing; calling a method on it panics.
+- A cycle of handles (a node holding an `rc` to itself, directly or not) is never dropped: it leaks, which is safe but wasteful. There are no weak handles yet; break cycles by hand, or use indices.
 
 ### Maps: `map[K]V`
 
@@ -646,7 +679,7 @@ Primitives the library cannot write itself:
 
 | Group | Built-ins |
 | --- | --- |
-| Creation | `new(v) *T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
+| Creation | `new(v) *T`, `rc(v) rc T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
 | Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
 | Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
 | Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
@@ -1395,7 +1428,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
-| **static type checking** and **static ownership checking**; cancellation (`context`) | `Rc`-style shared ownership |
+| **static type checking** and **static ownership checking**; cancellation (`context`); shared ownership (`rc T`) | weak `rc` handles |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted | |
@@ -1410,7 +1443,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **`own` receivers.** Decided: a method that consumes its receiver (`func (c own Conn) close()`) is called as `c.close()`, with no marker, like `mut` receivers; `c` is moved, and the checker rejects any use after it.
 - [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
-- [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
+- [x] **Shared ownership.** Decided: a built-in `rc T`, a counted handle like `chan T`, whose value is lent by `read`/`update` and guarded at run time (a conflicting access panics). Cycles leak; weak handles are still open.
 - [x] **Cancellation.** Decided: in the standard library, not the language: `context` (Go's, without values), on channels: a closed `Done()` channel is the signal every goroutine can wait on in a `select`.
 - [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Ordering (`<`) for structs and enums: decided, those made of integers, runes and strings, field by field (see Ordering).
 

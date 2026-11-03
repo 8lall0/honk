@@ -1,0 +1,60 @@
+// rc T: shared ownership. Copies are handles to one value, counted; the
+// last one drops it. The value is lent with read and update.
+module main
+
+import "fmt"
+
+struct Account {
+    owner   string
+    balance int
+}
+
+// a graph whose nodes share their children
+struct Node {
+    name string
+    kids []rc Node
+}
+
+func deposit(a rc Account, n int) {
+    a.update(func(acc mut Account) {
+        acc.balance = acc.balance + n
+    })
+}
+
+func total(n rc Node) int {
+    let mut sum = 1
+    n.read(func(node Node) {
+        for k in node.kids {
+            sum = sum + total(k)
+        }
+    })
+    return sum
+}
+
+func main() {
+    let a = rc(Account{ owner: "ada", balance: 10 })
+    let b = a // the same account
+    deposit(b, 5)
+    fmt.Println(a, a.count(), a == b)
+    let snapshot = a.get()
+    deposit(a, 1)
+    fmt.Println(snapshot.balance, a.get().balance)
+    a.set(Account{ owner: "grace", balance: 0 })
+    fmt.Println(b)
+
+    let leaf = rc(Node{ name: "leaf" })
+    let left = rc(Node{ name: "left", kids: []rc Node{leaf} })
+    let right = rc(Node{ name: "right", kids: []rc Node{leaf} })
+    let root = rc(Node{ name: "root", kids: []rc Node{left, right} })
+    fmt.Println(total(root), leaf.count())
+    leaf.update(func(n mut Node) {
+        n.name = "shared leaf"
+    })
+    left.read(func(n Node) {
+        n.kids[0].read(func(k Node) {
+            fmt.Println(k.name)
+        })
+    })
+    let none rc int
+    fmt.Println(none, none == none)
+}
