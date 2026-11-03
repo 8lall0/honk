@@ -8,7 +8,7 @@ Honk is a small, C-like, Turing-complete language with Rust-level memory safety 
 
 - **Few keywords.** 19 in total. If a feature can be a library function, it is not syntax.
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
-- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside channel handles (see Channels).
+- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except inside shared handles: channels (and the `sync` types built on them) and function values that own captures (see Channels and Closures).
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
 - **Little syntactic sugar.** No ternary, no operator overloading, no `match`, no exceptions.
 
@@ -71,7 +71,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `map[K]V`, `chan T` a
 | `[]T` | owned growable array | empty | move |
 | `map[K]V` | owned hash map | empty | move |
 | `chan T` | handle to a channel of `T` | a new unbuffered channel | copy (shared handle) |
-| `func(A) R` | pointer to a top-level function | a function that panics | copy |
+| `func(A) R` | a function: top-level, a method, or a closure | a function that panics | copy |
 
 ### Integers and bitwise operations
 
@@ -149,7 +149,7 @@ fmt.Println(msg)
 }
 ```
 
-- `format` is the one variadic built-in; Honk itself has no varargs. The template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments and that each argument is formattable.
+- `format`'s template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments and that each argument is formattable.
 - `fmt` functions take values of any type (`...any`), so they are checked at run time: a type with a `String() string` method prints through it, and maps, slices and the rest print in a readable form. `str` and `format` keep the compile-time check above. An `error` prints its message (a `nil` error prints `<nil>`).
 
 ### Structs
@@ -562,7 +562,7 @@ c.inc()
 fmt.Println(c.get())
 ```
 
-The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. Methods are plain functions; there are no interfaces or inheritance.
+The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. Methods are plain functions; there is no inheritance (interfaces are satisfied implicitly, see Interfaces).
 
 ### Built-in functions
 
@@ -905,7 +905,7 @@ let serial = thread.New()              // one thread: its goroutines take turns
 - Plain `go f()` runs on the **default pool**, with one thread per CPU; `routine.SetMaxThreads(n)` (or `thread.Default().Resize(n)`) changes it. `p.Resize(n)` resizes any pool.
 - A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
 - The `routine` module reports on goroutines: `routine.ID()` (main is 1), `Name()`, `Count()`, `Yield()`.
-- Both runners enforce the limit on how many goroutines run at once. A compiled program multiplexes goroutines on each pool's worker threads (as many as the pool's size): each goroutine is a coroutine with its own stack, preempted at loop iterations and calls when it has run for 10 ms.
+- A pool never runs more of its goroutines at once than its size. A compiled program multiplexes goroutines on each pool's worker threads (as many as the pool's size): each goroutine is a coroutine with its own stack, preempted at loop iterations and calls when it has run for 10 ms.
 
 ### Channels: `chan T`
 
@@ -918,8 +918,8 @@ let serial = thread.New()              // one thread: its goroutines take turns
 | `len(ch)` | values currently buffered |
 
 - Sending on a closed channel and closing twice both **panic**.
-- `chan T` is the one shared handle in the language: copying it copies the handle, not the channel. The runtime frees the channel when the last handle drops, and drops the values still buffered in it. This is safe because every channel operation is synchronized, and the values inside still have single owners.
-- **The one hidden cost:** a channel handle is reference-counted, so copying it (or a struct that holds one) increments an atomic counter, and dropping it decrements one. Everything else in Honk that looks like a copy is a plain memory copy.
+- `chan T` is a shared handle: copying it copies the handle, not the channel. The runtime frees the channel when the last handle drops, and drops the values still buffered in it. This is safe because every channel operation is synchronized, and the values inside still have single owners.
+- **The hidden cost:** a channel handle is reference-counted, so copying it (or a struct that holds one, such as a `sync.Mutex`) increments an atomic counter, and dropping it decrements one. The other counted copy is a function value that owns captures (an `own` closure). Everything else in Honk that looks like a copy is a plain memory copy.
 - Any type can be sent, including `*T`, `[]T` and other channels.
 
 ### Waiting on several channels: `select`
@@ -946,8 +946,7 @@ In a `send` arm, the value is moved only if that arm runs; otherwise the sender 
 
 ### What is not included
 
-- **No mutexes, atomics or shared memory** in v0.1: share memory by communicating. A trusted module could build atomics with `asm` later.
-- **No `sync.WaitGroup`:** an error-returning goroutine already hands back its own done channel; for others, pass one in.
+- **No shared memory and no atomics:** share memory by communicating. The `sync` module (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) is written in Honk on channels: a `Mutex` keeps its value in a one-slot channel and lends it to one function at a time, so the value still has a single owner. A trusted module could build atomics with `asm`.
 - **Deadlock:** if every goroutine is blocked, the runtime panics with `all goroutines are asleep - deadlock!`, as Go does, and lists each goroutine with the channel operation and position it is blocked at.
 
 ### Runtime notes
@@ -1078,7 +1077,8 @@ func Add(a int, b int) int {
 
 - Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
 - Memory safety holds for all code **outside** `asm` blocks. Searching for `asm` gives the complete list of code to audit by hand.
-- The compiler does not compile `asm` yet: `honk build` reports it as unsupported.
+- `honk build` compiles the block in place: `in` operands are loaded into their registers, the text runs, `out` registers are stored into their variables. The compiler assumes the block also touches memory and the flags, and nothing else besides its `out` and `clobber` registers.
+- To the ownership checker, an `out` operand is an assignment: a borrow of that variable (a closure that captures it) is invalid afterwards, as after `x = ...`.
 
 ### Trusted modules
 
@@ -1163,16 +1163,20 @@ iface_item = [ "mut" | "own" ] IDENT "(" [ param { "," param } ] ")" [ ret_type 
            | [ IDENT "." ] IDENT ;                      // an embedded interface
 const_decl = "let" IDENT [ type ] "=" expr ;   // constant expression only
 
-struct_decl = "struct" IDENT "{" { IDENT type [ "," ] NL } "}" ;   // the comma is optional
-enum_decl   = "enum" IDENT "{" { IDENT [ "(" type { "," type } ")" ] [ "," ] NL } "}" ;
+tparams    = "[" tgroup { "," tgroup } "]" ;           // [T any], [K, V comparable]
+tgroup     = IDENT { "," IDENT } type ;                 // names share the next constraint
+struct_decl = "struct" IDENT [ tparams ] "{" { IDENT type [ "," ] NL } "}" ;   // the comma is optional
+enum_decl   = "enum" IDENT [ tparams ] "{" variant { ( "," | NL ) variant } [ "," ] "}" ;
+variant     = IDENT [ "(" type { "," type } ")" ] ;
 
-func_decl    = "func" [ "(" param ")" ] IDENT "(" [ param { "," param } ] ")"
-             [ ret_type ] block ;
+func_decl    = "func" [ "(" param ")" ] IDENT [ tparams ] "(" [ param { "," param } ] ")"
+             [ ret_type ] [ block ] ;                   // no body: a native function
 param      = IDENT [ "mut" | "own" ] [ "..." ] type ;   // ...T only last, not mut
 ret_type   = type | "(" type { "," type } ")" ;
-type       = [ IDENT "." ] IDENT | "*" type | "[" "]" type | "chan" type
+type       = [ IDENT "." ] IDENT [ targs ] | "*" type | "[" "]" type | "chan" type
            | "map" "[" type "]" type
            | "func" "(" [ ptype { "," ptype } ] ")" [ ret_type ] ;
+targs      = "[" type { "," type } "]" ;                // Stack[int], Pair[string, T]
 ptype      = [ "mut" | "own" ] [ "..." ] type ;
 
 block      = "{" { stmt NL } "}" ;
@@ -1201,22 +1205,24 @@ cmp        = sum [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) sum ]
 sum        = term { ( "+" | "-" | "|" | "^" ) term } ;
 term       = unary { ( "*" | "/" | "%" | "<<" | ">>" | "&" ) unary } ;
 unary      = [ "!" | "-" | "^" ] postfix ;
-postfix    = primary { "." IDENT | "[" expr "]" | "(" [ args ] ")" } ;
+postfix    = primary { "." IDENT | "[" expr "]" | targs | "(" [ args ] ")" } ;   // targs: f[int], None[float]
 args       = arg { "," arg } ;
 arg        = [ "mut" | "own" ] expr [ "..." ] | type ;   // xs... spreads; a type arg only for make
-primary    = INT | FLOAT | RUNE | STRING | "true" | "false" | "nil"
-           | IDENT [ "{" { IDENT ":" expr "," } "}" ]
+primary    = INT | FLOAT | RUNE | STRING | RAW_STRING | "true" | "false" | "nil"
+           | IDENT
+           | [ IDENT "." ] IDENT [ targs ] "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"   // struct literal
            | "[" "]" type "{" [ expr { "," expr } ] "}"
+           | [ "own" ] "func" "(" [ param { "," param } ] ")" [ ret_type ] block   // a function literal
            | "go" postfix                      // chan error, for error-returning calls
            | "(" expr ")" ;
-pattern    = IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ] ;
+pattern    = [ IDENT "." ] IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ] ;
 ```
 
-One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. Like Go, forbid struct literals directly in `if`, `for` and `select` arm headers unless parenthesized: `if p == (Point{ x: 1 }) {`. The compiler recognizes the mistake (`T{ name: ...` or `T{} {`) and asks for the parentheses.
+One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. Like Go, forbid struct literals directly in `if`, `for` and `select` arm headers unless parenthesized: `if p == (Point{ x: 1 }) {`. The compiler recognizes the mistake (`T{ name: ...` or `T{} {`) and asks for the parentheses. A second one: `x[a]` is an index, unless `x` names a generic function, struct or variant, or the brackets hold a type (`f[[]int]`) or several (`Pair[K, V]`): then they are type arguments.
 
 ## Example program
 
-An arithmetic evaluator that exercises every feature: a recursive enum, heap pointers, methods, `is` chains, `?err` propagation, arrays and all loop shapes. It prints `15`, then fails with `error: division by zero` and exit status 1.
+An arithmetic evaluator that exercises the core: a recursive enum, heap pointers, methods, `is` chains, `?err` propagation, arrays and loops. It prints `15`, then fails with `error: division by zero` and exit status 1.
 
 ```
 module main
@@ -1278,7 +1284,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | Built today | Later |
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting and equality for floats, structs and enums | slices and views, fixed-size arrays `[N]T` |
-| structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | running `asm` (needs the backend), FFI |
+| structs, enums and `is`, `[]T`, `*T`, `map[K]V` with methods | FFI |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
@@ -1288,7 +1294,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted | |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; M:N scheduler with preemption, goroutine ids, deadlock detection | |
-| `asm` parsing and checking, trusted modules | compiling `asm` |
+| `asm`: checked operands, trusted modules, compiled to inline assembly | |
 
 **Done when** the example program above runs, and the checker rejects each of these: a use after move, two `mut` borrows of one value in a call, a missing return, and a non-exhaustive `is` chain.
 
@@ -1300,9 +1306,9 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [ ] **Shared ownership.** Generics alone can't express a library `Rc`: the language has no way to share one owned value. Add a built-in `rc T`, or rely on indices into arrays?
 - [ ] **Cancellation.** Stopping sibling goroutines when one fails needs a hand-passed `chan bool` today. Add a built-in cancel mechanism (like Go's `context`), or keep it manual?
-- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Still open: `parse_float` as a built-in, and ordering (`<`) for structs and enums.
+- [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Still open: ordering (`<`) for structs and enums.
 
-### Suggested build order
+### Build order (how the first compiler was built)
 
 1. Lexer and recursive-descent parser for the grammar above.
 2. Tree-walking interpreter, no checks: get the example program running.
