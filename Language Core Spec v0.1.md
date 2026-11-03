@@ -119,21 +119,23 @@ Strings are built and compared through built-ins. There is no `+` on strings, si
 | `index(s, sub) int` | byte offset of the first match, or `-1` |
 | `bytes(s) []byte` | a copy of the bytes |
 | `string(bs) (string, error)` | from `[]byte`; error if not valid UTF-8 |
-| `string(r) string` | a one-character string from a rune |
+
+A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
 
 **Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, and structs and enums whose fields are all comparable. Structs compare field by field; enums compare the variant, then its payload. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map or channel) has no `==`. Ordering (`<` and the rest) stays limited to numbers, runes and strings.
 
 ### Formatting and output
 
-Formatting covers **integers, floats, strings, runes, bools, and structs and enums made of those**. Formatting a map, `[]T`, `*T`, channel or function value, or a struct or enum that contains one, is a compile error that names the offending field type.
+**Every value formats, and the same way everywhere**: `str(x)`, `format("{}", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
 
 - **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
 - **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
-- Inside a struct or enum, strings and runes are quoted (`Label{text: "a, b", mark: 'x'}`); at the top level they print as they are.
+- Inside a struct, enum, slice or map, strings and runes are quoted (`Label{text: "a, b", mark: 'x'}`, `["a" "b"]`); at the top level they print as they are.
+- **Slices** print as `[1 2 3]`, **maps** as `map["a":1]` (insertion order), a `*T` as `&` and its value, an interface as the value it holds (`<nil>` if none), channels as `chan` and function values as `func`. `String()` is used for the value itself, not for its fields or elements.
 
 | Built-in | Result |
 | --- | --- |
-| `str(x) string` | text of any formattable value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`) |
+| `str(x) string` | text of any value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`, `"[1 2]"`) |
 | `str_base(n, base) string` | an integer in base 2 to 36: `str_base(255, 16) == "ff"` |
 | `format(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
 
@@ -149,8 +151,8 @@ fmt.Println(msg)
 }
 ```
 
-- `format`'s template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments and that each argument is formattable.
-- `fmt` functions take values of any type (`...any`), so they are checked at run time: a type with a `String() string` method prints through it, and maps, slices and the rest print in a readable form. `str` and `format` keep the compile-time check above. An `error` prints its message (a `nil` error prints `<nil>`).
+- `format`'s template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments.
+- `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message (a `nil` error prints `<nil>`).
 
 ### Structs
 
@@ -592,7 +594,7 @@ Primitives the library cannot write itself:
 | Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
 | Arrays | `len(x)`, `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
 | Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
-| Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `string(r) string` |
+| Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
 | Conversions | `int(x)`, `float(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |

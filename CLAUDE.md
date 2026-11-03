@@ -189,8 +189,12 @@ changed) before committing.
   inline (`fmtCall`, static argument types) until it can build std, and
   compiles other std functions only when referenced (`stdQueue`).
 - Formatting: `str`, `str_base`, `format("{}", ...)` (literal
-  template; checked at compile time) â€” integers, floats, strings, runes, bools, and
-  structs/enums made of those. Floats: shortest round-trip, always with `.`
+  template; checked at compile time). Every value formats, the same way
+  as `fmt.Println` (decided 2026-11-03): a top-level `String() string`
+  method is called (`stringMethod` in gbuiltins.hk), else `textFn`
+  (slices `[1 2]`, maps `map["a":1]`, `&v`, interfaces, `chan`, `func`).
+  `string(r)` is gone (error pointing to `str(r)`); `string` converts
+  `[]u8` only. Floats: shortest round-trip, always with `.`
   or an exponent (`2.0`, `1e+21`, `NaN`, `+Inf`). Structs print as
   `Point{x: 1, y: 2}`, enums as `Circle(1.5)` / `Empty` (module-qualified
   outside main); nested strings and runes are quoted.

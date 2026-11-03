@@ -252,13 +252,14 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         if c.arity(p, name, call, 1, 1) {
             let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
             if t == TRune {
+                c.errorf(call.Pos, "string(r) is gone: str(r) makes a string of a rune (string(bs) converts bytes)")
                 return done(mut ci, mut c.ts, one(TString))
             }
             if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 {
                 return done(mut ci, mut c.ts, two(TString, TError))
             }
             if t != TInvalid {
-                c.errorf(call.Pos, format("string needs a rune or a []u8, not {}", c.ts.str(t)))
+                c.errorf(call.Pos, format("string needs a []u8, not {} (str(x) formats any value)", c.ts.str(t)))
             }
             return done(mut ci, mut c.ts, one(TString))
         }
@@ -391,18 +392,11 @@ func (c mut Checker) wantSlice(call syntax.CallExpr, t int) {
     }
 }
 
+// wantFormattable checks a value given to str, format or print: any value
+// formats, as fmt prints it.
 func (c mut Checker) wantFormattable(call syntax.CallExpr, t int) {
-    if t == TInvalid {
-        return
-    }
-    let bad = c.ts.unformattable(t)
-    if bad < 0 {
-        return
-    }
-    if bad != t {
-        c.errorf(call.Pos, format("{} cannot format {}: it contains a {}", exprString(call.Fun), c.ts.str(t), c.ts.str(bad)))
-    } else {
-        c.errorf(call.Pos, format("{} cannot format {} (integers, floats, strings, runes, bools, and structs and enums of those)", exprString(call.Fun), c.ts.str(t)))
+    if t == TVoid {
+        c.errorf(call.Pos, format("{} needs a value", exprString(call.Fun)))
     }
 }
 
@@ -492,7 +486,7 @@ func countPlaceholders(s string) (int, string) {
             n = n + 1
             i = i + 1
         } else if c == '{' || c == '}' {
-            return 0, format("stray {} in template; write {{{{ or }}}} for a literal brace", string(rune(c)))
+            return 0, format("stray {} in template; write {{{{ or }}}} for a literal brace", str(rune(c)))
         }
         i = i + 1
     }

@@ -631,7 +631,7 @@ func (ts Types) clonable(t int, busy mut map[int]bool) string {
 
 // badPart returns the first type inside t (t itself, or a field or payload
 // of a struct or enum, recursively) that a test rejects, or -1. test 0:
-// comparable with ==; 1: formattable by str and format.
+// comparable with ==.
 func (ts Types) badPart(t int, test int, seen mut map[int]bool) int {
     let n = ts.namedOf(t)
     if n < 0 || ts.named[n].Kind == NIface {
@@ -668,17 +668,11 @@ func (ts Types) passes(t int, test int) bool {
         }
         return ts.list[t].Kind == KFunc
     }
-    return ts.isIntType(t) || t == TFloat || t == TString || t == TRune || t == TUntypedRune || t == TBool
+    return false
 }
 
 // uncomparable returns the part of t that has no ==, or -1.
 func (ts Types) uncomparable(t int) int {
     let mut seen map[int]bool
     return ts.badPart(t, 0, mut seen)
-}
-
-// unformattable returns the part of t that str and format cannot show, or -1.
-func (ts Types) unformattable(t int) int {
-    let mut seen map[int]bool
-    return ts.badPart(t, 1, mut seen)
 }

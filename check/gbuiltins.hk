@@ -433,11 +433,17 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
     } else if t == TFloat {
         g.emit(sp("%s = call %%str @honk_float_str(double %s)", s, v))
-    } else if g.isNamedValue(t) {
+    } else if g.stringMethod(t) >= 0 {
+        // a type with String() string formats through it, as with fmt
+        let fd = g.stringMethod(t)
         let addr = g.spill(v, t, owned, pos)
-        let out = g.newStrBuf()
-        g.emit(sp("call void %s(ptr %s, ptr %s, i1 false)", g.textFn(t), out, addr))
-        g.emit(sp("%s = load %%str, ptr %s", s, out))
+        let mut arg = concat("ptr ", addr)
+        if !g.byPtr(t) {
+            let rv = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", rv, g.typeOf(t, pos), addr))
+            arg = sp("%s %s", g.typeOf(t, pos), rv)
+        }
+        g.emit(sp("%s = call %%str %s(%s)", s, g.fnNameById(fd), arg))
     } else if g.c.ts.isIntType(t) {
         let lt = g.typeOf(t, pos)
         let mut w = clone(v)
@@ -451,10 +457,33 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         }
         g.emit(sp("%s = call %%str @honk_int_str(i64 %s, i1 %t)", s, w, boolStr(t == TU64)))
     } else {
-        g.errorf(pos, sp("formatting %s", g.c.ts.str(t)))
-        return g.strConst(""), false
+        // any other value: as fmt prints it (structs, enums, slices, maps, ...)
+        let addr = g.spill(v, t, owned, pos)
+        let out = g.newStrBuf()
+        g.emit(sp("call void %s(ptr %s, ptr %s, i1 false)", g.textFn(t), out, addr))
+        g.emit(sp("%s = load %%str, ptr %s", s, out))
     }
     return s, true
+}
+
+// stringMethod is the FuncDecl of t's String() string method with a read
+// receiver, or -1.
+func (g Gen) stringMethod(t int) int {
+    let n = g.c.ts.namedOf(t)
+    if n < 0 || g.c.ts.named[n].Kind == NIface || !g.c.ts.named[n].Methods.has("String") {
+        return -1
+    }
+    let fd, _ = g.c.ts.named[n].Methods.get("String")
+    if !g.c.info.Sigs.has(fd) {
+        return -1
+    }
+    let sig, _ = g.c.info.Sigs.get(fd)
+    let ps = g.c.ts.list[sig].Params
+    let rs = g.c.ts.list[sig].Results
+    if len(ps) != 1 || ps[0].Mode != syntax.ModeRead || len(rs) != 1 || rs[0] != TString {
+        return -1
+    }
+    return fd
 }
 
 // format builds format("...{}...", args) by appending the pieces.
