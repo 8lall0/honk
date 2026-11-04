@@ -1,0 +1,51 @@
+// Package crypto names the hash functions (Go's crypto.Hash values).
+module crypto
+
+import "crypto/sha256"
+import "crypto/sha512"
+import "hash"
+
+let SHA224 = 4
+let SHA256 = 5
+let SHA384 = 6
+let SHA512 = 7
+
+// HashSize is the digest size of hash h (0 if unknown).
+func HashSize(h int) int {
+    if h == SHA224 {
+        return 28
+    } else if h == SHA256 {
+        return 32
+    } else if h == SHA384 {
+        return 48
+    } else if h == SHA512 {
+        return 64
+    }
+    return 0
+}
+
+// NewHash is a new hash of kind h (SHA-256 if unknown).
+func NewHash(h int) hash.Hash {
+    if h == SHA224 {
+        return sha256.New224()
+    } else if h == SHA384 {
+        return sha512.New384()
+    } else if h == SHA512 {
+        return sha512.New()
+    }
+    return sha256.New()
+}
+
+// HashName is h's name ("SHA-256").
+func HashName(h int) string {
+    if h == SHA224 {
+        return "SHA-224"
+    } else if h == SHA256 {
+        return "SHA-256"
+    } else if h == SHA384 {
+        return "SHA-384"
+    } else if h == SHA512 {
+        return "SHA-512"
+    }
+    return "unknown hash"
+}

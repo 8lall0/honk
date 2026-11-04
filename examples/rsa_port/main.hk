@@ -1,0 +1,45 @@
+// RSA verification against signatures Go 1.27 made (sigs.txt, from
+// gen.go.txt): each must verify, and fail once tampered with.
+module main
+
+import "crypto/rsa"
+import "embed"
+import "encoding/hex"
+import "fmt"
+import "strconv"
+import "strings"
+
+func h(s string) []u8 {
+    let b, _ = hex.DecodeString(s)
+    return b
+}
+
+func check(kind string, pub rsa.PublicKey, hh int, digest []u8, sig []u8) error {
+    if kind == "pkcs1" {
+        return rsa.VerifyPKCS1v15(pub, hh, digest, sig)
+    } else if kind == "pss-hash" {
+        return rsa.VerifyPSS(pub, hh, digest, sig, rsa.PSSSaltLengthEqualsHash)
+    }
+    return rsa.VerifyPSS(pub, hh, digest, sig, rsa.PSSSaltLengthAuto)
+}
+
+func main() {
+    let lines = strings.Split(strings.TrimSuffix(embed.File("sigs.txt"), "\n"), "\n")
+    for line in lines {
+        let p = strings.Fields(line)
+        let hh, _ = strconv.Atoi(p[1])
+        let e, _ = strconv.Atoi(p[3])
+        let pub = rsa.PublicKey{ N: h(p[2]), E: e }
+        let digest = h(p[4])
+        let mut sig = h(p[5])
+        let ok = check(p[0], pub, hh, digest, sig)
+        sig[len(sig) / 2] = sig[len(sig) / 2] ^ 4
+        let bad = check(p[0], pub, hh, digest, sig)
+        sig[len(sig) / 2] = sig[len(sig) / 2] ^ 4
+        let mut d2 = clone(digest)
+        d2[0] = d2[0] ^ 1
+        let bad2 = check(p[0], pub, hh, d2, sig)
+        let wrongHash = check(p[0], pub, 5 + (hh - 4) % 3, digest, sig)
+        fmt.Println(p[0], pub.Size() * 8, hh, ok, bad, bad2, wrongHash != nil)
+    }
+}

@@ -380,7 +380,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -778,7 +778,12 @@ borrows; most others are real conflicts with `g mut` methods).
   SignASN1 with a random nonce, VerifyASN1, Verify(r, s)).
   `examples/ec_port` = Go's (RFC 7748 vectors, ECDH, Go's signatures in
   sigs.txt); Honk's signatures checked by Go by hand. P-256 sign 1.8 ms,
-  verify 3.3 ms; P-384 4 / 7.5 ms.
+  verify 3.3 ms; P-384 4 / 7.5 ms. `crypto` names hashes (SHA224..
+  SHA512 = Go's crypto.Hash values; HashSize, NewHash, HashName);
+  `crypto/rsa` verifies only (PublicKey{N bytes, E}; VerifyPKCS1v15,
+  VerifyPSS with PSSSaltLengthAuto/EqualsHash; 1024-8192 bits;
+  Montgomery over []u32, variable time: public data); `examples/rsa_port`
+  checks 27 signatures Go made (gen.go.txt).
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

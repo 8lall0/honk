@@ -1,0 +1,343 @@
+// Package rsa verifies RSA signatures (Go's crypto/rsa, verification
+// only): PKCS #1 v1.5 and PSS (RFC 8017) over SHA-224/256/384/512, with
+// keys of 1024 to 8192 bits. The modular exponentiation is Montgomery
+// over 32-bit limbs (public values only: not constant time).
+module rsa
+
+import "crypto"
+import "crypto/subtle"
+import "hash"
+
+// ErrVerification is the error of a signature that does not verify.
+let ErrVerification = error("crypto/rsa: verification error")
+
+// PSSSaltLengthAuto lets VerifyPSS find the salt's length;
+// PSSSaltLengthEqualsHash expects the hash's.
+let PSSSaltLengthAuto = 0
+let PSSSaltLengthEqualsHash = -1
+
+// PublicKey is a modulus (big-endian bytes) and exponent.
+struct PublicKey {
+    N []u8
+    E int
+}
+
+// Size is the modulus's size in bytes.
+func (k PublicKey) Size() int {
+    let mut i = 0
+    for i < len(k.N) && k.N[i] == 0 {
+        i = i + 1
+    }
+    return len(k.N) - i
+}
+
+// ---------- Montgomery arithmetic over []u32 ----------
+
+struct mont {
+    n  []u32 // little-endian limbs
+    np u32   // -n⁻¹ mod 2³²
+    rr []u32 // R² mod n
+}
+
+func limbs(be []u8, count int) []u32 {
+    let mut out []u32
+    for let mut i = 0; i < count; i = i + 1 {
+        append(mut out, 0)
+    }
+    for let mut i = 0; i < len(be); i = i + 1 {
+        let bit = (len(be) - 1 - i) * 8
+        if bit / 32 < count {
+            out[bit / 32] = out[bit / 32] | (u32(be[i]) << u32(bit % 32))
+        }
+    }
+    return out
+}
+
+// geq reports whether a >= b.
+func geq(a []u32, b []u32) bool {
+    for let mut i = len(a) - 1; i >= 0; i = i - 1 {
+        if a[i] != b[i] {
+            return a[i] > b[i]
+        }
+    }
+    return true
+}
+
+func subInPlace(a mut []u32, b []u32) {
+    let mut borrow = u64(0)
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(a[i]), u64(b[i])), borrow)
+        a[i] = u32(s & 0xffffffff)
+        borrow = (s >> 32) & 1
+    }
+}
+
+func newMont(nBytes []u8) mont {
+    let count = (len(nBytes) + 3) / 4
+    let mut m = mont{ n: limbs(nBytes, count) }
+    let mut x = u32(1)
+    for let mut i = 0; i < 5; i = i + 1 {
+        x = wrap_mul(x, wrap_sub(2, wrap_mul(m.n[0], x)))
+    }
+    m.np = wrap_sub(0, x)
+    // R² mod n by doubling 1, 2·32·count times
+    let mut r []u32
+    for let mut i = 0; i < count; i = i + 1 {
+        append(mut r, 0)
+    }
+    r[0] = 1
+    for let mut k = 0; k < 64 * count; k = k + 1 {
+        let mut carry = u32(0)
+        for let mut i = 0; i < count; i = i + 1 {
+            let top = r[i] >> 31
+            r[i] = (r[i] << 1) | carry
+            carry = top
+        }
+        if carry == 1 || geq(r, m.n) {
+            subInPlace(mut r, m.n)
+        }
+    }
+    m.rr = r
+    return m
+}
+
+func (m mont) mul(a []u32, b []u32) []u32 {
+    let n = len(m.n)
+    let mut t []u64
+    for let mut i = 0; i < n + 2; i = i + 1 {
+        append(mut t, 0)
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        let mut c = u64(0)
+        let bi = u64(b[i])
+        for let mut j = 0; j < n; j = j + 1 {
+            let s = t[j] + u64(a[j]) * bi + c
+            t[j] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s1 = t[n] + c
+        t[n] = s1 & 0xffffffff
+        t[n + 1] = s1 >> 32
+        let q = u64(wrap_mul(u32(t[0]), m.np))
+        let s2 = t[0] + q * u64(m.n[0])
+        c = s2 >> 32
+        for let mut j = 1; j < n; j = j + 1 {
+            let s = t[j] + q * u64(m.n[j]) + c
+            t[j - 1] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s3 = t[n] + c
+        t[n - 1] = s3 & 0xffffffff
+        t[n] = t[n + 1] + (s3 >> 32)
+    }
+    let mut r []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, u32(t[i]))
+    }
+    if t[n] != 0 || geq(r, m.n) {
+        subInPlace(mut r, m.n)
+    }
+    return r
+}
+
+// expPublic is x^e mod n (x < n), as big-endian bytes of size k.
+func (m mont) expPublic(x []u32, e int, k int) []u8 {
+    let xm = m.mul(x, m.rr)
+    let mut acc = clone(xm)
+    let mut top = 30
+    for top >= 0 && (e >> top) & 1 == 0 {
+        top = top - 1
+    }
+    for let mut bit = top - 1; bit >= 0; bit = bit - 1 {
+        acc = m.mul(acc, acc)
+        if (e >> bit) & 1 == 1 {
+            acc = m.mul(acc, xm)
+        }
+    }
+    let mut one []u32
+    for let mut i = 0; i < len(m.n); i = i + 1 {
+        append(mut one, 0)
+    }
+    one[0] = 1
+    let r = m.mul(acc, one)
+    let mut out []u8
+    for let mut i = 0; i < k; i = i + 1 {
+        let bit = (k - 1 - i) * 8
+        append(mut out, u8((r[bit / 32] >> u32(bit % 32)) & 255))
+    }
+    return out
+}
+
+// encrypt is sig^E mod N (RSAVP1), or false if the key or sig is bad.
+func encrypt(pub PublicKey, sig []u8) ([]u8, bool) {
+    let k = pub.Size()
+    let mut none []u8
+    if k * 8 < 1024 || k * 8 > 8192 || pub.E < 3 || pub.E % 2 == 0 || len(sig) != k {
+        return none, false
+    }
+    let nb = pub.N[len(pub.N) - k:]
+    if nb[k - 1] & 1 == 0 {
+        return none, false
+    }
+    let m = newMont(nb)
+    let s = limbs(sig, len(m.n))
+    if geq(s, m.n) {
+        return none, false
+    }
+    return m.expPublic(s, pub.E, k), true
+}
+
+// the DER DigestInfo prefixes of PKCS #1 v1.5 (RFC 8017 §9.2)
+func digestInfo(h int) []u8 {
+    if h == crypto.SHA224 {
+        return []u8{0x30, 0x2d, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04, 0x05, 0x00, 0x04, 0x1c}
+    } else if h == crypto.SHA256 {
+        return []u8{0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20}
+    } else if h == crypto.SHA384 {
+        return []u8{0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30}
+    }
+    return []u8{0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40}
+}
+
+// VerifyPKCS1v15 checks a PKCS #1 v1.5 signature of hashed (a digest of
+// kind h: crypto.SHA256...).
+func VerifyPKCS1v15(pub PublicKey, h int, hashed []u8, sig []u8) error {
+    if crypto.HashSize(h) == 0 || len(hashed) != crypto.HashSize(h) {
+        return ErrVerification
+    }
+    let em, ok = encrypt(pub, sig)
+    if !ok {
+        return ErrVerification
+    }
+    let prefix = digestInfo(h)
+    let t = len(prefix) + len(hashed)
+    let k = len(em)
+    if k < t + 11 {
+        return ErrVerification
+    }
+    // 00 01 FF...FF 00 || DigestInfo || hash
+    let mut want = []u8{0, 1}
+    for let mut i = 0; i < k - t - 3; i = i + 1 {
+        append(mut want, 0xff)
+    }
+    append(mut want, 0)
+    for let mut i = 0; i < len(prefix); i = i + 1 {
+        append(mut want, prefix[i])
+    }
+    for let mut i = 0; i < len(hashed); i = i + 1 {
+        append(mut want, hashed[i])
+    }
+    if subtle.ConstantTimeCompare(em, want) != 1 {
+        return ErrVerification
+    }
+    return nil
+}
+
+// mgf1 is MGF1 with hash h: n bytes from seed.
+func mgf1(h int, seed []u8, n int) []u8 {
+    let mut out []u8
+    let mut counter = u32(0)
+    for len(out) < n {
+        let mut d = crypto.NewHash(h)
+        let _, _ = d.Write(seed)
+        let _, _ = d.Write([]u8{u8(counter >> 24), u8((counter >> 16) & 255), u8((counter >> 8) & 255), u8(counter & 255)})
+        let block = d.Sum([]u8{})
+        for let mut i = 0; i < len(block) && len(out) < n; i = i + 1 {
+            append(mut out, block[i])
+        }
+        counter = counter + 1
+    }
+    return out
+}
+
+// VerifyPSS checks a PSS signature of digest (of kind h), MGF1 with the
+// same hash; saltLength is PSSSaltLengthAuto, PSSSaltLengthEqualsHash or
+// a length.
+func VerifyPSS(pub PublicKey, h int, digest []u8, sig []u8, saltLength int) error {
+    let hLen = crypto.HashSize(h)
+    if hLen == 0 || len(digest) != hLen {
+        return ErrVerification
+    }
+    let em0, ok = encrypt(pub, sig)
+    if !ok {
+        return ErrVerification
+    }
+    // emBits = modBits - 1: drop a leading zero byte when the modulus's
+    // bit length is a multiple of 8
+    let k = pub.Size()
+    let nb = pub.N[len(pub.N) - k:]
+    let mut modBits = k * 8
+    let mut top = nb[0]
+    for top & 0x80 == 0 {
+        modBits = modBits - 1
+        top = top << 1
+    }
+    let emBits = modBits - 1
+    let emLen = (emBits + 7) / 8
+    let mut em = clone(em0)
+    if emLen < k {
+        if em[0] != 0 {
+            return ErrVerification
+        }
+        em = clone(em0[1:])
+    }
+    if emLen < hLen + 2 || em[emLen - 1] != 0xbc {
+        return ErrVerification
+    }
+    let dbLen = emLen - hLen - 1
+    let hh = em[dbLen:dbLen + hLen]
+    let mask = mgf1(h, hh, dbLen)
+    let mut db []u8
+    for let mut i = 0; i < dbLen; i = i + 1 {
+        append(mut db, em[i] ^ mask[i])
+    }
+    let bits = 8 * emLen - emBits
+    let topMask = u8(0xff >> u8(bits))
+    if em[0] & ^topMask != 0 {
+        return ErrVerification
+    }
+    db[0] = db[0] & topMask
+    // PS (zeros), 01, salt
+    let mut psLen = -1
+    if saltLength == PSSSaltLengthAuto {
+        for let mut i = 0; i < dbLen; i = i + 1 {
+            if db[i] == 1 {
+                psLen = i
+                break
+            }
+            if db[i] != 0 {
+                return ErrVerification
+            }
+        }
+        if psLen < 0 {
+            return ErrVerification
+        }
+    } else {
+        let mut sLen = saltLength
+        if saltLength == PSSSaltLengthEqualsHash {
+            sLen = hLen
+        }
+        psLen = dbLen - sLen - 1
+        if psLen < 0 {
+            return ErrVerification
+        }
+        for let mut i = 0; i < psLen; i = i + 1 {
+            if db[i] != 0 {
+                return ErrVerification
+            }
+        }
+        if db[psLen] != 1 {
+            return ErrVerification
+        }
+    }
+    let salt = db[psLen + 1:]
+    let mut d = crypto.NewHash(h)
+    let _, _ = d.Write([]u8{0, 0, 0, 0, 0, 0, 0, 0})
+    let _, _ = d.Write(digest)
+    let _, _ = d.Write(salt)
+    let h2 = d.Sum([]u8{})
+    if subtle.ConstantTimeCompare(h2, hh) != 1 {
+        return ErrVerification
+    }
+    return nil
+}

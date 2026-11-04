@@ -1,0 +1,32 @@
+// Made sigs.txt once: RSA signatures by Go 1.27. Each line: kind, hash,
+// modulus, exponent, digest, signature (hex).
+package main
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	_ "crypto/sha256"
+	_ "crypto/sha512"
+	"encoding/hex"
+	"fmt"
+)
+
+func main() {
+	hashes := []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+	for _, bits := range []int{2048, 3072, 4096} {
+		k, _ := rsa.GenerateKey(rand.Reader, bits)
+		for i, h := range hashes {
+			d := h.New()
+			fmt.Fprintf(d, "message %d %d", bits, i)
+			digest := d.Sum(nil)
+			s1, _ := rsa.SignPKCS1v15(rand.Reader, k, h, digest)
+			s2, _ := rsa.SignPSS(rand.Reader, k, h, digest, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+			s3, _ := rsa.SignPSS(rand.Reader, k, h, digest, &rsa.PSSOptions{SaltLength: 20})
+			n := hex.EncodeToString(k.N.Bytes())
+			fmt.Println("pkcs1", int(h), n, k.E, hex.EncodeToString(digest), hex.EncodeToString(s1))
+			fmt.Println("pss-hash", int(h), n, k.E, hex.EncodeToString(digest), hex.EncodeToString(s2))
+			fmt.Println("pss-auto", int(h), n, k.E, hex.EncodeToString(digest), hex.EncodeToString(s3))
+		}
+	}
+}
