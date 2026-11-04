@@ -26,6 +26,12 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         if sym >= 0 {
             let k = g.c.syms[sym].Kind
             if k == SymConst {
+                if g.isArrayConst(g.c.syms[sym].Const) {
+                    let gl, at = g.constArray(p, g.c.syms[sym].Const)
+                    let v = g.newTmp()
+                    g.emit(sp("%s = load %s, ptr %s", v, g.llType(at), gl))
+                    return v, at, false
+                }
                 let v = g.c.ConstValue(p, g.c.syms[sym].Const)
                 let s, t = g.constText(v, id.Pos)
                 return s, t, false
@@ -44,6 +50,12 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
             let sym, _ = g.c.info.Sels.get(sel.Id)
             let k = g.c.syms[sym].Kind
             if k == SymConst {
+                if g.isArrayConst(g.c.syms[sym].Const) {
+                    let gl, at = g.constArray(p, g.c.syms[sym].Const)
+                    let v = g.newTmp()
+                    g.emit(sp("%s = load %s, ptr %s", v, g.llType(at), gl))
+                    return v, at, false
+                }
                 let v = g.c.ConstValue(p, g.c.syms[sym].Const)
                 let s, t = g.constText(v, sel.Pos)
                 return s, t, false
@@ -332,11 +344,21 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
             let mut c, _ = g.locals.get(sym)
             return take(mut c.addr), c.t, true
         }
+        if sym >= 0 && g.c.syms[sym].Kind == SymConst && g.isArrayConst(g.c.syms[sym].Const) {
+            // a table read in place (constants cannot change)
+            let gl, at = g.constArray(p, g.c.syms[sym].Const)
+            return gl, at, true
+        }
         if sym >= 0 && g.c.syms[sym].Kind == SymVar {
             g.errorf(id.Pos, sp("the variable %s", id.Name)) // declared by something unsupported
         }
     } else if e is syntax.ESelector(s) {
         if g.c.info.Sels.has(s.Id) {
+            let sym, _ = g.c.info.Sels.get(s.Id)
+            if g.c.syms[sym].Kind == SymConst && g.isArrayConst(g.c.syms[sym].Const) {
+                let gl, at = g.constArray(p, g.c.syms[sym].Const)
+                return gl, at, true
+            }
             return "", 0, false
         }
         let base, bt = g.subject(p, s.X)

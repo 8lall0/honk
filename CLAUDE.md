@@ -52,7 +52,12 @@ changed) before committing.
   break continue return is own go select asm. `in/out/clobber` are contextual.
 - `let` / `let mut`; top-level `let` is a compile-time constant (copy type,
   string, or a sentinel `error("literal")`; `embed.File("path")` allowed). No
-  global mutable state. **Constants are never moved** (decided 2026-10-30):
+  global mutable state. **Array constants** (2026-11-04: crypto and
+  protocol tables): a fixed `[N]T{...}` literal of constant elements
+  (nested arrays too; T copy) is a constant; the backend emits it once
+  as a private global (`constArray`, `@const.<decl id>`) and `place`
+  returns it, so `K[i]` reads in place; a value use loads it. No struct
+  literals or slices. **Constants are never moved** (decided 2026-10-30):
   consuming one needs no clone and no `own` (own.hk omove, call.hk).
 - **embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
   (also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,

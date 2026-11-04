@@ -59,59 +59,60 @@ struct cvar {
 }
 
 struct Gen {
-    externs    map[string]string // C function name → its declare line (ffi.hk)
-    cbThunks   map[int]string    // FuncDecl → its C thunk, for C callbacks
-    cvarFns    map[string]string // C variadic function + its call's argument types → the wrapper
-    cbTable    []string          // { value code, C thunk } entries
-    cbUsed     bool              // a C function takes a callback
-    c          Checker
-    goos       string
-    arch       string
-    trace      bool     // record frames for panics' stack traces (honk build -notrace: off)
-    fnTable    []string // { code, name } of each function value's code, for honk_fn_name
-    fnLookup   bool     // honk_fn_name is used (go through a function value)
-    typeDefs   string
-    globals    string
-    helperDefs string
-    body       string
-    allocas    string
-    strs       map[string]string
-    types      map[int]string // named index → LLVM type name
-    helpers    map[string]bool
-    dropMemo   map[int]bool
-    errs       []string
-    intrinsics map[string]bool
-    stdUsed    map[int]bool
-    stdQueue   []int
-    sentinels  map[int]int // sentinel constant → its bit
-    sentinelN  int
-    utabs      map[string]int
-    methodIDs  map[string]int
-    ifaceKeys  map[string]bool
-    ifaceDone  bool
-    usesGo     bool
-    debug      bool // -g: DWARF line tables (gdebug.hk)
-    dbg        string
-    dbgId      int
-    dbgCU      int
-    dbgType    int
-    dbgRoot    string
-    dbgFiles   map[int]int
-    dbgTypes   map[int]int // type → its debug type
-    dbgVoid    int
-    dbgDesc    int   // an interface's descriptor
-    dbgKept    []int // typedefs naming the types interfaces hold (retainedTypes)
-    dbgKeptId  int
-    dbgSP      int  // the subprogram of the function being emitted (0: none)
-    dbgArg     int  // the parameter being declared (1-based), or 0
-    sawGo      bool // a go was compiled with usesGo off (see generate)
-    schedUsed  bool
-    netUsed    bool // a std/net native was compiled (netRuntime)
-    goSites    int
-    fnNames    map[int]string // FuncDecl id → funcName
-    lits       int            // function literals emitted
-    litBodies  []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
-    condDepth  int
+    externs     map[string]string // C function name → its declare line (ffi.hk)
+    cbThunks    map[int]string    // FuncDecl → its C thunk, for C callbacks
+    cvarFns     map[string]string // C variadic function + its call's argument types → the wrapper
+    cbTable     []string          // { value code, C thunk } entries
+    cbUsed      bool              // a C function takes a callback
+    c           Checker
+    goos        string
+    arch        string
+    trace       bool     // record frames for panics' stack traces (honk build -notrace: off)
+    fnTable     []string // { code, name } of each function value's code, for honk_fn_name
+    fnLookup    bool     // honk_fn_name is used (go through a function value)
+    typeDefs    string
+    globals     string
+    helperDefs  string
+    body        string
+    allocas     string
+    strs        map[string]string
+    types       map[int]string // named index → LLVM type name
+    helpers     map[string]bool
+    dropMemo    map[int]bool
+    errs        []string
+    intrinsics  map[string]bool
+    stdUsed     map[int]bool
+    stdQueue    []int
+    sentinels   map[int]int // sentinel constant → its bit
+    sentinelN   int
+    utabs       map[string]int
+    methodIDs   map[string]int
+    ifaceKeys   map[string]bool
+    ifaceDone   bool
+    usesGo      bool
+    debug       bool // -g: DWARF line tables (gdebug.hk)
+    dbg         string
+    dbgId       int
+    dbgCU       int
+    dbgType     int
+    dbgRoot     string
+    dbgFiles    map[int]int
+    dbgTypes    map[int]int // type → its debug type
+    dbgVoid     int
+    dbgDesc     int   // an interface's descriptor
+    dbgKept     []int // typedefs naming the types interfaces hold (retainedTypes)
+    dbgKeptId   int
+    dbgSP       int  // the subprogram of the function being emitted (0: none)
+    dbgArg      int  // the parameter being declared (1-based), or 0
+    sawGo       bool // a go was compiled with usesGo off (see generate)
+    schedUsed   bool
+    netUsed     bool           // a std/net native was compiled (netRuntime)
+    constArrays map[int]string // array constant → its global
+    goSites     int
+    fnNames     map[int]string // FuncDecl id → funcName
+    lits        int            // function literals emitted
+    litBodies   []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
+    condDepth   int
 
     // the function being emitted
     fd      int
@@ -429,6 +430,83 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
     }
     g.errorf(pos, "constants of type ?")
     return "0", TInt
+}
+
+// isArrayConst reports whether constant declaration k is an array.
+func (g mut Gen) isArrayConst(k int) bool {
+    let t, _ = g.c.info.ConstTypes.get(k)
+    return g.c.ts.kind(t) == KArray
+}
+
+// constArray is the global holding array constant k (emitted once):
+// constants are read in place, never copied for an index.
+func (g mut Gen) constArray(p load.Program, k int) (string, int) {
+    let t, _ = g.c.info.ConstTypes.get(k)
+    if g.constArrays.has(k) {
+        let name, _ = g.constArrays.get(k)
+        return name, t
+    }
+    let name = sp("@const.%d", str(k))
+    g.constArrays.set(k, clone(name))
+    let loc, _ = g.c.constLoc.get(k)
+    let text = g.constArrayText(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, t)
+    append(mut g.globals, sp("%s = private unnamed_addr constant %s %s\n", name, g.llType(t), text))
+    return name, t
+}
+
+// constArrayText is the LLVM constant of array expression e of type t: a
+// [N]T{...} literal (missing elements zero) or another array constant.
+func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
+    let mut sym = -1
+    if e is syntax.EIdent(id) {
+        sym = g.c.useOf(id.Id)
+    } else if e is syntax.ESelector(sel) {
+        if g.c.info.Sels.has(sel.Id) {
+            let s, _ = g.c.info.Sels.get(sel.Id)
+            sym = s
+        }
+    } else {
+        sym = -1 // a literal
+    }
+    if sym >= 0 && g.c.syms[sym].Kind == SymConst {
+        let loc, _ = g.c.constLoc.get(g.c.syms[sym].Const)
+        return g.constArrayText(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, t)
+    }
+    if e is syntax.EArrayLit(a) {
+        let et = g.c.ts.elem(t)
+        let lt = g.llType(et)
+        let mut parts []string
+        for let mut i = 0; i < g.c.ts.list[t].Len; i = i + 1 {
+            if i >= len(a.Elems) {
+                append(mut parts, sp("%s zeroinitializer", lt))
+            } else if g.c.ts.kind(et) == KArray {
+                append(mut parts, sp("%s %s", lt, g.constArrayText(p, a.Elems[i], et)))
+            } else {
+                let v = g.c.evalConst(p, a.Elems[i])
+                append(mut parts, sp("%s %s", lt, scalarConstText(v, et)))
+            }
+        }
+        return sp("[ %s ]", strings.Join(parts, ", "))
+    }
+    return "zeroinitializer"
+}
+
+// scalarConstText is constant v as a value of copy type t.
+func scalarConstText(v CVal, t int) string {
+    if t == TBool {
+        return boolStr(v.B)
+    }
+    if t == TF32 || t == TFloat {
+        let mut f = v.F
+        if v.Kind != CFloat {
+            f = float(v.I)
+        }
+        if t == TF32 {
+            f = roundF32(f)
+        }
+        return concat("0x", hex16(math.Float64bits(f)))
+    }
+    return str(v.I)
 }
 
 // kindBits returns the sentinel bits of an error constant: one bit per

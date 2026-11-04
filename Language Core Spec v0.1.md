@@ -450,9 +450,11 @@ let Tau = Pi * 2.0
 let MaxRetries u32 = 5
 let Greeting = "hello"               // stored read-only in the binary
 let mask = 0xFF << 8                 // private
+let K = [4]u32{0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5}   // a table
 ```
 
-- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`.
+- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals `[N]T{...}` of constant elements (also nested: `[2][3]i8{...}`), and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`, no struct literals and no slices.
+- An **array constant** is a table kept once in the program, read in place: `K[i]` reads the table without copying it, and `let k = K` copies it like any array.
 - The type must be a copy type, `string`, or `error` made with `error("literal")`: a **sentinel error** (see Errors). No `let mut` at module level: there is **no global mutable state**, which is what keeps goroutines race-free.
 - Constants are exported by capitalization like everything else (`math.Pi`).
 - **A constant is never moved.** Using it anywhere a value is consumed (returning it, passing it to an `own` parameter, storing it in a field or slice) gives a copy, with no `clone` and no `own` at the call site. A `string` constant is a static literal, so the copy costs nothing and dropping it frees nothing; a sentinel error constant is shared by every use. Constants cannot be passed `mut` or assigned.

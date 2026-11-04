@@ -1326,6 +1326,15 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
         c.constExprOK(b.R)
     } else if e is syntax.EUnary(u) {
         c.constExprOK(u.X)
+    } else if e is syntax.EArrayLit(a) {
+        // a table: [N]T{...} of constant elements (T a copy type)
+        if !a.Fixed {
+            c.errorf(a.Pos, "constants must be a copy type or string built from literals and other constants (a [N]T array, not a []T slice)")
+            return
+        }
+        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+            c.constExprOK(a.Elems[i])
+        }
     } else if isAggregate(e) {
         c.errorf(exprPos(e), "constants must be a copy type or string built from literals and other constants")
     }
