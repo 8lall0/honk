@@ -26,15 +26,8 @@ stderr). Integer overflow is a runtime panic: arithmetic, negation,
 
 ## Editor support
 
-`editors/vscode` is a VS Code extension and `editors/jetbrains` a plugin for
-CLion and the other JetBrains IDEs: highlighting, `honk check`'s errors as
-you save, formatting with `honk fmt`, completion from `honk symbols`, and
-running programs. See their READMEs to install them.
-
-## Arch Linux
-
-`packaging/arch/PKGBUILD` builds `honk-git` from the latest commit (from
-the seed, with clang alone): `cd packaging/arch && makepkg -si`.
+`editors/vscode` is a VS Code extension: highlighting, `honk check`'s errors
+as you save, formatting with `honk fmt`. See its README to install it.
 
 ## Building from source
 
