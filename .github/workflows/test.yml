@@ -1,5 +1,5 @@
-# Builds honk from the seed (clang only) and runs every test, on Linux and
-# Windows (MinGW clang from MSYS2).
+# Builds honk from the seed (clang only) and runs every test, on Linux,
+# arm64 Linux (under qemu) and Windows (MinGW clang from MSYS2).
 name: test
 
 on:
@@ -27,6 +27,32 @@ jobs:
         env:
           HONK_CC: clang
         run: ./honk run tests -bootstrap -seed
+
+  # arm64 Linux under qemu-user: an amd64 honk cross-builds an arm64 honk,
+  # which runs every test (its programs are arm64 too, run by binfmt).
+  arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: qemu and an aarch64 sysroot
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static binfmt-support gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          printf '#!/bin/sh\nexec clang --target=aarch64-linux-gnu -static "$@"\n' > cc-arm64
+          chmod +x cc-arm64
+      - name: amd64 honk from the seed
+        run: |
+          clang -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o honk0
+          ./honk0 build -o honk-amd64 .
+      - name: arm64 honk
+        run: |
+          ./honk-amd64 build -arch arm64 -cc ./cc-arm64 -o honk .
+          file honk
+          ./honk version
+      - name: tests
+        env:
+          HONK_CC: ${{ github.workspace }}/cc-arm64
+        run: ./honk run tests -bootstrap
 
   windows:
     runs-on: windows-latest
