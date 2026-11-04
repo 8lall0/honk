@@ -476,7 +476,10 @@ borrows; most others are real conflicts with `g mut` methods).
   64 MB stacks (not 1 MB: deep recursion keeps working), Windows uses
   Fibers instead of assembly, the main goroutine keeps its own thread (not
   a worker of pool 0), sleepers are a list the monitor scans (not a heap).
-  arm64 and macOS are only assembled, not run (no such CI runner). The
+  arm64 Linux runs every test in CI under qemu-user (2026-11-04: an
+  amd64 honk cross-builds an arm64 one, static, clang
+  --target=aarch64-linux-gnu; error cases for one arch say `// arch: X`
+  on their second line); macOS is only assembled, not run. The
   -max-run watchdog lives in the monitor thread.
 - **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
   one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
