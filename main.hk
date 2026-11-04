@@ -244,6 +244,9 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
             cpu = "aarch64"
         }
         append(mut ccArgs, concat(concat("--target=", cpu), "-w64-windows-gnu"))
+        // the main thread's stack: 64 MB reserved, as a goroutine's (the
+        // default 1 MB overflows on deep recursion that works elsewhere)
+        append(mut ccArgs, "-Wl,--stack,67108864")
     } else {
         append(mut ccArgs, "-pthread")
         append(mut ccArgs, "-lm")

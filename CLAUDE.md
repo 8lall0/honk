@@ -258,7 +258,9 @@ changed) before committing.
 - Struct literals in `if`/`for`/`select` headers need parentheses.
 - **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
   clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
-  `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed. Files
+  `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed; the
+  main thread reserves 64 MB of stack there (`-Wl,--stack`; MinGW's 1 MB
+  default overflowed json_port's 10000-deep input). Files
   (`check/`): `gen.hk` (Generate, functions, statements, scopes, drops),
   `gexpr.hk` (expressions, calls), `gbuiltins.hk` (built-ins, formatting),
   `gtypes.hk` (layouts, drop/clone helpers, eq helpers), `giface.hk`
