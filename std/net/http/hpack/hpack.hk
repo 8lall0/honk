@@ -1,0 +1,290 @@
+// Package hpack is HTTP/2's header compression (RFC 7541), after Go's
+// golang.org/x/net/http2/hpack: a Decoder with the dynamic table and
+// Huffman decoding, and an Encoder that writes literals and static-table
+// references (no dynamic table, no Huffman: valid for any decoder).
+module hpack
+
+import "strconv"
+
+// HeaderField is a name and value.
+struct HeaderField {
+    Name  string
+    Value string
+}
+
+// Size is the field's size for the dynamic table.
+func (f HeaderField) Size() int {
+    return len(f.Name) + len(f.Value) + 32
+}
+
+// Decoder decodes header blocks of one connection (the dynamic table
+// lives across them).
+struct Decoder {
+    dyn     []HeaderField // newest first
+    size    int
+    maxSize int         // the table size the encoder may use
+    allowed int         // the most it may set (our SETTINGS_HEADER_TABLE_SIZE)
+    huff    map[int]int // (length << 32 | code) → symbol
+}
+
+// NewDecoder is a decoder whose table holds maxSize bytes at most.
+func NewDecoder(maxSize int) Decoder {
+    let mut d = Decoder{ maxSize: maxSize, allowed: maxSize }
+    for let mut s = 0; s < 256; s = s + 1 {
+        d.huff.set((int(huffmanCodeLen[s]) << 32) | int(huffmanCodes[s]), s)
+    }
+    return d
+}
+
+func invalidIndex(i int) error {
+    return error(format("decoding error: invalid indexed representation index {}", i))
+}
+
+// at is table entry i (1..61 static, then the dynamic table, newest
+// first).
+func (d Decoder) at(i int) (HeaderField, bool) {
+    let names = staticNames()
+    if i >= 1 && i <= len(names) {
+        let values = staticValues()
+        return HeaderField{ Name: clone(names[i - 1]), Value: clone(values[i - 1]) }, true
+    }
+    let j = i - len(names) - 1
+    if j >= 0 && j < len(d.dyn) {
+        return clone(d.dyn[j]), true
+    }
+    return HeaderField{}, false
+}
+
+func (d mut Decoder) evict() {
+    for d.size > d.maxSize && len(d.dyn) > 0 {
+        let last = len(d.dyn) - 1
+        d.size = d.size - d.dyn[last].Size()
+        truncate(mut d.dyn, last)
+    }
+}
+
+func (d mut Decoder) add(f HeaderField) {
+    let s = f.Size()
+    if s > d.maxSize {
+        // larger than the table: it empties it
+        truncate(mut d.dyn, 0)
+        d.size = 0
+        return
+    }
+    let mut next = []HeaderField{clone(f)}
+    for let mut i = 0; i < len(d.dyn); i = i + 1 {
+        append(mut next, clone(d.dyn[i]))
+    }
+    d.dyn = next
+    d.size = d.size + s
+    d.evict()
+}
+
+// SetAllowedMaxDynamicTableSize sets the largest size update the encoder
+// may send.
+func (d mut Decoder) SetAllowedMaxDynamicTableSize(v int) {
+    d.allowed = v
+}
+
+// readInt reads an integer with an n-bit prefix at b[at]: (value, next).
+func readInt(b []u8, at int, n int) (int, int, bool) {
+    if at >= len(b) {
+        return 0, at, false
+    }
+    let mask = (1 << n) - 1
+    let mut v = int(b[at]) & mask
+    let mut i = at + 1
+    if v < mask {
+        return v, i, true
+    }
+    let mut m = 0
+    for {
+        if i >= len(b) || m > 28 {
+            return 0, i, false
+        }
+        let c = int(b[i])
+        i = i + 1
+        v = v + ((c & 127) << m)
+        m = m + 7
+        if c & 128 == 0 {
+            return v, i, true
+        }
+    }
+}
+
+// readString reads a string literal (Huffman-coded if its H bit is set).
+func (d Decoder) readString(b []u8, at int) (string, int, error) {
+    if at >= len(b) {
+        return "", at, error("hpack: truncated headers")
+    }
+    let h = b[at] & 0x80 != 0
+    let n, i, ok = readInt(b, at, 7)
+    if !ok || i + n > len(b) {
+        return "", i, error("hpack: truncated headers")
+    }
+    if !h {
+        let s, serr = string(clone(b[i:i + n]))
+        if serr != nil {
+            return "", i, error("hpack: invalid UTF-8 in a header")
+        }
+        return s, i + n, nil
+    }
+    let mut out []u8
+    let mut code = 0
+    let mut bits = 0
+    for let mut k = i; k < i + n; k = k + 1 {
+        for let mut bit = 7; bit >= 0; bit = bit - 1 {
+            code = (code << 1) | ((int(b[k]) >> bit) & 1)
+            bits = bits + 1
+            if bits > 30 {
+                return "", i, error("hpack: invalid Huffman-encoded data")
+            }
+            let key = (bits << 32) | code
+            if d.huff.has(key) {
+                let sym, _ = d.huff.get(key)
+                append(mut out, u8(sym))
+                code = 0
+                bits = 0
+            }
+        }
+    }
+    // padding: under 8 bits, all ones (EOS's prefix)
+    if bits > 7 || code != (1 << bits) - 1 {
+        return "", i, error("hpack: invalid Huffman-encoded data")
+    }
+    let s, serr = string(out)
+    if serr != nil {
+        return "", i, error("hpack: invalid UTF-8 in a header")
+    }
+    return s, i + n, nil
+}
+
+// Decode decodes a whole header block.
+func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
+    let mut out []HeaderField
+    let mut i = 0
+    for i < len(block) {
+        let b = block[i]
+        if b & 0x80 != 0 {
+            let idx, next, ok = readInt(block, i, 7)
+            if !ok {
+                return out, error("hpack: truncated headers")
+            }
+            let f, found = d.at(idx)
+            if !found || idx == 0 {
+                return out, invalidIndex(idx)
+            }
+            append(mut out, own f)
+            i = next
+            continue
+        }
+        if b & 0xe0 == 0x20 {
+            let size, next, ok = readInt(block, i, 5)
+            if !ok || size > d.allowed {
+                return out, error("decoding error: dynamic table size update too large")
+            }
+            d.maxSize = size
+            d.evict()
+            i = next
+            continue
+        }
+        let mut prefix = 4
+        let incremental = b & 0x40 != 0
+        if incremental {
+            prefix = 6
+        }
+        let idx, next, ok = readInt(block, i, prefix)
+        if !ok {
+            return out, error("hpack: truncated headers")
+        }
+        i = next
+        let mut f HeaderField
+        if idx > 0 {
+            let nf, found = d.at(idx)
+            if !found {
+                return out, invalidIndex(idx)
+            }
+            f.Name = clone(nf.Name)
+        } else {
+            let name, ni, nerr = d.readString(block, i)
+            if nerr != nil {
+                return out, nerr
+            }
+            f.Name = name
+            i = ni
+        }
+        let value, vi, verr = d.readString(block, i)
+        if verr != nil {
+            return out, verr
+        }
+        f.Value = value
+        i = vi
+        if incremental {
+            d.add(f)
+        }
+        append(mut out, own f)
+    }
+    return out, nil
+}
+
+// ---------- encoding ----------
+
+func putInt(out mut []u8, first u8, n int, v int) {
+    let mask = (1 << n) - 1
+    if v < mask {
+        append(mut out, first | u8(v))
+        return
+    }
+    append(mut out, first | u8(mask))
+    let mut rest = v - mask
+    for rest >= 128 {
+        append(mut out, u8((rest & 127) | 128))
+        rest = rest >> 7
+    }
+    append(mut out, u8(rest))
+}
+
+func putString(out mut []u8, s string) {
+    putInt(mut out, 0, 7, len(s))
+    for let mut i = 0; i < len(s); i = i + 1 {
+        append(mut out, s[i])
+    }
+}
+
+// Encode appends the encoding of f: a static-table index if the table
+// has the whole field, else a literal without indexing (naming a static
+// entry when it has the name).
+func Encode(out mut []u8, f HeaderField) {
+    let names = staticNames()
+    let values = staticValues()
+    let mut nameAt = 0
+    for let mut i = 0; i < len(names); i = i + 1 {
+        if names[i] == f.Name {
+            if values[i] == f.Value {
+                putInt(mut out, 0x80, 7, i + 1)
+                return
+            }
+            if nameAt == 0 {
+                nameAt = i + 1
+            }
+        }
+    }
+    putInt(mut out, 0, 4, nameAt)
+    if nameAt == 0 {
+        putString(mut out, f.Name)
+    }
+    putString(mut out, f.Value)
+}
+
+// EncodeAll is the block of fields.
+func EncodeAll(fields []HeaderField) []u8 {
+    let mut out []u8
+    for let mut i = 0; i < len(fields); i = i + 1 {
+        Encode(mut out, fields[i])
+    }
+    return out
+}
+
+func itoa(n int) string {
+    return strconv.Itoa(n)
+}

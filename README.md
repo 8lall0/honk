@@ -107,7 +107,7 @@ encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
 net       TCP: Listen, Accept, Dial(Timeout), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
 net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
-net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS), Server, ResponseWriter; Get, Post, Query, Client (HTTP/1.1, https)
+net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS), Server, ResponseWriter; Get, Post, Query, Client (HTTP/1.1 and HTTP/2, https)
 crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305, ecdh, ecdsa, rsa (verification), x509, tls (1.3 and 1.2 client, 1.3 server); hash, encoding/hex, encoding/base64, encoding/pem
 embed     File, Dir: project files compiled into the program
 ```

@@ -1,0 +1,49 @@
+// Made blocks.txt and expected.out once: header lists compressed by
+// golang.org/x/net/http2/hpack's Encoder (Huffman, dynamic table), one
+// block per line, and the fields Go decodes from them.
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"strings"
+
+	"golang.org/x/net/http2/hpack"
+)
+
+func main() {
+	var buf bytes.Buffer
+	enc := hpack.NewEncoder(&buf)
+	lists := [][]hpack.HeaderField{
+		{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "http"}, {Name: ":path", Value: "/"}, {Name: ":authority", Value: "www.example.com"}},
+		{{Name: ":method", Value: "GET"}, {Name: ":scheme", Value: "http"}, {Name: ":path", Value: "/"}, {Name: ":authority", Value: "www.example.com"}, {Name: "cache-control", Value: "no-cache"}},
+		{{Name: ":status", Value: "200"}, {Name: "content-type", Value: "text/html; charset=utf-8"}, {Name: "date", Value: "Mon, 21 Oct 2013 20:13:21 GMT"}, {Name: "x-custom", Value: "some value with spaces & symbols!"}},
+		{{Name: ":status", Value: "302"}, {Name: "location", Value: "https://www.example.com"}, {Name: "x-custom", Value: "some value with spaces & symbols!"}, {Name: "set-cookie", Value: "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1", Sensitive: true}},
+		{{Name: "x-unicode", Value: "héllo wörld ✓"}, {Name: "x-long", Value: strings.Repeat("abcdefghij", 50)}, {Name: "x-empty", Value: ""}},
+	}
+	f, _ := os.Create("blocks.txt")
+	dec := hpack.NewDecoder(4096, nil)
+	for i, l := range lists {
+		if i == 3 {
+			enc.SetMaxDynamicTableSize(256)
+		}
+		buf.Reset()
+		for _, h := range l {
+			enc.WriteField(h)
+		}
+		fmt.Fprintln(f, hex.EncodeToString(buf.Bytes()))
+		fields, err := dec.DecodeFull(buf.Bytes())
+		fmt.Println(i, len(fields), err)
+		for _, h := range fields {
+			fmt.Printf("  %q: %q\n", h.Name, h.Value)
+		}
+	}
+	// errors: a bad index, bad Huffman
+	for _, s := range []string{"be", "828684418cf1e3c2e5f23a6ba0ab90f4ff"[0:20] + "ff", "4085ffffffffff00"} {
+		b, _ := hex.DecodeString(s)
+		_, err := hpack.NewDecoder(4096, nil).DecodeFull(b)
+		fmt.Println("error:", err != nil)
+	}
+}

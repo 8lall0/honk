@@ -1,0 +1,32 @@
+// HPACK against Go's: blocks.txt holds header lists compressed by
+// golang.org/x/net/http2/hpack (gen.go.txt), decoded here with one
+// Decoder as Go decoded them (expected.out); then Honk's own encoding,
+// decoded back.
+module main
+
+import "embed"
+import "encoding/hex"
+import "fmt"
+import "net/http/hpack"
+import "strconv"
+import "strings"
+
+func main() {
+    let mut dec = hpack.NewDecoder(4096)
+    let lines = strings.Split(strings.TrimSuffix(embed.File("blocks.txt"), "\n"), "\n")
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        let b, _ = hex.DecodeString(lines[i])
+        let fields, err = dec.Decode(b)
+        fmt.Println(i, len(fields), err)
+        for f in fields {
+            fmt.Println(format("  {}: {}", strconv.Quote(f.Name), strconv.Quote(f.Value)))
+        }
+    }
+    let bad = []string{"be", "828684418cf1e3c2e5f2ff", "4085ffffffffff00"}
+    for s in bad {
+        let b, _ = hex.DecodeString(s)
+        let mut d = hpack.NewDecoder(4096)
+        let _, err = d.Decode(b)
+        fmt.Println("error:", err != nil)
+    }
+}

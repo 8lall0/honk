@@ -388,7 +388,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -840,7 +840,27 @@ borrows; most others are real conflicts with `g mut` methods).
   Client is no longer a copy type: clone it for goroutines, the pool is
   shared) and the server (Server.ListenAndServeTLS, ServeTLS,
   ServeTLSWith, http.ListenAndServeTLS). An HTTPS program takes ~14 s of
-  clang -O2 (6 MB of IR, TLS + x509 + http).
+  clang -O2 (6 MB of IR, TLS + x509 + http). **HTTP/2 client**
+  (2026-11-04, h2.hk): https dials with ALPN h2, http/1.1
+  (Client.DisableHTTP2 for 1.1 only); "h2" → preface, SETTINGS (no
+  push, 16 MB initial window, 10 MB header list) + connection
+  WINDOW_UPDATE; one request at a time per connection (streams 1, 3,
+  5...; concurrency = more pooled connections, unlike Go's
+  multiplexing); HEADERS (+ CONTINUATION past MAX_FRAME_SIZE), body as
+  DATA within the send windows; reads SETTINGS (acked; INITIAL_WINDOW_SIZE,
+  MAX_FRAME_SIZE), PING (acked), WINDOW_UPDATE, GOAWAY, RST_STREAM (Go's
+  error texts), padded/priority HEADERS, 1xx skipped, trailers merged,
+  window top-ups past half; a failure is retried on a new connection
+  only if unprocessed (nothing came for the stream, GOAWAY below it,
+  REFUSED_STREAM), as Go. Pooled idleConn keeps `h2`/`h2conn` (HPACK
+  decoder state). Response.Proto "HTTP/2.0". `net/http/hpack`: Decoder
+  (dynamic table, Huffman from Go's tables via a (len, code) map),
+  Encode (static indexes + literals, no Huffman); tables generated from
+  x/net vendored in GOROOT. `examples/hpack_port` decodes blocks Go's
+  encoder made; `examples/h2_client` runs against a scripted raw-frame
+  server (padding, CONTINUATION, 200 KB body, 103, trailers, reuse,
+  RST_STREAM, GOAWAY). Checked by hand on google, github, wikipedia,
+  cloudflare (1.3 MB), httpbin POST.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

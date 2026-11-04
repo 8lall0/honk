@@ -36,6 +36,7 @@ struct Response {
 struct Client {
     Timeout             int
     TLSClientConfig     tls.Config // for https: RootCAs, InsecureSkipVerify
+    DisableHTTP2        bool       // https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)
     MaxIdleConnsPerHost int        // 0: 2, as Go's
     IdleConnTimeout     int        // ns; 0: 90s, as Go's
     pool                sync.Mutex[idlePool]
@@ -48,6 +49,8 @@ struct idleConn {
     conn  transport
     rd    reader
     since time.Time
+    h2    bool // the connection speaks HTTP/2
+    h2c   h2conn
 }
 
 struct idlePool {
@@ -223,18 +226,32 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
     let key = format("{}://{}", req.URL.Scheme, addr)
     if c.pooled {
-        let mut conn, rd, found = c.takeIdle(key)
+        let mut conn, rd, isH2, h2c, found = c.takeIdle(key)
         if found {
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
             }
-            let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
-            if err == nil {
-                c.release(key, own back, own brd, reuse)
-                return resp, nil
-            }
-            if !(early && idempotent(req.Method)) {
-                return Response{}, err
+            if isH2 {
+                // an HTTP/2 connection the server may have closed since:
+                // an idempotent request is sent again on a new one
+                let resp, err, back, brd, bh2, reuse, unprocessed = h2Exchange(own conn, own rd, own h2c, req)
+                if err == nil {
+                    c.release(key, own back, own brd, true, own bh2, reuse)
+                    return resp, nil
+                }
+                if !unprocessed {
+                    c.release(key, own back, own brd, true, own bh2, reuse)
+                    return Response{}, err
+                }
+            } else {
+                let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
+                if err == nil {
+                    c.release(key, own back, own brd, false, h2conn{}, reuse)
+                    return resp, nil
+                }
+                if !(early && idempotent(req.Method)) {
+                    return Response{}, err
+                }
             }
         }
     }
@@ -246,10 +263,16 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         }
     }
     let mut conn transport
+    let mut alpn = ""
     if secure {
+        let mut protos = []string{"h2", "http/1.1"}
+        if c.DisableHTTP2 {
+            protos = []string{"http/1.1"}
+        }
         let config = tls.Config{ ServerName: req.URL.Hostname(), RootCAs: clone(c.TLSClientConfig.RootCAs),
-            InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: []string{"http/1.1"} }
+            InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: protos }
         let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
+        alpn = tc.ConnectionState().NegotiatedProtocol
         conn = tc
     } else {
         let cn, ?err = net.DialTimeout("tcp", addr, timeout)
@@ -259,19 +282,31 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         let ?serr = conn.SetDeadline(dl)
     }
     let rd reader
+    if alpn == "h2" {
+        let h2c, ?herr = h2Start(mut conn)
+        let resp, err, back, brd, bh2, reuse, _ = h2Exchange(own conn, own rd, own h2c, req)
+        if err != nil {
+            c.release(key, own back, own brd, true, own bh2, reuse)
+            return Response{}, err
+        }
+        c.release(key, own back, own brd, true, own bh2, reuse)
+        return resp, nil
+    }
     let resp, err, _, back, brd, reuse = exchange(own conn, own rd, req)
     if err != nil {
         return Response{}, err
     }
-    c.release(key, own back, own brd, reuse)
+    c.release(key, own back, own brd, false, h2conn{}, reuse)
     return resp, nil
 }
 
 // takeIdle takes the newest idle connection to key that has not been
 // idle too long (dropping those that have).
-func (c Client) takeIdle(key string) (transport, reader, bool) {
+func (c Client) takeIdle(key string) (transport, reader, bool, h2conn, bool) {
     let mut conn transport
     let mut rd reader
+    let mut isH2 = false
+    let mut h2c h2conn
     let mut found = false
     let mut timeout = c.IdleConnTimeout
     if timeout <= 0 {
@@ -287,6 +322,8 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
             if !found && list[i].key == key {
                 conn = take(mut list[i].conn)
                 rd = take(mut list[i].rd)
+                isH2 = list[i].h2
+                h2c = take(mut list[i].h2c)
                 found = true
                 continue
             }
@@ -297,13 +334,13 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
             append(mut p.conns, take(mut keep[i]))
         }
     })
-    return conn, rd, found
+    return conn, rd, isH2, h2c, found
 }
 
 // release puts a connection whose exchange is over back in the pool, if
 // it can serve another request and the host has room; else drops it
 // (closing it).
-func (c Client) release(key string, conn own transport, rd own reader, reuse bool) {
+func (c Client) release(key string, conn own transport, rd own reader, isH2 bool, h2c own h2conn, reuse bool) {
     if !reuse || !c.pooled {
         return
     }
@@ -313,7 +350,7 @@ func (c Client) release(key string, conn own transport, rd own reader, reuse boo
     if max <= 0 {
         max = 2
     }
-    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
+    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now(), h2: isH2, h2c: h2c }
     c.pool.Lock(func(p mut idlePool) {
         let mut n = 0
         for let mut i = 0; i < len(p.conns); i = i + 1 {

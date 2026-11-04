@@ -1,0 +1,179 @@
+// net/http's HTTP/2 client against a scripted HTTP/2 server written here
+// with raw frames over TLS (ALPN h2; the test certificates of tls_local):
+// padded and split headers, a body larger than the initial windows, an
+// interim response, trailers, connection reuse, RST_STREAM and GOAWAY.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/http/hpack"
+import "strings"
+import "time"
+
+func beInt(v int) []u8 {
+    return []u8{u8((v >> 24) & 255), u8((v >> 16) & 255), u8((v >> 8) & 255), u8(v & 255)}
+}
+
+func frame(typ int, flags int, stream int, payload []u8) []u8 {
+    let n = len(payload)
+    let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
+    let s = beInt(stream)
+    for let mut i = 0; i < 4; i = i + 1 {
+        append(mut f, s[i])
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut f, payload[i])
+    }
+    return f
+}
+
+// readFrame reads one frame from the client: (type, flags, stream, payload).
+func readFrame(c mut tls.Conn) (int, int, int, []u8, error) {
+    let mut head []u8
+    let ?herr = readN(mut c, 9, mut head)
+    let n = (int(head[0]) << 16) | (int(head[1]) << 8) | int(head[2])
+    let mut p []u8
+    let ?perr = readN(mut c, n, mut p)
+    let s = ((int(head[5]) & 127) << 24) | (int(head[6]) << 16) | (int(head[7]) << 8) | int(head[8])
+    return int(head[3]), int(head[4]), s, p, nil
+}
+
+func readN(c mut tls.Conn, n int, out mut []u8) error {
+    let mut buf []u8
+    for let mut i = 0; i < 1; i = i + 1 {
+        append(mut buf, 0)
+    }
+    for len(out) < n {
+        let k, ?err = c.Read(mut buf)
+        if k == 1 {
+            append(mut out, buf[0])
+        }
+    }
+    return nil
+}
+
+func headers(fields []hpack.HeaderField) []u8 {
+    return hpack.EncodeAll(fields)
+}
+
+func field(n string, v string) hpack.HeaderField {
+    return hpack.HeaderField{ Name: clone(n), Value: clone(v) }
+}
+
+// awaitRequest reads frames until a request's END_STREAM; it returns the
+// stream, its :path, and how many body bytes came.
+func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (int, string, int, error) {
+    let mut path = ""
+    let mut body = 0
+    for {
+        let typ, flags, stream, p, ?err = readFrame(mut c)
+        if typ == 1 {
+            let fs, ?derr = dec.Decode(p)
+            for f in fs {
+                if f.Name == ":path" {
+                    path = clone(f.Value)
+                }
+            }
+        } else if typ == 0 {
+            body = body + len(p)
+        } else if typ == 4 && flags & 1 == 0 {
+            let _, ?w = c.Write(frame(4, 1, 0, []u8{}))
+            continue
+        } else {
+            continue
+        }
+        if flags & 1 != 0 {
+            return stream, path, body, nil
+        }
+    }
+}
+
+func serve(l own tls.Listener) error {
+    let mut ln = l
+    let mut c, ?err = ln.Accept()
+    let mut preface []u8
+    let ?perr = readN(mut c, 24, mut preface)
+    let mut dec = hpack.NewDecoder(4096)
+    // our SETTINGS: a small MAX_FRAME_SIZE? no: the default; an initial window of 1 MB
+    let _, ?w0 = c.Write(frame(4, 0, 0, []u8{0, 4, 0, 16, 0, 0}))
+    let _, ?w0b = c.Write(frame(6, 0, 0, []u8{1, 2, 3, 4, 5, 6, 7, 8}))
+    // the connection's window: 1 MB more for the client's bodies
+    let _, ?w0c = c.Write(frame(8, 0, 0, beInt(1048576)))
+    for let mut k = 0; k < 6; k = k + 1 {
+        let sid, path, n, ?rerr = awaitRequest(mut c, mut dec)
+        if path == "/plain" {
+            let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200"), field("content-type", "text/plain"), field("content-length", "6")})))
+            let _, ?w2 = c.Write(frame(0, 1, sid, bytes("plain!")))
+        } else if path == "/split" {
+            // padded HEADERS (PADDED flag) split by CONTINUATION; padded DATA
+            let block = headers([]hpack.HeaderField{field(":status", "201"), field("x-long", strings.Repeat("h", 300)), field("x-after", "yes")})
+            let mut first = []u8{3}
+            for let mut i = 0; i < 100; i = i + 1 {
+                append(mut first, block[i])
+            }
+            append(mut first, 0)
+            append(mut first, 0)
+            append(mut first, 0)
+            let _, ?w = c.Write(frame(1, 8, sid, first))
+            let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
+            let mut data = []u8{2}
+            let msg = format("got {} bytes", n)
+            for let mut i = 0; i < len(msg); i = i + 1 {
+                append(mut data, msg[i])
+            }
+            append(mut data, 0)
+            append(mut data, 0)
+            let _, ?w3 = c.Write(frame(0, 9, sid, data))
+        } else if path == "/big" {
+            let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "103"), field("link", "</a.css>; rel=preload")})))
+            let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
+            // 200 KB in 16 KB frames: more than a default 64 KB window
+            let chunk = bytes(strings.Repeat("x", 16000))
+            for let mut i = 0; i < 12; i = i + 1 {
+                let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
+            }
+            let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
+            let _, ?w4 = c.Write(frame(1, 5, sid, headers([]hpack.HeaderField{field("x-trailer", "done")})))
+        } else if path == "/reset" {
+            let _, ?w = c.Write(frame(3, 0, sid, beInt(2)))
+        } else if path == "/goaway" {
+            let _, ?w = c.Write(frame(7, 0, 0, bytes("\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{0}bye")))
+            return nil
+        }
+    }
+    return nil
+}
+
+func main() error {
+    let cert, ?err = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"} })
+    let _, port, _ = net.SplitHostPort(l.Addr())
+    let _ = go serve(own l)
+    let mut pool = x509.NewCertPool()
+    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let mut c = http.NewClient()
+    c.TLSClientConfig.RootCAs = clone(pool)
+    c.Timeout = 20 * time.Second
+    let base = format("https://localhost:{}", port)
+    let r1, ?e1 = c.Get(concat(base, "/plain"))
+    let b1, _ = string(r1.Body)
+    fmt.Println(r1.Proto, r1.Status, r1.Header.Get("Content-Type"), r1.ContentLength, b1)
+    let r2, ?e2 = c.Post(concat(base, "/split"), "text/plain", bytes(strings.Repeat("p", 70000)))
+    let b2, _ = string(r2.Body)
+    fmt.Println(r2.Status, len(r2.Header.Get("X-Long")), r2.Header.Get("X-After"), b2)
+    let r3, ?e3 = c.Get(concat(base, "/big"))
+    fmt.Println(r3.Status, len(r3.Body), r3.Header.Get("X-Trailer"), r3.Header.Has("Link"))
+    let _, e4 = c.Get(concat(base, "/reset"))
+    fmt.Println(strings.Replace(str(e4), port, "PORT", 1))
+    // GOAWAY below the request's stream: unprocessed, so sent again on a
+    // new connection, which this server (gone) refuses
+    let _, e5 = c.Post(concat(base, "/goaway"), "text/plain", bytes("x"))
+    fmt.Println(strings.HasPrefix(str(e5), format("Post \"{}/goaway\": dial tcp ", base)))
+    let _ = io.EOF
+    return nil
+}
