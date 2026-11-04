@@ -1,0 +1,39 @@
+// encoding/json: parse a document, read it, build one and write it.
+module main
+
+import "encoding/json"
+import "fmt"
+
+func main() error {
+    let doc, ?err = json.Parse(`{"name": "honk", "stars": 1234, "tags": ["lang", "safe"], "big": 12345678901234567890}`)
+    let name, _ = doc.Get("name")
+    let stars, _ = doc.Get("stars")
+    let n, _ = stars.AsInt()
+    let s, _ = name.AsString()
+    fmt.Println(s, n + 1, doc.Keys())
+    let big, _ = doc.Get("big")
+    fmt.Println(big) // the number's text, exact
+    let tags, _ = doc.Get("tags")
+    if tags is json.Array(items) {
+        for t in items {
+            if t is json.String(text) {
+                fmt.Println("tag:", text)
+            }
+        }
+    }
+    let ratio, ?err = json.Float(0.75)
+    let out = json.Object([]json.Member{
+        json.Member{ Key: "ok", Val: json.Bool(true) },
+        json.Member{ Key: "count", Val: json.Int(3) },
+        json.Member{ Key: "ratio", Val: ratio },
+        json.Member{ Key: "note", Val: json.String("a <b> & \"c\"") },
+        json.Member{ Key: "none", Val: json.Null },
+        json.Member{ Key: "list", Val: json.Array([]json.Value{json.Int(1), json.Int(2)}) },
+    })
+    let text, ?err = json.MarshalIndent(out, "", "  ")
+    fmt.Println(text)
+    fmt.Println(out) // String(): compact
+    let _, perr = json.Parse(`{"a": 1,}`)
+    fmt.Println(perr)
+    return nil
+}

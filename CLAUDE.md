@@ -363,7 +363,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -631,4 +631,11 @@ borrows; most others are real conflicts with `g mut` methods).
   global mutable state): a `Rand` value, `let mut`. Bad bounds panic
   through a division by zero or a u64 conversion (std has no panic
   built-in).
+- **encoding/json** (2026-11-04, no reflection): `json.Value` enum
+  (Null, Bool, Number(text), String, Array, Object([]Member) in order);
+  Parse = Go's validation + messages (as of Go 1.27: "invalid escape
+  sequence `\x` in string", "exceeded max depth" past 10000), then the
+  tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
+  U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
+  Go 1.27's output for 60 texts (embedded cases.txt).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

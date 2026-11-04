@@ -1,0 +1,50 @@
+// Go's encoding/json checked case by case: cases.txt holds JSON texts (each
+// quoted as a JSON string, one per line), and expected.out is what Go 1.27
+// prints for them (decoding with UseNumber, then Marshal and MarshalIndent).
+module main
+
+import "embed"
+import "encoding/json"
+import "fmt"
+import "math"
+import "strconv"
+import "strings"
+
+let cases = embed.File("cases.txt")
+
+func main() error {
+    for line in strings.Split(strings.TrimSuffix(cases, "\n"), "\n") {
+        let q, ?err = json.Parse(line)
+        let c, _ = q.AsString()
+        let v, perr = json.Parse(c)
+        if perr != nil {
+            fmt.Println("error:", perr)
+            continue
+        }
+        let out, merr = json.Marshal(v)
+        if merr != nil {
+            fmt.Println("marshal error:", merr)
+            continue
+        }
+        if len(out) > 200 {
+            fmt.Println(len(out), "bytes")
+            continue
+        }
+        fmt.Println(out)
+        let ind, _ = json.MarshalIndent(v, ">", "\t")
+        fmt.Println(ind)
+    }
+    let fs = []float{0.0, -0.0, 1.0, 0.1, 1e20, 1e21, 1e-6, 1e-7, 123456.789, 5e-324, 1.7976931348623157e308, -2.5e-8, 100.0, 1.5e300}
+    for f in fs {
+        let v, _ = json.Float(f)
+        let s, _ = json.Marshal(v)
+        fmt.Println(s)
+    }
+    let bad = []float{math.NaN(), math.Inf(1), math.Inf(-1)}
+    for f in bad {
+        let _, ferr = json.Float(f)
+        fmt.Println(ferr)
+    }
+    let _ = strconv.Quote("")
+    return nil
+}

@@ -1340,6 +1340,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `flag` | `FlagSet` (`NewFlagSet`; define with `String`, `Bool`, `Int`, `Float`, `Duration`; `Parse(args)`; read with `GetString`, `GetBool`, `GetInt`, `GetFloat`, `GetDuration`; `Args`, `NArg`, `Arg`, `NFlag`, `IsSet`, `Set`, `Parsed`, `Usage`, `PrintDefaults`), `ErrHelp`; no global flag set |
 | `math/big` | `Int` (`NewInt`, `NewUint64`, `Parse(s, base) (Int, bool)`; methods return new values: `Add`, `Sub`, `Mul`, `Quo`, `Rem`, `Div`, `Mod`, `QuoRem`, `DivMod`, `Lsh`, `Rsh`, `And`, `Or`, `Xor`, `AndNot`, `Not`, `Neg`, `Abs`, `Cmp`, `CmpAbs`, `Sign`, `BitLen`, `Int64`, `IsInt64`, `Uint64`, `IsUint64`, `String`, `Text`); used as `big.` |
 | `math/rand` | Go's `math/rand/v2` with its PCG source (the same numbers for the same seeds): `New(seed1, seed2)`, `Seeded()` (from the clock); methods `Uint64`, `Uint32`, `Int`, `Int64`, `Int32`, `IntN`, `Int64N`, `Int32N`, `Uint64N`, `Uint32N`, `Float64`, `Float32`, `Perm`, `Shuffle`. No global generator: a `Rand` is a value kept `let mut`; used as `rand.` |
+| `encoding/json` | `Value` (an enum: `Null`, `Bool`, `Number` (its text, so big integers stay exact), `String`, `Array`, `Object` of `Member{Key, Val}` in order), `Parse`, `Valid`, `Marshal`, `MarshalIndent`, `Int`, `Float`; methods `Get`, `Index`, `Len`, `Keys`, `AsString`, `AsInt`, `AsFloat`, `AsBool`, `IsNull`, `String`. No reflection: a tree of values instead of `Marshal(struct)`; Go's error messages and output (HTML-safe escapes, float format); used as `json.` |
 | `embed` | `File`, `Dir`, `Entry` (see Embedding files) |
 | `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) for `honk test` (see Testing) |
 
@@ -1533,7 +1534,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]` (also `mut`), `*T`, `map[K]V` with methods; C functions (FFI) with callbacks, structs by value and variadic functions | |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
-| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`), `context`, `embed`, `testing`, `math/rand` | more of the standard library (networking, …) |
+| standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`), `context`, `embed`, `testing`, `math/rand`, `encoding/json` | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
 | **static type checking** and **static ownership checking**; shared ownership (`rc T`, `weak T`) | |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
