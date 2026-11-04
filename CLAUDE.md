@@ -23,6 +23,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
+./honk build -g -o app examples/native       # with DWARF debug info, at -O1 (gdb: break main.square)
 ./honk fmt -w .                # format (also: -l to list, no path = stdin to stdout)
 ./honk help [command]          # overview / a command's help (also honk <command> -h)
 ./honk symbols dir             # what the checker knows, tab-separated, for editor completion
@@ -650,4 +651,17 @@ borrows; most others are real conflicts with `g mut` methods).
   tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
   U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
   Go 1.27's output for 60 texts (embedded cases.txt).
+- **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
+  emitters leave `; dbg file line col` markers (each statement,
+  `markCall`); after the module is built, `dbgAttach` gives every
+  `define` a DISubprogram (Honk functions at their declaration; the
+  others, from helpers and closures to the runtime and @main, a
+  synthetic one in their first marker's file: code inlined into a
+  function without one loses its lines) and every instruction the last
+  marker's DILocation (line 0 before any; multi-line switches get it
+  where their brackets close). Functions are named module.function, as
+  Go's (`break main.square`); emissionKind FullDebug, DWARF 4; `-g`
+  compiles at -O1 (at -O2 clang folds away whole functions). Examples
+  with a `flags` file (`-g`) run that way in the suite: closures,
+  concurrency, interfaces, generics.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

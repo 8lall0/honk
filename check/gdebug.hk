@@ -1,0 +1,226 @@
+// Debug info (honk build -g): DWARF line tables through LLVM metadata. A
+// compile unit, a DIFile per source file and a DISubprogram per Honk
+// function; the emitters leave "; dbg line col" markers in a function's
+// text (at statements and calls), and dbgAttach turns them into !dbg
+// locations on the instructions that follow. Helpers, thunks and the
+// runtime get no subprogram (calls into them need no location).
+module check
+
+import "strconv"
+import "strings"
+import "syntax"
+
+// mdString quotes s as a metadata string.
+func mdString(s string) string {
+    return concat(concat("\"", strings.ReplaceAll(strings.ReplaceAll(s, "\\", "\\5C"), "\"", "\\22")), "\"")
+}
+
+// dbgNew adds a metadata node and returns its number.
+func (g mut Gen) dbgNew(text string) int {
+    g.dbgId = g.dbgId + 1
+    append(mut g.dbg, sp("!%d = %s\n", str(g.dbgId), text))
+    return g.dbgId
+}
+
+// dbgStart makes the compile unit (its file: the project root).
+func (g mut Gen) dbgStart(root string) {
+    g.dbgId = 999 // the runtime's metadata are below
+    g.dbgRoot = clone(root)
+    let f = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString("<honk>"), mdString(root)))
+    g.dbgCU = g.dbgNew(sp("distinct !DICompileUnit(language: DW_LANG_C99, file: !%d, producer: %s, isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)",
+        str(f), mdString("honk")))
+    g.dbgType = g.dbgNew("!DISubroutineType(types: !{})")
+}
+
+// dbgFile is the DIFile of source file f.
+func (g mut Gen) dbgFile(f int) int {
+    if g.dbgFiles.has(f) {
+        let id, _ = g.dbgFiles.get(f)
+        return id
+    }
+    let mut name = "<honk>"
+    if f > 0 && f < len(g.c.fileNames) {
+        name = clone(g.c.fileNames[f])
+    }
+    let id = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString(name), mdString(g.dbgRoot)))
+    g.dbgFiles.set(f, id)
+    return id
+}
+
+// dbgSubprogram is the DISubprogram of a function named name, emitted as
+// symbol (its IR name), declared at pos.
+func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos) int {
+    let file = g.dbgFile(pos.File)
+    let link = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(symbol, "@"), "\""), "\"")
+    // named module.function (as Go's are): what gdb shows and breaks on
+    return g.dbgNew(sp("distinct !DISubprogram(name: %s, scope: !%d, file: !%d, line: %d, type: !%d, scopeLine: %d, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !%d)",
+        mdString(link), str(file), str(file), str(pos.Line), str(g.dbgType), str(pos.Line), str(g.dbgCU)))
+}
+
+// dbgMark leaves the position of what follows in the function's text.
+func (g mut Gen) dbgMark(pos syntax.Pos) {
+    if g.debug && pos.Line > 0 {
+        append(mut g.body, sp("; dbg %d %d %d\n", str(pos.File), str(pos.Line), str(pos.Col)))
+    }
+}
+
+// dbgAttach gives the module's functions their debug info: a function
+// without a subprogram (helpers, thunks, closures, the runtime, @main)
+// gets one named after its symbol, in the file of its first marker (or
+// none); then every instruction gets the location of the last marker
+// before it in its function (line 0 before any), and the markers go.
+// Every function needs it: code inlined into one without a subprogram
+// loses its locations.
+func (g mut Gen) dbgAttach(text string) string {
+    let lines = strings.Split(text, "\n")
+    let mut out = ""
+    let mut i = 0
+    for i < len(lines) {
+        if !strings.HasPrefix(lines[i], "define ") {
+            append(mut out, lines[i])
+            append(mut out, "\n")
+            i = i + 1
+            continue
+        }
+        // the function: its lines up to the closing brace
+        let mut end = i
+        for end < len(lines) && lines[end] != "}" {
+            end = end + 1
+        }
+        let mut header = clone(lines[i])
+        let mut sub = 0
+        let k = strings.Index(header, " !dbg !")
+        if k >= 0 {
+            let rest = substr(header, k + 7, len(header))
+            let n, _ = strconv.Atoi(substr(rest, 0, strings.Index(rest, " ")))
+            sub = n
+        } else {
+            let mut file = 0
+            let mut line = 0
+            for let mut j = i + 1; j < end; j = j + 1 {
+                if strings.HasPrefix(lines[j], "; dbg ") {
+                    let f = strings.Split(substr(lines[j], 6, len(lines[j])), " ")
+                    let fi, _ = strconv.Atoi(f[0])
+                    let li, _ = strconv.Atoi(f[1])
+                    file = fi
+                    line = li
+                    break
+                }
+            }
+            let at = strings.Index(header, "@")
+            let mut sym = substr(header, at, len(header))
+            sym = substr(sym, 0, strings.Index(sym, "("))
+            let name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(sym, "@"), "\""), "\"")
+            sub = g.dbgSubprogram(name, sym, syntax.Pos{ File: file, Line: line })
+            header = concat(strings.TrimSuffix(header, " {"), sp(" !dbg !%d {", str(sub)))
+        }
+        append(mut out, header)
+        append(mut out, "\n")
+        let mut locs map[string]int
+        let mut cur = g.dbgNew(sp("!DILocation(line: 0, scope: !%d)", str(sub)))
+        let mut depth = 0 // open [ of an instruction spanning lines (a switch)
+        for let mut j = i + 1; j < end; j = j + 1 {
+            let l = lines[j]
+            if strings.HasPrefix(l, "; dbg ") {
+                let f = strings.Split(substr(l, 6, len(l)), " ")
+                let key = concat(concat(f[1], " "), f[2])
+                if locs.has(key) {
+                    let id, _ = locs.get(key)
+                    cur = id
+                } else {
+                    cur = g.dbgNew(sp("!DILocation(line: %s, column: %s, scope: !%d)", f[1], f[2], str(sub)))
+                    locs.set(clone(key), cur)
+                }
+                continue
+            }
+            let c = commentAt(l)
+            let inside = depth > 0
+            depth = depth + brackets(substr(l, 0, c))
+            if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && strings.TrimSpace(substr(l, 0, c)) != "" {
+                append(mut out, substr(l, 0, c))
+                append(mut out, sp(", !dbg !%d", str(cur)))
+                append(mut out, substr(l, c, len(l)))
+            } else {
+                append(mut out, l)
+            }
+            append(mut out, "\n")
+        }
+        if end < len(lines) {
+            append(mut out, "}\n")
+        }
+        i = end + 1
+    }
+    return out
+}
+
+// brackets is the number of [ minus ] in l, outside quotes.
+func brackets(l string) int {
+    let mut quoted = false
+    let mut n = 0
+    for let mut i = 0; i < len(l); i = i + 1 {
+        if l[i] == '"' {
+            quoted = !quoted
+        } else if !quoted && l[i] == '[' {
+            n = n + 1
+        } else if !quoted && l[i] == ']' {
+            n = n - 1
+        }
+    }
+    return n
+}
+
+// commentAt is where line l's comment starts (outside quotes), or its
+// end.
+func commentAt(l string) int {
+    let mut quoted = false
+    for let mut i = 0; i < len(l); i = i + 1 {
+        if l[i] == '"' {
+            quoted = !quoted
+        } else if l[i] == ';' && !quoted {
+            let mut k = i
+            for k > 0 && l[k - 1] == ' ' {
+                k = k - 1
+            }
+            return k
+        }
+    }
+    return len(l)
+}
+
+// dbgModule is the module's debug metadata: the nodes, the compile unit
+// list and the version flags.
+func (g Gen) dbgModule() string {
+    return sp("\n!llvm.dbg.cu = !{!%d}\n!llvm.module.flags = !{!990, !991}\n!990 = !{i32 7, !\"Dwarf Version\", i32 4}\n!991 = !{i32 2, !\"Debug Info Version\", i32 3}\n%s",
+        str(g.dbgCU), g.dbg)
+}
+
+// stmtPos is where a statement starts (no position for SNone).
+func stmtPos(s syntax.Stmt) syntax.Pos {
+    if s is syntax.SBlock(x) {
+        return x.Pos
+    } else if s is syntax.SLet(x) {
+        return x.Pos
+    } else if s is syntax.SAssign(x) {
+        return x.Pos
+    } else if s is syntax.SIf(x) {
+        return x.Pos
+    } else if s is syntax.SFor(x) {
+        return x.Pos
+    } else if s is syntax.SBreak(x) {
+        return x.Pos
+    } else if s is syntax.SContinue(x) {
+        return x.Pos
+    } else if s is syntax.SReturn(x) {
+        return x.Pos
+    } else if s is syntax.SExpr(x) {
+        return x.Pos
+    } else if s is syntax.SHandler(x) {
+        return x.Pos
+    } else if s is syntax.SSelect(x) {
+        return x.Pos
+    } else if s is syntax.SAsm(x) {
+        return x.Pos
+    } else {
+        return syntax.Pos{}
+    }
+}

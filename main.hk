@@ -115,7 +115,7 @@ func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) 
 
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
-func compile(dir string, arch string, goos string, gen bool, trace bool) (string, bool) {
+func compile(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool) {
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
         for let mut i = 0; i < len(errs); i = i + 1 {
@@ -135,7 +135,7 @@ func compile(dir string, arch string, goos string, gen bool, trace bool) (string
     if !gen {
         return "", true
     }
-    let ir, unsupported = check.Generate(p, own c, goos, trace)
+    let ir, unsupported = check.Generate(p, own c, goos, trace, debug)
     if len(unsupported) > 0 {
         for let mut i = 0; i < len(unsupported); i = i + 1 {
             eprintln(unsupported[i])
@@ -161,7 +161,7 @@ func checkCmd(args []string) int {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
-    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false, false)
+    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false, false, false)
     if !ok {
         return 1
     }
@@ -178,6 +178,7 @@ func build(args []string) int {
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
+    fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -196,7 +197,7 @@ func build(args []string) int {
         eprintln(format("honk build: unsupported -os {} (windows, linux or darwin)", goos))
         return usageError("build")
     }
-    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"))
+    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"), fs.GetBool("g"))
     if !ok {
         return 1
     }
@@ -218,11 +219,11 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir))
+    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), fs.GetBool("g"))
 }
 
 // clang compiles ir to the executable out.
-func clang(ir string, out string, goos string, arch string, explicit string, links []string) int {
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, debug bool) int {
     let llPath = concat(out, ".honk.ll")
     let werr = os.WriteFile(llPath, bytes(ir))
     if werr != nil {
@@ -251,7 +252,11 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut ccArgs, "-pthread")
         append(mut ccArgs, "-lm")
     }
-    append(mut ccArgs, "-O2")
+    if debug {
+        append(mut ccArgs, "-O1") // optimized, but lines and calls stay where they are
+    } else {
+        append(mut ccArgs, "-O2")
+    }
     append(mut ccArgs, "-Wno-override-module")
     append(mut ccArgs, clone(llPath))
     append(mut ccArgs, "-o")
@@ -280,6 +285,7 @@ func run(args []string) int {
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
+    fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
@@ -290,7 +296,7 @@ func run(args []string) int {
         dir = fs.Arg(0)
     }
     let arch = fs.GetString("arch")
-    let ir, ok = compile(dir, arch, os.GOOS(), true, !fs.GetBool("notrace"))
+    let ir, ok = compile(dir, arch, os.GOOS(), true, !fs.GetBool("notrace"), fs.GetBool("g"))
     if !ok {
         return 1
     }
@@ -298,7 +304,7 @@ func run(args []string) int {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir))
+    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), fs.GetBool("g"))
     if code != 0 {
         return code
     }
@@ -621,7 +627,7 @@ func dumpAST(file string) {
 // of loading, checking or generating it.
 func dumpIR(dir string, goos string) {
     fmt.Print(format("== {}\n", dir))
-    let ir, ok = compile(dir, "amd64", goos, true, true)
+    let ir, ok = compile(dir, "amd64", goos, true, true, false)
     if ok {
         fmt.Print(ir)
     }

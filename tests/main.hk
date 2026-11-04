@@ -8,7 +8,8 @@
 // arguments, one per line; a stdin file its input; a check-only file makes
 // it a type-check for each target instead; a test file runs honk test on
 // it, the args file giving honk test's flags, with durations shown as
-// 0.00s); and runs every must-fail
+// 0.00s; a flags file holds flags for honk run, like -g); and runs every
+// must-fail
 // program in examples/errors (a file x.hk is the main module of a fresh
 // project, a directory is a project), whose first line is
 // "// expect: <text>" that stderr must contain. -update rewrites
@@ -240,6 +241,13 @@ func runExample(dir string, honk string, update bool) string {
         append(mut args, "test")
     } else {
         append(mut args, "run")
+        // a flags file: honk run's flags (one per line), like -g
+        let flags = strings.Split(readText(concat(dir, "/flags")), "\n")
+        for let mut i = 0; i < len(flags); i = i + 1 {
+            if strings.TrimSpace(flags[i]) != "" {
+                append(mut args, strings.TrimSpace(flags[i]))
+            }
+        }
         append(mut args, clone(dir))
     }
     let extra = readText(concat(dir, "/args"))

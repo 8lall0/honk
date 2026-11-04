@@ -136,7 +136,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         fmt.Println(format("FAIL\t{} [build failed]", dir))
         return false
     }
-    let ir, unsupported = check.Generate(p, own c, os.GOOS(), true)
+    let ir, unsupported = check.Generate(p, own c, os.GOOS(), true, false)
     if len(unsupported) > 0 {
         for let mut i = 0; i < len(unsupported); i = i + 1 {
             eprintln(unsupported[i])
@@ -148,7 +148,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    if clang(ir, exe, os.GOOS(), arch, cc, load.Links(dir)) != 0 {
+    if clang(ir, exe, os.GOOS(), arch, cc, load.Links(dir), false) != 0 {
         fmt.Println(format("FAIL\t{} [build failed]", dir))
         return false
     }
