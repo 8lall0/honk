@@ -1350,6 +1350,8 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `crypto/sha256`, `crypto/sha512` | `New`, `New224`, `Sum256`, `Sum224`; `New`, `New384`, `New512_224`, `New512_256`, `Sum512`, `Sum384` |
 | `crypto/hmac`, `crypto/hkdf` | `New(h, key)`, `Equal`; `Extract`, `Expand`, `Key` (with `info []u8`) |
 | `crypto/subtle`, `crypto/rand` | `ConstantTimeCompare`, `ConstantTimeByteEq`, `ConstantTimeEq`, `ConstantTimeSelect`, `XORBytes`; `Read`, `Bytes`, `Text` (the system's secure generator) |
+| `crypto/aes`, `crypto/cipher` | `NewCipher(key) (Block, error)`; `Block` and `AEAD` interfaces, `NewGCM(own b)`, `NewGCMWithSize`, `ErrOpen` |
+| `crypto/chacha20`, `crypto/chacha20poly1305` | `NewUnauthenticatedCipher(key, nonce)` (`SetCounter`, `XORKeyStream`), `Block`; `New(key) (AEAD, error)` |
 | `encoding/hex` | `EncodeToString`, `DecodeString`, `ErrLength` |
 | `embed` | `File`, `Dir`, `Entry` (see Embedding files) |
 | `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) for `honk test` (see Testing) |

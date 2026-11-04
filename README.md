@@ -108,7 +108,7 @@ context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
 net       TCP: Listen, Accept, Dial(Timeout), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
 net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
 net/http  ServeMux (Go 1.22 patterns), ListenAndServe, Server, ResponseWriter; Get, Post, Client (HTTP/1.1, no TLS yet)
-crypto    sha256, sha512, hmac, hkdf, subtle, rand (more coming: TLS); hash, encoding/hex
+crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305 (more coming: TLS); hash, encoding/hex
 embed     File, Dir: project files compiled into the program
 ```
 

@@ -1,0 +1,141 @@
+// Package aes is the AES block cipher (FIPS 197), Go's generic code:
+// table lookups (as Go does without AES instructions, so not constant
+// time against cache-timing attacks on shared hardware).
+module aes
+
+let BlockSize = 16
+
+// Block is AES with an expanded key (a cipher.Block).
+struct Block {
+    enc    [60]u32
+    dec    [60]u32
+    rounds int
+}
+
+// NewCipher is AES-128, AES-192 or AES-256, by the key's length (16, 24
+// or 32 bytes).
+func NewCipher(key []u8) (Block, error) {
+    let n = len(key)
+    if n != 16 && n != 24 && n != 32 {
+        return Block{}, error(format("crypto/aes: invalid key size {}", n))
+    }
+    let mut b = Block{ rounds: n / 4 + 6 }
+    b.expand(key)
+    return b, nil
+}
+
+func be32(p []u8, at int) u32 {
+    return (u32(p[at]) << 24) | (u32(p[at + 1]) << 16) | (u32(p[at + 2]) << 8) | u32(p[at + 3])
+}
+
+func put32(p mut []u8, at int, v u32) {
+    p[at] = u8(v >> 24)
+    p[at + 1] = u8((v >> 16) & 255)
+    p[at + 2] = u8((v >> 8) & 255)
+    p[at + 3] = u8(v & 255)
+}
+
+func subw(w u32) u32 {
+    return (u32(sbox0[int(w >> 24)]) << 24) | (u32(sbox0[int((w >> 16) & 255)]) << 16) | (u32(sbox0[int((w >> 8) & 255)]) << 8) |
+        u32(sbox0[int(w & 255)])
+}
+
+func rotw(w u32) u32 {
+    return (w << 8) | (w >> 24)
+}
+
+func (b mut Block) expand(key []u8) {
+    let nk = len(key) / 4
+    let n = (b.rounds + 1) * 4
+    for let mut i = 0; i < nk; i = i + 1 {
+        b.enc[i] = be32(key, 4 * i)
+    }
+    for let mut i = nk; i < n; i = i + 1 {
+        let mut t = b.enc[i - 1]
+        if i % nk == 0 {
+            t = subw(rotw(t)) ^ (u32(powx[i / nk - 1]) << 24)
+        } else if nk > 6 && i % nk == 4 {
+            t = subw(t)
+        }
+        b.enc[i] = b.enc[i - nk] ^ t
+    }
+    for let mut i = 0; i < n; i = i + 4 {
+        let ei = n - i - 4
+        for let mut j = 0; j < 4; j = j + 1 {
+            let mut x = b.enc[ei + j]
+            if i > 0 && i + 4 < n {
+                x = td0[int(sbox0[int(x >> 24)])] ^ td1[int(sbox0[int((x >> 16) & 255)])] ^ td2[int(sbox0[int((x >> 8) & 255)])] ^
+                td3[int(sbox0[int(x & 255)])]
+            }
+            b.dec[i + j] = x
+        }
+    }
+}
+
+func (b Block) BlockSize() int {
+    return BlockSize
+}
+
+// Encrypt encrypts the 16 bytes of src into dst.
+func (b Block) Encrypt(dst mut []u8, src []u8) {
+    let mut s0 = be32(src, 0) ^ b.enc[0]
+    let mut s1 = be32(src, 4) ^ b.enc[1]
+    let mut s2 = be32(src, 8) ^ b.enc[2]
+    let mut s3 = be32(src, 12) ^ b.enc[3]
+    let mut k = 4
+    for let mut r = 0; r < b.rounds - 1; r = r + 1 {
+        let t0 = b.enc[k] ^ te0[int(s0 >> 24)] ^ te1[int((s1 >> 16) & 255)] ^ te2[int((s2 >> 8) & 255)] ^ te3[int(s3 & 255)]
+        let t1 = b.enc[k + 1] ^ te0[int(s1 >> 24)] ^ te1[int((s2 >> 16) & 255)] ^ te2[int((s3 >> 8) & 255)] ^ te3[int(s0 & 255)]
+        let t2 = b.enc[k + 2] ^ te0[int(s2 >> 24)] ^ te1[int((s3 >> 16) & 255)] ^ te2[int((s0 >> 8) & 255)] ^ te3[int(s1 & 255)]
+        let t3 = b.enc[k + 3] ^ te0[int(s3 >> 24)] ^ te1[int((s0 >> 16) & 255)] ^ te2[int((s1 >> 8) & 255)] ^ te3[int(s2 & 255)]
+        k = k + 4
+        s0 = t0
+        s1 = t1
+        s2 = t2
+        s3 = t3
+    }
+    let o0 = (u32(sbox0[int(s0 >> 24)]) << 24) | (u32(sbox0[int((s1 >> 16) & 255)]) << 16) | (u32(sbox0[int((s2 >> 8) & 255)]) << 8) |
+        u32(sbox0[int(s3 & 255)])
+    let o1 = (u32(sbox0[int(s1 >> 24)]) << 24) | (u32(sbox0[int((s2 >> 16) & 255)]) << 16) | (u32(sbox0[int((s3 >> 8) & 255)]) << 8) |
+        u32(sbox0[int(s0 & 255)])
+    let o2 = (u32(sbox0[int(s2 >> 24)]) << 24) | (u32(sbox0[int((s3 >> 16) & 255)]) << 16) | (u32(sbox0[int((s0 >> 8) & 255)]) << 8) |
+        u32(sbox0[int(s1 & 255)])
+    let o3 = (u32(sbox0[int(s3 >> 24)]) << 24) | (u32(sbox0[int((s0 >> 16) & 255)]) << 16) | (u32(sbox0[int((s1 >> 8) & 255)]) << 8) |
+        u32(sbox0[int(s2 & 255)])
+    put32(mut dst, 0, o0 ^ b.enc[k])
+    put32(mut dst, 4, o1 ^ b.enc[k + 1])
+    put32(mut dst, 8, o2 ^ b.enc[k + 2])
+    put32(mut dst, 12, o3 ^ b.enc[k + 3])
+}
+
+// Decrypt decrypts the 16 bytes of src into dst.
+func (b Block) Decrypt(dst mut []u8, src []u8) {
+    let mut s0 = be32(src, 0) ^ b.dec[0]
+    let mut s1 = be32(src, 4) ^ b.dec[1]
+    let mut s2 = be32(src, 8) ^ b.dec[2]
+    let mut s3 = be32(src, 12) ^ b.dec[3]
+    let mut k = 4
+    for let mut r = 0; r < b.rounds - 1; r = r + 1 {
+        let t0 = b.dec[k] ^ td0[int(s0 >> 24)] ^ td1[int((s3 >> 16) & 255)] ^ td2[int((s2 >> 8) & 255)] ^ td3[int(s1 & 255)]
+        let t1 = b.dec[k + 1] ^ td0[int(s1 >> 24)] ^ td1[int((s0 >> 16) & 255)] ^ td2[int((s3 >> 8) & 255)] ^ td3[int(s2 & 255)]
+        let t2 = b.dec[k + 2] ^ td0[int(s2 >> 24)] ^ td1[int((s1 >> 16) & 255)] ^ td2[int((s0 >> 8) & 255)] ^ td3[int(s3 & 255)]
+        let t3 = b.dec[k + 3] ^ td0[int(s3 >> 24)] ^ td1[int((s2 >> 16) & 255)] ^ td2[int((s1 >> 8) & 255)] ^ td3[int(s0 & 255)]
+        k = k + 4
+        s0 = t0
+        s1 = t1
+        s2 = t2
+        s3 = t3
+    }
+    let o0 = (u32(sbox1[int(s0 >> 24)]) << 24) | (u32(sbox1[int((s3 >> 16) & 255)]) << 16) | (u32(sbox1[int((s2 >> 8) & 255)]) << 8) |
+        u32(sbox1[int(s1 & 255)])
+    let o1 = (u32(sbox1[int(s1 >> 24)]) << 24) | (u32(sbox1[int((s0 >> 16) & 255)]) << 16) | (u32(sbox1[int((s3 >> 8) & 255)]) << 8) |
+        u32(sbox1[int(s2 & 255)])
+    let o2 = (u32(sbox1[int(s2 >> 24)]) << 24) | (u32(sbox1[int((s1 >> 16) & 255)]) << 16) | (u32(sbox1[int((s0 >> 8) & 255)]) << 8) |
+        u32(sbox1[int(s3 & 255)])
+    let o3 = (u32(sbox1[int(s3 >> 24)]) << 24) | (u32(sbox1[int((s2 >> 16) & 255)]) << 16) | (u32(sbox1[int((s1 >> 8) & 255)]) << 8) |
+        u32(sbox1[int(s0 & 255)])
+    put32(mut dst, 0, o0 ^ b.dec[k])
+    put32(mut dst, 4, o1 ^ b.dec[k + 1])
+    put32(mut dst, 8, o2 ^ b.dec[k + 2])
+    put32(mut dst, 12, o3 ^ b.dec[k + 3])
+}

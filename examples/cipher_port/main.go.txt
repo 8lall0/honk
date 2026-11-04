@@ -1,0 +1,72 @@
+// The Go program whose output expected.out holds. ChaCha20-Poly1305 is
+// golang.org/x/crypto's (the copy vendored in Go's source tree).
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/hex"
+	"fmt"
+
+	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+func data(n, seed int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*13 + seed*7 + n)
+	}
+	return b
+}
+
+func main() {
+	for _, kn := range []int{16, 24, 32} {
+		b, _ := aes.NewCipher(data(kn, 1))
+		out := make([]byte, 16)
+		b.Encrypt(out, data(16, 2))
+		back := make([]byte, 16)
+		b.Decrypt(back, out)
+		fmt.Println("aes", kn, hex.EncodeToString(out), hex.EncodeToString(back) == hex.EncodeToString(data(16, 2)))
+	}
+	_, err := aes.NewCipher(data(7, 1))
+	fmt.Println(err)
+	for _, kn := range []int{16, 32} {
+		b, _ := aes.NewCipher(data(kn, 3))
+		g, _ := cipher.NewGCM(b)
+		for _, n := range []int{0, 1, 15, 16, 17, 33, 64, 100} {
+			for _, an := range []int{0, 5, 16, 20} {
+				ct := g.Seal(nil, data(12, n), data(n, 4), data(an, 5))
+				pt, err := g.Open(nil, data(12, n), ct, data(an, 5))
+				fmt.Println("gcm", kn, n, an, hex.EncodeToString(ct), hex.EncodeToString(pt) == hex.EncodeToString(data(n, 4)), err)
+			}
+		}
+		ct := g.Seal([]byte("prefix"), data(12, 0), data(10, 4), nil)
+		ct[len(ct)-1] ^= 1
+		_, err := g.Open(nil, data(12, 0), ct[6:], nil)
+		fmt.Println("tampered", err, string(ct[:6]))
+		g8, _ := cipher.NewGCMWithNonceSize(b, 8)
+		fmt.Println("gcm8", hex.EncodeToString(g8.Seal(nil, data(8, 1), data(20, 2), data(3, 3))))
+		g16, _ := cipher.NewGCMWithNonceSize(b, 16)
+		fmt.Println("gcm16", hex.EncodeToString(g16.Seal(nil, data(16, 1), data(20, 2), nil)))
+		g12, _ := cipher.NewGCMWithTagSize(b, 12)
+		fmt.Println("tag12", hex.EncodeToString(g12.Seal(nil, data(12, 1), data(20, 2), nil)))
+	}
+	a, _ := chacha20poly1305.New(data(32, 6))
+	for _, n := range []int{0, 1, 15, 16, 17, 64, 65, 129} {
+		for _, an := range []int{0, 7, 16} {
+			ct := a.Seal(nil, data(12, n), data(n, 7), data(an, 8))
+			pt, err := a.Open(nil, data(12, n), ct, data(an, 8))
+			fmt.Println("chacha", n, an, hex.EncodeToString(ct), hex.EncodeToString(pt) == hex.EncodeToString(data(n, 7)), err)
+		}
+	}
+	ct := a.Seal(nil, data(12, 0), data(10, 7), nil)
+	ct[0] ^= 1
+	_, err = a.Open(nil, data(12, 0), ct, nil)
+	fmt.Println("tampered", err)
+	c, _ := chacha20.NewUnauthenticatedCipher(data(32, 9), data(12, 9))
+	c.SetCounter(7)
+	ks := make([]byte, 150)
+	c.XORKeyStream(ks, ks)
+	fmt.Println("chacha20", hex.EncodeToString(ks))
+}

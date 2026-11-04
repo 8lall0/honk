@@ -1,0 +1,120 @@
+// Package chacha20 is the ChaCha20 stream cipher of RFC 8439 (Go's
+// golang.org/x/crypto/chacha20): a 32-byte key, a 12-byte nonce, a 32-bit
+// block counter.
+module chacha20
+
+let KeySize = 32
+let NonceSize = 12
+
+// Cipher is a key stream: XORKeyStream encrypts (or decrypts) with it.
+struct Cipher {
+    key     [8]u32
+    nonce   [3]u32
+    counter u32
+    buf     [64]u8 // the key stream of the current block
+    used    int    // bytes of buf used (64: none left)
+}
+
+func le32(p []u8, at int) u32 {
+    return u32(p[at]) | (u32(p[at + 1]) << 8) | (u32(p[at + 2]) << 16) | (u32(p[at + 3]) << 24)
+}
+
+// NewUnauthenticatedCipher is a ChaCha20 key stream from key and nonce,
+// starting at block 0. Alone it does not authenticate: see
+// chacha20poly1305.
+func NewUnauthenticatedCipher(key []u8, nonce []u8) (Cipher, error) {
+    if len(key) != KeySize {
+        return Cipher{}, error("chacha20: wrong key size")
+    }
+    if len(nonce) != NonceSize {
+        return Cipher{}, error("chacha20: wrong nonce size")
+    }
+    let mut c = Cipher{ used: 64 }
+    for let mut i = 0; i < 8; i = i + 1 {
+        c.key[i] = le32(key, i * 4)
+    }
+    for let mut i = 0; i < 3; i = i + 1 {
+        c.nonce[i] = le32(nonce, i * 4)
+    }
+    return c, nil
+}
+
+// SetCounter moves the key stream to the start of block counter.
+func (c mut Cipher) SetCounter(counter u32) {
+    c.counter = counter
+    c.used = 64
+}
+
+func rotl(x u32, n u32) u32 {
+    return (x << n) | (x >> (32 - n))
+}
+
+func quarter(x mut [16]u32, a int, b int, c int, d int) {
+    x[a] = wrap_add(x[a], x[b])
+    x[d] = rotl(x[d] ^ x[a], 16)
+    x[c] = wrap_add(x[c], x[d])
+    x[b] = rotl(x[b] ^ x[c], 12)
+    x[a] = wrap_add(x[a], x[b])
+    x[d] = rotl(x[d] ^ x[a], 8)
+    x[c] = wrap_add(x[c], x[d])
+    x[b] = rotl(x[b] ^ x[c], 7)
+}
+
+// Block is the 64-byte key stream block of key, counter and nonce (the
+// RFC's chacha20_block; QUIC's header protection uses it).
+func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8 {
+    let mut s [16]u32
+    s[0] = 0x61707865
+    s[1] = 0x3320646e
+    s[2] = 0x79622d32
+    s[3] = 0x6b206574
+    for let mut i = 0; i < 8; i = i + 1 {
+        s[4 + i] = key[i]
+    }
+    s[12] = counter
+    s[13] = nonce[0]
+    s[14] = nonce[1]
+    s[15] = nonce[2]
+    let mut x = s
+    for let mut r = 0; r < 10; r = r + 1 {
+        quarter(mut x, 0, 4, 8, 12)
+        quarter(mut x, 1, 5, 9, 13)
+        quarter(mut x, 2, 6, 10, 14)
+        quarter(mut x, 3, 7, 11, 15)
+        quarter(mut x, 0, 5, 10, 15)
+        quarter(mut x, 1, 6, 11, 12)
+        quarter(mut x, 2, 7, 8, 13)
+        quarter(mut x, 3, 4, 9, 14)
+    }
+    let mut out [64]u8
+    for let mut i = 0; i < 16; i = i + 1 {
+        let v = wrap_add(x[i], s[i])
+        out[i * 4] = u8(v & 255)
+        out[i * 4 + 1] = u8((v >> 8) & 255)
+        out[i * 4 + 2] = u8((v >> 16) & 255)
+        out[i * 4 + 3] = u8(v >> 24)
+    }
+    return out
+}
+
+// KeyWords is a 32-byte key as the 8 words Block takes.
+func KeyWords(key []u8) [8]u32 {
+    let mut k [8]u32
+    for let mut i = 0; i < 8; i = i + 1 {
+        k[i] = le32(key, i * 4)
+    }
+    return k
+}
+
+// XORKeyStream appends src XORed with the key stream to dst.
+func (c mut Cipher) XORKeyStream(dst mut []u8, src []u8) {
+    for let mut i = 0; i < len(src); i = i + 1 {
+        if c.used == 64 {
+            c.buf = Block(c.key, c.counter, c.nonce)
+            c.counter = wrap_add(c.counter, 1)
+            c.used = 0
+        }
+        append(mut dst, src[i] ^ c.buf[c.used])
+        c.used = c.used + 1
+    }
+}

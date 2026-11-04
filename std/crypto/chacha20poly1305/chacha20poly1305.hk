@@ -1,0 +1,256 @@
+// Package chacha20poly1305 is the ChaCha20-Poly1305 AEAD of RFC 8439
+// (Go's golang.org/x/crypto/chacha20poly1305), with Poly1305 in 26-bit
+// limbs (poly1305-donna-32).
+module chacha20poly1305
+
+import "crypto/chacha20"
+import "crypto/subtle"
+
+let KeySize = 32
+let NonceSize = 12
+let Overhead = 16
+
+// ErrOpen is the error of a message that fails authentication.
+let ErrOpen = error("chacha20poly1305: message authentication failed")
+
+// AEAD is ChaCha20-Poly1305 with a key (a cipher.AEAD).
+struct AEAD {
+    key []u8
+}
+
+// New is ChaCha20-Poly1305 with a 32-byte key.
+func New(key []u8) (AEAD, error) {
+    if len(key) != KeySize {
+        return AEAD{}, error("chacha20poly1305: bad key length")
+    }
+    return AEAD{ key: clone(key) }, nil
+}
+
+func (a AEAD) NonceSize() int {
+    return NonceSize
+}
+
+func (a AEAD) Overhead() int {
+    return Overhead
+}
+
+func le32(p []u8, at int) u32 {
+    return u32(p[at]) | (u32(p[at + 1]) << 8) | (u32(p[at + 2]) << 16) | (u32(p[at + 3]) << 24)
+}
+
+// poly is Poly1305's state: h accumulates, r is the key's multiplier, pad
+// its final addend.
+struct poly {
+    r   [5]u32
+    h   [5]u32
+    pad [4]u32
+}
+
+func newPoly(key [64]u8) poly {
+    let k = key[0:32]
+    let mut p poly
+    p.r[0] = le32(k, 0) & 0x3ffffff
+    p.r[1] = (le32(k, 3) >> 2) & 0x3ffff03
+    p.r[2] = (le32(k, 6) >> 4) & 0x3ffc0ff
+    p.r[3] = (le32(k, 9) >> 6) & 0x3f03fff
+    p.r[4] = (le32(k, 12) >> 8) & 0x00fffff
+    for let mut i = 0; i < 4; i = i + 1 {
+        p.pad[i] = le32(k, 16 + i * 4)
+    }
+    return p
+}
+
+// block adds the 16 bytes at m[at:] (hibit: 1 << 24 for a full block)
+// and multiplies by r.
+func (p mut poly) block(m []u8, at int, hibit u32) {
+    let mask = u32(0x3ffffff)
+    p.h[0] = p.h[0] + (le32(m, at) & mask)
+    p.h[1] = p.h[1] + ((le32(m, at + 3) >> 2) & mask)
+    p.h[2] = p.h[2] + ((le32(m, at + 6) >> 4) & mask)
+    p.h[3] = p.h[3] + ((le32(m, at + 9) >> 6) & mask)
+    p.h[4] = p.h[4] + ((le32(m, at + 12) >> 8) | hibit)
+    let r0 = u64(p.r[0])
+    let r1 = u64(p.r[1])
+    let r2 = u64(p.r[2])
+    let r3 = u64(p.r[3])
+    let r4 = u64(p.r[4])
+    let s1 = r1 * 5
+    let s2 = r2 * 5
+    let s3 = r3 * 5
+    let s4 = r4 * 5
+    let h0 = u64(p.h[0])
+    let h1 = u64(p.h[1])
+    let h2 = u64(p.h[2])
+    let h3 = u64(p.h[3])
+    let h4 = u64(p.h[4])
+    let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+    let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+    let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+    let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+    let m64 = u64(0x3ffffff)
+    let mut c = d0 >> 26
+    p.h[0] = u32(d0 & m64)
+    d1 = d1 + c
+    c = d1 >> 26
+    p.h[1] = u32(d1 & m64)
+    d2 = d2 + c
+    c = d2 >> 26
+    p.h[2] = u32(d2 & m64)
+    d3 = d3 + c
+    c = d3 >> 26
+    p.h[3] = u32(d3 & m64)
+    d4 = d4 + c
+    c = d4 >> 26
+    p.h[4] = u32(d4 & m64)
+    p.h[0] = p.h[0] + u32(c) * 5
+    let c2 = p.h[0] >> 26
+    p.h[0] = p.h[0] & mask
+    p.h[1] = p.h[1] + c2
+}
+
+// update adds data, zero-padded to 16 bytes (as RFC 8439 pads the
+// associated data and the ciphertext).
+func (p mut poly) update(data []u8) {
+    let full = len(data) / 16 * 16
+    for let mut at = 0; at < full; at = at + 16 {
+        p.block(data, at, 1 << 24)
+    }
+    if full < len(data) {
+        let mut last [16]u8
+        for let mut i = full; i < len(data); i = i + 1 {
+            last[i - full] = data[i]
+        }
+        p.block(last[:], 0, 1 << 24)
+    }
+}
+
+// sum is the 16-byte tag.
+func (p mut poly) sum() [16]u8 {
+    let mask = u32(0x3ffffff)
+    let mut h0 = p.h[0]
+    let mut h1 = p.h[1]
+    let mut h2 = p.h[2]
+    let mut h3 = p.h[3]
+    let mut h4 = p.h[4]
+    let mut c = h1 >> 26
+    h1 = h1 & mask
+    h2 = h2 + c
+    c = h2 >> 26
+    h2 = h2 & mask
+    h3 = h3 + c
+    c = h3 >> 26
+    h3 = h3 & mask
+    h4 = h4 + c
+    c = h4 >> 26
+    h4 = h4 & mask
+    h0 = h0 + c * 5
+    c = h0 >> 26
+    h0 = h0 & mask
+    h1 = h1 + c
+    // h - p, used if h >= p (in constant time)
+    let mut g0 = h0 + 5
+    c = g0 >> 26
+    g0 = g0 & mask
+    let mut g1 = h1 + c
+    c = g1 >> 26
+    g1 = g1 & mask
+    let mut g2 = h2 + c
+    c = g2 >> 26
+    g2 = g2 & mask
+    let mut g3 = h3 + c
+    c = g3 >> 26
+    g3 = g3 & mask
+    let mut g4 = wrap_sub(h4 + c, 1 << 26)
+    let mut sel = wrap_sub(g4 >> 31, 1)
+    g0 = g0 & sel
+    g1 = g1 & sel
+    g2 = g2 & sel
+    g3 = g3 & sel
+    g4 = g4 & sel
+    sel = ^sel
+    h0 = (h0 & sel) | g0
+    h1 = (h1 & sel) | g1
+    h2 = (h2 & sel) | g2
+    h3 = (h3 & sel) | g3
+    h4 = (h4 & sel) | g4
+    let w0 = h0 | (h1 << 26)
+    let w1 = (h1 >> 6) | (h2 << 20)
+    let w2 = (h2 >> 12) | (h3 << 14)
+    let w3 = (h3 >> 18) | (h4 << 8)
+    let mut f = u64(w0) + u64(p.pad[0])
+    let o0 = u32(f & 0xffffffff)
+    f = u64(w1) + u64(p.pad[1]) + (f >> 32)
+    let o1 = u32(f & 0xffffffff)
+    f = u64(w2) + u64(p.pad[2]) + (f >> 32)
+    let o2 = u32(f & 0xffffffff)
+    f = u64(w3) + u64(p.pad[3]) + (f >> 32)
+    let o3 = u32(f & 0xffffffff)
+    let mut out [16]u8
+    let words = [4]u32{o0, o1, o2, o3}
+    for let mut i = 0; i < 4; i = i + 1 {
+        out[i * 4] = u8(words[i] & 255)
+        out[i * 4 + 1] = u8((words[i] >> 8) & 255)
+        out[i * 4 + 2] = u8((words[i] >> 16) & 255)
+        out[i * 4 + 3] = u8(words[i] >> 24)
+    }
+    return out
+}
+
+// tag is the Poly1305 tag of additionalData and ciphertext under the
+// one-time key from block 0.
+func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
+    let mut nw [3]u32
+    for let mut i = 0; i < 3; i = i + 1 {
+        nw[i] = le32(nonce, i * 4)
+    }
+    let mut p = newPoly(chacha20.Block(chacha20.KeyWords(a.key), 0, nw))
+    p.update(additionalData)
+    p.update(ciphertext)
+    let mut lens [16]u8
+    let la = u64(len(additionalData))
+    let lc = u64(len(ciphertext))
+    for let mut i = 0; i < 8; i = i + 1 {
+        lens[i] = u8((la >> u64(8 * i)) & 255)
+        lens[8 + i] = u8((lc >> u64(8 * i)) & 255)
+    }
+    p.update(lens[:])
+    return p.sum()
+}
+
+// Seal appends the encryption of plaintext and its tag to dst.
+func (a AEAD) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u8 {
+    if len(nonce) != NonceSize {
+        panic("chacha20poly1305: bad nonce length passed to Seal")
+    }
+    let mut c, _ = chacha20.NewUnauthenticatedCipher(a.key, nonce)
+    c.SetCounter(1)
+    let mut out = clone(dst)
+    let start = len(out)
+    c.XORKeyStream(mut out, plaintext)
+    let t = a.tag(nonce, out[start:], additionalData)
+    for let mut i = 0; i < 16; i = i + 1 {
+        append(mut out, t[i])
+    }
+    return out
+}
+
+// Open checks and decrypts ciphertext (with its tag), appending to dst.
+func (a AEAD) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([]u8, error) {
+    if len(nonce) != NonceSize {
+        panic("chacha20poly1305: bad nonce length passed to Open")
+    }
+    if len(ciphertext) < 16 {
+        return []u8{}, ErrOpen
+    }
+    let body = ciphertext[0:len(ciphertext) - 16]
+    let want = a.tag(nonce, body, additionalData)
+    if subtle.ConstantTimeCompare(want[:], ciphertext[len(ciphertext) - 16:]) != 1 {
+        return []u8{}, ErrOpen
+    }
+    let mut c, _ = chacha20.NewUnauthenticatedCipher(a.key, nonce)
+    c.SetCounter(1)
+    let mut out = clone(dst)
+    c.XORKeyStream(mut out, body)
+    return out, nil
+}
