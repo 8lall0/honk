@@ -1353,8 +1353,8 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `crypto/aes`, `crypto/cipher` | `NewCipher(key) (Block, error)`; `Block` and `AEAD` interfaces, `NewGCM(own b)`, `NewGCMWithSize`, `ErrOpen` |
 | `crypto/chacha20`, `crypto/chacha20poly1305` | `NewUnauthenticatedCipher(key, nonce)` (`SetCounter`, `XORKeyStream`), `Block`; `New(key) (AEAD, error)` |
 | `crypto/ecdh`, `crypto/ecdsa` | `X25519()`, `P256()`, `P384()` (`GenerateKey`, `NewPrivateKey`, `NewPublicKey`), `PrivateKey` (`ECDH`, `PublicKey`, `Bytes`); keys on `"P-256"` or `"P-384"`: `GenerateKey`, `ParseRawPrivateKey`, `ParseUncompressedPublicKey`, `SignASN1`, `VerifyASN1`, `Verify` |
-| `crypto`, `crypto/rsa` | the hash names `SHA224` … `SHA512` (`HashSize`, `NewHash`); `PublicKey{N, E}`, `VerifyPKCS1v15`, `VerifyPSS`, `ErrVerification` (verification only) |
-| `crypto/x509` | `ParseCertificate`, `Certificate` (subject, issuer, validity, key, SANs, constraints, usages; `Verify(VerifyOptions)`, `VerifyHostname`, `CheckSignatureFrom`), `CertPool` (`NewCertPool`, `AddCert`, `AppendCertsFromPEM`), `SystemCertPool` |
+| `crypto`, `crypto/rsa` | the hash names `SHA224` … `SHA512` (`HashSize`, `NewHash`); `PublicKey{N, E}`, `PrivateKey` (`Public`, `Size`), `VerifyPKCS1v15`, `VerifyPSS`, `SignPKCS1v15`, `SignPSS`, `ErrVerification` (no key generation or encryption) |
+| `crypto/x509` | `ParseCertificate`, `Certificate` (subject, issuer, validity, key, SANs, constraints, usages; `Verify(VerifyOptions)`, `VerifyHostname`, `CheckSignatureFrom`), `CertPool` (`NewCertPool`, `AddCert`, `AppendCertsFromPEM`), `SystemCertPool`, `ParsePKCS1PrivateKey`, `ParseECPrivateKey`, `ParsePKCS8PrivateKey` |
 | `net/quic` | a QUIC v1 client: `Dial(address, tls.Config, timeout)`, `Conn` (`OpenStream`, `OpenUniStream`, `Write(stream, data, fin)`, `Read(stream, deadline)`, `Close(code, reason)`, `NegotiatedProtocol`), `PutVarint`, `ReadVarint` |
 | `net/http/qpack` | HTTP/3 header compression without the dynamic table: `Decode`, `Encode`, `HeaderField` |
 | `net/http/hpack` | HTTP/2 header compression: `Decoder` (`NewDecoder`, `Decode`), `HeaderField`, `Encode`, `EncodeAll` |

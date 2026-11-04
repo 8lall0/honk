@@ -1,0 +1,23 @@
+// Made keys.txt once: RSA keys by Go 1.27 (PKCS #1 and PKCS #8 DER, hex)
+// and Go's deterministic PKCS #1 v1.5 signatures of fixed messages.
+package main
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"fmt"
+)
+
+func main() {
+	for _, bits := range []int{1024, 2048, 3072, 4096, 2056} {
+		k, _ := rsa.GenerateKey(rand.Reader, bits)
+		p8, _ := x509.MarshalPKCS8PrivateKey(k)
+		d := sha256.Sum256([]byte(fmt.Sprintf("message %d", bits)))
+		s, _ := rsa.SignPKCS1v15(nil, k, crypto.SHA256, d[:])
+		fmt.Println(bits, hex.EncodeToString(x509.MarshalPKCS1PrivateKey(k)), hex.EncodeToString(p8), hex.EncodeToString(s))
+	}
+}

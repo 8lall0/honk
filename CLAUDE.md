@@ -788,10 +788,17 @@ borrows; most others are real conflicts with `g mut` methods).
   sigs.txt); Honk's signatures checked by Go by hand. P-256 sign 1.8 ms,
   verify 3.3 ms; P-384 4 / 7.5 ms. `crypto` names hashes (SHA224..
   SHA512 = Go's crypto.Hash values; HashSize, NewHash, HashName);
-  `crypto/rsa` verifies only (PublicKey{N bytes, E}; VerifyPKCS1v15,
+  `crypto/rsa` (PublicKey{N bytes, E}; VerifyPKCS1v15,
   VerifyPSS with PSSSaltLengthAuto/EqualsHash; 1024-8192 bits;
-  Montgomery over []u32, variable time: public data); `examples/rsa_port`
-  checks 27 signatures Go made (gen.go.txt). `crypto/x509`: parse.hk
+  Montgomery over []u32, variable time: public data); signing (2026-11-05,
+  sign.hk): PrivateKey{PublicKey, D, P, Q, Dp, Dq, Qinv}, SignPKCS1v15,
+  SignPSS by CRT with constant-time exponentiation (`mulCT`, 4-bit
+  windows read whole, `reduce` by Horner over R), each signature checked
+  with the public key (RSA-2048: ~8 ms); no key generation or
+  encryption. `examples/rsa_port` checks 27 signatures Go made
+  (gen.go.txt), `rsa_sign` Go's keys (PKCS #1/#8) and PKCS #1 v1.5
+  signatures. x509 keys.hk: ParsePKCS1PrivateKey, ParseECPrivateKey,
+  ParsePKCS8PrivateKey (any: rsa.PrivateKey or ecdsa.PrivateKey). `crypto/x509`: parse.hk
   (DER by offsets: `read(b, at, limit) elem`; Certificate with Go's
   fields but keys flattened: RSAModulus/RSAExponent, ECDSACurve/
   ECDSAPoint; Name{CommonName, Organization, OU, Country}; extensions

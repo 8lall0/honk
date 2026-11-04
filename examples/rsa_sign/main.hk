@@ -1,0 +1,46 @@
+// RSA signing against Go 1.27 (keys.txt, from gen.go.txt): the keys parse
+// as PKCS #1 and PKCS #8, PKCS #1 v1.5 signatures equal Go's, and PSS
+// signatures verify.
+module main
+
+import "crypto"
+import "crypto/rsa"
+import "crypto/sha256"
+import "crypto/x509"
+import "embed"
+import "encoding/hex"
+import "fmt"
+import "strings"
+
+func h(s string) []u8 {
+    let b, _ = hex.DecodeString(s)
+    return b
+}
+
+func same(a []u8, b []u8) bool {
+    return hex.EncodeToString(a) == hex.EncodeToString(b)
+}
+
+func main() error {
+    let lines = strings.Split(strings.TrimSuffix(embed.File("keys.txt"), "\n"), "\n")
+    for line in lines {
+        let p = strings.Fields(line)
+        let k1, ?err1 = x509.ParsePKCS1PrivateKey(h(p[1]))
+        let k8any, ?err8 = x509.ParsePKCS8PrivateKey(h(p[2]))
+        let mut k8 rsa.PrivateKey
+        if k8any is rsa.PrivateKey(k) {
+            k8 = clone(k)
+        }
+        let d = sha256.Sum256(bytes(format("message {}", p[0])))
+        let s1, ?serr = rsa.SignPKCS1v15(k1, crypto.SHA256, d[:])
+        let pss, ?perr = rsa.SignPSS(k8, crypto.SHA256, d[:], rsa.PSSSaltLengthEqualsHash)
+        let pssAuto, ?aerr = rsa.SignPSS(k8, crypto.SHA256, d[:], rsa.PSSSaltLengthAuto)
+        let v1 = rsa.VerifyPSS(k1.Public(), crypto.SHA256, d[:], pss, rsa.PSSSaltLengthEqualsHash)
+        let v2 = rsa.VerifyPSS(k1.Public(), crypto.SHA256, d[:], pssAuto, rsa.PSSSaltLengthAuto)
+        let v3 = rsa.VerifyPKCS1v15(k8.Public(), crypto.SHA256, d[:], s1)
+        fmt.Println(p[0], k1.Size() * 8, same(k1.PublicKey.N, k8.PublicKey.N), same(s1, h(p[3])), v1 == nil, v2 == nil, v3 == nil)
+    }
+    let _, bad = x509.ParsePKCS1PrivateKey(h(strings.Fields(lines[0])[2]))
+    fmt.Println(bad)
+    return nil
+}

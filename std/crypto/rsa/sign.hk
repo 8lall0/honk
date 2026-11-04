@@ -1,0 +1,360 @@
+// Signing: PKCS #1 v1.5 and PSS with a private key, by the Chinese
+// remainder theorem over the primes. The private exponentiations are
+// constant time (fixed 4-bit windows, tables read whole, Montgomery
+// products with a masked final subtraction); each signature is checked
+// with the public key before it is returned, as Go does.
+module rsa
+
+import "crypto"
+import "crypto/rand"
+
+// PrivateKey is an RSA key with its CRT values (all big-endian): what
+// PKCS #1's RSAPrivateKey holds.
+struct PrivateKey {
+    PublicKey PublicKey
+    D         []u8
+    P         []u8
+    Q         []u8
+    Dp        []u8 // D mod (P-1)
+    Dq        []u8 // D mod (Q-1)
+    Qinv      []u8 // Q⁻¹ mod P
+}
+
+func (k PrivateKey) Public() PublicKey {
+    return clone(k.PublicKey)
+}
+
+func (k PrivateKey) Size() int {
+    return k.PublicKey.Size()
+}
+
+// trimmed is b without its leading zero bytes.
+func trimmed(b []u8) []u8 {
+    let mut i = 0
+    for i < len(b) && b[i] == 0 {
+        i = i + 1
+    }
+    return clone(b[i:])
+}
+
+func zeros(n int) []u32 {
+    let mut out []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut out, 0)
+    }
+    return out
+}
+
+// mask is all ones if bit is 1, else 0.
+func mask(bit u32) u32 {
+    return wrap_sub(u32(0), bit)
+}
+
+// mulCT is mul with a constant-time final subtraction.
+func (m mont) mulCT(a []u32, b []u32) []u32 {
+    let n = len(m.n)
+    let mut t []u64
+    for let mut i = 0; i < n + 2; i = i + 1 {
+        append(mut t, 0)
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        let mut c = u64(0)
+        let bi = u64(b[i])
+        for let mut j = 0; j < n; j = j + 1 {
+            let s = t[j] + u64(a[j]) * bi + c
+            t[j] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s1 = t[n] + c
+        t[n] = s1 & 0xffffffff
+        t[n + 1] = s1 >> 32
+        let q = u64(wrap_mul(u32(t[0]), m.np))
+        let s2 = t[0] + q * u64(m.n[0])
+        c = s2 >> 32
+        for let mut j = 1; j < n; j = j + 1 {
+            let s = t[j] + q * u64(m.n[j]) + c
+            t[j - 1] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s3 = t[n] + c
+        t[n - 1] = s3 & 0xffffffff
+        t[n] = t[n + 1] + (s3 >> 32)
+    }
+    let mut r []u32
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut r, u32(t[i]))
+    }
+    return m.reduceOnce(r, u32(t[n]))
+}
+
+// reduceOnce is r - n if (carry, r) >= n, else r, in constant time.
+func (m mont) reduceOnce(r []u32, carry u32) []u32 {
+    let mut d []u32
+    let mut borrow = u64(0)
+    for let mut i = 0; i < len(r); i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(r[i]), u64(m.n[i])), borrow)
+        append(mut d, u32(s & 0xffffffff))
+        borrow = (s >> 32) & 1
+    }
+    // keep d when there was a carry out or no borrow
+    let keep = mask(carry | (u32(borrow) ^ 1))
+    let mut out []u32
+    for let mut i = 0; i < len(r); i = i + 1 {
+        append(mut out, (d[i] & keep) | (r[i] & ^keep))
+    }
+    return out
+}
+
+// addMod is a + b mod n (a, b < n).
+func (m mont) addMod(a []u32, b []u32) []u32 {
+    let mut s []u32
+    let mut carry = u64(0)
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let v = u64(a[i]) + u64(b[i]) + carry
+        append(mut s, u32(v & 0xffffffff))
+        carry = v >> 32
+    }
+    return m.reduceOnce(s, u32(carry))
+}
+
+// subMod is a - b mod n (a, b < n).
+func (m mont) subMod(a []u32, b []u32) []u32 {
+    let mut d []u32
+    let mut borrow = u64(0)
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(a[i]), u64(b[i])), borrow)
+        append(mut d, u32(s & 0xffffffff))
+        borrow = (s >> 32) & 1
+    }
+    let add = mask(u32(borrow))
+    let mut out []u32
+    let mut carry = u64(0)
+    for let mut i = 0; i < len(d); i = i + 1 {
+        let v = u64(d[i]) + u64(m.n[i] & add) + carry
+        append(mut out, u32(v & 0xffffffff))
+        carry = v >> 32
+    }
+    return out
+}
+
+func (m mont) one() []u32 {
+    let mut o = zeros(len(m.n))
+    o[0] = 1
+    return o
+}
+
+// reduce is x mod n for limbs x of any length, by Horner's rule over
+// chunks of len(n) limbs.
+func (m mont) reduce(x []u32) []u32 {
+    let l = len(m.n)
+    let mut acc = zeros(l)
+    let chunks = (len(x) + l - 1) / l
+    for let mut c = chunks - 1; c >= 0; c = c - 1 {
+        let mut part = zeros(l)
+        for let mut i = 0; i < l && c * l + i < len(x); i = i + 1 {
+            part[i] = x[c * l + i]
+        }
+        // part < R: part·R mod n, then back to part mod n
+        let pm = m.mulCT(m.mulCT(part, m.rr), m.one())
+        acc = m.addMod(m.mulCT(acc, m.rr), pm)
+    }
+    return acc
+}
+
+// expCT is x^e mod n (x < n; e big-endian bytes) in constant time for a
+// given length of e.
+func (m mont) expCT(x []u32, e []u8) []u32 {
+    let xm = m.mulCT(x, m.rr)
+    let mut table [][]u32
+    append(mut table, m.mulCT(m.rr, m.one()))
+    for let mut i = 1; i < 16; i = i + 1 {
+        append(mut table, m.mulCT(table[i - 1], xm))
+    }
+    let mut acc = clone(table[0])
+    for let mut i = 0; i < 2 * len(e); i = i + 1 {
+        let mut nib = u32(e[i / 2])
+        if i % 2 == 0 {
+            nib = nib >> 4
+        }
+        nib = nib & 15
+        for let mut k = 0; k < 4; k = k + 1 {
+            acc = m.mulCT(acc, acc)
+        }
+        // table[nib], reading every entry
+        let mut pick = zeros(len(m.n))
+        for let mut w = 0; w < 16; w = w + 1 {
+            let diff = u32(w) ^ nib
+            let eq = mask(((diff | wrap_sub(u32(0), diff)) >> 31) ^ 1)
+            for let mut j = 0; j < len(pick); j = j + 1 {
+                pick[j] = pick[j] | (table[w][j] & eq)
+            }
+        }
+        acc = m.mulCT(acc, pick)
+    }
+    return m.mulCT(acc, m.one())
+}
+
+// mulPlain is a·b (little-endian limbs).
+func mulPlain(a []u32, b []u32) []u32 {
+    let mut t []u64
+    for let mut i = 0; i < len(a) + len(b); i = i + 1 {
+        append(mut t, 0)
+    }
+    for let mut i = 0; i < len(a); i = i + 1 {
+        let mut c = u64(0)
+        for let mut j = 0; j < len(b); j = j + 1 {
+            let s = t[i + j] + u64(a[i]) * u64(b[j]) + c
+            t[i + j] = s & 0xffffffff
+            c = s >> 32
+        }
+        t[i + len(b)] = c
+    }
+    let mut out []u32
+    for let mut i = 0; i < len(t); i = i + 1 {
+        append(mut out, u32(t[i]))
+    }
+    return out
+}
+
+// toBytes is the low k bytes of limbs x, big-endian.
+func toBytes(x []u32, k int) []u8 {
+    let mut out []u8
+    for let mut i = 0; i < k; i = i + 1 {
+        let bit = (k - 1 - i) * 8
+        if bit / 32 < len(x) {
+            append(mut out, u8((x[bit / 32] >> u32(bit % 32)) & 255))
+        } else {
+            append(mut out, 0)
+        }
+    }
+    return out
+}
+
+// decrypt is c^D mod N by CRT (RSADP), checked against the public key.
+func decrypt(priv PrivateKey, c []u8) ([]u8, error) {
+    let k = priv.Size()
+    let p = trimmed(priv.P)
+    let q = trimmed(priv.Q)
+    let missing = len(priv.Dp) == 0 || len(priv.Dq) == 0 || len(priv.Qinv) == 0
+    if missing || len(p) == 0 || len(q) == 0 || p[len(p) - 1] & 1 == 0 || q[len(q) - 1] & 1 == 0 {
+        return []u8{}, error("crypto/rsa: invalid private key")
+    }
+    let mp = newMont(p)
+    let mq = newMont(q)
+    let nlimbs = (k + 3) / 4
+    let cl = limbs(c, nlimbs)
+    let m1 = mp.expCT(mp.reduce(cl), priv.Dp)
+    let m2 = mq.expCT(mq.reduce(cl), priv.Dq)
+    let diff = mp.subMod(m1, mp.reduce(m2))
+    let qinv = mp.reduce(limbs(priv.Qinv, (len(priv.Qinv) + 3) / 4))
+    let h = mp.mulCT(mp.mulCT(qinv, mp.rr), diff)
+    let hq = mulPlain(h, mq.n)
+    // m = m2 + h·q
+    let mut m []u32
+    let mut carry = u64(0)
+    for let mut i = 0; i < len(hq); i = i + 1 {
+        let mut v = u64(hq[i]) + carry
+        if i < len(m2) {
+            v = v + u64(m2[i])
+        }
+        append(mut m, u32(v & 0xffffffff))
+        carry = v >> 32
+    }
+    let out = toBytes(m, k)
+    let back, ok = encrypt(priv.PublicKey, out)
+    if !ok || len(back) != len(c) {
+        return []u8{}, error("crypto/rsa: internal error")
+    }
+    let mut bad = u8(0)
+    for let mut i = 0; i < len(c); i = i + 1 {
+        bad = bad | (back[i] ^ c[i])
+    }
+    if bad != 0 {
+        return []u8{}, error("crypto/rsa: internal error")
+    }
+    return out, nil
+}
+
+// SignPKCS1v15 signs hashed (a digest of kind h: crypto.SHA256...) with
+// PKCS #1 v1.5 padding; deterministic, as in Go.
+func SignPKCS1v15(priv PrivateKey, h int, hashed []u8) ([]u8, error) {
+    if crypto.HashSize(h) == 0 || len(hashed) != crypto.HashSize(h) {
+        return []u8{}, error("crypto/rsa: input must be hashed message")
+    }
+    let prefix = digestInfo(h)
+    let t = len(prefix) + len(hashed)
+    let k = priv.Size()
+    if k < t + 11 {
+        return []u8{}, error("crypto/rsa: message too long for RSA key size")
+    }
+    let mut em = []u8{0, 1}
+    for let mut i = 0; i < k - t - 3; i = i + 1 {
+        append(mut em, 0xff)
+    }
+    append(mut em, 0)
+    for let mut i = 0; i < len(prefix); i = i + 1 {
+        append(mut em, prefix[i])
+    }
+    for let mut i = 0; i < len(hashed); i = i + 1 {
+        append(mut em, hashed[i])
+    }
+    return decrypt(priv, em)
+}
+
+// SignPSS signs digest (of kind h) with PSS, MGF1 with the same hash and
+// a random salt of saltLength bytes (PSSSaltLengthEqualsHash: the hash's
+// size; PSSSaltLengthAuto: as long as the key allows, as Go's).
+func SignPSS(priv PrivateKey, h int, digest []u8, saltLength int) ([]u8, error) {
+    let hLen = crypto.HashSize(h)
+    if hLen == 0 || len(digest) != hLen {
+        return []u8{}, error("crypto/rsa: input must be hashed message")
+    }
+    let k = priv.Size()
+    let nb = trimmed(priv.PublicKey.N)
+    let mut modBits = k * 8
+    let mut top = nb[0]
+    for top & 0x80 == 0 {
+        modBits = modBits - 1
+        top = top << 1
+    }
+    let emBits = modBits - 1
+    let emLen = (emBits + 7) / 8
+    let mut sLen = saltLength
+    if saltLength == PSSSaltLengthEqualsHash {
+        sLen = hLen
+    } else if saltLength == PSSSaltLengthAuto {
+        sLen = emLen - hLen - 2
+    }
+    if sLen < 0 || emLen < hLen + sLen + 2 {
+        return []u8{}, error("crypto/rsa: key size too small for PSS signature")
+    }
+    let salt = rand.Bytes(sLen)
+    let mut d = crypto.NewHash(h)
+    let _, _ = d.Write([]u8{0, 0, 0, 0, 0, 0, 0, 0})
+    let _, _ = d.Write(digest)
+    let _, _ = d.Write(salt)
+    let hh = d.Sum([]u8{})
+    let dbLen = emLen - hLen - 1
+    let dbMask = mgf1(h, hh, dbLen)
+    let mut em []u8
+    if emLen < k {
+        append(mut em, 0)
+    }
+    let ps = dbLen - sLen - 1
+    for let mut i = 0; i < dbLen; i = i + 1 {
+        let mut v = u8(0)
+        if i == ps {
+            v = 1
+        } else if i > ps {
+            v = salt[i - ps - 1]
+        }
+        append(mut em, v ^ dbMask[i])
+    }
+    let first = len(em) - dbLen
+    em[first] = em[first] & u8(0xff >> u8(8 * emLen - emBits))
+    for let mut i = 0; i < len(hh); i = i + 1 {
+        append(mut em, hh[i])
+    }
+    append(mut em, 0xbc)
+    return decrypt(priv, em)
+}
