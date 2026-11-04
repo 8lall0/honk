@@ -19,8 +19,10 @@ func (g mut Gen) llType(t int) string {
             return "i1"
         } else if t == TRune || t == TUntypedRune {
             return "i32"
-        } else if t == TFloat {
+        } else if t == TFloat || t == TUntypedFloat {
             return "double"
+        } else if t == TF32 {
+            return "float"
         } else if t == TString {
             return "%str"
         } else if t == TError {
@@ -842,8 +844,8 @@ func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
         let y = h.t()
         h.line(sp("%s = load %s, ptr %s", x, flt, ap))
         h.line(sp("%s = load %s, ptr %s", y, flt, bp))
-        if flt == "double" {
-            h.line(sp("%s = fcmp oeq double %s, %s", eq, x, y))
+        if flt == "double" || flt == "float" {
+            h.line(sp("%s = fcmp oeq %s %s, %s", eq, flt, x, y))
         } else if flt == "%fn" {
             // the same code and the same environment
             let c1 = h.t()

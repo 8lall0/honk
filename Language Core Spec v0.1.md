@@ -31,7 +31,7 @@ The language has 19 keywords, 3 literal words, and C-style operators and comment
 
 `in`, `out` and `clobber` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, and all three remain usable as names elsewhere.
 
-**Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``).
+**Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``).
 
 **Operators**, by precedence (Go's table, which avoids C's `a & b == c` trap):
 
@@ -63,6 +63,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `r
 | `i8` `i16` `i32` `i64` | signed integers | `0` | copy |
 | `u8` `u16` `u32` `u64` | unsigned integers (`byte` = `u8`) | `0` | copy |
 | `float` | 64-bit IEEE float | `0.0` | copy |
+| `f32` | 32-bit IEEE float (a C `float`) | `0.0` | copy |
 | `rune` | Unicode code point, 32-bit | `'\0'` | copy |
 | `bool` | `true` / `false` | `false` | copy |
 | `string` | owned UTF-8 bytes | `""` | move |
@@ -86,6 +87,8 @@ The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `r
 - **Division** truncates toward zero: `-7 / 2 == -3` and `-7 % 2 == -1`. Division by zero panics.
 
 **Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow. The panic shows the operands and the exact result: `integer overflow: 200 + 100 = 300 does not fit in u8`. Recursion that exhausts the stack panics with `stack overflow in f`.
+
+**Floats.** `float` is 64 bits and `f32` 32. Float literals and constant expressions are **untyped**, like integer ones: `let x f32 = 0.1` and `v.x * 0.5` with an `f32` field are `f32` arithmetic, and a float constant with no context is a `float`. Each `f32` operation rounds to 32 bits (also when a constant expression is folded). Mixing `f32` and `float` needs a conversion: `f32(d)` rounds to the nearest `f32` (an infinity when too big), `float(x)` is exact. Converting either to an integer truncates and panics when out of range, as for `float`.
 
 **Wrapping arithmetic** is explicit: `wrap_add(a, b)`, `wrap_sub(a, b)` and `wrap_mul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrap_add(u8(250), 10) == 4`, `wrap_add(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrap_mul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
 
@@ -691,7 +694,7 @@ Primitives the library cannot write itself:
 | Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
-| Conversions | `int(x)`, `float(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
+| Conversions | `int(x)`, `float(x)`, `f32(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
 | Wrapping arithmetic | `wrap_add(a, b)`, `wrap_sub(a, b)`, `wrap_mul(a, b)` (modulo 2^n, never panic) |
 | Formatting | `str(x) string`, `str_base(n, base) string`, `format(tmpl, args...) string` |
 | Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
@@ -1200,7 +1203,7 @@ func Add(a int, b int) int {
 
 **Rules**
 
-- Operands must be **scalar locals** (variables or parameters, not constants): any integer type, `float`, `rune`, `bool`. Owned values (`string`, `[]T`, `*T`) cannot be passed, so assembly can never free, alias or leak them.
+- Operands must be **scalar locals** (variables or parameters, not constants): any integer type, `float`, `f32`, `rune`, `bool`. Owned values (`string`, `[]T`, `*T`) cannot be passed, so assembly can never free, alias or leak them.
 - The compiler checks register names against the target. x86-64 uses Intel syntax.
 
   | Target | Registers |
@@ -1275,13 +1278,14 @@ func Upper(r rune) rune {        // export a safe wrapper
 | --- | --- |
 | integers, `rune` | the integer of that size (`i32` = `int32_t`, `int` = `int64_t`, `u8` = `uint8_t`, ...) |
 | `float` | `double` |
+| `f32` | `float` (also inside structs: two `f32`s share a register where the C ABI says so) |
 | `bool` | `_Bool` |
 | `s string` (read) | `const char *`: a NUL-terminated copy, freed after the call |
 | `b []u8` (read or `mut`, also a view) | `unsigned char *`: the buffer itself (pass its length separately) |
 | `x mut i32`, `f mut float`, ... | `int32_t *`, `double *`: an out parameter |
 | `p Point`, `p mut Point`, `a [16]u8` (a struct or array made only of scalars) | `const struct Point *`, `struct Point *`, `const uint8_t *`: Honk lays them out as C does |
 | `p own Point` (a struct made only of scalars, with no `drop`) | `struct Point`, **by value**, in the registers or memory the target's C ABI says |
-| `args ...any` (last; also `...T` of a scalar, string or `[]u8`) | C's `...`: each argument as its own type, with C's promotions (`bool`, `i8`, `u8`, `i16`, `u16` become `int`); strings and `[]u8` as above; an untyped integer constant is an `int` (as a C literal is; `int(x)` makes it an `int64_t`) |
+| `args ...any` (last; also `...T` of a scalar, string or `[]u8`) | C's `...`: each argument as its own type, with C's promotions (`bool`, `i8`, `u8`, `i16`, `u16` become `int`, `f32` a `double`); strings and `[]u8` as above; an untyped integer constant is an `int` (as a C literal is; `int(x)` makes it an `int64_t`) |
 | `cmp func(int, int) i32` (scalar parameters and result) | a C function pointer: the argument must be a **named top-level function**, which C can call back while the call runs |
 
 ```
@@ -1524,7 +1528,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 
 | Built today | Later |
 | --- | --- |
-| `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting, equality and ordering for every type that has them | |
+| `int` and sized integers, `bool`, `rune`, `string`, `float`, `f32`; formatting, equality and ordering for every type that has them | |
 | structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]` (also `mut`), `*T`, `map[K]V` with methods; C functions (FFI) with callbacks, structs by value and variadic functions | |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |

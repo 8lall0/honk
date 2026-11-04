@@ -734,8 +734,8 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
         g.errorf(e.Pos, sp("%s on %s", e.Op, g.c.ts.str(t)))
         return "false", TBool
     }
-    if t == TFloat {
-        return g.floatOp(e, l, r)
+    if g.c.ts.isFloat(t) {
+        return g.floatOp(e, l, r, t)
     }
     if t == TBool {
         let v = g.newTmp()
@@ -1069,8 +1069,9 @@ func llBits(lt string) int {
     return n
 }
 
-func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string) (string, int) {
+func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string, t int) (string, int) {
     let v = g.newTmp()
+    let lt = g.llType(t)
     let op = e.Op
     let mut fop = ""
     if op == "+" {
@@ -1083,8 +1084,8 @@ func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string) (string, int) 
         fop = "fdiv"
     }
     if fop != "" {
-        g.emit(sp("%s = %s double %s, %s", v, fop, l, r))
-        return v, TFloat
+        g.emit(sp("%s = %s %s %s, %s", v, fop, lt, l, r))
+        return v, t
     }
     let mut pred = ""
     if op == "==" {
@@ -1100,7 +1101,7 @@ func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string) (string, int) 
     } else if op == ">=" {
         pred = "oge"
     }
-    g.emit(sp("%s = fcmp %s double %s, %s", v, pred, l, r))
+    g.emit(sp("%s = fcmp %s %s %s, %s", v, pred, lt, l, r))
     return v, TBool
 }
 
@@ -1110,8 +1111,8 @@ func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, int) {
     let v = g.newTmp()
     if e.Op == "!" {
         g.emit(sp("%s = xor i1 %s, true", v, x))
-    } else if e.Op == "-" && t == TFloat {
-        g.emit(sp("%s = fneg double %s", v, x))
+    } else if e.Op == "-" && g.c.ts.isFloat(t) {
+        g.emit(sp("%s = fneg %s %s", v, g.llType(t), x))
     } else if e.Op == "-" {
         let lt = g.typeOf(t, e.Pos)
         let bad = g.newTmp()
@@ -1799,10 +1800,17 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
 
 // convertInt converts to kind k, panicking when the value does not fit.
 func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string {
-    let v, t, _ = g.expr(p, call.Args[0].X)
+    let mut v, t, _ = g.expr(p, call.Args[0].X)
     let to = intType(k)
     let tlt = g.typeOf(to, call.Pos)
     let kname = g.c.ts.str(to)
+    if t == TF32 {
+        // exact in a double: then as a float
+        let w = g.newTmp()
+        g.emit(sp("%s = fpext float %s to double", w, v))
+        v = w
+        t = TFloat
+    }
     if t == TFloat {
         // truncate toward zero; NaN, infinities and values out of range panic
         g.useIntrinsic("declare double @llvm.trunc.f64(double)")

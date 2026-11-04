@@ -24,7 +24,7 @@ func isIntKindName(name string) bool {
 }
 
 func isConversion(name string) bool {
-    return isIntKindName(name) || name == "float" || name == "rune" || name == "string"
+    return isIntKindName(name) || name == "float" || name == "f32" || name == "rune" || name == "string"
 }
 
 // builtin type-checks a call to a built-in function or conversion and
@@ -89,7 +89,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
     }
     let none = TInvalid
     let b = basicByName(name)
-    if b >= 0 && (c.ts.isIntType(b) || b == TFloat || b == TRune) {
+    if b >= 0 && (c.ts.isIntType(b) || b == TFloat || b == TF32 || b == TRune) {
         if !c.arity(p, name, call, 1, 1) {
             return b
         }
@@ -426,6 +426,9 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
     let mut t = ts[0]
     if c.ts.isUntyped(ts[0]) && c.ts.isUntyped(ts[1]) {
         t = TInt
+        if ts[0] == TUntypedFloat || ts[1] == TUntypedFloat {
+            t = TFloat // reported below as a float
+        }
     } else if c.ts.isUntyped(ts[0]) {
         t = ts[1]
     }
@@ -436,7 +439,7 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
     for let mut i = 0; i < len(call.Args); i = i + 1 {
         if c.ts.isUntyped(ts[i]) {
             if ts[i] != TUntypedInt {
-                c.errorf(exprPos(call.Args[i].X), format("{} needs integers, not {}", name, c.ts.str(ts[i])))
+                c.errorf(exprPos(call.Args[i].X), format("{} needs integers, not {}", name, c.ts.str(defaultType(ts[i]))))
             }
             c.convert(call.Args[i].X, t)
         } else if ts[i] != t {
@@ -452,7 +455,12 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
     if a.Mode != syntax.ModeRead {
         c.errorf(exprPos(a.X), format("{}: remove '{}'", c.ts.str(to), modeName(a.Mode)))
     }
-    let t = c.expr(p, a.X)
+    let mut t = c.expr(p, a.X)
+    if t == TUntypedFloat && to != TFloat && to != TF32 {
+        // int(2.5): the constant is a float, converted (truncated) as one
+        c.convert(a.X, TFloat)
+        t = TFloat
+    }
     append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: t })
     if t == TInvalid {
         return to
@@ -460,9 +468,9 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
     if c.ts.isUntyped(t) {
         if c.ts.isIntType(to) {
             c.convert(a.X, to)
-        } else if to == TFloat && t == TUntypedInt {
-            c.convert(a.X, TFloat)
-        } else if to == TRune {
+        } else if (to == TFloat || to == TF32) && (t == TUntypedInt || t == TUntypedFloat) {
+            c.convert(a.X, to)
+        } else if to == TRune && t != TUntypedFloat {
             c.convert(a.X, TRune)
         } else {
             c.errorf(exprPos(a.X), format("cannot convert {} to {}", c.ts.str(t), c.ts.str(to)))
@@ -472,9 +480,9 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
     }
     let mut ok = false
     if c.ts.isIntType(to) {
-        ok = c.ts.isIntType(t) || t == TRune || t == TFloat
-    } else if to == TFloat {
-        ok = c.ts.isIntType(t) || t == TFloat
+        ok = c.ts.isIntType(t) || t == TRune || t == TFloat || t == TF32
+    } else if to == TFloat || to == TF32 {
+        ok = c.ts.isIntType(t) || t == TFloat || t == TF32
     } else if to == TRune {
         ok = c.ts.isIntType(t) || t == TRune
     }

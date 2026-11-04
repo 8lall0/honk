@@ -41,8 +41,10 @@ let TError = 13
 let TUntypedInt = 14
 let TUntypedRune = 15
 let TUntypedNil = 16
-let TVoid = 17 // the empty tuple: a call with no results
-let TAny = 18  // the empty interface
+let TF32 = 17 // a 32-bit float
+let TUntypedFloat = 18
+let TVoid = 19 // the empty tuple: a call with no results
+let TAny = 20  // the empty interface
 
 // integer kinds, as in values.go
 let IKInt = 0
@@ -109,7 +111,7 @@ struct Types {
 func newTypes() Types {
     let mut ts = Types{}
     let names = []string{"invalid", "int", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "float", "bool", "rune",
-        "string", "error", "untyped int", "untyped rune", "nil"}
+        "string", "error", "untyped int", "untyped rune", "nil", "f32", "untyped float"}
     for let mut i = 0; i < len(names); i = i + 1 {
         let mut b = TypeInfo{ Kind: KBasic, Name: clone(names[i]) }
         if i >= TInt && i <= TU64 {
@@ -120,7 +122,7 @@ func newTypes() Types {
             b.IsInt = true
             b.Untyped = true
         }
-        if i == TUntypedRune || i == TUntypedNil {
+        if i == TUntypedRune || i == TUntypedNil || i == TUntypedFloat {
             b.Untyped = true
         }
         append(mut ts.list, own b)
@@ -151,6 +153,8 @@ func basicByName(name string) int {
         return TU64
     } else if name == "float" {
         return TFloat
+    } else if name == "f32" {
+        return TF32
     } else if name == "bool" {
         return TBool
     } else if name == "rune" {
@@ -309,7 +313,12 @@ func (ts Types) isUntyped(t int) bool {
 }
 
 func (ts Types) isNumeric(t int) bool {
-    return ts.isIntType(t) || t == TFloat || t == TRune || t == TUntypedRune
+    return ts.isIntType(t) || ts.isFloat(t) || t == TRune || t == TUntypedRune
+}
+
+// isFloat reports whether t is float, f32 or an untyped float constant.
+func (ts Types) isFloat(t int) bool {
+    return t == TFloat || t == TF32 || t == TUntypedFloat
 }
 
 func (ts Types) elem(t int) int {
@@ -330,6 +339,9 @@ func defaultType(t int) int {
     }
     if t == TUntypedRune {
         return TRune
+    }
+    if t == TUntypedFloat {
+        return TFloat
     }
     return t
 }
@@ -442,7 +454,10 @@ func (ts Types) assignable(from0 int, to int) bool {
         return ts.implements(from, to) == ""
     }
     if from == TUntypedInt {
-        return ts.isTypedInt(to) || to == TFloat
+        return ts.isTypedInt(to) || to == TFloat || to == TF32
+    }
+    if from == TUntypedFloat {
+        return to == TFloat || to == TF32
     }
     if from == TUntypedRune {
         return to == TRune || ts.isTypedInt(to)
@@ -555,7 +570,7 @@ func (ts Types) mapKeyOK(t int) bool {
 }
 
 func (ts Types) ordered(t int) bool {
-    return ts.isIntType(t) || t == TFloat || t == TRune || t == TUntypedRune || t == TString
+    return ts.isIntType(t) || ts.isFloat(t) || t == TRune || t == TUntypedRune || t == TString
 }
 
 // ---------- type properties ----------

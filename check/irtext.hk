@@ -1134,6 +1134,7 @@ done:
 
 declare i32 @snprintf(ptr, i64, ptr, ...)
 declare double @strtod(ptr, ptr)
+declare float @strtof(ptr, ptr)
 declare i32 @atoi(ptr)
 declare ptr @strchr(ptr, i32)
 declare ptr @strpbrk(ptr, ptr)
@@ -1401,6 +1402,70 @@ loop:
   %same = fcmp oeq double %back, %f
   %p1 = add i32 %p, 1
   %last = icmp sge i32 %p, 16
+  %stop = or i1 %same, %last
+  br i1 %stop, label %found, label %loop
+found:
+  %e = call ptr @strchr(ptr %buf, i32 101)
+  %e1 = getelementptr i8, ptr %e, i64 1
+  %x = call i32 @atoi(ptr %e1)
+  %small = icmp slt i32 %x, -4
+  %big = icmp sge i32 %x, 6
+  %sci = or i1 %small, %big
+  br i1 %sci, label %done, label %fixed
+fixed:
+  %d = sub i32 %p, %x
+  %d0 = call i32 @llvm.smax.i32(i32 %d, i32 0)
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_f, i32 %d0, double %f)
+  br label %done
+done:
+  %n = call i64 @strlen(ptr %buf)
+  %mark = call ptr @strpbrk(ptr %buf, ptr @.dot_e)
+  %plain = icmp eq ptr %mark, null
+  br i1 %plain, label %addzero, label %out
+addzero:
+  %end = getelementptr i8, ptr %buf, i64 %n
+  store i8 46, ptr %end
+  %end1 = getelementptr i8, ptr %end, i64 1
+  store i8 48, ptr %end1
+  %n2 = add i64 %n, 2
+  br label %out
+out:
+  %len = phi i64 [ %n, %done ], [ %n2, %addzero ]
+  %st = call %str @honk_static(ptr %buf, i64 %len)
+  %r = call %str @honk_str_new_from(%str %st)
+  ret %str %r
+}
+
+; honk_f32_str is honk_float_str for an f32: the fewest digits that read
+; back (with strtof) as the same f32.
+define private %str @honk_f32_str(float %f32) {
+entry:
+  %f = fpext float %f32 to double
+  %buf = alloca [64 x i8]
+  %nan = fcmp uno double %f, %f
+  br i1 %nan, label %isnan, label %notnan
+isnan:
+  %sn = call %str @honk_static(ptr @.fnan, i64 3)
+  ret %str %sn
+notnan:
+  %pinf = fcmp oeq double %f, 0x7FF0000000000000
+  br i1 %pinf, label %ispinf, label %notpinf
+ispinf:
+  %sp = call %str @honk_static(ptr @.fpinf, i64 4)
+  ret %str %sp
+notpinf:
+  %ninf = fcmp oeq double %f, 0xFFF0000000000000
+  br i1 %ninf, label %isninf, label %loop
+isninf:
+  %sm = call %str @honk_static(ptr @.fninf, i64 4)
+  ret %str %sm
+loop:
+  %p = phi i32 [ 0, %notpinf ], [ %p1, %loop ]
+  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_e, i32 %p, double %f)
+  %back = call float @strtof(ptr %buf, ptr null)
+  %same = fcmp oeq float %back, %f32
+  %p1 = add i32 %p, 1
+  %last = icmp sge i32 %p, 8
   %stop = or i1 %same, %last
   br i1 %stop, label %found, label %loop
 found:

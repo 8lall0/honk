@@ -3,6 +3,7 @@
 // (what the Go backend gets from the interpreter: literals, constRef).
 module check
 
+import "math"
 import "math/big"
 import "load"
 import "strconv"
@@ -26,10 +27,59 @@ struct CVal {
     I     int
     IK    int
     F     float
+    F32   bool // F is an f32: rounded to its precision (roundF32)
     B     bool
     S     string
     Nil   bool
     Kinds []int // an error's sentinels: ConstDecl ids
+}
+
+// floatConst is a float constant; an f32 one is rounded to its precision
+// (each operation of an f32 constant expression rounds, as at run time).
+func floatConst(f float, f32 bool) CVal {
+    if f32 {
+        return CVal{ Kind: CFloat, F: roundF32(f), F32: true }
+    }
+    return CVal{ Kind: CFloat, F: f }
+}
+
+// roundF32 rounds f to the nearest f32 value (ties to even; too big: an
+// infinity), as a float. The compiler has no f32 of its own yet (its seed
+// predates it), so this works on the bits.
+func roundF32(f float) float {
+    let b = math.Float64bits(f)
+    let neg = b >> 63 == 1
+    let exp = int((b >> 52) & 2047)
+    if exp == 2047 || f == 0.0 {
+        return f // NaN, infinities, zeros
+    }
+    let e = exp - 1023
+    let mut sign = 1.0
+    if neg {
+        sign = -1.0
+    }
+    if exp == 0 || e < -150 {
+        return sign * 0.0 // far below the smallest f32
+    }
+    // keep 24 significant bits (fewer for an f32 subnormal)
+    let full = (b & 4503599627370495) | 4503599627370496
+    let mut shift = 29
+    if e < -126 {
+        shift = 29 + (-126 - e)
+    }
+    let mut q = full >> u64(shift)
+    let rest = full & ((u64(1) << u64(shift)) - 1)
+    let half = u64(1) << u64(shift - 1)
+    if rest > half || (rest == half && q & 1 == 1) {
+        q = q + 1
+    }
+    // q times 2^(e - 52 + shift)
+    let k = e - 52 + shift
+    let v = float(q) * math.Float64frombits(u64(k + 1023) << 52)
+    if v > 3.4028234663852886e38 {
+        return sign * math.Inf(1)
+    }
+    return sign * v
 }
 
 func intConst(v int, k int) CVal {
@@ -51,9 +101,9 @@ func fitInt(n big.Int, k int) (CVal, bool) {
 
 // constOf is Go's constValue: a folded integer as a value of type t.
 func (c Checker) constOf(n big.Int, t int) (CVal, bool) {
-    if t == TFloat {
+    if t == TFloat || t == TF32 {
         let f, _ = strconv.ParseFloat(n.String())
-        return CVal{ Kind: CFloat, F: f }, true
+        return floatConst(f, t == TF32), true
     }
     if t == TRune || t == TUntypedRune {
         return CVal{ Kind: CRune, I: n.Int64() }, true
@@ -87,7 +137,7 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
         return c.constOf(big.NewInt(int(r.Val)), t)
     } else if e is syntax.EFloat(f) {
         let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
-        return CVal{ Kind: CFloat, F: v }, true
+        return floatConst(v, t == TF32), true
     } else {
         return CVal{}, false
     }
@@ -139,7 +189,7 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
             return CVal{ Kind: CBool, B: !x.B }
         }
         if x.Kind == CFloat {
-            return CVal{ Kind: CFloat, F: -x.F }
+            return floatConst(-x.F, x.F32)
         }
         if u.Op == "-" {
             return normInt(wrap_sub(0, x.I), x.IK)
@@ -211,7 +261,7 @@ func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
         } else if op == "/" {
             f = l.F / r.F
         }
-        return CVal{ Kind: CFloat, F: f }
+        return floatConst(f, l.F32 || r.F32)
     }
     let k = l.IK
     let mut v = 0
@@ -290,11 +340,11 @@ func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     }
     let x = c.evalConst(p, call.Args[0].X)
     let to = basicByName(name)
-    if to == TFloat {
+    if to == TFloat || to == TF32 {
         if x.Kind == CFloat {
-            return x
+            return floatConst(x.F, to == TF32)
         }
-        return CVal{ Kind: CFloat, F: float(x.I) }
+        return floatConst(float(x.I), to == TF32)
     }
     if to == TRune {
         return CVal{ Kind: CRune, I: x.I }

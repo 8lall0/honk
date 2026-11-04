@@ -411,18 +411,29 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let r = g.newTmp()
         g.emit(sp("%s = call i32 @honk_rune_check(i64 %s, %%str %s)", r, w, g.strConst(g.c.posText(pos))))
         return r, oneT(TRune)
-    } else if name == "float" {
+    } else if name == "float" || name == "f32" {
         let v, t, _ = g.expr(p, call.Args[0].X)
-        if t == TFloat {
-            return v, oneT(TFloat)
+        let mut to = TFloat
+        if name == "f32" {
+            to = TF32
+        }
+        let tlt = g.llType(to)
+        if t == to {
+            return v, oneT(to)
         }
         let r = g.newTmp()
-        let mut op = "uitofp"
-        if g.signed(t) {
-            op = "sitofp"
+        if t == TF32 {
+            g.emit(sp("%s = fpext float %s to double", r, v)) // exact
+        } else if t == TFloat {
+            g.emit(sp("%s = fptrunc double %s to float", r, v)) // nearest; too big: an infinity
+        } else {
+            let mut op = "uitofp"
+            if g.signed(t) {
+                op = "sitofp"
+            }
+            g.emit(sp("%s = %s %s %s to %s", r, op, g.typeOf(t, pos), v, tlt))
         }
-        g.emit(sp("%s = %s %s %s to double", r, op, g.typeOf(t, pos), v))
-        return r, oneT(TFloat)
+        return r, oneT(to)
     }
     g.errorf(pos, sp("the built-in %s", name))
     return "0", clone(ci.Results)
@@ -450,6 +461,8 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
     } else if t == TFloat {
         g.emit(sp("%s = call %%str @honk_float_str(double %s)", s, v))
+    } else if t == TF32 {
+        g.emit(sp("%s = call %%str @honk_f32_str(float %s)", s, v))
     } else if g.stringMethod(t) >= 0 {
         // a type with String() string formats through it, as with fmt
         let fd = g.stringMethod(t)

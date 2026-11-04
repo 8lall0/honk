@@ -269,7 +269,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
         if err != nil {
             c.errorf(l.Pos, format("malformed float literal {}", l.Text))
         }
-        return TFloat
+        return TUntypedFloat
     } else if e is syntax.EString(s) {
         return TString
     } else if e is syntax.ERune(r) {
@@ -787,7 +787,7 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
         return t
     }
     if op == "*" || op == "/" {
-        if !c.ts.isIntType(t) && t != TFloat {
+        if !c.ts.isIntType(t) && !c.ts.isFloat(t) {
             c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
             return TInvalid
         }
@@ -810,7 +810,11 @@ func (c mut Checker) unify(e syntax.BinaryExpr, lt int, rt int) int {
         return lt
     }
     if c.ts.isUntyped(lt) && c.ts.isUntyped(rt) {
-        if lt != TUntypedNil && rt != TUntypedNil {
+        if lt == TUntypedFloat || rt == TUntypedFloat {
+            if lt != TUntypedNil && rt != TUntypedNil && lt != TUntypedRune && rt != TUntypedRune {
+                return TUntypedFloat // untyped int with untyped float
+            }
+        } else if lt != TUntypedNil && rt != TUntypedNil {
             return TUntypedRune // untyped int with untyped rune
         }
     } else if c.ts.isUntyped(lt) {
@@ -849,7 +853,7 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
         return TBool
     }
     if e.Op == "-" {
-        if !c.ts.isIntType(t) && t != TFloat {
+        if !c.ts.isIntType(t) && !c.ts.isFloat(t) {
             c.errorf(e.Pos, format("unary - is not defined on {}", c.ts.str(t)))
             return TInvalid
         }

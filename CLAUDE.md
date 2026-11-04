@@ -171,6 +171,18 @@ changed) before committing.
   `{ %str enc, V, K }`: the runtime hashes/compares `enc` (`keyEncFn`:
   scalar bytes, string = len + bytes, enum = tag + variant fields) as a
   string key; K is kept for keys()/formatting.
+- **f32** (2026-11-04): a 32-bit float (`TF32`, LLVM `float`); float
+  literals are untyped (`TUntypedFloat`, default float, assignable to
+  float/f32, untyped int + untyped float = untyped float; `int(2.5)`
+  converts the constant as a float). Constants of f32 are `CVal.F32`,
+  rounded per operation by `roundF32` (bit arithmetic: the compiler
+  cannot use f32 until the seed has it). `f32(x)` = fptrunc/sitofp,
+  `float(x)` = fpext; to integers through double (convertInt).
+  Formatting: `honk_f32_str` (shortest digits that strtof reads back;
+  checked against Go's float32 on 1500 values). Ordered, a number, not a
+  map key, no struct ordering (like float). FFI: a C float; SysV packs
+  two in an eightbyte as `<2 x float>`, arm64 HFAs of floats are
+  `[N x float]`, varargs promote to double.
 - **Integers**: int (=i64), i8..i64, u8..u64 (byte=u8), no implicit
   conversions, shifts never overflow, division truncates. Untyped constants
   are folded before range checks (`i8(-128)` is fine).

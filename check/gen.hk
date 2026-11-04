@@ -369,6 +369,9 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
         return str(v.I), TRune
     } else if v.Kind == CBool {
         return boolStr(v.B), TBool
+    } else if v.Kind == CFloat && v.F32 {
+        // LLVM writes a float constant as the double of the same value
+        return concat("0x", hex16(math.Float64bits(roundF32(v.F)))), TF32
     } else if v.Kind == CFloat {
         return concat("0x", hex16(math.Float64bits(v.F))), TFloat
     } else if v.Kind == CString {
@@ -837,7 +840,7 @@ func (g mut Gen) exprStmt(p load.Program, s syntax.ExprStmt) {
 }
 
 func zeroScalar(lt string) string {
-    if lt == "double" {
+    if lt == "double" || lt == "float" {
         return "0.0"
     } else if lt == "i1" {
         return "false"
@@ -872,7 +875,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             t = lt0
             v = "zeroinitializer"
             let lt = g.typeOf(t, s.Pos)
-            if lt[0] == 'i' || lt == "double" || lt == "ptr" {
+            if lt[0] == 'i' || lt == "double" || lt == "float" || lt == "ptr" {
                 v = zeroScalar(lt)
             }
         } else if g.c.info.Defs.has(s.Names[0].Id) {
