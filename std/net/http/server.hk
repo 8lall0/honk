@@ -34,11 +34,12 @@ struct Request {
     Body             []u8 // the whole body
     ContentLength    int  // the declared length; -1 if chunked
     TransferEncoding []string
-    Close            bool   // the connection ends after this exchange
-    Host             string // the Host header, or the URL's host
-    RemoteAddr       string // the client's "ip:port" (server side)
-    RequestURI       string // the request line's target, as sent
-    Pattern          string // the ServeMux pattern that matched
+    Close            bool                // the connection ends after this exchange
+    Host             string              // the Host header, or the URL's host
+    RemoteAddr       string              // the client's "ip:port" (server side)
+    RequestURI       string              // the request line's target, as sent
+    Pattern          string              // the ServeMux pattern that matched
+    TLS              tls.ConnectionState // over TLS: the handshake's state (Version 0: not TLS)
     names            []string
     values           []string
 }
@@ -424,8 +425,9 @@ struct Server {
     ReadTimeout    int
     WriteTimeout   int
     IdleTimeout    int
-    MaxHeaderBytes int // 0: 1 MB
-    MaxBodyBytes   int // 0: 10 MB (bodies are read whole)
+    MaxHeaderBytes int        // 0: 1 MB
+    MaxBodyBytes   int        // 0: 10 MB (bodies are read whole)
+    TLSConfig      tls.Config // for ServeTLS: client certificates, versions, tickets...
 }
 
 // limits is what a connection's goroutine needs of its Server.
@@ -494,34 +496,51 @@ func (s Server) Serve(l own net.Listener) error {
             continue
         }
         pause = 0
-        go serveConn(own c, clone(s.Handler), lim)
+        go serveConn(own c, clone(s.Handler), lim, tls.ConnectionState{})
     }
 }
 
 // ListenAndServeTLS is ListenAndServe over TLS ("https"), with the PEM
-// certificate chain and ECDSA key of certFile and keyFile (":https" if
-// Addr is empty). HTTP/2 is not offered: clients speak HTTP/1.1.
+// certificate chain and key of certFile and keyFile (none: those of
+// TLSConfig), on Addr (":https" if empty).
 func (s Server) ListenAndServeTLS(certFile string, keyFile string) error {
-    let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
     let mut addr = clone(s.Addr)
     if addr == "" {
         addr = ":https"
     }
     let l, ?err = net.Listen("tcp", addr)
-    return s.ServeTLSWith(own l, cert)
+    return s.ServeTLS(own l, certFile, keyFile)
 }
 
-// ServeTLS is Serve over TLS with the key pair in certFile and keyFile.
+// ServeTLS is Serve over TLS with the key pair in certFile and keyFile
+// (none: TLSConfig's certificates).
 func (s Server) ServeTLS(l own net.Listener, certFile string, keyFile string) error {
+    if certFile == "" && keyFile == "" {
+        return s.serveTLS(own l, clone(s.TLSConfig))
+    }
     let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
     return s.ServeTLSWith(own l, cert)
 }
 
-// ServeTLSWith is ServeTLS with a loaded certificate.
+// ServeTLSWith is ServeTLS with a loaded certificate (before TLSConfig's).
 func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
-    let mut ln = l
+    let mut config = clone(s.TLSConfig)
+    let mut certs = []tls.Certificate{clone(cert)}
+    for let mut i = 0; i < len(config.Certificates); i = i + 1 {
+        append(mut certs, clone(config.Certificates[i]))
+    }
+    config.Certificates = certs
+    return s.serveTLS(own l, own config)
+}
+
+// serveTLS accepts TLS connections (sharing a ticket key) and serves them.
+func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
+    let mut cfg = config
+    if len(cfg.NextProtos) == 0 {
+        cfg.NextProtos = []string{"http/1.1"}
+    }
+    let mut ln = tls.NewListener(own l, cfg)
     let lim = s.limits()
-    let config = tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"http/1.1"} }
     let mut pause = 0
     for {
         let c, err = ln.Accept()
@@ -538,13 +557,13 @@ func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
             continue
         }
         pause = 0
-        go serveTLS(own c, clone(config), clone(s.Handler), lim)
+        go serveTLSConn(own c, clone(s.Handler), lim)
     }
 }
 
-// serveTLS runs the handshake (under the read timeout), then serves.
-func serveTLS(c own net.Conn, config own tls.Config, mux own ServeMux, lim limits) {
-    let mut t = tls.Server(own c, config)
+// serveTLSConn runs the handshake (under the read timeout), then serves.
+func serveTLSConn(c own tls.Conn, mux own ServeMux, lim limits) {
+    let mut t = c
     if lim.read > 0 {
         let _ = t.SetDeadline(time.Now().Add(lim.read))
     }
@@ -553,7 +572,8 @@ func serveTLS(c own net.Conn, config own tls.Config, mux own ServeMux, lim limit
         return
     }
     let _ = t.SetDeadline(time.Time{})
-    serveConn(own t, own mux, lim)
+    let st = t.ConnectionState()
+    serveConn(own t, own mux, lim, own st)
 }
 
 // ListenAndServeTLS listens on addr and serves handler over TLS.
@@ -563,7 +583,7 @@ func ListenAndServeTLS(addr string, certFile string, keyFile string, handler own
 
 // serveConn serves the requests of one connection until it closes, the
 // client or the response asks to close, or a request is malformed.
-func serveConn(c own transport, mux own ServeMux, lim limits) {
+func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.ConnectionState) {
     let mut conn = c
     let mut rd reader
     let remote = conn.RemoteAddr()
@@ -599,6 +619,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits) {
             return
         }
         req.RemoteAddr = clone(remote)
+        req.TLS = clone(st)
         if lim.write > 0 {
             let _ = conn.SetWriteDeadline(time.Now().Add(lim.write))
         }

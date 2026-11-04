@@ -1,0 +1,89 @@
+// Made the test PKI of tls_features once (Go 1.27): a CA, servers with
+// ECDSA P-384 and RSA-2048 keys for localhost and 127.0.0.1, clients with
+// ECDSA and RSA keys, and a client of another CA. Valid until 2036.
+package main
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"os"
+	"time"
+)
+
+var serial int64 = 100
+
+func cert(name string, pub crypto.PublicKey, parent *x509.Certificate, signer crypto.Signer, ca, server bool) *x509.Certificate {
+	serial++
+	t := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: name, Organization: []string{"Honk tests"}},
+		NotBefore:    time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		NotAfter:     time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if ca {
+		t.IsCA = true
+		t.BasicConstraintsValid = true
+		t.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature
+	} else if server {
+		t.DNSNames = []string{"localhost"}
+		t.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+		t.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+		t.KeyUsage = x509.KeyUsageDigitalSignature
+	} else {
+		t.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		t.KeyUsage = x509.KeyUsageDigitalSignature
+	}
+	if parent == nil {
+		parent = t
+	}
+	der, err := x509.CreateCertificate(rand.Reader, t, parent, pub, signer)
+	if err != nil {
+		panic(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return c
+}
+
+func write(name string, typ string, der []byte) {
+	os.WriteFile(name, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o644)
+}
+
+func main() {
+	caKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ca := cert("Honk Test CA", &caKey.PublicKey, nil, caKey, true, false)
+	write("ca.pem", "CERTIFICATE", ca.Raw)
+
+	ek, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	write("ecdsa.pem", "CERTIFICATE", cert("localhost", &ek.PublicKey, ca, caKey, false, true).Raw)
+	eb, _ := x509.MarshalECPrivateKey(ek)
+	write("ecdsa.key", "EC PRIVATE KEY", eb)
+
+	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
+	write("rsa.pem", "CERTIFICATE", cert("localhost", &rk.PublicKey, ca, caKey, false, true).Raw)
+	write("rsa.key", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(rk))
+
+	ck, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	write("client.pem", "CERTIFICATE", cert("client one", &ck.PublicKey, ca, caKey, false, false).Raw)
+	cb, _ := x509.MarshalPKCS8PrivateKey(ck)
+	write("client.key", "PRIVATE KEY", cb)
+
+	crk, _ := rsa.GenerateKey(rand.Reader, 2048)
+	write("clientrsa.pem", "CERTIFICATE", cert("client two", &crk.PublicKey, ca, caKey, false, false).Raw)
+	crb, _ := x509.MarshalPKCS8PrivateKey(crk)
+	write("clientrsa.key", "PRIVATE KEY", crb)
+
+	otherKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	other := cert("Other CA", &otherKey.PublicKey, nil, otherKey, true, false)
+	rogueKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	write("rogue.pem", "CERTIFICATE", cert("rogue", &rogueKey.PublicKey, other, otherKey, false, false).Raw)
+	rb, _ := x509.MarshalPKCS8PrivateKey(rogueKey)
+	write("rogue.key", "PRIVATE KEY", rb)
+}

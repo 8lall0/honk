@@ -35,7 +35,7 @@ struct Response {
 // Post...) opens a connection per request.
 struct Client {
     Timeout             int
-    TLSClientConfig     tls.Config // for https: RootCAs, InsecureSkipVerify
+    TLSClientConfig     tls.Config // for https: RootCAs, Certificates, ClientSessionCache...
     DisableHTTP2        bool       // https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)
     HTTP3               bool       // https: HTTP/3 over QUIC first (TCP if QUIC cannot connect)
     MaxIdleConnsPerHost int        // 0: 2, as Go's
@@ -276,8 +276,11 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         if c.DisableHTTP2 {
             protos = []string{"http/1.1"}
         }
-        let config = tls.Config{ ServerName: req.URL.Hostname(), RootCAs: clone(c.TLSClientConfig.RootCAs),
-            InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: protos }
+        let mut config = clone(c.TLSClientConfig)
+        if config.ServerName == "" {
+            config.ServerName = req.URL.Hostname()
+        }
+        config.NextProtos = protos
         let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
         alpn = tc.ConnectionState().NegotiatedProtocol
         conn = tc

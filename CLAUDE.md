@@ -833,20 +833,47 @@ borrows; most others are real conflicts with `g mut` methods).
   1.2: ECDHE_ECDSA/RSA with AES-GCM/ChaCha, downgrade sentinel, EMS or
   master secret, server keys switched by its CCS), server.hk (TLS 1.3
   only, ECDSA P-256/P-384 keys: suites AES-128 > ChaCha > AES-256, HRR
-  when no usable share, ALPN server preference; X509KeyPair /
-  LoadX509KeyPair for SEC 1 and PKCS #8 EC keys). Checked by hand
+  when no usable share, ALPN server preference). Checked by hand
   against Go, OpenSSL 3.6 (s_server: HRR to P-256/P-384, ChaCha, 1.2
   with and without EMS; s_client), curl and real sites (google, github,
   wikipedia, amazon/microsoft RSA, badssl.com's bad certificates all
   refused with Go's errors). `examples/tls_local`, `https_local` test
   a Honk client against a Honk server with a test CA valid until 2036.
-  Not yet: resumption, client certificates, RSA server keys, TLS 1.2
-  server. net/http: `transport` interface (net.Conn or tls.Conn) under
-  the reader, the client (https: tls.DialTimeout with
-  Client.TLSClientConfig's RootCAs/InsecureSkipVerify, ALPN http/1.1;
+  **Completed 2026-11-05**: RSA server keys (Certificate.RSAKey;
+  keypair.hk: X509KeyPair for PKCS #1, SEC 1, PKCS #8 via x509), sign.hk
+  (schemesFor/pickScheme in the peer's order, signWith ECDSA/PSS/PKCS1,
+  chooseCertificate by SNI and scheme, Certificate messages of both
+  versions, verifyPeerSignature "server"/"client"), the TLS 1.2 server
+  (server12: ECDHE_ECDSA/RSA suites, Config.CipherSuites (1.2 only, as
+  Go), EMS, renegotiation_info, downgrade sentinel in the random),
+  client certificates (Config.ClientAuth NoClientCert..
+  RequireAndVerifyClientCert, ClientCAs, CertificateRequest with
+  certificate_authorities from `CertPool.Subjects`; a client sends
+  Config.Certificates' first that can sign; 1.3 certificate_required),
+  resumption (session.hk: a session sealed in a ticket by AES-256-GCM
+  under Config.SessionTicketKey, which Listen/NewListener fill randomly
+  if zero (`withTicketKey`); tls.Server alone issues none without a key;
+  the client's `ClientSessionCache` = NewLRUClientSessionCache(n), a
+  sync.Mutex handle shared by Config copies, keyed by ServerName; TLS
+  1.3: NewSessionTicket after the client Finished, PSK with
+  psk_dhe_ke, binders over the truncated ClientHello (also after HRR),
+  res master; TLS 1.2: RFC 5077 tickets, resumed when the server echoes
+  our session id), ConnectionState.DidResume. Handshake flights are
+  buffered (`buffering`/`wbuf`, flushed before each read) so a refused
+  handshake reads the peer's alert instead of a reset. Interop checked
+  by hand both ways with Go 1.27 and OpenSSL 3.6 (every version, key and
+  client-certificate combination, resumption) and on real sites
+  (resumption with google, wikipedia, cloudflare, amazon, microsoft;
+  github issues no tickets, also to Go). `examples/tls_features` (its
+  PKI from gen.go.txt): all of it locally, plus HTTPS with a client
+  certificate seen in Request.TLS. Not yet: 0-RTT, session IDs,
+  callbacks (GetCertificate...), renegotiation. net/http: `transport` interface (net.Conn or tls.Conn) under
+  the reader, the client (https: tls.DialTimeout with a clone of
+  Client.TLSClientConfig (its ServerName defaulting to the URL's host);
   Client is no longer a copy type: clone it for goroutines, the pool is
   shared) and the server (Server.ListenAndServeTLS, ServeTLS,
-  ServeTLSWith, http.ListenAndServeTLS). An HTTPS program takes ~14 s of
+  ServeTLSWith, http.ListenAndServeTLS; Server.TLSConfig, served
+  through tls.NewListener so tickets share a key; Request.TLS). An HTTPS program takes ~14 s of
   clang -O2 (6 MB of IR, TLS + x509 + http). **HTTP/2 client**
   (2026-11-04, h2.hk): https dials with ALPN h2, http/1.1
   (Client.DisableHTTP2 for 1.1 only); "h2" → preface, SETTINGS (no

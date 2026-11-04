@@ -1,0 +1,213 @@
+// Sessions to resume: what a ticket holds (sealed by the server's
+// SessionTicketKey with AES-256-GCM) and the client's cache of them.
+module tls
+
+import "crypto/aes"
+import "crypto/cipher"
+import "crypto/rand"
+import "sync"
+import "time"
+
+// session is what resuming a connection needs.
+struct session {
+    vers     int
+    suiteId  int
+    secret   []u8 // TLS 1.3: the PSK; TLS 1.2: the master secret
+    created  int  // Unix seconds
+    lifetime int  // seconds
+    ageAdd   int  // TLS 1.3's ticket_age_add
+    ticket   []u8 // the client's copy of the ticket
+    ems      bool // TLS 1.2: the extended master secret
+    alpn     string
+    certs    [][]u8 // the peer's chain (DER)
+}
+
+// the longest a ticket lives (RFC 8446 §4.6.1: 7 days)
+let maxTicketLifetime = 604800
+
+func (s session) expired() bool {
+    let now = time.Now().Unix()
+    return now >= s.created + s.lifetime || now < s.created - 60
+}
+
+// encode is the session's state as a ticket's plaintext.
+func (s session) encode() []u8 {
+    let mut b []u8
+    put16(mut b, s.vers)
+    put16(mut b, s.suiteId)
+    put32(mut b, s.created >> 32)
+    put32(mut b, s.created & 0xffffffff)
+    put32(mut b, s.lifetime)
+    put32(mut b, s.ageAdd)
+    if s.ems {
+        put8(mut b, 1)
+    } else {
+        put8(mut b, 0)
+    }
+    putVec(mut b, 1, s.secret)
+    putVec(mut b, 1, bytes(s.alpn))
+    put16(mut b, len(s.certs))
+    for let mut i = 0; i < len(s.certs); i = i + 1 {
+        putVec(mut b, 3, s.certs[i])
+    }
+    return b
+}
+
+func decodeSession(b []u8) (session, bool) {
+    let mut s session
+    let mut p = newParser(b)
+    s.vers = p.u16()
+    s.suiteId = p.u16()
+    let hi = p.u32()
+    let lo = p.u32()
+    s.created = (hi << 32) | lo
+    s.lifetime = p.u32()
+    s.ageAdd = p.u32()
+    s.ems = p.u8() == 1
+    s.secret = p.vec(1)
+    let alpn, _ = string(p.vec(1))
+    s.alpn = alpn
+    let n = p.u16()
+    for let mut i = 0; i < n && p.ok; i = i + 1 {
+        append(mut s.certs, p.vec(3))
+    }
+    return s, p.ok && p.empty()
+}
+
+func put32(b mut []u8, v int) {
+    put16(mut b, (v >> 16) & 0xffff)
+    put16(mut b, v & 0xffff)
+}
+
+func (p mut parser) u32() int {
+    let hi = p.u16()
+    let lo = p.u16()
+    return (hi << 16) | lo
+}
+
+// ticketKeySet reports whether a server has a key to seal tickets with.
+func ticketKeySet(c Config) bool {
+    if c.SessionTicketsDisabled {
+        return false
+    }
+    for let mut i = 0; i < 32; i = i + 1 {
+        if c.SessionTicketKey[i] != 0 {
+            return true
+        }
+    }
+    return false
+}
+
+func ticketAEAD(key [32]u8) cipher.AEAD {
+    let b, _ = aes.NewCipher(key[:])
+    let g, _ = cipher.NewGCM(own b)
+    return g
+}
+
+// sealTicket is nonce || AES-256-GCM(key, state).
+func sealTicket(key [32]u8, s session) []u8 {
+    let nonce = rand.Bytes(12)
+    let mut out = clone(nonce)
+    putBytes(mut out, ticketAEAD(key).Seal([]u8{}, nonce, s.encode(), []u8{}))
+    return out
+}
+
+// openTicket is the session a ticket sealed, if key sealed it.
+func openTicket(key [32]u8, t []u8) (session, bool) {
+    if len(t) < 12 + 16 {
+        return session{}, false
+    }
+    let pt, err = ticketAEAD(key).Open([]u8{}, t[0:12], t[12:], []u8{})
+    if err != nil {
+        return session{}, false
+    }
+    let s, ok = decodeSession(pt)
+    if !ok || s.expired() {
+        return session{}, false
+    }
+    return s, true
+}
+
+// ---------- the client's cache ----------
+
+struct cacheState {
+    keys     []string
+    vals     []session
+    capacity int
+}
+
+// ClientSessionCache keeps sessions to resume, by server name: a handle
+// shared by the copies of a Config (the zero one keeps nothing).
+struct ClientSessionCache {
+    on bool
+    m  sync.Mutex[cacheState]
+}
+
+// NewLRUClientSessionCache keeps up to capacity sessions (64 if
+// capacity < 1), dropping the least recently used.
+func NewLRUClientSessionCache(capacity int) ClientSessionCache {
+    let mut n = capacity
+    if n < 1 {
+        n = 64
+    }
+    return ClientSessionCache{ on: true, m: sync.NewMutex(cacheState{ capacity: n }) }
+}
+
+func (st mut cacheState) remove(key string) {
+    let mut keys []string
+    let mut vals []session
+    for let mut i = 0; i < len(st.keys); i = i + 1 {
+        if st.keys[i] != key {
+            append(mut keys, take(mut st.keys[i]))
+            append(mut vals, take(mut st.vals[i]))
+        }
+    }
+    st.keys = keys
+    st.vals = vals
+}
+
+func (c ClientSessionCache) get(key string) (session, bool) {
+    let mut out session
+    let mut found = false
+    if !c.on {
+        return out, false
+    }
+    c.m.Lock(func(st mut cacheState) {
+        for let mut i = 0; i < len(st.keys); i = i + 1 {
+            if st.keys[i] == key {
+                out = clone(st.vals[i])
+                found = true
+            }
+        }
+        if found {
+            // most recently used last
+            st.remove(key)
+            append(mut st.keys, clone(key))
+            append(mut st.vals, clone(out))
+        }
+    })
+    return out, found
+}
+
+func (c ClientSessionCache) put(key string, s session) {
+    if !c.on {
+        return
+    }
+    c.m.Lock(func(st mut cacheState) {
+        st.remove(key)
+        if len(st.keys) >= st.capacity {
+            st.remove(clone(st.keys[0]))
+        }
+        append(mut st.keys, clone(key))
+        append(mut st.vals, clone(s))
+    })
+}
+
+func (c ClientSessionCache) remove(key string) {
+    if !c.on {
+        return
+    }
+    c.m.Lock(func(st mut cacheState) {
+        st.remove(key)
+    })
+}

@@ -1,0 +1,213 @@
+// TLS between a Honk client and a Honk server, beyond tls_local: RSA and
+// ECDSA P-384 server keys, the TLS 1.2 server with each suite, client
+// certificates (ECDSA and RSA; missing or from another CA), and session
+// resumption (TLS 1.3 tickets and TLS 1.2 tickets, also with client
+// certificates; none with tickets disabled). The PKI (gen.go.txt) is
+// valid until 2036.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+
+func describe(st tls.ConnectionState) string {
+    let mut peer = "-"
+    if len(st.PeerCertificates) > 0 {
+        peer = clone(st.PeerCertificates[0].Subject.CommonName)
+    }
+    return format("{} {} resumed={} peer={}", tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.DidResume, peer)
+}
+
+// serve answers each connection with "ok" and reports what it saw.
+func serve(c own tls.Conn, done chan string) {
+    let mut conn = c
+    let err = conn.Handshake()
+    if err != nil {
+        send(done, format("server: {}", err))
+        return
+    }
+    let _, rerr = io.ReadAll(mut conn)
+    if rerr != nil {
+        send(done, format("server: {}", rerr))
+        return
+    }
+    let _, _ = conn.Write(bytes("ok"))
+    let _ = conn.Close()
+    send(done, format("server: {}", describe(conn.ConnectionState())))
+}
+
+func accept(l own tls.Listener, done chan string) {
+    let mut ln = l
+    for {
+        let c, err = ln.Accept()
+        if err != nil {
+            return
+        }
+        go serve(own c, done)
+    }
+}
+
+func pair(certPEM string, keyPEM string) tls.Certificate {
+    let c, err = tls.X509KeyPair(bytes(certPEM), bytes(keyPEM))
+    if err != nil {
+        fmt.Println(err)
+    }
+    return c
+}
+
+// listen starts a server with config; its address.
+func listen(config tls.Config, done chan string) string {
+    let l, err = tls.Listen("tcp", "127.0.0.1:0", config)
+    if err != nil {
+        fmt.Println(err)
+        return ""
+    }
+    let addr = l.Addr()
+    go accept(own l, done)
+    return addr
+}
+
+// try dials addr, sends a line, reads the answer, and prints what both
+// sides saw.
+func try(label string, addr string, config tls.Config, done chan string) {
+    let mut c, err = tls.Dial("tcp", addr, config)
+    if err != nil {
+        fmt.Println(label, "dial:", err)
+    } else {
+        let _, _ = c.Write(bytes("hello"))
+        let _ = c.CloseWrite()
+        let reply, rerr = io.ReadAll(mut c)
+        if rerr != nil {
+            fmt.Println(label, "client:", rerr)
+        } else {
+            let text, _ = string(reply)
+            fmt.Println(label, "client:", text, describe(c.ConnectionState()))
+        }
+    }
+    let s, _ = recv(done)
+    fmt.Println(label, s)
+}
+
+func main() {
+    let done = make(chan string, 4)
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let ecdsaCert = pair(embed.File("ecdsa.pem"), embed.File("ecdsa.key"))
+    let rsaCert = pair(embed.File("rsa.pem"), embed.File("rsa.key"))
+    let client = pair(embed.File("client.pem"), embed.File("client.key"))
+    let clientRSA = pair(embed.File("clientrsa.pem"), embed.File("clientrsa.key"))
+    let rogue = pair(embed.File("rogue.pem"), embed.File("rogue.key"))
+    let _, mismatch = tls.X509KeyPair(bytes(embed.File("rsa.pem")), bytes(embed.File("ecdsa.key")))
+    fmt.Println(mismatch)
+    let base = tls.Config{ ServerName: "localhost", RootCAs: clone(roots) }
+
+    // server keys and versions
+    let both = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert), clone(rsaCert)}, SessionTicketsDisabled: true }, done)
+    try("p384 1.3", both, base, done)
+    let rsaOnly = listen(tls.Config{ Certificates: []tls.Certificate{clone(rsaCert)}, SessionTicketsDisabled: true }, done)
+    try("rsa 1.3", rsaOnly, base, done)
+    let mut v12 = clone(base)
+    v12.MaxVersion = tls.VersionTLS12
+    let suites = []int{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256}
+    for id in suites {
+        let mut cfg = clone(v12)
+        cfg.CipherSuites = []int{id}
+        try("ecdsa 1.2", both, cfg, done)
+    }
+    let rsaSuites = []int{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+        tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256}
+    for id in rsaSuites {
+        let mut cfg = clone(v12)
+        cfg.CipherSuites = []int{id}
+        try("rsa 1.2", rsaOnly, cfg, done)
+    }
+    let only13 = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)}, MinVersion: tls.VersionTLS13 }, done)
+    try("1.3 only", only13, v12, done)
+
+    // client certificates
+    let auth = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)}, ClientAuth: tls.RequireAndVerifyClientCert,
+        ClientCAs: clone(roots), SessionTicketsDisabled: true }, done)
+    let mut withCert = clone(base)
+    withCert.Certificates = []tls.Certificate{clone(client)}
+    try("client ecdsa 1.3", auth, withCert, done)
+    let mut withRSA = clone(base)
+    withRSA.Certificates = []tls.Certificate{clone(clientRSA)}
+    try("client rsa 1.3", auth, withRSA, done)
+    let mut cert12 = clone(withCert)
+    cert12.MaxVersion = tls.VersionTLS12
+    try("client ecdsa 1.2", auth, cert12, done)
+    let mut rsa12 = clone(withRSA)
+    rsa12.MaxVersion = tls.VersionTLS12
+    try("client rsa 1.2", auth, rsa12, done)
+    try("no client cert 1.3", auth, base, done)
+    try("no client cert 1.2", auth, v12, done)
+    let mut withRogue = clone(base)
+    withRogue.Certificates = []tls.Certificate{clone(rogue)}
+    try("rogue cert", auth, withRogue, done)
+    let optional = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)}, ClientAuth: tls.VerifyClientCertIfGiven,
+        ClientCAs: clone(roots), SessionTicketsDisabled: true }, done)
+    try("optional, none", optional, base, done)
+    try("optional, given", optional, withCert, done)
+
+    // resumption
+    let tickets = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert), clone(rsaCert)} }, done)
+    let mut cached = clone(base)
+    cached.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+    try("ticket 1.3 first", tickets, cached, done)
+    try("ticket 1.3 again", tickets, cached, done)
+    try("ticket 1.3 third", tickets, cached, done)
+    let mut cached12 = clone(v12)
+    cached12.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+    try("ticket 1.2 first", tickets, cached12, done)
+    try("ticket 1.2 again", tickets, cached12, done)
+    let authTickets = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)}, ClientAuth: tls.RequireAndVerifyClientCert,
+        ClientCAs: clone(roots) }, done)
+    let mut cachedCert = clone(withCert)
+    cachedCert.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+    try("ticket + cert 1.3 first", authTickets, cachedCert, done)
+    try("ticket + cert 1.3 again", authTickets, cachedCert, done)
+    let mut cachedCert12 = clone(cert12)
+    cachedCert12.ClientSessionCache = tls.NewLRUClientSessionCache(4)
+    try("ticket + cert 1.2 first", authTickets, cachedCert12, done)
+    try("ticket + cert 1.2 again", authTickets, cachedCert12, done)
+    // another server (another ticket key) refuses the tickets: a full handshake
+    let other = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)} }, done)
+    try("other key 1.3", other, cached, done)
+    try("other key 1.2", other, cached12, done)
+    let noTickets = listen(tls.Config{ Certificates: []tls.Certificate{clone(ecdsaCert)}, SessionTicketsDisabled: true }, done)
+    try("disabled first", noTickets, cached, done)
+    try("disabled again", noTickets, cached, done)
+
+    // HTTPS: a client certificate the handler sees in r.TLS, resumed
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = w.Write(bytes(describe(r.TLS)))
+    })
+    let ln, _ = net.Listen("tcp", "127.0.0.1:0")
+    let haddr = ln.Addr()
+    let srv = http.Server{ Handler: mux, TLSConfig: tls.Config{ ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clone(roots) } }
+    go httpsServe(own srv, own ln, clone(ecdsaCert))
+    let mut hc http.Client
+    hc.TLSClientConfig = clone(cachedCert)
+    hc.TLSClientConfig.ServerName = ""
+    for let mut i = 0; i < 2; i = i + 1 {
+        let resp, herr = hc.Get(format("https://{}/", haddr))
+        if herr != nil {
+            fmt.Println("https:", herr)
+        } else {
+            let text, _ = string(resp.Body)
+            fmt.Println("https:", resp.StatusCode, text)
+        }
+    }
+    let _, refused = http.Get(format("https://{}/", haddr))
+    fmt.Println("https without a certificate:", refused != nil)
+}
+
+func httpsServe(s own http.Server, l own net.Listener, cert own tls.Certificate) {
+    let _ = s.ServeTLSWith(own l, cert)
+}

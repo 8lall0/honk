@@ -1,0 +1,103 @@
+// Loading a certificate chain and its private key from PEM.
+module tls
+
+import "crypto/ecdsa"
+import "crypto/rsa"
+import "crypto/x509"
+import "encoding/pem"
+import "os"
+
+// X509KeyPair is the Certificate of a PEM chain and a PEM private key:
+// RSA ("RSA PRIVATE KEY", PKCS #1), ECDSA on P-256 or P-384 ("EC PRIVATE
+// KEY", SEC 1), or either as "PRIVATE KEY" (PKCS #8).
+func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error) {
+    let mut out Certificate
+    let mut rest = clone(certPEMBlock)
+    for {
+        let block, next, found = pem.Decode(rest)
+        if !found {
+            break
+        }
+        rest = next
+        if block.Type == "CERTIFICATE" {
+            append(mut out.Certificate, clone(block.Bytes))
+        }
+    }
+    if len(out.Certificate) == 0 {
+        return out, error("tls: failed to find any PEM data in certificate input")
+    }
+    // the first block that is a key
+    let mut krest = clone(keyPEMBlock)
+    let mut kb pem.Block
+    let mut foundKey = false
+    for !foundKey {
+        let block, next, found = pem.Decode(krest)
+        if !found {
+            break
+        }
+        krest = next
+        if block.Type == "PRIVATE KEY" || block.Type == "RSA PRIVATE KEY" || block.Type == "EC PRIVATE KEY" {
+            kb = clone(block)
+            foundKey = true
+        }
+    }
+    if !foundKey {
+        return out, error("tls: failed to find any PEM data in key input")
+    }
+    let leaf, ?lerr = x509.ParseCertificate(out.Certificate[0])
+    if kb.Type == "RSA PRIVATE KEY" {
+        let k, ?kerr = x509.ParsePKCS1PrivateKey(kb.Bytes)
+        return setRSA(own out, leaf, k)
+    } else if kb.Type == "EC PRIVATE KEY" {
+        let k, ?kerr = x509.ParseECPrivateKey(kb.Bytes)
+        return setECDSA(own out, leaf, k)
+    }
+    let anyKey, ?kerr = x509.ParsePKCS8PrivateKey(kb.Bytes)
+    if anyKey is rsa.PrivateKey(rk) {
+        return setRSA(own out, leaf, rk)
+    } else if anyKey is ecdsa.PrivateKey(ek) {
+        return setECDSA(own out, leaf, ek)
+    }
+    return out, error("tls: failed to parse private key")
+}
+
+func setRSA(out own Certificate, leaf x509.Certificate, k rsa.PrivateKey) (Certificate, error) {
+    let mut c = out
+    if leaf.PublicKeyAlgorithm != x509.RSA {
+        return c, error("tls: private key type does not match public key type")
+    }
+    if !sameBytes(trimZeros(leaf.RSAModulus), trimZeros(k.PublicKey.N)) || leaf.RSAExponent != k.PublicKey.E {
+        return c, error("tls: private key does not match public key")
+    }
+    c.RSAKey = clone(k)
+    return c, nil
+}
+
+func setECDSA(out own Certificate, leaf x509.Certificate, k ecdsa.PrivateKey) (Certificate, error) {
+    let mut c = out
+    if leaf.PublicKeyAlgorithm != x509.ECDSA {
+        return c, error("tls: private key type does not match public key type")
+    }
+    let pub = k.Public()
+    if pub.Curve() != leaf.ECDSACurve || !sameBytes(pub.Bytes(), leaf.ECDSAPoint) {
+        return c, error("tls: private key does not match public key")
+    }
+    c.KeyCurve = pub.Curve()
+    c.KeyScalar = k.Bytes()
+    return c, nil
+}
+
+func trimZeros(b []u8) []u8 {
+    let mut i = 0
+    for i < len(b) && b[i] == 0 {
+        i = i + 1
+    }
+    return clone(b[i:])
+}
+
+// LoadX509KeyPair is X509KeyPair of two files.
+func LoadX509KeyPair(certFile string, keyFile string) (Certificate, error) {
+    let c, ?cerr = os.ReadFile(certFile)
+    let k, ?kerr = os.ReadFile(keyFile)
+    return X509KeyPair(c, k)
+}

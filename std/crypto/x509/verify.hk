@@ -91,6 +91,16 @@ func (p CertPool) contains(c Certificate) bool {
     return false
 }
 
+// Subjects is the DER subjects of the pool's certificates (what a TLS
+// server lists as acceptable client certificate authorities).
+func (p CertPool) Subjects() [][]u8 {
+    let mut out [][]u8
+    for let mut i = 0; i < len(p.certs); i = i + 1 {
+        append(mut out, clone(p.certs[i].RawSubject))
+    }
+    return out
+}
+
 // Len is the number of certificates.
 func (p CertPool) Len() int {
     return len(p.certs)

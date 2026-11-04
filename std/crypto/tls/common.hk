@@ -1,17 +1,22 @@
 // Package tls is TLS 1.3 and 1.2 (RFC 8446, RFC 5246) after Go's
-// crypto/tls: a client for both (ECDHE with AES-GCM or ChaCha20-Poly1305;
-// certificates checked by crypto/x509 against the system's roots or
-// Config.RootCAs), and a TLS 1.3 server with ECDSA keys. A Conn is an
-// io.Reader and io.Writer over a net.Conn; the handshake runs on the first
-// Read or Write, or with Handshake.
+// crypto/tls: clients and servers of both versions (ECDHE with AES-GCM or
+// ChaCha20-Poly1305; ECDSA P-256/P-384 or RSA keys; certificates checked
+// by crypto/x509 against the system's roots or Config.RootCAs), client
+// certificates (Config.ClientAuth, ClientCAs, Certificates on a client),
+// and session resumption (TLS 1.3 PSK tickets, TLS 1.2 session tickets:
+// Config.ClientSessionCache on a client, SessionTicketKey on a server).
+// A Conn is an io.Reader and io.Writer over a net.Conn; the handshake
+// runs on the first Read or Write, or with Handshake.
 //
 //     let mut c, ?err = tls.Dial("tcp", "example.com:443", tls.Config{})
 //     let _, ?werr = c.Write(bytes("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"))
 //
-// Deviations from Go: no session resumption, client certificates, RSA
-// server keys, TLS 1.2 server, or renegotiation; Config is a plain value.
+// Deviations from Go: no renegotiation, 0-RTT, session IDs (tickets
+// only) or callbacks (GetCertificate, VerifyPeerCertificate...); Config is
+// a plain value whose session cache is a shared handle.
 module tls
 
+import "crypto/rsa"
 import "crypto/x509"
 
 let VersionTLS12 = 0x0303
@@ -63,25 +68,39 @@ let typeFinished = 20
 let typeKeyUpdate = 24
 let typeMessageHash = 254
 
+// ClientAuth values: what a server asks of clients' certificates.
+let NoClientCert = 0
+let RequestClientCert = 1
+let RequireAnyClientCert = 2
+let VerifyClientCertIfGiven = 3
+let RequireAndVerifyClientCert = 4
+
 // Config configures a client or a server. The zero Config is a client
 // that verifies the server against the system's roots, with the host of
 // Dial's address as ServerName.
 struct Config {
-    ServerName         string
-    RootCAs            x509.CertPool // empty: SystemCertPool
-    InsecureSkipVerify bool
-    NextProtos         []string // ALPN, in order of preference
-    MinVersion         int      // 0: TLS 1.2
-    MaxVersion         int      // 0: TLS 1.3
-    Certificates       []Certificate
+    ServerName             string
+    RootCAs                x509.CertPool // empty: SystemCertPool
+    InsecureSkipVerify     bool
+    NextProtos             []string      // ALPN, in order of preference
+    MinVersion             int           // 0: TLS 1.2
+    MaxVersion             int           // 0: TLS 1.3
+    CipherSuites           []int         // TLS 1.2 suites, in order (empty: all; TLS 1.3's are fixed)
+    Certificates           []Certificate // a server's (by ServerName), or a client's
+    ClientAuth             int           // a server's policy: NoClientCert...
+    ClientCAs              x509.CertPool // what verifies clients' certificates
+    SessionTicketsDisabled bool
+    ClientSessionCache     ClientSessionCache // a client's resumable sessions (zero: none)
+    SessionTicketKey       [32]u8             // a server's ticket key (zero: random, by Listen)
 }
 
-// Certificate is a server's chain (DER, leaf first) and its private key
-// (an ECDSA key: curve "P-256" or "P-384", scalar).
+// Certificate is a chain (DER, leaf first) and its private key: an
+// ECDSA key (curve "P-256" or "P-384", scalar) or RSAKey.
 struct Certificate {
     Certificate [][]u8
     KeyCurve    string
     KeyScalar   []u8
+    RSAKey      rsa.PrivateKey
 }
 
 // ConnectionState is what a handshake settled.
@@ -92,6 +111,7 @@ struct ConnectionState {
     NegotiatedProtocol string
     ServerName         string
     PeerCertificates   []x509.Certificate
+    DidResume          bool
 }
 
 // VersionName is "TLS 1.3" or "TLS 1.2".
@@ -158,6 +178,7 @@ let alertInsufficientSecurity = 71
 let alertInternalError = 80
 let alertMissingExtension = 109
 let alertUnrecognizedName = 112
+let alertCertificateRequired = 116
 let alertNoApplicationProtocol = 120
 
 // alertText is an alert's description as Go writes it.

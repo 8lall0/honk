@@ -24,8 +24,11 @@ func h3Frame(typ int, payload []u8) []u8 {
 
 // h3Dial makes the QUIC connection for req's host (ALPN h3).
 func (c Client) h3Dial(req Request, addr string, timeout int) (quic.Conn, error) {
-    let config = tls.Config{ ServerName: req.URL.Hostname(), RootCAs: clone(c.TLSClientConfig.RootCAs),
-        InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: []string{"h3"} }
+    let mut config = clone(c.TLSClientConfig)
+    if config.ServerName == "" {
+        config.ServerName = req.URL.Hostname()
+    }
+    config.NextProtos = []string{"h3"}
     return quic.Dial(addr, config, timeout)
 }
 

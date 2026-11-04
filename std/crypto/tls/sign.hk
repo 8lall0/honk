@@ -1,0 +1,265 @@
+// Signatures (choosing a scheme for a key, signing with ECDSA or RSA,
+// verifying the peer's), certificate selection, and the Certificate
+// messages of both versions.
+module tls
+
+import "crypto"
+import "crypto/ecdsa"
+import "crypto/rsa"
+import "crypto/sha256"
+import "crypto/sha512"
+import "crypto/x509"
+
+// isRSA reports whether cert's key is RSA (else ECDSA).
+func (cert Certificate) isRSA() bool {
+    return len(cert.RSAKey.PublicKey.N) > 0
+}
+
+// schemesFor is what cert's key can sign with, in our order of
+// preference (TLS 1.3 ties ECDSA to its curve and drops PKCS #1 v1.5).
+func schemesFor(cert Certificate, tls13 bool) []int {
+    if cert.isRSA() {
+        if tls13 {
+            return []int{PSSWithSHA256, PSSWithSHA384, PSSWithSHA512}
+        }
+        return []int{PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256, PKCS1WithSHA384, PKCS1WithSHA512}
+    }
+    if cert.KeyCurve == "P-384" {
+        if tls13 {
+            return []int{ECDSAWithP384AndSHA384}
+        }
+        return []int{ECDSAWithP384AndSHA384, ECDSAWithP256AndSHA256}
+    }
+    if tls13 {
+        return []int{ECDSAWithP256AndSHA256}
+    }
+    return []int{ECDSAWithP256AndSHA256, ECDSAWithP384AndSHA384}
+}
+
+// pickScheme is the first scheme of the peer's list that cert can sign
+// with.
+func pickScheme(cert Certificate, peer []int, tls13 bool) (int, bool) {
+    let mine = schemesFor(cert, tls13)
+    for let mut i = 0; i < len(peer); i = i + 1 {
+        if hasInt(mine, peer[i]) {
+            return peer[i], true
+        }
+    }
+    return 0, false
+}
+
+func hasInt(list []int, v int) bool {
+    for let mut i = 0; i < len(list); i = i + 1 {
+        if list[i] == v {
+            return true
+        }
+    }
+    return false
+}
+
+// schemeHash is the hash a scheme signs with.
+func schemeHash(scheme int) int {
+    if scheme == ECDSAWithP384AndSHA384 || scheme == PSSWithSHA384 || scheme == PKCS1WithSHA384 {
+        return crypto.SHA384
+    } else if scheme == PSSWithSHA512 || scheme == PKCS1WithSHA512 {
+        return crypto.SHA512
+    }
+    return crypto.SHA256
+}
+
+func digestOf(h int, data []u8) []u8 {
+    if h == crypto.SHA384 {
+        let d = sha512.Sum384(data)
+        return clone(d[:])
+    } else if h == crypto.SHA512 {
+        let d = sha512.Sum512(data)
+        return clone(d[:])
+    }
+    let d = sha256.Sum256(data)
+    return clone(d[:])
+}
+
+// signWith signs data with cert's key and scheme.
+func signWith(cert Certificate, scheme int, data []u8) ([]u8, error) {
+    let h = schemeHash(scheme)
+    let digest = digestOf(h, data)
+    if cert.isRSA() {
+        if scheme == PSSWithSHA256 || scheme == PSSWithSHA384 || scheme == PSSWithSHA512 {
+            return rsa.SignPSS(cert.RSAKey, h, digest, rsa.PSSSaltLengthEqualsHash)
+        }
+        return rsa.SignPKCS1v15(cert.RSAKey, h, digest)
+    }
+    let key, ?kerr = ecdsa.ParseRawPrivateKey(cert.KeyCurve, cert.KeyScalar)
+    return ecdsa.SignASN1(key, digest)
+}
+
+// chooseCertificate is the index of the certificate to present: the
+// first whose leaf is valid for serverName and that can sign with one of
+// the peer's schemes, else the first that can sign, else -1.
+func chooseCertificate(certs []Certificate, serverName string, peer []int, tls13 bool) int {
+    let mut first = -1
+    for let mut i = 0; i < len(certs); i = i + 1 {
+        let _, ok = pickScheme(certs[i], peer, tls13)
+        if !ok || len(certs[i].Certificate) == 0 {
+            continue
+        }
+        if first < 0 {
+            first = i
+        }
+        if serverName != "" && len(certs) > 1 {
+            let leaf, err = x509.ParseCertificate(certs[i].Certificate[0])
+            if err == nil && leaf.VerifyHostname(serverName) == nil {
+                return i
+            }
+        }
+    }
+    return first
+}
+
+// certMsg13 is a TLS 1.3 Certificate message (no per-entry extensions).
+func certMsg13(context []u8, chain [][]u8) []u8 {
+    let mut certs []u8
+    for let mut i = 0; i < len(chain); i = i + 1 {
+        putVec(mut certs, 3, chain[i])
+        put16(mut certs, 0)
+    }
+    let mut b []u8
+    putVec(mut b, 1, context)
+    putVec(mut b, 3, certs)
+    return message(typeCertificate, b)
+}
+
+// parseCert13 is a TLS 1.3 Certificate message's context and chain.
+func parseCert13(msg []u8) ([]u8, [][]u8, bool) {
+    let mut p = newParser(msg[4:])
+    let context = p.vec(1)
+    let mut list = newParser(p.vec(3))
+    let mut ders [][]u8
+    for list.ok && !list.empty() {
+        append(mut ders, list.vec(3))
+        let _ = list.vec(2)
+    }
+    return context, ders, list.ok && p.ok && p.empty()
+}
+
+func certMsg12(chain [][]u8) []u8 {
+    let mut certs []u8
+    for let mut i = 0; i < len(chain); i = i + 1 {
+        putVec(mut certs, 3, chain[i])
+    }
+    let mut b []u8
+    putVec(mut b, 3, certs)
+    return message(typeCertificate, b)
+}
+
+func parseCert12(msg []u8) ([][]u8, bool) {
+    let mut p = newParser(msg[4:])
+    let mut list = newParser(p.vec(3))
+    let mut ders [][]u8
+    for list.ok && !list.empty() {
+        append(mut ders, list.vec(3))
+    }
+    return ders, list.ok && p.ok && p.empty()
+}
+
+// schemeList is a signature_algorithms list (2-byte length, then ids).
+func schemeList(schemes []int) []u8 {
+    let mut b []u8
+    for let mut i = 0; i < len(schemes); i = i + 1 {
+        put16(mut b, schemes[i])
+    }
+    let mut out []u8
+    putVec(mut out, 2, b)
+    return out
+}
+
+func parseSchemes(data []u8) []int {
+    let mut p = newParser(data)
+    let mut list = newParser(p.vec(2))
+    let mut out []int
+    for list.ok && !list.empty() {
+        append(mut out, list.u16())
+    }
+    return out
+}
+
+// signedContent13 is what a TLS 1.3 CertificateVerify signs.
+func signedContent13(context string, hash []u8) []u8 {
+    let mut b []u8
+    for let mut i = 0; i < 64; i = i + 1 {
+        append(mut b, 32)
+    }
+    putBytes(mut b, bytes(context))
+    append(mut b, 0)
+    putBytes(mut b, hash)
+    return b
+}
+
+// verifySignature checks a server's signature over signed with scheme
+// (TLS 1.3 refuses PKCS #1 v1.5 and ties ECDSA schemes to their curve).
+func verifySignature(scheme int, cert x509.Certificate, signed []u8, sig []u8, tls13 bool) error {
+    return verifyPeerSignature(scheme, cert, signed, sig, tls13, "server")
+}
+
+// verifyPeerSignature is verifySignature of a "server" or "client"
+// certificate.
+func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u8, tls13 bool, who string) error {
+    if scheme == ECDSAWithP256AndSHA256 || scheme == ECDSAWithP384AndSHA384 {
+        if cert.PublicKeyAlgorithm != x509.ECDSA {
+            return error(format("tls: invalid signature by the {} certificate: wrong key type", who))
+        }
+        let want = "P-256"
+        if scheme == ECDSAWithP384AndSHA384 && tls13 && cert.ECDSACurve != "P-384" || scheme == ECDSAWithP256AndSHA256 && tls13 && cert.ECDSACurve != want {
+            return error(format("tls: invalid signature by the {} certificate: wrong curve", who))
+        }
+        let pub, ?perr = ecdsa.ParseUncompressedPublicKey(cert.ECDSACurve, cert.ECDSAPoint)
+        let mut d []u8
+        if scheme == ECDSAWithP256AndSHA256 {
+            let h = sha256.Sum256(signed)
+            d = clone(h[:])
+        } else {
+            let h = sha512.Sum384(signed)
+            d = clone(h[:])
+        }
+        if !ecdsa.VerifyASN1(pub, d, sig) {
+            return error(format("tls: invalid signature by the {} certificate: ECDSA verification failure", who))
+        }
+        return nil
+    }
+    let mut h = crypto.SHA256
+    if scheme == PSSWithSHA384 || scheme == PKCS1WithSHA384 {
+        h = crypto.SHA384
+    } else if scheme == PSSWithSHA512 || scheme == PKCS1WithSHA512 {
+        h = crypto.SHA512
+    } else if scheme != PSSWithSHA256 && scheme != PKCS1WithSHA256 {
+        return error("tls: unsupported signature algorithm")
+    }
+    if cert.PublicKeyAlgorithm != x509.RSA {
+        return error(format("tls: invalid signature by the {} certificate: wrong key type", who))
+    }
+    let mut digest []u8
+    if h == crypto.SHA256 {
+        let d = sha256.Sum256(signed)
+        digest = clone(d[:])
+    } else if h == crypto.SHA384 {
+        let d = sha512.Sum384(signed)
+        digest = clone(d[:])
+    } else {
+        let d = sha512.Sum512(signed)
+        digest = clone(d[:])
+    }
+    let pub = rsa.PublicKey{ N: clone(cert.RSAModulus), E: cert.RSAExponent }
+    let mut err error
+    if scheme == PSSWithSHA256 || scheme == PSSWithSHA384 || scheme == PSSWithSHA512 {
+        err = rsa.VerifyPSS(pub, h, digest, sig, rsa.PSSSaltLengthEqualsHash)
+    } else {
+        if tls13 {
+            return error("tls: PKCS #1 v1.5 signatures are not allowed in TLS 1.3")
+        }
+        err = rsa.VerifyPKCS1v15(pub, h, digest, sig)
+    }
+    if err != nil {
+        return error(format("tls: invalid signature by the {} certificate: {}", who, err))
+    }
+    return nil
+}

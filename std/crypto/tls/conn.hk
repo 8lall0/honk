@@ -3,6 +3,7 @@
 module tls
 
 import "crypto/cipher"
+import "crypto/rand"
 import "crypto/x509"
 import "errors"
 import "io"
@@ -78,11 +79,17 @@ struct Conn {
     closed      bool
     suite13     suite
     inHandshake bool
-    // TLS 1.2: the server's keys, set by its ChangeCipherSpec
-    pending12   bool
-    suite12     suite
-    serverKey12 []u8
-    serverIV12  []u8
+    // TLS 1.2: the peer's keys, set by its ChangeCipherSpec
+    pending12 bool
+    suite12   suite
+    peerKey12 []u8
+    peerIV12  []u8
+    peerDER   [][]u8 // the peer's chain as sent (for sessions)
+    didResume bool
+    resMaster []u8   // TLS 1.3: the resumption master secret
+    cacheKey  string // a client's key in its session cache
+    buffering bool   // during the handshake: records wait in wbuf
+    wbuf      []u8   // a flight, sent whole before the next read
 }
 
 // Client is a TLS client over conn (the handshake on first use).
@@ -137,11 +144,24 @@ func (c mut Conn) sendAlert(a int, err own error) error {
     } else {
         let _ = c.writeRecord(recordAlert, []u8{u8(level), u8(a)})
     }
+    let _ = c.flush()
     return err
 }
 
-// fill reads more bytes from the connection.
+// flush sends the records a handshake flight left in wbuf.
+func (c mut Conn) flush() error {
+    if len(c.wbuf) == 0 {
+        return nil
+    }
+    let data = take(mut c.wbuf)
+    let _, ?err = c.conn.Write(data)
+    return nil
+}
+
+// fill reads more bytes from the connection (sending a pending flight
+// first).
 func (c mut Conn) fill() error {
+    let ?ferr = c.flush()
     let mut buf [8192]u8
     let n, ?err = c.conn.Read(mut buf[:])
     for let mut i = 0; i < n; i = i + 1 {
@@ -254,7 +274,7 @@ func (c mut Conn) readRecord() error {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid ChangeCipherSpec"))
         }
         if !c.in.tls13 && c.vers == VersionTLS12 && c.pending12 {
-            c.in.set12(c.suite12, c.serverKey12, c.serverIV12)
+            c.in.set12(c.suite12, c.peerKey12, c.peerIV12)
             c.pending12 = false
         }
         return nil
@@ -337,7 +357,11 @@ func (c mut Conn) writeRecord(typ int, data []u8) error {
             put16(mut rec, VersionTLS12)
             putVec(mut rec, 2, payload)
         }
-        let _, ?werr = c.conn.Write(rec)
+        if c.buffering {
+            putBytes(mut c.wbuf, rec)
+        } else {
+            let _, ?werr = c.conn.Write(rec)
+        }
         at = end
         if len(data) == 0 {
             break
@@ -355,10 +379,16 @@ func (c mut Conn) Handshake() error {
         return clone(c.hsErr)
     }
     let mut err error
+    c.buffering = true
     if c.isClient {
         err = c.clientHandshake()
     } else {
         err = c.serverHandshake()
+    }
+    c.buffering = false
+    let ferr = c.flush()
+    if err == nil && ferr != nil {
+        err = ferr
     }
     if err != nil {
         c.hsErr = clone(err)
@@ -403,10 +433,31 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
     return n, nil
 }
 
-// postHandshake handles a TLS 1.3 NewSessionTicket (ignored: no
-// resumption) or KeyUpdate.
+// postHandshake handles a TLS 1.3 NewSessionTicket (kept in the
+// client's session cache) or KeyUpdate.
 func (c mut Conn) postHandshake(msg []u8) error {
-    if int(msg[0]) == typeNewSessionTicket {
+    if int(msg[0]) == typeNewSessionTicket && c.isClient && c.vers == VersionTLS13 {
+        let mut p = newParser(msg[4:])
+        let lifetime = p.u32()
+        let ageAdd = p.u32()
+        let nonce = p.vec(1)
+        let ticket = p.vec(2)
+        let _ = p.vec(2)
+        if !p.ok || !p.empty() {
+            return c.sendAlert(alertDecodeError, error("tls: invalid NewSessionTicket message"))
+        }
+        if lifetime == 0 || c.config.SessionTicketsDisabled || !c.config.ClientSessionCache.on {
+            return nil
+        }
+        let mut life = lifetime
+        if life > maxTicketLifetime {
+            life = maxTicketLifetime
+        }
+        let s = c.suite13
+        let psk = s.expandLabel(c.resMaster, "resumption", nonce, s.hashLen())
+        let sess = session{ vers: VersionTLS13, suiteId: c.suiteId, secret: psk, created: time.Now().Unix(), lifetime: life, ageAdd: ageAdd,
+            ticket: ticket, alpn: clone(c.alpn), certs: clone(c.peerDER) }
+        c.config.ClientSessionCache.put(c.cacheKey, sess)
         return nil
     }
     if int(msg[0]) == typeKeyUpdate && c.vers == VersionTLS13 && len(msg) == 5 {
@@ -478,7 +529,7 @@ func (c Conn) RemoteAddr() string {
 // ConnectionState is what the handshake settled.
 func (c Conn) ConnectionState() ConnectionState {
     return ConnectionState{ Version: c.vers, HandshakeComplete: c.done, CipherSuite: c.suiteId, NegotiatedProtocol: clone(c.alpn),
-        ServerName: clone(c.config.ServerName), PeerCertificates: clone(c.peer) }
+        ServerName: clone(c.config.ServerName), PeerCertificates: clone(c.peer), DidResume: c.didResume }
 }
 
 // Listener accepts TLS connections (the handshake on first use).
@@ -493,12 +544,25 @@ func Listen(network string, address string, config Config) (Listener, error) {
         return Listener{}, error("tls: neither Certificates, GetCertificate, nor GetConfigForClient set in Config")
     }
     let l, ?err = net.Listen(network, address)
-    return Listener{ l: l, config: clone(config) }, nil
+    return Listener{ l: l, config: withTicketKey(config) }, nil
 }
 
-// NewListener wraps l: its connections become TLS servers.
+// NewListener wraps l: its connections become TLS servers (sharing one
+// random SessionTicketKey if config has none).
 func NewListener(l own net.Listener, config Config) Listener {
-    return Listener{ l: l, config: clone(config) }
+    return Listener{ l: l, config: withTicketKey(config) }
+}
+
+// withTicketKey is config with a random SessionTicketKey if it has none.
+func withTicketKey(config Config) Config {
+    let mut c = clone(config)
+    if !c.SessionTicketsDisabled && !ticketKeySet(c) {
+        let k = rand.Bytes(32)
+        for let mut i = 0; i < 32; i = i + 1 {
+            c.SessionTicketKey[i] = k[i]
+        }
+    }
+    return c
 }
 
 func (l mut Listener) Accept() (Conn, error) {

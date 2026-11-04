@@ -109,7 +109,7 @@ net       TCP: Listen, Accept, Dial(Timeout), DialUDP, Conn (an io.Reader and Wr
 net/quic  a QUIC v1 client (Dial, streams), for HTTP/3
 net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
 net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS), Server, ResponseWriter; Get, Post, Query, Client (HTTP/1.1, HTTP/2, HTTP/3, https)
-crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305, ecdh, ecdsa, rsa (verification), x509, tls (1.3 and 1.2 client, 1.3 server); hash, encoding/hex, encoding/base64, encoding/pem
+crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305, ecdh, ecdsa, rsa (signatures), x509, tls (1.3 and 1.2, clients and servers, client certificates, resumption); hash, encoding/hex, encoding/base64, encoding/pem
 embed     File, Dir: project files compiled into the program
 ```
 
