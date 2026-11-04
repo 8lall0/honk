@@ -65,5 +65,21 @@ func main() error {
     nodir.Dir = "no-such-dir-honk"
     fmt.Println(nodir.Run() != nil)
     fmt.Println(nodir.ExitCode())
+
+    // Start runs commands in the background; Wait collects each one
+    let mut first = exec.Command("go", "env", "GOOS")
+    first.Stdout = bytes.NewBufferString("")
+    let mut second = exec.Command("go", "no-such-command")
+    let ?err = first.Start()
+    let ?err = second.Start()
+    let ?err = first.Wait()
+    fmt.Println(second.Wait(), second.ExitCode())
+    if first.Stdout is bytes.Buffer(b) {
+        fmt.Println(len(b.String()) > 0, first.ExitCode())
+    }
+    fmt.Println(first.Wait())
+    fmt.Println(first.Start())
+    let mut idle = exec.Command("go", "version")
+    fmt.Println(idle.Wait())
     return nil
 }

@@ -81,7 +81,7 @@ In `std/`, imported like Go's: `import "strings"`. It
 mirrors Go's packages where Honk can express them; see `examples/stdlib`.
 
 ```
-os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Close, ReadFile, WriteFile, Remove, MkdirAll, Stat, ReadDir, Environ, GOOS, GOARCH
+os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Seek/Close, ReadFile, WriteFile, Remove, Rename, Chmod, MkdirAll, Stat, ReadDir, Environ, GOOS, GOARCH
 io        Reader, Writer, Closer, ReadWriter, ...; Copy, ReadAll, WriteString; EOF
 fmt       Println, Printf("{} items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
 bufio     Scanner (lines or words) over any io.Reader, Writer over any io.Writer
@@ -97,7 +97,7 @@ errors    New, Is
 thread    Pool: NewPool(n), New(), Default(); p.Go(f(args)), Size, Resize
 routine   ID, Name, Count, Yield, SetMaxThreads
 sync      Mutex[T] (Lock lends the value), Map[K, V], WaitGroup
-os/exec   Command, Cmd.Run/Output/CombinedOutput, LookPath
+os/exec   Command, Cmd.Run/Output/CombinedOutput/Start/Wait, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
 math/big  Int: arbitrary-precision integers
 math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)

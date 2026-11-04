@@ -90,6 +90,7 @@ struct Gen {
     ifaceKeys  map[string]bool
     ifaceDone  bool
     usesGo     bool
+    sawGo      bool // a go was compiled with usesGo off (see generate)
     schedUsed  bool
     goSites    int
     fnNames    map[int]string // FuncDecl id → funcName
@@ -113,6 +114,20 @@ struct Gen {
 // Generate returns the LLVM IR of a checked program, or what it does not
 // support yet.
 func Generate(p load.Program, c own Checker, goos string, trace bool) (string, []string) {
+    let ir, errs, again, c2 = generate(p, own c, goos, trace, false)
+    if !again {
+        return ir, errs
+    }
+    // a std function that starts goroutines was compiled: every function
+    // needs the stop checks
+    let ir2, errs2, _, _ = generate(p, own c2, goos, trace, true)
+    return ir2, errs2
+}
+
+// generate is Generate, with the goroutine support on if forceGo; it
+// reports whether a go turned up without it (then the checker is given
+// back, to generate again).
+func generate(p load.Program, c own Checker, goos string, trace bool, forceGo bool) (string, []string, bool, Checker) {
     let mut g = Gen{ c: c, goos: clone(goos), arch: clone(p.Arch), fd: -1, trace: trace }
     for let mut m = 0; m < len(p.Modules); m = m + 1 {
         for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
@@ -121,7 +136,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
             }
         }
     }
-    g.usesGo = g.c.usesGoroutines()
+    g.usesGo = forceGo || g.c.usesGoroutines()
     // the program's own functions are all compiled; those of the standard
     // library only once something refers to them (see fnName)
     let mut funcs = ""
@@ -147,10 +162,14 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
         let decl = g.c.declOf(p, fd)
         append(mut funcs, g.function(p, decl))
     }
+    if g.sawGo {
+        let none []string
+        return "", none, true, take(mut g.c)
+    }
     if len(g.errs) > 0 {
         let mut errs = take(mut g.errs)
         sort.Strings(mut errs)
-        return "", errs
+        return "", errs, false, Checker{}
     }
     if g.fnLookup {
         g.fnNameTable()
@@ -199,18 +218,21 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
         append(mut out, sp("define i32 @main(i32 %%argc, ptr %%argv) {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  ret i32 0\n}\n", setup, name, end))
     }
     let mut none []string
-    return out, none
+    return out, none, false, Checker{}
 }
 
 func isStdPath(p string) bool {
     return strings.HasPrefix(p, "std/")
 }
 
-// usesGoroutines reports whether the program starts goroutines.
+// usesGoroutines reports whether the program's own modules start
+// goroutines. A go in the standard library counts only if its function
+// is compiled (Generate then runs again: Gen.sawGo).
 func (c Checker) usesGoroutines() bool {
-    let ids = c.info.Types.keys()
+    let ids = c.goExprs.keys()
     for let mut i = 0; i < len(ids); i = i + 1 {
-        if c.goExprs.has(ids[i]) {
+        let inStd, _ = c.goExprs.get(ids[i])
+        if !inStd {
             return true
         }
     }

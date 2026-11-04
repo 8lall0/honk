@@ -106,6 +106,16 @@ func (f File) Fd() int {
     return f.fd
 }
 
+// Seek sets the offset of the next Read or Write: offset from the start
+// (io.SeekStart), the current offset (io.SeekCurrent) or the end
+// (io.SeekEnd). It returns the new offset from the start.
+func (f mut File) Seek(offset int, whence int) (int, error) {
+    if !f.open {
+        return 0, wrap(ErrClosed, format("seek {}", f.name))
+    }
+    return seek_fd(f.fd, offset, whence, f.name)
+}
+
 // Read reads up to len(buf) bytes into buf and returns how many it read.
 // At the end of the file it returns 0 and io.EOF.
 func (f mut File) Read(buf mut []u8) (int, error) {
@@ -239,6 +249,26 @@ func ReadDir(name string) ([]DirEntry, error) {
 
 // Remove removes a file or an empty directory.
 func Remove(name string) error
+
+// Rename renames (moves) oldpath to newpath, replacing newpath if it is a
+// file. Errors read "rename old new: reason". (On Windows the replacing
+// is not atomic: an existing newpath is removed first.)
+func Rename(oldpath string, newpath string) error {
+    return rename(oldpath, newpath, format("{} {}", oldpath, newpath))
+}
+
+func rename(oldpath string, newpath string, both string) error
+
+// Chmod sets the permission bits of a file (0o644, ...). On Windows only
+// the read-only attribute changes: set when the owner's write bit (0o200)
+// is not.
+func Chmod(name string, mode int) error {
+    return chmod(name, mode)
+}
+
+func chmod(name string, mode int) error
+
+func seek_fd(fd int, offset int, whence int, name string) (int, error)
 
 func mkdir(name string) error
 

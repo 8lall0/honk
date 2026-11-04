@@ -317,7 +317,11 @@ changed) before committing.
   position, frames ring of 64, stack limit; `honk_cur_fst`, noinline) and
   the unwinding depth; only `@honk_cur`/`@honk_wkp` are thread-locals, read
   in noinline functions (compilers cache TLS addresses across calls).
-  Programs without `go` keep `%fst` in a thread-local. Deadlock = every
+  Programs without `go` keep `%fst` in a thread-local. A `go` in a std
+  module counts only when its function is compiled: `generate` then
+  runs again with the stop checks on (`Gen.sawGo`; `goExprs` maps each
+  go to whether it is in std), so importing os/exec (Start) or context
+  costs nothing until used. Deadlock = every
   live goroutine parked. Memory: a parked goroutine costs ~5.6 KB (one 4 KB
   stack page, the 1 KB ring, the record); stacks get MADV_NOHUGEPAGE, since
   with transparent huge pages = always a stack top could take 2 MB.
@@ -379,8 +383,11 @@ changed) before committing.
   Errors "exit status N" / "signal: N". Deviations: an os.File stream is
   passed as is (streamed), any other Writer gets the output after the
   command exits, any other Reader is read whole first, a zero stream is
-  the null device; empty Env inherits (no nil/empty distinction); no
-  Start/Wait yet. One native `exec.run` (runtime: CreateProcessW +
+  the null device; empty Env inherits (no nil/empty distinction).
+  Start/Wait (2026-11-04): Start runs the same blocking `run` native in
+  a goroutine (`runJob`, a one-slot `chan result`), Wait receives it and
+  hands the output to non-file Writers (`finish`, shared with Run); no
+  Process (pid, Kill) yet. One native `exec.run` (runtime: CreateProcessW +
   exec.cmdLine quoting (Go's EscapeArg) / posix_spawn, pipes drained by
   threads, spawn lock against handle leaks).
 - **flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):

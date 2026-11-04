@@ -43,6 +43,9 @@ func isDynamicNative(key string) bool {
     if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
         return true
     }
+    if key == "std/os.rename" || key == "std/os.chmod" || key == "std/os.seek_fd" {
+        return true
+    }
     if key == "std/time.zone_offset" || key == "std/time.zone_name" {
         return true
     }
@@ -162,6 +165,20 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if key == "std/os.executable" {
         return "\n  %r = call %str @honk_os_executable()\n  ret %str %r"
+    }
+    if key == "std/os.rename" {
+        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
+        let b = str(g.sentinelBits("std/os", "ErrExist"))
+        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        return sp("\n  %%o = load %%str, ptr %%p0\n  %%n = load %%str, ptr %%p1\n  %%b = load %%str, ptr %%p2\n  %%r = call %%err @honk_os_rename(%%str %%o, %%str %%n, %%str %%b, i64 %s, i64 %s, i64 %s)\n  ret %%err %%r", a, b, c)
+    }
+    if key == "std/os.chmod" {
+        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
+        let c = str(g.sentinelBits("std/os", "ErrPermission"))
+        return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_chmod(%%str %%n, i64 %%p1, i64 %s, i64 %s)\n  ret %%err %%r", a, c)
+    }
+    if key == "std/os.seek_fd" {
+        return "\n  %n = load %str, ptr %p3\n  %r = call { i64, %err } @honk_os_seek(i64 %p0, i64 %p1, i64 %p2, %str %n)\n  ret { i64, %err } %r"
     }
     if key == "std/os.mkdir" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
@@ -630,7 +647,92 @@ func (g Gen) osRuntime() string {
         // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
         s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
     }
-    return concat(concat(concat(s, g.mkdirIR()), g.executableIR()), g.osDirIR())
+    return concat(concat(concat(concat(s, g.mkdirIR()), g.executableIR()), g.osDirIR()), g.fileOpsIR())
+}
+
+// fileOpsIR is rename, chmod and seek. On Windows, rename removes an
+// existing destination first (the CRT's rename does not replace it; Go's
+// does, with MoveFileEx), chmod sets only the read-only attribute (from
+// the owner's write bit, as Go), and seek is _lseeki64.
+func (g Gen) fileOpsIR() string {
+    let windows = g.goos == "windows"
+    let mut decls = "declare i32 @rename(ptr, ptr)\ndeclare i32 @chmod(ptr, i32)\ndeclare i64 @lseek(i32, i64, i32)\n"
+    let mut renameRetry = "  br label %fail\n"
+    let mut chmodCall = "  %m = trunc i64 %mode to i32\n  %r = call i32 @chmod(ptr %c, i32 %m)\n"
+    let mut seekCall = "  %r = call i64 @lseek(i32 %fd32, i64 %off, i32 %wh)\n"
+    if windows {
+        decls = "declare i32 @_chmod(ptr, i32)\ndeclare i64 @_lseeki64(i32, i64, i32)\n"
+        renameRetry = `  %exists = icmp eq i32 %en, 17
+  %denied = icmp eq i32 %en, 13
+  %retry = or i1 %exists, %denied
+  br i1 %retry, label %replace, label %fail
+replace:
+  %rm = call i32 @remove(ptr %b)
+  %r2 = call i32 @rename(ptr %a, ptr %b)
+  %ok2 = icmp eq i32 %r2, 0
+  br i1 %ok2, label %ok, label %fail
+`
+        chmodCall = "  %w = and i64 %mode, 128\n  %wr = icmp ne i64 %w, 0\n  %m = select i1 %wr, i32 384, i32 256\n  %r = call i32 @_chmod(ptr %c, i32 %m)\n"
+        seekCall = "  %r = call i64 @_lseeki64(i32 %fd32, i64 %off, i32 %wh)\n"
+    }
+    if windows {
+        decls = concat("declare i32 @rename(ptr, ptr)\n", decls)
+    }
+    return sp(`%s
+@.op_rename = private unnamed_addr constant [6 x i8] c"rename"
+@.op_chmod = private unnamed_addr constant [5 x i8] c"chmod"
+@.op_seek = private unnamed_addr constant [4 x i8] c"seek"
+
+define private %%err @honk_os_rename(%%str %%old, %%str %%new, %%str %%both, i64 %%notexist, i64 %%exist, i64 %%perm) {
+entry:
+  %%a = call ptr @honk_cstr(%%str %%old)
+  %%b = call ptr @honk_cstr(%%str %%new)
+  %%r = call i32 @rename(ptr %%a, ptr %%b)
+  %%ok1 = icmp eq i32 %%r, 0
+  br i1 %%ok1, label %%ok, label %%failed
+failed:
+  %%en = call i32 @honk_errno()
+%sok:
+  call void @free(ptr %%a)
+  call void @free(ptr %%b)
+  ret %%err zeroinitializer
+fail:
+  call void @free(ptr %%a)
+  call void @free(ptr %%b)
+  %%e = call %%err @honk_os_error(ptr @.op_rename, i64 6, %%str %%both, i32 %%en, i64 %%notexist, i64 %%exist, i64 %%perm)
+  ret %%err %%e
+}
+
+define private %%err @honk_os_chmod(%%str %%name, i64 %%mode, i64 %%notexist, i64 %%perm) {
+entry:
+  %%c = call ptr @honk_cstr(%%str %%name)
+%s  call void @free(ptr %%c)
+  %%ok = icmp eq i32 %%r, 0
+  br i1 %%ok, label %%done, label %%fail
+done:
+  ret %%err zeroinitializer
+fail:
+  %%en = call i32 @honk_errno()
+  %%e = call %%err @honk_os_error(ptr @.op_chmod, i64 5, %%str %%name, i32 %%en, i64 %%notexist, i64 0, i64 %%perm)
+  ret %%err %%e
+}
+
+define private { i64, %%err } @honk_os_seek(i64 %%fd, i64 %%off, i64 %%whence, %%str %%name) {
+entry:
+  %%fd32 = trunc i64 %%fd to i32
+  %%wh = trunc i64 %%whence to i32
+%s  %%bad = icmp slt i64 %%r, 0
+  br i1 %%bad, label %%fail, label %%ok
+ok:
+  %%v = insertvalue { i64, %%err } zeroinitializer, i64 %%r, 0
+  ret { i64, %%err } %%v
+fail:
+  %%en = call i32 @honk_errno()
+  %%e = call %%err @honk_os_error(ptr @.op_seek, i64 4, %%str %%name, i32 %%en, i64 0, i64 0, i64 0)
+  %%f = insertvalue { i64, %%err } zeroinitializer, %%err %%e, 1
+  ret { i64, %%err } %%f
+}
+`, decls, renameRetry, chmodCall, seekCall)
 }
 
 // mkdirIR is honk_os_mkdir, which creates one directory (mode 0777 before

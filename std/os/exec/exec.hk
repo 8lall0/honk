@@ -35,6 +35,28 @@ struct Cmd {
     err    error // LookPath's, reported by Run
     status int
     done   bool
+    wait   chan result // the running command's, after Start
+    waited bool
+}
+
+// job is a prepared command: what the run native needs.
+struct job {
+    path    string
+    cmdline string
+    args    []string
+    dir     string
+    env     []string
+    inherit bool
+    fds     []int
+    input   []u8
+}
+
+// result is what run returned.
+struct result {
+    status int
+    out    []u8
+    errOut []u8
+    err    error
 }
 
 // native primitives. run starts the command and waits for it; a stream is
@@ -111,25 +133,69 @@ func (c Cmd) String() string {
     return s
 }
 
+// Start starts the command and returns at once; Wait waits for it to
+// exit. Output for a Writer that is not an os.File arrives at Wait. (The
+// command runs in a goroutine of this process, in the blocking call Run
+// uses; there is no Process to signal yet.)
+func (c mut Cmd) Start() error {
+    let j, ?err = c.prepare(0)
+    let done = make(chan result, 1)
+    go runJob(own j, done)
+    c.wait = done
+    return nil
+}
+
+// Wait waits for a command started by Start and returns its error, as
+// Run would ("exit status N", ...).
+func (c mut Cmd) Wait() error {
+    if !c.done || c.waited {
+        if c.waited {
+            return error("exec: Wait was already called")
+        }
+        return error("exec: not started")
+    }
+    c.waited = true
+    let r, ok = recv(c.wait)
+    if !ok {
+        return error("exec: not started")
+    }
+    let _, err = c.finish(own r, 0)
+    return err
+}
+
+func runJob(j own job, done chan result) {
+    let status, out, errOut, err = run(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds, j.input)
+    send(done, result{ status: status, out: out, errOut: errOut, err: err })
+}
+
 // execute runs the command; capture 1 captures stdout, 2 stdout and
 // stderr together.
 func (c mut Cmd) execute(capture int) ([]u8, error) {
+    let j, ?err = c.prepare(capture)
+    let status, out, errOut, err = run(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds, j.input)
+    c.waited = true
+    return c.finish(result{ status: status, out: out, errOut: errOut, err: err }, capture)
+}
+
+// prepare checks the command and gathers what run needs (reading a
+// Stdin that is not a file).
+func (c mut Cmd) prepare(capture int) (job, error) {
     if c.done {
-        return make([]u8, 0), error("exec: already started")
+        return job{}, error("exec: already started")
     }
     c.done = true
     c.status = -1
     if c.err != nil {
-        return make([]u8, 0), clone(c.err)
+        return job{}, clone(c.err)
     }
     if c.Dir != "" {
         // checked here, not by the child: the command does not start
         let info, serr = os.Stat(c.Dir)
         if serr != nil {
-            return make([]u8, 0), wrap(own serr, "exec: Dir")
+            return job{}, wrap(own serr, "exec: Dir")
         }
         if !info.IsDir() {
-            return make([]u8, 0), error(format("chdir {}: not a directory", c.Dir))
+            return job{}, error(format("chdir {}: not a directory", c.Dir))
         }
     }
     let mut fds = make([]int, 3)
@@ -150,25 +216,35 @@ func (c mut Cmd) execute(capture int) ([]u8, error) {
     if capture == 2 {
         fds[2] = -3
     }
-    let status, out, errOut, ?err = run(c.Path, cmdLine(c.Args), c.Args, c.Dir, c.Env, len(c.Env) == 0, fds, input)
-    c.status = status
-    if capture == 0 && fds[1] == -1 {
+    return job{ path: clone(c.Path), cmdline: cmdLine(c.Args), args: clone(c.Args), dir: clone(c.Dir), env: clone(c.Env),
+        inherit: len(c.Env) == 0, fds: fds, input: input }, nil
+}
+
+// finish records how the command ended and hands its captured output to
+// the Writers that are not files; it returns the output (for Output) and
+// the command's error.
+func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
+    if r.err != nil {
+        return make([]u8, 0), take(mut r.err)
+    }
+    c.status = r.status
+    if capture == 0 && stream(c.Stdout) == -1 {
         if c.Stdout is io.Writer(w) {
-            let _, ?err = w.Write(out)
+            let _, ?err = w.Write(r.out)
         }
     }
-    if fds[2] == -1 {
+    if capture != 2 && stream(c.Stderr) == -1 {
         if c.Stderr is io.Writer(w) {
-            let _, ?err = w.Write(errOut)
+            let _, ?err = w.Write(r.errOut)
         }
     }
-    if status < 0 {
-        return out, error(format("signal: {}", -status))
+    if r.status < 0 {
+        return take(mut r.out), error(format("signal: {}", -r.status))
     }
-    if status != 0 {
-        return out, error(format("exit status {}", status))
+    if r.status != 0 {
+        return take(mut r.out), error(format("exit status {}", r.status))
     }
-    return out, nil
+    return take(mut r.out), nil
 }
 
 // stream is how an output stream is passed: a file as it is, another
