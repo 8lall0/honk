@@ -237,7 +237,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     let syms, _ = g.c.info.Params.get(fl.Id)
     for let mut i = 0; i < np; i = i + 1 {
         let pt = g.c.ts.list[sig].Params[i]
-        if g.paramType(pt, fl.Pos) == "ptr" && (pt.Mode == syntax.ModeMut || g.byPtr(pt.T)) {
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
             g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
             continue
