@@ -12,6 +12,8 @@ func frexp(x float, exp mut i32) float
 func modf(x float, whole mut float) float
 func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
+func memmove(dst mut i32, src int, n u64) int
+func qsort(base mut [8]i32, n u64, size u64, cmp func(int, int) i32)
 
 // Pair is laid out as in C: struct { int32_t a; int32_t b; }.
 struct Pair {
@@ -85,4 +87,25 @@ func CopyPair(dst mut Pair, src Pair) {
 // Sum adds a Pair's fields.
 func (p Pair) Sum() i32 {
     return p.a + p.b
+}
+
+// byValue is qsort's comparison: C passes the addresses of two elements,
+// read into Honk with memmove. A named function can be a C callback.
+func byValue(a int, b int) i32 {
+    let mut x i32
+    let mut y i32
+    let _ = memmove(mut x, a, 4)
+    let _ = memmove(mut y, b, 4)
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+// Sort sorts xs with C's qsort, calling back into byValue.
+func Sort(xs mut [8]i32) {
+    qsort(mut xs, 8, 4, byValue)
 }

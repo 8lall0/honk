@@ -543,13 +543,17 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: C callbacks/structs over FFI.
+- Not built: structs by value and variadics over FFI.
 - **FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
   *project* module (std's are natives) is a C function of the same name
   (`Info.Externs`, `externDecl` checks the types: scalars, read string
   → `honk_cstr` copy freed after, []u8 read/mut → its buffer; one scalar
   result; mut scalars and structs/[N]T of scalars (`ffiPlain`) by
-  address). The backend wraps it (`externFunction`, enter/leave_native)
+  address; callbacks: a `func` param of scalars, the argument a named
+  top-level function (`checkCallbackArgs`); the backend makes a C-ABI
+  thunk per function (`cThunk`: leave_native, call, enter_native) and
+  the wrapper finds it by the value's .fv code in `@honk_cb_table`
+  (`honk_cb_lookup`, panics if absent)). The backend wraps it (`externFunction`, enter/leave_native)
   and declares the symbol unless the runtime already does. `link <lib>`
   lines in honk.mod → `-l<lib>` (`load.Links`). C functions count as not
   growing their []u8 (views can be passed).

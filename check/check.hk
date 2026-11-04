@@ -152,6 +152,7 @@ struct Checker {
     grows        map[string]bool  // ParamRef key → may grow or be replaced
     growEdges    []GrowEdge       // a parameter passed mut to another
     viewArgs     []ViewArg        // views passed mut, checked at the end
+    cbArgs       []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
     argCallee    int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
     argBuiltin   string
     results      []int
@@ -276,6 +277,7 @@ func Check(p load.Program) Checker {
     c.drainInstances(p)
     c.checkInstRecursion()
     c.checkMapKeys()
+    c.checkCallbackArgs()
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m = m + 1 {
             for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {

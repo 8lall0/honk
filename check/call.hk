@@ -316,6 +316,9 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
         c.hint = pt.T // for generic variants: f(None)
     }
     let t0 = c.expr(p, a.X)
+    if callee >= 0 && pt.T >= 0 && c.ts.kind(pt.T) == KFunc {
+        c.callbackArg(a.X, callee, pos)
+    }
     if pt.Mode == syntax.ModeRead && c.derefArg(a.X, t0, pt.T) {
         return pt.T
     }

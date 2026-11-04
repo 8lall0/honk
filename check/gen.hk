@@ -60,6 +60,9 @@ struct cvar {
 
 struct Gen {
     externs    map[string]string // C function name → its declare line (ffi.hk)
+    cbThunks   map[int]string    // FuncDecl → its C thunk, for C callbacks
+    cbTable    []string          // { value code, C thunk } entries
+    cbUsed     bool              // a C function takes a callback
     c          Checker
     goos       string
     arch       string
@@ -150,6 +153,9 @@ func Generate(p load.Program, c own Checker, goos string, trace bool) (string, [
     }
     if g.fnLookup {
         g.fnNameTable()
+    }
+    if g.cbUsed {
+        g.cbLookupFn()
     }
     let mainSym = g.c.scopeSym(g.c.mainMod, "main")
     let mainFn = g.c.syms[mainSym].Func

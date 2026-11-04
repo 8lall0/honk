@@ -1296,6 +1296,14 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let mut pending []string // flags of owned arguments not passed yet (see pend)
     let mut callee = ""
     let mut sig = 0
+    if ci.Kind == CallFunc && g.c.info.Externs.has(ci.Func) {
+        // named functions passed to C get a C thunk (ffi.hk)
+        for let mut i = 0; i < len(call.Args) && i < len(ci.Params); i = i + 1 {
+            if g.c.ts.kind(ci.Params[i].T) == KFunc && g.c.namedFunc(call.Args[i].X) >= 0 {
+                g.cThunk(g.c.namedFunc(call.Args[i].X))
+            }
+        }
+    }
     if ci.Kind == CallFunc || ci.Kind == CallTypeMethod {
         callee = g.fnNameById(ci.Func)
         let s, _ = g.c.info.Sigs.get(ci.Func)

@@ -41,6 +41,9 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if t == TString && m == syntax.ModeRead {
             continue
         }
+        if c.ts.kind(t) == KFunc && m == syntax.ModeRead && c.ffiCallback(t) {
+            continue
+        }
         if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
             continue
         }
@@ -57,6 +60,61 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
 
 func (c Checker) ffiScalar(t int) bool {
     return c.ts.isTypedInt(t) || t == TFloat || t == TBool || t == TRune
+}
+
+// ffiCallback reports whether function type t can be a C callback: read
+// scalar parameters and at most one scalar result.
+func (c Checker) ffiCallback(t int) bool {
+    let ps = c.ts.list[t].Params
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        if ps[i].Mode != syntax.ModeRead || !c.ffiScalar(ps[i].T) {
+            return false
+        }
+    }
+    let rs = c.ts.list[t].Results
+    return len(rs) == 0 || (len(rs) == 1 && c.ffiScalar(rs[0]))
+}
+
+// CallbackArg is a function-typed argument of a call to a FuncDecl,
+// checked once every C function is known (checkCallbackArgs).
+struct CallbackArg {
+    Fn    int
+    Pos   syntax.Pos
+    Named int // the named function passed, or -1
+}
+
+// callbackArg records a function argument a.X to function callee.
+func (c mut Checker) callbackArg(x syntax.Expr, callee int, pos syntax.Pos) {
+    append(mut c.cbArgs, CallbackArg{ Fn: callee, Pos: pos, Named: c.namedFunc(x) })
+}
+
+// namedFunc is the FuncDecl id of a top-level function named by x (f or
+// mod.F), or -1.
+func (c Checker) namedFunc(x syntax.Expr) int {
+    let mut sym = -1
+    if x is syntax.EIdent(id) {
+        sym = c.useOf(id.Id)
+    } else if x is syntax.ESelector(s) {
+        if c.info.Sels.has(s.Id) {
+            let s2, _ = c.info.Sels.get(s.Id)
+            sym = s2
+        }
+    } else {
+    }
+    if sym < 0 || c.syms[sym].Kind != SymFunc || c.isGeneric(c.syms[sym].Func) {
+        return -1
+    }
+    return c.syms[sym].Func
+}
+
+// checkCallbackArgs requires a named function where a C function takes
+// a callback: C gets code with no environment.
+func (c mut Checker) checkCallbackArgs() {
+    for let mut i = 0; i < len(c.cbArgs); i = i + 1 {
+        if c.info.Externs.has(c.cbArgs[i].Fn) && c.cbArgs[i].Named < 0 {
+            c.errorf(c.cbArgs[i].Pos, "a C callback must be a named top-level function (C cannot call a closure or a function value)")
+        }
+    }
 }
 
 // ffiPlain reports whether t is laid out as in C: a scalar, or a struct
@@ -122,6 +180,12 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             append(mut frees, sp("  call void @free(ptr %%c%d)\n", str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
+        } else if g.c.ts.kind(t) == KFunc {
+            // the named function's C thunk, found by its value's code
+            append(mut body, sp("  %%f%d = extractvalue %%fn %%p%d, 0\n  %%c%d = call ptr @honk_cb_lookup(ptr %%f%d)\n", str(i), str(i), str(i), str(i)))
+            append(mut cparams, "ptr")
+            append(mut args, sp("ptr %%c%d", str(i)))
+            g.cbUsed = true
         } else if g.c.ts.kind(t) == KSlice {
             append(mut body, sp("  %%s%d = load %%slice, ptr %%p%d\n  %%c%d = extractvalue %%slice %%s%d, 0\n", str(i), str(i), str(i), str(i)))
             append(mut cparams, "ptr")
@@ -161,4 +225,72 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     }
     return sp("define private %s %s(%s) {\nentry:\n  call void @honk_enter_native()\n%s%s  call void @honk_leave_native()\n%s%s}\n\n", rt, name,
         strings.Join(params, ", "), body, call, frees, ret)
+}
+
+// cThunk makes the C-ABI function that calls named function fd (a C
+// callback) and registers it for honk_cb_lookup. While it runs Honk
+// code, the thread counts in the scheduler again.
+func (g mut Gen) cThunk(fd int) {
+    if g.cbThunks.has(fd) {
+        return
+    }
+    let sig, _ = g.c.info.Sigs.get(fd)
+    let name = g.fnNameById(fd)
+    let thunk = concat(substr(name, 0, len(name) - 1), ".c\"")
+    g.cbThunks.set(fd, clone(thunk))
+    let mut params []string
+    let mut args []string
+    let ps = clone(g.c.ts.list[sig].Params)
+    for let mut i = 0; i < len(ps); i = i + 1 {
+        append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
+        append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    let mut body = ""
+    if len(results) == 0 {
+        body = sp("  call void %s(%s)\n  call void @honk_enter_native()\n  ret void", name, strings.Join(args, ", "))
+        append(mut g.helperDefs, sp("define private void %s(%s) {\nentry:\n  call void @honk_leave_native()\n%s\n}\n\n", thunk, strings.Join(params, ", "), body))
+    } else {
+        let rt = g.llType(results[0])
+        body = sp("  %%r = call %s %s(%s)\n  call void @honk_enter_native()\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
+        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  call void @honk_leave_native()\n%s\n}\n\n", g.cType(results[0]), thunk,
+            strings.Join(params, ", "), body))
+    }
+    let fv = g.fnValue(fd, sig)
+    let code = substr(fv, len("{ ptr "), strings.Index(fv, ", ptr null"))
+    append(mut g.cbTable, sp("{ ptr, ptr } { ptr %s, ptr %s }", code, thunk))
+}
+
+// cbLookupFn emits honk_cb_lookup: the C thunk of the named function
+// whose value's code is code (a function passed to a C function).
+func (g mut Gen) cbLookupFn() {
+    let n = len(g.cbTable)
+    append(mut g.globals, sp("@honk_cb_table = private constant [%d x { ptr, ptr }] [ %s ]\n", str(n), strings.Join(g.cbTable, ", ")))
+    append(mut g.globals, "@.cb1 = private unnamed_addr constant [66 x i8] c\"this function value cannot be a C callback (pass a named function)\"\n")
+    append(mut g.helperDefs, sp(`define private ptr @honk_cb_lookup(ptr %%code) {
+entry:
+  br label %%loop
+loop:
+  %%i = phi i64 [ 0, %%entry ], [ %%i1, %%next ]
+  %%more = icmp slt i64 %%i, %d
+  br i1 %%more, label %%check, label %%none
+check:
+  %%ep = getelementptr [%d x { ptr, ptr }], ptr @honk_cb_table, i64 0, i64 %%i
+  %%c = load ptr, ptr %%ep
+  %%hit = icmp eq ptr %%c, %%code
+  br i1 %%hit, label %%found, label %%next
+next:
+  %%i1 = add i64 %%i, 1
+  br label %%loop
+found:
+  %%tp = getelementptr { ptr, ptr }, ptr %%ep, i32 0, i32 1
+  %%t = load ptr, ptr %%tp
+  ret ptr %%t
+none:
+  %%m = call %%str @honk_static(ptr @.cb1, i64 66)
+  call void @honk_panic(%%str %%m, %%str zeroinitializer)
+  unreachable
+}
+
+`, str(n), str(n)))
 }
