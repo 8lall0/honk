@@ -1,0 +1,886 @@
+// Package url parses URLs and escapes their parts, a port of Go's net/url:
+//
+//     let u, ?err = url.Parse("http://example.com/a%20b?q=1#top")
+//     u.Path            // "/a b"
+//     u.Query().Get("q") // "1"
+//
+// A URL is [scheme:][//[userinfo@]host][/]path[?query][#fragment]; Parse
+// decodes Path and Fragment, String encodes them back. Errors read as
+// Go's: parse "http://[::1": missing ']' in host. Deviations: User is a
+// Userinfo value (Set reports whether the URL has one) instead of a
+// pointer; the address check of bracketed hosts is net.ParseIP's (a zone
+// after % allowed), with a shorter message than Go's.
+module url
+
+import "net"
+import "sort"
+import "strconv"
+import "strings"
+
+// URL is a parsed URL (Go's url.URL).
+struct URL {
+    Scheme      string
+    Opaque      string   // encoded opaque data (scheme:opaque)
+    User        Userinfo // username and password
+    Host        string   // "host" or "host:port"
+    Path        string   // decoded
+    RawPath     string   // the encoded path, when not the default encoding
+    OmitHost    bool     // the URL had an empty host ("file:///x")
+    ForceQuery  bool     // the URL ended in "?"
+    RawQuery    string   // encoded, without the "?"
+    Fragment    string   // decoded, without the "#"
+    RawFragment string   // the encoded fragment, when not the default
+}
+
+// Userinfo is a URL's username and optional password.
+struct Userinfo {
+    Set         bool // whether the URL has userinfo at all
+    username    string
+    password    string
+    passwordSet bool
+}
+
+// User is userinfo of username alone.
+func User(username string) Userinfo {
+    return Userinfo{ Set: true, username: clone(username) }
+}
+
+// UserPassword is userinfo of username and password.
+func UserPassword(username string, password string) Userinfo {
+    return Userinfo{ Set: true, username: clone(username), password: clone(password), passwordSet: true }
+}
+
+func (u Userinfo) Username() string {
+    return clone(u.username)
+}
+
+// Password is the password and whether it was set.
+func (u Userinfo) Password() (string, bool) {
+    return clone(u.password), u.passwordSet
+}
+
+// String is the userinfo encoded: "user[:password]".
+func (u Userinfo) String() string {
+    if !u.Set {
+        return ""
+    }
+    let mut s = escape(u.username, encodeUserPassword)
+    if u.passwordSet {
+        append(mut s, ":")
+        append(mut s, escape(u.password, encodeUserPassword))
+    }
+    return s
+}
+
+// ---------- escaping ----------
+
+// the parts of a URL, which escape differently
+let encodePath = 1
+let encodePathSegment = 2
+let encodeHost = 3
+let encodeZone = 4
+let encodeUserPassword = 5
+let encodeQueryComponent = 6
+let encodeFragment = 7
+
+func ishex(c u8) bool {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func unhex(c u8) u8 {
+    if c >= '0' && c <= '9' {
+        return c - '0'
+    } else if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10
+    }
+    return c - 'A' + 10
+}
+
+// shouldEscape is Go's (gen_encoding_table.go's reference).
+func shouldEscape(c u8, mode int) bool {
+    // §2.3 unreserved characters (alphanum)
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+        return false
+    }
+    if mode == encodeHost || mode == encodeZone {
+        // §3.2.2: sub-delims, and : [ ] for host:port and [ipv6]:port,
+        // and < > " (Parse rejects them if escaped)
+        if strings.IndexByte("!$&'()*+,;=:[]<>\"", c) >= 0 {
+            return false
+        }
+    }
+    if c == '-' || c == '_' || c == '.' || c == '~' {
+        return false
+    }
+    if strings.IndexByte("$&+,/:;=?@", c) >= 0 {
+        // §2.2 reserved characters
+        if mode == encodePath {
+            return c == '?'
+        } else if mode == encodePathSegment {
+            return c == '/' || c == ';' || c == ',' || c == '?'
+        } else if mode == encodeUserPassword {
+            return c == '@' || c == '/' || c == '?' || c == ':'
+        } else if mode == encodeQueryComponent {
+            return true
+        } else if mode == encodeFragment {
+            return false
+        }
+    }
+    if mode == encodeFragment && (c == '!' || c == '(' || c == ')' || c == '*') {
+        return false
+    }
+    return true
+}
+
+// QueryEscape escapes s for a query component ("a b&c" → "a+b%26c").
+func QueryEscape(s string) string {
+    return escape(s, encodeQueryComponent)
+}
+
+// PathEscape escapes s for one path segment ("a/b c" → "a%2Fb%20c").
+func PathEscape(s string) string {
+    return escape(s, encodePathSegment)
+}
+
+// QueryUnescape decodes %XX and + (a space).
+func QueryUnescape(s string) (string, error) {
+    return unescape(s, encodeQueryComponent)
+}
+
+// PathUnescape decodes %XX (+ stays).
+func PathUnescape(s string) (string, error) {
+    return unescape(s, encodePathSegment)
+}
+
+func escape(s string, mode int) string {
+    let upper = "0123456789ABCDEF"
+    let mut out []u8
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if c == ' ' && mode == encodeQueryComponent {
+            append(mut out, '+')
+        } else if shouldEscape(c, mode) {
+            append(mut out, '%')
+            append(mut out, upper[int(c >> 4)])
+            append(mut out, upper[int(c & 15)])
+        } else {
+            append(mut out, c)
+        }
+    }
+    let text, _ = string(out)
+    return text
+}
+
+func escapeError(s string) error {
+    return error(format("invalid URL escape {}", strconv.Quote(s)))
+}
+
+// unescape is Go's: %XX must be well formed; in a host only non-ASCII
+// bytes (or %25) may be escaped.
+func unescape(s string, mode int) (string, error) {
+    let mut n = 0
+    let mut hasPlus = false
+    let mut i = 0
+    for i < len(s) {
+        if s[i] == '%' {
+            n = n + 1
+            if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
+                let mut end = len(s)
+                if end - i > 3 {
+                    end = i + 3
+                }
+                return "", escapeError(substr(s, i, end))
+            }
+            if mode == encodeHost && unhex(s[i + 1]) < 8 && substr(s, i, i + 3) != "%25" {
+                return "", escapeError(substr(s, i, i + 3))
+            }
+            if mode == encodeZone {
+                let v = unhex(s[i + 1]) << 4 | unhex(s[i + 2])
+                if substr(s, i, i + 3) != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
+                    return "", escapeError(substr(s, i, i + 3))
+                }
+            }
+            i = i + 3
+        } else if s[i] == '+' {
+            hasPlus = mode == encodeQueryComponent
+            i = i + 1
+        } else {
+            if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
+                return "", error(format("invalid character {} in host name", strconv.Quote(substr(s, i, i + 1))))
+            }
+            i = i + 1
+        }
+    }
+    if n == 0 && !hasPlus {
+        return clone(s), nil
+    }
+    let mut out []u8
+    for let mut j = 0; j < len(s); j = j + 1 {
+        if s[j] == '%' {
+            append(mut out, unhex(s[j + 1]) << 4 | unhex(s[j + 2]))
+            j = j + 2
+        } else if s[j] == '+' && mode == encodeQueryComponent {
+            append(mut out, ' ')
+        } else {
+            append(mut out, s[j])
+        }
+    }
+    let text, serr = string(out)
+    if serr != nil {
+        // Honk strings are UTF-8: escapes making invalid UTF-8 are refused
+        return "", error(format("invalid UTF-8 in {}", strconv.Quote(s)))
+    }
+    return text, nil
+}
+
+// ---------- parsing ----------
+
+// parseError is Go's url.Error text: op "url": err.
+func parseError(op string, u string, err own error) error {
+    return wrap(own err, format("{} {}", op, strconv.Quote(u)))
+}
+
+// getScheme splits "scheme:rest" ([a-zA-Z][a-zA-Z0-9+.-]*), else ("", s).
+func getScheme(raw string) (string, string, error) {
+    for let mut i = 0; i < len(raw); i = i + 1 {
+        let c = raw[i]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+            continue
+        } else if (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
+            if i == 0 {
+                return "", clone(raw), nil
+            }
+        } else if c == ':' {
+            if i == 0 {
+                return "", "", error("missing protocol scheme")
+            }
+            return substr(raw, 0, i), substr(raw, i + 1, len(raw)), nil
+        } else {
+            return "", clone(raw), nil
+        }
+    }
+    return "", clone(raw), nil
+}
+
+// Parse parses raw, an absolute or relative URL.
+func Parse(raw string) (URL, error) {
+    let mut u = clone(raw)
+    let mut frag = ""
+    let hash = strings.Index(raw, "#")
+    if hash >= 0 {
+        u = substr(raw, 0, hash)
+        frag = substr(raw, hash + 1, len(raw))
+    }
+    let mut url, err = parse(u, false)
+    if err != nil {
+        return URL{}, parseError("parse", u, own err)
+    }
+    if frag == "" {
+        return url, nil
+    }
+    let ferr = url.setFragment(frag)
+    if ferr != nil {
+        return URL{}, parseError("parse", raw, own ferr)
+    }
+    return url, nil
+}
+
+// ParseRequestURI parses raw as an HTTP request's target: an absolute
+// URL or an absolute path, with no fragment.
+func ParseRequestURI(raw string) (URL, error) {
+    let url, err = parse(raw, true)
+    if err != nil {
+        return URL{}, parseError("parse", raw, own err)
+    }
+    return url, nil
+}
+
+func ctlByte(s string) bool {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] < ' ' || s[i] == 127 {
+            return true
+        }
+    }
+    return false
+}
+
+func parse(raw string, viaRequest bool) (URL, error) {
+    if ctlByte(raw) {
+        return URL{}, error("net/url: invalid control character in URL")
+    }
+    if raw == "" && viaRequest {
+        return URL{}, error("empty url")
+    }
+    let mut url URL
+    if raw == "*" {
+        url.Path = "*"
+        return url, nil
+    }
+    let scheme, rest0, ?err = getScheme(raw)
+    url.Scheme = strings.ToLower(scheme)
+    let mut rest = rest0
+    if strings.HasSuffix(rest, "?") && strings.Count(rest, "?") == 1 {
+        url.ForceQuery = true
+        rest = substr(rest, 0, len(rest) - 1)
+    } else {
+        let q = strings.Index(rest, "?")
+        if q >= 0 {
+            url.RawQuery = substr(rest, q + 1, len(rest))
+            rest = substr(rest, 0, q)
+        }
+    }
+    if !strings.HasPrefix(rest, "/") {
+        if url.Scheme != "" {
+            // a rootless path is opaque (RFC 3986)
+            url.Opaque = rest
+            return url, nil
+        }
+        if viaRequest {
+            return URL{}, error("invalid URI for request")
+        }
+        let mut segment = clone(rest)
+        let slash = strings.Index(rest, "/")
+        if slash >= 0 {
+            segment = substr(rest, 0, slash)
+        }
+        if strings.Contains(segment, ":") {
+            return URL{}, error("first path segment in URL cannot contain colon")
+        }
+    }
+    if (url.Scheme != "" || (!viaRequest && !strings.HasPrefix(rest, "///"))) && strings.HasPrefix(rest, "//") {
+        let mut authority = substr(rest, 2, len(rest))
+        let mut after = ""
+        let slash = strings.Index(authority, "/")
+        if slash >= 0 {
+            after = substr(authority, slash, len(authority))
+            authority = substr(authority, 0, slash)
+        }
+        let user, host, ?aerr = parseAuthority(url.Scheme, authority)
+        url.User = user
+        url.Host = host
+        rest = after
+    } else if url.Scheme != "" && strings.HasPrefix(rest, "/") {
+        url.OmitHost = true
+    }
+    let ?perr = url.setPath(rest)
+    return url, nil
+}
+
+func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
+    let i = strings.LastIndex(authority, "@")
+    let mut hostPart = clone(authority)
+    if i >= 0 {
+        hostPart = substr(authority, i + 1, len(authority))
+    }
+    let host, ?err = parseHost(scheme, hostPart)
+    if i < 0 {
+        return Userinfo{}, host, nil
+    }
+    let userinfo = substr(authority, 0, i)
+    if !validUserinfo(userinfo) {
+        return Userinfo{}, "", error("net/url: invalid userinfo")
+    }
+    let colon = strings.Index(userinfo, ":")
+    if colon < 0 {
+        let name, ?uerr = unescape(userinfo, encodeUserPassword)
+        return User(name), host, nil
+    }
+    let name, ?nerr = unescape(substr(userinfo, 0, colon), encodeUserPassword)
+    let password, ?perr = unescape(substr(userinfo, colon + 1, len(userinfo)), encodeUserPassword)
+    return UserPassword(name, password), host, nil
+}
+
+func validOptionalPort(port string) bool {
+    if port == "" {
+        return true
+    }
+    if port[0] != ':' {
+        return false
+    }
+    for let mut i = 1; i < len(port); i = i + 1 {
+        if port[i] < '0' || port[i] > '9' {
+            return false
+        }
+    }
+    return true
+}
+
+// parseHost checks and decodes host[:port] (Go's, with strict colons for
+// http and https).
+func parseHost(scheme string, host string) (string, error) {
+    let open = strings.LastIndex(host, "[")
+    if open > 0 {
+        return "", error("invalid IP-literal")
+    } else if open == 0 {
+        let close = strings.LastIndex(host, "]")
+        if close < 0 {
+            return "", error("missing ']' in host")
+        }
+        let colonPort = substr(host, close + 1, len(host))
+        if !validOptionalPort(colonPort) {
+            return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
+        }
+        let port, ?perr = unescape(colonPort, encodeHost)
+        let hostname = substr(host, 1, close)
+        let mut name = ""
+        let zone = strings.Index(hostname, "%25")
+        if zone >= 0 {
+            let h, ?herr = unescape(substr(hostname, 0, zone), encodeHost)
+            let z, ?zerr = unescape(substr(hostname, zone, len(hostname)), encodeZone)
+            name = concat(h, z)
+        } else {
+            let h, ?herr = unescape(hostname, encodeHost)
+            name = h
+        }
+        // only an IPv6 address may be in brackets
+        let mut addr = clone(name)
+        let pct = strings.Index(name, "%")
+        if pct >= 0 {
+            addr = substr(name, 0, pct)
+        }
+        let ip, ok = net.ParseIP(addr)
+        if !ok || !strings.Contains(addr, ":") {
+            if ok {
+                return "", error("invalid IP-literal")
+            }
+            return "", error(format("invalid host: ParseAddr({}): unable to parse IP", strconv.Quote(name)))
+        }
+        let mut v4 = ip.IsUnspecified() && false
+        if !strings.Contains(ip.String(), ":") && !strings.HasPrefix(strings.ToLower(addr), "::ffff:") {
+            v4 = true
+        }
+        if v4 {
+            return "", error("invalid IP-literal")
+        }
+        return format("[{}]{}", name, port), nil
+    }
+    let i0 = strings.Index(host, ":")
+    if i0 >= 0 {
+        let mut i = i0
+        let last = strings.LastIndex(host, ":")
+        if last != i && scheme != "http" && scheme != "https" {
+            i = last
+        }
+        let colonPort = substr(host, i, len(host))
+        if !validOptionalPort(colonPort) {
+            return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
+        }
+    }
+    return unescape(host, encodeHost)
+}
+
+func validUserinfo(s string) bool {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            continue
+        }
+        if c >= 128 {
+            // non-ASCII runes are refused, as Go's range over runes does
+            return false
+        }
+        if strings.IndexByte("-._:~!$&'()*+,;=%@", c) < 0 {
+            return false
+        }
+    }
+    return true
+}
+
+func (u mut URL) setPath(p string) error {
+    let path, ?err = unescape(p, encodePath)
+    if escape(path, encodePath) == p {
+        u.RawPath = ""
+    } else {
+        u.RawPath = clone(p)
+    }
+    u.Path = path
+    return nil
+}
+
+func (u mut URL) setFragment(f string) error {
+    let frag, ?err = unescape(f, encodeFragment)
+    if escape(frag, encodeFragment) == f {
+        u.RawFragment = ""
+    } else {
+        u.RawFragment = clone(f)
+    }
+    u.Fragment = frag
+    return nil
+}
+
+// validEncoded reports whether s needs no escaping in mode (sub-delims,
+// : @ [ ] and % allowed).
+func validEncoded(s string, mode int) bool {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if strings.IndexByte("!$&'()*+,;=:@[]%", s[i]) >= 0 {
+            continue
+        }
+        if shouldEscape(s[i], mode) {
+            return false
+        }
+    }
+    return true
+}
+
+// EscapedPath is the path encoded: RawPath if it encodes Path, else the
+// default encoding.
+func (u URL) EscapedPath() string {
+    if u.RawPath != "" && validEncoded(u.RawPath, encodePath) {
+        let p, err = unescape(u.RawPath, encodePath)
+        if err == nil && p == u.Path {
+            return clone(u.RawPath)
+        }
+    }
+    if u.Path == "*" {
+        return "*"
+    }
+    return escape(u.Path, encodePath)
+}
+
+// EscapedFragment is the fragment encoded (RawFragment if it encodes it).
+func (u URL) EscapedFragment() string {
+    if u.RawFragment != "" && validEncoded(u.RawFragment, encodeFragment) {
+        let f, err = unescape(u.RawFragment, encodeFragment)
+        if err == nil && f == u.Fragment {
+            return clone(u.RawFragment)
+        }
+    }
+    return escape(u.Fragment, encodeFragment)
+}
+
+// String reassembles the URL, encoded.
+func (u URL) String() string {
+    let mut out = ""
+    if u.Scheme != "" {
+        append(mut out, u.Scheme)
+        append(mut out, ":")
+    }
+    if u.Opaque != "" {
+        append(mut out, u.Opaque)
+    } else {
+        if u.Scheme != "" || u.Host != "" || u.User.Set {
+            if !(u.OmitHost && u.Host == "" && !u.User.Set) {
+                if u.Host != "" || u.Path != "" || u.User.Set {
+                    append(mut out, "//")
+                }
+                if u.User.Set {
+                    append(mut out, u.User.String())
+                    append(mut out, "@")
+                }
+                if u.Host != "" {
+                    append(mut out, escape(u.Host, encodeHost))
+                }
+            }
+        }
+        let mut path = u.EscapedPath()
+        if u.OmitHost && u.Host == "" && !u.User.Set && strings.HasPrefix(path, "//") {
+            append(mut out, "%2F")
+            path = substr(path, 1, len(path))
+        }
+        if path != "" && path[0] != '/' && u.Host != "" {
+            append(mut out, "/")
+        }
+        if len(out) == 0 {
+            let mut segment = clone(path)
+            let slash = strings.Index(path, "/")
+            if slash >= 0 {
+                segment = substr(path, 0, slash)
+            }
+            if strings.Contains(segment, ":") {
+                append(mut out, "./")
+            }
+        }
+        append(mut out, path)
+    }
+    if u.ForceQuery || u.RawQuery != "" {
+        append(mut out, "?")
+        append(mut out, u.RawQuery)
+    }
+    if u.Fragment != "" {
+        append(mut out, "#")
+        append(mut out, u.EscapedFragment())
+    }
+    return out
+}
+
+// IsAbs reports whether the URL has a scheme.
+func (u URL) IsAbs() bool {
+    return u.Scheme != ""
+}
+
+// Query is RawQuery parsed (malformed pairs left out).
+func (u URL) Query() Values {
+    let v, _ = ParseQuery(u.RawQuery)
+    return v
+}
+
+// RequestURI is what an HTTP request names: path?query ("/" if empty).
+func (u URL) RequestURI() string {
+    let mut result = clone(u.Opaque)
+    if result == "" {
+        result = u.EscapedPath()
+        if result == "" {
+            result = "/"
+        }
+    } else if strings.HasPrefix(result, "//") {
+        result = format("{}:{}", u.Scheme, result)
+    }
+    if u.ForceQuery || u.RawQuery != "" {
+        append(mut result, "?")
+        append(mut result, u.RawQuery)
+    }
+    return result
+}
+
+// Hostname is Host without its port and brackets.
+func (u URL) Hostname() string {
+    let host, _ = splitHostPort(u.Host)
+    return host
+}
+
+// Port is Host's port, or "".
+func (u URL) Port() string {
+    let _, port = splitHostPort(u.Host)
+    return port
+}
+
+func splitHostPort(hostPort string) (string, string) {
+    let mut host = clone(hostPort)
+    let mut port = ""
+    let colon = strings.LastIndex(host, ":")
+    if colon >= 0 && validOptionalPort(substr(host, colon, len(host))) {
+        port = substr(host, colon + 1, len(host))
+        host = substr(host, 0, colon)
+    }
+    if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+        host = substr(host, 1, len(host) - 1)
+    }
+    return host, port
+}
+
+// ResolveReference resolves ref against u (RFC 3986 §5.2), as a browser
+// follows a link.
+func (u URL) ResolveReference(ref URL) URL {
+    let mut url = clone(ref)
+    if ref.Scheme == "" {
+        url.Scheme = clone(u.Scheme)
+    }
+    if ref.Scheme != "" || ref.Host != "" || ref.User.Set {
+        let _ = url.setPath(resolvePath(ref.EscapedPath(), ""))
+        return url
+    }
+    if ref.Opaque != "" {
+        url.User = Userinfo{}
+        url.Host = ""
+        url.Path = ""
+        return url
+    }
+    if ref.Path == "" && !ref.ForceQuery && ref.RawQuery == "" {
+        url.RawQuery = clone(u.RawQuery)
+        if ref.Fragment == "" {
+            url.Fragment = clone(u.Fragment)
+            url.RawFragment = clone(u.RawFragment)
+        }
+    }
+    if ref.Path == "" && u.Opaque != "" {
+        url.Opaque = clone(u.Opaque)
+        url.User = Userinfo{}
+        url.Host = ""
+        url.Path = ""
+        return url
+    }
+    url.Host = clone(u.Host)
+    url.User = clone(u.User)
+    let _ = url.setPath(resolvePath(u.EscapedPath(), ref.EscapedPath()))
+    return url
+}
+
+// resolvePath is Go's: ref relative to base's directory, dot segments
+// removed.
+func resolvePath(base string, ref string) string {
+    let mut full = ""
+    if ref == "" {
+        full = clone(base)
+    } else if ref[0] != '/' {
+        let i = strings.LastIndex(base, "/")
+        full = concat(substr(base, 0, i + 1), ref)
+    } else {
+        full = clone(ref)
+    }
+    if full == "" {
+        return ""
+    }
+    let mut dst = "/"
+    let mut elem = ""
+    let mut remaining = clone(full)
+    let mut found = true
+    let mut first = true
+    for found {
+        let i = strings.Index(remaining, "/")
+        if i >= 0 {
+            elem = substr(remaining, 0, i)
+            remaining = substr(remaining, i + 1, len(remaining))
+        } else {
+            elem = clone(remaining)
+            remaining = ""
+            found = false
+        }
+        if elem == "." {
+            first = false
+            continue
+        } else if elem == ".." {
+            let k = strings.LastIndex(substr(dst, 1, len(dst)), "/")
+            if k >= 0 {
+                dst = substr(dst, 0, k + 1)
+            } else {
+                dst = "/"
+            }
+            first = len(dst) == 1
+        } else {
+            if !first {
+                append(mut dst, "/")
+            }
+            append(mut dst, elem)
+            first = false
+        }
+    }
+    if elem == "." || elem == ".." {
+        append(mut dst, "/")
+    }
+    if len(dst) > 1 && dst[1] == '/' {
+        return substr(dst, 1, len(dst))
+    }
+    return dst
+}
+
+// ---------- query values ----------
+
+// Values maps query keys to their values, in order (Go's url.Values).
+struct Values {
+    m map[string][]string
+}
+
+// Get is key's first value, or "".
+func (v Values) Get(key string) string {
+    if !v.m.has(key) {
+        return ""
+    }
+    let vs, _ = v.m.get(key)
+    if len(vs) == 0 {
+        return ""
+    }
+    return clone(vs[0])
+}
+
+// Set makes value key's only value.
+func (v mut Values) Set(key string, value string) {
+    v.m.set(clone(key), []string{clone(value)})
+}
+
+// Add appends value to key's values.
+func (v mut Values) Add(key string, value string) {
+    let mut vs []string
+    if v.m.has(key) {
+        let old, _ = v.m.get(key)
+        vs = old
+    }
+    append(mut vs, clone(value))
+    v.m.set(clone(key), own vs)
+}
+
+// Del removes key.
+func (v mut Values) Del(key string) {
+    v.m.del(key)
+}
+
+// Has reports whether key is set.
+func (v Values) Has(key string) bool {
+    return v.m.has(key)
+}
+
+// Values is all of key's values.
+func (v Values) Values(key string) []string {
+    if !v.m.has(key) {
+        let none []string
+        return none
+    }
+    let vs, _ = v.m.get(key)
+    return vs
+}
+
+// Keys is the keys, sorted.
+func (v Values) Keys() []string {
+    let mut keys = v.m.keys()
+    sort.Strings(mut keys)
+    return keys
+}
+
+// Len is the number of keys.
+func (v Values) Len() int {
+    return len(v.m)
+}
+
+// ParseQuery parses "a=1&b=2" (Go's: a pair with ';' or a bad escape is
+// left out, and the first such error returned).
+func ParseQuery(query string) (Values, error) {
+    let mut v Values
+    let mut first error
+    if strings.Count(query, "&") + 1 > 10000 {
+        return v, error("number of URL query parameters exceeded limit")
+    }
+    let pairs = strings.Split(query, "&")
+    for let mut i = 0; i < len(pairs); i = i + 1 {
+        let pair = pairs[i]
+        if strings.Contains(pair, ";") {
+            if first == nil {
+                first = error("invalid semicolon separator in query")
+            }
+            continue
+        }
+        if pair == "" {
+            continue
+        }
+        let mut key = clone(pair)
+        let mut value = ""
+        let eq = strings.Index(pair, "=")
+        if eq >= 0 {
+            key = substr(pair, 0, eq)
+            value = substr(pair, eq + 1, len(pair))
+        }
+        let k, kerr = QueryUnescape(key)
+        if kerr != nil {
+            if first == nil {
+                first = kerr
+            }
+            continue
+        }
+        let val, verr = QueryUnescape(value)
+        if verr != nil {
+            if first == nil {
+                first = verr
+            }
+            continue
+        }
+        v.Add(k, val)
+    }
+    return v, first
+}
+
+// Encode is "a=1&b=2" with the keys sorted.
+func (v Values) Encode() string {
+    let mut out = ""
+    let keys = v.Keys()
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let vs, _ = v.m.get(keys[i])
+        let k = QueryEscape(keys[i])
+        for let mut j = 0; j < len(vs); j = j + 1 {
+            if len(out) > 0 {
+                append(mut out, "&")
+            }
+            append(mut out, k)
+            append(mut out, "=")
+            append(mut out, QueryEscape(vs[j]))
+        }
+    }
+    return out
+}

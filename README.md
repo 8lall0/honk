@@ -106,6 +106,7 @@ math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/
 encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
 net       TCP: Listen, Accept, Dial(Timeout), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
+net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
 embed     File, Dir: project files compiled into the program
 ```
 

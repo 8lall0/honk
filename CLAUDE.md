@@ -375,7 +375,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json net sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json net net/url sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -687,6 +687,16 @@ borrows; most others are real conflicts with `g mut` methods).
   statically, so its cc wrapper passes -Wl,--no-warnings (static glibc
   warns about getaddrinfo). Not yet: UDP, Unix sockets, a poller,
   net/http.
+- **net/url** (2026-11-04, `std/net/url`, a port of Go 1.27's): Parse,
+  ParseRequestURI, URL (Scheme, Opaque, User, Host, Path, RawPath,
+  OmitHost, ForceQuery, RawQuery, Fragment, RawFragment; String,
+  EscapedPath, RequestURI, Hostname, Port, IsAbs, Query,
+  ResolveReference), Values (Get/Set/Add/Del/Has/Values/Keys, Encode
+  sorted, ParseQuery), Query/PathEscape/Unescape. Deviations: User is a
+  Userinfo value with `Set`, not a pointer; bracketed hosts checked by
+  net.ParseIP (zone allowed) with a shorter error; escapes that make
+  invalid UTF-8 are an error (Honk strings). `examples/url_port`: 178
+  lines identical to Go's (main.go.txt beside it).
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

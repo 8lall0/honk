@@ -1,0 +1,55 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+)
+
+func lines(name string) []string {
+	f, _ := os.Open(name)
+	var out []string
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		out = append(out, s.Text())
+	}
+	return out
+}
+
+func main() {
+	for _, c := range lines("urls.txt") {
+		u, err := url.Parse(c)
+		if err != nil {
+			fmt.Printf("%q error: %v\n", c, err)
+			continue
+		}
+		pw, set := u.User.Password()
+		fmt.Printf("%q scheme=%q opaque=%q user=%q:%q:%v host=%q path=%q raw=%q query=%q frag=%q\n", c, u.Scheme, u.Opaque, u.User.Username(), pw, set, u.Host, u.Path, u.RawPath, u.RawQuery, u.Fragment)
+		fmt.Printf("    string=%q uri=%q hostname=%q port=%q abs=%v omit=%v force=%v\n", u.String(), u.RequestURI(), u.Hostname(), u.Port(), u.IsAbs(), u.OmitHost, u.ForceQuery)
+	}
+	for _, c := range lines("query.txt") {
+		v, err := url.ParseQuery(c)
+		fmt.Printf("%q %q a=%q has(a)=%v err=%v\n", c, v.Encode(), v.Get("a"), v.Has("a"), err)
+	}
+	for _, c := range lines("esc.txt") {
+		q, qe := url.QueryUnescape(c)
+		p, pe := url.PathUnescape(c)
+		fmt.Printf("%q q=%q p=%q uq=%q(%v) up=%q(%v)\n", c, url.QueryEscape(c), url.PathEscape(c), q, qe, p, pe)
+	}
+	for _, c := range lines("ref.txt") {
+		base, ref, _ := strings.Cut(c, " ")
+		b, _ := url.Parse(base)
+		r, _ := url.Parse(ref)
+		fmt.Printf("%q + %q = %q\n", base, ref, b.ResolveReference(r).String())
+	}
+	var v url.Values = url.Values{}
+	v.Set("name", "Ava")
+	v.Add("friend", "Jess")
+	v.Add("friend", "Sarah")
+	v.Add("friend", "Zoe")
+	fmt.Println(v.Encode(), v.Get("friend"), len(v["friend"]))
+	v.Del("friend")
+	fmt.Println(v.Encode(), v.Has("friend"))
+}
