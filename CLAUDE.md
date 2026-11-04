@@ -375,7 +375,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json net net/url sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -697,6 +697,42 @@ borrows; most others are real conflicts with `g mut` methods).
   net.ParseIP (zone allowed) with a shorter error; escapes that make
   invalid UTF-8 are an error (Honk strings). `examples/url_port`: 178
   lines identical to Go's (main.go.txt beside it).
+- **net/http** (2026-11-04, `std/net/http`; decided: handlers are own
+  funcs, server + client over HTTP/1.1, no TLS yet): `ServeMux` with
+  `HandleFunc(pattern, own func(w mut ResponseWriter, r Request))`,
+  Go 1.22 patterns ("[METHOD ][HOST]/path", {name}, {name...}, {$},
+  trailing / = subtree; precedence host, then segment by segment
+  literal > {x} > {x...}, then method; GET takes HEAD; identical
+  patterns panic; 307 redirects to the clean path or a trailing slash
+  as Go 1.27; 404, 405 + Allow). The server clones the ServeMux per
+  connection (`go serveConn(own c, clone(handler), limits)`: captures
+  must be clonable; shared state via sync/rc). Server{Addr, Handler,
+  Read/Write/IdleTimeout, MaxHeaderBytes 1 MB, MaxBodyBytes 10 MB},
+  ListenAndServe, Serve. Request/Response bodies are whole `[]u8`
+  (read before the handler; Request is read-only to handlers):
+  Request{Method, URL url.URL, Proto, Header, Body, ContentLength,
+  TransferEncoding, Close, Host, RemoteAddr, RequestURI, Pattern;
+  PathValue, FormValue, UserAgent}. ResponseWriter: `w.Header` field
+  (not a method), WriteHeader, Write (Go's 2 KB bufio semantics: fits →
+  Content-Length, else chunked streaming; Content-Type sniffed by
+  DetectContentType, Go's sniff table), Flush; framing/keep-alive/
+  HTTP/1.0 rules ported from Go's chunkWriter.writeHeader (header order:
+  sorted handler headers, then Date, Content-Length, Content-Type,
+  Connection, Transfer-Encoding). Request reading = textproto's rules
+  (folded lines joined, keys with spaces kept then "invalid header
+  name", Go's 400/431/501/505 texts, 100-continue, chunked bodies with
+  trailers); 431/413 close with CloseWrite + 500 ms (Go's
+  closeWriteAndWait: else Windows resets and loses the reply).
+  `examples/http_port`: 44 raw requests answered byte for byte as Go
+  1.27's server (main.go.txt; Date masked), on Linux and Windows.
+  Client: Get/Head/Post/PostForm, Client{Timeout}.Do, NewRequest; one
+  connection per request (Connection: close), up to 10 redirects
+  (301/302/303 → GET), errors as Go's url.Error ("Get \"u\": ...").
+  Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
+  Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
+  `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:
+  TLS, HTTP/2, cookies, multipart, Shutdown, a client pool, streaming
+  bodies.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

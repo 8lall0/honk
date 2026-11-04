@@ -1,0 +1,248 @@
+// The client: one connection per request, redirects followed, errors as
+// Go's url.Error ("Get \"http://x/\": dial tcp ...").
+module http
+
+import "errors"
+import "net"
+import "net/url"
+import "strconv"
+import "strings"
+import "time"
+
+// Response is a server's response to a client's request.
+struct Response {
+    Status           string // "200 OK"
+    StatusCode       int
+    Proto            string
+    ProtoMajor       int
+    ProtoMinor       int
+    Header           Header
+    Body             []u8 // the whole body
+    ContentLength    int  // the declared length; -1 unknown (chunked, or up to the end)
+    TransferEncoding []string
+    Close            bool
+}
+
+// Client sends requests. Timeout (ns, 0: none) bounds a whole Do,
+// redirects included.
+struct Client {
+    Timeout int
+}
+
+// NewRequest makes a request of method (GET if empty) for target with
+// body.
+func NewRequest(method string, target string, body []u8) (Request, error) {
+    let mut m = clone(method)
+    if m == "" {
+        m = "GET"
+    }
+    if !validMethod(m) {
+        return Request{}, error(format("net/http: invalid method {}", strconv.Quote(m)))
+    }
+    let u, ?err = url.Parse(target)
+    let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: clone(body), ContentLength: len(body) }
+    req.Host = clone(u.Host)
+    req.URL = u
+    return req, nil
+}
+
+// Get fetches target.
+func Get(target string) (Response, error) {
+    return Client{}.Get(target)
+}
+
+// Head fetches target's header.
+func Head(target string) (Response, error) {
+    let req, ?err = NewRequest("HEAD", target, []u8{})
+    return Client{}.Do(req)
+}
+
+// Post sends body, of contentType, to target.
+func Post(target string, contentType string, body []u8) (Response, error) {
+    return Client{}.Post(target, contentType, body)
+}
+
+// PostForm posts data urlencoded.
+func PostForm(target string, data url.Values) (Response, error) {
+    return Client{}.Post(target, "application/x-www-form-urlencoded", bytes(data.Encode()))
+}
+
+func (c Client) Get(target string) (Response, error) {
+    let req, ?err = NewRequest("GET", target, []u8{})
+    return c.Do(req)
+}
+
+func (c Client) Post(target string, contentType string, body []u8) (Response, error) {
+    let mut req, ?err = NewRequest("POST", target, body)
+    req.Header.Set("Content-Type", contentType)
+    return c.Do(req)
+}
+
+// urlErrorOp is the method as Go's url.Error names it: "Get", "Post".
+func urlErrorOp(method string) string {
+    if method == "" {
+        return "Get"
+    }
+    return concat(substr(method, 0, 1), strings.ToLower(substr(method, 1, len(method))))
+}
+
+func isRedirect(code int) bool {
+    return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+}
+
+// Do sends req and returns the response, following up to 10 redirects
+// (301, 302 and 303 turn into a GET without body, as Go's).
+func (c Client) Do(req Request) (Response, error) {
+    let mut cur = clone(req)
+    let mut dl time.Time
+    if c.Timeout > 0 {
+        dl = time.Now().Add(c.Timeout)
+    }
+    let mut redirects = 0
+    for {
+        let ctx = format("{} {}", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
+        let resp, err = exchange(cur, dl)
+        if err != nil {
+            return Response{}, wrap(own err, ctx)
+        }
+        let loc = resp.Header.Get("Location")
+        if !isRedirect(resp.StatusCode) || loc == "" {
+            return resp, nil
+        }
+        redirects = redirects + 1
+        if redirects > 10 {
+            return Response{}, error(format("{}: stopped after 10 redirects", ctx))
+        }
+        let next, perr = url.Parse(loc)
+        if perr != nil {
+            return Response{}, error(format("{}: failed to parse Location header {}: {}", ctx, strconv.Quote(loc), perr))
+        }
+        let target = cur.URL.ResolveReference(next)
+        if resp.StatusCode == 301 || resp.StatusCode == 302 || resp.StatusCode == 303 {
+            if cur.Method != "GET" && cur.Method != "HEAD" {
+                cur.Method = "GET"
+            }
+            if resp.StatusCode == 303 && cur.Method != "HEAD" {
+                cur.Method = "GET"
+            }
+            cur.Body = []u8{}
+            cur.ContentLength = 0
+            cur.Header.Del("Content-Type")
+        }
+        if target.Host != cur.URL.Host {
+            // credentials stay with their host
+            cur.Header.Del("Authorization")
+            cur.Header.Del("Www-Authenticate")
+            cur.Header.Del("Cookie")
+        }
+        cur.Host = clone(target.Host)
+        cur.URL = target
+    }
+}
+
+// exchange sends req and reads the response, on a new connection.
+func exchange(req Request, dl time.Time) (Response, error) {
+    if req.URL.Scheme == "https" {
+        return Response{}, error("unsupported protocol scheme \"https\" (no TLS yet)")
+    }
+    if req.URL.Scheme != "http" {
+        return Response{}, error(format("unsupported protocol scheme {}", strconv.Quote(req.URL.Scheme)))
+    }
+    if req.URL.Host == "" {
+        return Response{}, error("http: no Host in request URL")
+    }
+    let mut port = req.URL.Port()
+    if port == "" {
+        port = "80"
+    }
+    let addr = net.JoinHostPort(req.URL.Hostname(), port)
+    let mut conn net.Conn
+    if dl.IsZero() {
+        let cn, ?err = net.Dial("tcp", addr)
+        conn = cn
+    } else {
+        let left = time.Until(dl)
+        if left <= 0 {
+            return Response{}, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)")
+        }
+        let cn, ?err = net.DialTimeout("tcp", addr, left)
+        conn = cn
+        let ?serr = conn.SetDeadline(dl)
+    }
+    let mut host = clone(req.Host)
+    if host == "" {
+        host = clone(req.URL.Host)
+    }
+    let mut head = format("{} {} HTTP/1.1\r\nHost: {}\r\n", req.Method, req.URL.RequestURI(), host)
+    let mut ua = req.Header.Get("User-Agent")
+    if ua == "" {
+        ua = "Honk-http-client/1.1"
+    }
+    append(mut head, format("User-Agent: {}\r\n", ua))
+    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" {
+        append(mut head, format("Content-Length: {}\r\n", len(req.Body)))
+    }
+    append(mut head, "Connection: close\r\n")
+    append(mut head, req.Header.text([]string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Connection"}))
+    append(mut head, "\r\n")
+    let _, ?werr = conn.Write(bytes(head))
+    if len(req.Body) > 0 {
+        let _, ?berr = conn.Write(req.Body)
+    }
+    let mut rd reader
+    let mut resp Response
+    for {
+        let line, ?lerr = rd.line(mut conn, 1 << 20)
+        let sp = strings.Index(line, " ")
+        if sp < 0 {
+            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line)))
+        }
+        resp = Response{}
+        resp.Proto = substr(line, 0, sp)
+        resp.Status = strings.TrimLeft(substr(line, sp + 1, len(line)), " ")
+        let mut code = clone(resp.Status)
+        let sp2 = strings.Index(code, " ")
+        if sp2 >= 0 {
+            code = substr(code, 0, sp2)
+        }
+        let n, cerr = strconv.Atoi(code)
+        if len(code) != 3 || cerr != nil || n < 0 {
+            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code)))
+        }
+        resp.StatusCode = n
+        let major, minor, vok = parseVersion(resp.Proto)
+        if !vok {
+            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto)))
+        }
+        resp.ProtoMajor = major
+        resp.ProtoMinor = minor
+        let mut budget = 1 << 20
+        let ?herr = rd.header(mut conn, mut resp.Header, mut budget)
+        if n >= 100 && n <= 199 && n != 101 {
+            // an interim response (100 Continue): the real one follows
+            continue
+        }
+        break
+    }
+    let cn = resp.Header.Get("Connection")
+    resp.Close = hasToken(cn, "close") || (resp.ProtoMajor == 1 && resp.ProtoMinor == 0 && !hasToken(cn, "keep-alive"))
+    if req.Method == "HEAD" || !bodyAllowedForStatus(resp.StatusCode) {
+        resp.ContentLength = 0
+        if req.Method == "HEAD" && resp.Header.Has("Content-Length") {
+            let v, _ = contentLength(resp.Header.Values("Content-Length"))
+            resp.ContentLength = v
+        }
+        return resp, nil
+    }
+    let chunked = resp.Header.Has("Transfer-Encoding")
+    let ?berr = rd.body(mut conn, mut resp.Header, mut resp.Body, 1 << 30, true)
+    if chunked {
+        resp.ContentLength = -1
+        resp.TransferEncoding = []string{"chunked"}
+    } else if resp.Header.Has("Content-Length") {
+        resp.ContentLength = len(resp.Body)
+    } else {
+        resp.ContentLength = -1
+    }
+    return resp, nil
+}

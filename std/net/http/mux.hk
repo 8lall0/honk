@@ -1,0 +1,339 @@
+// ServeMux: Go 1.22's patterns, "[METHOD ][HOST]/[PATH]": literal
+// segments, {name} for one segment, {name...} for the rest, {$} for the
+// end only, and a trailing "/" for a whole subtree.
+module http
+
+import "net/url"
+import "path"
+import "strings"
+
+// a pattern segment: a literal, {name}, {name...} (or a trailing /:
+// anonymous), or {$}
+let segLit = 0
+let segWild = 1
+let segMulti = 2
+let segEnd = 3
+
+struct segment {
+    kind int
+    text string // the literal, or the wildcard's name
+}
+
+struct route {
+    text   string
+    method string
+    host   string
+    segs   []segment
+    h      func(mut ResponseWriter, Request)
+}
+
+// ServeMux routes requests to the handler of the most specific pattern
+// that matches (a host before none; literal segments before wildcards,
+// {name} before {name...}; a method before none); GET patterns also take
+// HEAD. Paths are cleaned first (a redirect to the clean path), and a
+// path that only matches with a trailing slash is redirected there (307,
+// as Go 1.27's).
+// Unmatched: 404, or 405 with an Allow header if another method matches.
+struct ServeMux {
+    routes []route
+}
+
+// NewServeMux is an empty ServeMux.
+func NewServeMux() ServeMux {
+    return ServeMux{}
+}
+
+// HandleFunc registers handler for pattern; a malformed pattern, or one
+// registered already, panics (as Go's).
+func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWriter, Request)) {
+    let mut r = parsePattern(pattern)
+    for let mut i = 0; i < len(m.routes); i = i + 1 {
+        if samePattern(m.routes[i], r) {
+            panic(format("pattern {} conflicts with pattern {}: they match the same requests", strings.TrimSpace(pattern), m.routes[i].text))
+        }
+    }
+    r.h = handler
+    append(mut m.routes, own r)
+}
+
+func parsePattern(pattern string) route {
+    let mut r route
+    r.text = strings.TrimSpace(pattern)
+    let mut rest = clone(r.text)
+    let slash = strings.Index(rest, "/")
+    let sp = strings.IndexAny(rest, " \t")
+    if sp >= 0 && (slash < 0 || sp < slash) {
+        r.method = substr(rest, 0, sp)
+        if !validMethod(r.method) {
+            panic(format("parsing {}: invalid method {}", r.text, r.method))
+        }
+        rest = strings.TrimLeft(substr(rest, sp + 1, len(rest)), " \t")
+    }
+    let start = strings.Index(rest, "/")
+    if start < 0 {
+        panic(format("parsing {}: host/path missing /", r.text))
+    }
+    r.host = substr(rest, 0, start)
+    let p = substr(rest, start + 1, len(rest))
+    if p == "" {
+        append(mut r.segs, segment{ kind: segMulti })
+        return r
+    }
+    let parts = strings.Split(p, "/")
+    for let mut i = 0; i < len(parts); i = i + 1 {
+        let s = parts[i]
+        let last = i == len(parts) - 1
+        if s == "" {
+            if !last {
+                panic(format("parsing {}: empty segment", r.text))
+            }
+            // a trailing slash: the subtree
+            append(mut r.segs, segment{ kind: segMulti })
+            continue
+        }
+        if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+            let name = substr(s, 1, len(s) - 1)
+            if name == "$" {
+                if !last {
+                    panic(format("parsing {}: {{$}} not at end", r.text))
+                }
+                append(mut r.segs, segment{ kind: segEnd })
+            } else if strings.HasSuffix(name, "...") {
+                if !last {
+                    panic(format("parsing {}: {{...}} wildcard not at end", r.text))
+                }
+                append(mut r.segs, segment{ kind: segMulti, text: strings.TrimSuffix(name, "...") })
+            } else {
+                append(mut r.segs, segment{ kind: segWild, text: clone(name) })
+            }
+            continue
+        }
+        if strings.Contains(s, "{") || strings.Contains(s, "}") {
+            panic(format("parsing {}: bad wildcard segment (must be the whole segment)", r.text))
+        }
+        let lit, err = url.PathUnescape(s)
+        if err != nil {
+            panic(format("parsing {}: {}", r.text, err))
+        }
+        append(mut r.segs, segment{ kind: segLit, text: lit })
+    }
+    return r
+}
+
+func samePattern(a route, b route) bool {
+    if a.method != b.method || a.host != b.host || len(a.segs) != len(b.segs) {
+        return false
+    }
+    for let mut i = 0; i < len(a.segs); i = i + 1 {
+        if a.segs[i].kind != b.segs[i].kind || (a.segs[i].kind == segLit && a.segs[i].text != b.segs[i].text) {
+            return false
+        }
+    }
+    return true
+}
+
+// matchPath matches the request path's segments; the wildcards' names
+// and values go to names and values.
+func matchPath(r route, segs []string, names mut []string, values mut []string) bool {
+    let mut i = 0
+    for let mut k = 0; k < len(r.segs); k = k + 1 {
+        let s = r.segs[k]
+        if s.kind == segMulti {
+            if i >= len(segs) {
+                // nothing left, not even an empty segment (no trailing /)
+                return false
+            }
+            if s.text != "" {
+                let mut rest []string
+                for let mut j = i; j < len(segs); j = j + 1 {
+                    append(mut rest, clone(segs[j]))
+                }
+                append(mut names, clone(s.text))
+                append(mut values, strings.Join(rest, "/"))
+            }
+            return true
+        }
+        if i >= len(segs) {
+            return false
+        }
+        if s.kind == segEnd {
+            return segs[i] == "" && i == len(segs) - 1
+        }
+        if s.kind == segLit {
+            if segs[i] != s.text {
+                return false
+            }
+        } else {
+            if segs[i] == "" {
+                return false
+            }
+            append(mut names, clone(s.text))
+            append(mut values, clone(segs[i]))
+        }
+        i = i + 1
+    }
+    return i == len(segs)
+}
+
+// moreSpecific reports whether a takes precedence over b when both match.
+func moreSpecific(a route, b route) bool {
+    if (a.host != "") != (b.host != "") {
+        return a.host != ""
+    }
+    let n = len(a.segs)
+    for let mut i = 0; i < n && i < len(b.segs); i = i + 1 {
+        let ka = rank(a.segs[i].kind)
+        let kb = rank(b.segs[i].kind)
+        if ka != kb {
+            return ka < kb
+        }
+    }
+    if len(a.segs) != len(b.segs) {
+        return len(a.segs) > len(b.segs)
+    }
+    return a.method != "" && b.method == ""
+}
+
+// rank orders segment kinds by specificity (lower: more specific).
+func rank(kind int) int {
+    if kind == segLit || kind == segEnd {
+        return 0
+    } else if kind == segWild {
+        return 1
+    }
+    return 2
+}
+
+func methodMatches(r route, method string) bool {
+    return r.method == "" || r.method == method || (r.method == "GET" && method == "HEAD")
+}
+
+// splitPath is the request path's segments, each unescaped ("/a/b%2Fc/" →
+// ["a", "b/c", ""]).
+func splitPath(escaped string) []string {
+    let mut out []string
+    let parts = strings.Split(substr(escaped, 1, len(escaped)), "/")
+    for let mut i = 0; i < len(parts); i = i + 1 {
+        let s, err = url.PathUnescape(parts[i])
+        if err != nil {
+            append(mut out, clone(parts[i]))
+        } else {
+            append(mut out, own s)
+        }
+    }
+    return out
+}
+
+// find is the index of the route for host, method and the path's
+// segments (-1 if none), its wildcard values, and the methods of routes
+// that match but for the method.
+func (m ServeMux) find(host string, method string, segs []string, names mut []string, values mut []string, allowed mut []string) int {
+    let mut best = -1
+    for let mut i = 0; i < len(m.routes); i = i + 1 {
+        let r = m.routes[i]
+        if r.host != "" && r.host != host {
+            continue
+        }
+        let mut ns []string
+        let mut vs []string
+        if !matchPath(r, segs, mut ns, mut vs) {
+            continue
+        }
+        if !methodMatches(r, method) {
+            append(mut allowed, clone(r.method))
+            if r.method == "GET" {
+                append(mut allowed, "HEAD")
+            }
+            continue
+        }
+        if best < 0 || moreSpecific(r, m.routes[best]) {
+            best = i
+            names = ns
+            values = vs
+        }
+    }
+    return best
+}
+
+// cleanPath is Go's: path.Clean, rooted, keeping a trailing slash.
+func cleanPath(p string) string {
+    if p == "" {
+        return "/"
+    }
+    let mut q = clone(p)
+    if q[0] != '/' {
+        q = concat("/", q)
+    }
+    let mut np = path.Clean(q)
+    if q[len(q) - 1] == '/' && np != "/" {
+        append(mut np, "/")
+    }
+    return np
+}
+
+func stripPort(h string) string {
+    let colon = strings.LastIndex(h, ":")
+    if colon < 0 || strings.HasSuffix(h, "]") {
+        return clone(h)
+    }
+    return substr(h, 0, colon)
+}
+
+// serve routes r to its handler.
+func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
+    let mut req = r
+    let host = stripPort(req.Host)
+    let mut names []string
+    let mut values []string
+    let mut allowed []string
+    if req.Method != "CONNECT" {
+        let clean = cleanPath(req.URL.Path)
+        if clean != req.URL.Path {
+            let mut u = clone(req.URL)
+            u.Path = clean
+            u.RawPath = ""
+            Redirect(mut w, req, u.String(), StatusTemporaryRedirect)
+            return
+        }
+    }
+    let segs = splitPath(req.URL.EscapedPath())
+    let mut best = m.find(host, req.Method, segs, mut names, mut values, mut allowed)
+    if best < 0 && !strings.HasSuffix(req.URL.Path, "/") {
+        // a subtree pattern that would match with a trailing slash
+        let mut with = clone(segs)
+        append(mut with, "")
+        let mut n2 []string
+        let mut v2 []string
+        let mut a2 []string
+        let b2 = m.find(host, req.Method, with, mut n2, mut v2, mut a2)
+        if b2 >= 0 && m.routes[b2].segs[len(m.routes[b2].segs) - 1].kind == segMulti && m.routes[b2].segs[len(m.routes[b2].segs) - 1].text == "" {
+            let mut u = clone(req.URL)
+            u.Path = concat(req.URL.Path, "/")
+            u.RawPath = ""
+            Redirect(mut w, req, u.String(), StatusTemporaryRedirect)
+            return
+        }
+    }
+    if best < 0 {
+        if len(allowed) > 0 {
+            sortStrings(mut allowed)
+            let mut uniq []string
+            for let mut i = 0; i < len(allowed); i = i + 1 {
+                if len(uniq) == 0 || uniq[len(uniq) - 1] != allowed[i] {
+                    append(mut uniq, clone(allowed[i]))
+                }
+            }
+            w.Header.Set("Allow", strings.Join(uniq, ", "))
+            Error(mut w, StatusText(StatusMethodNotAllowed), StatusMethodNotAllowed)
+            return
+        }
+        NotFound(mut w, req)
+        return
+    }
+    for let mut i = 0; i < len(names); i = i + 1 {
+        req.SetPathValue(names[i], values[i])
+    }
+    req.Pattern = clone(m.routes[best].text)
+    let h = m.routes[best].h
+    h(mut w, req)
+}

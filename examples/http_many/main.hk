@@ -1,0 +1,56 @@
+// Many clients at once: each connection is served by its own goroutine
+// with its own copy of the handlers, sharing a sync.Map of counts.
+module main
+
+import "fmt"
+import "net"
+import "net/http"
+import "strconv"
+import "sync"
+
+func client(base own string, k int, out chan int) {
+    let mut sum = 0
+    for let mut i = 0; i < 5; i = i + 1 {
+        let resp, err = http.Get(format("{}/sq/{}?from={}", base, k * 5 + i, k))
+        if err != nil {
+            fmt.Println("client", k, err)
+            send(out, -1)
+            return
+        }
+        let text, _ = string(clone(resp.Body))
+        let v, _ = strconv.Atoi(text)
+        sum = sum + v
+    }
+    send(out, sum)
+}
+
+func main() error {
+    let counts = sync.NewMap[string, int]()
+    let greeting = "squares"
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("GET /sq/{n}", own func(w mut http.ResponseWriter, r http.Request) {
+        let n, _ = strconv.Atoi(r.PathValue("n"))
+        counts.Update(clone(greeting), func(c mut int) { c = c + 1 })
+        let _, _ = fmt.Fprint(mut w, n * n)
+    })
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let base = format("http://{}", l.Addr())
+    let _ = go http.Serve(own l, own mux)
+    let clients = 30
+    let out = make(chan int, clients)
+    for let mut k = 0; k < clients; k = k + 1 {
+        go client(clone(base), k, out)
+    }
+    let mut total = 0
+    for let mut k = 0; k < clients; k = k + 1 {
+        let v, _ = recv(out)
+        total = total + v
+    }
+    let mut want = 0
+    for let mut n = 0; n < clients * 5; n = n + 1 {
+        want = want + n * n
+    }
+    let served, _ = counts.Get("squares")
+    fmt.Println(total == want, total, served)
+    return nil
+}

@@ -1,0 +1,415 @@
+// Package http is an HTTP/1.1 server and client over TCP, after Go's
+// net/http:
+//
+//     let mut mux = http.NewServeMux()
+//     mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
+//         fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
+//     })
+//     let ?err = http.ListenAndServe(":8080", own mux)
+//
+//     let resp, ?err = http.Get("http://localhost:8080/hello/you")
+//     resp.StatusCode           // 200
+//     string(resp.Body)         // "hello, you\n"
+//
+// The server runs each connection in its own goroutine with its own copy
+// of the ServeMux (a clone: a handler's captures must be clonable; state
+// shared between connections goes through sync.Mutex, sync.Map or rc
+// captures). Responses are framed as Go frames them: small ones get a
+// Content-Length, larger ones are streamed chunked; Content-Type is
+// sniffed when unset (DetectContentType); headers go out sorted, then
+// Date, Content-Length, Content-Type, Connection, Transfer-Encoding.
+// Deviations from Go: a request's and a response's Body is the whole body
+// as []u8, read before the handler runs (Server.MaxBodyBytes, default 10
+// MB, answers 413 beyond); handlers are functions (no Handler interface);
+// no TLS (https), HTTP/2, cookies, multipart forms or Server.Shutdown; the
+// client opens a connection per request (no keep-alive pool).
+module http
+
+import "strings"
+
+// ---------- status codes ----------
+
+let StatusContinue = 100
+let StatusSwitchingProtocols = 101
+let StatusOK = 200
+let StatusCreated = 201
+let StatusAccepted = 202
+let StatusNoContent = 204
+let StatusPartialContent = 206
+let StatusMovedPermanently = 301
+let StatusFound = 302
+let StatusSeeOther = 303
+let StatusNotModified = 304
+let StatusTemporaryRedirect = 307
+let StatusPermanentRedirect = 308
+let StatusBadRequest = 400
+let StatusUnauthorized = 401
+let StatusForbidden = 403
+let StatusNotFound = 404
+let StatusMethodNotAllowed = 405
+let StatusNotAcceptable = 406
+let StatusRequestTimeout = 408
+let StatusConflict = 409
+let StatusGone = 410
+let StatusLengthRequired = 411
+let StatusRequestEntityTooLarge = 413
+let StatusUnsupportedMediaType = 415
+let StatusTooManyRequests = 429
+let StatusRequestHeaderFieldsTooLarge = 431
+let StatusInternalServerError = 500
+let StatusNotImplemented = 501
+let StatusBadGateway = 502
+let StatusServiceUnavailable = 503
+let StatusGatewayTimeout = 504
+let StatusHTTPVersionNotSupported = 505
+
+// TimeFormat is the layout of HTTP dates (in UTC).
+let TimeFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
+
+// StatusText is the text of status code code (Go's), or "".
+func StatusText(code int) string {
+    let codes = []int{100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207, 208, 226, 300, 301, 302, 303, 304, 305, 307, 308, 400,
+        401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 421, 422, 423, 424, 425, 426, 428, 429,
+        431, 451, 500, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511}
+    let texts = []string{"Continue", "Switching Protocols", "Processing", "Early Hints", "OK", "Created", "Accepted",
+        "Non-Authoritative Information", "No Content", "Reset Content", "Partial Content", "Multi-Status", "Already Reported", "IM Used",
+        "Multiple Choices", "Moved Permanently", "Found", "See Other", "Not Modified", "Use Proxy", "Temporary Redirect",
+        "Permanent Redirect", "Bad Request", "Unauthorized", "Payment Required", "Forbidden", "Not Found", "Method Not Allowed",
+        "Not Acceptable", "Proxy Authentication Required", "Request Timeout", "Conflict", "Gone", "Length Required",
+        "Precondition Failed", "Request Entity Too Large", "Request URI Too Long", "Unsupported Media Type",
+        "Requested Range Not Satisfiable", "Expectation Failed", "I'm a teapot", "Misdirected Request", "Unprocessable Entity", "Locked",
+        "Failed Dependency", "Too Early", "Upgrade Required", "Precondition Required", "Too Many Requests",
+        "Request Header Fields Too Large", "Unavailable For Legal Reasons", "Internal Server Error", "Not Implemented", "Bad Gateway",
+        "Service Unavailable", "Gateway Timeout", "HTTP Version Not Supported", "Variant Also Negotiates", "Insufficient Storage",
+        "Loop Detected", "Not Extended", "Network Authentication Required"}
+    for let mut i = 0; i < len(codes); i = i + 1 {
+        if codes[i] == code {
+            return clone(texts[i])
+        }
+    }
+    return ""
+}
+
+// statusLine is "HTTP/1.x code text".
+func statusLine(is11 bool, code int) string {
+    let mut proto = "HTTP/1.0"
+    if is11 {
+        proto = "HTTP/1.1"
+    }
+    let mut text = StatusText(code)
+    if text == "" {
+        text = format("status code {}", code)
+    }
+    return format("{} {} {}", proto, code, text)
+}
+
+func bodyAllowedForStatus(code int) bool {
+    return !((code >= 100 && code <= 199) || code == 204 || code == 304)
+}
+
+// ---------- headers ----------
+
+// Header is a message's header fields, keyed canonically
+// ("content-type" → "Content-Type"), in the order first set.
+struct Header {
+    m map[string][]string
+}
+
+func validHeaderFieldByte(c u8) bool {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+}
+
+// CanonicalHeaderKey is Go's textproto.CanonicalMIMEHeaderKey: the first
+// letter and those after a '-' upper case, the rest lower; a key with a
+// byte that is not a token's is returned as it is.
+func CanonicalHeaderKey(s string) string {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if !validHeaderFieldByte(s[i]) {
+            return clone(s)
+        }
+    }
+    let mut out []u8
+    let mut upper = true
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let mut c = s[i]
+        if upper && c >= 'a' && c <= 'z' {
+            c = c - 32
+        } else if !upper && c >= 'A' && c <= 'Z' {
+            c = c + 32
+        }
+        append(mut out, c)
+        upper = c == '-'
+    }
+    let text, _ = string(out)
+    return text
+}
+
+// Get is key's first value, or "".
+func (h Header) Get(key string) string {
+    let k = CanonicalHeaderKey(key)
+    if !h.m.has(k) {
+        return ""
+    }
+    let vs, _ = h.m.get(k)
+    if len(vs) == 0 {
+        return ""
+    }
+    return clone(vs[0])
+}
+
+// Values is all of key's values.
+func (h Header) Values(key string) []string {
+    let k = CanonicalHeaderKey(key)
+    if !h.m.has(k) {
+        let none []string
+        return none
+    }
+    let vs, _ = h.m.get(k)
+    return vs
+}
+
+// Has reports whether key is set.
+func (h Header) Has(key string) bool {
+    return h.m.has(CanonicalHeaderKey(key))
+}
+
+// Set makes value key's only value.
+func (h mut Header) Set(key string, value string) {
+    h.m.set(CanonicalHeaderKey(key), []string{clone(value)})
+}
+
+// Add appends value to key's values.
+func (h mut Header) Add(key string, value string) {
+    let k = CanonicalHeaderKey(key)
+    let mut vs []string
+    if h.m.has(k) {
+        let old, _ = h.m.get(k)
+        vs = old
+    }
+    append(mut vs, clone(value))
+    h.m.set(own k, own vs)
+}
+
+// Del removes key.
+func (h mut Header) Del(key string) {
+    h.m.del(CanonicalHeaderKey(key))
+}
+
+// Keys is the keys, in the order first set.
+func (h Header) Keys() []string {
+    return h.m.keys()
+}
+
+// Len is the number of keys.
+func (h Header) Len() int {
+    return len(h.m)
+}
+
+// text is the header as sent: "Key: value\r\n" per value, keys sorted,
+// values trimmed with newlines made spaces (Go's WriteSubset); the keys
+// in skip left out.
+func (h Header) text(skip []string) string {
+    let mut keys = h.m.keys()
+    sortStrings(mut keys)
+    let mut out = ""
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let mut skipped = false
+        for let mut j = 0; j < len(skip); j = j + 1 {
+            if skip[j] == keys[i] {
+                skipped = true
+            }
+        }
+        if skipped {
+            continue
+        }
+        let vs, _ = h.m.get(keys[i])
+        for let mut j = 0; j < len(vs); j = j + 1 {
+            let v = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(vs[j], "\r", " "), "\n", " "))
+            append(mut out, format("{}: {}\r\n", keys[i], v))
+        }
+    }
+    return out
+}
+
+func sortStrings(xs mut []string) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j = j - 1 {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+// hasToken reports whether the comma-separated header value v holds
+// token (case-insensitive): "keep-alive, Upgrade" has "upgrade".
+func hasToken(v string, token string) bool {
+    let parts = strings.Split(v, ",")
+    for let mut i = 0; i < len(parts); i = i + 1 {
+        if strings.EqualFold(strings.TrimSpace(parts[i]), token) {
+            return true
+        }
+    }
+    return false
+}
+
+// ---------- content sniffing ----------
+
+// DetectContentType is Go's: the MIME type of data from its first 512
+// bytes (WHATWG sniffing), "application/octet-stream" if none fits.
+func DetectContentType(data []u8) string {
+    let mut n = len(data)
+    if n > 512 {
+        n = 512
+    }
+    let d = data[0:n]
+    let mut ws = 0
+    for ws < n && isWS(d[ws]) {
+        ws = ws + 1
+    }
+    let html = []string{"<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE", "<TITLE",
+        "<B", "<BODY", "<BR", "<P", "<!--"}
+    for let mut i = 0; i < len(html); i = i + 1 {
+        if htmlSig(d, ws, html[i]) {
+            return "text/html; charset=utf-8"
+        }
+    }
+    if masked(d[ws:], "FFFFFFFFFF", "3C3F786D6C") {
+        return "text/xml; charset=utf-8"
+    }
+    // exact prefixes and masked patterns, in Go's order: pattern (hex),
+    // mask (hex, "" for exact), type
+    let sigs = []string{"255044462D", "", "application/pdf", "2521505321646F62652D", "", "application/postscript", "FEFF0000",
+        "FFFF0000", "text/plain; charset=utf-16be", "FFFE0000", "FFFF0000", "text/plain; charset=utf-16le", "EFBBBF00", "FFFFFF00",
+        "text/plain; charset=utf-8", "00000100", "", "image/x-icon", "00000200", "", "image/x-icon", "424D", "", "image/bmp",
+        "474946383761", "", "image/gif", "474946383961", "", "image/gif", "52494646000000005745425056 50", "FFFFFFFF00000000FFFFFFFFFFFF",
+        "image/webp", "89504E470D0A1A0A", "", "image/png", "FFD8FF", "", "image/jpeg", "464F524D0000000041494646",
+        "FFFFFFFF00000000FFFFFFFF", "audio/aiff", "494433", "FFFFFF", "audio/mpeg", "4F67675300", "FFFFFFFFFF", "application/ogg",
+        "4D54686400000006", "FFFFFFFFFFFFFFFF", "audio/midi", "524946460000000041564920", "FFFFFFFF00000000FFFFFFFF", "video/avi",
+        "524946460000000057415645", "FFFFFFFF00000000FFFFFFFF", "audio/wave"}
+    for let mut i = 0; i < len(sigs); i = i + 3 {
+        if sigMatch(d, sigs[i], sigs[i + 1]) {
+            return clone(sigs[i + 2])
+        }
+    }
+    if mp4Sig(d) {
+        return "video/mp4"
+    }
+    let sigs2 = []string{"1A45DFA3", "", "video/webm",
+        "00000000000000000000000000000000000000000000000000000000000000000000004C50",
+        "0000000000000000000000000000000000000000000000000000000000000000000000FFFF", "application/vnd.ms-fontobject", "00010000", "",
+        "font/ttf", "4F54544F", "", "font/otf", "74746366", "", "font/collection", "774F4646", "", "font/woff", "774F4632", "", "font/woff2",
+        "1F8B08", "", "application/x-gzip", "504B0304", "", "application/zip", "526172211A0700", "", "application/x-rar-compressed",
+        "526172211A070100", "", "application/x-rar-compressed", "0061736D", "", "application/wasm"}
+    for let mut i = 0; i < len(sigs2); i = i + 3 {
+        if sigMatch(d, sigs2[i], sigs2[i + 1]) {
+            return clone(sigs2[i + 2])
+        }
+    }
+    for let mut i = ws; i < n; i = i + 1 {
+        let b = d[i]
+        if b <= 8 || b == 11 || (b >= 14 && b <= 26) || (b >= 28 && b <= 31) {
+            return "application/octet-stream"
+        }
+    }
+    return "text/plain; charset=utf-8"
+}
+
+func isWS(b u8) bool {
+    return b == '\t' || b == '\n' || b == 12 || b == '\r' || b == ' '
+}
+
+// hexBytes decodes hex digits (spaces ignored).
+func hexBytes(h string) []u8 {
+    let mut out []u8
+    let mut digits []u8
+    for let mut i = 0; i < len(h); i = i + 1 {
+        if h[i] != ' ' {
+            append(mut digits, h[i])
+        }
+    }
+    for let mut i = 0; i + 1 < len(digits); i = i + 2 {
+        append(mut out, u8(hexVal(digits[i]) * 16 + hexVal(digits[i + 1])))
+    }
+    return out
+}
+
+// hexVal is the value of hex digit c, or -1.
+func hexVal(c u8) int {
+    if c >= '0' && c <= '9' {
+        return int(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        return int(c - 'a') + 10
+    } else if c >= 'A' && c <= 'F' {
+        return int(c - 'A') + 10
+    }
+    return -1
+}
+
+func sigMatch(d []u8, pat string, mask string) bool {
+    if mask == "" {
+        let p = hexBytes(pat)
+        if len(d) < len(p) {
+            return false
+        }
+        for let mut i = 0; i < len(p); i = i + 1 {
+            if d[i] != p[i] {
+                return false
+            }
+        }
+        return true
+    }
+    return masked(d, mask, pat)
+}
+
+func masked(d []u8, mask string, pat string) bool {
+    let m = hexBytes(mask)
+    let p = hexBytes(pat)
+    if len(m) != len(p) || len(d) < len(p) {
+        return false
+    }
+    for let mut i = 0; i < len(p); i = i + 1 {
+        if d[i] & m[i] != p[i] {
+            return false
+        }
+    }
+    return true
+}
+
+func htmlSig(d []u8, ws int, sig string) bool {
+    if len(d) - ws < len(sig) + 1 {
+        return false
+    }
+    for let mut i = 0; i < len(sig); i = i + 1 {
+        let b = sig[i]
+        let mut db = d[ws + i]
+        if b >= 'A' && b <= 'Z' {
+            db = db & 223
+        }
+        if b != db {
+            return false
+        }
+    }
+    let t = d[ws + len(sig)]
+    return t == ' ' || t == '>'
+}
+
+func mp4Sig(d []u8) bool {
+    if len(d) < 12 {
+        return false
+    }
+    let box = int(d[0]) << 24 | int(d[1]) << 16 | int(d[2]) << 8 | int(d[3])
+    if len(d) < box || box % 4 != 0 {
+        return false
+    }
+    if !(d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') {
+        return false
+    }
+    for let mut st = 8; st < box; st = st + 4 {
+        if st == 12 {
+            continue
+        }
+        if d[st] == 'm' && d[st + 1] == 'p' && d[st + 2] == '4' {
+            return true
+        }
+    }
+    return false
+}

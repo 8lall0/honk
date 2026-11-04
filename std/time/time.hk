@@ -37,6 +37,7 @@ let TimeOnly = "15:04:05"
 struct Time {
     wall int
     mono int
+    utc  bool // Format in UTC (UTC), not the local zone
 }
 
 func wall_ns() int
@@ -299,7 +300,7 @@ func (t Time) Add(d int) Time {
     if mono != 0 {
         mono = mono + d
     }
-    return Time{ wall: t.wall + d, mono: mono }
+    return Time{ wall: t.wall + d, mono: mono, utc: t.utc }
 }
 
 // IsZero reports whether t is the zero Time (no instant: the zero value).
@@ -331,14 +332,27 @@ func (t Time) UnixNano() int {
     return t.wall
 }
 
-// Format formats t in the local time zone with a Go layout: "2006-01-02",
-// time.RFC3339, ... (Go's Time.Format).
+// UTC is t shown in UTC: Format and String use UTC, not the local zone.
+func (t Time) UTC() Time {
+    return Time{ wall: t.wall, mono: t.mono, utc: true }
+}
+
+// Local is t shown in the local time zone (the default).
+func (t Time) Local() Time {
+    return Time{ wall: t.wall, mono: t.mono }
+}
+
+// Format formats t in the local time zone (or UTC, after UTC) with a Go
+// layout: "2006-01-02", time.RFC3339, ... (Go's Time.Format).
 func (t Time) Format(layout string) string {
     let mut sec = t.wall / Second
     let mut nsec = t.wall % Second
     if nsec < 0 {
         nsec = nsec + Second
         sec = sec - 1
+    }
+    if t.utc {
+        return formatTime(sec, nsec, 0, "UTC", layout)
     }
     let offset = zone_offset(sec)
     return formatTime(sec + offset, nsec, offset, zone_name(sec), layout)

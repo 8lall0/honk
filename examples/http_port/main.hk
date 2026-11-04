@@ -1,0 +1,143 @@
+// net/http's server against Go 1.27's, byte for byte: raw requests
+// (requests.txt: lines joined by |, sent with \r\n) and the responses as
+// they come back, Date replaced. expected.out is Go's server's (main.go.txt)
+// answers; this program serves the same handlers with Honk's, unless
+// HTTP_TARGET names another server.
+module main
+
+import "embed"
+import "fmt"
+import "net"
+import "net/http"
+import "os"
+import "strconv"
+import "strings"
+import "time"
+
+func handlers() http.ServeMux {
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
+    })
+    mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r http.Request) {
+        w.Header.Set("Content-Type", "application/octet-stream")
+        let body, _ = string(clone(r.Body))
+        let _, _ = fmt.Fprint(mut w, format("{}:{}|{}", r.ContentLength, body, len(r.TransferEncoding)))
+    })
+    mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path, r.URL.RawQuery)
+    })
+    mux.HandleFunc("GET /big", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
+    })
+    mux.HandleFunc("GET /small-writes", own func(w mut http.ResponseWriter, r http.Request) {
+        for let mut i = 0; i < 300; i = i + 1 {
+            let mut n = str(i)
+            for len(n) < 3 {
+                n = concat("0", n)
+            }
+            let _, _ = fmt.Fprint(mut w, format("line {}\n", n))
+        }
+    })
+    mux.HandleFunc("GET /status/{code}", own func(w mut http.ResponseWriter, r http.Request) {
+        let code, _ = strconv.Atoi(r.PathValue("code"))
+        w.WriteHeader(code)
+        let _, _ = fmt.Fprint(mut w, "body")
+    })
+    mux.HandleFunc("GET /headers", own func(w mut http.ResponseWriter, r http.Request) {
+        w.Header.Set("X-B", "2")
+        w.Header.Add("X-A", "1")
+        w.Header.Add("X-A", "one")
+        w.Header.Set("x-lower", "v")
+        let _, _ = fmt.Fprint(mut w, "<html><body>hi</body></html>")
+    })
+    mux.HandleFunc("GET /length", own func(w mut http.ResponseWriter, r http.Request) {
+        w.Header.Set("Content-Length", "3")
+        let _, _ = fmt.Fprint(mut w, "abc")
+    })
+    mux.HandleFunc("GET /error", own func(w mut http.ResponseWriter, r http.Request) {
+        http.Error(mut w, "nope", 418)
+    })
+    mux.HandleFunc("GET /redirect", own func(w mut http.ResponseWriter, r http.Request) {
+        http.Redirect(mut w, r, "hello/there?x=1", http.StatusFound)
+    })
+    mux.HandleFunc("GET /empty", own func(w mut http.ResponseWriter, r http.Request) {})
+    mux.HandleFunc("GET /{$}", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, "root")
+    })
+    mux.HandleFunc("/items/{id}/{rest...}", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, format("{} {} {} {}", r.Method, r.PathValue("id"), r.PathValue("rest"), r.Pattern))
+    })
+    mux.HandleFunc("GET /items/new/{rest...}", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, format("new {}", r.PathValue("rest")))
+    })
+    return mux
+}
+
+// exchange sends one raw request and returns what comes back until the
+// server closes (or goes quiet for 300ms).
+func exchange(addr string, raw string) string {
+    let mut c, err = net.Dial("tcp", addr)
+    if err != nil {
+        return format("dial: {}", err)
+    }
+    let _, _ = c.Write(bytes(raw))
+    let mut out = ""
+    let mut buf [4096]u8
+    for {
+        let _ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+        let n, rerr = c.Read(mut buf[:])
+        if n > 0 {
+            let text, _ = string(clone(buf[0:n]))
+            append(mut out, text)
+        }
+        if rerr != nil {
+            break
+        }
+    }
+    return out
+}
+
+// shown is a response with its Date masked and line ends visible.
+func shown(resp string) string {
+    let lines = strings.Split(resp, "\r\n")
+    let mut out []string
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        if strings.HasPrefix(lines[i], "Date: ") {
+            append(mut out, "Date: DATE")
+        } else {
+            append(mut out, clone(lines[i]))
+        }
+    }
+    return strings.Join(out, "⏎\n    ")
+}
+
+func main() error {
+    let mut addr = os.Getenv("HTTP_TARGET")
+    if addr == "" {
+        let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+        addr = l.Addr()
+        let _ = go http.Serve(own l, handlers())
+    }
+    let reqs = strings.Split(strings.TrimSuffix(embed.File("requests.txt"), "\n"), "\n")
+    for let mut i = 0; i < len(reqs); i = i + 1 {
+        let mut raw = strings.ReplaceAll(reqs[i], "|", "\r\n")
+        raw = strings.ReplaceAll(raw, "BIG", strings.Repeat("b", 1100000))
+        // a request with a body ends with it; the others end with an empty line
+        if !(strings.Contains(reqs[i], "||") && (strings.Contains(reqs[i], "Content-Length:") || strings.Contains(reqs[i], "chunked"))) {
+            append(mut raw, "\r\n\r\n")
+        }
+        let mut label = clone(reqs[i])
+        if len(label) > 70 {
+            label = concat(substr(label, 0, 70), "...")
+        }
+        fmt.Println(format("> {}", label))
+        let resp = exchange(addr, raw)
+        let mut text = shown(resp)
+        if len(text) > 3000 {
+            text = concat(substr(text, 0, 3000), format("... ({} bytes)", len(resp)))
+        }
+        fmt.Println(format("    {}", text))
+    }
+    return nil
+}

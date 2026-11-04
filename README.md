@@ -107,6 +107,7 @@ encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
 net       TCP: Listen, Accept, Dial(Timeout), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
 net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
+net/http  ServeMux (Go 1.22 patterns), ListenAndServe, Server, ResponseWriter; Get, Post, Client (HTTP/1.1, no TLS yet)
 embed     File, Dir: project files compiled into the program
 ```
 

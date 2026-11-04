@@ -1,0 +1,694 @@
+// The server: requests, the ResponseWriter (Go's response framing), the
+// per-connection loop and Server.
+module http
+
+import "errors"
+import "fmt"
+import "io"
+import "net"
+import "net/url"
+import "os"
+import "path"
+import "strconv"
+import "strings"
+import "time"
+
+// ErrBodyNotAllowed is the error of writing a body that the request
+// method or the response status does not allow (HEAD, 204, 304).
+let ErrBodyNotAllowed = error("http: request method or response status code does not allow body")
+
+// ErrContentLength is the error of writing more than the Content-Length
+// the handler declared.
+let ErrContentLength = error("http: wrote more than the declared Content-Length")
+
+// Request is an HTTP request: received by a server's handler, or made by
+// NewRequest for a client.
+struct Request {
+    Method           string
+    URL              url.URL
+    Proto            string // "HTTP/1.1"
+    ProtoMajor       int
+    ProtoMinor       int
+    Header           Header
+    Body             []u8 // the whole body
+    ContentLength    int  // the declared length; -1 if chunked
+    TransferEncoding []string
+    Close            bool   // the connection ends after this exchange
+    Host             string // the Host header, or the URL's host
+    RemoteAddr       string // the client's "ip:port" (server side)
+    RequestURI       string // the request line's target, as sent
+    Pattern          string // the ServeMux pattern that matched
+    names            []string
+    values           []string
+}
+
+// PathValue is the value of wildcard name of the pattern that matched
+// ("{id}" in "GET /items/{id}"), or "".
+func (r Request) PathValue(name string) string {
+    for let mut i = 0; i < len(r.names); i = i + 1 {
+        if r.names[i] == name {
+            return clone(r.values[i])
+        }
+    }
+    return ""
+}
+
+// SetPathValue sets what PathValue(name) returns.
+func (r mut Request) SetPathValue(name string, value string) {
+    for let mut i = 0; i < len(r.names); i = i + 1 {
+        if r.names[i] == name {
+            r.values[i] = clone(value)
+            return
+        }
+    }
+    append(mut r.names, clone(name))
+    append(mut r.values, clone(value))
+}
+
+// ProtoAtLeast reports whether the request is at least HTTP/major.minor.
+func (r Request) ProtoAtLeast(major int, minor int) bool {
+    return r.ProtoMajor > major || (r.ProtoMajor == major && r.ProtoMinor >= minor)
+}
+
+// UserAgent is the User-Agent header.
+func (r Request) UserAgent() string {
+    return r.Header.Get("User-Agent")
+}
+
+// Referer is the Referer header.
+func (r Request) Referer() string {
+    return r.Header.Get("Referer")
+}
+
+// FormValue is key's first value in a urlencoded POST, PUT or PATCH
+// body, else in the URL's query (Go's order), or "".
+func (r Request) FormValue(key string) string {
+    let ct = r.Header.Get("Content-Type")
+    if (r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH") && strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+        let text, _ = string(clone(r.Body))
+        let form, _ = url.ParseQuery(text)
+        if form.Has(key) {
+            return form.Get(key)
+        }
+    }
+    return r.URL.Query().Get(key)
+}
+
+// ---------- responses ----------
+
+// ResponseWriter builds a handler's response. Set Header fields before
+// the first Write (or WriteHeader); Write's data is buffered up to 2 KB,
+// then the header goes out and the rest streams (chunked unless the
+// handler set Content-Length). A ResponseWriter is an io.Writer.
+struct ResponseWriter {
+    Header     Header
+    conn       net.Conn
+    method     string
+    is11       bool
+    keep10     bool // an HTTP/1.0 client asked for keep-alive
+    wantsClose bool
+    closeAfter bool
+    status     int
+    sent       bool
+    chunking   bool
+    clen       int // the declared Content-Length, or -1
+    written    int
+    buf        []u8
+    err        error
+    done       bool
+}
+
+// WriteHeader sends the status code (once: later calls are ignored).
+func (w mut ResponseWriter) WriteHeader(code int) {
+    if w.status != 0 || w.sent {
+        return
+    }
+    w.status = code
+    if w.Header.Has("Content-Length") {
+        let v, err = strconv.Atoi(strings.TrimSpace(w.Header.Get("Content-Length")))
+        if err == nil && v >= 0 {
+            w.clen = v
+        } else {
+            w.Header.Del("Content-Length")
+        }
+    }
+}
+
+// Write adds data to the body (implicitly WriteHeader(200) first).
+func (w mut ResponseWriter) Write(data []u8) (int, error) {
+    if w.status == 0 {
+        w.WriteHeader(200)
+    }
+    if len(data) == 0 {
+        return 0, nil
+    }
+    if !bodyAllowedForStatus(w.status) {
+        return 0, ErrBodyNotAllowed
+    }
+    w.written = w.written + len(data)
+    if w.clen != -1 && w.written > w.clen {
+        return 0, ErrContentLength
+    }
+    if w.err != nil {
+        return 0, clone(w.err)
+    }
+    // as Go's 2 KB bufio.Writer: what does not fit fills the buffer and
+    // flushes it, and data that does not fit an empty buffer goes out as is
+    let mut at = 0
+    for len(data) - at > 2048 - len(w.buf) && w.err == nil {
+        if len(w.buf) == 0 {
+            let p = clone(data[at:])
+            w.writeHeader(p)
+            w.send(p)
+            at = len(data)
+            break
+        }
+        for len(w.buf) < 2048 {
+            append(mut w.buf, data[at])
+            at = at + 1
+        }
+        w.flushBuf()
+    }
+    for let mut i = at; i < len(data); i = i + 1 {
+        append(mut w.buf, data[i])
+    }
+    if w.err != nil {
+        return 0, clone(w.err)
+    }
+    return len(data), nil
+}
+
+// Flush sends the header and what is buffered now.
+func (w mut ResponseWriter) Flush() {
+    if w.status == 0 {
+        w.WriteHeader(200)
+    }
+    w.flushBuf()
+}
+
+func (w mut ResponseWriter) flushBuf() {
+    let p = take(mut w.buf)
+    w.writeHeader(p)
+    w.send(p)
+}
+
+// send writes body bytes (chunk-framed when chunking).
+func (w mut ResponseWriter) send(p []u8) {
+    if len(p) == 0 || w.err != nil || w.method == "HEAD" || !bodyAllowedForStatus(w.status) {
+        return
+    }
+    if w.chunking {
+        w.raw(bytes(format("{}\r\n", strconv.FormatInt(len(p), 16))))
+        w.raw(p)
+        w.raw(bytes("\r\n"))
+    } else {
+        w.raw(p)
+    }
+}
+
+func (w mut ResponseWriter) raw(p []u8) {
+    if w.err != nil {
+        return
+    }
+    let _, err = w.conn.Write(p)
+    if err != nil {
+        w.err = err
+        w.closeAfter = true
+    }
+}
+
+// writeHeader sends the status line and header, p being the start of the
+// body (to sniff its type, or to give the whole length once the handler
+// is done): Go's chunkWriter.writeHeader.
+func (w mut ResponseWriter) writeHeader(p []u8) {
+    if w.sent {
+        return
+    }
+    w.sent = true
+    let isHEAD = w.method == "HEAD"
+    let mut skip []string
+    let mut date = ""
+    let mut clen = ""
+    let mut ctype = ""
+    let mut conn = ""
+    let mut te = ""
+    let teh = w.Header.Get("Transfer-Encoding")
+    let hasTE = teh != ""
+    if w.done && !hasTE && bodyAllowedForStatus(w.status) && !w.Header.Has("Content-Length") && (!isHEAD || len(p) > 0) {
+        w.clen = len(p)
+        clen = str(len(p))
+    }
+    if w.keep10 && w.Header.Get("Content-Length") != "" && w.Header.Get("Connection") == "keep-alive" {
+        w.closeAfter = false
+    }
+    let mut hasCL = w.clen != -1
+    if w.keep10 && (isHEAD || hasCL || !bodyAllowedForStatus(w.status)) {
+        if !w.Header.Has("Connection") {
+            conn = "keep-alive"
+        }
+    } else if !w.is11 || w.wantsClose {
+        w.closeAfter = true
+    }
+    if w.Header.Get("Connection") == "close" {
+        w.closeAfter = true
+    }
+    if bodyAllowedForStatus(w.status) {
+        if !w.Header.Has("Content-Type") && w.Header.Get("Content-Encoding") == "" && !hasTE && len(p) > 0 {
+            ctype = DetectContentType(p)
+        }
+    } else {
+        append(mut skip, "Content-Length")
+        append(mut skip, "Transfer-Encoding")
+        if w.status == 304 {
+            append(mut skip, "Content-Type")
+        }
+    }
+    if !w.Header.Has("Date") {
+        date = time.Now().UTC().Format(TimeFormat)
+    }
+    if hasCL && hasTE && teh != "identity" {
+        append(mut skip, "Content-Length")
+        hasCL = false
+    }
+    if isHEAD || !bodyAllowedForStatus(w.status) || w.status == 204 {
+        append(mut skip, "Transfer-Encoding")
+    } else if hasCL {
+        append(mut skip, "Transfer-Encoding")
+    } else if w.is11 {
+        if hasTE && teh == "identity" {
+            w.closeAfter = true
+            append(mut skip, "Transfer-Encoding")
+        } else {
+            w.chunking = true
+            te = "chunked"
+            if hasTE && teh == "chunked" {
+                append(mut skip, "Transfer-Encoding")
+            }
+        }
+    } else {
+        w.closeAfter = true
+        append(mut skip, "Transfer-Encoding")
+    }
+    if w.chunking {
+        append(mut skip, "Content-Length")
+    }
+    if w.closeAfter && !hasToken(w.Header.Get("Connection"), "close") {
+        append(mut skip, "Connection")
+        if w.is11 {
+            conn = "close"
+        } else {
+            conn = ""
+        }
+    }
+    let mut out = statusLine(w.is11, w.status)
+    append(mut out, "\r\n")
+    append(mut out, w.Header.text(skip))
+    if date != "" {
+        append(mut out, format("Date: {}\r\n", date))
+    }
+    if clen != "" {
+        append(mut out, format("Content-Length: {}\r\n", clen))
+    }
+    if ctype != "" {
+        append(mut out, format("Content-Type: {}\r\n", ctype))
+    }
+    if conn != "" {
+        append(mut out, format("Connection: {}\r\n", conn))
+    }
+    if te != "" {
+        append(mut out, format("Transfer-Encoding: {}\r\n", te))
+    }
+    append(mut out, "\r\n")
+    w.raw(bytes(out))
+}
+
+// finish ends the response after the handler returned.
+func (w mut ResponseWriter) finish() {
+    w.done = true
+    if w.status == 0 {
+        w.WriteHeader(200)
+    }
+    w.flushBuf()
+    if w.chunking {
+        w.raw(bytes("0\r\n\r\n"))
+    }
+    if w.clen != -1 && w.written != w.clen && w.method != "HEAD" && bodyAllowedForStatus(w.status) {
+        // a short body: the client cannot know where the next response starts
+        w.closeAfter = true
+    }
+}
+
+// Error replies with code and msg as plain text (Go's http.Error).
+func Error(w mut ResponseWriter, msg string, code int) {
+    w.Header.Del("Content-Length")
+    w.Header.Set("Content-Type", "text/plain; charset=utf-8")
+    w.Header.Set("X-Content-Type-Options", "nosniff")
+    w.WriteHeader(code)
+    let _, _ = fmt.Fprintln(mut w, msg)
+}
+
+// NotFound replies 404 page not found.
+func NotFound(w mut ResponseWriter, r Request) {
+    Error(mut w, "404 page not found", StatusNotFound)
+}
+
+func htmlEscape(s string) string {
+    return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(s, "&", "&amp;"), "<", "&lt;"),
+        ">", "&gt;"), "\"", "&#34;"), "'", "&#39;")
+}
+
+func hexEscapeNonASCII(s string) string {
+    let mut out = ""
+    let hex = "0123456789ABCDEF"
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] >= 128 {
+            append(mut out, "%")
+            append(mut out, substr(hex, int(s[i] >> 4), int(s[i] >> 4) + 1))
+            append(mut out, substr(hex, int(s[i] & 15), int(s[i] & 15) + 1))
+        } else {
+            append(mut out, substr(s, i, i + 1))
+        }
+    }
+    return out
+}
+
+// Redirect replies with a redirect to target (relative to the request's
+// path if it is one), code being 301, 302, 303, 307 or 308.
+func Redirect(w mut ResponseWriter, r Request, target string, code int) {
+    let mut to = clone(target)
+    let u, err = url.Parse(target)
+    if err == nil && u.Scheme == "" && u.Host == "" {
+        let mut old = clone(r.URL.Path)
+        if old == "" {
+            old = "/"
+        }
+        if to == "" || to[0] != '/' {
+            let dir, _ = path.Split(old)
+            to = concat(dir, to)
+        }
+        let mut query = ""
+        let q = strings.Index(to, "?")
+        if q >= 0 {
+            query = substr(to, q, len(to))
+            to = substr(to, 0, q)
+        }
+        let trailing = strings.HasSuffix(to, "/")
+        to = path.Clean(to)
+        if trailing && !strings.HasSuffix(to, "/") {
+            append(mut to, "/")
+        }
+        append(mut to, query)
+    }
+    let hadCT = w.Header.Has("Content-Type")
+    w.Header.Set("Location", hexEscapeNonASCII(to))
+    if !hadCT && (r.Method == "GET" || r.Method == "HEAD") {
+        w.Header.Set("Content-Type", "text/html; charset=utf-8")
+    }
+    w.WriteHeader(code)
+    if !hadCT && r.Method == "GET" {
+        let _, _ = fmt.Fprintln(mut w, format("<a href=\"{}\">{}</a>.\n", htmlEscape(to), StatusText(code)))
+    }
+}
+
+// ---------- the server ----------
+
+// Server serves HTTP on its Addr (":http" if empty) with Handler.
+// Timeouts are nanoseconds (0: none): ReadTimeout for reading a request,
+// WriteTimeout from the end of the request to the end of the response,
+// IdleTimeout between requests on a kept-alive connection (ReadTimeout
+// if 0).
+struct Server {
+    Addr           string
+    Handler        ServeMux
+    ReadTimeout    int
+    WriteTimeout   int
+    IdleTimeout    int
+    MaxHeaderBytes int // 0: 1 MB
+    MaxBodyBytes   int // 0: 10 MB (bodies are read whole)
+}
+
+// limits is what a connection's goroutine needs of its Server.
+struct limits {
+    read      int
+    write     int
+    idle      int
+    maxHeader int
+    maxBody   int
+}
+
+func (s Server) limits() limits {
+    let mut l = limits{ read: s.ReadTimeout, write: s.WriteTimeout, idle: s.IdleTimeout, maxHeader: s.MaxHeaderBytes, maxBody: s.MaxBodyBytes }
+    if l.maxHeader <= 0 {
+        l.maxHeader = 1 << 20
+    }
+    if l.maxBody <= 0 {
+        l.maxBody = 10 << 20
+    }
+    if l.idle == 0 {
+        l.idle = l.read
+    }
+    return l
+}
+
+// ListenAndServe listens on addr and serves handler: Server{Addr: addr,
+// Handler: handler}.ListenAndServe().
+func ListenAndServe(addr string, handler own ServeMux) error {
+    return Server{ Addr: clone(addr), Handler: handler }.ListenAndServe()
+}
+
+// Serve serves handler on the connections l accepts.
+func Serve(l own net.Listener, handler own ServeMux) error {
+    return Server{ Handler: handler }.Serve(own l)
+}
+
+// ListenAndServe listens on s.Addr and serves; it returns only on error.
+func (s Server) ListenAndServe() error {
+    let mut addr = clone(s.Addr)
+    if addr == "" {
+        addr = ":http"
+    }
+    let l, ?err = net.Listen("tcp", addr)
+    return s.Serve(own l)
+}
+
+// Serve accepts connections from l and serves each in its own goroutine,
+// with its own copy of the Handler; it returns only on error. A failed
+// Accept (too many open files...) is retried after a pause, as Go does.
+func (s Server) Serve(l own net.Listener) error {
+    let mut ln = l
+    let lim = s.limits()
+    let mut pause = 0
+    for {
+        let c, err = ln.Accept()
+        if err != nil {
+            if errors.Is(err, net.ErrClosed) {
+                return err
+            }
+            if pause == 0 {
+                pause = 5 * time.Millisecond
+            } else if pause < time.Second {
+                pause = pause * 2
+            }
+            time.Sleep(pause)
+            continue
+        }
+        pause = 0
+        go serveConn(own c, clone(s.Handler), lim)
+    }
+}
+
+// serveConn serves the requests of one connection until it closes, the
+// client or the response asks to close, or a request is malformed.
+func serveConn(c own net.Conn, mux own ServeMux, lim limits) {
+    let mut conn = c
+    let mut rd reader
+    let remote = conn.RemoteAddr()
+    let mut first = true
+    for {
+        if !first && rd.buffered() == 0 {
+            // idle until the next request starts
+            if lim.idle > 0 {
+                let _ = conn.SetReadDeadline(time.Now().Add(lim.idle))
+            }
+            let ferr = rd.fill(mut conn)
+            if ferr != nil {
+                return
+            }
+        }
+        first = false
+        if lim.read > 0 {
+            let _ = conn.SetReadDeadline(time.Now().Add(lim.read))
+        } else {
+            let _ = conn.SetReadDeadline(time.Time{})
+        }
+        let mut req, code, text = readRequest(mut rd, mut conn, lim)
+        if code != 0 {
+            if code > 0 {
+                let _, _ = conn.Write(bytes(errorResponse(code, text)))
+            }
+            if code == 431 || code == 413 {
+                // unread input: closing now would reset the connection and
+                // lose the reply (Go's closeWriteAndWait)
+                let _ = conn.CloseWrite()
+                time.Sleep(500 * time.Millisecond)
+            }
+            return
+        }
+        req.RemoteAddr = clone(remote)
+        if lim.write > 0 {
+            let _ = conn.SetWriteDeadline(time.Now().Add(lim.write))
+        }
+        let back, closeIt = respond(own conn, own req, mux)
+        conn = back
+        if closeIt {
+            return
+        }
+    }
+}
+
+// respond runs the handler for req on conn and finishes the response; it
+// gives conn back, and whether to close it.
+func respond(c own net.Conn, req own Request, mux ServeMux) (net.Conn, bool) {
+    let mut w = ResponseWriter{ conn: c, method: clone(req.Method), is11: req.ProtoAtLeast(1, 1), clen: -1 }
+    w.wantsClose = req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "close")
+    w.keep10 = !req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "keep-alive")
+    if !req.ProtoAtLeast(1, 1) && !w.keep10 {
+        w.closeAfter = true
+    }
+    mux.serve(mut w, own req)
+    w.finish()
+    let closeIt = w.closeAfter
+    return w.conn, closeIt
+}
+
+// errorResponse is Go's reply to a request it could not read.
+func errorResponse(code int, text string) string {
+    let headers = "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+    if code == 431 {
+        return format("HTTP/1.1 431 Request Header Fields Too Large{}431 Request Header Fields Too Large", headers)
+    } else if code == 501 {
+        return format("HTTP/1.1 501 Not Implemented{}Unsupported transfer encoding", headers)
+    } else if text == "" {
+        return format("HTTP/1.1 400 Bad Request{}400 Bad Request", headers)
+    }
+    return format("HTTP/1.1 {} {}: {}{}{} {}: {}", code, StatusText(code), text, headers, code, StatusText(code), text)
+}
+
+// readRequest reads the next request; (request, 0, "") when it could, else
+// the status to answer with and its text (-1: close without answering).
+func readRequest(rd mut reader, c mut net.Conn, lim limits) (Request, int, string) {
+    let mut req Request
+    let mut budget = lim.maxHeader + 4096
+    let line, lerr = rd.line(mut c, budget)
+    if lerr != nil {
+        return req, readFailure(lerr), ""
+    }
+    budget = budget - len(line) - 2
+    let sp1 = strings.Index(line, " ")
+    let sp2 = strings.LastIndex(line, " ")
+    if sp1 < 0 || sp2 == sp1 {
+        return req, 400, ""
+    }
+    req.Method = substr(line, 0, sp1)
+    req.RequestURI = substr(line, sp1 + 1, sp2)
+    req.Proto = substr(line, sp2 + 1, len(line))
+    if strings.Contains(req.RequestURI, " ") {
+        return req, 400, ""
+    }
+    let major, minor, vok = parseVersion(req.Proto)
+    if !vok || !validMethod(req.Method) {
+        return req, 400, ""
+    }
+    req.ProtoMajor = major
+    req.ProtoMinor = minor
+    let mut raw = clone(req.RequestURI)
+    if req.Method == "CONNECT" && !strings.HasPrefix(raw, "/") {
+        raw = concat("http://", raw)
+    }
+    let u, uerr = url.ParseRequestURI(raw)
+    if uerr != nil {
+        return req, 400, ""
+    }
+    req.URL = u
+    let herr = rd.header(mut c, mut req.Header, mut budget)
+    if herr != nil {
+        if errors.Is(herr, errTooLarge) {
+            return req, 431, ""
+        }
+        return req, readFailure(herr), ""
+    }
+    let keys = req.Header.Keys()
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        if strings.Contains(keys[i], " ") {
+            return req, 400, "invalid header name"
+        }
+    }
+    if major != 1 {
+        return req, 505, "unsupported protocol version"
+    }
+    let hosts = req.Header.Values("Host")
+    if req.ProtoAtLeast(1, 1) && len(hosts) == 0 && req.Method != "CONNECT" {
+        return req, 400, "missing required Host header"
+    }
+    if len(hosts) > 1 {
+        return req, 400, ""
+    }
+    if len(hosts) == 1 && !validHost(hosts[0]) {
+        return req, 400, "malformed Host header"
+    }
+    req.Host = clone(req.URL.Host)
+    if req.Host == "" && len(hosts) == 1 {
+        req.Host = clone(hosts[0])
+    }
+    req.Header.Del("Host")
+    let conn = req.Header.Get("Connection")
+    req.Close = (major == 1 && minor == 0 && !hasToken(conn, "keep-alive")) || hasToken(conn, "close")
+    let expect = req.Header.Get("Expect")
+    if expect != "" {
+        if !strings.EqualFold(expect, "100-continue") || !req.ProtoAtLeast(1, 1) {
+            return req, 417, "unsupported Expect"
+        }
+        let _, _ = c.Write(bytes("HTTP/1.1 100 Continue\r\n\r\n"))
+    }
+    let chunked = req.Header.Has("Transfer-Encoding")
+    let berr = rd.body(mut c, mut req.Header, mut req.Body, lim.maxBody, false)
+    if berr != nil {
+        if errors.Is(berr, errUnsupportedTE) {
+            return req, 501, ""
+        }
+        if errors.Is(berr, errBodyTooLarge) {
+            return req, 413, "http: request body too large"
+        }
+        return req, readFailure(berr), ""
+    }
+    if chunked {
+        req.ContentLength = -1
+        req.TransferEncoding = []string{"chunked"}
+    } else {
+        req.ContentLength = len(req.Body)
+    }
+    return req, 0, ""
+}
+
+// readFailure is how the server answers a failed read: silence for the
+// connection closing or timing out, else 400.
+func readFailure(err error) int {
+    if errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, net.ErrClosed) || strings.HasPrefix(str(err), "read ") {
+        return -1
+    }
+    return 400
+}
+
+// validHost is Go's httpguts.ValidHostHeader: the bytes a host may hold.
+func validHost(h string) bool {
+    for let mut i = 0; i < len(h); i = i + 1 {
+        let c = h[i]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 128 {
+            continue
+        }
+        if strings.IndexByte("!$%&'()*+,-.:;=[]_~", c) < 0 {
+            return false
+        }
+    }
+    return true
+}

@@ -1,0 +1,75 @@
+// The Go server whose responses expected.out holds: go run main.go
+// 127.0.0.1:PORT, then HTTP_TARGET=127.0.0.1:PORT honk run . > expected.out
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /hello/{name}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "hello,", r.PathValue("name"))
+	})
+	mux.HandleFunc("POST /echo", func(w http.ResponseWriter, r *http.Request) {
+		body := make([]byte, 0)
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Body.Read(buf)
+			body = append(body, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		fmt.Fprintf(w, "%d:%s|%d", r.ContentLength, body, len(r.TransferEncoding))
+	})
+	mux.HandleFunc("/files/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "file", r.URL.Path, r.URL.RawQuery)
+	})
+	mux.HandleFunc("GET /big", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, strings.Repeat("x", 5000))
+	})
+	mux.HandleFunc("GET /small-writes", func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 300; i++ {
+			fmt.Fprintf(w, "line %03d\n", i)
+		}
+	})
+	mux.HandleFunc("GET /status/{code}", func(w http.ResponseWriter, r *http.Request) {
+		code, _ := strconv.Atoi(r.PathValue("code"))
+		w.WriteHeader(code)
+		fmt.Fprint(w, "body")
+	})
+	mux.HandleFunc("GET /headers", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-B", "2")
+		w.Header().Add("X-A", "1")
+		w.Header().Add("X-A", "one")
+		w.Header().Set("x-lower", "v")
+		fmt.Fprint(w, "<html><body>hi</body></html>")
+	})
+	mux.HandleFunc("GET /length", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "3")
+		fmt.Fprint(w, "abc")
+	})
+	mux.HandleFunc("GET /error", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "nope", 418)
+	})
+	mux.HandleFunc("GET /redirect", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "hello/there?x=1", http.StatusFound)
+	})
+	mux.HandleFunc("GET /empty", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "root")
+	})
+	mux.HandleFunc("/items/{id}/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s %s %s %s", r.Method, r.PathValue("id"), r.PathValue("rest"), r.Pattern)
+	})
+	mux.HandleFunc("GET /items/new/{rest...}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "new %s", r.PathValue("rest"))
+	})
+	http.ListenAndServe(os.Args[1], mux)
+}
