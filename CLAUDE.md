@@ -548,7 +548,8 @@ borrows; most others are real conflicts with `g mut` methods).
   *project* module (std's are natives) is a C function of the same name
   (`Info.Externs`, `externDecl` checks the types: scalars, read string
   → `honk_cstr` copy freed after, []u8 read/mut → its buffer; one scalar
-  result). The backend wraps it (`externFunction`, enter/leave_native)
+  result; mut scalars and structs/[N]T of scalars (`ffiPlain`) by
+  address). The backend wraps it (`externFunction`, enter/leave_native)
   and declares the symbol unless the runtime already does. `link <lib>`
   lines in honk.mod → `-l<lib>` (`load.Links`). C functions count as not
   growing their []u8 (views can be passed).

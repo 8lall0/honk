@@ -1274,8 +1274,10 @@ func Upper(r rune) rune {        // export a safe wrapper
 | `bool` | `_Bool` |
 | `s string` (read) | `const char *`: a NUL-terminated copy, freed after the call |
 | `b []u8` (read or `mut`, also a view) | `unsigned char *`: the buffer itself (pass its length separately) |
+| `x mut i32`, `f mut float`, ... | `int32_t *`, `double *`: an out parameter |
+| `p Point`, `p mut Point`, `a [16]u8` (a struct or array made only of scalars) | `const struct Point *`, `struct Point *`, `const uint8_t *`: Honk lays them out as C does |
 
-- The result, if any, is one of the scalars. A C pointer can travel as an `int` (an opaque handle); C variadic functions (`printf`) are not supported.
+- The result, if any, is one of the scalars. Structs travel only by address (passing them by value follows per-platform rules). A C pointer can travel as an `int` (an opaque handle); C variadic functions (`printf`) and callbacks into Honk are not supported.
 - What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
 - Names must not be the runtime's (`main`, `honk_...`).
 

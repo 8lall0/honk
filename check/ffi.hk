@@ -3,8 +3,10 @@
 // natives) is a C function of the same name, linked from libc or from a
 // library named by a 'link' line in honk.mod. Its parameters are
 // integers, float (a C double), bool, rune, a read string (passed as a
-// NUL-terminated copy, a const char *) or a []u8 (read or mut: its
-// buffer, an unsigned char *); its result, if any, is one of the scalars.
+// NUL-terminated copy, a const char *), a []u8 (read or mut: its buffer,
+// an unsigned char *), a mut scalar (a pointer to it: an out parameter),
+// or a struct or [N]T made only of scalars (a pointer to it, const if
+// read: Honk lays them out as C does); its result, if any, is a scalar.
 // What the C code does is trusted, like asm.
 module check
 
@@ -30,7 +32,10 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
     for let mut i = 0; i < len(ps); i = i + 1 {
         let t = ps[i].T
         let m = ps[i].Mode
-        if c.ffiScalar(t) && m == syntax.ModeRead {
+        if c.ffiScalar(t) && m != syntax.ModeOwn {
+            continue
+        }
+        if !c.ffiScalar(t) && c.ffiPlain(t) && m != syntax.ModeOwn {
             continue
         }
         if t == TString && m == syntax.ModeRead {
@@ -39,7 +44,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
             continue
         }
-        c.errorf(fd.Params[i].Pos, format("C function {}: parameter {} cannot be {}{} (integers, float, bool, rune, a read string, a []u8)",
+        c.errorf(fd.Params[i].Pos, format("C function {}: parameter {} cannot be {}{} (scalars, a read string, a []u8, structs and arrays of scalars)",
             fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
     }
     let rs = clone(c.ts.list[sig].Results)
@@ -52,6 +57,27 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
 
 func (c Checker) ffiScalar(t int) bool {
     return c.ts.isTypedInt(t) || t == TFloat || t == TBool || t == TRune
+}
+
+// ffiPlain reports whether t is laid out as in C: a scalar, or a struct
+// or array of those.
+func (c Checker) ffiPlain(t int) bool {
+    if c.ffiScalar(t) {
+        return true
+    }
+    if c.ts.kind(t) == KArray {
+        return c.ffiPlain(c.ts.elem(t))
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Decl < 0 {
+        return false
+    }
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        if !c.ffiPlain(c.ts.named[n].Fields[i]) {
+            return false
+        }
+    }
+    return true
 }
 
 func modePrefix(m int) string {
@@ -100,6 +126,16 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             append(mut body, sp("  %%s%d = load %%slice, ptr %%p%d\n  %%c%d = extractvalue %%slice %%s%d, 0\n", str(i), str(i), str(i), str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
+        } else if g.paramType(ps[i], fd.Pos) == "ptr" {
+            // a mut scalar, or a struct or array passed by address
+            append(mut cparams, "ptr")
+            append(mut args, sp("ptr %%p%d", str(i)))
+        } else if !g.c.ffiScalar(t) {
+            // a struct or array passed by value to Honk: C gets its address
+            let lt = g.llType(t)
+            append(mut body, sp("  %%a%d = alloca %s\n  store %s %%p%d, ptr %%a%d\n", str(i), lt, lt, str(i), str(i)))
+            append(mut cparams, "ptr")
+            append(mut args, sp("ptr %%a%d", str(i)))
         } else {
             append(mut cparams, g.cType(t))
             append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
