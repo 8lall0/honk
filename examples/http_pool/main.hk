@@ -1,0 +1,100 @@
+// The client's connection pool, and the QUERY method.
+module main
+
+import "fmt"
+import "net"
+import "net/http"
+import "sync"
+import "time"
+
+func fetch(c own http.Client, base own string, k int, out chan int) {
+    let mut sum = 0
+    for let mut i = 0; i < 10; i = i + 1 {
+        let resp, err = c.Get(format("{}/n/{}", base, i))
+        if err != nil {
+            fmt.Println("worker", k, err)
+            send(out, -1)
+            return
+        }
+        sum = sum + resp.StatusCode
+    }
+    send(out, sum)
+}
+
+func serve(s own http.Server, l own net.Listener) error {
+    return s.Serve(own l)
+}
+
+func main() error {
+    // the server remembers the connections it saw (by remote address)
+    let seen = sync.NewMap[string, bool]()
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r http.Request) {
+        seen.Set(clone(r.RemoteAddr), true)
+        let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
+    })
+    mux.HandleFunc("QUERY /search", own func(w mut http.ResponseWriter, r http.Request) {
+        let body, _ = string(clone(r.Body))
+        let _, _ = fmt.Fprint(mut w, format("{} {} {} q={}", r.Method, r.Header.Get("Content-Type"), body, r.FormValue("q")))
+    })
+    mux.HandleFunc("QUERY /moved", own func(w mut http.ResponseWriter, r http.Request) {
+        http.Redirect(mut w, r, "/search", http.StatusFound)
+    })
+    mux.HandleFunc("QUERY /other", own func(w mut http.ResponseWriter, r http.Request) {
+        http.Redirect(mut w, r, "/n/7", http.StatusSeeOther)
+    })
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let base = format("http://{}", l.Addr())
+    let srv = http.Server{ Handler: mux, IdleTimeout: 200 * time.Millisecond }
+    let _ = go serve(own srv, own l)
+
+    // one client, 20 requests in a row: one connection
+    let mut c = http.NewClient()
+    c.MaxIdleConnsPerHost = 8
+    for let mut i = 0; i < 20; i = i + 1 {
+        let _, ?gerr = c.Get(format("{}/n/{}", base, i))
+    }
+    fmt.Println("sequential, connections:", seen.Len())
+
+    // the server drops the idle connection; the next GET retries on a new one
+    time.Sleep(400 * time.Millisecond)
+    let r1, ?e1 = c.Get(concat(base, "/n/1"))
+    let b1, _ = string(r1.Body)
+    fmt.Println("after the server closed it:", r1.StatusCode, b1, seen.Len())
+
+    // the zero Client: a connection per request
+    for let mut i = 0; i < 3; i = i + 1 {
+        let _, ?zerr = http.Get(format("{}/n/{}", base, i))
+    }
+    fmt.Println("zero client, connections:", seen.Len())
+
+    // many goroutines sharing one pooled client
+    let before = seen.Len()
+    let out = make(chan int, 8)
+    for let mut k = 0; k < 8; k = k + 1 {
+        go fetch(c, clone(base), k, out)
+    }
+    let mut total = 0
+    for let mut k = 0; k < 8; k = k + 1 {
+        let v, _ = recv(out)
+        total = total + v
+    }
+    let opened = seen.Len() - before
+    // at most one connection per goroutine, kept between their requests
+    fmt.Println("shared:", total, opened <= 8)
+
+    // QUERY: a body, routed by method, kept through 301/302 redirects
+    let q1, ?qe1 = c.Query(concat(base, "/search"), "application/x-www-form-urlencoded", bytes("q=honk&lang=en"))
+    let qb1, _ = string(q1.Body)
+    fmt.Println(q1.StatusCode, qb1)
+    let q2, ?qe2 = c.Query(concat(base, "/moved"), "text/plain", bytes("select *"))
+    let qb2, _ = string(q2.Body)
+    fmt.Println("302:", q2.StatusCode, qb2)
+    let q3, ?qe3 = c.Query(concat(base, "/other"), "text/plain", bytes("select *"))
+    let qb3, _ = string(q3.Body)
+    fmt.Println("303:", q3.StatusCode, qb3)
+    let q4, ?qe4 = c.Get(concat(base, "/search"))
+    fmt.Println("GET on a QUERY route:", q4.StatusCode, q4.Header.Get("Allow"))
+    fmt.Println(http.MethodQuery)
+    return nil
+}

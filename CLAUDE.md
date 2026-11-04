@@ -725,9 +725,18 @@ borrows; most others are real conflicts with `g mut` methods).
   closeWriteAndWait: else Windows resets and loses the reply).
   `examples/http_port`: 44 raw requests answered byte for byte as Go
   1.27's server (main.go.txt; Date masked), on Linux and Windows.
-  Client: Get/Head/Post/PostForm, Client{Timeout}.Do, NewRequest; one
-  connection per request (Connection: close), up to 10 redirects
-  (301/302/303 → GET), errors as Go's url.Error ("Get \"u\": ...").
+  Client: Get/Head/Post/PostForm/Query, Client{Timeout}.Do, NewRequest;
+  `NewClient()` pools kept-alive connections (2026-11-04: a
+  `sync.Mutex[idlePool]` shared by the Client's copies;
+  MaxIdleConnsPerHost 2, IdleConnTimeout 90s as Go's; a request that
+  fails on a reused connection before any byte of an answer is sent
+  again on a new one if idempotent, as Go's); the zero Client (used by
+  the package functions: no global state) opens one per request. Up
+  to 10 redirects (303 → GET; 301/302 → GET except for GET/HEAD/QUERY),
+  errors as Go's url.Error ("Get \"u\": ..."). QUERY
+  (draft-ietf-httpbis-safe-method-w-body): `Method*` constants incl.
+  MethodQuery, sent with a Content-Length, idempotent, FormValue reads a
+  urlencoded QUERY body.
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
   `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:

@@ -1,12 +1,16 @@
-// The client: one connection per request, redirects followed, errors as
+// The client: requests over kept-alive connections (NewClient pools them;
+// a zero Client opens one per request), redirects followed, errors as
 // Go's url.Error ("Get \"http://x/\": dial tcp ...").
 module http
 
 import "errors"
+import "io"
 import "net"
 import "net/url"
+import "os"
 import "strconv"
 import "strings"
+import "sync"
 import "time"
 
 // Response is a server's response to a client's request.
@@ -24,10 +28,48 @@ struct Response {
 }
 
 // Client sends requests. Timeout (ns, 0: none) bounds a whole Do,
-// redirects included.
+// redirects included. A Client from NewClient keeps connections alive
+// between requests (up to MaxIdleConnsPerHost idle ones per host, for
+// IdleConnTimeout), shared by its copies; the zero Client (used by Get,
+// Post...) opens a connection per request.
 struct Client {
-    Timeout int
+    Timeout             int
+    MaxIdleConnsPerHost int // 0: 2, as Go's
+    IdleConnTimeout     int // ns; 0: 90s, as Go's
+    pool                sync.Mutex[idlePool]
+    pooled              bool
 }
+
+// an idle connection, ready for its host's next request
+struct idleConn {
+    key   string // "scheme://host:port"
+    conn  net.Conn
+    rd    reader
+    since time.Time
+}
+
+struct idlePool {
+    conns []idleConn
+}
+
+// NewClient is a Client that keeps connections alive.
+func NewClient() Client {
+    let empty idlePool
+    return Client{ pool: sync.NewMutex(own empty), pooled: true }
+}
+
+// the request methods (QUERY: a safe, idempotent request with a body,
+// draft-ietf-httpbis-safe-method-w-body)
+let MethodGet = "GET"
+let MethodHead = "HEAD"
+let MethodPost = "POST"
+let MethodPut = "PUT"
+let MethodPatch = "PATCH"
+let MethodDelete = "DELETE"
+let MethodConnect = "CONNECT"
+let MethodOptions = "OPTIONS"
+let MethodTrace = "TRACE"
+let MethodQuery = "QUERY"
 
 // NewRequest makes a request of method (GET if empty) for target with
 // body.
@@ -67,6 +109,12 @@ func PostForm(target string, data url.Values) (Response, error) {
     return Client{}.Post(target, "application/x-www-form-urlencoded", bytes(data.Encode()))
 }
 
+// Query sends a QUERY request: body, of contentType, is the query (safe
+// and idempotent, unlike a POST).
+func Query(target string, contentType string, body []u8) (Response, error) {
+    return Client{}.Query(target, contentType, body)
+}
+
 func (c Client) Get(target string) (Response, error) {
     let req, ?err = NewRequest("GET", target, []u8{})
     return c.Do(req)
@@ -74,6 +122,12 @@ func (c Client) Get(target string) (Response, error) {
 
 func (c Client) Post(target string, contentType string, body []u8) (Response, error) {
     let mut req, ?err = NewRequest("POST", target, body)
+    req.Header.Set("Content-Type", contentType)
+    return c.Do(req)
+}
+
+func (c Client) Query(target string, contentType string, body []u8) (Response, error) {
+    let mut req, ?err = NewRequest("QUERY", target, body)
     req.Header.Set("Content-Type", contentType)
     return c.Do(req)
 }
@@ -90,8 +144,17 @@ func isRedirect(code int) bool {
     return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
 }
 
-// Do sends req and returns the response, following up to 10 redirects
-// (301, 302 and 303 turn into a GET without body, as Go's).
+// idempotent reports whether a request of method can be sent again after
+// a kept-alive connection failed under it (RFC 9110 §9.2.2, and QUERY).
+func idempotent(method string) bool {
+    return method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE" || method == "PUT" || method == "DELETE" ||
+        method == "QUERY"
+}
+
+// Do sends req and returns the response, following up to 10 redirects:
+// 303 turns any request but HEAD into a GET without body; 301 and 302 do
+// so for a POST or another method (as Go's) but not a QUERY, which keeps
+// its body; 307 and 308 keep the method and body.
 func (c Client) Do(req Request) (Response, error) {
     let mut cur = clone(req)
     let mut dl time.Time
@@ -101,7 +164,7 @@ func (c Client) Do(req Request) (Response, error) {
     let mut redirects = 0
     for {
         let ctx = format("{} {}", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
-        let resp, err = exchange(cur, dl)
+        let resp, err = c.roundTrip(cur, dl)
         if err != nil {
             return Response{}, wrap(own err, ctx)
         }
@@ -118,13 +181,10 @@ func (c Client) Do(req Request) (Response, error) {
             return Response{}, error(format("{}: failed to parse Location header {}: {}", ctx, strconv.Quote(loc), perr))
         }
         let target = cur.URL.ResolveReference(next)
-        if resp.StatusCode == 301 || resp.StatusCode == 302 || resp.StatusCode == 303 {
-            if cur.Method != "GET" && cur.Method != "HEAD" {
-                cur.Method = "GET"
-            }
-            if resp.StatusCode == 303 && cur.Method != "HEAD" {
-                cur.Method = "GET"
-            }
+        let toGet = (resp.StatusCode == 303 && cur.Method != "HEAD") ||
+            ((resp.StatusCode == 301 || resp.StatusCode == 302) && cur.Method != "GET" && cur.Method != "HEAD" && cur.Method != "QUERY")
+        if toGet {
+            cur.Method = "GET"
             cur.Body = []u8{}
             cur.ContentLength = 0
             cur.Header.Del("Content-Type")
@@ -140,8 +200,10 @@ func (c Client) Do(req Request) (Response, error) {
     }
 }
 
-// exchange sends req and reads the response, on a new connection.
-func exchange(req Request, dl time.Time) (Response, error) {
+// roundTrip makes one exchange: on an idle connection to the host if the
+// pool has one (and once more on a new one if that fails before any
+// answer and the request may be repeated), else on a new connection.
+func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     if req.URL.Scheme == "https" {
         return Response{}, error("unsupported protocol scheme \"https\" (no TLS yet)")
     }
@@ -156,6 +218,23 @@ func exchange(req Request, dl time.Time) (Response, error) {
         port = "80"
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
+    let key = format("http://{}", addr)
+    if c.pooled {
+        let mut conn, rd, found = c.takeIdle(key)
+        if found {
+            if !dl.IsZero() {
+                let _ = conn.SetDeadline(dl)
+            }
+            let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
+            if err == nil {
+                c.release(key, own back, own brd, reuse)
+                return resp, nil
+            }
+            if !(early && idempotent(req.Method)) {
+                return Response{}, err
+            }
+        }
+    }
     let mut conn net.Conn
     if dl.IsZero() {
         let cn, ?err = net.Dial("tcp", addr)
@@ -169,6 +248,81 @@ func exchange(req Request, dl time.Time) (Response, error) {
         conn = cn
         let ?serr = conn.SetDeadline(dl)
     }
+    let rd reader
+    let resp, err, _, back, brd, reuse = exchange(own conn, own rd, req)
+    if err != nil {
+        return Response{}, err
+    }
+    c.release(key, own back, own brd, reuse)
+    return resp, nil
+}
+
+// takeIdle takes the newest idle connection to key that has not been
+// idle too long (dropping those that have).
+func (c Client) takeIdle(key string) (net.Conn, reader, bool) {
+    let mut conn net.Conn
+    let mut rd reader
+    let mut found = false
+    let mut timeout = c.IdleConnTimeout
+    if timeout <= 0 {
+        timeout = 90 * time.Second
+    }
+    c.pool.Lock(func(p mut idlePool) {
+        let mut keep []idleConn
+        let mut list = take(mut p.conns)
+        for let mut i = len(list) - 1; i >= 0; i = i - 1 {
+            if time.Since(list[i].since) > timeout {
+                continue
+            }
+            if !found && list[i].key == key {
+                conn = take(mut list[i].conn)
+                rd = take(mut list[i].rd)
+                found = true
+                continue
+            }
+            append(mut keep, take(mut list[i]))
+        }
+        // back in their order, oldest first
+        for let mut i = len(keep) - 1; i >= 0; i = i - 1 {
+            append(mut p.conns, take(mut keep[i]))
+        }
+    })
+    return conn, rd, found
+}
+
+// release puts a connection whose exchange is over back in the pool, if
+// it can serve another request and the host has room; else drops it
+// (closing it).
+func (c Client) release(key string, conn own net.Conn, rd own reader, reuse bool) {
+    if !reuse || !c.pooled {
+        return
+    }
+    let mut cn = conn
+    let _ = cn.SetDeadline(time.Time{})
+    let mut max = c.MaxIdleConnsPerHost
+    if max <= 0 {
+        max = 2
+    }
+    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
+    c.pool.Lock(func(p mut idlePool) {
+        let mut n = 0
+        for let mut i = 0; i < len(p.conns); i = i + 1 {
+            if p.conns[i].key == key {
+                n = n + 1
+            }
+        }
+        if n < max {
+            append(mut p.conns, take(mut ic))
+        }
+    })
+}
+
+// exchange sends req on conn and reads the response. It gives conn and
+// its reader back, whether a failure came before any byte of an answer,
+// and whether conn can carry another request.
+func exchange(conn own net.Conn, rd own reader, req Request) (Response, error, bool, net.Conn, reader, bool) {
+    let mut cn = conn
+    let mut r = rd
     let mut host = clone(req.Host)
     if host == "" {
         host = clone(req.URL.Host)
@@ -179,23 +333,39 @@ func exchange(req Request, dl time.Time) (Response, error) {
         ua = "Honk-http-client/1.1"
     }
     append(mut head, format("User-Agent: {}\r\n", ua))
-    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" {
+    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
         append(mut head, format("Content-Length: {}\r\n", len(req.Body)))
     }
-    append(mut head, "Connection: close\r\n")
+    if req.Close {
+        append(mut head, "Connection: close\r\n")
+    }
     append(mut head, req.Header.text([]string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Connection"}))
     append(mut head, "\r\n")
-    let _, ?werr = conn.Write(bytes(head))
-    if len(req.Body) > 0 {
-        let _, ?berr = conn.Write(req.Body)
+    let _, werr = cn.Write(bytes(head))
+    if werr != nil {
+        return Response{}, werr, true, cn, r, false
     }
-    let mut rd reader
+    if len(req.Body) > 0 {
+        let _, berr = cn.Write(req.Body)
+        if berr != nil {
+            return Response{}, berr, true, cn, r, false
+        }
+    }
     let mut resp Response
+    let mut first = true
     for {
-        let line, ?lerr = rd.line(mut conn, 1 << 20)
+        let line, lerr = r.line(mut cn, 1 << 20)
+        if lerr != nil {
+            // nothing came back at all (EOF, a reset...): as Go, the server
+            // had closed a kept-alive connection, so another may serve the
+            // request; not if the time ran out
+            let early = first && !errors.Is(lerr, io.ErrUnexpectedEOF) && !errors.Is(lerr, os.ErrDeadlineExceeded)
+            return Response{}, lerr, early, cn, r, false
+        }
+        first = false
         let sp = strings.Index(line, " ")
         if sp < 0 {
-            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line)))
+            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line))), false, cn, r, false
         }
         resp = Response{}
         resp.Proto = substr(line, 0, sp)
@@ -207,35 +377,43 @@ func exchange(req Request, dl time.Time) (Response, error) {
         }
         let n, cerr = strconv.Atoi(code)
         if len(code) != 3 || cerr != nil || n < 0 {
-            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code)))
+            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code))), false, cn, r, false
         }
         resp.StatusCode = n
         let major, minor, vok = parseVersion(resp.Proto)
         if !vok {
-            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto)))
+            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto))), false, cn, r, false
         }
         resp.ProtoMajor = major
         resp.ProtoMinor = minor
         let mut budget = 1 << 20
-        let ?herr = rd.header(mut conn, mut resp.Header, mut budget)
+        let herr = r.header(mut cn, mut resp.Header, mut budget)
+        if herr != nil {
+            return Response{}, herr, false, cn, r, false
+        }
         if n >= 100 && n <= 199 && n != 101 {
             // an interim response (100 Continue): the real one follows
             continue
         }
         break
     }
-    let cn = resp.Header.Get("Connection")
-    resp.Close = hasToken(cn, "close") || (resp.ProtoMajor == 1 && resp.ProtoMinor == 0 && !hasToken(cn, "keep-alive"))
+    let h = resp.Header.Get("Connection")
+    resp.Close = hasToken(h, "close") || (resp.ProtoMajor == 1 && resp.ProtoMinor == 0 && !hasToken(h, "keep-alive"))
+    let mut reuse = !resp.Close && !req.Close
     if req.Method == "HEAD" || !bodyAllowedForStatus(resp.StatusCode) {
         resp.ContentLength = 0
         if req.Method == "HEAD" && resp.Header.Has("Content-Length") {
             let v, _ = contentLength(resp.Header.Values("Content-Length"))
             resp.ContentLength = v
         }
-        return resp, nil
+        return resp, nil, false, cn, r, reuse
     }
     let chunked = resp.Header.Has("Transfer-Encoding")
-    let ?berr = rd.body(mut conn, mut resp.Header, mut resp.Body, 1 << 30, true)
+    let framed = chunked || resp.Header.Has("Content-Length")
+    let berr = r.body(mut cn, mut resp.Header, mut resp.Body, 1 << 30, true)
+    if berr != nil {
+        return Response{}, berr, false, cn, r, false
+    }
     if chunked {
         resp.ContentLength = -1
         resp.TransferEncoding = []string{"chunked"}
@@ -244,5 +422,7 @@ func exchange(req Request, dl time.Time) (Response, error) {
     } else {
         resp.ContentLength = -1
     }
-    return resp, nil
+    // a body read up to the end ends the connection with it
+    reuse = reuse && framed && r.buffered() == 0
+    return resp, nil, false, cn, r, reuse
 }

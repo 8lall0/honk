@@ -80,11 +80,11 @@ func (r Request) Referer() string {
     return r.Header.Get("Referer")
 }
 
-// FormValue is key's first value in a urlencoded POST, PUT or PATCH
-// body, else in the URL's query (Go's order), or "".
+// FormValue is key's first value in a urlencoded POST, PUT, PATCH or
+// QUERY body, else in the URL's query (Go's order), or "".
 func (r Request) FormValue(key string) string {
     let ct = r.Header.Get("Content-Type")
-    if (r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH") && strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+    if (r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH" || r.Method == "QUERY") && strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
         let text, _ = string(clone(r.Body))
         let form, _ = url.ParseQuery(text)
         if form.Has(key) {
