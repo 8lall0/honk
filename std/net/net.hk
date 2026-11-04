@@ -15,14 +15,18 @@
 // 127.0.0.1:1: connect: connection refused". Listen("tcp", ":8080")
 // listens on IPv6 and IPv4 at once, as Go does. A blocked Accept, Read or
 // Write holds its goroutine's thread (another one serves the pool
-// meanwhile), as a file read does. Deviations from Go: addresses are
-// strings (no net.Addr), no UDP or Unix sockets, no deadlines yet.
+// meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
+// fail with os.ErrDeadlineExceeded ("i/o timeout"); a Write waits for
+// room before each chunk the system takes, so one large write can pass
+// its deadline. Deviations from Go: addresses are strings (no net.Addr),
+// no UDP or Unix sockets.
 module net
 
 import "io"
 import "os"
 import "strconv"
 import "strings"
+import "time"
 
 // ErrClosed is the error of a use of a closed Conn or Listener.
 let ErrClosed = error("use of closed network connection")
@@ -32,7 +36,8 @@ let ErrClosed = error("use of closed network connection")
 func sock_open(mode int) (int, int) // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
 func sock_bind(fd int, ip []u8, port int) int
 func sock_listen(fd int) int
-func sock_connect(fd int, ip []u8, port int) int
+func sock_connect(fd int, ip []u8, port int, ms int) int // ms < 0: no limit; -1 on timeout
+func sock_wait(fd int, write int, ms int) (int, int)     // 1 ready, 0 timed out
 func sock_accept(fd int) (int, int)
 func sock_name(fd int, peer int, ip mut []u8) (int, int) // the ip's length, port
 func sock_recv(fd int, buf mut []u8) (int, int)
@@ -589,6 +594,7 @@ struct Listener {
     open bool
     net  string
     addr string
+    dl   time.Time // Accept's deadline (zero: none)
 }
 
 // Listen listens on network ("tcp", "tcp4", "tcp6") at address
@@ -685,11 +691,43 @@ func (l mut Listener) Accept() (Conn, error) {
     if !l.open {
         return Conn{}, opError("accept", l.net, "", l.addr, ErrClosed)
     }
+    let late, wc = wait(l.fd, 0, l.dl)
+    if wc != 0 {
+        return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", wc))
+    }
+    if late {
+        return Conn{}, opError("accept", l.net, "", l.addr, os.ErrDeadlineExceeded)
+    }
     let fd, code = sock_accept(l.fd)
     if code != 0 {
         return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", code))
     }
     return newConn(fd, l.net), nil
+}
+
+// SetDeadline makes Accept fail with os.ErrDeadlineExceeded once t has
+// passed (the zero Time: never).
+func (l mut Listener) SetDeadline(t time.Time) error {
+    if !l.open {
+        return opError("set", l.net, "", l.addr, ErrClosed)
+    }
+    l.dl = t
+    return nil
+}
+
+// wait waits until fd is ready (write 0: to read or accept), unless
+// deadline dl (if not zero) passes first: (true if it passed, an error
+// code).
+func wait(fd int, write int, dl time.Time) (bool, int) {
+    if dl.IsZero() {
+        return false, 0
+    }
+    let left = time.Until(dl)
+    if left <= 0 {
+        return true, 0
+    }
+    let ready, code = sock_wait(fd, write, (left + 999999) / 1000000)
+    return code == 0 && ready == 0, code
 }
 
 // Addr is the address l listens on ("127.0.0.1:8080", "[::]:41234").
@@ -726,6 +764,8 @@ struct Conn {
     net    string
     local  string
     remote string
+    rdl    time.Time // the deadlines (zero: none)
+    wdl    time.Time
 }
 
 func newConn(fd int, network string) Conn {
@@ -735,6 +775,19 @@ func newConn(fd int, network string) Conn {
 // Dial connects to address on network ("tcp", "tcp4", "tcp6"), trying
 // each of the host's addresses in turn; an empty host is this machine.
 func Dial(network string, address string) (Conn, error) {
+    return dial(network, address, time.Time{})
+}
+
+// DialTimeout is Dial giving up after timeout (nanoseconds; 0: never),
+// with os.ErrDeadlineExceeded. Resolving the name is not counted.
+func DialTimeout(network string, address string, timeout int) (Conn, error) {
+    if timeout == 0 {
+        return dial(network, address, time.Time{})
+    }
+    return dial(network, address, time.Now().Add(timeout))
+}
+
+func dial(network string, address string, dl time.Time) (Conn, error) {
     if !tcpNetwork(network) {
         return Conn{}, error(format("dial {}: unknown network {}", network, network))
     }
@@ -770,7 +823,7 @@ func Dial(network string, address string) (Conn, error) {
     }
     let mut first error
     for let mut i = 0; i < len(ips); i = i + 1 {
-        let c, derr = dialOne(network, ips[i], pn)
+        let c, derr = dialOne(network, ips[i], pn, dl)
         if derr == nil {
             return c, nil
         }
@@ -781,8 +834,16 @@ func Dial(network string, address string) (Conn, error) {
     return Conn{}, first
 }
 
-func dialOne(network string, ip IP, port int) (Conn, error) {
+func dialOne(network string, ip IP, port int, dl time.Time) (Conn, error) {
     let at = JoinHostPort(ip.String(), strconv.Itoa(port))
+    let mut ms = -1
+    if !dl.IsZero() {
+        let left = time.Until(dl)
+        if left <= 0 {
+            return Conn{}, opError("dial", network, "", at, os.ErrDeadlineExceeded)
+        }
+        ms = (left + 999999) / 1000000
+    }
     let b = ip.sock()
     let mut mode = 0
     if len(b) == 16 {
@@ -792,7 +853,11 @@ func dialOne(network string, ip IP, port int) (Conn, error) {
     if code != 0 {
         return Conn{}, opError("dial", network, "", at, sysError("socket", code))
     }
-    let cc = sock_connect(fd, b, port)
+    let cc = sock_connect(fd, b, port, ms)
+    if cc == -1 {
+        let _ = sock_close(fd)
+        return Conn{}, opError("dial", network, "", at, os.ErrDeadlineExceeded)
+    }
     if cc != 0 {
         let _ = sock_close(fd)
         return Conn{}, opError("dial", network, "", at, sysError("connect", cc))
@@ -808,6 +873,13 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
     }
     if len(buf) == 0 {
         return 0, nil
+    }
+    let late, wc = wait(c.fd, 0, c.rdl)
+    if wc != 0 {
+        return 0, opError("read", c.net, c.local, c.remote, sysError("read", wc))
+    }
+    if late {
+        return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
     }
     let n, code = sock_recv(c.fd, mut buf)
     if code != 0 {
@@ -826,6 +898,13 @@ func (c mut Conn) Write(data []u8) (int, error) {
     }
     let mut done = 0
     for done < len(data) {
+        let late, wc = wait(c.fd, 1, c.wdl)
+        if wc != 0 {
+            return done, opError("write", c.net, c.local, c.remote, sysError("write", wc))
+        }
+        if late {
+            return done, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+        }
         let n, code = sock_send(c.fd, data[done:])
         if code != 0 {
             return done, opError("write", c.net, c.local, c.remote, sysError("write", code))
@@ -858,6 +937,36 @@ func (c mut Conn) CloseWrite() error {
     if code != 0 {
         return opError("close", c.net, c.local, c.remote, sysError("shutdown", code))
     }
+    return nil
+}
+
+// SetDeadline sets both the read and the write deadline: past t, Read
+// and Write fail with os.ErrDeadlineExceeded (the zero Time: never). A
+// deadline is an instant, not a timeout: set it again for each exchange.
+func (c mut Conn) SetDeadline(t time.Time) error {
+    if !c.open {
+        return opError("set", c.net, c.local, c.remote, ErrClosed)
+    }
+    c.rdl = t
+    c.wdl = t
+    return nil
+}
+
+// SetReadDeadline is SetDeadline for Read only.
+func (c mut Conn) SetReadDeadline(t time.Time) error {
+    if !c.open {
+        return opError("set", c.net, c.local, c.remote, ErrClosed)
+    }
+    c.rdl = t
+    return nil
+}
+
+// SetWriteDeadline is SetDeadline for Write only.
+func (c mut Conn) SetWriteDeadline(t time.Time) error {
+    if !c.open {
+        return opError("set", c.net, c.local, c.remote, ErrClosed)
+    }
+    c.wdl = t
     return nil
 }
 

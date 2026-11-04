@@ -1,0 +1,61 @@
+// Deadlines: Accept, Read and Dial give up with os.ErrDeadlineExceeded.
+module main
+
+import "errors"
+import "fmt"
+import "net"
+import "os"
+import "strings"
+import "time"
+
+// quiet accepts one connection and writes only when told to
+func quiet(l own net.Listener, go_ chan bool) error {
+    let mut ln = l
+    let mut c, ?err = ln.Accept()
+    let _, _ = recv(go_)
+    let _, ?werr = c.Write(bytes("late\n"))
+    return nil
+}
+
+func main() error {
+    let mut l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let addr = l.Addr()
+
+    // Accept with nobody dialing
+    let ?serr = l.SetDeadline(time.Now().Add(50 * time.Millisecond))
+    let start = time.Now()
+    let _, aerr = l.Accept()
+    fmt.Println(errors.Is(aerr, os.ErrDeadlineExceeded), time.Since(start) >= 50 * time.Millisecond)
+    fmt.Println(strings.Replace(str(aerr), addr, "ADDR", 1))
+    let ?zerr = l.SetDeadline(time.Time{})
+
+    let tell = make(chan bool, 1)
+    let done = go quiet(own l, tell)
+    let mut c, ?derr = net.DialTimeout("tcp", addr, time.Second)
+
+    // Read with nothing coming
+    let ?rerr = c.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+    let mut buf [16]u8
+    let t0 = time.Now()
+    let _, late = c.Read(mut buf[:])
+    fmt.Println(errors.Is(late, os.ErrDeadlineExceeded), time.Since(t0) >= 50 * time.Millisecond)
+    fmt.Println(strings.HasSuffix(str(late), ": i/o timeout"), strings.HasPrefix(str(late), "read tcp 127.0.0.1:"))
+
+    // no deadline: it waits for the data
+    let ?cerr = c.SetReadDeadline(time.Time{})
+    send(tell, true)
+    let n, ?err2 = c.Read(mut buf[:])
+    let text, _ = string(clone(buf[0:n]))
+    fmt.Print(text)
+    let e, _ = recv(done)
+    fmt.Println("server:", e)
+
+    // refused, through the timed connect (the listener is gone with quiet)
+    let _, refused = net.DialTimeout("tcp", addr, time.Second)
+    fmt.Println(errors.Is(refused, os.ErrDeadlineExceeded), strings.HasPrefix(str(refused), format("dial tcp {}: connect", addr)))
+
+    // a deadline that has already passed
+    let _, derr2 = net.DialTimeout("tcp", addr, 1)
+    fmt.Println(errors.Is(derr2, os.ErrDeadlineExceeded), strings.Replace(str(derr2), addr, "ADDR", 1))
+    return nil
+}

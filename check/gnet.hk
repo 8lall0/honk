@@ -3,7 +3,7 @@
 // SOCKET); a failure returns its errno or WSA code (0: none). Addresses
 // cross as an ip []u8 of 4 or 16 bytes and a port; honk_net_sa and
 // honk_net_unsa convert them to and from the system's sockaddrs. Calls
-// that may block (connect, accept, recv, send, getaddrinfo) run between
+// that may block (connect, accept, recv, send, poll, getaddrinfo) run between
 // honk_enter_native and honk_leave_native, as a read does. Emitted only
 // when the program uses a net native (Gen.netUsed).
 module check
@@ -21,7 +21,9 @@ func (g mut Gen) netNative(key string) string {
     } else if name == "sock_listen" {
         return "\n  %r = call i64 @honk_net_listen(i64 %p0)\n  ret i64 %r"
     } else if name == "sock_connect" {
-        return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2)\n  ret i64 %r"
+        return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2, i64 %p3)\n  ret i64 %r"
+    } else if name == "sock_wait" {
+        return "\n  %r = call { i64, i64 } @honk_net_wait(i64 %p0, i64 %p1, i64 %p2)\n  ret { i64, i64 } %r"
     } else if name == "sock_accept" {
         return "\n  %r = call { i64, i64 } @honk_net_accept(i64 %p0)\n  ret { i64, i64 } %r"
     } else if name == "sock_name" {
@@ -47,7 +49,7 @@ func (g mut Gen) netNative(key string) string {
 // isNetNative reports whether key is a std/net native the backend has.
 func isNetNative(key string) bool {
     let names = []string{"sock_open", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
-        "sock_close", "sock_shutdown", "lookup", "error_text", "lookup_error_text"}
+        "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text"}
     for let mut i = 0; i < len(names); i = i + 1 {
         if key == concat("std/net.", names[i]) {
             return true
@@ -91,6 +93,9 @@ func (g Gen) netRuntime() string {
         s = strings.ReplaceAll(s, "{{V6ONLY}}", "27")
         s = strings.ReplaceAll(s, "{{AIADDR}}", "32")
         s = strings.ReplaceAll(s, "{{DECLS}}", "declare i32 @accept(i32, ptr, ptr)\n")
+        s = strings.ReplaceAll(s, "{{NONBLOCK}}", "4")
+        s = strings.ReplaceAll(s, "{{INPROGRESS}}", "36")
+        s = strings.ReplaceAll(s, "{{SOERROR}}", "4103")
         s = strings.ReplaceAll(s, "{{SETUP}}", `  %cx = call i32 (i32, i32, ...) @fcntl(i32 %fd, i32 2, i32 1)
   %one = alloca i32
   store i32 1, ptr %one
@@ -105,6 +110,9 @@ func (g Gen) netRuntime() string {
         s = strings.ReplaceAll(s, "{{V6ONLY}}", "26")
         s = strings.ReplaceAll(s, "{{AIADDR}}", "24")
         s = strings.ReplaceAll(s, "{{DECLS}}", "declare i32 @accept4(i32, ptr, ptr, i32)\n")
+        s = strings.ReplaceAll(s, "{{NONBLOCK}}", "2048")
+        s = strings.ReplaceAll(s, "{{INPROGRESS}}", "115")
+        s = strings.ReplaceAll(s, "{{SOERROR}}", "4")
         s = strings.ReplaceAll(s, "{{SETUP}}", "")
     }
     return s
@@ -215,6 +223,8 @@ declare i64 @recv(i32, ptr, i64, i32)
 declare i64 @send(i32, ptr, i64, i32)
 declare i32 @shutdown(i32, i32)
 declare i32 @setsockopt(i32, i32, i32, ptr, i32)
+declare i32 @getsockopt(i32, i32, i32, ptr, ptr)
+declare i32 @poll(ptr, i64, i32)
 declare i32 @getaddrinfo(ptr, ptr, ptr, ptr)
 declare void @freeaddrinfo(ptr)
 declare ptr @gai_strerror(i32)
@@ -285,14 +295,23 @@ fail:
   ret i64 %en64
 }
 
-define private i64 @honk_net_connect(i64 %fd, ptr %ipp, i64 %port) {
+; honk_net_connect connects fd to ip:port, waiting at most ms
+; milliseconds (ms < 0: as long as it takes): non-blocking connect, poll,
+; SO_ERROR; -1 if the time ran out
+define private i64 @honk_net_connect(i64 %fd, ptr %ipp, i64 %port, i64 %ms) {
 entry:
   %sa = alloca [28 x i8]
+  %pfd = alloca { i32, i16, i16 }
+  %soerr = alloca i32
+  %solen = alloca i32
   %fd32 = trunc i64 %fd to i32
   %ip = load %slice, ptr %ipp
   %ipd = extractvalue %slice %ip, 0
   %ipn = extractvalue %slice %ip, 1
   %len = call i32 @honk_net_sa(ptr %sa, ptr %ipd, i64 %ipn, i64 %port)
+  %timed = icmp sge i64 %ms, 0
+  br i1 %timed, label %nb, label %plain
+plain:
   call void @honk_enter_native()
   %r = call i32 @connect(i32 %fd32, ptr %sa, i32 %len)
   %en = call i32 @honk_errno()
@@ -301,6 +320,90 @@ entry:
   %en64 = sext i32 %en to i64
   %e = select i1 %ok, i64 0, i64 %en64
   ret i64 %e
+nb:
+  %fl = call i32 (i32, i32, ...) @fcntl(i32 %fd32, i32 3)
+  %fl1 = or i32 %fl, {{NONBLOCK}}
+  %s1 = call i32 (i32, i32, ...) @fcntl(i32 %fd32, i32 4, i32 %fl1)
+  %r2 = call i32 @connect(i32 %fd32, ptr %sa, i32 %len)
+  %en2 = call i32 @honk_errno()
+  %ok2 = icmp eq i32 %r2, 0
+  br i1 %ok2, label %connected, label %started
+started:
+  %inprog = icmp eq i32 %en2, {{INPROGRESS}}
+  br i1 %inprog, label %wait, label %failed
+failed:
+  %s2 = call i32 (i32, i32, ...) @fcntl(i32 %fd32, i32 4, i32 %fl)
+  %e2 = sext i32 %en2 to i64
+  ret i64 %e2
+wait:
+  %fdp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 0
+  store i32 %fd32, ptr %fdp
+  %evp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 1
+  store i16 4, ptr %evp
+  %rvp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 2
+  store i16 0, ptr %rvp
+  %big = icmp sgt i64 %ms, 2147483647
+  %msc = select i1 %big, i64 2147483647, i64 %ms
+  %ms32 = trunc i64 %msc to i32
+  call void @honk_enter_native()
+  %pr = call i32 @poll(ptr %pfd, i64 1, i32 %ms32)
+  %pen = call i32 @honk_errno()
+  call void @honk_leave_native()
+  %s3 = call i32 (i32, i32, ...) @fcntl(i32 %fd32, i32 4, i32 %fl)
+  %none = icmp eq i32 %pr, 0
+  br i1 %none, label %timeout, label %polled
+timeout:
+  ret i64 -1
+polled:
+  %perr = icmp slt i32 %pr, 0
+  br i1 %perr, label %pollfail, label %check
+pollfail:
+  %pe = sext i32 %pen to i64
+  ret i64 %pe
+check:
+  store i32 0, ptr %soerr
+  store i32 4, ptr %solen
+  %g = call i32 @getsockopt(i32 %fd32, i32 {{SOL}}, i32 {{SOERROR}}, ptr %soerr, ptr %solen)
+  %se = load i32, ptr %soerr
+  %se64 = sext i32 %se to i64
+  ret i64 %se64
+connected:
+  %s4 = call i32 (i32, i32, ...) @fcntl(i32 %fd32, i32 4, i32 %fl)
+  ret i64 0
+}
+
+; honk_net_wait waits until fd can be read (write 0: or accepted) or
+; written, at most ms milliseconds; { 1 ready, 0 timed out; error }
+define private { i64, i64 } @honk_net_wait(i64 %fd, i64 %write, i64 %ms) {
+entry:
+  %pfd = alloca { i32, i16, i16 }
+  %fd32 = trunc i64 %fd to i32
+  %fdp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 0
+  store i32 %fd32, ptr %fdp
+  %w = icmp ne i64 %write, 0
+  %ev = select i1 %w, i16 4, i16 1
+  %evp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 1
+  store i16 %ev, ptr %evp
+  %rvp = getelementptr { i32, i16, i16 }, ptr %pfd, i32 0, i32 2
+  store i16 0, ptr %rvp
+  %big = icmp sgt i64 %ms, 2147483647
+  %msc = select i1 %big, i64 2147483647, i64 %ms
+  %ms32 = trunc i64 %msc to i32
+  call void @honk_enter_native()
+  %pr = call i32 @poll(ptr %pfd, i64 1, i32 %ms32)
+  %en = call i32 @honk_errno()
+  call void @honk_leave_native()
+  %bad = icmp slt i32 %pr, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %ready = icmp sgt i32 %pr, 0
+  %r64 = zext i1 %ready to i64
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %r64, 0
+  ret { i64, i64 } %r
+fail:
+  %en64 = sext i32 %en to i64
+  %f = insertvalue { i64, i64 } zeroinitializer, i64 %en64, 1
+  ret { i64, i64 } %f
 }
 
 define private { i64, i64 } @honk_net_accept(i64 %l) {
@@ -490,6 +593,10 @@ declare i32 @send(i64, ptr, i32, i32)
 declare i32 @closesocket(i64)
 declare i32 @shutdown(i64, i32)
 declare i32 @setsockopt(i64, i32, i32, ptr, i32)
+declare i32 @getsockopt(i64, i32, i32, ptr, ptr)
+declare i32 @ioctlsocket(i64, i32, ptr)
+declare i32 @select(i32, ptr, ptr, ptr, ptr)
+declare i32 @WSAPoll(ptr, i32, i32)
 declare i32 @getaddrinfo(ptr, ptr, ptr, ptr)
 declare void @freeaddrinfo(ptr)
 declare i32 @FormatMessageW(i32, ptr, i32, i32, ptr, i32, ptr)
@@ -575,13 +682,24 @@ fail:
   ret i64 %en
 }
 
-define private i64 @honk_net_connect(i64 %fd, ptr %ipp, i64 %port) {
+; with ms >= 0: non-blocking (FIONBIO), then select, which (unlike
+; WSAPoll on older systems) reports a refused connection; -1 on timeout
+define private i64 @honk_net_connect(i64 %fd, ptr %ipp, i64 %port, i64 %ms) {
 entry:
   %sa = alloca [28 x i8]
+  %arg = alloca i32
+  %wset = alloca { i64, [64 x i64] }
+  %xset = alloca { i64, [64 x i64] }
+  %tv = alloca { i32, i32 }
+  %soerr = alloca i32
+  %solen = alloca i32
   %ip = load %slice, ptr %ipp
   %ipd = extractvalue %slice %ip, 0
   %ipn = extractvalue %slice %ip, 1
   %len = call i32 @honk_net_sa(ptr %sa, ptr %ipd, i64 %ipn, i64 %port)
+  %timed = icmp sge i64 %ms, 0
+  br i1 %timed, label %nb, label %plain
+plain:
   call void @honk_enter_native()
   %r = call i32 @connect(i64 %fd, ptr %sa, i32 %len)
   %en = call i64 @honk_wsa_error()
@@ -589,6 +707,97 @@ entry:
   %ok = icmp eq i32 %r, 0
   %e = select i1 %ok, i64 0, i64 %en
   ret i64 %e
+nb:
+  store i32 1, ptr %arg
+  %i1 = call i32 @ioctlsocket(i64 %fd, i32 -2147195266, ptr %arg)
+  %r2 = call i32 @connect(i64 %fd, ptr %sa, i32 %len)
+  %en2 = call i64 @honk_wsa_error()
+  %ok2 = icmp eq i32 %r2, 0
+  br i1 %ok2, label %connected, label %started
+started:
+  %block = icmp eq i64 %en2, 10035
+  br i1 %block, label %wait, label %failed
+failed:
+  store i32 0, ptr %arg
+  %i2 = call i32 @ioctlsocket(i64 %fd, i32 -2147195266, ptr %arg)
+  ret i64 %en2
+wait:
+  %wc = getelementptr { i64, [64 x i64] }, ptr %wset, i32 0, i32 0
+  store i64 1, ptr %wc
+  %w0 = getelementptr { i64, [64 x i64] }, ptr %wset, i32 0, i32 1, i64 0
+  store i64 %fd, ptr %w0
+  %xc = getelementptr { i64, [64 x i64] }, ptr %xset, i32 0, i32 0
+  store i64 1, ptr %xc
+  %x0 = getelementptr { i64, [64 x i64] }, ptr %xset, i32 0, i32 1, i64 0
+  store i64 %fd, ptr %x0
+  %secs = sdiv i64 %ms, 1000
+  %rest = srem i64 %ms, 1000
+  %us = mul i64 %rest, 1000
+  %big = icmp sgt i64 %secs, 2147483647
+  %secc = select i1 %big, i64 2147483647, i64 %secs
+  %sec32 = trunc i64 %secc to i32
+  %us32 = trunc i64 %us to i32
+  %tvs = getelementptr { i32, i32 }, ptr %tv, i32 0, i32 0
+  store i32 %sec32, ptr %tvs
+  %tvu = getelementptr { i32, i32 }, ptr %tv, i32 0, i32 1
+  store i32 %us32, ptr %tvu
+  call void @honk_enter_native()
+  %sr = call i32 @select(i32 0, ptr null, ptr %wset, ptr %xset, ptr %tv)
+  %sen = call i64 @honk_wsa_error()
+  call void @honk_leave_native()
+  store i32 0, ptr %arg
+  %i3 = call i32 @ioctlsocket(i64 %fd, i32 -2147195266, ptr %arg)
+  %none = icmp eq i32 %sr, 0
+  br i1 %none, label %timeout, label %selected
+timeout:
+  ret i64 -1
+selected:
+  %serr = icmp slt i32 %sr, 0
+  br i1 %serr, label %selfail, label %check
+selfail:
+  ret i64 %sen
+check:
+  store i32 0, ptr %soerr
+  store i32 4, ptr %solen
+  %g = call i32 @getsockopt(i64 %fd, i32 65535, i32 4103, ptr %soerr, ptr %solen)
+  %se = load i32, ptr %soerr
+  %se64 = sext i32 %se to i64
+  ret i64 %se64
+connected:
+  store i32 0, ptr %arg
+  %i4 = call i32 @ioctlsocket(i64 %fd, i32 -2147195266, ptr %arg)
+  ret i64 0
+}
+
+; POLLRDNORM or POLLWRNORM
+define private { i64, i64 } @honk_net_wait(i64 %fd, i64 %write, i64 %ms) {
+entry:
+  %pfd = alloca { i64, i16, i16 }
+  %fdp = getelementptr { i64, i16, i16 }, ptr %pfd, i32 0, i32 0
+  store i64 %fd, ptr %fdp
+  %w = icmp ne i64 %write, 0
+  %ev = select i1 %w, i16 16, i16 256
+  %evp = getelementptr { i64, i16, i16 }, ptr %pfd, i32 0, i32 1
+  store i16 %ev, ptr %evp
+  %rvp = getelementptr { i64, i16, i16 }, ptr %pfd, i32 0, i32 2
+  store i16 0, ptr %rvp
+  %big = icmp sgt i64 %ms, 2147483647
+  %msc = select i1 %big, i64 2147483647, i64 %ms
+  %ms32 = trunc i64 %msc to i32
+  call void @honk_enter_native()
+  %pr = call i32 @WSAPoll(ptr %pfd, i32 1, i32 %ms32)
+  %en = call i64 @honk_wsa_error()
+  call void @honk_leave_native()
+  %bad = icmp slt i32 %pr, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %ready = icmp sgt i32 %pr, 0
+  %r64 = zext i1 %ready to i64
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %r64, 0
+  ret { i64, i64 } %r
+fail:
+  %f = insertvalue { i64, i64 } zeroinitializer, i64 %en, 1
+  ret { i64, i64 } %f
 }
 
 define private { i64, i64 } @honk_net_accept(i64 %l) {

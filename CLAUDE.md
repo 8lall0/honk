@@ -675,8 +675,18 @@ borrows; most others are real conflicts with `g mut` methods).
   (after the objects; it adds nothing unused). `fillsOnly` (stmt.hk):
   natives that only fill their mut []u8 accept views. Examples:
   net_echo, net_many (40 concurrent clients by name/IPv4/IPv6),
-  net_port (parsing/formatting vs Go 1.27's output). Not yet: UDP,
-  Unix sockets, deadlines, a poller, net/http.
+  net_port (parsing/formatting vs Go 1.27's output). Deadlines
+  (2026-11-04): Conn.SetDeadline/SetReadDeadline/SetWriteDeadline,
+  Listener.SetDeadline, DialTimeout(network, addr, ns); past it,
+  `os.ErrDeadlineExceeded` ("i/o timeout", new in os; `time.IsZero`
+  added). Each Read/Accept/Write chunk first waits with `sock_wait`
+  (poll / WSAPoll) for the time left; a timed connect is non-blocking
+  connect + poll (Windows: select, as WSAPoll missed refusals) +
+  SO_ERROR, -1 meaning timed out. A write's chunk can still block past
+  the deadline once poll says writable (documented). arm64 CI links
+  statically, so its cc wrapper passes -Wl,--no-warnings (static glibc
+  warns about getaddrinfo). Not yet: UDP, Unix sockets, a poller,
+  net/http.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every
