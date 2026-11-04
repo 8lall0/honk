@@ -1,0 +1,33 @@
+// Go's math/rand/v2 (PCG source) ported: expected.out is Go's output for
+// the same calls (see std/math/rand).
+module main
+
+import "fmt"
+import "math/rand"
+import "strings"
+
+func main() {
+    let seeds = [][2]u64{[2]u64{1, 2}, [2]u64{0, 0}, [2]u64{42, 9223372036854775808}, [2]u64{18446744073709551615, 12345}}
+    for s in seeds {
+        let mut r = rand.New(s[0], s[1])
+        fmt.Println("seed", s[0], s[1])
+        for let mut i = 0; i < 5; i = i + 1 {
+            fmt.Println(r.Uint64(), r.Uint32(), r.Int64(), r.Int32())
+        }
+        fmt.Println(r.IntN(10), r.IntN(1000000007), r.Int64N(4611686018427387907), r.Int32N(7), r.Uint64N(18446744073709551557), r.Uint32N(3))
+        for let mut i = 0; i < 3; i = i + 1 {
+            fmt.Println(r.Float64(), r.Float32())
+        }
+        fmt.Println(r.Perm(10))
+        let mut xs = []string{"a", "b", "c", "d", "e", "f"}
+        r.Shuffle(len(xs), func(i int, j int) {
+            swap(mut xs, i, j)
+        })
+        fmt.Println(concat(concat("[", strings.Join(xs, " ")), "]"))
+        let mut n = 0
+        for let mut i = 0; i < 1000; i = i + 1 {
+            n = n + r.IntN(6) + 1
+        }
+        fmt.Println(n)
+    }
+}

@@ -1,0 +1,178 @@
+// Package rand is Go's math/rand/v2 with its PCG source: pseudo-random
+// numbers, the same sequence as Go's rand.New(rand.NewPCG(seed1, seed2))
+// for the same seeds. There is no global generator (Honk has no global
+// mutable state): make a Rand and keep it, let mut. Not for security:
+// the numbers are predictable from the seed.
+module rand
+
+import "routine"
+import "time"
+
+// Rand is a generator: a 128-bit PCG state (a value: copying it copies the
+// stream, so both copies give the same numbers).
+struct Rand {
+    hi u64
+    lo u64
+}
+
+// New returns a generator seeded with seed1 and seed2.
+func New(seed1 u64, seed2 u64) Rand {
+    return Rand{ hi: seed1, lo: seed2 }
+}
+
+// Seeded returns a generator seeded from the clock and the goroutine, for
+// numbers that differ between runs.
+func Seeded() Rand {
+    let now = u64(time.Now().UnixNano())
+    return New(now, wrap_mul(now ^ u64(routine.ID()), 11400714819323198485))
+}
+
+// mul64 is Go's bits.Mul64: the 128-bit product of x and y.
+func mul64(x u64, y u64) (u64, u64) {
+    let mask = u64(4294967295)
+    let x0 = x & mask
+    let x1 = x >> 32
+    let y0 = y & mask
+    let y1 = y >> 32
+    let w0 = x0 * y0
+    let t = wrap_add(x1 * y0, w0 >> 32)
+    let w1 = t & mask
+    let w2 = t >> 32
+    let w1b = wrap_add(w1, x0 * y1)
+    let hi = wrap_add(wrap_add(x1 * y1, w2), w1b >> 32)
+    return hi, wrap_mul(x, y)
+}
+
+// next steps the state: state = state * mul + inc (mod 2^128).
+func (r mut Rand) next() (u64, u64) {
+    let mulHi = u64(2549297995355413924)
+    let mulLo = u64(4865540595714422341)
+    let incHi = u64(6364136223846793005)
+    let incLo = u64(1442695040888963407)
+    let mut hi, lo = mul64(r.lo, mulLo)
+    hi = wrap_add(hi, wrap_add(wrap_mul(r.hi, mulLo), wrap_mul(r.lo, mulHi)))
+    let lo2 = wrap_add(lo, incLo)
+    let mut carry = u64(0)
+    if lo2 < lo {
+        carry = 1
+    }
+    hi = wrap_add(wrap_add(hi, incHi), carry)
+    r.lo = lo2
+    r.hi = hi
+    return hi, lo2
+}
+
+// Uint64 returns a uniformly distributed u64 (PCG with DXSM output).
+func (r mut Rand) Uint64() u64 {
+    let mut hi, lo = r.next()
+    let cheapMul = u64(15750249268501108917)
+    hi = hi ^ (hi >> 32)
+    hi = wrap_mul(hi, cheapMul)
+    hi = hi ^ (hi >> 48)
+    hi = wrap_mul(hi, lo | 1)
+    return hi
+}
+
+// Uint32 returns a uniformly distributed u32.
+func (r mut Rand) Uint32() u32 {
+    return u32(r.Uint64() >> 32)
+}
+
+// Int64 returns a non-negative int.
+func (r mut Rand) Int64() int {
+    return int(r.Uint64() & 9223372036854775807)
+}
+
+// Int is Int64 (int is 64 bits).
+func (r mut Rand) Int() int {
+    return r.Int64()
+}
+
+// Int32 returns a non-negative i32.
+func (r mut Rand) Int32() i32 {
+    return i32(r.Uint64() >> 33)
+}
+
+// uint64n is uniform in [0, n) (Lemire's method, as Go's).
+func (r mut Rand) uint64n(n u64) u64 {
+    if n & (n - 1) == 0 {
+        return r.Uint64() & (n - 1) // a power of two: mask
+    }
+    let mut hi, lo = mul64(r.Uint64(), n)
+    if lo < n {
+        let thresh = wrap_sub(0, n) % n
+        for lo < thresh {
+            let h, l = mul64(r.Uint64(), n)
+            hi = h
+            lo = l
+        }
+    }
+    return hi
+}
+
+// IntN returns an int in [0, n); it panics if n <= 0.
+func (r mut Rand) IntN(n int) int {
+    return int(r.uint64n(positive(n)))
+}
+
+// Int64N is IntN.
+func (r mut Rand) Int64N(n int) int {
+    return int(r.uint64n(positive(n)))
+}
+
+// Int32N returns an i32 in [0, n); it panics if n <= 0.
+func (r mut Rand) Int32N(n i32) i32 {
+    return i32(r.uint64n(positive(int(n))))
+}
+
+// Uint64N returns a u64 in [0, n); it panics if n is 0.
+func (r mut Rand) Uint64N(n u64) u64 {
+    return r.uint64n(nonzero(n))
+}
+
+// Uint32N returns a u32 in [0, n); it panics if n is 0.
+func (r mut Rand) Uint32N(n u32) u32 {
+    return u32(r.uint64n(nonzero(u64(n))))
+}
+
+// positive is n as a u64, panicking unless n > 0 (a u64 conversion of a
+// negative, or the division of a zero).
+func positive(n int) u64 {
+    return nonzero(u64(n))
+}
+
+func nonzero(n u64) u64 {
+    let _ = 1 / n // the bound must not be 0
+    return n
+}
+
+// Float64 returns a float in [0.0, 1.0).
+func (r mut Rand) Float64() float {
+    return float(r.Uint64() << 11 >> 11) / 9007199254740992.0
+}
+
+// Float32 returns an f32 in [0.0, 1.0).
+func (r mut Rand) Float32() f32 {
+    return f32(r.Uint32() << 8 >> 8) / 16777216.0
+}
+
+// Perm returns a random permutation of 0, 1, ..., n-1.
+func (r mut Rand) Perm(n int) []int {
+    let mut p = make([]int, n)
+    for let mut i = 0; i < n; i = i + 1 {
+        p[i] = i
+    }
+    for let mut i = n - 1; i > 0; i = i - 1 {
+        let j = int(r.uint64n(u64(i + 1)))
+        swap(mut p, i, j)
+    }
+    return p
+}
+
+// Shuffle shuffles n elements by calling swap(i, j) (Fisher-Yates, as Go's).
+func (r mut Rand) Shuffle(n int, swap_ func(int, int)) {
+    for let mut i = n - 1; i > 0; i = i - 1 {
+        let j = int(r.uint64n(u64(i + 1)))
+        swap_(i, j)
+    }
+}
