@@ -1,4 +1,4 @@
-# Honk â€” project context
+# Honk — project context
 
 Honk is a small, C-like, Turing-complete language with Rust-level memory
 safety (single ownership, no GC, no lifetimes) and Go-like syntax. This repo
@@ -111,9 +111,8 @@ changed) before committing.
   normal drop of the rest is correct.
   One `mut` borrow or many read borrows per call (overlapping fields count);
   copy-type values in read mode are copies, not borrows (`add(mut c, c.n)`).
-- **`*T` zero value is lazy**: no allocation until first use (the
-  interpreter allocates on first access; a never-used box still drops a
-  zero T).
+- **`*T` zero value is lazy**: no allocation until first use (null until then;
+  a never-used box still drops a zero T).
 - **Closures** (decided 2026-10-30): `func(params) results { body }` borrows its
   captures (read, or mut if it changes them): second-class (call, pass, let;
   not store/return/send/own); `own func` moves non-copy captures in (copy
@@ -165,7 +164,7 @@ changed) before committing.
   errors still only compares with nil. Sentinels are shared, never moved.
 - **Maps**: `m.has(k)`, `m.get(k)` (returns a clone), `m.set(k, v)`,
   `m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`. Keys (2026-10-31): integers,
-  bool, rune, string, and structs/enums made of those (no floats, so ==
+  bool, rune, string, and structs/enums/arrays made of those (no floats, so ==
   is bit equality); checked after all types resolve (`checkMapKeys`).
   Backend: a struct or payload enum key (`encodedKey`) is stored as
   `{ %str enc, V, K }`: the runtime hashes/compares `enc` (`keyEncFn`:
@@ -175,7 +174,7 @@ changed) before committing.
   conversions, shifts never overflow, division truncates. Untyped constants
   are folded before range checks (`i8(-128)` is fine).
 - **Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,
-  `MIN / -1`, and conversions (`u8(300)`, floatâ†’int out of range, NaN/Inf).
+  `MIN / -1`, and conversions (`u8(300)`, float→int out of range, NaN/Inf).
   Constant overflow is a compile error. Wrapping is explicit: built-ins
   `wrap_add/wrap_sub/wrap_mul(a, b)` (same int type; an untyped constant
   takes the other's type); no wrapping operators (decided).
@@ -185,9 +184,8 @@ changed) before committing.
 - **Output is `fmt`** (decided): programs use `fmt.Println/Print/Printf/
   Fprintln...`; the built-ins `print`/`eprint` exist only inside std
   modules (compile error elsewhere). `parse_int` is gone: `strconv.Atoi`,
-  `strconv.ParseInt(s, 0)`. The backend compiles `fmt.Print*`/`Sprint*`
-  inline (`fmtCall`, static argument types) until it can build std, and
-  compiles other std functions only when referenced (`stdQueue`).
+  `strconv.ParseInt(s, 0)`. The backend compiles std functions only
+  when referenced (`stdQueue`).
 - Formatting: `str`, `str_base`, `format("{}", ...)` (literal
   template; checked at compile time). Every value formats, the same way
   as `fmt.Println` (decided 2026-11-03): a top-level `String() string`
@@ -198,8 +196,9 @@ changed) before committing.
   or an exponent (`2.0`, `1e+21`, `NaN`, `+Inf`). Structs print as
   `Point{x: 1, y: 2}`, enums as `Circle(1.5)` / `Empty` (module-qualified
   outside main); nested strings and runes are quoted.
-- **Equality**: `==` on scalars, funcs, and structs/enums whose fields are all
-  comparable (field by field; variant, then payload). Floats are IEEE
+- **Equality**: `==` on scalars, funcs, rc/weak handles (identity), and
+  structs/enums/arrays whose fields are all comparable (field by field;
+  variant, then payload). No `==` on chans, slices, maps, `*T`, interfaces. Floats are IEEE
   (NaN != NaN). Errors compare only with nil, so an error field blocks `==`.
   **Ordering** (2026-11-03): `< <= > >=` on structs/enums made of
   integers, runes and strings (no floats: NaN breaks sort's order; no
@@ -210,10 +209,10 @@ changed) before committing.
   segment; imports are root-relative paths (`import "util/text"`, alias
   `import t "util/text"`); exports by capitalization. `honk run <dir>`.
 - **Concurrency**: `go f(args)` (args must be copy types or `own`); `chan T`
-  (copy handle), `make(chan T, n)`, `send`, `recv` â†’ `(T, bool)`, `close`,
+  (copy handle), `make(chan T, n)`, `send`, `recv` → `(T, bool)`, `close`,
   `select { let v, ok = recv(ch) {..}  send(ch, own v) {..}  else {..} }`.
-  `go f()` where f returns `error` yields a `chan error` (unused â†’ compile error).
-  Goroutines run in parallel (one Go goroutine each, on all processors), have
+  `go f()` where f returns `error` yields a `chan error` (unused → compile error).
+  Goroutines run M:N on their pool's threads (see Goroutines natively), have
   ids (main is 1), and a watchdog (`-max-run`) warns about any that runs too
   long without blocking. Channel handles are reference-counted: dropping the
   last one drops the values still buffered (the one hidden cost of a copy;
@@ -264,7 +263,7 @@ changed) before committing.
   addressing index), interfaces (%iface {data, desc}; per-type descriptor
   with drop + method table of thunks; owned = boxed, borrowed = points to
   the caller's value), variadics, methods, function values, constants,
-  moving fields out of temporaries, the built-ins except chans. Errors are
+  moving fields out of temporaries, the built-ins. Errors are
   `%err = { %str msg, i64 kinds }`: one bit per sentinel constant of the
   program (max 64; `wrap` keeps them, `Errorf` ORs its error args'),
   `errors.Is` tests a common bit. **std natives** (`fixedNativeBody` in
@@ -312,7 +311,7 @@ changed) before committing.
   args are copies, dropped after the call; `chan error` result: cap 1,
   refs 2). Chans: ptr to `%chan` (refcount, ring buffer, recv/send queues
   of waiters; null = zero chan, blocks forever, close panics). Copying a
-  value holding chans from a place retains them (`move` â†’ cloneFn; chans
+  value holding chans from a place retains them (`move` → cloneFn; chans
   need drop though copy: `plainCopy`). Stop: in programs with `go`,
   `stopCheck` after calls/chan ops/loop iterations unwinds like a return
   once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
@@ -349,9 +348,9 @@ changed) before committing.
   natives above). Only in trusted modules, only plain
   functions (no methods); keyed `"<module path>.<name>"`. In a project
   module (not std) a bodyless function is a C function instead (FFI).
-- **Standard library** (`std/`, compiled into the compiler via the generated
-  embedded in the compiler; `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big sync context` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+- **Standard library** (`std/`, embedded in the compiler;
+  `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
+  path errors io fmt bytes thread routine os/exec flag math/big sync context embed` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -419,7 +418,7 @@ changed) before committing.
 | `editors/vscode/` | VS Code extension (plain JS, no build; `npx @vscode/vsce package`): TextMate grammar, diagnostics from `honk check` on open/save, completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
 | `syntax/` | lexer.hk, ast.hk, parser.hk, dump.hk (AST dump for debugging) |
 | `load/` | honk.mod discovery, module loading (paths with '/'; modules by index, main last), imports, cycles, `_arch` files |
-| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, own.hk (ownership), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
+| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the test runner (`honk run tests`) |
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`) |
@@ -483,22 +482,16 @@ borrows; most others are real conflicts with `g mut` methods).
   one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
   copy handle, counted like chans); `Map[K comparable, V clonable]` behind a
   Mutex (Set/Get/Has/Delete/Len/Keys/Update); `WaitGroup` (Add/Done/Wait).
-- (was: routine-safe map, now `sync.Map`.) Options
-  on the table: a built-in `syncmap[K]V` (ref-counted handle like chan,
-  locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
-  goroutine owning the map behind channels.
-- Open spec questions: `own` receivers hiding the move at call
-  sites.
 - **rc T** (decided 2026-11-03, built-in, `KRc`, parser: `rc` followed
   by a type; `TRc`): a copy handle (like chan): ptr to `{ i64 refs, i64
-  state, T }` (`rcBlock`), copy = `@honk_rc_retain` (atomic), drop =
+  state, i64 weaks, T }` (`rcBlock`, value at index 3), copy = `@honk_rc_retain` (atomic), drop =
   release, the last drops T and frees. `rc(own v)` built-in; methods
   (`rcMethod`, CallRcMethod): read(f func(T)), update(f func(mut T)),
   get() T (clone), set(own v), count(). State: 0 free, n readers, -1
   updating; a conflicting access panics (`@honk_rc_read/write`, never
   waits; sync.Mutex waits). == is identity; zero rc = null, methods
   panic. Cycles leak unless broken by `weak T` (`KWeak`, `r.weak()`,
-  `w.upgrade() (rc T, bool)`): the block is `{ refs, state, weaks, T }`,
+  `w.upgrade() (rc T, bool)`, == identity, prints `weak`):
   weaks starts at 1 for all the handles; the last rc drops T then
   `@honk_rc_unweak`, the last weak frees the block; upgrade CASes refs
   up from > 0.
@@ -583,6 +576,6 @@ borrows; most others are real conflicts with `g mut` methods).
   bounds-checked (constant index checked at compile time), `len` constant,
   range like slices, ==/</map keys/clone/drop/format element by element
   (`arrayLoop`/`arrayEnd` helpers loop, never unrolled). `a[:]` views it
-  as a []T; `is` patterns take names only (no `v is [2]int(x)`,
-  as for slices).
+  as a []T; on an interface, `v is [2]int(a)` tests it like any
+  composite type.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

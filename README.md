@@ -57,6 +57,7 @@ clang --target=x86_64-w64-windows-gnu -O2 -Wno-override-module seed/honk-windows
 `./honk run tests -seed` checks that the seed still builds the compiler;
 when it no longer can (the compiler started using something newer),
 `./honk run tests -update-seed` regenerates it from the current compiler.
+
 ## Goroutines
 
 Goroutines are scheduled M:N, like Go's: each is a coroutine with its own
@@ -72,13 +73,14 @@ When `main` returns (or any goroutine panics), the other goroutines are
 stopped at their next loop iteration, call or channel wait. Each unwinds and
 drops what it owns, including a value it was blocked sending, before the
 program exits.
+
 ## Standard library
 
 In `std/`, imported like Go's: `import "strings"`. It
 mirrors Go's packages where Honk can express them; see `examples/stdlib`.
 
 ```
-os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Close, ReadFile, WriteFile, Remove, MkdirAll, Stat, ReadDir, GOOS
+os        Args, Getenv, Exit, Stdin/Stdout/Stderr, Open, Create, File.Read/Write/Close, ReadFile, WriteFile, Remove, MkdirAll, Stat, ReadDir, Environ, GOOS, GOARCH
 io        Reader, Writer, Closer, ReadWriter, ...; Copy, ReadAll, WriteString; EOF
 fmt       Println, Printf("{} items", n), Sprint, Sprintf, Errorf, Fprintln(mut w, ...), Stringer
 bufio     Scanner (lines or words) over any io.Reader, Writer over any io.Writer
@@ -97,6 +99,8 @@ sync      Mutex[T] (Lock lends the value), Map[K, V], WaitGroup
 os/exec   Command, Cmd.Run/Output/CombinedOutput, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
 math/big  Int: arbitrary-precision integers
+context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
+embed     File, Dir: project files compiled into the program
 ```
 
 Errors are tested like in Go: sentinel errors are top-level constants made
@@ -112,7 +116,9 @@ native: the compiler emits their bodies in LLVM IR (`check/gnatives.hk`, `check/
 
 The language also has Go-style interfaces (implicit, owned or borrowed,
 type tests with `is`), `any`, variadic parameters (`args ...any`, spread
-with `xs...`) and thread pools (`thread.NewPool(4).Go(work(x))`); see
+with `xs...`), thread pools (`thread.NewPool(4).Go(work(x))`), fixed
+arrays `[N]T`, views `xs[lo:hi]` (borrowed parts of slices, arrays and
+strings), and shared values `rc T` with `weak T` handles; see
 `examples/interfaces`, `examples/variadics`, `examples/threads` and
 `examples/stdlib_io`.
 
@@ -138,8 +144,14 @@ myapp/
 A file named `name_amd64.hk` or `name_arm64.hk` belongs to its module
 only when building for that target (`-arch`). `asm` blocks are allowed only
 in modules listed in a `trusted` file at the root (one root-relative path
-per line, `.` for the root directory). They are fully checked, but the compiler does not compile them yet. See
-`examples/asm`.
+per line, `.` for the root directory). They compile to LLVM inline
+assembly, and their text is checked to touch only the registers they
+declare. See `examples/asm`.
+
+In a trusted project module, a function without a body is a C function
+of the same name (scalars, strings, byte buffers, plain structs by
+address, callbacks to named functions); `link <lib>` lines in `honk.mod`
+add libraries. See `examples/ffi`.
 
 ## How it works
 
@@ -161,8 +173,8 @@ The ownership checker is flow-sensitive (moved / maybe-moved states over
 branches, loops, `?err` handlers and `select` arms) and checks borrow
 conflicts within a call. The backend runs only on programs that passed both
 checkers, so the code it emits keeps no checks beyond what the spec defines
-as panics (overflow, index out of range, division by zero, closed channels,
-deadlock).
+as panics (overflow, index or view out of range, division by zero, closed
+channels, conflicting `rc` access, deadlock).
 
 ## Tests
 
@@ -175,7 +187,7 @@ deadlock).
 - `examples/errors/`: programs that must fail. A file `x.hk` runs as a
   one-file project; a directory is a project of its own. The first line of
   the (main) file is `// expect: <message>`; a second line `// skip: <why>`
-  skips it.
+  skips it, or `// arch: amd64` checks it for that target.
 - a check that every source file is formatted (`honk fmt -l`).
 
 `-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
@@ -185,9 +197,9 @@ regenerates the seed.
 
 ## Not yet
 
-- Compiling `asm`, FFI.
-- Slices/views and fixed-size arrays.
-- `<` on structs and enums.
+- Over FFI: structs by value and C variadic functions.
+- macOS builds are only assembled in CI, never run (Linux x86-64 and
+  arm64, and Windows, run every test).
 - A goroutine that panics drops nothing.
 - Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant
   indices as the same element (conservative); `xs[0]` and `xs[1]` are distinct.
