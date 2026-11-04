@@ -18,7 +18,8 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk init [-name n] [dir]    # start a project: honk.mod (+ main.hk if the dir has no .hk files)
 ./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
-./honk check examples/modules  # type-check + ownership-check only
+./honk check examples/modules  # type-check + ownership-check only (with the module's _test.hk files)
+./honk test [-run x] [-v] examples/testing   # a module's tests (dir/... for every module below with tests)
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
@@ -350,7 +351,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big sync context embed` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -412,7 +413,7 @@ changed) before committing.
 
 | Path | Role |
 | --- | --- |
-| `honk.mod`, `main.hk`, `help.hk` | the `honk` command: build, run (build to temp + exec), check (any module: `load.LoadModule`), fmt, help texts, dumps |
+| `honk.mod`, `main.hk`, `help.hk`, `test.hk` | the `honk` command: build, run (build to temp + exec), check (any module: `load.LoadModule`), test (`load.LoadTest`), fmt, help texts, dumps |
 | `syntax/format.hk` | the formatter (token-based, comments via `LexComments`; keeps line breaks, re-indents, normalizes spacing, aligns struct fields and trailing comments; refuses unless the output lexes to the same tokens) |
 | `check/symbols.hk` | `honk symbols`: modules, members, fields, methods, imports and locals (with type keys and approximate scope lines) as tab-separated lines; plus `stdmod` lines from `load.StdModules` |
 | `editors/vscode/` | VS Code extension (plain JS, no build; `npx @vscode/vsce package`): TextMate grammar, diagnostics from `honk check` on open/save, completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
@@ -421,7 +422,7 @@ changed) before committing.
 | `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the test runner (`honk run tests`) |
-| `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`) |
+| `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`, `test`: honk test instead of run) |
 | `examples/errors/` | must-fail programs; first line `// expect: <message>`, optional `// skip: <why>` |
 | `seed/` | the compiler as LLVM IR per OS (`honk run tests -update-seed`): clang builds a first honk from it |
 
@@ -597,4 +598,19 @@ borrows; most others are real conflicts with `g mut` methods).
   (`arrayLoop`/`arrayEnd` helpers loop, never unrolled). `a[:]` views it
   as a []T; on an interface, `v is [2]int(a)` tests it like any
   composite type.
+- **honk test** (2026-11-04, Go-like): `_test.hk` files belong to the
+  module in their directory; the loader keeps them only for the main
+  module of check (`LoadModule`) and test (`LoadTest`), never for
+  dependencies or build/run. `LoadTest` scans them for `TestXxx` (one mut
+  param; no result, or error → `M.RunErr`) and parses a generated file
+  into the module (`<honk test main>`, `import honktesting "testing"`,
+  path rewritten to std/testing) whose `honkTestMain` calls
+  `testing.M.Run`/`RunErr` per test; `Program.Entry` names the function
+  the backend's @main calls (default main). std/testing is pure Honk:
+  `M` reads `-test.run`/`-test.v` from os.Args, always prints
+  `=== RUN` lines (honk test drops them without -v and uses the last
+  to name a test that panicked), `--- FAIL/PASS/SKIP: name (0.00s)` +
+  logs, then PASS/FAIL and exit 1. The test runner's `test` marker runs
+  `honk test <args> dir` on an example, durations normalized
+  (`noTimes`).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

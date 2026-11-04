@@ -1336,6 +1336,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `flag` | `FlagSet` (`NewFlagSet`; define with `String`, `Bool`, `Int`, `Float`, `Duration`; `Parse(args)`; read with `GetString`, `GetBool`, `GetInt`, `GetFloat`, `GetDuration`; `Args`, `NArg`, `Arg`, `NFlag`, `IsSet`, `Set`, `Parsed`, `Usage`, `PrintDefaults`), `ErrHelp`; no global flag set |
 | `math/big` | `Int` (`NewInt`, `NewUint64`, `Parse(s, base) (Int, bool)`; methods return new values: `Add`, `Sub`, `Mul`, `Quo`, `Rem`, `Div`, `Mod`, `QuoRem`, `DivMod`, `Lsh`, `Rsh`, `And`, `Or`, `Xor`, `AndNot`, `Not`, `Neg`, `Abs`, `Cmp`, `CmpAbs`, `Sign`, `BitLen`, `Int64`, `IsInt64`, `Uint64`, `IsUint64`, `String`, `Text`); used as `big.` |
 | `embed` | `File`, `Dir`, `Entry` (see Embedding files) |
+| `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) for `honk test` (see Testing) |
 
 Where it differs from Go, the language is the reason:
 
@@ -1357,6 +1358,35 @@ let pages = embed.Dir("docs")         // []embed.Entry{Path, Data}, every file b
 ```
 
 The data is part of the executable as static strings, so it costs nothing at run time. The compiler embeds its own standard library this way.
+
+### Testing
+
+`honk test [-run text] [-v] [dir... | dir/...]` runs a module's tests, as `go test` does. Tests live in `_test.hk` files of the module itself, so they can use its private names; every other command except `honk check` leaves those files out.
+
+```
+// wordcount_test.hk
+module wordcount
+
+import "testing"
+
+func TestCount(t mut testing.T) {
+    let order, _ = Count("the goose and the goose")
+    if len(order) != 3 {
+        t.Errorf("got {} distinct words, want 3", len(order))
+    }
+}
+
+func TestParse(t mut testing.T) error {   // fails if it returns an error
+    let n, ?err = ParseLimit("12")
+    ...
+    return nil
+}
+```
+
+- A test is `func TestXxx(t mut testing.T)`, or one returning `error`, which fails it when not `nil` (so `?err` works). Tests run one after the other, in file order.
+- `t.Error`, `t.Errorf` (a `fmt.Sprintf` template) and `t.Fail` fail the test and let it go on; there is no `t.Fatal`, since nothing can stop a function from outside it: return instead. `t.Log` and `t.Logf` record lines shown when the test fails (or with `-v`); `t.Skip` marks it skipped.
+- Each module reports `ok`, `FAIL` (with each failing test and what it logged) or `[no test files]`; `dir/...` tests every module below `dir` that has tests. The exit status is 1 if anything failed.
+- A panic ends the module's run, naming the test that was running.
 
 ## Grammar sketch
 

@@ -1,0 +1,201 @@
+// honk test: build each module with its _test.hk files and a generated
+// entry (load.LoadTest), run it, and report like go test.
+module main
+
+import "check"
+import "flag"
+import "fmt"
+import "load"
+import "os"
+import "os/exec"
+import "path"
+import "sort"
+import "strconv"
+import "strings"
+import "time"
+
+let helpTest = `Usage: honk test [-run text] [-v] [-cc clang] [dir... | dir/...]
+
+Test builds the module in each dir (default: the current directory) with
+its _test.hk files, runs every test in them, and reports each module:
+ok, FAIL, or no test files. dir/... tests every module below dir that has
+_test.hk files.
+
+A test is a function of a _test.hk file in the module itself, so it sees
+the module's private names:
+
+    func TestSplit(t mut testing.T) {
+        if len(strings.Split("a,b", ",")) != 2 {
+            t.Error("want 2 parts")
+        }
+    }
+
+or func TestX(t mut testing.T) error, failing when it returns an error.
+t.Error, t.Errorf and t.Fail fail the test and let it go on; t.Log and
+t.Logf record lines shown when it fails (or with -v); t.Skip marks it
+skipped. A panic ends the module's run (the test that was running is
+named). Other commands leave _test.hk files out, except check.
+
+Flags:
+
+    -run text  run only the tests whose names contain text
+    -v         report every test, and what passing tests logged
+    -cc clang  the clang to use (default: $HONK_CC, else clang on PATH)
+
+Exit codes: 0 every test passed; 1 a test failed or a module did not
+build.
+`
+
+// testCmd is honk test.
+func testCmd(args []string) int {
+    let mut fs = flag.NewFlagSet("test")
+    fs.String("run", "", "run only the tests whose names contain this text")
+    fs.Bool("v", false, "report every test")
+    fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    let pe = parseFlags("test", mut fs, args)
+    if pe >= 0 {
+        return pe
+    }
+    let mut dirs []string
+    if fs.NArg() == 0 {
+        append(mut dirs, ".")
+    }
+    for let mut i = 0; i < fs.NArg(); i = i + 1 {
+        let a = fs.Arg(i)
+        if a == "..." || strings.HasSuffix(a, "/...") {
+            let mut base = strings.TrimSuffix(strings.TrimSuffix(a, "..."), "/")
+            if base == "" {
+                base = "."
+            }
+            let mut found []string
+            testDirs(base, mut found)
+            sort.Strings(mut found)
+            for let mut j = 0; j < len(found); j = j + 1 {
+                append(mut dirs, clone(found[j]))
+            }
+        } else {
+            append(mut dirs, own a)
+        }
+    }
+    let mut code = 0
+    for let mut i = 0; i < len(dirs); i = i + 1 {
+        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc")) {
+            code = 1
+        }
+    }
+    return code
+}
+
+// testDirs appends dir and the directories below it that hold a
+// _test.hk file (not hidden ones).
+func testDirs(dir string, out mut []string) {
+    let entries, err = os.ReadDir(dir)
+    if err != nil {
+        return
+    }
+    let mut has = false
+    for let mut i = 0; i < len(entries); i = i + 1 {
+        let name = entries[i].Name()
+        if entries[i].IsDir() {
+            if !strings.HasPrefix(name, ".") {
+                testDirs(path.Join(dir, name), mut out)
+            }
+        } else if strings.HasSuffix(name, "_test.hk") {
+            has = true
+        }
+    }
+    if has {
+        append(mut out, clone(dir))
+    }
+}
+
+// testDir builds and runs the tests of the module in dir, printing its
+// report; false if it failed.
+func testDir(dir string, run string, verbose bool, cc string) bool {
+    let start = time.Now()
+    let arch = hostArch()
+    let p, errs, n = load.LoadTest(dir, arch)
+    if len(errs) > 0 {
+        for let mut i = 0; i < len(errs); i = i + 1 {
+            eprintln(load.FormatDiag(p.FileNames, errs[i]))
+        }
+        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        return false
+    }
+    if n == 0 {
+        fmt.Println(format("?   \t{}\t[no test files]", dir))
+        return true
+    }
+    let c = check.Check(p)
+    let cerrs = c.Errors()
+    if len(cerrs) > 0 {
+        let names = c.FileNames()
+        for let mut i = 0; i < len(cerrs); i = i + 1 {
+            eprintln(load.FormatDiag(names, cerrs[i]))
+        }
+        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        return false
+    }
+    let ir, unsupported = check.Generate(p, own c, os.GOOS(), true)
+    if len(unsupported) > 0 {
+        for let mut i = 0; i < len(unsupported); i = i + 1 {
+            eprintln(unsupported[i])
+        }
+        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        return false
+    }
+    let mut exe = path.Join(tempDir(), format("honk-test-{}-{}", dirName(dir), time.Now().UnixNano()))
+    if os.GOOS() == "windows" {
+        append(mut exe, ".exe")
+    }
+    if clang(ir, exe, os.GOOS(), arch, cc, load.Links(dir)) != 0 {
+        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        return false
+    }
+    let mut targs []string
+    if run != "" {
+        append(mut targs, "-test.run")
+        append(mut targs, clone(run))
+    }
+    if verbose {
+        append(mut targs, "-test.v")
+    }
+    let mut cmd = exec.Command(exe, targs...)
+    cmd.Args[0] = clone(dir)
+    cmd.Stdin = os.Stdin()
+    cmd.Stderr = os.Stderr()
+    let out, err = cmd.Output()
+    let _ = os.Remove(exe)
+    let text, _ = string(out)
+    let lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+    let mut current = ""
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        if strings.HasPrefix(lines[i], "=== RUN   ") {
+            current = strings.TrimPrefix(lines[i], "=== RUN   ")
+            if !verbose {
+                continue
+            }
+        }
+        if !verbose && lines[i] == "PASS" {
+            continue
+        }
+        if text != "" {
+            fmt.Println(lines[i])
+        }
+    }
+    let secs = strconv.FormatFloat(float(time.Since(start)) / 1e9, 'f', 3)
+    let code = cmd.ExitCode()
+    if err == nil && code == 0 {
+        fmt.Println(format("ok  \t{}\t{}s", dir, secs))
+        return true
+    }
+    if code != 1 {
+        // a panic (2) or a signal: the test that was running did not finish
+        if current != "" {
+            fmt.Println(format("--- FAIL: {} (panicked)", current))
+        }
+        fmt.Println("FAIL")
+    }
+    fmt.Println(format("FAIL\t{}\t{}s", dir, secs))
+    return false
+}

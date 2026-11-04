@@ -31,6 +31,7 @@ struct Program {
     Modules   []Module
     FileNames []string // positions' File index → display path; 0 is ""
     NextId    int      // the next free syntax node id
+    Entry     string   // the function the program starts at, in the main module: main (honkTestMain for honk test)
 }
 
 // FormatDiag writes an error as Go's CompileError does: "file:line:col: msg".
@@ -49,6 +50,7 @@ func isArch(a string) bool {
 struct loader {
     root      string
     arch      string
+    tests     bool // keep the main module's _test.hk files
     trusted   map[string]bool
     byPath    map[string]int // import path → index in mods
     state     map[string]int // 1 loading, 2 done
@@ -74,17 +76,85 @@ func (l mut loader) fileIndex(name string) int {
 // Load finds honk.mod above dir, loads dir as the main module and every
 // module it imports (transitively), keeping only the files for arch.
 func Load(dir string, arch string) (Program, []syntax.Diag) {
-    return loadDir(dir, arch, true)
+    return loadDir(dir, arch, true, false)
 }
 
-// LoadModule is Load for any module, main or not (for checking a library
-// module and what it imports).
+// LoadModule is Load for any module, main or not, with its _test.hk files
+// (for checking a library module and what it imports).
 func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
-    return loadDir(dir, arch, false)
+    return loadDir(dir, arch, false, true)
 }
 
-func loadDir(dir string, arch string, needMain bool) (Program, []syntax.Diag) {
-    let mut l = loader{ arch: clone(arch), nextId: 1 }
+// LoadTest loads the module in dir with its _test.hk files and adds a
+// generated file whose honkTestMain runs every func TestXxx(t mut
+// testing.T) (or one returning error) of those files, in file order, with
+// the standard library's testing.M (honk test). It returns the number of
+// tests too.
+func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
+    let mut p, errs = loadDir(dir, arch, false, true)
+    if len(errs) > 0 {
+        return p, errs, 0
+    }
+    let mut diags []syntax.Diag
+    let m = p.Main
+    let mut src = format("module {}\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {{\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
+    let mut n = 0
+    for let mut i = 0; i < len(p.Modules[m].Files); i = i + 1 {
+        if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
+            continue
+        }
+        for let mut j = 0; j < len(p.Modules[m].Files[i].Funcs); j = j + 1 {
+            let fd = p.Modules[m].Files[i].Funcs[j]
+            if fd.HasRecv || !isTestName(fd.Name) {
+                continue
+            }
+            if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 1 || len(fd.TypeParams) > 0 {
+                append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: format("test {} must be func {}(t mut testing.T), or return error", fd.Name, fd.Name) })
+                continue
+            }
+            if len(fd.Results) == 1 {
+                append(mut src, format("    m.RunErr(\"{}\", {})\n", fd.Name, fd.Name))
+            } else {
+                append(mut src, format("    m.Run(\"{}\", {})\n", fd.Name, fd.Name))
+            }
+            n = n + 1
+        }
+    }
+    append(mut src, "    m.Exit()\n}\n")
+    if len(diags) > 0 {
+        return p, diags, 0
+    }
+    append(mut p.FileNames, "<honk test main>")
+    let fi = len(p.FileNames) - 1
+    let mut f, next, diag, ok = syntax.Parse(fi, "<honk test main>", src, p.NextId)
+    if !ok {
+        append(mut diags, own diag)
+        return p, diags, 0
+    }
+    // the test files import testing (testing.T), so it is loaded: resolve
+    // the import as fill does
+    f.Imports[0].Path = "std/testing"
+    p.NextId = next
+    append(mut p.Modules[m].Files, own f)
+    p.Entry = "honkTestMain"
+    return p, diags, n
+}
+
+// isTestName reports whether name is Test, or Test followed by a
+// character that is not a lowercase letter (as Go's TestXxx).
+func isTestName(name string) bool {
+    if !strings.HasPrefix(name, "Test") {
+        return false
+    }
+    if len(name) == 4 {
+        return true
+    }
+    let c = name[4]
+    return c < 'a' || c > 'z'
+}
+
+func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syntax.Diag) {
+    let mut l = loader{ arch: clone(arch), nextId: 1, tests: tests }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
     if aerr != nil {
@@ -133,7 +203,7 @@ func loadDir(dir string, arch string, needMain bool) (Program, []syntax.Diag) {
         append(mut mods, take(mut l.mods[l.order[i]]))
     }
     let p = Program{ Root: take(mut l.root), Name: name, Arch: clone(arch), Main: mainIdx, Modules: mods,
-        FileNames: take(mut l.fileNames), NextId: l.nextId }
+        FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main" }
     let mut none []syntax.Diag
     return p, none
 }
@@ -288,7 +358,7 @@ func (l mut loader) readTrusted() bool {
 
 // archOf returns the target a file name is restricted to, or "".
 func archOf(name string) string {
-    let stem = strings.TrimSuffix(name, ".hk")
+    let stem = strings.TrimSuffix(strings.TrimSuffix(name, ".hk"), "_test")
     let i = strings.LastIndex(stem, "_")
     if i > 0 && isArch(substr(stem, i + 1, len(stem))) {
         return substr(stem, i + 1, len(stem))
@@ -473,6 +543,9 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     let mut kept []string
     for let mut i = 0; i < len(names); i = i + 1 {
         let a = archOf(names[i])
+        if strings.HasSuffix(names[i], "_test.hk") && (std || importPath != "" || !l.tests) {
+            continue // tests belong to honk test (and check) of their own module
+        }
         if a == "" || a == l.arch {
             append(mut kept, clone(names[i]))
         }

@@ -1,0 +1,42 @@
+// Package wordcount counts words; wordcount_test.hk tests it with honk
+// test (see the test marker file: the test runner runs honk test -v).
+module wordcount
+
+import "strconv"
+
+// Count returns how many times each word of text appears, by first use.
+func Count(text string) ([]string, map[string]int) {
+    let mut order []string
+    let mut counts map[string]int
+    let mut word = ""
+    for r in text {
+        if r == ' ' || r == '\n' {
+            add(mut order, mut counts, take(mut word))
+        } else {
+            append_rune(mut word, r)
+        }
+    }
+    add(mut order, mut counts, own word)
+    return order, counts
+}
+
+// add counts word (if not empty).
+func add(order mut []string, counts mut map[string]int, word own string) {
+    if word == "" {
+        return
+    }
+    let n, seen = counts.get(word)
+    if !seen {
+        append(mut order, clone(word))
+    }
+    counts.set(own word, n + 1)
+}
+
+// ParseLimit reads a limit: a positive number.
+func ParseLimit(s string) (int, error) {
+    let n, ?err = strconv.Atoi(s)
+    if n <= 0 {
+        return 0, error(concat("limit must be positive: ", s))
+    }
+    return n, nil
+}

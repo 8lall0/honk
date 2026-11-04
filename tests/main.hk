@@ -6,7 +6,9 @@
 // every examples/<name>/ and compares stdout, stderr and the
 // exit code with its expected.out (an args file gives the program's
 // arguments, one per line; a stdin file its input; a check-only file makes
-// it a type-check for each target instead); and runs every must-fail
+// it a type-check for each target instead; a test file runs honk test on
+// it, the args file giving honk test's flags, with durations shown as
+// 0.00s); and runs every must-fail
 // program in examples/errors (a file x.hk is the main module of a fresh
 // project, a directory is a project), whose first line is
 // "// expect: <text>" that stderr must contain. -update rewrites
@@ -233,8 +235,13 @@ func honkRunIn(honk string, args []string, stdin string, root string) (string, s
 // they match.
 func runExample(dir string, honk string, update bool) string {
     let mut args []string
-    append(mut args, "run")
-    append(mut args, clone(dir))
+    let tests = exists(concat(dir, "/test"))
+    if tests {
+        append(mut args, "test")
+    } else {
+        append(mut args, "run")
+        append(mut args, clone(dir))
+    }
     let extra = readText(concat(dir, "/args"))
     let lines = strings.Split(extra, "\n")
     for let mut i = 0; i < len(lines); i = i + 1 {
@@ -242,11 +249,17 @@ func runExample(dir string, honk string, update bool) string {
             append(mut args, clone(lines[i]))
         }
     }
+    if tests {
+        append(mut args, clone(dir))
+    }
     let mut stdin = ""
     if exists(concat(dir, "/stdin")) {
         stdin = concat(dir, "/stdin")
     }
-    let out, eout, code = honkRun(honk, args, stdin)
+    let mut out, eout, code = honkRun(honk, args, stdin)
+    if tests {
+        out = noTimes(out)
+    }
     let got = format("{}--- stderr\n{}--- exit {}\n", out, eout, code)
     let golden = concat(dir, "/expected.out")
     if update {
@@ -261,6 +274,42 @@ func runExample(dir string, honk string, update bool) string {
         return diff(got, want)
     }
     return ""
+}
+
+// noTimes replaces the durations of honk test's report by 0.00s: a
+// test's "(1.23s)" and a module's last field "\t0.512s".
+func noTimes(s string) string {
+    let lines = strings.Split(s, "\n")
+    let mut out []string
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        let mut l = clone(lines[i])
+        if strings.HasPrefix(l, "--- ") && strings.HasSuffix(l, "s)") {
+            let k = strings.LastIndex(l, " (")
+            if k > 0 && isSeconds(substr(l, k + 2, len(l) - 1)) {
+                l = concat(substr(l, 0, k), " (0.00s)")
+            }
+        } else if strings.HasPrefix(l, "ok  \t") || strings.HasPrefix(l, "FAIL\t") {
+            let k = strings.LastIndex(l, "\t")
+            if k > 4 && isSeconds(substr(l, k + 1, len(l))) {
+                l = concat(substr(l, 0, k), "\t0.00s")
+            }
+        }
+        append(mut out, own l)
+    }
+    return strings.Join(out, "\n")
+}
+
+// isSeconds reports whether s is digits, a dot, digits, then s.
+func isSeconds(s string) bool {
+    if !strings.HasSuffix(s, "s") || !strings.Contains(s, ".") {
+        return false
+    }
+    for let mut i = 0; i < len(s) - 1; i = i + 1 {
+        if s[i] != '.' && (s[i] < '0' || s[i] > '9') {
+            return false
+        }
+    }
+    return true
 }
 
 // diff describes the first lines that differ.

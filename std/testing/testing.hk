@@ -1,0 +1,166 @@
+// Package testing runs the tests of honk test, like Go's testing: a test
+// is a function func TestXxx(t mut testing.T) in a _test.hk file of the
+// module, and fails when it calls t.Error or t.Errorf (or t.Fail). A test
+// may also return error: a non-nil one fails it, so ?err works in tests.
+// There is no t.Fatal (nothing can stop a function from outside it):
+// return after an error the rest cannot survive.
+module testing
+
+import "fmt"
+import "os"
+import "strconv"
+import "strings"
+import "time"
+
+// T is one running test: whether it failed, and what it logged.
+struct T {
+    name    string
+    failed  bool
+    skipped bool
+    lines   []string
+}
+
+// Name is the test's name.
+func (t T) Name() string {
+    return clone(t.name)
+}
+
+// Fail marks the test failed and lets it go on.
+func (t mut T) Fail() {
+    t.failed = true
+}
+
+// Failed reports whether the test has failed.
+func (t T) Failed() bool {
+    return t.failed
+}
+
+// Error logs its arguments (as fmt.Println spaces them) and fails the test.
+func (t mut T) Error(args ...any) {
+    t.failed = true
+    t.log(fmt.Sprintln(args...))
+}
+
+// Errorf logs a fmt.Sprintf message and fails the test.
+func (t mut T) Errorf(tmpl string, args ...any) {
+    t.failed = true
+    t.log(fmt.Sprintf(tmpl, args...))
+}
+
+// Log records its arguments; they are shown if the test fails (or with -v).
+func (t mut T) Log(args ...any) {
+    t.log(fmt.Sprintln(args...))
+}
+
+// Logf records a fmt.Sprintf message.
+func (t mut T) Logf(tmpl string, args ...any) {
+    t.log(fmt.Sprintf(tmpl, args...))
+}
+
+// Skip logs its arguments and marks the test skipped (unless it fails);
+// the test goes on, so return after it.
+func (t mut T) Skip(args ...any) {
+    t.skipped = true
+    t.log(fmt.Sprintln(args...))
+}
+
+// Skipped reports whether Skip was called.
+func (t T) Skipped() bool {
+    return t.skipped
+}
+
+func (t mut T) log(msg string) {
+    let lines = strings.Split(strings.TrimSuffix(msg, "\n"), "\n")
+    for let mut i = 0; i < len(lines); i = i + 1 {
+        append(mut t.lines, clone(lines[i]))
+    }
+}
+
+// M runs a module's tests: honk test generates the calls. It reads its
+// options from the program's arguments: -test.run s runs only the tests
+// whose names contain s, -test.v reports every test.
+struct M {
+    run     string
+    verbose bool
+    failed  int
+    ran     int
+}
+
+// NewM reads the options.
+func NewM() M {
+    let mut m M
+    let args = os.Args()
+    for let mut i = 1; i < len(args); i = i + 1 {
+        if args[i] == "-test.v" {
+            m.verbose = true
+        } else if args[i] == "-test.run" && i + 1 < len(args) {
+            m.run = clone(args[i + 1])
+            i = i + 1
+        }
+    }
+    return m
+}
+
+// Run runs test f.
+func (m mut M) Run(name string, f func(mut T)) {
+    if !strings.Contains(name, m.run) {
+        return
+    }
+    let mut t = m.start(name)
+    let begin = time.Now()
+    f(mut t)
+    m.finish(mut t, time.Since(begin))
+}
+
+// RunErr runs test f, which fails if it returns an error.
+func (m mut M) RunErr(name string, f func(mut T) error) {
+    if !strings.Contains(name, m.run) {
+        return
+    }
+    let mut t = m.start(name)
+    let begin = time.Now()
+    let err = f(mut t)
+    if err != nil {
+        t.failed = true
+        t.log(fmt.Sprint(err))
+    }
+    m.finish(mut t, time.Since(begin))
+}
+
+func (m mut M) start(name string) T {
+    // always printed: honk test shows it only with -v, and names the test
+    // that was running if the program panics
+    fmt.Println(concat("=== RUN   ", name))
+    m.ran = m.ran + 1
+    return T{ name: clone(name) }
+}
+
+func (m mut M) finish(t mut T, d int) {
+    let mut status = "PASS"
+    if t.failed {
+        status = "FAIL"
+        m.failed = m.failed + 1
+    } else if t.skipped {
+        status = "SKIP"
+    }
+    if !t.failed && !m.verbose {
+        return
+    }
+    fmt.Println(format("--- {}: {} ({}s)", status, t.name, strconv.FormatFloat(float(d) / 1e9, 'f', 2)))
+    for let mut i = 0; i < len(t.lines); i = i + 1 {
+        fmt.Println(concat("    ", t.lines[i]))
+    }
+}
+
+// Exit reports the result and ends the program: status 0 if every test
+// passed, else 1.
+func (m M) Exit() {
+    if m.failed > 0 {
+        fmt.Println("FAIL")
+        os.Exit(1)
+    }
+    if m.ran == 0 {
+        fmt.Println("testing: warning: no tests to run")
+    }
+    fmt.Println("PASS")
+}

@@ -11,6 +11,7 @@ LLVM IR and clang.
 ./honk run examples/eval          # another one
 ./honk run mytool in.txt out.txt  # arguments after the directory go to the program
 ./honk check examples/modules     # type-check and ownership-check only
+./honk test ./...                 # run the tests (_test.hk files) of every module below .
 ./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
 ./honk build -o app.exe examples/native   # native executable
 ./honk build -emit-llvm examples/native   # the LLVM IR (.ll) instead
@@ -184,7 +185,8 @@ channels, conflicting `rc` access, deadlock).
 - `examples/<name>/`: programs with golden output in `expected.out`
   (stdout, stderr and exit code; `-update` rewrites them). An `args` file
   gives the arguments (one per line), a `stdin` file the input, a
-  `check-only` file makes it a type-check for each target.
+  `check-only` file makes it a type-check for each target, a `test` file
+  runs `honk test` on it instead (the `args` file then holds its flags).
 - `examples/errors/`: programs that must fail. A file `x.hk` runs as a
   one-file project; a directory is a project of its own. The first line of
   the (main) file is `// expect: <message>`; a second line `// skip: <why>`
