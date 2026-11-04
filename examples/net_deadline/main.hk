@@ -50,8 +50,9 @@ func main() error {
     let e, _ = recv(done)
     fmt.Println("server:", e)
 
-    // refused, through the timed connect (the listener is gone with quiet)
-    let _, refused = net.DialTimeout("tcp", addr, time.Second)
+    // refused, through the timed connect (the listener is gone with
+    // quiet); Windows retries a refused connection for about 2s first
+    let _, refused = net.DialTimeout("tcp", addr, 10 * time.Second)
     fmt.Println(errors.Is(refused, os.ErrDeadlineExceeded), strings.HasPrefix(str(refused), format("dial tcp {}: connect", addr)))
 
     // a deadline that has already passed
