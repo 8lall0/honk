@@ -112,38 +112,41 @@ func (r mut Rand) uint64n(n u64) u64 {
 
 // IntN returns an int in [0, n); it panics if n <= 0.
 func (r mut Rand) IntN(n int) int {
-    return int(r.uint64n(positive(n)))
+    return int(r.uint64n(positive(n, "IntN")))
 }
 
 // Int64N is IntN.
 func (r mut Rand) Int64N(n int) int {
-    return int(r.uint64n(positive(n)))
+    return int(r.uint64n(positive(n, "Int64N")))
 }
 
 // Int32N returns an i32 in [0, n); it panics if n <= 0.
 func (r mut Rand) Int32N(n i32) i32 {
-    return i32(r.uint64n(positive(int(n))))
+    return i32(r.uint64n(positive(int(n), "Int32N")))
 }
 
 // Uint64N returns a u64 in [0, n); it panics if n is 0.
 func (r mut Rand) Uint64N(n u64) u64 {
-    return r.uint64n(nonzero(n))
+    if n == 0 {
+        panic("invalid argument to Uint64N")
+    }
+    return r.uint64n(n)
 }
 
 // Uint32N returns a u32 in [0, n); it panics if n is 0.
 func (r mut Rand) Uint32N(n u32) u32 {
-    return u32(r.uint64n(nonzero(u64(n))))
+    if n == 0 {
+        panic("invalid argument to Uint32N")
+    }
+    return u32(r.uint64n(u64(n)))
 }
 
-// positive is n as a u64, panicking unless n > 0 (a u64 conversion of a
-// negative, or the division of a zero).
-func positive(n int) u64 {
-    return nonzero(u64(n))
-}
-
-func nonzero(n u64) u64 {
-    let _ = 1 / n // the bound must not be 0
-    return n
+// positive is n as a u64, panicking unless n > 0 (Go's message).
+func positive(n int, name string) u64 {
+    if n <= 0 {
+        panic(concat("invalid argument to ", name))
+    }
+    return u64(n)
 }
 
 // Float64 returns a float in [0.0, 1.0).

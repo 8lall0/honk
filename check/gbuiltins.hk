@@ -85,6 +85,11 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     }
     if name == "send" || name == "recv" || name == "close" {
         return g.chanBuiltin(p, call, ci)
+    } else if name == "panic" {
+        let v, _, _ = g.expr(p, call.Args[0].X) // never freed: nothing runs after
+        g.markCall(pos)
+        g.terminate(sp("call void @honk_panic(%%str %s, %%str %s)\n  unreachable", v, g.strConst(g.c.posText(pos))))
+        return "", noTypes()
     } else if name == "print" || name == "eprint" {
         let mut fd = 1
         if name == "eprint" {

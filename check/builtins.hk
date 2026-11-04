@@ -8,7 +8,7 @@ import "syntax"
 func isBuiltinFunc(name string) bool {
     let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
-        "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "send", "recv", "close",
+        "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
     for let mut i = 0; i < len(names); i = i + 1 {
         if names[i] == name {
@@ -335,6 +335,17 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if t != TError {
                 c.wantFormattable(call, t)
             }
+            let mut empty []int
+            return done(mut ci, mut c.ts, own empty)
+        }
+    } else if name == "panic" {
+        // the standard library's own check of a caller's mistake (an
+        // invalid argument): programs return errors instead
+        if !strings.HasPrefix(c.modPaths[c.mod], "std/") {
+            c.errorf(call.Pos, "panic is internal to the standard library: return an error instead")
+        }
+        if c.arity(p, name, call, 1, 1) {
+            c.barg(p, name, call, mut ci, 0, syntax.ModeRead, TString)
             let mut empty []int
             return done(mut ci, mut c.ts, own empty)
         }

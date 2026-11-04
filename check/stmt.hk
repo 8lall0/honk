@@ -584,6 +584,14 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
             }
         }
         return !x.HasElse || c.alwaysReturns(x.Else)
+    } else if s is syntax.SExpr(x) {
+        // panic(msg) never returns
+        if x.X is syntax.ECall(call) {
+            if c.info.Calls.has(call.Id) {
+                let ci, _ = c.info.Calls.get(call.Id)
+                return ci.Kind == CallBuiltin && ci.Name == "panic"
+            }
+        }
     } else {
     }
     return false
