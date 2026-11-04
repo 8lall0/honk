@@ -8,8 +8,9 @@
 // a struct or [N]T made only of scalars (a pointer to it, const if
 // read: Honk lays them out as C does), or an own struct of scalars (by
 // value); its result, if any, is a scalar or a struct of scalars. Structs
-// by value follow the target's C ABI (cPass). What the C code does is
-// trusted, like asm.
+// by value follow the target's C ABI (cPass). A last parameter ...any is
+// C's ...: each call passes its arguments' own types (cVarCall). What the
+// C code does is trusted, like asm.
 module check
 
 import "load"
@@ -34,6 +35,15 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
     for let mut i = 0; i < len(ps); i = i + 1 {
         let t = ps[i].T
         let m = ps[i].Mode
+        if c.ts.list[sig].Variadic && i == len(ps) - 1 {
+            // C's ...: each argument travels as its own type (checkCVarArgs)
+            let e = c.ts.elem(t)
+            if m != syntax.ModeRead || (e != TAny && !c.cVarOK(e)) {
+                c.errorf(fd.Params[i].Pos, format("C function {}: the variadic parameter {} must be ...any or ...T of a scalar, string or []u8, not {}...{}",
+                    fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(e)))
+            }
+            continue
+        }
         if c.ffiScalar(t) && m != syntax.ModeOwn {
             continue
         }
@@ -119,6 +129,64 @@ func (c mut Checker) checkCallbackArgs() {
         if c.info.Externs.has(c.cbArgs[i].Fn) && c.cbArgs[i].Named < 0 {
             c.errorf(c.cbArgs[i].Pos, "a C callback must be a named top-level function (C cannot call a closure or a function value)")
         }
+    }
+}
+
+// CVarArg is an argument in the variadic part of a call to a FuncDecl,
+// checked once every C function is known (checkCVarArgs).
+struct CVarArg {
+    Fn     int
+    Call   int
+    Pos    syntax.Pos
+    T      int // the type it travels as
+    Spread bool
+}
+
+// cVarType is the type variadic argument x of type t travels to C as:
+// its own, except that an untyped integer constant is a C int when it
+// fits (as a C literal is), and a rune constant an int.
+func (c mut Checker) cVarType(x syntax.Expr, t int) int {
+    if t == TUntypedRune {
+        return TI32
+    }
+    if t == TUntypedInt {
+        let v, ok = c.constValue(x)
+        if ok && fits(v, IKI32) {
+            return TI32
+        }
+        return TInt
+    }
+    return t
+}
+
+// cVarOK reports whether a value of type t can be a C variadic argument.
+func (c Checker) cVarOK(t int) bool {
+    return c.ffiScalar(t) || t == TString || (c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8)
+}
+
+// checkCVarArgs checks the variadic arguments of calls to C functions and
+// records the types they travel as (Info.CVarArgs, by call).
+func (c mut Checker) checkCVarArgs() {
+    for let mut i = 0; i < len(c.cVarArgs); i = i + 1 {
+        let a = clone(c.cVarArgs[i])
+        if !c.info.Externs.has(a.Fn) {
+            continue
+        }
+        if a.Spread {
+            c.errorf(a.Pos, "a slice cannot be spread into a C variadic function: C needs each argument's type (pass them one by one)")
+            continue
+        }
+        if !c.cVarOK(a.T) {
+            c.errorf(a.Pos, format("{} cannot be passed to a C variadic function (integers, float, bool, rune, string or []u8)", c.ts.str(a.T)))
+            continue
+        }
+        let mut ts []int
+        if c.info.CVarArgs.has(a.Call) {
+            let prev, _ = c.info.CVarArgs.get(a.Call)
+            ts = prev
+        }
+        append(mut ts, a.T)
+        c.info.CVarArgs.set(a.Call, own ts)
     }
 }
 
@@ -355,6 +423,16 @@ func (g Gen) cBuf(t int) int {
 
 // externFunction is the IR of Honk function fd calling C function fd.Name.
 func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
+    let ps = clone(g.c.ts.list[sig].Params)
+    let results = clone(g.c.ts.list[sig].Results)
+    return g.externBody(g.fnName(p, fd.Id), fd.Name, ps, results, -1, fd.Pos)
+}
+
+// externBody is the IR of Honk function name calling C function cname
+// with parameters ps. With nfixed >= 0, cname is variadic: ps[nfixed:]
+// are the extra arguments of one call (cVarCall), passed with C's default
+// promotions (bool and small integers become int).
+func (g mut Gen) externBody(name string, cname string, ps []PType, results []int, nfixed int, pos syntax.Pos) string {
     let mut params []string
     let mut cparams []string
     let mut args []string
@@ -363,7 +441,6 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     let sysv = g.goos != "windows" && g.arch == "amd64"
     let mut intRegs = 6 // x86-64 SysV argument registers left
     let mut sseRegs = 8
-    let results = clone(g.c.ts.list[sig].Results)
     let mut crt = "void"
     let mut rt = "void"
     let mut rpass CPass
@@ -387,16 +464,32 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             }
         }
     }
-    let ps = clone(g.c.ts.list[sig].Params)
+    let mut fixedC []string // the C types of the declared parameters
     for let mut i = 0; i < len(ps); i = i + 1 {
         let t = ps[i].T
-        append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
+        if i == nfixed {
+            fixedC = clone(cparams)
+        }
+        append(mut params, sp("%s %%p%d", g.paramType(ps[i], pos), str(i)))
         if t == TFloat {
             sseRegs = sseRegs - 1
         } else if ps[i].Mode != syntax.ModeOwn || g.c.ffiScalar(t) {
             intRegs = intRegs - 1 // a scalar or an address
         }
-        if t == TString {
+        if nfixed >= 0 && i >= nfixed && g.c.ffiScalar(t) {
+            // a variadic argument: C's default argument promotions
+            let lt = g.llType(t)
+            if t == TBool || ((lt == "i8" || lt == "i16") && !g.signed(t)) {
+                append(mut body, sp("  %%c%d = zext %s %%p%d to i32\n", str(i), lt, str(i)))
+                append(mut args, sp("i32 %%c%d", str(i)))
+            } else if lt == "i8" || lt == "i16" {
+                append(mut body, sp("  %%c%d = sext %s %%p%d to i32\n", str(i), lt, str(i)))
+                append(mut args, sp("i32 %%c%d", str(i)))
+            } else {
+                append(mut args, sp("%s %%p%d", lt, str(i)))
+            }
+            append(mut cparams, "")
+        } else if t == TString {
             append(mut body, sp("  %%s%d = load %%str, ptr %%p%d\n  %%c%d = call ptr @honk_cstr(%%str %%s%d)\n", str(i), str(i), str(i), str(i)))
             append(mut frees, sp("  call void @free(ptr %%c%d)\n", str(i)))
             append(mut cparams, "ptr")
@@ -451,7 +544,7 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
                 append(mut args, sp("ptr %%a%d", str(i)))
                 intRegs = intRegs - 1
             }
-        } else if g.paramType(ps[i], fd.Pos) == "ptr" {
+        } else if g.paramType(ps[i], pos) == "ptr" {
             // a mut scalar, or a struct or array passed by address
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%p%d", str(i)))
@@ -466,12 +559,20 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
         }
     }
-    let decl = sp("declare %s @%s(%s)\n", crt, fd.Name, strings.Join(cparams, ", "))
-    if !g.externs.has(fd.Name) {
-        g.externs.set(clone(fd.Name), own decl)
+    let mut fnRef = concat("@", cname)
+    let mut decl = sp("declare %s @%s(%s)\n", crt, cname, strings.Join(cparams, ", "))
+    if nfixed >= 0 {
+        if nfixed == len(ps) {
+            fixedC = clone(cparams)
+        }
+        append(mut fixedC, "...")
+        fnRef = sp("(%s) @%s", strings.Join(fixedC, ", "), cname)
+        decl = sp("declare %s @%s(%s)\n", crt, cname, strings.Join(fixedC, ", "))
     }
-    let name = g.fnName(p, fd.Id)
-    let mut call = sp("  call void @%s(%s)\n", fd.Name, strings.Join(args, ", "))
+    if !g.externs.has(cname) {
+        g.externs.set(clone(cname), own decl)
+    }
+    let mut call = sp("  call void %s(%s)\n", fnRef, strings.Join(args, ", "))
     let mut ret = "  ret void\n"
     if structResult && rpass.Kind == cMemory {
         call = sp("%s  %%r = load %s, ptr %%rb\n", call, rt)
@@ -479,15 +580,67 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     } else if structResult {
         // the registers C returned, stored and read back as the struct
         let n = g.cBuf(results[0])
-        call = sp("  %%rc = call %s @%s(%s)\n  %%rb = alloca [%d x i8], align 8\n  store %s %%rc, ptr %%rb\n  %%r = load %s, ptr %%rb\n",
-            crt, fd.Name, strings.Join(args, ", "), str(n), crt, rt)
+        call = sp("  %%rc = call %s %s(%s)\n  %%rb = alloca [%d x i8], align 8\n  store %s %%rc, ptr %%rb\n  %%r = load %s, ptr %%rb\n",
+            crt, fnRef, strings.Join(args, ", "), str(n), crt, rt)
         ret = sp("  ret %s %%r\n", rt)
     } else if rt != "void" {
-        call = sp("  %%r = call %s @%s(%s)\n", crt, fd.Name, strings.Join(args, ", "))
+        call = sp("  %%r = call %s %s(%s)\n", crt, fnRef, strings.Join(args, ", "))
         ret = sp("  ret %s %%r\n", rt)
     }
     return sp("define private %s %s(%s) {\nentry:\n  call void @honk_enter_native()\n%s%s  call void @honk_leave_native()\n%s%s}\n\n", rt, name,
         strings.Join(params, ", "), body, call, frees, ret)
+}
+
+// cVarCall calls variadic C function ci.Func through a wrapper made for
+// the types of this call's extra arguments (one per distinct list).
+func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    let sig, _ = g.c.info.Sigs.get(ci.Func)
+    let mut ps []PType
+    for let mut i = 0; i < ci.VarStart; i = i + 1 {
+        append(mut ps, ci.Params[i])
+    }
+    let mut key = str(ci.Func)
+    if g.c.info.CVarArgs.has(call.Id) {
+        let vts, _ = g.c.info.CVarArgs.get(call.Id)
+        for let mut j = 0; j < len(vts); j = j + 1 {
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: vts[j] })
+            key = format("{}.{}", key, vts[j])
+        }
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    if !g.cvarFns.has(key) {
+        let base = g.fnNameById(ci.Func)
+        let name = format("{}.va{}\"", substr(base, 0, len(base) - 1), len(g.cvarFns))
+        g.cvarFns.set(clone(key), clone(name))
+        let cname = clone(g.c.declOf(p, ci.Func).Name)
+        let def = g.externBody(name, cname, ps, results, ci.VarStart, call.Pos)
+        append(mut g.helperDefs, def)
+    }
+    let wrapper, _ = g.cvarFns.get(key)
+    let mut args []string
+    let mut pending []string
+    for let mut i = 0; i < len(call.Args); i = i + 1 {
+        if ps[i].Mode == syntax.ModeOwn {
+            let v, t = g.moveTo(p, call.Args[i].X, ps[i].T)
+            append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
+            append(mut pending, g.pend(v, t, call.Pos))
+            continue
+        }
+        append(mut args, g.arg(p, call.Args[i].X, ps[i]))
+    }
+    g.unpend(pending)
+    let rt = g.resultTypeOf(results, call.Pos)
+    g.markCall(call.Pos)
+    if len(results) == 0 {
+        g.emit(sp("call void %s(%s)", wrapper, strings.Join(args, ", ")))
+        g.stopCheck()
+        let mut none []int
+        return "", none
+    }
+    let v = g.newTmp()
+    g.emit(sp("%s = call %s %s(%s)", v, rt, wrapper, strings.Join(args, ", ")))
+    g.stopCheck()
+    return v, results
 }
 
 // cThunk makes the C-ABI function that calls named function fd (a C

@@ -244,6 +244,9 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     if rest == 1 && call.Args[fixed].Spread {
         ci.Spread = true
         c.checkArg(p, call.Args[fixed], vp, name, fixed)
+        if ci.Kind == CallFunc {
+            append(mut c.cVarArgs, CVarArg{ Fn: ci.Func, Call: call.Id, Pos: exprPos(call.Args[fixed].X), T: TInvalid, Spread: true })
+        }
         append(mut ci.Params, vp)
         c.info.Calls.set(call.Id, own ci)
         return result
@@ -254,6 +257,10 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
         }
         let pt = PType{ Mode: vp.Mode, T: elem }
         c.checkArg(p, call.Args[fixed + j], pt, name, fixed + j)
+        if ci.Kind == CallFunc {
+            let x = call.Args[fixed + j].X
+            append(mut c.cVarArgs, CVarArg{ Fn: ci.Func, Call: call.Id, Pos: exprPos(x), T: c.cVarType(x, c.argRaw) })
+        }
         append(mut ci.Params, pt)
     }
     c.info.Calls.set(call.Id, own ci)
@@ -316,6 +323,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
         c.hint = pt.T // for generic variants: f(None)
     }
     let t0 = c.expr(p, a.X)
+    c.argRaw = t0
     if callee >= 0 && pt.T >= 0 && c.ts.kind(pt.T) == KFunc {
         c.callbackArg(a.X, callee, pos)
     }

@@ -1304,6 +1304,9 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
             }
         }
     }
+    if ci.Kind == CallFunc && ci.Variadic && g.c.info.Externs.has(ci.Func) {
+        return g.cVarCall(p, call, ci)
+    }
     if ci.Kind == CallFunc || ci.Kind == CallTypeMethod {
         callee = g.fnNameById(ci.Func)
         let s, _ = g.c.info.Sigs.get(ci.Func)

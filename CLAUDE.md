@@ -539,7 +539,17 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: C variadic functions over FFI.
+- **C variadics** (2026-11-04): a C function's last param `args ...any`
+  (or `...T` of a cVarOK type) is C's `...`. Each call's extra arguments
+  are checked after all C functions are known (`checkCVarArgs`, from
+  `c.cVarArgs` recorded in variadicCall with the argument's pre-default
+  type `c.argRaw`) and recorded in `Info.CVarArgs` (call → types:
+  untyped int constant → i32 if it fits, else int; rune constant → i32).
+  The backend makes one wrapper per C function + type list (`cVarCall`,
+  `g.cvarFns`, `externBody` with nfixed): promotions (bool, i8/u8,
+  i16/u16 → i32), strings as `honk_cstr` copies, call `call R (fixed,
+  ...) @f(...)`; LLVM does the per-target varargs rules. No spread, no
+  structs in the `...`.
 - **FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
   *project* module (std's are natives) is a C function of the same name
   (`Info.Externs`, `externDecl` checks the types: scalars, read string

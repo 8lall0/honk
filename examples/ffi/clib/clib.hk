@@ -18,6 +18,7 @@ func div(n i32, d i32) DivT
 func lldiv(n int, d int) LLDivT
 func cabs(z own Complex) float
 func conj(z own Complex) Complex
+func snprintf(buf mut []u8, n u64, format string, args ...any) i32
 
 // Pair is laid out as in C: struct { int32_t a; int32_t b; }.
 struct Pair {
@@ -154,4 +155,13 @@ func Magnitude(re float, im float) float {
 func Conjugate(re float, im float) (float, float) {
     let z = conj(Complex{ re: re, im: im })
     return z.re, z.im
+}
+
+// Report formats with C's snprintf: a variadic C function gets each
+// argument as its own C type (an untyped constant is an int).
+func Report(name string, n int, ratio float) string {
+    let mut buf = make([]u8, 64)
+    let k = snprintf(mut buf, 64, "%s: %lld items, %.3f, %c%c %x", name, n, ratio, 'o', 'k', 255)
+    let s, _ = string(clone(buf[:int(k)]))
+    return s
 }

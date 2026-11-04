@@ -88,6 +88,7 @@ struct Info {
     Defs          map[int]int   // Binding → symbol
     Params        map[int][]int // FuncDecl → parameter symbols, receiver first
     Externs       map[int]bool  // FuncDecl → a C function (ffi.hk)
+    CVarArgs      map[int][]int // call of a variadic C function → the types its extra arguments travel as
     Handlers      map[int]int   // HandlerStmt → its error symbol
     Calls         map[int]CallInfo
     StructLits    map[int]int // StructLit → its type
@@ -153,6 +154,8 @@ struct Checker {
     growEdges    []GrowEdge       // a parameter passed mut to another
     viewArgs     []ViewArg        // views passed mut, checked at the end
     cbArgs       []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
+    cVarArgs     []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
+    argRaw       int              // the type of the last argument checked, before an untyped constant got its final one
     argCallee    int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
     argBuiltin   string
     results      []int
@@ -278,6 +281,7 @@ func Check(p load.Program) Checker {
     c.checkInstRecursion()
     c.checkMapKeys()
     c.checkCallbackArgs()
+    c.checkCVarArgs()
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m = m + 1 {
             for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {

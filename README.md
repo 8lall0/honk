@@ -150,7 +150,8 @@ declare. See `examples/asm`.
 
 In a trusted project module, a function without a body is a C function
 of the same name (scalars, strings, byte buffers, plain structs by
-address or by value, callbacks to named functions); `link <lib>` lines in `honk.mod`
+address or by value, callbacks to named functions, variadic functions
+such as `snprintf`); `link <lib>` lines in `honk.mod`
 add libraries. See `examples/ffi`.
 
 ## How it works
@@ -197,7 +198,6 @@ regenerates the seed.
 
 ## Not yet
 
-- Over FFI: C variadic functions.
 - macOS builds are only assembled in CI, never run (Linux x86-64 and
   arm64, and Windows, run every test).
 - A goroutine that panics drops nothing.

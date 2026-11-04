@@ -1281,6 +1281,7 @@ func Upper(r rune) rune {        // export a safe wrapper
 | `x mut i32`, `f mut float`, ... | `int32_t *`, `double *`: an out parameter |
 | `p Point`, `p mut Point`, `a [16]u8` (a struct or array made only of scalars) | `const struct Point *`, `struct Point *`, `const uint8_t *`: Honk lays them out as C does |
 | `p own Point` (a struct made only of scalars, with no `drop`) | `struct Point`, **by value**, in the registers or memory the target's C ABI says |
+| `args ...any` (last; also `...T` of a scalar, string or `[]u8`) | C's `...`: each argument as its own type, with C's promotions (`bool`, `i8`, `u8`, `i16`, `u16` become `int`); strings and `[]u8` as above; an untyped integer constant is an `int` (as a C literal is; `int(x)` makes it an `int64_t`) |
 | `cmp func(int, int) i32` (scalar parameters and result) | a C function pointer: the argument must be a **named top-level function**, which C can call back while the call runs |
 
 ```
@@ -1304,7 +1305,7 @@ func byValue(a int, b int) i32 {   // C passes the elements' addresses
 qsort(mut xs, 8, 4, byValue)
 ```
 
-- The result, if any, is a scalar or a struct of scalars, returned by value (`func lldiv(n int, d int) LLDiv`). Structs by value follow each target's C ABI (x86-64 System V, Windows x64, arm64), which the compiler applies itself. A C pointer can travel as an `int` (an opaque handle); C variadic functions (`printf`) are not supported, and a callback is a named function (a closure has an environment C cannot pass): passing a function value that does not hold one panics. A callback must be called on the thread that called C, during that call (as `qsort` does), not saved for later or called from a thread C started.
+- The result, if any, is a scalar or a struct of scalars, returned by value (`func lldiv(n int, d int) LLDiv`). Structs by value follow each target's C ABI (x86-64 System V, Windows x64, arm64), which the compiler applies itself. A C pointer can travel as an `int` (an opaque handle). A variadic C function (`func snprintf(buf mut []u8, n u64, format string, args ...any) i32`) is called with the static types of each call's arguments, so `xs...` cannot be spread into one, and structs cannot be passed to its `...`. A callback is a named function (a closure has an environment C cannot pass): passing a function value that does not hold one panics. A callback must be called on the thread that called C, during that call (as `qsort` does), not saved for later or called from a thread C started.
 - What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
 - Names must not be the runtime's (`main`, `honk_...`).
 
@@ -1494,7 +1495,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | Built today | Later |
 | --- | --- |
 | `int` and sized integers, `bool`, `rune`, `string`, `float`; formatting, equality and ordering for every type that has them | |
-| structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]` (also `mut`), `*T`, `map[K]V` with methods; C functions (FFI) with callbacks and structs by value | C variadics |
+| structs, enums and `is`, `[]T`, `[N]T`, views `x[lo:hi]` (also `mut`), `*T`, `map[K]V` with methods; C functions (FFI) with callbacks, structs by value and variadic functions | |
 | functions, methods, function values and closures, constants; native functions; interfaces, `any`, variadics; generic functions, structs and enums | |
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`), `context`, `embed` | more of the standard library (networking, …) |
