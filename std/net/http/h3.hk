@@ -1,0 +1,171 @@
+// HTTP/3 for the client (RFC 9114) over net/quic, when Client.HTTP3 is
+// set: a QUIC connection per request (no pooling yet), our control
+// stream with SETTINGS (a QPACK table capacity of 0), the request's
+// HEADERS and DATA frames on stream 0, the response read to its end.
+module http
+
+import "crypto/tls"
+import "net"
+import "net/http/qpack"
+import "net/quic"
+import "strconv"
+import "strings"
+import "time"
+
+func h3Frame(typ int, payload []u8) []u8 {
+    let mut f []u8
+    quic.PutVarint(mut f, typ)
+    quic.PutVarint(mut f, len(payload))
+    for let mut i = 0; i < len(payload); i = i + 1 {
+        append(mut f, payload[i])
+    }
+    return f
+}
+
+// h3Dial makes the QUIC connection for req's host (ALPN h3).
+func (c Client) h3Dial(req Request, addr string, timeout int) (quic.Conn, error) {
+    let config = tls.Config{ ServerName: req.URL.Hostname(), RootCAs: clone(c.TLSClientConfig.RootCAs),
+        InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: []string{"h3"} }
+    return quic.Dial(addr, config, timeout)
+}
+
+// h3Exchange sends req over q and reads the response.
+func h3Exchange(q mut quic.Conn, req Request, dl time.Time) (Response, error) {
+    let ctrl = q.OpenUniStream()
+    let mut ctrlData = []u8{0}
+    // SETTINGS: QPACK_MAX_TABLE_CAPACITY 0, QPACK_BLOCKED_STREAMS 0
+    putBytes(mut ctrlData, h3Frame(4, []u8{1, 0, 7, 0}))
+    let ?cerr = q.Write(ctrl, ctrlData, false)
+    let sid = q.OpenStream()
+    let mut host = clone(req.Host)
+    if host == "" {
+        host = clone(req.URL.Host)
+    }
+    let mut fields []qpack.HeaderField
+    append(mut fields, qpack.HeaderField{ Name: ":method", Value: clone(req.Method) })
+    append(mut fields, qpack.HeaderField{ Name: ":scheme", Value: "https" })
+    append(mut fields, qpack.HeaderField{ Name: ":authority", Value: host })
+    append(mut fields, qpack.HeaderField{ Name: ":path", Value: req.URL.RequestURI() })
+    let mut ua = req.Header.Get("User-Agent")
+    if ua == "" {
+        ua = "Honk-http-client/3.0"
+    }
+    append(mut fields, qpack.HeaderField{ Name: "user-agent", Value: ua })
+    let mut keys = req.Header.Keys()
+    sortStrings(mut keys)
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let k = strings.ToLower(keys[i])
+        if isHopHeader(k) || k == "user-agent" || k == "content-length" {
+            continue
+        }
+        let vs = req.Header.Values(keys[i])
+        for let mut j = 0; j < len(vs); j = j + 1 {
+            append(mut fields, qpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+        }
+    }
+    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+        append(mut fields, qpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body)) })
+    }
+    let mut out = h3Frame(1, qpack.Encode(fields))
+    if len(req.Body) > 0 {
+        putBytes(mut out, h3Frame(0, req.Body))
+    }
+    let ?werr = q.Write(sid, out, true)
+    // the response: HEADERS (1xx skipped), DATA, maybe trailers
+    let mut buf []u8
+    let mut resp Response
+    let mut got = false
+    let mut done = false
+    let mut deadline = dl
+    if deadline.IsZero() {
+        deadline = time.Now().Add(60 * time.Second)
+    }
+    for !done {
+        let data, fin, ?rerr = q.Read(sid, deadline)
+        putBytes(mut buf, data)
+        done = fin
+        // whole frames
+        for {
+            let typ, a1, ok1 = quic.ReadVarint(buf, 0)
+            let n, a2, ok2 = quic.ReadVarint(buf, a1)
+            if !ok1 || !ok2 || a2 + n > len(buf) {
+                break
+            }
+            let payload = clone(buf[a2:a2 + n])
+            buf = clone(buf[a2 + n:])
+            if typ == 1 {
+                let hs, ?herr = qpack.Decode(payload)
+                if !got {
+                    let mut status = 0
+                    let mut h Header
+                    for let mut i = 0; i < len(hs); i = i + 1 {
+                        if hs[i].Name == ":status" {
+                            let v, _ = strconv.Atoi(hs[i].Value)
+                            status = v
+                        } else if !strings.HasPrefix(hs[i].Name, ":") {
+                            h.Add(hs[i].Name, hs[i].Value)
+                        }
+                    }
+                    if status >= 100 && status <= 199 {
+                        continue
+                    }
+                    if status == 0 {
+                        return Response{}, error("http3: response without :status")
+                    }
+                    got = true
+                    resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/3.0", ProtoMajor: 3,
+                        Header: h, ContentLength: -1 }
+                    if resp.Header.Has("Content-Length") {
+                        let v, _ = contentLength(resp.Header.Values("Content-Length"))
+                        resp.ContentLength = v
+                    }
+                } else {
+                    for let mut i = 0; i < len(hs); i = i + 1 {
+                        resp.Header.Add(hs[i].Name, hs[i].Value)
+                    }
+                }
+            } else if typ == 0 {
+                if !got {
+                    return Response{}, error("http3: DATA before HEADERS")
+                }
+                putBytes(mut resp.Body, payload)
+            }
+            // other frame types (reserved, PUSH_PROMISE...) are skipped
+        }
+    }
+    if !got {
+        return Response{}, error("http3: the stream ended without a response")
+    }
+    let _ = q.Close(0x100, "")
+    return resp, nil
+}
+
+func putBytes(b mut []u8, data []u8) {
+    for let mut i = 0; i < len(data); i = i + 1 {
+        append(mut b, data[i])
+    }
+}
+
+// h3RoundTrip tries the request over HTTP/3; false if QUIC could not
+// connect (no UDP path, no HTTP/3 there): the caller uses TCP instead.
+func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, error, bool) {
+    // a server answering QUIC does so within a round trip or two (the
+    // first probes go at 300 and 600 ms): past 2s, TCP
+    let mut timeout = 2 * time.Second
+    if !dl.IsZero() {
+        let left = time.Until(dl)
+        if left < timeout {
+            timeout = left
+        }
+    }
+    let mut q, qerr = c.h3Dial(req, addr, timeout)
+    if qerr != nil {
+        if strings.Contains(str(qerr), "failed to verify certificate") {
+            return Response{}, qerr, true
+        }
+        return Response{}, qerr, false
+    }
+    let resp, err = h3Exchange(mut q, req, dl)
+    let _ = net.ErrClosed
+    return resp, err, true
+}

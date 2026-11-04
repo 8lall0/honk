@@ -37,6 +37,7 @@ struct Client {
     Timeout             int
     TLSClientConfig     tls.Config // for https: RootCAs, InsecureSkipVerify
     DisableHTTP2        bool       // https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)
+    HTTP3               bool       // https: HTTP/3 over QUIC first (TCP if QUIC cannot connect)
     MaxIdleConnsPerHost int        // 0: 2, as Go's
     IdleConnTimeout     int        // ns; 0: 90s, as Go's
     pool                sync.Mutex[idlePool]
@@ -225,6 +226,12 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
     let key = format("{}://{}", req.URL.Scheme, addr)
+    if secure && c.HTTP3 {
+        let resp, err, used = c.h3RoundTrip(req, addr, dl)
+        if used {
+            return resp, err
+        }
+    }
     if c.pooled {
         let mut conn, rd, isH2, h2c, found = c.takeIdle(key)
         if found {

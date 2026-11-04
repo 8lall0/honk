@@ -15,7 +15,9 @@ func (g mut Gen) netNative(key string) string {
     let name = substr(key, len("std/net."), len(key))
     g.netUsed = true
     if name == "sock_open" {
-        return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0)\n  ret { i64, i64 } %r"
+        return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 0)\n  ret { i64, i64 } %r"
+    } else if name == "sock_open_udp" {
+        return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 1)\n  ret { i64, i64 } %r"
     } else if name == "sock_bind" {
         return "\n  %r = call i64 @honk_net_bind(i64 %p0, ptr %p1, i64 %p2)\n  ret i64 %r"
     } else if name == "sock_listen" {
@@ -48,7 +50,7 @@ func (g mut Gen) netNative(key string) string {
 
 // isNetNative reports whether key is a std/net native the backend has.
 func isNetNative(key string) bool {
-    let names = []string{"sock_open", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
+    let names = []string{"sock_open", "sock_open_udp", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
         "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text"}
     for let mut i = 0; i < len(names); i = i + 1 {
         if key == concat("std/net.", names[i]) {
@@ -86,6 +88,7 @@ func (g Gen) netRuntime() string {
     if g.goos == "darwin" {
         // no SOCK_CLOEXEC, accept4 or MSG_NOSIGNAL: fcntl and SO_NOSIGPIPE
         s = strings.ReplaceAll(s, "{{STREAM}}", "1")
+        s = strings.ReplaceAll(s, "{{DGRAM}}", "2")
         s = strings.ReplaceAll(s, "{{ACCEPT}}", "  %fd = call i32 @accept(i32 %l32, ptr null, ptr null)\n")
         s = strings.ReplaceAll(s, "{{NOSIGNAL}}", "0")
         s = strings.ReplaceAll(s, "{{SOL}}", "65535")
@@ -103,6 +106,7 @@ func (g Gen) netRuntime() string {
 `)
     } else if g.goos != "windows" {
         s = strings.ReplaceAll(s, "{{STREAM}}", "524289") // SOCK_STREAM | SOCK_CLOEXEC
+        s = strings.ReplaceAll(s, "{{DGRAM}}", "524290")  // SOCK_DGRAM | SOCK_CLOEXEC
         s = strings.ReplaceAll(s, "{{ACCEPT}}", "  %fd = call i32 @accept4(i32 %l32, ptr null, ptr null, i32 524288)\n")
         s = strings.ReplaceAll(s, "{{NOSIGNAL}}", "16384")
         s = strings.ReplaceAll(s, "{{SOL}}", "1")
@@ -229,14 +233,16 @@ declare i32 @getaddrinfo(ptr, ptr, ptr, ptr)
 declare void @freeaddrinfo(ptr)
 declare ptr @gai_strerror(i32)
 {{DECLS}}
-; honk_net_open makes a TCP socket: mode 0 IPv4, 1 IPv6 taking IPv4 too
-; (IPV6_V6ONLY off), 2 IPv6 only; { fd, error }
-define private { i64, i64 } @honk_net_open(i64 %mode) {
+; honk_net_open makes a TCP (udp 0) or UDP socket: mode 0 IPv4, 1 IPv6
+; taking IPv4 too (IPV6_V6ONLY off), 2 IPv6 only; { fd, error }
+define private { i64, i64 } @honk_net_open(i64 %mode, i64 %udp) {
 entry:
   %opt = alloca i32
   %is6 = icmp ne i64 %mode, 0
   %fam = select i1 %is6, i32 {{AF6}}, i32 2
-  %fd = call i32 @socket(i32 %fam, i32 {{STREAM}}, i32 0)
+  %isudp = icmp ne i64 %udp, 0
+  %typ = select i1 %isudp, i32 {{DGRAM}}, i32 {{STREAM}}
+  %fd = call i32 @socket(i32 %fam, i32 %typ, i32 0)
   %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %fail, label %made
 made:
@@ -626,13 +632,15 @@ entry:
 
 ; mode 0 IPv4, 1 IPv6 taking IPv4 too, 2 IPv6 only; WSA_FLAG_OVERLAPPED
 ; | WSA_FLAG_NO_HANDLE_INHERIT
-define private { i64, i64 } @honk_net_open(i64 %mode) {
+define private { i64, i64 } @honk_net_open(i64 %mode, i64 %udp) {
 entry:
   %opt = alloca i32
   call void @honk_wsa_init()
   %is6 = icmp ne i64 %mode, 0
   %fam = select i1 %is6, i32 {{AF6}}, i32 2
-  %fd = call i64 @WSASocketW(i32 %fam, i32 1, i32 0, ptr null, i32 0, i32 129)
+  %isudp = icmp ne i64 %udp, 0
+  %typ = select i1 %isudp, i32 2, i32 1
+  %fd = call i64 @WSASocketW(i32 %fam, i32 %typ, i32 0, ptr null, i32 0, i32 129)
   %bad = icmp eq i64 %fd, -1
   br i1 %bad, label %fail, label %made
 made:

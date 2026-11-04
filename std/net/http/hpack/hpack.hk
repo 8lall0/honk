@@ -288,3 +288,16 @@ func EncodeAll(fields []HeaderField) []u8 {
 func itoa(n int) string {
     return strconv.Itoa(n)
 }
+
+// HuffmanDecode decodes a Huffman-coded string (RFC 7541 Appendix B; QPACK
+// uses the same code).
+func HuffmanDecode(b []u8) (string, error) {
+    let d = NewDecoder(0)
+    let mut lit []u8
+    putInt(mut lit, 0x80, 7, len(b))
+    for let mut i = 0; i < len(b); i = i + 1 {
+        append(mut lit, b[i])
+    }
+    let s, _, err = d.readString(lit, 0)
+    return s, err
+}

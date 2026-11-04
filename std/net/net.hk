@@ -34,6 +34,7 @@ let ErrClosed = error("use of closed network connection")
 // the runtime (check/gnet.hk): handles are ints, failures an errno or
 // WSA code (0: none); an ip is 4 or 16 bytes
 func sock_open(mode int) (int, int) // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
+func sock_open_udp(mode int) (int, int)
 func sock_bind(fd int, ip []u8, port int) int
 func sock_listen(fd int) int
 func sock_connect(fd int, ip []u8, port int, ms int) int // ms < 0: no limit; -1 on timeout
@@ -981,6 +982,154 @@ func (c Conn) RemoteAddr() string {
 }
 
 func (c mut Conn) drop() {
+    if c.open {
+        let _ = sock_close(c.fd)
+    }
+}
+
+// ---------- UDP ----------
+
+// UDPConn is a connected UDP socket (Go's net.UDPConn from DialUDP): each
+// Write sends one datagram to the remote address, each Read receives one
+// (truncated to len(buf)). Dropping it closes it.
+struct UDPConn {
+    fd     int
+    open   bool
+    net    string
+    local  string
+    remote string
+    rdl    time.Time
+    wdl    time.Time
+}
+
+func udpNetwork(network string) bool {
+    return network == "udp" || network == "udp4" || network == "udp6"
+}
+
+// DialUDP opens a UDP socket to address on network ("udp", "udp4",
+// "udp6"), the first of the host's addresses that suits.
+func DialUDP(network string, address string) (UDPConn, error) {
+    if !udpNetwork(network) {
+        return UDPConn{}, error(format("dial {}: unknown network {}", network, network))
+    }
+    let host, port, ?serr = SplitHostPort(address)
+    let pn, perr = LookupPort("udp", port)
+    if perr != nil {
+        return UDPConn{}, opError("dial", network, "", "", own perr)
+    }
+    let mut ip IP
+    if host == "" {
+        ip = IPv4(127, 0, 0, 1)
+    } else {
+        let found, rerr = resolveHost(host)
+        if rerr != nil {
+            return UDPConn{}, opError("dial", network, "", "", own rerr)
+        }
+        let mut pick = -1
+        for let mut i = 0; i < len(found) && pick < 0; i = i + 1 {
+            let tcpNet = concat("tcp", substr(network, 3, len(network)))
+            if suits(tcpNet, found[i]) {
+                pick = i
+            }
+        }
+        if pick < 0 {
+            return UDPConn{}, opError("dial", network, "", "", addrError(host, "no suitable address found"))
+        }
+        ip = clone(found[pick])
+    }
+    let at = JoinHostPort(ip.String(), strconv.Itoa(pn))
+    let b = ip.sock()
+    let mut mode = 0
+    if len(b) == 16 {
+        mode = 2
+    }
+    let fd, code = sock_open_udp(mode)
+    if code != 0 {
+        return UDPConn{}, opError("dial", network, "", at, sysError("socket", code))
+    }
+    let cc = sock_connect(fd, b, pn, -1)
+    if cc != 0 {
+        let _ = sock_close(fd)
+        return UDPConn{}, opError("dial", network, "", at, sysError("connect", cc))
+    }
+    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, nil
+}
+
+// Read receives a datagram into buf (its length; 0 for an empty one).
+func (c mut UDPConn) Read(buf mut []u8) (int, error) {
+    if !c.open {
+        return 0, opError("read", c.net, c.local, c.remote, ErrClosed)
+    }
+    let late, wc = wait(c.fd, 0, c.rdl)
+    if wc != 0 {
+        return 0, opError("read", c.net, c.local, c.remote, sysError("read", wc))
+    }
+    if late {
+        return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+    }
+    let n, code = sock_recv(c.fd, mut buf)
+    if code != 0 {
+        return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
+    }
+    return n, nil
+}
+
+// Write sends data as one datagram.
+func (c mut UDPConn) Write(data []u8) (int, error) {
+    if !c.open {
+        return 0, opError("write", c.net, c.local, c.remote, ErrClosed)
+    }
+    let late, wc = wait(c.fd, 1, c.wdl)
+    if wc != 0 {
+        return 0, opError("write", c.net, c.local, c.remote, sysError("write", wc))
+    }
+    if late {
+        return 0, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+    }
+    let n, code = sock_send(c.fd, data)
+    if code != 0 {
+        return 0, opError("write", c.net, c.local, c.remote, sysError("write", code))
+    }
+    return n, nil
+}
+
+func (c mut UDPConn) Close() error {
+    if !c.open {
+        return opError("close", c.net, c.local, c.remote, ErrClosed)
+    }
+    c.open = false
+    let code = sock_close(c.fd)
+    if code != 0 {
+        return opError("close", c.net, c.local, c.remote, sysError("close", code))
+    }
+    return nil
+}
+
+func (c mut UDPConn) SetDeadline(t time.Time) error {
+    c.rdl = t
+    c.wdl = t
+    return nil
+}
+
+func (c mut UDPConn) SetReadDeadline(t time.Time) error {
+    c.rdl = t
+    return nil
+}
+
+func (c mut UDPConn) SetWriteDeadline(t time.Time) error {
+    c.wdl = t
+    return nil
+}
+
+func (c UDPConn) LocalAddr() string {
+    return clone(c.local)
+}
+
+func (c UDPConn) RemoteAddr() string {
+    return clone(c.remote)
+}
+
+func (c mut UDPConn) drop() {
     if c.open {
         let _ = sock_close(c.fd)
     }

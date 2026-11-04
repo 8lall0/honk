@@ -1,0 +1,420 @@
+// TLS 1.3 for QUIC (RFC 9001): the client's handshake without records.
+// QUIC feeds CRYPTO data per encryption level (Feed) and sends what Out
+// holds; the secrets of each level appear as the handshake advances.
+// Helpers derive QUIC's packet keys and header protection masks.
+module tls
+
+import "crypto/aes"
+import "crypto/chacha20"
+import "crypto/cipher"
+import "crypto/rand"
+import "crypto/x509"
+import "strings"
+
+let QUICInitial = 0
+let QUICHandshake = 2
+let QUICApplication = 3
+
+// QUICClient is a client's TLS handshake for a QUIC connection.
+struct QUICClient {
+    config     Config
+    params     []u8
+    random     []u8
+    share      keyShare
+    transcript []u8
+    st         suite
+    suiteId    int
+    inbuf      [4][]u8 // CRYPTO bytes per level not yet a message
+    out        [4][]u8 // handshake bytes to send per level
+    state      int     // 0 ServerHello, 1 EncryptedExtensions, 2 Certificate, 3 CertificateVerify, 4 Finished, 5 done
+    hsSecret   []u8
+    cHS        []u8
+    sHS        []u8
+    cAP        []u8
+    sAP        []u8
+    peerParams []u8
+    alpn       string
+    peer       []x509.Certificate
+    certReq    bool
+    retried    bool
+}
+
+// NewQUICClient starts a handshake offering transport parameters params
+// (QUIC's encoding) and config.NextProtos (QUIC requires ALPN).
+func NewQUICClient(config Config, params []u8) (QUICClient, error) {
+    let share, ?kerr = newKeyShare(X25519)
+    let mut q = QUICClient{ config: clone(config), params: clone(params), random: rand.Bytes(32), share: share }
+    let hello = q.hello([]u8{})
+    q.transcript = clone(hello)
+    putBytes(mut q.out[QUICInitial], hello)
+    return q, nil
+}
+
+// hello is the ClientHello: TLS 1.3 only, no session id, the transport
+// parameters extension (57).
+func (q QUICClient) hello(cookie []u8) []u8 {
+    let mut b []u8
+    put16(mut b, VersionTLS12)
+    putBytes(mut b, q.random)
+    putVec(mut b, 1, []u8{})
+    let mut suites []u8
+    put16(mut suites, TLS_AES_128_GCM_SHA256)
+    put16(mut suites, TLS_CHACHA20_POLY1305_SHA256)
+    put16(mut suites, TLS_AES_256_GCM_SHA384)
+    putVec(mut b, 2, suites)
+    putVec(mut b, 1, []u8{0})
+    let mut ext []u8
+    let name = q.config.ServerName
+    if name != "" {
+        let mut entry []u8
+        put8(mut entry, 0)
+        putVec(mut entry, 2, bytes(strings.TrimSuffix(name, ".")))
+        let mut list []u8
+        putVec(mut list, 2, entry)
+        put16(mut ext, 0)
+        putVec(mut ext, 2, list)
+    }
+    let mut groups []u8
+    put16(mut groups, X25519)
+    put16(mut groups, CurveP256)
+    put16(mut groups, CurveP384)
+    let mut gl []u8
+    putVec(mut gl, 2, groups)
+    put16(mut ext, 10)
+    putVec(mut ext, 2, gl)
+    let mut schemes []u8
+    let ss = supportedSchemes()
+    for let mut i = 0; i < len(ss); i = i + 1 {
+        put16(mut schemes, ss[i])
+    }
+    let mut sl []u8
+    putVec(mut sl, 2, schemes)
+    put16(mut ext, 13)
+    putVec(mut ext, 2, sl)
+    let mut protos []u8
+    for let mut i = 0; i < len(q.config.NextProtos); i = i + 1 {
+        putVec(mut protos, 1, bytes(q.config.NextProtos[i]))
+    }
+    let mut pl []u8
+    putVec(mut pl, 2, protos)
+    put16(mut ext, 16)
+    putVec(mut ext, 2, pl)
+    put16(mut ext, 43)
+    putVec(mut ext, 2, []u8{2, 3, 4})
+    put16(mut ext, 45)
+    putVec(mut ext, 2, []u8{1, 1})
+    if len(cookie) > 0 {
+        let mut cl []u8
+        putVec(mut cl, 2, cookie)
+        put16(mut ext, 44)
+        putVec(mut ext, 2, cl)
+    }
+    let mut entry []u8
+    put16(mut entry, q.share.group)
+    putVec(mut entry, 2, q.share.key.PublicKey().Bytes())
+    let mut kl []u8
+    putVec(mut kl, 2, entry)
+    put16(mut ext, 51)
+    putVec(mut ext, 2, kl)
+    put16(mut ext, 57)
+    putVec(mut ext, 2, q.params)
+    putVec(mut b, 2, ext)
+    return message(typeClientHello, b)
+}
+
+// Out takes the handshake bytes to send at level.
+func (q mut QUICClient) Out(level int) []u8 {
+    return take(mut q.out[level])
+}
+
+// Done reports whether the handshake is complete.
+func (q QUICClient) Done() bool {
+    return q.state == 5
+}
+
+// HandshakeSecrets are the handshake traffic secrets (client, server),
+// once the ServerHello came.
+func (q QUICClient) HandshakeSecrets() ([]u8, []u8, bool) {
+    return clone(q.cHS), clone(q.sHS), len(q.sHS) > 0
+}
+
+// ApplicationSecrets are the 1-RTT traffic secrets, once the server's
+// Finished came.
+func (q QUICClient) ApplicationSecrets() ([]u8, []u8, bool) {
+    return clone(q.cAP), clone(q.sAP), len(q.sAP) > 0
+}
+
+func (q QUICClient) CipherSuite() int {
+    return q.suiteId
+}
+
+// PeerParams are the server's transport parameters (EncryptedExtensions).
+func (q QUICClient) PeerParams() []u8 {
+    return clone(q.peerParams)
+}
+
+func (q QUICClient) NegotiatedProtocol() string {
+    return clone(q.alpn)
+}
+
+func (q QUICClient) PeerCertificates() []x509.Certificate {
+    return clone(q.peer)
+}
+
+// next takes one whole message from level's buffer.
+func (q mut QUICClient) next(level int) ([]u8, bool) {
+    let b = q.inbuf[level]
+    if len(b) < 4 {
+        return []u8{}, false
+    }
+    let n = 4 + ((int(b[1]) << 16) | (int(b[2]) << 8) | int(b[3]))
+    if len(b) < n {
+        return []u8{}, false
+    }
+    let msg = clone(b[0:n])
+    let rest = clone(b[n:])
+    q.inbuf[level] = rest
+    return msg, true
+}
+
+// Feed adds CRYPTO data received at level and advances the handshake.
+func (q mut QUICClient) Feed(level int, data []u8) error {
+    putBytes(mut q.inbuf[level], data)
+    for {
+        let mut lv = QUICHandshake
+        if q.state == 0 {
+            lv = QUICInitial
+        } else if q.state == 5 {
+            lv = QUICApplication
+        }
+        let msg, ok = q.next(lv)
+        if !ok {
+            return nil
+        }
+        let ?err = q.handle(msg)
+    }
+}
+
+func (q mut QUICClient) handle(msg []u8) error {
+    let typ = int(msg[0])
+    if q.state == 0 {
+        if typ != typeServerHello {
+            return error("tls: unexpected message; expected ServerHello")
+        }
+        let sh, ok = parseServerHello(msg)
+        if !ok {
+            return error("tls: invalid ServerHello")
+        }
+        if sh.retry {
+            let s, known = suiteOf(sh.suite)
+            if q.retried || !known || !s.tls13 || (sh.group != CurveP256 && sh.group != CurveP384) {
+                return error("tls: server sent an unexpected HelloRetryRequest")
+            }
+            q.retried = true
+            let mut synthetic []u8
+            put8(mut synthetic, typeMessageHash)
+            put24(mut synthetic, s.hashLen())
+            putBytes(mut synthetic, s.digest(q.transcript))
+            q.transcript = synthetic
+            putBytes(mut q.transcript, msg)
+            let share, ?serr = newKeyShare(sh.group)
+            q.share = share
+            let hello2 = q.hello(sh.cookie)
+            putBytes(mut q.transcript, hello2)
+            putBytes(mut q.out[QUICInitial], hello2)
+            return nil
+        }
+        let s, known = suiteOf(sh.suite)
+        if sh.version != VersionTLS13 || !known || !s.tls13 || sh.group != q.share.group {
+            return error("tls: server selected unsupported parameters")
+        }
+        putBytes(mut q.transcript, msg)
+        q.st = s
+        q.suiteId = sh.suite
+        let shared, ?xerr = q.share.shared(sh.key)
+        let early = s.extract([]u8{}, []u8{})
+        q.hsSecret = s.extract(shared, s.deriveSecret(early, "derived", []u8{}))
+        q.cHS = s.deriveSecret(q.hsSecret, "c hs traffic", q.transcript)
+        q.sHS = s.deriveSecret(q.hsSecret, "s hs traffic", q.transcript)
+        q.state = 1
+        return nil
+    }
+    let s = q.st
+    if q.state == 1 {
+        if typ != typeEncryptedExtensions {
+            return error("tls: unexpected message; expected EncryptedExtensions")
+        }
+        let mut p = newParser(msg[4:])
+        let mut ext = newParser(p.vec(2))
+        for ext.ok && !ext.empty() {
+            let t = ext.u16()
+            let mut data = newParser(ext.vec(2))
+            if t == 16 {
+                let mut list = newParser(data.vec(2))
+                let proto, _ = string(list.vec(1))
+                q.alpn = proto
+            } else if t == 57 {
+                q.peerParams = clone(data.b)
+            }
+        }
+        if q.alpn == "" {
+            return error("tls: server did not select an ALPN protocol (QUIC requires one)")
+        }
+        if len(q.peerParams) == 0 {
+            return error("tls: server sent no QUIC transport parameters")
+        }
+        putBytes(mut q.transcript, msg)
+        q.state = 2
+        return nil
+    }
+    if q.state == 2 {
+        if typ == typeCertificateRequest {
+            q.certReq = true
+            putBytes(mut q.transcript, msg)
+            return nil
+        }
+        if typ != typeCertificate {
+            return error("tls: unexpected message; expected Certificate")
+        }
+        let mut cp = newParser(msg[4:])
+        let _ = cp.vec(1)
+        let mut list = newParser(cp.vec(3))
+        let mut ders [][]u8
+        for list.ok && !list.empty() {
+            append(mut ders, list.vec(3))
+            let _ = list.vec(2)
+        }
+        let ?verr = q.verify(ders)
+        putBytes(mut q.transcript, msg)
+        q.state = 3
+        return nil
+    }
+    if q.state == 3 {
+        if typ != typeCertificateVerify {
+            return error("tls: unexpected message; expected CertificateVerify")
+        }
+        let mut vp = newParser(msg[4:])
+        let scheme = vp.u16()
+        let sig = vp.vec(2)
+        let signed = signedContent13("TLS 1.3, server CertificateVerify", s.digest(q.transcript))
+        let ?serr = verifySignature(scheme, q.peer[0], signed, sig, true)
+        putBytes(mut q.transcript, msg)
+        q.state = 4
+        return nil
+    }
+    if q.state == 4 {
+        if typ != typeFinished {
+            return error("tls: unexpected message; expected Finished")
+        }
+        let want = s.finished(q.sHS, q.transcript)
+        if len(msg) != 4 + len(want) {
+            return error("tls: invalid server Finished")
+        }
+        for let mut i = 0; i < len(want); i = i + 1 {
+            if msg[4 + i] != want[i] {
+                return error("tls: invalid server finished hash")
+            }
+        }
+        putBytes(mut q.transcript, msg)
+        let master = s.extract([]u8{}, s.deriveSecret(q.hsSecret, "derived", []u8{}))
+        q.cAP = s.deriveSecret(master, "c ap traffic", q.transcript)
+        q.sAP = s.deriveSecret(master, "s ap traffic", q.transcript)
+        if q.certReq {
+            let mut empty []u8
+            putVec(mut empty, 1, []u8{})
+            putVec(mut empty, 3, []u8{})
+            let cm = message(typeCertificate, empty)
+            putBytes(mut q.transcript, cm)
+            putBytes(mut q.out[QUICHandshake], cm)
+        }
+        let fin = message(typeFinished, s.finished(q.cHS, q.transcript))
+        putBytes(mut q.out[QUICHandshake], fin)
+        q.state = 5
+        return nil
+    }
+    // after the handshake: tickets, ignored
+    if typ == typeNewSessionTicket {
+        return nil
+    }
+    return error("tls: unexpected post-handshake message over QUIC")
+}
+
+// verify checks the server's chain against the roots.
+func (q mut QUICClient) verify(ders [][]u8) error {
+    if len(ders) == 0 {
+        return error("tls: server didn't provide a certificate")
+    }
+    let mut certs []x509.Certificate
+    for let mut i = 0; i < len(ders); i = i + 1 {
+        let cert, err = x509.ParseCertificate(ders[i])
+        if err != nil {
+            return error(format("tls: failed to parse certificate from server: {}", err))
+        }
+        append(mut certs, own cert)
+    }
+    if !q.config.InsecureSkipVerify {
+        let mut opts = x509.VerifyOptions{ DNSName: clone(q.config.ServerName), Roots: clone(q.config.RootCAs) }
+        for let mut i = 1; i < len(certs); i = i + 1 {
+            opts.Intermediates.AddCert(certs[i])
+        }
+        let _, verr = certs[0].Verify(opts)
+        if verr != nil {
+            return error(format("tls: failed to verify certificate: {}", verr))
+        }
+    }
+    q.peer = certs
+    return nil
+}
+
+// ---------- QUIC packet keys ----------
+
+// QUICKeys are the packet protection key, IV and header protection key
+// of a traffic secret, for suite id (the Initial secrets use
+// TLS_AES_128_GCM_SHA256).
+func QUICKeys(id int, secret []u8) ([]u8, []u8, []u8) {
+    let s, _ = suiteOf(id)
+    return s.expandLabel(secret, "quic key", []u8{}, s.keyLen), s.expandLabel(secret, "quic iv", []u8{}, 12),
+    s.expandLabel(secret, "quic hp", []u8{}, s.keyLen)
+}
+
+// QUICInitialSecrets are the client's and server's Initial secrets for
+// the client's first destination connection ID (QUIC v1).
+func QUICInitialSecrets(dcid []u8) ([]u8, []u8) {
+    let s, _ = suiteOf(TLS_AES_128_GCM_SHA256)
+    let salt = []u8{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
+    let initial = s.extract(dcid, salt)
+    return s.expandLabel(initial, "client in", []u8{}, 32), s.expandLabel(initial, "server in", []u8{}, 32)
+}
+
+// QUICAEAD is suite id's AEAD with key.
+func QUICAEAD(id int, key []u8) cipher.AEAD {
+    let s, _ = suiteOf(id)
+    return s.aead(key)
+}
+
+// QUICHeaderMask is the 5-byte header protection mask of a 16-byte
+// sample: AES-ECB of the sample, or ChaCha20 with the sample as counter
+// and nonce.
+func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
+    let s, _ = suiteOf(id)
+    if s.chacha {
+        let counter = u32(sample[0]) | (u32(sample[1]) << 8) | (u32(sample[2]) << 16) | (u32(sample[3]) << 24)
+        let mut nonce [3]u32
+        for let mut i = 0; i < 3; i = i + 1 {
+            let at = 4 + 4 * i
+            nonce[i] = u32(sample[at]) | (u32(sample[at + 1]) << 8) | (u32(sample[at + 2]) << 16) | (u32(sample[at + 3]) << 24)
+        }
+        let block = chacha20.Block(chacha20.KeyWords(hp), counter, nonce)
+        return clone(block[0:5])
+    }
+    let b, _ = aes.NewCipher(hp)
+    let mut out = []u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    b.Encrypt(mut out, sample)
+    return clone(out[0:5])
+}
+
+// QUICNextSecret is the next traffic secret of a key update ("quic ku").
+func QUICNextSecret(id int, secret []u8) []u8 {
+    let s, _ = suiteOf(id)
+    return s.expandLabel(secret, "quic ku", []u8{}, s.hashLen())
+}

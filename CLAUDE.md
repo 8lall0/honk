@@ -388,7 +388,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack net/http/qpack net/quic sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -860,7 +860,40 @@ borrows; most others are real conflicts with `g mut` methods).
   encoder made; `examples/h2_client` runs against a scripted raw-frame
   server (padding, CONTINUATION, 200 KB body, 103, trailers, reuse,
   RST_STREAM, GOAWAY). Checked by hand on google, github, wikipedia,
-  cloudflare (1.3 MB), httpbin POST.
+  cloudflare (1.3 MB), httpbin POST. **HTTP/3 client** (2026-11-05):
+  `net.DialUDP` → `UDPConn` (connected; Read/Write one datagram, deadlines
+  by poll; native `sock_open_udp` = honk_net_open(mode, udp=1));
+  `crypto/tls` quic.hk: `QUICClient` (TLS 1.3 handshake without records:
+  NewQUICClient(config, transport params) puts the ClientHello (no
+  session id, ext 57) in Out(Initial); Feed(level, CRYPTO data) runs
+  SH/HRR/EE (ALPN + peer params required)/Certificate/CV/Finished; the
+  handshake and 1-RTT secrets appear as it goes) and helpers QUICKeys
+  ("quic key/iv/hp"), QUICInitialSecrets (v1 salt), QUICAEAD,
+  QUICHeaderMask (AES-ECB or ChaCha20 block), QUICNextSecret ("quic
+  ku"); `net/quic`: a synchronous QUIC v1 client (Dial completes the
+  handshake; poll reads one datagram until the PTO, 300 ms doubling to
+  4 s, which resends unacked CRYPTO/STREAM frames or PINGs): spaces
+  Initial/Handshake/1-RTT (keys, pn, received ranges → ACK, sent packets
+  with their frames), coalesced packets, long/short headers (4-byte pn,
+  RFC 9000 A.3 decoding), Initial padding to 1200, Retry (integrity tag
+  checked, token, new dcid, ClientHello again), all frame types parsed
+  (PATH_CHALLENGE answered, CONNECTION_CLOSE → error, HANDSHAKE_DONE
+  drops the handshake spaces), key updates by the server's phase bit,
+  stream reassembly, flow control (16 MB connection / 8 MB streams,
+  MAX_DATA/MAX_STREAM_DATA past half), early 1-RTT packets held;
+  OpenStream/OpenUniStream/Write/Read(stream, deadline)/Close(code).
+  `net/http/qpack`: static table (99, generated from x/net/internal/http3
+  vendored in GOROOT), Decode (no dynamic table: we announce capacity 0;
+  Huffman via `hpack.HuffmanDecode`), Encode (indexes, name refs,
+  literals). h3.hk: with `Client.HTTP3`, https tries QUIC (ALPN h3) for
+  2 s, then TCP; control stream + SETTINGS, HEADERS/DATA on stream 0
+  with FIN, response frames (1xx skipped, trailers, unknown types
+  skipped), CONNECTION_CLOSE H3_NO_ERROR; no pooling. Response.Proto
+  "HTTP/3.0". `examples/quic_vectors`: RFC 9001 Appendix A (Initial keys,
+  the client Initial's header protection and tag, ChaCha20 HP and key
+  update). Checked by hand: cloudflare (1.3 MB), google (GET, POST),
+  youtube (1 MB), facebook, nginx, http3check.net, example.com, and
+  under wine. Not yet: 0-RTT, migration, connection pooling, a server.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

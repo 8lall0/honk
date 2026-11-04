@@ -1,0 +1,185 @@
+// Package qpack is HTTP/3's header compression (RFC 9204) without the
+// dynamic table: we announce a table capacity of 0, so the server encodes
+// with the static table and literals only (as Go's x/net http3 does).
+module qpack
+
+import "net/http/hpack"
+
+// HeaderField is a name and value.
+struct HeaderField {
+    Name  string
+    Value string
+}
+
+// readInt reads an integer with an n-bit prefix at b[at].
+func readInt(b []u8, at int, n int) (int, int, bool) {
+    if at >= len(b) {
+        return 0, at, false
+    }
+    let mask = (1 << n) - 1
+    let mut v = int(b[at]) & mask
+    let mut i = at + 1
+    if v < mask {
+        return v, i, true
+    }
+    let mut m = 0
+    for {
+        if i >= len(b) || m > 28 {
+            return 0, i, false
+        }
+        let c = int(b[i])
+        i = i + 1
+        v = v + ((c & 127) << m)
+        m = m + 7
+        if c & 128 == 0 {
+            return v, i, true
+        }
+    }
+}
+
+// readString reads a string with an n-bit length prefix whose H bit is
+// the bit above the prefix.
+func readString(b []u8, at int, n int) (string, int, error) {
+    if at >= len(b) {
+        return "", at, error("qpack: truncated field section")
+    }
+    let huff = (int(b[at]) >> n) & 1 == 1
+    let l, i, ok = readInt(b, at, n)
+    if !ok || i + l > len(b) {
+        return "", at, error("qpack: truncated field section")
+    }
+    if huff {
+        let s, err = hpack.HuffmanDecode(b[i:i + l])
+        return s, i + l, err
+    }
+    let s, serr = string(clone(b[i:i + l]))
+    if serr != nil {
+        return "", at, error("qpack: invalid UTF-8 in a header")
+    }
+    return s, i + l, nil
+}
+
+func static(i int) (HeaderField, bool) {
+    let names = staticNames()
+    if i < 0 || i >= len(names) {
+        return HeaderField{}, false
+    }
+    let values = staticValues()
+    return HeaderField{ Name: clone(names[i]), Value: clone(values[i]) }, true
+}
+
+// Decode decodes an encoded field section.
+func Decode(b []u8) ([]HeaderField, error) {
+    let mut out []HeaderField
+    let ric, a1, ok1 = readInt(b, 0, 8)
+    if !ok1 || ric != 0 {
+        return out, error("qpack: decompression failed (a dynamic table reference)")
+    }
+    let _, a2, ok2 = readInt(b, a1, 7)
+    if !ok2 {
+        return out, error("qpack: truncated field section")
+    }
+    let mut at = a2
+    for at < len(b) {
+        let first = b[at]
+        if first & 0x80 != 0 {
+            // indexed field line (T: static)
+            if first & 0x40 == 0 {
+                return out, error("qpack: decompression failed (a dynamic table reference)")
+            }
+            let idx, next, ok = readInt(b, at, 6)
+            let f, found = static(idx)
+            if !ok || !found {
+                return out, error("qpack: invalid static table index")
+            }
+            append(mut out, own f)
+            at = next
+        } else if first & 0x40 != 0 {
+            // literal field line with name reference
+            if first & 0x10 == 0 {
+                return out, error("qpack: decompression failed (a dynamic table reference)")
+            }
+            let idx, next, ok = readInt(b, at, 4)
+            let f, found = static(idx)
+            if !ok || !found {
+                return out, error("qpack: invalid static table index")
+            }
+            let value, vnext, verr = readString(b, next, 7)
+            if verr != nil {
+                return out, verr
+            }
+            append(mut out, HeaderField{ Name: clone(f.Name), Value: value })
+            at = vnext
+        } else if first & 0x20 != 0 {
+            // literal field line with literal name: the name's H bit is 0x08
+            let name, nnext, nerr = readString(b, at, 3)
+            if nerr != nil {
+                return out, nerr
+            }
+            let value, vnext, verr = readString(b, nnext, 7)
+            if verr != nil {
+                return out, verr
+            }
+            append(mut out, HeaderField{ Name: name, Value: value })
+            at = vnext
+        } else {
+            return out, error("qpack: decompression failed (a post-base reference)")
+        }
+    }
+    return out, nil
+}
+
+func putInt(out mut []u8, first u8, n int, v int) {
+    let mask = (1 << n) - 1
+    if v < mask {
+        append(mut out, first | u8(v))
+        return
+    }
+    append(mut out, first | u8(mask))
+    let mut rest = v - mask
+    for rest >= 128 {
+        append(mut out, u8((rest & 127) | 128))
+        rest = rest >> 7
+    }
+    append(mut out, u8(rest))
+}
+
+func putString(out mut []u8, first u8, n int, s string) {
+    putInt(mut out, first, n, len(s))
+    for let mut i = 0; i < len(s); i = i + 1 {
+        append(mut out, s[i])
+    }
+}
+
+// Encode is the field section of fields: static indexes, static name
+// references and literals (no Huffman, no dynamic table).
+func Encode(fields []HeaderField) []u8 {
+    let mut out = []u8{0, 0}
+    let names = staticNames()
+    let values = staticValues()
+    for let mut k = 0; k < len(fields); k = k + 1 {
+        let f = fields[k]
+        let mut nameAt = -1
+        let mut exact = -1
+        for let mut i = 0; i < len(names); i = i + 1 {
+            if names[i] == f.Name {
+                if values[i] == f.Value && exact < 0 {
+                    exact = i
+                }
+                if nameAt < 0 {
+                    nameAt = i
+                }
+            }
+        }
+        if exact >= 0 {
+            putInt(mut out, 0xc0, 6, exact)
+        } else if nameAt >= 0 {
+            putInt(mut out, 0x50, 4, nameAt)
+            putString(mut out, 0, 7, f.Value)
+        } else {
+            putString(mut out, 0x20, 3, f.Name)
+            putString(mut out, 0, 7, f.Value)
+        }
+    }
+    return out
+}
