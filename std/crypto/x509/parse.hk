@@ -335,7 +335,16 @@ func parseTime(b []u8, e elem) (time.Time, bool) {
     if !(ok1 && ok2 && ok3 && ok4 && ok5) || mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 60 {
         return time.Time{}, false
     }
-    let secs = daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mm * 60 + ss
+    let mut secs = daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mm * 60 + ss
+    // a time.Time counts int64 nanoseconds (years 1678 to 2262): later or
+    // earlier dates (roots valid "forever") are clamped, which keeps every
+    // comparison with now right
+    let limit = 9223372035
+    if secs > limit {
+        secs = limit
+    } else if secs < -limit {
+        secs = -limit
+    }
     return time.Unix(secs, 0).UTC(), true
 }
 

@@ -82,6 +82,14 @@ func main() {
         }
         fmt.Println(format("{}: ok {}", line, strings.Join(cs, "; ")))
     }
+    // a root valid from 1600 to 3000 (beyond time.Time's years 1678-2262:
+    // clamped) parses and verifies itself today
+    let far, _, _ = pem.Decode(bytes(embed.File("far.pem")))
+    let fc, ferr = x509.ParseCertificate(far.Bytes)
+    let mut farRoots = x509.NewCertPool()
+    farRoots.AddCert(fc)
+    let farChains, fverr = fc.Verify(x509.VerifyOptions{ Roots: farRoots, CurrentTime: base })
+    fmt.Println("far:", ferr, len(farChains), fverr)
     for c in certs {
         fmt.Println(format("{}: v{} {} sig={} key={} ca={} pathlen={} dns=[{}] ips=[{}] eku={} ku={} from={} to={}", c.Subject.CommonName, c.Version,
             c.Subject, c.SignatureAlgorithm, c.PublicKeyAlgorithm, c.IsCA, c.MaxPathLen, strings.Join(c.DNSNames, " "), strings.Join(c.IPAddresses, " "),

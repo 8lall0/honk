@@ -308,16 +308,34 @@ func (t Time) IsZero() bool {
     return t.wall == 0 && t.mono == 0
 }
 
+// cmp is -1, 0 or 1 as t is before, at or after u: by the monotonic
+// readings when both have one, else the wall clocks (compared, not
+// subtracted: times far apart would overflow).
+func (t Time) cmp(u Time) int {
+    let mut a = t.wall
+    let mut b = u.wall
+    if t.mono != 0 && u.mono != 0 {
+        a = t.mono
+        b = u.mono
+    }
+    if a < b {
+        return -1
+    } else if a > b {
+        return 1
+    }
+    return 0
+}
+
 func (t Time) Before(u Time) bool {
-    return t.Sub(u) < 0
+    return t.cmp(u) < 0
 }
 
 func (t Time) After(u Time) bool {
-    return t.Sub(u) > 0
+    return t.cmp(u) > 0
 }
 
 func (t Time) Equal(u Time) bool {
-    return t.Sub(u) == 0
+    return t.cmp(u) == 0
 }
 
 func (t Time) Unix() int {
