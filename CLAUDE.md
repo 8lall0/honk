@@ -25,6 +25,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk build -emit-llvm examples/native       # write the .ll instead
 ./honk build -g -o app examples/native       # with DWARF debug info, at -O1 (gdb: break main.square)
 ./honk build -g -noopt -o app examples/native  # at -O0: every variable and parameter readable
+./honk debugscript gdb|lldb    # the debugger scripts (debug/honk-gdb.py, debug/honk_lldb.py)
 ./honk fmt -w .                # format (also: -l to list, no path = stdin to stdout)
 ./honk help [command]          # overview / a command's help (also honk <command> -h)
 ./honk symbols dir             # what the checker knows, tab-separated, for editor completion
@@ -670,14 +671,28 @@ borrows; most others are real conflicts with `g mut` methods).
   first for recursion; layouts by `dbgSize`, as LLVM's): ints, float,
   f32, bool, rune; string {data, len, cap}; error {msg, kinds}; []T;
   [N]T arrays; *T pointers; structs; enums {tag: an enumeration, payload:
-  a union of Variant structs of _0, _1...}; map/chan/rc/weak as named
-  void pointers; func {code, env}; interfaces {data, desc}. Parameters
+  a union of Variant structs of _0, _1...}; maps as `map[K]V { hdr }`,
+  hdr pointing to `{entries, slots, nslots}` whose entries are typed
+  `{key, value}` records (`{enc, value, key}` for encoded keys; an i64
+  key slot read as K, little-endian); chan/rc/weak as named void
+  pointers; func {code, env}; interfaces {data, desc}, desc a
+  `honk.desc` whose fifth field (only with -g: `dbgDescType`) is a C
+  string "honk_type_N name": a typedef of the held type kept in the CU's
+  retainedTypes, then the type as Honk writes it. Basic types are
+  typedefs named as Honk's over C-named bases (int64_t, char32_t,
+  double, _Float32, _Bool; lldb renames basic types otherwise). Parameters
   are stored before the frame setup (paramStores): the prologue ends
   where a debugger stops on a function, so they are in place there.
-  debug/honk-gdb.py (pretty-printers: strings, slices, errors, enums as
-  Variant(...); `$at(xs, i)`) is embedded in Linux executables
-  (`.debug_gdb_scripts`, inline script; gdb loads it from an
-  auto-load safe path). Examples with a `flags` file (`-g`) run that
-  way in the suite: closures, concurrency, interfaces, generics. Not
-  checked: lldb (not installed here).
+  debug/honk-gdb.py (pretty-printers: strings, slices, maps, errors,
+  enums as Variant(...), interfaces as `(Type) value`, runes as 'é',
+  u8/i8 as numbers; `$at(xs, i)`, `$get(m, k)`, `$dyn(v)`) is embedded in
+  Linux executables (`.debug_gdb_scripts`, inline script; gdb loads it
+  from an auto-load safe path). debug/honk_lldb.py does the same for
+  lldb (summaries + synthetic children by recognizer functions: `xs[2]`,
+  `v.x` through an interface, `sh._1`); lldb loads it only by hand
+  (`command script import`); `honk debugscript gdb|lldb` prints either
+  (`check.DebugScript`). Both checked by hand (gdb 18, lldb 23) at -O0
+  and -O1; at -O1 lldb reads an optimized-out descriptor as 0, so such
+  an interface shows <nil>. Examples with a `flags` file (`-g`) run that
+  way in the suite: closures, concurrency, interfaces, generics.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

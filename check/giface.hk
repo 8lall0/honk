@@ -80,6 +80,12 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
         append(mut g.globals, sp("%s = private constant [%d x { i64, i64, ptr }] [ %s ]\n", table, str(len(entries)), strings.Join(entries, ", ")))
     }
     let text = g.textFn(t)
+    if g.debug {
+        // a fifth field for debuggers: the type held (dbgDescType)
+        append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr, ptr } { ptr %s, ptr %s, i64 %d, ptr %s, ptr %s }\n",
+            name, drop, table, str(len(entries)), text, g.dbgDescType(t)))
+        return name
+    }
     append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr } { ptr %s, ptr %s, i64 %d, ptr %s }\n",
         name, drop, table, str(len(entries)), text))
     return name

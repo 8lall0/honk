@@ -27,10 +27,11 @@ Commands:
 
 Debugging commands:
 
-    tokens   print the tokens of source files
-    ast      print the syntax trees of source files
-    ir       print the LLVM IR of programs
-    symbols  print what the checker knows about a module (for editors)
+    tokens       print the tokens of source files
+    ast          print the syntax trees of source files
+    ir           print the LLVM IR of programs
+    symbols      print what the checker knows about a module (for editors)
+    debugscript  print the gdb or lldb script that shows Honk values
 
 A program is a directory holding its main module (module main), inside a
 project: the nearest honk.mod above it marks the project's root.
@@ -96,7 +97,8 @@ Flags:
     -g          debug info (DWARF): gdb and lldb show Honk source lines and
                 function names, and break and step by line; the program is
                 compiled at -O1 instead of -O2, so lines and calls stay put;
-                pretty-printers for gdb come inside (debug/honk-gdb.py)
+                pretty-printers for gdb come inside on Linux (honk
+                debugscript gdb|lldb prints the scripts for gdb and lldb)
     -noopt      no optimization at all (-O0): with -g, every variable and
                 parameter stays readable in the debugger
 
@@ -175,6 +177,22 @@ its variables with their types and lines. Type errors do not stop it. See
 check/symbols.hk for the format.
 `
 
+let helpDebugscript = `Usage: honk debugscript gdb|lldb
+
+Debugscript prints the script that teaches gdb or lldb Honk's values
+(programs built with -g): strings as text, slices and maps with their
+elements, errors as their message, enums as Variant(fields...), and
+interfaces as (Type) value. For gdb it also defines $at(xs, i),
+$get(m, k) and $dyn(v): an element, a map's value, an interface's value.
+
+gdb finds it inside Linux executables, once their directory is in its
+auto-load safe path (add-auto-load-safe-path dir); elsewhere, source it.
+lldb reads it with command script import, from a file named honk_lldb.py:
+
+    honk debugscript lldb > honk_lldb.py
+    lldb app -o "command script import honk_lldb.py"
+`
+
 let helpInit = `Usage: honk init [-name n] [dir]
 
 Init starts a project in dir (default: the current directory; made if it
@@ -222,6 +240,8 @@ func helpOf(cmd string) string {
         return helpIR
     } else if cmd == "symbols" {
         return helpSymbols
+    } else if cmd == "debugscript" {
+        return helpDebugscript
     } else if cmd == "help" {
         return helpHelp
     }

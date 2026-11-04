@@ -42,7 +42,7 @@ func main() {
         fmt.Println(format("honk {} ({}/{})", Version, os.GOOS(), os.GOARCH()))
         return
     }
-    if (cmd == "tokens" || cmd == "ast" || cmd == "ir") && len(rest) > 0 && (rest[0] == "-h" || rest[0] == "-help" || rest[0] == "--help") {
+    if (cmd == "tokens" || cmd == "ast" || cmd == "ir" || cmd == "debugscript") && len(rest) > 0 && (rest[0] == "-h" || rest[0] == "-help" || rest[0] == "--help") {
         fmt.Print(helpOf(cmd))
         return
     }
@@ -60,6 +60,9 @@ func main() {
         os.Exit(symbolsCmd(rest))
     } else if cmd == "init" {
         os.Exit(initCmd(rest))
+    } else if cmd == "debugscript" && len(rest) == 1 && check.DebugScript(rest[0]) != "" {
+        fmt.Print(check.DebugScript(rest[0]))
+        return
     } else if cmd == "tokens" && len(rest) > 0 {
         for let mut i = 0; i < len(rest); i = i + 1 {
             dumpTokens(rest[i])

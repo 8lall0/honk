@@ -16,6 +16,7 @@ LLVM IR and clang.
 ./honk build -o app.exe examples/native   # native executable
 ./honk build -emit-llvm examples/native   # the LLVM IR (.ll) instead
 ./honk build -g -o app examples/native    # with debug info for gdb/lldb (break main.f, step by line, info locals)
+./honk debugscript lldb > honk_lldb.py    # lldb formatters for Honk values (gdb's are inside Linux executables)
 ./honk fmt -w .                   # format every .hk file below .
 ./honk help run                   # a command's help (honk help: the overview)
 ./honk run tests                  # all examples and rejection cases (see Tests)
