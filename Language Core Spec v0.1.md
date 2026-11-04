@@ -1287,7 +1287,13 @@ func byValue(a int, b int) i32 {   // C passes the elements' addresses
     let mut y i32
     let _ = memmove(mut x, a, 4)
     let _ = memmove(mut y, b, 4)
-    return x - y
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0                       // (not x - y: overflow panics in Honk)
 }
 
 qsort(mut xs, 8, 4, byValue)
