@@ -14,11 +14,34 @@ func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
 func memmove(dst mut i32, src int, n u64) int
 func qsort(base mut [8]i32, n u64, size u64, cmp func(int, int) i32)
+func div(n i32, d i32) DivT
+func lldiv(n int, d int) LLDivT
+func cabs(z own Complex) float
+func conj(z own Complex) Complex
 
 // Pair is laid out as in C: struct { int32_t a; int32_t b; }.
 struct Pair {
     a i32
     b i32
+}
+
+// DivT is C's div_t, returned by value: struct { int quot; int rem; }.
+struct DivT {
+    quot i32
+    rem  i32
+}
+
+// LLDivT is C's lldiv_t: struct { long long quot; long long rem; }.
+struct LLDivT {
+    quot int
+    rem  int
+}
+
+// Complex is laid out as C's double complex: { re, im }. An own
+// parameter passes it by value.
+struct Complex {
+    re float
+    im float
 }
 
 // Abs is C's abs.
@@ -108,4 +131,27 @@ func byValue(a int, b int) i32 {
 // Sort sorts xs with C's qsort, calling back into byValue.
 func Sort(xs mut [8]i32) {
     qsort(mut xs, 8, 4, byValue)
+}
+
+// DivMod divides in C: div returns a struct of two ints.
+func DivMod(n i32, d i32) (i32, i32) {
+    let r = div(n, d)
+    return r.quot, r.rem
+}
+
+// LongDivMod is lldiv: a 16-byte struct result.
+func LongDivMod(n int, d int) (int, int) {
+    let r = lldiv(n, d)
+    return r.quot, r.rem
+}
+
+// Magnitude is cabs of re + im·i, the complex passed by value.
+func Magnitude(re float, im float) float {
+    return cabs(Complex{ re: re, im: im })
+}
+
+// Conjugate is C's conj: a complex in and out by value.
+func Conjugate(re float, im float) (float, float) {
+    let z = conj(Complex{ re: re, im: im })
+    return z.re, z.im
 }

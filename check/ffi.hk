@@ -5,9 +5,11 @@
 // integers, float (a C double), bool, rune, a read string (passed as a
 // NUL-terminated copy, a const char *), a []u8 (read or mut: its buffer,
 // an unsigned char *), a mut scalar (a pointer to it: an out parameter),
-// or a struct or [N]T made only of scalars (a pointer to it, const if
-// read: Honk lays them out as C does); its result, if any, is a scalar.
-// What the C code does is trusted, like asm.
+// a struct or [N]T made only of scalars (a pointer to it, const if
+// read: Honk lays them out as C does), or an own struct of scalars (by
+// value); its result, if any, is a scalar or a struct of scalars. Structs
+// by value follow the target's C ABI (cPass). What the C code does is
+// trusted, like asm.
 module check
 
 import "load"
@@ -41,18 +43,21 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if t == TString && m == syntax.ModeRead {
             continue
         }
+        if m == syntax.ModeOwn && c.ffiByValue(t) {
+            continue
+        }
         if c.ts.kind(t) == KFunc && m == syntax.ModeRead && c.ffiCallback(t) {
             continue
         }
         if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
             continue
         }
-        c.errorf(fd.Params[i].Pos, format("C function {}: parameter {} cannot be {}{} (scalars, a read string, a []u8, structs and arrays of scalars)",
+        c.errorf(fd.Params[i].Pos, format("C function {}: parameter {} cannot be {}{} (scalars, a read string, a []u8, structs and arrays of scalars; own: a struct of scalars by value)",
             fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
     }
     let rs = clone(c.ts.list[sig].Results)
-    if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0])) {
-        c.errorf(fd.Pos, format("C function {} can return one integer, float, bool or rune at most", fd.Name))
+    if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0]) && !c.ffiByValue(rs[0])) {
+        c.errorf(fd.Pos, format("C function {} can return one integer, float, bool, rune or struct of those at most", fd.Name))
         return
     }
     c.info.Externs.set(fd.Id, true)
@@ -138,6 +143,104 @@ func (c Checker) ffiPlain(t int) bool {
     return true
 }
 
+// ffiByValue reports whether t can travel to or from C by value: a
+// struct made only of scalars (arrays of them included), with no drop
+// method and not empty (C has no empty structs).
+func (c Checker) ffiByValue(t int) bool {
+    if c.ffiScalar(t) || c.ts.kind(t) == KArray || !c.ffiPlain(t) || c.hasDrop(t) {
+        return false
+    }
+    let size, _ = c.cSize(t)
+    return size > 0
+}
+
+// hasDrop reports whether plain type t, or a struct inside it, has a
+// drop method (so it is not a copy type).
+func (c Checker) hasDrop(t int) bool {
+    if c.ts.kind(t) == KArray {
+        return c.hasDrop(c.ts.elem(t))
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 {
+        return false
+    }
+    if c.ts.named[n].Methods.has("drop") {
+        return true
+    }
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        if c.hasDrop(c.ts.named[n].Fields[i]) {
+            return true
+        }
+    }
+    return false
+}
+
+// cSize is the size and alignment C gives plain type t.
+func (c Checker) cSize(t int) (int, int) {
+    if t == TBool {
+        return 1, 1
+    }
+    if t == TRune {
+        return 4, 4
+    }
+    if t == TFloat {
+        return 8, 8
+    }
+    if c.ts.isTypedInt(t) {
+        let b = intBits(c.ts.list[t].Int) / 8
+        return b, b
+    }
+    if c.ts.kind(t) == KArray {
+        let s, a = c.cSize(c.ts.elem(t))
+        return s * c.ts.list[t].Len, a
+    }
+    let n = c.ts.namedOf(t)
+    let mut off = 0
+    let mut al = 1
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        let s, a = c.cSize(c.ts.named[n].Fields[i])
+        off = alignUp(off, a) + s
+        if a > al {
+            al = a
+        }
+    }
+    return alignUp(off, al), al
+}
+
+func alignUp(n int, a int) int {
+    return (n + a - 1) / a * a
+}
+
+// CField is a scalar inside a plain type, at its offset.
+struct CField {
+    Off   int
+    Float bool
+}
+
+// cFields appends the scalars of plain type t, placed at offset off.
+func (c Checker) cFields(t int, off int, out mut []CField) {
+    if c.ffiScalar(t) {
+        append(mut out, CField{ Off: off, Float: t == TFloat })
+        return
+    }
+    if c.ts.kind(t) == KArray {
+        let s, _ = c.cSize(c.ts.elem(t))
+        for let mut i = 0; i < c.ts.list[t].Len; i = i + 1 {
+            c.cFields(c.ts.elem(t), off + i * s, mut out)
+        }
+        return
+    }
+    let n = c.ts.namedOf(t)
+    let mut o = 0
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        let f = c.ts.named[n].Fields[i]
+        let s, a = c.cSize(f)
+        o = alignUp(o, a)
+        c.cFields(f, off + o, mut out)
+        o = o + s
+    }
+}
+
 func modePrefix(m int) string {
     if m == syntax.ModeMut {
         return "mut "
@@ -164,6 +267,92 @@ func (g mut Gen) cType(t int) string {
     return lt
 }
 
+// How a struct travels by value to or from C (CPass.Kind).
+let cDirect = 0 // as one value of Types[0]
+let cSplit = 1  // x86-64 SysV: one value per eightbyte (Types), in registers
+let cMemory = 2 // in memory: a copy's address (byval on SysV), or sret
+
+// CPass is how struct t is passed to or returned from C on the target.
+struct CPass {
+    Kind  int
+    Types []string
+}
+
+// cPass applies the target's C ABI to a struct of scalars: Windows x64
+// passes 1, 2, 4 or 8 bytes as an integer and anything else by address;
+// arm64 passes up to four doubles (an HFA) in float registers, up to 16
+// bytes in one or two integer registers, more by address; x86-64 SysV
+// classifies up to 16 bytes per eightbyte (all doubles: SSE, else
+// INTEGER) and passes more in memory.
+func (g mut Gen) cPass(t int) CPass {
+    let size, _ = g.c.cSize(t)
+    let mut p CPass
+    if g.goos == "windows" {
+        if size == 1 || size == 2 || size == 4 || size == 8 {
+            p.Kind = cDirect
+            append(mut p.Types, sp("i%d", str(size * 8)))
+        } else {
+            p.Kind = cMemory
+        }
+        return p
+    }
+    if size > 32 {
+        p.Kind = cMemory
+        return p
+    }
+    let mut fs []CField
+    g.c.cFields(t, 0, mut fs)
+    if g.arch == "arm64" {
+        let mut hfa = len(fs) <= 4
+        for let mut i = 0; i < len(fs); i = i + 1 {
+            hfa = hfa && fs[i].Float
+        }
+        if hfa {
+            p.Kind = cDirect
+            append(mut p.Types, sp("[%d x double]", str(len(fs))))
+        } else if size > 16 {
+            p.Kind = cMemory
+        } else if size > 8 {
+            p.Kind = cDirect
+            append(mut p.Types, "[2 x i64]")
+        } else {
+            p.Kind = cDirect
+            append(mut p.Types, "i64")
+        }
+        return p
+    }
+    if size > 16 {
+        p.Kind = cMemory
+        return p
+    }
+    p.Kind = cSplit
+    for let mut e = 0; e * 8 < size; e = e + 1 {
+        let mut sse = true
+        for let mut i = 0; i < len(fs); i = i + 1 {
+            if fs[i].Off / 8 == e && !fs[i].Float {
+                sse = false
+            }
+        }
+        if sse {
+            append(mut p.Types, "double")
+        } else {
+            append(mut p.Types, "i64")
+        }
+    }
+    return p
+}
+
+// cBuf is the size of the scratch a struct by value is copied through:
+// room for the struct and for any type cPass coerces it to.
+func (g Gen) cBuf(t int) int {
+    let size, _ = g.c.cSize(t)
+    let n = alignUp(size, 8)
+    if n < 32 {
+        return 32
+    }
+    return n
+}
+
 // externFunction is the IR of Honk function fd calling C function fd.Name.
 func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
     let mut params []string
@@ -171,10 +360,42 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     let mut args []string
     let mut body = ""
     let mut frees = ""
+    let sysv = g.goos != "windows" && g.arch == "amd64"
+    let mut intRegs = 6 // x86-64 SysV argument registers left
+    let mut sseRegs = 8
+    let results = clone(g.c.ts.list[sig].Results)
+    let mut crt = "void"
+    let mut rt = "void"
+    let mut rpass CPass
+    let mut structResult = false
+    if len(results) == 1 {
+        crt = g.cType(results[0])
+        rt = g.llType(results[0])
+        if !g.c.ffiScalar(results[0]) {
+            structResult = true
+            rpass = g.cPass(results[0])
+            if rpass.Kind == cMemory {
+                crt = "void"
+                append(mut body, sp("  %%rb = alloca %s, align 8\n", rt))
+                append(mut cparams, sp("ptr sret(%s) align 8", rt))
+                append(mut args, sp("ptr sret(%s) align 8 %%rb", rt))
+                intRegs = intRegs - 1
+            } else if len(rpass.Types) == 1 {
+                crt = clone(rpass.Types[0])
+            } else {
+                crt = sp("{ %s }", strings.Join(rpass.Types, ", "))
+            }
+        }
+    }
     let ps = clone(g.c.ts.list[sig].Params)
     for let mut i = 0; i < len(ps); i = i + 1 {
         let t = ps[i].T
         append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
+        if t == TFloat {
+            sseRegs = sseRegs - 1
+        } else if ps[i].Mode != syntax.ModeOwn || g.c.ffiScalar(t) {
+            intRegs = intRegs - 1 // a scalar or an address
+        }
         if t == TString {
             append(mut body, sp("  %%s%d = load %%str, ptr %%p%d\n  %%c%d = call ptr @honk_cstr(%%str %%s%d)\n", str(i), str(i), str(i), str(i)))
             append(mut frees, sp("  call void @free(ptr %%c%d)\n", str(i)))
@@ -190,6 +411,46 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             append(mut body, sp("  %%s%d = load %%slice, ptr %%p%d\n  %%c%d = extractvalue %%slice %%s%d, 0\n", str(i), str(i), str(i), str(i)))
             append(mut cparams, "ptr")
             append(mut args, sp("ptr %%c%d", str(i)))
+        } else if ps[i].Mode == syntax.ModeOwn && !g.c.ffiScalar(t) {
+            // a struct by value: copied into zeroed scratch, then passed
+            // as the target's ABI says
+            let lt = g.llType(t)
+            let n = g.cBuf(t)
+            append(mut body, sp("  %%a%d = alloca [%d x i8], align 8\n  store [%d x i8] zeroinitializer, ptr %%a%d\n  store %s %%p%d, ptr %%a%d\n",
+                str(i), str(n), str(n), str(i), lt, str(i), str(i)))
+            let pass = g.cPass(t)
+            let mut ints = 0
+            let mut sses = 0
+            for let mut j = 0; j < len(pass.Types); j = j + 1 {
+                if pass.Types[j] == "double" {
+                    sses = sses + 1
+                } else {
+                    ints = ints + 1
+                }
+            }
+            if pass.Kind == cSplit && ints <= intRegs && sses <= sseRegs {
+                intRegs = intRegs - ints
+                sseRegs = sseRegs - sses
+                for let mut j = 0; j < len(pass.Types); j = j + 1 {
+                    append(mut body, sp("  %%c%d.%dp = getelementptr i8, ptr %%a%d, i64 %d\n  %%c%d.%d = load %s, ptr %%c%d.%dp\n",
+                        str(i), str(j), str(i), str(j * 8), str(i), str(j), pass.Types[j], str(i), str(j)))
+                    append(mut cparams, clone(pass.Types[j]))
+                    append(mut args, sp("%s %%c%d.%d", pass.Types[j], str(i), str(j)))
+                }
+            } else if pass.Kind == cDirect {
+                append(mut body, sp("  %%c%d = load %s, ptr %%a%d\n", str(i), pass.Types[0], str(i)))
+                append(mut cparams, clone(pass.Types[0]))
+                append(mut args, sp("%s %%c%d", pass.Types[0], str(i)))
+            } else if sysv {
+                // in memory, on the stack (also an eightbyte struct that
+                // no longer fits the registers left)
+                append(mut cparams, sp("ptr byval(%s) align 8", lt))
+                append(mut args, sp("ptr byval(%s) align 8 %%a%d", lt, str(i)))
+            } else {
+                append(mut cparams, "ptr") // the address of the copy
+                append(mut args, sp("ptr %%a%d", str(i)))
+                intRegs = intRegs - 1
+            }
         } else if g.paramType(ps[i], fd.Pos) == "ptr" {
             // a mut scalar, or a struct or array passed by address
             append(mut cparams, "ptr")
@@ -205,13 +466,6 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
             append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
         }
     }
-    let results = clone(g.c.ts.list[sig].Results)
-    let mut crt = "void"
-    let mut rt = "void"
-    if len(results) == 1 {
-        crt = g.cType(results[0])
-        rt = g.llType(results[0])
-    }
     let decl = sp("declare %s @%s(%s)\n", crt, fd.Name, strings.Join(cparams, ", "))
     if !g.externs.has(fd.Name) {
         g.externs.set(clone(fd.Name), own decl)
@@ -219,7 +473,16 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     let name = g.fnName(p, fd.Id)
     let mut call = sp("  call void @%s(%s)\n", fd.Name, strings.Join(args, ", "))
     let mut ret = "  ret void\n"
-    if rt != "void" {
+    if structResult && rpass.Kind == cMemory {
+        call = sp("%s  %%r = load %s, ptr %%rb\n", call, rt)
+        ret = sp("  ret %s %%r\n", rt)
+    } else if structResult {
+        // the registers C returned, stored and read back as the struct
+        let n = g.cBuf(results[0])
+        call = sp("  %%rc = call %s @%s(%s)\n  %%rb = alloca [%d x i8], align 8\n  store %s %%rc, ptr %%rb\n  %%r = load %s, ptr %%rb\n",
+            crt, fd.Name, strings.Join(args, ", "), str(n), crt, rt)
+        ret = sp("  ret %s %%r\n", rt)
+    } else if rt != "void" {
         call = sp("  %%r = call %s @%s(%s)\n", crt, fd.Name, strings.Join(args, ", "))
         ret = sp("  ret %s %%r\n", rt)
     }

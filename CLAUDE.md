@@ -539,7 +539,7 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: structs by value and variadics over FFI.
+- Not built: C variadic functions over FFI.
 - **FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
   *project* module (std's are natives) is a C function of the same name
   (`Info.Externs`, `externDecl` checks the types: scalars, read string
@@ -549,7 +549,16 @@ borrows; most others are real conflicts with `g mut` methods).
   top-level function (`checkCallbackArgs`); the backend makes a C-ABI
   thunk per function (`cThunk`: leave_native, call, enter_native) and
   the wrapper finds it by the value's .fv code in `@honk_cb_table`
-  (`honk_cb_lookup`, panics if absent)). The backend wraps it (`externFunction`, enter/leave_native)
+  (`honk_cb_lookup`, panics if absent)). Structs by value (2026-11-04):
+  `own p S` (`ffiByValue`: a struct of scalars, no drop, not empty) and
+  struct results; the backend applies the C ABI itself (`cPass`, C
+  layout from `cSize`/`cFields`): Windows x64 1/2/4/8 bytes as iN, else
+  by address / sret; arm64 HFA (<= 4 doubles) as [N x double], <= 16
+  bytes as i64/[2 x i64], else by address / sret; x86-64 SysV <= 16
+  bytes one i64/double per eightbyte (registers counted: byval when they
+  run out), else byval / sret. Values go through a zeroed 32-byte+
+  scratch alloca, so coerced loads never read past it. Checked against
+  clang's lowering on all four targets. The backend wraps it (`externFunction`, enter/leave_native)
   and declares the symbol unless the runtime already does. `link <lib>`
   lines in honk.mod → `-l<lib>` (`load.Links`). C functions count as not
   growing their []u8 (views can be passed).
