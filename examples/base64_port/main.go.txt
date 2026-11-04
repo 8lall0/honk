@@ -1,0 +1,28 @@
+// The Go program whose output expected.out holds.
+package main
+
+import (
+	"encoding/base64"
+	"fmt"
+)
+
+func main() {
+	encs := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.RawURLEncoding}
+	for n := 0; n < 8; n++ {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(250 - i*37)
+		}
+		for _, e := range encs {
+			s := e.EncodeToString(b)
+			d, err := e.DecodeString(s)
+			fmt.Println(n, s, string(d) == string(b), err, e.EncodedLen(n))
+		}
+	}
+	for _, s := range []string{"aGVsbG8=", "aGVsbG8", "aGVsbG8==", "aGVs\nbG8=", "a===", "!!!!", "aGVsbG8=x", "aGk", "aGl=", "YQ==\r\n"} {
+		for _, e := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.StdEncoding.Strict()} {
+			d, err := e.DecodeString(s)
+			fmt.Printf("%q %q %v\n", s, d, err)
+		}
+	}
+}

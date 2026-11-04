@@ -1,0 +1,117 @@
+// Package pem is the PEM encoding of RFC 1421 (Go's encoding/pem):
+// -----BEGIN TYPE----- blocks of base64, with optional headers.
+module pem
+
+import "encoding/base64"
+import "strings"
+
+// Block is a decoded PEM block.
+struct Block {
+    Type    string
+    Headers map[string]string
+    Bytes   []u8
+}
+
+// Decode finds the next PEM block in data: the block, what follows it,
+// and false if there is none.
+func Decode(data []u8) (Block, []u8, bool) {
+    let text, _ = string(clone(data))
+    let mut at = 0
+    for {
+        let start = indexFrom(text, "-----BEGIN ", at)
+        if start < 0 {
+            return Block{}, []u8{}, false
+        }
+        // the BEGIN line must start a line
+        if start > 0 && text[start - 1] != '\n' {
+            at = start + 1
+            continue
+        }
+        let typeEnd = indexFrom(text, "-----", start + 11)
+        if typeEnd < 0 {
+            return Block{}, []u8{}, false
+        }
+        let typ = substr(text, start + 11, typeEnd)
+        let mut lineEnd = indexFrom(text, "\n", typeEnd)
+        if lineEnd < 0 {
+            return Block{}, []u8{}, false
+        }
+        if strings.TrimSpace(substr(text, typeEnd + 5, lineEnd)) != "" {
+            at = lineEnd
+            continue
+        }
+        let endMarker = format("-----END {}-----", typ)
+        let end = indexFrom(text, endMarker, lineEnd)
+        if end < 0 {
+            return Block{}, []u8{}, false
+        }
+        let mut block = Block{ Type: clone(typ) }
+        // headers: "Key: value" lines before a blank line
+        let body = substr(text, lineEnd + 1, end)
+        let lines = strings.Split(body, "\n")
+        let mut first = 0
+        if len(lines) > 0 && strings.Contains(lines[0], ":") {
+            for first < len(lines) && strings.TrimSpace(lines[first]) != "" {
+                let colon = strings.Index(lines[first], ":")
+                if colon < 0 {
+                    break
+                }
+                block.Headers.set(strings.TrimSpace(substr(lines[first], 0, colon)), strings.TrimSpace(substr(lines[first], colon + 1, len(lines[first]))))
+                first = first + 1
+            }
+        }
+        let mut b64 = ""
+        for let mut i = first; i < len(lines); i = i + 1 {
+            append(mut b64, strings.TrimSpace(lines[i]))
+        }
+        let bytes_, err = base64.StdEncoding().DecodeString(b64)
+        let mut restAt = end + len(endMarker)
+        let nl = indexFrom(text, "\n", restAt)
+        if nl >= 0 {
+            restAt = nl + 1
+        } else {
+            restAt = len(text)
+        }
+        if err != nil {
+            at = restAt
+            continue
+        }
+        block.Bytes = bytes_
+        return block, clone(data[restAt:]), true
+    }
+}
+
+func indexFrom(s string, sub string, from int) int {
+    if from > len(s) {
+        return -1
+    }
+    let i = strings.Index(substr(s, from, len(s)), sub)
+    if i < 0 {
+        return -1
+    }
+    return from + i
+}
+
+// EncodeToMemory is b as a PEM block (lines of 64 characters).
+func EncodeToMemory(b Block) []u8 {
+    let mut out = format("-----BEGIN {}-----\n", b.Type)
+    let keys = b.Headers.keys()
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let v, _ = b.Headers.get(keys[i])
+        append(mut out, format("{}: {}\n", keys[i], v))
+    }
+    if len(keys) > 0 {
+        append(mut out, "\n")
+    }
+    let enc = base64.StdEncoding().EncodeToString(b.Bytes)
+    for let mut i = 0; i < len(enc); i = i + 64 {
+        let mut j = i + 64
+        if j > len(enc) {
+            j = len(enc)
+        }
+        append(mut out, substr(enc, i, j))
+        append(mut out, "\n")
+    }
+    append(mut out, format("-----END {}-----\n", b.Type))
+    return bytes(out)
+}

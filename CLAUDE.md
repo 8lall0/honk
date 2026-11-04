@@ -380,7 +380,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 encoding/pem encoding/base64 net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -783,7 +783,24 @@ borrows; most others are real conflicts with `g mut` methods).
   `crypto/rsa` verifies only (PublicKey{N bytes, E}; VerifyPKCS1v15,
   VerifyPSS with PSSSaltLengthAuto/EqualsHash; 1024-8192 bits;
   Montgomery over []u32, variable time: public data); `examples/rsa_port`
-  checks 27 signatures Go made (gen.go.txt).
+  checks 27 signatures Go made (gen.go.txt). `crypto/x509`: parse.hk
+  (DER by offsets: `read(b, at, limit) elem`; Certificate with Go's
+  fields but keys flattened: RSAModulus/RSAExponent, ECDSACurve/
+  ECDSAPoint; Name{CommonName, Organization, OU, Country}; extensions
+  SAN, basicConstraints, keyUsage, EKU, SKI/AKI, nameConstraints (DNS,
+  IP), policies accepted; unknown critical → refused at Verify), verify.hk
+  (CertPool by raw subject; CheckSignatureFrom; Verify = Go's: leaf
+  validity, hostname, a cert in the roots is a chain of one, else
+  buildChains over roots then intermediates with isValid (time, CA,
+  pathlen, name constraints), ≤100 signature checks, first failure as
+  the hint; EKU through the chain; VerifyHostname without CN fallback),
+  roots.hk (SystemCertPool: Go's bundle files, SSL_CERT_FILE/DIR;
+  Windows ROOT store via crypt32 natives store_open/next, cert_len/copy,
+  store_close, stubs elsewhere; Windows links crypt32).
+  `examples/x509_port`: a PKI Go made (gen.go.txt) and Go's verdicts on
+  24 cases, identical. `encoding/base64` (Go's decodeQuantum ported:
+  error offsets and partial output as Go), `encoding/pem` (Decode,
+  EncodeToMemory); `examples/base64_port` = Go's.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

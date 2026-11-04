@@ -1354,7 +1354,8 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `crypto/chacha20`, `crypto/chacha20poly1305` | `NewUnauthenticatedCipher(key, nonce)` (`SetCounter`, `XORKeyStream`), `Block`; `New(key) (AEAD, error)` |
 | `crypto/ecdh`, `crypto/ecdsa` | `X25519()`, `P256()`, `P384()` (`GenerateKey`, `NewPrivateKey`, `NewPublicKey`), `PrivateKey` (`ECDH`, `PublicKey`, `Bytes`); keys on `"P-256"` or `"P-384"`: `GenerateKey`, `ParseRawPrivateKey`, `ParseUncompressedPublicKey`, `SignASN1`, `VerifyASN1`, `Verify` |
 | `crypto`, `crypto/rsa` | the hash names `SHA224` … `SHA512` (`HashSize`, `NewHash`); `PublicKey{N, E}`, `VerifyPKCS1v15`, `VerifyPSS`, `ErrVerification` (verification only) |
-| `encoding/hex` | `EncodeToString`, `DecodeString`, `ErrLength` |
+| `crypto/x509` | `ParseCertificate`, `Certificate` (subject, issuer, validity, key, SANs, constraints, usages; `Verify(VerifyOptions)`, `VerifyHostname`, `CheckSignatureFrom`), `CertPool` (`NewCertPool`, `AddCert`, `AppendCertsFromPEM`), `SystemCertPool` |
+| `encoding/hex`, `encoding/base64`, `encoding/pem` | `EncodeToString`, `DecodeString`, `ErrLength`; `StdEncoding()`, `URLEncoding()`, `RawStdEncoding()`, `RawURLEncoding()` (`EncodeToString`, `DecodeString`, `Strict`); `Decode`, `EncodeToMemory`, `Block` |
 | `embed` | `File`, `Dir`, `Entry` (see Embedding files) |
 | `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) for `honk test` (see Testing) |
 

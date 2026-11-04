@@ -1,0 +1,586 @@
+// Verifying certificates: signatures, chains to the roots, host names.
+module x509
+
+import "crypto"
+import "crypto/ecdsa"
+import "crypto/rsa"
+import "crypto/sha256"
+import "crypto/sha512"
+import "encoding/hex"
+import "net"
+import "strings"
+import "time"
+
+// VerifyOptions are what Verify checks against: DNSName (if set), the
+// Roots (SystemCertPool if empty), the Intermediates, CurrentTime (now if
+// zero) and KeyUsages (ExtKeyUsageServerAuth if empty).
+struct VerifyOptions {
+    DNSName       string
+    Intermediates CertPool
+    Roots         CertPool
+    CurrentTime   time.Time
+    KeyUsages     []int
+}
+
+// CertPool is a set of certificates.
+struct CertPool {
+    certs     []Certificate
+    bySubject map[string][]int
+}
+
+func NewCertPool() CertPool {
+    return CertPool{}
+}
+
+// AddCert adds c (once).
+func (p mut CertPool) AddCert(c Certificate) {
+    let key = hex.EncodeToString(c.RawSubject)
+    if p.bySubject.has(key) {
+        let list, _ = p.bySubject.get(key)
+        for let mut i = 0; i < len(list); i = i + 1 {
+            if bytesEqual(p.certs[list[i]].Raw, c.Raw) {
+                return
+            }
+        }
+    }
+    let mut list []int
+    if p.bySubject.has(key) {
+        let old, _ = p.bySubject.get(key)
+        list = old
+    }
+    append(mut list, len(p.certs))
+    p.bySubject.set(own key, own list)
+    append(mut p.certs, clone(c))
+}
+
+// AppendCertsFromPEM adds the CERTIFICATE blocks of pemCerts that parse;
+// true if any did.
+func (p mut CertPool) AppendCertsFromPEM(pemCerts []u8) bool {
+    let mut rest = clone(pemCerts)
+    let mut any = false
+    for {
+        let block, next, found = pemDecode(rest)
+        if !found {
+            return any
+        }
+        rest = next
+        if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+            continue
+        }
+        let c, err = ParseCertificate(block.Bytes)
+        if err != nil {
+            continue
+        }
+        p.AddCert(c)
+        any = true
+    }
+}
+
+// contains reports whether c is in the pool.
+func (p CertPool) contains(c Certificate) bool {
+    let key = hex.EncodeToString(c.RawSubject)
+    if !p.bySubject.has(key) {
+        return false
+    }
+    let list, _ = p.bySubject.get(key)
+    for let mut i = 0; i < len(list); i = i + 1 {
+        if bytesEqual(p.certs[list[i]].Raw, c.Raw) {
+            return true
+        }
+    }
+    return false
+}
+
+// Len is the number of certificates.
+func (p CertPool) Len() int {
+    return len(p.certs)
+}
+
+func bytesEqual(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for let mut i = 0; i < len(a); i = i + 1 {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// parents is the indexes of the certificates that may have issued c.
+func (p CertPool) parents(c Certificate) []int {
+    let key = hex.EncodeToString(c.RawIssuer)
+    if !p.bySubject.has(key) {
+        let none []int
+        return none
+    }
+    let list, _ = p.bySubject.get(key)
+    return list
+}
+
+// ---------- signatures ----------
+
+// CheckSignatureFrom verifies that parent signed c (and may sign).
+func (c Certificate) CheckSignatureFrom(parent Certificate) error {
+    if (parent.Version == 3 && !parent.BasicConstraintsValid) || (parent.BasicConstraintsValid && !parent.IsCA) {
+        return error("x509: invalid signature: parent certificate cannot sign this kind of certificate")
+    }
+    if parent.KeyUsage != 0 && parent.KeyUsage & KeyUsageCertSign == 0 {
+        return error("x509: invalid signature: parent certificate cannot sign this kind of certificate")
+    }
+    return checkSignature(c.SignatureAlgorithm, c.pssHash, c.RawTBSCertificate, c.Signature, parent)
+}
+
+// CheckSignature verifies signature over signed by c's public key.
+func (c Certificate) CheckSignature(algo int, signed []u8, signature []u8) error {
+    return checkSignature(algo, 0, signed, signature, c)
+}
+
+func digest(h int, data []u8) []u8 {
+    if h == crypto.SHA384 {
+        let s = sha512.Sum384(data)
+        return clone(s[:])
+    } else if h == crypto.SHA512 {
+        let s = sha512.Sum512(data)
+        return clone(s[:])
+    }
+    let s = sha256.Sum256(data)
+    return clone(s[:])
+}
+
+func checkSignature(algo int, pssHash int, signed []u8, signature []u8, key Certificate) error {
+    let mut h = crypto.SHA256
+    let mut rsaKey = false
+    let mut pss = false
+    if algo == SHA256WithRSA || algo == ECDSAWithSHA256 || algo == SHA256WithRSAPSS {
+        h = crypto.SHA256
+    } else if algo == SHA384WithRSA || algo == ECDSAWithSHA384 || algo == SHA384WithRSAPSS {
+        h = crypto.SHA384
+    } else if algo == SHA512WithRSA || algo == ECDSAWithSHA512 || algo == SHA512WithRSAPSS {
+        h = crypto.SHA512
+    } else if algo == SHA1WithRSA || algo == ECDSAWithSHA1 {
+        return error("x509: cannot verify signature: insecure algorithm SHA1-RSA")
+    } else {
+        return error("x509: cannot verify signature: algorithm unimplemented")
+    }
+    if algo == SHA256WithRSA || algo == SHA384WithRSA || algo == SHA512WithRSA {
+        rsaKey = true
+    }
+    if algo == SHA256WithRSAPSS || algo == SHA384WithRSAPSS || algo == SHA512WithRSAPSS {
+        rsaKey = true
+        pss = true
+        if pssHash != 0 {
+            h = pssHash
+        }
+    }
+    let d = digest(h, signed)
+    if rsaKey {
+        if key.PublicKeyAlgorithm != RSA {
+            return error("x509: signature algorithm specifies an RSA public key, but have public key of another type")
+        }
+        let pub = rsa.PublicKey{ N: clone(key.RSAModulus), E: key.RSAExponent }
+        if pss {
+            return rsa.VerifyPSS(pub, h, d, signature, rsa.PSSSaltLengthEqualsHash)
+        }
+        return rsa.VerifyPKCS1v15(pub, h, d, signature)
+    }
+    if key.PublicKeyAlgorithm != ECDSA {
+        return error("x509: signature algorithm specifies an ECDSA public key, but have public key of another type")
+    }
+    let pub, perr = ecdsa.ParseUncompressedPublicKey(key.ECDSACurve, key.ECDSAPoint)
+    if perr != nil {
+        return error(format("x509: unsupported elliptic curve {}", key.ECDSACurve))
+    }
+    if !ecdsa.VerifyASN1(pub, d, signature) {
+        return error("x509: ECDSA verification failure")
+    }
+    return nil
+}
+
+// ---------- host names ----------
+
+// validHostnamePattern reports whether a DNS SAN may match (no empty
+// labels, a wildcard only as the whole first label).
+func matchHostnames(pattern string, host string) bool {
+    let p = strings.TrimSuffix(strings.ToLower(pattern), ".")
+    let h = strings.TrimSuffix(strings.ToLower(host), ".")
+    if p == "" || h == "" {
+        return false
+    }
+    let pl = strings.Split(p, ".")
+    let hl = strings.Split(h, ".")
+    if len(pl) != len(hl) {
+        return false
+    }
+    for let mut i = 0; i < len(pl); i = i + 1 {
+        if i == 0 && pl[i] == "*" && len(pl) > 2 {
+            continue
+        }
+        if pl[i] != hl[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// VerifyHostname checks that c is valid for host (a name, or an IP
+// matched against the IP SANs), as Go's: no fallback to the common name.
+func (c Certificate) VerifyHostname(host string) error {
+    let mut candidate = clone(host)
+    if strings.HasPrefix(candidate, "[") && strings.HasSuffix(candidate, "]") {
+        candidate = substr(candidate, 1, len(candidate) - 1)
+    }
+    let ip, isIP = net.ParseIP(candidate)
+    if isIP {
+        let want = ip.String()
+        for let mut i = 0; i < len(c.IPAddresses); i = i + 1 {
+            if c.IPAddresses[i] == want {
+                return nil
+            }
+        }
+        if len(c.IPAddresses) == 0 {
+            return error(format("x509: cannot validate certificate for {} because it doesn't contain any IP SANs", host))
+        }
+        return error(format("x509: certificate is valid for {}, not {}", strings.Join(c.IPAddresses, ", "), host))
+    }
+    for let mut i = 0; i < len(c.DNSNames); i = i + 1 {
+        if matchHostnames(c.DNSNames[i], candidate) {
+            return nil
+        }
+    }
+    if len(c.DNSNames) == 0 {
+        return error(format("x509: certificate is not valid for any names, but wanted to match {}", host))
+    }
+    return error(format("x509: certificate is valid for {}, not {}", strings.Join(c.DNSNames, ", "), host))
+}
+
+// ---------- chains ----------
+
+func rfc3339(t time.Time) string {
+    return t.UTC().Format(time.RFC3339)
+}
+
+// isValid checks c's own constraints as a chain member (kind 0 leaf, 1
+// intermediate, 2 root), chain being the certificates below it.
+func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error {
+    if len(c.unhandledCritical) > 0 {
+        return error("x509: unhandled critical extension")
+    }
+    if now.Before(c.NotBefore) {
+        return error(format("x509: certificate has expired or is not yet valid: current time {} is before {}", rfc3339(now), rfc3339(c.NotBefore)))
+    }
+    if now.After(c.NotAfter) {
+        return error(format("x509: certificate has expired or is not yet valid: current time {} is after {}", rfc3339(now), rfc3339(c.NotAfter)))
+    }
+    if kind == 0 {
+        return nil
+    }
+    if len(c.PermittedDNSDomains) > 0 || len(c.ExcludedDNSDomains) > 0 || len(c.PermittedIPRanges) > 0 || len(c.ExcludedIPRanges) > 0 {
+        for let mut i = 0; i < len(chain); i = i + 1 {
+            let ?nerr = c.checkNames(chain[i])
+        }
+    }
+    if kind == 1 && (!c.BasicConstraintsValid || !c.IsCA) {
+        return error("x509: certificate is not authorized to sign other certificates")
+    }
+    if c.BasicConstraintsValid && c.MaxPathLen >= 0 {
+        // the intermediates below c (the chain holds the leaf too)
+        if len(chain) - 1 > c.MaxPathLen {
+            return error("x509: too many intermediates for path length constraint")
+        }
+    }
+    return nil
+}
+
+// domainWithin reports whether name is constraint or below it (Go's
+// matchDomainConstraint, for DNS names).
+func domainWithin(name string, constraint string) bool {
+    if constraint == "" {
+        return true
+    }
+    let n = strings.ToLower(name)
+    let mut k = strings.ToLower(constraint)
+    if strings.HasPrefix(k, ".") {
+        return strings.HasSuffix(n, k)
+    }
+    if n == k {
+        return true
+    }
+    return strings.HasSuffix(n, concat(".", k))
+}
+
+// ipWithin reports whether ip is in the CIDR range.
+func ipWithin(ip string, cidr string) bool {
+    let slash = strings.Index(cidr, "/")
+    let a, okA = net.ParseIP(ip)
+    let r, okR = net.ParseIP(substr(cidr, 0, slash))
+    if !okA || !okR {
+        return false
+    }
+    let bits, _ = strconvAtoi(substr(cidr, slash + 1, len(cidr)))
+    let ab = ipBytes(a)
+    let rb = ipBytes(r)
+    if len(ab) != len(rb) {
+        return false
+    }
+    for let mut i = 0; i < bits; i = i + 1 {
+        let mask = u8(0x80) >> u8(i % 8)
+        if ab[i / 8] & mask != rb[i / 8] & mask {
+            return false
+        }
+    }
+    return true
+}
+
+func strconvAtoi(s string) (int, bool) {
+    let mut n = 0
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] < '0' || s[i] > '9' {
+            return 0, false
+        }
+        n = n * 10 + int(s[i] - '0')
+    }
+    return n, true
+}
+
+// ipBytes is an address's 4 (IPv4) or 16 bytes.
+func ipBytes(ip net.IP) []u8 {
+    let t = ip.String()
+    let mut out []u8
+    if !strings.Contains(t, ":") {
+        let parts = strings.Split(t, ".")
+        for let mut i = 0; i < len(parts); i = i + 1 {
+            let v, _ = strconvAtoi(parts[i])
+            append(mut out, u8(v))
+        }
+        return out
+    }
+    // expand the IPv6 text: 8 groups
+    let halves = strings.Split(t, "::")
+    let mut groups []string
+    let left = strings.Split(halves[0], ":")
+    let mut right []string
+    if len(halves) > 1 && halves[1] != "" {
+        right = strings.Split(halves[1], ":")
+    }
+    for let mut i = 0; i < len(left); i = i + 1 {
+        if left[i] != "" {
+            append(mut groups, clone(left[i]))
+        }
+    }
+    for len(groups) + len(right) < 8 {
+        append(mut groups, "0")
+    }
+    for let mut i = 0; i < len(right); i = i + 1 {
+        append(mut groups, clone(right[i]))
+    }
+    for let mut i = 0; i < len(groups); i = i + 1 {
+        let mut v = 0
+        for let mut j = 0; j < len(groups[i]); j = j + 1 {
+            let c = groups[i][j]
+            let mut d = 0
+            if c >= '0' && c <= '9' {
+                d = int(c - '0')
+            } else if c >= 'a' && c <= 'f' {
+                d = int(c - 'a') + 10
+            } else {
+                d = int(c - 'A') + 10
+            }
+            v = v * 16 + d
+        }
+        append(mut out, u8(v >> 8))
+        append(mut out, u8(v & 255))
+    }
+    return out
+}
+
+// checkNames checks the names of cert (below c) against c's constraints.
+func (c Certificate) checkNames(cert Certificate) error {
+    for let mut i = 0; i < len(cert.DNSNames); i = i + 1 {
+        let name = cert.DNSNames[i]
+        for let mut j = 0; j < len(c.ExcludedDNSDomains); j = j + 1 {
+            if domainWithin(name, c.ExcludedDNSDomains[j]) {
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"{}\" is excluded by constraint \"{}\"", name, c.ExcludedDNSDomains[j]))
+            }
+        }
+        if len(c.PermittedDNSDomains) > 0 {
+            let mut ok = false
+            for let mut j = 0; j < len(c.PermittedDNSDomains); j = j + 1 {
+                if domainWithin(name, c.PermittedDNSDomains[j]) {
+                    ok = true
+                }
+            }
+            if !ok {
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"{}\" is not permitted by any constraint", name))
+            }
+        }
+    }
+    for let mut i = 0; i < len(cert.IPAddresses); i = i + 1 {
+        let ip = cert.IPAddresses[i]
+        for let mut j = 0; j < len(c.ExcludedIPRanges); j = j + 1 {
+            if ipWithin(ip, c.ExcludedIPRanges[j]) {
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"{}\" is excluded by constraint \"{}\"", ip, c.ExcludedIPRanges[j]))
+            }
+        }
+        if len(c.PermittedIPRanges) > 0 {
+            let mut ok = false
+            for let mut j = 0; j < len(c.PermittedIPRanges); j = j + 1 {
+                if ipWithin(ip, c.PermittedIPRanges[j]) {
+                    ok = true
+                }
+            }
+            if !ok {
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"{}\" is not permitted by any constraint", ip))
+            }
+        }
+    }
+    return nil
+}
+
+// Verify builds the chains from c to opts.Roots through
+// opts.Intermediates, each checked as Go's Verify checks them; the first
+// failure explains when no chain is found.
+func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
+    let mut now = opts.CurrentTime
+    if now.IsZero() {
+        now = time.Now()
+    }
+    let mut none [][]Certificate
+    let none2 []Certificate
+    let ?verr = c.isValid(0, none2, now)
+    if opts.DNSName != "" {
+        let ?herr = c.VerifyHostname(opts.DNSName)
+    }
+    let mut roots = clone(opts.Roots)
+    if roots.Len() == 0 {
+        let sys, ?serr = SystemCertPool()
+        roots = sys
+    }
+    let mut chains [][]Certificate
+    let mut hint error
+    let mut checks = 0
+    if roots.contains(c) {
+        // a trusted certificate itself (as Go: a chain of one)
+        append(mut chains, []Certificate{clone(c)})
+    } else {
+        let start = []Certificate{clone(c)}
+        buildChains(start, roots, opts.Intermediates, now, mut chains, mut hint, mut checks)
+    }
+    if len(chains) == 0 {
+        if hint != nil {
+            return none, hint
+        }
+        return none, error("x509: certificate signed by unknown authority")
+    }
+    // extended key usage, through every certificate of a chain
+    let mut wanted = clone(opts.KeyUsages)
+    if len(wanted) == 0 {
+        append(mut wanted, ExtKeyUsageServerAuth)
+    }
+    let mut good [][]Certificate
+    for let mut i = 0; i < len(chains); i = i + 1 {
+        if chainAllows(chains[i], wanted) {
+            append(mut good, clone(chains[i]))
+        }
+    }
+    if len(good) == 0 {
+        return none, error("x509: certificate specifies an incompatible key usage")
+    }
+    return good, nil
+}
+
+// chainAllows reports whether every certificate of chain permits one of
+// the wanted usages (no EKU or ExtKeyUsageAny permits all).
+func chainAllows(chain []Certificate, wanted []int) bool {
+    for let mut w = 0; w < len(wanted); w = w + 1 {
+        if wanted[w] == ExtKeyUsageAny {
+            return true
+        }
+    }
+    let mut ok = true
+    for let mut i = 0; i < len(chain); i = i + 1 {
+        let cert = chain[i]
+        if len(cert.ExtKeyUsage) == 0 && len(cert.UnknownExtKeyUsage) == 0 {
+            continue
+        }
+        let mut allows = false
+        for let mut j = 0; j < len(cert.ExtKeyUsage); j = j + 1 {
+            if cert.ExtKeyUsage[j] == ExtKeyUsageAny {
+                allows = true
+            }
+            for let mut w = 0; w < len(wanted); w = w + 1 {
+                if cert.ExtKeyUsage[j] == wanted[w] {
+                    allows = true
+                }
+            }
+        }
+        if !allows {
+            ok = false
+        }
+    }
+    return ok
+}
+
+// buildChains extends chain (its last certificate's issuer still to
+// find) with a root (a complete chain) or an intermediate (recursively).
+func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.Time, out mut [][]Certificate, hint mut error,
+    checks mut int) {
+    let cert = chain[len(chain) - 1]
+    if len(chain) > 10 {
+        return
+    }
+    for let mut pass = 0; pass < 2; pass = pass + 1 {
+        let mut idx = roots.parents(cert)
+        if pass == 1 {
+            idx = inter.parents(cert)
+        }
+        for let mut i = 0; i < len(idx); i = i + 1 {
+            let mut parent Certificate
+            if pass == 0 {
+                parent = clone(roots.certs[idx[i]])
+            } else {
+                parent = clone(inter.certs[idx[i]])
+            }
+            // no loops
+            let mut seen = false
+            for let mut k = 0; k < len(chain); k = k + 1 {
+                if bytesEqual(chain[k].Raw, parent.Raw) {
+                    seen = true
+                }
+            }
+            if seen {
+                continue
+            }
+            checks = checks + 1
+            if checks > 100 {
+                return
+            }
+            let serr = cert.CheckSignatureFrom(parent)
+            if serr != nil {
+                if hint == nil {
+                    hint = error(format("x509: certificate signed by unknown authority (possibly because of \"{}\" while trying to verify candidate authority certificate \"{}\")", serr, parent.Subject.CommonName))
+                }
+                continue
+            }
+            let mut kind = 2
+            if pass == 1 {
+                kind = 1
+            }
+            let verr = parent.isValid(kind, chain, now)
+            if verr != nil {
+                if hint == nil {
+                    hint = clone(verr)
+                }
+                continue
+            }
+            let mut next = clone(chain)
+            append(mut next, own parent)
+            if pass == 0 {
+                append(mut out, own next)
+            } else {
+                buildChains(next, roots, inter, now, mut out, mut hint, mut checks)
+            }
+        }
+    }
+}

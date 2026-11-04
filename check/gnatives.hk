@@ -55,6 +55,10 @@ func isDynamicNative(key string) bool {
     if strings.HasPrefix(key, "std/net.") {
         return isNetNative(key)
     }
+    if key == "std/crypto/x509.store_open" || key == "std/crypto/x509.store_next" || key == "std/crypto/x509.cert_len" ||
+        key == "std/crypto/x509.cert_copy" || key == "std/crypto/x509.store_close" {
+        return true
+    }
     if strings.HasPrefix(key, "std/math.") {
         return mathFn(substr(key, 9, len(key))) != ""
     }
@@ -106,6 +110,9 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if key == "std/crypto/rand.fill" {
         return g.randNative()
+    }
+    if strings.HasPrefix(key, "std/crypto/x509.") {
+        return g.certStoreNative(substr(key, len("std/crypto/x509."), len(key)))
     }
     let fixed, isFixed = fixedNativeBody(key)
     if isFixed {
@@ -1167,4 +1174,32 @@ ok:
         append(mut g.globals, concat(decl, "\n"))
     }
     return body
+}
+
+// certStoreNative is one of crypto/x509's natives over the Windows ROOT
+// store (crypt32: CertOpenSystemStoreW, CertEnumCertificatesInStore, a
+// CERT_CONTEXT's pbCertEncoded at 8 and cbCertEncoded at 16); elsewhere
+// they are stubs (SystemCertPool reads files there).
+func (g mut Gen) certStoreNative(name string) string {
+    if g.goos != "windows" {
+        if name == "cert_copy" || name == "store_close" {
+            return "\n  ret void"
+        }
+        return "\n  ret i64 0"
+    }
+    let decls = "declare ptr @CertOpenSystemStoreW(ptr, ptr)\ndeclare ptr @CertEnumCertificatesInStore(ptr, ptr)\ndeclare i32 @CertCloseStore(ptr, i32)\n@.honk_root_store = private unnamed_addr constant [5 x i16] [i16 82, i16 79, i16 79, i16 84, i16 0]"
+    if !g.helpers.has(decls) {
+        g.helpers.set(clone(decls), true)
+        append(mut g.globals, concat(decls, "\n"))
+    }
+    if name == "store_open" {
+        return "\n  %s = call ptr @CertOpenSystemStoreW(ptr null, ptr @.honk_root_store)\n  %r = ptrtoint ptr %s to i64\n  ret i64 %r"
+    } else if name == "store_next" {
+        return "\n  %s = inttoptr i64 %p0 to ptr\n  %prev = inttoptr i64 %p1 to ptr\n  %c = call ptr @CertEnumCertificatesInStore(ptr %s, ptr %prev)\n  %r = ptrtoint ptr %c to i64\n  ret i64 %r"
+    } else if name == "cert_len" {
+        return "\n  %c = inttoptr i64 %p0 to ptr\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %r = zext i32 %n to i64\n  ret i64 %r"
+    } else if name == "cert_copy" {
+        return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %n64, i1 false)\n  ret void"
+    }
+    return "\n  %s = inttoptr i64 %p0 to ptr\n  %r = call i32 @CertCloseStore(ptr %s, i32 0)\n  ret void"
 }

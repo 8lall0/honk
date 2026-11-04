@@ -1,0 +1,89 @@
+// The system's trusted roots: a PEM bundle on Linux and macOS (Go's file
+// list, SSL_CERT_FILE and SSL_CERT_DIR), the ROOT store on Windows.
+module x509
+
+import "encoding/pem"
+import "os"
+import "path"
+import "strings"
+
+// the Windows certificate store (crypt32); stubs elsewhere
+func store_open() int
+func store_next(store int, prev int) int
+func cert_len(ctx int) int
+func cert_copy(ctx int, buf mut []u8)
+func store_close(store int)
+
+func pemDecode(b []u8) (pem.Block, []u8, bool) {
+    return pem.Decode(b)
+}
+
+// the bundles Go looks for, in its order
+func certFiles() []string {
+    return []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem", "/usr/local/etc/openssl/cert.pem",
+        "/opt/homebrew/etc/openssl@3/cert.pem"}
+}
+
+// SystemCertPool is the system's trusted roots.
+func SystemCertPool() (CertPool, error) {
+    let mut pool CertPool
+    if os.GOOS() == "windows" {
+        let st = store_open()
+        if st == 0 {
+            return pool, error("x509: cannot open the system's ROOT store")
+        }
+        let mut ctx = store_next(st, 0)
+        for ctx != 0 {
+            let n = cert_len(ctx)
+            let mut buf []u8
+            for let mut i = 0; i < n; i = i + 1 {
+                append(mut buf, 0)
+            }
+            cert_copy(ctx, mut buf)
+            let c, err = ParseCertificate(buf)
+            if err == nil {
+                pool.AddCert(c)
+            }
+            ctx = store_next(st, ctx)
+        }
+        store_close(st)
+        return pool, nil
+    }
+    let env = os.Getenv("SSL_CERT_FILE")
+    let mut files []string
+    if env != "" {
+        append(mut files, own env)
+    } else {
+        files = certFiles()
+    }
+    for let mut i = 0; i < len(files); i = i + 1 {
+        let data, err = os.ReadFile(files[i])
+        if err == nil {
+            let _ = pool.AppendCertsFromPEM(data)
+            if pool.Len() > 0 {
+                break
+            }
+        }
+    }
+    let dirs = os.Getenv("SSL_CERT_DIR")
+    if dirs != "" {
+        let list = strings.Split(dirs, ":")
+        for let mut i = 0; i < len(list); i = i + 1 {
+            let entries, derr = os.ReadDir(list[i])
+            if derr != nil {
+                continue
+            }
+            for let mut j = 0; j < len(entries); j = j + 1 {
+                let data, ferr = os.ReadFile(path.Join(list[i], entries[j].Name()))
+                if ferr == nil {
+                    let _ = pool.AppendCertsFromPEM(data)
+                }
+            }
+        }
+    }
+    if pool.Len() == 0 {
+        return pool, error("x509: failed to load system roots and no roots provided")
+    }
+    return pool, nil
+}

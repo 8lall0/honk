@@ -1,0 +1,90 @@
+// X.509 parsing and verification against Go 1.27's: certs.pem and
+// cases.txt were made by gen.go.txt, which wrote Go's verdicts to
+// expected.out.
+module main
+
+import "crypto/x509"
+import "embed"
+import "encoding/pem"
+import "fmt"
+import "strconv"
+import "strings"
+import "time"
+
+func find(certs []x509.Certificate, name string) int {
+    for let mut i = 0; i < len(certs); i = i + 1 {
+        if certs[i].Subject.CommonName == name {
+            return i
+        }
+    }
+    return -1
+}
+
+func ekuText(c x509.Certificate) string {
+    let mut parts []string
+    for let mut i = 0; i < len(c.ExtKeyUsage); i = i + 1 {
+        if c.ExtKeyUsage[i] == x509.ExtKeyUsageServerAuth {
+            append(mut parts, "serverAuth")
+        } else if c.ExtKeyUsage[i] == x509.ExtKeyUsageClientAuth {
+            append(mut parts, "clientAuth")
+        } else {
+            append(mut parts, "any")
+        }
+    }
+    return format("[{}]", strings.Join(parts, " "))
+}
+
+func main() {
+    let mut certs []x509.Certificate
+    let mut rest = bytes(embed.File("certs.pem"))
+    for {
+        let block, next, found = pem.Decode(rest)
+        if !found {
+            break
+        }
+        rest = next
+        let c, err = x509.ParseCertificate(block.Bytes)
+        if err != nil {
+            fmt.Println("parse:", err)
+            continue
+        }
+        append(mut certs, own c)
+    }
+    let base = time.Unix(1780272000, 0)
+    let cases = strings.Split(strings.TrimSuffix(embed.File("cases.txt"), "\n"), "\n")
+    for line in cases {
+        let p = strings.Split(line, "|")
+        let mut opts = x509.VerifyOptions{ DNSName: clone(p[3]) }
+        let hours, _ = strconv.Atoi(p[4])
+        opts.CurrentTime = base.Add(hours * time.Hour)
+        let inters = strings.Split(p[1], ",")
+        for n in inters {
+            if n != "" {
+                opts.Intermediates.AddCert(certs[find(certs, n)])
+            }
+        }
+        let roots = strings.Split(p[2], ",")
+        for n in roots {
+            opts.Roots.AddCert(certs[find(certs, n)])
+        }
+        let chains, err = certs[find(certs, p[0])].Verify(opts)
+        if err != nil {
+            fmt.Println(format("{}: {}", line, err))
+            continue
+        }
+        let mut cs []string
+        for ch in chains {
+            let mut ns []string
+            for x in ch {
+                append(mut ns, clone(x.Subject.CommonName))
+            }
+            append(mut cs, strings.Join(ns, " > "))
+        }
+        fmt.Println(format("{}: ok {}", line, strings.Join(cs, "; ")))
+    }
+    for c in certs {
+        fmt.Println(format("{}: v{} {} sig={} key={} ca={} pathlen={} dns=[{}] ips=[{}] eku={} ku={} from={} to={}", c.Subject.CommonName, c.Version,
+            c.Subject, c.SignatureAlgorithm, c.PublicKeyAlgorithm, c.IsCA, c.MaxPathLen, strings.Join(c.DNSNames, " "), strings.Join(c.IPAddresses, " "),
+            ekuText(c), c.KeyUsage, c.NotBefore.Format(time.RFC3339), c.NotAfter.Format(time.RFC3339)))
+    }
+}

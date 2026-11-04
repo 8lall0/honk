@@ -1,0 +1,167 @@
+// Made certs.pem and cases.txt once (Go 1.27), and expected.out with Go's
+// verdicts: go run gen.go (keys are random, so the files are kept).
+package main
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"strings"
+	"time"
+)
+
+var serial int64 = 1
+var names = map[string]*x509.Certificate{}
+var keys = map[string]crypto.Signer{}
+var pemOut strings.Builder
+
+var base = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+func make_(name string, tmpl *x509.Certificate, key crypto.Signer, parent string) {
+	tmpl.SerialNumber = big.NewInt(serial)
+	serial++
+	tmpl.Subject = pkix.Name{CommonName: name, Organization: []string{"Honk Test"}}
+	if tmpl.NotBefore.IsZero() {
+		tmpl.NotBefore = base.Add(-24 * time.Hour)
+		tmpl.NotAfter = base.Add(365 * 24 * time.Hour)
+	}
+	p, pk := tmpl, key
+	if parent != "" {
+		p, pk = names[parent], keys[parent]
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, p, key.Public(), pk)
+	if err != nil {
+		panic(name + ": " + err.Error())
+	}
+	c, _ := x509.ParseCertificate(der)
+	names[name], keys[name] = c, key
+	pem.Encode(&pemOut, &pem.Block{Type: "CERTIFICATE", Headers: map[string]string{}, Bytes: der})
+	fmt.Fprintf(os.Stderr, "%s\n", name)
+	pemNames = append(pemNames, name)
+}
+
+var pemNames []string
+
+func ec(c elliptic.Curve) crypto.Signer { k, _ := ecdsa.GenerateKey(c, rand.Reader); return k }
+func rs() crypto.Signer                 { k, _ := rsa.GenerateKey(rand.Reader, 2048); return k }
+
+func ca(maxPath int) *x509.Certificate {
+	return &x509.Certificate{IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, MaxPathLen: maxPath, MaxPathLenZero: maxPath == 0}
+}
+
+func leaf(dns []string, ips []string) *x509.Certificate {
+	t := &x509.Certificate{DNSNames: dns, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	for _, ip := range ips {
+		t.IPAddresses = append(t.IPAddresses, net.ParseIP(ip))
+	}
+	return t
+}
+
+func main() {
+	make_("Root EC", ca(-1), ec(elliptic.P256()), "")
+	inter := ca(-1)
+	make_("Inter RSA", inter, rs(), "Root EC")
+	make_("Root P384", ca(-1), ec(elliptic.P384()), "")
+	make_("Inter P384", ca(0), ec(elliptic.P256()), "Root P384")
+	nc := ca(-1)
+	nc.PermittedDNSDomains = []string{"allowed.test"}
+	nc.ExcludedDNSDomains = []string{"bad.allowed.test"}
+	make_("Inter NC", nc, ec(elliptic.P256()), "Root EC")
+	make_("Root PL0", ca(0), ec(elliptic.P256()), "")
+	make_("Inter PL0", ca(-1), ec(elliptic.P256()), "Root PL0")
+	make_("Inter2 PL0", ca(-1), ec(elliptic.P256()), "Inter PL0")
+	pss := ca(-1)
+	pss.SignatureAlgorithm = x509.SHA256WithRSAPSS
+	make_("Leaf www", leaf([]string{"www.example.test", "*.wild.example.test"}, []string{"192.0.2.7", "2001:db8::1"}), ec(elliptic.P256()), "Inter RSA")
+	l2 := leaf([]string{"www.example.test"}, nil)
+	l2.SignatureAlgorithm = x509.SHA384WithRSA
+	make_("Leaf SHA384", l2, rs(), "Inter RSA")
+	make_("Leaf P384", leaf([]string{"p384.test"}, nil), ec(elliptic.P384()), "Inter P384")
+	old := leaf([]string{"old.test"}, nil)
+	old.NotBefore = base.Add(-48 * time.Hour)
+	old.NotAfter = base.Add(-24 * time.Hour)
+	make_("Leaf expired", old, ec(elliptic.P256()), "Inter RSA")
+	make_("Leaf NC ok", leaf([]string{"a.allowed.test"}, nil), ec(elliptic.P256()), "Inter NC")
+	make_("Leaf NC bad", leaf([]string{"x.bad.allowed.test"}, nil), ec(elliptic.P256()), "Inter NC")
+	make_("Leaf NC out", leaf([]string{"other.test"}, nil), ec(elliptic.P256()), "Inter NC")
+	make_("Leaf PL0", leaf([]string{"pl0.test"}, nil), ec(elliptic.P256()), "Inter2 PL0")
+	client := leaf([]string{"client.test"}, nil)
+	client.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	make_("Leaf client", client, ec(elliptic.P256()), "Inter RSA")
+	self := leaf([]string{"self.test"}, nil)
+	make_("Leaf self", self, ec(elliptic.P256()), "")
+	make_("Leaf PSS", leaf([]string{"pss.test"}, nil), ec(elliptic.P256()), "Inter RSA")
+	os.WriteFile("certs.pem", []byte(pemOut.String()), 0644)
+
+	// cases: leaf | intermediates | roots | dns name | time offset (hours)
+	cases := []string{
+		"Leaf www|Inter RSA|Root EC|www.example.test|0",
+		"Leaf www|Inter RSA|Root EC|foo.wild.example.test|0",
+		"Leaf www|Inter RSA|Root EC|a.b.wild.example.test|0",
+		"Leaf www|Inter RSA|Root EC|WWW.Example.TEST.|0",
+		"Leaf www|Inter RSA|Root EC|192.0.2.7|0",
+		"Leaf www|Inter RSA|Root EC|2001:db8::1|0",
+		"Leaf www|Inter RSA|Root EC|192.0.2.8|0",
+		"Leaf www|Inter RSA|Root EC|other.test|0",
+		"Leaf www||Root EC|www.example.test|0",
+		"Leaf www|Inter RSA|Root P384|www.example.test|0",
+		"Leaf www|Inter RSA|Root EC|www.example.test|9000",
+		"Leaf www|Inter RSA|Root EC|www.example.test|-48",
+		"Leaf SHA384|Inter RSA|Root EC|www.example.test|0",
+		"Leaf P384|Inter P384|Root P384|p384.test|0",
+		"Leaf expired|Inter RSA|Root EC|old.test|0",
+		"Leaf NC ok|Inter NC|Root EC|a.allowed.test|0",
+		"Leaf NC bad|Inter NC|Root EC|x.bad.allowed.test|0",
+		"Leaf NC out|Inter NC|Root EC|other.test|0",
+		"Leaf PL0|Inter2 PL0,Inter PL0|Root PL0|pl0.test|0",
+		"Leaf client|Inter RSA|Root EC|client.test|0",
+		"Leaf self||Root EC|self.test|0",
+		"Leaf self||Leaf self|self.test|0",
+		"Inter RSA||Root EC||0",
+		"Leaf www|Inter RSA,Inter NC|Root P384,Root EC|www.example.test|0",
+	}
+	f, _ := os.Create("cases.txt")
+	for _, c := range cases {
+		fmt.Fprintln(f, c)
+		p := strings.Split(c, "|")
+		opts := x509.VerifyOptions{DNSName: p[3], Intermediates: x509.NewCertPool(), Roots: x509.NewCertPool()}
+		var hours int
+		fmt.Sscan(p[4], &hours)
+		opts.CurrentTime = base.Add(time.Duration(hours) * time.Hour)
+		for _, n := range strings.Split(p[1], ",") {
+			if n != "" {
+				opts.Intermediates.AddCert(names[n])
+			}
+		}
+		for _, n := range strings.Split(p[2], ",") {
+			opts.Roots.AddCert(names[n])
+		}
+		chains, err := names[p[0]].Verify(opts)
+		if err != nil {
+			fmt.Printf("%s: %v\n", c, err)
+			continue
+		}
+		var cs []string
+		for _, ch := range chains {
+			var ns []string
+			for _, x := range ch {
+				ns = append(ns, x.Subject.CommonName)
+			}
+			cs = append(cs, strings.Join(ns, " > "))
+		}
+		fmt.Printf("%s: ok %s\n", c, strings.Join(cs, "; "))
+	}
+	for _, n := range pemNames {
+		c := names[n]
+		fmt.Printf("%s: v%d %s sig=%d key=%d ca=%v pathlen=%d dns=%v ips=%v eku=%v ku=%d from=%s to=%s\n", n, c.Version, c.Subject, c.SignatureAlgorithm, c.PublicKeyAlgorithm, c.IsCA, c.MaxPathLen, c.DNSNames, c.IPAddresses, c.ExtKeyUsage, c.KeyUsage, c.NotBefore.Format(time.RFC3339), c.NotAfter.Format(time.RFC3339))
+	}
+}
