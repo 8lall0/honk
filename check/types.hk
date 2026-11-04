@@ -21,6 +21,7 @@ let KFunc = 6
 let KTuple = 7
 let KArray = 8 // [N]T: N elements stored in place
 let KRc = 9    // rc T: a shared handle to a counted T
+let KWeak = 10 // weak T: an rc T's value, if it is still there
 
 // the predeclared types, at fixed indexes
 let TInvalid = 0
@@ -214,6 +215,10 @@ func (ts mut Types) rcOf(elem int) int {
     return ts.add(format("r{}", elem), TypeInfo{ Kind: KRc, Elem: elem })
 }
 
+func (ts mut Types) weakOf(elem int) int {
+    return ts.add(format("w{}", elem), TypeInfo{ Kind: KWeak, Elem: elem })
+}
+
 func (ts mut Types) chanOf(elem int) int {
     return ts.add(format("c{}", elem), TypeInfo{ Kind: KChan, Elem: elem })
 }
@@ -354,6 +359,8 @@ func (ts Types) str(t int) string {
         return concat("chan ", ts.str(ts.list[t].Elem))
     } else if k == KRc {
         return concat("rc ", ts.str(ts.list[t].Elem))
+    } else if k == KWeak {
+        return concat("weak ", ts.str(ts.list[t].Elem))
     } else if k == KFunc {
         return ts.funcString(t, 0)
     }
@@ -560,7 +567,7 @@ func (ts Types) isCopy(t int, memo mut map[int]int) bool {
     if k == KBasic {
         return t != TString && t != TError && t != TUntypedNil
     }
-    if k == KChan || k == KRc {
+    if k == KChan || k == KRc || k == KWeak {
         return true // handles: a copy shares (and counts) the same value
     }
     if k == KArray {
@@ -600,7 +607,7 @@ func (ts Types) isCopy(t int, memo mut map[int]int) bool {
 // clonable returns "" if t can be cloned, else why not.
 func (ts Types) clonable(t int, busy mut map[int]bool) string {
     let k = ts.list[t].Kind
-    if k == KBasic || k == KFunc || k == KChan || k == KRc {
+    if k == KBasic || k == KFunc || k == KChan || k == KRc || k == KWeak {
         return "" // clone of an rc T is another handle to the same value
     }
     if k == KPointer || k == KSlice || k == KArray {
@@ -690,7 +697,7 @@ func (ts Types) passes(t int, test int) bool {
         if ts.list[t].Kind == KBasic {
             return t != TError && t != TUntypedNil
         }
-        return ts.list[t].Kind == KFunc || ts.list[t].Kind == KRc // the same function; the same shared value
+        return ts.list[t].Kind == KFunc || ts.list[t].Kind == KRc || ts.list[t].Kind == KWeak // the same function; the same shared value
     }
     if test == 2 {
         return ts.isIntType(t) || t == TRune || t == TUntypedRune || t == TString

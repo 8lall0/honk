@@ -314,6 +314,55 @@ no:
   ret i1 false
 }
 
+define private void @honk_rc_weak_retain(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %done, label %inc
+inc:
+  %w = getelementptr i64, ptr %p, i64 2
+  %o = atomicrmw add ptr %w, i64 1 monotonic
+  br label %done
+done:
+  ret void
+}
+
+; honk_rc_unweak drops a weak reference: the last one frees the block.
+define private void @honk_rc_unweak(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %done, label %dec
+dec:
+  %w = getelementptr i64, ptr %p, i64 2
+  %o = atomicrmw sub ptr %w, i64 1 acq_rel
+  %last = icmp eq i64 %o, 1
+  br i1 %last, label %free, label %done
+free:
+  call void @free(ptr %p)
+  br label %done
+done:
+  ret void
+}
+
+; honk_rc_upgrade adds a handle if the value is still there.
+define private i1 @honk_rc_upgrade(ptr %p) {
+entry:
+  %z = icmp eq ptr %p, null
+  br i1 %z, label %no, label %loop
+loop:
+  %cur = load atomic i64, ptr %p acquire, align 8
+  %gone = icmp eq i64 %cur, 0
+  br i1 %gone, label %no, label %try
+try:
+  %n = add i64 %cur, 1
+  %r = cmpxchg ptr %p, i64 %cur, i64 %n acq_rel acquire
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %yes, label %loop
+yes:
+  ret i1 true
+no:
+  ret i1 false
+}
+
 define private void @honk_rc_live(ptr %p, %str %pos) {
 entry:
   %z = icmp eq ptr %p, null

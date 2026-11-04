@@ -485,7 +485,7 @@ borrows; most others are real conflicts with `g mut` methods).
   locked methods, maybe `update(k, f)`), `Rc`/`Arc` + `sync.Mutex`, or a
   goroutine owning the map behind channels.
 - Open spec questions: `own` receivers hiding the move at call
-  sites, weak rc handles.
+  sites.
 - **rc T** (decided 2026-11-03, built-in, `KRc`, parser: `rc` followed
   by a type; `TRc`): a copy handle (like chan): ptr to `{ i64 refs, i64
   state, T }` (`rcBlock`), copy = `@honk_rc_retain` (atomic), drop =
@@ -494,7 +494,11 @@ borrows; most others are real conflicts with `g mut` methods).
   get() T (clone), set(own v), count(). State: 0 free, n readers, -1
   updating; a conflicting access panics (`@honk_rc_read/write`, never
   waits; sync.Mutex waits). == is identity; zero rc = null, methods
-  panic. Cycles leak (no weak handles yet).
+  panic. Cycles leak unless broken by `weak T` (`KWeak`, `r.weak()`,
+  `w.upgrade() (rc T, bool)`): the block is `{ refs, state, weaks, T }`,
+  weaks starts at 1 for all the handles; the last rc drops T then
+  `@honk_rc_unweak`, the last weak frees the block; upgrade CASes refs
+  up from > 0.
 - **context** (decided 2026-11-03: cancellation is std, not language;
   pure Honk on chans): Go's context without values. `Context` is a copy
   handle (done chan, state in a one-slot `chan node` holding err + the
@@ -539,7 +543,7 @@ borrows; most others are real conflicts with `g mut` methods).
   interface does the same in its trampoline (`honk_method` lookup). An own
   method through a box (`*T`, `**T`) consumes the boxes like `unbox`
   (`unboxValue`), in calls and in `go`.
-- Not built: C callbacks/structs over FFI, weak rc.
+- Not built: C callbacks/structs over FFI.
 - **FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
   *project* module (std's are natives) is a C function of the same name
   (`Info.Externs`, `externDecl` checks the types: scalars, read string

@@ -37,7 +37,7 @@ func (g mut Gen) llType(t int) string {
     if k == KFunc {
         return "%fn" // { code, environment }
     }
-    if k == KPointer || k == KMap || k == KChan || k == KRc {
+    if k == KPointer || k == KMap || k == KChan || k == KRc || k == KWeak {
         return "ptr"
     }
     if k == KSlice {
@@ -225,7 +225,7 @@ func (g mut Gen) needsDrop(t int) bool {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         r = t == TString || t == TError
-    } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc || k == KRc {
+    } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc || k == KRc || k == KWeak {
         r = true // a chan handle is a copy type, but counted; a closure owns its env
     } else if k == KArray {
         r = g.c.ts.list[t].Len > 0 && g.needsDrop(g.c.ts.elem(t))
@@ -512,12 +512,16 @@ func (g mut Gen) dropFn(t int) string {
         h.put(sp("%s:\n", free))
         if g.needsDrop(elem) {
             let vp = h.t()
-            h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", vp, g.rcBlock(t), q))
+            h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, g.rcBlock(t), q))
             h.line(sp("call void %s(ptr %s)", g.dropFn(elem), vp))
         }
-        h.line(sp("call void @free(ptr %s)", q))
+        h.line(sp("call void @honk_rc_unweak(ptr %s)", q)) // the handles' weak reference
         h.line(sp("br label %%%s", keep))
         h.put(sp("%s:\n", keep))
+    } else if k == KWeak {
+        let q = h.t()
+        h.line(sp("%s = load ptr, ptr %%p", q))
+        h.line(sp("call void @honk_rc_unweak(ptr %s)", q))
     } else if k == KFunc {
         let fv = h.t()
         let env = h.t()
@@ -953,10 +957,11 @@ func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
     }
 }
 
-// rcBlock is the LLVM type of the block an rc T points to: the count of
-// handles, the borrow state, the value.
+// rcBlock is the LLVM type of the block an rc T (or weak T) points to:
+// the count of handles, the borrow state, the weak count (+1 for all the
+// handles), the value.
 func (g mut Gen) rcBlock(t int) string {
-    return sp("{ i64, i64, %s }", g.llType(g.c.ts.elem(t)))
+    return sp("{ i64, i64, i64, %s }", g.llType(g.c.ts.elem(t)))
 }
 
 // isNamedValue reports whether t is a struct or enum (not an interface).
@@ -1103,6 +1108,11 @@ func (g mut Gen) cloneFn(t int) string {
         let q = h.t()
         h.line(sp("%s = load ptr, ptr %%p", q))
         h.line(sp("call void @honk_rc_retain(ptr %s)", q))
+        h.line(sp("ret ptr %s", q))
+    } else if k == KWeak {
+        let q = h.t()
+        h.line(sp("%s = load ptr, ptr %%p", q))
+        h.line(sp("call void @honk_rc_weak_retain(ptr %s)", q))
         h.line(sp("ret ptr %s", q))
     } else if k == KFunc {
         let fv = h.t()

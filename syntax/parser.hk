@@ -511,12 +511,15 @@ func (ps mut parser) typeExpr() TypeExpr {
             let elem = ps.typeExpr()
             return TChan(ChanType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
         }
-        if name == "rc" && ps.cur() + 1 < len(ps.toks) {
+        if (name == "rc" || name == "weak") && ps.cur() + 1 < len(ps.toks) {
             // rc T (a type named rc, alone, stays a name)
             let nx = ps.toks[ps.cur() + 1]
             if nx.Kind == TokIdent || (nx.Kind == TokOp && (nx.Text == "[" || nx.Text == "*")) || (nx.Kind == TokKeyword && nx.Text == "func") {
                 ps.advance()
                 let elem = ps.typeExpr()
+                if name == "weak" {
+                    return TWeak(RcType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+                }
                 return TRc(RcType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
             }
         }

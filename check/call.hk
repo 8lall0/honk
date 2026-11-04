@@ -356,7 +356,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         return TInvalid
     }
     let base = c.ts.derefAll(xt)
-    if c.ts.kind(base) == KRc {
+    if c.ts.kind(base) == KRc || c.ts.kind(base) == KWeak {
         return c.rcMethod(p, call, f, base)
     }
     if c.ts.kind(base) == KMap {
@@ -471,7 +471,17 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     let mut ps []PType
     let mut rs []int
     append(mut ps, PType{ Mode: syntax.ModeRead, T: rt })
-    if f.Name == "read" || f.Name == "update" {
+    if c.ts.kind(rt) == KWeak {
+        if f.Name != "upgrade" {
+            c.errorf(f.Pos, format("weak has no method {} (upgrade)", f.Name))
+            c.argsOnly(p, call)
+            return TInvalid
+        }
+        append(mut rs, c.ts.rcOf(elem))
+        append(mut rs, TBool)
+    } else if f.Name == "weak" {
+        append(mut rs, c.ts.weakOf(elem))
+    } else if f.Name == "read" || f.Name == "update" {
         let mut fp []PType
         let mut mode = syntax.ModeRead
         if f.Name == "update" {
@@ -491,7 +501,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     } else if f.Name == "count" {
         append(mut rs, TInt)
     } else {
-        c.errorf(f.Pos, format("rc has no method {} (read, update, get, set, count)", f.Name))
+        c.errorf(f.Pos, format("rc has no method {} (read, update, get, set, count, weak)", f.Name))
         c.argsOnly(p, call)
         return TInvalid
     }

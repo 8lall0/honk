@@ -385,11 +385,12 @@ let copy = leaf.get()             // a clone of the Node
 | `r.get() T` | a clone of the value (`T` clonable) |
 | `r.set(own v)` | replaces the value (the old one is dropped) |
 | `r.count() int` | the number of handles |
+| `r.weak() weak T` | a weak handle to the value |
 
 - The value is reached only through these lends, which the closure cannot keep (it borrows). A **conflicting access panics** instead of waiting: `update` or `set` while the value is lent, or `read`/`get` while it is being updated (in the same goroutine, such as `r.update` calling `r.get`, or in another). Several `read`s at once are fine. To wait for a turn instead, use `sync.Mutex`.
 - `==` on `rc` handles is identity: the same shared value. Formatting prints `rc(...)`.
 - The zero `rc T` holds nothing; calling a method on it panics.
-- A cycle of handles (a node holding an `rc` to itself, directly or not) is never dropped: it leaks, which is safe but wasteful. There are no weak handles yet; break cycles by hand, or use indices.
+- A cycle of handles (a node holding an `rc` to itself, directly or not) is never dropped: it leaks, which is safe but wasteful. Break cycles with **weak handles**: `weak T` refers to an `rc T`'s value without keeping it; `w.upgrade() (rc T, bool)` gives a handle while the value is there (`false` once the last `rc` is gone). A `weak T` is a copy handle too; its zero value never upgrades. A tree whose nodes hold `kids []rc Node` and `parent weak Node` has no cycle.
 
 ### Maps: `map[K]V`
 
@@ -1461,7 +1462,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | thread pools (`thread`, `routine`) | |
 | standard library: `os`, `bufio`, `strings`, `strconv`, `math`, `time`, `unicode`, `sort`, `path`, `errors`, `io`, `fmt`, `bytes`, `thread`, `routine`, `os/exec` (running commands), `flag` (command-line flags), `math/big` (arbitrary-precision integers), `sync` (`Mutex[T]`, `Map[K, V]`, `WaitGroup`) | more of the standard library (networking, …) |
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
-| **static type checking** and **static ownership checking**; cancellation (`context`); shared ownership (`rc T`) | weak `rc` handles |
+| **static type checking** and **static ownership checking**; cancellation (`context`); shared ownership (`rc T`) | |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted | |
@@ -1476,7 +1477,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 - [x] **`own` receivers.** Decided: a method that consumes its receiver (`func (c own Conn) close()`) is called as `c.close()`, with no marker, like `mut` receivers; `c` is moved, and the checker rejects any use after it.
 - [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
-- [x] **Shared ownership.** Decided: a built-in `rc T`, a counted handle like `chan T`, whose value is lent by `read`/`update` and guarded at run time (a conflicting access panics). Cycles leak; weak handles are still open.
+- [x] **Shared ownership.** Decided: a built-in `rc T`, a counted handle like `chan T`, whose value is lent by `read`/`update` and guarded at run time (a conflicting access panics). Cycles leak unless broken with `weak T` handles.
 - [x] **Cancellation.** Decided: in the standard library, not the language: `context` (Go's, without values), on channels: a closed `Done()` channel is the signal every goroutine can wait on in a `select`.
 - [x] **Formatting and equality for other values.** Decided: derived automatically for floats, structs and enums (see Equality and Formatting). Map keys: decided, structs and enums made of integers, bools, runes and strings (see Maps). Ordering (`<`) for structs and enums: decided, those made of integers, runes and strings, field by field (see Ordering).
 

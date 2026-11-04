@@ -842,6 +842,12 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
             return TInvalid
         }
         return c.ts.rcOf(e)
+    } else if te is syntax.TWeak(wt) {
+        let e = c.resolveType(p, wt.Elem, m, f)
+        if e == TInvalid {
+            return TInvalid
+        }
+        return c.ts.weakOf(e)
     } else if te is syntax.TFunc(ft) {
         let mut ps []PType
         let mut variadic = false

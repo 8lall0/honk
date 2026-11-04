@@ -216,8 +216,11 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let nb = g.newTmp()
         g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, g.sizeOf(bt)))
         g.emit(sp("store i64 1, ptr %s", nb))
+        let wp = g.newTmp()
+        g.emit(sp("%s = getelementptr i64, ptr %s, i64 2", wp, nb))
+        g.emit(sp("store i64 1, ptr %s", wp)) // the handles' weak reference
         let vp = g.newTmp()
-        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", vp, bt, nb))
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 3", vp, bt, nb))
         g.emit(sp("store %s %s, ptr %s", g.typeOf(t, pos), v, vp))
         return nb, oneT(rt)
     } else if name == "make" {

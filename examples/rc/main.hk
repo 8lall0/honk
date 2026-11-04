@@ -15,6 +15,27 @@ struct Node {
     kids []rc Node
 }
 
+// a tree whose children know their parent through a weak handle (no cycle)
+struct Dir {
+    name   string
+    parent weak Dir
+    kids   []rc Dir
+}
+
+func path(d rc Dir) string {
+    let mut name = ""
+    let mut up weak Dir
+    d.read(func(x Dir) {
+        name = clone(x.name)
+        up = x.parent
+    })
+    let p, ok = up.upgrade()
+    if !ok {
+        return name
+    }
+    return format("{}/{}", path(p), name)
+}
+
 func deposit(a rc Account, n int) {
     a.update(func(acc mut Account) {
         acc.balance = acc.balance + n
@@ -57,4 +78,17 @@ func main() {
     })
     let none rc int
     fmt.Println(none, none == none)
+
+    let root2 = rc(Dir{ name: "root" })
+    let docs = rc(Dir{ name: "docs", parent: root2.weak() })
+    root2.update(func(d mut Dir) {
+        append(mut d.kids, docs)
+    })
+    fmt.Println(path(docs), root2.count(), docs.count())
+    let w = docs.weak()
+    let alive, ok1 = w.upgrade()
+    fmt.Println(ok1, alive.count())
+    let lost = rc(5).weak()
+    let _, ok2 = lost.upgrade()
+    fmt.Println(ok2, lost)
 }
