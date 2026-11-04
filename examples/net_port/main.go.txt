@@ -1,0 +1,42 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"net"
+	"os"
+)
+
+func lines(name string) []string {
+	f, _ := os.Open(name)
+	var out []string
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		out = append(out, s.Text())
+	}
+	return out
+}
+
+func main() {
+	for _, c := range lines("cases.txt") {
+		ip := net.ParseIP(c)
+		if ip == nil {
+			fmt.Printf("%q invalid\n", c)
+		} else {
+			fmt.Printf("%q %s loopback=%v unspecified=%v\n", c, ip, ip.IsLoopback(), ip.IsUnspecified())
+		}
+	}
+	for _, c := range lines("hp.txt") {
+		h, p, err := net.SplitHostPort(c)
+		if err != nil {
+			fmt.Printf("%q error: %v\n", c, err)
+		} else {
+			fmt.Printf("%q host=%q port=%q join=%q\n", c, h, p, net.JoinHostPort(h, p))
+		}
+	}
+	for _, c := range lines("ports.txt") {
+		p, err := net.LookupPort("tcp", c)
+		fmt.Printf("%q %d %v\n", c, p, err)
+	}
+	fmt.Println(net.IPv4(10, 0, 0, 1), net.IPv4(127, 0, 0, 1).IsLoopback())
+}

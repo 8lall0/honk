@@ -1,0 +1,93 @@
+// Many clients at once against a dual-stack listener (":0"), each served
+// by its own goroutine; clients dial by name and by both address families.
+module main
+
+import "bufio"
+import "fmt"
+import "net"
+import "strconv"
+import "strings"
+
+func echo(c own net.Conn) {
+    let mut conn = c
+    let mut buf [256]u8
+    let mut line = ""
+    for {
+        let n, err = conn.Read(mut buf[:])
+        if err != nil {
+            return
+        }
+        let text, _ = string(clone(buf[0:n]))
+        append(mut line, text)
+        for strings.Contains(line, "\n") {
+            let i = strings.Index(line, "\n")
+            let v, _ = strconv.Atoi(substr(line, 0, i))
+            let _, werr = conn.Write(bytes(format("{}\n", v * v)))
+            if werr != nil {
+                return
+            }
+            line = substr(line, i + 1, len(line))
+        }
+    }
+}
+
+func server(l own net.Listener, n int) error {
+    let mut ln = l
+    for let mut i = 0; i < n; i = i + 1 {
+        let c, ?err = ln.Accept()
+        go echo(own c)
+    }
+    return nil
+}
+
+func client(addr string, k int) (int, error) {
+    let mut c, ?err = net.Dial("tcp", addr)
+    let _, ?werr = c.Write(bytes(format("{}\n{}\n", k, k + 1)))
+    let ?cerr = c.CloseWrite()
+    let mut sc = bufio.NewScanner(own c)
+    let mut sum = 0
+    for sc.Scan() {
+        let v, ?aerr = strconv.Atoi(sc.Text())
+        sum = sum + v
+    }
+    return sum, nil
+}
+
+func main() error {
+    let l, ?err = net.Listen("tcp", ":0")
+    let addr = l.Addr()
+    let _, port, ?serr = net.SplitHostPort(addr)
+    let clients = 40
+    let srv = go server(own l, clients)
+    let mut results []chan int
+    for let mut k = 0; k < clients; k = k + 1 {
+        let mut target = net.JoinHostPort("localhost", port)
+        if k % 3 == 1 {
+            target = net.JoinHostPort("127.0.0.1", port)
+        } else if k % 3 == 2 {
+            target = net.JoinHostPort("::1", port)
+        }
+        let ch = make(chan int, 1)
+        append(mut results, ch)
+        go run(own target, k, ch)
+    }
+    let mut total = 0
+    let mut want = 0
+    for let mut k = 0; k < clients; k = k + 1 {
+        let v, _ = recv(results[k])
+        total = total + v
+        want = want + k * k + (k + 1) * (k + 1)
+    }
+    fmt.Println(total == want, total)
+    let e, _ = recv(srv)
+    fmt.Println("server:", e)
+    return nil
+}
+
+func run(addr own string, k int, out chan int) {
+    let v, err = client(addr, k)
+    if err != nil {
+        fmt.Println("client", k, err)
+    }
+    send(out, v)
+}

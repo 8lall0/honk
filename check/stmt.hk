@@ -31,8 +31,8 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     for let mut j = 0; j < len(fd.Params); j = j + 1 {
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
-        if !fd.HasBody && isStdPath(c.modPaths[m]) && format("{}.{}", c.modPaths[m], fd.Name) != "std/os.read_fd" {
-            c.growParam(ps) // a native may do anything with it (read_fd only fills its buffer)
+        if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(format("{}.{}", c.modPaths[m], fd.Name)) {
+            c.growParam(ps) // a native may do anything with it
         }
         append(mut syms, ps)
     }
@@ -724,4 +724,10 @@ func (c Checker) trustName(m int) string {
         return substr(c.modDirs[m], len(prefix), len(c.modDirs[m]))
     }
     return clone(c.modDirs[m])
+}
+
+// fillsOnly reports whether native key only fills its mut []u8 buffers
+// (never grows them), so views can be passed.
+func fillsOnly(key string) bool {
+    return key == "std/os.read_fd" || key == "std/net.sock_recv" || key == "std/net.sock_name" || key == "std/net.lookup"
 }

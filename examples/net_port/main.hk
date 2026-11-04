@@ -1,0 +1,40 @@
+// net's address parsing and formatting against Go 1.27's: expected.out is
+// the output of main.go.txt, the same program in Go.
+module main
+
+import "embed"
+import "fmt"
+import "net"
+import "strconv"
+import "strings"
+
+func lines(text string) []string {
+    return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+func main() {
+    let ips = lines(embed.File("cases.txt"))
+    for c in ips {
+        let ip, ok = net.ParseIP(c)
+        if !ok {
+            fmt.Println(format("{} invalid", strconv.Quote(c)))
+        } else {
+            fmt.Println(format("{} {} loopback={} unspecified={}", strconv.Quote(c), ip, ip.IsLoopback(), ip.IsUnspecified()))
+        }
+    }
+    let hps = lines(embed.File("hp.txt"))
+    for c in hps {
+        let h, p, err = net.SplitHostPort(c)
+        if err != nil {
+            fmt.Println(format("{} error: {}", strconv.Quote(c), err))
+        } else {
+            fmt.Println(format("{} host={} port={} join={}", strconv.Quote(c), strconv.Quote(h), strconv.Quote(p), strconv.Quote(net.JoinHostPort(h, p))))
+        }
+    }
+    let ports = lines(embed.File("ports.txt"))
+    for c in ports {
+        let p, err = net.LookupPort("tcp", c)
+        fmt.Println(format("{} {} {}", strconv.Quote(c), p, err))
+    }
+    fmt.Println(net.IPv4(10, 0, 0, 1), net.IPv4(127, 0, 0, 1).IsLoopback())
+}

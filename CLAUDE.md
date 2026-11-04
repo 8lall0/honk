@@ -375,7 +375,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json net sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -446,7 +446,7 @@ changed) before committing.
 | `editors/vscode/` | VS Code extension (plain JS, no build; `npx @vscode/vsce package`): TextMate grammar, diagnostics from `honk check` on open/save, completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
 | `syntax/` | lexer.hk, ast.hk, parser.hk, dump.hk (AST dump for debugging) |
 | `load/` | honk.mod discovery, module loading (paths with '/'; modules by index, main last), imports, cycles, `_arch` files |
-| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk) |
+| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk; gnet.hk: sockets; gdebug.hk: DWARF) |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the test runner (`honk run tests`) |
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`, `test`: honk test instead of run) |
@@ -653,6 +653,30 @@ borrows; most others are real conflicts with `g mut` methods).
   tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
   U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
   Go 1.27's output for 60 texts (embedded cases.txt).
+- **net** (2026-11-04, `std/net`, TCP only): `Listen(network, addr)`
+  → `Listener` (Accept, Addr, Close), `Dial` → `Conn` (Read/Write: an
+  io.Reader/Writer; Close, CloseWrite, LocalAddr/RemoteAddr as strings;
+  both close on drop, a zero one is closed), `ParseIP`/`IP` (16 bytes,
+  IPv4 mapped; String/Equal/IsLoopback/IsUnspecified), SplitHostPort,
+  JoinHostPort, LookupPort (Go's built-in service names), LookupHost,
+  `ErrClosed`. Errors are Go's OpError texts ("dial tcp 127.0.0.1:1:
+  connect: connection refused"; strerror lowered on POSIX,
+  FormatMessageW in US English on Windows with Go's call names
+  connectex/acceptex/wsarecv/wsasend); `:port` listens dual-stack on
+  [::] (IPV6_V6ONLY off; IPv4 if no IPv6). Dial tries each resolved
+  address in turn (getaddrinfo order), the first error wins. Runtime
+  (check/gnet.hk, emitted only when a net native is compiled:
+  `Gen.netUsed`): thin natives (`sock_*`, `lookup` into 17-byte
+  records, `error_text`) returning errno/WSA codes; blocking calls run
+  between enter/leave_native, so each blocked Accept/Read holds a
+  thread (no poller yet); sockets close-on-exec (SOCK_CLOEXEC/accept4,
+  macOS fcntl + SO_NOSIGPIPE, Windows WSA_FLAG_NO_HANDLE_INHERIT),
+  sends never raise SIGPIPE (MSG_NOSIGNAL). Windows links ws2_32 always
+  (after the objects; it adds nothing unused). `fillsOnly` (stmt.hk):
+  natives that only fill their mut []u8 accept views. Examples:
+  net_echo, net_many (40 concurrent clients by name/IPv4/IPv6),
+  net_port (parsing/formatting vs Go 1.27's output). Not yet: UDP,
+  Unix sockets, deadlines, a poller, net/http.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

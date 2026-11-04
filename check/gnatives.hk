@@ -52,6 +52,9 @@ func isDynamicNative(key string) bool {
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
         return true
     }
+    if strings.HasPrefix(key, "std/net.") {
+        return isNetNative(key)
+    }
     if strings.HasPrefix(key, "std/math.") {
         return mathFn(substr(key, 9, len(key))) != ""
     }
@@ -98,6 +101,9 @@ func (g mut Gen) sentinelBits(path string, name string) u64 {
 }
 
 func (g mut Gen) nativeBody(key string) string {
+    if strings.HasPrefix(key, "std/net.") {
+        return g.netNative(key)
+    }
     let fixed, isFixed = fixedNativeBody(key)
     if isFixed {
         if strings.HasPrefix(key, "std/routine.") || strings.HasPrefix(key, "std/thread.") {
@@ -239,6 +245,7 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.timeRuntime())
     append(mut sb, g.schedRuntime())
     append(mut sb, g.execRuntime())
+    append(mut sb, g.netRuntime())
     append(mut sb, g.panicRuntime())
     return sb
 }

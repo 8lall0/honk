@@ -105,6 +105,7 @@ math/big  Int: arbitrary-precision integers
 math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)
 encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
+net       TCP: Listen, Accept, Dial, Conn (an io.Reader and Writer), SplitHostPort, ParseIP, LookupHost
 embed     File, Dir: project files compiled into the program
 ```
 
