@@ -87,12 +87,13 @@ struct genFn {
     body      string
     allocas   string
     condDepth int
+    dbgSP     int
 }
 
 func (g mut Gen) saveFn() genFn {
     return genFn{ fd: g.fd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
-        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth }
+        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP }
 }
 
 func (g mut Gen) restoreFn(s own genFn) {
@@ -110,6 +111,7 @@ func (g mut Gen) restoreFn(s own genFn) {
     g.body = take(mut st.body)
     g.allocas = take(mut st.allocas)
     g.condDepth = st.condDepth
+    g.dbgSP = st.dbgSP
 }
 
 // funcLit emits a function literal: its environment here, its code as a
@@ -211,16 +213,24 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         let pt = g.c.ts.list[sig].Params[i]
         append(mut params, sp("%s %%p%d", g.paramType(pt, fl.Pos), str(i)))
     }
-    let header = sp("define private %s %s(%s) {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "))
+    let mut dbgRef = ""
+    g.dbgSP = 0
+    if g.debug {
+        g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos)
+        dbgRef = sp(" !dbg !%d", str(g.dbgSP))
+    }
+    let header = sp("define private %s %s(%s)%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "), dbgRef)
     for let mut i = 0; i < len(caps); i = i + 1 {
         let t = g.c.syms[caps[i]].Type
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 3)))
         if fl.Own {
+            g.dbgVar(caps[i], fp, t, 0)
             g.locals.set(caps[i], cvar{ addr: fp, t: t })
         } else {
             let a = g.newTmp()
             g.emit(sp("%s = load ptr, ptr %s", a, fp))
+            g.dbgBorrow(caps[i], a, t, 0)
             g.locals.set(caps[i], cvar{ addr: a, t: t })
         }
     }
@@ -229,10 +239,16 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         let pt = g.c.ts.list[sig].Params[i]
         if g.paramType(pt, fl.Pos) == "ptr" && (pt.Mode == syntax.ModeMut || g.byPtr(pt.T)) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
+            g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 2)
             continue
         }
+        g.dbgArg = i + 2 // the env comes first
         g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fl.Pos, pt.Mode == syntax.ModeOwn)
+        g.dbgArg = 0
     }
+    // the captures and parameters first, as in a named function
+    let paramStores = substr(g.body, len("start:\n"), len(g.body))
+    g.body = "start:\n"
     g.block(p, fl.Body, true)
     if !g.term {
         if len(g.results) == 0 {
@@ -245,7 +261,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     // a frame (and the stack check) like a named function's
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
-    let text = sp("%s%s%s%s%s}\n\n", header, g.allocas, g.pushFrame(lname), g.stackCheck(lname, fl.Pos), g.popFrames(g.body))
+    let text = sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.pushFrame(lname), g.stackCheck(lname, fl.Pos), g.popFrames(g.body))
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(own saved)
     append(mut g.helperDefs, text)

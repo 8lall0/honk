@@ -179,6 +179,7 @@ func build(args []string) int {
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
+    fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -219,11 +220,23 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), fs.GetBool("g"))
+    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")))
 }
 
 // clang compiles ir to the executable out.
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, debug bool) int {
+// optLevel is clang's optimization: -O2, -O1 with debug info (lines and
+// calls stay where they are), -O0 with -noopt.
+func optLevel(debug bool, noopt bool) string {
+    if noopt {
+        return "-O0"
+    }
+    if debug {
+        return "-O1"
+    }
+    return "-O2"
+}
+
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string) int {
     let llPath = concat(out, ".honk.ll")
     let werr = os.WriteFile(llPath, bytes(ir))
     if werr != nil {
@@ -252,11 +265,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut ccArgs, "-pthread")
         append(mut ccArgs, "-lm")
     }
-    if debug {
-        append(mut ccArgs, "-O1") // optimized, but lines and calls stay where they are
-    } else {
-        append(mut ccArgs, "-O2")
-    }
+    append(mut ccArgs, clone(opt))
     append(mut ccArgs, "-Wno-override-module")
     append(mut ccArgs, clone(llPath))
     append(mut ccArgs, "-o")
@@ -286,6 +295,7 @@ func run(args []string) int {
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
+    fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
@@ -304,7 +314,7 @@ func run(args []string) int {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), fs.GetBool("g"))
+    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")))
     if code != 0 {
         return code
     }

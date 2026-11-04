@@ -24,6 +24,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
 ./honk build -g -o app examples/native       # with DWARF debug info, at -O1 (gdb: break main.square)
+./honk build -g -noopt -o app examples/native  # at -O0: every variable and parameter readable
 ./honk fmt -w .                # format (also: -l to list, no path = stdin to stdout)
 ./honk help [command]          # overview / a command's help (also honk <command> -h)
 ./honk symbols dir             # what the checker knows, tab-separated, for editor completion
@@ -660,8 +661,23 @@ borrows; most others are real conflicts with `g mut` methods).
   function without one loses its lines) and every instruction the last
   marker's DILocation (line 0 before any; multi-line switches get it
   where their brackets close). Functions are named module.function, as
-  Go's (`break main.square`); emissionKind FullDebug, DWARF 4; `-g`
-  compiles at -O1 (at -O2 clang folds away whole functions). Examples
-  with a `flags` file (`-g`) run that way in the suite: closures,
-  concurrency, interfaces, generics.
+  Go's (`break main.square`; closures `func literal at file:line`);
+  emissionKind FullDebug, DWARF 4; `-g` compiles at -O1 (at -O2 clang
+  folds away whole functions), `-noopt` at -O0. Variables (`dbgVar`:
+  `declare`'s allocas; parameters numbered as args; `dbgBorrow` for
+  borrows, is bindings, iface tests, borrowed captures: the pointer in
+  a slot, `DW_OP_deref`) with types from `dbgTypeOf` (memoized, reserved
+  first for recursion; layouts by `dbgSize`, as LLVM's): ints, float,
+  f32, bool, rune; string {data, len, cap}; error {msg, kinds}; []T;
+  [N]T arrays; *T pointers; structs; enums {tag: an enumeration, payload:
+  a union of Variant structs of _0, _1...}; map/chan/rc/weak as named
+  void pointers; func {code, env}; interfaces {data, desc}. Parameters
+  are stored before the frame setup (paramStores): the prologue ends
+  where a debugger stops on a function, so they are in place there.
+  debug/honk-gdb.py (pretty-printers: strings, slices, errors, enums as
+  Variant(...); `$at(xs, i)`) is embedded in Linux executables
+  (`.debug_gdb_scripts`, inline script; gdb loads it from an
+  auto-load safe path). Examples with a `flags` file (`-g`) run that
+  way in the suite: closures, concurrency, interfaces, generics. Not
+  checked: lldb (not installed here).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

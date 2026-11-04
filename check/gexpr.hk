@@ -691,7 +691,9 @@ func (g mut Gen) isExpr(p load.Program, e syntax.IsExpr) string {
             }
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(i)))
-            g.locals.set(g.c.defOf(e.Bindings[i].Id), cvar{ addr: fp, t: g.c.ts.named[vr.Named].VFields[vr.Index][i] })
+            let bt = g.c.ts.named[vr.Named].VFields[vr.Index][i]
+            g.dbgBorrow(g.c.defOf(e.Bindings[i].Id), fp, bt, 0)
+            g.locals.set(g.c.defOf(e.Bindings[i].Id), cvar{ addr: fp, t: bt })
         }
     }
     return ok

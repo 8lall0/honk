@@ -97,6 +97,10 @@ struct Gen {
     dbgType    int
     dbgRoot    string
     dbgFiles   map[int]int
+    dbgTypes   map[int]int // type → its debug type
+    dbgVoid    int
+    dbgSP      int  // the subprogram of the function being emitted (0: none)
+    dbgArg     int  // the parameter being declared (1-based), or 0
     sawGo      bool // a go was compiled with usesGo off (see generate)
     schedUsed  bool
     goSites    int
@@ -483,8 +487,10 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         fname = funcName(fd)
     }
     let mut dbgRef = ""
+    g.dbgSP = 0
     if g.debug {
-        dbgRef = sp(" !dbg !%d", str(g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos)))
+        g.dbgSP = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos)
+        dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
     // no tail calls: recursion stays recursion, so the stack check below
     // catches runaway recursion instead of looping forever
@@ -494,10 +500,17 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         let pt = g.c.ts.list[sig].Params[i]
         if g.paramType(pt, fd.Pos) == "ptr" && (pt.Mode == syntax.ModeMut || g.byPtr(pt.T)) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T }) // a borrow
+            g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 1)
             continue
         }
+        g.dbgArg = i + 1
         g.declare(syms[i], sp("%%p%d", str(i)), pt.T, fd.Pos, pt.Mode == syntax.ModeOwn)
+        g.dbgArg = 0
     }
+    // the parameters' stores go first, before the frame and the stack
+    // check: where the prologue ends for a debugger they are in place
+    let paramStores = substr(g.body, len("start:\n"), len(g.body))
+    g.body = "start:\n"
     g.block(p, fd.Body, true)
     if !g.term {
         if len(g.results) == 0 {
@@ -508,7 +521,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         }
     }
     let body = g.popFrames(g.body)
-    return sp("%s%s%s%s%s}\n\n", header, g.allocas, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
+    return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
 }
 
 // popFrames pops the frame before every return of body.
@@ -584,6 +597,7 @@ func (g mut Gen) declare(sym int, v string, t int, pos syntax.Pos, owned bool) c
         g.emit(sp("store i1 true, ptr %s", c.flag))
     }
     if sym >= 0 {
+        g.dbgVar(sym, c.addr, t, g.dbgArg)
         g.locals.set(sym, clone(c))
     }
     let top = len(g.scopes) - 1
@@ -906,6 +920,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             g.errorf(s.Pos, "this borrow")
             return
         }
+        g.dbgBorrow(g.c.defOf(s.Names[0].Id), addr, t, 0)
         g.locals.set(g.c.defOf(s.Names[0].Id), cvar{ addr: addr, t: t })
         return
     }
