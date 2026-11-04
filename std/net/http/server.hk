@@ -2,6 +2,7 @@
 // per-connection loop and Server.
 module http
 
+import "crypto/tls"
 import "errors"
 import "fmt"
 import "io"
@@ -102,7 +103,7 @@ func (r Request) FormValue(key string) string {
 // handler set Content-Length). A ResponseWriter is an io.Writer.
 struct ResponseWriter {
     Header     Header
-    conn       net.Conn
+    conn       transport
     method     string
     is11       bool
     keep10     bool // an HTTP/1.0 client asked for keep-alive
@@ -497,9 +498,72 @@ func (s Server) Serve(l own net.Listener) error {
     }
 }
 
+// ListenAndServeTLS is ListenAndServe over TLS ("https"), with the PEM
+// certificate chain and ECDSA key of certFile and keyFile (":https" if
+// Addr is empty). HTTP/2 is not offered: clients speak HTTP/1.1.
+func (s Server) ListenAndServeTLS(certFile string, keyFile string) error {
+    let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
+    let mut addr = clone(s.Addr)
+    if addr == "" {
+        addr = ":https"
+    }
+    let l, ?err = net.Listen("tcp", addr)
+    return s.ServeTLSWith(own l, cert)
+}
+
+// ServeTLS is Serve over TLS with the key pair in certFile and keyFile.
+func (s Server) ServeTLS(l own net.Listener, certFile string, keyFile string) error {
+    let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
+    return s.ServeTLSWith(own l, cert)
+}
+
+// ServeTLSWith is ServeTLS with a loaded certificate.
+func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
+    let mut ln = l
+    let lim = s.limits()
+    let config = tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"http/1.1"} }
+    let mut pause = 0
+    for {
+        let c, err = ln.Accept()
+        if err != nil {
+            if errors.Is(err, net.ErrClosed) {
+                return err
+            }
+            if pause == 0 {
+                pause = 5 * time.Millisecond
+            } else if pause < time.Second {
+                pause = pause * 2
+            }
+            time.Sleep(pause)
+            continue
+        }
+        pause = 0
+        go serveTLS(own c, clone(config), clone(s.Handler), lim)
+    }
+}
+
+// serveTLS runs the handshake (under the read timeout), then serves.
+func serveTLS(c own net.Conn, config own tls.Config, mux own ServeMux, lim limits) {
+    let mut t = tls.Server(own c, config)
+    if lim.read > 0 {
+        let _ = t.SetDeadline(time.Now().Add(lim.read))
+    }
+    let herr = t.Handshake()
+    if herr != nil {
+        return
+    }
+    let _ = t.SetDeadline(time.Time{})
+    serveConn(own t, own mux, lim)
+}
+
+// ListenAndServeTLS listens on addr and serves handler over TLS.
+func ListenAndServeTLS(addr string, certFile string, keyFile string, handler own ServeMux) error {
+    return Server{ Addr: clone(addr), Handler: handler }.ListenAndServeTLS(certFile, keyFile)
+}
+
 // serveConn serves the requests of one connection until it closes, the
 // client or the response asks to close, or a request is malformed.
-func serveConn(c own net.Conn, mux own ServeMux, lim limits) {
+func serveConn(c own transport, mux own ServeMux, lim limits) {
     let mut conn = c
     let mut rd reader
     let remote = conn.RemoteAddr()
@@ -548,7 +612,7 @@ func serveConn(c own net.Conn, mux own ServeMux, lim limits) {
 
 // respond runs the handler for req on conn and finishes the response; it
 // gives conn back, and whether to close it.
-func respond(c own net.Conn, req own Request, mux ServeMux) (net.Conn, bool) {
+func respond(c own transport, req own Request, mux ServeMux) (transport, bool) {
     let mut w = ResponseWriter{ conn: c, method: clone(req.Method), is11: req.ProtoAtLeast(1, 1), clen: -1 }
     w.wantsClose = req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "close")
     w.keep10 = !req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "keep-alive")
@@ -576,7 +640,7 @@ func errorResponse(code int, text string) string {
 
 // readRequest reads the next request; (request, 0, "") when it could, else
 // the status to answer with and its text (-1: close without answering).
-func readRequest(rd mut reader, c mut net.Conn, lim limits) (Request, int, string) {
+func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, string) {
     let mut req Request
     let mut budget = lim.maxHeader + 4096
     let line, lerr = rd.line(mut c, budget)

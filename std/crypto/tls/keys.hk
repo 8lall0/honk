@@ -1,0 +1,154 @@
+// Key schedules: TLS 1.3's HKDF labels (RFC 8446 §7.1) and TLS 1.2's PRF
+// (RFC 5246 §5); the AEAD of each suite.
+module tls
+
+import "crypto/aes"
+import "crypto/chacha20poly1305"
+import "crypto/cipher"
+import "crypto/hkdf"
+import "crypto/hmac"
+import "crypto/sha256"
+import "crypto/sha512"
+import "hash"
+
+// suite is what a cipher suite needs: its hash (SHA-384 or SHA-256),
+// key length, and AEAD kind.
+struct suite {
+    id     int
+    sha384 bool
+    keyLen int
+    chacha bool
+    tls13  bool
+    ecdsa  bool // TLS 1.2: the server's key is ECDSA (else RSA)
+}
+
+func suiteOf(id int) (suite, bool) {
+    if id == TLS_AES_128_GCM_SHA256 {
+        return suite{ id: id, keyLen: 16, tls13: true }, true
+    } else if id == TLS_AES_256_GCM_SHA384 {
+        return suite{ id: id, sha384: true, keyLen: 32, tls13: true }, true
+    } else if id == TLS_CHACHA20_POLY1305_SHA256 {
+        return suite{ id: id, keyLen: 32, chacha: true, tls13: true }, true
+    } else if id == TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 {
+        return suite{ id: id, keyLen: 16, ecdsa: true }, true
+    } else if id == TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
+        return suite{ id: id, keyLen: 16 }, true
+    } else if id == TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 {
+        return suite{ id: id, sha384: true, keyLen: 32, ecdsa: true }, true
+    } else if id == TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 {
+        return suite{ id: id, sha384: true, keyLen: 32 }, true
+    } else if id == TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 {
+        return suite{ id: id, keyLen: 32, chacha: true, ecdsa: true }, true
+    } else if id == TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 {
+        return suite{ id: id, keyLen: 32, chacha: true }, true
+    }
+    return suite{}, false
+}
+
+func (s suite) newHash() hash.Hash {
+    if s.sha384 {
+        return sha512.New384()
+    }
+    return sha256.New()
+}
+
+func (s suite) hashLen() int {
+    if s.sha384 {
+        return 48
+    }
+    return 32
+}
+
+// digest is the suite's hash of data.
+func (s suite) digest(data []u8) []u8 {
+    if s.sha384 {
+        let d = sha512.Sum384(data)
+        return clone(d[:])
+    }
+    let d = sha256.Sum256(data)
+    return clone(d[:])
+}
+
+func (s suite) hmac(key []u8, data []u8) []u8 {
+    let mut m = hmac.New(sha256.New, key)
+    if s.sha384 {
+        m = hmac.New(sha512.New384, key)
+    }
+    let _, _ = m.Write(data)
+    return m.Sum([]u8{})
+}
+
+// aead is the suite's AEAD with key.
+func (s suite) aead(key []u8) cipher.AEAD {
+    if s.chacha {
+        let a, _ = chacha20poly1305.New(key)
+        return a
+    }
+    let b, _ = aes.NewCipher(key)
+    let g, _ = cipher.NewGCM(own b)
+    return g
+}
+
+// expandLabel is HKDF-Expand-Label(secret, label, context, n).
+func (s suite) expandLabel(secret []u8, label string, context []u8, n int) []u8 {
+    let mut info []u8
+    put16(mut info, n)
+    putVec(mut info, 1, bytes(concat("tls13 ", label)))
+    putVec(mut info, 1, context)
+    if s.sha384 {
+        let out, _ = hkdf.Expand(sha512.New384, secret, info, n)
+        return out
+    }
+    let out, _ = hkdf.Expand(sha256.New, secret, info, n)
+    return out
+}
+
+func (s suite) extract(secret []u8, salt []u8) []u8 {
+    let mut sec = clone(secret)
+    if len(sec) == 0 {
+        for let mut i = 0; i < s.hashLen(); i = i + 1 {
+            append(mut sec, 0)
+        }
+    }
+    if s.sha384 {
+        let out, _ = hkdf.Extract(sha512.New384, sec, salt)
+        return out
+    }
+    let out, _ = hkdf.Extract(sha256.New, sec, salt)
+    return out
+}
+
+// deriveSecret is Derive-Secret(secret, label, transcript): the context
+// is the transcript's hash.
+func (s suite) deriveSecret(secret []u8, label string, transcript []u8) []u8 {
+    return s.expandLabel(secret, label, s.digest(transcript), s.hashLen())
+}
+
+// trafficKeys is a traffic secret's key and IV.
+func (s suite) trafficKeys(secret []u8) ([]u8, []u8) {
+    return s.expandLabel(secret, "key", []u8{}, s.keyLen), s.expandLabel(secret, "iv", []u8{}, 12)
+}
+
+// finished is a Finished message's verify_data under base secret.
+func (s suite) finished(base []u8, transcript []u8) []u8 {
+    let key = s.expandLabel(base, "finished", []u8{}, s.hashLen())
+    return s.hmac(key, s.digest(transcript))
+}
+
+// prf12 is TLS 1.2's PRF: P_hash(secret, label + seed), n bytes.
+func (s suite) prf12(secret []u8, label string, seed []u8, n int) []u8 {
+    let mut ls = bytes(label)
+    putBytes(mut ls, seed)
+    let mut out []u8
+    let mut a = s.hmac(secret, ls)
+    for len(out) < n {
+        let mut in2 = clone(a)
+        putBytes(mut in2, ls)
+        let p = s.hmac(secret, in2)
+        for let mut i = 0; i < len(p) && len(out) < n; i = i + 1 {
+            append(mut out, p[i])
+        }
+        a = s.hmac(secret, a)
+    }
+    return out
+}

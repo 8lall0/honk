@@ -3,6 +3,7 @@
 // Go's url.Error ("Get \"http://x/\": dial tcp ...").
 module http
 
+import "crypto/tls"
 import "errors"
 import "io"
 import "net"
@@ -34,8 +35,9 @@ struct Response {
 // Post...) opens a connection per request.
 struct Client {
     Timeout             int
-    MaxIdleConnsPerHost int // 0: 2, as Go's
-    IdleConnTimeout     int // ns; 0: 90s, as Go's
+    TLSClientConfig     tls.Config // for https: RootCAs, InsecureSkipVerify
+    MaxIdleConnsPerHost int        // 0: 2, as Go's
+    IdleConnTimeout     int        // ns; 0: 90s, as Go's
     pool                sync.Mutex[idlePool]
     pooled              bool
 }
@@ -43,7 +45,7 @@ struct Client {
 // an idle connection, ready for its host's next request
 struct idleConn {
     key   string // "scheme://host:port"
-    conn  net.Conn
+    conn  transport
     rd    reader
     since time.Time
 }
@@ -204,10 +206,8 @@ func (c Client) Do(req Request) (Response, error) {
 // pool has one (and once more on a new one if that fails before any
 // answer and the request may be repeated), else on a new connection.
 func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
-    if req.URL.Scheme == "https" {
-        return Response{}, error("unsupported protocol scheme \"https\" (no TLS yet)")
-    }
-    if req.URL.Scheme != "http" {
+    let secure = req.URL.Scheme == "https"
+    if req.URL.Scheme != "http" && !secure {
         return Response{}, error(format("unsupported protocol scheme {}", strconv.Quote(req.URL.Scheme)))
     }
     if req.URL.Host == "" {
@@ -216,9 +216,12 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     let mut port = req.URL.Port()
     if port == "" {
         port = "80"
+        if secure {
+            port = "443"
+        }
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
-    let key = format("http://{}", addr)
+    let key = format("{}://{}", req.URL.Scheme, addr)
     if c.pooled {
         let mut conn, rd, found = c.takeIdle(key)
         if found {
@@ -235,17 +238,24 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
             }
         }
     }
-    let mut conn net.Conn
-    if dl.IsZero() {
-        let cn, ?err = net.Dial("tcp", addr)
-        conn = cn
-    } else {
-        let left = time.Until(dl)
-        if left <= 0 {
+    let mut timeout = 0
+    if !dl.IsZero() {
+        timeout = time.Until(dl)
+        if timeout <= 0 {
             return Response{}, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)")
         }
-        let cn, ?err = net.DialTimeout("tcp", addr, left)
+    }
+    let mut conn transport
+    if secure {
+        let config = tls.Config{ ServerName: req.URL.Hostname(), RootCAs: clone(c.TLSClientConfig.RootCAs),
+            InsecureSkipVerify: c.TLSClientConfig.InsecureSkipVerify, NextProtos: []string{"http/1.1"} }
+        let tc, ?terr = tls.DialTimeout("tcp", addr, config, timeout)
+        conn = tc
+    } else {
+        let cn, ?err = net.DialTimeout("tcp", addr, timeout)
         conn = cn
+    }
+    if !dl.IsZero() {
         let ?serr = conn.SetDeadline(dl)
     }
     let rd reader
@@ -259,8 +269,8 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
 
 // takeIdle takes the newest idle connection to key that has not been
 // idle too long (dropping those that have).
-func (c Client) takeIdle(key string) (net.Conn, reader, bool) {
-    let mut conn net.Conn
+func (c Client) takeIdle(key string) (transport, reader, bool) {
+    let mut conn transport
     let mut rd reader
     let mut found = false
     let mut timeout = c.IdleConnTimeout
@@ -293,7 +303,7 @@ func (c Client) takeIdle(key string) (net.Conn, reader, bool) {
 // release puts a connection whose exchange is over back in the pool, if
 // it can serve another request and the host has room; else drops it
 // (closing it).
-func (c Client) release(key string, conn own net.Conn, rd own reader, reuse bool) {
+func (c Client) release(key string, conn own transport, rd own reader, reuse bool) {
     if !reuse || !c.pooled {
         return
     }
@@ -320,7 +330,7 @@ func (c Client) release(key string, conn own net.Conn, rd own reader, reuse bool
 // exchange sends req on conn and reads the response. It gives conn and
 // its reader back, whether a failure came before any byte of an answer,
 // and whether conn can carry another request.
-func exchange(conn own net.Conn, rd own reader, req Request) (Response, error, bool, net.Conn, reader, bool) {
+func exchange(conn own transport, rd own reader, req Request) (Response, error, bool, transport, reader, bool) {
     let mut cn = conn
     let mut r = rd
     let mut host = clone(req.Host)

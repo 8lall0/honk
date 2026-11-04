@@ -1,0 +1,45 @@
+// HTTPS between net/http's server and client (the test CA and localhost
+// certificate of tls_local, valid until 2036): requests over one kept-alive
+// TLS connection, and a refused certificate.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "net"
+import "net/http"
+import "strings"
+import "sync"
+
+func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
+    return s.ServeTLSWith(own l, cert)
+}
+
+func main() error {
+    let conns = sync.NewMap[string, bool]()
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
+        conns.Set(clone(r.RemoteAddr), true)
+        let _, _ = fmt.Fprintln(mut w, "hello over https,", r.PathValue("name"))
+    })
+    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
+    let _, port, _ = net.SplitHostPort(l.Addr())
+    let base = format("https://localhost:{}", port)
+    let _ = go serve(http.Server{ Handler: mux }, own l, own cert)
+
+    let mut pool = x509.NewCertPool()
+    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let mut c = http.NewClient()
+    c.TLSClientConfig.RootCAs = clone(pool)
+    for let mut i = 0; i < 3; i = i + 1 {
+        let r, ?err = c.Get(format("{}/hello/{}", base, i))
+        let body, _ = string(r.Body)
+        fmt.Print(r.Proto, " ", r.StatusCode, " ", body)
+    }
+    fmt.Println("connections:", conns.Len())
+    let _, bad = http.Get(concat(base, "/hello/x"))
+    fmt.Println(strings.Replace(str(bad), port, "PORT", 1))
+    return nil
+}

@@ -372,7 +372,15 @@ changed) before committing.
   Float64frombits` added (the self-hosted compiler needs them); `os.GOOS()`/
   `os.GOARCH()` (the target's) for honk build; `os.MkdirAll` is Honk over
   an `os.mkdir` native. Owning variables get drop flags (cleared on move);
-  scopes drop at end/return/break/continue; temporaries at statement end.
+  scopes drop at end/break/continue; temporaries at statement end.
+  **Shared exits** (2026-11-04): drop flags start false at function
+  entry (stored with the allocas) and every flagged variable is listed
+  (`Gen.exitVars`); a return stores its result in `retSlot` and jumps
+  to `ret.exit`, a stop check (after `honk_unwind(1)` and its
+  temporaries) to `stop.exit`; each exit drops all flagged variables,
+  last declared first, once per function (it was once per return: a
+  function with 121 returns carried 1679 drops). -24% IR on an HTTPS
+  program.
 - **Native functions**: a function declared without a body (`func Sqrt(x
   float) float`) is implemented natively by the backend (see std
   natives above). Only in trusted modules, only plain
@@ -380,7 +388,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 encoding/pem encoding/base64 net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -801,6 +809,38 @@ borrows; most others are real conflicts with `g mut` methods).
   24 cases, identical. `encoding/base64` (Go's decodeQuantum ported:
   error offsets and partial output as Go), `encoding/pem` (Decode,
   EncodeToMemory); `examples/base64_port` = Go's.
+- **crypto/tls** (2026-11-04, pure Honk): common.hk (Config{ServerName,
+  RootCAs, InsecureSkipVerify, NextProtos, Min/MaxVersion,
+  Certificates}, Certificate{DER chain, KeyCurve, KeyScalar}, suite and
+  scheme ids, alerts with Go's texts, `parser`/put helpers), keys.hk
+  (suite: hash, key length, AEAD; HKDF-Expand-Label, Derive-Secret,
+  Finished, TLS 1.2 PRF), conn.hk (record layer: TLS 1.3 inner type +
+  padding, nonce = iv ^ seq; 1.2 GCM explicit nonce / ChaCha nonce;
+  readRecord/readMessage/writeRecord; Conn = io.Reader/Writer with
+  Handshake on first use, post-handshake NewSessionTicket ignored and
+  KeyUpdate handled; Client/Server/Dial/DialTimeout/Listen/NewListener),
+  client.hk (ClientHello with x25519 share, groups x25519/P-256/P-384,
+  ECDSA/PSS/PKCS1 schemes, ALPN, EMS, compat session id; HRR with a new
+  share + cookie; 1.3: CCS then handshake keys right after the
+  ServerHello (so alerts are protected), EE/CR/Certificate/CV/Finished;
+  1.2: ECDHE_ECDSA/RSA with AES-GCM/ChaCha, downgrade sentinel, EMS or
+  master secret, server keys switched by its CCS), server.hk (TLS 1.3
+  only, ECDSA P-256/P-384 keys: suites AES-128 > ChaCha > AES-256, HRR
+  when no usable share, ALPN server preference; X509KeyPair /
+  LoadX509KeyPair for SEC 1 and PKCS #8 EC keys). Checked by hand
+  against Go, OpenSSL 3.6 (s_server: HRR to P-256/P-384, ChaCha, 1.2
+  with and without EMS; s_client), curl and real sites (google, github,
+  wikipedia, amazon/microsoft RSA, badssl.com's bad certificates all
+  refused with Go's errors). `examples/tls_local`, `https_local` test
+  a Honk client against a Honk server with a test CA valid until 2036.
+  Not yet: resumption, client certificates, RSA server keys, TLS 1.2
+  server. net/http: `transport` interface (net.Conn or tls.Conn) under
+  the reader, the client (https: tls.DialTimeout with
+  Client.TLSClientConfig's RootCAs/InsecureSkipVerify, ALPN http/1.1;
+  Client is no longer a copy type: clone it for goroutines, the pool is
+  shared) and the server (Server.ListenAndServeTLS, ServeTLS,
+  ServeTLSWith, http.ListenAndServeTLS). An HTTPS program takes ~14 s of
+  clang -O2 (6 MB of IR, TLS + x509 + http).
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

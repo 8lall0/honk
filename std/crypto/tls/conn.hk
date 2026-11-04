@@ -1,0 +1,515 @@
+// Conn: the record layer (RFC 8446 §5, RFC 5246 §6.2) over a net.Conn,
+// handshake message framing, and the Read/Write/Close API.
+module tls
+
+import "crypto/cipher"
+import "crypto/x509"
+import "errors"
+import "io"
+import "net"
+import "time"
+
+// halfConn is one direction's protection: none until keys are set.
+struct halfConn {
+    active bool
+    aead   cipher.AEAD
+    iv     []u8 // 12 bytes, or GCM's 4-byte implicit part in TLS 1.2
+    seq    u64
+    tls13  bool
+    gcm12  bool // TLS 1.2 AES-GCM: an 8-byte explicit nonce per record
+    secret []u8 // TLS 1.3: the traffic secret (for KeyUpdate)
+}
+
+func (h mut halfConn) set13(s suite, secret []u8) {
+    let key, iv = s.trafficKeys(secret)
+    h.aead = s.aead(key)
+    h.iv = iv
+    h.seq = 0
+    h.active = true
+    h.tls13 = true
+    h.gcm12 = false
+    h.secret = clone(secret)
+}
+
+func (h mut halfConn) set12(s suite, key []u8, iv []u8) {
+    h.aead = s.aead(key)
+    h.iv = clone(iv)
+    h.seq = 0
+    h.active = true
+    h.tls13 = false
+    h.gcm12 = !s.chacha
+}
+
+// nonce is iv XOR the sequence number (TLS 1.3 and ChaCha20 in 1.2).
+func (h halfConn) nonce() []u8 {
+    let mut n = clone(h.iv)
+    for let mut i = 0; i < 8; i = i + 1 {
+        n[11 - i] = n[11 - i] ^ u8((h.seq >> u64(8 * i)) & 255)
+    }
+    return n
+}
+
+func seqBytes(seq u64) []u8 {
+    let mut b []u8
+    for let mut i = 7; i >= 0; i = i - 1 {
+        append(mut b, u8((seq >> u64(8 * i)) & 255))
+    }
+    return b
+}
+
+// Conn is a TLS connection: an io.Reader and io.Writer.
+struct Conn {
+    conn        net.Conn
+    config      Config
+    isClient    bool
+    in          halfConn
+    out         halfConn
+    raw         []u8 // bytes read from conn, not yet a record
+    hs          []u8 // handshake bytes not yet a message
+    app         []u8 // decrypted application data not yet read
+    appAt       int
+    done        bool  // handshake complete
+    hsErr       error // the handshake's failure, for good
+    vers        int
+    suiteId     int
+    alpn        string
+    peer        []x509.Certificate
+    eof         bool // close_notify received
+    closed      bool
+    suite13     suite
+    inHandshake bool
+    // TLS 1.2: the server's keys, set by its ChangeCipherSpec
+    pending12   bool
+    suite12     suite
+    serverKey12 []u8
+    serverIV12  []u8
+}
+
+// Client is a TLS client over conn (the handshake on first use).
+func Client(conn own net.Conn, config Config) Conn {
+    return Conn{ conn: conn, config: clone(config), isClient: true }
+}
+
+// Server is a TLS server over conn.
+func Server(conn own net.Conn, config Config) Conn {
+    return Conn{ conn: conn, config: clone(config) }
+}
+
+// Dial connects to address and runs the handshake; an empty
+// config.ServerName is the address's host.
+func Dial(network string, address string, config Config) (Conn, error) {
+    return DialTimeout(network, address, config, 0)
+}
+
+// DialTimeout is Dial with timeout (ns, 0: none) over the connection
+// and the handshake.
+func DialTimeout(network string, address string, config Config, timeout int) (Conn, error) {
+    let mut cfg = clone(config)
+    if cfg.ServerName == "" {
+        let host, _, herr = net.SplitHostPort(address)
+        if herr == nil {
+            cfg.ServerName = host
+        }
+    }
+    let raw, ?err = net.DialTimeout(network, address, timeout)
+    let mut c = Client(own raw, cfg)
+    if timeout > 0 {
+        let _ = c.conn.SetDeadline(time.Now().Add(timeout))
+    }
+    let ?herr = c.Handshake()
+    if timeout > 0 {
+        let _ = c.conn.SetDeadline(time.Time{})
+    }
+    return c, nil
+}
+
+// alertError is Go's text of an alert the peer sent.
+func alertError(a int) error {
+    return error(format("remote error: tls: {}", alertText(a)))
+}
+
+// sendAlert tells the peer why the handshake or the connection fails,
+// and returns err.
+func (c mut Conn) sendAlert(a int, err own error) error {
+    let level = 2
+    if a == alertCloseNotify {
+        let _ = c.writeRecord(recordAlert, []u8{1, 0})
+    } else {
+        let _ = c.writeRecord(recordAlert, []u8{u8(level), u8(a)})
+    }
+    return err
+}
+
+// fill reads more bytes from the connection.
+func (c mut Conn) fill() error {
+    let mut buf [8192]u8
+    let n, ?err = c.conn.Read(mut buf[:])
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut c.raw, buf[i])
+    }
+    return nil
+}
+
+// readRecord reads, decrypts and dispatches one record: handshake bytes
+// to hs, application data to app, alerts as errors.
+func (c mut Conn) readRecord() error {
+    for len(c.raw) < 5 {
+        let ferr = c.fill()
+        if ferr != nil {
+            if errors.Is(ferr, io.EOF) && len(c.raw) == 0 {
+                return io.EOF
+            }
+            if errors.Is(ferr, io.EOF) {
+                return io.ErrUnexpectedEOF
+            }
+            return ferr
+        }
+    }
+    let typ = int(c.raw[0])
+    let n = (int(c.raw[3]) << 8) | int(c.raw[4])
+    if n > 16384 + 2048 {
+        return c.sendAlert(alertRecordOverflow, error("tls: oversized record received"))
+    }
+    if typ < 20 || typ > 23 {
+        return c.sendAlert(alertUnexpectedMessage, error("tls: received record with unknown type"))
+    }
+    for len(c.raw) < 5 + n {
+        let ferr = c.fill()
+        if ferr != nil {
+            if errors.Is(ferr, io.EOF) {
+                return io.ErrUnexpectedEOF
+            }
+            return ferr
+        }
+    }
+    let header = clone(c.raw[0:5])
+    let body = clone(c.raw[5:5 + n])
+    let mut rest []u8
+    for let mut i = 5 + n; i < len(c.raw); i = i + 1 {
+        append(mut rest, c.raw[i])
+    }
+    c.raw = rest
+    let mut content = clone(body)
+    let mut ctype = typ
+    if c.in.active && typ != recordChangeCipherSpec {
+        if c.in.tls13 {
+            if typ != recordApplicationData {
+                return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected plaintext record"))
+            }
+            let pt, oerr = c.in.aead.Open([]u8{}, c.in.nonce(), body, header)
+            if oerr != nil {
+                return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
+            }
+            c.in.seq = c.in.seq + 1
+            // strip the padding; the last non-zero byte is the real type
+            let mut end = len(pt)
+            for end > 0 && pt[end - 1] == 0 {
+                end = end - 1
+            }
+            if end == 0 {
+                return c.sendAlert(alertUnexpectedMessage, error("tls: invalid record (no content type)"))
+            }
+            ctype = int(pt[end - 1])
+            content = clone(pt[0:end - 1])
+        } else {
+            let mut nonce []u8
+            let mut ct = clone(body)
+            if c.in.gcm12 {
+                if len(body) < 8 + 16 {
+                    return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
+                }
+                nonce = clone(c.in.iv)
+                for let mut i = 0; i < 8; i = i + 1 {
+                    append(mut nonce, body[i])
+                }
+                ct = clone(body[8:])
+            } else {
+                nonce = c.in.nonce()
+            }
+            let mut aad = seqBytes(c.in.seq)
+            put8(mut aad, typ)
+            put16(mut aad, VersionTLS12)
+            put16(mut aad, len(ct) - 16)
+            let pt, oerr = c.in.aead.Open([]u8{}, nonce, ct, aad)
+            if oerr != nil {
+                return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
+            }
+            c.in.seq = c.in.seq + 1
+            content = pt
+        }
+    }
+    if ctype == recordAlert {
+        if len(content) != 2 {
+            return c.sendAlert(alertUnexpectedMessage, error("tls: invalid alert"))
+        }
+        if int(content[1]) == alertCloseNotify {
+            c.eof = true
+            return io.EOF
+        }
+        return alertError(int(content[1]))
+    }
+    if ctype == recordChangeCipherSpec {
+        // middlebox compatibility (TLS 1.3) or the switch to keys (1.2)
+        if len(content) != 1 || content[0] != 1 {
+            return c.sendAlert(alertUnexpectedMessage, error("tls: invalid ChangeCipherSpec"))
+        }
+        if !c.in.tls13 && c.vers == VersionTLS12 && c.pending12 {
+            c.in.set12(c.suite12, c.serverKey12, c.serverIV12)
+            c.pending12 = false
+        }
+        return nil
+    }
+    if ctype == recordHandshake {
+        putBytes(mut c.hs, content)
+        return nil
+    }
+    if !c.done && !c.inHandshake {
+        return c.sendAlert(alertUnexpectedMessage, error("tls: application data before the handshake"))
+    }
+    putBytes(mut c.app, content)
+    return nil
+}
+
+// readMessage is the next handshake message (header included).
+func (c mut Conn) readMessage() ([]u8, error) {
+    for len(c.hs) < 4 || len(c.hs) < 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3])) {
+        let err = c.readRecord()
+        if err != nil {
+            return []u8{}, err
+        }
+        if len(c.app) > 0 && !c.done {
+            return []u8{}, c.sendAlert(alertUnexpectedMessage, error("tls: unexpected application data during the handshake"))
+        }
+    }
+    let n = 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3]))
+    let msg = clone(c.hs[0:n])
+    let mut rest []u8
+    for let mut i = n; i < len(c.hs); i = i + 1 {
+        append(mut rest, c.hs[i])
+    }
+    c.hs = rest
+    return msg, nil
+}
+
+// writeRecord sends data as records of type typ (protected if keys are
+// set), at most 16 KB each.
+func (c mut Conn) writeRecord(typ int, data []u8) error {
+    let mut at = 0
+    for at < len(data) || (len(data) == 0 && at == 0) {
+        let mut end = at + 16384
+        if end > len(data) {
+            end = len(data)
+        }
+        let chunk = clone(data[at:end])
+        let mut rec []u8
+        if !c.out.active || typ == recordChangeCipherSpec {
+            put8(mut rec, typ)
+            put16(mut rec, VersionTLS12)
+            putVec(mut rec, 2, chunk)
+        } else if c.out.tls13 {
+            let mut inner = chunk
+            put8(mut inner, typ)
+            let mut header []u8
+            put8(mut header, recordApplicationData)
+            put16(mut header, VersionTLS12)
+            put16(mut header, len(inner) + 16)
+            let ct = c.out.aead.Seal([]u8{}, c.out.nonce(), inner, header)
+            c.out.seq = c.out.seq + 1
+            rec = header
+            putBytes(mut rec, ct)
+        } else {
+            let mut aad = seqBytes(c.out.seq)
+            put8(mut aad, typ)
+            put16(mut aad, VersionTLS12)
+            put16(mut aad, len(chunk))
+            let mut payload []u8
+            if c.out.gcm12 {
+                let explicit = seqBytes(c.out.seq)
+                let mut nonce = clone(c.out.iv)
+                putBytes(mut nonce, explicit)
+                payload = explicit
+                putBytes(mut payload, c.out.aead.Seal([]u8{}, nonce, chunk, aad))
+            } else {
+                payload = c.out.aead.Seal([]u8{}, c.out.nonce(), chunk, aad)
+            }
+            c.out.seq = c.out.seq + 1
+            put8(mut rec, typ)
+            put16(mut rec, VersionTLS12)
+            putVec(mut rec, 2, payload)
+        }
+        let _, ?werr = c.conn.Write(rec)
+        at = end
+        if len(data) == 0 {
+            break
+        }
+    }
+    return nil
+}
+
+// Handshake runs the handshake (once; later calls return its result).
+func (c mut Conn) Handshake() error {
+    if c.done {
+        return nil
+    }
+    if c.hsErr != nil {
+        return clone(c.hsErr)
+    }
+    let mut err error
+    if c.isClient {
+        err = c.clientHandshake()
+    } else {
+        err = c.serverHandshake()
+    }
+    if err != nil {
+        c.hsErr = clone(err)
+        return err
+    }
+    c.done = true
+    return nil
+}
+
+// Read reads application data (running the handshake first);
+// io.EOF after the peer's close_notify.
+func (c mut Conn) Read(buf mut []u8) (int, error) {
+    let ?herr = c.Handshake()
+    if len(buf) == 0 {
+        return 0, nil
+    }
+    for c.appAt >= len(c.app) {
+        c.app = []u8{}
+        c.appAt = 0
+        if c.eof {
+            return 0, io.EOF
+        }
+        let err = c.readRecord()
+        if err != nil {
+            return 0, err
+        }
+        // post-handshake messages: tickets (ignored), key updates
+        for len(c.hs) >= 4 {
+            let msg, merr = c.readMessage()
+            if merr != nil {
+                return 0, merr
+            }
+            let ?perr = c.postHandshake(msg)
+        }
+    }
+    let mut n = 0
+    for n < len(buf) && c.appAt < len(c.app) {
+        buf[n] = c.app[c.appAt]
+        n = n + 1
+        c.appAt = c.appAt + 1
+    }
+    return n, nil
+}
+
+// postHandshake handles a TLS 1.3 NewSessionTicket (ignored: no
+// resumption) or KeyUpdate.
+func (c mut Conn) postHandshake(msg []u8) error {
+    if int(msg[0]) == typeNewSessionTicket {
+        return nil
+    }
+    if int(msg[0]) == typeKeyUpdate && c.vers == VersionTLS13 && len(msg) == 5 {
+        let s = c.suite13
+        let next = s.expandLabel(c.in.secret, "traffic upd", []u8{}, s.hashLen())
+        c.in.set13(s, next)
+        if msg[4] == 1 {
+            // update_requested: answer, then use the next write key
+            let ?werr = c.writeRecord(recordHandshake, message(typeKeyUpdate, []u8{0}))
+            let nw = s.expandLabel(c.out.secret, "traffic upd", []u8{}, s.hashLen())
+            c.out.set13(s, nw)
+        }
+        return nil
+    }
+    return c.sendAlert(alertUnexpectedMessage, error("tls: received unexpected handshake message"))
+}
+
+// Write sends data as application data (running the handshake first).
+func (c mut Conn) Write(data []u8) (int, error) {
+    let ?herr = c.Handshake()
+    if c.closed {
+        return 0, error("tls: use of closed connection")
+    }
+    let ?werr = c.writeRecord(recordApplicationData, data)
+    return len(data), nil
+}
+
+// Close sends close_notify and closes the connection.
+func (c mut Conn) Close() error {
+    if c.closed {
+        return net.ErrClosed
+    }
+    c.closed = true
+    if c.done {
+        let _ = c.writeRecord(recordAlert, []u8{1, 0})
+    }
+    return c.conn.Close()
+}
+
+// CloseWrite sends close_notify and shuts the sending side (the peer
+// reads EOF; this side may still read).
+func (c mut Conn) CloseWrite() error {
+    let ?herr = c.Handshake()
+    let ?werr = c.writeRecord(recordAlert, []u8{1, 0})
+    return c.conn.CloseWrite()
+}
+
+// SetDeadline sets the underlying connection's deadlines.
+func (c mut Conn) SetDeadline(t time.Time) error {
+    return c.conn.SetDeadline(t)
+}
+
+func (c mut Conn) SetReadDeadline(t time.Time) error {
+    return c.conn.SetReadDeadline(t)
+}
+
+func (c mut Conn) SetWriteDeadline(t time.Time) error {
+    return c.conn.SetWriteDeadline(t)
+}
+
+func (c Conn) LocalAddr() string {
+    return c.conn.LocalAddr()
+}
+
+func (c Conn) RemoteAddr() string {
+    return c.conn.RemoteAddr()
+}
+
+// ConnectionState is what the handshake settled.
+func (c Conn) ConnectionState() ConnectionState {
+    return ConnectionState{ Version: c.vers, HandshakeComplete: c.done, CipherSuite: c.suiteId, NegotiatedProtocol: clone(c.alpn),
+        ServerName: clone(c.config.ServerName), PeerCertificates: clone(c.peer) }
+}
+
+// Listener accepts TLS connections (the handshake on first use).
+struct Listener {
+    l      net.Listener
+    config Config
+}
+
+// Listen listens on address and wraps each connection with Server.
+func Listen(network string, address string, config Config) (Listener, error) {
+    if len(config.Certificates) == 0 {
+        return Listener{}, error("tls: neither Certificates, GetCertificate, nor GetConfigForClient set in Config")
+    }
+    let l, ?err = net.Listen(network, address)
+    return Listener{ l: l, config: clone(config) }, nil
+}
+
+// NewListener wraps l: its connections become TLS servers.
+func NewListener(l own net.Listener, config Config) Listener {
+    return Listener{ l: l, config: clone(config) }
+}
+
+func (l mut Listener) Accept() (Conn, error) {
+    let c, ?err = l.l.Accept()
+    return Server(own c, l.config), nil
+}
+
+func (l Listener) Addr() string {
+    return l.l.Addr()
+}
+
+func (l mut Listener) Close() error {
+    return l.l.Close()
+}
