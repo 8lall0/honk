@@ -23,13 +23,9 @@ func (g mut Gen) stopCheck() {
     // the drops run normally: what they call does not stop again
     g.emit("call void @honk_unwind(i64 1)")
     g.dropTemps(0)
-    g.dropScopes(0)
-    g.emit("call void @honk_unwind(i64 -1)")
-    if len(g.results) == 0 {
-        g.terminate("ret void")
-    } else {
-        g.terminate(sp("ret %s zeroinitializer", g.resultType(syntax.Pos{})))
-    }
+    // the variables at the shared stop.exit (emitExits)
+    g.stopExit = true
+    g.terminate("br label %stop.exit")
     g.startBlock(cont)
 }
 

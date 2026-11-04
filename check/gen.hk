@@ -108,6 +108,10 @@ struct Gen {
     schedUsed   bool
     netUsed     bool           // a std/net native was compiled (netRuntime)
     constArrays map[int]string // array constant → its global
+    exitVars    []cvar         // the function's flagged variables, in declaration order
+    retSlot     string         // the result's storage on the way to ret.exit ("" unused)
+    retExit     bool           // a return jumps to ret.exit
+    stopExit    bool           // a stop check jumps to stop.exit
     goSites     int
     fnNames     map[int]string // FuncDecl id → funcName
     lits        int            // function literals emitted
@@ -557,6 +561,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     truncate(mut g.loops, 0)
     g.body = "start:\n"
     g.allocas = ""
+    g.resetExits()
     let mut params []string
     let syms, _ = g.c.info.Params.get(fd.Id)
     let np = len(g.c.ts.list[sig].Params)
@@ -596,12 +601,12 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.block(p, fd.Body, true)
     if !g.term {
         if len(g.results) == 0 {
-            g.dropScopes(0)
-            g.terminate("ret void")
+            g.exitReturn("")
         } else {
             g.terminate("unreachable")
         }
     }
+    g.emitExits()
     let body = g.popFrames(g.body)
     return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
 }
@@ -675,8 +680,11 @@ func (g mut Gen) declare(sym int, v string, t int, pos syntax.Pos, owned bool) c
     let mut c = cvar{ addr: g.alloca(lt), t: t }
     g.emit(sp("store %s %s, ptr %s", lt, v, c.addr))
     if owned && g.needsDrop(t) {
+        // false from the function's entry: the shared exits drop by it
         c.flag = g.alloca("i1")
+        append(mut g.allocas, sp("  store i1 false, ptr %s\n", c.flag))
         g.emit(sp("store i1 true, ptr %s", c.flag))
+        append(mut g.exitVars, clone(c))
     }
     if sym >= 0 {
         g.dbgVar(sym, c.addr, t, g.dbgArg)
@@ -1164,15 +1172,74 @@ func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h int) bool {
 // returnErr returns zero values and err from the current function.
 func (g mut Gen) returnErr(err string) {
     g.dropTemps(0)
-    g.dropScopes(0)
     if len(g.results) == 1 {
-        g.terminate(sp("ret %%err %s", err))
+        g.exitReturn(err)
         return
     }
     let rt = g.resultType(syntax.Pos{})
     let v = g.newTmp()
     g.emit(sp("%s = insertvalue %s zeroinitializer, %%err %s, %d", v, rt, err, str(len(g.results) - 1)))
-    g.terminate(sp("ret %s %s", rt, v))
+    g.exitReturn(v)
+}
+
+// resetExits starts a function with no shared exits.
+func (g mut Gen) resetExits() {
+    truncate(mut g.exitVars, 0)
+    g.retSlot = ""
+    g.retExit = false
+    g.stopExit = false
+}
+
+// exitReturn returns v (the function's result; "" for none) through the
+// shared ret.exit block, which drops the variables still owning their
+// values: one copy of the drops per function, not one per return.
+func (g mut Gen) exitReturn(v string) {
+    if len(g.results) > 0 {
+        let rt = g.resultType(syntax.Pos{})
+        if g.retSlot == "" {
+            g.retSlot = g.alloca(rt)
+        }
+        g.emit(sp("store %s %s, ptr %s", rt, v, g.retSlot))
+    }
+    g.retExit = true
+    g.terminate("br label %ret.exit")
+}
+
+// emitExits emits the shared exits the function's body used: ret.exit
+// (drops, then the stored result) and stop.exit (drops while unwinding,
+// then a zero result).
+func (g mut Gen) emitExits() {
+    if g.retExit {
+        g.startBlock("ret.exit")
+        g.dropExitVars()
+        if len(g.results) == 0 {
+            g.terminate("ret void")
+        } else {
+            let rt = g.resultType(syntax.Pos{})
+            let v = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, rt, g.retSlot))
+            g.terminate(sp("ret %s %s", rt, v))
+        }
+    }
+    if g.stopExit {
+        g.startBlock("stop.exit")
+        g.dropExitVars()
+        g.emit("call void @honk_unwind(i64 -1)")
+        if len(g.results) == 0 {
+            g.terminate("ret void")
+        } else {
+            g.terminate(sp("ret %s zeroinitializer", g.resultType(syntax.Pos{})))
+        }
+    }
+}
+
+// dropExitVars drops every flagged variable still owning its value, the
+// last declared first (as the scopes would).
+func (g mut Gen) dropExitVars() {
+    for let mut i = len(g.exitVars) - 1; i >= 0; i = i - 1 {
+        let c = clone(g.exitVars[i])
+        g.dropVar(c)
+    }
 }
 
 func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
@@ -1297,10 +1364,5 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         v = agg
     }
     g.dropTemps(0)
-    g.dropScopes(0)
-    if n == 0 {
-        g.terminate("ret void")
-        return
-    }
-    g.terminate(sp("ret %s %s", g.resultType(s.Pos), v))
+    g.exitReturn(v)
 }

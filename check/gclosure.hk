@@ -88,12 +88,17 @@ struct genFn {
     allocas   string
     condDepth int
     dbgSP     int
+    exitVars  []cvar
+    retSlot   string
+    retExit   bool
+    stopExit  bool
 }
 
 func (g mut Gen) saveFn() genFn {
     return genFn{ fd: g.fd, results: take(mut g.results), tmp: g.tmp, label: g.label, locals: take(mut g.locals),
         scopes: take(mut g.scopes), temps: take(mut g.temps), loops: take(mut g.loops), term: g.term,
-        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP }
+        cur: take(mut g.cur), body: take(mut g.body), allocas: take(mut g.allocas), condDepth: g.condDepth, dbgSP: g.dbgSP,
+        exitVars: take(mut g.exitVars), retSlot: take(mut g.retSlot), retExit: g.retExit, stopExit: g.stopExit }
 }
 
 func (g mut Gen) restoreFn(s own genFn) {
@@ -112,6 +117,10 @@ func (g mut Gen) restoreFn(s own genFn) {
     g.allocas = take(mut st.allocas)
     g.condDepth = st.condDepth
     g.dbgSP = st.dbgSP
+    g.exitVars = take(mut st.exitVars)
+    g.retSlot = take(mut st.retSlot)
+    g.retExit = st.retExit
+    g.stopExit = st.stopExit
 }
 
 // funcLit emits a function literal: its environment here, its code as a
@@ -205,6 +214,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     g.body = "start:\n"
     g.allocas = ""
     g.condDepth = 0
+    g.resetExits()
     append(mut g.litBodies, clone(fl.Body))
     let mut params []string
     append(mut params, "ptr %env")
@@ -252,12 +262,12 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     g.block(p, fl.Body, true)
     if !g.term {
         if len(g.results) == 0 {
-            g.dropScopes(0)
-            g.terminate("ret void")
+            g.exitReturn("")
         } else {
             g.terminate("unreachable")
         }
     }
+    g.emitExits()
     // a frame (and the stack check) like a named function's
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
