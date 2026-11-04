@@ -1,0 +1,530 @@
+// Package nist is the arithmetic of the NIST prime curves P-256 and P-384
+// (y² = x³ - 3x + b), for crypto/ecdh and crypto/ecdsa: field elements
+// in Montgomery form over 32-bit limbs (at most 12), constant-time
+// additions, multiplications and selections, Go's complete addition
+// formulas (Renes, Costello, Batina 2015) and Go's 4-bit window scalar
+// multiplication with constant-time table lookups. The same Field serves
+// for the scalars, modulo the curve's order.
+module nist
+
+// Elem is a field element: limbs, little-endian; only the field's n
+// limbs are used.
+struct Elem {
+    l [12]u32
+}
+
+// Field is arithmetic modulo an odd prime p of n 32-bit limbs.
+struct Field {
+    p    Elem
+    n    int
+    np   u32  // -p⁻¹ mod 2³²
+    rr   Elem // R² mod p, R = 2^(32n)
+    one  Elem // R mod p: 1 in Montgomery form
+    size int  // bytes of an element
+}
+
+func hexVal(c u8) u32 {
+    if c >= '0' && c <= '9' {
+        return u32(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        return u32(c - 'a') + 10
+    }
+    return u32(c - 'A') + 10
+}
+
+// parseHex is the value of big-endian hex digits, as limbs.
+func parseHex(h string) Elem {
+    let mut e Elem
+    let mut bit = 0
+    for let mut i = len(h) - 1; i >= 0; i = i - 1 {
+        e.l[bit / 32] = e.l[bit / 32] | (hexVal(h[i]) << u32(bit % 32))
+        bit = bit + 4
+    }
+    return e
+}
+
+// NewField is the field of the prime given in hex, of size bytes.
+func NewField(pHex string, size int) Field {
+    let mut f = Field{ p: parseHex(pHex), n: (size + 3) / 4, size: size }
+    // -p⁻¹ mod 2³² by Newton's iteration
+    let p0 = f.p.l[0]
+    let mut x = u32(1)
+    for let mut i = 0; i < 5; i = i + 1 {
+        x = wrap_mul(x, wrap_sub(2, wrap_mul(p0, x)))
+    }
+    f.np = wrap_sub(0, x)
+    // R mod p and R² mod p by doubling 1
+    let mut r Elem
+    r.l[0] = 1
+    for let mut i = 0; i < 32 * f.n; i = i + 1 {
+        r = f.Add(r, r)
+    }
+    f.one = r
+    for let mut i = 0; i < 32 * f.n; i = i + 1 {
+        r = f.Add(r, r)
+    }
+    f.rr = r
+    return f
+}
+
+// Size is the bytes of an element.
+func (f Field) Size() int {
+    return f.size
+}
+
+// Add is a + b mod p (a, b < p).
+func (f Field) Add(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut carry = u64(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        let s = u64(a.l[i]) + u64(b.l[i]) + carry
+        t.l[i] = u32(s & 0xffffffff)
+        carry = s >> 32
+    }
+    return f.reduceOnce(t, carry)
+}
+
+// reduceOnce is t - p if t (with a carry limb) is at least p, else t.
+func (f Field) reduceOnce(t Elem, carry u64) Elem {
+    let mut d Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(t.l[i]), u64(f.p.l[i])), borrow)
+        d.l[i] = u32(s & 0xffffffff)
+        borrow = (s >> 32) & 1
+    }
+    // keep d unless t < p: borrow out and no carry in
+    let useT = u32(borrow & (carry ^ 1))
+    return selectElem(useT, t, d, f.n)
+}
+
+// Sub is a - b mod p.
+func (f Field) Sub(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(a.l[i]), u64(b.l[i])), borrow)
+        t.l[i] = u32(s & 0xffffffff)
+        borrow = (s >> 32) & 1
+    }
+    // add p back if it went below zero
+    let mask = wrap_sub(u32(0), u32(borrow))
+    let mut carry = u64(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        let s = u64(t.l[i]) + u64(f.p.l[i] & mask) + carry
+        t.l[i] = u32(s & 0xffffffff)
+        carry = s >> 32
+    }
+    return t
+}
+
+// selectElem is a if cond is 1, b if it is 0, in constant time.
+func selectElem(cond u32, a Elem, b Elem, n int) Elem {
+    let mask = wrap_sub(u32(0), cond)
+    let mut out Elem
+    for let mut i = 0; i < n; i = i + 1 {
+        out.l[i] = (a.l[i] & mask) | (b.l[i] & ^mask)
+    }
+    return out
+}
+
+// Mul is a·b·R⁻¹ mod p (Montgomery multiplication, CIOS).
+func (f Field) Mul(a Elem, b Elem) Elem {
+    let n = f.n
+    let mut t [14]u64
+    for let mut i = 0; i < n; i = i + 1 {
+        let mut c = u64(0)
+        let bi = u64(b.l[i])
+        for let mut j = 0; j < n; j = j + 1 {
+            let s = t[j] + u64(a.l[j]) * bi + c
+            t[j] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s1 = t[n] + c
+        t[n] = s1 & 0xffffffff
+        t[n + 1] = s1 >> 32
+        let m = u64(wrap_mul(u32(t[0]), f.np))
+        let s2 = t[0] + m * u64(f.p.l[0])
+        c = s2 >> 32
+        for let mut j = 1; j < n; j = j + 1 {
+            let s = t[j] + m * u64(f.p.l[j]) + c
+            t[j - 1] = s & 0xffffffff
+            c = s >> 32
+        }
+        let s3 = t[n] + c
+        t[n - 1] = s3 & 0xffffffff
+        t[n] = t[n + 1] + (s3 >> 32)
+    }
+    let mut r Elem
+    for let mut i = 0; i < n; i = i + 1 {
+        r.l[i] = u32(t[i])
+    }
+    return f.reduceOnce(r, t[n])
+}
+
+// Square is a² (Montgomery).
+func (f Field) Square(a Elem) Elem {
+    return f.Mul(a, a)
+}
+
+// ToMont is a in Montgomery form (a < p).
+func (f Field) ToMont(a Elem) Elem {
+    return f.Mul(a, f.rr)
+}
+
+// FromMont is a out of Montgomery form.
+func (f Field) FromMont(a Elem) Elem {
+    let mut one Elem
+    one.l[0] = 1
+    return f.Mul(a, one)
+}
+
+// One is 1 (Montgomery form).
+func (f Field) One() Elem {
+    return f.one
+}
+
+// Less reports whether a < b (plain limbs), in constant time.
+func (f Field) less(a Elem, b Elem) bool {
+    let mut borrow = u64(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        let s = wrap_sub(wrap_sub(u64(a.l[i]), u64(b.l[i])), borrow)
+        borrow = (s >> 32) & 1
+    }
+    return borrow == 1
+}
+
+// FromBytes is the element of big-endian bytes b (exactly Size bytes),
+// in Montgomery form; false if it is not below p.
+func (f Field) FromBytes(b []u8) (Elem, bool) {
+    let mut e Elem
+    if len(b) != f.size {
+        return e, false
+    }
+    for let mut i = 0; i < f.size; i = i + 1 {
+        let bit = (f.size - 1 - i) * 8
+        e.l[bit / 32] = e.l[bit / 32] | (u32(b[i]) << u32(bit % 32))
+    }
+    if !f.less(e, f.p) {
+        return e, false
+    }
+    return f.ToMont(e), true
+}
+
+// FromBytesReduce is big-endian bytes b (at most Size bytes) reduced
+// mod p (for a hash), in Montgomery form; b < 2p.
+func (f Field) FromBytesReduce(b []u8) Elem {
+    let mut e Elem
+    for let mut i = 0; i < len(b); i = i + 1 {
+        let bit = (len(b) - 1 - i) * 8
+        e.l[bit / 32] = e.l[bit / 32] | (u32(b[i]) << u32(bit % 32))
+    }
+    e = f.reduceOnce(e, 0)
+    return f.ToMont(e)
+}
+
+// Bytes is a (Montgomery form) as Size big-endian bytes.
+func (f Field) Bytes(a Elem) []u8 {
+    let e = f.FromMont(a)
+    let mut out []u8
+    for let mut i = 0; i < f.size; i = i + 1 {
+        let bit = (f.size - 1 - i) * 8
+        append(mut out, u8((e.l[bit / 32] >> u32(bit % 32)) & 255))
+    }
+    return out
+}
+
+// IsZero is 1 if a is 0, else 0 (constant time).
+func (f Field) IsZero(a Elem) u32 {
+    let mut v = u32(0)
+    for let mut i = 0; i < f.n; i = i + 1 {
+        v = v | a.l[i]
+    }
+    return u32(wrap_sub(u64(v), 1) >> 63)
+}
+
+// Equal is 1 if a == b, else 0.
+func (f Field) Equal(a Elem, b Elem) u32 {
+    return f.IsZero(f.Sub(a, b))
+}
+
+// Invert is a⁻¹ (a^(p-2), Montgomery form; 0 for 0), in a time that
+// depends only on p.
+func (f Field) Invert(a Elem) Elem {
+    let mut e = f.p
+    // p - 2 (p is odd and above 2)
+    e.l[0] = e.l[0] - 2
+    let mut r = f.one
+    for let mut bit = f.n * 32 - 1; bit >= 0; bit = bit - 1 {
+        r = f.Square(r)
+        if (e.l[bit / 32] >> u32(bit % 32)) & 1 == 1 {
+            r = f.Mul(r, a)
+        }
+    }
+    return r
+}
+
+// ---------- curves ----------
+
+// Curve is a NIST prime curve: its field, the constant b, the base point
+// and the order (as a Field for the scalars).
+struct Curve {
+    name  string
+    f     Field
+    b     Elem // Montgomery form
+    gx    Elem
+    gy    Elem
+    order Field
+}
+
+// Point is a point in projective coordinates (X:Y:Z), Montgomery form;
+// the identity has Z = 0.
+struct Point {
+    x Elem
+    y Elem
+    z Elem
+}
+
+func newCurve(name string, p string, b string, gx string, gy string, n string, size int) Curve {
+    let f = NewField(p, size)
+    let bv, _ = f.FromBytes(hexBytes(b, size))
+    let x, _ = f.FromBytes(hexBytes(gx, size))
+    let y, _ = f.FromBytes(hexBytes(gy, size))
+    return Curve{ name: clone(name), f: f, b: bv, gx: x, gy: y, order: NewField(n, size) }
+}
+
+// hexBytes is hex digits as size big-endian bytes.
+func hexBytes(h string, size int) []u8 {
+    let mut out []u8
+    for let mut i = 0; i < size; i = i + 1 {
+        append(mut out, u8(hexVal(h[i * 2]) * 16 + hexVal(h[i * 2 + 1])))
+    }
+    return out
+}
+
+// P256 is NIST P-256 (secp256r1).
+func P256() Curve {
+    return newCurve("P-256", "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+        "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+        "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+        "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+        "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 32)
+}
+
+// P384 is NIST P-384 (secp384r1).
+func P384() Curve {
+    return newCurve("P-384",
+        "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973", 48)
+}
+
+func (c Curve) Name() string {
+    return clone(c.name)
+}
+
+// Field is the curve's coordinate field; Order the field of its scalars.
+func (c Curve) Field() Field {
+    return c.f
+}
+
+func (c Curve) Order() Field {
+    return c.order
+}
+
+// ElemSize is the bytes of a coordinate (and of a scalar).
+func (c Curve) ElemSize() int {
+    return c.f.size
+}
+
+// Identity is the point at infinity.
+func (c Curve) Identity() Point {
+    let mut p Point
+    p.y = c.f.one
+    return p
+}
+
+// Generator is the base point.
+func (c Curve) Generator() Point {
+    return Point{ x: c.gx, y: c.gy, z: c.f.one }
+}
+
+// onCurve reports whether affine (x, y) satisfies y² = x³ - 3x + b.
+func (c Curve) onCurve(x Elem, y Elem) bool {
+    let f = c.f
+    let x3 = f.Mul(f.Square(x), x)
+    let three = f.Add(f.Add(x, x), x)
+    let rhs = f.Add(f.Sub(x3, three), c.b)
+    return f.Equal(rhs, f.Square(y)) == 1
+}
+
+// PointFromBytes is the point of an uncompressed encoding 04 || X || Y;
+// false if malformed or not on the curve (the identity is refused).
+func (c Curve) PointFromBytes(b []u8) (Point, bool) {
+    let n = c.f.size
+    if len(b) != 1 + 2 * n || b[0] != 4 {
+        return c.Identity(), false
+    }
+    let x, okX = c.f.FromBytes(b[1:1 + n])
+    let y, okY = c.f.FromBytes(b[1 + n:])
+    if !okX || !okY || !c.onCurve(x, y) {
+        return c.Identity(), false
+    }
+    return Point{ x: x, y: y, z: c.f.one }, true
+}
+
+// Affine is p's affine (x, y) in Montgomery form, and false for the
+// identity.
+func (c Curve) Affine(p Point) (Elem, Elem, bool) {
+    let f = c.f
+    let inf = f.IsZero(p.z) == 1
+    let zi = f.Invert(p.z)
+    return f.Mul(p.x, zi), f.Mul(p.y, zi), !inf
+}
+
+// Bytes is p's uncompressed encoding; false for the identity.
+func (c Curve) Bytes(p Point) ([]u8, bool) {
+    let x, y, ok = c.Affine(p)
+    let mut out = []u8{4}
+    let xb = c.f.Bytes(x)
+    let yb = c.f.Bytes(y)
+    for let mut i = 0; i < len(xb); i = i + 1 {
+        append(mut out, xb[i])
+    }
+    for let mut i = 0; i < len(yb); i = i + 1 {
+        append(mut out, yb[i])
+    }
+    return out, ok
+}
+
+// Add is p1 + p2 (complete: any points, the identity included).
+func (c Curve) Add(p1 Point, p2 Point) Point {
+    let f = c.f
+    let mut t0 = f.Mul(p1.x, p2.x)
+    let mut t1 = f.Mul(p1.y, p2.y)
+    let mut t2 = f.Mul(p1.z, p2.z)
+    let mut t3 = f.Add(p1.x, p1.y)
+    let mut t4 = f.Add(p2.x, p2.y)
+    t3 = f.Mul(t3, t4)
+    t4 = f.Add(t0, t1)
+    t3 = f.Sub(t3, t4)
+    t4 = f.Add(p1.y, p1.z)
+    let mut x3 = f.Add(p2.y, p2.z)
+    t4 = f.Mul(t4, x3)
+    x3 = f.Add(t1, t2)
+    t4 = f.Sub(t4, x3)
+    x3 = f.Add(p1.x, p1.z)
+    let mut y3 = f.Add(p2.x, p2.z)
+    x3 = f.Mul(x3, y3)
+    y3 = f.Add(t0, t2)
+    y3 = f.Sub(x3, y3)
+    let mut z3 = f.Mul(c.b, t2)
+    x3 = f.Sub(y3, z3)
+    z3 = f.Add(x3, x3)
+    x3 = f.Add(x3, z3)
+    z3 = f.Sub(t1, x3)
+    x3 = f.Add(t1, x3)
+    y3 = f.Mul(c.b, y3)
+    t1 = f.Add(t2, t2)
+    t2 = f.Add(t1, t2)
+    y3 = f.Sub(y3, t2)
+    y3 = f.Sub(y3, t0)
+    t1 = f.Add(y3, y3)
+    y3 = f.Add(t1, y3)
+    t1 = f.Add(t0, t0)
+    t0 = f.Add(t1, t0)
+    t0 = f.Sub(t0, t2)
+    t1 = f.Mul(t4, y3)
+    t2 = f.Mul(t0, y3)
+    y3 = f.Mul(x3, z3)
+    y3 = f.Add(y3, t2)
+    x3 = f.Mul(t3, x3)
+    x3 = f.Sub(x3, t1)
+    z3 = f.Mul(t4, z3)
+    t1 = f.Mul(t3, t0)
+    z3 = f.Add(z3, t1)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// Double is 2p.
+func (c Curve) Double(p Point) Point {
+    let f = c.f
+    let mut t0 = f.Square(p.x)
+    let t1 = f.Square(p.y)
+    let mut t2 = f.Square(p.z)
+    let mut t3 = f.Mul(p.x, p.y)
+    t3 = f.Add(t3, t3)
+    let mut z3 = f.Mul(p.x, p.z)
+    z3 = f.Add(z3, z3)
+    let mut y3 = f.Mul(c.b, t2)
+    y3 = f.Sub(y3, z3)
+    let mut x3 = f.Add(y3, y3)
+    y3 = f.Add(x3, y3)
+    x3 = f.Sub(t1, y3)
+    y3 = f.Add(t1, y3)
+    y3 = f.Mul(x3, y3)
+    x3 = f.Mul(x3, t3)
+    t3 = f.Add(t2, t2)
+    t2 = f.Add(t2, t3)
+    z3 = f.Mul(c.b, z3)
+    z3 = f.Sub(z3, t2)
+    z3 = f.Sub(z3, t0)
+    t3 = f.Add(z3, z3)
+    z3 = f.Add(z3, t3)
+    t3 = f.Add(t0, t0)
+    t0 = f.Add(t3, t0)
+    t0 = f.Sub(t0, t2)
+    t0 = f.Mul(t0, z3)
+    y3 = f.Add(y3, t0)
+    t0 = f.Mul(p.y, p.z)
+    t0 = f.Add(t0, t0)
+    z3 = f.Mul(t0, z3)
+    x3 = f.Sub(x3, z3)
+    z3 = f.Mul(t0, t1)
+    z3 = f.Add(z3, z3)
+    z3 = f.Add(z3, z3)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+func selectPoint(cond u32, a Point, b Point, n int) Point {
+    return Point{ x: selectElem(cond, a.x, b.x, n), y: selectElem(cond, a.y, b.y, n), z: selectElem(cond, a.z, b.z, n) }
+}
+
+// ScalarMult is k·q for k big-endian bytes, in a time that depends only
+// on len(k) (Go's 4-bit windows, the table read in constant time).
+func (c Curve) ScalarMult(q Point, k []u8) Point {
+    let n = c.f.n
+    let mut table [15]Point
+    table[0] = q
+    for let mut i = 1; i < 15; i = i + 2 {
+        table[i] = c.Double(table[i / 2])
+        table[i + 1] = c.Add(table[i], q)
+    }
+    let mut p = c.Identity()
+    for let mut i = 0; i < len(k); i = i + 1 {
+        if i != 0 {
+            p = c.Double(c.Double(c.Double(c.Double(p))))
+        }
+        p = c.Add(p, c.pick(table, u32(k[i] >> 4), n))
+        p = c.Double(c.Double(c.Double(c.Double(p))))
+        p = c.Add(p, c.pick(table, u32(k[i] & 15), n))
+    }
+    return p
+}
+
+// pick is table[w - 1], or the identity for 0, reading every entry.
+func (c Curve) pick(table [15]Point, w u32, n int) Point {
+    let mut p = c.Identity()
+    for let mut i = 1; i < 16; i = i + 1 {
+        let eq = u32(wrap_sub(u64(u32(i) ^ w), 1) >> 63)
+        p = selectPoint(eq, table[i - 1], p, n)
+    }
+    return p
+}
+
+// ScalarBaseMult is k·G.
+func (c Curve) ScalarBaseMult(k []u8) Point {
+    return c.ScalarMult(c.Generator(), k)
+}

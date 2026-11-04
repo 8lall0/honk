@@ -1,0 +1,155 @@
+// Package ecdh is elliptic-curve Diffie-Hellman over X25519, P-256 and
+// P-384 (Go's crypto/ecdh): keys made by GenerateKey (from crypto/rand) or
+// read with NewPrivateKey/NewPublicKey; ECDH gives the shared secret.
+module ecdh
+
+import "crypto/internal/nist"
+import "crypto/internal/x25519"
+import "crypto/rand"
+
+// Curve is one of X25519(), P256(), P384().
+struct Curve {
+    kind int // 0 X25519, 1 P-256, 2 P-384
+}
+
+func X25519() Curve {
+    return Curve{ kind: 0 }
+}
+
+func P256() Curve {
+    return Curve{ kind: 1 }
+}
+
+func P384() Curve {
+    return Curve{ kind: 2 }
+}
+
+func (c Curve) String() string {
+    if c.kind == 0 {
+        return "X25519"
+    } else if c.kind == 1 {
+        return "P-256"
+    }
+    return "P-384"
+}
+
+func (c Curve) nist() nist.Curve {
+    if c.kind == 2 {
+        return nist.P384()
+    }
+    return nist.P256()
+}
+
+// PrivateKey is a private key and its public key.
+struct PrivateKey {
+    curve Curve
+    key   []u8
+    pub   []u8
+}
+
+// PublicKey is a public key: X25519's 32 bytes, or a NIST point
+// uncompressed (04 || X || Y).
+struct PublicKey {
+    curve Curve
+    key   []u8
+}
+
+// GenerateKey makes a random private key.
+func (c Curve) GenerateKey() (PrivateKey, error) {
+    if c.kind == 0 {
+        return c.NewPrivateKey(rand.Bytes(32))
+    }
+    let n = c.nist()
+    for {
+        let k = rand.Bytes(n.ElemSize())
+        let key, err = c.NewPrivateKey(k)
+        if err == nil {
+            return key, nil
+        }
+    }
+}
+
+// NewPrivateKey is the private key of key: 32 bytes for X25519, a
+// scalar in [1, n-1] of the curve's size for P-256 and P-384.
+func (c Curve) NewPrivateKey(key []u8) (PrivateKey, error) {
+    if c.kind == 0 {
+        if len(key) != 32 {
+            return PrivateKey{}, error("crypto/ecdh: invalid private key size")
+        }
+        let base = x25519.Basepoint()
+        let pub = x25519.ScalarMult(key, base[:])
+        return PrivateKey{ curve: c, key: clone(key), pub: clone(pub[:]) }, nil
+    }
+    let n = c.nist()
+    if len(key) != n.ElemSize() {
+        return PrivateKey{}, error("crypto/ecdh: invalid private key size")
+    }
+    let s, ok = n.Order().FromBytes(key)
+    if !ok || n.Order().IsZero(s) == 1 {
+        return PrivateKey{}, error("crypto/ecdh: invalid private key")
+    }
+    let pub, _ = n.Bytes(n.ScalarBaseMult(key))
+    return PrivateKey{ curve: c, key: clone(key), pub: pub }, nil
+}
+
+// NewPublicKey is the public key of key (checked to be on the curve).
+func (c Curve) NewPublicKey(key []u8) (PublicKey, error) {
+    if c.kind == 0 {
+        if len(key) != 32 {
+            return PublicKey{}, error("crypto/ecdh: invalid public key")
+        }
+        return PublicKey{ curve: c, key: clone(key) }, nil
+    }
+    let n = c.nist()
+    let _, ok = n.PointFromBytes(key)
+    if !ok {
+        return PublicKey{}, error("crypto/ecdh: invalid public key")
+    }
+    return PublicKey{ curve: c, key: clone(key) }, nil
+}
+
+func (k PrivateKey) Curve() Curve {
+    return k.curve
+}
+
+func (k PrivateKey) Bytes() []u8 {
+    return clone(k.key)
+}
+
+func (k PrivateKey) PublicKey() PublicKey {
+    return PublicKey{ curve: k.curve, key: clone(k.pub) }
+}
+
+func (k PublicKey) Curve() Curve {
+    return k.curve
+}
+
+func (k PublicKey) Bytes() []u8 {
+    return clone(k.key)
+}
+
+// ECDH is the shared secret of k and remote (X25519's 32 bytes, or the
+// NIST point's X coordinate).
+func (k PrivateKey) ECDH(remote PublicKey) ([]u8, error) {
+    if k.curve.kind != remote.curve.kind {
+        return []u8{}, error("crypto/ecdh: private key and public key curves do not match")
+    }
+    if k.curve.kind == 0 {
+        let s = x25519.ScalarMult(k.key, remote.key)
+        let mut acc = u8(0)
+        for let mut i = 0; i < 32; i = i + 1 {
+            acc = acc | s[i]
+        }
+        if acc == 0 {
+            return []u8{}, error("crypto/ecdh: bad X25519 remote ECDH input: low order point")
+        }
+        return clone(s[:]), nil
+    }
+    let n = k.curve.nist()
+    let q, _ = n.PointFromBytes(remote.key)
+    let x, _, ok = n.Affine(n.ScalarMult(q, k.key))
+    if !ok {
+        return []u8{}, error("crypto/ecdh: invalid shared point")
+    }
+    return n.Field().Bytes(x), nil
+}

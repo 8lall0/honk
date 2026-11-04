@@ -1,0 +1,84 @@
+// X25519, P-256 and P-384 ECDH and ECDSA verification against Go 1.27's:
+// expected.out is the output of main.go.txt; sigs.txt holds signatures
+// Go made (gen.go.txt).
+module main
+
+import "crypto/ecdh"
+import "crypto/ecdsa"
+import "embed"
+import "encoding/hex"
+import "fmt"
+import "strings"
+
+func h(s string) []u8 {
+    let b, _ = hex.DecodeString(s)
+    return b
+}
+
+func scalar(n int, seed int) []u8 {
+    let mut b []u8
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut b, u8((i * 29 + seed * 11 + 1) % 256))
+    }
+    b[0] = b[0] & 0x7f
+    return b
+}
+
+func main() {
+    let x = ecdh.X25519()
+    let a, _ = x.NewPrivateKey(h("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+    let b, _ = x.NewPrivateKey(h("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+    let s1, _ = a.ECDH(b.PublicKey())
+    let s2, _ = b.ECDH(a.PublicKey())
+    fmt.Println("x25519", hex.EncodeToString(a.PublicKey().Bytes()), hex.EncodeToString(b.PublicKey().Bytes()), hex.EncodeToString(s1),
+        hex.EncodeToString(s1) == hex.EncodeToString(s2))
+    for let mut seed = 0; seed < 4; seed = seed + 1 {
+        let k1, _ = x.NewPrivateKey(scalar(32, seed))
+        let k2, _ = x.NewPrivateKey(scalar(32, seed + 10))
+        let s, _ = k1.ECDH(k2.PublicKey())
+        fmt.Println("x25519", seed, hex.EncodeToString(k1.PublicKey().Bytes()), hex.EncodeToString(s))
+    }
+    let zero, _ = x.NewPublicKey(h("0000000000000000000000000000000000000000000000000000000000000000"))
+    let _, err = a.ECDH(zero)
+    fmt.Println(err)
+    let curves = []ecdh.Curve{ecdh.P256(), ecdh.P384()}
+    for c in curves {
+        let mut size = 32
+        if c.String() == "P-384" {
+            size = 48
+        }
+        for let mut seed = 0; seed < 4; seed = seed + 1 {
+            let k1, _ = c.NewPrivateKey(scalar(size, seed))
+            let k2, _ = c.NewPrivateKey(scalar(size, seed + 10))
+            let s, _ = k1.ECDH(k2.PublicKey())
+            let sb, _ = k2.ECDH(k1.PublicKey())
+            fmt.Println(c, seed, hex.EncodeToString(k1.PublicKey().Bytes()), hex.EncodeToString(s), hex.EncodeToString(s) == hex.EncodeToString(sb))
+        }
+        let mut zeros []u8
+        for let mut i = 0; i < size; i = i + 1 {
+            append(mut zeros, 0)
+        }
+        let _, zerr = c.NewPrivateKey(zeros)
+        fmt.Println(zerr != nil)
+        let mut bad = []u8{4}
+        for let mut i = 0; i < 2 * size; i = i + 1 {
+            append(mut bad, 0)
+        }
+        let _, perr = c.NewPublicKey(bad)
+        fmt.Println(perr != nil)
+    }
+    let lines = strings.Split(strings.TrimSuffix(embed.File("sigs.txt"), "\n"), "\n")
+    for line in lines {
+        let p = strings.Fields(line)
+        let pub, _ = ecdsa.ParseUncompressedPublicKey(p[0], h(p[1]))
+        let mut sig = h(p[3])
+        let ok = ecdsa.VerifyASN1(pub, h(p[2]), sig)
+        sig[len(sig) - 1] = sig[len(sig) - 1] ^ 1
+        let bad = ecdsa.VerifyASN1(pub, h(p[2]), sig)
+        let mut hh = h(p[2])
+        hh[0] = hh[0] ^ 1
+        sig[len(sig) - 1] = sig[len(sig) - 1] ^ 1
+        let bad2 = ecdsa.VerifyASN1(pub, hh, sig)
+        fmt.Println("verify", p[0], ok, bad, bad2)
+    }
+}

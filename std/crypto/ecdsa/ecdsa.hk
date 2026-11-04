@@ -1,0 +1,283 @@
+// Package ecdsa is the elliptic curve digital signature algorithm of FIPS
+// 186-5 over P-256 and P-384 (Go's crypto/ecdsa): signatures in ASN.1 DER
+// (SEQUENCE { r, s }), as TLS and X.509 carry them. Curves are named
+// "P-256" and "P-384"; keys are raw bytes (uncompressed points,
+// big-endian scalars). Signing uses a random nonce from crypto/rand.
+module ecdsa
+
+import "crypto/internal/nist"
+import "crypto/rand"
+
+struct PublicKey {
+    curve string
+    point []u8 // 04 || X || Y
+}
+
+struct PrivateKey {
+    pub PublicKey
+    d   []u8
+}
+
+func curveOf(name string) (nist.Curve, bool) {
+    if name == "P-256" {
+        return nist.P256(), true
+    } else if name == "P-384" {
+        return nist.P384(), true
+    }
+    return nist.P256(), false
+}
+
+func (k PublicKey) Curve() string {
+    return clone(k.curve)
+}
+
+// Bytes is the uncompressed point.
+func (k PublicKey) Bytes() []u8 {
+    return clone(k.point)
+}
+
+// ParseUncompressedPublicKey is the public key of an uncompressed point on
+// curve.
+func ParseUncompressedPublicKey(curve string, data []u8) (PublicKey, error) {
+    let c, ok = curveOf(curve)
+    if !ok {
+        return PublicKey{}, error(format("ecdsa: unsupported curve {}", curve))
+    }
+    let _, valid = c.PointFromBytes(data)
+    if !valid {
+        return PublicKey{}, error("ecdsa: invalid public key")
+    }
+    return PublicKey{ curve: clone(curve), point: clone(data) }, nil
+}
+
+// ParseRawPrivateKey is the private key of scalar data (big-endian, the
+// curve's size, in [1, n-1]).
+func ParseRawPrivateKey(curve string, data []u8) (PrivateKey, error) {
+    let c, ok = curveOf(curve)
+    if !ok {
+        return PrivateKey{}, error(format("ecdsa: unsupported curve {}", curve))
+    }
+    let d, valid = c.Order().FromBytes(data)
+    if !valid || c.Order().IsZero(d) == 1 {
+        return PrivateKey{}, error("ecdsa: invalid private key")
+    }
+    let pub, _ = c.Bytes(c.ScalarBaseMult(data))
+    return PrivateKey{ pub: PublicKey{ curve: clone(curve), point: pub }, d: clone(data) }, nil
+}
+
+// GenerateKey makes a random key on curve.
+func GenerateKey(curve string) (PrivateKey, error) {
+    let c, ok = curveOf(curve)
+    if !ok {
+        return PrivateKey{}, error(format("ecdsa: unsupported curve {}", curve))
+    }
+    for {
+        let key, err = ParseRawPrivateKey(curve, rand.Bytes(c.ElemSize()))
+        if err == nil {
+            return key, nil
+        }
+    }
+}
+
+func (k PrivateKey) Public() PublicKey {
+    return clone(k.pub)
+}
+
+// Bytes is the private scalar.
+func (k PrivateKey) Bytes() []u8 {
+    return clone(k.d)
+}
+
+// truncated is hash cut to the order's size (its leftmost bytes; the
+// orders of P-256 and P-384 fill whole bytes).
+func truncated(hash []u8, size int) []u8 {
+    if len(hash) > size {
+        return clone(hash[0:size])
+    }
+    return clone(hash)
+}
+
+// SignASN1 signs hash (the message's digest) with k.
+func SignASN1(k PrivateKey, hash []u8) ([]u8, error) {
+    let c, ok = curveOf(k.pub.curve)
+    if !ok {
+        return []u8{}, error("ecdsa: unsupported curve")
+    }
+    let ord = c.Order()
+    let d, _ = ord.FromBytes(k.d)
+    let e = ord.FromBytesReduce(truncated(hash, ord.Size()))
+    for {
+        let kb = rand.Bytes(ord.Size())
+        let kk, valid = ord.FromBytes(kb)
+        if !valid || ord.IsZero(kk) == 1 {
+            continue
+        }
+        let x, _, _ = c.Affine(c.ScalarBaseMult(kb))
+        let r = ord.FromBytesReduce(c.Field().Bytes(x))
+        if ord.IsZero(r) == 1 {
+            continue
+        }
+        let s = ord.Mul(ord.Invert(kk), ord.Add(e, ord.Mul(r, d)))
+        if ord.IsZero(s) == 1 {
+            continue
+        }
+        return encodeSig(ord.Bytes(r), ord.Bytes(s)), nil
+    }
+}
+
+// VerifyASN1 reports whether sig is a valid signature of hash by pub.
+func VerifyASN1(pub PublicKey, hash []u8, sig []u8) bool {
+    let r, s, ok = parseSig(sig)
+    if !ok {
+        return false
+    }
+    return Verify(pub, hash, r, s)
+}
+
+// fixed is the big-endian integer b as exactly size bytes; false if it
+// does not fit.
+func fixed(b []u8, size int) ([]u8, bool) {
+    let mut start = 0
+    for start < len(b) && b[start] == 0 {
+        start = start + 1
+    }
+    let mut out []u8
+    if len(b) - start > size {
+        return out, false
+    }
+    for let mut i = 0; i < size - (len(b) - start); i = i + 1 {
+        append(mut out, 0)
+    }
+    for let mut i = start; i < len(b); i = i + 1 {
+        append(mut out, b[i])
+    }
+    return out, true
+}
+
+// Verify reports whether (r, s), big-endian integers, is a valid
+// signature of hash by pub.
+func Verify(pub PublicKey, hash []u8, rb []u8, sb []u8) bool {
+    let c, ok = curveOf(pub.curve)
+    if !ok {
+        return false
+    }
+    let q, onCurve = c.PointFromBytes(pub.point)
+    if !onCurve {
+        return false
+    }
+    let ord = c.Order()
+    let rf, okR = fixed(rb, ord.Size())
+    let sf, okS = fixed(sb, ord.Size())
+    if !okR || !okS {
+        return false
+    }
+    let r, validR = ord.FromBytes(rf)
+    let s, validS = ord.FromBytes(sf)
+    if !validR || !validS || ord.IsZero(r) == 1 || ord.IsZero(s) == 1 {
+        return false
+    }
+    let e = ord.FromBytesReduce(truncated(hash, ord.Size()))
+    let w = ord.Invert(s)
+    let u1 = ord.Mul(e, w)
+    let u2 = ord.Mul(r, w)
+    let p = c.Add(c.ScalarBaseMult(ord.Bytes(u1)), c.ScalarMult(q, ord.Bytes(u2)))
+    let x, _, notInf = c.Affine(p)
+    if !notInf {
+        return false
+    }
+    let v = ord.FromBytesReduce(c.Field().Bytes(x))
+    return ord.Equal(v, r) == 1
+}
+
+// derInt is b as a DER INTEGER (minimal, positive).
+func derInt(b []u8) []u8 {
+    let mut start = 0
+    for start < len(b) - 1 && b[start] == 0 {
+        start = start + 1
+    }
+    let mut body []u8
+    if b[start] >= 128 {
+        append(mut body, 0)
+    }
+    for let mut i = start; i < len(b); i = i + 1 {
+        append(mut body, b[i])
+    }
+    let mut out = []u8{2}
+    append(mut out, u8(len(body)))
+    for let mut i = 0; i < len(body); i = i + 1 {
+        append(mut out, body[i])
+    }
+    return out
+}
+
+func encodeSig(r []u8, s []u8) []u8 {
+    let ri = derInt(r)
+    let si = derInt(s)
+    let mut out = []u8{0x30}
+    let n = len(ri) + len(si)
+    if n >= 128 {
+        append(mut out, 0x81)
+    }
+    append(mut out, u8(n))
+    for let mut i = 0; i < len(ri); i = i + 1 {
+        append(mut out, ri[i])
+    }
+    for let mut i = 0; i < len(si); i = i + 1 {
+        append(mut out, si[i])
+    }
+    return out
+}
+
+// derLen reads a DER length at sig[at:]: (length, its bytes, ok).
+func derLen(sig []u8, at int) (int, int, bool) {
+    if at >= len(sig) {
+        return 0, 0, false
+    }
+    if sig[at] < 128 {
+        return int(sig[at]), 1, true
+    }
+    if sig[at] == 0x81 && at + 1 < len(sig) && sig[at + 1] >= 128 {
+        return int(sig[at + 1]), 2, true
+    }
+    return 0, 0, false
+}
+
+// parseSig reads SEQUENCE { INTEGER r, INTEGER s } (strict DER: minimal
+// positive integers, nothing after).
+func parseSig(sig []u8) ([]u8, []u8, bool) {
+    let mut r []u8
+    let mut s []u8
+    if len(sig) < 2 || sig[0] != 0x30 {
+        return r, s, false
+    }
+    let n, nl, ok = derLen(sig, 1)
+    let mut at = 1 + nl
+    if !ok || at + n != len(sig) {
+        return r, s, false
+    }
+    for let mut k = 0; k < 2; k = k + 1 {
+        if at >= len(sig) || sig[at] != 2 {
+            return r, s, false
+        }
+        let m, ml, okM = derLen(sig, at + 1)
+        at = at + 1 + ml
+        if !okM || m == 0 || at + m > len(sig) {
+            return r, s, false
+        }
+        // minimal and positive
+        if sig[at] >= 128 || (m > 1 && sig[at] == 0 && sig[at + 1] < 128) {
+            return r, s, false
+        }
+        let mut v []u8
+        for let mut i = 0; i < m; i = i + 1 {
+            append(mut v, sig[at + i])
+        }
+        if k == 0 {
+            r = v
+        } else {
+            s = v
+        }
+        at = at + m
+    }
+    return r, s, at == len(sig)
+}

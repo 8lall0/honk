@@ -1,0 +1,85 @@
+// The Go program whose output expected.out holds (go run main.go, with
+// sigs.txt from gen.go.txt beside it).
+package main
+
+import (
+	"bufio"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func h(s string) []byte {
+	b, _ := hex.DecodeString(s)
+	return b
+}
+
+func scalar(n, seed int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*29 + seed*11 + 1)
+	}
+	b[0] &= 0x7f // below the order
+	return b
+}
+
+func main() {
+	// RFC 7748 §5.2 and §6.1
+	x := ecdh.X25519()
+	a, _ := x.NewPrivateKey(h("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))
+	b, _ := x.NewPrivateKey(h("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"))
+	s1, _ := a.ECDH(b.PublicKey())
+	s2, _ := b.ECDH(a.PublicKey())
+	fmt.Println("x25519", hex.EncodeToString(a.PublicKey().Bytes()), hex.EncodeToString(b.PublicKey().Bytes()), hex.EncodeToString(s1), hex.EncodeToString(s1) == hex.EncodeToString(s2))
+	for seed := 0; seed < 4; seed++ {
+		k1, _ := x.NewPrivateKey(scalar(32, seed))
+		k2, _ := x.NewPrivateKey(scalar(32, seed+10))
+		s, _ := k1.ECDH(k2.PublicKey())
+		fmt.Println("x25519", seed, hex.EncodeToString(k1.PublicKey().Bytes()), hex.EncodeToString(s))
+	}
+	zero, _ := x.NewPublicKey(make([]byte, 32))
+	_, err := a.ECDH(zero)
+	fmt.Println(err)
+	for _, c := range []ecdh.Curve{ecdh.P256(), ecdh.P384()} {
+		size := 32
+		if c == ecdh.P384() {
+			size = 48
+		}
+		for seed := 0; seed < 4; seed++ {
+			k1, _ := c.NewPrivateKey(scalar(size, seed))
+			k2, _ := c.NewPrivateKey(scalar(size, seed+10))
+			s, _ := k1.ECDH(k2.PublicKey())
+			s2, _ := k2.ECDH(k1.PublicKey())
+			fmt.Println(c, seed, hex.EncodeToString(k1.PublicKey().Bytes()), hex.EncodeToString(s), hex.EncodeToString(s) == hex.EncodeToString(s2))
+		}
+		_, err := c.NewPrivateKey(make([]byte, size))
+		fmt.Println(err != nil)
+		bad := make([]byte, 1+2*size)
+		bad[0] = 4
+		_, err = c.NewPublicKey(bad)
+		fmt.Println(err != nil)
+	}
+	f, _ := os.Open("sigs.txt")
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		p := strings.Fields(sc.Text())
+		var curve elliptic.Curve = elliptic.P256()
+		if p[0] == "P-384" {
+			curve = elliptic.P384()
+		}
+		pub, _ := ecdsa.ParseUncompressedPublicKey(curve, h(p[1]))
+		sig := h(p[3])
+		ok := ecdsa.VerifyASN1(pub, h(p[2]), sig)
+		sig[len(sig)-1] ^= 1
+		bad := ecdsa.VerifyASN1(pub, h(p[2]), sig)
+		hh := h(p[2])
+		hh[0] ^= 1
+		sig[len(sig)-1] ^= 1
+		bad2 := ecdsa.VerifyASN1(pub, hh, sig)
+		fmt.Println("verify", p[0], ok, bad, bad2)
+	}
+}

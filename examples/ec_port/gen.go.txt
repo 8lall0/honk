@@ -1,0 +1,32 @@
+// Made sigs.txt once: ECDSA signatures by Go 1.27 (randomized, so kept).
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"fmt"
+)
+
+func main() {
+	for _, c := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		for i := 0; i < 6; i++ {
+			k, _ := ecdsa.GenerateKey(c, rand.Reader)
+			msg := []byte(fmt.Sprintf("message %d", i))
+			var h []byte
+			if c == elliptic.P256() {
+				s := sha256.Sum256(msg)
+				h = s[:]
+			} else {
+				s := sha512.Sum384(msg)
+				h = s[:]
+			}
+			sig, _ := ecdsa.SignASN1(rand.Reader, k, h)
+			pub, _ := k.PublicKey.Bytes()
+			fmt.Println(c.Params().Name, hex.EncodeToString(pub), hex.EncodeToString(h), hex.EncodeToString(sig))
+		}
+	}
+}
