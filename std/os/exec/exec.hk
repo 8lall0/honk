@@ -122,6 +122,16 @@ func (c mut Cmd) execute(capture int) ([]u8, error) {
     if c.err != nil {
         return make([]u8, 0), clone(c.err)
     }
+    if c.Dir != "" {
+        // checked here, not by the child: the command does not start
+        let info, serr = os.Stat(c.Dir)
+        if serr != nil {
+            return make([]u8, 0), wrap(own serr, "exec: Dir")
+        }
+        if !info.IsDir() {
+            return make([]u8, 0), error(format("chdir {}: not a directory", c.Dir))
+        }
+    }
     let mut fds = make([]int, 3)
     let mut input []u8
     fds[0] = -2

@@ -324,6 +324,11 @@ func runFailing(path string, name string, honk string) string {
     }
     let mut args []string
     append(mut args, "run")
+    if len(lines) > 1 && strings.HasPrefix(lines[1], "// arch: ") {
+        // a case for one architecture (asm text), whatever the host
+        append(mut args, "-arch")
+        append(mut args, strings.TrimPrefix(lines[1], "// arch: "))
+    }
     append(mut args, clone(dir))
     let out, eout, code = honkRun(honk, args, "")
     if temp != "" {
