@@ -529,11 +529,13 @@ func seedCheck(honk string) string {
     return ""
 }
 
-// updateSeed writes seed/honk-<os>.ll for each system, built by honk.
+// updateSeed writes seed/honk-<os>.ll for each system, built by honk
+// without stack traces (a seed only builds the compiler once; traces
+// make it ~40% bigger).
 func updateSeed(honk string) string {
     let systems = []string{"windows", "linux", "darwin"}
     for let mut i = 0; i < len(systems); i = i + 1 {
-        let args = []string{"build", "-os", clone(systems[i]), "-emit-llvm", "-o", format("seed/honk-{}.ll", systems[i]), "."}
+        let args = []string{"build", "-notrace", "-os", clone(systems[i]), "-emit-llvm", "-o", format("seed/honk-{}.ll", systems[i]), "."}
         let _, e, c = honkRun(honk, args, "")
         if c != 0 {
             return format("  build -os {}: exit {}\n{}", systems[i], c, e)
