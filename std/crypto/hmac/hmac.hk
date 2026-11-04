@@ -1,0 +1,69 @@
+// Package hmac is the keyed hash of RFC 2104 (Go's crypto/hmac):
+// hmac.New(sha256.New, key).
+module hmac
+
+import "crypto/subtle"
+import "hash"
+
+struct HMAC {
+    inner hash.Hash
+    outer hash.Hash
+    ipad  []u8
+    opad  []u8
+}
+
+// New is an HMAC over the hash h makes, keyed with key.
+func New(h func() hash.Hash, key []u8) hash.Hash {
+    let mut inner = h()
+    let outer = h()
+    let bs = inner.BlockSize()
+    let mut k = clone(key)
+    if len(k) > bs {
+        let _, _ = inner.Write(k)
+        k = inner.Sum([]u8{})
+        inner.Reset()
+    }
+    let mut ipad []u8
+    let mut opad []u8
+    for let mut i = 0; i < bs; i = i + 1 {
+        let mut b = u8(0)
+        if i < len(k) {
+            b = k[i]
+        }
+        append(mut ipad, b ^ 0x36)
+        append(mut opad, b ^ 0x5c)
+    }
+    let _, _ = inner.Write(ipad)
+    return HMAC{ inner: inner, outer: outer, ipad: ipad, opad: opad }
+}
+
+func (m mut HMAC) Write(p []u8) (int, error) {
+    return m.inner.Write(p)
+}
+
+// Sum appends the MAC of what was written to b.
+func (m mut HMAC) Sum(b []u8) []u8 {
+    let s = m.inner.Sum([]u8{})
+    m.outer.Reset()
+    let _, _ = m.outer.Write(m.opad)
+    let _, _ = m.outer.Write(s)
+    return m.outer.Sum(b)
+}
+
+func (m mut HMAC) Reset() {
+    m.inner.Reset()
+    let _, _ = m.inner.Write(m.ipad)
+}
+
+func (m HMAC) Size() int {
+    return m.outer.Size()
+}
+
+func (m HMAC) BlockSize() int {
+    return m.inner.BlockSize()
+}
+
+// Equal compares two MACs in constant time.
+func Equal(mac1 []u8, mac2 []u8) bool {
+    return subtle.ConstantTimeCompare(mac1, mac2) == 1
+}

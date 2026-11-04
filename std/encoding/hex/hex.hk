@@ -1,0 +1,68 @@
+// Package hex encodes bytes as hexadecimal digits (Go's encoding/hex).
+module hex
+
+import "strconv"
+import "unicode"
+
+// ErrLength is the error of an odd number of digits.
+let ErrLength = error("encoding/hex: odd length hex string")
+
+// EncodeToString is src in lower-case hex.
+func EncodeToString(src []u8) string {
+    let digits = "0123456789abcdef"
+    let mut out []u8
+    for let mut i = 0; i < len(src); i = i + 1 {
+        append(mut out, digits[int(src[i] >> 4)])
+        append(mut out, digits[int(src[i] & 15)])
+    }
+    let s, _ = string(out)
+    return s
+}
+
+func fromHex(c u8) (u8, bool) {
+    if c >= '0' && c <= '9' {
+        return c - '0', true
+    } else if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10, true
+    } else if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10, true
+    }
+    return 0, false
+}
+
+// invalidByte is Go's InvalidByteError text: "invalid byte: U+0067 'g'"
+// (the character shown if printable, as %#U does).
+func invalidByte(c u8) error {
+    let upper = "0123456789ABCDEF"
+    let code = format("U+00{}{}", substr(upper, int(c >> 4), int(c >> 4) + 1), substr(upper, int(c & 15), int(c & 15) + 1))
+    if unicode.IsPrint(rune(c)) {
+        return error(format("encoding/hex: invalid byte: {} {}", code, strconv.QuoteRune(rune(c))))
+    }
+    return error(format("encoding/hex: invalid byte: {}", code))
+}
+
+// DecodeString is the bytes hex digits s stand for.
+func DecodeString(s string) ([]u8, error) {
+    let mut out []u8
+    let mut i = 0
+    for i + 1 < len(s) {
+        let a, okA = fromHex(s[i])
+        if !okA {
+            return out, invalidByte(s[i])
+        }
+        let b, okB = fromHex(s[i + 1])
+        if !okB {
+            return out, invalidByte(s[i + 1])
+        }
+        append(mut out, a << 4 | b)
+        i = i + 2
+    }
+    if len(s) % 2 == 1 {
+        let _, ok = fromHex(s[len(s) - 1])
+        if !ok {
+            return out, invalidByte(s[len(s) - 1])
+        }
+        return out, ErrLength
+    }
+    return out, nil
+}

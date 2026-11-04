@@ -277,8 +277,10 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut ccArgs, concat("-l", links[i]))
     }
     if goos == "windows" {
-        // Winsock, for std/net (after the objects; unused, it adds nothing)
+        // Winsock for std/net, bcrypt for crypto/rand (after the objects;
+        // unused, they add nothing)
         append(mut ccArgs, "-lws2_32")
+        append(mut ccArgs, "-lbcrypt")
     }
     let mut cmd = exec.Command(cc, ccArgs...)
     cmd.Stdout = os.Stderr()

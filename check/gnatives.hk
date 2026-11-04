@@ -43,7 +43,7 @@ func isDynamicNative(key string) bool {
     if key == "std/os.GOOS" || key == "std/os.GOARCH" || key == "std/os.mkdir" || key == "std/os.executable" {
         return true
     }
-    if key == "std/os.rename" || key == "std/os.chmod" || key == "std/os.seek_fd" {
+    if key == "std/os.rename" || key == "std/os.chmod" || key == "std/os.seek_fd" || key == "std/crypto/rand.fill" {
         return true
     }
     if key == "std/time.zone_offset" || key == "std/time.zone_name" {
@@ -103,6 +103,9 @@ func (g mut Gen) sentinelBits(path string, name string) u64 {
 func (g mut Gen) nativeBody(key string) string {
     if strings.HasPrefix(key, "std/net.") {
         return g.netNative(key)
+    }
+    if key == "std/crypto/rand.fill" {
+        return g.randNative()
     }
     let fixed, isFixed = fixedNativeBody(key)
     if isFixed {
@@ -1103,4 +1106,65 @@ none:
   ret i64 0`)
     }
     return b
+}
+
+// randNative is crypto/rand.fill: the system's secure generator fills a
+// []u8 (getrandom, retried on EINTR and for short reads; arc4random_buf;
+// BCryptGenRandom with the system's preferred generator). The function
+// is declared here, once per program (only crypto/rand uses it).
+func (g mut Gen) randNative() string {
+    let mut decl = "declare i64 @getrandom(ptr, i64, i32)"
+    let mut body = `
+  %s = load %slice, ptr %p0
+  %p = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  br label %loop
+loop:
+  %done = phi i64 [ 0, %entry ], [ %done1, %got ], [ %done, %again ]
+  %more = icmp slt i64 %done, %n
+  br i1 %more, label %read, label %ok
+read:
+  %at = getelementptr i8, ptr %p, i64 %done
+  %left = sub i64 %n, %done
+  %r = call i64 @getrandom(ptr %at, i64 %left, i32 0)
+  %bad = icmp slt i64 %r, 0
+  br i1 %bad, label %failed, label %got
+got:
+  %done1 = add i64 %done, %r
+  br label %loop
+failed:
+  %en = call i32 @honk_errno()
+  %intr = icmp eq i32 %en, 4
+  br i1 %intr, label %again, label %fail
+again:
+  br label %loop
+fail:
+  %e64 = sext i32 %en to i64
+  ret i64 %e64
+ok:
+  ret i64 0`
+    if g.goos == "darwin" {
+        decl = "declare void @arc4random_buf(ptr, i64)"
+        body = `
+  %s = load %slice, ptr %p0
+  %p = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  call void @arc4random_buf(ptr %p, i64 %n)
+  ret i64 0`
+    } else if g.goos == "windows" {
+        decl = "declare i32 @BCryptGenRandom(ptr, ptr, i32, i32)"
+        body = `
+  %s = load %slice, ptr %p0
+  %p = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %n32 = trunc i64 %n to i32
+  %r = call i32 @BCryptGenRandom(ptr null, ptr %p, i32 %n32, i32 2)
+  %r64 = sext i32 %r to i64
+  ret i64 %r64`
+    }
+    if !g.helpers.has(decl) {
+        g.helpers.set(clone(decl), true)
+        append(mut g.globals, concat(decl, "\n"))
+    }
+    return body
 }

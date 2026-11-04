@@ -1,0 +1,37 @@
+// Package rand reads cryptographically secure random bytes from the
+// operating system (Go's crypto/rand): getrandom on Linux, arc4random_buf
+// on macOS, BCryptGenRandom on Windows.
+module rand
+
+func fill(b mut []u8) int // the system's error code, 0 if b is filled
+
+// Read fills b with random bytes.
+func Read(b mut []u8) (int, error) {
+    let code = fill(mut b)
+    if code != 0 {
+        return 0, error(format("crypto/rand: the system's generator failed ({})", code))
+    }
+    return len(b), nil
+}
+
+// Bytes is n random bytes.
+func Bytes(n int) []u8 {
+    let mut b []u8
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut b, 0)
+    }
+    let _, _ = Read(mut b)
+    return b
+}
+
+// Text is a random string of 26 base32 letters (128 bits), as Go's.
+func Text() string {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    let src = Bytes(26)
+    let mut out []u8
+    for let mut i = 0; i < 26; i = i + 1 {
+        append(mut out, alphabet[int(src[i] & 31)])
+    }
+    let s, _ = string(out)
+    return s
+}

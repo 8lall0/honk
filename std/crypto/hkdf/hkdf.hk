@@ -1,0 +1,53 @@
+// Package hkdf is the key derivation of RFC 5869 (Go's crypto/hkdf).
+// Deviation: info is []u8 (Go's is a string holding any bytes; a Honk
+// string is UTF-8, and TLS's info is binary).
+module hkdf
+
+import "crypto/hmac"
+import "hash"
+
+// Extract is the pseudorandom key of secret and salt (a salt of zeros if
+// empty).
+func Extract(h func() hash.Hash, secret []u8, salt []u8) ([]u8, error) {
+    let mut s = clone(salt)
+    if len(s) == 0 {
+        let size = h().Size()
+        for let mut i = 0; i < size; i = i + 1 {
+            append(mut s, 0)
+        }
+    }
+    let mut m = hmac.New(h, s)
+    let _, _ = m.Write(secret)
+    return m.Sum([]u8{}), nil
+}
+
+// Expand derives keyLength bytes from the pseudorandom key and info.
+func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength int) ([]u8, error) {
+    let size = h().Size()
+    let mut out []u8
+    if keyLength > 255 * size {
+        return out, error("hkdf: requested key length too large")
+    }
+    let mut prev []u8
+    let mut counter = u8(1)
+    for len(out) < keyLength {
+        let mut m = hmac.New(h, pseudorandomKey)
+        let _, _ = m.Write(prev)
+        let _, _ = m.Write(info)
+        let _, _ = m.Write([]u8{counter})
+        prev = m.Sum([]u8{})
+        for let mut i = 0; i < len(prev) && len(out) < keyLength; i = i + 1 {
+            append(mut out, prev[i])
+        }
+        if counter < 255 {
+            counter = counter + 1
+        }
+    }
+    return out, nil
+}
+
+// Key is Expand(h, Extract(h, secret, salt), info, keyLength).
+func Key(h func() hash.Hash, secret []u8, salt []u8, info []u8, keyLength int) ([]u8, error) {
+    let prk, ?err = Extract(h, secret, salt)
+    return Expand(h, prk, info, keyLength)
+}
