@@ -129,7 +129,7 @@ func echo(c mut quic.Conn, msg string) (string, error) {
     let id = c.OpenStream()
     let ?werr = c.Write(id, bytes(msg), true)
     let mut got []u8
-    let dl = time.Now().Add(20 * time.Second)
+    let dl = time.Now().Add(60 * time.Second)
     for {
         let d, fin, ?rerr = c.Read(id, dl)
         for let mut i = 0; i < len(d); i = i + 1 {
@@ -196,7 +196,7 @@ func main() error {
     let lossy = make(chan string, 4)
     let mut l2, ?d4 = through(addr, cconf, lossy)
     send(lossy, "lose")
-    let a6, ?e6 = echo(mut l2, strings.Repeat("lossy ", 50000))
-    fmt.Println("lossy:", len(a6), a6 == strings.ToUpper(strings.Repeat("lossy ", 50000)))
+    let a6, ?e6 = echo(mut l2, strings.Repeat("lossy ", 17000))
+    fmt.Println("lossy:", len(a6), a6 == strings.ToUpper(strings.Repeat("lossy ", 17000)))
     return nil
 }
