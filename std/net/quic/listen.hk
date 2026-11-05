@@ -1,0 +1,294 @@
+// The server: a Listener owns a bound UDP socket and the connections
+// clients open through it, routed by connection ID. It is driven like a
+// client's Conn: Poll reads datagrams (up to a wait), runs the timers and
+// sends; Accept hands out the connections whose handshake completed, as
+// handles; the stream calls take a handle.
+module quic
+
+import "crypto/rand"
+import "crypto/tls"
+import "errors"
+import "net"
+import "os"
+import "time"
+
+// Listener is a QUIC server endpoint.
+struct Listener {
+    udp      net.UDPConn
+    config   tls.Config
+    conns    []Conn
+    next     int
+    accepted []int
+    buf      []u8
+}
+
+// Listen listens for QUIC connections on address ("host:port", UDP);
+// config holds the certificates and NextProtos (ALPN, required).
+func Listen(address string, config tls.Config) (Listener, error) {
+    if len(config.Certificates) == 0 {
+        return Listener{}, error("quic: no certificates configured")
+    }
+    if len(config.NextProtos) == 0 {
+        return Listener{}, error("quic: config.NextProtos is empty (QUIC requires ALPN)")
+    }
+    let udp, ?err = net.ListenUDP("udp", address)
+    let mut l = Listener{ udp: udp, config: clone(config) }
+    for let mut i = 0; i < 65536; i = i + 1 {
+        append(mut l.buf, 0)
+    }
+    return l, nil
+}
+
+// Addr is the address the Listener is bound to.
+func (l Listener) Addr() string {
+    return l.udp.LocalAddr()
+}
+
+// Close closes every connection (CONNECTION_CLOSE, no error) and the
+// socket.
+func (l mut Listener) Close() error {
+    for let mut i = 0; i < len(l.conns); i = i + 1 {
+        let _ = l.conns[i].Close(0x100, "")
+    }
+    l.sendAll()
+    return l.udp.Close()
+}
+
+// find is the index of the connection a datagram's destination ID names,
+// or -1.
+func (l Listener) find(dcid []u8) int {
+    for let mut i = 0; i < len(l.conns); i = i + 1 {
+        if bytesEqual(l.conns[i].scid, dcid) || bytesEqual(l.conns[i].odcid, dcid) {
+            return i
+        }
+    }
+    return -1
+}
+
+// route hands datagram d from addr to its connection, making one for a
+// client's first Initial.
+func (l mut Listener) route(d []u8, addr string) {
+    if len(d) < 1 + 8 {
+        return
+    }
+    let long = d[0] & 0x80 != 0
+    let mut idx = -1
+    if long {
+        if len(d) < 7 {
+            return
+        }
+        let dl = int(d[5])
+        if 6 + dl >= len(d) {
+            return
+        }
+        idx = l.find(d[6:6 + dl])
+        let version = (int(d[1]) << 24) | (int(d[2]) << 16) | (int(d[3]) << 8) | int(d[4])
+        let initial = (d[0] >> 4) & 3 == 0
+        if idx < 0 && initial && version == 1 && len(d) >= maxDatagram && dl >= 8 && dl <= 20 {
+            let sAt = 6 + dl
+            let sl = int(d[sAt])
+            if sAt + 1 + sl > len(d) {
+                return
+            }
+            let odcid = clone(d[6:6 + dl])
+            let clientID = clone(d[sAt + 1:sAt + 1 + sl])
+            let scid = rand.Bytes(8)
+            let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true))
+            let mut c = newConn(true, own hs, clientID, scid, odcid)
+            c.peerAddr = clone(addr)
+            l.next = l.next + 1
+            c.serial = l.next
+            append(mut l.conns, own c)
+            idx = len(l.conns) - 1
+        }
+    } else {
+        idx = l.find(d[1:9])
+    }
+    if idx < 0 {
+        return
+    }
+    l.conns[idx].datagram(d)
+}
+
+// Poll waits up to wait ns (< 0: until a datagram or a timer) for
+// datagrams, processes them and the connections' timers, and sends what
+// is due.
+func (l mut Listener) Poll(wait int) error {
+    let now = time.Now()
+    let mut deadline = now.Add(3600 * time.Second)
+    if wait >= 0 {
+        deadline = now.Add(wait)
+    }
+    for let mut i = 0; i < len(l.conns); i = i + 1 {
+        let pa = l.conns[i].ptoAt()
+        if !pa.IsZero() && pa.Before(deadline) {
+            deadline = pa
+        }
+        let idle = l.conns[i].lastRecv.Add(l.conns[i].IdleTimeout())
+        if idle.Before(deadline) {
+            deadline = idle
+        }
+    }
+    let mut got = 0
+    if time.Now().Before(deadline) {
+        let _ = l.udp.SetReadDeadline(deadline)
+        for got < 64 {
+            let n, from, err = l.udp.ReadFrom(mut l.buf)
+            if err != nil {
+                if !errors.Is(err, os.ErrDeadlineExceeded) {
+                    return err
+                }
+                break
+            }
+            let d = clone(l.buf[0:n])
+            l.route(d, from)
+            got = got + 1
+            // more that came meanwhile, without waiting
+            let _ = l.udp.SetReadDeadline(time.Now())
+        }
+    }
+    // timers, idle connections, handshakes done
+    let mut keep []Conn
+    let mut list = take(mut l.conns)
+    for let mut i = 0; i < len(list); i = i + 1 {
+        let _ = list[i].timers()
+        let _ = list[i].flush()
+        if list[i].IdleFor() > list[i].IdleTimeout() {
+            list[i].closed = true
+        }
+        if !list[i].announced && list[i].hs.Done() && !list[i].closed {
+            list[i].announced = true
+            append(mut l.accepted, list[i].serial)
+        }
+        sendOut(mut l.udp, mut list[i])
+        if list[i].closed && len(list[i].outbox) == 0 {
+            continue
+        }
+        append(mut keep, take(mut list[i]))
+    }
+    l.conns = keep
+    return nil
+}
+
+// sendOut writes a connection's outbox to its client.
+func sendOut(udp mut net.UDPConn, c mut Conn) {
+    let out = take(mut c.outbox)
+    for let mut i = 0; i < len(out); i = i + 1 {
+        let _, _ = udp.WriteTo(out[i], c.peerAddr)
+    }
+}
+
+func (l mut Listener) sendAll() {
+    for let mut i = 0; i < len(l.conns); i = i + 1 {
+        let out = take(mut l.conns[i].outbox)
+        let addr = clone(l.conns[i].peerAddr)
+        for let mut k = 0; k < len(out); k = k + 1 {
+            let _, _ = l.udp.WriteTo(out[k], addr)
+        }
+    }
+}
+
+// Accept is the next connection whose handshake completed (a handle for
+// the calls below), if any.
+func (l mut Listener) Accept() (int, bool) {
+    if len(l.accepted) == 0 {
+        return 0, false
+    }
+    let h = l.accepted[0]
+    let mut rest []int
+    for let mut i = 1; i < len(l.accepted); i = i + 1 {
+        append(mut rest, l.accepted[i])
+    }
+    l.accepted = rest
+    return h, true
+}
+
+func (l Listener) index(h int) int {
+    for let mut i = 0; i < len(l.conns); i = i + 1 {
+        if l.conns[i].serial == h {
+            return i
+        }
+    }
+    return -1
+}
+
+// Alive reports whether connection h is still open.
+func (l Listener) Alive(h int) bool {
+    let i = l.index(h)
+    return i >= 0 && !l.conns[i].closed
+}
+
+// RemoteAddr is connection h's client address.
+func (l Listener) RemoteAddr(h int) string {
+    let i = l.index(h)
+    if i < 0 {
+        return ""
+    }
+    return clone(l.conns[i].peerAddr)
+}
+
+// ServerName is the name connection h's client asked for (SNI), and the
+// ALPN protocol settled.
+func (l Listener) NegotiatedProtocol(h int) string {
+    let i = l.index(h)
+    if i < 0 {
+        return ""
+    }
+    return l.conns[i].NegotiatedProtocol()
+}
+
+// Streams lists connection h's streams with something to Take.
+func (l Listener) Streams(h int) []int {
+    let i = l.index(h)
+    if i < 0 {
+        return []int{}
+    }
+    return l.conns[i].Streams()
+}
+
+// Take returns what arrived on stream id of connection h (as Conn.Take).
+func (l mut Listener) Take(h int, id int) ([]u8, bool, bool) {
+    let i = l.index(h)
+    if i < 0 {
+        return []u8{}, false, true
+    }
+    return l.conns[i].Take(id)
+}
+
+// Write queues data on stream id of connection h and sends what the
+// windows allow.
+func (l mut Listener) Write(h int, id int, data []u8, fin bool) error {
+    let i = l.index(h)
+    if i < 0 {
+        return error("quic: connection closed")
+    }
+    let ?err = l.conns[i].Write(id, data, fin)
+    sendOut(mut l.udp, mut l.conns[i])
+    return nil
+}
+
+// OpenUniStream opens a unidirectional stream on connection h.
+func (l mut Listener) OpenUniStream(h int) int {
+    let i = l.index(h)
+    if i < 0 {
+        return -1
+    }
+    return l.conns[i].OpenUniStream()
+}
+
+// Forget drops stream id of connection h (as Conn.Forget).
+func (l mut Listener) Forget(h int, id int) {
+    let i = l.index(h)
+    if i >= 0 {
+        l.conns[i].Forget(id)
+    }
+}
+
+// CloseConn closes connection h with an application error code.
+func (l mut Listener) CloseConn(h int, code int, reason string) {
+    let i = l.index(h)
+    if i >= 0 {
+        let _ = l.conns[i].Close(code, reason)
+        sendOut(mut l.udp, mut l.conns[i])
+    }
+}

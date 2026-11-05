@@ -1,0 +1,155 @@
+// HTTP/3 between net/http's server and client over net/quic (the PKI of
+// tls_features): requests in parallel on one QUIC connection, a pooled
+// connection reused past the server's first stream limit (MAX_STREAMS),
+// 2 MB bodies both ways, and a UDP path that loses every 7th datagram.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "errors"
+import "fmt"
+import "net"
+import "net/http"
+import "net/quic"
+import "os"
+import "strings"
+import "sync"
+import "time"
+
+func serve(s own http.Server, l own quic.Listener) {
+    let _ = s.ServeHTTP3(own l)
+}
+
+// proxy relays datagrams between one client and target, dropping every
+// 7th one each way.
+func proxy(front own net.UDPConn, target own string) {
+    let mut f = front
+    let mut back, err = net.DialUDP("udp", target)
+    if err != nil {
+        return
+    }
+    let mut buf []u8
+    for let mut i = 0; i < 65536; i = i + 1 {
+        append(mut buf, 0)
+    }
+    let mut client = ""
+    let mut up = 0
+    let mut down = 0
+    for {
+        let _ = f.SetReadDeadline(time.Now().Add(time.Millisecond))
+        let n, from, ferr = f.ReadFrom(mut buf)
+        if ferr == nil {
+            client = from
+            up = up + 1
+            if up % 7 != 0 {
+                let _, _ = back.Write(buf[0:n])
+            }
+        } else if !errors.Is(ferr, os.ErrDeadlineExceeded) {
+            return
+        }
+        let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
+        let m, berr = back.Read(mut buf)
+        if berr == nil && client != "" {
+            down = down + 1
+            if down % 7 != 0 {
+                let _, _ = f.WriteTo(buf[0:m], client)
+            }
+        }
+    }
+}
+
+func fetch(c own http.Client, url own string, done chan string) {
+    let resp, err = c.Get(url)
+    if err != nil {
+        send(done, str(err))
+        return
+    }
+    let text, _ = string(resp.Body)
+    send(done, format("{} {}", resp.Proto, text))
+}
+
+func main() error {
+    let conns = sync.NewMap[string, bool]()
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
+        conns.Set(clone(r.RemoteAddr), true)
+        time.Sleep(200 * time.Millisecond)
+        let _, _ = fmt.Fprint(mut w, "slow")
+    })
+    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r http.Request) {
+        conns.Set(clone(r.RemoteAddr), true)
+        let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
+    })
+    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = w.Write(bytes(strings.Repeat("b", 2 << 20)))
+    })
+    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, r.Method, " ", len(r.Body), " ", r.Header.Get("X-Test"), " ", r.TLS.NegotiatedProtocol)
+    })
+    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let ln, ?lerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"} })
+    let addr = ln.Addr()
+    go serve(http.Server{ Handler: mux }, own ln)
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let mut c = http.NewClient()
+    c.HTTP3 = true
+    c.Timeout = 30 * time.Second
+    c.TLSClientConfig.RootCAs = clone(roots)
+    let base = format("https://{}", addr)
+
+    let r0, ?e0 = c.Get(concat(base, "/n/0"))
+    let b0, _ = string(r0.Body)
+    fmt.Println(r0.Proto, r0.StatusCode, b0, r0.Header.Get("Content-Type"))
+
+    // 20 at once: one connection, handled side by side
+    let t = time.Now()
+    let done = make(chan string, 32)
+    for let mut i = 0; i < 20; i = i + 1 {
+        go fetch(clone(c), concat(base, "/slow"), done)
+    }
+    let mut last = ""
+    for let mut i = 0; i < 20; i = i + 1 {
+        let s, _ = recv(done)
+        last = s
+    }
+    fmt.Println(last, "in parallel:", time.Since(t) < 2 * time.Second)
+
+    // 150 more in turn: past the first 100 streams the server allows
+    let mut ok = 0
+    for let mut i = 1; i <= 150; i = i + 1 {
+        let r, err = c.Get(format("{}/n/{}", base, i))
+        let text, _ = string(r.Body)
+        if err == nil && text == str(i) {
+            ok = ok + 1
+        }
+    }
+    fmt.Println("in turn:", ok, "connections:", conns.Len())
+
+    let mut req, ?qerr = http.NewRequest("POST", concat(base, "/echo"), bytes(strings.Repeat("p", 2 << 20)))
+    req.Header.Set("X-Test", "yes")
+    let r1, ?e1 = c.Do(req)
+    let b1, _ = string(r1.Body)
+    fmt.Println("post:", b1)
+    let r2, ?e2 = c.Get(concat(base, "/big"))
+    fmt.Println("big:", len(r2.Body), r2.ContentLength)
+    let hreq, ?herr = http.NewRequest("HEAD", concat(base, "/big"), []u8{})
+    let r3, ?e3 = c.Do(hreq)
+    fmt.Println("head:", r3.StatusCode, len(r3.Body), r3.ContentLength)
+
+    // through a path losing every 7th datagram
+    let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
+    let paddr = front.LocalAddr()
+    go proxy(own front, clone(addr))
+    let mut lossy = http.NewClient()
+    lossy.HTTP3 = true
+    lossy.Timeout = 60 * time.Second
+    lossy.TLSClientConfig.RootCAs = clone(roots)
+    lossy.TLSClientConfig.ServerName = "127.0.0.1"
+    let r4, ?e4 = lossy.Get(format("https://{}/big", paddr))
+    let r5, ?e5 = lossy.Post(format("https://{}/echo", paddr), "text/plain", bytes(strings.Repeat("l", 300000)))
+    let b5, _ = string(r5.Body)
+    fmt.Println("lossy:", r4.Proto, len(r4.Body), b5)
+    return nil
+}

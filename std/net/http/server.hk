@@ -156,10 +156,9 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         return 0, clone(w.err)
     }
     if w.h2 {
-        if w.method != "HEAD" {
-            for let mut i = 0; i < len(data); i = i + 1 {
-                append(mut w.buf, data[i])
-            }
+        // a HEAD keeps only what sniffing its Content-Type needs
+        for let mut i = 0; i < len(data) && (w.method != "HEAD" || len(w.buf) < 512); i = i + 1 {
+            append(mut w.buf, data[i])
         }
         return len(data), nil
     }

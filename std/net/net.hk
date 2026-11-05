@@ -1,4 +1,4 @@
-// Package net is TCP networking, a subset of Go's net:
+// Package net is TCP and UDP networking, a subset of Go's net:
 //
 //     let mut l, ?err = net.Listen("tcp", "127.0.0.1:8080")
 //     for {
@@ -18,8 +18,9 @@
 // meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
 // fail with os.ErrDeadlineExceeded ("i/o timeout"); a Write waits for
 // room before each chunk the system takes, so one large write can pass
-// its deadline. Deviations from Go: addresses are strings (no net.Addr),
-// no UDP or Unix sockets.
+// its deadline. UDP: DialUDP (connected) and ListenUDP (ReadFrom,
+// WriteTo). Deviations from Go: addresses are strings (no net.Addr), no
+// Unix sockets.
 module net
 
 import "io"
@@ -43,6 +44,8 @@ func sock_accept(fd int) (int, int)
 func sock_name(fd int, peer int, ip mut []u8) (int, int) // the ip's length, port
 func sock_recv(fd int, buf mut []u8) (int, int)
 func sock_send(fd int, data []u8) (int, int)
+func sock_recvfrom(fd int, buf mut []u8, from mut []u8) (int, int) // from: ip length, 16 bytes of ip, port (2)
+func sock_sendto(fd int, data []u8, ip []u8, port int) (int, int)
 func sock_close(fd int) int
 func sock_shutdown(fd int, how int) int
 func lookup(host string, out mut []u8) (int, int) // 17-byte records: 4 or 6, 16 bytes of ip
@@ -989,9 +992,10 @@ func (c mut Conn) drop() {
 
 // ---------- UDP ----------
 
-// UDPConn is a connected UDP socket (Go's net.UDPConn from DialUDP): each
-// Write sends one datagram to the remote address, each Read receives one
-// (truncated to len(buf)). Dropping it closes it.
+// UDPConn is a UDP socket (Go's net.UDPConn): connected by DialUDP (each
+// Write sends one datagram to the remote address, each Read receives
+// one, truncated to len(buf)), or bound by ListenUDP (ReadFrom and
+// WriteTo, with "ip:port" addresses). Dropping it closes it.
 struct UDPConn {
     fd     int
     open   bool
@@ -1000,6 +1004,7 @@ struct UDPConn {
     remote string
     rdl    time.Time
     wdl    time.Time
+    six    bool // a listening socket of the IPv6 family (IPv4 peers mapped)
 }
 
 func udpNetwork(network string) bool {
@@ -1053,6 +1058,147 @@ func DialUDP(network string, address string) (UDPConn, error) {
         return UDPConn{}, opError("dial", network, "", at, sysError("connect", cc))
     }
     return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, nil
+}
+
+// ListenUDP opens a UDP socket bound to address on network ("udp",
+// "udp4", "udp6"; an empty host: every address, IPv6 and IPv4 for "udp";
+// port 0: any free port).
+func ListenUDP(network string, address string) (UDPConn, error) {
+    if !udpNetwork(network) {
+        return UDPConn{}, error(format("listen {}: unknown network {}", network, network))
+    }
+    let host, port, err = SplitHostPort(address)
+    if err != nil {
+        return UDPConn{}, opError("listen", network, "", "", own err)
+    }
+    let pn, perr = LookupPort("udp", port)
+    if perr != nil {
+        return UDPConn{}, opError("listen", network, "", "", own perr)
+    }
+    let tcpNet = concat("tcp", substr(network, 3, len(network)))
+    let mut ip IP
+    if host != "" {
+        let ips, rerr = resolveHost(host)
+        if rerr != nil {
+            return UDPConn{}, opError("listen", network, "", "", own rerr)
+        }
+        let mut pick = -1
+        for let mut i = 0; i < len(ips); i = i + 1 {
+            if suits(tcpNet, ips[i]) && (pick < 0 || (ips[i].v4() && !ips[pick].v4())) {
+                pick = i
+            }
+        }
+        if pick < 0 {
+            return UDPConn{}, opError("listen", network, "", "", addrError(host, "no suitable address found"))
+        }
+        ip = clone(ips[pick])
+    }
+    let mut shown = ""
+    if len(ip.b) > 0 {
+        shown = ip.String()
+    }
+    let at = JoinHostPort(shown, strconv.Itoa(pn))
+    let wild = len(ip.b) == 0 || ip.IsUnspecified()
+    let mut mode = 0
+    if wild && network != "udp4" && !(network == "udp" && len(ip.b) > 0 && ip.v4()) {
+        mode = 1
+        if network == "udp6" {
+            mode = 2
+        }
+    } else if !wild && !ip.v4() {
+        mode = 2
+    }
+    let mut fd = -1
+    let mut code = 0
+    if mode == 1 {
+        let f6, c6 = sock_open_udp(1)
+        if c6 == 0 {
+            fd = f6
+        } else {
+            mode = 0
+        }
+    }
+    if fd < 0 {
+        let f, c = sock_open_udp(mode)
+        fd = f
+        code = c
+    }
+    if code != 0 {
+        return UDPConn{}, opError("listen", network, "", at, sysError("socket", code))
+    }
+    let mut bind []u8
+    if mode == 0 && wild {
+        bind = []u8{0, 0, 0, 0}
+    } else if wild {
+        for let mut i = 0; i < 16; i = i + 1 {
+            append(mut bind, 0)
+        }
+    } else {
+        bind = ip.sock()
+    }
+    let bc = sock_bind(fd, bind, pn)
+    if bc != 0 {
+        let _ = sock_close(fd)
+        return UDPConn{}, opError("listen", network, "", at, sysError("bind", bc))
+    }
+    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), six: mode != 0 }, nil
+}
+
+// ReadFrom receives a datagram into buf: its length and its sender's
+// "ip:port".
+func (c mut UDPConn) ReadFrom(buf mut []u8) (int, string, error) {
+    if !c.open {
+        return 0, "", opError("read", c.net, "", c.local, ErrClosed)
+    }
+    for {
+        let late, wc = wait(c.fd, 0, c.rdl)
+        if wc != 0 {
+            return 0, "", opError("read", c.net, "", c.local, sysError("read", wc))
+        }
+        if late {
+            return 0, "", opError("read", c.net, "", c.local, os.ErrDeadlineExceeded)
+        }
+        let mut from [19]u8
+        let n, code = sock_recvfrom(c.fd, mut buf, mut from[:])
+        if code == 10054 && os.GOOS() == "windows" {
+            // WSAECONNRESET: an earlier datagram's port was unreachable
+            continue
+        }
+        if code != 0 {
+            return 0, "", opError("read", c.net, "", c.local, sysError("read", code))
+        }
+        let port = (int(from[17]) << 8) | int(from[18])
+        return n, JoinHostPort(ipOf(from[1:17], int(from[0])).String(), strconv.Itoa(port)), nil
+    }
+}
+
+// WriteTo sends data as one datagram to addr ("ip:port").
+func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
+    if !c.open {
+        return 0, opError("write", c.net, c.local, addr, ErrClosed)
+    }
+    let host, port, herr = SplitHostPort(addr)
+    let ip, ok = ParseIP(host)
+    let pn, perr = strconv.Atoi(port)
+    if herr != nil || !ok || perr != nil {
+        return 0, opError("write", c.net, c.local, addr, error(format("invalid address {}", addr)))
+    }
+    let mut b = ip.sock()
+    if c.six {
+        b = clone(ip.b)
+    }
+    let late, wc = wait(c.fd, 1, c.wdl)
+    if wc != 0 {
+        return 0, opError("write", c.net, c.local, addr, sysError("write", wc))
+    }
+    if late {
+        return 0, opError("write", c.net, c.local, addr, os.ErrDeadlineExceeded)
+    }
+    let n, code = sock_sendto(c.fd, data, b, pn)
+    if code != 0 {
+        return 0, opError("write", c.net, c.local, addr, sysError("write", code))
+    }
+    return n, nil
 }
 
 // Read receives a datagram into buf (its length; 0 for an empty one).

@@ -105,10 +105,10 @@ math/big  Int: arbitrary-precision integers
 math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)
 encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
-net       TCP: Listen, Accept, Dial(Timeout), DialUDP, Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
-net/quic  a QUIC v1 client (Dial, streams), for HTTP/3
+net       TCP and UDP: Listen, Accept, Dial(Timeout), DialUDP, ListenUDP (ReadFrom, WriteTo), Conn (an io.Reader and Writer), SetDeadline, SplitHostPort, ParseIP, LookupHost
+net/quic  QUIC v1 client and server (Dial, Listen, streams), for HTTP/3
 net/url   Parse, URL (String, Query, ResolveReference, ...), Values, QueryEscape, PathEscape (Go's)
-net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS), Server, ResponseWriter; Get, Post, Query, Client (HTTP/1.1, HTTP/2, HTTP/3, https); servers over HTTP/1.1 and HTTP/2
+net/http  ServeMux (Go 1.22 patterns), ListenAndServe(TLS), Server, ResponseWriter; Get, Post, Query, Client (HTTP/1.1, HTTP/2, HTTP/3, https); servers over HTTP/1.1, HTTP/2 and HTTP/3
 crypto    sha256, sha512, hmac, hkdf, subtle, rand, aes, cipher (GCM), chacha20, chacha20poly1305, ecdh, ecdsa, rsa (signatures), x509, tls (1.3 and 1.2, clients and servers, client certificates, resumption); hash, encoding/hex, encoding/base64, encoding/pem
 embed     File, Dir: project files compiled into the program
 ```

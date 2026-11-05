@@ -17,11 +17,13 @@ let h2ServerStreams = 250
 
 // a handler's finished response
 struct h2result {
+    conn   int // HTTP/3: the QUIC connection's handle
     id     int
     status int
     header Header
     body   []u8
     head   bool // a HEAD request: no body
+    size   int  // what the handler wrote (a HEAD's length)
 }
 
 // h2sstream is a stream of the server's connection: the request coming
@@ -181,10 +183,63 @@ func (sv mut h2Server) fail(code int) bool {
     return false
 }
 
-// responseBlock is the HPACK block of a response: :status, the handler's
-// header (connection-specific fields dropped), then content-type (sniffed),
-// content-length and date unless the handler set them.
+// pseudoRequest is the request of an HTTP/2 or HTTP/3 header block
+// (major: 2 or 3): pseudo-headers checked, connection-specific fields
+// refused; false if malformed.
+func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
+    let mut req = Request{ Proto: format("HTTP/{}.0", major), ProtoMajor: major, ContentLength: -1 }
+    let mut path = ""
+    let mut authority = ""
+    let mut bad = false
+    for let mut k = 0; k < len(hs); k = k + 1 {
+        let name = hs[k].Name
+        if name == ":method" {
+            req.Method = clone(hs[k].Value)
+        } else if name == ":path" {
+            path = clone(hs[k].Value)
+        } else if name == ":authority" {
+            authority = clone(hs[k].Value)
+        } else if name == ":scheme" {
+        } else if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
+            name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
+            bad = true
+        } else {
+            req.Header.Add(name, hs[k].Value)
+        }
+    }
+    if bad || !validMethod(req.Method) || (path == "" && req.Method != "CONNECT") {
+        return req, false
+    }
+    let u, uerr = url.ParseRequestURI(path)
+    if uerr != nil {
+        return req, false
+    }
+    req.URL = u
+    req.RequestURI = path
+    req.Host = authority
+    if req.Host == "" {
+        req.Host = req.Header.Get("Host")
+    }
+    req.Header.Del("Host")
+    if req.Header.Has("Content-Length") {
+        let _, cerr = contentLength(req.Header.Values("Content-Length"))
+        if cerr != nil {
+            return req, false
+        }
+    }
+    return req, true
+}
+
+// responseBlock is the HPACK block of a response.
 func responseBlock(r h2result) []u8 {
+    return hpack.EncodeAll(responseFields(r))
+}
+
+// responseFields is a response's header for HTTP/2 or HTTP/3: :status,
+// the handler's header (connection-specific fields dropped), then
+// content-type (sniffed), content-length and date unless the handler set
+// them.
+func responseFields(r h2result) []hpack.HeaderField {
     let mut fields []hpack.HeaderField
     append(mut fields, hpack.HeaderField{ Name: ":status", Value: str(r.status) })
     let mut keys = r.header.Keys()
@@ -203,13 +258,17 @@ func responseBlock(r h2result) []u8 {
     if allowed && !r.header.Has("Content-Type") && r.header.Get("Content-Encoding") == "" && len(r.body) > 0 {
         append(mut fields, hpack.HeaderField{ Name: "content-type", Value: DetectContentType(r.body) })
     }
-    if allowed && !r.header.Has("Content-Length") && (!r.head || len(r.body) > 0) {
-        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: str(len(r.body)) })
+    let mut size = len(r.body)
+    if r.head {
+        size = r.size
+    }
+    if allowed && !r.header.Has("Content-Length") && (!r.head || r.size > 0) {
+        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: str(size) })
     }
     if !r.header.Has("Date") {
         append(mut fields, hpack.HeaderField{ Name: "date", Value: time.Now().UTC().Format(TimeFormat) })
     }
-    return hpack.EncodeAll(fields)
+    return fields
 }
 
 // ready queues a handler's response on its stream (gone if reset).
@@ -459,50 +518,15 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
         let _ = sv.reset(f.stream, 7)
         return true
     }
-    let mut req = Request{ Proto: "HTTP/2.0", ProtoMajor: 2, ContentLength: -1 }
-    let mut path = ""
-    let mut authority = ""
-    let mut bad = false
-    for let mut k = 0; k < len(hs); k = k + 1 {
-        let name = hs[k].Name
-        if name == ":method" {
-            req.Method = clone(hs[k].Value)
-        } else if name == ":path" {
-            path = clone(hs[k].Value)
-        } else if name == ":authority" {
-            authority = clone(hs[k].Value)
-        } else if name == ":scheme" {
-        } else if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
-            name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
-            bad = true
-        } else {
-            req.Header.Add(name, hs[k].Value)
-        }
-    }
-    if bad || !validMethod(req.Method) || (path == "" && req.Method != "CONNECT") {
+    let mut req, ok = pseudoRequest(hs, 2)
+    if !ok {
         let _ = sv.reset(f.stream, 1)
         return true
     }
-    let u, uerr = url.ParseRequestURI(path)
-    if uerr != nil {
-        let _ = sv.reset(f.stream, 1)
-        return true
-    }
-    req.URL = u
-    req.RequestURI = path
-    req.Host = authority
-    if req.Host == "" {
-        req.Host = req.Header.Get("Host")
-    }
-    req.Header.Del("Host")
     req.RemoteAddr = clone(sv.remote)
     req.TLS = clone(sv.tlsState)
     if req.Header.Has("Content-Length") {
-        let n, cerr = contentLength(req.Header.Values("Content-Length"))
-        if cerr != nil {
-            let _ = sv.reset(f.stream, 1)
-            return true
-        }
+        let n, _ = contentLength(req.Header.Values("Content-Length"))
         sv.streams[i].declared = n
     }
     sv.streams[i].req = req
@@ -523,11 +547,11 @@ func (sv mut h2Server) dispatch(i int, mux ServeMux) {
     let mut req = take(mut sv.streams[i].req)
     req.ContentLength = len(req.Body)
     sv.running = sv.running + 1
-    go h2Handle(clone(mux), own req, sv.streams[i].id, sv.results)
+    go h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results)
 }
 
 // h2Handle runs a request's handler and sends back its response.
-func h2Handle(mux own ServeMux, req own Request, id int, results chan h2result) {
+func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result) {
     let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true }
     let head = req.Method == "HEAD"
     mux.serve(mut w, own req)
@@ -536,5 +560,5 @@ func h2Handle(mux own ServeMux, req own Request, id int, results chan h2result) 
     if status == 0 {
         status = 200
     }
-    send(results, h2result{ id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head })
+    send(results, h2result{ conn: conn, id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head, size: w.written })
 }

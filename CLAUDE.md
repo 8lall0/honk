@@ -958,7 +958,51 @@ borrows; most others are real conflicts with `g mut` methods).
   the client Initial's header protection and tag, ChaCha20 HP and key
   update). Checked by hand: cloudflare (1.3 MB), google (GET, POST),
   youtube (1 MB), facebook, nginx, http3check.net, example.com, and
-  under wine. Not yet: 0-RTT, migration, connection pooling, a server.
+  under wine. **HTTP/3 server, pooled client** (2026-11-05): UDP
+  `net.ListenUDP` (bound; dual-stack wildcard, `six`: IPv4 peers sent
+  mapped), `ReadFrom` (n, "ip:port") / `WriteTo(data, addr)` over two
+  natives `sock_recvfrom` (sender into a 19-byte []u8: ip length, 16 ip
+  bytes, port; in `fillsOnly`) and `sock_sendto` (gnet.hk, POSIX and
+  Winsock; Windows' WSAECONNRESET on unconnected UDP is skipped).
+  `tls.QUICServer` (quicserver.hk: the TLS 1.3 server without records,
+  HRR, ALPN required, chooseCertificate/signWith, ext 57 both ways via
+  clientHello.quicParams; `Alert()` for CRYPTO_ERROR 0x100+alert;
+  QUICClient got Alert() 0). net/quic rewritten for both roles: `Conn`
+  holds `hs handshake` (an interface both engines meet), `server` mode
+  (keys mirrored, stream ids 1/3, outbox instead of a socket,
+  anti-amplification 3x until a Handshake packet validates the client
+  (`ampHeld`), Initial keys discarded then, HANDSHAKE_DONE when TLS is
+  done, MAX_STREAMS granted ahead as the peer opens streams; the client
+  reads MAX_STREAMS: `CanOpenStream`), a send path that splits CRYPTO
+  data into ~1000-byte frames (a server's flight) and sends as many
+  packets as the congestion window allows (NewReno-like: 10-packet
+  start, slow start, halved once per loss event: `recoveryPN`), loss by
+  packet threshold (3 below an acknowledged pn: `detectLoss` →
+  `retransmit`), RTT samples for the PTO (RFC 9002 §5 + 25 ms), and a
+  non-blocking API: `Poll(deadline)` (resends only when the PTO is due),
+  `Take(id)`, `Streams()`, `Forget(id)` (drops the receive side; queued
+  data still goes out), Read = Take waiting. listen.hk: `Listener`
+  (Listen(addr, config); Poll(wait) reads up to 64 datagrams, routes by
+  destination connection ID (scid or a client's odcid; a new Conn for
+  an Initial >= 1200 bytes), runs timers and idle timeouts, sends
+  outboxes; Accept → handles; Streams/Take/Write/OpenUniStream/Forget/
+  CloseConn/Alive/RemoteAddr by handle). HTTP/3 (h3.hk): the client is
+  a loop per connection like HTTP/2's (`h3Loop`, the same h2handle/
+  h2call/h2reply, entries keyed "h3://addr" in the pool, idle limit 2/3
+  of QUIC's timeout: `setIdleLimit`); the server
+  (`Server.ListenAndServeHTTP3`, `ServeHTTP3(own quic.Listener)`,
+  `http.ListenAndServeHTTP3`) is one goroutine over the Listener:
+  control stream + SETTINGS per connection, request streams assembled
+  (`pseudoRequest` shared with HTTP/2, `responseFields` too), handlers
+  in goroutines (`h2Handle` with the connection handle), responses as
+  HEADERS + DATA + FIN. `examples/h3_local`: 20 parallel requests on one
+  connection, 150 in turn (past the first 100 streams), 2 MB both ways,
+  HEAD, and a proxy losing every 7th datagram each way; identical under
+  wine. Checked by hand: curl --http3-only (ngtcp2) against the server
+  (ECDSA and RSA keys, 3 MB down, 1.5 MB up, reuse), the pooled client
+  on cloudflare, google, nginx. Throughput ~4 MB/s locally (see the
+  performance pass). Not yet: 0-RTT, migration, Retry from the server,
+  stateless resets, ACK-delay and time-threshold loss detection.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every

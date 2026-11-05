@@ -34,6 +34,10 @@ func (g mut Gen) netNative(key string) string {
         return "\n  %r = call { i64, i64 } @honk_net_recv(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
     } else if name == "sock_send" {
         return "\n  %r = call { i64, i64 } @honk_net_send(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
+    } else if name == "sock_recvfrom" {
+        return "\n  %r = call { i64, i64 } @honk_net_recvfrom(i64 %p0, ptr %p1, ptr %p2)\n  ret { i64, i64 } %r"
+    } else if name == "sock_sendto" {
+        return "\n  %r = call { i64, i64 } @honk_net_sendto(i64 %p0, ptr %p1, ptr %p2, i64 %p3)\n  ret { i64, i64 } %r"
     } else if name == "sock_close" {
         return "\n  %r = call i64 @honk_net_close(i64 %p0)\n  ret i64 %r"
     } else if name == "sock_shutdown" {
@@ -51,7 +55,7 @@ func (g mut Gen) netNative(key string) string {
 // isNetNative reports whether key is a std/net native the backend has.
 func isNetNative(key string) bool {
     let names = []string{"sock_open", "sock_open_udp", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
-        "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text"}
+        "sock_recvfrom", "sock_sendto", "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text"}
     for let mut i = 0; i < len(names); i = i + 1 {
         if key == concat("std/net.", names[i]) {
             return true
@@ -225,6 +229,8 @@ declare i32 @getsockname(i32, ptr, ptr)
 declare i32 @getpeername(i32, ptr, ptr)
 declare i64 @recv(i32, ptr, i64, i32)
 declare i64 @send(i32, ptr, i64, i32)
+declare i64 @recvfrom(i32, ptr, i64, i32, ptr, ptr)
+declare i64 @sendto(i32, ptr, i64, i32, ptr, i32)
 declare i32 @shutdown(i32, i32)
 declare i32 @setsockopt(i32, i32, i32, ptr, i32)
 declare i32 @getsockopt(i32, i32, i32, ptr, ptr)
@@ -506,6 +512,74 @@ fail:
   ret { i64, i64 } %f
 }
 
+; honk_net_recvfrom receives a datagram into buf and its sender into from
+; (a []u8 of 19: the ip's length, 16 bytes of ip, the port big-endian)
+define private { i64, i64 } @honk_net_recvfrom(i64 %fd, ptr %bufp, ptr %fromp) {
+entry:
+  %sa = alloca [128 x i8]
+  %len = alloca i32
+  %port = alloca i64
+  store i32 128, ptr %len
+  store i64 0, ptr %port
+  %fd32 = trunc i64 %fd to i32
+  %b = load %slice, ptr %bufp
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  call void @honk_enter_native()
+  %got = call i64 @recvfrom(i32 %fd32, ptr %p, i64 %n, i32 0, ptr %sa, ptr %len)
+  %en = call i32 @honk_errno()
+  call void @honk_leave_native()
+  %bad = icmp slt i64 %got, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %f = load %slice, ptr %fromp
+  %fd0 = extractvalue %slice %f, 0
+  %ipd = getelementptr i8, ptr %fd0, i64 1
+  %iplen = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
+  %il8 = trunc i64 %iplen to i8
+  store i8 %il8, ptr %fd0
+  %pv = load i64, ptr %port
+  %ph64 = lshr i64 %pv, 8
+  %ph = trunc i64 %ph64 to i8
+  %pl = trunc i64 %pv to i8
+  %pp = getelementptr i8, ptr %fd0, i64 17
+  store i8 %ph, ptr %pp
+  %pp1 = getelementptr i8, ptr %fd0, i64 18
+  store i8 %pl, ptr %pp1
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %got, 0
+  ret { i64, i64 } %r
+fail:
+  %en64 = sext i32 %en to i64
+  %e = insertvalue { i64, i64 } zeroinitializer, i64 %en64, 1
+  ret { i64, i64 } %e
+}
+
+define private { i64, i64 } @honk_net_sendto(i64 %fd, ptr %bufp, ptr %ipp, i64 %port) {
+entry:
+  %sa = alloca [128 x i8]
+  %fd32 = trunc i64 %fd to i32
+  %ip = load %slice, ptr %ipp
+  %ipd = extractvalue %slice %ip, 0
+  %ipn = extractvalue %slice %ip, 1
+  %salen = call i32 @honk_net_sa(ptr %sa, ptr %ipd, i64 %ipn, i64 %port)
+  %b = load %slice, ptr %bufp
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  call void @honk_enter_native()
+  %put = call i64 @sendto(i32 %fd32, ptr %p, i64 %n, i32 {{NOSIGNAL}}, ptr %sa, i32 %salen)
+  %en = call i32 @honk_errno()
+  call void @honk_leave_native()
+  %bad = icmp slt i64 %put, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %put, 0
+  ret { i64, i64 } %r
+fail:
+  %en64 = sext i32 %en to i64
+  %e = insertvalue { i64, i64 } zeroinitializer, i64 %en64, 1
+  ret { i64, i64 } %e
+}
+
 define private i64 @honk_net_close(i64 %fd) {
 entry:
   %fd32 = trunc i64 %fd to i32
@@ -596,6 +670,8 @@ declare i32 @getsockname(i64, ptr, ptr)
 declare i32 @getpeername(i64, ptr, ptr)
 declare i32 @recv(i64, ptr, i32, i32)
 declare i32 @send(i64, ptr, i32, i32)
+declare i32 @recvfrom(i64, ptr, i32, i32, ptr, ptr)
+declare i32 @sendto(i64, ptr, i32, i32, ptr, i32)
 declare i32 @closesocket(i64)
 declare i32 @shutdown(i64, i32)
 declare i32 @setsockopt(i64, i32, i32, ptr, i32)
@@ -902,6 +978,74 @@ ok:
 fail:
   %f = insertvalue { i64, i64 } zeroinitializer, i64 %en, 1
   ret { i64, i64 } %f
+}
+
+define private { i64, i64 } @honk_net_recvfrom(i64 %fd, ptr %bufp, ptr %fromp) {
+entry:
+  %sa = alloca [128 x i8]
+  %len = alloca i32
+  %port = alloca i64
+  store i32 128, ptr %len
+  store i64 0, ptr %port
+  %b = load %slice, ptr %bufp
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  %big = icmp sgt i64 %n, 1073741824
+  %m = select i1 %big, i64 1073741824, i64 %n
+  %m32 = trunc i64 %m to i32
+  call void @honk_enter_native()
+  %got = call i32 @recvfrom(i64 %fd, ptr %p, i32 %m32, i32 0, ptr %sa, ptr %len)
+  %en = call i64 @honk_wsa_error()
+  call void @honk_leave_native()
+  %bad = icmp slt i32 %got, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %f = load %slice, ptr %fromp
+  %fd0 = extractvalue %slice %f, 0
+  %ipd = getelementptr i8, ptr %fd0, i64 1
+  %iplen = call i64 @honk_net_unsa(ptr %sa, ptr %ipd, ptr %port)
+  %il8 = trunc i64 %iplen to i8
+  store i8 %il8, ptr %fd0
+  %pv = load i64, ptr %port
+  %ph64 = lshr i64 %pv, 8
+  %ph = trunc i64 %ph64 to i8
+  %pl = trunc i64 %pv to i8
+  %pp = getelementptr i8, ptr %fd0, i64 17
+  store i8 %ph, ptr %pp
+  %pp1 = getelementptr i8, ptr %fd0, i64 18
+  store i8 %pl, ptr %pp1
+  %g64 = sext i32 %got to i64
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %g64, 0
+  ret { i64, i64 } %r
+fail:
+  %e = insertvalue { i64, i64 } zeroinitializer, i64 %en, 1
+  ret { i64, i64 } %e
+}
+
+define private { i64, i64 } @honk_net_sendto(i64 %fd, ptr %bufp, ptr %ipp, i64 %port) {
+entry:
+  %sa = alloca [128 x i8]
+  %ip = load %slice, ptr %ipp
+  %ipd = extractvalue %slice %ip, 0
+  %ipn = extractvalue %slice %ip, 1
+  %salen = call i32 @honk_net_sa(ptr %sa, ptr %ipd, i64 %ipn, i64 %port)
+  %b = load %slice, ptr %bufp
+  %p = extractvalue %slice %b, 0
+  %n = extractvalue %slice %b, 1
+  %m32 = trunc i64 %n to i32
+  call void @honk_enter_native()
+  %put = call i32 @sendto(i64 %fd, ptr %p, i32 %m32, i32 0, ptr %sa, i32 %salen)
+  %en = call i64 @honk_wsa_error()
+  call void @honk_leave_native()
+  %bad = icmp slt i32 %put, 0
+  br i1 %bad, label %fail, label %ok
+ok:
+  %p64 = sext i32 %put to i64
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %p64, 0
+  ret { i64, i64 } %r
+fail:
+  %e = insertvalue { i64, i64 } zeroinitializer, i64 %en, 1
+  ret { i64, i64 } %e
 }
 
 define private i64 @honk_net_close(i64 %fd) {

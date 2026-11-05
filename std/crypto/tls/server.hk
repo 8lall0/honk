@@ -28,7 +28,9 @@ struct clientHello {
     pskIds        [][]u8
     pskAges       []int
     binders       [][]u8
-    bindersAt     int // where the binders start in the message
+    bindersAt     int  // where the binders start in the message
+    quicParams    []u8 // QUIC's transport parameters (extension 57)
+    sawQUIC       bool
 }
 
 func parseClientHello(msg []u8) (clientHello, bool) {
@@ -121,6 +123,9 @@ func parseClientHello(msg []u8) (clientHello, bool) {
             }
         } else if typ == 0xff01 {
             ch.reneg = true
+        } else if typ == 57 {
+            ch.sawQUIC = true
+            ch.quicParams = clone(data.b)
         }
     }
     // pre_shared_key must be the last extension
