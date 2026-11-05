@@ -31,13 +31,71 @@ let DateTime = "2006-01-02 15:04:05"
 let DateOnly = "2006-01-02"
 let TimeOnly = "15:04:05"
 
-// Time is an instant. It keeps the wall clock, for dates, and (when it
-// comes from Now) a monotonic reading, for measuring durations that the
-// wall clock being changed cannot disturb.
+// Time is an instant: Unix seconds and nanoseconds (years far beyond
+// 1678..2262 hold), when it comes from Now also a monotonic reading (for
+// durations the wall clock being changed cannot disturb), and the zone
+// it is shown in (Local, UTC, or a fixed offset). A copy type: the zone's
+// abbreviation is packed into an int.
 struct Time {
-    wall int
+    sec  int
+    nsec int // [0, 999999999]
     mono int
-    utc  bool // Format in UTC (UTC), not the local zone
+    loc  Location
+}
+
+// Location is a time zone as a Time shows it: Local (the system's), UTC,
+// or a fixed offset from UTC with a name (FixedZone).
+struct Location {
+    kind int // 0 Local, 1 UTC, 2 fixed
+    off  int // seconds east of UTC (fixed)
+    abbr int // the name, packed (up to 8 ASCII bytes)
+}
+
+// UTC and Local are the two Locations every program has (Go's time.UTC
+// and time.Local, as functions: constants hold no structs).
+func UTC() Location {
+    return Location{ kind: 1 }
+}
+
+func Local() Location {
+    return Location{}
+}
+
+// FixedZone is a Location always offset seconds east of UTC, named name
+// (its first 8 bytes).
+func FixedZone(name string, offset int) Location {
+    return Location{ kind: 2, off: offset, abbr: packName(name) }
+}
+
+func packName(name string) int {
+    let mut v = 0
+    for let mut i = 0; i < len(name) && i < 8; i = i + 1 {
+        v = v | (int(name[i]) << (8 * i))
+    }
+    return v
+}
+
+func unpackName(v int) string {
+    let mut b []u8
+    for let mut i = 0; i < 8; i = i + 1 {
+        let c = (v >> (8 * i)) & 255
+        if c == 0 {
+            break
+        }
+        append(mut b, u8(c))
+    }
+    let s, _ = string(b)
+    return s
+}
+
+// String is the Location's name: "Local", "UTC", or the fixed zone's.
+func (l Location) String() string {
+    if l.kind == 0 {
+        return "Local"
+    } else if l.kind == 1 {
+        return "UTC"
+    }
+    return unpackName(l.abbr)
 }
 
 func wall_ns() int
@@ -262,12 +320,19 @@ func fmtFrac(v0 u64, prec int) (string, u64) {
 }
 
 func Now() Time {
-    return Time{ wall: wall_ns(), mono: mono_ns() }
+    let w = wall_ns()
+    return Time{ sec: floorDiv(w, Second), nsec: w - floorDiv(w, Second) * Second, mono: mono_ns() }
 }
 
 // Unix returns the time sec seconds and nsec nanoseconds after January 1, 1970 UTC.
 func Unix(sec int, nsec int) Time {
-    return Time{ wall: sec * Second + nsec }
+    let carry = floorDiv(nsec, Second)
+    return Time{ sec: sec + carry, nsec: nsec - carry * Second }
+}
+
+// UnixMilli is the time msec milliseconds after the Unix epoch.
+func UnixMilli(msec int) Time {
+    return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * Millisecond)
 }
 
 // Since returns the time elapsed since t.
@@ -287,12 +352,24 @@ func Sleep(d int) {
     }
 }
 
-// Sub returns t - u, using the monotonic readings when both have one.
+let maxDuration = 9223372036854775807
+let minDuration = -9223372036854775807 - 1
+
+// Sub returns t - u, using the monotonic readings when both have one;
+// a difference beyond what an int holds is the largest (or smallest)
+// duration, as in Go.
 func (t Time) Sub(u Time) int {
     if t.mono != 0 && u.mono != 0 {
         return t.mono - u.mono
     }
-    return t.wall - u.wall
+    let ds = t.sec - u.sec
+    if ds > maxDuration / Second - 1 {
+        return maxDuration
+    }
+    if ds < minDuration / Second + 1 {
+        return minDuration
+    }
+    return ds * Second + (t.nsec - u.nsec)
 }
 
 func (t Time) Add(d int) Time {
@@ -300,27 +377,44 @@ func (t Time) Add(d int) Time {
     if mono != 0 {
         mono = mono + d
     }
-    return Time{ wall: t.wall + d, mono: mono, utc: t.utc }
+    let carry = floorDiv(t.nsec + d % Second, Second)
+    let nsec = t.nsec + d % Second - carry * Second
+    return Time{ sec: t.sec + d / Second + carry, nsec: nsec, mono: mono, loc: t.loc }
+}
+
+// AddDate is t plus years, months and days, normalized as Date does
+// (October 31 plus a month is December 1).
+func (t Time) AddDate(years int, months int, days int) Time {
+    let y, m, d = t.Date()
+    let h, mi, s = t.Clock()
+    return Date(y + years, m + months, d + days, h, mi, s, t.nsec, t.loc)
 }
 
 // IsZero reports whether t is the zero Time (no instant: the zero value).
 func (t Time) IsZero() bool {
-    return t.wall == 0 && t.mono == 0
+    return t.sec == 0 && t.nsec == 0 && t.mono == 0
 }
 
 // cmp is -1, 0 or 1 as t is before, at or after u: by the monotonic
-// readings when both have one, else the wall clocks (compared, not
-// subtracted: times far apart would overflow).
+// readings when both have one, else the wall clocks.
 func (t Time) cmp(u Time) int {
-    let mut a = t.wall
-    let mut b = u.wall
     if t.mono != 0 && u.mono != 0 {
-        a = t.mono
-        b = u.mono
+        if t.mono < u.mono {
+            return -1
+        } else if t.mono > u.mono {
+            return 1
+        }
+        return 0
     }
-    if a < b {
+    if t.sec != u.sec {
+        if t.sec < u.sec {
+            return -1
+        }
+        return 1
+    }
+    if t.nsec < u.nsec {
         return -1
-    } else if a > b {
+    } else if t.nsec > u.nsec {
         return 1
     }
     return 0
@@ -339,41 +433,145 @@ func (t Time) Equal(u Time) bool {
 }
 
 func (t Time) Unix() int {
-    return t.wall / Second
+    return t.sec
 }
 
 func (t Time) UnixMilli() int {
-    return t.wall / Millisecond
+    return t.sec * 1000 + t.nsec / Millisecond
 }
 
 func (t Time) UnixNano() int {
-    return t.wall
+    return t.sec * Second + t.nsec
 }
 
-// UTC is t shown in UTC: Format and String use UTC, not the local zone.
+// UTC is t shown in UTC.
 func (t Time) UTC() Time {
-    return Time{ wall: t.wall, mono: t.mono, utc: true }
+    return Time{ sec: t.sec, nsec: t.nsec, mono: t.mono, loc: UTC() }
 }
 
 // Local is t shown in the local time zone (the default).
 func (t Time) Local() Time {
-    return Time{ wall: t.wall, mono: t.mono }
+    return Time{ sec: t.sec, nsec: t.nsec, mono: t.mono }
 }
 
-// Format formats t in the local time zone (or UTC, after UTC) with a Go
-// layout: "2006-01-02", time.RFC3339, ... (Go's Time.Format).
+// In is t shown in loc.
+func (t Time) In(loc Location) Time {
+    return Time{ sec: t.sec, nsec: t.nsec, mono: t.mono, loc: loc }
+}
+
+func (t Time) Location() Location {
+    return t.loc
+}
+
+// Zone is the name and offset (seconds east of UTC) of t's zone at t.
+func (t Time) Zone() (string, int) {
+    if t.loc.kind == 1 {
+        return "UTC", 0
+    } else if t.loc.kind == 2 {
+        return unpackName(t.loc.abbr), t.loc.off
+    }
+    return zone_name(t.sec), zone_offset(t.sec)
+}
+
+// abs is t's seconds in its zone (Unix seconds plus the offset).
+func (t Time) abs() int {
+    let _, off = t.Zone()
+    return t.sec + off
+}
+
+// Date is t's year, month (1-12) and day in its zone.
+func (t Time) Date() (int, int, int) {
+    return civil(floorDiv(t.abs(), 86400))
+}
+
+func (t Time) Year() int {
+    let y, _, _ = t.Date()
+    return y
+}
+
+// Month is 1 (January) to 12.
+func (t Time) Month() int {
+    let _, m, _ = t.Date()
+    return m
+}
+
+func (t Time) Day() int {
+    let _, _, d = t.Date()
+    return d
+}
+
+// Weekday is 0 (Sunday) to 6.
+func (t Time) Weekday() int {
+    let days = floorDiv(t.abs(), 86400)
+    return ((days % 7) + 11) % 7
+}
+
+// YearDay is 1 to 365 (366 in leap years).
+func (t Time) YearDay() int {
+    let days = floorDiv(t.abs(), 86400)
+    let y, _, _ = civil(days)
+    return days - daysFrom(y, 1, 1) + 1
+}
+
+// Clock is t's hour, minute and second in its zone.
+func (t Time) Clock() (int, int, int) {
+    let a = t.abs()
+    let s = a - floorDiv(a, 86400) * 86400
+    return s / 3600, s / 60 % 60, s % 60
+}
+
+func (t Time) Hour() int {
+    let h, _, _ = t.Clock()
+    return h
+}
+
+func (t Time) Minute() int {
+    let _, m, _ = t.Clock()
+    return m
+}
+
+func (t Time) Second() int {
+    let _, _, s = t.Clock()
+    return s
+}
+
+func (t Time) Nanosecond() int {
+    return t.nsec
+}
+
+// Date is the time year-month-day hour:min:sec + nsec in loc; values out
+// of range are normalized (month 13 is January of the next year, and so
+// on), as in Go.
+func Date(year int, month int, day int, hour int, min int, sec int, nsec int, loc Location) Time {
+    let mut y = year
+    let mut m = month - 1
+    y = y + floorDiv(m, 12)
+    m = m - floorDiv(m, 12) * 12 + 1
+    let mut s = sec + floorDiv(nsec, Second)
+    let ns = nsec - floorDiv(nsec, Second) * Second
+    let days = daysFrom(y, m, 1) + day - 1
+    let local = days * 86400 + hour * 3600 + min * 60 + s
+    let mut unix = local
+    if loc.kind == 2 {
+        unix = local - loc.off
+    } else if loc.kind == 0 {
+        // the offset in effect then: guess, then check with the guess
+        let off1 = zone_offset(local)
+        unix = local - off1
+        let off2 = zone_offset(unix)
+        if off2 != off1 {
+            unix = local - off2
+        }
+    }
+    return Time{ sec: unix, nsec: ns, loc: loc }
+}
+
+// Format formats t in its zone (the local one unless UTC, In or Parse
+// said otherwise) with a Go layout: "2006-01-02", time.RFC3339, ... (Go's
+// Time.Format).
 func (t Time) Format(layout string) string {
-    let mut sec = t.wall / Second
-    let mut nsec = t.wall % Second
-    if nsec < 0 {
-        nsec = nsec + Second
-        sec = sec - 1
-    }
-    if t.utc {
-        return formatTime(sec, nsec, 0, "UTC", layout)
-    }
-    let offset = zone_offset(sec)
-    return formatTime(sec + offset, nsec, offset, zone_name(sec), layout)
+    let name, offset = t.Zone()
+    return formatTime(t.sec + offset, t.nsec, offset, name, layout)
 }
 
 // String is t.Format("2006-01-02 15:04:05.999999999 -0700 MST"), like

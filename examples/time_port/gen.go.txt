@@ -1,0 +1,51 @@
+// The Go side of time_port: Parse, Date, AddDate and accessors, printed
+// without the local zone (expected.out was made with this, Go 1.27).
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+func show(t time.Time) string {
+	name, off := t.Zone()
+	if t.Location() == time.Local {
+		name = "Local"
+	}
+	return fmt.Sprintf("%s %d %d-%d-%d %d:%d:%d.%d wd=%d yd=%d zone=%s/%d", t.Format("2006-01-02T15:04:05.999999999-07:00"), t.Unix(),
+		t.Year(), int(t.Month()), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), int(t.Weekday()), t.YearDay(), name, off)
+}
+
+func main() {
+	f, _ := os.Open("cases.txt")
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		p := strings.SplitN(sc.Text(), "|", 2)
+		t, err := time.Parse(p[0], p[1])
+		if err != nil {
+			fmt.Println("error:", err)
+			continue
+		}
+		fmt.Println(show(t))
+	}
+	utc := time.UTC
+	fmt.Println(show(time.Date(2026, 14, 35, 25, 61, 61, 1500000000, utc)))
+	fmt.Println(show(time.Date(2024, 3, 0, 0, 0, 0, 0, utc)))
+	fmt.Println(show(time.Date(2026, 10, 31, 12, 0, 0, 0, utc).AddDate(0, 1, 0)))
+	fmt.Println(show(time.Date(2024, 2, 29, 0, 0, 0, 0, utc).AddDate(1, 0, 0)))
+	fmt.Println(show(time.Date(1, 1, 1, 0, 0, 0, 0, utc)))
+	fmt.Println(show(time.Date(3000, 6, 15, 8, 30, 0, 0, time.FixedZone("ABC", -3*3600))))
+	fixed := time.FixedZone("XYZ", 5*3600+1800)
+	fmt.Println(show(time.Date(2026, 1, 1, 0, 0, 0, 0, utc).In(fixed)))
+	t, _ := time.ParseInLocation("2006-01-02 15:04", "2026-07-01 10:00", fixed)
+	fmt.Println(show(t))
+	t2, _ := time.ParseInLocation("2006-01-02 15:04 -0700", "2026-07-01 10:00 +0530", fixed)
+	fmt.Println(show(t2))
+	a := time.Date(2026, 1, 1, 0, 0, 0, 0, utc)
+	b := time.Date(1000, 1, 1, 0, 0, 0, 0, utc)
+	fmt.Println(a.Sub(b), b.Sub(a), a.Sub(a.Add(-1500*time.Millisecond)))
+	fmt.Println(a.Add(-1).Format(time.RFC3339Nano), a.Before(b), b.Before(a))
+}

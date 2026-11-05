@@ -1,0 +1,629 @@
+// Parsing (Go's time.Parse and ParseInLocation, ported from format.go):
+// the same layouts as Format, the same zone rules and error texts.
+module time
+
+func dayNames(long bool) []string {
+    if long {
+        return []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+    }
+    return []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
+}
+
+func monthNames(long bool) []string {
+    if long {
+        return []string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+            "December"}
+    }
+    return []string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+}
+
+// match reports whether s1 and s2 (of the same length) match ignoring
+// ASCII case.
+func match(s1 string, s2 string) bool {
+    for let mut i = 0; i < len(s1); i = i + 1 {
+        let mut c1 = s1[i]
+        let mut c2 = s2[i]
+        if c1 != c2 {
+            c1 = c1 | 32
+            c2 = c2 | 32
+            if c1 != c2 || c1 < 'a' || c1 > 'z' {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// lookup finds which of tab starts val: (index, rest, ok).
+func lookup(tab []string, val string) (int, string, bool) {
+    for let mut i = 0; i < len(tab); i = i + 1 {
+        let v = tab[i]
+        if len(val) >= len(v) && match(substr(val, 0, len(v)), v) {
+            return i, substr(val, len(v), len(val)), true
+        }
+    }
+    return -1, clone(val), false
+}
+
+// getnum parses 1 or 2 digits (fixed: exactly 2).
+func getnum(s string, fixed bool) (int, string, bool) {
+    if !isDigitAt(s, 0) {
+        return 0, clone(s), false
+    }
+    if !isDigitAt(s, 1) {
+        if fixed {
+            return 0, clone(s), false
+        }
+        return int(s[0] - '0'), substr(s, 1, len(s)), true
+    }
+    return int(s[0] - '0') * 10 + int(s[1] - '0'), substr(s, 2, len(s)), true
+}
+
+// getnum3 parses 1 to 3 digits (fixed: exactly 3).
+func getnum3(s string, fixed bool) (int, string, bool) {
+    let mut n = 0
+    let mut i = 0
+    for i < 3 && isDigitAt(s, i) {
+        n = n * 10 + int(s[i] - '0')
+        i = i + 1
+    }
+    if i == 0 || (fixed && i != 3) {
+        return 0, clone(s), false
+    }
+    return n, substr(s, i, len(s)), true
+}
+
+func cutspace(s string) string {
+    let mut i = 0
+    for i < len(s) && s[i] == ' ' {
+        i = i + 1
+    }
+    return substr(s, i, len(s))
+}
+
+// skip removes prefix from value, runs of spaces matching runs of spaces.
+func skip(value0 string, prefix0 string) (string, bool) {
+    let mut value = clone(value0)
+    let mut prefix = clone(prefix0)
+    for len(prefix) > 0 {
+        if prefix[0] == ' ' {
+            if len(value) > 0 && value[0] != ' ' {
+                return value, false
+            }
+            prefix = cutspace(prefix)
+            value = cutspace(value)
+            continue
+        }
+        if len(value) == 0 || value[0] != prefix[0] {
+            return value, false
+        }
+        prefix = substr(prefix, 1, len(prefix))
+        value = substr(value, 1, len(value))
+    }
+    return value, true
+}
+
+// atoi parses an optionally signed decimal integer (all of s).
+func atoi(s string) (int, bool) {
+    let mut neg = false
+    let mut t = clone(s)
+    if len(t) > 0 && (t[0] == '-' || t[0] == '+') {
+        neg = t[0] == '-'
+        t = substr(t, 1, len(t))
+    }
+    if len(t) == 0 || len(t) > 18 {
+        return 0, false
+    }
+    let mut x = 0
+    for let mut i = 0; i < len(t); i = i + 1 {
+        if t[i] < '0' || t[i] > '9' {
+            return 0, false
+        }
+        x = x * 10 + int(t[i] - '0')
+    }
+    if neg {
+        x = -x
+    }
+    return x, true
+}
+
+// leadingDigits is how many digits start s.
+func leadingDigits(s string) int {
+    let mut i = 0
+    for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+        i = i + 1
+    }
+    return i
+}
+
+func commaOrPeriod(b u8) bool {
+    return b == '.' || b == ','
+}
+
+// parseNanoseconds parses value[0:nbytes], a separator then digits:
+// (nanoseconds, range error, ok).
+func parseNanoseconds(value string, nbytes0 int) (int, string, bool) {
+    if !commaOrPeriod(value[0]) {
+        return 0, "", false
+    }
+    let mut nbytes = nbytes0
+    if nbytes > 10 {
+        nbytes = 10
+    }
+    let ns, ok = atoi(substr(value, 1, nbytes))
+    if !ok {
+        return 0, "", false
+    }
+    if ns < 0 {
+        return 0, "fractional second", true
+    }
+    let mut v = ns
+    for let mut i = 0; i < 10 - nbytes; i = i + 1 {
+        v = v * 10
+    }
+    return v, "", true
+}
+
+// parseSignedOffset is the length of a "+03" or "-04" offset (-23..+23)
+// starting value, or 0.
+func parseSignedOffset(value string) int {
+    if len(value) == 0 || (value[0] != '-' && value[0] != '+') {
+        return 0
+    }
+    let n = leadingDigits(substr(value, 1, len(value)))
+    if n == 0 || n > 18 {
+        return 0
+    }
+    let x, _ = atoi(substr(value, 1, 1 + n))
+    if x > 23 {
+        return 0
+    }
+    return 1 + n
+}
+
+func parseGMT(value string) int {
+    let rest = substr(value, 3, len(value))
+    if len(rest) == 0 {
+        return 3
+    }
+    return 3 + parseSignedOffset(rest)
+}
+
+// parseTimeZone is the length of the zone name starting value (Go's
+// heuristic: 3 upper-case letters, 4 or 5 ending in T, GMT+n, +nn...).
+func parseTimeZone(value string) (int, bool) {
+    if len(value) < 3 {
+        return 0, false
+    }
+    if len(value) >= 4 && (substr(value, 0, 4) == "ChST" || substr(value, 0, 4) == "MeST") {
+        return 4, true
+    }
+    if substr(value, 0, 3) == "GMT" {
+        return parseGMT(value), true
+    }
+    if value[0] == '+' || value[0] == '-' {
+        let n = parseSignedOffset(value)
+        return n, n > 0
+    }
+    let mut upper = 0
+    for upper < 6 && upper < len(value) && value[upper] >= 'A' && value[upper] <= 'Z' {
+        upper = upper + 1
+    }
+    if upper == 5 && value[4] == 'T' {
+        return 5, true
+    }
+    if upper == 4 && (value[3] == 'T' || substr(value, 0, 4) == "WITA") {
+        return 4, true
+    }
+    if upper == 3 {
+        return 3, true
+    }
+    return 0, false
+}
+
+func isLeap(year int) bool {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+func daysIn(month int, year int) int {
+    let days = []int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+    if month == 2 && isLeap(year) {
+        return 29
+    }
+    return days[month - 1]
+}
+
+// daysBefore is the number of days before month m (1-13) in a non-leap
+// year.
+func daysBefore(m int) int {
+    let before = []int{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365}
+    return before[m - 1]
+}
+
+// parseError is Go's ParseError text.
+func parseError(layout string, value string, layoutElem string, valueElem string, message string) error {
+    if message == "" {
+        return error(format("parsing time {} as {}: cannot parse {} as {}", quote(value), quote(layout), quote(valueElem), quote(layoutElem)))
+    }
+    return error(format("parsing time {}{}", quote(value), message))
+}
+
+// Parse parses value as layout describes it (Go's time.Parse): without a
+// zone in value, the time is in UTC; a zone offset matching the local
+// zone's at that time gives a local time, any other a fixed zone; a zone
+// name is UTC, the local zone's if it names it, else a fixed zone of
+// offset 0 (GMT+n: n hours).
+func Parse(layout string, value string) (Time, error) {
+    return parse(layout, value, UTC(), Local())
+}
+
+// ParseInLocation is Parse with loc for times without a zone, and for
+// matching zone offsets and names (instead of the local zone).
+func ParseInLocation(layout string, value string, loc Location) (Time, error) {
+    return parse(layout, value, loc, loc)
+}
+
+// zoneAt is loc's zone name and offset at Unix time unix.
+func zoneAt(loc Location, unix int) (string, int) {
+    if loc.kind == 1 {
+        return "UTC", 0
+    } else if loc.kind == 2 {
+        return unpackName(loc.abbr), loc.off
+    }
+    return zone_name(unix), zone_offset(unix)
+}
+
+func parse(alayout string, avalue string, defaultLoc Location, local Location) (Time, error) {
+    let mut layout = clone(alayout)
+    let mut value = clone(avalue)
+    let mut rangeErr = ""
+    let mut amSet = false
+    let mut pmSet = false
+    let mut year = 0
+    let mut month = -1
+    let mut day = -1
+    let mut yday = -1
+    let mut hour = 0
+    let mut min = 0
+    let mut sec = 0
+    let mut nsec = 0
+    let mut isUTC = false
+    let mut zoneOffset = -1
+    let mut zoneName = ""
+    for {
+        let prefix, std, suffix = nextStdChunk(layout)
+        let stdstr = substr(layout, len(prefix), len(layout) - len(suffix))
+        let v, sok = skip(value, prefix)
+        value = v
+        if !sok {
+            return Time{}, parseError(alayout, avalue, prefix, value, "")
+        }
+        if std == 0 {
+            if len(value) != 0 {
+                return Time{}, parseError(alayout, avalue, "", value, format(": extra text: {}", quote(value)))
+            }
+            break
+        }
+        layout = suffix
+        let hold = clone(value)
+        let mut ok = true
+        let k = std & stdMask
+        if k == stdYear {
+            if len(value) < 2 {
+                ok = false
+            } else {
+                let y, yok = atoi(substr(value, 0, 2))
+                value = substr(value, 2, len(value))
+                ok = yok
+                year = y
+                if year >= 69 {
+                    year = year + 1900
+                } else {
+                    year = year + 2000
+                }
+            }
+        } else if k == stdLongYear {
+            if len(value) < 4 || !isDigitAt(value, 0) {
+                ok = false
+            } else {
+                let y, yok = atoi(substr(value, 0, 4))
+                value = substr(value, 4, len(value))
+                ok = yok
+                year = y
+            }
+        } else if k == stdMonth || k == stdLongMonth {
+            let m, rest, mok = lookup(monthNames(k == stdLongMonth), value)
+            month = m + 1
+            value = rest
+            ok = mok
+        } else if k == stdNumMonth || k == stdZeroMonth {
+            let m, rest, mok = getnum(value, k == stdZeroMonth)
+            month = m
+            value = rest
+            ok = mok
+            if ok && (month <= 0 || 12 < month) {
+                rangeErr = "month"
+            }
+        } else if k == stdWeekDay || k == stdLongWeekDay {
+            // checked, not used
+            let _, rest, wok = lookup(dayNames(k == stdLongWeekDay), value)
+            value = rest
+            ok = wok
+        } else if k == stdDay || k == stdUnderDay || k == stdZeroDay {
+            if k == stdUnderDay && len(value) > 0 && value[0] == ' ' {
+                value = substr(value, 1, len(value))
+            }
+            let d, rest, dok = getnum(value, k == stdZeroDay)
+            day = d
+            value = rest
+            ok = dok
+        } else if k == stdUnderYearDay || k == stdZeroYearDay {
+            for let mut i = 0; i < 2; i = i + 1 {
+                if k == stdUnderYearDay && len(value) > 0 && value[0] == ' ' {
+                    value = substr(value, 1, len(value))
+                }
+            }
+            let d, rest, dok = getnum3(value, k == stdZeroYearDay)
+            yday = d
+            value = rest
+            ok = dok
+        } else if k == stdHour {
+            let h, rest, hok = getnum(value, false)
+            hour = h
+            value = rest
+            ok = hok
+            if hour < 0 || 24 <= hour {
+                rangeErr = "hour"
+            }
+        } else if k == stdHour12 || k == stdZeroHour12 {
+            let h, rest, hok = getnum(value, k == stdZeroHour12)
+            hour = h
+            value = rest
+            ok = hok
+            if hour < 0 || 12 < hour {
+                rangeErr = "hour"
+            }
+        } else if k == stdMinute || k == stdZeroMinute {
+            let m, rest, mok = getnum(value, k == stdZeroMinute)
+            min = m
+            value = rest
+            ok = mok
+            if min < 0 || 60 <= min {
+                rangeErr = "minute"
+            }
+        } else if k == stdSecond || k == stdZeroSecond {
+            let s, rest, secok = getnum(value, k == stdZeroSecond)
+            sec = s
+            value = rest
+            ok = secok
+            if ok && (sec < 0 || 60 <= sec) {
+                rangeErr = "second"
+            } else if ok && len(value) >= 2 && commaOrPeriod(value[0]) && isDigitAt(value, 1) {
+                // a fractional second the layout does not show
+                let _, next, _ = nextStdChunk(layout)
+                let nk = next & stdMask
+                if nk != stdFracSecond0 && nk != stdFracSecond9 {
+                    let mut n = 2
+                    for n < len(value) && isDigitAt(value, n) {
+                        n = n + 1
+                    }
+                    let ns, re, nok = parseNanoseconds(value, n)
+                    nsec = ns
+                    rangeErr = re
+                    ok = nok
+                    value = substr(value, n, len(value))
+                }
+            }
+        } else if k == stdPM || k == stdpm {
+            if len(value) < 2 {
+                ok = false
+            } else {
+                let p = substr(value, 0, 2)
+                value = substr(value, 2, len(value))
+                if (k == stdPM && p == "PM") || (k == stdpm && p == "pm") {
+                    pmSet = true
+                } else if (k == stdPM && p == "AM") || (k == stdpm && p == "am") {
+                    amSet = true
+                } else {
+                    ok = false
+                }
+            }
+        } else if k >= stdISO8601TZ && k <= stdNumColonSecondsTZ {
+            let iso = k <= stdISO8601ColonSecondsTZ
+            if iso && len(value) >= 1 && value[0] == 'Z' {
+                value = substr(value, 1, len(value))
+                isUTC = true
+            } else {
+                let mut sign = ""
+                let mut hh = ""
+                let mut mm = "00"
+                let mut ss = "00"
+                if k == stdISO8601ColonTZ || k == stdNumColonTZ {
+                    if len(value) < 6 || value[3] != ':' {
+                        ok = false
+                    } else {
+                        sign = substr(value, 0, 1)
+                        hh = substr(value, 1, 3)
+                        mm = substr(value, 4, 6)
+                        value = substr(value, 6, len(value))
+                    }
+                } else if k == stdNumShortTZ || k == stdISO8601ShortTZ {
+                    if len(value) < 3 {
+                        ok = false
+                    } else {
+                        sign = substr(value, 0, 1)
+                        hh = substr(value, 1, 3)
+                        value = substr(value, 3, len(value))
+                    }
+                } else if k == stdISO8601ColonSecondsTZ || k == stdNumColonSecondsTZ {
+                    if len(value) < 9 || value[3] != ':' || value[6] != ':' {
+                        ok = false
+                    } else {
+                        sign = substr(value, 0, 1)
+                        hh = substr(value, 1, 3)
+                        mm = substr(value, 4, 6)
+                        ss = substr(value, 7, 9)
+                        value = substr(value, 9, len(value))
+                    }
+                } else if k == stdISO8601SecondsTZ || k == stdNumSecondsTz {
+                    if len(value) < 7 {
+                        ok = false
+                    } else {
+                        sign = substr(value, 0, 1)
+                        hh = substr(value, 1, 3)
+                        mm = substr(value, 3, 5)
+                        ss = substr(value, 5, 7)
+                        value = substr(value, 7, len(value))
+                    }
+                } else {
+                    if len(value) < 5 {
+                        ok = false
+                    } else {
+                        sign = substr(value, 0, 1)
+                        hh = substr(value, 1, 3)
+                        mm = substr(value, 3, 5)
+                        value = substr(value, 5, len(value))
+                    }
+                }
+                if ok {
+                    let hr, _, hok = getnum(hh, true)
+                    let mi, _, mok = getnum(mm, true)
+                    let se, _, sok2 = getnum(ss, true)
+                    ok = hok && mok && sok2
+                    if hr > 24 {
+                        rangeErr = "time zone offset hour"
+                    }
+                    if mi > 60 {
+                        rangeErr = "time zone offset minute"
+                    }
+                    if se > 60 {
+                        rangeErr = "time zone offset second"
+                    }
+                    zoneOffset = (hr * 60 + mi) * 60 + se
+                    if sign == "-" {
+                        zoneOffset = -zoneOffset
+                    } else if sign != "+" {
+                        ok = false
+                    }
+                }
+            }
+        } else if k == stdTZ {
+            if len(value) >= 3 && substr(value, 0, 3) == "UTC" {
+                isUTC = true
+                value = substr(value, 3, len(value))
+            } else {
+                let n, zok = parseTimeZone(value)
+                if !zok {
+                    ok = false
+                } else {
+                    zoneName = substr(value, 0, n)
+                    value = substr(value, n, len(value))
+                }
+            }
+        } else if k == stdFracSecond0 {
+            let ndigit = 1 + ((std >> stdArgShift) & 0xfff)
+            if len(value) < ndigit {
+                ok = false
+            } else {
+                let ns, re, nok = parseNanoseconds(value, ndigit)
+                nsec = ns
+                rangeErr = re
+                ok = nok
+                value = substr(value, ndigit, len(value))
+            }
+        } else if k == stdFracSecond9 {
+            if len(value) >= 2 && commaOrPeriod(value[0]) && value[1] >= '0' && value[1] <= '9' {
+                let mut i = 0
+                for i + 1 < len(value) && value[i + 1] >= '0' && value[i + 1] <= '9' {
+                    i = i + 1
+                }
+                let ns, re, nok = parseNanoseconds(value, 1 + i)
+                nsec = ns
+                rangeErr = re
+                ok = nok
+                value = substr(value, 1 + i, len(value))
+            }
+        }
+        if rangeErr != "" {
+            return Time{}, parseError(alayout, avalue, stdstr, value, format(": {} out of range", rangeErr))
+        }
+        if !ok {
+            return Time{}, parseError(alayout, avalue, stdstr, hold, "")
+        }
+    }
+    if pmSet && hour < 12 {
+        hour = hour + 12
+    } else if amSet && hour == 12 {
+        hour = 0
+    }
+    // the day of the year gives the month and day
+    if yday >= 0 {
+        let mut d = 0
+        let mut m = 0
+        if isLeap(year) {
+            if yday == 31 + 29 {
+                m = 2
+                d = 29
+            } else if yday > 31 + 29 {
+                yday = yday - 1
+            }
+        }
+        if yday < 1 || yday > 365 {
+            return Time{}, parseError(alayout, avalue, "", value, ": day-of-year out of range")
+        }
+        if m == 0 {
+            m = (yday - 1) / 31 + 1
+            if daysBefore(m + 1) < yday {
+                m = m + 1
+            }
+            d = yday - daysBefore(m)
+        }
+        if month >= 0 && month != m {
+            return Time{}, parseError(alayout, avalue, "", value, ": day-of-year does not match month")
+        }
+        month = m
+        if day >= 0 && day != d {
+            return Time{}, parseError(alayout, avalue, "", value, ": day-of-year does not match day")
+        }
+        day = d
+    } else {
+        if month < 0 {
+            month = 1
+        }
+        if day < 0 {
+            day = 1
+        }
+    }
+    if day < 1 || day > daysIn(month, year) {
+        return Time{}, parseError(alayout, avalue, "", value, ": day out of range")
+    }
+    if isUTC {
+        return Date(year, month, day, hour, min, sec, nsec, UTC()), nil
+    }
+    if zoneOffset != -1 {
+        let t = Date(year, month, day, hour, min, sec, nsec, UTC()).Add(-zoneOffset * Second)
+        // the local zone, if it had that offset (and name) then
+        let name, off = zoneAt(local, t.Unix())
+        if off == zoneOffset && (zoneName == "" || name == zoneName) {
+            return t.In(local), nil
+        }
+        return t.In(FixedZone(zoneName, zoneOffset)), nil
+    }
+    if zoneName != "" {
+        let t = Date(year, month, day, hour, min, sec, nsec, UTC())
+        // a name the local zone uses then: its offset
+        let unix = t.Unix()
+        let _, guess = zoneAt(local, unix)
+        let name, off = zoneAt(local, unix - guess)
+        if name == zoneName {
+            return t.Add(-off * Second).In(local), nil
+        }
+        let mut offset = 0
+        if len(zoneName) > 3 && substr(zoneName, 0, 3) == "GMT" {
+            let h, _ = atoi(substr(zoneName, 3, len(zoneName)))
+            offset = h * 3600
+        }
+        return t.In(FixedZone(zoneName, offset)), nil
+    }
+    return Date(year, month, day, hour, min, sec, nsec, defaultLoc), nil
+}

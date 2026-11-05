@@ -409,6 +409,20 @@ changed) before committing.
   Process (pid, Kill) yet. One native `exec.run` (runtime: CreateProcessW +
   exec.cmdLine quoting (Go's EscapeArg) / posix_spawn, pipes drained by
   threads, spawn lock against handle leaks).
+- **time zones and Parse** (2026-11-05): `Time` = Unix `sec` + `nsec`
+  + `mono` + `loc Location{kind 0 Local / 1 UTC / 2 fixed, off, abbr}`
+  (the abbreviation packed into an int: Time stays a copy type), so any
+  year holds (x509 no longer clamps past 2262); Sub saturates as Go's.
+  `time.UTC()`/`time.Local()` (functions: constants hold no structs),
+  `FixedZone`, `Date` (normalizing, Local via zone_offset twice), `In`,
+  `Location`, `Zone`, `Year/Month/Day/Hour/Minute/Second/Nanosecond/
+  Weekday/YearDay/Date/Clock` (months and weekdays as ints), `AddDate`,
+  `UnixMilli`; `Parse`/`ParseInLocation` (parse.hk) = Go's format.go
+  parse: every layout element, fractional seconds the layout omits,
+  zone offsets matching the local (or given) zone → it, else a fixed
+  zone; names: UTC, the zone's own, else fixed offset 0 (GMT+n: n
+  hours); Go's ParseError texts. `examples/time_port` = Go 1.27's output
+  for 39 parses + Date/AddDate/In/Sub (also under TZ=Asia/Kolkata).
 - **flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):
   `NewFlagSet(name)`, define with `fs.String/Bool/Int/Float/Duration(name,
   default, usage)`, `fs.Parse(args)` (args without the program name),
