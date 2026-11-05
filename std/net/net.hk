@@ -726,12 +726,17 @@ func wait(fd int, write int, dl time.Time) (bool, int) {
     if dl.IsZero() {
         return false, 0
     }
-    let left = time.Until(dl)
-    if left <= 0 {
-        return true, 0
+    // poll may wake a little early (Windows' timer): wait out the rest
+    for {
+        let left = time.Until(dl)
+        if left <= 0 {
+            return true, 0
+        }
+        let ready, code = sock_wait(fd, write, (left + 999999) / 1000000)
+        if code != 0 || ready != 0 {
+            return false, code
+        }
     }
-    let ready, code = sock_wait(fd, write, (left + 999999) / 1000000)
-    return code == 0 && ready == 0, code
 }
 
 // Addr is the address l listens on ("127.0.0.1:8080", "[::]:41234").

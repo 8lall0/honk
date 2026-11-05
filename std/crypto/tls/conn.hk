@@ -390,12 +390,32 @@ func (c mut Conn) Handshake() error {
     if err == nil && ferr != nil {
         err = ferr
     }
+    if err != nil && !c.isClient {
+        // let the client read our alert: closing with its data unread
+        // would reset the connection and lose it (Windows does)
+        c.drainAfterAlert()
+    }
     if err != nil {
         c.hsErr = clone(err)
         return err
     }
     c.done = true
     return nil
+}
+
+// drainAfterAlert half-closes the connection and reads what the peer
+// still sends, for at most 500 ms, so that closing does not reset it.
+func (c mut Conn) drainAfterAlert() {
+    let _ = c.conn.CloseWrite()
+    let _ = c.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+    let mut buf [4096]u8
+    for {
+        let _, err = c.conn.Read(mut buf[:])
+        if err != nil {
+            break
+        }
+    }
+    let _ = c.conn.SetReadDeadline(time.Time{})
 }
 
 // Read reads application data (running the handshake first);
