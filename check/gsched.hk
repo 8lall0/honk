@@ -14,10 +14,18 @@ func (g mut Gen) stopCheck() {
     if !g.usesGo {
         return
     }
-    let d = g.newTmp()
-    g.emit(sp("%s = call i1 @honk_should_stop()", d))
+    // the fast path: nothing needs attention (one load, no call)
+    let a = g.newTmp()
+    let ne = g.newTmp()
+    g.emit(sp("%s = load atomic i64, ptr @honk_attention monotonic, align 8", a))
+    g.emit(sp("%s = icmp ne i64 %s, 0", ne, a))
+    let look = g.newLabel("look")
     let stop = g.newLabel("stop")
     let cont = g.newLabel("live")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", ne, look, cont))
+    g.startBlock(look)
+    let d = g.newTmp()
+    g.emit(sp("%s = call i1 @honk_should_stop()", d))
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", d, stop, cont))
     g.startBlock(stop)
     // the drops run normally: what they call does not stop again

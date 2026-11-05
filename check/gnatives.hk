@@ -600,7 +600,7 @@ define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
     append(mut sb, init)
     let mut cur = "define private ptr @honk_cur_fst() {\n  ret ptr @honk_fst\n}\n"
     if g.usesGo {
-        cur = "define private ptr @honk_cur_fst() noinline {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
+        cur = "define private ptr @honk_cur_fst() noinline memory(read) nounwind willreturn {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
     }
     return strings.Replace(sb, "{{CURFST}}", cur, 1)
 }

@@ -67,9 +67,11 @@ struct Gen {
     c           Checker
     goos        string
     arch        string
-    trace       bool     // record frames for panics' stack traces (honk build -notrace: off)
-    fnTable     []string // { code, name } of each function value's code, for honk_fn_name
-    fnLookup    bool     // honk_fn_name is used (go through a function value)
+    trace       bool            // record frames for panics' stack traces (honk build -notrace: off)
+    fnTable     []string        // { code, name } of each function value's code, for honk_fn_name
+    fnLookup    bool            // honk_fn_name is used (go through a function value)
+    leafs       map[string]bool // the leaf functions compiled (by symbol)
+    knownLeafs  map[string]bool // those of an earlier pass: no stop check after calling them
     typeDefs    string
     globals     string
     helperDefs  string
@@ -134,21 +136,36 @@ struct Gen {
 // Generate returns the LLVM IR of a checked program, or what it does not
 // support yet.
 func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool) (string, []string) {
-    let ir, errs, again, c2 = generate(p, own c, goos, trace, debug, false)
-    if !again {
-        return ir, errs
+    let mut chk = c
+    let mut force = false
+    let mut known map[string]bool
+    for let mut pass = 0; pass < 3; pass = pass + 1 {
+        let ir, errs, again, c2, leafs, used = generate(p, own chk, goos, trace, debug, force, known)
+        chk = c2
+        if again {
+            // a std function that starts goroutines was compiled: every
+            // function needs the stop checks
+            force = true
+            continue
+        }
+        if len(errs) > 0 || !used || len(known) > 0 || len(leafs) == 0 {
+            return ir, errs
+        }
+        // with goroutines, once more: no stop check after calling a leaf
+        // (it cannot block), which keeps small callers inlinable
+        known = leafs
     }
-    // a std function that starts goroutines was compiled: every function
-    // needs the stop checks
-    let ir2, errs2, _, _ = generate(p, own c2, goos, trace, debug, true)
-    return ir2, errs2
+    let mut none []string
+    return "", none
 }
 
 // generate is Generate, with the goroutine support on if forceGo; it
 // reports whether a go turned up without it (then the checker is given
 // back, to generate again).
-func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool) (string, []string, bool, Checker) {
-    let mut g = Gen{ c: c, goos: clone(goos), arch: clone(p.Arch), fd: -1, trace: trace, debug: debug }
+func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
+    map[string]bool, bool) {
+    let mut g = Gen{ c: c, goos: clone(goos), arch: clone(p.Arch), fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
+    let mut noLeafs map[string]bool
     if debug {
         g.dbgStart(p.Root)
     }
@@ -187,12 +204,12 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     if g.sawGo {
         let none []string
-        return "", none, true, take(mut g.c)
+        return "", none, true, take(mut g.c), noLeafs, false
     }
     if len(g.errs) > 0 {
         let mut errs = take(mut g.errs)
         sort.Strings(mut errs)
-        return "", errs, false, Checker{}
+        return "", errs, false, Checker{}, noLeafs, false
     }
     if g.fnLookup {
         g.fnNameTable()
@@ -245,7 +262,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         append(mut out, g.dbgModule())
     }
     let mut none []string
-    return out, none, false, Checker{}
+    let used = g.usesGo
+    return out, none, false, take(mut g.c), take(mut g.leafs), used
 }
 
 func isStdPath(p string) bool {
@@ -612,6 +630,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         // recurse), and its frame is pushed only on the way to a panic
         let leafBody = clone(g.body)
         let lbody = g.lazyFrames(leafBody, fname)
+        g.leafs.set(g.fnName(p, fd.Id), true)
         return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, lbody)
     }
     let body = g.popFrames(g.body)
@@ -1390,11 +1409,135 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     if !isNoStmt(s.Post) {
         g.stmt(p, s.Post)
     }
-    g.stopCheck()
+    if !g.boundedLoop(s) {
+        g.stopCheck()
+    }
     g.terminate(sp("br label %%%s", head))
     g.startBlock(end)
     g.dropTop()
     truncate(mut g.scopes, len(g.scopes) - 1)
+}
+
+// boundedLoop reports whether a loop surely ends soon, so that its
+// iterations need no stop check: for let mut i = C1; i < C2 (or <=);
+// i = i + C3 with constants (C3 > 0, at most 65536 iterations), i not
+// assigned in the body, and no loop inside it. (Its calls keep their
+// own stop checks.)
+func (g Gen) boundedLoop(s syntax.ForStmt) bool {
+    if !s.HasInit || s.IsRange || len(s.Init.Names) != 1 {
+        return false
+    }
+    let name = s.Init.Names[0].Name
+    let lo, okLo = g.constInt(s.Init.Value)
+    if !okLo {
+        return false
+    }
+    let mut hi = 0
+    if s.Cond is syntax.EBinary(c) {
+        if (c.Op != "<" && c.Op != "<=") || !isNamed(c.L, name) {
+            return false
+        }
+        let h, okHi = g.constInt(c.R)
+        if !okHi {
+            return false
+        }
+        hi = h
+    } else {
+        return false
+    }
+    let mut step = 0
+    if s.Post is syntax.SAssign(a) {
+        if !isNamed(a.Target, name) {
+            return false
+        }
+        if a.Value is syntax.EBinary(b) {
+            if b.Op != "+" || !isNamed(b.L, name) {
+                return false
+            }
+            let st, okSt = g.constInt(b.R)
+            if !okSt {
+                return false
+            }
+            step = st
+        } else {
+            return false
+        }
+    } else {
+        return false
+    }
+    if step <= 0 || hi - lo > 65536 * step {
+        return false
+    }
+    return !touchesOrLoops(s.Body.Stmts, name)
+}
+
+// constInt is e's value if it is an integer constant (of the checker's).
+func (g Gen) constInt(e syntax.Expr) (int, bool) {
+    let id = exprId(e)
+    if !g.c.info.ConstVals.has(id) {
+        return 0, false
+    }
+    let v, _ = g.c.info.ConstVals.get(id)
+    if !v.IsInt64() {
+        return 0, false
+    }
+    let n = v.Int64()
+    if n < -(1 << 40) || n > 1 << 40 {
+        return 0, false
+    }
+    return n, true
+}
+
+func isNamed(e syntax.Expr, name string) bool {
+    if e is syntax.EIdent(id) {
+        return id.Name == name
+    }
+    return false
+}
+
+// touchesOrLoops reports whether stmts assign name (or write it from
+// asm) or hold a loop.
+func touchesOrLoops(stmts []syntax.Stmt, name string) bool {
+    for st in stmts {
+        if st is syntax.SAssign(a) {
+            if isNamed(a.Target, name) {
+                return true
+            }
+        } else if st is syntax.SFor(_) {
+            return true
+        } else if st is syntax.SBlock(b) {
+            if touchesOrLoops(b.Stmts, name) {
+                return true
+            }
+        } else if st is syntax.SIf(i) {
+            if touchesIf(i, name) {
+                return true
+            }
+        } else if st is syntax.SSelect(_) {
+            return true
+        } else if st is syntax.SAsm(_) {
+            return true
+        } else if st is syntax.SHandler(h) {
+            if touchesOrLoops(h.Body.Stmts, name) {
+                return true
+            }
+        } else {
+        }
+    }
+    return false
+}
+
+func touchesIf(i syntax.IfStmt, name string) bool {
+    if touchesOrLoops(i.Then.Stmts, name) {
+        return true
+    }
+    if i.Else is syntax.SIf(e) {
+        return touchesIf(e, name)
+    } else if i.Else is syntax.SBlock(b) {
+        return touchesOrLoops(b.Stmts, name)
+    } else {
+    }
+    return false
 }
 
 func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {

@@ -2691,6 +2691,10 @@ func schedIR() string {
 @honk_cur = internal thread_local global ptr null
 @honk_wkp = internal thread_local global ptr null
 @honk_dead = internal global i8 0
+; nonzero while some goroutine must look at its state at a stop point
+; (marked for preemption: + 1 each; shutting down: + 2^32), so that stop
+; points cost one load otherwise
+@honk_attention = internal global i64 0
 @honk_main_g = internal global ptr null
 @honk_next_id = internal global i64 0
 @honk_live = internal global i64 0
@@ -2831,11 +2835,11 @@ dead:
   ret i1 %r
 live:
   %pp = getelementptr %gr, ptr %g, i32 0, i32 11
-  %pre = load atomic i64, ptr %pp monotonic, align 8
+  %pre = atomicrmw xchg ptr %pp, i64 0 monotonic, align 8
   %yes = icmp ne i64 %pre, 0
   br i1 %yes, label %yield, label %no
 yield:
-  store atomic i64 0, ptr %pp monotonic, align 8
+  %at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8
   call void @honk_yield()
   br label %no
 no:
@@ -3509,7 +3513,11 @@ busy:
   br i1 %long, label %preempt, label %wloop
 preempt:
   %pp = getelementptr %gr, ptr %cur, i32 0, i32 11
-  store atomic i64 1, ptr %pp monotonic, align 8
+  %was = atomicrmw xchg ptr %pp, i64 1 monotonic, align 8
+  %fresh = icmp eq i64 %was, 0
+  br i1 %fresh, label %attend, label %wloop
+attend:
+  %at = atomicrmw add ptr @honk_attention, i64 1 monotonic, align 8
   br label %wloop
 rest:
   call void @honk_watchdog(i64 %now)
@@ -3734,6 +3742,7 @@ entry:
   %ip = alloca i64
   call void @honk_lock()
   store atomic i8 1, ptr @honk_dead seq_cst, align 1
+  %attn = atomicrmw add ptr @honk_attention, i64 4294967296 seq_cst, align 8
   %m = load ptr, ptr @honk_main_g
   store i64 0, ptr %ip
   br label %gloop
