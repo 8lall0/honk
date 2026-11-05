@@ -118,7 +118,10 @@ struct ResponseWriter {
     buf        []u8
     err        error
     done       bool
-    h2         bool // HTTP/2: the response is collected, then framed by the connection
+    h2         bool // HTTP/2 and HTTP/3: the response goes to the connection's loop
+    h2ch       chan h2result
+    h2conn     int
+    h2id       int
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -160,6 +163,10 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         for let mut i = 0; i < len(data) && (w.method != "HEAD" || len(w.buf) < 512); i = i + 1 {
             append(mut w.buf, data[i])
         }
+        // past 16 KB, what is buffered goes out (the rest streams)
+        if len(w.buf) >= 16384 && w.method != "HEAD" {
+            w.h2Flush()
+        }
         return len(data), nil
     }
     // as Go's 2 KB bufio.Writer: what does not fit fills the buffer and
@@ -193,9 +200,23 @@ func (w mut ResponseWriter) Flush() {
     if w.status == 0 {
         w.WriteHeader(200)
     }
-    if !w.h2 {
+    if w.h2 {
+        w.h2Flush()
+    } else {
         w.flushBuf()
     }
+}
+
+// h2Flush sends the header (the first time) and what is buffered to the
+// connection's loop, the response going on.
+func (w mut ResponseWriter) h2Flush() {
+    let mut h Header
+    if !w.sent {
+        h = clone(w.Header)
+        w.sent = true
+    }
+    send(w.h2ch, h2result{ conn: w.h2conn, id: w.h2id, status: w.status, header: h, body: take(mut w.buf), head: w.method == "HEAD",
+        size: w.written, part: true })
 }
 
 func (w mut ResponseWriter) flushBuf() {

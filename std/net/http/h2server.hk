@@ -24,6 +24,7 @@ struct h2result {
     body   []u8
     head   bool // a HEAD request: no body
     size   int  // what the handler wrote (a HEAD's length)
+    part   bool // more follows: a Flush (the header comes with the first)
 }
 
 // h2sstream is a stream of the server's connection: the request coming
@@ -41,6 +42,7 @@ struct h2sstream {
     headersSent bool
     data        []u8
     at          int
+    final       bool // the handler is done: the data ends the stream
 }
 
 struct h2Server {
@@ -66,7 +68,7 @@ struct h2Server {
 func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st own tls.ConnectionState) {
     let remote = c.RemoteAddr()
     let mut sv = h2Server{ conn: c, rd: rd, dec: hpack.NewDecoder(4096), lim: lim, remote: remote, tlsState: st, maxFrame: 16384,
-        initWindow: 65535, sendWindow: 65535, results: make(chan h2result, h2ServerStreams + 1) }
+        initWindow: 65535, sendWindow: 65535, results: make(chan h2result, 4 * h2ServerStreams) }
     if lim.read > 0 {
         let _ = sv.conn.SetReadDeadline(time.Now().Add(lim.read))
     }
@@ -93,7 +95,9 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
             select {
                 let r, ok = recv(sv.results) {
                     if ok {
-                        sv.running = sv.running - 1
+                        if !r.part {
+                            sv.running = sv.running - 1
+                        }
                         sv.ready(own r)
                     }
                 }
@@ -262,7 +266,7 @@ func responseFields(r h2result) []hpack.HeaderField {
     if r.head {
         size = r.size
     }
-    if allowed && !r.header.Has("Content-Length") && (!r.head || r.size > 0) {
+    if allowed && !r.part && !r.header.Has("Content-Length") && (!r.head || r.size > 0) {
         append(mut fields, hpack.HeaderField{ Name: "content-length", Value: str(size) })
     }
     if !r.header.Has("Date") {
@@ -277,11 +281,19 @@ func (sv mut h2Server) ready(r own h2result) {
     if i < 0 {
         return
     }
-    sv.streams[i].block = responseBlock(r)
-    if !r.head && bodyAllowedForStatus(r.status) {
-        sv.streams[i].data = r.body
+    if !sv.streams[i].ready {
+        sv.streams[i].block = responseBlock(r)
+        sv.streams[i].ready = true
     }
-    sv.streams[i].ready = true
+    if !r.head && bodyAllowedForStatus(r.status) {
+        // what was sent need not stay
+        if sv.streams[i].at > 0 {
+            sv.streams[i].data = clone(sv.streams[i].data[sv.streams[i].at:])
+            sv.streams[i].at = 0
+        }
+        putBytes(mut sv.streams[i].data, r.body)
+    }
+    sv.streams[i].final = !r.part
 }
 
 // pump sends what the responses ready can: headers, then data within
@@ -294,10 +306,15 @@ func (sv mut h2Server) pump() error {
             continue
         }
         let id = sv.streams[i].id
+        let final = sv.streams[i].final
         if !sv.streams[i].headersSent {
             let block = take(mut sv.streams[i].block)
-            let ?herr = writeHeaderBlock(mut sv.conn, id, block, sv.maxFrame, len(sv.streams[i].data) == 0)
+            let ?herr = writeHeaderBlock(mut sv.conn, id, block, sv.maxFrame, final && len(sv.streams[i].data) == 0)
             sv.streams[i].headersSent = true
+            if final && len(sv.streams[i].data) == 0 {
+                sv.forget(i)
+                continue
+            }
         }
         let n = len(sv.streams[i].data)
         for sv.streams[i].at < n && sv.sendWindow > 0 && sv.streams[i].window > 0 {
@@ -313,7 +330,7 @@ func (sv mut h2Server) pump() error {
                 k = sv.streams[i].window
             }
             let mut flags = 0
-            if at + k == n {
+            if at + k == n && final {
                 flags = flagEndStream
             }
             let ?derr = writeFrame(mut sv.conn, frameData, flags, id, sv.streams[i].data[at:at + k])
@@ -321,7 +338,11 @@ func (sv mut h2Server) pump() error {
             sv.sendWindow = sv.sendWindow - k
             sv.streams[i].window = sv.streams[i].window - k
         }
-        if sv.streams[i].at >= n {
+        if sv.streams[i].at >= n && final {
+            if n == 0 {
+                // the end after flushed data: an empty DATA frame
+                let ?eerr = writeFrame(mut sv.conn, frameData, flagEndStream, id, []u8{})
+            }
             sv.forget(i)
         } else {
             i = i + 1
@@ -552,7 +573,7 @@ func (sv mut h2Server) dispatch(i int, mux ServeMux) {
 
 // h2Handle runs a request's handler and sends back its response.
 func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result) {
-    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true }
+    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id }
     let head = req.Method == "HEAD"
     mux.serve(mut w, own req)
     w.finish()

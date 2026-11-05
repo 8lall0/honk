@@ -419,6 +419,7 @@ struct h3Server {
     running int
     results chan h2result
     lim     limits
+    started map[string]bool // streams whose HEADERS went out (streamed responses)
 }
 
 // ListenAndServeHTTP3 serves HTTP/3 on Addr (UDP; ":https" if empty)
@@ -455,7 +456,9 @@ func (s Server) ServeHTTP3(l own quic.Listener) error {
             select {
                 let r, ok = recv(sv.results) {
                     if ok {
-                        sv.running = sv.running - 1
+                        if !r.part {
+                            sv.running = sv.running - 1
+                        }
                         sv.respond(own r)
                     }
                 }
@@ -619,14 +622,25 @@ func (sv mut h3Server) plain(h int, id int, code int, text string) {
     sv.respond(h2result{ conn: h, id: id, status: code, header: hd, body: body })
 }
 
-// respond writes a response on its stream and ends it.
+// respond writes a response (or, part, the start of one: a Flush) on its
+// stream, ending it with the last.
 func (sv mut h3Server) respond(r own h2result) {
-    let mut out = h3Frame(1, qpack.Encode(toQpack(responseFields(r))))
+    let key = format("{}:{}", r.conn, r.id)
+    let mut out []u8
+    if !sv.started.has(key) {
+        out = h3Frame(1, qpack.Encode(toQpack(responseFields(r))))
+        if r.part {
+            sv.started.set(clone(key), true)
+        }
+    }
     if !r.head && bodyAllowedForStatus(r.status) && len(r.body) > 0 {
         putBytes(mut out, h3Frame(0, r.body))
     }
-    let _ = sv.ln.Write(r.conn, r.id, out, true)
-    sv.ln.Forget(r.conn, r.id)
+    let _ = sv.ln.Write(r.conn, r.id, out, !r.part)
+    if !r.part {
+        sv.started.del(key)
+        sv.ln.Forget(r.conn, r.id)
+    }
 }
 
 // ListenAndServeHTTP3 listens on addr (UDP) and serves handler over

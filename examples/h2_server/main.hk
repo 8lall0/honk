@@ -166,6 +166,12 @@ func main() error {
     mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
         let _, _ = w.Write(bytes(strings.Repeat("b", 5000)))
     })
+    mux.HandleFunc("/stream", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, "first ")
+        w.Flush()
+        time.Sleep(300 * time.Millisecond)
+        let _, _ = fmt.Fprint(mut w, "second")
+    })
     mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
         let _, _ = fmt.Fprint(mut w, len(r.Body), " ", r.Header.Get("X-Long") == strings.Repeat("l", 400), " ", r.Header.Get("X-Trailer"))
     })
@@ -255,8 +261,32 @@ func main() error {
     r.send(frame(1, 5, 7, request("HEAD", "/big", []hpack.HeaderField{})))
     fmt.Println("HEAD:", r.response(7, true))
 
+    // a flushed response: its first part comes before the handler ends
+    r.send(frame(1, 5, 9, request("GET", "/stream", []hpack.HeaderField{})))
+    let ts = time.Now()
+    let mut parts []string
+    let mut early = false
+    for {
+        let typ, flags, s, p, ?serr = r.next()
+        if typ == 0 && s == 9 {
+            if len(p) > 0 {
+                let text, _ = string(p)
+                append(mut parts, own text)
+                if len(parts) == 1 {
+                    early = time.Since(ts) < 250 * time.Millisecond
+                }
+            }
+            if flags & 1 != 0 {
+                break
+            }
+        } else if typ == 1 && s == 9 && flags & 1 != 0 {
+            break
+        }
+    }
+    fmt.Println("streamed:", parts, "first part early:", early, "whole after the sleep:", time.Since(ts) >= 300 * time.Millisecond)
+
     // a request on an even stream: the connection ends
-    r.send(frame(1, 5, 8, request("GET", "/big", []hpack.HeaderField{})))
-    fmt.Println("even stream:", r.response(8, true))
+    r.send(frame(1, 5, 10, request("GET", "/big", []hpack.HeaderField{})))
+    fmt.Println("even stream:", r.response(10, true))
     return nil
 }

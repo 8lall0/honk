@@ -912,7 +912,11 @@ borrows; most others are real conflicts with `g mut` methods).
   client's windows. The same 2 ms polling while handlers run; idle =
   IdleTimeout then GOAWAY. Protocol errors → GOAWAY (even/reused stream
   ids, bad SETTINGS/PING/WINDOW_UPDATE sizes, PUSH_PROMISE, HPACK
-  failure). Flush does not stream under HTTP/2 (bodies go whole). `net/http/hpack`: Decoder
+  failure). Streaming (2026-11-05): ResponseWriter's h2 mode sends
+  partial results (`h2result.part`, the header with the first) on Flush
+  and past 16 KB buffered (`h2Flush`, through `h2ch`/`h2conn`/`h2id`);
+  the loops append them (`final` ends the stream; HTTP/3 keeps
+  `started` streams); a streamed body has no content-length, as Go. `net/http/hpack`: Decoder
   (dynamic table, Huffman from Go's tables via a (len, code) map),
   Encode (static indexes + literals, no Huffman); tables generated from
   x/net vendored in GOROOT. `examples/hpack_port` decodes blocks Go's
