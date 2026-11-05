@@ -607,8 +607,70 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         }
     }
     g.emitExits()
+    if isLeaf(g.body) {
+        // a leaf (it calls no function): no stack check (it cannot
+        // recurse), and its frame is pushed only on the way to a panic
+        let leafBody = clone(g.body)
+        let lbody = g.lazyFrames(leafBody, fname)
+        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, lbody)
+    }
     let body = g.popFrames(g.body)
     return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
+}
+
+// lazyFrames pushes a leaf function's frame just before each of its
+// panics (cold paths), so that traces still show it, called where its
+// caller recorded.
+func (g mut Gen) lazyFrames(body string, fname string) string {
+    if !g.trace {
+        return clone(body)
+    }
+    let info = g.posGlobal(fname)
+    let lines = strings.Split(body, "\n")
+    let mut out = ""
+    let mut n = 0
+    for line in lines {
+        if strings.HasPrefix(line, "  call void @honk_panic") {
+            n = n + 1
+            let k = str(n)
+            append(mut out, sp("  %%lf.s%s = call ptr @honk_cur_fst()\n  %%lf.dp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 0\n", k, k, k))
+            append(mut out, sp("  %%lf.d%s = load i64, ptr %%lf.dp%s\n  %%lf.rp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 2\n", k, k, k, k))
+            append(mut out, sp("  %%lf.ring%s = load ptr, ptr %%lf.rp%s\n  %%lf.i%s = and i64 %%lf.d%s, 63\n", k, k, k, k))
+            append(mut out, sp("  %%lf.slot%s = getelementptr { ptr, ptr }, ptr %%lf.ring%s, i64 %%lf.i%s\n  store ptr %s, ptr %%lf.slot%s\n", k, k, k, info, k))
+            append(mut out, sp("  %%lf.cpp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 1\n  %%lf.cp%s = load ptr, ptr %%lf.cpp%s\n", k, k, k, k))
+            append(mut out, sp("  %%lf.pp%s = getelementptr { ptr, ptr }, ptr %%lf.slot%s, i32 0, i32 1\n  store ptr %%lf.cp%s, ptr %%lf.pp%s\n", k, k, k, k))
+            append(mut out, sp("  %%lf.e%s = add i64 %%lf.d%s, 1\n  store i64 %%lf.e%s, ptr %%lf.dp%s\n", k, k, k, k))
+        }
+        append(mut out, line)
+        append(mut out, "\n")
+    }
+    return substr(out, 0, len(out) - 1)
+}
+
+// isLeaf reports whether body calls nothing but LLVM intrinsics and the
+// panic helpers, and does not use the frame state.
+func isLeaf(body string) bool {
+    if strings.Contains(body, "%fr.") {
+        return false
+    }
+    let mut at = 0
+    for {
+        let i = strings.Index(substr(body, at, len(body)), "call ")
+        if i < 0 {
+            return true
+        }
+        let rest = substr(body, at + i, len(body))
+        let mut end = strings.IndexByte(rest, '(')
+        if end < 0 {
+            return false
+        }
+        let callee = substr(rest, 0, end)
+        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow")
+        if !ok {
+            return false
+        }
+        at = at + i + 5
+    }
 }
 
 // popFrames pops the frame before every return of body.
