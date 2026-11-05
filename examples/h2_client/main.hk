@@ -96,6 +96,8 @@ func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (int, string, int, erro
 func serve(l own tls.Listener) error {
     let mut ln = l
     let mut c, ?err = ln.Accept()
+    // one connection: a later dial (after the GOAWAY) is refused at once
+    let _ = ln.Close()
     let mut preface []u8
     let ?perr = readN(mut c, 24, mut preface)
     let mut dec = hpack.NewDecoder(4096)
