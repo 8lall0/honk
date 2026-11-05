@@ -1,0 +1,130 @@
+// net/http's cookies, multipart forms and graceful shutdown, between its
+// server and client: a cookie set and sent back, a file uploaded with
+// mime/multipart, and Server.Context canceled while a request runs (it
+// completes; Serve returns ErrServerClosed after it; new connections are
+// refused), over HTTP/1.1 and over HTTPS (HTTP/2).
+module main
+
+import "context"
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "mime/multipart"
+import "net"
+import "net/http"
+import "strings"
+import "time"
+
+func mux() http.ServeMux {
+    let mut m = http.NewServeMux()
+    m.HandleFunc("/login", own func(w mut http.ResponseWriter, r http.Request) {
+        http.SetCookie(mut w, http.Cookie{ Name: "session", Value: "goose 42", Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode })
+        let _, _ = fmt.Fprint(mut w, "welcome")
+    })
+    m.HandleFunc("/me", own func(w mut http.ResponseWriter, r http.Request) {
+        let c, err = r.Cookie("session")
+        if err != nil {
+            http.Error(mut w, str(err), 401)
+            return
+        }
+        let _, _ = fmt.Fprint(mut w, "you are ", c.Value)
+    })
+    m.HandleFunc("POST /upload", own func(w mut http.ResponseWriter, r http.Request) {
+        let fh, err = r.FormFile("file")
+        if err != nil {
+            http.Error(mut w, str(err), 400)
+            return
+        }
+        let _, _ = fmt.Fprint(mut w, r.FormValue("title"), ": ", fh.Filename, " ", fh.Size, " bytes, ", fh.Header.Get("Content-Type"), ", ",
+            fh.Content[0] == 'H')
+    })
+    m.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
+        time.Sleep(400 * time.Millisecond)
+        let _, _ = fmt.Fprint(mut w, "slow but done")
+    })
+    return m
+}
+
+func serve(s own http.Server, l own net.Listener, cert own tls.Certificate, secure bool, done chan string) {
+    let mut err error
+    if secure {
+        err = s.ServeTLSWith(own l, cert)
+    } else {
+        err = s.Serve(own l)
+    }
+    send(done, format("serve returned: {}", err))
+}
+
+func fetch(c own http.Client, url own string, out chan string) {
+    let r, err = c.Get(url)
+    if err != nil {
+        send(out, str(err))
+        return
+    }
+    let text, _ = string(r.Body)
+    send(out, format("{} {}", r.Proto, text))
+}
+
+func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) error {
+    let ctx, cancel = context.WithCancel(context.Background())
+    let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
+    let addr = l.Addr()
+    let done = make(chan string, 1)
+    go serve(http.Server{ Handler: mux(), Context: ctx }, own l, clone(cert), secure, done)
+    let mut scheme = "http"
+    if secure {
+        scheme = "https"
+    }
+    let base = format("{}://{}", scheme, addr)
+    let mut c = http.NewClient()
+    c.TLSClientConfig.RootCAs = clone(roots)
+
+    // a cookie, set then sent back
+    let r1, ?e1 = c.Get(concat(base, "/login"))
+    let cookies = r1.Cookies()
+    fmt.Println(label, r1.Proto, r1.Header.Get("Set-Cookie"), len(cookies))
+    let mut req, ?qerr = http.NewRequest("GET", concat(base, "/me"), []u8{})
+    for ck in cookies {
+        req.AddCookie(ck)
+    }
+    let r2, ?e2 = c.Do(req)
+    let b2, _ = string(r2.Body)
+    let r3, ?e3 = c.Get(concat(base, "/me"))
+    let b3, _ = string(r3.Body)
+    fmt.Println(label, b2, "|", r3.StatusCode, strings.TrimSpace(b3))
+
+    // a multipart upload
+    let mut w = multipart.NewWriter()
+    let ?f1 = w.WriteField("title", "my goose")
+    let ?f2 = w.WriteFile("file", "goose.txt", bytes(strings.Repeat("Honk! ", 1000)))
+    let ?f3 = w.Close()
+    let r4, ?e4 = c.Post(concat(base, "/upload"), w.FormDataContentType(), w.Bytes())
+    let b4, _ = string(r4.Body)
+    fmt.Println(label, r4.StatusCode, b4)
+    let r5, ?e5 = c.Post(concat(base, "/upload"), "text/plain", bytes("not a form"))
+    let b5, _ = string(r5.Body)
+    fmt.Println(label, r5.StatusCode, strings.TrimSpace(b5))
+
+    // shutdown while a request runs: it completes, then Serve returns
+    let out = make(chan string, 1)
+    let t = time.Now()
+    go fetch(clone(c), concat(base, "/slow"), out)
+    time.Sleep(100 * time.Millisecond)
+    cancel()
+    let slow, _ = recv(out)
+    let served, _ = recv(done)
+    fmt.Println(label, slow, "|", served, "| waited for it:", time.Since(t) >= 400 * time.Millisecond)
+    let _, refused = http.Client{ TLSClientConfig: tls.Config{ RootCAs: clone(roots) } }.Get(concat(base, "/me"))
+    fmt.Println(label, "after shutdown:", strings.Contains(str(refused), "connection refused"))
+    return nil
+}
+
+func main() error {
+    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let ?e1 = run("http:", false, roots, cert)
+    let ?e2 = run("https:", true, roots, cert)
+    return nil
+}

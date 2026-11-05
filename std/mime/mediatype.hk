@@ -1,0 +1,389 @@
+// Package mime is media types (Go's mime: ParseMediaType and
+// FormatMediaType, RFC 2045 and RFC 2231 continuations and encodings).
+// Deviations: no type-by-extension table or encoded-words (RFC 2047).
+module mime
+
+import "strings"
+
+// ErrInvalidMediaParameter: the media type parsed, its parameters not.
+let ErrInvalidMediaParameter = error("mime: invalid media parameter")
+let errNoMediaType = error("mime: no media type")
+let errNoSlashAfterFirstToken = error("mime: expected slash after first token")
+let errNoTokenAfterSlash = error("mime: expected token after slash")
+let errUnexpectedContentAfterMediaSubtype = error("mime: unexpected content after media subtype")
+let errDuplicateParamName = error("mime: duplicate parameter name")
+
+let upperhex = "0123456789ABCDEF"
+
+func isTSpecial(c u8) bool {
+    return strings.IndexByte("()<>@,;:\\\"/[]?=", c) >= 0
+}
+
+func isTokenChar(c u8) bool {
+    return c > ' ' && c < 0x7f && !isTSpecial(c)
+}
+
+func isToken(s string) bool {
+    if s == "" {
+        return false
+    }
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if !isTokenChar(s[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+// needsEncoding reports whether s holds a rune outside printable ASCII
+// (tab allowed).
+func needsEncoding(s string) bool {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if (s[i] < ' ' || s[i] > '~') && s[i] != '\t' {
+            return true
+        }
+    }
+    return false
+}
+
+func sortedKeys(m map[string]string) []string {
+    let mut keys = m.keys()
+    // insertion sort: parameter lists are short
+    for let mut i = 1; i < len(keys); i = i + 1 {
+        let mut j = i
+        for j > 0 && keys[j - 1] > keys[j] {
+            let t = take(mut keys[j])
+            keys[j] = take(mut keys[j - 1])
+            keys[j - 1] = t
+            j = j - 1
+        }
+    }
+    return keys
+}
+
+// FormatMediaType is media type t with param, as RFC 2045 and 2616 write
+// it (names lower-cased, values quoted or RFC 2231-encoded as needed), or
+// "" if something cannot be written.
+func FormatMediaType(t string, param map[string]string) string {
+    let mut b = ""
+    let slash = strings.Index(t, "/")
+    if slash < 0 {
+        if !isToken(t) {
+            return ""
+        }
+        append(mut b, strings.ToLower(t))
+    } else {
+        let major = substr(t, 0, slash)
+        let sub = substr(t, slash + 1, len(t))
+        if !isToken(major) || !isToken(sub) {
+            return ""
+        }
+        append(mut b, strings.ToLower(major))
+        append(mut b, "/")
+        append(mut b, strings.ToLower(sub))
+    }
+    let keys = sortedKeys(param)
+    for attribute in keys {
+        let value, _ = param.get(attribute)
+        append(mut b, "; ")
+        if !isToken(attribute) {
+            return ""
+        }
+        append(mut b, strings.ToLower(attribute))
+        if needsEncoding(value) {
+            // RFC 2231 §4
+            append(mut b, "*=utf-8''")
+            for let mut i = 0; i < len(value); i = i + 1 {
+                let ch = value[i]
+                if ch <= ' ' || ch >= 0x7f || ch == '*' || ch == '\'' || ch == '%' || isTSpecial(ch) {
+                    append(mut b, "%")
+                    append(mut b, substr(upperhex, int(ch >> 4), int(ch >> 4) + 1))
+                    append(mut b, substr(upperhex, int(ch & 15), int(ch & 15) + 1))
+                } else {
+                    append(mut b, substr(value, i, i + 1))
+                }
+            }
+            continue
+        }
+        append(mut b, "=")
+        if isToken(value) {
+            append(mut b, value)
+            continue
+        }
+        append(mut b, "\"")
+        for let mut i = 0; i < len(value); i = i + 1 {
+            if value[i] == '"' || value[i] == '\\' {
+                append(mut b, "\\")
+            }
+            append(mut b, substr(value, i, i + 1))
+        }
+        append(mut b, "\"")
+    }
+    return b
+}
+
+func checkMediaTypeDisposition(s string) error {
+    let typ, rest = consumeToken(s)
+    if typ == "" {
+        return errNoMediaType
+    }
+    if rest == "" {
+        return nil
+    }
+    if !strings.HasPrefix(rest, "/") {
+        return errNoSlashAfterFirstToken
+    }
+    let subtype, rest2 = consumeToken(substr(rest, 1, len(rest)))
+    if subtype == "" {
+        return errNoTokenAfterSlash
+    }
+    if rest2 != "" {
+        return errUnexpectedContentAfterMediaSubtype
+    }
+    return nil
+}
+
+func trimLeftSpace(s string) string {
+    let mut i = 0
+    for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == 11 || s[i] == 12) {
+        i = i + 1
+    }
+    return substr(s, i, len(s))
+}
+
+// ParseMediaType parses a Content-Type or Content-Disposition value: the
+// media type (lower case) and its parameters (names lower case), RFC 2231
+// continuations joined and decoded. A media type with bad parameters
+// comes back with ErrInvalidMediaParameter.
+func ParseMediaType(v string) (string, map[string]string, error) {
+    let mut params map[string]string
+    let semi = strings.IndexByte(v, ';')
+    let mut base = clone(v)
+    if semi >= 0 {
+        base = substr(v, 0, semi)
+    }
+    let mediatype = strings.TrimSpace(strings.ToLower(base))
+    let cerr = checkMediaTypeDisposition(mediatype)
+    if cerr != nil {
+        let none map[string]string
+        return "", none, cerr
+    }
+    // parameters with a '*', by base name
+    let mut cont map[string]map[string]string
+    let mut rest = substr(v, len(base), len(v))
+    for len(rest) > 0 {
+        rest = trimLeftSpace(rest)
+        if len(rest) == 0 {
+            break
+        }
+        let key, value, after = consumeMediaParam(rest)
+        if key == "" {
+            if strings.TrimSpace(after) == ";" {
+                // a trailing semicolon: fine
+                break
+            }
+            let none map[string]string
+            return mediatype, none, ErrInvalidMediaParameter
+        }
+        let star = strings.IndexByte(key, '*')
+        if star >= 0 {
+            let baseName = substr(key, 0, star)
+            let mut pmap map[string]string
+            if cont.has(baseName) {
+                let got, _ = cont.get(baseName)
+                pmap = got
+            }
+            if pmap.has(key) {
+                let old, _ = pmap.get(key)
+                if old != value {
+                    let none map[string]string
+                    return "", none, errDuplicateParamName
+                }
+            }
+            pmap.set(clone(key), clone(value))
+            cont.set(own baseName, own pmap)
+        } else {
+            if params.has(key) {
+                let old, _ = params.get(key)
+                if old != value {
+                    let none map[string]string
+                    return "", none, errDuplicateParamName
+                }
+            }
+            params.set(clone(key), clone(value))
+        }
+        rest = after
+    }
+    // RFC 2231: "name*" (encoded) or "name*0", "name*1*"... (continued)
+    let names = cont.keys()
+    for key in names {
+        let pieces, _ = cont.get(key)
+        let single = format("{}*", key)
+        if pieces.has(single) {
+            let sv, _ = pieces.get(single)
+            let dec, ok = decode2231Enc(sv)
+            if ok {
+                params.set(clone(key), own dec)
+            }
+            continue
+        }
+        let mut buf = ""
+        let mut valid = false
+        for let mut n = 0; n < 10000; n = n + 1 {
+            let simple = format("{}*{}", key, n)
+            if pieces.has(simple) {
+                valid = true
+                let pv, _ = pieces.get(simple)
+                append(mut buf, pv)
+                continue
+            }
+            let encoded = format("{}*", simple)
+            if !pieces.has(encoded) {
+                break
+            }
+            valid = true
+            let ev, _ = pieces.get(encoded)
+            if n == 0 {
+                let dec, ok = decode2231Enc(ev)
+                if ok {
+                    append(mut buf, dec)
+                }
+            } else {
+                let dec, _ = percentHexUnescape(ev)
+                append(mut buf, dec)
+            }
+        }
+        if valid {
+            params.set(clone(key), own buf)
+        }
+    }
+    return mediatype, params, nil
+}
+
+func decode2231Enc(v string) (string, bool) {
+    let q1 = strings.IndexByte(v, '\'')
+    if q1 < 0 {
+        return "", false
+    }
+    let charset = strings.ToLower(substr(v, 0, q1))
+    let rest = substr(v, q1 + 1, len(v))
+    let q2 = strings.IndexByte(rest, '\'')
+    if q2 < 0 {
+        return "", false
+    }
+    if charset != "us-ascii" && charset != "utf-8" {
+        return "", false
+    }
+    return percentHexUnescape(substr(rest, q2 + 1, len(rest)))
+}
+
+// consumeToken is the token starting v, and the rest.
+func consumeToken(v string) (string, string) {
+    for let mut i = 0; i < len(v); i = i + 1 {
+        if !isTokenChar(v[i]) {
+            return substr(v, 0, i), substr(v, i, len(v))
+        }
+    }
+    return clone(v), ""
+}
+
+// consumeValue is the token or quoted-string starting v (unquoted), and
+// the rest; ("", v) if none.
+func consumeValue(v string) (string, string) {
+    if v == "" {
+        return "", ""
+    }
+    if v[0] != '"' {
+        return consumeToken(v)
+    }
+    let mut b []u8
+    let mut i = 1
+    for i < len(v) {
+        let r = v[i]
+        if r == '"' {
+            let s, _ = string(b)
+            return s, substr(v, i + 1, len(v))
+        }
+        // an escape of a tspecial; any other backslash is literal (MSIE's
+        // unescaped paths: "C:\dev\go\foo.txt")
+        if r == '\\' && i + 1 < len(v) && isTSpecial(v[i + 1]) {
+            append(mut b, v[i + 1])
+            i = i + 2
+            continue
+        }
+        if r == '\r' || r == '\n' {
+            return "", clone(v)
+        }
+        append(mut b, r)
+        i = i + 1
+    }
+    return "", clone(v)
+}
+
+func consumeMediaParam(v string) (string, string, string) {
+    let mut rest = trimLeftSpace(v)
+    if !strings.HasPrefix(rest, ";") {
+        return "", "", clone(v)
+    }
+    rest = trimLeftSpace(substr(rest, 1, len(rest)))
+    let p, r1 = consumeToken(rest)
+    let param = strings.ToLower(p)
+    if param == "" {
+        return "", "", clone(v)
+    }
+    rest = trimLeftSpace(r1)
+    if !strings.HasPrefix(rest, "=") {
+        return "", "", clone(v)
+    }
+    rest = trimLeftSpace(substr(rest, 1, len(rest)))
+    let value, rest2 = consumeValue(rest)
+    if value == "" && rest2 == rest {
+        return "", "", clone(v)
+    }
+    return param, value, rest2
+}
+
+func ishex(c u8) bool {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func unhex(c u8) u8 {
+    if c >= '0' && c <= '9' {
+        return c - '0'
+    } else if c >= 'a' && c <= 'f' {
+        return c - 'a' + 10
+    } else if c >= 'A' && c <= 'F' {
+        return c - 'A' + 10
+    }
+    return 0
+}
+
+func percentHexUnescape(s string) (string, bool) {
+    let mut i = 0
+    for i < len(s) {
+        if s[i] != '%' {
+            i = i + 1
+            continue
+        }
+        if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
+            return "", false
+        }
+        i = i + 3
+    }
+    let mut t []u8
+    i = 0
+    for i < len(s) {
+        if s[i] == '%' {
+            append(mut t, (unhex(s[i + 1]) << 4) | unhex(s[i + 2]))
+            i = i + 3
+        } else {
+            append(mut t, s[i])
+            i = i + 1
+        }
+    }
+    let out, err = string(t)
+    if err != nil {
+        return "", false
+    }
+    return out, true
+}

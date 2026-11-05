@@ -1,0 +1,68 @@
+parse "text/html" -> "text/html" [] <nil>
+parse "text/html; charset=utf-8" -> "text/html" [charset="utf-8"] <nil>
+parse "TEXT/HTML; CHARSET=\"UTF-8\"" -> "text/html" [charset="UTF-8"] <nil>
+parse "form-data; name=\"file\"; filename=\"a b.txt\"" -> "form-data" [filename="a b.txt" name="file"] <nil>
+parse "form-data; name=field; filename=C:\\dev\\go\\foo.txt" -> "form-data" [] mime: invalid media parameter
+parse "form-data; name=\"x\\\"y\"" -> "form-data" [name="x\"y"] <nil>
+parse "attachment; filename*=UTF-8''na%C3%AFve%20file.txt" -> "attachment" [filename="naïve file.txt"] <nil>
+parse "attachment; filename*=iso-8859-1''x" -> "attachment" [] <nil>
+parse "message/external-body; access-type=URL; URL*0=\"ftp://\"; URL*1=\"cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar\"" -> "message/external-body" [access-type="URL" url="ftp://cs.utk.edu/pub/moore/bulk-mailer/bulk-mailer.tar"] <nil>
+parse "application/x-stuff; title*0*=us-ascii'en'This%20is%20even%20more%20; title*1*=%2A%2A%2Afun%2A%2A%2A%20; title*2=\"isn't it!\"" -> "application/x-stuff" [title="This is even more ***fun*** isn't it!"] <nil>
+parse "text/plain;" -> "text/plain" [] <nil>
+parse "text/plain; ;" -> "text/plain" [] mime: invalid media parameter
+parse "text/plain; charset" -> "text/plain" [] mime: invalid media parameter
+parse "text/plain; a=1; a=2" -> "" [] mime: duplicate parameter name
+parse "text/plain; a=1; a=1" -> "text/plain" [a="1"] <nil>
+parse "/plain" -> "" [] mime: no media type
+parse "text/" -> "" [] mime: expected token after slash
+parse "text/plain/x" -> "" [] mime: unexpected content after media subtype
+parse "text plain" -> "" [] mime: expected slash after first token
+parse "" -> "" [] mime: no media type
+parse "multipart/form-data; boundary=----WebKitFormBoundaryABC" -> "multipart/form-data" [boundary="----WebKitFormBoundaryABC"] <nil>
+text/html; charset=utf-8
+form-data; filename="x\"y\\z.txt"; name="a b"
+attachment; filename*=utf-8''na%C3%AFve.txt
+ 
+text; a=2; z=1
+== simple
+  part [Content-Disposition=["form-data; name=\"field\""]] name="field" file="" body="value one"
+  part [Content-Disposition=["form-data; name=\"file\"; filename=\"dir/a.txt\""] Content-Type=["text/plain"]] name="file" file="a.txt" body="line1\r\nline2"
+  EOF
+== preamble and epilogue
+  part [X-A=["1"]] name="" file="" body="body"
+  EOF
+== bare LF
+  part [X-A=["1"]] name="" file="" body="body with --XYZ-not inside"
+  part [X-B=["2"]] name="" file="" body="second"
+  EOF
+== transport padding
+  part [X-A=["1"]] name="" file="" body="body"
+  EOF
+== empty part
+  part [X-A=["1"]] name="" file="" body=""
+  EOF
+== quoted-printable
+  part [X-A=["1"]] name="" file="" body="naïve soft\r\nline="
+  EOF
+== truncated
+  part error: unexpected EOF
+== garbage between
+  part [X-A=["1"]] name="" file="" body="body"
+  part [] name="" file="" body="b2"
+  EOF
+== folded header
+  part [X-Long=["a b"] X-Lower=["v"]] name="" file="" body="body"
+  EOF
+== no final
+  part [X-A=["1"]] name="" file="" body="body"
+  EOF
+<nil> mime: invalid boundary length mime: invalid boundary character <nil> mime: invalid boundary character
+"--my-boundary\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nHonk \"the\" goose\r\n--my-boundary\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"dir\\\\x\\\"y.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\x00\x01\x02hi\r\n--my-boundary\r\nContent-Disposition: form-data; name=\"meta\"\r\nContent-Type: application/json\r\nX-Custom: 1\r\n\r\n{\"a\":1}\r\n--my-boundary--\r\n"
+multipart/form-data; boundary=my-boundary
+multipart/form-data; boundary="with space"
+form error: <nil>
+value meta=["{\"a\":1}"]
+value name=["Honk \"the\" goose"]
+file "dir\\x\"y.bin" size=5 content="\x00\x01\x02hi" type="application/octet-stream"
+--- stderr
+--- exit 0

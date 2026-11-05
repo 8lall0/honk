@@ -1,0 +1,644 @@
+// Package multipart is MIME multipart bodies (RFC 2046, RFC 7578), after
+// Go's mime/multipart, over whole bodies: a Reader parses one (NextPart,
+// ReadForm), a Writer builds one. Deviations, as net/http's bodies are
+// whole: NewReader takes the body as []u8, a Part's Body and a
+// FileHeader's Content are the data, and the Writer keeps what it writes
+// (Bytes) with WriteFile/WritePart in place of part writers. Quoted-
+// printable parts are decoded, as in Go.
+module multipart
+
+import "crypto/rand"
+import "encoding/hex"
+import "errors"
+import "io"
+import "mime"
+import "path"
+import "strings"
+
+let ErrMessageTooLarge = error("multipart: message too large")
+
+let maxHeaders = 10000
+let maxParts = 1000
+
+// Header is a part's MIME header: canonical keys, values in order.
+struct Header {
+    keys []string
+    vals [][]string
+}
+
+// canonical is key in MIME canonical form ("content-type" →
+// "Content-Type"); keys with spaces or other odd bytes are kept as they
+// are (textproto.CanonicalMIMEHeaderKey).
+func canonical(key string) string {
+    for let mut i = 0; i < len(key); i = i + 1 {
+        let c = key[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+            strings.IndexByte("!#$%&'*+.^_`|~", c) >= 0
+        if !ok {
+            return clone(key)
+        }
+    }
+    let mut b []u8
+    let mut upper = true
+    for let mut i = 0; i < len(key); i = i + 1 {
+        let mut c = key[i]
+        if upper && c >= 'a' && c <= 'z' {
+            c = c - 32
+        } else if !upper && c >= 'A' && c <= 'Z' {
+            c = c + 32
+        }
+        append(mut b, c)
+        upper = c == '-'
+    }
+    let s, _ = string(b)
+    return s
+}
+
+func (h Header) index(key string) int {
+    let k = canonical(key)
+    for let mut i = 0; i < len(h.keys); i = i + 1 {
+        if h.keys[i] == k {
+            return i
+        }
+    }
+    return -1
+}
+
+// Get is key's first value, or "".
+func (h Header) Get(key string) string {
+    let i = h.index(key)
+    if i < 0 || len(h.vals[i]) == 0 {
+        return ""
+    }
+    return clone(h.vals[i][0])
+}
+
+func (h Header) Values(key string) []string {
+    let i = h.index(key)
+    if i < 0 {
+        return []string{}
+    }
+    return clone(h.vals[i])
+}
+
+func (h mut Header) Add(key string, value string) {
+    let i = h.index(key)
+    if i < 0 {
+        append(mut h.keys, canonical(key))
+        append(mut h.vals, []string{clone(value)})
+        return
+    }
+    append(mut h.vals[i], clone(value))
+}
+
+func (h mut Header) Set(key string, value string) {
+    let i = h.index(key)
+    if i < 0 {
+        h.Add(key, value)
+        return
+    }
+    h.vals[i] = []string{clone(value)}
+}
+
+func (h mut Header) Del(key string) {
+    let i = h.index(key)
+    if i < 0 {
+        return
+    }
+    let mut keys []string
+    let mut vals [][]string
+    for let mut j = 0; j < len(h.keys); j = j + 1 {
+        if j != i {
+            append(mut keys, take(mut h.keys[j]))
+            append(mut vals, take(mut h.vals[j]))
+        }
+    }
+    h.keys = keys
+    h.vals = vals
+}
+
+// Keys is the header's keys, in the order they came.
+func (h Header) Keys() []string {
+    return clone(h.keys)
+}
+
+// Part is one part of a multipart body.
+struct Part {
+    Header Header
+    Body   []u8
+}
+
+// FormName is the part's form field name (Content-Disposition
+// form-data's name), or "".
+func (p Part) FormName() string {
+    let disp, params, err = mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+    if err != nil || disp != "form-data" || !params.has("name") {
+        return ""
+    }
+    let n, _ = params.get("name")
+    return n
+}
+
+// FileName is the base of the part's file name (Content-Disposition's
+// filename), or "".
+func (p Part) FileName() string {
+    let _, params, err = mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+    if err != nil || !params.has("filename") {
+        return ""
+    }
+    let f, _ = params.get("filename")
+    if f == "" {
+        return ""
+    }
+    return path.Base(f)
+}
+
+// Reader reads the parts of a multipart body.
+struct Reader {
+    data         []u8
+    at           int
+    partsRead    int
+    nl           string // "\r\n", or "\n" once the first boundary line shows it
+    dashBoundary string // "--boundary"
+}
+
+// NewReader reads the parts of body, separated by boundary.
+func NewReader(body []u8, boundary string) Reader {
+    return Reader{ data: clone(body), nl: "\r\n", dashBoundary: format("--{}", boundary) }
+}
+
+// line is the next line (its '\n' included), and whether the data ended
+// before a '\n'.
+func (r mut Reader) line() (string, bool) {
+    let start = r.at
+    for r.at < len(r.data) {
+        r.at = r.at + 1
+        if r.data[r.at - 1] == '\n' {
+            let s, _ = string(clone(r.data[start:r.at]))
+            return s, false
+        }
+    }
+    let s, _ = string(clone(r.data[start:r.at]))
+    return s, true
+}
+
+func skipLWSP(s string) string {
+    let mut i = 0
+    for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+        i = i + 1
+    }
+    return substr(s, i, len(s))
+}
+
+func (r Reader) isFinalBoundary(line string) bool {
+    let dd = format("{}--", r.dashBoundary)
+    if !strings.HasPrefix(line, dd) {
+        return false
+    }
+    let rest = skipLWSP(substr(line, len(dd), len(line)))
+    return len(rest) == 0 || rest == r.nl
+}
+
+func (r mut Reader) isBoundaryDelimiterLine(line string) bool {
+    if !strings.HasPrefix(line, r.dashBoundary) {
+        return false
+    }
+    let rest = skipLWSP(substr(line, len(r.dashBoundary), len(line)))
+    // the first boundary line says whether lines end in "\n" only
+    if r.partsRead == 0 && rest == "\n" {
+        r.nl = "\n"
+    }
+    return rest == r.nl
+}
+
+// matchAfterPrefix says what follows a boundary found at buf[at:at+n]:
+// -1 not a boundary (part of the data), +1 a boundary (the data is
+// whole: nothing is read later).
+func matchAfterPrefix(buf []u8, at int, n int) int {
+    if at + n == len(buf) {
+        return 1
+    }
+    let c = buf[at + n]
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+        return 1
+    }
+    if c == '-' {
+        if at + n + 1 == len(buf) {
+            return -1
+        }
+        if buf[at + n + 1] == '-' {
+            return 1
+        }
+    }
+    return -1
+}
+
+func hasPrefixAt(buf []u8, at int, p string) bool {
+    if at + len(p) > len(buf) {
+        return false
+    }
+    for let mut i = 0; i < len(p); i = i + 1 {
+        if buf[at + i] != p[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// body takes the current part's data: up to the next nl + boundary.
+func (r mut Reader) body() ([]u8, error) {
+    let start = r.at
+    if hasPrefixAt(r.data, start, r.dashBoundary) && matchAfterPrefix(r.data, start, len(r.dashBoundary)) == 1 {
+        return []u8{}, nil
+    }
+    let nlb = format("{}{}", r.nl, r.dashBoundary)
+    for let mut i = start; i + len(nlb) <= len(r.data); i = i + 1 {
+        if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
+            r.at = i
+            return clone(r.data[start:i]), nil
+        }
+    }
+    r.at = len(r.data)
+    return clone(r.data[start:]), io.ErrUnexpectedEOF
+}
+
+// header reads a part's header lines up to an empty one.
+func (r mut Reader) header() (Header, error) {
+    let mut h Header
+    let mut count = 0
+    for {
+        let raw, eof = r.line()
+        let mut line = strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+        if eof && raw == "" {
+            return h, io.EOF
+        }
+        if line == "" {
+            return h, nil
+        }
+        // continuation lines
+        for r.at < len(r.data) && (r.data[r.at] == ' ' || r.data[r.at] == '\t') {
+            let more, _ = r.line()
+            append(mut line, " ")
+            append(mut line, strings.TrimSpace(more))
+        }
+        let colon = strings.IndexByte(line, ':')
+        if colon <= 0 {
+            return h, error(format("malformed MIME header line: {}", line))
+        }
+        count = count + 1
+        if count > maxHeaders {
+            return h, ErrMessageTooLarge
+        }
+        h.Add(substr(line, 0, colon), strings.TrimSpace(substr(line, colon + 1, len(line))))
+        if eof {
+            return h, io.EOF
+        }
+    }
+}
+
+// NextPart is the next part (io.EOF after the last); a quoted-printable
+// part comes decoded, its Content-Transfer-Encoding removed.
+func (r mut Reader) NextPart() (Part, error) {
+    return r.next(false)
+}
+
+// NextRawPart is NextPart without decoding.
+func (r mut Reader) NextRawPart() (Part, error) {
+    return r.next(true)
+}
+
+func (r mut Reader) next(raw bool) (Part, error) {
+    if r.dashBoundary == "--" {
+        return Part{}, error("multipart: boundary is empty")
+    }
+    let mut expectNewPart = false
+    for {
+        let line, eof = r.line()
+        if eof && r.isFinalBoundary(line) {
+            return Part{}, io.EOF
+        }
+        if eof {
+            return Part{}, error(format("multipart: NextPart: {}", io.EOF))
+        }
+        if r.isBoundaryDelimiterLine(line) {
+            r.partsRead = r.partsRead + 1
+            let mut h, ?herr = r.header()
+            let mut data, berr = r.body()
+            if !raw && strings.EqualFold(h.Get("Content-Transfer-Encoding"), "quoted-printable") {
+                h.Del("Content-Transfer-Encoding")
+                let dec, qerr = decodeQP(data)
+                if qerr != nil {
+                    return Part{}, qerr
+                }
+                data = dec
+            }
+            if berr != nil {
+                return Part{}, berr
+            }
+            return Part{ Header: h, Body: data }, nil
+        }
+        if r.isFinalBoundary(line) {
+            return Part{}, io.EOF
+        }
+        if expectNewPart {
+            return Part{}, error(format("multipart: expecting a new Part; got line {}", quote(line)))
+        }
+        if r.partsRead == 0 {
+            // a preamble
+            continue
+        }
+        if line == r.nl {
+            expectNewPart = true
+            continue
+        }
+        return Part{}, error(format("multipart: unexpected line in Next(): {}", quote(line)))
+    }
+}
+
+func quote(s string) string {
+    let mut out = "\""
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if c == '\n' {
+            append(mut out, "\\n")
+        } else if c == '\r' {
+            append(mut out, "\\r")
+        } else if c == '"' || c == '\\' {
+            append(mut out, "\\")
+            append(mut out, substr(s, i, i + 1))
+        } else {
+            append(mut out, substr(s, i, i + 1))
+        }
+    }
+    append(mut out, "\"")
+    return out
+}
+
+// decodeQP decodes quoted-printable data (RFC 2045 §6.7): =XX escapes,
+// soft line breaks, trailing white space dropped.
+func decodeQP(data []u8) ([]u8, error) {
+    let mut out []u8
+    let mut lineStart = 0
+    for lineStart < len(data) {
+        let mut end = lineStart
+        for end < len(data) && data[end] != '\n' {
+            end = end + 1
+        }
+        let hasLF = end < len(data)
+        let mut e = end
+        if e > lineStart && data[e - 1] == '\r' {
+            e = e - 1
+        }
+        // trailing white space is not part of the data
+        for e > lineStart && (data[e - 1] == ' ' || data[e - 1] == '\t') {
+            e = e - 1
+        }
+        let mut soft = false
+        let mut i = lineStart
+        for i < e {
+            let c = data[i]
+            if c == '=' {
+                if i + 1 == e {
+                    soft = true
+                    i = i + 1
+                    continue
+                }
+                if i + 2 < e {
+                    let hi = hexVal(data[i + 1])
+                    let lo = hexVal(data[i + 2])
+                    if hi >= 0 && lo >= 0 {
+                        append(mut out, u8(hi * 16 + lo))
+                        i = i + 3
+                        continue
+                    }
+                }
+                return []u8{}, error("multipart: invalid quoted-printable escape")
+            }
+            append(mut out, c)
+            i = i + 1
+        }
+        if hasLF && !soft {
+            if end > lineStart && data[end - 1] == '\r' {
+                append(mut out, '\r')
+            }
+            append(mut out, '\n')
+        }
+        lineStart = end + 1
+    }
+    return out, nil
+}
+
+func hexVal(c u8) int {
+    if c >= '0' && c <= '9' {
+        return int(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        return int(c - 'a') + 10
+    } else if c >= 'A' && c <= 'F' {
+        return int(c - 'A') + 10
+    }
+    return -1
+}
+
+// ---------- forms ----------
+
+// FileHeader is a file part of a form.
+struct FileHeader {
+    Filename string
+    Header   Header
+    Size     int
+    Content  []u8
+}
+
+// Form is a parsed multipart form: field values and files, by name.
+struct Form {
+    Value map[string][]string
+    File  map[string][]FileHeader
+}
+
+// ReadForm reads every part: those with a file name into File, the
+// others into Value (at most 1000 parts, as Go).
+func (r mut Reader) ReadForm() (Form, error) {
+    let mut form Form
+    let mut parts = 0
+    for {
+        let p, err = r.NextPart()
+        if err != nil {
+            if errors.Is(err, io.EOF) {
+                break
+            }
+            return Form{}, err
+        }
+        if parts >= maxParts {
+            return Form{}, ErrMessageTooLarge
+        }
+        parts = parts + 1
+        let name = p.FormName()
+        if name == "" {
+            continue
+        }
+        let filename = p.FileName()
+        if filename == "" {
+            let mut vs []string
+            if form.Value.has(name) {
+                let old, _ = form.Value.get(name)
+                vs = old
+            }
+            let text, _ = string(clone(p.Body))
+            append(mut vs, own text)
+            form.Value.set(clone(name), own vs)
+            continue
+        }
+        let mut fs []FileHeader
+        if form.File.has(name) {
+            let old, _ = form.File.get(name)
+            fs = old
+        }
+        append(mut fs, FileHeader{ Filename: filename, Header: clone(p.Header), Size: len(p.Body), Content: clone(p.Body) })
+        form.File.set(clone(name), own fs)
+    }
+    return form, nil
+}
+
+// ---------- writing ----------
+
+// Writer builds a multipart body.
+struct Writer {
+    boundary string
+    out      []u8
+    parts    int
+    closed   bool
+}
+
+// NewWriter is a Writer with a random boundary.
+func NewWriter() Writer {
+    return Writer{ boundary: hex.EncodeToString(rand.Bytes(30)) }
+}
+
+func (w Writer) Boundary() string {
+    return clone(w.boundary)
+}
+
+// SetBoundary sets the boundary (before any part: 1 to 70 of RFC 2046's
+// characters, not ending in a space).
+func (w mut Writer) SetBoundary(boundary string) error {
+    if w.parts > 0 {
+        return error("mime: SetBoundary called after write")
+    }
+    if len(boundary) < 1 || len(boundary) > 70 {
+        return error("mime: invalid boundary length")
+    }
+    for let mut i = 0; i < len(boundary); i = i + 1 {
+        let b = boundary[i]
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || strings.IndexByte("'()+_,-./:=?", b) >= 0 ||
+            (b == ' ' && i != len(boundary) - 1) {
+            continue
+        }
+        return error("mime: invalid boundary character")
+    }
+    w.boundary = clone(boundary)
+    return nil
+}
+
+// FormDataContentType is the Content-Type of the form being written.
+func (w Writer) FormDataContentType() string {
+    let mut b = clone(w.boundary)
+    if strings.ContainsAny(b, "()<>@,;:\\\"/[]?= ") {
+        b = format("\"{}\"", b)
+    }
+    return format("multipart/form-data; boundary={}", b)
+}
+
+// WritePart writes a part with header (keys in sorted order) and data.
+func (w mut Writer) WritePart(header Header, data []u8) error {
+    if w.closed {
+        return error("multipart: can't write to closed part")
+    }
+    let mut b = ""
+    if w.parts > 0 {
+        append(mut b, format("\r\n--{}\r\n", w.boundary))
+    } else {
+        append(mut b, format("--{}\r\n", w.boundary))
+    }
+    let mut keys = header.Keys()
+    for let mut i = 1; i < len(keys); i = i + 1 {
+        let mut j = i
+        for j > 0 && keys[j - 1] > keys[j] {
+            let t = take(mut keys[j])
+            keys[j] = take(mut keys[j - 1])
+            keys[j - 1] = t
+            j = j - 1
+        }
+    }
+    for k in keys {
+        let vs = header.Values(k)
+        for v in vs {
+            append(mut b, format("{}: {}\r\n", k, v))
+        }
+    }
+    append(mut b, "\r\n")
+    for let mut i = 0; i < len(b); i = i + 1 {
+        append(mut w.out, b[i])
+    }
+    for let mut i = 0; i < len(data); i = i + 1 {
+        append(mut w.out, data[i])
+    }
+    w.parts = w.parts + 1
+    return nil
+}
+
+func escapeQuotes(s string) string {
+    let mut out = ""
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if c == '\\' {
+            append(mut out, "\\\\")
+        } else if c == '"' {
+            append(mut out, "\\\"")
+        } else if c == '\r' {
+            append(mut out, "%0D")
+        } else if c == '\n' {
+            append(mut out, "%0A")
+        } else {
+            append(mut out, substr(s, i, i + 1))
+        }
+    }
+    return out
+}
+
+// FileContentDisposition is the Content-Disposition of a form file.
+func FileContentDisposition(fieldname string, filename string) string {
+    return format("form-data; name=\"{}\"; filename=\"{}\"", escapeQuotes(fieldname), escapeQuotes(filename))
+}
+
+// WriteField writes a form field.
+func (w mut Writer) WriteField(fieldname string, value string) error {
+    let mut h Header
+    h.Set("Content-Disposition", format("form-data; name=\"{}\"", escapeQuotes(fieldname)))
+    return w.WritePart(h, bytes(value))
+}
+
+// WriteFile writes a form file (Content-Type application/octet-stream).
+func (w mut Writer) WriteFile(fieldname string, filename string, data []u8) error {
+    let mut h Header
+    h.Set("Content-Disposition", FileContentDisposition(fieldname, filename))
+    h.Set("Content-Type", "application/octet-stream")
+    return w.WritePart(h, data)
+}
+
+// Close writes the final boundary.
+func (w mut Writer) Close() error {
+    if w.closed {
+        return nil
+    }
+    w.closed = true
+    let end = format("\r\n--{}--\r\n", w.boundary)
+    for let mut i = 0; i < len(end); i = i + 1 {
+        append(mut w.out, end[i])
+    }
+    return nil
+}
+
+// Bytes is the body written so far.
+func (w Writer) Bytes() []u8 {
+    return clone(w.out)
+}

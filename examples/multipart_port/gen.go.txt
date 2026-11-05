@@ -1,0 +1,126 @@
+// The Go side of multipart_port (Go 1.27 made expected.out): media types
+// parsed and formatted, multipart bodies read, written and read as forms.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/textproto"
+	"os"
+	"sort"
+	"strings"
+)
+
+func params(m map[string]string) string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b []string
+	for _, k := range keys {
+		b = append(b, fmt.Sprintf("%s=%q", k, m[k]))
+	}
+	return strings.Join(b, " ")
+}
+
+func header(h textproto.MIMEHeader) string {
+	var keys []string
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b []string
+	for _, k := range keys {
+		b = append(b, fmt.Sprintf("%s=%q", k, h[k]))
+	}
+	return strings.Join(b, " ")
+}
+
+func read(name, body, boundary string) {
+	fmt.Println("==", name)
+	r := multipart.NewReader(strings.NewReader(body), boundary)
+	for {
+		p, err := r.NextPart()
+		if err == io.EOF {
+			fmt.Println("  EOF")
+			return
+		}
+		if err != nil {
+			fmt.Println("  error:", err)
+			return
+		}
+		data, rerr := io.ReadAll(p)
+		if rerr != nil {
+			fmt.Println("  part error:", rerr)
+			return
+		}
+		fmt.Printf("  part [%s] name=%q file=%q body=%q\n", header(p.Header), p.FormName(), p.FileName(), data)
+	}
+}
+
+func main() {
+	f, _ := os.Open("mediatypes.txt")
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		mt, p, err := mime.ParseMediaType(sc.Text())
+		fmt.Printf("parse %q -> %q [%s] %v\n", sc.Text(), mt, params(p), err)
+	}
+	fmt.Println(mime.FormatMediaType("Text/HTML", map[string]string{"charset": "utf-8"}))
+	fmt.Println(mime.FormatMediaType("form-data", map[string]string{"name": "a b", "filename": "x\"y\\z.txt"}))
+	fmt.Println(mime.FormatMediaType("attachment", map[string]string{"filename": "naïve.txt"}))
+	fmt.Println(mime.FormatMediaType("bad type", nil), mime.FormatMediaType("text/plain", map[string]string{"bad key": "v"}))
+	fmt.Println(mime.FormatMediaType("text", map[string]string{"z": "1", "a": "2"}))
+
+	b := "--XYZ\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue one\r\n--XYZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dir/a.txt\"\r\nContent-Type: text/plain\r\n\r\nline1\r\nline2\r\n--XYZ--\r\n"
+	read("simple", b, "XYZ")
+	read("preamble and epilogue", "This is a preamble\r\n--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ--\r\nepilogue here\r\n", "XYZ")
+	read("bare LF", "--XYZ\nX-A: 1\n\nbody with --XYZ-not inside\n--XYZ\nX-B: 2\n\nsecond\n--XYZ--\n", "XYZ")
+	read("transport padding", "--XYZ  \r\nX-A: 1\r\n\r\nbody\r\n--XYZ--  \r\n", "XYZ")
+	read("empty part", "--XYZ\r\nX-A: 1\r\n\r\n\r\n--XYZ--\r\n", "XYZ")
+	read("quoted-printable", "--XYZ\r\nContent-Transfer-Encoding: quoted-printable\r\nX-A: 1\r\n\r\nna=C3=AFve =\r\nsoft   \r\nline=3D\r\n--XYZ--\r\n", "XYZ")
+	read("truncated", "--XYZ\r\nX-A: 1\r\n\r\nno end", "XYZ")
+	read("garbage between", "--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ\r\n\r\nb2\r\n--XYZ--\r\n", "XYZ")
+	read("folded header", "--XYZ\r\nX-Long: a\r\n  b\r\nx-lower: v\r\n\r\nbody\r\n--XYZ--\r\n", "XYZ")
+	read("no final", "--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ\r\n", "XYZ")
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	fmt.Println(w.SetBoundary("my-boundary"), w.SetBoundary(""), w.SetBoundary("bad;char"), w.SetBoundary("ok space here"), w.SetBoundary("trailing "))
+	w.SetBoundary("my-boundary")
+	w.WriteField("name", "Honk \"the\" goose")
+	fw, _ := w.CreateFormFile("upload", "dir\\x\"y.bin")
+	fw.Write([]byte{0, 1, 2, 'h', 'i'})
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Type", "application/json")
+	h.Set("X-Custom", "1")
+	h.Set("Content-Disposition", `form-data; name="meta"`)
+	pw, _ := w.CreatePart(h)
+	pw.Write([]byte(`{"a":1}`))
+	w.Close()
+	fmt.Printf("%q\n%s\n", buf.String(), w.FormDataContentType())
+	w2 := multipart.NewWriter(io.Discard)
+	w2.SetBoundary("with space")
+	fmt.Println(w2.FormDataContentType())
+
+	r := multipart.NewReader(bytes.NewReader(buf.Bytes()), "my-boundary")
+	form, err := r.ReadForm(1 << 20)
+	fmt.Println("form error:", err)
+	var keys []string
+	for k := range form.Value {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Printf("value %s=%q\n", k, form.Value[k])
+	}
+	for _, fh := range form.File["upload"] {
+		ff, _ := fh.Open()
+		data, _ := io.ReadAll(ff)
+		fmt.Printf("file %q size=%d content=%q type=%q\n", fh.Filename, fh.Size, data, fh.Header.Get("Content-Type"))
+	}
+}

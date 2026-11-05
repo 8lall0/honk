@@ -388,7 +388,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack net/http/qpack net/quic sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -769,7 +769,24 @@ borrows; most others are real conflicts with `g mut` methods).
   Request.Cookies/CookiesNamed/Cookie (ErrNoCookie)/AddCookie,
   Response.Cookies; invalid bytes dropped without logging; an unset
   Expires is the zero Time, Honk's being 1970) — `examples/cookie_port`
-  = Go 1.27's output.
+  = Go 1.27's output. Forms (2026-11-05): `std/mime` (ParseMediaType
+  with RFC 2231 continuations/encodings, FormatMediaType; Go's errors;
+  an encoding giving invalid UTF-8 is refused) and `std/mime/multipart`
+  over whole bodies (Reader: NextPart/NextRawPart with Go's boundary
+  rules, bare-LF bodies, preambles, transport padding, quoted-printable
+  decoded; ReadForm → Form{Value, File []FileHeader{Filename, Header,
+  Size, Content}}; Writer keeping its bytes: WriteField, WriteFile,
+  WritePart, SetBoundary, FormDataContentType, Close, Bytes; Header with
+  canonical keys); Request.MultipartReader/MultipartForm (parsed per
+  call: requests are read-only)/FormFile/PostFormValue, FormValue reads
+  multipart too; `examples/multipart_port` = Go's output. Graceful
+  shutdown: `Server.Context` (done → stop accepting, connections finish
+  their exchange, idle ones close, HTTP/2 GOAWAY, HTTP/3 closes after
+  its requests; Serve returns ErrServerClosed after `drain`, bounded by
+  ShutdownTimeout): accept and idle waits poll the context every 100 ms
+  (`shutdownPoll`; a WaitGroup counts connections; tls.Listener got
+  SetDeadline). `examples/http_forms`: cookies, an upload and a shutdown
+  mid-request, over HTTP/1.1 and HTTP/2.
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
   `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:

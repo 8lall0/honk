@@ -61,6 +61,7 @@ struct h2Server {
     running    int // handlers not yet answered
     results    chan h2result
     goaway     bool
+    lastActive time.Time
 }
 
 // serveH2 serves an HTTP/2 connection until the client closes it, it
@@ -68,7 +69,7 @@ struct h2Server {
 func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st own tls.ConnectionState) {
     let remote = c.RemoteAddr()
     let mut sv = h2Server{ conn: c, rd: rd, dec: hpack.NewDecoder(4096), lim: lim, remote: remote, tlsState: st, maxFrame: 16384,
-        initWindow: 65535, sendWindow: 65535, results: make(chan h2result, 4 * h2ServerStreams) }
+        initWindow: 65535, sendWindow: 65535, results: make(chan h2result, 4 * h2ServerStreams), lastActive: time.Now() }
     if lim.read > 0 {
         let _ = sv.conn.SetReadDeadline(time.Now().Add(lim.read))
     }
@@ -113,19 +114,36 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
         if sv.goaway && sv.running == 0 && len(sv.streams) == 0 {
             return
         }
+        // a shutdown: no new streams, the open ones finish
+        if !sv.goaway && lim.stopping() {
+            let _ = sv.goAway(0)
+            continue
+        }
         // wait: briefly while handlers run, else for the next frame (up to
-        // the idle timeout when no stream is open)
-        let mut wait = -1
+        // the idle timeout when no stream is open), looking now and then
+        // whether the server shuts down
+        let mut wait = shutdownPoll
         if sv.running > 0 {
             wait = h2Poll
-        } else if len(sv.streams) == 0 && lim.idle > 0 {
-            wait = lim.idle
+        }
+        let idleFor = time.Since(sv.lastActive)
+        if sv.running == 0 && len(sv.streams) == 0 && lim.idle > 0 && lim.idle - idleFor < wait {
+            wait = lim.idle - idleFor
+            if wait < 0 {
+                wait = 0
+            }
         }
         let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, sv.lim.maxBody + 16384, wait)
         if ferr != nil {
             return
         }
+        if got {
+            sv.lastActive = time.Now()
+        }
         if !got {
+            if sv.running > 0 || len(sv.streams) > 0 || lim.idle <= 0 || time.Since(sv.lastActive) < lim.idle {
+                continue
+            }
             if sv.running == 0 && len(sv.streams) == 0 {
                 // idle too long
                 let _ = sv.goAway(0)

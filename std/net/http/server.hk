@@ -2,16 +2,20 @@
 // per-connection loop and Server.
 module http
 
+import "context"
 import "crypto/tls"
 import "errors"
 import "fmt"
 import "io"
 import "net"
+import "mime"
+import "mime/multipart"
 import "net/url"
 import "os"
 import "path"
 import "strconv"
 import "strings"
+import "sync"
 import "time"
 
 // ErrBodyNotAllowed is the error of writing a body that the request
@@ -82,18 +86,89 @@ func (r Request) Referer() string {
     return r.Header.Get("Referer")
 }
 
-// FormValue is key's first value in a urlencoded POST, PUT, PATCH or
-// QUERY body, else in the URL's query (Go's order), or "".
+// FormValue is key's first value in the body (a urlencoded or multipart
+// POST, PUT, PATCH or QUERY), else in the URL's query (Go's order), or "".
 func (r Request) FormValue(key string) string {
-    let ct = r.Header.Get("Content-Type")
-    if (r.Method == "POST" || r.Method == "PUT" || r.Method == "PATCH" || r.Method == "QUERY") && strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+    let v, found = r.postValue(key)
+    if found {
+        return v
+    }
+    return r.URL.Query().Get(key)
+}
+
+// PostFormValue is key's first value in the body only, or "".
+func (r Request) PostFormValue(key string) string {
+    let v, _ = r.postValue(key)
+    return v
+}
+
+func (r Request) postValue(key string) (string, bool) {
+    if r.Method != "POST" && r.Method != "PUT" && r.Method != "PATCH" && r.Method != "QUERY" {
+        return "", false
+    }
+    let ct, _, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
+    if err != nil {
+        return "", false
+    }
+    if ct == "application/x-www-form-urlencoded" {
         let text, _ = string(clone(r.Body))
         let form, _ = url.ParseQuery(text)
         if form.Has(key) {
-            return form.Get(key)
+            return form.Get(key), true
+        }
+    } else if ct == "multipart/form-data" {
+        let form, ferr = r.MultipartForm()
+        if ferr == nil && form.Value.has(key) {
+            let vs, _ = form.Value.get(key)
+            if len(vs) > 0 {
+                return clone(vs[0]), true
+            }
         }
     }
-    return r.URL.Query().Get(key)
+    return "", false
+}
+
+let ErrNotMultipart = error("request Content-Type isn't multipart/form-data")
+let ErrMissingBoundary = error("no multipart boundary param in Content-Type")
+let ErrMissingFile = error("http: no such file")
+
+// MultipartReader is a reader of the body's parts (a multipart/form-data
+// or multipart/mixed body).
+func (r Request) MultipartReader() (multipart.Reader, error) {
+    let ct, params, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
+    if err != nil || (ct != "multipart/form-data" && ct != "multipart/mixed") {
+        return multipart.Reader{}, ErrNotMultipart
+    }
+    if !params.has("boundary") {
+        return multipart.Reader{}, ErrMissingBoundary
+    }
+    let b, _ = params.get("boundary")
+    return multipart.NewReader(r.Body, b), nil
+}
+
+// MultipartForm is the body as a multipart form (Go's ParseMultipartForm
+// and MultipartForm: the request is read-only, so it is parsed on each
+// call).
+func (r Request) MultipartForm() (multipart.Form, error) {
+    let ct, _, cerr = mime.ParseMediaType(r.Header.Get("Content-Type"))
+    if cerr != nil || ct != "multipart/form-data" {
+        return multipart.Form{}, ErrNotMultipart
+    }
+    let mut mr, ?err = r.MultipartReader()
+    return mr.ReadForm()
+}
+
+// FormFile is the first file of the form named key.
+func (r Request) FormFile(key string) (multipart.FileHeader, error) {
+    let form, ?err = r.MultipartForm()
+    if !form.File.has(key) {
+        return multipart.FileHeader{}, ErrMissingFile
+    }
+    let fs, _ = form.File.get(key)
+    if len(fs) == 0 {
+        return multipart.FileHeader{}, ErrMissingFile
+    }
+    return clone(fs[0]), nil
 }
 
 // ---------- responses ----------
@@ -462,7 +537,19 @@ struct Server {
     MaxHeaderBytes int        // 0: 1 MB
     MaxBodyBytes   int        // 0: 10 MB (bodies are read whole)
     TLSConfig      tls.Config // for ServeTLS: client certificates, versions, tickets...
+    // When Context is done, the server shuts down gracefully (Go's
+    // Shutdown): it stops accepting, lets each connection finish the
+    // exchange it is in (HTTP/2: GOAWAY), and Serve returns
+    // ErrServerClosed once they are all done (or ShutdownTimeout ns
+    // after, if set).
+    Context         context.Context
+    ShutdownTimeout int
 }
+
+let ErrServerClosed = error("http: Server closed")
+
+// the step at which a server looks whether its Context is done
+let shutdownPoll = 100 * time.Millisecond
 
 // limits is what a connection's goroutine needs of its Server.
 struct limits {
@@ -471,10 +558,18 @@ struct limits {
     idle      int
     maxHeader int
     maxBody   int
+    ctx       context.Context
+    conns     sync.WaitGroup // the server's open connections
+}
+
+// stopping reports whether the server is shutting down.
+func (l limits) stopping() bool {
+    return l.ctx.Err() != nil
 }
 
 func (s Server) limits() limits {
-    let mut l = limits{ read: s.ReadTimeout, write: s.WriteTimeout, idle: s.IdleTimeout, maxHeader: s.MaxHeaderBytes, maxBody: s.MaxBodyBytes }
+    let mut l = limits{ read: s.ReadTimeout, write: s.WriteTimeout, idle: s.IdleTimeout, maxHeader: s.MaxHeaderBytes, maxBody: s.MaxBodyBytes,
+        ctx: s.Context, conns: sync.NewWaitGroup() }
     if l.maxHeader <= 0 {
         l.maxHeader = 1 << 20
     }
@@ -516,8 +611,16 @@ func (s Server) Serve(l own net.Listener) error {
     let lim = s.limits()
     let mut pause = 0
     for {
+        if lim.stopping() {
+            let _ = ln.Close()
+            return s.drain(lim)
+        }
+        let _ = ln.SetDeadline(time.Now().Add(shutdownPoll))
         let c, err = ln.Accept()
         if err != nil {
+            if errors.Is(err, os.ErrDeadlineExceeded) {
+                continue
+            }
             if errors.Is(err, net.ErrClosed) {
                 return err
             }
@@ -530,8 +633,41 @@ func (s Server) Serve(l own net.Listener) error {
             continue
         }
         pause = 0
-        go serveConn(own c, clone(s.Handler), lim, tls.ConnectionState{})
+        lim.conns.Add(1)
+        go serveTracked(own c, clone(s.Handler), lim)
     }
+}
+
+// serveTracked serves a plain connection, counted until it ends.
+func serveTracked(c own net.Conn, mux own ServeMux, lim limits) {
+    serveConn(own c, own mux, lim, tls.ConnectionState{})
+    lim.conns.Done()
+}
+
+// drain waits for the open connections to end (at most
+// ShutdownTimeout): the end of a graceful shutdown.
+func (s Server) drain(lim limits) error {
+    let done = make(chan bool, 1)
+    go waitConns(lim.conns, done)
+    let start = time.Now()
+    for {
+        select {
+            let _, _ = recv(done) {
+                return ErrServerClosed
+            }
+            else {
+            }
+        }
+        if s.ShutdownTimeout > 0 && time.Since(start) >= s.ShutdownTimeout {
+            return ErrServerClosed
+        }
+        time.Sleep(10 * time.Millisecond)
+    }
+}
+
+func waitConns(wg sync.WaitGroup, done chan bool) {
+    wg.Wait()
+    send(done, true)
 }
 
 // ListenAndServeTLS is ListenAndServe over TLS ("https"), with the PEM
@@ -577,8 +713,16 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
     let lim = s.limits()
     let mut pause = 0
     for {
+        if lim.stopping() {
+            let _ = ln.Close()
+            return s.drain(lim)
+        }
+        let _ = ln.SetDeadline(time.Now().Add(shutdownPoll))
         let c, err = ln.Accept()
         if err != nil {
+            if errors.Is(err, os.ErrDeadlineExceeded) {
+                continue
+            }
             if errors.Is(err, net.ErrClosed) {
                 return err
             }
@@ -591,12 +735,18 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
             continue
         }
         pause = 0
+        lim.conns.Add(1)
         go serveTLSConn(own c, clone(s.Handler), lim)
     }
 }
 
 // serveTLSConn runs the handshake (under the read timeout), then serves.
 func serveTLSConn(c own tls.Conn, mux own ServeMux, lim limits) {
+    serveTLSConn1(own c, own mux, lim)
+    lim.conns.Done()
+}
+
+func serveTLSConn1(c own tls.Conn, mux own ServeMux, lim limits) {
     let mut t = c
     if lim.read > 0 {
         let _ = t.SetDeadline(time.Now().Add(lim.read))
@@ -629,13 +779,31 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
     let mut first = true
     for {
         if !first && rd.buffered() == 0 {
-            // idle until the next request starts
-            if lim.idle > 0 {
-                let _ = conn.SetReadDeadline(time.Now().Add(lim.idle))
-            }
-            let ferr = rd.fill(mut conn)
-            if ferr != nil {
-                return
+            // idle until the next request starts (looking now and then
+            // whether the server shuts down)
+            let since = time.Now()
+            for {
+                if lim.stopping() {
+                    return
+                }
+                let mut step = shutdownPoll
+                if lim.idle > 0 {
+                    let left = lim.idle - time.Since(since)
+                    if left <= 0 {
+                        return
+                    }
+                    if left < step {
+                        step = left
+                    }
+                }
+                let _ = conn.SetReadDeadline(time.Now().Add(step))
+                let ferr = rd.fill(mut conn)
+                if ferr == nil {
+                    break
+                }
+                if !errors.Is(ferr, os.ErrDeadlineExceeded) {
+                    return
+                }
             }
         }
         first = false
@@ -664,7 +832,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
         }
         let back, closeIt = respond(own conn, own req, mux)
         conn = back
-        if closeIt {
+        if closeIt || lim.stopping() {
             return
         }
     }

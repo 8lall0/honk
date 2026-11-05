@@ -449,7 +449,23 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
 // must hold "h3").
 func (s Server) ServeHTTP3(l own quic.Listener) error {
     let mut sv = h3Server{ ln: l, results: make(chan h2result, 1024), lim: s.limits() }
+    let mut stopAt time.Time
     for {
+        // a shutdown: the requests running finish, then the connections
+        // close (H3_NO_ERROR)
+        if sv.lim.stopping() {
+            if stopAt.IsZero() {
+                stopAt = time.Now()
+            }
+            let late = s.ShutdownTimeout > 0 && time.Since(stopAt) >= s.ShutdownTimeout
+            if sv.running == 0 || late {
+                for h in sv.conns {
+                    sv.ln.CloseConn(h, 0x100, "")
+                }
+                let _ = sv.ln.Close()
+                return ErrServerClosed
+            }
+        }
         // finished handlers' responses
         let mut more = true
         for more {

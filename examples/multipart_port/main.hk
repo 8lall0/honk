@@ -1,0 +1,177 @@
+// mime and mime/multipart against Go 1.27 (gen.go.txt made expected.out):
+// media types parsed (mediatypes.txt) and formatted, multipart bodies
+// read (preambles, bare LF, padding, quoted-printable, truncation),
+// written with a fixed boundary, and read back as a form.
+module main
+
+import "embed"
+import "errors"
+import "fmt"
+import "io"
+import "mime"
+import "mime/multipart"
+import "strconv"
+import "strings"
+
+func sorted(xs mut []string) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        let mut j = i
+        for j > 0 && xs[j - 1] > xs[j] {
+            let t = take(mut xs[j])
+            xs[j] = take(mut xs[j - 1])
+            xs[j - 1] = t
+            j = j - 1
+        }
+    }
+}
+
+func params(m map[string]string) string {
+    let mut keys = m.keys()
+    sorted(mut keys)
+    let mut b []string
+    for k in keys {
+        let v, _ = m.get(k)
+        append(mut b, format("{}={}", k, strconv.Quote(v)))
+    }
+    return strings.Join(b, " ")
+}
+
+func quoteAll(vs []string) string {
+    let mut q []string
+    for v in vs {
+        append(mut q, strconv.Quote(v))
+    }
+    return format("[{}]", strings.Join(q, " "))
+}
+
+func header(h multipart.Header) string {
+    let mut keys = h.Keys()
+    sorted(mut keys)
+    let mut b []string
+    for k in keys {
+        append(mut b, format("{}={}", k, quoteAll(h.Values(k))))
+    }
+    return strings.Join(b, " ")
+}
+
+// quoteBytes is Go's %q of a []u8 (bytes, not runes, for invalid UTF-8)
+func quoteBytes(b []u8) string {
+    let s, err = string(clone(b))
+    if err == nil {
+        return strconv.Quote(s)
+    }
+    let mut out = "\""
+    for c in b {
+        if c < 0x20 || c >= 0x7f {
+            append(mut out, format("\\x{}{}", substr("0123456789abcdef", int(c >> 4), int(c >> 4) + 1), substr("0123456789abcdef",
+                int(c & 15), int(c & 15) + 1)))
+        } else if c == '"' || c == '\\' {
+            append(mut out, "\\")
+            append(mut out, str(rune(c)))
+        } else {
+            append(mut out, str(rune(c)))
+        }
+    }
+    append(mut out, "\"")
+    return out
+}
+
+func read(name string, body string, boundary string) {
+    fmt.Println("==", name)
+    let mut r = multipart.NewReader(bytes(body), boundary)
+    for {
+        let p, err = r.NextPart()
+        if err != nil {
+            if errors.Is(err, io.ErrUnexpectedEOF) {
+                fmt.Println("  part error:", err)
+            } else if errors.Is(err, io.EOF) {
+                fmt.Println("  EOF")
+            } else {
+                fmt.Println("  error:", err)
+            }
+            return
+        }
+        fmt.Println(format("  part [{}] name={} file={} body={}", header(p.Header), strconv.Quote(p.FormName()), strconv.Quote(p.FileName()),
+            quoteBytes(p.Body)))
+    }
+}
+
+func main() error {
+    let lines = strings.Split(strings.TrimSuffix(embed.File("mediatypes.txt"), "\n"), "\n")
+    for l in lines {
+        let mt, p, err = mime.ParseMediaType(l)
+        let mut e = "<nil>"
+        if err != nil {
+            e = str(err)
+        }
+        fmt.Println(format("parse {} -> {} [{}] {}", strconv.Quote(l), strconv.Quote(mt), params(p), e))
+    }
+    let mut m1 map[string]string
+    m1.set("charset", "utf-8")
+    fmt.Println(mime.FormatMediaType("Text/HTML", m1))
+    let mut m2 map[string]string
+    m2.set("name", "a b")
+    m2.set("filename", "x\"y\\z.txt")
+    fmt.Println(mime.FormatMediaType("form-data", m2))
+    let mut m3 map[string]string
+    m3.set("filename", "naïve.txt")
+    fmt.Println(mime.FormatMediaType("attachment", m3))
+    let none map[string]string
+    let mut m4 map[string]string
+    m4.set("bad key", "v")
+    fmt.Println(mime.FormatMediaType("bad type", none), mime.FormatMediaType("text/plain", m4))
+    let mut m5 map[string]string
+    m5.set("z", "1")
+    m5.set("a", "2")
+    fmt.Println(mime.FormatMediaType("text", m5))
+
+    let b = "--XYZ\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue one\r\n--XYZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dir/a.txt\"\r\nContent-Type: text/plain\r\n\r\nline1\r\nline2\r\n--XYZ--\r\n"
+    read("simple", b, "XYZ")
+    read("preamble and epilogue", "This is a preamble\r\n--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ--\r\nepilogue here\r\n", "XYZ")
+    read("bare LF", "--XYZ\nX-A: 1\n\nbody with --XYZ-not inside\n--XYZ\nX-B: 2\n\nsecond\n--XYZ--\n", "XYZ")
+    read("transport padding", "--XYZ  \r\nX-A: 1\r\n\r\nbody\r\n--XYZ--  \r\n", "XYZ")
+    read("empty part", "--XYZ\r\nX-A: 1\r\n\r\n\r\n--XYZ--\r\n", "XYZ")
+    read("quoted-printable", "--XYZ\r\nContent-Transfer-Encoding: quoted-printable\r\nX-A: 1\r\n\r\nna=C3=AFve =\r\nsoft   \r\nline=3D\r\n--XYZ--\r\n", "XYZ")
+    read("truncated", "--XYZ\r\nX-A: 1\r\n\r\nno end", "XYZ")
+    read("garbage between", "--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ\r\n\r\nb2\r\n--XYZ--\r\n", "XYZ")
+    read("folded header", "--XYZ\r\nX-Long: a\r\n  b\r\nx-lower: v\r\n\r\nbody\r\n--XYZ--\r\n", "XYZ")
+    read("no final", "--XYZ\r\nX-A: 1\r\n\r\nbody\r\n--XYZ\r\n", "XYZ")
+
+    let mut w = multipart.NewWriter()
+    let e1 = w.SetBoundary("my-boundary")
+    let e2 = w.SetBoundary("")
+    let e3 = w.SetBoundary("bad;char")
+    let e4 = w.SetBoundary("ok space here")
+    let e5 = w.SetBoundary("trailing ")
+    fmt.Println(e1, e2, e3, e4, e5)
+    let _ = w.SetBoundary("my-boundary")
+    let ?f1 = w.WriteField("name", "Honk \"the\" goose")
+    let ?f2 = w.WriteFile("upload", "dir\\x\"y.bin", []u8{0, 1, 2, 'h', 'i'})
+    let mut h multipart.Header
+    h.Set("Content-Type", "application/json")
+    h.Set("X-Custom", "1")
+    h.Set("Content-Disposition", "form-data; name=\"meta\"")
+    let ?f3 = w.WritePart(h, bytes("{\"a\":1}"))
+    let ?f4 = w.Close()
+    fmt.Println(quoteBytes(w.Bytes()))
+    fmt.Println(w.FormDataContentType())
+    let mut w2 = multipart.NewWriter()
+    let _ = w2.SetBoundary("with space")
+    fmt.Println(w2.FormDataContentType())
+
+    let mut r = multipart.NewReader(w.Bytes(), "my-boundary")
+    let form, ferr = r.ReadForm()
+    fmt.Println("form error:", ferr)
+    let mut keys = form.Value.keys()
+    sorted(mut keys)
+    for k in keys {
+        let vs, _ = form.Value.get(k)
+        fmt.Println(format("value {}={}", k, quoteAll(vs)))
+    }
+    let files, _ = form.File.get("upload")
+    for fh in files {
+        fmt.Println(format("file {} size={} content={} type={}", strconv.Quote(fh.Filename), fh.Size, quoteBytes(fh.Content),
+            strconv.Quote(fh.Header.Get("Content-Type"))))
+    }
+    return nil
+}
