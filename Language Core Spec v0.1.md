@@ -1169,7 +1169,7 @@ func main() {
 
 ## Inline assembly
 
-`asm` drops to raw machine instructions inside a function. Its operands are restricted to keep everything around it checkable, and its text is checked to touch only registers: what it computes is trusted, what it touches is not.
+`asm` drops to raw machine instructions inside a function. Its operands are restricted to keep everything around it checkable, and its text is checked to touch only its registers and the memory of the values it is given: what it computes is trusted, what it touches is not.
 
 ```
 // cpu/cycles_amd64.hk
@@ -1199,13 +1199,14 @@ func Add(a int, b int) int {
 
 | Operand | Meaning |
 | --- | --- |
-| `in x: "reg"` | load local `x` into `reg` before the block |
+| `in x: "reg"` | load local `x` into `reg` before the block; for a slice, array or string, its address (memory readable) |
+| `mut x: "reg"` | the address of slice or array `x` (memory readable and writable); `x` must be mutable |
 | `out x: "reg"` | store `reg` into local `x` after the block; `x` must be `let mut` |
 | `clobber "reg"` | the block overwrites `reg`; the compiler saves what it needs |
 
 **Rules**
 
-- Operands must be **scalar locals** (variables or parameters, not constants): any integer type, `float`, `f32`, `rune`, `bool`. Owned values (`string`, `[]T`, `*T`) cannot be passed, so assembly can never free, alias or leak them.
+- Operands must be **locals** (variables or parameters, not constants): scalars (any integer type, `float`, `f32`, `rune`, `bool`), or, by address (`in`, `mut`), a `string`, `[]T` or `[N]T` of plain values (scalars, and arrays and structs of them). Other values (`*T`, maps, interfaces...) cannot be passed, and a block gets only the address of the elements, never the header: assembly can never free, grow, alias or leak them.
 - The compiler checks register names against the target. x86-64 uses Intel syntax.
 
   | Target | Registers |
@@ -1217,15 +1218,16 @@ func Add(a int, b int) int {
   - every register it names, by any of its names (`eax`, `al` are `rax`; `w0` is `x0`; `d0`, `s0`, `q0` are `v0`), must be declared by an operand;
   - every register it writes must be declared `out` or `clobber`: the first operand of an instruction, as a rule (not of `cmp`, `test` and the like), both of `xchg`, and the implicit ones of `rdtsc`, `rdtscp`, `cpuid`, `xgetbv`, `cqo`/`cdq`, `cdqe`, one-operand `mul`/`div`/`idiv`/`imul`, `cmpxchg`, `loop`. An `in` register must not be changed unless it is also `out` or `clobber`;
   - the stack and frame registers belong to the compiler: `rsp`, `rbp`, `rip`; `sp`, `x29` (`fp`), `x30` (`lr`), `x18`;
-  - no memory: no memory operands (`[rdi]`, `[x0, #8]`, `=literal`; `lea` may compute an address), no loads and stores (`ld*`/`st*` on arm64, string instructions on x86-64), no stack instructions (`push`, `pop`), no calls or returns, no system calls, no directives (`.byte`);
-  - jumps (`jmp`, `jcc`, `loop`; `b`, `b.cond`, `cbz`, `tbz`, ...) go to labels of the block (`1:` with `1b`/`1f`, or names); any other name in an operand is an error.
+  - memory only through an address operand: every memory operand (`qword ptr [rsi + rdx*8 + 16]`; `[x0, x3, lsl #3]`, `[x0, #16]`) is based on exactly one register of an `in` or `mut` address operand, plus declared index registers; one that writes (the first operand of an x86-64 instruction, as a rule; arm64's `str`/`stp`/`st1`...) needs a `mut` one. No segments or absolute addresses, no writeback of the base (arm64 pre- and post-index: use an offset or an index register), arm64 loads and stores are the plain ones (`ldr*`, `ldur*`, `ldp`, `ld1`–`ld4`, and the stores; no exclusives or atomics, no literal loads); `lea` may compute any address;
+  - no instructions that reach memory implicitly (string instructions, `maskmovdqu`), no stack instructions (`push`, `pop`), no calls or returns, no system calls, no directives (`.byte`);
+  - jumps (`jmp`, `jcc`, `loop`; `b`, `b.cond`, `cbz`, `tbz`, ...) go to labels of the block (names; on arm64 also `1:` with `1b`/`1f`, which Intel syntax reads as numbers); any other name in an operand is an error. Each copy of a block gets its own labels (the compiler may inline it).
 
-  So a block can compute anything from its `in` registers into its `out` registers, and nothing else. What the instructions compute is not checked.
+  So a block can compute anything from its `in` registers and the memory it is given into its `out` registers and the memory given `mut`, and nothing else. What the instructions compute is not checked, and neither are the offsets: staying within `len(x)` is the text's business (pass the length in a register).
 
 - Architecture-specific code goes in files suffixed with the target (`_amd64.hk`, `_arm64.hk`), compiled only for that target. Files without a suffix compile everywhere. The target is the host's by default and set with `honk run -arch` / `honk check -arch`.
-- Memory safety holds for all code **outside** `asm` blocks, and the check above keeps a block from reaching memory; searching for `asm` still gives the list of code whose results to audit by hand.
+- Memory safety holds for all code **outside** `asm` blocks, and the check above keeps a block to the memory of its operands (within bounds only as far as its text is right); searching for `asm` gives the list of code to audit by hand.
 - `honk build` compiles the block in place: `in` operands are loaded into their registers, the text runs, `out` registers are stored into their variables. The compiler assumes the block also touches memory and the flags, and nothing else besides its `out` and `clobber` registers.
-- To the ownership checker, an `out` operand is an assignment: a borrow of that variable (a closure that captures it) is invalid afterwards, as after `x = ...`.
+- To the ownership checker, an `out` operand is an assignment: a borrow of that variable (a closure that captures it) is invalid afterwards, as after `x = ...`. A `mut` operand is like a `mut` argument: borrows of the value are invalid afterwards; an `in` one is read.
 
 ### Trusted modules
 
@@ -1458,7 +1460,7 @@ if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
 for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr | range ] block ;
 range      = IDENT [ "," IDENT ] "in" [ "mut" ] expr ;   // in is contextual
 asm_stmt   = "asm" "(" [ operand { "," operand } ] ")" "{" ASM_TEXT "}" ;
-operand    = ( "in" | "out" ) IDENT ":" STRING | "clobber" STRING ;
+operand    = ( "in" | "mut" | "out" ) IDENT ":" STRING | "clobber" STRING ;
 binding    = IDENT | "?" IDENT ;                // ?err: check and propagate
 handler    = "?" IDENT block ;                  // error handler for ?err below
 go_stmt    = "go" postfix ;                    // must end in a call

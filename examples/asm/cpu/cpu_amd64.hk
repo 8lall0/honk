@@ -57,3 +57,71 @@ func Pause() {
         pause
     }
 }
+
+// Sum adds the elements of xs: memory read through the register that
+// holds the slice's address (in), indexed by a declared register. The
+// labels are named (Intel syntax reads 1b as a number); each copy of
+// the block gets its own.
+func Sum(xs []u64) u64 {
+    let n = len(xs)
+    let mut r u64
+    asm(in xs: "rsi", in n: "rcx", out r: "rax", clobber "rdx") {
+        xor eax, eax
+        xor edx, edx
+    next:
+        cmp rdx, rcx
+        jae done
+        add rax, qword ptr [rsi + rdx*8]
+        inc rdx
+        jmp next
+    done:
+    }
+    return r
+}
+
+// Fill sets every element of xs to v: stores need a mut operand.
+func Fill(xs mut []u32, v u32) {
+    let n = len(xs)
+    asm(mut xs: "rdi", in n: "rcx", in v: "rax", clobber "rdx") {
+        xor edx, edx
+    next:
+        cmp rdx, rcx
+        jae done
+        mov dword ptr [rdi + rdx*4], eax
+        inc rdx
+        jmp next
+    done:
+    }
+}
+
+// Count is the number of bytes b in s (a string's bytes, read only).
+func Count(s string, b u8) int {
+    let n = len(s)
+    let mut r int
+    asm(in s: "rsi", in n: "rcx", in b: "rdi", out r: "rax", clobber "rdx", clobber "r8") {
+        xor eax, eax
+        xor edx, edx
+    next:
+        cmp rdx, rcx
+        jae done
+        movzx r8d, byte ptr [rsi + rdx]
+        cmp r8b, dil
+        jne skip
+        inc rax
+    skip:
+        inc rdx
+        jmp next
+    done:
+    }
+    return r
+}
+
+// XorBlock is dst ^= src over 16 bytes, in an SSE register.
+func XorBlock(dst mut [16]u8, src [16]u8) {
+    asm(mut dst: "rdi", in src: "rsi", clobber "xmm0", clobber "xmm1") {
+        movdqu xmm0, xmmword ptr [rdi]
+        movdqu xmm1, xmmword ptr [rsi]
+        pxor xmm0, xmm1
+        movdqu xmmword ptr [rdi], xmm0
+    }
+}

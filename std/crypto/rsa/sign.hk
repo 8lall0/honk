@@ -7,6 +7,7 @@ module rsa
 
 import "crypto"
 import "crypto/rand"
+import "math/bits"
 
 // PrivateKey is an RSA key with its CRT values (all big-endian): what
 // PKCS #1's RSAPrivateKey holds.
@@ -37,120 +38,83 @@ func trimmed(b []u8) []u8 {
     return clone(b[i:])
 }
 
-func zeros(n int) []u32 {
-    let mut out []u32
-    for let mut i = 0; i < n; i = i + 1 {
-        append(mut out, 0)
-    }
-    return out
-}
-
 // mask is all ones if bit is 1, else 0.
-func mask(bit u32) u32 {
-    return wrap_sub(u32(0), bit)
+func mask(bit u64) u64 {
+    return wrap_sub(u64(0), bit)
 }
 
 // mulCT is mul with a constant-time final subtraction.
-func (m mont) mulCT(a []u32, b []u32) []u32 {
+func (m mont) mulCT(a []u64, b []u64) []u64 {
     let n = len(m.n)
-    let mut t []u64
-    for let mut i = 0; i < n + 2; i = i + 1 {
-        append(mut t, 0)
-    }
-    for let mut i = 0; i < n; i = i + 1 {
-        let mut c = u64(0)
-        let bi = u64(b[i])
-        for let mut j = 0; j < n; j = j + 1 {
-            let s = t[j] + u64(a[j]) * bi + c
-            t[j] = s & 0xffffffff
-            c = s >> 32
-        }
-        let s1 = t[n] + c
-        t[n] = s1 & 0xffffffff
-        t[n + 1] = s1 >> 32
-        let q = u64(wrap_mul(u32(t[0]), m.np))
-        let s2 = t[0] + q * u64(m.n[0])
-        c = s2 >> 32
-        for let mut j = 1; j < n; j = j + 1 {
-            let s = t[j] + q * u64(m.n[j]) + c
-            t[j - 1] = s & 0xffffffff
-            c = s >> 32
-        }
-        let s3 = t[n] + c
-        t[n - 1] = s3 & 0xffffffff
-        t[n] = t[n + 1] + (s3 >> 32)
-    }
-    let mut r []u32
-    for let mut i = 0; i < n; i = i + 1 {
-        append(mut r, u32(t[i]))
-    }
-    return m.reduceOnce(r, u32(t[n]))
+    let mut t = make([]u64, n + 2)
+    montInto(mut t, a, b, m.n, m.np)
+    let carry = t[n]
+    truncate(mut t, n)
+    return m.reduceOnce(t, carry)
 }
 
 // reduceOnce is r - n if (carry, r) >= n, else r, in constant time.
-func (m mont) reduceOnce(r []u32, carry u32) []u32 {
-    let mut d []u32
+func (m mont) reduceOnce(r []u64, carry u64) []u64 {
+    let mut d = make([]u64, len(r))
     let mut borrow = u64(0)
     for let mut i = 0; i < len(r); i = i + 1 {
-        let s = wrap_sub(wrap_sub(u64(r[i]), u64(m.n[i])), borrow)
-        append(mut d, u32(s & 0xffffffff))
-        borrow = (s >> 32) & 1
+        let s, bo = bits.Sub64(r[i], m.n[i], borrow)
+        d[i] = s
+        borrow = bo
     }
     // keep d when there was a carry out or no borrow
-    let keep = mask(carry | (u32(borrow) ^ 1))
-    let mut out []u32
+    let keep = mask(carry | (borrow ^ 1))
     for let mut i = 0; i < len(r); i = i + 1 {
-        append(mut out, (d[i] & keep) | (r[i] & ^keep))
+        d[i] = (d[i] & keep) | (r[i] & ^keep)
     }
-    return out
+    return d
 }
 
 // addMod is a + b mod n (a, b < n).
-func (m mont) addMod(a []u32, b []u32) []u32 {
-    let mut s []u32
+func (m mont) addMod(a []u64, b []u64) []u64 {
+    let mut s = make([]u64, len(a))
     let mut carry = u64(0)
     for let mut i = 0; i < len(a); i = i + 1 {
-        let v = u64(a[i]) + u64(b[i]) + carry
-        append(mut s, u32(v & 0xffffffff))
-        carry = v >> 32
+        let v, c = bits.Add64(a[i], b[i], carry)
+        s[i] = v
+        carry = c
     }
-    return m.reduceOnce(s, u32(carry))
+    return m.reduceOnce(s, carry)
 }
 
 // subMod is a - b mod n (a, b < n).
-func (m mont) subMod(a []u32, b []u32) []u32 {
-    let mut d []u32
+func (m mont) subMod(a []u64, b []u64) []u64 {
+    let mut d = make([]u64, len(a))
     let mut borrow = u64(0)
     for let mut i = 0; i < len(a); i = i + 1 {
-        let s = wrap_sub(wrap_sub(u64(a[i]), u64(b[i])), borrow)
-        append(mut d, u32(s & 0xffffffff))
-        borrow = (s >> 32) & 1
+        let v, bo = bits.Sub64(a[i], b[i], borrow)
+        d[i] = v
+        borrow = bo
     }
-    let add = mask(u32(borrow))
-    let mut out []u32
+    let add = mask(borrow)
     let mut carry = u64(0)
     for let mut i = 0; i < len(d); i = i + 1 {
-        let v = u64(d[i]) + u64(m.n[i] & add) + carry
-        append(mut out, u32(v & 0xffffffff))
-        carry = v >> 32
+        let v, c = bits.Add64(d[i], m.n[i] & add, carry)
+        d[i] = v
+        carry = c
     }
-    return out
+    return d
 }
 
-func (m mont) one() []u32 {
-    let mut o = zeros(len(m.n))
+func (m mont) one() []u64 {
+    let mut o = make([]u64, len(m.n))
     o[0] = 1
     return o
 }
 
 // reduce is x mod n for limbs x of any length, by Horner's rule over
 // chunks of len(n) limbs.
-func (m mont) reduce(x []u32) []u32 {
+func (m mont) reduce(x []u64) []u64 {
     let l = len(m.n)
-    let mut acc = zeros(l)
+    let mut acc = make([]u64, l)
     let chunks = (len(x) + l - 1) / l
     for let mut c = chunks - 1; c >= 0; c = c - 1 {
-        let mut part = zeros(l)
+        let mut part = make([]u64, l)
         for let mut i = 0; i < l && c * l + i < len(x); i = i + 1 {
             part[i] = x[c * l + i]
         }
@@ -163,30 +127,36 @@ func (m mont) reduce(x []u32) []u32 {
 
 // expCT is x^e mod n (x < n; e big-endian bytes) in constant time for a
 // given length of e.
-func (m mont) expCT(x []u32, e []u8) []u32 {
+func (m mont) expCT(x []u64, e []u8) []u64 {
+    let n = len(m.n)
     let xm = m.mulCT(x, m.rr)
-    let mut table [][]u32
+    let mut table [][]u64
     append(mut table, m.mulCT(m.rr, m.one()))
     for let mut i = 1; i < 16; i = i + 1 {
         append(mut table, m.mulCT(table[i - 1], xm))
     }
     let mut acc = clone(table[0])
+    let mut t = make([]u64, n + 2)
+    let mut pick = make([]u64, n)
     for let mut i = 0; i < 2 * len(e); i = i + 1 {
-        let mut nib = u32(e[i / 2])
+        let mut nib = u64(e[i / 2])
         if i % 2 == 0 {
             nib = nib >> 4
         }
         nib = nib & 15
         for let mut k = 0; k < 4; k = k + 1 {
-            acc = m.mulCT(acc, acc)
+            acc = m.square(mut t, acc)
         }
         // table[nib], reading every entry
-        let mut pick = zeros(len(m.n))
+        for let mut j = 0; j < n; j = j + 1 {
+            pick[j] = 0
+        }
         for let mut w = 0; w < 16; w = w + 1 {
-            let diff = u32(w) ^ nib
-            let eq = mask(((diff | wrap_sub(u32(0), diff)) >> 31) ^ 1)
-            for let mut j = 0; j < len(pick); j = j + 1 {
-                pick[j] = pick[j] | (table[w][j] & eq)
+            let diff = u64(w) ^ nib
+            let eq = mask(((diff | wrap_sub(u64(0), diff)) >> 63) ^ 1)
+            let row = table[w]
+            for let mut j = 0; j < n; j = j + 1 {
+                pick[j] = pick[j] | (row[j] & eq)
             }
         }
         acc = m.mulCT(acc, pick)
@@ -194,37 +164,40 @@ func (m mont) expCT(x []u32, e []u8) []u32 {
     return m.mulCT(acc, m.one())
 }
 
-// mulPlain is a·b (little-endian limbs).
-func mulPlain(a []u32, b []u32) []u32 {
-    let mut t []u64
-    for let mut i = 0; i < len(a) + len(b); i = i + 1 {
-        append(mut t, 0)
+// square is a·a (mulCT) with t as the scratch limbs.
+func (m mont) square(t mut []u64, a []u64) []u64 {
+    let n = len(m.n)
+    for let mut i = 0; i < n + 2; i = i + 1 {
+        t[i] = 0
     }
+    montInto(mut t, a, a, m.n, m.np)
+    return m.reduceOnce(t[:n], t[n])
+}
+
+// mulPlain is a·b (little-endian limbs).
+func mulPlain(a []u64, b []u64) []u64 {
+    let mut t = make([]u64, len(a) + len(b))
     for let mut i = 0; i < len(a); i = i + 1 {
         let mut c = u64(0)
         for let mut j = 0; j < len(b); j = j + 1 {
-            let s = t[i + j] + u64(a[i]) * u64(b[j]) + c
-            t[i + j] = s & 0xffffffff
-            c = s >> 32
+            let hi, lo = bits.Mul64(a[i], b[j])
+            let lo1, k1 = bits.Add64(lo, t[i + j], 0)
+            let lo2, k2 = bits.Add64(lo1, c, 0)
+            t[i + j] = lo2
+            c = wrap_add(wrap_add(hi, k1), k2)
         }
         t[i + len(b)] = c
     }
-    let mut out []u32
-    for let mut i = 0; i < len(t); i = i + 1 {
-        append(mut out, u32(t[i]))
-    }
-    return out
+    return t
 }
 
 // toBytes is the low k bytes of limbs x, big-endian.
-func toBytes(x []u32, k int) []u8 {
-    let mut out []u8
+func toBytes(x []u64, k int) []u8 {
+    let mut out = make([]u8, k)
     for let mut i = 0; i < k; i = i + 1 {
         let bit = (k - 1 - i) * 8
-        if bit / 32 < len(x) {
-            append(mut out, u8((x[bit / 32] >> u32(bit % 32)) & 255))
-        } else {
-            append(mut out, 0)
+        if bit / 64 < len(x) {
+            out[i] = u8((x[bit / 64] >> u64(bit % 64)) & 255)
         }
     }
     return out
@@ -241,24 +214,25 @@ func decrypt(priv PrivateKey, c []u8) ([]u8, error) {
     }
     let mp = newMont(p)
     let mq = newMont(q)
-    let nlimbs = (k + 3) / 4
+    let nlimbs = (k + 7) / 8
     let cl = limbs(c, nlimbs)
     let m1 = mp.expCT(mp.reduce(cl), priv.Dp)
     let m2 = mq.expCT(mq.reduce(cl), priv.Dq)
     let diff = mp.subMod(m1, mp.reduce(m2))
-    let qinv = mp.reduce(limbs(priv.Qinv, (len(priv.Qinv) + 3) / 4))
+    let qinv = mp.reduce(limbs(priv.Qinv, (len(priv.Qinv) + 7) / 8))
     let h = mp.mulCT(mp.mulCT(qinv, mp.rr), diff)
     let hq = mulPlain(h, mq.n)
     // m = m2 + h·q
-    let mut m []u32
+    let mut m = make([]u64, len(hq))
     let mut carry = u64(0)
     for let mut i = 0; i < len(hq); i = i + 1 {
-        let mut v = u64(hq[i]) + carry
+        let mut add = u64(0)
         if i < len(m2) {
-            v = v + u64(m2[i])
+            add = m2[i]
         }
-        append(mut m, u32(v & 0xffffffff))
-        carry = v >> 32
+        let v, c = bits.Add64(hq[i], add, carry)
+        m[i] = v
+        carry = c
     }
     let out = toBytes(m, k)
     let back, ok = encrypt(priv.PublicKey, out)

@@ -1,13 +1,14 @@
 // Package rsa is RSA signatures (Go's crypto/rsa without encryption):
 // PKCS #1 v1.5 and PSS (RFC 8017) over SHA-224/256/384/512, with
 // keys of 1024 to 8192 bits. The modular exponentiation is Montgomery
-// over 32-bit limbs: variable time for public values, constant time for
+// over 64-bit limbs: variable time for public values, constant time for
 // private ones (sign.hk). No key generation or encryption.
 module rsa
 
 import "crypto"
 import "crypto/subtle"
 import "hash"
+import "math/bits"
 
 // ErrVerification is the error of a signature that does not verify.
 let ErrVerification = error("crypto/rsa: verification error")
@@ -32,30 +33,27 @@ func (k PublicKey) Size() int {
     return len(k.N) - i
 }
 
-// ---------- Montgomery arithmetic over []u32 ----------
+// ---------- Montgomery arithmetic over []u64 ----------
 
 struct mont {
-    n  []u32 // little-endian limbs
-    np u32   // -n⁻¹ mod 2³²
-    rr []u32 // R² mod n
+    n  []u64 // little-endian limbs
+    np u64   // -n⁻¹ mod 2⁶⁴
+    rr []u64 // R² mod n
 }
 
-func limbs(be []u8, count int) []u32 {
-    let mut out []u32
-    for let mut i = 0; i < count; i = i + 1 {
-        append(mut out, 0)
-    }
+func limbs(be []u8, count int) []u64 {
+    let mut out = make([]u64, count)
     for let mut i = 0; i < len(be); i = i + 1 {
         let bit = (len(be) - 1 - i) * 8
-        if bit / 32 < count {
-            out[bit / 32] = out[bit / 32] | (u32(be[i]) << u32(bit % 32))
+        if bit / 64 < count {
+            out[bit / 64] = out[bit / 64] | (u64(be[i]) << u64(bit % 64))
         }
     }
     return out
 }
 
 // geq reports whether a >= b.
-func geq(a []u32, b []u32) bool {
+func geq(a []u64, b []u64) bool {
     for let mut i = len(a) - 1; i >= 0; i = i - 1 {
         if a[i] != b[i] {
             return a[i] > b[i]
@@ -64,33 +62,37 @@ func geq(a []u32, b []u32) bool {
     return true
 }
 
-func subInPlace(a mut []u32, b []u32) {
+func subInPlace(a mut []u64, b []u64) {
     let mut borrow = u64(0)
     for let mut i = 0; i < len(a); i = i + 1 {
-        let s = wrap_sub(wrap_sub(u64(a[i]), u64(b[i])), borrow)
-        a[i] = u32(s & 0xffffffff)
-        borrow = (s >> 32) & 1
+        let d, bo = bits.Sub64(a[i], b[i], borrow)
+        a[i] = d
+        borrow = bo
     }
 }
 
 func newMont(nBytes []u8) mont {
-    let count = (len(nBytes) + 3) / 4
+    let count = (len(nBytes) + 7) / 8
     let mut m = mont{ n: limbs(nBytes, count) }
-    let mut x = u32(1)
-    for let mut i = 0; i < 5; i = i + 1 {
+    let mut x = u64(1)
+    for let mut i = 0; i < 6; i = i + 1 {
         x = wrap_mul(x, wrap_sub(2, wrap_mul(m.n[0], x)))
     }
     m.np = wrap_sub(0, x)
-    // R² mod n by doubling 1, 2·32·count times
-    let mut r []u32
-    for let mut i = 0; i < count; i = i + 1 {
-        append(mut r, 0)
+    // R² mod n: doubling 1 to R·2^s mod n, then squarings, each of which
+    // (x·x/R) doubles the power of 2 above R, up to 64·count = s·2^sq
+    let mut s = 64 * count
+    let mut sq = 0
+    for s % 2 == 0 {
+        s = s / 2
+        sq = sq + 1
     }
+    let mut r = make([]u64, count)
     r[0] = 1
-    for let mut k = 0; k < 64 * count; k = k + 1 {
-        let mut carry = u32(0)
+    for let mut k = 0; k < 64 * count + s; k = k + 1 {
+        let mut carry = u64(0)
         for let mut i = 0; i < count; i = i + 1 {
-            let top = r[i] >> 31
+            let top = r[i] >> 63
             r[i] = (r[i] << 1) | carry
             carry = top
         }
@@ -98,51 +100,61 @@ func newMont(nBytes []u8) mont {
             subInPlace(mut r, m.n)
         }
     }
+    for let mut i = 0; i < sq; i = i + 1 {
+        r = m.mul(r, r)
+    }
     m.rr = r
     return m
 }
 
-func (m mont) mul(a []u32, b []u32) []u32 {
-    let n = len(m.n)
-    let mut t []u64
-    for let mut i = 0; i < n + 2; i = i + 1 {
-        append(mut t, 0)
-    }
+// montInto is t = a·b·R⁻¹ (CIOS) in t's first n + 1 limbs (t: n + 2
+// zero limbs), t[n] the carry above n limbs.
+func montInto(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
+    let n = len(nn)
     for let mut i = 0; i < n; i = i + 1 {
         let mut c = u64(0)
-        let bi = u64(b[i])
+        let bi = b[i]
         for let mut j = 0; j < n; j = j + 1 {
-            let s = t[j] + u64(a[j]) * bi + c
-            t[j] = s & 0xffffffff
-            c = s >> 32
+            let hi, lo = bits.Mul64(a[j], bi)
+            let lo1, k1 = bits.Add64(lo, t[j], 0)
+            let lo2, k2 = bits.Add64(lo1, c, 0)
+            t[j] = lo2
+            c = wrap_add(wrap_add(hi, k1), k2)
         }
-        let s1 = t[n] + c
-        t[n] = s1 & 0xffffffff
-        t[n + 1] = s1 >> 32
-        let q = u64(wrap_mul(u32(t[0]), m.np))
-        let s2 = t[0] + q * u64(m.n[0])
-        c = s2 >> 32
+        let s1, k = bits.Add64(t[n], c, 0)
+        t[n] = s1
+        t[n + 1] = k
+        let q = wrap_mul(t[0], np)
+        let hi0, lo0 = bits.Mul64(q, nn[0])
+        let _, k0 = bits.Add64(lo0, t[0], 0)
+        c = wrap_add(hi0, k0)
         for let mut j = 1; j < n; j = j + 1 {
-            let s = t[j] + q * u64(m.n[j]) + c
-            t[j - 1] = s & 0xffffffff
-            c = s >> 32
+            let hi, lo = bits.Mul64(q, nn[j])
+            let lo1, k1 = bits.Add64(lo, t[j], 0)
+            let lo2, k2 = bits.Add64(lo1, c, 0)
+            t[j - 1] = lo2
+            c = wrap_add(wrap_add(hi, k1), k2)
         }
-        let s3 = t[n] + c
-        t[n - 1] = s3 & 0xffffffff
-        t[n] = t[n + 1] + (s3 >> 32)
+        let s3, k3 = bits.Add64(t[n], c, 0)
+        t[n - 1] = s3
+        t[n] = wrap_add(t[n + 1], k3)
     }
-    let mut r []u32
-    for let mut i = 0; i < n; i = i + 1 {
-        append(mut r, u32(t[i]))
+}
+
+func (m mont) mul(a []u64, b []u64) []u64 {
+    let n = len(m.n)
+    let mut t = make([]u64, n + 2)
+    montInto(mut t, a, b, m.n, m.np)
+    let carry = t[n]
+    truncate(mut t, n)
+    if carry != 0 || geq(t, m.n) {
+        subInPlace(mut t, m.n)
     }
-    if t[n] != 0 || geq(r, m.n) {
-        subInPlace(mut r, m.n)
-    }
-    return r
+    return t
 }
 
 // expPublic is x^e mod n (x < n), as big-endian bytes of size k.
-func (m mont) expPublic(x []u32, e int, k int) []u8 {
+func (m mont) expPublic(x []u64, e int, k int) []u8 {
     let xm = m.mul(x, m.rr)
     let mut acc = clone(xm)
     let mut top = 30
@@ -155,16 +167,13 @@ func (m mont) expPublic(x []u32, e int, k int) []u8 {
             acc = m.mul(acc, xm)
         }
     }
-    let mut one []u32
-    for let mut i = 0; i < len(m.n); i = i + 1 {
-        append(mut one, 0)
-    }
+    let mut one = make([]u64, len(m.n))
     one[0] = 1
     let r = m.mul(acc, one)
-    let mut out []u8
+    let mut out = make([]u8, k)
     for let mut i = 0; i < k; i = i + 1 {
         let bit = (k - 1 - i) * 8
-        append(mut out, u8((r[bit / 32] >> u32(bit % 32)) & 255))
+        out[i] = u8((r[bit / 64] >> u64(bit % 64)) & 255)
     }
     return out
 }

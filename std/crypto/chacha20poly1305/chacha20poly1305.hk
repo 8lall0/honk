@@ -1,10 +1,11 @@
 // Package chacha20poly1305 is the ChaCha20-Poly1305 AEAD of RFC 8439
-// (Go's golang.org/x/crypto/chacha20poly1305), with Poly1305 in 26-bit
-// limbs (poly1305-donna-32).
+// (Go's golang.org/x/crypto/chacha20poly1305), with Poly1305 in 64-bit
+// limbs (Go's generic code).
 module chacha20poly1305
 
 import "crypto/chacha20"
 import "crypto/subtle"
+import "math/bits"
 
 let KeySize = 32
 let NonceSize = 12
@@ -38,75 +39,67 @@ func le32(p []u8, at int) u32 {
     return u32(p[at]) | (u32(p[at + 1]) << 8) | (u32(p[at + 2]) << 16) | (u32(p[at + 3]) << 24)
 }
 
-// poly is Poly1305's state: h accumulates, r is the key's multiplier, pad
-// its final addend.
+func le64(p []u8, at int) u64 {
+    return u64(le32(p, at)) | (u64(le32(p, at + 4)) << 32)
+}
+
+// poly is Poly1305's state (Go's sum_generic.go): h accumulates (130
+// bits in three limbs), r is the key's clamped multiplier, s its final
+// addend.
 struct poly {
-    r   [5]u32
-    h   [5]u32
-    pad [4]u32
+    r0 u64
+    r1 u64
+    s0 u64
+    s1 u64
+    h0 u64
+    h1 u64
+    h2 u64
 }
 
 func newPoly(key [64]u8) poly {
     let k = key[0:32]
-    let mut p poly
-    p.r[0] = le32(k, 0) & 0x3ffffff
-    p.r[1] = (le32(k, 3) >> 2) & 0x3ffff03
-    p.r[2] = (le32(k, 6) >> 4) & 0x3ffc0ff
-    p.r[3] = (le32(k, 9) >> 6) & 0x3f03fff
-    p.r[4] = (le32(k, 12) >> 8) & 0x00fffff
-    for let mut i = 0; i < 4; i = i + 1 {
-        p.pad[i] = le32(k, 16 + i * 4)
+    return poly{
+        r0: le64(k, 0) & 0x0ffffffc0fffffff,
+        r1: le64(k, 8) & 0x0ffffffc0ffffffc,
+        s0: le64(k, 16),
+        s1: le64(k, 24),
     }
-    return p
 }
 
-// block adds the 16 bytes at m[at:] (hibit: 1 << 24 for a full block)
-// and multiplies by r.
-func (p mut poly) block(m []u8, at int, hibit u32) {
-    let mask = u32(0x3ffffff)
-    p.h[0] = p.h[0] + (le32(m, at) & mask)
-    p.h[1] = p.h[1] + ((le32(m, at + 3) >> 2) & mask)
-    p.h[2] = p.h[2] + ((le32(m, at + 6) >> 4) & mask)
-    p.h[3] = p.h[3] + ((le32(m, at + 9) >> 6) & mask)
-    p.h[4] = p.h[4] + ((le32(m, at + 12) >> 8) | hibit)
-    let r0 = u64(p.r[0])
-    let r1 = u64(p.r[1])
-    let r2 = u64(p.r[2])
-    let r3 = u64(p.r[3])
-    let r4 = u64(p.r[4])
-    let s1 = r1 * 5
-    let s2 = r2 * 5
-    let s3 = r3 * 5
-    let s4 = r4 * 5
-    let h0 = u64(p.h[0])
-    let h1 = u64(p.h[1])
-    let h2 = u64(p.h[2])
-    let h3 = u64(p.h[3])
-    let h4 = u64(p.h[4])
-    let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
-    let mut d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
-    let mut d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
-    let mut d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
-    let mut d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
-    let m64 = u64(0x3ffffff)
-    let mut c = d0 >> 26
-    p.h[0] = u32(d0 & m64)
-    d1 = d1 + c
-    c = d1 >> 26
-    p.h[1] = u32(d1 & m64)
-    d2 = d2 + c
-    c = d2 >> 26
-    p.h[2] = u32(d2 & m64)
-    d3 = d3 + c
-    c = d3 >> 26
-    p.h[3] = u32(d3 & m64)
-    d4 = d4 + c
-    c = d4 >> 26
-    p.h[4] = u32(d4 & m64)
-    p.h[0] = p.h[0] + u32(c) * 5
-    let c2 = p.h[0] >> 26
-    p.h[0] = p.h[0] & mask
-    p.h[1] = p.h[1] + c2
+// block adds the 16 bytes at m[at:] plus 2¹²⁸ and multiplies by r, mod
+// 2¹³⁰ - 5 (partly reduced).
+func (p mut poly) block(m []u8, at int) {
+    let a0, c0 = bits.Add64(p.h0, le64(m, at), 0)
+    let a1, c1 = bits.Add64(p.h1, le64(m, at + 8), c0)
+    let h2 = wrap_add(wrap_add(p.h2, c1), 1)
+    // h·r: h2 < 8 and r's top bits are clear, so h2·r fits 64 bits
+    let h0r0hi, h0r0lo = bits.Mul64(a0, p.r0)
+    let h1r0hi, h1r0lo = bits.Mul64(a1, p.r0)
+    let h0r1hi, h0r1lo = bits.Mul64(a0, p.r1)
+    let h1r1hi, h1r1lo = bits.Mul64(a1, p.r1)
+    let h2r0 = wrap_mul(h2, p.r0)
+    let h2r1 = wrap_mul(h2, p.r1)
+    let m1lo, k1 = bits.Add64(h1r0lo, h0r1lo, 0)
+    let m1hi, _ = bits.Add64(h1r0hi, h0r1hi, k1)
+    let m2lo, k2 = bits.Add64(h2r0, h1r1lo, 0)
+    let m2hi, _ = bits.Add64(0, h1r1hi, k2)
+    let t0 = h0r0lo
+    let t1, k3 = bits.Add64(m1lo, h0r0hi, 0)
+    let t2, k4 = bits.Add64(m2lo, m1hi, k3)
+    let t3, _ = bits.Add64(h2r1, m2hi, k4)
+    // the bits above 2¹³⁰ (cc) come back times 5 = 4·cc + cc
+    let cclo = t2 & ^u64(3)
+    let cchi = t3
+    let mut h0, k5 = bits.Add64(t0, cclo, 0)
+    let mut h1, k6 = bits.Add64(t1, cchi, k5)
+    let mut hh = wrap_add(t2 & 3, k6)
+    let slo = (cclo >> 2) | (cchi << 62)
+    let shi = cchi >> 2
+    let h0b, k7 = bits.Add64(h0, slo, 0)
+    let h1b, k8 = bits.Add64(h1, shi, k7)
+    p.h0 = h0b
+    p.h1 = h1b
+    p.h2 = wrap_add(hh, k8)
 }
 
 // update adds data, zero-padded to 16 bytes (as RFC 8439 pads the
@@ -114,85 +107,32 @@ func (p mut poly) block(m []u8, at int, hibit u32) {
 func (p mut poly) update(data []u8) {
     let full = len(data) / 16 * 16
     for let mut at = 0; at < full; at = at + 16 {
-        p.block(data, at, 1 << 24)
+        p.block(data, at)
     }
     if full < len(data) {
         let mut last [16]u8
         for let mut i = full; i < len(data); i = i + 1 {
             last[i - full] = data[i]
         }
-        p.block(last[:], 0, 1 << 24)
+        p.block(last[:], 0)
     }
 }
 
-// sum is the 16-byte tag.
+// sum is the 16-byte tag: h mod 2¹³⁰ - 5, plus s, mod 2¹²⁸.
 func (p mut poly) sum() [16]u8 {
-    let mask = u32(0x3ffffff)
-    let mut h0 = p.h[0]
-    let mut h1 = p.h[1]
-    let mut h2 = p.h[2]
-    let mut h3 = p.h[3]
-    let mut h4 = p.h[4]
-    let mut c = h1 >> 26
-    h1 = h1 & mask
-    h2 = h2 + c
-    c = h2 >> 26
-    h2 = h2 & mask
-    h3 = h3 + c
-    c = h3 >> 26
-    h3 = h3 & mask
-    h4 = h4 + c
-    c = h4 >> 26
-    h4 = h4 & mask
-    h0 = h0 + c * 5
-    c = h0 >> 26
-    h0 = h0 & mask
-    h1 = h1 + c
-    // h - p, used if h >= p (in constant time)
-    let mut g0 = h0 + 5
-    c = g0 >> 26
-    g0 = g0 & mask
-    let mut g1 = h1 + c
-    c = g1 >> 26
-    g1 = g1 & mask
-    let mut g2 = h2 + c
-    c = g2 >> 26
-    g2 = g2 & mask
-    let mut g3 = h3 + c
-    c = g3 >> 26
-    g3 = g3 & mask
-    let mut g4 = wrap_sub(h4 + c, 1 << 26)
-    let mut sel = wrap_sub(g4 >> 31, 1)
-    g0 = g0 & sel
-    g1 = g1 & sel
-    g2 = g2 & sel
-    g3 = g3 & sel
-    g4 = g4 & sel
-    sel = ^sel
-    h0 = (h0 & sel) | g0
-    h1 = (h1 & sel) | g1
-    h2 = (h2 & sel) | g2
-    h3 = (h3 & sel) | g3
-    h4 = (h4 & sel) | g4
-    let w0 = h0 | (h1 << 26)
-    let w1 = (h1 >> 6) | (h2 << 20)
-    let w2 = (h2 >> 12) | (h3 << 14)
-    let w3 = (h3 >> 18) | (h4 << 8)
-    let mut f = u64(w0) + u64(p.pad[0])
-    let o0 = u32(f & 0xffffffff)
-    f = u64(w1) + u64(p.pad[1]) + (f >> 32)
-    let o1 = u32(f & 0xffffffff)
-    f = u64(w2) + u64(p.pad[2]) + (f >> 32)
-    let o2 = u32(f & 0xffffffff)
-    f = u64(w3) + u64(p.pad[3]) + (f >> 32)
-    let o3 = u32(f & 0xffffffff)
+    let d0, b0 = bits.Sub64(p.h0, 0xfffffffffffffffb, 0)
+    let d1, b1 = bits.Sub64(p.h1, 0xffffffffffffffff, b0)
+    let _, b2 = bits.Sub64(p.h2, 3, b1)
+    // h - p unless that borrowed (constant time)
+    let keep = wrap_sub(u64(0), b2)
+    let h0 = (p.h0 & keep) | (d0 & ^keep)
+    let h1 = (p.h1 & keep) | (d1 & ^keep)
+    let o0, c = bits.Add64(h0, p.s0, 0)
+    let o1, _ = bits.Add64(h1, p.s1, c)
     let mut out [16]u8
-    let words = [4]u32{o0, o1, o2, o3}
-    for let mut i = 0; i < 4; i = i + 1 {
-        out[i * 4] = u8(words[i] & 255)
-        out[i * 4 + 1] = u8((words[i] >> 8) & 255)
-        out[i * 4 + 2] = u8((words[i] >> 16) & 255)
-        out[i * 4 + 3] = u8(words[i] >> 24)
+    for let mut i = 0; i < 8; i = i + 1 {
+        out[i] = u8((o0 >> u64(8 * i)) & 255)
+        out[8 + i] = u8((o1 >> u64(8 * i)) & 255)
     }
     return out
 }

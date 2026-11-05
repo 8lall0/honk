@@ -72,6 +72,7 @@ struct Gen {
     fnLookup    bool            // honk_fn_name is used (go through a function value)
     leafs       map[string]bool // the leaf functions compiled (by symbol)
     knownLeafs  map[string]bool // those of an earlier pass: no stop check after calling them
+    noAlias     bool            // the next arg needs no copy of a large copy value (callMayAlias)
     typeDefs    string
     globals     string
     helperDefs  string
@@ -666,8 +667,15 @@ func (g mut Gen) lazyFrames(body string, fname string) string {
     return substr(out, 0, len(out) - 1)
 }
 
-// isLeaf reports whether body calls nothing but LLVM intrinsics and the
-// panic helpers, and does not use the frame state.
+// isBitsNative reports whether callee is a math/bits native: a few
+// instructions that neither panic nor block.
+func isBitsNative(callee string) bool {
+    return strings.Contains(callee, "@\"std.math.bits.")
+}
+
+// isLeaf reports whether body calls nothing but LLVM intrinsics, the
+// math/bits natives and the panic helpers, and does not use the frame
+// state.
 func isLeaf(body string) bool {
     if strings.Contains(body, "%fr.") {
         return false
@@ -684,7 +692,7 @@ func isLeaf(body string) bool {
             return false
         }
         let callee = substr(rest, 0, end)
-        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow")
+        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow") || isBitsNative(callee)
         if !ok {
             return false
         }
@@ -869,6 +877,20 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         if isBool {
             lt = "i8"
         }
+        if g.c.asmMemType(t) {
+            // the address of the elements: an array's own, a slice's or
+            // string's data pointer
+            let mut addr = clone(c.addr)
+            if g.c.ts.kind(t) != KArray {
+                let h = g.newTmp()
+                addr = g.newTmp()
+                g.emit(sp("%s = load %s, ptr %s", h, g.typeOf(t, op.Pos), c.addr))
+                g.emit(sp("%s = extractvalue %s %s, 0", addr, g.typeOf(t, op.Pos), h))
+            }
+            append(mut ins, sp("{%s}", op.Reg))
+            append(mut inArgs, concat("ptr ", addr))
+            continue
+        }
         if op.Kind == "in" {
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, op.Pos), c.addr))
@@ -938,12 +960,38 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
 }
 
 // asmText escapes an asm block's text for an LLVM inline asm string: $ is
-// the template's operand marker, so it is doubled.
+// the template's operand marker, so it is doubled. Named labels get
+// ${:uid}, unique per copy of the block (inlining may copy it).
 func asmText(text string) string {
+    let mut labels map[string]bool
+    for line in strings.Split(text, "\n") {
+        for st0 in strings.Split(line, ";") {
+            let mut st = strings.TrimSpace(st0)
+            for {
+                let colon = strings.Index(st, ":")
+                if colon <= 0 || !asmWord(substr(st, 0, colon)) || (st[0] >= '0' && st[0] <= '9') {
+                    break
+                }
+                labels.set(substr(st, 0, colon), true)
+                st = strings.TrimSpace(substr(st, colon + 1, len(st)))
+            }
+        }
+    }
     let mut out = ""
     for let mut i = 0; i < len(text); i = i + 1 {
         let c = text[i]
-        if c == '$' {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+            let mut j = i
+            for j < len(text) && asmWord(substr(text, j, j + 1)) && text[j] != '$' {
+                j = j + 1
+            }
+            let w = substr(text, i, j)
+            append(mut out, w)
+            if labels.has(w) {
+                append(mut out, "${:uid}")
+            }
+            i = j - 1
+        } else if c == '$' {
             append(mut out, "$$")
         } else if c == '\n' {
             append(mut out, "\\0A")

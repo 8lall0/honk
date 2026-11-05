@@ -206,7 +206,13 @@ func (g mut Gen) byPtr(t int) bool {
     if k == KPointer || k == KFunc {
         return false
     }
-    return !g.c.isCopy(t)
+    if g.c.isCopy(t) {
+        // a large copy value goes by the address of a copy the caller
+        // makes (an LLVM aggregate argument is moved field by field)
+        let size, _ = g.dbgSize(t)
+        return size > 32
+    }
+    return true
 }
 
 // paramType is how a parameter of mode m and type t is passed.

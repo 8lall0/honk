@@ -609,7 +609,8 @@ func (ps mut parser) stmt() Stmt {
     return ps.simpleStmt()
 }
 
-// asmStmt parses asm(in x: "reg", out y: "reg", clobber "reg") { text }.
+// asmStmt parses asm(in x: "reg", mut b: "reg", out y: "reg", clobber
+// "reg") { text }.
 func (ps mut parser) asmStmt() AsmStmt {
     let kw = ps.expectKw("asm")
     let mut as = AsmStmt{ Id: ps.id(), Pos: kw }
@@ -617,8 +618,9 @@ func (ps mut parser) asmStmt() AsmStmt {
     for ps.until(")") {
         let p = ps.pos()
         let t = ps.text()
-        if ps.kind() != TokIdent || (t != "in" && t != "out" && t != "clobber") {
-            ps.fail(p, concat("expected an asm operand (in x: \"reg\", out x: \"reg\" or clobber \"reg\"), found ", ps.describe()))
+        let isMut = ps.isKw("mut")
+        if !isMut && (ps.kind() != TokIdent || (t != "in" && t != "out" && t != "clobber")) {
+            ps.fail(p, concat("expected an asm operand (in x: \"reg\", mut x: \"reg\", out x: \"reg\" or clobber \"reg\"), found ", ps.describe()))
             break
         }
         ps.advance()

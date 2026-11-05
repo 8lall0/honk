@@ -165,7 +165,8 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
             let x, _ = g.moveTo(p, call.Args[i].X, pt.T)
             v = x
         }
-        append(mut args, goArg{ t: pt.T, v: v, drop: pt.Mode == syntax.ModeRead })
+        let byRef = pt.Mode == syntax.ModeRead && g.byPtr(pt.T)
+        append(mut args, goArg{ t: pt.T, v: v, drop: pt.Mode == syntax.ModeRead, byRef: byRef })
     }
     if ci.Variadic && !ci.Spread {
         // the goroutine owns a slice of the variadic arguments (copies, for

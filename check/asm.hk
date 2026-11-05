@@ -3,9 +3,13 @@
 // any of its names: eax is rax, w0 is x0, d0 is v0) must be declared by
 // an operand; every register it writes, explicitly or implicitly (rdtsc
 // writes rax and rdx), must be declared out or clobber; the stack and
-// frame registers are the compiler's; there are no memory operands (lea
-// only computes an address), no instructions that use the stack or
-// memory or leave the block, and jumps go to labels of the block only.
+// frame registers are the compiler's; memory is reached only through
+// the register of an in or mut operand that is a slice, array or string
+// (its address; one such base per memory operand, plus declared index
+// registers), and written only through a mut one; no instructions that
+// use the stack or memory implicitly or leave the block, and jumps go to
+// labels of the block only. Staying within the value's length is the
+// text's business (asm is trusted code).
 module check
 
 import "strings"
@@ -19,7 +23,7 @@ struct asmLine {
 }
 
 // asmText checks the text of asm block s against its operands.
-func (c mut Checker) asmText(s syntax.AsmStmt) {
+func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
     let arch = clone(c.arch)
     let mut declared map[string]string // canonical register → in, out or clobber (out wins)
     for let mut i = 0; i < len(s.Operands); i = i + 1 {
@@ -30,17 +34,21 @@ func (c mut Checker) asmText(s syntax.AsmStmt) {
         if asmReserved(arch, r) {
             c.errorf(s.Operands[i].Pos, format("asm cannot use {}: the stack and frame registers belong to the compiler", s.Operands[i].Reg))
         }
-        if !declared.has(r) || s.Operands[i].Kind != "in" {
-            declared.set(own r, clone(s.Operands[i].Kind))
+        let mut kind = clone(s.Operands[i].Kind)
+        if kind == "mut" {
+            kind = "in" // the register holds the address: read only
+        }
+        if !declared.has(r) || kind != "in" {
+            declared.set(own r, own kind)
         }
     }
     let lines, labels = c.asmLines(s)
     for let mut i = 0; i < len(lines); i = i + 1 {
         let l = lines[i]
         if arch == "amd64" {
-            c.asmAmd64(l, declared, labels)
+            c.asmAmd64(l, declared, labels, ptrs)
         } else {
-            c.asmArm64(l, declared, labels)
+            c.asmArm64(l, declared, labels, ptrs)
         }
     }
 }
@@ -333,14 +341,15 @@ func (c mut Checker) asmImplicit(l asmLine, reads []string, writes []string, dec
     }
 }
 
-func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[string]bool) {
+func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[string]bool, ptrs map[string]bool) {
     let mn = l.mn
     let n = len(l.args)
     let banned = []string{"push", "pop", "pushf", "popf", "pushfq", "popfq", "call", "ret", "leave", "enter", "int", "int3", "into",
         "syscall", "sysenter", "sysexit", "sysret", "iret", "iretq", "hlt", "in", "out", "ins", "outs", "insb", "insw", "insd", "outsb",
         "outsw", "outsd", "xlat", "xlatb", "movsb", "movsw", "movsq", "stosb", "stosw", "stosd", "stosq", "lodsb", "lodsw", "lodsd",
         "lodsq", "scasb", "scasw", "scasd", "scasq", "cmpsb", "cmpsw", "cmpsq", "rep", "repe", "repz", "repne", "repnz", "lock", "ud2",
-        "rdmsr", "wrmsr", "cli", "sti", "lgdt", "lidt", "sgdt", "sidt", "invlpg", "wbinvd", "invd", "xsave", "xrstor", "fxsave", "fxrstor"}
+        "rdmsr", "wrmsr", "cli", "sti", "lgdt", "lidt", "sgdt", "sidt", "invlpg", "wbinvd", "invd", "xsave", "xrstor", "fxsave", "fxrstor",
+        "maskmovdqu", "vmaskmovdqu", "maskmovq", "movdir64b", "enqcmd", "enqcmds"}
     if asmIn(banned, mn) || ((mn == "movsd" || mn == "cmpsd") && n == 0) {
         c.errorf(l.pos, format("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
         return
@@ -362,15 +371,10 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
         }
         return
     }
-    for let mut i = 0; i < n; i = i + 1 {
-        if strings.Contains(l.args[i], "[") && !(mn == "lea" && i == 1) {
-            c.errorf(l.pos, format("asm cannot access memory ({}): pass values in registers (lea only computes an address)", l.args[i]))
-            return
-        }
-    }
     // which operands it writes: the first, as a rule
     let noWrite = []string{"cmp", "test", "bt", "ucomisd", "ucomiss", "comisd", "comiss", "ptest", "vptest", "vucomisd", "vucomiss",
-        "vcomisd", "vcomiss", "nop", "pause", "lfence", "mfence", "sfence", "emms", "clc", "stc", "cmc", "cld", "std", "sahf"}
+        "vcomisd", "vcomiss", "nop", "pause", "lfence", "mfence", "sfence", "emms", "clc", "stc", "cmc", "cld", "std", "sahf",
+        "prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta", "prefetchw"}
     let mut writes []bool
     for let mut i = 0; i < n; i = i + 1 {
         append(mut writes, i == 0 && !asmIn(noWrite, mn))
@@ -381,6 +385,16 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
     }
     if (mn == "xchg" || mn == "xadd") && n == 2 {
         writes[1] = true
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        if !strings.Contains(l.args[i], "[") {
+            continue
+        }
+        if mn != "lea" && !c.asmMemory(l, l.args[i], writes[i], ptrs) {
+            return
+        }
+        // the registers of an address are read (a store writes memory)
+        writes[i] = false
     }
     for let mut i = 0; i < n; i = i + 1 {
         c.asmOperand(l, l.args[i], writes[i], declared, labels, sizes)
@@ -426,20 +440,53 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
     }
 }
 
-func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[string]bool) {
+func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[string]bool, ptrs map[string]bool) {
     let mn = l.mn
     let n = len(l.args)
     let banned = []string{"bl", "blr", "br", "ret", "retaa", "retab", "braa", "brab", "blraa", "blrab", "svc", "hvc", "smc", "brk", "hlt",
         "eret", "msr", "sys", "sysl", "at", "dc", "ic", "tlbi", "prfm", "prfum"}
+    let keywords = []string{"lsl", "lsr", "asr", "ror", "msl", "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx", "eq", "ne", "cs",
+        "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"}
+    let loads = []string{"ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrsw", "ldur", "ldurb", "ldurh", "ldursb", "ldursh", "ldursw", "ldp",
+        "ldpsw", "ldnp", "ld1", "ld2", "ld3", "ld4", "ld1r", "ld2r", "ld3r", "ld4r"}
+    let stores = []string{"str", "strb", "strh", "stur", "sturb", "sturh", "stp", "stnp", "st1", "st2", "st3", "st4"}
+    let isLoad = asmIn(loads, mn)
+    if isLoad || asmIn(stores, mn) {
+        // data registers, then one [base, offset] (no writeback)
+        let mut m = -1
+        for let mut i = 0; i < n; i = i + 1 {
+            if strings.HasPrefix(l.args[i], "[") {
+                m = i
+            }
+        }
+        if m < 0 {
+            c.errorf(l.pos, format("asm: {} needs a memory operand [xN, ...] based on an in or mut operand (no literal or label loads)", mn))
+            return
+        }
+        if m != n - 1 || strings.HasSuffix(l.args[m], "!") {
+            c.errorf(l.pos, format("asm: {} cannot write its base register back (pre- or post-index): use an offset or an index register", mn))
+            return
+        }
+        if !c.asmMemory(l, l.args[m], !isLoad, ptrs) {
+            return
+        }
+        for let mut i = 0; i < m; i = i + 1 {
+            if strings.Contains(l.args[i], "-") {
+                c.errorf(l.pos, format("asm: list the registers of {} one by one ({})", mn, l.args[i]))
+                return
+            }
+            c.asmOperand(l, l.args[i], isLoad, declared, labels, keywords)
+        }
+        c.asmOperand(l, l.args[m], false, declared, labels, keywords)
+        return
+    }
     if asmIn(banned, mn) || strings.HasPrefix(mn, "ld") || strings.HasPrefix(mn, "st") {
         c.errorf(l.pos, format("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
         return
     }
-    let keywords = []string{"lsl", "lsr", "asr", "ror", "msl", "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx", "eq", "ne", "cs",
-        "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"}
     for let mut i = 0; i < n; i = i + 1 {
         if strings.HasPrefix(l.args[i], "[") || strings.HasPrefix(l.args[i], "=") {
-            c.errorf(l.pos, format("asm cannot access memory ({}): pass values in registers", l.args[i]))
+            c.errorf(l.pos, format("asm: {} cannot access memory ({}): only the loads and stores can", mn, l.args[i]))
             return
         }
     }
@@ -462,4 +509,41 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
         }
         c.asmOperand(l, l.args[i], i == 0 && !asmIn(noWrite, mn), declared, labels, keywords)
     }
+}
+
+// asmMemory checks memory operand a: it must be based on exactly one
+// register holding the address of an in or mut operand (others are
+// index registers), and a store needs a mut one.
+func (c mut Checker) asmMemory(l asmLine, a string, store bool, ptrs map[string]bool) bool {
+    let open = strings.Index(a, "[")
+    let close = strings.LastIndex(a, "]")
+    if strings.Contains(a, ":") || close < open || strings.Count(a, "[") != 1 {
+        c.errorf(l.pos, format("asm: memory operand {} must be [reg ...] based on an in or mut operand (no segments or absolute addresses)", a))
+        return false
+    }
+    let words = asmWords(substr(a, open + 1, close))
+    let mut base = ""
+    let mut bases = 0
+    for w0 in words {
+        let mut w = strings.ToLower(w0)
+        let dot = strings.Index(w, ".")
+        if dot > 0 {
+            w = substr(w, 0, dot)
+        }
+        let r = asmCanon(c.arch, w)
+        if r != "" && ptrs.has(r) {
+            bases = bases + 1
+            base = clone(w)
+        }
+    }
+    if bases != 1 {
+        c.errorf(l.pos, format("asm: memory operand {} must be based on exactly one register of an in or mut operand (a slice, array or string: the register holds its address)", a))
+        return false
+    }
+    let writable, _ = ptrs.get(asmCanon(c.arch, base))
+    if store && !writable {
+        c.errorf(l.pos, format("asm: {} writes memory through {}, whose operand is in: pass it as mut", l.mn, base))
+        return false
+    }
+    return true
 }

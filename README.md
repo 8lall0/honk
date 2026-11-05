@@ -102,6 +102,7 @@ sync      Mutex[T] (Lock lends the value), Map[K, V], WaitGroup
 os/exec   Command, Cmd.Run/Output/CombinedOutput/Start/Wait, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
 math/big  Int: arbitrary-precision integers
+math/bits Mul64, Add64, Sub64, LeadingZeros, OnesCount, RotateLeft, ... (Go's, natively)
 math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)
 encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err
@@ -157,7 +158,9 @@ only when building for that target (`-arch`). `asm` blocks are allowed only
 in modules listed in a `trusted` file at the root (one root-relative path
 per line, `.` for the root directory). They compile to LLVM inline
 assembly, and their text is checked to touch only the registers they
-declare. See `examples/asm`.
+declare and the memory of the slices, arrays and strings they are given
+(`in x: "rsi"` passes the address, `mut x: "rdi"` a writable one). See
+`examples/asm`.
 
 In a trusted project module, a function without a body is a C function
 of the same name (scalars, strings, byte buffers, plain structs by

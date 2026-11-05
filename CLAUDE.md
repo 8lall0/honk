@@ -260,9 +260,21 @@ changed) before committing.
   invalidated). The text is checked (2026-11-03, check/asm.hk, no
   opt-out): registers named (any alias: `asmCanon`) must be declared,
   registers written (first operand by rule, implicit ones by table) must
-  be out/clobber, rsp/rbp/rip and sp/x29/x30/x18 are reserved, no memory
-  operands (lea may), no loads/stores/stack/calls/syscalls/directives,
-  jumps only to labels of the block; arm64 adds `~{cc}`. Trusted modules are listed in a
+  be out/clobber, rsp/rbp/rip and sp/x29/x30/x18 are reserved, no
+  stack/calls/syscalls/directives, jumps only to labels of the block;
+  arm64 adds `~{cc}`. **Memory** (2026-11-05, user's call: for
+  AES-NI/SHA-NI-class code): `in x` of a string/[]T/[N]T of plain
+  values (`asmMemType`: ffiPlain elements) passes its data address (a
+  `ptr` input: an array's own address, a slice's/string's field 0), `mut
+  x: "reg"` (parser: keyword `mut` as an operand kind) the same, writable
+  (x mutable, not a string; own.hk: read + ochange, like a mut arg).
+  Memory operands must have exactly one such base register (`asmMemory`
+  in asm.hk; index registers declared as usual, no segments/absolute),
+  stores (first x86 operand unless noWrite; arm64 str/stp/st1...) need a
+  mut base; arm64 allows plain ldr*/ldur*/ldp/ld1-4 and stores, no
+  writeback, no literal loads, lists without ranges. Bounds are the
+  text's business. Named labels get `${:uid}` (asmText in gen.hk:
+  inlining copies blocks; Intel syntax reads `1b` as binary). Trusted modules are listed in a
   `trusted` file at the root (root-relative paths, `.` for the root dir).
   `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
@@ -388,7 +400,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -1105,4 +1117,26 @@ borrows; most others are real conflicts with `g mut` methods).
   and -O1; at -O1 lldb reads an optimized-out descriptor as 0, so such
   an interface shows <nil>. Examples with a `flags` file (`-g`) run that
   way in the suite: closures, concurrency, interfaces, generics.
+- **Performance pass** (2026-11-05; numbers vs Go 1.27 on the same
+  machine, Go asm / Go -tags purego / Honk): backend: a leaf function
+  (calls only intrinsics, panics, math/bits: `isLeaf`) has no stack
+  check and pushes its frame only on its panic paths (`lazyFrames`);
+  programs with goroutines: a stop point is an inline monotonic load of
+  `@honk_attention` (bumped by the monitor's preempt and by shutdown,
+  2^32) with `honk_should_stop` cold, and `Generate` runs a second pass
+  with the first's leaves (`knownLeafs`: no stop check after calling
+  them); copy-type read parameters over 32 bytes go by pointer
+  (`byPtr`), to the original unless the call has a mut or func argument
+  (`callMayAlias`: else a private copy; natives load it back). std:
+  `math/bits` (natives over i128/intrinsics, no markCall/stop check),
+  nist on 64-bit limbs with Mul/Add/Sub specialized for 4 and 6 limbs
+  (constant loops: unrolled, no bounds checks), P-256/P-384 k·G from
+  generator tables (tables.hk: array constants made by the Go program in
+  its header, 64/96 windows × 15 affine points), rsa on 64-bit limbs (R²
+  by doublings then squarings), Poly1305 on 64-bit limbs (Go's generic),
+  ChaCha20 XORs whole blocks. Results: SHA-256 1778/222/220 MB/s,
+  SHA-512 750/326/318, AES-128-GCM 1884/76/88, ChaCha20-Poly1305
+  1414/425/234, P-256 sign 34/67/90 µs, verify 75/187/348, RSA-2048
+  sign 1.05/1.6/1.9 ms, verify 32/54/98 µs. Next: AES-NI/PCLMUL/SHA-NI
+  through asm (memory operands now exist) behind cpuid.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

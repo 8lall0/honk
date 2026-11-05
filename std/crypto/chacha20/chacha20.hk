@@ -3,6 +3,8 @@
 // block counter.
 module chacha20
 
+import "math/bits"
+
 let KeySize = 32
 let NonceSize = 12
 
@@ -46,7 +48,7 @@ func (c mut Cipher) SetCounter(counter u32) {
 }
 
 func rotl(x u32, n u32) u32 {
-    return (x << n) | (x >> (32 - n))
+    return bits.RotateLeft32(x, int(n))
 }
 
 func quarter(x mut [16]u32, a int, b int, c int, d int) {
@@ -108,13 +110,35 @@ func KeyWords(key []u8) [8]u32 {
 
 // XORKeyStream appends src XORed with the key stream to dst.
 func (c mut Cipher) XORKeyStream(dst mut []u8, src []u8) {
+    let start = len(dst)
     for let mut i = 0; i < len(src); i = i + 1 {
-        if c.used == 64 {
-            c.buf = Block(c.key, c.counter, c.nonce)
-            c.counter = wrap_add(c.counter, 1)
-            c.used = 0
-        }
-        append(mut dst, src[i] ^ c.buf[c.used])
+        append(mut dst, 0)
+    }
+    let mut i = 0
+    // what is left of the current block
+    for i < len(src) && c.used < 64 {
+        dst[start + i] = src[i] ^ c.buf[c.used]
         c.used = c.used + 1
+        i = i + 1
+    }
+    // whole blocks
+    for len(src) - i >= 64 {
+        let ks = Block(c.key, c.counter, c.nonce)
+        c.counter = wrap_add(c.counter, 1)
+        for let mut j = 0; j < 64; j = j + 1 {
+            dst[start + i + j] = src[i + j] ^ ks[j]
+        }
+        i = i + 64
+    }
+    // the start of the next one
+    if i < len(src) {
+        c.buf = Block(c.key, c.counter, c.nonce)
+        c.counter = wrap_add(c.counter, 1)
+        c.used = 0
+        for i < len(src) {
+            dst[start + i] = src[i] ^ c.buf[c.used]
+            c.used = c.used + 1
+            i = i + 1
+        }
     }
 }

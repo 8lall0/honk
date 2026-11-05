@@ -22,13 +22,22 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) str
         return ""
     }
     let mut params []string
+    let mut loads = ""
     for let mut i = 0; i < len(g.c.ts.list[sig].Params); i = i + 1 {
-        append(mut params, sp("%s %%p%d", g.paramType(g.c.ts.list[sig].Params[i], fd.Pos), str(i)))
+        let pt = g.c.ts.list[sig].Params[i]
+        if pt.Mode == syntax.ModeRead && g.byPtr(pt.T) && g.c.isCopy(pt.T) {
+            // the bodies take a large copy value as a value
+            let lt = g.typeOf(pt.T, fd.Pos)
+            append(mut params, sp("ptr %%p%d.addr", str(i)))
+            append(mut loads, sp("\n  %%p%d = load %s, ptr %%p%d.addr", str(i), lt, str(i)))
+            continue
+        }
+        append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
     }
     let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), fd.Pos)
     let name = g.fnName(p, fd.Id)
     let body = g.nativeBody(key)
-    return sp("define private %s %s(%s) {\nentry:%s\n}\n\n", rt, name, strings.Join(params, ", "), body)
+    return sp("define private %s %s(%s) {\nentry:%s%s\n}\n\n", rt, name, strings.Join(params, ", "), loads, body)
 }
 
 func (g Gen) hasNative(key string) bool {
@@ -54,6 +63,9 @@ func isDynamicNative(key string) bool {
     }
     if strings.HasPrefix(key, "std/net.") {
         return isNetNative(key)
+    }
+    if strings.HasPrefix(key, "std/math/bits.") {
+        return true
     }
     if key == "std/crypto/x509.store_open" || key == "std/crypto/x509.store_next" || key == "std/crypto/x509.cert_len" ||
         key == "std/crypto/x509.cert_copy" || key == "std/crypto/x509.store_close" {
@@ -120,6 +132,9 @@ func (g mut Gen) nativeBody(key string) string {
             g.schedUsed = true
         }
         return fixed
+    }
+    if strings.HasPrefix(key, "std/math/bits.") {
+        return g.bitsNative(substr(key, 14, len(key)))
     }
     if strings.HasPrefix(key, "std/math.") {
         let name = substr(key, 9, len(key))
@@ -1202,4 +1217,87 @@ func (g mut Gen) certStoreNative(name string) string {
         return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %n64, i1 false)\n  ret void"
     }
     return "\n  %s = inttoptr i64 %p0 to ptr\n  %r = call i32 @CertCloseStore(ptr %s, i32 0)\n  ret void"
+}
+
+// bitsNative is the body of a math/bits function: a few instructions,
+// inlined by LLVM (callers neither record the call nor stop-check it).
+func (g mut Gen) bitsNative(name string) string {
+    let mut w = "i64"
+    let mut wide = "i128"
+    let mut bits = "64"
+    if strings.HasSuffix(name, "32") {
+        w = "i32"
+        wide = "i64"
+        bits = "32"
+    }
+    let base = substr(name, 0, len(name) - 2)
+    if base == "Mul" {
+        return sp(`
+  %%a = zext %s %%p0 to %s
+  %%b = zext %s %%p1 to %s
+  %%m = mul %s %%a, %%b
+  %%h = lshr %s %%m, %s
+  %%hi = trunc %s %%h to %s
+  %%lo = trunc %s %%m to %s
+  %%r0 = insertvalue { %s, %s } undef, %s %%hi, 0
+  %%r = insertvalue { %s, %s } %%r0, %s %%lo, 1
+  ret { %s, %s } %%r`, w, wide, w, wide, wide, wide, bits, wide, w, wide, w, w, w, w, w, w, w, w, w)
+    }
+    if base == "Add" || base == "Sub" {
+        let mut op = "add"
+        if base == "Sub" {
+            op = "sub"
+        }
+        // in the double width: the carry (or borrow) is the bit above
+        return sp(`
+  %%a = zext %s %%p0 to %s
+  %%b = zext %s %%p1 to %s
+  %%c = zext %s %%p2 to %s
+  %%s0 = %s %s %%a, %%b
+  %%s = %s %s %%s0, %%c
+  %%h = lshr %s %%s, %s
+  %%o = and %s %%h, 1
+  %%co = trunc %s %%o to %s
+  %%v = trunc %s %%s to %s
+  %%r0 = insertvalue { %s, %s } undef, %s %%v, 0
+  %%r = insertvalue { %s, %s } %%r0, %s %%co, 1
+  ret { %s, %s } %%r`, w, wide, w, wide, w, wide, op, wide, op, wide, wide, bits, wide, wide, w, wide, w, w, w, w, w, w, w, w, w)
+    }
+    if base == "LeadingZeros" || base == "TrailingZeros" || base == "OnesCount" || base == "Len" {
+        let mut f = "ctpop"
+        let mut extra = ""
+        if base == "LeadingZeros" || base == "Len" {
+            f = "ctlz"
+            extra = ", i1 false"
+        } else if base == "TrailingZeros" {
+            f = "cttz"
+            extra = ", i1 false"
+        }
+        if extra == "" {
+            g.useIntrinsic(sp("declare %s @llvm.%s.%s(%s)", w, f, w, w))
+        } else {
+            g.useIntrinsic(sp("declare %s @llvm.%s.%s(%s, i1)", w, f, w, w))
+        }
+        let mut out = sp("\n  %%n = call %s @llvm.%s.%s(%s %%p0%s)", w, f, w, w, extra)
+        let mut v = "%n"
+        if base == "Len" {
+            append(mut out, sp("\n  %%l = sub %s %s, %%n", w, bits))
+            v = "%l"
+        }
+        if w == "i64" {
+            append(mut out, sp("\n  ret i64 %s", v))
+        } else {
+            append(mut out, sp("\n  %%r = zext i32 %s to i64\n  ret i64 %%r", v))
+        }
+        return out
+    }
+    if base == "RotateLeft" {
+        g.useIntrinsic(sp("declare %s @llvm.fshl.%s(%s, %s, %s)", w, w, w, w, w))
+        if w == "i64" {
+            return "\n  %r = call i64 @llvm.fshl.i64(i64 %p0, i64 %p0, i64 %p1)\n  ret i64 %r"
+        }
+        return "\n  %k = trunc i64 %p1 to i32\n  %r = call i32 @llvm.fshl.i32(i32 %p0, i32 %p0, i32 %k)\n  ret i32 %r"
+    }
+    g.useIntrinsic(sp("declare %s @llvm.bswap.%s(%s)", w, w, w))
+    return sp("\n  %%r = call %s @llvm.bswap.%s(%s %%p0)\n  ret %s %%r", w, w, w, w)
 }
