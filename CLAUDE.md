@@ -388,7 +388,7 @@ changed) before committing.
   module (not std) a bodyless function is a C function instead (FFI).
 - **Standard library** (`std/`, embedded in the compiler;
   `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
-  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+  path errors io fmt bytes thread routine os/exec flag math/big math/rand encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
@@ -786,7 +786,13 @@ borrows; most others are real conflicts with `g mut` methods).
   ShutdownTimeout): accept and idle waits poll the context every 100 ms
   (`shutdownPoll`; a WaitGroup counts connections; tls.Listener got
   SetDeadline). `examples/http_forms`: cookies, an upload and a shutdown
-  mid-request, over HTTP/1.1 and HTTP/2.
+  mid-request, over HTTP/1.1 and HTTP/2. Cookie jar (jar.hk, Go's
+  cookiejar without a public suffix list, punycode included): it lives
+  in http (cookiejar imports http, so http cannot import it, and an
+  interface field would make Client non-clonable) as `CookieJar`, a
+  sync.Mutex handle; `net/http/cookiejar.New()` returns one;
+  `Client.Jar` adds its cookies on every hop of Do (redirects too) and
+  keeps what responses set. `examples/cookiejar_port` = Go's jar.
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
   `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:

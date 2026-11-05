@@ -1,0 +1,456 @@
+// A cookie jar (Go's net/http/cookiejar, RFC 6265 §5.3): the cookies a
+// Client receives, sent back to the hosts and paths they belong to.
+// net/http/cookiejar's New makes one; it is a handle shared by the
+// copies of a Client. No public suffix list: as Go's jar without one, a
+// cookie may be set for any parent domain of the host but the last label.
+module http
+
+import "net"
+import "net/url"
+import "strings"
+import "sync"
+import "time"
+
+struct jarEntry {
+    name       string
+    value      string
+    quoted     bool
+    domain     string
+    path       string
+    secure     bool
+    httpOnly   bool
+    persistent bool
+    hostOnly   bool
+    expires    time.Time
+    creation   time.Time
+    seq        int
+}
+
+struct jarState {
+    keys    []string // by jarKey (the host's registrable domain)
+    entries [][]jarEntry
+    nextSeq int
+}
+
+// CookieJar keeps cookies for a Client (its Jar field); the zero one
+// keeps none.
+struct CookieJar {
+    on bool
+    m  sync.Mutex[jarState]
+}
+
+// NewCookieJar is an empty jar (cookiejar.New is the same).
+func NewCookieJar() CookieJar {
+    return CookieJar{ on: true, m: sync.NewMutex(jarState{}) }
+}
+
+func (e jarEntry) id() string {
+    return format("{};{};{}", e.domain, e.path, e.name)
+}
+
+func (e jarEntry) domainMatch(host string) bool {
+    if e.domain == host {
+        return true
+    }
+    return !e.hostOnly && hasDotSuffix(host, e.domain)
+}
+
+func (e jarEntry) pathMatch(requestPath string) bool {
+    if requestPath == e.path {
+        return true
+    }
+    if strings.HasPrefix(requestPath, e.path) {
+        if e.path[len(e.path) - 1] == '/' {
+            return true
+        } else if requestPath[len(e.path)] == '/' {
+            return true
+        }
+    }
+    return false
+}
+
+func (e jarEntry) secureMatch(https bool) bool {
+    if !e.secure || https || isLocalhost(e.domain) {
+        return true
+    }
+    let ip, ok = net.ParseIP(e.domain)
+    return ok && ip.IsLoopback()
+}
+
+func isLocalhost(host0 string) bool {
+    let mut host = strings.TrimSuffix(host0, ".")
+    let i = strings.LastIndex(host, ".")
+    if i >= 0 {
+        host = substr(host, i + 1, len(host))
+    }
+    return strings.EqualFold(host, "localhost")
+}
+
+func hasDotSuffix(s string, suffix string) bool {
+    return len(s) > len(suffix) && s[len(s) - len(suffix) - 1] == '.' && substr(s, len(s) - len(suffix), len(s)) == suffix
+}
+
+func jarHasPort(host string) bool {
+    let colons = strings.Count(host, ":")
+    if colons == 0 {
+        return false
+    }
+    if colons == 1 {
+        return true
+    }
+    return host[0] == '[' && strings.Contains(host, "]:")
+}
+
+// canonicalHost is host without its port and final dot, in punycode,
+// lower case.
+func canonicalHost(host0 string) (string, bool) {
+    let mut host = clone(host0)
+    if jarHasPort(host) {
+        let h, _, err = net.SplitHostPort(host)
+        if err != nil {
+            return "", false
+        }
+        host = h
+    }
+    host = strings.TrimSuffix(host, ".")
+    let encoded, ok = toASCII(host)
+    if !ok {
+        return "", false
+    }
+    return strings.ToLower(encoded), true
+}
+
+func jarIsIP(host string) bool {
+    if strings.ContainsAny(host, ":%") {
+        return true
+    }
+    let _, ok = net.ParseIP(host)
+    return ok
+}
+
+// jarKey is the part of host cookies are kept under: the last two labels.
+func jarKey(host string) string {
+    if jarIsIP(host) {
+        return clone(host)
+    }
+    let i = strings.LastIndex(host, ".")
+    if i <= 0 {
+        return clone(host)
+    }
+    let prevDot = strings.LastIndex(substr(host, 0, i), ".")
+    return substr(host, prevDot + 1, len(host))
+}
+
+func defaultPath(path string) string {
+    if len(path) == 0 || path[0] != '/' {
+        return "/"
+    }
+    let i = strings.LastIndex(path, "/")
+    if i == 0 {
+        return "/"
+    }
+    return substr(path, 0, i)
+}
+
+// domainAndType is the cookie's domain and whether it is host-only, or
+// false if domain is illegal for host.
+func domainAndType(host string, domain0 string) (string, bool, bool) {
+    if domain0 == "" {
+        return clone(host), true, true
+    }
+    if jarIsIP(host) {
+        if host != domain0 {
+            return "", false, false
+        }
+        return clone(host), true, true
+    }
+    let d = strings.TrimPrefix(domain0, ".")
+    if len(d) == 0 || d[0] == '.' {
+        return "", false, false
+    }
+    let domain, isASCII = asciiLower(d)
+    if !isASCII || domain[len(domain) - 1] == '.' {
+        return "", false, false
+    }
+    if host != domain && !hasDotSuffix(host, domain) {
+        return "", false, false
+    }
+    return domain, false, true
+}
+
+// SetCookies keeps cookies u's response set (Max-Age < 0 or an Expires
+// passed removes a cookie).
+func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
+    if !j.on || len(cookies) == 0 || (u.Scheme != "http" && u.Scheme != "https") {
+        return
+    }
+    let host, ok = canonicalHost(u.Host)
+    if !ok {
+        return
+    }
+    let key = jarKey(host)
+    let defPath = defaultPath(u.Path)
+    let now = time.Now()
+    j.m.Lock(func(st mut jarState) {
+        let mut ki = -1
+        for let mut i = 0; i < len(st.keys); i = i + 1 {
+            if st.keys[i] == key {
+                ki = i
+            }
+        }
+        if ki < 0 {
+            append(mut st.keys, clone(key))
+            append(mut st.entries, []jarEntry{})
+            ki = len(st.keys) - 1
+        }
+        for c in cookies {
+            let mut e = jarEntry{ name: clone(c.Name) }
+            if c.Path == "" || c.Path[0] != '/' {
+                e.path = clone(defPath)
+            } else {
+                e.path = clone(c.Path)
+            }
+            let domain, hostOnly, legal = domainAndType(host, c.Domain)
+            if !legal {
+                continue
+            }
+            e.domain = domain
+            e.hostOnly = hostOnly
+            let mut remove = false
+            if c.MaxAge < 0 {
+                remove = true
+            } else if c.MaxAge > 0 {
+                e.expires = now.Add(c.MaxAge * time.Second)
+                e.persistent = true
+            } else if c.Expires.IsZero() {
+                e.expires = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC())
+            } else if !c.Expires.After(now) {
+                remove = true
+            } else {
+                e.expires = c.Expires
+                e.persistent = true
+            }
+            e.value = clone(c.Value)
+            e.quoted = c.Quoted
+            e.secure = c.Secure
+            e.httpOnly = c.HttpOnly
+            let id = e.id()
+            let mut found = -1
+            for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+                if st.entries[ki][i].id() == id {
+                    found = i
+                }
+            }
+            if remove {
+                if found >= 0 {
+                    let mut keep []jarEntry
+                    for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+                        if i != found {
+                            append(mut keep, clone(st.entries[ki][i]))
+                        }
+                    }
+                    st.entries[ki] = keep
+                }
+                continue
+            }
+            if found >= 0 {
+                e.creation = st.entries[ki][found].creation
+                e.seq = st.entries[ki][found].seq
+                st.entries[ki][found] = e
+            } else {
+                e.creation = now
+                e.seq = st.nextSeq
+                st.nextSeq = st.nextSeq + 1
+                append(mut st.entries[ki], own e)
+            }
+        }
+    })
+}
+
+// Cookies is what to send to u: matching domain, path and scheme,
+// longer paths first, then older ones first.
+func (j CookieJar) Cookies(u url.URL) []Cookie {
+    let mut out []Cookie
+    if !j.on || (u.Scheme != "http" && u.Scheme != "https") {
+        return out
+    }
+    let host, ok = canonicalHost(u.Host)
+    if !ok {
+        return out
+    }
+    let key = jarKey(host)
+    let https = u.Scheme == "https"
+    let mut path = clone(u.Path)
+    if path == "" {
+        path = "/"
+    }
+    let now = time.Now()
+    let mut selected []jarEntry
+    j.m.Lock(func(st mut jarState) {
+        for let mut ki = 0; ki < len(st.keys); ki = ki + 1 {
+            if st.keys[ki] != key {
+                continue
+            }
+            let mut keep []jarEntry
+            for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+                let e = st.entries[ki][i]
+                if e.persistent && !e.expires.After(now) {
+                    continue
+                }
+                if e.domainMatch(host) && e.pathMatch(path) && e.secureMatch(https) {
+                    append(mut selected, clone(e))
+                }
+                append(mut keep, clone(e))
+            }
+            st.entries[ki] = keep
+        }
+    })
+    // longer paths first, then by creation (and order of arrival)
+    for let mut i = 1; i < len(selected); i = i + 1 {
+        let mut k = i
+        for k > 0 && jarBefore(selected[k], selected[k - 1]) {
+            let t = take(mut selected[k])
+            selected[k] = take(mut selected[k - 1])
+            selected[k - 1] = t
+            k = k - 1
+        }
+    }
+    for e in selected {
+        append(mut out, Cookie{ Name: clone(e.name), Value: clone(e.value), Quoted: e.quoted })
+    }
+    return out
+}
+
+func jarBefore(a jarEntry, b jarEntry) bool {
+    if a.path != b.path {
+        return a.path > b.path
+    }
+    if !a.creation.Equal(b.creation) {
+        return a.creation.Before(b.creation)
+    }
+    return a.seq < b.seq
+}
+
+// ---------- punycode (RFC 3492), for IDN hosts ----------
+
+func punyAdapt(delta0 int, numPoints int, firstTime bool) int {
+    let mut delta = delta0
+    if firstTime {
+        delta = delta / 700
+    } else {
+        delta = delta / 2
+    }
+    delta = delta + delta / numPoints
+    let mut k = 0
+    for delta > ((36 - 1) * 26) / 2 {
+        delta = delta / 35
+        k = k + 36
+    }
+    return k + (36 - 1 + 1) * delta / (delta + 38)
+}
+
+func punyDigit(d int) u8 {
+    if d < 26 {
+        return u8(d) + 'a'
+    }
+    return u8(d - 26) + '0'
+}
+
+func punyEncode(prefix string, s string) (string, bool) {
+    let mut runes []int
+    for let mut i = 0; i < len(s); {
+        let r, size = decode_rune(s, i)
+        append(mut runes, int(r))
+        i = i + size
+    }
+    let mut out = bytes(prefix)
+    let mut b = 0
+    let mut remaining = 0
+    for r in runes {
+        if r < 128 {
+            b = b + 1
+            append(mut out, u8(r))
+        } else {
+            remaining = remaining + 1
+        }
+    }
+    let mut h = b
+    if b > 0 {
+        append(mut out, '-')
+    }
+    let mut delta = 0
+    let mut n = 128
+    let mut bias = 72
+    for remaining != 0 {
+        let mut m = 0x7fffffff
+        for r in runes {
+            if m > r && r >= n {
+                m = r
+            }
+        }
+        delta = delta + (m - n) * (h + 1)
+        if delta > 0x7fffffff {
+            return "", false
+        }
+        n = m
+        for r in runes {
+            if r < n {
+                delta = delta + 1
+                continue
+            }
+            if r > n {
+                continue
+            }
+            let mut q = delta
+            for let mut k = 36; k < 100000; k = k + 36 {
+                let mut t = k - bias
+                if t < 1 {
+                    t = 1
+                } else if t > 26 {
+                    t = 26
+                }
+                if q < t {
+                    break
+                }
+                append(mut out, punyDigit(t + (q - t) % (36 - t)))
+                q = (q - t) / (36 - t)
+            }
+            append(mut out, punyDigit(q))
+            bias = punyAdapt(delta, h + 1, h == b)
+            delta = 0
+            h = h + 1
+            remaining = remaining - 1
+        }
+        delta = delta + 1
+        n = n + 1
+    }
+    let res, _ = string(out)
+    return res, true
+}
+
+func isASCIIString(s string) bool {
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] >= 0x80 {
+            return false
+        }
+    }
+    return true
+}
+
+// toASCII is s with its non-ASCII labels in punycode ("xn--").
+func toASCII(s string) (string, bool) {
+    if isASCIIString(s) {
+        return clone(s), true
+    }
+    let mut labels = strings.Split(s, ".")
+    for let mut i = 0; i < len(labels); i = i + 1 {
+        if !isASCIIString(labels[i]) {
+            let a, ok = punyEncode("xn--", labels[i])
+            if !ok {
+                return "", false
+            }
+            labels[i] = a
+        }
+    }
+    return strings.Join(labels, "."), true
+}

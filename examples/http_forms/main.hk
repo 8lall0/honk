@@ -1,5 +1,5 @@
 // net/http's cookies, multipart forms and graceful shutdown, between its
-// server and client: a cookie set and sent back, a file uploaded with
+// server and client: a cookie set and sent back (by hand, and by a jar), a file uploaded with
 // mime/multipart, and Server.Context canceled while a request runs (it
 // completes; Serve returns ErrServerClosed after it; new connections are
 // refused), over HTTP/1.1 and over HTTPS (HTTP/2).
@@ -13,6 +13,7 @@ import "fmt"
 import "mime/multipart"
 import "net"
 import "net/http"
+import "net/http/cookiejar"
 import "strings"
 import "time"
 
@@ -93,6 +94,14 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     let r3, ?e3 = c.Get(concat(base, "/me"))
     let b3, _ = string(r3.Body)
     fmt.Println(label, b2, "|", r3.StatusCode, strings.TrimSpace(b3))
+    // a client with a jar keeps the cookie by itself
+    let mut jc = http.NewClient()
+    jc.Jar = cookiejar.New()
+    jc.TLSClientConfig.RootCAs = clone(roots)
+    let _, ?j1 = jc.Get(concat(base, "/login"))
+    let r6, ?j2 = jc.Get(concat(base, "/me"))
+    let b6, _ = string(r6.Body)
+    fmt.Println(label, "jar:", b6)
 
     // a multipart upload
     let mut w = multipart.NewWriter()

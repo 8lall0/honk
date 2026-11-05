@@ -1,0 +1,36 @@
+// net/http/cookiejar against Go 1.27's jar without a public suffix list
+// (gen.go.txt made expected.out): script.txt sets cookies from URLs and
+// asks which go back where.
+module main
+
+import "embed"
+import "fmt"
+import "net/http"
+import "net/http/cookiejar"
+import "net/url"
+import "strings"
+
+func main() {
+    let jar = cookiejar.New()
+    let lines = strings.Split(strings.TrimSuffix(embed.File("script.txt"), "\n"), "\n")
+    for line in lines {
+        if strings.HasPrefix(line, "set ") {
+            let p = strings.SplitN(substr(line, 4, len(line)), "|", 2)
+            let u, _ = url.Parse(p[0])
+            let c, err = http.ParseSetCookie(p[1])
+            if err != nil {
+                fmt.Println("bad cookie", err)
+                continue
+            }
+            jar.SetCookies(u, []http.Cookie{c})
+            continue
+        }
+        let target = substr(line, 4, len(line))
+        let u, _ = url.Parse(target)
+        let mut b []string
+        for c in jar.Cookies(u) {
+            append(mut b, c.String())
+        }
+        fmt.Println(format("{} -> {}", target, strings.Join(b, "; ")))
+    }
+}

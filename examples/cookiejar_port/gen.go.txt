@@ -1,0 +1,39 @@
+// The Go side of cookiejar_port (Go 1.27 made expected.out): a jar
+// without a public suffix list, set and queried as script.txt says.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"strings"
+)
+
+func main() {
+	jar, _ := cookiejar.New(nil)
+	f, _ := os.Open("script.txt")
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "set ") {
+			p := strings.SplitN(line[4:], "|", 2)
+			u, _ := url.Parse(p[0])
+			c, err := http.ParseSetCookie(p[1])
+			if err != nil {
+				fmt.Println("bad cookie", err)
+				continue
+			}
+			jar.SetCookies(u, []*http.Cookie{c})
+			continue
+		}
+		u, _ := url.Parse(line[4:])
+		var b []string
+		for _, c := range jar.Cookies(u) {
+			b = append(b, c.String())
+		}
+		fmt.Printf("%s -> %s\n", line[4:], strings.Join(b, "; "))
+	}
+}
