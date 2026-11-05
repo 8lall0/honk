@@ -18,7 +18,8 @@
 // meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
 // fail with os.ErrDeadlineExceeded ("i/o timeout"); a Write waits for
 // room before each chunk the system takes, so one large write can pass
-// its deadline. UDP: DialUDP (connected) and ListenUDP (ReadFrom,
+// its deadline; unlike Go, a deadline already passed still lets a Read
+// take data that has arrived (deadline now: read without waiting). UDP: DialUDP (connected) and ListenUDP (ReadFrom,
 // WriteTo). Deviations from Go: addresses are strings (no net.Addr), no
 // Unix sockets.
 module net
@@ -726,15 +727,20 @@ func wait(fd int, write int, dl time.Time) (bool, int) {
     if dl.IsZero() {
         return false, 0
     }
-    // poll may wake a little early (Windows' timer): wait out the rest
+    // poll may wake a little early (Windows' timer): wait out the rest. A
+    // deadline already passed still lets what is there be taken.
     for {
         let left = time.Until(dl)
-        if left <= 0 {
-            return true, 0
+        let mut ms = 0
+        if left > 0 {
+            ms = (left + 999999) / 1000000
         }
-        let ready, code = sock_wait(fd, write, (left + 999999) / 1000000)
+        let ready, code = sock_wait(fd, write, ms)
         if code != 0 || ready != 0 {
             return false, code
+        }
+        if left <= 0 || time.Until(dl) <= 0 {
+            return true, 0
         }
     }
 }

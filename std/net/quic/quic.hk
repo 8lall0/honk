@@ -15,7 +15,9 @@ module quic
 import "crypto/cipher"
 import "crypto/rand"
 import "crypto/tls"
+import "errors"
 import "net"
+import "os"
 import "strconv"
 import "time"
 
@@ -416,7 +418,7 @@ func (c mut Conn) Poll(deadline time.Time) error {
                 }
                 c.datagram(buf[0:m])
             }
-        } else if time.Now().Before(wake) {
+        } else if !errors.Is(err, os.ErrDeadlineExceeded) {
             return err
         }
     }
