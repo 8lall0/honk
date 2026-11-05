@@ -1,0 +1,202 @@
+// net/quic's client and server (the PKI of tls_features) through a UDP
+// proxy we control: echo streams, a server that requires a Retry, the
+// client's address changing mid-connection (NAT rebinding), a stateless
+// reset for a connection the server dropped, and a path losing every 5th
+// datagram.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "errors"
+import "fmt"
+import "net"
+import "net/quic"
+import "os"
+import "strings"
+import "time"
+
+// serve echoes each bidirectional stream back upper-cased; a stream
+// saying "drop" makes it close that connection.
+func serve(l own quic.Listener) {
+    let mut ln = l
+    let mut conns []int
+    let mut ids []int
+    let mut owners []int
+    let mut bufs [][]u8
+    for {
+        let _ = ln.Poll(5 * time.Millisecond)
+        for {
+            let h, ok = ln.Accept()
+            if !ok {
+                break
+            }
+            append(mut conns, h)
+        }
+        for h in conns {
+            let ss = ln.Streams(h)
+            for id in ss {
+                let data, fin, _ = ln.Take(h, id)
+                let mut k = -1
+                for let mut j = 0; j < len(ids); j = j + 1 {
+                    if ids[j] == id && owners[j] == h {
+                        k = j
+                    }
+                }
+                if k < 0 {
+                    append(mut ids, id)
+                    append(mut owners, h)
+                    append(mut bufs, []u8{})
+                    k = len(ids) - 1
+                }
+                for let mut b = 0; b < len(data); b = b + 1 {
+                    append(mut bufs[k], data[b])
+                }
+                if fin {
+                    let text, _ = string(clone(bufs[k]))
+                    if text == "drop" {
+                        ln.CloseConn(h, 0, "")
+                    } else {
+                        let _ = ln.Write(h, id, bytes(strings.ToUpper(text)), true)
+                        ln.Forget(h, id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// proxy relays datagrams between one client and target: control says
+// "rebind" (a new source port toward target), "lose" (drop every 5th
+// datagram each way), "mute"/"unmute" (drop what target sends).
+func proxy(front own net.UDPConn, target own string, control chan string) {
+    let mut f = front
+    let mut back, err = net.DialUDP("udp", target)
+    if err != nil {
+        return
+    }
+    let mut buf []u8
+    for let mut i = 0; i < 65536; i = i + 1 {
+        append(mut buf, 0)
+    }
+    let mut client = ""
+    let mut lose = false
+    let mut mute = false
+    let mut n = 0
+    for {
+        select {
+            let cmd, _ = recv(control) {
+                if cmd == "rebind" {
+                    let nb, berr = net.DialUDP("udp", target)
+                    if berr == nil {
+                        back = nb
+                    }
+                } else if cmd == "lose" {
+                    lose = true
+                } else if cmd == "mute" {
+                    mute = true
+                } else if cmd == "unmute" {
+                    mute = false
+                }
+            }
+            else {
+            }
+        }
+        let _ = f.SetReadDeadline(time.Now().Add(time.Millisecond))
+        let k, from, ferr = f.ReadFrom(mut buf)
+        if ferr == nil {
+            client = from
+            n = n + 1
+            if !lose || n % 5 != 0 {
+                let _, _ = back.Write(buf[0:k])
+            }
+        } else if !errors.Is(ferr, os.ErrDeadlineExceeded) {
+            return
+        }
+        let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
+        let m, berr = back.Read(mut buf)
+        if berr == nil && client != "" && !mute {
+            n = n + 1
+            if !lose || n % 5 != 0 {
+                let _, _ = f.WriteTo(buf[0:m], client)
+            }
+        }
+    }
+}
+
+// echo sends msg on a new stream of c and returns the answer.
+func echo(c mut quic.Conn, msg string) (string, error) {
+    let id = c.OpenStream()
+    let ?werr = c.Write(id, bytes(msg), true)
+    let mut got []u8
+    let dl = time.Now().Add(20 * time.Second)
+    for {
+        let d, fin, ?rerr = c.Read(id, dl)
+        for let mut i = 0; i < len(d); i = i + 1 {
+            append(mut got, d[i])
+        }
+        if fin {
+            break
+        }
+    }
+    let text, _ = string(got)
+    return text, nil
+}
+
+// through starts a proxy to addr and dials through it.
+func through(addr string, config tls.Config, control chan string) (quic.Conn, error) {
+    let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
+    let paddr = front.LocalAddr()
+    go proxy(own front, clone(addr), control)
+    return quic.Dial(paddr, config, 5 * time.Second)
+}
+
+func main() error {
+    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let sconf = tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"echo"} }
+    let ln, ?lerr = quic.Listen("127.0.0.1:0", sconf)
+    let addr = ln.Addr()
+    go serve(own ln)
+    let mut strict, ?rerr = quic.Listen("127.0.0.1:0", sconf)
+    strict.RequireRetry = true
+    let saddr = strict.Addr()
+    go serve(own strict)
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let cconf = tls.Config{ ServerName: "127.0.0.1", RootCAs: roots, NextProtos: []string{"echo"} }
+
+    let mut c, ?derr = quic.Dial(addr, cconf, 5 * time.Second)
+    let a1, ?e1 = echo(mut c, "hello")
+    fmt.Println("direct:", c.NegotiatedProtocol(), a1)
+
+    let mut r, ?d2 = quic.Dial(saddr, cconf, 5 * time.Second)
+    let a2, ?e2 = echo(mut r, "after a retry")
+    fmt.Println("retry:", a2)
+
+    let control = make(chan string, 4)
+    let mut m, ?d3 = through(addr, cconf, control)
+    let a3, ?e3 = echo(mut m, "before")
+    send(control, "rebind")
+    time.Sleep(20 * time.Millisecond)
+    let a4, ?e4 = echo(mut m, strings.Repeat("moved ", 20000))
+    let a5, ?e5 = echo(mut m, "still here")
+    fmt.Println("rebinding:", a3, len(a4), a5)
+
+    // the server drops the connection; its CONNECTION_CLOSE is lost, so
+    // the client learns of it from the stateless reset its next packet gets
+    send(control, "mute")
+    let did = m.OpenStream()
+    let ?werr = m.Write(did, bytes("drop"), true)
+    let _ = m.Poll(time.Now().Add(150 * time.Millisecond))
+    send(control, "unmute")
+    let t = time.Now()
+    let _, rst = echo(mut m, "anyone?")
+    fmt.Println("reset:", rst, time.Since(t) < 3 * time.Second)
+
+    let lossy = make(chan string, 4)
+    let mut l2, ?d4 = through(addr, cconf, lossy)
+    send(lossy, "lose")
+    let a6, ?e6 = echo(mut l2, strings.Repeat("lossy ", 50000))
+    fmt.Println("lossy:", len(a6), a6 == strings.ToUpper(strings.Repeat("lossy ", 50000)))
+    return nil
+}

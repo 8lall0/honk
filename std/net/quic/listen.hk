@@ -5,21 +5,31 @@
 // handles; the stream calls take a handle.
 module quic
 
+import "crypto/aes"
+import "crypto/cipher"
+import "crypto/hmac"
 import "crypto/rand"
+import "crypto/sha256"
 import "crypto/tls"
 import "errors"
 import "net"
 import "os"
 import "time"
 
-// Listener is a QUIC server endpoint.
+// Listener is a QUIC server endpoint. With RequireRetry, a client must
+// first prove its address: its first Initial gets a Retry whose token it
+// sends back (RFC 9000 §8.1.2), at the cost of a round trip. Packets for
+// connections it does not know get stateless resets (their tokens come
+// from a key made by Listen: they do not survive a restart).
 struct Listener {
-    udp      net.UDPConn
-    config   tls.Config
-    conns    []Conn
-    next     int
-    accepted []int
-    buf      []u8
+    udp          net.UDPConn
+    config       tls.Config
+    conns        []Conn
+    next         int
+    accepted     []int
+    buf          []u8
+    key          []u8 // tokens and stateless reset tokens derive from it
+    RequireRetry bool
 }
 
 // Listen listens for QUIC connections on address ("host:port", UDP);
@@ -32,7 +42,7 @@ func Listen(address string, config tls.Config) (Listener, error) {
         return Listener{}, error("quic: config.NextProtos is empty (QUIC requires ALPN)")
     }
     let udp, ?err = net.ListenUDP("udp", address)
-    let mut l = Listener{ udp: udp, config: clone(config) }
+    let mut l = Listener{ udp: udp, config: clone(config), key: rand.Bytes(32) }
     for let mut i = 0; i < 65536; i = i + 1 {
         append(mut l.buf, 0)
     }
@@ -65,8 +75,88 @@ func (l Listener) find(dcid []u8) int {
     return -1
 }
 
+// resetToken is the stateless reset token of connection ID cid.
+func (l Listener) resetToken(cid []u8) []u8 {
+    let mut m = hmac.New(sha256.New, l.key)
+    let _, _ = m.Write(cid)
+    let sum = m.Sum([]u8{})
+    return clone(sum[0:16])
+}
+
+func (l Listener) tokenAEAD() cipher.AEAD {
+    let b, _ = aes.NewCipher(l.key)
+    let g, _ = cipher.NewGCM(own b)
+    return g
+}
+
+// retryToken is a Retry's token: odcid and the time, sealed for addr.
+func (l Listener) retryToken(odcid []u8, addr string) []u8 {
+    let mut plain []u8
+    let now = time.Now().Unix()
+    for let mut i = 7; i >= 0; i = i - 1 {
+        append(mut plain, u8((now >> (8 * i)) & 255))
+    }
+    putBytes(mut plain, odcid)
+    let nonce = rand.Bytes(12)
+    let mut out = clone(nonce)
+    putBytes(mut out, l.tokenAEAD().Seal([]u8{}, nonce, plain, bytes(addr)))
+    return out
+}
+
+// openToken is the odcid of a token from addr made in the last 10 s.
+func (l Listener) openToken(token []u8, addr string) ([]u8, bool) {
+    if len(token) < 12 + 8 + 16 {
+        return []u8{}, false
+    }
+    let plain, err = l.tokenAEAD().Open([]u8{}, token[0:12], token[12:], bytes(addr))
+    if err != nil || len(plain) < 8 {
+        return []u8{}, false
+    }
+    let mut made = 0
+    for let mut i = 0; i < 8; i = i + 1 {
+        made = (made << 8) | int(plain[i])
+    }
+    let age = time.Now().Unix() - made
+    if age < 0 || age > 10 {
+        return []u8{}, false
+    }
+    return clone(plain[8:]), true
+}
+
+// sendRetry answers a client's first Initial with a Retry: a new
+// connection ID and a token (RFC 9000 §17.2.5).
+func (l mut Listener) sendRetry(odcid []u8, clientID []u8, addr string) {
+    let mut p = []u8{0xf0, 0, 0, 0, 1}
+    append(mut p, u8(len(clientID)))
+    putBytes(mut p, clientID)
+    let scid = rand.Bytes(8)
+    append(mut p, u8(len(scid)))
+    putBytes(mut p, scid)
+    putBytes(mut p, l.retryToken(odcid, addr))
+    let tag = retryTag(odcid, p)
+    putBytes(mut p, tag)
+    let _, _ = l.udp.WriteTo(p, addr)
+}
+
+// sendReset answers a short-header packet for a connection we do not
+// have with a stateless reset (smaller than it, at least 21 bytes).
+func (l mut Listener) sendReset(d []u8, addr string) {
+    let mut n = len(d) - 1
+    if n > 43 {
+        n = 43
+    }
+    if n < 21 {
+        return
+    }
+    let mut p = rand.Bytes(n - 16)
+    p[0] = (p[0] & 0x3f) | 0x40
+    putBytes(mut p, l.resetToken(d[1:9]))
+    let _, _ = l.udp.WriteTo(p, addr)
+}
+
 // route hands datagram d from addr to its connection, making one for a
-// client's first Initial.
+// client's first Initial (or, with RequireRetry, for one that brings back
+// a Retry's token).
 func (l mut Listener) route(d []u8, addr string) {
     if len(d) < 1 + 8 {
         return
@@ -90,11 +180,40 @@ func (l mut Listener) route(d []u8, addr string) {
             if sAt + 1 + sl > len(d) {
                 return
             }
-            let odcid = clone(d[6:6 + dl])
+            let mut odcid = clone(d[6:6 + dl])
             let clientID = clone(d[sAt + 1:sAt + 1 + sl])
-            let scid = rand.Bytes(8)
-            let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true))
+            let mut scid = rand.Bytes(8)
+            let mut retried = false
+            if l.RequireRetry {
+                let tl, ta, tok = readVarint(d, sAt + 1 + sl)
+                if !tok || ta + tl > len(d) {
+                    return
+                }
+                if tl == 0 {
+                    l.sendRetry(odcid, clientID, addr)
+                    return
+                }
+                let orig, valid = l.openToken(d[ta:ta + tl], addr)
+                if !valid {
+                    return
+                }
+                // the Retry's ID is now the connection's
+                scid = clone(odcid)
+                odcid = orig
+                retried = true
+            }
+            let mut retrySCID []u8
+            if retried {
+                retrySCID = clone(scid)
+            }
+            let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true, retrySCID, l.resetToken(scid)))
             let mut c = newConn(true, own hs, clientID, scid, odcid)
+            if retried {
+                // the address is proven; the Initial keys come from the Retry's ID
+                c.initBasis = clone(scid)
+                c.validated = true
+                c.setInitialKeys()
+            }
             c.peerAddr = clone(addr)
             l.next = l.next + 1
             c.serial = l.next
@@ -103,11 +222,27 @@ func (l mut Listener) route(d []u8, addr string) {
         }
     } else {
         idx = l.find(d[1:9])
+        if idx < 0 {
+            l.sendReset(d, addr)
+            return
+        }
     }
     if idx < 0 {
         return
     }
+    let largest = l.conns[idx].spaces[2].largest
     l.conns[idx].datagram(d)
+    if addr != l.conns[idx].peerAddr && l.conns[idx].spaces[2].largest > largest {
+        // the client's address changed (NAT rebinding): follow the newest
+        // packet, and check the path answers
+        l.conns[idx].peerAddr = clone(addr)
+        let challenge = rand.Bytes(8)
+        let mut f []u8
+        putVarint(mut f, 0x1a)
+        putBytes(mut f, challenge)
+        l.conns[idx].challenge = challenge
+        l.conns[idx].queueRaw(2, f)
+    }
 }
 
 // Poll waits up to wait ns (< 0: until a datagram or a timer) for

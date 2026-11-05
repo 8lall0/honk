@@ -6,10 +6,11 @@
 // Write queues data and sends what the congestion window (NewReno-like:
 // slow start, halved on loss) allows. Read is Take waiting for data.
 // Streams are numbered as RFC 9000 numbers them (client bidirectional 0,
-// 4, 8...; server unidirectional 3, 7...). Deviations: no 0-RTT,
-// migration, connection IDs beyond the first, stateless resets or
-// version negotiation from the server; ACK-based loss detection by
-// packet threshold only.
+// 4, 8...; server unidirectional 3, 7...). A server can require a Retry,
+// sends stateless resets, and follows a client whose address changes.
+// Deviations: no 0-RTT, client-side migration, connection IDs beyond the
+// first, or version negotiation from the server; ACK-based loss detection
+// by packet threshold only.
 module quic
 
 import "crypto/cipher"
@@ -216,6 +217,11 @@ struct Conn {
     ampHeld        [][]u8 // datagrams over the anti-amplification budget
     serial         int
     announced      bool
+    initBasis      []u8 // a server's: what its Initial keys derive from (odcid, or the Retry's ID)
+    retrySCID      []u8 // the connection ID a Retry gave (a client checks the server names it)
+    peerReset      []u8 // the server's stateless reset token (a client's)
+    decrypted      int  // packets opened (a datagram that opens none may be a reset)
+    challenge      []u8 // a PATH_CHALLENGE in flight (a server's, after the client moved)
 }
 
 let ourWindow = 16777216
@@ -224,8 +230,9 @@ let ourStreams = 100
 let maxDatagram = 1200
 
 // transportParams are what we offer (RFC 9000 §18.2); a server adds the
-// connection IDs of the client's first Initial (odcid).
-func transportParams(scid []u8, odcid []u8, server bool) []u8 {
+// connection IDs of the client's first Initial (odcid) and of a Retry,
+// and its stateless reset token.
+func transportParams(scid []u8, odcid []u8, server bool, retrySCID []u8, reset []u8) []u8 {
     let mut p []u8
     let ids = []int{0x01, 30000, 0x04, ourWindow, 0x05, streamWindow, 0x06, streamWindow, 0x07, streamWindow, 0x08, ourStreams, 0x09, ourStreams}
     for let mut i = 0; i < len(ids); i = i + 2 {
@@ -239,6 +246,16 @@ func transportParams(scid []u8, odcid []u8, server bool) []u8 {
         putVarint(mut p, 0x00)
         putVarint(mut p, len(odcid))
         putBytes(mut p, odcid)
+        if len(reset) == 16 {
+            putVarint(mut p, 0x02)
+            putVarint(mut p, 16)
+            putBytes(mut p, reset)
+        }
+        if len(retrySCID) > 0 {
+            putVarint(mut p, 0x10)
+            putVarint(mut p, len(retrySCID))
+            putBytes(mut p, retrySCID)
+        }
     }
     putVarint(mut p, 0x0f)
     putVarint(mut p, len(scid))
@@ -282,6 +299,9 @@ func (c mut Conn) setInitialKeys() {
     let mut basis = clone(c.dcid)
     if c.server {
         basis = clone(c.odcid)
+        if len(c.initBasis) > 0 {
+            basis = clone(c.initBasis)
+        }
     }
     let cs, ss = tls.QUICInitialSecrets(basis)
     if c.server {
@@ -333,6 +353,7 @@ func (c mut Conn) readPeerParams() error {
     let p = c.hs.PeerParams()
     let mut at = 0
     let mut sawOdcid = false
+    let mut sawRetry = false
     for at < len(p) {
         let id, a1, ok1 = readVarint(p, at)
         let n, a2, ok2 = readVarint(p, a1)
@@ -360,11 +381,21 @@ func (c mut Conn) readPeerParams() error {
             if !bytesEqual(v, c.odcid) {
                 return error("quic: original_destination_connection_id mismatch")
             }
+        } else if id == 0x02 && !c.server && len(v) == 16 {
+            c.peerReset = clone(v)
+        } else if id == 0x10 && !c.server {
+            sawRetry = true
+            if !c.retried || !bytesEqual(v, c.retrySCID) {
+                return error("quic: retry_source_connection_id mismatch")
+            }
         }
         at = a2 + n
     }
     if !c.server && !sawOdcid {
         return error("quic: missing original_destination_connection_id")
+    }
+    if !c.server && c.retried && !sawRetry {
+        return error("quic: missing retry_source_connection_id")
     }
     // the streams already open take the limits now known
     for let mut i = 0; i < len(c.streams); i = i + 1 {
@@ -429,6 +460,7 @@ func (c mut Conn) Poll(deadline time.Time) error {
 // datagram processes the coalesced packets of a datagram.
 func (c mut Conn) datagram(d []u8) {
     c.rxBytes = c.rxBytes + len(d)
+    let before = c.decrypted
     let mut at = 0
     for at < len(d) {
         let end = c.packet(d, at)
@@ -436,6 +468,11 @@ func (c mut Conn) datagram(d []u8) {
             break
         }
         at = end
+    }
+    // nothing opened, ending in the server's token: it lost the
+    // connection (RFC 9000 §10.3)
+    if !c.server && c.decrypted == before && len(c.peerReset) == 16 && len(d) >= 21 && bytesEqual(d[len(d) - 16:], c.peerReset) {
+        c.fail(error("quic: connection reset by the server (stateless reset)"))
     }
     c.releaseHeld()
 }
@@ -580,6 +617,7 @@ func (c mut Conn) packet(d []u8, at int) int {
         plain = pt
     }
     c.lastRecv = time.Now()
+    c.decrypted = c.decrypted + 1
     if c.server && sp == 1 && !c.validated {
         // a Handshake packet proves the client's address; Initials are over
         c.validated = true
@@ -672,15 +710,7 @@ func (c mut Conn) retry(p []u8, newDcid []u8) {
         return
     }
     let tagAt = len(p) - 16
-    let mut pseudo []u8
-    append(mut pseudo, u8(len(c.odcid)))
-    putBytes(mut pseudo, c.odcid)
-    putBytes(mut pseudo, p[0:tagAt])
-    let key = []u8{0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e}
-    let nonce = []u8{0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb}
-    let aead = tls.QUICAEAD(tls.TLS_AES_128_GCM_SHA256, key)
-    let tag = aead.Seal([]u8{}, nonce, []u8{}, pseudo)
-    if !bytesEqual(tag, p[tagAt:]) {
+    if !bytesEqual(retryTag(c.odcid, p[0:tagAt]), p[tagAt:]) {
         return
     }
     // the token sits between the source connection ID and the tag
@@ -689,6 +719,7 @@ func (c mut Conn) retry(p []u8, newDcid []u8) {
     let sl = int(p[sAt])
     c.token = clone(p[sAt + 1 + sl:tagAt])
     c.dcid = clone(newDcid)
+    c.retrySCID = clone(newDcid)
     c.retried = true
     c.setInitialKeys()
     // the ClientHello again, in a new Initial
@@ -698,6 +729,20 @@ func (c mut Conn) retry(p []u8, newDcid []u8) {
     truncate(mut c.spaces[0].sent, 0)
     c.spaces[0].cryptoOut = 0
     c.spaces[0].cryptoQueue = clone(c.hello)
+}
+
+// retryTag is a Retry packet's integrity tag (RFC 9001 §5.8): AES-GCM
+// under QUIC v1's fixed key of the client's first destination ID and the
+// packet before the tag.
+func retryTag(odcid []u8, packet []u8) []u8 {
+    let mut pseudo []u8
+    append(mut pseudo, u8(len(odcid)))
+    putBytes(mut pseudo, odcid)
+    putBytes(mut pseudo, packet)
+    let key = []u8{0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e}
+    let nonce = []u8{0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb}
+    let aead = tls.QUICAEAD(tls.TLS_AES_128_GCM_SHA256, key)
+    return aead.Seal([]u8{}, nonce, []u8{}, pseudo)
 }
 
 // frames processes a packet's frames; true if any elicits an ACK.
@@ -838,6 +883,10 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             }
             at = at + 8
         } else if typ == 0x1b {
+            // PATH_RESPONSE: the new path answered
+            if at + 8 <= len(b) && len(c.challenge) == 8 && bytesEqual(b[at:at + 8], c.challenge) {
+                c.challenge = []u8{}
+            }
             at = at + 8
         } else if typ == 0x1c || typ == 0x1d {
             let code, a2, _ = readVarint(b, at)
@@ -1666,7 +1715,7 @@ func Dial(address string, config tls.Config, timeout int) (Conn, error) {
     let udp, ?uerr = net.DialUDP("udp", address)
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)
-    let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false))
+    let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}))
     let mut c = newConn(false, own q, dcid, scid, dcid)
     c.udp = udp
     let deadline = time.Now().Add(t)

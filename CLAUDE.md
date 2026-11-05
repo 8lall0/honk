@@ -1005,8 +1005,21 @@ borrows; most others are real conflicts with `g mut` methods).
   wine. Checked by hand: curl --http3-only (ngtcp2) against the server
   (ECDSA and RSA keys, 3 MB down, 1.5 MB up, reuse), the pooled client
   on cloudflare, google, nginx. Throughput ~4 MB/s locally (see the
-  performance pass). Not yet: 0-RTT, migration, Retry from the server,
-  stateless resets, ACK-delay and time-threshold loss detection.
+  performance pass). Then (2026-11-05): `Listener.RequireRetry`
+  (Retry with an AES-GCM token over the original DCID + time, bound to
+  the client's address, 10 s; the connection takes the Retry's ID, its
+  Initial keys from it (`initBasis`), validated at once,
+  retry_source_connection_id in its parameters; the client checks
+  0x10 against `retrySCID`), stateless resets (token = HMAC-SHA256 of
+  the listener's random key and the CID, parameter 0x02; a short packet
+  for an unknown CID gets a reset; a client whose datagram opens nothing
+  and ends in the token fails: "stateless reset"), NAT rebinding (a
+  newer 1-RTT packet from another address moves `peerAddr`, and a
+  PATH_CHALLENGE checks the path). `examples/quic_local`: echo through
+  a scriptable UDP proxy (Retry, rebinding mid-transfer, a reset after
+  a muted CONNECTION_CLOSE, 1 in 5 datagrams lost); curl's HTTP/3
+  handles our Retry. Not yet: 0-RTT, client-side migration,
+  ACK-delay and time-threshold loss detection.
 - **Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
   emitters leave `; dbg file line col` markers (each statement,
   `markCall`); after the module is built, `dbgAttach` gives every
