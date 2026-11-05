@@ -764,6 +764,12 @@ borrows; most others are real conflicts with `g mut` methods).
   (draft-ietf-httpbis-safe-method-w-body): `Method*` constants incl.
   MethodQuery, sent with a Content-Length, idempotent, FormValue reads a
   urlencoded QUERY body.
+  Cookies (2026-11-05, cookie.hk, Go's cookie.go as values: Cookie,
+  SameSite* ints, ParseCookie, ParseSetCookie, String, Valid, SetCookie,
+  Request.Cookies/CookiesNamed/Cookie (ErrNoCookie)/AddCookie,
+  Response.Cookies; invalid bytes dropped without logging; an unset
+  Expires is the zero Time, Honk's being 1970) — `examples/cookie_port`
+  = Go 1.27's output.
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
   `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:

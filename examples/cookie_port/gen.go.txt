@@ -1,0 +1,88 @@
+// The Go side of cookie_port (Go 1.27 made expected.out): Set-Cookie
+// and Cookie headers parsed, cookies written and validated.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+)
+
+func show(c *http.Cookie) string {
+	exp := ""
+	if !c.Expires.IsZero() {
+		exp = c.Expires.Format(time.RFC3339)
+	}
+	return fmt.Sprintf("name=%q value=%q quoted=%v path=%q domain=%q expires=%q raw-expires=%q max-age=%d secure=%v httponly=%v samesite=%d partitioned=%v unparsed=%q | %s",
+		c.Name, c.Value, c.Quoted, c.Path, c.Domain, exp, c.RawExpires, c.MaxAge, c.Secure, c.HttpOnly, int(c.SameSite), c.Partitioned, c.Unparsed, c.String())
+}
+
+func lines(name string) []string {
+	f, _ := os.Open(name)
+	sc := bufio.NewScanner(f)
+	var out []string
+	for sc.Scan() {
+		out = append(out, sc.Text())
+	}
+	return out
+}
+
+func main() {
+	for _, l := range lines("setcookies.txt") {
+		c, err := http.ParseSetCookie(l)
+		if err != nil {
+			fmt.Println("set-cookie error:", err)
+			continue
+		}
+		fmt.Println("set-cookie", show(c))
+	}
+	for _, l := range lines("cookies.txt") {
+		cs, err := http.ParseCookie(l)
+		if err != nil {
+			fmt.Println("cookie error:", err)
+		} else {
+			for _, c := range cs {
+				fmt.Printf("cookie %q=%q quoted=%v\n", c.Name, c.Value, c.Quoted)
+			}
+		}
+		h := http.Header{}
+		h.Add("Cookie", l)
+		r := &http.Request{Header: h}
+		fmt.Println("  read:", len(r.Cookies()))
+		for _, c := range r.Cookies() {
+			fmt.Printf("  %s\n", c.String())
+		}
+	}
+	made := []*http.Cookie{
+		{Name: "a", Value: "b"},
+		{Name: "a", Value: "b c", Path: "/x;y", Domain: ".example.com", MaxAge: 10, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode},
+		{Name: "a", Value: "q\"u;o\\te", Domain: "bad_domain", MaxAge: -1},
+		{Name: "a", Value: "v", Domain: "127.0.0.1", Expires: time.Date(2026, 11, 5, 3, 4, 5, 0, time.UTC)},
+		{Name: "a", Value: "v", Domain: "::1", Expires: time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{Name: "a", Value: "v", Partitioned: true},
+		{Name: "bad name", Value: "v"},
+		{Name: "a", Value: "v", Quoted: true, SameSite: http.SameSiteStrictMode},
+		{Name: "a", Value: "v", SameSite: http.SameSiteNoneMode, Secure: true, Partitioned: true},
+		{Name: "a", Value: "é"},
+	}
+	for _, c := range made {
+		fmt.Printf("string %q valid=%v\n", c.String(), c.Valid())
+	}
+	req, _ := http.NewRequest("GET", "http://x/", nil)
+	req.AddCookie(&http.Cookie{Name: "a", Value: "1"})
+	req.AddCookie(&http.Cookie{Name: "b", Value: "2 3"})
+	fmt.Printf("request %q\n", req.Header.Get("Cookie"))
+	c, err := req.Cookie("b")
+	fmt.Println("named:", c.Value, err)
+	_, err = req.Cookie("zz")
+	fmt.Println("missing:", err)
+	resp := &http.Response{Header: http.Header{}}
+	resp.Header.Add("Set-Cookie", "s1=v1; Path=/")
+	resp.Header.Add("Set-Cookie", "bad")
+	resp.Header.Add("Set-Cookie", "s2=v2; Secure")
+	for _, c := range resp.Cookies() {
+		fmt.Println("response:", c.String())
+	}
+}

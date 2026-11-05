@@ -1,0 +1,526 @@
+// Cookies (Go's net/http cookie.go, RFC 6265): parsing Cookie and
+// Set-Cookie headers, writing them, and the Request and Response helpers.
+// Deviations: Cookie is a value (functions return Cookie, not *Cookie),
+// and invalid bytes are dropped without logging.
+module http
+
+import "net"
+import "strconv"
+import "strings"
+import "time"
+
+// Cookie is an HTTP cookie, as a Set-Cookie header (or, with only Name
+// and Value, a Cookie header) carries it.
+struct Cookie {
+    Name        string
+    Value       string
+    Quoted      bool // the value was quoted
+    Path        string
+    Domain      string
+    Expires     time.Time
+    RawExpires  string // for reading cookies only
+    MaxAge      int    // 0: no Max-Age; < 0: delete now (Max-Age=0); > 0: seconds
+    Secure      bool
+    HttpOnly    bool
+    SameSite    int
+    Partitioned bool
+    Raw         string
+    Unparsed    []string // attribute-value pairs not understood
+}
+
+// SameSite values.
+let SameSiteDefaultMode = 1
+let SameSiteLaxMode = 2
+let SameSiteStrictMode = 3
+let SameSiteNoneMode = 4
+
+let ErrNoCookie = error("http: named cookie not present")
+let errBlankCookie = error("http: blank cookie")
+let errEqualNotFoundInCookie = error("http: '=' not found in cookie")
+let errInvalidCookieName = error("http: invalid cookie name")
+let errInvalidCookieValue = error("http: invalid cookie value")
+let errCookieNumLimitExceeded = error("http: number of cookies exceeded limit")
+
+let defaultCookieMaxNum = 3000
+
+// trimString is s without leading and trailing ASCII white space
+// (textproto.TrimString).
+func trimString(s string) string {
+    let mut a = 0
+    let mut b = len(s)
+    for a < b && isASCIISpace(s[a]) {
+        a = a + 1
+    }
+    for b > a && isASCIISpace(s[b - 1]) {
+        b = b - 1
+    }
+    return substr(s, a, b)
+}
+
+func isASCIISpace(c u8) bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// asciiLower is s in lower case, and whether s is ASCII.
+func asciiLower(s string) (string, bool) {
+    let mut b []u8
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if c >= 0x80 {
+            return "", false
+        }
+        if c >= 'A' && c <= 'Z' {
+            append(mut b, c + 32)
+        } else {
+            append(mut b, c)
+        }
+    }
+    let out, _ = string(b)
+    return out, true
+}
+
+func isToken(s string) bool {
+    if s == "" {
+        return false
+    }
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if !validHeaderFieldByte(s[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+// cut is s split around the first sep: (before, after, found).
+func cut(s string, sep string) (string, string, bool) {
+    let i = strings.Index(s, sep)
+    if i < 0 {
+        return clone(s), "", false
+    }
+    return substr(s, 0, i), substr(s, i + len(sep), len(s)), true
+}
+
+// ParseCookie parses a Cookie header value: every name=value it holds.
+func ParseCookie(line string) ([]Cookie, error) {
+    let mut cookies []Cookie
+    let nparts = strings.Count(line, ";") + 1
+    if nparts > defaultCookieMaxNum {
+        return cookies, errCookieNumLimitExceeded
+    } else if nparts == 1 && trimString(line) == "" {
+        return cookies, errBlankCookie
+    }
+    let parts = strings.Split(line, ";")
+    for part in parts {
+        let s = trimString(part)
+        let name, raw, found = cut(s, "=")
+        if !found {
+            return []Cookie{}, errEqualNotFoundInCookie
+        }
+        if !isToken(name) {
+            return []Cookie{}, errInvalidCookieName
+        }
+        let value, quoted, ok = parseCookieValue(raw, true)
+        if !ok {
+            return []Cookie{}, errInvalidCookieValue
+        }
+        append(mut cookies, Cookie{ Name: name, Value: value, Quoted: quoted })
+    }
+    return cookies, nil
+}
+
+// ParseSetCookie parses a Set-Cookie header value.
+func ParseSetCookie(line string) (Cookie, error) {
+    let mut parts = strings.Split(trimString(line), ";")
+    if len(parts) == 1 && parts[0] == "" {
+        return Cookie{}, errBlankCookie
+    }
+    parts[0] = trimString(parts[0])
+    let name0, raw, ok0 = cut(parts[0], "=")
+    if !ok0 {
+        return Cookie{}, errEqualNotFoundInCookie
+    }
+    let name = trimString(name0)
+    if !isToken(name) {
+        return Cookie{}, errInvalidCookieName
+    }
+    let value, quoted, vok = parseCookieValue(raw, true)
+    if !vok {
+        return Cookie{}, errInvalidCookieValue
+    }
+    let mut c = Cookie{ Name: name, Value: value, Quoted: quoted, Raw: clone(line) }
+    for let mut i = 1; i < len(parts); i = i + 1 {
+        let part = trimString(parts[i])
+        if len(part) == 0 {
+            continue
+        }
+        let attr, val0, _ = cut(part, "=")
+        let lowerAttr, isASCII = asciiLower(attr)
+        if !isASCII {
+            continue
+        }
+        let val, _, ok = parseCookieValue(val0, false)
+        if !ok {
+            append(mut c.Unparsed, clone(part))
+            continue
+        }
+        if lowerAttr == "samesite" {
+            let lowerVal, ascii = asciiLower(val)
+            if !ascii {
+                c.SameSite = SameSiteDefaultMode
+            } else if lowerVal == "lax" {
+                c.SameSite = SameSiteLaxMode
+            } else if lowerVal == "strict" {
+                c.SameSite = SameSiteStrictMode
+            } else if lowerVal == "none" {
+                c.SameSite = SameSiteNoneMode
+            } else {
+                c.SameSite = SameSiteDefaultMode
+            }
+            continue
+        } else if lowerAttr == "secure" {
+            c.Secure = true
+            continue
+        } else if lowerAttr == "httponly" {
+            c.HttpOnly = true
+            continue
+        } else if lowerAttr == "domain" {
+            c.Domain = val
+            continue
+        } else if lowerAttr == "max-age" {
+            let secs, err = strconv.Atoi(val)
+            if err == nil && !(secs != 0 && val[0] == '0') {
+                let mut s = secs
+                if s <= 0 {
+                    s = -1
+                }
+                c.MaxAge = s
+                continue
+            }
+        } else if lowerAttr == "expires" {
+            c.RawExpires = clone(val)
+            let mut exptime, err = time.Parse(time.RFC1123, val)
+            if err != nil {
+                let t2, err2 = time.Parse("Mon, 02-Jan-2006 15:04:05 MST", val)
+                if err2 != nil {
+                    c.Expires = time.Time{}
+                } else {
+                    exptime = t2
+                }
+                if err2 == nil {
+                    c.Expires = exptime.UTC()
+                    continue
+                }
+            } else {
+                c.Expires = exptime.UTC()
+                continue
+            }
+        } else if lowerAttr == "path" {
+            c.Path = val
+            continue
+        } else if lowerAttr == "partitioned" {
+            c.Partitioned = true
+            continue
+        }
+        append(mut c.Unparsed, clone(part))
+    }
+    return c, nil
+}
+
+// readSetCookies is the cookies of h's Set-Cookie lines that parse.
+func readSetCookies(h Header) []Cookie {
+    let lines = h.Values("Set-Cookie")
+    let mut cookies []Cookie
+    if len(lines) > defaultCookieMaxNum {
+        return cookies
+    }
+    for line in lines {
+        let c, err = ParseSetCookie(line)
+        if err == nil {
+            append(mut cookies, own c)
+        }
+    }
+    return cookies
+}
+
+// readCookies is the cookies of h's Cookie lines (only those named
+// filter, if not empty).
+func readCookies(h Header, filter string) []Cookie {
+    let lines = h.Values("Cookie")
+    let mut cookies []Cookie
+    if len(lines) == 0 {
+        return cookies
+    }
+    let mut count = 0
+    for line in lines {
+        count = count + strings.Count(line, ";") + 1
+    }
+    if count > defaultCookieMaxNum {
+        return cookies
+    }
+    for l0 in lines {
+        let mut line = trimString(l0)
+        for len(line) > 0 {
+            let p0, rest, _ = cut(line, ";")
+            line = rest
+            let part = trimString(p0)
+            if part == "" {
+                continue
+            }
+            let n0, raw, _ = cut(part, "=")
+            let name = trimString(n0)
+            if !isToken(name) {
+                continue
+            }
+            if filter != "" && filter != name {
+                continue
+            }
+            let val, quoted, ok = parseCookieValue(raw, true)
+            if !ok {
+                continue
+            }
+            append(mut cookies, Cookie{ Name: name, Value: val, Quoted: quoted })
+        }
+    }
+    return cookies
+}
+
+// SetCookie adds a Set-Cookie header for cookie to w's header (nothing
+// if its name is invalid).
+func SetCookie(w mut ResponseWriter, cookie Cookie) {
+    let v = cookie.String()
+    if v != "" {
+        w.Header.Add("Set-Cookie", v)
+    }
+}
+
+// String is the cookie as a Cookie header (only Name and Value set) or a
+// Set-Cookie header; "" if its name is invalid.
+func (c Cookie) String() string {
+    if !isToken(c.Name) {
+        return ""
+    }
+    let mut b = clone(c.Name)
+    append(mut b, "=")
+    append(mut b, sanitizeCookieValue(c.Value, c.Quoted))
+    if len(c.Path) > 0 {
+        append(mut b, "; Path=")
+        append(mut b, sanitize(c.Path, false))
+    }
+    if len(c.Domain) > 0 && validCookieDomain(c.Domain) {
+        // a leading dot is accepted, but not sent
+        let mut d = clone(c.Domain)
+        if d[0] == '.' {
+            d = substr(d, 1, len(d))
+        }
+        append(mut b, "; Domain=")
+        append(mut b, d)
+    }
+    if validCookieExpires(c.Expires) {
+        append(mut b, "; Expires=")
+        append(mut b, c.Expires.UTC().Format(TimeFormat))
+    }
+    if c.MaxAge > 0 {
+        append(mut b, "; Max-Age=")
+        append(mut b, strconv.Itoa(c.MaxAge))
+    } else if c.MaxAge < 0 {
+        append(mut b, "; Max-Age=0")
+    }
+    if c.HttpOnly {
+        append(mut b, "; HttpOnly")
+    }
+    if c.Secure {
+        append(mut b, "; Secure")
+    }
+    if c.SameSite == SameSiteNoneMode {
+        append(mut b, "; SameSite=None")
+    } else if c.SameSite == SameSiteLaxMode {
+        append(mut b, "; SameSite=Lax")
+    } else if c.SameSite == SameSiteStrictMode {
+        append(mut b, "; SameSite=Strict")
+    }
+    if c.Partitioned {
+        append(mut b, "; Partitioned")
+    }
+    return b
+}
+
+// Valid reports whether the cookie can be sent as it is.
+func (c Cookie) Valid() error {
+    if !isToken(c.Name) {
+        return error("http: invalid Cookie.Name")
+    }
+    if !c.Expires.IsZero() && !validCookieExpires(c.Expires) {
+        return error("http: invalid Cookie.Expires")
+    }
+    for let mut i = 0; i < len(c.Value); i = i + 1 {
+        if !validCookieValueByte(c.Value[i]) {
+            return error(format("http: invalid byte {} in Cookie.Value", quoteByte(c.Value[i])))
+        }
+    }
+    for let mut i = 0; i < len(c.Path); i = i + 1 {
+        if !validCookiePathByte(c.Path[i]) {
+            return error(format("http: invalid byte {} in Cookie.Path", quoteByte(c.Path[i])))
+        }
+    }
+    if len(c.Domain) > 0 && !validCookieDomain(c.Domain) {
+        return error("http: invalid Cookie.Domain")
+    }
+    if c.Partitioned && !c.Secure {
+        return error("http: partitioned cookies must be set with Secure")
+    }
+    return nil
+}
+
+// quoteByte is Go's %q of a byte: a quoted rune.
+func quoteByte(b u8) string {
+    return strconv.QuoteRune(rune(b))
+}
+
+func validCookieDomain(v string) bool {
+    if isCookieDomainName(v) {
+        return true
+    }
+    let _, isIP = net.ParseIP(v)
+    return isIP && !strings.Contains(v, ":")
+}
+
+// validCookieExpires: set, and the year 1601 or later (RFC 6265
+// §5.1.1). (Go's zero Time is year 1; Honk's is the Unix epoch.)
+func validCookieExpires(t time.Time) bool {
+    return !t.IsZero() && t.UTC().Year() >= 1601
+}
+
+// isCookieDomainName reports whether s is a domain name, maybe with a
+// leading dot.
+func isCookieDomainName(s0 string) bool {
+    if len(s0) == 0 || len(s0) > 255 {
+        return false
+    }
+    let mut s = clone(s0)
+    if s[0] == '.' {
+        s = substr(s, 1, len(s))
+    }
+    let mut last = u8('.')
+    let mut ok = false
+    let mut partlen = 0
+    for let mut i = 0; i < len(s); i = i + 1 {
+        let c = s[i]
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+            ok = true
+            partlen = partlen + 1
+        } else if c >= '0' && c <= '9' {
+            partlen = partlen + 1
+        } else if c == '-' {
+            if last == '.' {
+                return false
+            }
+            partlen = partlen + 1
+        } else if c == '.' {
+            if last == '.' || last == '-' {
+                return false
+            }
+            if partlen > 63 || partlen == 0 {
+                return false
+            }
+            partlen = 0
+        } else {
+            return false
+        }
+        last = c
+    }
+    if last == '-' || partlen > 63 {
+        return false
+    }
+    return ok
+}
+
+func validCookieValueByte(b u8) bool {
+    return 0x20 <= b && b < 0x7f && b != '"' && b != ';' && b != '\\'
+}
+
+func validCookiePathByte(b u8) bool {
+    return 0x20 <= b && b < 0x7f && b != ';'
+}
+
+// sanitize drops the bytes of v a cookie value (or, path, a path) cannot
+// hold.
+func sanitize(v string, value bool) string {
+    let mut b []u8
+    for let mut i = 0; i < len(v); i = i + 1 {
+        if (value && validCookieValueByte(v[i])) || (!value && validCookiePathByte(v[i])) {
+            append(mut b, v[i])
+        }
+    }
+    let out, _ = string(b)
+    return out
+}
+
+// sanitizeCookieValue is v as a cookie-value: quoted when it holds a
+// space or comma (allowed, as Go allows them) or was quoted.
+func sanitizeCookieValue(v0 string, quoted bool) string {
+    let v = sanitize(v0, true)
+    if strings.ContainsAny(v, " ,") || quoted {
+        return format("\"{}\"", v)
+    }
+    return v
+}
+
+// parseCookieValue is raw without its quotes (allowed if allowDoubleQuote),
+// whether it was quoted, and whether it is a valid value.
+func parseCookieValue(raw0 string, allowDoubleQuote bool) (string, bool, bool) {
+    let mut raw = clone(raw0)
+    let mut quoted = false
+    if allowDoubleQuote && len(raw) > 1 && raw[0] == '"' && raw[len(raw) - 1] == '"' {
+        raw = substr(raw, 1, len(raw) - 1)
+        quoted = true
+    }
+    for let mut i = 0; i < len(raw); i = i + 1 {
+        if !validCookieValueByte(raw[i]) {
+            return "", quoted, false
+        }
+    }
+    return raw, quoted, true
+}
+
+// Cookies is the cookies the request carries (Cookie headers).
+func (r Request) Cookies() []Cookie {
+    return readCookies(r.Header, "")
+}
+
+// CookiesNamed is the request's cookies named name.
+func (r Request) CookiesNamed(name string) []Cookie {
+    if name == "" {
+        return []Cookie{}
+    }
+    return readCookies(r.Header, name)
+}
+
+// Cookie is the first cookie named name, or ErrNoCookie.
+func (r Request) Cookie(name string) (Cookie, error) {
+    if name == "" {
+        return Cookie{}, ErrNoCookie
+    }
+    let cs = readCookies(r.Header, name)
+    if len(cs) == 0 {
+        return Cookie{}, ErrNoCookie
+    }
+    return clone(cs[0]), nil
+}
+
+// AddCookie adds c to the request's Cookie header (one header, "; "
+// between cookies, as Go).
+func (r mut Request) AddCookie(c Cookie) {
+    let name = strings.ReplaceAll(strings.ReplaceAll(c.Name, "\n", "-"), "\r", "-")
+    let s = format("{}={}", name, sanitizeCookieValue(c.Value, c.Quoted))
+    let old = r.Header.Get("Cookie")
+    if old != "" {
+        r.Header.Set("Cookie", format("{}; {}", old, s))
+    } else {
+        r.Header.Set("Cookie", s)
+    }
+}
+
+// Cookies is the cookies the response sets (Set-Cookie headers).
+func (r Response) Cookies() []Cookie {
+    return readSetCookies(r.Header)
+}
