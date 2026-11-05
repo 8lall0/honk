@@ -1,0 +1,262 @@
+// net/http's HTTP/2 server (ALPN h2; the test certificates of tls_local):
+// concurrent requests on one connection from net/http's client, and raw
+// frames for the protocol's edges: a small client window (flow control),
+// PING, padded HEADERS split by CONTINUATION, a request with trailers, a
+// content-length that lies (RST_STREAM), an even stream id (GOAWAY).
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "net"
+import "net/http"
+import "net/http/hpack"
+import "strings"
+import "sync"
+import "time"
+
+func beInt(v int) []u8 {
+    return []u8{u8((v >> 24) & 255), u8((v >> 16) & 255), u8((v >> 8) & 255), u8(v & 255)}
+}
+
+func frame(typ int, flags int, stream int, payload []u8) []u8 {
+    let n = len(payload)
+    let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
+    let s = beInt(stream)
+    for let mut i = 0; i < 4; i = i + 1 {
+        append(mut f, s[i])
+    }
+    for let mut i = 0; i < n; i = i + 1 {
+        append(mut f, payload[i])
+    }
+    return f
+}
+
+// raw is a client connection speaking frames by hand.
+struct raw {
+    c   tls.Conn
+    buf []u8
+    dec hpack.Decoder
+}
+
+func (r mut raw) need(n int) error {
+    let mut tmp [4096]u8
+    for len(r.buf) < n {
+        let k, ?err = r.c.Read(mut tmp[:])
+        for let mut i = 0; i < k; i = i + 1 {
+            append(mut r.buf, tmp[i])
+        }
+    }
+    return nil
+}
+
+// next is the next frame: (type, flags, stream, payload).
+func (r mut raw) next() (int, int, int, []u8, error) {
+    let ?herr = r.need(9)
+    let n = (int(r.buf[0]) << 16) | (int(r.buf[1]) << 8) | int(r.buf[2])
+    let ?perr = r.need(9 + n)
+    let typ = int(r.buf[3])
+    let flags = int(r.buf[4])
+    let s = ((int(r.buf[5]) & 127) << 24) | (int(r.buf[6]) << 16) | (int(r.buf[7]) << 8) | int(r.buf[8])
+    let p = clone(r.buf[9:9 + n])
+    let mut rest []u8
+    for let mut i = 9 + n; i < len(r.buf); i = i + 1 {
+        append(mut rest, r.buf[i])
+    }
+    r.buf = rest
+    return typ, flags, s, p, nil
+}
+
+func (r mut raw) send(f []u8) {
+    let _, _ = r.c.Write(f)
+}
+
+// response reads frames until stream's END_STREAM (or its RST_STREAM, or
+// a GOAWAY), acking SETTINGS; it describes what came.
+func (r mut raw) response(stream int, autoWindow bool) string {
+    let mut status = ""
+    let mut data = 0
+    for {
+        let typ, flags, s, p, err = r.next()
+        if err != nil {
+            return format("error: {}", err)
+        }
+        if typ == 4 && flags & 1 == 0 {
+            r.send(frame(4, 1, 0, []u8{}))
+            continue
+        }
+        if typ == 7 {
+            let code = (int(p[4]) << 24) | (int(p[5]) << 16) | (int(p[6]) << 8) | int(p[7])
+            return format("GOAWAY code {}", code)
+        }
+        if s != stream {
+            continue
+        }
+        if typ == 3 {
+            return format("RST_STREAM code {}", int(p[3]))
+        }
+        if typ == 1 {
+            let fs, _ = r.dec.Decode(p)
+            for f in fs {
+                if f.Name == ":status" {
+                    status = clone(f.Value)
+                }
+            }
+        } else if typ == 0 {
+            data = data + len(p)
+            if autoWindow && len(p) > 0 {
+                r.send(frame(8, 0, 0, beInt(len(p))))
+                r.send(frame(8, 0, stream, beInt(len(p))))
+            }
+        }
+        if flags & 1 != 0 {
+            if status == "" {
+                return format("{} bytes", data)
+            }
+            return format("status {}, {} bytes", status, data)
+        }
+    }
+}
+
+func field(n string, v string) hpack.HeaderField {
+    return hpack.HeaderField{ Name: clone(n), Value: clone(v) }
+}
+
+func request(method string, path string, extra []hpack.HeaderField) []u8 {
+    let mut fs = []hpack.HeaderField{field(":method", method), field(":scheme", "https"), field(":authority", "localhost"), field(":path", path)}
+    for f in extra {
+        append(mut fs, clone(f))
+    }
+    return hpack.EncodeAll(fs)
+}
+
+func dialRaw(addr string, pool x509.CertPool, window int) (raw, error) {
+    let c, ?err = tls.Dial("tcp", addr, tls.Config{ ServerName: "localhost", RootCAs: clone(pool), NextProtos: []string{"h2"} })
+    let mut r = raw{ c: c, dec: hpack.NewDecoder(4096) }
+    r.send(bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+    // INITIAL_WINDOW_SIZE = window
+    let w = beInt(window)
+    r.send(frame(4, 0, 0, []u8{0, 4, w[0], w[1], w[2], w[3]}))
+    return r, nil
+}
+
+func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
+    return s.ServeTLSWith(own l, cert)
+}
+
+func fetch(c own http.Client, url own string, done chan string) {
+    let resp, err = c.Get(url)
+    if err != nil {
+        send(done, str(err))
+        return
+    }
+    let text, _ = string(resp.Body)
+    send(done, own text)
+}
+
+func main() error {
+    let conns = sync.NewMap[string, bool]()
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
+        conns.Set(clone(r.RemoteAddr), true)
+        time.Sleep(200 * time.Millisecond)
+        let _, _ = fmt.Fprint(mut w, r.Proto)
+    })
+    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = w.Write(bytes(strings.Repeat("b", 5000)))
+    })
+    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, len(r.Body), " ", r.Header.Get("X-Long") == strings.Repeat("l", 400), " ", r.Header.Get("X-Trailer"))
+    })
+    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
+    let addr = l.Addr()
+    let _, port, _ = net.SplitHostPort(addr)
+    let _ = go serve(http.Server{ Handler: mux }, own l, own cert)
+    let mut pool = x509.NewCertPool()
+    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+
+    // 20 requests at once: one connection, handled side by side
+    let mut c = http.NewClient()
+    c.TLSClientConfig.RootCAs = clone(pool)
+    let base = format("https://localhost:{}", port)
+    let first, ?ferr = c.Get(concat(base, "/slow"))
+    let t = time.Now()
+    let done = make(chan string, 32)
+    for let mut i = 0; i < 20; i = i + 1 {
+        go fetch(clone(c), concat(base, "/slow"), done)
+    }
+    let mut protos = ""
+    for let mut i = 0; i < 20; i = i + 1 {
+        let s, _ = recv(done)
+        protos = s
+    }
+    fmt.Println(first.Proto, protos, "connections:", conns.Len(), "in parallel:", time.Since(t) < 2 * time.Second)
+
+    // flow control: a 1000-byte window holds the response back
+    let mut r, ?rerr = dialRaw(addr, pool, 1000)
+    r.send(frame(1, 5, 1, request("GET", "/big", []hpack.HeaderField{})))
+    let mut got = 0
+    let mut status = ""
+    for got < 1000 {
+        let typ, flags, s, p, ?nerr = r.next()
+        if typ == 4 && flags & 1 == 0 {
+            r.send(frame(4, 1, 0, []u8{}))
+        } else if typ == 1 && s == 1 {
+            let fs, _ = r.dec.Decode(p)
+            for f in fs {
+                if f.Name == ":status" {
+                    status = clone(f.Value)
+                }
+            }
+        } else if typ == 0 && s == 1 {
+            got = got + len(p)
+        }
+    }
+    fmt.Println("window:", status, got)
+    // more window: the rest
+    r.send(frame(8, 0, 1, beInt(10000)))
+    let rest = r.response(1, true)
+    fmt.Println("after WINDOW_UPDATE:", rest)
+
+    // PING
+    r.send(frame(6, 0, 0, bytes("honkhonk")))
+    for {
+        let typ, flags, _, p, ?perr = r.next()
+        if typ == 6 {
+            let text, _ = string(p)
+            fmt.Println("PING ack:", flags & 1 == 1, text)
+            break
+        }
+    }
+
+    // padded HEADERS split by CONTINUATION, a body, then trailers
+    let block = request("POST", "/echo", []hpack.HeaderField{field("x-long", strings.Repeat("l", 400))})
+    let mut padded = []u8{4}
+    for let mut i = 0; i < 50; i = i + 1 {
+        append(mut padded, block[i])
+    }
+    for let mut i = 0; i < 4; i = i + 1 {
+        append(mut padded, 0)
+    }
+    r.send(frame(1, 8, 3, padded))
+    r.send(frame(9, 4, 3, block[50:]))
+    r.send(frame(0, 0, 3, bytes(strings.Repeat("d", 3000))))
+    r.send(frame(1, 5, 3, hpack.EncodeAll([]hpack.HeaderField{field("x-trailer", "yes")})))
+    fmt.Println("split + trailers:", r.response(3, true))
+
+    // a content-length that the body does not keep
+    r.send(frame(1, 4, 5, request("POST", "/echo", []hpack.HeaderField{field("content-length", "10")})))
+    r.send(frame(0, 1, 5, bytes("short")))
+    fmt.Println("bad length:", r.response(5, true))
+
+    // HEAD: the length, no body
+    r.send(frame(1, 5, 7, request("HEAD", "/big", []hpack.HeaderField{})))
+    fmt.Println("HEAD:", r.response(7, true))
+
+    // a request on an even stream: the connection ends
+    r.send(frame(1, 5, 8, request("GET", "/big", []hpack.HeaderField{})))
+    fmt.Println("even stream:", r.response(8, true))
+    return nil
+}

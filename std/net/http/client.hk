@@ -50,12 +50,17 @@ struct idleConn {
     conn  transport
     rd    reader
     since time.Time
-    h2    bool // the connection speaks HTTP/2
-    h2c   h2conn
+}
+
+// an HTTP/2 connection: shared by concurrent requests
+struct h2entry {
+    key string
+    h   h2handle
 }
 
 struct idlePool {
     conns []idleConn
+    h2s   []h2entry
 }
 
 // NewClient is a Client that keeps connections alive.
@@ -233,32 +238,30 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         }
     }
     if c.pooled {
-        let mut conn, rd, isH2, h2c, found = c.takeIdle(key)
+        // an HTTP/2 connection with room: a stream on it (the server may
+        // have closed it since: an unprocessed request goes on a new one)
+        let h, haveH2 = c.findH2(key)
+        if haveH2 {
+            let r, sent = h2Do(h, req, dl)
+            if sent && (r.err == nil || !r.unprocessed) {
+                if r.err != nil {
+                    return Response{}, r.err
+                }
+                return r.resp, nil
+            }
+        }
+        let mut conn, rd, found = c.takeIdle(key)
         if found {
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
             }
-            if isH2 {
-                // an HTTP/2 connection the server may have closed since:
-                // an idempotent request is sent again on a new one
-                let resp, err, back, brd, bh2, reuse, unprocessed = h2Exchange(own conn, own rd, own h2c, req)
-                if err == nil {
-                    c.release(key, own back, own brd, true, own bh2, reuse)
-                    return resp, nil
-                }
-                if !unprocessed {
-                    c.release(key, own back, own brd, true, own bh2, reuse)
-                    return Response{}, err
-                }
-            } else {
-                let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
-                if err == nil {
-                    c.release(key, own back, own brd, false, h2conn{}, reuse)
-                    return resp, nil
-                }
-                if !(early && idempotent(req.Method)) {
-                    return Response{}, err
-                }
+            let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
+            if err == nil {
+                c.release(key, own back, own brd, reuse)
+                return resp, nil
+            }
+            if !(early && idempotent(req.Method)) {
+                return Response{}, err
             }
         }
     }
@@ -288,35 +291,70 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         let cn, ?err = net.DialTimeout("tcp", addr, timeout)
         conn = cn
     }
-    if !dl.IsZero() {
-        let ?serr = conn.SetDeadline(dl)
-    }
     let rd reader
     if alpn == "h2" {
+        // a loop of its own serves the connection (the pool's, if pooled)
         let h2c, ?herr = h2Start(mut conn)
-        let resp, err, back, brd, bh2, reuse, _ = h2Exchange(own conn, own rd, own h2c, req)
-        if err != nil {
-            c.release(key, own back, own brd, true, own bh2, reuse)
-            return Response{}, err
+        let h = newH2Handle()
+        if c.pooled {
+            c.pool.Lock(func(p mut idlePool) {
+                append(mut p.h2s, h2entry{ key: clone(key), h: h })
+            })
         }
-        c.release(key, own back, own brd, true, own bh2, reuse)
-        return resp, nil
+        go h2Loop(own conn, own rd, own h2c, h, c.pooled)
+        let r, sent = h2Do(h, req, dl)
+        if !sent {
+            return Response{}, error("http2: client connection lost")
+        }
+        if r.err != nil {
+            return Response{}, r.err
+        }
+        return r.resp, nil
+    }
+    if !dl.IsZero() {
+        let ?serr = conn.SetDeadline(dl)
     }
     let resp, err, _, back, brd, reuse = exchange(own conn, own rd, req)
     if err != nil {
         return Response{}, err
     }
-    c.release(key, own back, own brd, false, h2conn{}, reuse)
+    c.release(key, own back, own brd, reuse)
     return resp, nil
+}
+
+// findH2 is a live HTTP/2 connection to key with room for a request,
+// dropping the dead ones and closing those idle too long.
+func (c Client) findH2(key string) (h2handle, bool) {
+    let mut timeout = c.IdleConnTimeout
+    if timeout <= 0 {
+        timeout = 90 * time.Second
+    }
+    let mut out h2handle
+    let mut found = false
+    c.pool.Lock(func(p mut idlePool) {
+        let mut keep []h2entry
+        let mut list = take(mut p.h2s)
+        for let mut i = 0; i < len(list); i = i + 1 {
+            if !list[i].h.usable(timeout) {
+                list[i].h.closeIdle()
+                continue
+            }
+            if !found && list[i].key == key {
+                out = list[i].h
+                found = true
+            }
+            append(mut keep, take(mut list[i]))
+        }
+        p.h2s = keep
+    })
+    return out, found
 }
 
 // takeIdle takes the newest idle connection to key that has not been
 // idle too long (dropping those that have).
-func (c Client) takeIdle(key string) (transport, reader, bool, h2conn, bool) {
+func (c Client) takeIdle(key string) (transport, reader, bool) {
     let mut conn transport
     let mut rd reader
-    let mut isH2 = false
-    let mut h2c h2conn
     let mut found = false
     let mut timeout = c.IdleConnTimeout
     if timeout <= 0 {
@@ -332,8 +370,6 @@ func (c Client) takeIdle(key string) (transport, reader, bool, h2conn, bool) {
             if !found && list[i].key == key {
                 conn = take(mut list[i].conn)
                 rd = take(mut list[i].rd)
-                isH2 = list[i].h2
-                h2c = take(mut list[i].h2c)
                 found = true
                 continue
             }
@@ -344,13 +380,13 @@ func (c Client) takeIdle(key string) (transport, reader, bool, h2conn, bool) {
             append(mut p.conns, take(mut keep[i]))
         }
     })
-    return conn, rd, isH2, h2c, found
+    return conn, rd, found
 }
 
 // release puts a connection whose exchange is over back in the pool, if
 // it can serve another request and the host has room; else drops it
 // (closing it).
-func (c Client) release(key string, conn own transport, rd own reader, isH2 bool, h2c own h2conn, reuse bool) {
+func (c Client) release(key string, conn own transport, rd own reader, reuse bool) {
     if !reuse || !c.pooled {
         return
     }
@@ -360,7 +396,7 @@ func (c Client) release(key string, conn own transport, rd own reader, isH2 bool
     if max <= 0 {
         max = 2
     }
-    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now(), h2: isH2, h2c: h2c }
+    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
     c.pool.Lock(func(p mut idlePool) {
         let mut n = 0
         for let mut i = 0; i < len(p.conns); i = i + 1 {

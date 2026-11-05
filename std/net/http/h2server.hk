@@ -1,0 +1,540 @@
+// The HTTP/2 server: a connection whose client chose "h2" by ALPN. The
+// connection's goroutine reads frames and assembles requests; each runs
+// in a goroutine of its own (with a clone of the ServeMux), whose
+// response comes back whole on a channel and is framed within the
+// client's flow-control windows. While handlers run the loop reads with a
+// short timeout, to send their responses between frames.
+module http
+
+import "crypto/tls"
+import "net/http/hpack"
+import "net/url"
+import "strings"
+import "time"
+
+// how many streams a client may open at once (SETTINGS_MAX_CONCURRENT_STREAMS)
+let h2ServerStreams = 250
+
+// a handler's finished response
+struct h2result {
+    id     int
+    status int
+    header Header
+    body   []u8
+    head   bool // a HEAD request: no body
+}
+
+// h2sstream is a stream of the server's connection: the request coming
+// in, then the response going out.
+struct h2sstream {
+    id          int
+    hblock      []u8
+    gotHeaders  bool
+    req         Request
+    declared    int // the request's content-length, or -1
+    dispatched  bool
+    window      int // our send window on the stream
+    ready       bool
+    block       []u8 // the response's HPACK block
+    headersSent bool
+    data        []u8
+    at          int
+}
+
+struct h2Server {
+    conn       transport
+    rd         reader
+    dec        hpack.Decoder
+    lim        limits
+    remote     string
+    tlsState   tls.ConnectionState
+    maxFrame   int // the client's SETTINGS_MAX_FRAME_SIZE
+    initWindow int // the client's SETTINGS_INITIAL_WINDOW_SIZE
+    sendWindow int
+    recvd      int
+    lastStream int
+    streams    []h2sstream
+    running    int // handlers not yet answered
+    results    chan h2result
+    goaway     bool
+}
+
+// serveH2 serves an HTTP/2 connection until the client closes it, it
+// stays idle for the idle timeout, or a protocol error.
+func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st own tls.ConnectionState) {
+    let remote = c.RemoteAddr()
+    let mut sv = h2Server{ conn: c, rd: rd, dec: hpack.NewDecoder(4096), lim: lim, remote: remote, tlsState: st, maxFrame: 16384,
+        initWindow: 65535, sendWindow: 65535, results: make(chan h2result, h2ServerStreams + 1) }
+    if lim.read > 0 {
+        let _ = sv.conn.SetReadDeadline(time.Now().Add(lim.read))
+    }
+    let mut preface []u8
+    let perr = sv.rd.take(mut sv.conn, len(h2Preface), mut preface)
+    let text, _ = string(preface)
+    if perr != nil || text != h2Preface {
+        return
+    }
+    let _ = sv.conn.SetReadDeadline(time.Time{})
+    let mut maxHeader = lim.maxHeader
+    if maxHeader <= 0 {
+        maxHeader = 1 << 20
+    }
+    let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]int{3, h2ServerStreams, 4, h2Window, 6, maxHeader}))
+    let werr = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
+    if serr != nil || werr != nil {
+        return
+    }
+    for {
+        // finished handlers' responses
+        let mut more = true
+        for more {
+            select {
+                let r, ok = recv(sv.results) {
+                    if ok {
+                        sv.running = sv.running - 1
+                        sv.ready(own r)
+                    }
+                }
+                else {
+                    more = false
+                }
+            }
+        }
+        let oerr = sv.pump()
+        if oerr != nil {
+            return
+        }
+        if sv.goaway && sv.running == 0 && len(sv.streams) == 0 {
+            return
+        }
+        // wait: briefly while handlers run, else for the next frame (up to
+        // the idle timeout when no stream is open)
+        let mut wait = -1
+        if sv.running > 0 {
+            wait = h2Poll
+        } else if len(sv.streams) == 0 && lim.idle > 0 {
+            wait = lim.idle
+        }
+        let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, sv.lim.maxBody + 16384, wait)
+        if ferr != nil {
+            return
+        }
+        if !got {
+            if sv.running == 0 && len(sv.streams) == 0 {
+                // idle too long
+                let _ = sv.goAway(0)
+                return
+            }
+            continue
+        }
+        let ok = sv.frame(f, mux)
+        if !ok {
+            return
+        }
+    }
+}
+
+// goAway tells the client the connection ends after lastStream.
+func (sv mut h2Server) goAway(code int) error {
+    let mut p = u32be(sv.lastStream)
+    let c = u32be(code)
+    for let mut i = 0; i < 4; i = i + 1 {
+        append(mut p, c[i])
+    }
+    sv.goaway = true
+    return writeFrame(mut sv.conn, frameGoAway, 0, 0, p)
+}
+
+func (sv h2Server) index(id int) int {
+    for let mut i = 0; i < len(sv.streams); i = i + 1 {
+        if sv.streams[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+// forget drops stream i.
+func (sv mut h2Server) forget(i int) {
+    let mut keep []h2sstream
+    let mut list = take(mut sv.streams)
+    for let mut j = 0; j < len(list); j = j + 1 {
+        if j != i {
+            append(mut keep, take(mut list[j]))
+        }
+    }
+    sv.streams = keep
+}
+
+// reset ends stream id with an error code.
+func (sv mut h2Server) reset(id int, code int) error {
+    let i = sv.index(id)
+    if i >= 0 {
+        sv.forget(i)
+    }
+    return writeFrame(mut sv.conn, frameRSTStream, 0, id, u32be(code))
+}
+
+// fail ends the connection with a GOAWAY: false, for frame's caller.
+func (sv mut h2Server) fail(code int) bool {
+    let _ = sv.goAway(code)
+    return false
+}
+
+// responseBlock is the HPACK block of a response: :status, the handler's
+// header (connection-specific fields dropped), then content-type (sniffed),
+// content-length and date unless the handler set them.
+func responseBlock(r h2result) []u8 {
+    let mut fields []hpack.HeaderField
+    append(mut fields, hpack.HeaderField{ Name: ":status", Value: str(r.status) })
+    let mut keys = r.header.Keys()
+    sortStrings(mut keys)
+    let allowed = bodyAllowedForStatus(r.status)
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let k = strings.ToLower(keys[i])
+        if isHopHeader(k) || (!allowed && k == "content-length") {
+            continue
+        }
+        let vs = r.header.Values(keys[i])
+        for let mut j = 0; j < len(vs); j = j + 1 {
+            append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+        }
+    }
+    if allowed && !r.header.Has("Content-Type") && r.header.Get("Content-Encoding") == "" && len(r.body) > 0 {
+        append(mut fields, hpack.HeaderField{ Name: "content-type", Value: DetectContentType(r.body) })
+    }
+    if allowed && !r.header.Has("Content-Length") && (!r.head || len(r.body) > 0) {
+        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: str(len(r.body)) })
+    }
+    if !r.header.Has("Date") {
+        append(mut fields, hpack.HeaderField{ Name: "date", Value: time.Now().UTC().Format(TimeFormat) })
+    }
+    return hpack.EncodeAll(fields)
+}
+
+// ready queues a handler's response on its stream (gone if reset).
+func (sv mut h2Server) ready(r own h2result) {
+    let i = sv.index(r.id)
+    if i < 0 {
+        return
+    }
+    sv.streams[i].block = responseBlock(r)
+    if !r.head && bodyAllowedForStatus(r.status) {
+        sv.streams[i].data = r.body
+    }
+    sv.streams[i].ready = true
+}
+
+// pump sends what the responses ready can: headers, then data within
+// the windows; streams done are dropped.
+func (sv mut h2Server) pump() error {
+    let mut i = 0
+    for i < len(sv.streams) {
+        if !sv.streams[i].ready {
+            i = i + 1
+            continue
+        }
+        let id = sv.streams[i].id
+        if !sv.streams[i].headersSent {
+            let block = take(mut sv.streams[i].block)
+            let ?herr = writeHeaderBlock(mut sv.conn, id, block, sv.maxFrame, len(sv.streams[i].data) == 0)
+            sv.streams[i].headersSent = true
+        }
+        let n = len(sv.streams[i].data)
+        for sv.streams[i].at < n && sv.sendWindow > 0 && sv.streams[i].window > 0 {
+            let at = sv.streams[i].at
+            let mut k = n - at
+            if k > sv.maxFrame {
+                k = sv.maxFrame
+            }
+            if k > sv.sendWindow {
+                k = sv.sendWindow
+            }
+            if k > sv.streams[i].window {
+                k = sv.streams[i].window
+            }
+            let mut flags = 0
+            if at + k == n {
+                flags = flagEndStream
+            }
+            let ?derr = writeFrame(mut sv.conn, frameData, flags, id, sv.streams[i].data[at:at + k])
+            sv.streams[i].at = at + k
+            sv.sendWindow = sv.sendWindow - k
+            sv.streams[i].window = sv.streams[i].window - k
+        }
+        if sv.streams[i].at >= n {
+            sv.forget(i)
+        } else {
+            i = i + 1
+        }
+    }
+    return nil
+}
+
+// frame handles a frame from the client; false: the connection is done.
+func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
+    if f.typ == frameSettings {
+        if f.stream != 0 || len(f.payload) % 6 != 0 {
+            return sv.fail(1)
+        }
+        if f.flags & flagAck == 0 {
+            for let mut i = 0; i + 6 <= len(f.payload); i = i + 6 {
+                let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
+                let v = be32(f.payload, i + 2)
+                if id == 4 {
+                    if v > 0x7fffffff {
+                        return sv.fail(3)
+                    }
+                    for let mut j = 0; j < len(sv.streams); j = j + 1 {
+                        sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
+                    }
+                    sv.initWindow = v
+                } else if id == 5 {
+                    if v < 16384 || v > 16777215 {
+                        return sv.fail(1)
+                    }
+                    sv.maxFrame = v
+                }
+            }
+            return writeFrame(mut sv.conn, frameSettings, flagAck, 0, []u8{}) == nil
+        }
+        return true
+    }
+    if f.typ == framePing {
+        if len(f.payload) != 8 || f.stream != 0 {
+            return sv.fail(1)
+        }
+        if f.flags & flagAck == 0 {
+            return writeFrame(mut sv.conn, framePing, flagAck, 0, f.payload) == nil
+        }
+        return true
+    }
+    if f.typ == frameWindowUpdate {
+        if len(f.payload) != 4 {
+            return sv.fail(6)
+        }
+        let inc = be32(f.payload, 0) & 0x7fffffff
+        if f.stream == 0 {
+            sv.sendWindow = sv.sendWindow + inc
+        } else {
+            let i = sv.index(f.stream)
+            if i >= 0 {
+                sv.streams[i].window = sv.streams[i].window + inc
+            }
+        }
+        return true
+    }
+    if f.typ == frameGoAway {
+        sv.goaway = true
+        return true
+    }
+    if f.typ == framePushPromise {
+        return sv.fail(1)
+    }
+    if f.typ == frameRSTStream {
+        let i = sv.index(f.stream)
+        if i >= 0 {
+            sv.forget(i)
+        }
+        return true
+    }
+    if f.typ == frameHeaders || f.typ == frameContinuation {
+        return sv.headers(f, mux)
+    }
+    if f.typ == frameData {
+        // the credit back at once: bodies are bounded by MaxBodyBytes
+        sv.recvd = sv.recvd + len(f.payload)
+        if sv.recvd > h2Window / 2 {
+            let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(sv.recvd))
+            sv.recvd = 0
+        }
+        let i = sv.index(f.stream)
+        if i < 0 || sv.streams[i].dispatched {
+            if f.stream == 0 || f.stream > sv.lastStream {
+                return sv.fail(1)
+            }
+            let _ = writeFrame(mut sv.conn, frameRSTStream, 0, f.stream, u32be(5))
+            return true
+        }
+        let data, ok = unpad(f, false)
+        if !ok {
+            return sv.fail(1)
+        }
+        let mut maxBody = sv.lim.maxBody
+        if maxBody <= 0 {
+            maxBody = 10 << 20
+        }
+        if len(sv.streams[i].req.Body) + len(data) > maxBody {
+            sv.respondNow(i, 413, "http: request body too large")
+            return true
+        }
+        for let mut k = 0; k < len(data); k = k + 1 {
+            append(mut sv.streams[i].req.Body, data[k])
+        }
+        if f.flags & flagEndStream == 0 && len(f.payload) > 0 {
+            let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, f.stream, u32be(len(f.payload)))
+        }
+        if f.flags & flagEndStream != 0 {
+            sv.dispatch(i, mux)
+        }
+        return true
+    }
+    // PRIORITY and unknown frames are ignored
+    return true
+}
+
+// respondNow answers stream i without a handler.
+func (sv mut h2Server) respondNow(i int, code int, text string) {
+    sv.streams[i].dispatched = true
+    let mut h Header
+    h.Set("Content-Type", "text/plain; charset=utf-8")
+    h.Set("X-Content-Type-Options", "nosniff")
+    let mut body = bytes(text)
+    append(mut body, '\n')
+    sv.ready(h2result{ id: sv.streams[i].id, status: code, header: h, body: body })
+}
+
+// headers handles HEADERS and CONTINUATION frames: a request's header
+// (or trailers) once its block is whole.
+func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
+    let mut i = sv.index(f.stream)
+    if f.typ == frameHeaders {
+        if f.stream == 0 || f.stream % 2 == 0 {
+            return sv.fail(1)
+        }
+        if i < 0 {
+            if f.stream <= sv.lastStream {
+                return sv.fail(5)
+            }
+            sv.lastStream = f.stream
+            if sv.goaway {
+                return true
+            }
+            append(mut sv.streams, h2sstream{ id: f.stream, window: sv.initWindow, declared: -1 })
+            i = len(sv.streams) - 1
+        }
+        let part, ok = unpad(f, true)
+        if !ok {
+            return sv.fail(1)
+        }
+        sv.streams[i].hblock = part
+    } else {
+        if i < 0 {
+            return sv.fail(1)
+        }
+        for let mut k = 0; k < len(f.payload); k = k + 1 {
+            append(mut sv.streams[i].hblock, f.payload[k])
+        }
+    }
+    let mut maxHeader = sv.lim.maxHeader
+    if maxHeader <= 0 {
+        maxHeader = 1 << 20
+    }
+    if len(sv.streams[i].hblock) > maxHeader {
+        return sv.fail(11)
+    }
+    if f.flags & flagEndHeaders == 0 {
+        return true
+    }
+    let end = f.flags & flagEndStream != 0
+    let hs, herr = sv.dec.Decode(take(mut sv.streams[i].hblock))
+    if herr != nil {
+        return sv.fail(9)
+    }
+    if sv.streams[i].gotHeaders {
+        // trailers: they end the request
+        for let mut k = 0; k < len(hs); k = k + 1 {
+            if !strings.HasPrefix(hs[k].Name, ":") {
+                sv.streams[i].req.Header.Add(hs[k].Name, hs[k].Value)
+            }
+        }
+        if !end {
+            return sv.fail(1)
+        }
+        sv.dispatch(i, mux)
+        return true
+    }
+    sv.streams[i].gotHeaders = true
+    if len(sv.streams) > h2ServerStreams {
+        let _ = sv.reset(f.stream, 7)
+        return true
+    }
+    let mut req = Request{ Proto: "HTTP/2.0", ProtoMajor: 2, ContentLength: -1 }
+    let mut path = ""
+    let mut authority = ""
+    let mut bad = false
+    for let mut k = 0; k < len(hs); k = k + 1 {
+        let name = hs[k].Name
+        if name == ":method" {
+            req.Method = clone(hs[k].Value)
+        } else if name == ":path" {
+            path = clone(hs[k].Value)
+        } else if name == ":authority" {
+            authority = clone(hs[k].Value)
+        } else if name == ":scheme" {
+        } else if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
+            name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
+            bad = true
+        } else {
+            req.Header.Add(name, hs[k].Value)
+        }
+    }
+    if bad || !validMethod(req.Method) || (path == "" && req.Method != "CONNECT") {
+        let _ = sv.reset(f.stream, 1)
+        return true
+    }
+    let u, uerr = url.ParseRequestURI(path)
+    if uerr != nil {
+        let _ = sv.reset(f.stream, 1)
+        return true
+    }
+    req.URL = u
+    req.RequestURI = path
+    req.Host = authority
+    if req.Host == "" {
+        req.Host = req.Header.Get("Host")
+    }
+    req.Header.Del("Host")
+    req.RemoteAddr = clone(sv.remote)
+    req.TLS = clone(sv.tlsState)
+    if req.Header.Has("Content-Length") {
+        let n, cerr = contentLength(req.Header.Values("Content-Length"))
+        if cerr != nil {
+            let _ = sv.reset(f.stream, 1)
+            return true
+        }
+        sv.streams[i].declared = n
+    }
+    sv.streams[i].req = req
+    if end {
+        sv.dispatch(i, mux)
+    }
+    return true
+}
+
+// dispatch runs the handler of stream i's request, now whole.
+func (sv mut h2Server) dispatch(i int, mux ServeMux) {
+    let declared = sv.streams[i].declared
+    if declared >= 0 && declared != len(sv.streams[i].req.Body) {
+        let _ = sv.reset(sv.streams[i].id, 1)
+        return
+    }
+    sv.streams[i].dispatched = true
+    let mut req = take(mut sv.streams[i].req)
+    req.ContentLength = len(req.Body)
+    sv.running = sv.running + 1
+    go h2Handle(clone(mux), own req, sv.streams[i].id, sv.results)
+}
+
+// h2Handle runs a request's handler and sends back its response.
+func h2Handle(mux own ServeMux, req own Request, id int, results chan h2result) {
+    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true }
+    let head = req.Method == "HEAD"
+    mux.serve(mut w, own req)
+    w.finish()
+    let mut status = w.status
+    if status == 0 {
+        status = 200
+    }
+    send(results, h2result{ id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head })
+}

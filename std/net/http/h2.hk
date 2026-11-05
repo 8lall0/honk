@@ -1,12 +1,13 @@
-// HTTP/2 for the client (RFC 9113), negotiated by ALPN "h2" over TLS:
-// one request at a time per connection (consecutive streams; concurrent
-// requests use other pooled connections), flow control with large
-// windows, HPACK by net/http/hpack.
+// HTTP/2 (RFC 9113), negotiated by ALPN "h2" over TLS: frames, settings
+// and flow control shared by the client (h2client.hk: streams multiplexed
+// on a connection) and the server (h2server.hk); HPACK by net/http/hpack.
 module http
 
+import "errors"
 import "net/http/hpack"
+import "os"
 import "strconv"
-import "strings"
+import "time"
 
 let h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
@@ -40,6 +41,7 @@ struct h2conn {
     initWindow int // the server's SETTINGS_INITIAL_WINDOW_SIZE
     recvd      int // bytes received since the last connection WINDOW_UPDATE
     goaway     bool
+    maxStreams int // the server's SETTINGS_MAX_CONCURRENT_STREAMS
 }
 
 // h2ErrorName is an error code's name (RFC 9113 §7).
@@ -82,20 +84,11 @@ func u32be(v int) []u8 {
 
 // h2Start sends the preface and our settings: no push, large windows.
 func h2Start(c mut transport) (h2conn, error) {
-    let mut st = h2conn{ dec: hpack.NewDecoder(4096), nextStream: 1, maxFrame: 16384, sendWindow: 65535, initWindow: 65535 }
+    let mut st = h2conn{ dec: hpack.NewDecoder(4096), nextStream: 1, maxFrame: 16384, sendWindow: 65535, initWindow: 65535,
+        maxStreams: 1000 }
     let _, ?perr = c.Write(bytes(h2Preface))
-    let mut settings []u8
     // ENABLE_PUSH = 0, INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE = 10 MB
-    let pairs = []int{2, 0, 4, h2Window, 6, 10485760}
-    for let mut i = 0; i < len(pairs); i = i + 2 {
-        append(mut settings, u8(pairs[i] >> 8))
-        append(mut settings, u8(pairs[i] & 255))
-        let v = u32be(pairs[i + 1])
-        for let mut j = 0; j < 4; j = j + 1 {
-            append(mut settings, v[j])
-        }
-    }
-    let ?serr = writeFrame(mut c, frameSettings, 0, 0, settings)
+    let ?serr = writeFrame(mut c, frameSettings, 0, 0, settingsPayload([]int{2, 0, 4, h2Window, 6, 10485760}))
     let ?werr = writeFrame(mut c, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
     return st, nil
 }
@@ -106,6 +99,81 @@ struct h2Frame {
     flags   int
     stream  int
     payload []u8
+}
+
+// readFrameWithin is the next frame, waiting for it up to wait ns (< 0:
+// as long as it takes); false if none came in time. Nothing is consumed
+// until a whole frame is buffered, so a timeout loses nothing.
+func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait int) (h2Frame, bool, error) {
+    for {
+        let have = rd.buffered()
+        if have >= 9 {
+            let at = rd.start
+            let n = (int(rd.buf[at]) << 16) | (int(rd.buf[at + 1]) << 8) | int(rd.buf[at + 2])
+            if n > maxSize {
+                return h2Frame{}, false, error(format("http2: frame too large ({} bytes)", n))
+            }
+            if have >= 9 + n {
+                let f, ?err = readFrame(mut rd, mut c, maxSize)
+                return f, true, nil
+            }
+        }
+        if wait >= 0 {
+            let _ = c.SetReadDeadline(time.Now().Add(wait))
+        }
+        let err = rd.fill(mut c)
+        if wait >= 0 {
+            let _ = c.SetReadDeadline(time.Time{})
+        }
+        if err != nil {
+            if wait >= 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+                return h2Frame{}, false, nil
+            }
+            return h2Frame{}, false, err
+        }
+    }
+}
+
+// settingsPayload is a SETTINGS frame's payload of (id, value) pairs.
+func settingsPayload(pairs []int) []u8 {
+    let mut settings []u8
+    for let mut i = 0; i + 1 < len(pairs); i = i + 2 {
+        append(mut settings, u8(pairs[i] >> 8))
+        append(mut settings, u8(pairs[i] & 255))
+        let v = u32be(pairs[i + 1])
+        for let mut j = 0; j < 4; j = j + 1 {
+            append(mut settings, v[j])
+        }
+    }
+    return settings
+}
+
+// writeHeaderBlock sends block as HEADERS (+ CONTINUATION) frames of at
+// most maxFrame bytes; endStream sets END_STREAM on the HEADERS frame.
+func writeHeaderBlock(c mut transport, stream int, block []u8, maxFrame int, endStream bool) error {
+    let mut at = 0
+    let mut first = true
+    for first || at < len(block) {
+        let mut end = at + maxFrame
+        if end > len(block) {
+            end = len(block)
+        }
+        let mut flags = 0
+        if end == len(block) {
+            flags = flagEndHeaders
+        }
+        let mut typ = frameContinuation
+        if first {
+            typ = frameHeaders
+            if endStream {
+                flags = flags | flagEndStream
+            }
+        }
+        let ?err = writeFrame(mut c, typ, flags, stream, block[at:end])
+        at = end
+        first = false
+    }
+    return nil
 }
 
 func readFrame(rd mut reader, c mut transport, maxSize int) (h2Frame, error) {
@@ -144,268 +212,4 @@ func unpad(f h2Frame, priority bool) ([]u8, bool) {
 
 func isHopHeader(k string) bool {
     return k == "connection" || k == "keep-alive" || k == "proxy-connection" || k == "transfer-encoding" || k == "upgrade" || k == "host"
-}
-
-// h2Exchange sends req on stream nextStream and reads its response.
-// Like exchange, it gives the connection back with whether it can serve
-// another request, and whether a failure left the request unprocessed (the
-// connection gone before any answer, a GOAWAY below its stream, a refused
-// stream), so that it may be sent again on another connection (as Go).
-func h2Exchange(conn own transport, rd own reader, h2 own h2conn, req Request) (Response, error, transport, reader, h2conn, bool, bool) {
-    let mut c = conn
-    let mut r = rd
-    let mut st = h2
-    let sid = st.nextStream
-    st.nextStream = st.nextStream + 2
-    let mut host = clone(req.Host)
-    if host == "" {
-        host = clone(req.URL.Host)
-    }
-    let mut fields []hpack.HeaderField
-    append(mut fields, hpack.HeaderField{ Name: ":method", Value: clone(req.Method) })
-    append(mut fields, hpack.HeaderField{ Name: ":scheme", Value: "https" })
-    append(mut fields, hpack.HeaderField{ Name: ":authority", Value: host })
-    append(mut fields, hpack.HeaderField{ Name: ":path", Value: req.URL.RequestURI() })
-    let mut keys = req.Header.Keys()
-    sortStrings(mut keys)
-    let mut ua = req.Header.Get("User-Agent")
-    if ua == "" {
-        ua = "Honk-http-client/2.0"
-    }
-    append(mut fields, hpack.HeaderField{ Name: "user-agent", Value: ua })
-    for let mut i = 0; i < len(keys); i = i + 1 {
-        let k = strings.ToLower(keys[i])
-        if isHopHeader(k) || k == "user-agent" || k == "content-length" {
-            continue
-        }
-        let vs = req.Header.Values(keys[i])
-        for let mut j = 0; j < len(vs); j = j + 1 {
-            append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
-        }
-    }
-    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
-        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body)) })
-    }
-    let block = hpack.EncodeAll(fields)
-    // HEADERS, then CONTINUATION frames if the block is larger than a frame
-    let mut at = 0
-    let mut first = true
-    for first || at < len(block) {
-        let mut end = at + st.maxFrame
-        if end > len(block) {
-            end = len(block)
-        }
-        let mut flags = 0
-        if end == len(block) {
-            flags = flagEndHeaders
-        }
-        let mut typ = frameContinuation
-        if first {
-            typ = frameHeaders
-            if len(req.Body) == 0 {
-                flags = flags | flagEndStream
-            }
-        }
-        let werr = writeFrame(mut c, typ, flags, sid, block[at:end])
-        if werr != nil {
-            return Response{}, werr, c, r, st, false, false
-        }
-        at = end
-        first = false
-    }
-    let mut resp Response
-    let mut gotHeaders = false
-    let mut streamWindow = st.initWindow
-    let mut sent = 0
-    let mut streamRecvd = 0
-    let mut hblock []u8
-    let mut hEnd = false
-    let mut answered = false // a frame of this stream came
-    for {
-        // the body: as much as the windows allow
-        for sent < len(req.Body) && st.sendWindow > 0 && streamWindow > 0 {
-            let mut n = len(req.Body) - sent
-            if n > st.maxFrame {
-                n = st.maxFrame
-            }
-            if n > st.sendWindow {
-                n = st.sendWindow
-            }
-            if n > streamWindow {
-                n = streamWindow
-            }
-            let mut flags = 0
-            if sent + n == len(req.Body) {
-                flags = flagEndStream
-            }
-            let werr = writeFrame(mut c, frameData, flags, sid, req.Body[sent:sent + n])
-            if werr != nil {
-                return Response{}, werr, c, r, st, false, false
-            }
-            sent = sent + n
-            st.sendWindow = st.sendWindow - n
-            streamWindow = streamWindow - n
-        }
-        let f, ferr = readFrame(mut r, mut c, 1 << 24)
-        if ferr != nil {
-            return Response{}, ferr, c, r, st, false, !answered
-        }
-        if f.typ == frameSettings {
-            if f.flags & flagAck == 0 {
-                for let mut i = 0; i + 6 <= len(f.payload); i = i + 6 {
-                    let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
-                    let v = be32(f.payload, i + 2)
-                    if id == 4 {
-                        streamWindow = streamWindow + v - st.initWindow
-                        st.initWindow = v
-                    } else if id == 5 {
-                        st.maxFrame = v
-                    }
-                }
-                let aerr = writeFrame(mut c, frameSettings, flagAck, 0, []u8{})
-                if aerr != nil {
-                    return Response{}, aerr, c, r, st, false, false
-                }
-            }
-            continue
-        }
-        if f.typ == framePing {
-            if f.flags & flagAck == 0 {
-                let _ = writeFrame(mut c, framePing, flagAck, 0, f.payload)
-            }
-            continue
-        }
-        if f.typ == frameWindowUpdate && len(f.payload) == 4 {
-            let inc = be32(f.payload, 0) & 0x7fffffff
-            if f.stream == 0 {
-                st.sendWindow = st.sendWindow + inc
-            } else if f.stream == sid {
-                streamWindow = streamWindow + inc
-            }
-            continue
-        }
-        if f.typ == frameGoAway && len(f.payload) >= 8 {
-            st.goaway = true
-            let last = be32(f.payload, 0) & 0x7fffffff
-            if last < sid {
-                let debug, _ = string(clone(f.payload[8:]))
-                return Response{}, error(format("http2: server sent GOAWAY and closed the connection; LastStreamID={}, ErrCode={}, debug={}", last,
-                    h2ErrorName(be32(f.payload, 4)), strconv.Quote(debug))), c, r, st, false, true
-            }
-            continue
-        }
-        if f.typ == frameRSTStream && f.stream == sid && len(f.payload) == 4 {
-            let keep = !st.goaway
-            let refused = be32(f.payload, 0) == 7
-            return Response{}, error(format("stream error: stream ID {}; {}; received from peer", sid, h2ErrorName(be32(f.payload, 0)))), c, r, st,
-            keep, refused
-        }
-        if f.typ == framePushPromise {
-            return Response{}, error("http2: received a PUSH_PROMISE, push was disabled"), c, r, st, false, false
-        }
-        if f.stream == sid {
-            answered = true
-        }
-        if f.stream != sid {
-            if f.typ == frameData {
-                st.recvd = st.recvd + len(f.payload)
-            }
-            continue
-        }
-        if f.typ == frameHeaders || f.typ == frameContinuation {
-            let mut part []u8
-            if f.typ == frameHeaders {
-                let p, ok = unpad(f, true)
-                if !ok {
-                    return Response{}, error("http2: invalid HEADERS frame"), c, r, st, false, false
-                }
-                part = p
-                hblock = []u8{}
-                hEnd = f.flags & flagEndStream != 0
-            } else {
-                part = clone(f.payload)
-            }
-            for let mut i = 0; i < len(part); i = i + 1 {
-                append(mut hblock, part[i])
-            }
-            if f.flags & flagEndHeaders == 0 {
-                continue
-            }
-            let hs, herr = st.dec.Decode(hblock)
-            if herr != nil {
-                return Response{}, error(format("http2: {}", herr)), c, r, st, false, false
-            }
-            if !gotHeaders {
-                let mut status = 0
-                let mut h Header
-                for let mut i = 0; i < len(hs); i = i + 1 {
-                    if hs[i].Name == ":status" {
-                        let v, _ = strconv.Atoi(hs[i].Value)
-                        status = v
-                    } else if !strings.HasPrefix(hs[i].Name, ":") {
-                        h.Add(hs[i].Name, hs[i].Value)
-                    }
-                }
-                if status >= 100 && status <= 199 {
-                    // an interim response
-                    if hEnd {
-                        return Response{}, error("http2: 1xx response ending the stream"), c, r, st, false, false
-                    }
-                    continue
-                }
-                if status == 0 {
-                    return Response{}, error("http2: response without :status"), c, r, st, false, false
-                }
-                gotHeaders = true
-                resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/2.0", ProtoMajor: 2,
-                    Header: h, ContentLength: -1 }
-                if resp.Header.Has("Content-Length") {
-                    let v, _ = contentLength(resp.Header.Values("Content-Length"))
-                    resp.ContentLength = v
-                }
-            } else {
-                // trailers
-                for let mut i = 0; i < len(hs); i = i + 1 {
-                    if !strings.HasPrefix(hs[i].Name, ":") {
-                        resp.Header.Add(hs[i].Name, hs[i].Value)
-                    }
-                }
-            }
-            if hEnd {
-                break
-            }
-            continue
-        }
-        if f.typ == frameData {
-            if !gotHeaders {
-                return Response{}, error("http2: DATA before HEADERS"), c, r, st, false, false
-            }
-            let data, ok = unpad(f, false)
-            if !ok {
-                return Response{}, error("http2: invalid DATA frame"), c, r, st, false, false
-            }
-            for let mut i = 0; i < len(data); i = i + 1 {
-                append(mut resp.Body, data[i])
-            }
-            st.recvd = st.recvd + len(f.payload)
-            streamRecvd = streamRecvd + len(f.payload)
-            // top the windows up once half is used
-            if st.recvd > h2Window / 2 {
-                let _ = writeFrame(mut c, frameWindowUpdate, 0, 0, u32be(st.recvd))
-                st.recvd = 0
-            }
-            if streamRecvd > h2Window / 2 && f.flags & flagEndStream == 0 {
-                let _ = writeFrame(mut c, frameWindowUpdate, 0, sid, u32be(streamRecvd))
-                streamRecvd = 0
-            }
-            if f.flags & flagEndStream != 0 {
-                break
-            }
-        }
-    }
-    if req.Method == "HEAD" {
-        resp.Body = []u8{}
-    }
-    let keep = !st.goaway
-    return resp, nil, c, r, st, keep, false
 }

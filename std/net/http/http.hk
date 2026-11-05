@@ -1,5 +1,5 @@
-// Package http is an HTTP/1.1 server and client over TCP, after Go's
-// net/http:
+// Package http is an HTTP/1.1 and HTTP/2 server and client (HTTP/2 by
+// ALPN over TLS; an HTTP/3 client over QUIC), after Go's net/http:
 //
 //     let mut mux = http.NewServeMux()
 //     mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
@@ -21,8 +21,8 @@
 // Deviations from Go: a request's and a response's Body is the whole body
 // as []u8, read before the handler runs (Server.MaxBodyBytes, default 10
 // MB, answers 413 beyond); handlers are functions (no Handler interface);
-// no TLS (https), HTTP/2, cookies, multipart forms or Server.Shutdown; the
-// client opens a connection per request (no keep-alive pool).
+// no cookies, multipart forms or Server.Shutdown; under HTTP/2 a response
+// goes out whole when its handler returns (Flush does not stream).
 module http
 
 import "strings"

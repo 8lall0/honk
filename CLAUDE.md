@@ -753,8 +753,8 @@ borrows; most others are real conflicts with `g mut` methods).
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
   `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:
-  TLS, HTTP/2, cookies, multipart, Shutdown, a client pool, streaming
-  bodies.
+  cookies, multipart, Shutdown, streaming bodies (TLS, the pool and
+  HTTP/2 came later, below).
 - **crypto, first layer** (2026-11-04; decided: TLS 1.3 + 1.2 client
   in pure Honk, like Go's crypto/tls, for https, HTTP/2 and QUIC):
   `hash.Hash` (Go's, but `mut Sum`: HMAC computes with its inner hash),
@@ -878,23 +878,54 @@ borrows; most others are real conflicts with `g mut` methods).
   (2026-11-04, h2.hk): https dials with ALPN h2, http/1.1
   (Client.DisableHTTP2 for 1.1 only); "h2" → preface, SETTINGS (no
   push, 16 MB initial window, 10 MB header list) + connection
-  WINDOW_UPDATE; one request at a time per connection (streams 1, 3,
-  5...; concurrency = more pooled connections, unlike Go's
-  multiplexing); HEADERS (+ CONTINUATION past MAX_FRAME_SIZE), body as
+  WINDOW_UPDATE; multiplexed (2026-11-05, h2client.hk): a goroutine
+  per connection (`h2Loop`) owns it and takes `h2call`s from a channel;
+  the pool keeps `h2entry{key, h2handle}` (the channel + a
+  sync.Mutex[h2shared]{dead, active, idleSince}), `submit` reserves a
+  slot and sends under that lock (so a dying loop's `die` drains every
+  queued call as unprocessed), up to h2MaxStreams (100) per connection,
+  then a new one; the server's MAX_CONCURRENT_STREAMS queues the rest
+  in the loop. Idle, the loop blocks on the channel (the pool's
+  `closeIdle` call ends it after IdleConnTimeout); with streams open it
+  reads frames with a 2 ms deadline (`readFrameWithin`, which consumes
+  only whole frames, so a timeout loses nothing) to take new calls
+  between them: Honk's select cannot wait on a socket. Client.Timeout
+  is per stream (RST_STREAM CANCEL). The zero Client's loop ends after
+  its first request. HEADERS (+ CONTINUATION past MAX_FRAME_SIZE), body as
   DATA within the send windows; reads SETTINGS (acked; INITIAL_WINDOW_SIZE,
   MAX_FRAME_SIZE), PING (acked), WINDOW_UPDATE, GOAWAY, RST_STREAM (Go's
   error texts), padded/priority HEADERS, 1xx skipped, trailers merged,
   window top-ups past half; a failure is retried on a new connection
   only if unprocessed (nothing came for the stream, GOAWAY below it,
-  REFUSED_STREAM), as Go. Pooled idleConn keeps `h2`/`h2conn` (HPACK
-  decoder state). Response.Proto "HTTP/2.0". `net/http/hpack`: Decoder
+  REFUSED_STREAM), as Go. Response.Proto "HTTP/2.0". **HTTP/2
+  server** (2026-11-05, h2server.hk): ServeTLS offers "h2" before
+  http/1.1 (TLSConfig.NextProtos overrides); `serveH2` reads the
+  preface, SETTINGS (MAX_CONCURRENT_STREAMS 250, 16 MB windows, header
+  list = MaxHeaderBytes), assembles each stream's request (pseudo
+  headers checked, connection-specific fields refused, CONTINUATION,
+  padding, trailers, content-length kept or RST_STREAM, MaxBodyBytes →
+  413, credit returned as DATA comes) and runs its handler in a
+  goroutine with clone(mux) (`h2Handle`): ResponseWriter's `h2` mode
+  collects status, header and body; the result comes back on a channel
+  and `pump` frames it (`responseBlock`: lowercased, hop fields
+  dropped, sniffed content-type, content-length, date) within the
+  client's windows. The same 2 ms polling while handlers run; idle =
+  IdleTimeout then GOAWAY. Protocol errors → GOAWAY (even/reused stream
+  ids, bad SETTINGS/PING/WINDOW_UPDATE sizes, PUSH_PROMISE, HPACK
+  failure). Flush does not stream under HTTP/2 (bodies go whole). `net/http/hpack`: Decoder
   (dynamic table, Huffman from Go's tables via a (len, code) map),
   Encode (static indexes + literals, no Huffman); tables generated from
   x/net vendored in GOROOT. `examples/hpack_port` decodes blocks Go's
   encoder made; `examples/h2_client` runs against a scripted raw-frame
   server (padding, CONTINUATION, 200 KB body, 103, trailers, reuse,
-  RST_STREAM, GOAWAY). Checked by hand on google, github, wikipedia,
-  cloudflare (1.3 MB), httpbin POST. **HTTP/3 client** (2026-11-05):
+  RST_STREAM, GOAWAY); `examples/h2_server` drives the server with
+  net/http's client (20 requests in parallel on one connection) and raw
+  frames (a 1000-byte window, PING, padded split HEADERS + trailers, a
+  lying content-length, HEAD, an even stream id). Checked by hand on
+  google, github, wikipedia, cloudflare (1.3 MB), httpbin POST; the
+  server with Go 1.27's client (50 parallel requests on one connection,
+  3 MB down, 4 MB up, HEAD) and curl --http2 (h2spec not run: it needs
+  an outside download). **HTTP/3 client** (2026-11-05):
   `net.DialUDP` → `UDPConn` (connected; Read/Write one datagram, deadlines
   by poll; native `sock_open_udp` = honk_net_open(mode, udp=1));
   `crypto/tls` quic.hk: `QUICClient` (TLS 1.3 handshake without records:

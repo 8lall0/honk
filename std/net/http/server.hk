@@ -118,6 +118,7 @@ struct ResponseWriter {
     buf        []u8
     err        error
     done       bool
+    h2         bool // HTTP/2: the response is collected, then framed by the connection
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -154,6 +155,14 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     if w.err != nil {
         return 0, clone(w.err)
     }
+    if w.h2 {
+        if w.method != "HEAD" {
+            for let mut i = 0; i < len(data); i = i + 1 {
+                append(mut w.buf, data[i])
+            }
+        }
+        return len(data), nil
+    }
     // as Go's 2 KB bufio.Writer: what does not fit fills the buffer and
     // flushes it, and data that does not fit an empty buffer goes out as is
     let mut at = 0
@@ -185,7 +194,9 @@ func (w mut ResponseWriter) Flush() {
     if w.status == 0 {
         w.WriteHeader(200)
     }
-    w.flushBuf()
+    if !w.h2 {
+        w.flushBuf()
+    }
 }
 
 func (w mut ResponseWriter) flushBuf() {
@@ -329,6 +340,9 @@ func (w mut ResponseWriter) finish() {
     w.done = true
     if w.status == 0 {
         w.WriteHeader(200)
+    }
+    if w.h2 {
+        return
     }
     w.flushBuf()
     if w.chunking {
@@ -537,7 +551,7 @@ func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
 func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
     let mut cfg = config
     if len(cfg.NextProtos) == 0 {
-        cfg.NextProtos = []string{"http/1.1"}
+        cfg.NextProtos = []string{"h2", "http/1.1"}
     }
     let mut ln = tls.NewListener(own l, cfg)
     let lim = s.limits()
@@ -573,6 +587,11 @@ func serveTLSConn(c own tls.Conn, mux own ServeMux, lim limits) {
     }
     let _ = t.SetDeadline(time.Time{})
     let st = t.ConnectionState()
+    if st.NegotiatedProtocol == "h2" {
+        let rd reader
+        serveH2(own t, own rd, own mux, lim, own st)
+        return
+    }
     serveConn(own t, own mux, lim, own st)
 }
 

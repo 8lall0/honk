@@ -1,0 +1,560 @@
+// The HTTP/2 client: requests multiplexed on a connection. A goroutine
+// owns each connection (h2Loop) and takes requests from a channel; the
+// Client's pool keeps a handle to it (h2handle: the channel and a state
+// under a mutex) and sends it requests until it has h2MaxStreams in
+// flight. While streams are open the loop reads frames with a short
+// timeout, to take new requests between them; idle, it waits for one.
+module http
+
+import "net/http/hpack"
+import "strconv"
+import "strings"
+import "sync"
+import "time"
+
+// how many requests a connection carries at once before the pool opens
+// another (the server's SETTINGS_MAX_CONCURRENT_STREAMS also queues them)
+let h2MaxStreams = 100
+
+// how long the loop waits for a frame while streams are open, before it
+// looks for new requests again
+let h2Poll = 2 * time.Millisecond
+
+// h2call is a request handed to a connection's loop (or, with close, the
+// pool's word to end an idle connection).
+struct h2call {
+    req   Request
+    dl    time.Time
+    reply chan h2reply
+    close bool
+}
+
+// h2reply is a request's outcome; unprocessed: the server did not act on
+// it (the connection failed before any answer, a GOAWAY below its stream,
+// REFUSED_STREAM), so it may be sent again elsewhere.
+struct h2reply {
+    resp        Response
+    err         error
+    unprocessed bool
+}
+
+struct h2shared {
+    dead      bool
+    active    int // requests sent to the loop and not answered
+    idleSince time.Time
+}
+
+// h2handle is a connection's loop as the pool holds it.
+struct h2handle {
+    calls chan h2call
+    state sync.Mutex[h2shared]
+}
+
+func newH2Handle() h2handle {
+    return h2handle{ calls: make(chan h2call, h2MaxStreams + 1), state: sync.NewMutex(h2shared{ idleSince: time.Now() }) }
+}
+
+// submit hands call to the loop if it is alive and has room.
+func (h h2handle) submit(call h2call) bool {
+    let mut ok = false
+    h.state.Lock(func(s mut h2shared) {
+        if !s.dead && s.active < h2MaxStreams {
+            s.active = s.active + 1
+            send(h.calls, clone(call))
+            ok = true
+        }
+    })
+    return ok
+}
+
+// usable reports whether the connection is alive and was not idle longer
+// than timeout.
+func (h h2handle) usable(timeout int) bool {
+    let mut ok = false
+    h.state.Lock(func(s mut h2shared) {
+        ok = !s.dead && (s.active > 0 || time.Since(s.idleSince) <= timeout)
+    })
+    return ok
+}
+
+// closeIdle ends the loop if it serves nothing.
+func (h h2handle) closeIdle() {
+    h.state.Lock(func(s mut h2shared) {
+        if !s.dead && s.active == 0 {
+            s.dead = true
+            send(h.calls, h2call{ close: true })
+        }
+    })
+}
+
+// done counts an answered request.
+func (h h2handle) done() {
+    h.state.Lock(func(s mut h2shared) {
+        s.active = s.active - 1
+        if s.active == 0 {
+            s.idleSince = time.Now()
+        }
+    })
+}
+
+// die marks the connection dead and answers the requests still queued.
+func (h h2handle) die() {
+    h.state.Lock(func(s mut h2shared) {
+        s.dead = true
+        let mut more = true
+        for more {
+            select {
+                let call, ok = recv(h.calls) {
+                    if ok && !call.close {
+                        send(call.reply, h2reply{ err: error("http2: client connection lost"), unprocessed: true })
+                    }
+                }
+                else {
+                    more = false
+                }
+            }
+        }
+    })
+}
+
+// h2stream is a request in flight on the connection.
+struct h2stream {
+    id         int
+    call       h2call
+    resp       Response
+    gotHeaders bool
+    hblock     []u8
+    hEnd       bool
+    window     int // our send window on the stream
+    sent       int // body bytes sent
+    recvd      int // body bytes received since the last WINDOW_UPDATE
+    answered   bool
+}
+
+// requestBlock is the HPACK block of req's header.
+func requestBlock(req Request) []u8 {
+    let mut host = clone(req.Host)
+    if host == "" {
+        host = clone(req.URL.Host)
+    }
+    let mut fields []hpack.HeaderField
+    append(mut fields, hpack.HeaderField{ Name: ":method", Value: clone(req.Method) })
+    append(mut fields, hpack.HeaderField{ Name: ":scheme", Value: "https" })
+    append(mut fields, hpack.HeaderField{ Name: ":authority", Value: host })
+    append(mut fields, hpack.HeaderField{ Name: ":path", Value: req.URL.RequestURI() })
+    let mut keys = req.Header.Keys()
+    sortStrings(mut keys)
+    let mut ua = req.Header.Get("User-Agent")
+    if ua == "" {
+        ua = "Honk-http-client/2.0"
+    }
+    append(mut fields, hpack.HeaderField{ Name: "user-agent", Value: ua })
+    for let mut i = 0; i < len(keys); i = i + 1 {
+        let k = strings.ToLower(keys[i])
+        if isHopHeader(k) || k == "user-agent" || k == "content-length" {
+            continue
+        }
+        let vs = req.Header.Values(keys[i])
+        for let mut j = 0; j < len(vs); j = j + 1 {
+            append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+        }
+    }
+    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body)) })
+    }
+    return hpack.EncodeAll(fields)
+}
+
+// h2Client is the loop's state.
+struct h2Client {
+    conn    transport
+    rd      reader
+    st      h2conn
+    h       h2handle
+    streams []h2stream
+    queue   []h2call // over the server's limit: waiting for a stream
+    started int      // streams opened
+}
+
+// h2Loop serves the connection's requests until it fails, the server
+// sends GOAWAY and the open streams end, or the pool ends it (keepIdle);
+// without keepIdle it ends once its first requests are done.
+func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepIdle bool) {
+    let mut lp = h2Client{ conn: conn, rd: rd, st: st, h: h }
+    for {
+        if len(lp.streams) == 0 && len(lp.queue) == 0 {
+            if (!keepIdle && lp.started > 0) || lp.st.goaway {
+                break
+            }
+            // idle: wait for a request (or the pool's close)
+            let call, ok = recv(lp.h.calls)
+            if !ok || call.close {
+                break
+            }
+            append(mut lp.queue, own call)
+        }
+        // more requests, without waiting
+        let mut more = true
+        let mut closing = false
+        for more {
+            select {
+                let call, ok = recv(lp.h.calls) {
+                    if !ok || call.close {
+                        closing = true
+                        more = false
+                    } else {
+                        append(mut lp.queue, own call)
+                    }
+                }
+                else {
+                    more = false
+                }
+            }
+        }
+        if closing {
+            break
+        }
+        let serr = lp.startQueued()
+        if serr != nil {
+            lp.failAll(serr)
+            break
+        }
+        let berr = lp.pumpBodies()
+        if berr != nil {
+            lp.failAll(berr)
+            break
+        }
+        lp.expire()
+        if len(lp.streams) == 0 && len(lp.queue) == 0 {
+            continue
+        }
+        let f, got, ferr = readFrameWithin(mut lp.rd, mut lp.conn, 1 << 24, h2Poll)
+        if ferr != nil {
+            lp.failAll(ferr)
+            break
+        }
+        if !got {
+            continue
+        }
+        let ok = lp.frame(f)
+        if !ok {
+            break
+        }
+    }
+    lp.h.die()
+    let _ = lp.conn.Close()
+}
+
+// startQueued opens a stream for each queued request the server's limit
+// allows.
+func (lp mut h2Client) startQueued() error {
+    for len(lp.queue) > 0 && len(lp.streams) < lp.st.maxStreams && !lp.st.goaway {
+        let mut rest []h2call
+        for let mut i = 1; i < len(lp.queue); i = i + 1 {
+            append(mut rest, take(mut lp.queue[i]))
+        }
+        let call = take(mut lp.queue[0])
+        lp.queue = rest
+        let sid = lp.st.nextStream
+        lp.st.nextStream = lp.st.nextStream + 2
+        let ?err = writeHeaderBlock(mut lp.conn, sid, requestBlock(call.req), lp.st.maxFrame, len(call.req.Body) == 0)
+        append(mut lp.streams, h2stream{ id: sid, call: call, window: lp.st.initWindow })
+        lp.started = lp.started + 1
+    }
+    if lp.st.goaway {
+        // no new streams on this connection: elsewhere
+        for let mut i = 0; i < len(lp.queue); i = i + 1 {
+            lp.answer(lp.queue[i], Response{}, error("http2: server sent GOAWAY"), true)
+        }
+        lp.queue = []h2call{}
+    }
+    return nil
+}
+
+// pumpBodies sends request bodies as far as the windows allow.
+func (lp mut h2Client) pumpBodies() error {
+    for let mut i = 0; i < len(lp.streams); i = i + 1 {
+        let body = lp.streams[i].call.req.Body
+        for lp.streams[i].sent < len(body) && lp.st.sendWindow > 0 && lp.streams[i].window > 0 {
+            let sent = lp.streams[i].sent
+            let mut n = len(body) - sent
+            if n > lp.st.maxFrame {
+                n = lp.st.maxFrame
+            }
+            if n > lp.st.sendWindow {
+                n = lp.st.sendWindow
+            }
+            if n > lp.streams[i].window {
+                n = lp.streams[i].window
+            }
+            let mut flags = 0
+            if sent + n == len(body) {
+                flags = flagEndStream
+            }
+            let ?err = writeFrame(mut lp.conn, frameData, flags, lp.streams[i].id, body[sent:sent + n])
+            lp.streams[i].sent = sent + n
+            lp.st.sendWindow = lp.st.sendWindow - n
+            lp.streams[i].window = lp.streams[i].window - n
+        }
+    }
+    return nil
+}
+
+// expire ends the streams whose request ran out of time.
+func (lp mut h2Client) expire() {
+    let now = time.Now()
+    let mut keep []h2stream
+    let mut list = take(mut lp.streams)
+    for let mut i = 0; i < len(list); i = i + 1 {
+        let dl = list[i].call.dl
+        if !dl.IsZero() && now.After(dl) {
+            let _ = writeFrame(mut lp.conn, frameRSTStream, 0, list[i].id, u32be(8))
+            lp.answer(list[i].call, Response{}, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)"), false)
+        } else {
+            append(mut keep, take(mut list[i]))
+        }
+    }
+    lp.streams = keep
+}
+
+// answer replies to call and counts it done.
+func (lp h2Client) answer(call h2call, resp own Response, err own error, unprocessed bool) {
+    send(call.reply, h2reply{ resp: resp, err: err, unprocessed: unprocessed })
+    lp.h.done()
+}
+
+// failAll ends every request: the connection failed (unprocessed if
+// nothing of theirs came).
+func (lp mut h2Client) failAll(err error) {
+    for let mut i = 0; i < len(lp.streams); i = i + 1 {
+        lp.answer(lp.streams[i].call, Response{}, clone(err), !lp.streams[i].answered)
+    }
+    for let mut i = 0; i < len(lp.queue); i = i + 1 {
+        lp.answer(lp.queue[i], Response{}, clone(err), true)
+    }
+    lp.streams = []h2stream{}
+    lp.queue = []h2call{}
+}
+
+// streamIndex is the index of stream id, or -1.
+func (lp h2Client) streamIndex(id int) int {
+    for let mut i = 0; i < len(lp.streams); i = i + 1 {
+        if lp.streams[i].id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+// finish answers stream i (err nil: its response) and drops it.
+func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
+    let mut keep []h2stream
+    let mut list = take(mut lp.streams)
+    for let mut j = 0; j < len(list); j = j + 1 {
+        if j == i {
+            let mut resp = take(mut list[j].resp)
+            if err != nil {
+                lp.answer(list[j].call, Response{}, clone(err), unprocessed)
+            } else {
+                if list[j].call.req.Method == "HEAD" {
+                    resp.Body = []u8{}
+                }
+                lp.answer(list[j].call, own resp, nil, false)
+            }
+        } else {
+            append(mut keep, take(mut list[j]))
+        }
+    }
+    lp.streams = keep
+}
+
+// frame handles a frame from the server; false: the connection is done.
+func (lp mut h2Client) frame(f h2Frame) bool {
+    if f.typ == frameSettings {
+        if f.flags & flagAck == 0 {
+            for let mut i = 0; i + 6 <= len(f.payload); i = i + 6 {
+                let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
+                let v = be32(f.payload, i + 2)
+                if id == 3 {
+                    lp.st.maxStreams = v
+                } else if id == 4 {
+                    for let mut j = 0; j < len(lp.streams); j = j + 1 {
+                        lp.streams[j].window = lp.streams[j].window + v - lp.st.initWindow
+                    }
+                    lp.st.initWindow = v
+                } else if id == 5 {
+                    lp.st.maxFrame = v
+                }
+            }
+            let aerr = writeFrame(mut lp.conn, frameSettings, flagAck, 0, []u8{})
+            if aerr != nil {
+                lp.failAll(aerr)
+                return false
+            }
+        }
+        return true
+    }
+    if f.typ == framePing {
+        if f.flags & flagAck == 0 {
+            let _ = writeFrame(mut lp.conn, framePing, flagAck, 0, f.payload)
+        }
+        return true
+    }
+    if f.typ == frameWindowUpdate && len(f.payload) == 4 {
+        let inc = be32(f.payload, 0) & 0x7fffffff
+        if f.stream == 0 {
+            lp.st.sendWindow = lp.st.sendWindow + inc
+        } else {
+            let i = lp.streamIndex(f.stream)
+            if i >= 0 {
+                lp.streams[i].window = lp.streams[i].window + inc
+            }
+        }
+        return true
+    }
+    if f.typ == frameGoAway && len(f.payload) >= 8 {
+        lp.st.goaway = true
+        let last = be32(f.payload, 0) & 0x7fffffff
+        let debug, _ = string(clone(f.payload[8:]))
+        let err = error(format("http2: server sent GOAWAY and closed the connection; LastStreamID={}, ErrCode={}, debug={}", last,
+            h2ErrorName(be32(f.payload, 4)), strconv.Quote(debug)))
+        // the streams above last were not processed: elsewhere
+        for {
+            let mut above = -1
+            for let mut i = 0; i < len(lp.streams); i = i + 1 {
+                if lp.streams[i].id > last {
+                    above = i
+                }
+            }
+            if above < 0 {
+                break
+            }
+            lp.finish(above, clone(err), true)
+        }
+        return true
+    }
+    if f.typ == framePushPromise {
+        lp.failAll(error("http2: received a PUSH_PROMISE, push was disabled"))
+        return false
+    }
+    if f.typ == frameData {
+        lp.st.recvd = lp.st.recvd + len(f.payload)
+        if lp.st.recvd > h2Window / 2 {
+            let _ = writeFrame(mut lp.conn, frameWindowUpdate, 0, 0, u32be(lp.st.recvd))
+            lp.st.recvd = 0
+        }
+    }
+    let i = lp.streamIndex(f.stream)
+    if i < 0 {
+        return true
+    }
+    lp.streams[i].answered = true
+    if f.typ == frameRSTStream && len(f.payload) == 4 {
+        let code = be32(f.payload, 0)
+        lp.finish(i, error(format("stream error: stream ID {}; {}; received from peer", f.stream, h2ErrorName(code))), code == 7)
+        return true
+    }
+    if f.typ == frameHeaders || f.typ == frameContinuation {
+        let mut part []u8
+        if f.typ == frameHeaders {
+            let p, ok = unpad(f, true)
+            if !ok {
+                lp.failAll(error("http2: invalid HEADERS frame"))
+                return false
+            }
+            part = p
+            lp.streams[i].hblock = []u8{}
+            lp.streams[i].hEnd = f.flags & flagEndStream != 0
+        } else {
+            part = clone(f.payload)
+        }
+        for let mut k = 0; k < len(part); k = k + 1 {
+            append(mut lp.streams[i].hblock, part[k])
+        }
+        if f.flags & flagEndHeaders == 0 {
+            return true
+        }
+        let hs, herr = lp.st.dec.Decode(lp.streams[i].hblock)
+        if herr != nil {
+            // the decoder's state is lost with it: the connection too
+            lp.failAll(error(format("http2: {}", herr)))
+            return false
+        }
+        if !lp.streams[i].gotHeaders {
+            let mut status = 0
+            let mut h Header
+            for let mut k = 0; k < len(hs); k = k + 1 {
+                if hs[k].Name == ":status" {
+                    let v, _ = strconv.Atoi(hs[k].Value)
+                    status = v
+                } else if !strings.HasPrefix(hs[k].Name, ":") {
+                    h.Add(hs[k].Name, hs[k].Value)
+                }
+            }
+            if status >= 100 && status <= 199 {
+                // an interim response
+                if lp.streams[i].hEnd {
+                    lp.finish(i, error("http2: 1xx response ending the stream"), false)
+                }
+                return true
+            }
+            if status == 0 {
+                lp.finish(i, error("http2: response without :status"), false)
+                return true
+            }
+            lp.streams[i].gotHeaders = true
+            let mut resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/2.0", ProtoMajor: 2,
+                Header: h, ContentLength: -1 }
+            if resp.Header.Has("Content-Length") {
+                let v, _ = contentLength(resp.Header.Values("Content-Length"))
+                resp.ContentLength = v
+            }
+            lp.streams[i].resp = resp
+        } else {
+            // trailers
+            for let mut k = 0; k < len(hs); k = k + 1 {
+                if !strings.HasPrefix(hs[k].Name, ":") {
+                    lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
+                }
+            }
+        }
+        if lp.streams[i].hEnd {
+            lp.finish(i, nil, false)
+        }
+        return true
+    }
+    if f.typ == frameData {
+        if !lp.streams[i].gotHeaders {
+            lp.finish(i, error("http2: DATA before HEADERS"), false)
+            return true
+        }
+        let data, ok = unpad(f, false)
+        if !ok {
+            lp.failAll(error("http2: invalid DATA frame"))
+            return false
+        }
+        for let mut k = 0; k < len(data); k = k + 1 {
+            append(mut lp.streams[i].resp.Body, data[k])
+        }
+        lp.streams[i].recvd = lp.streams[i].recvd + len(f.payload)
+        if f.flags & flagEndStream != 0 {
+            lp.finish(i, nil, false)
+            return true
+        }
+        if lp.streams[i].recvd > h2Window / 2 {
+            let _ = writeFrame(mut lp.conn, frameWindowUpdate, 0, f.stream, u32be(lp.streams[i].recvd))
+            lp.streams[i].recvd = 0
+        }
+    }
+    return true
+}
+
+// h2Do sends req through h and waits for its answer.
+func h2Do(h h2handle, req Request, dl time.Time) (h2reply, bool) {
+    let reply = make(chan h2reply, 1)
+    if !h.submit(h2call{ req: clone(req), dl: dl, reply: reply }) {
+        return h2reply{}, false
+    }
+    let r, _ = recv(reply)
+    return r, true
+}
