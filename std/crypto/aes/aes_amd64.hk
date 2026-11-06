@@ -43,16 +43,77 @@ func decryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
 
 // ctrHW XORs the first n bytes of src (whole blocks) with the key
 // stream E(ctr), E(ctr + 1)... into out from at; the counter is ctr's
-// last 4 bytes (big-endian), left at the next block.
+// last 4 bytes (big-endian), left at the next block. Four blocks go
+// through each round together (aesenc pipelines), then one at a time.
 func ctrHW(keys []u8, rounds int, out mut []u8, at int, src []u8, n int, ctr mut [16]u8) {
     let last = rounds * 16
     asm(in keys: "rsi", in last: "rcx", mut out: "rdi", in at: "r8", in src: "rdx", in n: "r9", mut ctr: "r11", clobber "rax",
-        clobber "r10", clobber "r12", clobber "r13", clobber "xmm0", clobber "xmm1", clobber "xmm2") {
+        clobber "r10", clobber "r12", clobber "r13", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4",
+        clobber "xmm5") {
         movdqu xmm2, xmmword ptr [r11]
         mov eax, dword ptr [r11 + 12]
         bswap eax
         xor r12d, r12d
-    block:
+    four:
+        lea r13, [r12 + 64]
+        cmp r13, r9
+        ja one
+        movdqu xmm1, xmmword ptr [rsi]
+        mov r13d, eax
+        bswap r13d
+        movdqa xmm0, xmm2
+        pinsrd xmm0, r13d, 3
+        inc eax
+        pxor xmm0, xmm1
+        mov r13d, eax
+        bswap r13d
+        movdqa xmm3, xmm2
+        pinsrd xmm3, r13d, 3
+        inc eax
+        pxor xmm3, xmm1
+        mov r13d, eax
+        bswap r13d
+        movdqa xmm4, xmm2
+        pinsrd xmm4, r13d, 3
+        inc eax
+        pxor xmm4, xmm1
+        mov r13d, eax
+        bswap r13d
+        movdqa xmm5, xmm2
+        pinsrd xmm5, r13d, 3
+        inc eax
+        pxor xmm5, xmm1
+        mov r10d, 16
+    round4:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesenc xmm0, xmm1
+        aesenc xmm3, xmm1
+        aesenc xmm4, xmm1
+        aesenc xmm5, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round4
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesenclast xmm0, xmm1
+        aesenclast xmm3, xmm1
+        aesenclast xmm4, xmm1
+        aesenclast xmm5, xmm1
+        lea r10, [r8 + r12]
+        movdqu xmm1, xmmword ptr [rdx + r12]
+        pxor xmm0, xmm1
+        movdqu xmmword ptr [rdi + r10], xmm0
+        movdqu xmm1, xmmword ptr [rdx + r12 + 16]
+        pxor xmm3, xmm1
+        movdqu xmmword ptr [rdi + r10 + 16], xmm3
+        movdqu xmm1, xmmword ptr [rdx + r12 + 32]
+        pxor xmm4, xmm1
+        movdqu xmmword ptr [rdi + r10 + 32], xmm4
+        movdqu xmm1, xmmword ptr [rdx + r12 + 48]
+        pxor xmm5, xmm1
+        movdqu xmmword ptr [rdi + r10 + 48], xmm5
+        add r12, 64
+        jmp four
+    one:
         cmp r12, r9
         jae done
         mov r13d, eax
@@ -76,7 +137,7 @@ func ctrHW(keys []u8, rounds int, out mut []u8, at int, src []u8, n int, ctr mut
         lea r10, [r8 + r12]
         movdqu xmmword ptr [rdi + r10], xmm0
         add r12, 16
-        jmp block
+        jmp one
     done:
         bswap eax
         mov dword ptr [r11 + 12], eax

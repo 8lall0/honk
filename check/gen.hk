@@ -934,7 +934,11 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     } else if len(outTypes) > 1 {
         rt = sp("{ %s }", strings.Join(outTypes, ", "))
     }
-    let mut text = asmText(a.Text)
+    let mut local = ".L"
+    if g.goos == "darwin" {
+        local = "L"
+    }
+    let mut text = asmText(a.Text, local)
     if g.arch == "arm64" {
         // the AES, PMULL and SHA-2 instructions are an extension: the
         // assembler accepts them, the program tests the processor before
@@ -967,9 +971,11 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
 }
 
 // asmText escapes an asm block's text for an LLVM inline asm string: $ is
-// the template's operand marker, so it is doubled. Named labels get
-// ${:uid}, unique per copy of the block (inlining may copy it).
-func asmText(text string) string {
+// the template's operand marker, so it is doubled. Named labels become
+// local ones (prefix local: no symbol in the object, which would
+// confuse debuggers and profilers) with ${:uid}, unique per copy of the
+// block (inlining may copy it).
+func asmText(text string, local string) string {
     let mut labels map[string]bool
     for line in strings.Split(text, "\n") {
         for st0 in strings.Split(line, ";") {
@@ -993,6 +999,9 @@ func asmText(text string) string {
                 j = j + 1
             }
             let w = substr(text, i, j)
+            if labels.has(w) {
+                append(mut out, local)
+            }
             append(mut out, w)
             if labels.has(w) {
                 append(mut out, "${:uid}")

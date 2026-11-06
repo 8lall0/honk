@@ -1149,9 +1149,19 @@ borrows; most others are real conflicts with `g mut` methods).
   on rbit'ed bytes with a two-fold 0x87 reduction), sha256_{amd64,
   arm64}.hk (Linux's sha256_ni_transform order; sha256h/h2/su0/su1).
   The backend prefixes arm64 asm with `.arch_extension crypto`.
-  `examples/gcm_port` checks both paths against Go (it re-runs itself
-  generic). Now SHA-256 1966 MB/s (Go 1778), AES-128-GCM 1147 (Go
-  1884: no interleaving yet). Arm64 is checked locally with the
-  Android NDK's static bionic under qemu-aarch64 (a `__errno_location`
-  shim). Next: ChaCha20/Poly1305 SIMD, interleaved AES-GCM, SHA-512.
+  Then: GHASH folds 4 blocks per reduction on amd64 (H..H⁴ in
+  `GCM.hp`, `ghashPowers`), CTR runs 4 blocks per round; ChaCha20 two
+  blocks at a time in rows (SSSE3: pshufb rotations, pshufd diagonals;
+  NEON: rev32, ushr+sli, ext), `cpu.Vector()`, state and counter
+  through a `mut [64]u8`; Poly1305's block loop in asm (Go's
+  sum_amd64.s; mul/umulh on arm64); the AEADs write into one
+  preallocated output (`withRoom`, `XORKeyStreamAt`, `CTR32`). asm
+  labels are emitted local (`.L`/`L` + `${:uid}`: no symbols).
+  `examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
+  SHA-256 against Go (x/crypto) and re-runs itself generic. Now
+  SHA-256 1966 MB/s (Go 1778), AES-128-GCM 2800 (Go 1884),
+  ChaCha20-Poly1305 900 (Go 1414, AVX2). Arm64 is checked locally with
+  the Android NDK's static bionic under qemu-aarch64 (a
+  `__errno_location` shim). Next: SHA-512, wider ChaCha20, arm64 AES
+  interleaving.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

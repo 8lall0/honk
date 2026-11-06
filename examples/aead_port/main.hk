@@ -1,10 +1,13 @@
-// AES-GCM and SHA-256 over many lengths, key and nonce sizes, against
-// Go's output (main.go.txt). The processor's AES, carry-less multiply
+// AES-GCM, ChaCha20-Poly1305, ChaCha20 and SHA-256 over many lengths,
+// key and nonce sizes, against Go's output (main.go.txt; x/crypto for
+// ChaCha20). The processor's AES, carry-less multiply
 // and SHA instructions are used when it has them; the program then runs
 // itself with HONK_CRYPTO=generic to check the portable code agrees.
 module main
 
 import "crypto/aes"
+import "crypto/chacha20"
+import "crypto/chacha20poly1305"
 import "crypto/cipher"
 import "crypto/sha256"
 import "encoding/hex"
@@ -49,6 +52,32 @@ func results() string {
             }
         }
     }
+    for n in lens {
+        let c, _ = chacha20poly1305.New(gen(32, n + 7))
+        let nonce = gen(12, n + 8)
+        let pt = gen(n, n + 9)
+        let ad = gen(n % 23, n + 10)
+        let ct = c.Seal([]u8{7}, nonce, pt, ad)
+        let back, err = c.Open([]u8{}, nonce, ct[1:], ad)
+        let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
+        b.WriteString(format("chacha20poly1305 {} {} {}\n", n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
+    }
+    // a stream in uneven pieces: the key stream carries across them
+    let mut s, _ = chacha20.NewUnauthenticatedCipher(gen(32, 1), gen(12, 2))
+    let data = gen(3000, 3)
+    let mut out []u8
+    let mut at = 0
+    let mut step = 1
+    for at < len(data) {
+        let mut e = at + step
+        if e > len(data) {
+            e = len(data)
+        }
+        s.XORKeyStream(mut out, data[at:e])
+        at = e
+        step = step * 3 + 1
+    }
+    b.WriteString(format("chacha20 {}\n", hex.EncodeToString(out[len(out) - 64:])))
     let ab, _ = aes.NewCipher(gen(16, 5))
     let mut enc = make([]u8, 16)
     let mut dec = make([]u8, 16)

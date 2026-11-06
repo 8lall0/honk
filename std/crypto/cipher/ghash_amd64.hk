@@ -1,13 +1,13 @@
 module cipher
 
-// ghashHW folds the 16-byte blocks of p[at:end] into y under the key h
-// with PCLMULQDQ: Intel's gfmul (the carry-less multiplication white
-// paper, figure 5) on byte-reversed values, so GHASH's reflected bits
-// line up with the instruction's.
-func ghashHW(y mut [16]u8, h [16]u8, p []u8, at int, end int) {
-    asm(mut y: "rdi", in h: "rsi", in p: "rdx", in at: "rcx", in end: "r8", clobber "rax", clobber "r9", clobber "xmm0", clobber "xmm1",
-        clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5", clobber "xmm6", clobber "xmm7", clobber "xmm8", clobber "xmm9",
-        clobber "xmm10") {
+// ghashHW folds the 16-byte blocks of p[at:end] into y with PCLMULQDQ;
+// hp holds H, H², H³ and H⁴ (ghashPowers). Intel's gfmul (the carry-less
+// multiplication white paper) on byte-reversed values, so GHASH's
+// reflected bits line up with the instruction's; four blocks share one
+// reduction: Y' = (Y + X1)·H⁴ + X2·H³ + X3·H² + X4·H, summed unreduced
+// (the shift by one and the reduction are linear).
+func ghashHW(y mut [16]u8, hp []u8, p []u8, at int, end int) {
+    asm(mut y: "rdi", in hp: "rsi", in p: "rdx", in at: "rcx", in end: "r8", clobber "rax", clobber "r9", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5", clobber "xmm6", clobber "xmm7", clobber "xmm8", clobber "xmm9", clobber "xmm10", clobber "xmm11", clobber "xmm12", clobber "xmm13") {
         mov rax, 0x08090a0b0c0d0e0f
         movq xmm10, rax
         mov rax, 0x0001020304050607
@@ -16,21 +16,129 @@ func ghashHW(y mut [16]u8, h [16]u8, p []u8, at int, end int) {
         pshufb xmm0, xmm10
         movdqu xmm1, xmmword ptr [rsi]
         pshufb xmm1, xmm10
+        movdqu xmm11, xmmword ptr [rsi + 16]
+        pshufb xmm11, xmm10
+        movdqu xmm12, xmmword ptr [rsi + 32]
+        pshufb xmm12, xmm10
+        movdqu xmm13, xmmword ptr [rsi + 48]
+        pshufb xmm13, xmm10
         mov r9, rcx
-    block:
+    four:
+        lea rax, [r9 + 64]
+        cmp rax, r8
+        ja one
+        movdqu xmm2, xmmword ptr [rdx + r9]
+        pshufb xmm2, xmm10
+        pxor xmm2, xmm0
+        movdqa xmm3, xmm2
+        pclmulqdq xmm3, xmm13, 0x00
+        movdqa xmm6, xmm2
+        pclmulqdq xmm6, xmm13, 0x11
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmm13, 0x10
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm13, 0x01
+        pxor xmm4, xmm5
+        movdqu xmm2, xmmword ptr [rdx + r9 + 16]
+        pshufb xmm2, xmm10
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm12, 0x00
+        pxor xmm3, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm12, 0x11
+        pxor xmm6, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm12, 0x10
+        pxor xmm4, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm12, 0x01
+        pxor xmm4, xmm5
+        movdqu xmm2, xmmword ptr [rdx + r9 + 32]
+        pshufb xmm2, xmm10
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm11, 0x00
+        pxor xmm3, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm11, 0x11
+        pxor xmm6, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm11, 0x10
+        pxor xmm4, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm11, 0x01
+        pxor xmm4, xmm5
+        movdqu xmm2, xmmword ptr [rdx + r9 + 48]
+        pshufb xmm2, xmm10
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm1, 0x00
+        pxor xmm3, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm1, 0x11
+        pxor xmm6, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm1, 0x10
+        pxor xmm4, xmm5
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm1, 0x01
+        pxor xmm4, xmm5
+        movdqa xmm5, xmm4
+        pslldq xmm5, 8
+        psrldq xmm4, 8
+        pxor xmm3, xmm5
+        pxor xmm6, xmm4
+        movdqa xmm7, xmm3
+        psrld xmm7, 31
+        movdqa xmm8, xmm6
+        psrld xmm8, 31
+        pslld xmm3, 1
+        pslld xmm6, 1
+        movdqa xmm9, xmm7
+        psrldq xmm9, 12
+        pslldq xmm8, 4
+        pslldq xmm7, 4
+        por xmm3, xmm7
+        por xmm6, xmm8
+        por xmm6, xmm9
+        movdqa xmm7, xmm3
+        pslld xmm7, 31
+        movdqa xmm8, xmm3
+        pslld xmm8, 30
+        movdqa xmm9, xmm3
+        pslld xmm9, 25
+        pxor xmm7, xmm8
+        pxor xmm7, xmm9
+        movdqa xmm8, xmm7
+        psrldq xmm8, 4
+        pslldq xmm7, 12
+        pxor xmm3, xmm7
+        movdqa xmm2, xmm3
+        psrld xmm2, 1
+        movdqa xmm4, xmm3
+        psrld xmm4, 2
+        movdqa xmm5, xmm3
+        psrld xmm5, 7
+        pxor xmm2, xmm4
+        pxor xmm2, xmm5
+        pxor xmm2, xmm8
+        pxor xmm3, xmm2
+        pxor xmm6, xmm3
+        movdqa xmm0, xmm6
+        add r9, 64
+        jmp four
+    one:
         cmp r9, r8
         jae done
         movdqu xmm2, xmmword ptr [rdx + r9]
         pshufb xmm2, xmm10
-        pxor xmm0, xmm2
-        movdqa xmm3, xmm0
+        pxor xmm2, xmm0
+        movdqa xmm3, xmm2
         pclmulqdq xmm3, xmm1, 0x00
-        movdqa xmm4, xmm0
-        pclmulqdq xmm4, xmm1, 0x10
-        movdqa xmm5, xmm0
-        pclmulqdq xmm5, xmm1, 0x01
-        movdqa xmm6, xmm0
+        movdqa xmm6, xmm2
         pclmulqdq xmm6, xmm1, 0x11
+        movdqa xmm4, xmm2
+        pclmulqdq xmm4, xmm1, 0x10
+        movdqa xmm5, xmm2
+        pclmulqdq xmm5, xmm1, 0x01
         pxor xmm4, xmm5
         movdqa xmm5, xmm4
         pslldq xmm5, 8
@@ -75,7 +183,7 @@ func ghashHW(y mut [16]u8, h [16]u8, p []u8, at int, end int) {
         pxor xmm6, xmm3
         movdqa xmm0, xmm6
         add r9, 16
-        jmp block
+        jmp one
     done:
         pshufb xmm0, xmm10
         movdqu xmmword ptr [rdi], xmm0

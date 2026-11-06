@@ -1,12 +1,12 @@
 module cipher
 
-// ghashHW folds the 16-byte blocks of p[at:end] into y under the key h
-// with PMULL: rbit turns GHASH's reflected bytes into a plain
+// ghashHW folds the 16-byte blocks of p[at:end] into y under the key H
+// (hp's first 16 bytes; ghashPowers) with PMULL: rbit turns GHASH's reflected bytes into a plain
 // polynomial (bit k of the little-endian 128-bit value is x^k); the
 // 256-bit product is reduced by x^128 = x^7 + x^2 + x + 1 (0x87) in two
 // folds.
-func ghashHW(y mut [16]u8, h [16]u8, p []u8, at int, end int) {
-    asm(mut y: "x0", in h: "x1", in p: "x2", in at: "x3", in end: "x4", clobber "x5", clobber "x6", clobber "v0", clobber "v1",
+func ghashHW(y mut [16]u8, hp []u8, p []u8, at int, end int) {
+    asm(mut y: "x0", in hp: "x1", in p: "x2", in at: "x3", in end: "x4", clobber "x5", clobber "x6", clobber "v0", clobber "v1",
         clobber "v2", clobber "v3", clobber "v4", clobber "v5", clobber "v6", clobber "v7", clobber "v8", clobber "v9") {
         ldr q0, [x0]
         rbit v0.16b, v0.16b

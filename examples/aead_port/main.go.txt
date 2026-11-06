@@ -7,6 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+
+	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 func gen(n int, seed int) []byte {
@@ -37,6 +40,27 @@ func main() {
 			}
 		}
 	}
+	for _, n := range lens {
+		c, _ := chacha20poly1305.New(gen(32, n+7))
+		nonce := gen(12, n+8)
+		pt := gen(n, n+9)
+		ad := gen(n%23, n+10)
+		ct := c.Seal([]byte{7}, nonce, pt, ad)
+		back, err := c.Open(nil, nonce, ct[1:], ad)
+		ok := err == nil && bytes.Equal(back, pt)
+		fmt.Println("chacha20poly1305", n, ok, hex.EncodeToString(ct[max(0, len(ct)-40):]))
+	}
+	s, _ := chacha20.NewUnauthenticatedCipher(gen(32, 1), gen(12, 2))
+	data := gen(3000, 3)
+	var out []byte
+	for at, step := 0, 1; at < len(data); step = step*3 + 1 {
+		e := min(at+step, len(data))
+		piece := make([]byte, e-at)
+		s.XORKeyStream(piece, data[at:e])
+		out = append(out, piece...)
+		at = e
+	}
+	fmt.Println("chacha20", hex.EncodeToString(out[len(out)-64:]))
 	ab, _ := aes.NewCipher(gen(16, 5))
 	enc := make([]byte, 16)
 	dec := make([]byte, 16)

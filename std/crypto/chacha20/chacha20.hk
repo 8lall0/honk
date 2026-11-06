@@ -3,6 +3,7 @@
 // block counter.
 module chacha20
 
+import "crypto/internal/cpu"
 import "math/bits"
 
 let KeySize = 32
@@ -15,6 +16,7 @@ struct Cipher {
     counter u32
     buf     [64]u8 // the key stream of the current block
     used    int    // bytes of buf used (64: none left)
+    hw      bool   // xorHW (chacha20_amd64.hk, chacha20_arm64.hk)
 }
 
 func le32(p []u8, at int) u32 {
@@ -31,7 +33,7 @@ func NewUnauthenticatedCipher(key []u8, nonce []u8) (Cipher, error) {
     if len(nonce) != NonceSize {
         return Cipher{}, error("chacha20: wrong nonce size")
     }
-    let mut c = Cipher{ used: 64 }
+    let mut c = Cipher{ used: 64, hw: cpu.Vector() }
     for let mut i = 0; i < 8; i = i + 1 {
         c.key[i] = le32(key, i * 4)
     }
@@ -99,6 +101,30 @@ func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8 {
     return out
 }
 
+// state is the 16 input words of the next block, little-endian.
+func (c Cipher) state() [64]u8 {
+    let mut w [16]u32
+    w[0] = 0x61707865
+    w[1] = 0x3320646e
+    w[2] = 0x79622d32
+    w[3] = 0x6b206574
+    for let mut i = 0; i < 8; i = i + 1 {
+        w[4 + i] = c.key[i]
+    }
+    w[12] = c.counter
+    w[13] = c.nonce[0]
+    w[14] = c.nonce[1]
+    w[15] = c.nonce[2]
+    let mut st [64]u8
+    for let mut i = 0; i < 16; i = i + 1 {
+        st[i * 4] = u8(w[i] & 255)
+        st[i * 4 + 1] = u8((w[i] >> 8) & 255)
+        st[i * 4 + 2] = u8((w[i] >> 16) & 255)
+        st[i * 4 + 3] = u8(w[i] >> 24)
+    }
+    return st
+}
+
 // KeyWords is a 32-byte key as the 8 words Block takes.
 func KeyWords(key []u8) [8]u32 {
     let mut k [8]u32
@@ -114,6 +140,16 @@ func (c mut Cipher) XORKeyStream(dst mut []u8, src []u8) {
     for let mut i = 0; i < len(src); i = i + 1 {
         append(mut dst, 0)
     }
+    c.XORKeyStreamAt(mut dst, start, src)
+}
+
+// XORKeyStreamAt writes src XORed with the key stream to dst[at:] (which
+// must hold len(src) bytes).
+func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at int, src []u8) {
+    if at < 0 || len(dst) - at < len(src) {
+        panic("chacha20: output smaller than input")
+    }
+    let start = at
     let mut i = 0
     // what is left of the current block
     for i < len(src) && c.used < 64 {
@@ -121,7 +157,14 @@ func (c mut Cipher) XORKeyStream(dst mut []u8, src []u8) {
         c.used = c.used + 1
         i = i + 1
     }
-    // whole blocks
+    // whole blocks: pairs with the vector unit, then one by one
+    if c.hw && len(src) - i >= 128 {
+        let n = (len(src) - i) / 128 * 128
+        let mut st = c.state()
+        xorHW(mut st, mut dst, start + i, src, i, n)
+        c.counter = u32(st[48]) | (u32(st[49]) << 8) | (u32(st[50]) << 16) | (u32(st[51]) << 24)
+        i = i + n
+    }
     for len(src) - i >= 64 {
         let ks = Block(c.key, c.counter, c.nonce)
         c.counter = wrap_add(c.counter, 1)

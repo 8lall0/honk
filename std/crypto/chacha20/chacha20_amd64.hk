@@ -1,0 +1,167 @@
+module chacha20
+
+// xorHW XORs the first n bytes of src[from:] (a multiple of 128) with the
+// key stream of state st (the 16 words, little-endian; its counter
+// advanced past the blocks used) into dst[at:]: two blocks at a time
+// with SSSE3, each in four registers (rows), the diagonal rounds by
+// pshufd, the rotations by 16 and 8 by pshufb.
+func xorHW(st mut [64]u8, dst mut []u8, at int, src []u8, from int, n int) {
+    let base = at - from
+    let end = from + n
+    asm(mut st: "rdi", mut dst: "rsi", in base: "rcx", in src: "rdx", in from: "r11", in end: "r8", clobber "rax", clobber "r9",
+        clobber "r10", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4", clobber "xmm5", clobber "xmm6", clobber "xmm7", clobber "xmm8", clobber "xmm9", clobber "xmm10", clobber "xmm11", clobber "xmm12", clobber "xmm13") {
+        mov rax, 0x0504070601000302
+        movq xmm8, rax
+        mov rax, 0x0d0c0f0e09080b0a
+        pinsrq xmm8, rax, 1
+        mov rax, 0x0605040702010003
+        movq xmm9, rax
+        mov rax, 0x0e0d0c0f0a09080b
+        pinsrq xmm9, rax, 1
+        mov eax, 1
+        movd xmm12, eax
+        mov r9, r11
+    pair:
+        cmp r9, r8
+        jae done
+        movdqu xmm0, xmmword ptr [rdi]
+        movdqa xmm4, xmm0
+        movdqu xmm1, xmmword ptr [rdi + 16]
+        movdqa xmm5, xmm1
+        movdqu xmm2, xmmword ptr [rdi + 32]
+        movdqa xmm6, xmm2
+        movdqu xmm3, xmmword ptr [rdi + 48]
+        movdqa xmm7, xmm3
+        paddd xmm7, xmm12
+        mov r10d, 10
+    round:
+        paddd xmm0, xmm1
+        pxor xmm3, xmm0
+        pshufb xmm3, xmm8
+        paddd xmm4, xmm5
+        pxor xmm7, xmm4
+        pshufb xmm7, xmm8
+        paddd xmm2, xmm3
+        pxor xmm1, xmm2
+        movdqa xmm10, xmm1
+        pslld xmm1, 12
+        psrld xmm10, 20
+        por xmm1, xmm10
+        paddd xmm6, xmm7
+        pxor xmm5, xmm6
+        movdqa xmm11, xmm5
+        pslld xmm5, 12
+        psrld xmm11, 20
+        por xmm5, xmm11
+        paddd xmm0, xmm1
+        pxor xmm3, xmm0
+        pshufb xmm3, xmm9
+        paddd xmm4, xmm5
+        pxor xmm7, xmm4
+        pshufb xmm7, xmm9
+        paddd xmm2, xmm3
+        pxor xmm1, xmm2
+        movdqa xmm10, xmm1
+        pslld xmm1, 7
+        psrld xmm10, 25
+        por xmm1, xmm10
+        paddd xmm6, xmm7
+        pxor xmm5, xmm6
+        movdqa xmm11, xmm5
+        pslld xmm5, 7
+        psrld xmm11, 25
+        por xmm5, xmm11
+        pshufd xmm1, xmm1, 0x39
+        pshufd xmm2, xmm2, 0x4e
+        pshufd xmm3, xmm3, 0x93
+        pshufd xmm5, xmm5, 0x39
+        pshufd xmm6, xmm6, 0x4e
+        pshufd xmm7, xmm7, 0x93
+        paddd xmm0, xmm1
+        pxor xmm3, xmm0
+        pshufb xmm3, xmm8
+        paddd xmm4, xmm5
+        pxor xmm7, xmm4
+        pshufb xmm7, xmm8
+        paddd xmm2, xmm3
+        pxor xmm1, xmm2
+        movdqa xmm10, xmm1
+        pslld xmm1, 12
+        psrld xmm10, 20
+        por xmm1, xmm10
+        paddd xmm6, xmm7
+        pxor xmm5, xmm6
+        movdqa xmm11, xmm5
+        pslld xmm5, 12
+        psrld xmm11, 20
+        por xmm5, xmm11
+        paddd xmm0, xmm1
+        pxor xmm3, xmm0
+        pshufb xmm3, xmm9
+        paddd xmm4, xmm5
+        pxor xmm7, xmm4
+        pshufb xmm7, xmm9
+        paddd xmm2, xmm3
+        pxor xmm1, xmm2
+        movdqa xmm10, xmm1
+        pslld xmm1, 7
+        psrld xmm10, 25
+        por xmm1, xmm10
+        paddd xmm6, xmm7
+        pxor xmm5, xmm6
+        movdqa xmm11, xmm5
+        pslld xmm5, 7
+        psrld xmm11, 25
+        por xmm5, xmm11
+        pshufd xmm1, xmm1, 0x93
+        pshufd xmm2, xmm2, 0x4e
+        pshufd xmm3, xmm3, 0x39
+        pshufd xmm5, xmm5, 0x93
+        pshufd xmm6, xmm6, 0x4e
+        pshufd xmm7, xmm7, 0x39
+        dec r10d
+        jnz round
+        movdqu xmm13, xmmword ptr [rdi]
+        paddd xmm0, xmm13
+        paddd xmm4, xmm13
+        movdqu xmm13, xmmword ptr [rdi + 16]
+        paddd xmm1, xmm13
+        paddd xmm5, xmm13
+        movdqu xmm13, xmmword ptr [rdi + 32]
+        paddd xmm2, xmm13
+        paddd xmm6, xmm13
+        movdqu xmm13, xmmword ptr [rdi + 48]
+        paddd xmm3, xmm13
+        paddd xmm13, xmm12
+        paddd xmm7, xmm13
+        lea rax, [rcx + r9]
+        movdqu xmm13, xmmword ptr [rdx + r9]
+        pxor xmm0, xmm13
+        movdqu xmmword ptr [rsi + rax], xmm0
+        movdqu xmm13, xmmword ptr [rdx + r9 + 16]
+        pxor xmm1, xmm13
+        movdqu xmmword ptr [rsi + rax + 16], xmm1
+        movdqu xmm13, xmmword ptr [rdx + r9 + 32]
+        pxor xmm2, xmm13
+        movdqu xmmword ptr [rsi + rax + 32], xmm2
+        movdqu xmm13, xmmword ptr [rdx + r9 + 48]
+        pxor xmm3, xmm13
+        movdqu xmmword ptr [rsi + rax + 48], xmm3
+        movdqu xmm13, xmmword ptr [rdx + r9 + 64]
+        pxor xmm4, xmm13
+        movdqu xmmword ptr [rsi + rax + 64], xmm4
+        movdqu xmm13, xmmword ptr [rdx + r9 + 80]
+        pxor xmm5, xmm13
+        movdqu xmmword ptr [rsi + rax + 80], xmm5
+        movdqu xmm13, xmmword ptr [rdx + r9 + 96]
+        pxor xmm6, xmm13
+        movdqu xmmword ptr [rsi + rax + 96], xmm6
+        movdqu xmm13, xmmword ptr [rdx + r9 + 112]
+        pxor xmm7, xmm13
+        movdqu xmmword ptr [rsi + rax + 112], xmm7
+        add dword ptr [rdi + 48], 2
+        add r9, 128
+        jmp pair
+    done:
+    }
+}
