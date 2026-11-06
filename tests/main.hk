@@ -209,7 +209,13 @@ func honkRun(honk string, args []string, stdin string) (string, string, int) {
 // honkRunIn is honkRun with the standard library of the tree at root.
 func honkRunIn(honk string, args []string, stdin string, root string) (string, string, int) {
     let mut cmd = exec.Command(honk, args...)
-    cmd.Env = os.Environ()
+    // not this program's watchdog: honk itself (a compile can run long,
+    // under qemu) is not under test; honk run gives its program one
+    for e in os.Environ() {
+        if !strings.HasPrefix(e, "HONK_MAX_RUN=") {
+            append(mut cmd.Env, clone(e))
+        }
+    }
     append(mut cmd.Env, concat("HONKROOT=", root))
     cmd.Stderr = bb.Buffer{}
     if stdin != "" {
