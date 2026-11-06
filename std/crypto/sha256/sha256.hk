@@ -1,6 +1,7 @@
 // Package sha256 is SHA-224 and SHA-256 (FIPS 180-4), Go's crypto/sha256.
 module sha256
 
+import "crypto/internal/cpu"
 import "hash"
 
 let Size = 32
@@ -24,6 +25,7 @@ struct Digest {
     nx    int
     len   u64
     is224 bool
+    hw    bool // the SHA instructions (sha256_amd64.hk, sha256_arm64.hk)
 }
 
 // New is a SHA-256 hash.
@@ -53,6 +55,16 @@ func (d mut Digest) Reset() {
     }
     d.nx = 0
     d.len = 0
+    d.hw = cpu.SHA2()
+}
+
+// blocks hashes the 64-byte blocks of p[from:to].
+func (d mut Digest) blocks(p []u8, from int, to int) {
+    if d.hw {
+        blockHW(mut d.h, p, from, to)
+    } else {
+        block(mut d.h, p, from, to)
+    }
 }
 
 func (d Digest) Size() int {
@@ -127,13 +139,14 @@ func (d mut Digest) Write(p []u8) (int, error) {
             at = at + 1
         }
         if d.nx == 64 {
-            block(mut d.h, d.x[:], 0, 64)
+            let x = d.x
+            d.blocks(x[:], 0, 64)
             d.nx = 0
         }
     }
     let full = at + (len(p) - at) / 64 * 64
     if full > at {
-        block(mut d.h, p, at, full)
+        d.blocks(p, at, full)
         at = full
     }
     for at < len(p) {

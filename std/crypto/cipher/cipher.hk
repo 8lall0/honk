@@ -2,6 +2,7 @@
 // encryption, and GCM (Go's crypto/cipher).
 module cipher
 
+import "crypto/internal/cpu"
 import "crypto/subtle"
 
 // Block is a block cipher: Encrypt and Decrypt one BlockSize block.
@@ -24,12 +25,21 @@ interface AEAD {
 let ErrOpen = error("cipher: message authentication failed")
 
 // GCM is Galois/Counter Mode over a 16-byte block cipher (NIST SP
-// 800-38D); its GHASH is Go's constant-time one.
+// 800-38D); its GHASH is the processor's carry-less multiplication
+// (ghash_amd64.hk, ghash_arm64.hk) or Go's constant-time code, its
+// counter mode the Block's CTR32 if it has one (aes.Block).
 struct GCM {
     b         Block
     h         [16]u8 // the hash key: E(K, 0)
     nonceSize int
     tagSize   int
+    hw        bool // PCLMULQDQ / PMULL
+}
+
+// ctrAble is a Block with its own counter mode (GCM's: the last 4 bytes
+// of ctr count, big-endian), writing out[at:at + len(src)].
+interface ctrAble {
+    CTR32(out mut []u8, at int, src []u8, ctr mut [16]u8)
 }
 
 // NewGCM is GCM with the standard 12-byte nonce and 16-byte tag.
@@ -49,7 +59,7 @@ func NewGCMWithSize(b own Block, nonceSize int, tagSize int) (GCM, error) {
     if b.BlockSize() != 16 {
         return GCM{}, error("cipher: NewGCM requires 128-bit block cipher")
     }
-    let mut g = GCM{ b: b, nonceSize: nonceSize, tagSize: tagSize }
+    let mut g = GCM{ b: b, nonceSize: nonceSize, tagSize: tagSize, hw: cpu.AES() }
     let zero [16]u8
     let mut h = block16()
     g.b.Encrypt(mut h, zero[:])
@@ -157,8 +167,31 @@ func ghashBlock(y mut [4]u32, h [4]u32, p []u8, at int, end int) {
     y[3] = u32(z[3] >> 32)
 }
 
+// ghashInto folds p (zero-padded to blocks) into y with ghashHW.
+func ghashInto(y mut [16]u8, h [16]u8, p []u8) {
+    let full = len(p) / 16 * 16
+    if full > 0 {
+        ghashHW(mut y, h, p, 0, full)
+    }
+    if full < len(p) {
+        let mut last [16]u8
+        for let mut i = full; i < len(p); i = i + 1 {
+            last[i - full] = p[i]
+        }
+        let lb = last
+        ghashHW(mut y, h, lb[:], 0, 16)
+    }
+}
+
 // ghash hashes the inputs (each zero-padded to blocks) under key H.
 func (g GCM) ghash(a []u8, b []u8, c []u8) [16]u8 {
+    if g.hw {
+        let mut y [16]u8
+        ghashInto(mut y, g.h, a)
+        ghashInto(mut y, g.h, b)
+        ghashInto(mut y, g.h, c)
+        return y
+    }
     let mut h [4]u32
     for let mut i = 0; i < 4; i = i + 1 {
         h[3 - i] = be32(g.h[:], i * 4)
@@ -199,16 +232,29 @@ func inc32(ctr mut [16]u8) {
     put32(mut ctr[:], 12, wrap_add(be32(ctr[:], 12), 1))
 }
 
-// crypt XORs src with the key stream from ctr, appending to out.
-func (g GCM) crypt(out mut []u8, src []u8, ctr mut [16]u8) {
+// crypt XORs src with the key stream from ctr into out from at.
+func (g GCM) crypt(out mut []u8, at int, src []u8, ctr mut [16]u8) {
+    if g.b is ctrAble(cb) {
+        cb.CTR32(mut out, at, src, mut ctr)
+        return
+    }
     let mut mask = block16()
-    for let mut at = 0; at < len(src); at = at + 16 {
+    for let mut i = 0; i < len(src); i = i + 16 {
         g.b.Encrypt(mut mask, ctr[:])
         inc32(mut ctr)
-        for let mut i = 0; i < 16 && at + i < len(src); i = i + 1 {
-            append(mut out, src[at + i] ^ mask[i])
+        for let mut j = 0; j < 16 && i + j < len(src); j = j + 1 {
+            out[at + i + j] = src[i + j] ^ mask[j]
         }
     }
+}
+
+// withRoom is a copy of dst with n zero bytes after it.
+func withRoom(dst []u8, n int) []u8 {
+    let mut out = make([]u8, len(dst) + n)
+    for let mut i = 0; i < len(dst); i = i + 1 {
+        out[i] = dst[i]
+    }
+    return out
 }
 
 // mask is E(K, ctr).
@@ -243,12 +289,12 @@ func (g GCM) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u
     let mut ctr = g.counter(nonce)
     let tagMask = g.mask(ctr)
     inc32(mut ctr)
-    let mut out = clone(dst)
-    let start = len(out)
-    g.crypt(mut out, plaintext, mut ctr)
-    let t = g.tag(tagMask, out[start:], additionalData)
+    let start = len(dst)
+    let mut out = withRoom(dst, len(plaintext) + g.tagSize)
+    g.crypt(mut out, start, plaintext, mut ctr)
+    let t = g.tag(tagMask, out[start:start + len(plaintext)], additionalData)
     for let mut i = 0; i < g.tagSize; i = i + 1 {
-        append(mut out, t[i])
+        out[start + len(plaintext) + i] = t[i]
     }
     return out
 }
@@ -270,7 +316,7 @@ func (g GCM) Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([
     if subtle.ConstantTimeCompare(want[0:g.tagSize], ciphertext[len(ciphertext) - g.tagSize:]) != 1 {
         return []u8{}, ErrOpen
     }
-    let mut out = clone(dst)
-    g.crypt(mut out, body, mut ctr)
+    let mut out = withRoom(dst, len(body))
+    g.crypt(mut out, len(dst), body, mut ctr)
     return out, nil
 }

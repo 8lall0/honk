@@ -1,0 +1,32 @@
+module cpu
+
+import "os"
+
+// isar0 is ID_AA64ISAR0_EL1 (Linux emulates the read for programs);
+// macOS runs only on processors that have the crypto instructions.
+func isar0() u64 {
+    if generic() {
+        return 0
+    }
+    if os.GOOS() == "darwin" {
+        return 0x21120
+    }
+    if os.GOOS() != "linux" {
+        return 0
+    }
+    let mut r u64
+    asm(out r: "x0") {
+        mrs x0, id_aa64isar0_el1
+    }
+    return r
+}
+
+// AES reports the AES instructions with PMULL (GCM's multiplication).
+func AES() bool {
+    return (isar0() >> 4) & 15 >= 2
+}
+
+// SHA2 reports the SHA-256 instructions.
+func SHA2() bool {
+    return (isar0() >> 12) & 15 >= 1
+}

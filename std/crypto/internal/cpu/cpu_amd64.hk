@@ -1,0 +1,40 @@
+module cpu
+
+import "os"
+
+func cpuid(leaf u32, sub u32) (u32, u32, u32, u32) {
+    let mut a u32
+    let mut b u32
+    let mut c u32
+    let mut d u32
+    asm(in leaf: "rax", in sub: "rcx", out a: "rax", out b: "rbx", out c: "rcx", out d: "rdx") {
+        cpuid
+    }
+    return a, b, c, d
+}
+
+// AES reports AES-NI with PCLMULQDQ (GCM's multiplication) and the SSE
+// levels the asm uses (SSSE3's pshufb, SSE4.1's pinsrd).
+func AES() bool {
+    if generic() {
+        return false
+    }
+    let _, _, c, _ = cpuid(1, 0)
+    let want = (u32(1) << 25) | (u32(1) << 1) | (u32(1) << 9) | (u32(1) << 19)
+    return c & want == want
+}
+
+// SHA2 reports the SHA-256 instructions (SHA-NI) with SSE4.1.
+func SHA2() bool {
+    if generic() {
+        return false
+    }
+    let max, _, _, _ = cpuid(0, 0)
+    if max < 7 {
+        return false
+    }
+    let _, _, c1, _ = cpuid(1, 0)
+    let _, b, _, _ = cpuid(7, 0)
+    let sse = (u32(1) << 9) | (u32(1) << 19)
+    return b & (u32(1) << 29) != 0 && c1 & sse == sse
+}

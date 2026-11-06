@@ -1,0 +1,53 @@
+package main
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+)
+
+func gen(n int, seed int) []byte {
+	out := make([]byte, n)
+	x := seed
+	for i := 0; i < n; i++ {
+		x = (x*1103515245 + 12345) % 2147483648
+		out[i] = byte((x >> 16) & 255)
+	}
+	return out
+}
+
+func main() {
+	lens := []int{0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 1000, 4096, 4099}
+	for _, ks := range []int{16, 24, 32} {
+		for _, ns := range []int{12, 8} {
+			for _, n := range lens {
+				key := gen(ks, n+ks)
+				b, _ := aes.NewCipher(key)
+				g, _ := cipher.NewGCMWithNonceSize(b, ns)
+				nonce := gen(ns, n+1)
+				pt := gen(n, n+2)
+				ad := gen(n%37, n+3)
+				ct := g.Seal([]byte{9}, nonce, pt, ad)
+				back, err := g.Open(nil, nonce, ct[1:], ad)
+				ok := err == nil && bytes.Equal(back, pt)
+				fmt.Println(ks, ns, n, ok, hex.EncodeToString(ct[max(0, len(ct)-40):]))
+			}
+		}
+	}
+	ab, _ := aes.NewCipher(gen(16, 5))
+	enc := make([]byte, 16)
+	dec := make([]byte, 16)
+	ab.Encrypt(enc, gen(16, 6))
+	ab.Decrypt(dec, enc)
+	fmt.Println("block", hex.EncodeToString(enc), bytes.Equal(dec, gen(16, 6)))
+	for _, n := range []int{0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 4096, 100000} {
+		d := gen(n, n)
+		a := sha256.Sum256(d)
+		b := sha256.Sum224(d)
+		fmt.Println("sha", n, hex.EncodeToString(a[:]), hex.EncodeToString(b[:]), true)
+	}
+	fmt.Println("generic code agrees: true")
+}

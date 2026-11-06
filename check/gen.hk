@@ -934,7 +934,14 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     } else if len(outTypes) > 1 {
         rt = sp("{ %s }", strings.Join(outTypes, ", "))
     }
-    let call = sp("call %s asm sideeffect%s \"%s\", \"%s\"(%s)", rt, dialect, asmText(a.Text), strings.Join(cons, ","),
+    let mut text = asmText(a.Text)
+    if g.arch == "arm64" {
+        // the AES, PMULL and SHA-2 instructions are an extension: the
+        // assembler accepts them, the program tests the processor before
+        // running them (crypto/internal/cpu)
+        text = concat(".arch_extension crypto\\0A", text)
+    }
+    let call = sp("call %s asm sideeffect%s \"%s\", \"%s\"(%s)", rt, dialect, text, strings.Join(cons, ","),
         strings.Join(inArgs, ", "))
     if rt == "void" {
         g.emit(call)

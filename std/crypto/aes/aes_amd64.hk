@@ -1,0 +1,84 @@
+module aes
+
+// encryptHW encrypts the block at src into dst with AES-NI; keys holds
+// the rounds + 1 round keys as bytes.
+func encryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
+    let last = rounds * 16
+    asm(in keys: "rsi", in last: "rcx", mut dst: "rdi", in src: "rdx", clobber "r10", clobber "xmm0", clobber "xmm1") {
+        movdqu xmm0, xmmword ptr [rdx]
+        movdqu xmm1, xmmword ptr [rsi]
+        pxor xmm0, xmm1
+        mov r10d, 16
+    round:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesenc xmm0, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesenclast xmm0, xmm1
+        movdqu xmmword ptr [rdi], xmm0
+    }
+}
+
+// decryptHW decrypts with the equivalent inverse cipher's keys.
+func decryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
+    let last = rounds * 16
+    asm(in keys: "rsi", in last: "rcx", mut dst: "rdi", in src: "rdx", clobber "r10", clobber "xmm0", clobber "xmm1") {
+        movdqu xmm0, xmmword ptr [rdx]
+        movdqu xmm1, xmmword ptr [rsi]
+        pxor xmm0, xmm1
+        mov r10d, 16
+    round:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesdec xmm0, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesdeclast xmm0, xmm1
+        movdqu xmmword ptr [rdi], xmm0
+    }
+}
+
+// ctrHW XORs the first n bytes of src (whole blocks) with the key
+// stream E(ctr), E(ctr + 1)... into out from at; the counter is ctr's
+// last 4 bytes (big-endian), left at the next block.
+func ctrHW(keys []u8, rounds int, out mut []u8, at int, src []u8, n int, ctr mut [16]u8) {
+    let last = rounds * 16
+    asm(in keys: "rsi", in last: "rcx", mut out: "rdi", in at: "r8", in src: "rdx", in n: "r9", mut ctr: "r11", clobber "rax",
+        clobber "r10", clobber "r12", clobber "r13", clobber "xmm0", clobber "xmm1", clobber "xmm2") {
+        movdqu xmm2, xmmword ptr [r11]
+        mov eax, dword ptr [r11 + 12]
+        bswap eax
+        xor r12d, r12d
+    block:
+        cmp r12, r9
+        jae done
+        mov r13d, eax
+        bswap r13d
+        movdqa xmm0, xmm2
+        pinsrd xmm0, r13d, 3
+        inc eax
+        movdqu xmm1, xmmword ptr [rsi]
+        pxor xmm0, xmm1
+        mov r10d, 16
+    round:
+        movdqu xmm1, xmmword ptr [rsi + r10]
+        aesenc xmm0, xmm1
+        add r10, 16
+        cmp r10, rcx
+        jb round
+        movdqu xmm1, xmmword ptr [rsi + rcx]
+        aesenclast xmm0, xmm1
+        movdqu xmm1, xmmword ptr [rdx + r12]
+        pxor xmm0, xmm1
+        lea r10, [r8 + r12]
+        movdqu xmmword ptr [rdi + r10], xmm0
+        add r12, 16
+        jmp block
+    done:
+        bswap eax
+        mov dword ptr [r11 + 12], eax
+    }
+}

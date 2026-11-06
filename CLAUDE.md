@@ -1137,6 +1137,21 @@ borrows; most others are real conflicts with `g mut` methods).
   ChaCha20 XORs whole blocks. Results: SHA-256 1778/222/220 MB/s,
   SHA-512 750/326/318, AES-128-GCM 1884/76/88, ChaCha20-Poly1305
   1414/425/234, P-256 sign 34/67/90 µs, verify 75/187/348, RSA-2048
-  sign 1.05/1.6/1.9 ms, verify 32/54/98 µs. Next: AES-NI/PCLMUL/SHA-NI
-  through asm (memory operands now exist) behind cpuid.
+  sign 1.05/1.6/1.9 ms, verify 32/54/98 µs. **Crypto instructions**
+  (2026-11-06, asm with memory operands): `crypto/internal/cpu` (AES()
+  = AES-NI + PCLMULQDQ + SSSE3/SSE4.1 by cpuid; arm64 AES+PMULL / SHA2
+  from ID_AA64ISAR0_EL1 by mrs, which Linux emulates, darwin assumed;
+  `HONK_CRYPTO=generic` reports none), asked once by NewCipher/NewGCM/
+  Digest.Reset; aes_{amd64,arm64}.hk (one block, and CTR32: counter
+  mode in asm, round keys as bytes in Block.ekeys/dkeys from enc/dec;
+  GCM finds it as `ctrAble` and writes into a preallocated output),
+  ghash_{amd64,arm64}.hk (Intel's gfmul on byte-reversed values; PMULL
+  on rbit'ed bytes with a two-fold 0x87 reduction), sha256_{amd64,
+  arm64}.hk (Linux's sha256_ni_transform order; sha256h/h2/su0/su1).
+  The backend prefixes arm64 asm with `.arch_extension crypto`.
+  `examples/gcm_port` checks both paths against Go (it re-runs itself
+  generic). Now SHA-256 1966 MB/s (Go 1778), AES-128-GCM 1147 (Go
+  1884: no interleaving yet). Arm64 is checked locally with the
+  Android NDK's static bionic under qemu-aarch64 (a `__errno_location`
+  shim). Next: ChaCha20/Poly1305 SIMD, interleaved AES-GCM, SHA-512.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

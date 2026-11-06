@@ -1,7 +1,10 @@
-// Package aes is the AES block cipher (FIPS 197), Go's generic code:
-// table lookups (as Go does without AES instructions, so not constant
-// time against cache-timing attacks on shared hardware).
+// Package aes is the AES block cipher (FIPS 197): the processor's AES
+// instructions when it has them (aes_amd64.hk, aes_arm64.hk), else Go's
+// generic code: table lookups (as Go does without AES instructions, so
+// not constant time against cache-timing attacks on shared hardware).
 module aes
+
+import "crypto/internal/cpu"
 
 let BlockSize = 16
 
@@ -10,6 +13,9 @@ struct Block {
     enc    [60]u32
     dec    [60]u32
     rounds int
+    hw     bool    // the AES instructions, with the round keys as bytes:
+    ekeys  [240]u8 // enc's words, big-endian
+    dkeys  [240]u8 // dec's
 }
 
 // NewCipher is AES-128, AES-192 or AES-256, by the key's length (16, 24
@@ -21,6 +27,13 @@ func NewCipher(key []u8) (Block, error) {
     }
     let mut b = Block{ rounds: n / 4 + 6 }
     b.expand(key)
+    if cpu.AES() {
+        b.hw = true
+        for let mut i = 0; i < (b.rounds + 1) * 4; i = i + 1 {
+            put32(mut b.ekeys[:], i * 4, b.enc[i])
+            put32(mut b.dkeys[:], i * 4, b.dec[i])
+        }
+    }
     return b, nil
 }
 
@@ -78,6 +91,13 @@ func (b Block) BlockSize() int {
 
 // Encrypt encrypts the 16 bytes of src into dst.
 func (b Block) Encrypt(dst mut []u8, src []u8) {
+    if len(src) < BlockSize || len(dst) < BlockSize {
+        panic("crypto/aes: input not full block")
+    }
+    if b.hw {
+        encryptHW(b.ekeys[:], b.rounds, mut dst, src)
+        return
+    }
     let mut s0 = be32(src, 0) ^ b.enc[0]
     let mut s1 = be32(src, 4) ^ b.enc[1]
     let mut s2 = be32(src, 8) ^ b.enc[2]
@@ -110,6 +130,13 @@ func (b Block) Encrypt(dst mut []u8, src []u8) {
 
 // Decrypt decrypts the 16 bytes of src into dst.
 func (b Block) Decrypt(dst mut []u8, src []u8) {
+    if len(src) < BlockSize || len(dst) < BlockSize {
+        panic("crypto/aes: input not full block")
+    }
+    if b.hw {
+        decryptHW(b.dkeys[:], b.rounds, mut dst, src)
+        return
+    }
     let mut s0 = be32(src, 0) ^ b.dec[0]
     let mut s1 = be32(src, 4) ^ b.dec[1]
     let mut s2 = be32(src, 8) ^ b.dec[2]
@@ -138,4 +165,29 @@ func (b Block) Decrypt(dst mut []u8, src []u8) {
     put32(mut dst, 4, o1 ^ b.dec[k + 1])
     put32(mut dst, 8, o2 ^ b.dec[k + 2])
     put32(mut dst, 12, o3 ^ b.dec[k + 3])
+}
+
+// CTR32 XORs src with the key stream E(ctr), E(ctr + 1)... into out from
+// at (out must hold at + len(src) bytes); the counter is ctr's last 4
+// bytes, big-endian, wrapping (GCM's inc32), left after the last block
+// used. crypto/cipher's GCM uses it when its Block has it.
+func (b Block) CTR32(out mut []u8, at int, src []u8, ctr mut [16]u8) {
+    if at < 0 || len(out) - at < len(src) {
+        panic("crypto/aes: output smaller than input")
+    }
+    let full = len(src) / 16 * 16
+    let mut done = 0
+    if b.hw && full > 0 {
+        ctrHW(b.ekeys[:], b.rounds, mut out, at, src, full, mut ctr)
+        done = full
+    }
+    let mut mask = []u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+    for done < len(src) {
+        b.Encrypt(mut mask, ctr[:])
+        put32(mut ctr[:], 12, wrap_add(be32(ctr[:], 12), 1))
+        for let mut i = 0; i < 16 && done < len(src); i = i + 1 {
+            out[at + done] = src[done] ^ mask[i]
+            done = done + 1
+        }
+    }
 }

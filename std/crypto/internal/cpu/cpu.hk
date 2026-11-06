@@ -1,0 +1,13 @@
+// Package cpu reports the crypto instructions of the processor the
+// program runs on (cpu_amd64.hk: cpuid; cpu_arm64.hk: the ID registers),
+// for crypto/aes, crypto/cipher and crypto/sha256 to choose between
+// their asm and their portable code. Callers keep the answer: asking
+// costs a serializing instruction. HONK_CRYPTO=generic in the
+// environment reports none (to test the portable code).
+module cpu
+
+import "os"
+
+func generic() bool {
+    return os.Getenv("HONK_CRYPTO") == "generic"
+}

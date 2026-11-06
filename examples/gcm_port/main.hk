@@ -1,0 +1,91 @@
+// AES-GCM and SHA-256 over many lengths, key and nonce sizes, against
+// Go's output (main.go.txt). The processor's AES, carry-less multiply
+// and SHA instructions are used when it has them; the program then runs
+// itself with HONK_CRYPTO=generic to check the portable code agrees.
+module main
+
+import "crypto/aes"
+import "crypto/cipher"
+import "crypto/sha256"
+import "encoding/hex"
+import "fmt"
+import "os"
+import "os/exec"
+import "strings"
+
+func gen(n int, seed int) []u8 {
+    let mut out = make([]u8, n)
+    let mut x = seed
+    for let mut i = 0; i < n; i = i + 1 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        out[i] = u8((x >> 16) & 255)
+    }
+    return out
+}
+
+func tail(n int) int {
+    if n > 40 {
+        return n - 40
+    }
+    return 0
+}
+
+func results() string {
+    let mut b = strings.Builder{}
+    let lens = []int{0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 1000, 4096, 4099}
+    for ks in []int{16, 24, 32} {
+        for ns in []int{12, 8} {
+            for n in lens {
+                let key = gen(ks, n + ks)
+                let blk, _ = aes.NewCipher(key)
+                let g, _ = cipher.NewGCMWithSize(own blk, ns, 16)
+                let nonce = gen(ns, n + 1)
+                let pt = gen(n, n + 2)
+                let ad = gen(n % 37, n + 3)
+                let ct = g.Seal([]u8{9}, nonce, pt, ad)
+                let back, err = g.Open([]u8{}, nonce, ct[1:], ad)
+                let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
+                b.WriteString(format("{} {} {} {} {}\n", ks, ns, n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
+            }
+        }
+    }
+    let ab, _ = aes.NewCipher(gen(16, 5))
+    let mut enc = make([]u8, 16)
+    let mut dec = make([]u8, 16)
+    ab.Encrypt(mut enc, gen(16, 6))
+    ab.Decrypt(mut dec, enc)
+    b.WriteString(format("block {} {}\n", hex.EncodeToString(enc), hex.EncodeToString(dec) == hex.EncodeToString(gen(16, 6))))
+    for n in []int{0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 4096, 100000} {
+        let d = gen(n, n)
+        let a = sha256.Sum256(d)
+        let s224 = sha256.Sum224(d)
+        let mut h = sha256.NewDigest()
+        for let mut i = 0; i < n; i = i + 7 {
+            let mut e = i + 7
+            if e > n {
+                e = n
+            }
+            let _, _ = h.Write(d[i:e])
+        }
+        let chunked = hex.EncodeToString(h.Sum([]u8{})) == hex.EncodeToString(a[:])
+        b.WriteString(format("sha {} {} {} {}\n", n, hex.EncodeToString(a[:]), hex.EncodeToString(s224[:]), chunked))
+    }
+    return b.String()
+}
+
+func main() error {
+    let r = results()
+    if os.Getenv("HONK_CRYPTO") == "generic" {
+        fmt.Print(r)
+        return nil
+    }
+    fmt.Print(r)
+    let self, ?err = os.Executable()
+    let mut cmd = exec.Command(self)
+    cmd.Env = os.Environ()
+    append(mut cmd.Env, "HONK_CRYPTO=generic")
+    let out, ?rerr = cmd.Output()
+    let text, _ = string(out)
+    fmt.Println("generic code agrees:", text == r)
+    return nil
+}

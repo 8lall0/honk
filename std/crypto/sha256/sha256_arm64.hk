@@ -1,0 +1,138 @@
+module sha256
+
+// blockHW hashes the 64-byte blocks of p[from:to] into h with the ARMv8
+// SHA-256 instructions: four rounds per sha256h/sha256h2 pair, the
+// schedule by sha256su0/sha256su1.
+func blockHW(h mut [8]u32, p []u8, from int, to int) {
+    let kk = k
+    asm(mut h: "x0", in from: "x1", in to: "x2", in p: "x3", in kk: "x4", clobber "x9", clobber "x10", clobber "v0", clobber "v1", clobber "v2", clobber "v3", clobber "v4", clobber "v5", clobber "v6", clobber "v7", clobber "v16", clobber "v17", clobber "v18") {
+        ld1 {v0.4s, v1.4s}, [x0]
+        mov x9, x1
+    block:
+        cmp x9, x2
+        b.hs done
+        ldr q4, [x3, x9]
+        rev32 v4.16b, v4.16b
+        add x10, x9, #16
+        ldr q5, [x3, x10]
+        rev32 v5.16b, v5.16b
+        add x10, x9, #32
+        ldr q6, [x3, x10]
+        rev32 v6.16b, v6.16b
+        add x10, x9, #48
+        ldr q7, [x3, x10]
+        rev32 v7.16b, v7.16b
+        mov v2.16b, v0.16b
+        mov v3.16b, v1.16b
+        ldr q17, [x4, #0]
+        add v16.4s, v4.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v4.4s, v5.4s
+        sha256su1 v4.4s, v6.4s, v7.4s
+        ldr q17, [x4, #16]
+        add v16.4s, v5.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v5.4s, v6.4s
+        sha256su1 v5.4s, v7.4s, v4.4s
+        ldr q17, [x4, #32]
+        add v16.4s, v6.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v6.4s, v7.4s
+        sha256su1 v6.4s, v4.4s, v5.4s
+        ldr q17, [x4, #48]
+        add v16.4s, v7.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v7.4s, v4.4s
+        sha256su1 v7.4s, v5.4s, v6.4s
+        ldr q17, [x4, #64]
+        add v16.4s, v4.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v4.4s, v5.4s
+        sha256su1 v4.4s, v6.4s, v7.4s
+        ldr q17, [x4, #80]
+        add v16.4s, v5.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v5.4s, v6.4s
+        sha256su1 v5.4s, v7.4s, v4.4s
+        ldr q17, [x4, #96]
+        add v16.4s, v6.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v6.4s, v7.4s
+        sha256su1 v6.4s, v4.4s, v5.4s
+        ldr q17, [x4, #112]
+        add v16.4s, v7.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v7.4s, v4.4s
+        sha256su1 v7.4s, v5.4s, v6.4s
+        ldr q17, [x4, #128]
+        add v16.4s, v4.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v4.4s, v5.4s
+        sha256su1 v4.4s, v6.4s, v7.4s
+        ldr q17, [x4, #144]
+        add v16.4s, v5.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v5.4s, v6.4s
+        sha256su1 v5.4s, v7.4s, v4.4s
+        ldr q17, [x4, #160]
+        add v16.4s, v6.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v6.4s, v7.4s
+        sha256su1 v6.4s, v4.4s, v5.4s
+        ldr q17, [x4, #176]
+        add v16.4s, v7.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        sha256su0 v7.4s, v4.4s
+        sha256su1 v7.4s, v5.4s, v6.4s
+        ldr q17, [x4, #192]
+        add v16.4s, v4.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        ldr q17, [x4, #208]
+        add v16.4s, v5.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        ldr q17, [x4, #224]
+        add v16.4s, v6.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        ldr q17, [x4, #240]
+        add v16.4s, v7.4s, v17.4s
+        mov v18.16b, v0.16b
+        sha256h q0, q1, v16.4s
+        sha256h2 q1, q18, v16.4s
+        add v0.4s, v0.4s, v2.4s
+        add v1.4s, v1.4s, v3.4s
+        add x9, x9, #64
+        b block
+    done:
+        st1 {v0.4s, v1.4s}, [x0]
+    }
+}
