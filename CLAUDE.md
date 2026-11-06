@@ -1162,6 +1162,17 @@ borrows; most others are real conflicts with `g mut` methods).
   SHA-256 1966 MB/s (Go 1778), AES-128-GCM 2800 (Go 1884),
   ChaCha20-Poly1305 900 (Go 1414, AVX2). Arm64 is checked locally with
   the Android NDK's static bionic under qemu-aarch64 (a
-  `__errno_location` shim). Next: SHA-512, wider ChaCha20, arm64 AES
-  interleaving.
+  `__errno_location` shim). Handshake math (2026-11-06): X25519 is Go's
+  radix-2⁵¹ field (5 limbs, bits.Mul64, its square and inversion
+  chain): 900 → 63 µs (Go 46 asm / 53 generic); P-256 and P-384 have
+  straight-line Montgomery multiplications with their primes as
+  constants (`p256Mul`/`p384Mul`, generated: fiat-crypto's shape;
+  -p⁻¹ = 1 and 2³² + 1) and point Add/Double calling the field leaves
+  directly (dispatch once per point operation, not per field op: a
+  non-leaf pays frame + stack check): P-256 verify 340 → 215 µs, sign
+  91 → 67 (Go 188/60 generic, 69/32 asm), P-384 855 → 697 / 239 → 203
+  (Go 716/231 asm); rsa's CIOS loop is asm (`montHW`, mont_{amd64,
+  arm64}.hk; `cpu.Asm()`), R mod n = R - n when n's top bit is set:
+  RSA-2048 sign 1.9 → 1.45 ms, verify 98 → 55 µs (Go 1.6/54 generic,
+  1.05/32 asm). Next: SHA-512, wider ChaCha20, arm64 AES interleaving.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

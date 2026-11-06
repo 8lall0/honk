@@ -1,162 +1,294 @@
-// Package x25519 is the X25519 function of RFC 7748, TweetNaCl's
-// arithmetic: field elements as 16 signed 16-bit limbs, a constant-time
-// Montgomery ladder.
+// Package x25519 is the X25519 function of RFC 7748 with Go's field
+// arithmetic (crypto/internal/fips140/edwards25519/field, generic code):
+// elements mod 2²⁵⁵ - 19 as five 51-bit limbs in 64-bit words, products
+// through 128-bit ones (math/bits), a constant-time Montgomery ladder.
 module x25519
 
-struct gf {
-    l [16]i64
+import "math/bits"
+
+let mask51 = u64(0x7ffffffffffff)
+
+struct fe {
+    l0 u64
+    l1 u64
+    l2 u64
+    l3 u64
+    l4 u64
 }
 
-func car(o mut gf) {
-    for let mut i = 0; i < 16; i = i + 1 {
-        o.l[i] = o.l[i] + 65536
-        let c = o.l[i] >> 16
-        if i < 15 {
-            o.l[i + 1] = o.l[i + 1] + c - 1
-        } else {
-            o.l[0] = o.l[0] + 38 * (c - 1)
+func le64(b []u8, at int) u64 {
+    let mut v = u64(0)
+    for let mut i = 7; i >= 0; i = i - 1 {
+        v = (v << 8) | u64(b[at + i])
+    }
+    return v
+}
+
+func feFromBytes(x []u8) fe {
+    return fe{
+        l0: le64(x, 0) & mask51,
+        l1: (le64(x, 6) >> 3) & mask51,
+        l2: (le64(x, 12) >> 6) & mask51,
+        l3: (le64(x, 19) >> 1) & mask51,
+        l4: (le64(x, 24) >> 12) & mask51,
+    }
+}
+
+func carry(v fe) fe {
+    return fe{
+        l0: wrap_add(v.l0 & mask51, wrap_mul(v.l4 >> 51, 19)),
+        l1: wrap_add(v.l1 & mask51, v.l0 >> 51),
+        l2: wrap_add(v.l2 & mask51, v.l1 >> 51),
+        l3: wrap_add(v.l3 & mask51, v.l2 >> 51),
+        l4: wrap_add(v.l4 & mask51, v.l3 >> 51),
+    }
+}
+
+func add(a fe, b fe) fe {
+    return carry(fe{ l0: wrap_add(a.l0, b.l0), l1: wrap_add(a.l1, b.l1), l2: wrap_add(a.l2, b.l2), l3: wrap_add(a.l3, b.l3),
+        l4: wrap_add(a.l4, b.l4) })
+}
+
+// sub is a - b, with 2p added first so no limb goes below zero.
+func sub(a fe, b fe) fe {
+    return carry(fe{
+        l0: wrap_sub(wrap_add(a.l0, 0xfffffffffffda), b.l0),
+        l1: wrap_sub(wrap_add(a.l1, 0xffffffffffffe), b.l1),
+        l2: wrap_sub(wrap_add(a.l2, 0xffffffffffffe), b.l2),
+        l3: wrap_sub(wrap_add(a.l3, 0xffffffffffffe), b.l3),
+        l4: wrap_sub(wrap_add(a.l4, 0xffffffffffffe), b.l4),
+    })
+}
+
+// u128 is a 128-bit product or sum of products.
+struct u128 {
+    hi u64
+    lo u64
+}
+
+func prod(x u64, y u64) u128 {
+    let h, l = bits.Mul64(x, y)
+    return u128{ hi: h, lo: l }
+}
+
+// mac is r + x·y.
+func mac(r u128, x u64, y u64) u128 {
+    let h, l = bits.Mul64(x, y)
+    let s, c = bits.Add64(r.lo, l, 0)
+    return u128{ hi: wrap_add(wrap_add(r.hi, h), c), lo: s }
+}
+
+// shr51 is r >> 51.
+func shr51(r u128) u64 {
+    return (r.hi << 13) | (r.lo >> 51)
+}
+
+func mul(a fe, b fe) fe {
+    let a1x = wrap_mul(a.l1, 19)
+    let a2x = wrap_mul(a.l2, 19)
+    let a3x = wrap_mul(a.l3, 19)
+    let a4x = wrap_mul(a.l4, 19)
+    // r0 = a0b0 + 19(a1b4 + a2b3 + a3b2 + a4b1)
+    let mut r0 = prod(a.l0, b.l0)
+    r0 = mac(r0, a1x, b.l4)
+    r0 = mac(r0, a2x, b.l3)
+    r0 = mac(r0, a3x, b.l2)
+    r0 = mac(r0, a4x, b.l1)
+    // r1 = a0b1 + a1b0 + 19(a2b4 + a3b3 + a4b2)
+    let mut r1 = prod(a.l0, b.l1)
+    r1 = mac(r1, a.l1, b.l0)
+    r1 = mac(r1, a2x, b.l4)
+    r1 = mac(r1, a3x, b.l3)
+    r1 = mac(r1, a4x, b.l2)
+    // r2 = a0b2 + a1b1 + a2b0 + 19(a3b4 + a4b3)
+    let mut r2 = prod(a.l0, b.l2)
+    r2 = mac(r2, a.l1, b.l1)
+    r2 = mac(r2, a.l2, b.l0)
+    r2 = mac(r2, a3x, b.l4)
+    r2 = mac(r2, a4x, b.l3)
+    // r3 = a0b3 + a1b2 + a2b1 + a3b0 + 19a4b4
+    let mut r3 = prod(a.l0, b.l3)
+    r3 = mac(r3, a.l1, b.l2)
+    r3 = mac(r3, a.l2, b.l1)
+    r3 = mac(r3, a.l3, b.l0)
+    r3 = mac(r3, a4x, b.l4)
+    // r4 = a0b4 + a1b3 + a2b2 + a3b1 + a4b0
+    let mut r4 = prod(a.l0, b.l4)
+    r4 = mac(r4, a.l1, b.l3)
+    r4 = mac(r4, a.l2, b.l2)
+    r4 = mac(r4, a.l3, b.l1)
+    r4 = mac(r4, a.l4, b.l0)
+    return carry(fe{
+        l0: wrap_add(r0.lo & mask51, wrap_mul(shr51(r4), 19)),
+        l1: wrap_add(r1.lo & mask51, shr51(r0)),
+        l2: wrap_add(r2.lo & mask51, shr51(r1)),
+        l3: wrap_add(r3.lo & mask51, shr51(r2)),
+        l4: wrap_add(r4.lo & mask51, shr51(r3)),
+    })
+}
+
+// square is a² with the cross products doubled once (Go's
+// feSquareGeneric).
+func square(a fe) fe {
+    let l0x2 = wrap_mul(a.l0, 2)
+    let l1x2 = wrap_mul(a.l1, 2)
+    let l1x38 = wrap_mul(a.l1, 38)
+    let l2x38 = wrap_mul(a.l2, 38)
+    let l3x38 = wrap_mul(a.l3, 38)
+    let l3x19 = wrap_mul(a.l3, 19)
+    let l4x19 = wrap_mul(a.l4, 19)
+    // r0 = l0² + 38(l1l4 + l2l3)
+    let r0 = mac(mac(prod(a.l0, a.l0), l1x38, a.l4), l2x38, a.l3)
+    // r1 = 2l0l1 + 38l2l4 + 19l3²
+    let r1 = mac(mac(prod(l0x2, a.l1), l2x38, a.l4), l3x19, a.l3)
+    // r2 = 2l0l2 + l1² + 38l3l4
+    let r2 = mac(mac(prod(l0x2, a.l2), a.l1, a.l1), l3x38, a.l4)
+    // r3 = 2l0l3 + 2l1l2 + 19l4²
+    let r3 = mac(mac(prod(l0x2, a.l3), l1x2, a.l2), l4x19, a.l4)
+    // r4 = 2l0l4 + 2l1l3 + l2²
+    let r4 = mac(mac(prod(l0x2, a.l4), l1x2, a.l3), a.l2, a.l2)
+    return carry(fe{
+        l0: wrap_add(r0.lo & mask51, wrap_mul(shr51(r4), 19)),
+        l1: wrap_add(r1.lo & mask51, shr51(r0)),
+        l2: wrap_add(r2.lo & mask51, shr51(r1)),
+        l3: wrap_add(r3.lo & mask51, shr51(r2)),
+        l4: wrap_add(r4.lo & mask51, shr51(r3)),
+    })
+}
+
+// mul121666 is a·121666 (no carry needed: the high parts are small).
+func mul121666(a fe) fe {
+    let m0 = prod(a.l0, 121666)
+    let m1 = prod(a.l1, 121666)
+    let m2 = prod(a.l2, 121666)
+    let m3 = prod(a.l3, 121666)
+    let m4 = prod(a.l4, 121666)
+    return fe{
+        l0: wrap_add(m0.lo & mask51, wrap_mul(shr51(m4), 19)),
+        l1: wrap_add(m1.lo & mask51, shr51(m0)),
+        l2: wrap_add(m2.lo & mask51, shr51(m1)),
+        l3: wrap_add(m3.lo & mask51, shr51(m2)),
+        l4: wrap_add(m4.lo & mask51, shr51(m3)),
+    }
+}
+
+// cswap exchanges a and b if c is 1 (constant time).
+func cswap(a mut fe, b mut fe, c u64) {
+    let m = wrap_sub(u64(0), c)
+    let t0 = m & (a.l0 ^ b.l0)
+    let t1 = m & (a.l1 ^ b.l1)
+    let t2 = m & (a.l2 ^ b.l2)
+    let t3 = m & (a.l3 ^ b.l3)
+    let t4 = m & (a.l4 ^ b.l4)
+    a.l0 = a.l0 ^ t0
+    b.l0 = b.l0 ^ t0
+    a.l1 = a.l1 ^ t1
+    b.l1 = b.l1 ^ t1
+    a.l2 = a.l2 ^ t2
+    b.l2 = b.l2 ^ t2
+    a.l3 = a.l3 ^ t3
+    b.l3 = b.l3 ^ t3
+    a.l4 = a.l4 ^ t4
+    b.l4 = b.l4 ^ t4
+}
+
+func squares(a fe, n int) fe {
+    let mut t = a
+    for let mut i = 0; i < n; i = i + 1 {
+        t = square(t)
+    }
+    return t
+}
+
+// invert is z^(p-2): Go's chain of 255 squarings and 11 multiplications.
+func invert(z fe) fe {
+    let z2 = square(z)
+    let z9 = mul(squares(z2, 2), z)
+    let z11 = mul(z9, z2)
+    let z2_5_0 = mul(square(z11), z9)
+    let z2_10_0 = mul(squares(z2_5_0, 5), z2_5_0)
+    let z2_20_0 = mul(squares(z2_10_0, 10), z2_10_0)
+    let z2_40_0 = mul(squares(z2_20_0, 20), z2_20_0)
+    let z2_50_0 = mul(squares(z2_40_0, 10), z2_10_0)
+    let z2_100_0 = mul(squares(z2_50_0, 50), z2_50_0)
+    let z2_200_0 = mul(squares(z2_100_0, 100), z2_100_0)
+    let z2_250_0 = mul(squares(z2_200_0, 50), z2_50_0)
+    return mul(squares(z2_250_0, 5), z11)
+}
+
+// bytes is v fully reduced, little-endian.
+func feBytes(v0 fe) [32]u8 {
+    let mut v = carry(v0)
+    let mut c = (v.l0 + 19) >> 51
+    c = (v.l1 + c) >> 51
+    c = (v.l2 + c) >> 51
+    c = (v.l3 + c) >> 51
+    c = (v.l4 + c) >> 51
+    v.l0 = v.l0 + 19 * c
+    v.l1 = v.l1 + (v.l0 >> 51)
+    v.l0 = v.l0 & mask51
+    v.l2 = v.l2 + (v.l1 >> 51)
+    v.l1 = v.l1 & mask51
+    v.l3 = v.l3 + (v.l2 >> 51)
+    v.l2 = v.l2 & mask51
+    v.l4 = v.l4 + (v.l3 >> 51)
+    v.l3 = v.l3 & mask51
+    v.l4 = v.l4 & mask51
+    let ls = [5]u64{v.l0, v.l1, v.l2, v.l3, v.l4}
+    let mut out [32]u8
+    for let mut i = 0; i < 5; i = i + 1 {
+        let off = i * 51
+        let w = ls[i] << u64(off % 8)
+        for let mut j = 0; j < 8 && off / 8 + j < 32; j = j + 1 {
+            out[off / 8 + j] = out[off / 8 + j] | u8((w >> u64(8 * j)) & 255)
         }
-        o.l[i] = o.l[i] - (c << 16)
     }
-}
-
-// sel swaps p and q if b is 1 (constant time).
-func sel(p mut gf, q mut gf, b i64) {
-    let c = ^(b - 1)
-    for let mut i = 0; i < 16; i = i + 1 {
-        let t = c & (p.l[i] ^ q.l[i])
-        p.l[i] = p.l[i] ^ t
-        q.l[i] = q.l[i] ^ t
-    }
-}
-
-func pack(n gf) [32]u8 {
-    let mut t = n
-    car(mut t)
-    car(mut t)
-    car(mut t)
-    let mut m gf
-    for let mut j = 0; j < 2; j = j + 1 {
-        m.l[0] = t.l[0] - 0xffed
-        for let mut i = 1; i < 15; i = i + 1 {
-            m.l[i] = t.l[i] - 0xffff - ((m.l[i - 1] >> 16) & 1)
-            m.l[i - 1] = m.l[i - 1] & 0xffff
-        }
-        m.l[15] = t.l[15] - 0x7fff - ((m.l[14] >> 16) & 1)
-        let b = (m.l[15] >> 16) & 1
-        m.l[14] = m.l[14] & 0xffff
-        sel(mut t, mut m, 1 - b)
-    }
-    let mut o [32]u8
-    for let mut i = 0; i < 16; i = i + 1 {
-        o[2 * i] = u8(t.l[i] & 0xff)
-        o[2 * i + 1] = u8((t.l[i] >> 8) & 0xff)
-    }
-    return o
-}
-
-func unpack(n []u8) gf {
-    let mut o gf
-    for let mut i = 0; i < 16; i = i + 1 {
-        o.l[i] = i64(n[2 * i]) + (i64(n[2 * i + 1]) << 8)
-    }
-    o.l[15] = o.l[15] & 0x7fff
-    return o
-}
-
-func add(a gf, b gf) gf {
-    let mut o gf
-    for let mut i = 0; i < 16; i = i + 1 {
-        o.l[i] = a.l[i] + b.l[i]
-    }
-    return o
-}
-
-func sub(a gf, b gf) gf {
-    let mut o gf
-    for let mut i = 0; i < 16; i = i + 1 {
-        o.l[i] = a.l[i] - b.l[i]
-    }
-    return o
-}
-
-func mul(a gf, b gf) gf {
-    let mut t [31]i64
-    for let mut i = 0; i < 16; i = i + 1 {
-        for let mut j = 0; j < 16; j = j + 1 {
-            t[i + j] = t[i + j] + a.l[i] * b.l[j]
-        }
-    }
-    for let mut i = 0; i < 15; i = i + 1 {
-        t[i] = t[i] + 38 * t[i + 16]
-    }
-    let mut o gf
-    for let mut i = 0; i < 16; i = i + 1 {
-        o.l[i] = t[i]
-    }
-    car(mut o)
-    car(mut o)
-    return o
-}
-
-func inv(i gf) gf {
-    let mut c = i
-    for let mut a = 253; a >= 0; a = a - 1 {
-        c = mul(c, c)
-        if a != 2 && a != 4 {
-            c = mul(c, i)
-        }
-    }
-    return c
+    return out
 }
 
 // ScalarMult is X25519(scalar, point): 32-byte scalar (clamped here) and
 // u-coordinate.
 func ScalarMult(scalar []u8, point []u8) [32]u8 {
-    let mut z [32]u8
+    let mut e [32]u8
     for let mut i = 0; i < 32; i = i + 1 {
-        z[i] = scalar[i]
+        e[i] = scalar[i]
     }
-    z[31] = (z[31] & 127) | 64
-    z[0] = z[0] & 248
-    let x = unpack(point)
-    let mut a gf
-    let mut b = x
-    let mut c gf
-    let mut d gf
-    a.l[0] = 1
-    d.l[0] = 1
-    let mut k121665 gf
-    k121665.l[0] = 0xdb41
-    k121665.l[1] = 1
-    for let mut i = 254; i >= 0; i = i - 1 {
-        let r = i64((z[i >> 3] >> u8(i & 7)) & 1)
-        sel(mut a, mut b, r)
-        sel(mut c, mut d, r)
-        let mut e = add(a, c)
-        a = sub(a, c)
-        c = add(b, d)
-        b = sub(b, d)
-        d = mul(e, e)
-        let f = mul(a, a)
-        a = mul(c, a)
-        c = mul(b, e)
-        e = add(a, c)
-        a = sub(a, c)
-        b = mul(a, a)
-        c = sub(d, f)
-        a = mul(c, k121665)
-        a = add(a, d)
-        c = mul(c, a)
-        a = mul(d, f)
-        d = mul(b, x)
-        b = mul(e, e)
-        sel(mut a, mut b, r)
-        sel(mut c, mut d, r)
+    e[0] = e[0] & 248
+    e[31] = (e[31] & 127) | 64
+    let x1 = feFromBytes(point)
+    let mut x2 = fe{ l0: 1 }
+    let mut z2 fe
+    let mut x3 = x1
+    let mut z3 = fe{ l0: 1 }
+    let mut sw = u64(0)
+    for let mut pos = 254; pos >= 0; pos = pos - 1 {
+        let b = u64((e[pos / 8] >> u8(pos & 7)) & 1)
+        sw = sw ^ b
+        cswap(mut x2, mut x3, sw)
+        cswap(mut z2, mut z3, sw)
+        sw = b
+        let mut tmp0 = sub(x3, z3)
+        let mut tmp1 = sub(x2, z2)
+        x2 = add(x2, z2)
+        z2 = add(x3, z3)
+        z3 = mul(tmp0, x2)
+        z2 = mul(z2, tmp1)
+        tmp0 = square(tmp1)
+        tmp1 = square(x2)
+        x3 = add(z3, z2)
+        z2 = sub(z3, z2)
+        x2 = mul(tmp1, tmp0)
+        tmp1 = sub(tmp1, tmp0)
+        z2 = square(z2)
+        z3 = mul121666(tmp1)
+        x3 = square(x3)
+        tmp0 = add(tmp0, z3)
+        z3 = mul(x1, z2)
+        z2 = mul(tmp1, tmp0)
     }
-    c = inv(c)
-    a = mul(a, c)
-    return pack(a)
+    cswap(mut x2, mut x3, sw)
+    cswap(mut z2, mut z3, sw)
+    return feBytes(mul(x2, invert(z2)))
 }
 
 // Basepoint is the u-coordinate 9.

@@ -23,6 +23,8 @@ struct Field {
     rr   Elem // R² mod p, R = 2^(64n)
     one  Elem // R mod p: 1 in Montgomery form
     size int  // bytes of an element
+    p256 bool // P-256's prime: the specialized arithmetic
+    p384 bool // P-384's
 }
 
 func hexVal(c u8) u64 {
@@ -48,6 +50,11 @@ func parseHex(h string) Elem {
 // NewField is the field of the prime given in hex, of size bytes.
 func NewField(pHex string, size int) Field {
     let mut f = Field{ p: parseHex(pHex), n: (size + 7) / 8, size: size }
+    f.p256 = size == 32 && f.p.l[0] == p256P[0] && f.p.l[1] == p256P[1] && f.p.l[2] == p256P[2] && f.p.l[3] == p256P[3]
+    f.p384 = size == 48
+    for let mut i = 0; i < 6 && f.p384; i = i + 1 {
+        f.p384 = f.p.l[i] == p384P[i]
+    }
     // -p⁻¹ mod 2⁶⁴ by Newton's iteration
     let p0 = f.p.l[0]
     let mut x = u64(1)
@@ -76,8 +83,14 @@ func (f Field) Size() int {
 
 // Add is a + b mod p (a, b < p).
 func (f Field) Add(a Elem, b Elem) Elem {
+    if f.p256 {
+        return p256Add(a, b)
+    }
     if f.n == 4 {
         return f.add4(a, b)
+    }
+    if f.p384 {
+        return p384Add(a, b)
     }
     return f.add6(a, b)
 }
@@ -147,8 +160,14 @@ func (f Field) reduceOnce(t Elem, carry u64) Elem {
 
 // Sub is a - b mod p.
 func (f Field) Sub(a Elem, b Elem) Elem {
+    if f.p256 {
+        return p256Sub(a, b)
+    }
     if f.n == 4 {
         return f.sub4(a, b)
+    }
+    if f.p384 {
+        return p384Sub(a, b)
     }
     return f.sub6(a, b)
 }
@@ -205,8 +224,14 @@ func selectElem(cond u64, a Elem, b Elem, n int) Elem {
 
 // Mul is a·b·R⁻¹ mod p (Montgomery multiplication, CIOS).
 func (f Field) Mul(a Elem, b Elem) Elem {
+    if f.p256 {
+        return p256Mul(a, b)
+    }
     if f.n == 4 {
         return f.mul4(a, b)
+    }
+    if f.p384 {
+        return p384Mul(a, b)
     }
     return f.mul6(a, b)
 }
@@ -413,6 +438,926 @@ func (f Field) Invert(a Elem) Elem {
     return r
 }
 
+// P-256's prime (2²⁵⁶ - 2²²⁴ + 2¹⁹² + 2⁹⁶ - 1), for the specialized
+// arithmetic: constant limbs (zeros and all-ones) LLVM folds.
+let p256P = [4]u64{0xffffffffffffffff, 0x00000000ffffffff, 0, 0xffffffff00000001}
+
+// p256PointAdd is Curve.Add for P-256: the field operations called directly (leaves), not
+// through Field's dispatch.
+func p256PointAdd(b Elem, p1 Point, p2 Point) Point {
+    let mut t0 = p256Mul(p1.x, p2.x)
+    let mut t1 = p256Mul(p1.y, p2.y)
+    let mut t2 = p256Mul(p1.z, p2.z)
+    let mut t3 = p256Add(p1.x, p1.y)
+    let mut t4 = p256Add(p2.x, p2.y)
+    t3 = p256Mul(t3, t4)
+    t4 = p256Add(t0, t1)
+    t3 = p256Sub(t3, t4)
+    t4 = p256Add(p1.y, p1.z)
+    let mut x3 = p256Add(p2.y, p2.z)
+    t4 = p256Mul(t4, x3)
+    x3 = p256Add(t1, t2)
+    t4 = p256Sub(t4, x3)
+    x3 = p256Add(p1.x, p1.z)
+    let mut y3 = p256Add(p2.x, p2.z)
+    x3 = p256Mul(x3, y3)
+    y3 = p256Add(t0, t2)
+    y3 = p256Sub(x3, y3)
+    let mut z3 = p256Mul(b, t2)
+    x3 = p256Sub(y3, z3)
+    z3 = p256Add(x3, x3)
+    x3 = p256Add(x3, z3)
+    z3 = p256Sub(t1, x3)
+    x3 = p256Add(t1, x3)
+    y3 = p256Mul(b, y3)
+    t1 = p256Add(t2, t2)
+    t2 = p256Add(t1, t2)
+    y3 = p256Sub(y3, t2)
+    y3 = p256Sub(y3, t0)
+    t1 = p256Add(y3, y3)
+    y3 = p256Add(t1, y3)
+    t1 = p256Add(t0, t0)
+    t0 = p256Add(t1, t0)
+    t0 = p256Sub(t0, t2)
+    t1 = p256Mul(t4, y3)
+    t2 = p256Mul(t0, y3)
+    y3 = p256Mul(x3, z3)
+    y3 = p256Add(y3, t2)
+    x3 = p256Mul(t3, x3)
+    x3 = p256Sub(x3, t1)
+    z3 = p256Mul(t4, z3)
+    t1 = p256Mul(t3, t0)
+    z3 = p256Add(z3, t1)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// p256PointDouble is Curve.Double for P-256: the field operations called directly (leaves), not
+// through Field's dispatch.
+func p256PointDouble(b Elem, p Point) Point {
+    let mut t0 = p256Mul(p.x, p.x)
+    let t1 = p256Mul(p.y, p.y)
+    let mut t2 = p256Mul(p.z, p.z)
+    let mut t3 = p256Mul(p.x, p.y)
+    t3 = p256Add(t3, t3)
+    let mut z3 = p256Mul(p.x, p.z)
+    z3 = p256Add(z3, z3)
+    let mut y3 = p256Mul(b, t2)
+    y3 = p256Sub(y3, z3)
+    let mut x3 = p256Add(y3, y3)
+    y3 = p256Add(x3, y3)
+    x3 = p256Sub(t1, y3)
+    y3 = p256Add(t1, y3)
+    y3 = p256Mul(x3, y3)
+    x3 = p256Mul(x3, t3)
+    t3 = p256Add(t2, t2)
+    t2 = p256Add(t2, t3)
+    z3 = p256Mul(b, z3)
+    z3 = p256Sub(z3, t2)
+    z3 = p256Sub(z3, t0)
+    t3 = p256Add(z3, z3)
+    z3 = p256Add(z3, t3)
+    t3 = p256Add(t0, t0)
+    t0 = p256Add(t3, t0)
+    t0 = p256Sub(t0, t2)
+    t0 = p256Mul(t0, z3)
+    y3 = p256Add(y3, t0)
+    t0 = p256Mul(p.y, p.z)
+    t0 = p256Add(t0, t0)
+    z3 = p256Mul(t0, z3)
+    x3 = p256Sub(x3, z3)
+    z3 = p256Mul(t0, t1)
+    z3 = p256Add(z3, z3)
+    z3 = p256Add(z3, z3)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// p384PointAdd is Curve.Add for P-384: the field operations called
+// directly (leaves).
+func p384PointAdd(b Elem, p1 Point, p2 Point) Point {
+    let mut t0 = p384Mul(p1.x, p2.x)
+    let mut t1 = p384Mul(p1.y, p2.y)
+    let mut t2 = p384Mul(p1.z, p2.z)
+    let mut t3 = p384Add(p1.x, p1.y)
+    let mut t4 = p384Add(p2.x, p2.y)
+    t3 = p384Mul(t3, t4)
+    t4 = p384Add(t0, t1)
+    t3 = p384Sub(t3, t4)
+    t4 = p384Add(p1.y, p1.z)
+    let mut x3 = p384Add(p2.y, p2.z)
+    t4 = p384Mul(t4, x3)
+    x3 = p384Add(t1, t2)
+    t4 = p384Sub(t4, x3)
+    x3 = p384Add(p1.x, p1.z)
+    let mut y3 = p384Add(p2.x, p2.z)
+    x3 = p384Mul(x3, y3)
+    y3 = p384Add(t0, t2)
+    y3 = p384Sub(x3, y3)
+    let mut z3 = p384Mul(b, t2)
+    x3 = p384Sub(y3, z3)
+    z3 = p384Add(x3, x3)
+    x3 = p384Add(x3, z3)
+    z3 = p384Sub(t1, x3)
+    x3 = p384Add(t1, x3)
+    y3 = p384Mul(b, y3)
+    t1 = p384Add(t2, t2)
+    t2 = p384Add(t1, t2)
+    y3 = p384Sub(y3, t2)
+    y3 = p384Sub(y3, t0)
+    t1 = p384Add(y3, y3)
+    y3 = p384Add(t1, y3)
+    t1 = p384Add(t0, t0)
+    t0 = p384Add(t1, t0)
+    t0 = p384Sub(t0, t2)
+    t1 = p384Mul(t4, y3)
+    t2 = p384Mul(t0, y3)
+    y3 = p384Mul(x3, z3)
+    y3 = p384Add(y3, t2)
+    x3 = p384Mul(t3, x3)
+    x3 = p384Sub(x3, t1)
+    z3 = p384Mul(t4, z3)
+    t1 = p384Mul(t3, t0)
+    z3 = p384Add(z3, t1)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// p384PointDouble is Curve.Double for P-384: the field operations
+// called directly (leaves).
+func p384PointDouble(b Elem, p Point) Point {
+    let mut t0 = p384Mul(p.x, p.x)
+    let t1 = p384Mul(p.y, p.y)
+    let mut t2 = p384Mul(p.z, p.z)
+    let mut t3 = p384Mul(p.x, p.y)
+    t3 = p384Add(t3, t3)
+    let mut z3 = p384Mul(p.x, p.z)
+    z3 = p384Add(z3, z3)
+    let mut y3 = p384Mul(b, t2)
+    y3 = p384Sub(y3, z3)
+    let mut x3 = p384Add(y3, y3)
+    y3 = p384Add(x3, y3)
+    x3 = p384Sub(t1, y3)
+    y3 = p384Add(t1, y3)
+    y3 = p384Mul(x3, y3)
+    x3 = p384Mul(x3, t3)
+    t3 = p384Add(t2, t2)
+    t2 = p384Add(t2, t3)
+    z3 = p384Mul(b, z3)
+    z3 = p384Sub(z3, t2)
+    z3 = p384Sub(z3, t0)
+    t3 = p384Add(z3, z3)
+    z3 = p384Add(z3, t3)
+    t3 = p384Add(t0, t0)
+    t0 = p384Add(t3, t0)
+    t0 = p384Sub(t0, t2)
+    t0 = p384Mul(t0, z3)
+    y3 = p384Add(y3, t0)
+    t0 = p384Mul(p.y, p.z)
+    t0 = p384Add(t0, t0)
+    z3 = p384Mul(t0, z3)
+    x3 = p384Sub(x3, z3)
+    z3 = p384Mul(t0, t1)
+    z3 = p384Add(z3, z3)
+    z3 = p384Add(z3, z3)
+    return Point{ x: x3, y: y3, z: z3 }
+}
+
+// P-384's prime (2³⁸⁴ - 2¹²⁸ - 2⁹⁶ + 2³² - 1).
+let p384P = [6]u64{0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff,
+    0xffffffffffffffff}
+
+// p384Add is Add for P-384's prime (its limbs constants).
+func p384Add(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut carry = u64(0)
+    for let mut i = 0; i < 6; i = i + 1 {
+        let s, c = bits.Add64(a.l[i], b.l[i], carry)
+        t.l[i] = s
+        carry = c
+    }
+    let mut d Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < 6; i = i + 1 {
+        let s, bo = bits.Sub64(t.l[i], p384P[i], borrow)
+        d.l[i] = s
+        borrow = bo
+    }
+    // keep d unless t < p: borrow out and no carry in
+    let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
+    let mut r Elem
+    for let mut i = 0; i < 6; i = i + 1 {
+        r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
+    }
+    return r
+}
+
+// p384Sub is Sub for P-384's prime.
+func p384Sub(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < 6; i = i + 1 {
+        let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
+        t.l[i] = s
+        borrow = bo
+    }
+    // add p back if it went below zero
+    let mask = wrap_sub(u64(0), borrow)
+    let mut carry = u64(0)
+    for let mut i = 0; i < 6; i = i + 1 {
+        let s, c = bits.Add64(t.l[i], p384P[i] & mask, carry)
+        t.l[i] = s
+        carry = c
+    }
+    return t
+}
+
+// p384Mul is Mul for P-384's prime: CIOS written out, the prime's limbs
+// constants (-p⁻¹ mod 2⁶⁴ = 2³² + 1).
+func p384Mul(a Elem, b Elem) Elem {
+    let mut t0 = u64(0)
+    let mut t1 = u64(0)
+    let mut t2 = u64(0)
+    let mut t3 = u64(0)
+    let mut t4 = u64(0)
+    let mut t5 = u64(0)
+    let mut t6 = u64(0)
+    let mut t7 = u64(0)
+    // t += a·b[0]
+    let mut c = u64(0)
+    let h0_0, l0_0 = bits.Mul64(a.l[0], b.l[0])
+    let s0_0, k0_0 = bits.Add64(l0_0, t0, 0)
+    let u0_0, q0_0 = bits.Add64(s0_0, c, 0)
+    t0 = u0_0
+    c = wrap_add(wrap_add(h0_0, k0_0), q0_0)
+    let h0_1, l0_1 = bits.Mul64(a.l[1], b.l[0])
+    let s0_1, k0_1 = bits.Add64(l0_1, t1, 0)
+    let u0_1, q0_1 = bits.Add64(s0_1, c, 0)
+    t1 = u0_1
+    c = wrap_add(wrap_add(h0_1, k0_1), q0_1)
+    let h0_2, l0_2 = bits.Mul64(a.l[2], b.l[0])
+    let s0_2, k0_2 = bits.Add64(l0_2, t2, 0)
+    let u0_2, q0_2 = bits.Add64(s0_2, c, 0)
+    t2 = u0_2
+    c = wrap_add(wrap_add(h0_2, k0_2), q0_2)
+    let h0_3, l0_3 = bits.Mul64(a.l[3], b.l[0])
+    let s0_3, k0_3 = bits.Add64(l0_3, t3, 0)
+    let u0_3, q0_3 = bits.Add64(s0_3, c, 0)
+    t3 = u0_3
+    c = wrap_add(wrap_add(h0_3, k0_3), q0_3)
+    let h0_4, l0_4 = bits.Mul64(a.l[4], b.l[0])
+    let s0_4, k0_4 = bits.Add64(l0_4, t4, 0)
+    let u0_4, q0_4 = bits.Add64(s0_4, c, 0)
+    t4 = u0_4
+    c = wrap_add(wrap_add(h0_4, k0_4), q0_4)
+    let h0_5, l0_5 = bits.Mul64(a.l[5], b.l[0])
+    let s0_5, k0_5 = bits.Add64(l0_5, t5, 0)
+    let u0_5, q0_5 = bits.Add64(s0_5, c, 0)
+    t5 = u0_5
+    c = wrap_add(wrap_add(h0_5, k0_5), q0_5)
+    let v0, w0 = bits.Add64(t6, c, 0)
+    t6 = v0
+    t7 = w0
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m0 = wrap_add(t0, t0 << 32)
+    let mh0_0, ml0_0 = bits.Mul64(m0, 0x00000000ffffffff)
+    let _, mk0_0 = bits.Add64(ml0_0, t0, 0)
+    c = wrap_add(mh0_0, mk0_0)
+    let mh0_1, ml0_1 = bits.Mul64(m0, 0xffffffff00000000)
+    let ms0_1, mk0_1 = bits.Add64(ml0_1, t1, 0)
+    let mu0_1, mq0_1 = bits.Add64(ms0_1, c, 0)
+    t0 = mu0_1
+    c = wrap_add(wrap_add(mh0_1, mk0_1), mq0_1)
+    let mh0_2, ml0_2 = bits.Mul64(m0, 0xfffffffffffffffe)
+    let ms0_2, mk0_2 = bits.Add64(ml0_2, t2, 0)
+    let mu0_2, mq0_2 = bits.Add64(ms0_2, c, 0)
+    t1 = mu0_2
+    c = wrap_add(wrap_add(mh0_2, mk0_2), mq0_2)
+    let mh0_3, ml0_3 = bits.Mul64(m0, 0xffffffffffffffff)
+    let ms0_3, mk0_3 = bits.Add64(ml0_3, t3, 0)
+    let mu0_3, mq0_3 = bits.Add64(ms0_3, c, 0)
+    t2 = mu0_3
+    c = wrap_add(wrap_add(mh0_3, mk0_3), mq0_3)
+    let mh0_4, ml0_4 = bits.Mul64(m0, 0xffffffffffffffff)
+    let ms0_4, mk0_4 = bits.Add64(ml0_4, t4, 0)
+    let mu0_4, mq0_4 = bits.Add64(ms0_4, c, 0)
+    t3 = mu0_4
+    c = wrap_add(wrap_add(mh0_4, mk0_4), mq0_4)
+    let mh0_5, ml0_5 = bits.Mul64(m0, 0xffffffffffffffff)
+    let ms0_5, mk0_5 = bits.Add64(ml0_5, t5, 0)
+    let mu0_5, mq0_5 = bits.Add64(ms0_5, c, 0)
+    t4 = mu0_5
+    c = wrap_add(wrap_add(mh0_5, mk0_5), mq0_5)
+    let x0, y0 = bits.Add64(t6, c, 0)
+    t5 = x0
+    t6 = wrap_add(t7, y0)
+    // t += a·b[1]
+    c = 0
+    let h1_0, l1_0 = bits.Mul64(a.l[0], b.l[1])
+    let s1_0, k1_0 = bits.Add64(l1_0, t0, 0)
+    let u1_0, q1_0 = bits.Add64(s1_0, c, 0)
+    t0 = u1_0
+    c = wrap_add(wrap_add(h1_0, k1_0), q1_0)
+    let h1_1, l1_1 = bits.Mul64(a.l[1], b.l[1])
+    let s1_1, k1_1 = bits.Add64(l1_1, t1, 0)
+    let u1_1, q1_1 = bits.Add64(s1_1, c, 0)
+    t1 = u1_1
+    c = wrap_add(wrap_add(h1_1, k1_1), q1_1)
+    let h1_2, l1_2 = bits.Mul64(a.l[2], b.l[1])
+    let s1_2, k1_2 = bits.Add64(l1_2, t2, 0)
+    let u1_2, q1_2 = bits.Add64(s1_2, c, 0)
+    t2 = u1_2
+    c = wrap_add(wrap_add(h1_2, k1_2), q1_2)
+    let h1_3, l1_3 = bits.Mul64(a.l[3], b.l[1])
+    let s1_3, k1_3 = bits.Add64(l1_3, t3, 0)
+    let u1_3, q1_3 = bits.Add64(s1_3, c, 0)
+    t3 = u1_3
+    c = wrap_add(wrap_add(h1_3, k1_3), q1_3)
+    let h1_4, l1_4 = bits.Mul64(a.l[4], b.l[1])
+    let s1_4, k1_4 = bits.Add64(l1_4, t4, 0)
+    let u1_4, q1_4 = bits.Add64(s1_4, c, 0)
+    t4 = u1_4
+    c = wrap_add(wrap_add(h1_4, k1_4), q1_4)
+    let h1_5, l1_5 = bits.Mul64(a.l[5], b.l[1])
+    let s1_5, k1_5 = bits.Add64(l1_5, t5, 0)
+    let u1_5, q1_5 = bits.Add64(s1_5, c, 0)
+    t5 = u1_5
+    c = wrap_add(wrap_add(h1_5, k1_5), q1_5)
+    let v1, w1 = bits.Add64(t6, c, 0)
+    t6 = v1
+    t7 = w1
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m1 = wrap_add(t0, t0 << 32)
+    let mh1_0, ml1_0 = bits.Mul64(m1, 0x00000000ffffffff)
+    let _, mk1_0 = bits.Add64(ml1_0, t0, 0)
+    c = wrap_add(mh1_0, mk1_0)
+    let mh1_1, ml1_1 = bits.Mul64(m1, 0xffffffff00000000)
+    let ms1_1, mk1_1 = bits.Add64(ml1_1, t1, 0)
+    let mu1_1, mq1_1 = bits.Add64(ms1_1, c, 0)
+    t0 = mu1_1
+    c = wrap_add(wrap_add(mh1_1, mk1_1), mq1_1)
+    let mh1_2, ml1_2 = bits.Mul64(m1, 0xfffffffffffffffe)
+    let ms1_2, mk1_2 = bits.Add64(ml1_2, t2, 0)
+    let mu1_2, mq1_2 = bits.Add64(ms1_2, c, 0)
+    t1 = mu1_2
+    c = wrap_add(wrap_add(mh1_2, mk1_2), mq1_2)
+    let mh1_3, ml1_3 = bits.Mul64(m1, 0xffffffffffffffff)
+    let ms1_3, mk1_3 = bits.Add64(ml1_3, t3, 0)
+    let mu1_3, mq1_3 = bits.Add64(ms1_3, c, 0)
+    t2 = mu1_3
+    c = wrap_add(wrap_add(mh1_3, mk1_3), mq1_3)
+    let mh1_4, ml1_4 = bits.Mul64(m1, 0xffffffffffffffff)
+    let ms1_4, mk1_4 = bits.Add64(ml1_4, t4, 0)
+    let mu1_4, mq1_4 = bits.Add64(ms1_4, c, 0)
+    t3 = mu1_4
+    c = wrap_add(wrap_add(mh1_4, mk1_4), mq1_4)
+    let mh1_5, ml1_5 = bits.Mul64(m1, 0xffffffffffffffff)
+    let ms1_5, mk1_5 = bits.Add64(ml1_5, t5, 0)
+    let mu1_5, mq1_5 = bits.Add64(ms1_5, c, 0)
+    t4 = mu1_5
+    c = wrap_add(wrap_add(mh1_5, mk1_5), mq1_5)
+    let x1, y1 = bits.Add64(t6, c, 0)
+    t5 = x1
+    t6 = wrap_add(t7, y1)
+    // t += a·b[2]
+    c = 0
+    let h2_0, l2_0 = bits.Mul64(a.l[0], b.l[2])
+    let s2_0, k2_0 = bits.Add64(l2_0, t0, 0)
+    let u2_0, q2_0 = bits.Add64(s2_0, c, 0)
+    t0 = u2_0
+    c = wrap_add(wrap_add(h2_0, k2_0), q2_0)
+    let h2_1, l2_1 = bits.Mul64(a.l[1], b.l[2])
+    let s2_1, k2_1 = bits.Add64(l2_1, t1, 0)
+    let u2_1, q2_1 = bits.Add64(s2_1, c, 0)
+    t1 = u2_1
+    c = wrap_add(wrap_add(h2_1, k2_1), q2_1)
+    let h2_2, l2_2 = bits.Mul64(a.l[2], b.l[2])
+    let s2_2, k2_2 = bits.Add64(l2_2, t2, 0)
+    let u2_2, q2_2 = bits.Add64(s2_2, c, 0)
+    t2 = u2_2
+    c = wrap_add(wrap_add(h2_2, k2_2), q2_2)
+    let h2_3, l2_3 = bits.Mul64(a.l[3], b.l[2])
+    let s2_3, k2_3 = bits.Add64(l2_3, t3, 0)
+    let u2_3, q2_3 = bits.Add64(s2_3, c, 0)
+    t3 = u2_3
+    c = wrap_add(wrap_add(h2_3, k2_3), q2_3)
+    let h2_4, l2_4 = bits.Mul64(a.l[4], b.l[2])
+    let s2_4, k2_4 = bits.Add64(l2_4, t4, 0)
+    let u2_4, q2_4 = bits.Add64(s2_4, c, 0)
+    t4 = u2_4
+    c = wrap_add(wrap_add(h2_4, k2_4), q2_4)
+    let h2_5, l2_5 = bits.Mul64(a.l[5], b.l[2])
+    let s2_5, k2_5 = bits.Add64(l2_5, t5, 0)
+    let u2_5, q2_5 = bits.Add64(s2_5, c, 0)
+    t5 = u2_5
+    c = wrap_add(wrap_add(h2_5, k2_5), q2_5)
+    let v2, w2 = bits.Add64(t6, c, 0)
+    t6 = v2
+    t7 = w2
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m2 = wrap_add(t0, t0 << 32)
+    let mh2_0, ml2_0 = bits.Mul64(m2, 0x00000000ffffffff)
+    let _, mk2_0 = bits.Add64(ml2_0, t0, 0)
+    c = wrap_add(mh2_0, mk2_0)
+    let mh2_1, ml2_1 = bits.Mul64(m2, 0xffffffff00000000)
+    let ms2_1, mk2_1 = bits.Add64(ml2_1, t1, 0)
+    let mu2_1, mq2_1 = bits.Add64(ms2_1, c, 0)
+    t0 = mu2_1
+    c = wrap_add(wrap_add(mh2_1, mk2_1), mq2_1)
+    let mh2_2, ml2_2 = bits.Mul64(m2, 0xfffffffffffffffe)
+    let ms2_2, mk2_2 = bits.Add64(ml2_2, t2, 0)
+    let mu2_2, mq2_2 = bits.Add64(ms2_2, c, 0)
+    t1 = mu2_2
+    c = wrap_add(wrap_add(mh2_2, mk2_2), mq2_2)
+    let mh2_3, ml2_3 = bits.Mul64(m2, 0xffffffffffffffff)
+    let ms2_3, mk2_3 = bits.Add64(ml2_3, t3, 0)
+    let mu2_3, mq2_3 = bits.Add64(ms2_3, c, 0)
+    t2 = mu2_3
+    c = wrap_add(wrap_add(mh2_3, mk2_3), mq2_3)
+    let mh2_4, ml2_4 = bits.Mul64(m2, 0xffffffffffffffff)
+    let ms2_4, mk2_4 = bits.Add64(ml2_4, t4, 0)
+    let mu2_4, mq2_4 = bits.Add64(ms2_4, c, 0)
+    t3 = mu2_4
+    c = wrap_add(wrap_add(mh2_4, mk2_4), mq2_4)
+    let mh2_5, ml2_5 = bits.Mul64(m2, 0xffffffffffffffff)
+    let ms2_5, mk2_5 = bits.Add64(ml2_5, t5, 0)
+    let mu2_5, mq2_5 = bits.Add64(ms2_5, c, 0)
+    t4 = mu2_5
+    c = wrap_add(wrap_add(mh2_5, mk2_5), mq2_5)
+    let x2, y2 = bits.Add64(t6, c, 0)
+    t5 = x2
+    t6 = wrap_add(t7, y2)
+    // t += a·b[3]
+    c = 0
+    let h3_0, l3_0 = bits.Mul64(a.l[0], b.l[3])
+    let s3_0, k3_0 = bits.Add64(l3_0, t0, 0)
+    let u3_0, q3_0 = bits.Add64(s3_0, c, 0)
+    t0 = u3_0
+    c = wrap_add(wrap_add(h3_0, k3_0), q3_0)
+    let h3_1, l3_1 = bits.Mul64(a.l[1], b.l[3])
+    let s3_1, k3_1 = bits.Add64(l3_1, t1, 0)
+    let u3_1, q3_1 = bits.Add64(s3_1, c, 0)
+    t1 = u3_1
+    c = wrap_add(wrap_add(h3_1, k3_1), q3_1)
+    let h3_2, l3_2 = bits.Mul64(a.l[2], b.l[3])
+    let s3_2, k3_2 = bits.Add64(l3_2, t2, 0)
+    let u3_2, q3_2 = bits.Add64(s3_2, c, 0)
+    t2 = u3_2
+    c = wrap_add(wrap_add(h3_2, k3_2), q3_2)
+    let h3_3, l3_3 = bits.Mul64(a.l[3], b.l[3])
+    let s3_3, k3_3 = bits.Add64(l3_3, t3, 0)
+    let u3_3, q3_3 = bits.Add64(s3_3, c, 0)
+    t3 = u3_3
+    c = wrap_add(wrap_add(h3_3, k3_3), q3_3)
+    let h3_4, l3_4 = bits.Mul64(a.l[4], b.l[3])
+    let s3_4, k3_4 = bits.Add64(l3_4, t4, 0)
+    let u3_4, q3_4 = bits.Add64(s3_4, c, 0)
+    t4 = u3_4
+    c = wrap_add(wrap_add(h3_4, k3_4), q3_4)
+    let h3_5, l3_5 = bits.Mul64(a.l[5], b.l[3])
+    let s3_5, k3_5 = bits.Add64(l3_5, t5, 0)
+    let u3_5, q3_5 = bits.Add64(s3_5, c, 0)
+    t5 = u3_5
+    c = wrap_add(wrap_add(h3_5, k3_5), q3_5)
+    let v3, w3 = bits.Add64(t6, c, 0)
+    t6 = v3
+    t7 = w3
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m3 = wrap_add(t0, t0 << 32)
+    let mh3_0, ml3_0 = bits.Mul64(m3, 0x00000000ffffffff)
+    let _, mk3_0 = bits.Add64(ml3_0, t0, 0)
+    c = wrap_add(mh3_0, mk3_0)
+    let mh3_1, ml3_1 = bits.Mul64(m3, 0xffffffff00000000)
+    let ms3_1, mk3_1 = bits.Add64(ml3_1, t1, 0)
+    let mu3_1, mq3_1 = bits.Add64(ms3_1, c, 0)
+    t0 = mu3_1
+    c = wrap_add(wrap_add(mh3_1, mk3_1), mq3_1)
+    let mh3_2, ml3_2 = bits.Mul64(m3, 0xfffffffffffffffe)
+    let ms3_2, mk3_2 = bits.Add64(ml3_2, t2, 0)
+    let mu3_2, mq3_2 = bits.Add64(ms3_2, c, 0)
+    t1 = mu3_2
+    c = wrap_add(wrap_add(mh3_2, mk3_2), mq3_2)
+    let mh3_3, ml3_3 = bits.Mul64(m3, 0xffffffffffffffff)
+    let ms3_3, mk3_3 = bits.Add64(ml3_3, t3, 0)
+    let mu3_3, mq3_3 = bits.Add64(ms3_3, c, 0)
+    t2 = mu3_3
+    c = wrap_add(wrap_add(mh3_3, mk3_3), mq3_3)
+    let mh3_4, ml3_4 = bits.Mul64(m3, 0xffffffffffffffff)
+    let ms3_4, mk3_4 = bits.Add64(ml3_4, t4, 0)
+    let mu3_4, mq3_4 = bits.Add64(ms3_4, c, 0)
+    t3 = mu3_4
+    c = wrap_add(wrap_add(mh3_4, mk3_4), mq3_4)
+    let mh3_5, ml3_5 = bits.Mul64(m3, 0xffffffffffffffff)
+    let ms3_5, mk3_5 = bits.Add64(ml3_5, t5, 0)
+    let mu3_5, mq3_5 = bits.Add64(ms3_5, c, 0)
+    t4 = mu3_5
+    c = wrap_add(wrap_add(mh3_5, mk3_5), mq3_5)
+    let x3, y3 = bits.Add64(t6, c, 0)
+    t5 = x3
+    t6 = wrap_add(t7, y3)
+    // t += a·b[4]
+    c = 0
+    let h4_0, l4_0 = bits.Mul64(a.l[0], b.l[4])
+    let s4_0, k4_0 = bits.Add64(l4_0, t0, 0)
+    let u4_0, q4_0 = bits.Add64(s4_0, c, 0)
+    t0 = u4_0
+    c = wrap_add(wrap_add(h4_0, k4_0), q4_0)
+    let h4_1, l4_1 = bits.Mul64(a.l[1], b.l[4])
+    let s4_1, k4_1 = bits.Add64(l4_1, t1, 0)
+    let u4_1, q4_1 = bits.Add64(s4_1, c, 0)
+    t1 = u4_1
+    c = wrap_add(wrap_add(h4_1, k4_1), q4_1)
+    let h4_2, l4_2 = bits.Mul64(a.l[2], b.l[4])
+    let s4_2, k4_2 = bits.Add64(l4_2, t2, 0)
+    let u4_2, q4_2 = bits.Add64(s4_2, c, 0)
+    t2 = u4_2
+    c = wrap_add(wrap_add(h4_2, k4_2), q4_2)
+    let h4_3, l4_3 = bits.Mul64(a.l[3], b.l[4])
+    let s4_3, k4_3 = bits.Add64(l4_3, t3, 0)
+    let u4_3, q4_3 = bits.Add64(s4_3, c, 0)
+    t3 = u4_3
+    c = wrap_add(wrap_add(h4_3, k4_3), q4_3)
+    let h4_4, l4_4 = bits.Mul64(a.l[4], b.l[4])
+    let s4_4, k4_4 = bits.Add64(l4_4, t4, 0)
+    let u4_4, q4_4 = bits.Add64(s4_4, c, 0)
+    t4 = u4_4
+    c = wrap_add(wrap_add(h4_4, k4_4), q4_4)
+    let h4_5, l4_5 = bits.Mul64(a.l[5], b.l[4])
+    let s4_5, k4_5 = bits.Add64(l4_5, t5, 0)
+    let u4_5, q4_5 = bits.Add64(s4_5, c, 0)
+    t5 = u4_5
+    c = wrap_add(wrap_add(h4_5, k4_5), q4_5)
+    let v4, w4 = bits.Add64(t6, c, 0)
+    t6 = v4
+    t7 = w4
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m4 = wrap_add(t0, t0 << 32)
+    let mh4_0, ml4_0 = bits.Mul64(m4, 0x00000000ffffffff)
+    let _, mk4_0 = bits.Add64(ml4_0, t0, 0)
+    c = wrap_add(mh4_0, mk4_0)
+    let mh4_1, ml4_1 = bits.Mul64(m4, 0xffffffff00000000)
+    let ms4_1, mk4_1 = bits.Add64(ml4_1, t1, 0)
+    let mu4_1, mq4_1 = bits.Add64(ms4_1, c, 0)
+    t0 = mu4_1
+    c = wrap_add(wrap_add(mh4_1, mk4_1), mq4_1)
+    let mh4_2, ml4_2 = bits.Mul64(m4, 0xfffffffffffffffe)
+    let ms4_2, mk4_2 = bits.Add64(ml4_2, t2, 0)
+    let mu4_2, mq4_2 = bits.Add64(ms4_2, c, 0)
+    t1 = mu4_2
+    c = wrap_add(wrap_add(mh4_2, mk4_2), mq4_2)
+    let mh4_3, ml4_3 = bits.Mul64(m4, 0xffffffffffffffff)
+    let ms4_3, mk4_3 = bits.Add64(ml4_3, t3, 0)
+    let mu4_3, mq4_3 = bits.Add64(ms4_3, c, 0)
+    t2 = mu4_3
+    c = wrap_add(wrap_add(mh4_3, mk4_3), mq4_3)
+    let mh4_4, ml4_4 = bits.Mul64(m4, 0xffffffffffffffff)
+    let ms4_4, mk4_4 = bits.Add64(ml4_4, t4, 0)
+    let mu4_4, mq4_4 = bits.Add64(ms4_4, c, 0)
+    t3 = mu4_4
+    c = wrap_add(wrap_add(mh4_4, mk4_4), mq4_4)
+    let mh4_5, ml4_5 = bits.Mul64(m4, 0xffffffffffffffff)
+    let ms4_5, mk4_5 = bits.Add64(ml4_5, t5, 0)
+    let mu4_5, mq4_5 = bits.Add64(ms4_5, c, 0)
+    t4 = mu4_5
+    c = wrap_add(wrap_add(mh4_5, mk4_5), mq4_5)
+    let x4, y4 = bits.Add64(t6, c, 0)
+    t5 = x4
+    t6 = wrap_add(t7, y4)
+    // t += a·b[5]
+    c = 0
+    let h5_0, l5_0 = bits.Mul64(a.l[0], b.l[5])
+    let s5_0, k5_0 = bits.Add64(l5_0, t0, 0)
+    let u5_0, q5_0 = bits.Add64(s5_0, c, 0)
+    t0 = u5_0
+    c = wrap_add(wrap_add(h5_0, k5_0), q5_0)
+    let h5_1, l5_1 = bits.Mul64(a.l[1], b.l[5])
+    let s5_1, k5_1 = bits.Add64(l5_1, t1, 0)
+    let u5_1, q5_1 = bits.Add64(s5_1, c, 0)
+    t1 = u5_1
+    c = wrap_add(wrap_add(h5_1, k5_1), q5_1)
+    let h5_2, l5_2 = bits.Mul64(a.l[2], b.l[5])
+    let s5_2, k5_2 = bits.Add64(l5_2, t2, 0)
+    let u5_2, q5_2 = bits.Add64(s5_2, c, 0)
+    t2 = u5_2
+    c = wrap_add(wrap_add(h5_2, k5_2), q5_2)
+    let h5_3, l5_3 = bits.Mul64(a.l[3], b.l[5])
+    let s5_3, k5_3 = bits.Add64(l5_3, t3, 0)
+    let u5_3, q5_3 = bits.Add64(s5_3, c, 0)
+    t3 = u5_3
+    c = wrap_add(wrap_add(h5_3, k5_3), q5_3)
+    let h5_4, l5_4 = bits.Mul64(a.l[4], b.l[5])
+    let s5_4, k5_4 = bits.Add64(l5_4, t4, 0)
+    let u5_4, q5_4 = bits.Add64(s5_4, c, 0)
+    t4 = u5_4
+    c = wrap_add(wrap_add(h5_4, k5_4), q5_4)
+    let h5_5, l5_5 = bits.Mul64(a.l[5], b.l[5])
+    let s5_5, k5_5 = bits.Add64(l5_5, t5, 0)
+    let u5_5, q5_5 = bits.Add64(s5_5, c, 0)
+    t5 = u5_5
+    c = wrap_add(wrap_add(h5_5, k5_5), q5_5)
+    let v5, w5 = bits.Add64(t6, c, 0)
+    t6 = v5
+    t7 = w5
+    // t = (t + m·p) / 2⁶⁴, m = t0·0x100000001
+    let m5 = wrap_add(t0, t0 << 32)
+    let mh5_0, ml5_0 = bits.Mul64(m5, 0x00000000ffffffff)
+    let _, mk5_0 = bits.Add64(ml5_0, t0, 0)
+    c = wrap_add(mh5_0, mk5_0)
+    let mh5_1, ml5_1 = bits.Mul64(m5, 0xffffffff00000000)
+    let ms5_1, mk5_1 = bits.Add64(ml5_1, t1, 0)
+    let mu5_1, mq5_1 = bits.Add64(ms5_1, c, 0)
+    t0 = mu5_1
+    c = wrap_add(wrap_add(mh5_1, mk5_1), mq5_1)
+    let mh5_2, ml5_2 = bits.Mul64(m5, 0xfffffffffffffffe)
+    let ms5_2, mk5_2 = bits.Add64(ml5_2, t2, 0)
+    let mu5_2, mq5_2 = bits.Add64(ms5_2, c, 0)
+    t1 = mu5_2
+    c = wrap_add(wrap_add(mh5_2, mk5_2), mq5_2)
+    let mh5_3, ml5_3 = bits.Mul64(m5, 0xffffffffffffffff)
+    let ms5_3, mk5_3 = bits.Add64(ml5_3, t3, 0)
+    let mu5_3, mq5_3 = bits.Add64(ms5_3, c, 0)
+    t2 = mu5_3
+    c = wrap_add(wrap_add(mh5_3, mk5_3), mq5_3)
+    let mh5_4, ml5_4 = bits.Mul64(m5, 0xffffffffffffffff)
+    let ms5_4, mk5_4 = bits.Add64(ml5_4, t4, 0)
+    let mu5_4, mq5_4 = bits.Add64(ms5_4, c, 0)
+    t3 = mu5_4
+    c = wrap_add(wrap_add(mh5_4, mk5_4), mq5_4)
+    let mh5_5, ml5_5 = bits.Mul64(m5, 0xffffffffffffffff)
+    let ms5_5, mk5_5 = bits.Add64(ml5_5, t5, 0)
+    let mu5_5, mq5_5 = bits.Add64(ms5_5, c, 0)
+    t4 = mu5_5
+    c = wrap_add(wrap_add(mh5_5, mk5_5), mq5_5)
+    let x5, y5 = bits.Add64(t6, c, 0)
+    t5 = x5
+    t6 = wrap_add(t7, y5)
+    // t - p unless t < p (constant time)
+    let d0, b0 = bits.Sub64(t0, 0x00000000ffffffff, 0)
+    let d1, b1 = bits.Sub64(t1, 0xffffffff00000000, b0)
+    let d2, b2 = bits.Sub64(t2, 0xfffffffffffffffe, b1)
+    let d3, b3 = bits.Sub64(t3, 0xffffffffffffffff, b2)
+    let d4, b4 = bits.Sub64(t4, 0xffffffffffffffff, b3)
+    let d5, b5 = bits.Sub64(t5, 0xffffffffffffffff, b4)
+    let keep = wrap_sub(u64(0), b5 & (t6 ^ 1))
+    let mut r Elem
+    r.l[0] = (t0 & keep) | (d0 & ^keep)
+    r.l[1] = (t1 & keep) | (d1 & ^keep)
+    r.l[2] = (t2 & keep) | (d2 & ^keep)
+    r.l[3] = (t3 & keep) | (d3 & ^keep)
+    r.l[4] = (t4 & keep) | (d4 & ^keep)
+    r.l[5] = (t5 & keep) | (d5 & ^keep)
+    return r
+}
+
+// p256Add is Add for P-256's prime (its limbs constants).
+func p256Add(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut carry = u64(0)
+    for let mut i = 0; i < 4; i = i + 1 {
+        let s, c = bits.Add64(a.l[i], b.l[i], carry)
+        t.l[i] = s
+        carry = c
+    }
+    let mut d Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < 4; i = i + 1 {
+        let s, bo = bits.Sub64(t.l[i], p256P[i], borrow)
+        d.l[i] = s
+        borrow = bo
+    }
+    // keep d unless t < p: borrow out and no carry in
+    let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
+    let mut r Elem
+    for let mut i = 0; i < 4; i = i + 1 {
+        r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
+    }
+    return r
+}
+
+// p256Sub is Sub for P-256's prime.
+func p256Sub(a Elem, b Elem) Elem {
+    let mut t Elem
+    let mut borrow = u64(0)
+    for let mut i = 0; i < 4; i = i + 1 {
+        let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
+        t.l[i] = s
+        borrow = bo
+    }
+    // add p back if it went below zero
+    let mask = wrap_sub(u64(0), borrow)
+    let mut carry = u64(0)
+    for let mut i = 0; i < 4; i = i + 1 {
+        let s, c = bits.Add64(t.l[i], p256P[i] & mask, carry)
+        t.l[i] = s
+        carry = c
+    }
+    return t
+}
+
+// p256Mul is Mul for P-256's prime: CIOS written out (as fiat-crypto's
+// code is), the prime's limbs constants (-p⁻¹ mod 2⁶⁴ = 1).
+func p256Mul(a Elem, b Elem) Elem {
+    let mut t0 = u64(0)
+    let mut t1 = u64(0)
+    let mut t2 = u64(0)
+    let mut t3 = u64(0)
+    let mut t4 = u64(0)
+    let mut t5 = u64(0)
+    // t += a·b[0]
+    let mut c = u64(0)
+    let h0_0, l0_0 = bits.Mul64(a.l[0], b.l[0])
+    let s0_0, k0_0 = bits.Add64(l0_0, t0, 0)
+    let u0_0, q0_0 = bits.Add64(s0_0, c, 0)
+    t0 = u0_0
+    c = wrap_add(wrap_add(h0_0, k0_0), q0_0)
+    let h0_1, l0_1 = bits.Mul64(a.l[1], b.l[0])
+    let s0_1, k0_1 = bits.Add64(l0_1, t1, 0)
+    let u0_1, q0_1 = bits.Add64(s0_1, c, 0)
+    t1 = u0_1
+    c = wrap_add(wrap_add(h0_1, k0_1), q0_1)
+    let h0_2, l0_2 = bits.Mul64(a.l[2], b.l[0])
+    let s0_2, k0_2 = bits.Add64(l0_2, t2, 0)
+    let u0_2, q0_2 = bits.Add64(s0_2, c, 0)
+    t2 = u0_2
+    c = wrap_add(wrap_add(h0_2, k0_2), q0_2)
+    let h0_3, l0_3 = bits.Mul64(a.l[3], b.l[0])
+    let s0_3, k0_3 = bits.Add64(l0_3, t3, 0)
+    let u0_3, q0_3 = bits.Add64(s0_3, c, 0)
+    t3 = u0_3
+    c = wrap_add(wrap_add(h0_3, k0_3), q0_3)
+    let v0, w0 = bits.Add64(t4, c, 0)
+    t4 = v0
+    t5 = w0
+    // t = (t + m·p) / 2⁶⁴, m = t0 (-p⁻¹ = 1 mod 2⁶⁴)
+    let m0 = t0
+    let mh0_0, ml0_0 = bits.Mul64(m0, 0xffffffffffffffff)
+    let _, mk0_0 = bits.Add64(ml0_0, t0, 0)
+    c = wrap_add(mh0_0, mk0_0)
+    let mh0_1, ml0_1 = bits.Mul64(m0, 0x00000000ffffffff)
+    let ms0_1, mk0_1 = bits.Add64(ml0_1, t1, 0)
+    let mu0_1, mq0_1 = bits.Add64(ms0_1, c, 0)
+    t0 = mu0_1
+    c = wrap_add(wrap_add(mh0_1, mk0_1), mq0_1)
+    let ms0_2, mq0_2 = bits.Add64(t2, c, 0)
+    t1 = ms0_2
+    c = mq0_2
+    let mh0_3, ml0_3 = bits.Mul64(m0, 0xffffffff00000001)
+    let ms0_3, mk0_3 = bits.Add64(ml0_3, t3, 0)
+    let mu0_3, mq0_3 = bits.Add64(ms0_3, c, 0)
+    t2 = mu0_3
+    c = wrap_add(wrap_add(mh0_3, mk0_3), mq0_3)
+    let x0, y0 = bits.Add64(t4, c, 0)
+    t3 = x0
+    t4 = wrap_add(t5, y0)
+    // t += a·b[1]
+    c = 0
+    let h1_0, l1_0 = bits.Mul64(a.l[0], b.l[1])
+    let s1_0, k1_0 = bits.Add64(l1_0, t0, 0)
+    let u1_0, q1_0 = bits.Add64(s1_0, c, 0)
+    t0 = u1_0
+    c = wrap_add(wrap_add(h1_0, k1_0), q1_0)
+    let h1_1, l1_1 = bits.Mul64(a.l[1], b.l[1])
+    let s1_1, k1_1 = bits.Add64(l1_1, t1, 0)
+    let u1_1, q1_1 = bits.Add64(s1_1, c, 0)
+    t1 = u1_1
+    c = wrap_add(wrap_add(h1_1, k1_1), q1_1)
+    let h1_2, l1_2 = bits.Mul64(a.l[2], b.l[1])
+    let s1_2, k1_2 = bits.Add64(l1_2, t2, 0)
+    let u1_2, q1_2 = bits.Add64(s1_2, c, 0)
+    t2 = u1_2
+    c = wrap_add(wrap_add(h1_2, k1_2), q1_2)
+    let h1_3, l1_3 = bits.Mul64(a.l[3], b.l[1])
+    let s1_3, k1_3 = bits.Add64(l1_3, t3, 0)
+    let u1_3, q1_3 = bits.Add64(s1_3, c, 0)
+    t3 = u1_3
+    c = wrap_add(wrap_add(h1_3, k1_3), q1_3)
+    let v1, w1 = bits.Add64(t4, c, 0)
+    t4 = v1
+    t5 = w1
+    // t = (t + m·p) / 2⁶⁴, m = t0 (-p⁻¹ = 1 mod 2⁶⁴)
+    let m1 = t0
+    let mh1_0, ml1_0 = bits.Mul64(m1, 0xffffffffffffffff)
+    let _, mk1_0 = bits.Add64(ml1_0, t0, 0)
+    c = wrap_add(mh1_0, mk1_0)
+    let mh1_1, ml1_1 = bits.Mul64(m1, 0x00000000ffffffff)
+    let ms1_1, mk1_1 = bits.Add64(ml1_1, t1, 0)
+    let mu1_1, mq1_1 = bits.Add64(ms1_1, c, 0)
+    t0 = mu1_1
+    c = wrap_add(wrap_add(mh1_1, mk1_1), mq1_1)
+    let ms1_2, mq1_2 = bits.Add64(t2, c, 0)
+    t1 = ms1_2
+    c = mq1_2
+    let mh1_3, ml1_3 = bits.Mul64(m1, 0xffffffff00000001)
+    let ms1_3, mk1_3 = bits.Add64(ml1_3, t3, 0)
+    let mu1_3, mq1_3 = bits.Add64(ms1_3, c, 0)
+    t2 = mu1_3
+    c = wrap_add(wrap_add(mh1_3, mk1_3), mq1_3)
+    let x1, y1 = bits.Add64(t4, c, 0)
+    t3 = x1
+    t4 = wrap_add(t5, y1)
+    // t += a·b[2]
+    c = 0
+    let h2_0, l2_0 = bits.Mul64(a.l[0], b.l[2])
+    let s2_0, k2_0 = bits.Add64(l2_0, t0, 0)
+    let u2_0, q2_0 = bits.Add64(s2_0, c, 0)
+    t0 = u2_0
+    c = wrap_add(wrap_add(h2_0, k2_0), q2_0)
+    let h2_1, l2_1 = bits.Mul64(a.l[1], b.l[2])
+    let s2_1, k2_1 = bits.Add64(l2_1, t1, 0)
+    let u2_1, q2_1 = bits.Add64(s2_1, c, 0)
+    t1 = u2_1
+    c = wrap_add(wrap_add(h2_1, k2_1), q2_1)
+    let h2_2, l2_2 = bits.Mul64(a.l[2], b.l[2])
+    let s2_2, k2_2 = bits.Add64(l2_2, t2, 0)
+    let u2_2, q2_2 = bits.Add64(s2_2, c, 0)
+    t2 = u2_2
+    c = wrap_add(wrap_add(h2_2, k2_2), q2_2)
+    let h2_3, l2_3 = bits.Mul64(a.l[3], b.l[2])
+    let s2_3, k2_3 = bits.Add64(l2_3, t3, 0)
+    let u2_3, q2_3 = bits.Add64(s2_3, c, 0)
+    t3 = u2_3
+    c = wrap_add(wrap_add(h2_3, k2_3), q2_3)
+    let v2, w2 = bits.Add64(t4, c, 0)
+    t4 = v2
+    t5 = w2
+    // t = (t + m·p) / 2⁶⁴, m = t0 (-p⁻¹ = 1 mod 2⁶⁴)
+    let m2 = t0
+    let mh2_0, ml2_0 = bits.Mul64(m2, 0xffffffffffffffff)
+    let _, mk2_0 = bits.Add64(ml2_0, t0, 0)
+    c = wrap_add(mh2_0, mk2_0)
+    let mh2_1, ml2_1 = bits.Mul64(m2, 0x00000000ffffffff)
+    let ms2_1, mk2_1 = bits.Add64(ml2_1, t1, 0)
+    let mu2_1, mq2_1 = bits.Add64(ms2_1, c, 0)
+    t0 = mu2_1
+    c = wrap_add(wrap_add(mh2_1, mk2_1), mq2_1)
+    let ms2_2, mq2_2 = bits.Add64(t2, c, 0)
+    t1 = ms2_2
+    c = mq2_2
+    let mh2_3, ml2_3 = bits.Mul64(m2, 0xffffffff00000001)
+    let ms2_3, mk2_3 = bits.Add64(ml2_3, t3, 0)
+    let mu2_3, mq2_3 = bits.Add64(ms2_3, c, 0)
+    t2 = mu2_3
+    c = wrap_add(wrap_add(mh2_3, mk2_3), mq2_3)
+    let x2, y2 = bits.Add64(t4, c, 0)
+    t3 = x2
+    t4 = wrap_add(t5, y2)
+    // t += a·b[3]
+    c = 0
+    let h3_0, l3_0 = bits.Mul64(a.l[0], b.l[3])
+    let s3_0, k3_0 = bits.Add64(l3_0, t0, 0)
+    let u3_0, q3_0 = bits.Add64(s3_0, c, 0)
+    t0 = u3_0
+    c = wrap_add(wrap_add(h3_0, k3_0), q3_0)
+    let h3_1, l3_1 = bits.Mul64(a.l[1], b.l[3])
+    let s3_1, k3_1 = bits.Add64(l3_1, t1, 0)
+    let u3_1, q3_1 = bits.Add64(s3_1, c, 0)
+    t1 = u3_1
+    c = wrap_add(wrap_add(h3_1, k3_1), q3_1)
+    let h3_2, l3_2 = bits.Mul64(a.l[2], b.l[3])
+    let s3_2, k3_2 = bits.Add64(l3_2, t2, 0)
+    let u3_2, q3_2 = bits.Add64(s3_2, c, 0)
+    t2 = u3_2
+    c = wrap_add(wrap_add(h3_2, k3_2), q3_2)
+    let h3_3, l3_3 = bits.Mul64(a.l[3], b.l[3])
+    let s3_3, k3_3 = bits.Add64(l3_3, t3, 0)
+    let u3_3, q3_3 = bits.Add64(s3_3, c, 0)
+    t3 = u3_3
+    c = wrap_add(wrap_add(h3_3, k3_3), q3_3)
+    let v3, w3 = bits.Add64(t4, c, 0)
+    t4 = v3
+    t5 = w3
+    // t = (t + m·p) / 2⁶⁴, m = t0 (-p⁻¹ = 1 mod 2⁶⁴)
+    let m3 = t0
+    let mh3_0, ml3_0 = bits.Mul64(m3, 0xffffffffffffffff)
+    let _, mk3_0 = bits.Add64(ml3_0, t0, 0)
+    c = wrap_add(mh3_0, mk3_0)
+    let mh3_1, ml3_1 = bits.Mul64(m3, 0x00000000ffffffff)
+    let ms3_1, mk3_1 = bits.Add64(ml3_1, t1, 0)
+    let mu3_1, mq3_1 = bits.Add64(ms3_1, c, 0)
+    t0 = mu3_1
+    c = wrap_add(wrap_add(mh3_1, mk3_1), mq3_1)
+    let ms3_2, mq3_2 = bits.Add64(t2, c, 0)
+    t1 = ms3_2
+    c = mq3_2
+    let mh3_3, ml3_3 = bits.Mul64(m3, 0xffffffff00000001)
+    let ms3_3, mk3_3 = bits.Add64(ml3_3, t3, 0)
+    let mu3_3, mq3_3 = bits.Add64(ms3_3, c, 0)
+    t2 = mu3_3
+    c = wrap_add(wrap_add(mh3_3, mk3_3), mq3_3)
+    let x3, y3 = bits.Add64(t4, c, 0)
+    t3 = x3
+    t4 = wrap_add(t5, y3)
+    // t - p unless t < p (constant time)
+    let d0, b0 = bits.Sub64(t0, 0xffffffffffffffff, 0)
+    let d1, b1 = bits.Sub64(t1, 0x00000000ffffffff, b0)
+    let d2, b2 = bits.Sub64(t2, 0, b1)
+    let d3, b3 = bits.Sub64(t3, 0xffffffff00000001, b2)
+    let keep = wrap_sub(u64(0), b3 & (t4 ^ 1))
+    let mut r Elem
+    r.l[0] = (t0 & keep) | (d0 & ^keep)
+    r.l[1] = (t1 & keep) | (d1 & ^keep)
+    r.l[2] = (t2 & keep) | (d2 & ^keep)
+    r.l[3] = (t3 & keep) | (d3 & ^keep)
+    return r
+}
+
 // ---------- curves ----------
 
 // Curve is a NIST prime curve: its field, the constant b, the base point
@@ -550,6 +1495,12 @@ func (c Curve) Bytes(p Point) ([]u8, bool) {
 
 // Add is p1 + p2 (complete: any points, the identity included).
 func (c Curve) Add(p1 Point, p2 Point) Point {
+    if c.f.p256 {
+        return p256PointAdd(c.b, p1, p2)
+    }
+    if c.f.p384 {
+        return p384PointAdd(c.b, p1, p2)
+    }
     let f = c.f
     let mut t0 = f.Mul(p1.x, p2.x)
     let mut t1 = f.Mul(p1.y, p2.y)
@@ -599,6 +1550,12 @@ func (c Curve) Add(p1 Point, p2 Point) Point {
 
 // Double is 2p.
 func (c Curve) Double(p Point) Point {
+    if c.f.p256 {
+        return p256PointDouble(c.b, p)
+    }
+    if c.f.p384 {
+        return p384PointDouble(c.b, p)
+    }
     let f = c.f
     let mut t0 = f.Square(p.x)
     let t1 = f.Square(p.y)

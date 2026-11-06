@@ -1,0 +1,64 @@
+module rsa
+
+// montHW is montInto in asm: the CIOS loops over 64-bit limbs with mul
+// (rdx:rax), t[n] and t[n + 1] the carries.
+func montHW(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
+    let n = len(nn)
+    asm(mut t: "rdi", in a: "rsi", in b: "r8", in nn: "r9", in np: "r10", in n: "r11", clobber "rax", clobber "rbx", clobber "rcx",
+        clobber "rdx", clobber "r12", clobber "r13", clobber "r14", clobber "r15") {
+        xor r12d, r12d
+    outer:
+        cmp r12, r11
+        jae done
+        mov r14, qword ptr [r8 + r12*8]
+        xor r15d, r15d
+        xor r13d, r13d
+    addmul:
+        mov rax, qword ptr [rsi + r13*8]
+        mul r14
+        add rax, qword ptr [rdi + r13*8]
+        adc rdx, 0
+        add rax, r15
+        adc rdx, 0
+        mov qword ptr [rdi + r13*8], rax
+        mov r15, rdx
+        inc r13
+        cmp r13, r11
+        jb addmul
+        xor ecx, ecx
+        add qword ptr [rdi + r11*8], r15
+        setc cl
+        mov qword ptr [rdi + r11*8 + 8], rcx
+        mov rbx, qword ptr [rdi]
+        imul rbx, r10
+        mov rax, rbx
+        mul qword ptr [r9]
+        add rax, qword ptr [rdi]
+        adc rdx, 0
+        mov r15, rdx
+        mov r13d, 1
+    reduce:
+        cmp r13, r11
+        jae tail
+        mov rax, rbx
+        mul qword ptr [r9 + r13*8]
+        add rax, qword ptr [rdi + r13*8]
+        adc rdx, 0
+        add rax, r15
+        adc rdx, 0
+        mov qword ptr [rdi + r13*8 - 8], rax
+        mov r15, rdx
+        inc r13
+        jmp reduce
+    tail:
+        mov rax, qword ptr [rdi + r11*8]
+        add rax, r15
+        mov qword ptr [rdi + r11*8 - 8], rax
+        mov rax, qword ptr [rdi + r11*8 + 8]
+        adc rax, 0
+        mov qword ptr [rdi + r11*8], rax
+        inc r12
+        jmp outer
+    done:
+    }
+}

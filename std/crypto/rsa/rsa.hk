@@ -6,6 +6,7 @@
 module rsa
 
 import "crypto"
+import "crypto/internal/cpu"
 import "crypto/subtle"
 import "hash"
 import "math/bits"
@@ -39,6 +40,7 @@ struct mont {
     n  []u64 // little-endian limbs
     np u64   // -n⁻¹ mod 2⁶⁴
     rr []u64 // R² mod n
+    hw bool  // montHW (mont_amd64.hk, mont_arm64.hk)
 }
 
 func limbs(be []u8, count int) []u64 {
@@ -73,14 +75,15 @@ func subInPlace(a mut []u64, b []u64) {
 
 func newMont(nBytes []u8) mont {
     let count = (len(nBytes) + 7) / 8
-    let mut m = mont{ n: limbs(nBytes, count) }
+    let mut m = mont{ n: limbs(nBytes, count), hw: cpu.Asm() }
     let mut x = u64(1)
     for let mut i = 0; i < 6; i = i + 1 {
         x = wrap_mul(x, wrap_sub(2, wrap_mul(m.n[0], x)))
     }
     m.np = wrap_sub(0, x)
-    // R² mod n: doubling 1 to R·2^s mod n, then squarings, each of which
-    // (x·x/R) doubles the power of 2 above R, up to 64·count = s·2^sq
+    // R² mod n: doubling 1 to R·2^s mod n (or R - n, then s doublings),
+    // then squarings, each of which (x·x/R) doubles the power of 2 above
+    // R, up to 64·count = s·2^sq
     let mut s = 64 * count
     let mut sq = 0
     for s % 2 == 0 {
@@ -88,8 +91,20 @@ func newMont(nBytes []u8) mont {
         sq = sq + 1
     }
     let mut r = make([]u64, count)
-    r[0] = 1
-    for let mut k = 0; k < 64 * count + s; k = k + 1 {
+    let mut doublings = 64 * count + s
+    if m.n[count - 1] >> 63 == 1 {
+        // n > R/2: R mod n is R - n (n's two's complement)
+        let mut borrow = u64(0)
+        for let mut i = 0; i < count; i = i + 1 {
+            let d, bo = bits.Sub64(0, m.n[i], borrow)
+            r[i] = d
+            borrow = bo
+        }
+        doublings = s
+    } else {
+        r[0] = 1
+    }
+    for let mut k = 0; k < doublings; k = k + 1 {
         let mut carry = u64(0)
         for let mut i = 0; i < count; i = i + 1 {
             let top = r[i] >> 63
@@ -141,10 +156,19 @@ func montInto(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
     }
 }
 
+// product is montInto, in asm when there is one.
+func (m mont) product(t mut []u64, a []u64, b []u64) {
+    if m.hw {
+        montHW(mut t, a, b, m.n, m.np)
+    } else {
+        montInto(mut t, a, b, m.n, m.np)
+    }
+}
+
 func (m mont) mul(a []u64, b []u64) []u64 {
     let n = len(m.n)
     let mut t = make([]u64, n + 2)
-    montInto(mut t, a, b, m.n, m.np)
+    m.product(mut t, a, b)
     let carry = t[n]
     truncate(mut t, n)
     if carry != 0 || geq(t, m.n) {
