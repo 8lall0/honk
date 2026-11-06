@@ -1,0 +1,26 @@
+// std/simd: portable vectors (LLVM vector operations: SSE, AVX or NEON as
+// the target has them); wrapping arithmetic, masks, lanes, loads and stores.
+module main
+
+import "fmt"
+import "simd"
+
+func main() {
+    let a = simd.U32x4Of([4]u32{1, 2, 3, 0xffffffff})
+    let b = simd.SplatU32x4(2)
+    fmt.Println(a, b, a.Add(b), a.Sub(b), a.Mul(b), a.Xor(b), a.AndNot(b), a.Not())
+    fmt.Println(a.Min(b), a.Max(b), a.Equal(b), a.Less(b), a.Shl(4), a.Shr(1), a.Shl(32), a.RotateLeft(8), a.RotateLeft(-8), a.RotateRight(4))
+    fmt.Println(a.Sum(), a.Get(3), a.With(0, 9), a.Any(), a.All(), simd.U32x4{}.Any(), a.InterleaveLo(b), a.InterleaveHi(b), a.RotateLanes(1), a.RotateLanes(-1))
+    fmt.Println(a.AsU8x16(), a.AsU64x2(), a.AsI32x4().Neg())
+    let mut xs = []u32{10, 20, 30, 40, 50}
+    let v = simd.LoadU32x4(xs, 1)
+    v.Add(simd.SplatU32x4(1)).Store(mut xs, 0)
+    fmt.Println(v, xs)
+    let bs = []u8{1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 1}
+    fmt.Println(simd.LoadU32x4Bytes(bs, 0), simd.LoadU8x16Bytes(bs, 0).Sum())
+    let f = simd.F32x4Of([4]f32{1, 4, 9, 16})
+    fmt.Println(f.Sqrt(), f.Add(f).Div(simd.SplatF32x4(2)), f.Sum(), f.Less(simd.SplatF32x4(5)), f.Neg())
+    let i8s = simd.SplatI8x16(-100).Add(simd.SplatI8x16(-100))
+    fmt.Println(i8s.Get(0), simd.SplatI32x4(-8).Shr(1), simd.SplatI32x4(-8).Shr(40), simd.SplatU64x4(3).Mul(simd.SplatU64x4(5)))
+    fmt.Println(a == simd.U32x4Of([4]u32{1, 2, 3, 0xffffffff}), simd.SplatU16x8(0xffff).Add(simd.SplatU16x8(2)))
+}

@@ -64,7 +64,7 @@ func isDynamicNative(key string) bool {
     if strings.HasPrefix(key, "std/net.") {
         return isNetNative(key)
     }
-    if strings.HasPrefix(key, "std/math/bits.") {
+    if strings.HasPrefix(key, "std/math/bits.") || strings.HasPrefix(key, "std/simd.v_") {
         return true
     }
     if key == "std/crypto/x509.store_open" || key == "std/crypto/x509.store_next" || key == "std/crypto/x509.cert_len" ||
@@ -135,6 +135,9 @@ func (g mut Gen) nativeBody(key string) string {
     }
     if strings.HasPrefix(key, "std/math/bits.") {
         return g.bitsNative(substr(key, 14, len(key)))
+    }
+    if strings.HasPrefix(key, "std/simd.v_") {
+        return g.simdNative(substr(key, 9, len(key)))
     }
     if strings.HasPrefix(key, "std/math.") {
         let name = substr(key, 9, len(key))
@@ -1300,4 +1303,297 @@ func (g mut Gen) bitsNative(name string) string {
     }
     g.useIntrinsic(sp("declare %s @llvm.bswap.%s(%s)", w, w, w))
     return sp("\n  %%r = call %s @llvm.bswap.%s(%s %%p0)\n  ret %s %%r", w, w, w, w)
+}
+
+// ---------- std/simd ----------
+
+// simdType is a std/simd type's lanes, LLVM element type, element bits
+// and kind ('u', 'i' or 'f'), from its native name (u32x4).
+func simdType(ty string) (int, string, int, u8) {
+    let x = strings.IndexByte(ty, 'x')
+    let mut bits = 0
+    for let mut i = 1; i < x; i = i + 1 {
+        bits = bits * 10 + int(ty[i] - '0')
+    }
+    let mut lanes = 0
+    for let mut i = x + 1; i < len(ty); i = i + 1 {
+        lanes = lanes * 10 + int(ty[i] - '0')
+    }
+    let kind = ty[0]
+    let mut et = sp("i%d", str(bits))
+    if kind == 'f' {
+        if bits == 32 {
+            et = "float"
+        } else {
+            et = "double"
+        }
+    }
+    return lanes, et, bits, kind
+}
+
+// simdStruct is the LLVM name of a std/simd type (a struct holding an
+// array, which the natives turn into a vector and back).
+func simdStruct(ty string) string {
+    return sp("%%\"S.std.simd.%s%s\"", strings.ToUpper(substr(ty, 0, 1)), substr(ty, 1, len(ty)))
+}
+
+// simdIn unpacks struct value p of type ty into the vector %n.
+func simdIn(p string, n string, ty string) string {
+    let lanes, et, _, _ = simdType(ty)
+    let at = sp("[%d x %s]", str(lanes), et)
+    let vt = sp("<%d x %s>", str(lanes), et)
+    let mut out = sp("\n  %%%s.a = extractvalue %s %s, 0", n, simdStruct(ty), p)
+    let mut prev = "poison"
+    for let mut i = 0; i < lanes; i = i + 1 {
+        append(mut out, sp("\n  %%%s.e%d = extractvalue %s %%%s.a, %d", n, str(i), at, n, str(i)))
+        let mut dst = sp("%%%s.v%d", n, str(i))
+        if i == lanes - 1 {
+            dst = concat("%", n)
+        }
+        append(mut out, sp("\n  %s = insertelement %s %s, %s %%%s.e%d, i32 %d", dst, vt, prev, et, n, str(i), str(i)))
+        prev = dst
+    }
+    return out
+}
+
+// simdOut returns vector v as a struct value of type ty.
+func simdOut(v string, ty string) string {
+    let lanes, et, _, _ = simdType(ty)
+    let at = sp("[%d x %s]", str(lanes), et)
+    let vt = sp("<%d x %s>", str(lanes), et)
+    let mut out = ""
+    let mut prev = "poison"
+    for let mut i = 0; i < lanes; i = i + 1 {
+        append(mut out, sp("\n  %%o.e%d = extractelement %s %s, i32 %d", str(i), vt, v, str(i)))
+        append(mut out, sp("\n  %%o.a%d = insertvalue %s %s, %s %%o.e%d, %d", str(i), at, prev, et, str(i), str(i)))
+        prev = sp("%%o.a%d", str(i))
+    }
+    append(mut out, sp("\n  %%o.s = insertvalue %s poison, %s %s, 0\n  ret %s %%o.s", simdStruct(ty), at, prev, simdStruct(ty)))
+    return out
+}
+
+// simdSplat is the lines making %n a vector of lanes copies of scalar x.
+func simdSplat(x string, n string, ty string) string {
+    let lanes, et, _, _ = simdType(ty)
+    let vt = sp("<%d x %s>", str(lanes), et)
+    return sp("\n  %%%s.0 = insertelement %s poison, %s %s, i32 0\n  %%%s = shufflevector %s %%%s.0, %s poison, <%d x i32> zeroinitializer",
+        n, vt, et, x, n, vt, n, vt, str(lanes))
+}
+
+// simdMaskType is the unsigned type of the masks a comparison of ty gives.
+func simdMaskType(ty string) string {
+    return concat("u", substr(ty, 1, len(ty)))
+}
+
+// simdNative is the body of a std/simd native, v_<op>_<type>: LLVM vector
+// operations (integer arithmetic wraps).
+func (g mut Gen) simdNative(name string) string {
+    let parts = strings.Split(substr(name, 2, len(name)), "_")
+    let op = parts[0]
+    let ty = parts[1]
+    let lanes, et, bits, kind = simdType(ty)
+    let vt = sp("<%d x %s>", str(lanes), et)
+    let at = sp("[%d x %s]", str(lanes), et)
+    let mut vsuf = sp("v%di%d", str(lanes), str(bits))
+    if kind == 'f' {
+        vsuf = sp("v%df%d", str(lanes), str(bits))
+    }
+    let isF = kind == 'f'
+    if op == "add" || op == "sub" || op == "mul" || op == "div" || op == "and" || op == "or" || op == "xor" {
+        let mut ins = clone(op)
+        if isF {
+            ins = concat("f", op)
+        }
+        return sp("%s%s\n  %%r = %s %s %%a, %%b%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), ins, vt, simdOut("%r", ty))
+    }
+    if op == "andnot" || op == "not" {
+        let mut ones = ""
+        for let mut i = 0; i < lanes; i = i + 1 {
+            if i > 0 {
+                append(mut ones, ", ")
+            }
+            append(mut ones, sp("%s -1", et))
+        }
+        if op == "not" {
+            return sp("%s\n  %%r = xor %s %%a, <%s>%s", simdIn("%p0", "a", ty), vt, ones, simdOut("%r", ty))
+        }
+        return sp("%s%s\n  %%nb = xor %s %%b, <%s>\n  %%r = and %s %%a, %%nb%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, ones, vt,
+            simdOut("%r", ty))
+    }
+    if op == "neg" {
+        if isF {
+            return sp("%s\n  %%r = fneg %s %%a%s", simdIn("%p0", "a", ty), vt, simdOut("%r", ty))
+        }
+        return sp("%s\n  %%r = sub %s zeroinitializer, %%a%s", simdIn("%p0", "a", ty), vt, simdOut("%r", ty))
+    }
+    if op == "min" || op == "max" {
+        let mut f = ""
+        if isF {
+            f = sp("llvm.%snum.%s", op, vsuf)
+        } else if kind == 'i' {
+            f = sp("llvm.s%s.%s", op, vsuf)
+        } else {
+            f = sp("llvm.u%s.%s", op, vsuf)
+        }
+        g.useIntrinsic(sp("declare %s @%s(%s, %s)", vt, f, vt, vt))
+        return sp("%s%s\n  %%r = call %s @%s(%s %%a, %s %%b)%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, f, vt, vt, simdOut("%r", ty))
+    }
+    if op == "sqrt" {
+        let f = sp("llvm.sqrt.%s", vsuf)
+        g.useIntrinsic(sp("declare %s @%s(%s)", vt, f, vt))
+        return sp("%s\n  %%r = call %s @%s(%s %%a)%s", simdIn("%p0", "a", ty), vt, f, vt, simdOut("%r", ty))
+    }
+    if op == "eq" || op == "lt" {
+        let mt = simdMaskType(ty)
+        let _, met, _, _ = simdType(mt)
+        let mvt = sp("<%d x %s>", str(lanes), met)
+        let mut cmp = ""
+        if isF {
+            if op == "eq" {
+                cmp = "fcmp oeq"
+            } else {
+                cmp = "fcmp olt"
+            }
+        } else if op == "eq" {
+            cmp = "icmp eq"
+        } else if kind == 'i' {
+            cmp = "icmp slt"
+        } else {
+            cmp = "icmp ult"
+        }
+        return sp("%s%s\n  %%c = %s %s %%a, %%b\n  %%r = sext <%d x i1> %%c to %s%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), cmp, vt,
+            str(lanes), mvt, simdOut("%r", mt))
+    }
+    if op == "shl" || op == "shr" || op == "rotl" || op == "rotr" {
+        // the count (0 <= n < bits: the method checks) as a splat
+        let mut cnt = "%p1"
+        let mut pre = ""
+        if bits < 64 {
+            pre = sp("\n  %%n = trunc i64 %%p1 to %s", et)
+            cnt = "%n"
+        }
+        let mut ins = "shl"
+        if op == "shr" {
+            if kind == 'i' {
+                ins = "ashr"
+            } else {
+                ins = "lshr"
+            }
+        }
+        if op == "rotl" || op == "rotr" {
+            let mut f = "fshl"
+            if op == "rotr" {
+                f = "fshr"
+            }
+            g.useIntrinsic(sp("declare %s @llvm.%s.%s(%s, %s, %s)", vt, f, vsuf, vt, vt, vt))
+            return sp("%s%s%s\n  %%r = call %s @llvm.%s.%s(%s %%a, %s %%a, %s %%s)%s", simdIn("%p0", "a", ty), pre, simdSplat(cnt, "s", ty), vt,
+                f, vsuf, vt, vt, vt, simdOut("%r", ty))
+        }
+        return sp("%s%s%s\n  %%r = %s %s %%a, %%s%s", simdIn("%p0", "a", ty), pre, simdSplat(cnt, "s", ty), ins, vt, simdOut("%r", ty))
+    }
+    if op == "splat" {
+        return sp("%s%s", simdSplat("%p0", "r", ty), simdOut("%r", ty))
+    }
+    if op == "get" {
+        return sp("%s\n  %%r = extractelement %s %%a, i64 %%p1\n  ret %s %%r", simdIn("%p0", "a", ty), vt, et)
+    }
+    if op == "with" {
+        return sp("%s\n  %%r = insertelement %s %%a, %s %%p2, i64 %%p1%s", simdIn("%p0", "a", ty), vt, et, simdOut("%r", ty))
+    }
+    if op == "of" {
+        // from an array value
+        let s = sp("\n  %%w = insertvalue %s poison, %s %%p0, 0", simdStruct(ty), at)
+        return sp("%s\n  ret %s %%w", s, simdStruct(ty))
+    }
+    if op == "array" {
+        return sp("\n  %%r = extractvalue %s %%p0, 0\n  ret %s %%r", simdStruct(ty), at)
+    }
+    if op == "load" || op == "loadb" {
+        let mut step = et
+        if op == "loadb" {
+            step = "i8"
+        }
+        return sp("\n  %%h = load %%slice, ptr %%p0\n  %%d = extractvalue %%slice %%h, 0\n  %%q = getelementptr %s, ptr %%d, i64 %%p1\n  %%r = load %s, ptr %%q, align 1%s",
+            step, vt, simdOut("%r", ty))
+    }
+    if op == "store" || op == "storeb" {
+        let mut step = et
+        if op == "storeb" {
+            step = "i8"
+        }
+        return sp("%s\n  %%h = load %%slice, ptr %%p1\n  %%d = extractvalue %%slice %%h, 0\n  %%q = getelementptr %s, ptr %%d, i64 %%p2\n  store %s %%a, ptr %%q, align 1\n  ret void",
+            simdIn("%p0", "a", ty), step, vt)
+    }
+    if op == "sum" {
+        if isF {
+            let f = sp("llvm.vector.reduce.fadd.%s", vsuf)
+            g.useIntrinsic(sp("declare %s @%s(%s, %s)", et, f, et, vt))
+            return sp("%s\n  %%r = call %s @%s(%s -0.0, %s %%a)\n  ret %s %%r", simdIn("%p0", "a", ty), et, f, et, vt, et)
+        }
+        let f = sp("llvm.vector.reduce.add.%s", vsuf)
+        g.useIntrinsic(sp("declare %s @%s(%s)", et, f, vt))
+        return sp("%s\n  %%r = call %s @%s(%s %%a)\n  ret %s %%r", simdIn("%p0", "a", ty), et, f, vt, et)
+    }
+    if op == "any" || op == "all" {
+        let mut red = "or"
+        if op == "all" {
+            red = "and"
+        }
+        let f = sp("llvm.vector.reduce.%s.v%di1", red, str(lanes))
+        g.useIntrinsic(sp("declare i1 @%s(<%d x i1>)", f, str(lanes)))
+        return sp("%s\n  %%c = icmp ne %s %%a, zeroinitializer\n  %%r = call i1 @%s(<%d x i1> %%c)\n  ret i1 %%r", simdIn("%p0", "a", ty), vt, f,
+            str(lanes))
+    }
+    if op == "lo" || op == "hi" {
+        // interleave the low (or high) halves of a and b
+        let mut mask = ""
+        let mut base = 0
+        if op == "hi" {
+            base = lanes / 2
+        }
+        for let mut i = 0; i < lanes / 2; i = i + 1 {
+            if i > 0 {
+                append(mut mask, ", ")
+            }
+            append(mut mask, sp("i32 %d, i32 %d", str(base + i), str(lanes + base + i)))
+        }
+        return sp("%s%s\n  %%r = shufflevector %s %%a, %s %%b, <%d x i32> <%s>%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, vt, str(lanes),
+            mask, simdOut("%r", ty))
+    }
+    if op == "lanes" {
+        // rotate lanes left by k mod lanes: a constant k folds the switch
+        let mut out = simdIn("%p0", "a", ty)
+        append(mut out, sp("\n  %%k = urem i64 %%p1, %d\n  switch i64 %%k, label %%l0 [", str(lanes)))
+        for let mut k = 1; k < lanes; k = k + 1 {
+            append(mut out, sp(" i64 %d, label %%l%d", str(k), str(k)))
+        }
+        append(mut out, " ]")
+        for let mut k = 0; k < lanes; k = k + 1 {
+            let mut mask = ""
+            for let mut i = 0; i < lanes; i = i + 1 {
+                if i > 0 {
+                    append(mut mask, ", ")
+                }
+                append(mut mask, sp("i32 %d", str((i + k) % lanes)))
+            }
+            append(mut out, sp("\nl%d:\n  %%r%d = shufflevector %s %%a, %s poison, <%d x i32> <%s>\n  br label %%join", str(k), str(k), vt, vt,
+                str(lanes), mask))
+        }
+        append(mut out, sp("\njoin:\n  %%r = phi %s", vt))
+        for let mut k = 0; k < lanes; k = k + 1 {
+            if k > 0 {
+                append(mut out, ",")
+            }
+            append(mut out, sp(" [ %%r%d, %%l%d ]", str(k), str(k)))
+        }
+        append(mut out, simdOut("%r", ty))
+        return out
+    }
+    if op == "as" {
+        let to = parts[2]
+        let tl, tet, _, _ = simdType(to)
+        return sp("%s\n  %%r = bitcast %s %%a to <%d x %s>%s", simdIn("%p0", "a", ty), vt, str(tl), tet, simdOut("%r", to))
+    }
+    g.errorf(syntax.Pos{}, sp("simd native %s", name))
+    return "\n  unreachable"
 }

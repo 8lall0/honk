@@ -1322,6 +1322,67 @@ func (g mut Gen) throughBoxes(addr0 string, t0 int, pos syntax.Pos) string {
     return addr
 }
 
+// pureFunc reports whether std function fd only returns a math/bits or
+// std/simd native's result on its parameters (simd's methods): it can
+// neither panic nor block, so a call to it needs no call mark or stop
+// check, and calling it keeps a function a leaf.
+func (g mut Gen) pureFunc(p load.Program, fd int) bool {
+    if g.pureMemo.has(fd) {
+        let r, _ = g.pureMemo.get(fd)
+        return r
+    }
+    let mut r = false
+    let loc, ok = g.c.funcLoc.get(fd)
+    if ok && loc.Idx >= 0 && isStdPath(g.c.modPaths[loc.Mod]) {
+        let d = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+        if d.HasBody && len(d.Body.Stmts) == 1 {
+            r = g.pureReturn(p, d.Body.Stmts[0])
+        }
+    }
+    g.pureMemo.set(fd, r)
+    return r
+}
+
+func (g Gen) pureReturn(p load.Program, s syntax.Stmt) bool {
+    if s is syntax.SReturn(rs) {
+        if len(rs.Values) != 1 {
+            return false
+        }
+        if rs.Values[0] is syntax.ECall(call) {
+            let ci, ok = g.c.info.Calls.get(call.Id)
+            if !ok || ci.Kind != CallFunc || ci.Func < 0 {
+                return false
+            }
+            let loc, _ = g.c.funcLoc.get(ci.Func)
+            let path = g.c.modPaths[loc.Mod]
+            if loc.Idx < 0 || (path != "std/math/bits" && path != "std/simd") || p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].HasBody {
+                return false
+            }
+            for a in call.Args {
+                if !plainArg(a.X) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+    return false
+}
+
+// plainArg reports whether x is a name or a literal (evaluating it cannot
+// panic).
+func plainArg(x syntax.Expr) bool {
+    if x is syntax.EIdent(_) {
+        return true
+    } else if x is syntax.EInt(_) {
+        return true
+    } else if x is syntax.EBool(_) {
+        return true
+    } else {
+        return false
+    }
+}
+
 // callMayAlias reports whether a read argument could change while the
 // call runs: only through a mut argument (or receiver) or a function
 // argument of the same call (there is no global state, and other
@@ -1428,7 +1489,11 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let results = clone(g.c.ts.list[sig].Results)
     let rt = g.resultTypeOf(results, call.Pos)
     let mut v = ""
-    let bitsCall = isBitsNative(callee)
+    let mut bitsCall = isBitsNative(callee)
+    if !bitsCall && (ci.Kind == CallFunc || ci.Kind == CallMethod) && ci.Func >= 0 && g.pureFunc(p, ci.Func) {
+        bitsCall = true
+        g.pureNames.set(clone(callee), true)
+    }
     if !bitsCall {
         g.markCall(call.Pos)
     }

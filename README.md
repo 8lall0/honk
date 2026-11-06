@@ -103,6 +103,7 @@ os/exec   Command, Cmd.Run/Output/CombinedOutput/Start/Wait, LookPath
 flag      FlagSet: String/Bool/Int/Float/Duration, Parse, Get*
 math/big  Int: arbitrary-precision integers
 math/bits Mul64, Add64, Sub64, LeadingZeros, OnesCount, RotateLeft, ... (Go's, natively)
+simd      portable vectors: U32x4, U8x16, F64x2, U32x8, ... (Add, Xor, RotateLeft, Load, Store, Sum, ...)
 math/rand Rand: New(seed1, seed2), IntN, Float64, Perm, Shuffle, ... (Go's math/rand/v2, PCG)
 encoding/json  Value (Null, Bool, Number, String, Array, Object): Parse, Marshal, MarshalIndent, Get, AsInt, ...
 context   Background, WithCancel, WithTimeout, WithDeadline; Done, Err

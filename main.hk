@@ -181,6 +181,7 @@ func build(args []string) int {
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
+    fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     let pe = parseFlags("build", mut fs, args)
@@ -223,7 +224,7 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")))
+    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
 }
 
 // clang compiles ir to the executable out.
@@ -239,7 +240,7 @@ func optLevel(debug bool, noopt bool) string {
     return "-O2"
 }
 
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string) int {
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string) int {
     let llPath = concat(out, ".honk.ll")
     let werr = os.WriteFile(llPath, bytes(ir))
     if werr != nil {
@@ -269,6 +270,10 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut ccArgs, "-lm")
     }
     append(mut ccArgs, clone(opt))
+    if cpu != "" {
+        // instructions beyond the baseline (std/simd's vectors get wider)
+        append(mut ccArgs, concat("-march=", cpu))
+    }
     append(mut ccArgs, "-Wno-override-module")
     append(mut ccArgs, clone(llPath))
     append(mut ccArgs, "-o")
@@ -304,6 +309,7 @@ func run(args []string) int {
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
+    fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
@@ -324,7 +330,7 @@ func run(args []string) int {
     if os.GOOS() == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")))
+    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
     if code != 0 {
         return code
     }

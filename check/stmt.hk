@@ -71,7 +71,7 @@ func (c mut Checker) nativeDecl(fd syntax.FuncDecl, m int) {
         c.errorf(fd.Pos, format("method {} needs a body: only plain functions can be native", funcName(fd)))
     } else if !c.natives.has(key) && !isStdPath(c.modPaths[m]) {
         c.externDecl(fd) // a C function
-    } else if !c.natives.has(key) {
+    } else if !c.natives.has(key) && !strings.HasPrefix(key, "std/simd.v_") {
         c.errorf(fd.Pos, format("{} has no body and this interpreter has no native implementation of {}", funcName(fd), key))
     }
 }

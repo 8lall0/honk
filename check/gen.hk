@@ -73,6 +73,8 @@ struct Gen {
     leafs       map[string]bool // the leaf functions compiled (by symbol)
     knownLeafs  map[string]bool // those of an earlier pass: no stop check after calling them
     noAlias     bool            // the next arg needs no copy of a large copy value (callMayAlias)
+    pureMemo    map[int]bool    // pureFunc's answers, by FuncDecl id
+    pureNames   map[string]bool // the pure functions called (by symbol), for isLeaf
     typeDefs    string
     globals     string
     helperDefs  string
@@ -626,7 +628,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         }
     }
     g.emitExits()
-    if isLeaf(g.body) {
+    if isLeaf(g.body, g.pureNames) {
         // a leaf (it calls no function): no stack check (it cannot
         // recurse), and its frame is pushed only on the way to a panic
         let leafBody = clone(g.body)
@@ -667,16 +669,16 @@ func (g mut Gen) lazyFrames(body string, fname string) string {
     return substr(out, 0, len(out) - 1)
 }
 
-// isBitsNative reports whether callee is a math/bits native: a few
-// instructions that neither panic nor block.
+// isBitsNative reports whether callee is a math/bits or std/simd native:
+// a few instructions that neither panic nor block.
 func isBitsNative(callee string) bool {
-    return strings.Contains(callee, "@\"std.math.bits.")
+    return strings.Contains(callee, "@\"std.math.bits.") || strings.Contains(callee, "@\"std.simd.v_")
 }
 
 // isLeaf reports whether body calls nothing but LLVM intrinsics, the
-// math/bits natives and the panic helpers, and does not use the frame
-// state.
-func isLeaf(body string) bool {
+// math/bits and std/simd natives, pure functions (pureFunc) and the
+// panic helpers, and does not use the frame state.
+func isLeaf(body string, pure map[string]bool) bool {
     if strings.Contains(body, "%fr.") {
         return false
     }
@@ -692,7 +694,9 @@ func isLeaf(body string) bool {
             return false
         }
         let callee = substr(rest, 0, end)
-        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow") || isBitsNative(callee)
+        let at0 = strings.LastIndex(callee, "@")
+        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow") || isBitsNative(callee) ||
+            (at0 >= 0 && pure.has(substr(callee, at0, len(callee))))
         if !ok {
             return false
         }
