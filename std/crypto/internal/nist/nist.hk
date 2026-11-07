@@ -87,26 +87,26 @@ func (f Field) Add(a Elem, b Elem) Elem {
         return p256Add(a, b)
     }
     if f.n == 4 {
-        return f.add4(a, b)
+        return addN[4](f, a, b)
     }
     if f.p384 {
         return p384Add(a, b)
     }
-    return f.add6(a, b)
+    return addN[6](f, a, b)
 }
 
-// add4 is Add for 4 limbs (constant loops, a leaf).
-func (f Field) add4(a Elem, b Elem) Elem {
+// addN is Add for N limbs (4 or 6) (constant loops, a leaf).
+func addN[N int](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut carry = u64(0)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         let s, c = bits.Add64(a.l[i], b.l[i], carry)
         t.l[i] = s
         carry = c
     }
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         let s, bo = bits.Sub64(t.l[i], f.p.l[i], borrow)
         d.l[i] = s
         borrow = bo
@@ -114,32 +114,7 @@ func (f Field) add4(a Elem, b Elem) Elem {
     // keep d unless t < p: borrow out and no carry in
     let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
     let mut r Elem
-    for let mut i = 0; i < 4; i = i + 1 {
-        r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
-    }
-    return r
-}
-
-// add6 is Add for 6 limbs (constant loops, a leaf).
-func (f Field) add6(a Elem, b Elem) Elem {
-    let mut t Elem
-    let mut carry = u64(0)
-    for let mut i = 0; i < 6; i = i + 1 {
-        let s, c = bits.Add64(a.l[i], b.l[i], carry)
-        t.l[i] = s
-        carry = c
-    }
-    let mut d Elem
-    let mut borrow = u64(0)
-    for let mut i = 0; i < 6; i = i + 1 {
-        let s, bo = bits.Sub64(t.l[i], f.p.l[i], borrow)
-        d.l[i] = s
-        borrow = bo
-    }
-    // keep d unless t < p: borrow out and no carry in
-    let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
-    let mut r Elem
-    for let mut i = 0; i < 6; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
     }
     return r
@@ -164,19 +139,19 @@ func (f Field) Sub(a Elem, b Elem) Elem {
         return p256Sub(a, b)
     }
     if f.n == 4 {
-        return f.sub4(a, b)
+        return subN[4](f, a, b)
     }
     if f.p384 {
         return p384Sub(a, b)
     }
-    return f.sub6(a, b)
+    return subN[6](f, a, b)
 }
 
-// sub4 is Sub for 4 limbs.
-func (f Field) sub4(a Elem, b Elem) Elem {
+// subN is Sub for N limbs (4 or 6).
+func subN[N int](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
         t.l[i] = s
         borrow = bo
@@ -184,27 +159,7 @@ func (f Field) sub4(a Elem, b Elem) Elem {
     // add p back if it went below zero
     let mask = wrap_sub(u64(0), borrow)
     let mut carry = u64(0)
-    for let mut i = 0; i < 4; i = i + 1 {
-        let s, c = bits.Add64(t.l[i], f.p.l[i] & mask, carry)
-        t.l[i] = s
-        carry = c
-    }
-    return t
-}
-
-// sub6 is Sub for 6 limbs.
-func (f Field) sub6(a Elem, b Elem) Elem {
-    let mut t Elem
-    let mut borrow = u64(0)
-    for let mut i = 0; i < 6; i = i + 1 {
-        let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
-        t.l[i] = s
-        borrow = bo
-    }
-    // add p back if it went below zero
-    let mask = wrap_sub(u64(0), borrow)
-    let mut carry = u64(0)
-    for let mut i = 0; i < 6; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         let s, c = bits.Add64(t.l[i], f.p.l[i] & mask, carry)
         t.l[i] = s
         carry = c
@@ -228,109 +183,59 @@ func (f Field) Mul(a Elem, b Elem) Elem {
         return p256Mul(a, b)
     }
     if f.n == 4 {
-        return f.mul4(a, b)
+        return mulN[4](f, a, b)
     }
     if f.p384 {
         return p384Mul(a, b)
     }
-    return f.mul6(a, b)
+    return mulN[6](f, a, b)
 }
 
-// mul4 is Mul for 4 limbs: loops of constant length, which LLVM unrolls
+// mulN is Mul for N limbs (4 or 6): loops of constant length, which LLVM unrolls
 // (no bounds checks), and no calls (a leaf).
-func (f Field) mul4(a Elem, b Elem) Elem {
-    let mut t [6]u64
-    for let mut i = 0; i < 4; i = i + 1 {
+func mulN[N int](f Field, a Elem, b Elem) Elem {
+    let mut t [N + 2]u64
+    for let mut i = 0; i < N; i = i + 1 {
         // t += a·b[i]
         let mut c = u64(0)
         let bi = b.l[i]
-        for let mut j = 0; j < 4; j = j + 1 {
+        for let mut j = 0; j < N; j = j + 1 {
             let hi, lo = bits.Mul64(a.l[j], bi)
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
             t[j] = lo2
             c = wrap_add(wrap_add(hi, k1), k2)
         }
-        let s1, k = bits.Add64(t[4], c, 0)
-        t[4] = s1
-        t[4 + 1] = k
+        let s1, k = bits.Add64(t[N], c, 0)
+        t[N] = s1
+        t[N + 1] = k
         // t = (t + m·p) / 2⁶⁴
         let m = wrap_mul(t[0], f.np)
         let hi0, lo0 = bits.Mul64(m, f.p.l[0])
         let _, k0 = bits.Add64(lo0, t[0], 0)
         c = wrap_add(hi0, k0)
-        for let mut j = 1; j < 4; j = j + 1 {
+        for let mut j = 1; j < N; j = j + 1 {
             let hi, lo = bits.Mul64(m, f.p.l[j])
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
             t[j - 1] = lo2
             c = wrap_add(wrap_add(hi, k1), k2)
         }
-        let s3, k3 = bits.Add64(t[4], c, 0)
-        t[4 - 1] = s3
-        t[4] = wrap_add(t[4 + 1], k3)
+        let s3, k3 = bits.Add64(t[N], c, 0)
+        t[N - 1] = s3
+        t[N] = wrap_add(t[N + 1], k3)
     }
     // t - p unless t < p (constant time)
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         let s, bo = bits.Sub64(t[i], f.p.l[i], borrow)
         d.l[i] = s
         borrow = bo
     }
-    let keep = wrap_sub(u64(0), borrow & (t[4] ^ 1))
+    let keep = wrap_sub(u64(0), borrow & (t[N] ^ 1))
     let mut r Elem
-    for let mut i = 0; i < 4; i = i + 1 {
-        r.l[i] = (t[i] & keep) | (d.l[i] & ^keep)
-    }
-    return r
-}
-
-// mul6 is Mul for 6 limbs: loops of constant length, which LLVM unrolls
-// (no bounds checks), and no calls (a leaf).
-func (f Field) mul6(a Elem, b Elem) Elem {
-    let mut t [8]u64
-    for let mut i = 0; i < 6; i = i + 1 {
-        // t += a·b[i]
-        let mut c = u64(0)
-        let bi = b.l[i]
-        for let mut j = 0; j < 6; j = j + 1 {
-            let hi, lo = bits.Mul64(a.l[j], bi)
-            let lo1, k1 = bits.Add64(lo, t[j], 0)
-            let lo2, k2 = bits.Add64(lo1, c, 0)
-            t[j] = lo2
-            c = wrap_add(wrap_add(hi, k1), k2)
-        }
-        let s1, k = bits.Add64(t[6], c, 0)
-        t[6] = s1
-        t[6 + 1] = k
-        // t = (t + m·p) / 2⁶⁴
-        let m = wrap_mul(t[0], f.np)
-        let hi0, lo0 = bits.Mul64(m, f.p.l[0])
-        let _, k0 = bits.Add64(lo0, t[0], 0)
-        c = wrap_add(hi0, k0)
-        for let mut j = 1; j < 6; j = j + 1 {
-            let hi, lo = bits.Mul64(m, f.p.l[j])
-            let lo1, k1 = bits.Add64(lo, t[j], 0)
-            let lo2, k2 = bits.Add64(lo1, c, 0)
-            t[j - 1] = lo2
-            c = wrap_add(wrap_add(hi, k1), k2)
-        }
-        let s3, k3 = bits.Add64(t[6], c, 0)
-        t[6 - 1] = s3
-        t[6] = wrap_add(t[6 + 1], k3)
-    }
-    // t - p unless t < p (constant time)
-    let mut d Elem
-    let mut borrow = u64(0)
-    for let mut i = 0; i < 6; i = i + 1 {
-        let s, bo = bits.Sub64(t[i], f.p.l[i], borrow)
-        d.l[i] = s
-        borrow = bo
-    }
-    let keep = wrap_sub(u64(0), borrow & (t[6] ^ 1))
-    let mut r Elem
-    for let mut i = 0; i < 6; i = i + 1 {
+    for let mut i = 0; i < N; i = i + 1 {
         r.l[i] = (t[i] & keep) | (d.l[i] & ^keep)
     }
     return r
