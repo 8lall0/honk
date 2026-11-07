@@ -154,16 +154,17 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         return c.olet(p, l, own st)
     } else if s is syntax.SAssign(a) {
         c.omove(p, a.Value, mut st)
-        c.ochange(a.Target, a.Pos, mut st)
-        if a.Target is syntax.EIdent(id) {
-            let sym = c.useOf(id.Id)
-            if c.tracked(sym) {
-                st.st.set(sym, sOwned)
-                let _, _ = st.at.del(sym)
-                c.orestore(sym, "", mut st)
+        c.oassignTo(p, a.Target, a.Pos, mut st)
+        return st
+    } else if s is syntax.SMultiAssign(m) {
+        // every value moves first, then the targets change
+        for v in m.Values {
+            c.omove(p, v, mut st)
+        }
+        for t in m.Targets {
+            if !isBlank(t) {
+                c.oassignTo(p, t, m.Pos, mut st)
             }
-        } else {
-            c.oassignField(p, a.Target, mut st)
         }
         return st
     } else if s is syntax.SIf(x) {
@@ -737,6 +738,21 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
 }
 
 // ---------- local borrows ----------
+
+// oassignTo records that target is assigned (a new value moved in).
+func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Pos, st mut OState) {
+    c.ochange(target, pos, mut st)
+    if target is syntax.EIdent(id) {
+        let sym = c.useOf(id.Id)
+        if c.tracked(sym) {
+            st.st.set(sym, sOwned)
+            let _, _ = st.at.del(sym)
+            c.orestore(sym, "", mut st)
+        }
+    } else {
+        c.oassignField(p, target, mut st)
+    }
+}
 
 // OLock is a borrow in scope: binding sym points into root at path (both
 // resolved through other borrows). Changing an overlapping place (assigning

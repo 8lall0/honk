@@ -6,7 +6,8 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "truncate", "swap", "take", "unbox",
+    let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+        "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
@@ -83,7 +84,7 @@ func two(a int, b int) []int {
 
 func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
     for let mut i = 0; i < len(call.Args); i = i + 1 {
-        if call.Args[i].Spread {
+        if call.Args[i].Spread && !(name == "append" && i == 1) {
             c.errorf(exprPos(call.Args[i].X), format("{} is a built-in: {}... cannot be spread into it", name, exprString(call.Args[i].X)))
         }
     }
@@ -186,7 +187,17 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             return done(mut ci, mut c.ts, one(TInt))
         }
     } else if name == "append" {
-        if c.arity(p, name, call, 2, 2) {
+        if c.arity(p, name, call, 2, 2) && call.Args[1].Spread {
+            // append(mut xs, ys...): the elements of ys (or a string's bytes
+            // for a []u8), one memmove
+            let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
+            ci.Spread = true
+            let st = c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
+            c.bulkCheck(name, call, t, st)
+            let mut empty []int
+            return done(mut ci, mut c.ts, own empty)
+        }
+        if len(call.Args) == 2 {
             let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
             if c.ts.kind(t) == KSlice {
                 c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, c.ts.elem(t))
@@ -200,6 +211,14 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             }
             let mut empty []int
             return done(mut ci, mut c.ts, own empty)
+        }
+    } else if name == "copy" {
+        // copy(mut dst, src): min(len(dst), len(src)) elements, one memmove
+        if c.arity(p, name, call, 2, 2) {
+            let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
+            let st = c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
+            c.bulkCheck(name, call, t, st)
+            return done(mut ci, mut c.ts, one(TInt))
         }
     } else if name == "truncate" {
         if c.arity(p, name, call, 2, 2) {
@@ -520,4 +539,28 @@ func countPlaceholders(s string) (int, string) {
         i = i + 1
     }
     return n, ""
+}
+
+// bulkCheck checks the slices of copy and append(xs, ys...): a []T
+// destination, a []T source (or a string for a []u8), and T a copy type
+// (the elements are copied as bytes: owned ones would need clones).
+func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t int, st int) {
+    if t == TInvalid || st == TInvalid {
+        return
+    }
+    if c.ts.kind(t) != KSlice {
+        c.errorf(call.Pos, format("{} needs a []T to write to, not {}", name, c.ts.str(t)))
+        return
+    }
+    let elem = c.ts.elem(t)
+    if st == TString && elem == TU8 {
+        return
+    }
+    if c.ts.kind(st) != KSlice || c.ts.elem(st) != elem {
+        c.errorf(call.Pos, format("{}: cannot copy {} into {} (the same element type, or a string into a []u8)", name, c.ts.str(st), c.ts.str(t)))
+        return
+    }
+    if !c.isCopy(elem) {
+        c.errorf(call.Pos, format("{}: {} is not a copy type: copy its elements one by one (with clone, or moving them)", name, c.ts.str(elem)))
+    }
 }

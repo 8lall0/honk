@@ -535,6 +535,8 @@ let a, err = parse(s)   // destructure multiple return values
 
 A type annotation is optional when it can be inferred from the right-hand side: `let n int = 0`. In a `let` with several names, `mut` applies to the named variables only, so `let mut f, ?err = os.Open(path)` gives a mutable `f`.
 
+**Several assignments at once:** `a, b = f()` assigns the results of a call, and `a, b = b, a` assigns several values; `_` discards one. Every value is made first (moved, as by `=`), then the targets are assigned in order, each dropping what it held. A target may not appear twice, and a target's index or field may not use another target of the same statement (`i, xs[i] = ...` is an error: write two statements).
+
 **Shadowing:** a nested block may declare a name that an outer block already has; the inner one hides the outer one until the end of the block. Declaring a name twice in the same block is an error, and a function's body is the same block as its parameters, so a `let` cannot hide a parameter.
 
 **Declarations put the name before the type, with no colon,** as in Go: parameters (`a int`, `s mut string`), receivers (`(c mut Counter)`), struct fields (`x int`), `let` (`let n int = 0`) and constants (`let Max u32 = 5`). Only struct literals use a colon: `Point{ x: 1 }`.
@@ -691,7 +693,7 @@ Primitives the library cannot write itself:
 | --- | --- |
 | Creation | `new(v) *T`, `rc(v) rc T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
 | Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
-| Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)` |
+| Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `append(mut xs, ys...)` (all of a slice, or a string's bytes onto a `[]u8`), `copy(mut dst, src) int` (`min(len(dst), len(src))` elements; `dst` may be a view: `copy(mut buf[n:], src)`), `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)`. `copy` and `append(..., ys...)` move bytes (one `memmove`), so their elements must be copy types |
 | Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
 | Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
@@ -1456,7 +1458,7 @@ stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
            | "break" | "continue" | "return" [ expr { "," expr } ]
            | expr ;
 let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" [ "mut" ] expr ] ;   // = mut place: a mut borrow
-assign     = place "=" expr ;
+assign     = place "=" expr | place { "," place } "=" expr { "," expr } ;
 place      = IDENT { "." IDENT | "[" expr "]" } ;
 if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
 for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr | range ] block ;

@@ -490,6 +490,19 @@ func (s Stmt) dumpTo(o mut string) {
         block(mut o, b)
     } else if s is SLet(l) {
         letStmt(mut o, l)
+    } else if s is SMultiAssign(m) {
+        append(mut o, "(assign* ")
+        pos(mut o, m.Pos)
+        for t in m.Targets {
+            append(mut o, " ")
+            t.dumpTo(mut o)
+        }
+        append(mut o, " =")
+        for v in m.Values {
+            append(mut o, " ")
+            v.dumpTo(mut o)
+        }
+        append(mut o, ")")
     } else if s is SAssign(a) {
         append(mut o, "(assign ")
         pos(mut o, a.Pos)

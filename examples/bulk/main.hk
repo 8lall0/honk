@@ -1,0 +1,44 @@
+// copy(mut dst, src) and append(mut xs, ys...): whole slices (or a string's
+// bytes) moved with one memmove; views as destinations.
+module main
+
+import "fmt"
+
+struct P {
+    x int
+    y int
+}
+
+func fill(dst mut []u8, src []u8) int {
+    return copy(mut dst, src)
+}
+
+func main() {
+    let mut a = []int{1, 2, 3}
+    let b = []int{4, 5, 6, 7}
+    append(mut a, b...)
+    append(mut a, b[1:3]...)
+    fmt.Println(a, len(a))
+    let mut buf = make([]u8, 5)
+    let n = copy(mut buf, bytes("hello world"))
+    fmt.Println(n, buf)
+    let n2 = copy(mut buf[1:3], []u8{9, 9, 9, 9})
+    fmt.Println(n2, buf)
+    let mut out []u8
+    append(mut out, "abc"...)
+    append(mut out, bytes("de")...)
+    fmt.Println(out)
+    let mut ps []P
+    append(mut ps, []P{P{ x: 1, y: 2 }, P{ x: 3, y: 4 }}...)
+    fmt.Println(ps)
+    let mut big []u8
+    for let mut i = 0; i < 100; i = i + 1 {
+        append(mut big, "0123456789"...)
+    }
+    let k = fill(mut big[995:], bytes("XYZ"))
+    let tail, _ = string(big[990:])
+    fmt.Println(len(big), k, tail)
+    let mut empty []int
+    append(mut empty, []int{}...)
+    fmt.Println(copy(mut empty, []int{1}), empty)
+}

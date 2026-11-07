@@ -68,6 +68,18 @@ changed) before committing.
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).
 - `return f()` forwards all results of f when they match the function's.
+- **Bulk slices and multiple assignment** (2026-11-07, user's call: "fix
+  language gaps, zero cost abstraction"): `copy(mut dst, src) int`
+  (Go's: min of the lengths; dst may be a view, src a slice/view or a
+  string for []u8) and `append(mut xs, ys...)` (`ci.Spread`;
+  `honk_slice_extend` grows once) are one memmove, so elements must be
+  copy types (`bulkCheck`; owned ones need visible clones); copy counts
+  as not growing (views.hk). `a, b = f()` / `a, b = x, y`
+  (`SMultiAssign`): all values first (moved as by =), then the targets
+  in order (`storeTo`, shared with =), `_` drops; a target twice, or a
+  target whose index/field uses another target (`i, xs[i] = ...`), is
+  an error (its place is found after the values, so that a value's call
+  cannot leave it dangling).
 - Float literals take exponents: `1e9`, `2.5E-3`. **Raw strings** (2026-10-30):
   Go backticks, multi-line, no escapes, `\r` dropped.
 - `if / else if / else`; one loop keyword `for` (C-style, while, forever, and

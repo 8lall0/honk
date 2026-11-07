@@ -114,6 +114,14 @@ func rnStmt(s mut Stmt, next mut int) {
         a.Id = nid(mut next)
         rnExpr(mut a.Target, mut next)
         rnExpr(mut a.Value, mut next)
+    } else if s is SMultiAssign(m) {
+        m.Id = nid(mut next)
+        for let mut i = 0; i < len(m.Targets); i = i + 1 {
+            rnExpr(mut m.Targets[i], mut next)
+        }
+        for let mut i = 0; i < len(m.Values); i = i + 1 {
+            rnExpr(mut m.Values[i], mut next)
+        }
     } else if s is SIf(x) {
         x.Id = nid(mut next)
         rnExpr(mut x.Cond, mut next)

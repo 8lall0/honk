@@ -1079,6 +1079,8 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         g.letStmt(p, l)
     } else if s is syntax.SAssign(a) {
         g.assign(p, a)
+    } else if s is syntax.SMultiAssign(m) {
+        g.multiAssign(p, m)
     } else if s is syntax.SIf(x) {
         g.ifStmt(p, x)
     } else if s is syntax.SFor(f) {
@@ -1393,6 +1395,48 @@ func (g mut Gen) dropExitVars() {
 
 func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
     let v, t = g.moveTo(p, s.Value, g.c.typeOf(s.Target))
+    g.storeTo(p, s.Target, v, t, s.Pos)
+}
+
+// multiAssign makes every value (moved, as by =), then stores them in the
+// targets in order; a _ target's value is dropped.
+func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
+    let mut vals []string
+    let mut types []int
+    if len(s.Values) == 1 && len(s.Targets) > 1 {
+        if s.Values[0] is syntax.ECall(call) {
+            let agg, rts = g.call(p, call)
+            for let mut i = 0; i < len(rts); i = i + 1 {
+                let x = g.newTmp()
+                g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(rts, s.Pos), agg, str(i)))
+                append(mut vals, own x)
+            }
+            types = rts
+        }
+    } else {
+        for let mut i = 0; i < len(s.Values); i = i + 1 {
+            let mut want = g.c.typeOf(s.Values[i])
+            if !isBlank(s.Targets[i]) {
+                want = g.c.typeOf(s.Targets[i])
+            }
+            let v, t = g.moveTo(p, s.Values[i], want)
+            append(mut vals, own v)
+            append(mut types, t)
+        }
+    }
+    for let mut i = 0; i < len(s.Targets) && i < len(vals); i = i + 1 {
+        if isBlank(s.Targets[i]) {
+            g.spill(vals[i], types[i], true, s.Pos) // a temporary: dropped at the statement's end
+        } else {
+            g.storeTo(p, s.Targets[i], vals[i], types[i], s.Pos)
+        }
+    }
+}
+
+// storeTo assigns v (of type t, already moved) to target, dropping the
+// value it replaces.
+func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t int, pos syntax.Pos) {
+    let s = syntax.AssignStmt{ Pos: pos, Target: clone(target) }
     if s.Target is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {
@@ -1570,6 +1614,12 @@ func touchesOrLoops(stmts []syntax.Stmt, name string) bool {
         if st is syntax.SAssign(a) {
             if isNamed(a.Target, name) {
                 return true
+            }
+        } else if st is syntax.SMultiAssign(m) {
+            for t in m.Targets {
+                if isNamed(t, name) {
+                    return true
+                }
             }
         } else if st is syntax.SFor(_) {
             return true

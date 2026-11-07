@@ -658,6 +658,23 @@ func (ps mut parser) asmStmt() AsmStmt {
 func (ps mut parser) simpleStmt() Stmt {
     let p = ps.pos()
     let x = ps.expr()
+    if ps.isOp(",") {
+        // a, b = ...
+        let mut targets []Expr
+        append(mut targets, own x)
+        for ps.isOp(",") {
+            ps.advance()
+            append(mut targets, ps.expr())
+        }
+        ps.expectOp("=")
+        let mut values []Expr
+        append(mut values, ps.expr())
+        for ps.isOp(",") {
+            ps.advance()
+            append(mut values, ps.expr())
+        }
+        return SMultiAssign(MultiAssignStmt{ Id: ps.id(), Pos: p, Targets: targets, Values: values })
+    }
     if ps.isOp("=") {
         ps.advance()
         let v = ps.expr()

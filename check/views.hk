@@ -51,7 +51,7 @@ func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
         return
     }
     if callee == -2 {
-        if builtin != "swap" {
+        if builtin != "swap" && builtin != "copy" {
             c.growParam(sym) // append, truncate, take
         }
         return
@@ -70,7 +70,7 @@ func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, f
     if t == TString {
         c.errorf(pos, format("{}: the string view {} is read only: string bytes cannot be changed", fname, what))
     } else if callee == -2 {
-        if builtin != "swap" {
+        if builtin != "swap" && builtin != "copy" {
             c.errorf(pos, format("{}: the view {} cannot grow or be replaced, so it cannot be passed to {}", fname, what, builtin))
         }
     } else if callee < 0 {

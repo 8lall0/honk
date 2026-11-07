@@ -147,6 +147,38 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let v = g.newTmp()
         g.emit(sp("%s = call %%str @honk_str_concat(%%str %s, %%str %s)", v, a, b))
         return v, oneT(TString)
+    } else if name == "append" && ci.Spread {
+        let addr, _, ok = g.place(p, call.Args[0].X)
+        if !ok {
+            g.errorf(pos, sp("append to %s", exprString(call.Args[0].X)))
+            return "", noTypes()
+        }
+        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
+        let size = g.sizeOf(g.typeOf(elem, pos))
+        let src, n = g.bulkSource(p, call.Args[1].X, pos)
+        let slot = g.newTmp()
+        g.emit(sp("%s = call ptr @honk_slice_extend(ptr %s, i64 %s, i64 %s)", slot, addr, n, size))
+        g.memmove(slot, src, n, size)
+        return "", noTypes()
+    } else if name == "copy" {
+        let addr, _, ok = g.place(p, call.Args[0].X)
+        if !ok {
+            g.errorf(pos, sp("copy to %s", exprString(call.Args[0].X)))
+            return "0", oneT(TInt)
+        }
+        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
+        let size = g.sizeOf(g.typeOf(elem, pos))
+        let src, sn = g.bulkSource(p, call.Args[1].X, pos)
+        let h = g.newTmp()
+        let dp = g.newTmp()
+        let dn = g.newTmp()
+        let n = g.newTmp()
+        g.emit(sp("%s = load %%slice, ptr %s", h, addr))
+        g.emit(sp("%s = extractvalue %%slice %s, 0", dp, h))
+        g.emit(sp("%s = extractvalue %%slice %s, 1", dn, h))
+        g.emit(sp("%s = call i64 @llvm.umin.i64(i64 %s, i64 %s)", n, dn, sn))
+        g.memmove(dp, src, n, size)
+        return n, oneT(TInt)
     } else if name == "append" {
         let addr, _, ok = g.place(p, call.Args[0].X)
         if !ok {
@@ -585,4 +617,27 @@ func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call sy
     if piece != "" {
         g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))
     }
+}
+
+// bulkSource is the data pointer and length of the source of copy or
+// append(xs, ys...): a slice (or view) or a string.
+func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (string, string) {
+    let t = g.c.typeOf(x)
+    let v = g.value(p, x)
+    let mut lt = "%slice"
+    if t == TString {
+        lt = "%str"
+    }
+    let ptr = g.newTmp()
+    let n = g.newTmp()
+    g.emit(sp("%s = extractvalue %s %s, 0", ptr, lt, v))
+    g.emit(sp("%s = extractvalue %s %s, 1", n, lt, v))
+    return ptr, n
+}
+
+// memmove copies n elements of size bytes from src to dst.
+func (g mut Gen) memmove(dst string, src string, n string, size string) {
+    let bytes = g.newTmp()
+    g.emit(sp("%s = mul i64 %s, %s", bytes, n, size))
+    g.emit(sp("call void @llvm.memmove.p0.p0.i64(ptr %s, ptr %s, i64 %s, i1 false)", dst, src, bytes))
 }

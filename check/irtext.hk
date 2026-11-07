@@ -1551,6 +1551,44 @@ room:
   ret ptr %slot
 }
 
+; makes room for k more elements of the given size in the slice at sp
+; (growing once) and returns the address of the first of them
+define private ptr @honk_slice_extend(ptr %sp, i64 %k, i64 %size) {
+entry:
+  %s = load %slice, ptr %sp
+  %buf = extractvalue %slice %s, 0
+  %n = extractvalue %slice %s, 1
+  %c = extractvalue %slice %s, 2
+  %want = add i64 %n, %k
+  %full = icmp ugt i64 %want, %c
+  br i1 %full, label %grow, label %room
+grow:
+  %twice = mul i64 %c, 2
+  %g1 = call i64 @llvm.umax.i64(i64 %twice, i64 %want)
+  %nc = call i64 @llvm.umax.i64(i64 %g1, i64 4)
+  %bytes = mul i64 %nc, %size
+  %nb = call ptr @realloc(ptr %buf, i64 %bytes)
+  %null = icmp eq ptr %nb, null
+  br i1 %null, label %oom, label %grown
+oom:
+  %msg = call %str @honk_static(ptr @.oom, i64 13)
+  %pos = call %str @honk_static(ptr @.empty, i64 0)
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+grown:
+  br label %room
+room:
+  %b = phi ptr [ %buf, %entry ], [ %nb, %grown ]
+  %cap = phi i64 [ %c, %entry ], [ %nc, %grown ]
+  %off = mul i64 %n, %size
+  %slot = getelementptr i8, ptr %b, i64 %off
+  %r1 = insertvalue %slice undef, ptr %b, 0
+  %r2 = insertvalue %slice %r1, i64 %want, 1
+  %r3 = insertvalue %slice %r2, i64 %cap, 2
+  store %slice %r3, ptr %sp
+  ret ptr %slot
+}
+
 ; ---------- maps ----------
 ;
 ; A map is a ptr to a %maphdr (null: the empty map, allocated by the first

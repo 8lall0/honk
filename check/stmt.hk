@@ -121,6 +121,8 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
         c.letStmt(p, l)
     } else if s is syntax.SAssign(a) {
         c.assign(p, a)
+    } else if s is syntax.SMultiAssign(m) {
+        c.multiAssign(p, m)
     } else if s is syntax.SIf(x) {
         c.ifStmt(p, x, true)
     } else if s is syntax.SFor(f) {
@@ -373,6 +375,131 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
 }
 
 func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
+    let tt = c.assignTarget(p, s.Target, s.Pos)
+    c.valueOf(p, s.Value, tt, "assignment")
+}
+
+// isBlank reports whether x is _ (a discarded value).
+func isBlank(x syntax.Expr) bool {
+    if x is syntax.EIdent(id) {
+        return id.Name == "_"
+    }
+    return false
+}
+
+// multiAssign checks a, b = f() and a, b = x, y. The targets' places are
+// found after the values are made, so a target may not use another
+// target of the statement (i, xs[i] = ...): that is an error rather than
+// a surprise.
+func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
+    let mut tts []int
+    let mut roots []int
+    for t in s.Targets {
+        if isBlank(t) {
+            append(mut tts, TInvalid)
+            continue
+        }
+        append(mut tts, c.assignTarget(p, t, s.Pos))
+        let pl = c.placeOf(t)
+        if pl.isPlace && pl.direct {
+            if asmIn2(roots, pl.root) {
+                c.errorf(s.Pos, format("{} is assigned twice in one statement", exprString(t)))
+            }
+            append(mut roots, pl.root)
+        }
+    }
+    for t in s.Targets {
+        if t is syntax.EIdent(_) {
+            continue
+        }
+        for r in roots {
+            if c.mentions(t, r) {
+                c.errorf(s.Pos, format("{} uses {}, which this statement also assigns: assign them in two statements", exprString(t), c.syms[r].Name))
+            }
+        }
+    }
+    if len(s.Values) == 1 && len(s.Targets) > 1 {
+        let mut rt = TInvalid
+        if s.Values[0] is syntax.ECall(call) {
+            rt = c.call(p, call)
+        } else {
+            c.expr(p, s.Values[0])
+            c.errorf(s.Pos, format("assigning {} targets needs {} values or a call that returns {}", len(s.Targets), len(s.Targets), len(s.Targets)))
+            return
+        }
+        if rt == TInvalid {
+            return
+        }
+        let isTuple = c.ts.kind(rt) == KTuple
+        if !isTuple || len(c.ts.list[rt].Results) != len(s.Targets) {
+            let mut n = 1
+            if isTuple {
+                n = len(c.ts.list[rt].Results)
+            }
+            c.errorf(s.Pos, format("assignment of {} targets but {} returns {} value(s)", len(s.Targets), exprString(s.Values[0]), n))
+            return
+        }
+        for let mut i = 0; i < len(s.Targets); i = i + 1 {
+            let r = c.ts.list[rt].Results[i]
+            if tts[i] != TInvalid && r != tts[i] {
+                c.errorf(s.Pos, format("cannot assign {} (result {} of {}) to {} ({})", c.ts.str(r), i + 1, exprString(s.Values[0]),
+                    exprString(s.Targets[i]), c.ts.str(tts[i])))
+            }
+        }
+        return
+    }
+    if len(s.Values) != len(s.Targets) {
+        c.errorf(s.Pos, format("assignment of {} targets but {} values", len(s.Targets), len(s.Values)))
+        return
+    }
+    for let mut i = 0; i < len(s.Targets); i = i + 1 {
+        if tts[i] == TInvalid && isBlank(s.Targets[i]) {
+            c.valueOf(p, s.Values[i], -1, "assignment")
+        } else {
+            c.valueOf(p, s.Values[i], tts[i], "assignment")
+        }
+    }
+}
+
+func asmIn2(xs []int, x int) bool {
+    for v in xs {
+        if v == x {
+            return true
+        }
+    }
+    return false
+}
+
+// mentions reports whether expression x uses the variable sym.
+func (c Checker) mentions(x syntax.Expr, sym int) bool {
+    if x is syntax.EIdent(id) {
+        return c.info.Uses.has(id.Id) && c.useOf(id.Id) == sym
+    } else if x is syntax.EIndex(ix) {
+        return c.mentions(ix.X, sym) || c.mentions(ix.Index, sym) || c.mentions(ix.Hi, sym)
+    } else if x is syntax.ESelector(se) {
+        return c.mentions(se.X, sym)
+    } else if x is syntax.EBinary(b) {
+        return c.mentions(b.L, sym) || c.mentions(b.R, sym)
+    } else if x is syntax.EUnary(u) {
+        return c.mentions(u.X, sym)
+    } else if x is syntax.ECall(call) {
+        if c.mentions(call.Fun, sym) {
+            return true
+        }
+        for a in call.Args {
+            if c.mentions(a.X, sym) {
+                return true
+            }
+        }
+        return false
+    } else {
+        return false
+    }
+}
+
+// assignTarget checks that target can be assigned and returns its type.
+func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos) int {
+    let s = syntax.AssignStmt{ Pos: pos, Target: clone(t) }
     let tt = c.expr(p, s.Target)
     let pl = c.placeOf(s.Target)
     let target = exprString(s.Target)
@@ -395,7 +522,7 @@ func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
     if pl.isPlace && pl.direct {
         c.growParam(pl.root) // replacing a mut []T parameter
     }
-    c.valueOf(p, s.Value, tt, "assignment")
+    return tt
 }
 
 func (c mut Checker) ifStmt(p load.Program, s syntax.IfStmt, head bool) {

@@ -1,0 +1,60 @@
+// a, b = f() and a, b = x, y: every value first (moved, as by =), then the
+// targets in order; _ discards.
+module main
+
+import "fmt"
+import "strconv"
+
+struct Pair {
+    a string
+    b string
+}
+
+func divmod(a int, b int) (int, int) {
+    return a / b, a % b
+}
+
+func names() (string, string, error) {
+    return "x", "y", nil
+}
+
+func main() {
+    let mut a = 1
+    let mut b = 2
+    a, b = b, a
+    fmt.Println(a, b)
+    let mut q = 0
+    let mut r = 0
+    q, r = divmod(47, 5)
+    fmt.Println(q, r)
+    q, _ = divmod(9, 2)
+    fmt.Println(q)
+    // fibonacci in a for post
+    let mut x = 0
+    let mut y = 1
+    for let mut i = 0; i < 10; i = i + 1 {
+        x, y = y, x + y
+    }
+    fmt.Println(x, y)
+    // owned values move
+    let mut s = "left"
+    let mut t = "right"
+    s, t = t, s
+    fmt.Println(s, t)
+    let mut p = Pair{ a: "pa", b: "pb" }
+    let mut u = ""
+    let mut v = ""
+    u, v = p.b, p.a
+    p.a, p.b = "new a", "new b"
+    fmt.Println(u, v, p)
+    let mut e error
+    u, v, e = names()
+    fmt.Println(u, v, e)
+    let mut xs = []int{1, 2, 3}
+    xs[0], xs[2] = xs[2], xs[0]
+    fmt.Println(xs)
+    let mut n = 0
+    let mut err error
+    n, err = strconv.Atoi("42")
+    fmt.Println(n, err)
+}
