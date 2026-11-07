@@ -107,9 +107,14 @@ func (g Gen) modDotted(m int) string {
     return strings.ReplaceAll(g.c.modPaths[m], "/", ".")
 }
 
-// namedType declares a struct or enum type once and returns its name.
+// namedType declares a struct or enum type once and returns its name; a
+// std/simd vector is an LLVM vector type.
 func (g mut Gen) namedType(t int) string {
     let n = g.c.ts.namedOf(t)
+    if g.c.ts.named[n].Vector {
+        let at = g.c.ts.named[n].Fields[0]
+        return sp("<%d x %s>", str(g.c.ts.list[at].Len), g.llType(g.c.ts.elem(at)))
+    }
     if g.types.has(n) {
         let name, _ = g.types.get(n)
         return name
@@ -622,6 +627,30 @@ func (g mut Gen) eqFn(t int) string {
     let lt = g.llType(t)
     let mut h = Helper{}
     h.put(sp("define private i1 %s(ptr %%a, ptr %%b) {\nentry:\n", name))
+    if n >= 0 && g.c.ts.named[n].Vector {
+        // lane by lane, all equal (floats as IEEE)
+        let at = g.c.ts.named[n].Fields[0]
+        let lanes = g.c.ts.list[at].Len
+        let et = g.c.ts.elem(at)
+        let va = h.t()
+        let vb = h.t()
+        let c = h.t()
+        let r = h.t()
+        h.line(sp("%s = load %s, ptr %%a", va, lt))
+        h.line(sp("%s = load %s, ptr %%b", vb, lt))
+        if et == TFloat || et == TF32 {
+            h.line(sp("%s = fcmp oeq %s %s, %s", c, lt, va, vb))
+        } else {
+            h.line(sp("%s = icmp eq %s %s, %s", c, lt, va, vb))
+        }
+        let f = sp("llvm.vector.reduce.and.v%di1", str(lanes))
+        g.useIntrinsic(sp("declare i1 @%s(<%d x i1>)", f, str(lanes)))
+        h.line(sp("%s = call i1 @%s(<%d x i1> %s)", r, f, str(lanes), c))
+        h.line(sp("ret i1 %s", r))
+        h.put("}\n\n")
+        append(mut g.helperDefs, h.sb)
+        return name
+    }
     let no = h.label("no")
     if g.c.ts.kind(t) == KArray {
         let elem = g.c.ts.elem(t)

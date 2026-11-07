@@ -5,6 +5,7 @@ module chacha20
 
 import "crypto/internal/cpu"
 import "math/bits"
+import "simd"
 
 let KeySize = 32
 let NonceSize = 12
@@ -16,7 +17,7 @@ struct Cipher {
     counter u32
     buf     [64]u8 // the key stream of the current block
     used    int    // bytes of buf used (64: none left)
-    hw      bool   // xorHW (chacha20_amd64.hk, chacha20_arm64.hk)
+    hw      bool   // xor4: std/simd (HONK_CRYPTO=generic: one block at a time)
 }
 
 func le32(p []u8, at int) u32 {
@@ -33,7 +34,7 @@ func NewUnauthenticatedCipher(key []u8, nonce []u8) (Cipher, error) {
     if len(nonce) != NonceSize {
         return Cipher{}, error("chacha20: wrong nonce size")
     }
-    let mut c = Cipher{ used: 64, hw: cpu.Vector() }
+    let mut c = Cipher{ used: 64, hw: cpu.Asm() }
     for let mut i = 0; i < 8; i = i + 1 {
         c.key[i] = le32(key, i * 4)
     }
@@ -101,28 +102,62 @@ func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8 {
     return out
 }
 
-// state is the 16 input words of the next block, little-endian.
-func (c Cipher) state() [64]u8 {
-    let mut w [16]u32
-    w[0] = 0x61707865
-    w[1] = 0x3320646e
-    w[2] = 0x79622d32
-    w[3] = 0x6b206574
+// quarter4 is the quarter round on words a, b, c and d of four blocks
+// (lane j: block j).
+func quarter4(s mut [16]simd.U32x4, a int, b int, c int, d int) {
+    s[a] = s[a].Add(s[b])
+    s[d] = s[d].Xor(s[a]).RotateLeft(16)
+    s[c] = s[c].Add(s[d])
+    s[b] = s[b].Xor(s[c]).RotateLeft(12)
+    s[a] = s[a].Add(s[b])
+    s[d] = s[d].Xor(s[a]).RotateLeft(8)
+    s[c] = s[c].Add(s[d])
+    s[b] = s[b].Xor(s[c]).RotateLeft(7)
+}
+
+// xor4 XORs src[from:from + 256] with four blocks of key stream (from
+// the counter on) into dst[at:]: each vector holds one word of the four
+// blocks, transposed back to block order at the end.
+func (c Cipher) xor4(dst mut []u8, at int, src []u8, from int) {
+    let mut init [16]simd.U32x4
+    init[0] = simd.SplatU32x4(0x61707865)
+    init[1] = simd.SplatU32x4(0x3320646e)
+    init[2] = simd.SplatU32x4(0x79622d32)
+    init[3] = simd.SplatU32x4(0x6b206574)
     for let mut i = 0; i < 8; i = i + 1 {
-        w[4 + i] = c.key[i]
+        init[4 + i] = simd.SplatU32x4(c.key[i])
     }
-    w[12] = c.counter
-    w[13] = c.nonce[0]
-    w[14] = c.nonce[1]
-    w[15] = c.nonce[2]
-    let mut st [64]u8
-    for let mut i = 0; i < 16; i = i + 1 {
-        st[i * 4] = u8(w[i] & 255)
-        st[i * 4 + 1] = u8((w[i] >> 8) & 255)
-        st[i * 4 + 2] = u8((w[i] >> 16) & 255)
-        st[i * 4 + 3] = u8(w[i] >> 24)
+    init[12] = simd.SplatU32x4(c.counter).Add(simd.U32x4Of([4]u32{0, 1, 2, 3}))
+    init[13] = simd.SplatU32x4(c.nonce[0])
+    init[14] = simd.SplatU32x4(c.nonce[1])
+    init[15] = simd.SplatU32x4(c.nonce[2])
+    let mut s = init
+    for let mut r = 0; r < 10; r = r + 1 {
+        quarter4(mut s, 0, 4, 8, 12)
+        quarter4(mut s, 1, 5, 9, 13)
+        quarter4(mut s, 2, 6, 10, 14)
+        quarter4(mut s, 3, 7, 11, 15)
+        quarter4(mut s, 0, 5, 10, 15)
+        quarter4(mut s, 1, 6, 11, 12)
+        quarter4(mut s, 2, 7, 8, 13)
+        quarter4(mut s, 3, 4, 9, 14)
     }
-    return st
+    for let mut g = 0; g < 4; g = g + 1 {
+        // words 4g..4g+3 of the four blocks: a 4×4 transpose
+        let a = s[4 * g].Add(init[4 * g])
+        let b = s[4 * g + 1].Add(init[4 * g + 1])
+        let cc = s[4 * g + 2].Add(init[4 * g + 2])
+        let d = s[4 * g + 3].Add(init[4 * g + 3])
+        let ab0 = a.InterleaveLo(b).AsU64x2()
+        let ab1 = a.InterleaveHi(b).AsU64x2()
+        let cd0 = cc.InterleaveLo(d).AsU64x2()
+        let cd1 = cc.InterleaveHi(d).AsU64x2()
+        let rows = [4]simd.U64x2{ab0.InterleaveLo(cd0), ab0.InterleaveHi(cd0), ab1.InterleaveLo(cd1), ab1.InterleaveHi(cd1)}
+        for let mut j = 0; j < 4; j = j + 1 {
+            let off = 64 * j + 16 * g
+            rows[j].AsU32x4().Xor(simd.LoadU32x4Bytes(src, from + off)).StoreBytes(mut dst, at + off)
+        }
+    }
 }
 
 // KeyWords is a 32-byte key as the 8 words Block takes.
@@ -157,13 +192,13 @@ func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at int, src []u8) {
         c.used = c.used + 1
         i = i + 1
     }
-    // whole blocks: pairs with the vector unit, then one by one
-    if c.hw && len(src) - i >= 128 {
-        let n = (len(src) - i) / 128 * 128
-        let mut st = c.state()
-        xorHW(mut st, mut dst, start + i, src, i, n)
-        c.counter = u32(st[48]) | (u32(st[49]) << 8) | (u32(st[50]) << 16) | (u32(st[51]) << 24)
-        i = i + n
+    // whole blocks: four at a time in vectors, then one by one
+    if c.hw {
+        for len(src) - i >= 256 {
+            c.xor4(mut dst, start + i, src, i)
+            c.counter = wrap_add(c.counter, 4)
+            i = i + 256
+        }
     }
     for len(src) - i >= 64 {
         let ks = Block(c.key, c.counter, c.nonce)

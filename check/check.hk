@@ -674,6 +674,9 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
                 let ft = c.resolveType(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f)
                 append(mut c.ts.named[n].Fields, ft)
             }
+            // std/simd's vectors: no ordering, no map keys (see types.hk)
+            let fs = c.ts.named[n].Fields
+            c.ts.named[n].Vector = c.modPaths[m] == "std/simd" && len(fs) == 1 && c.ts.kind(fs[0]) == KArray
         }
         for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
             if len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0 {

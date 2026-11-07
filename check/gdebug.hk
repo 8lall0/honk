@@ -642,6 +642,11 @@ func (g Gen) dbgSize(t int) (int, int) {
     if g.c.ts.isIface(t) {
         return 16, 8
     }
+    if g.c.ts.named[n].Vector {
+        // an LLVM vector: aligned to its size (16 or 32 bytes)
+        let s, _ = g.dbgSize(g.c.ts.named[n].Fields[0])
+        return s, s
+    }
     if g.c.ts.named[n].Kind == NStruct {
         let mut off = 0
         let mut al = 1

@@ -752,8 +752,11 @@ func (c Checker) trustName(m int) string {
     return clone(c.modDirs[m])
 }
 
-// fillsOnly reports whether native key only fills its mut []u8 buffers
+// fillsOnly reports whether native key only fills its mut slices
 // (never grows them), so views can be passed.
 func fillsOnly(key string) bool {
+    if strings.HasPrefix(key, "std/simd.v_store") {
+        return true // a vector stored in place
+    }
     return key == "std/os.read_fd" || key == "std/crypto/rand.fill" || key == "std/crypto/x509.cert_copy" || key == "std/net.sock_recv" || key == "std/net.sock_name" || key == "std/net.lookup" || key == "std/net.sock_recvfrom"
 }

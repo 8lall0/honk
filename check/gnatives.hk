@@ -1331,45 +1331,17 @@ func simdType(ty string) (int, string, int, u8) {
     return lanes, et, bits, kind
 }
 
-// simdStruct is the LLVM name of a std/simd type (a struct holding an
-// array, which the natives turn into a vector and back).
-func simdStruct(ty string) string {
-    return sp("%%\"S.std.simd.%s%s\"", strings.ToUpper(substr(ty, 0, 1)), substr(ty, 1, len(ty)))
-}
-
-// simdIn unpacks struct value p of type ty into the vector %n.
+// simdIn names vector value p (a std/simd type is an LLVM vector) %n.
 func simdIn(p string, n string, ty string) string {
     let lanes, et, _, _ = simdType(ty)
-    let at = sp("[%d x %s]", str(lanes), et)
     let vt = sp("<%d x %s>", str(lanes), et)
-    let mut out = sp("\n  %%%s.a = extractvalue %s %s, 0", n, simdStruct(ty), p)
-    let mut prev = "poison"
-    for let mut i = 0; i < lanes; i = i + 1 {
-        append(mut out, sp("\n  %%%s.e%d = extractvalue %s %%%s.a, %d", n, str(i), at, n, str(i)))
-        let mut dst = sp("%%%s.v%d", n, str(i))
-        if i == lanes - 1 {
-            dst = concat("%", n)
-        }
-        append(mut out, sp("\n  %s = insertelement %s %s, %s %%%s.e%d, i32 %d", dst, vt, prev, et, n, str(i), str(i)))
-        prev = dst
-    }
-    return out
+    return sp("\n  %%%s = bitcast %s %s to %s", n, vt, p, vt)
 }
 
-// simdOut returns vector v as a struct value of type ty.
+// simdOut returns vector v (of type ty).
 func simdOut(v string, ty string) string {
     let lanes, et, _, _ = simdType(ty)
-    let at = sp("[%d x %s]", str(lanes), et)
-    let vt = sp("<%d x %s>", str(lanes), et)
-    let mut out = ""
-    let mut prev = "poison"
-    for let mut i = 0; i < lanes; i = i + 1 {
-        append(mut out, sp("\n  %%o.e%d = extractelement %s %s, i32 %d", str(i), vt, v, str(i)))
-        append(mut out, sp("\n  %%o.a%d = insertvalue %s %s, %s %%o.e%d, %d", str(i), at, prev, et, str(i), str(i)))
-        prev = sp("%%o.a%d", str(i))
-    }
-    append(mut out, sp("\n  %%o.s = insertvalue %s poison, %s %s, 0\n  ret %s %%o.s", simdStruct(ty), at, prev, simdStruct(ty)))
-    return out
+    return sp("\n  ret <%d x %s> %s", str(lanes), et, v)
 }
 
 // simdSplat is the lines making %n a vector of lanes copies of scalar x.
@@ -1438,6 +1410,11 @@ func (g mut Gen) simdNative(name string) string {
         g.useIntrinsic(sp("declare %s @%s(%s, %s)", vt, f, vt, vt))
         return sp("%s%s\n  %%r = call %s @%s(%s %%a, %s %%b)%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), vt, f, vt, vt, simdOut("%r", ty))
     }
+    if op == "bswap" {
+        let f = sp("llvm.bswap.%s", vsuf)
+        g.useIntrinsic(sp("declare %s @%s(%s)", vt, f, vt))
+        return sp("%s\n  %%r = call %s @%s(%s %%a)%s", simdIn("%p0", "a", ty), vt, f, vt, simdOut("%r", ty))
+    }
     if op == "sqrt" {
         let f = sp("llvm.sqrt.%s", vsuf)
         g.useIntrinsic(sp("declare %s @%s(%s)", vt, f, vt))
@@ -1501,12 +1478,25 @@ func (g mut Gen) simdNative(name string) string {
         return sp("%s\n  %%r = insertelement %s %%a, %s %%p2, i64 %%p1%s", simdIn("%p0", "a", ty), vt, et, simdOut("%r", ty))
     }
     if op == "of" {
-        // from an array value
-        let s = sp("\n  %%w = insertvalue %s poison, %s %%p0, 0", simdStruct(ty), at)
-        return sp("%s\n  ret %s %%w", s, simdStruct(ty))
+        // from an array value, lane by lane
+        let mut out = ""
+        let mut prev = "poison"
+        for let mut i = 0; i < lanes; i = i + 1 {
+            append(mut out, sp("\n  %%e%d = extractvalue %s %%p0, %d\n  %%v%d = insertelement %s %s, %s %%e%d, i32 %d", str(i), at, str(i), str(i), vt,
+                prev, et, str(i), str(i)))
+            prev = sp("%%v%d", str(i))
+        }
+        return sp("%s\n  ret %s %s", out, vt, prev)
     }
     if op == "array" {
-        return sp("\n  %%r = extractvalue %s %%p0, 0\n  ret %s %%r", simdStruct(ty), at)
+        let mut out = ""
+        let mut prev = "poison"
+        for let mut i = 0; i < lanes; i = i + 1 {
+            append(mut out, sp("\n  %%e%d = extractelement %s %%p0, i32 %d\n  %%a%d = insertvalue %s %s, %s %%e%d, %d", str(i), vt, str(i), str(i), at,
+                prev, et, str(i), str(i)))
+            prev = sp("%%a%d", str(i))
+        }
+        return sp("%s\n  ret %s %s", out, at, prev)
     }
     if op == "load" || op == "loadb" {
         let mut step = et
