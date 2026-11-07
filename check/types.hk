@@ -19,9 +19,10 @@ let KMap = 4
 let KChan = 5
 let KFunc = 6
 let KTuple = 7
-let KArray = 8 // [N]T: N elements stored in place
-let KRc = 9    // rc T: a shared handle to a counted T
-let KWeak = 10 // weak T: an rc T's value, if it is still there
+let KArray = 8  // [N]T: N elements stored in place
+let KRc = 9     // rc T: a shared handle to a counted T
+let KWeak = 10  // weak T: an rc T's value, if it is still there
+let KConst = 11 // a constant argument of a [N int] parameter (its value in Len)
 
 // the predeclared types, at fixed indexes
 let TInvalid = 0
@@ -208,6 +209,11 @@ func (ts mut Types) slice(elem int) int {
     return ts.add(format("s{}", elem), TypeInfo{ Kind: KSlice, Elem: elem })
 }
 
+// constArg is the type standing for constant argument v of a generic.
+func (ts mut Types) constArg(v int) int {
+    return ts.add(format("k{}", v), TypeInfo{ Kind: KConst, Len: v })
+}
+
 func (ts mut Types) array(n int, elem int) int {
     return ts.add(format("a{}x{}", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
 }
@@ -351,6 +357,9 @@ func defaultType(t int) int {
 
 func (ts Types) str(t int) string {
     let k = ts.list[t].Kind
+    if k == KConst {
+        return str(ts.list[t].Len)
+    }
     if k == KBasic {
         return clone(ts.list[t].Name)
     } else if k == KNamed {

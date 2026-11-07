@@ -1051,6 +1051,16 @@ func (ps parser) isTypeWord() bool {
 func (ps mut parser) typeList() []TypeExpr {
     let mut list []TypeExpr
     for ps.until("]") {
+        if ps.kind() == TokInt {
+            // a constant type argument: Elem[4]
+            let p = ps.pos()
+            append(mut list, TNamed(NamedType{ Id: ps.id(), Pos: p, Name: clone(ps.text()) }))
+            ps.advance()
+            if !ps.isOp("]") {
+                ps.expectOp(",")
+            }
+            continue
+        }
         let t = ps.typeExpr()
         append(mut list, own t)
         if !ps.isOp("]") {
@@ -1061,10 +1071,13 @@ func (ps mut parser) typeList() []TypeExpr {
     return list
 }
 
-// ExprToType reads an expression as a type: T or mod.T.
+// ExprToType reads an expression as a type: T or mod.T, or an integer
+// literal as a constant type argument (f[4]: a TNamed named 4).
 func ExprToType(e Expr) (TypeExpr, bool) {
     if e is EIdent(id) {
         return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: clone(id.Name) }), true
+    } else if e is EInt(n) {
+        return TNamed(NamedType{ Id: n.Id, Pos: n.Pos, Name: clone(n.Text) }), true
     } else if e is ESelector(s) {
         if s.X is EIdent(m) {
             return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: clone(m.Name), Name: clone(s.Name) }), true

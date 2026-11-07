@@ -1,0 +1,59 @@
+// Constant parameters: func f[N int](a [N]T) and struct Elem[N int]: N is
+// inferred from array lengths or given (f[4], Elem[4]); each instance has
+// its own N as a constant (loops of constant length, constant indexes).
+module main
+
+import "fmt"
+
+// sum adds the lanes of any length: one instance per N, its loop of
+// constant length.
+func sum[N int](a [N]u64) u64 {
+    let mut s = u64(0)
+    for let mut i = 0; i < N; i = i + 1 {
+        s = s + a[i]
+    }
+    return s
+}
+
+func zeros[N int]() [N]int {
+    let z [N]int
+    return z
+}
+
+func addAll[N int, T number](a [N]T, b [N]T) [N]T {
+    let mut r [N]T
+    for let mut i = 0; i < N; i = i + 1 {
+        r[i] = a[i] + b[i]
+    }
+    return r
+}
+
+// Elem is a fixed number of limbs.
+struct Elem[N int] {
+    l [N]u64
+}
+
+func (e Elem[N]) Limbs() int {
+    return N
+}
+
+func (e Elem[N]) Top() u64 {
+    return e.l[N - 1]
+}
+
+func (e Elem[N]) Double() Elem[N] {
+    let mut r Elem[N]
+    for let mut i = 0; i < N; i = i + 1 {
+        r.l[i] = e.l[i] * 2
+    }
+    return r
+}
+
+func main() {
+    fmt.Println(sum([3]u64{1, 2, 3}), sum([5]u64{1, 1, 1, 1, 1}))
+    fmt.Println(zeros[4](), len(zeros[2]()))
+    fmt.Println(addAll([2]int{1, 2}, [2]int{10, 20}), addAll([3]float{0.5, 1, 2}, [3]float{1, 1, 1}))
+    let e = Elem[4]{ l: [4]u64{1, 2, 3, 4} }
+    let f = Elem[6]{}
+    fmt.Println(e.Limbs(), f.Limbs(), e.Top(), e.Double(), e.Double().Top())
+}

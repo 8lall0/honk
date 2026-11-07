@@ -907,6 +907,15 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
         let bt, _ = c.binds[nb - 1].get(t.Name) // a type parameter of the instance being checked
         return bt
     }
+    if len(t.Name) > 0 && t.Name[0] >= '0' && t.Name[0] <= '9' {
+        // a constant type argument: Elem[4]
+        let v, ok = constArgValue(t.Name)
+        if !ok {
+            c.errorf(t.Pos, format("{} is not a valid constant argument (a decimal integer, 0 to 2^32)", t.Name))
+            return TInvalid
+        }
+        return c.ts.constArg(v)
+    }
     let b = basicByName(t.Name)
     if b >= 0 {
         return b
@@ -1103,6 +1112,14 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth
     }
     let mut sym = -1
     if e is syntax.EIdent(id) {
+        let nb = len(c.binds)
+        if nb > 0 && c.binds[nb - 1].has(id.Name) {
+            // a constant parameter of the instance being made: [N]u64
+            let bt, _ = c.binds[nb - 1].get(id.Name)
+            if c.ts.kind(bt) == KConst {
+                return big.NewInt(c.ts.list[bt].Len), true
+            }
+        }
         if c.fileImports[m][f].has(id.Name) {
             return big.Int{}, false
         }
@@ -1421,4 +1438,19 @@ func (c mut Checker) push() {
 
 func (c mut Checker) pop() {
     truncate(mut c.scopes, len(c.scopes) - 1)
+}
+
+// constArgValue is the value of a constant type argument's literal.
+func constArgValue(s string) (int, bool) {
+    let mut v = 0
+    for let mut i = 0; i < len(s); i = i + 1 {
+        if s[i] == '_' {
+            continue
+        }
+        if s[i] < '0' || s[i] > '9' || v > 1 << 32 {
+            return 0, false
+        }
+        v = v * 10 + int(s[i] - '0')
+    }
+    return v, v <= 1 << 32
 }

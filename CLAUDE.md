@@ -68,6 +68,19 @@ changed) before committing.
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).
 - `return f()` forwards all results of f when they match the function's.
+- **Constant parameters** (2026-11-07, same request: one source for
+  4- and 6-limb code): `[N int]` (`isConstParam`); the argument is a
+  `KConst` type (`ts.constArg(v)`, str "4"), inferred by unifyType from
+  `[N]T` vs `[4]T` or written: `f[4]` (ExprToType reads an EInt as a
+  TNamed named "4"), `Elem[4]` (typeList takes an int literal); resolveType
+  maps a digit-named TNamed to constArg. An instance's renumbered copy
+  replaces each use of N by the literal (`syntax.RenumberWith`, consts
+  map; `renumberInst` refuses a declaration named N), so the backend
+  sees constants; generic structs' field lengths read N from the binds
+  (`lenValue`); methods get the struct's constants substituted too.
+  Wrong kinds (`sum[int]`, `id[3]`) are reported once (`constBinds`
+  replaces them). Templates with constant parameters skip the
+  archetype check (checked per instance).
 - **Bulk slices and multiple assignment** (2026-11-07, user's call: "fix
   language gaps, zero cost abstraction"): `copy(mut dst, src) int`
   (Go's: min of the lengths; dst may be a view, src a slice/view or a

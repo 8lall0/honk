@@ -293,6 +293,7 @@ if o is Some(v) { ... }
 - A method of a generic struct or enum names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
 - A generic enum's variant finds its instance from explicit type arguments (`None[int]`, `Some[u8](7)`), else from the expected type (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`/`!=` such as `o == None`, `new(None)` where a `*Option[int]` is expected), else by inference from its payload (`Some(42)`). A variant that none of these settles is an error (`let x = None`). In `x is Some(v)`, the instance is `x`'s type.
 - Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
+- **Constant parameters:** `[N int]` takes an integer constant instead of a type: `func sum[N int](a [N]u64) u64`, `struct Elem[N int] { l [N]u64 }`. `N` is inferred from an array's length (`sum([4]u64{...})`) or written (`zeros[4]()`, `Elem[6]`), and in each instance it is that constant: array lengths, loop bounds and indexes are constants, so the compiler unrolls and checks them as such. A declaration in the body may not reuse the name `N`. A template with constant parameters is checked per instance (no single value stands for every `N`), so its errors show where it is used.
 
 ### Interfaces
 

@@ -46,6 +46,43 @@ func (c Checker) instName(id int) string {
     return ""
 }
 
+// isConstParam reports whether tp is a constant parameter ([N int]): its
+// argument is an integer constant, and each use of N in an instance is
+// that constant (array lengths included).
+func isConstParam(tp syntax.TypeParam) bool {
+    if tp.Constraint is syntax.TNamed(n) {
+        return n.Mod == "" && n.Name == "int"
+    }
+    return false
+}
+
+// hasConstParam reports whether some of tps are constant parameters
+// (such templates are checked per instance: no single value stands for
+// N, as an archetype stands for a type).
+func hasConstParam(tps []syntax.TypeParam) bool {
+    for tp in tps {
+        if isConstParam(tp) {
+            return true
+        }
+    }
+    return false
+}
+
+// argKindError is why targ cannot be the argument of tp ("" if it can).
+func (c Checker) argKindError(tp syntax.TypeParam, targ int) string {
+    if targ == TInvalid {
+        return ""
+    }
+    let isConst = c.ts.kind(targ) == KConst
+    if isConstParam(tp) && !isConst {
+        return format("{} is a constant parameter: its argument is an integer constant, not {}", tp.Name, c.ts.str(targ))
+    }
+    if !isConstParam(tp) && isConst {
+        return format("{} is a type parameter: its argument is a type, not the constant {}", tp.Name, c.ts.str(targ))
+    }
+    return ""
+}
+
 // constraintName is a built-in constraint's name, or "" (an interface).
 func constraintName(te syntax.TypeExpr) string {
     if te is syntax.TNamed(n) {
@@ -97,7 +134,11 @@ func (c mut Checker) satisfies(p load.Program, t int, te syntax.TypeExpr, m int,
 
 // instantiate returns the instance of template tmpl for targs, made (and
 // queued for checking) on first use.
-func (c mut Checker) instantiate(p load.Program, tmpl int, targs []int, pos syntax.Pos, archetype bool) int {
+func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syntax.Pos, archetype bool) int {
+    let mut targs = clone(targs0)
+    let tloc, _ = c.funcLoc.get(tmpl)
+    let tps = clone(p.Modules[tloc.Mod].Files[tloc.File].Funcs[tloc.Idx].TypeParams)
+    let consts = c.constBinds(tps, mut targs, pos, funcName(p.Modules[tloc.Mod].Files[tloc.File].Funcs[tloc.Idx]))
     let mut parts []string
     for let mut i = 0; i < len(targs); i = i + 1 {
         append(mut parts, str(targs[i]))
@@ -112,12 +153,15 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs []int, pos synt
     }
     let loc, _ = c.funcLoc.get(tmpl)
     let mut fd = clone(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx])
-    syntax.Renumber(mut fd, mut c.nextId)
+    c.renumberInst(mut fd, consts)
     let mut binds map[string]int
     let mut names []string
     for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i = i + 1 {
         binds.set(clone(fd.TypeParams[i].Name), targs[i])
         append(mut names, c.ts.str(targs[i]))
+        if isConstParam(fd.TypeParams[i]) {
+            continue
+        }
         if !archetype {
             let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
             if why != "" {
@@ -139,6 +183,38 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs []int, pos synt
     truncate(mut c.binds, len(c.binds) - 1)
     append(mut c.instQueue, k)
     return id
+}
+
+// constBinds checks the arguments' kinds against tps and returns the
+// constant parameters' values as literals (for renumberInst). A wrong
+// argument is reported and replaced (by 1, or no type) so that the
+// instance adds no errors of its own.
+func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []int, pos syntax.Pos, what string) map[string]string {
+    let mut consts map[string]string
+    for let mut i = 0; i < len(tps) && i < len(targs); i = i + 1 {
+        let why = c.argKindError(tps[i], targs[i])
+        if why != "" {
+            c.errorf(pos, format("{}: {}", what, why))
+            if isConstParam(tps[i]) {
+                targs[i] = c.ts.constArg(1)
+            } else {
+                targs[i] = TInvalid
+            }
+        }
+        if isConstParam(tps[i]) && targs[i] != TInvalid {
+            consts.set(clone(tps[i].Name), str(c.ts.list[targs[i]].Len))
+        }
+    }
+    return consts
+}
+
+// renumberInst renumbers an instance's copy of a declaration, replacing
+// the constant parameters' uses by their values.
+func (c mut Checker) renumberInst(fd mut syntax.FuncDecl, consts map[string]string) {
+    let shadows = syntax.RenumberWith(mut fd, mut c.nextId, consts)
+    for name in shadows {
+        c.errorf(fd.Pos, format("{} declares {} again: it is a constant parameter of {}", funcName(fd), name, funcName(fd)))
+    }
 }
 
 // drainInstances checks the bodies of the queued instances (which may
@@ -187,6 +263,9 @@ func (c mut Checker) archetypes(p load.Program) {
         }
         let loc, _ = c.funcLoc.get(tmpls[t])
         let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
+        if hasConstParam(fd.TypeParams) {
+            continue // checked per instance
+        }
         // ordered and number are checked with each representative type
         let mut reps = 1
         for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
@@ -208,6 +287,9 @@ func (c mut Checker) archetypes(p load.Program) {
     for let mut s = 0; s < len(syms); s = s + 1 {
         let gt, _ = c.genTypes.get(syms[s])
         let tps = genTypeParams(p, gt)
+        if hasConstParam(tps) {
+            continue // checked per instance
+        }
         let mut reps = 1
         for let mut i = 0; i < len(tps); i = i + 1 {
             let cn = constraintName(tps[i].Constraint)
@@ -317,6 +399,15 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t int, index map[string]int, 
         }
     } else if te is syntax.TArray(x) {
         if c.ts.kind(t) == KArray {
+            // [N]T against [4]T: the constant parameter N is 4
+            if x.Len is syntax.EIdent(ln) {
+                if index.has(ln.Name) {
+                    let i, _ = index.get(ln.Name)
+                    if targs[i] == TInvalid {
+                        targs[i] = c.ts.constArg(c.ts.list[t].Len)
+                    }
+                }
+            }
             c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
         }
     } else if te is syntax.TChan(x) {
@@ -475,7 +566,12 @@ func (c mut Checker) genericType(p load.Program, sym int, t syntax.NamedType, m 
 
 // instType returns the instance of generic struct sym for targs: a named
 // type of its own, its fields resolved and its methods instantiated.
-func (c mut Checker) instType(p load.Program, sym int, targs []int, pos syntax.Pos, archetype bool) int {
+func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.Pos, archetype bool) int {
+    let mut targs = clone(targs0)
+    let gt0, _ = c.genTypes.get(sym)
+    let tps0 = genTypeParams(p, gt0)
+    let tname0 = clone(c.syms[sym].Name)
+    let _ = c.constBinds(tps0, mut targs, pos, tname0)
     let mut parts []string
     for let mut i = 0; i < len(targs); i = i + 1 {
         append(mut parts, str(targs[i]))
@@ -493,7 +589,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs []int, pos syntax.P
     for let mut i = 0; i < len(tps); i = i + 1 {
         binds.set(clone(tps[i].Name), targs[i])
         append(mut names, c.ts.str(targs[i]))
-        if !archetype {
+        if !archetype && !isConstParam(tps[i]) {
             let why = c.satisfies(p, targs[i], tps[i].Constraint, gt.Mod, gt.File)
             if why != "" {
                 c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(tps[i].Constraint),
@@ -562,7 +658,15 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
         }
     } else {
     }
-    syntax.Renumber(mut fd, mut c.nextId)
+    let mut consts map[string]string
+    let bnames = binds.keys()
+    for bn in bnames {
+        let bt, _ = binds.get(bn)
+        if bt != TInvalid && c.ts.kind(bt) == KConst {
+            consts.set(clone(bn), str(c.ts.list[bt].Len))
+        }
+    }
+    c.renumberInst(mut fd, consts)
     let id = fd.Id
     let k = len(c.insts)
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
