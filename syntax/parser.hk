@@ -680,6 +680,25 @@ func (ps mut parser) simpleStmt() Stmt {
         let v = ps.expr()
         return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: v })
     }
+    let op = ps.text()
+    if ps.kind() == TokOp && (op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" ||
+        op == "<<=" || op == ">>=" || op == "++" || op == "--") {
+        // x op= v is x = x op v (and x++ is x = x + 1): the target is read
+        // through a renumbered copy of itself
+        let opPos = ps.pos()
+        ps.advance()
+        let mut bin = substr(op, 0, len(op) - 1)
+        let mut v = EInt(BasicLit{ Id: ps.id(), Pos: opPos, Text: "1" })
+        if op == "++" || op == "--" {
+            bin = substr(op, 0, 1)
+        } else {
+            v = ps.expr()
+        }
+        let mut read = clone(x)
+        RenumberExpr(mut read, mut ps.nextId)
+        let value = EBinary(BinaryExpr{ Id: ps.id(), Pos: opPos, Op: bin, L: new(own read), R: new(own v) })
+        return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: value, Compound: clone(op) })
+    }
     return SExpr(ExprStmt{ Id: ps.id(), Pos: p, X: x })
 }
 

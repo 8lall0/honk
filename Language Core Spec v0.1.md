@@ -536,6 +536,8 @@ let a, err = parse(s)   // destructure multiple return values
 
 A type annotation is optional when it can be inferred from the right-hand side: `let n int = 0`. In a `let` with several names, `mut` applies to the named variables only, so `let mut f, ?err = os.Open(path)` gives a mutable `f`.
 
+**Compound assignment:** `x += v` is `x = x + v`, for `+ - * / % & | ^ << >>`; `x++` and `x--` are statements (`x = x + 1`), not expressions, as in Go: `for let mut i = 0; i < n; i++ { ... }`. The target is read and written, so it may not contain a call (`xs[next()] += 1` is an error: compute the index first).
+
 **Several assignments at once:** `a, b = f()` assigns the results of a call, and `a, b = b, a` assigns several values; `_` discards one. Every value is made first (moved, as by `=`), then the targets are assigned in order, each dropping what it held. A target may not appear twice, and a target's index or field may not use another target of the same statement (`i, xs[i] = ...` is an error: write two statements).
 
 **Shadowing:** a nested block may declare a name that an outer block already has; the inner one hides the outer one until the end of the block. Declaring a name twice in the same block is an error, and a function's body is the same block as its parameters, so a `let` cannot hide a parameter.
@@ -1459,7 +1461,9 @@ stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
            | "break" | "continue" | "return" [ expr { "," expr } ]
            | expr ;
 let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" [ "mut" ] expr ] ;   // = mut place: a mut borrow
-assign     = place "=" expr | place { "," place } "=" expr { "," expr } ;
+assign     = place "=" expr | place { "," place } "=" expr { "," expr }
+           | place ( "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ) expr
+           | place ( "++" | "--" ) ;
 place      = IDENT { "." IDENT | "[" expr "]" } ;
 if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
 for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr | range ] block ;

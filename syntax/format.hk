@@ -138,7 +138,8 @@ func binaryOp(t Token) bool {
     let s = t.Text
     return s == "+" || s == "-" || s == "*" || s == "/" || s == "%" || s == "&" || s == "|" || s == "^" ||
         s == "<<" || s == ">>" || s == "==" || s == "!=" || s == "<" || s == "<=" || s == ">" || s == ">=" ||
-        s == "&&" || s == "||" || s == "="
+        s == "&&" || s == "||" || s == "=" || s == "+=" || s == "-=" || s == "*=" || s == "/=" || s == "%=" || s == "&=" || s == "|=" ||
+        s == "^=" || s == "<<=" || s == ">>="
 }
 
 // analyze computes brackets, operator kinds and the source spacing.
@@ -241,6 +242,9 @@ func (f formatter) space(b int) bool {
     }
     if tb.isOp(",") || tb.Kind == TokSemi || tb.isOp(":") {
         return false
+    }
+    if tb.isOp("++") || tb.isOp("--") {
+        return false // x++
     }
     if ta.isOp(":") && f.viewCol[a] {
         return false

@@ -375,6 +375,10 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
 }
 
 func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
+    if s.Compound != "" && hasCall(s.Target) {
+        // x op= v reads and writes the target: a call in it would run twice
+        c.errorf(s.Pos, format("{} {}: the target calls a function; compute that first (let i = ...)", exprString(s.Target), s.Compound))
+    }
     let tt = c.assignTarget(p, s.Target, s.Pos)
     c.valueOf(p, s.Value, tt, "assignment")
 }
@@ -886,4 +890,21 @@ func fillsOnly(key string) bool {
         return true // a vector stored in place
     }
     return key == "std/os.read_fd" || key == "std/crypto/rand.fill" || key == "std/crypto/x509.cert_copy" || key == "std/net.sock_recv" || key == "std/net.sock_name" || key == "std/net.lookup" || key == "std/net.sock_recvfrom"
+}
+
+// hasCall reports whether place expression x contains a call.
+func hasCall(x syntax.Expr) bool {
+    if x is syntax.ECall(_) {
+        return true
+    } else if x is syntax.EIndex(ix) {
+        return hasCall(ix.X) || hasCall(ix.Index)
+    } else if x is syntax.ESelector(se) {
+        return hasCall(se.X)
+    } else if x is syntax.EBinary(b) {
+        return hasCall(b.L) || hasCall(b.R)
+    } else if x is syntax.EUnary(u) {
+        return hasCall(u.X)
+    } else {
+        return false
+    }
 }

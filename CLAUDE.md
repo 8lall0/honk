@@ -68,6 +68,14 @@ changed) before committing.
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).
 - `return f()` forwards all results of f when they match the function's.
+- **Compound assignment** (2026-11-10, user's call): `+= -= *= /= %= &=
+  |= ^= <<= >>=` and `x++`/`x--` statements (lexer ops; a line ending
+  in ++/-- gets a semicolon). The parser desugars to `x = x op v` with
+  a renumbered copy of the target (`AssignStmt.Compound` keeps the op),
+  so the checker and backend see a plain assignment and boundedLoop
+  recognizes `i++`; a target containing a call is an error (it would
+  run twice). The compiler's own sources can use them only after the
+  next seed.
 - **Constant parameters** (2026-11-07, same request: one source for
   4- and 6-limb code): `[N int]` (`isConstParam`); the argument is a
   `KConst` type (`ts.constArg(v)`, str "4"), inferred by unifyType from
