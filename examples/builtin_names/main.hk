@@ -1,0 +1,34 @@
+module main
+
+import "fmt"
+
+// Built-in functions live in the outermost scope: a module may declare
+// its own copy, take or get, which then hide them in that module.
+
+struct Store {
+    items []int
+}
+
+func copy(s Store) Store {
+    return Store{ items: clone(s.items) }
+}
+
+func take(s mut Store, n int) []int {
+    let mut out []int
+    for i in 0..n {
+        append(mut out, s.items[i])
+    }
+    return out
+}
+
+func get(s Store, i int) int {
+    return s.items[i]
+}
+
+func main() {
+    let mut s = Store{ items: []int{1, 2, 3} }
+    let c = copy(s)
+    fmt.Println(take(mut s, 2), get(c, 2))
+    let len = 7 // a local too
+    fmt.Println(len)
+}

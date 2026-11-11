@@ -352,10 +352,6 @@ func (c mut Checker) addDecl(m int, s own Symbol) {
         c.errorf(s.Pos, format("{} shadows a built-in type", s.Name))
         return
     }
-    if isBuiltinFunc(s.Name) {
-        c.errorf(s.Pos, format("{} shadows a built-in function", s.Name))
-        return
-    }
     if c.modScopes[m].has(s.Name) {
         let prev, _ = c.modScopes[m].get(s.Name)
         c.errorf(s.Pos, format("{} redeclared in module {} (previous declaration at {})", s.Name, c.modNames[m], c.posText(c.syms[prev].Pos)))
@@ -544,7 +540,7 @@ func (c Checker) newestSym() int {
 // then holds a placeholder (variantSets) that each use resolves by its
 // context (variantFor), or by a qualification (Shape.Empty).
 func (c mut Checker) addVariant(m int, s own Symbol) int {
-    if isBuiltinType(s.Name) || isBuiltinFunc(s.Name) {
+    if isBuiltinType(s.Name) {
         c.addDecl(m, own s) // reports it
         return c.newestSym()
     }

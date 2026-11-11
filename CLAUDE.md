@@ -149,6 +149,10 @@ changed) before committing.
   moved out). An `is` chain of two or more tests must cover every variant
   or end in `else`; a single `if x is V(...)` is a plain condition and
   needs no else (relaxed 2026-10-30).
+- **Built-in function names** (2026-11-11) are in the universe scope:
+  a module may declare `copy`, `take`, `get`... (addDecl no longer
+  refuses them; calls resolve a symbol first, the built-in otherwise).
+  Built-in type names stay reserved.
 - **Boxes** (decided 2026-10-30): `unbox(own p) T` consumes a `*T` and
   moves its value out (a never-used box gives a zero T); a `*T` (or `**T`)
   argument for a read or mut `T` parameter (or an interface T implements)

@@ -716,7 +716,7 @@ The receiver takes a mode like any parameter. At the call site the mode is **not
 
 ### Built-in functions
 
-Primitives the library cannot write itself:
+Primitives the library cannot write itself. They live in the outermost scope, like Go's: a module may declare a function, type member or variable of the same name (`func copy(s Store) Store`), which then hides the built-in there. Built-in type names (`int`, `string`, `any`...) cannot be redeclared.
 
 | Group | Built-ins |
 | --- | --- |
