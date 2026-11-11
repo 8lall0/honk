@@ -426,17 +426,27 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
             }
             let elem = g.c.ts.elem(bt)
             let idx = g.indexInt(p, x.Index)
-            let s = g.newTmp()
+            let bp = g.newTmp()
             let buf = g.newTmp()
+            let np = g.newTmp()
             let n = g.newTmp()
-            g.emit(sp("%s = load %%slice, ptr %s", s, base))
-            g.emit(sp("%s = extractvalue %%slice %s, 0", buf, s))
-            g.emit(sp("%s = extractvalue %%slice %s, 1", n, s))
+            // the header's fields, tagged: element stores (elemTmp) never
+            // change them
+            g.emit(sp("%s = getelementptr %%slice, ptr %s, i32 0, i32 0", bp, base))
+            g.emit(sp("%s = load ptr, ptr %s, !tbaa !902", buf, bp))
+            g.emit(sp("%s = getelementptr %%slice, ptr %s, i32 0, i32 1", np, base))
+            g.emit(sp("%s = load i64, ptr %s, !tbaa !902, !range !917", n, np))
             let bad = g.newTmp()
             g.emit(sp("%s = icmp uge i64 %s, %s", bad, idx, n))
             g.boundsCheck(bad, idx, n, x.Pos)
-            let ep = g.newTmp()
-            g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, g.typeOf(elem, x.Pos), buf, idx))
+            let lt = g.typeOf(elem, x.Pos)
+            let mut ep = ""
+            if tbaaTag(lt) != "" {
+                ep = g.elemTmp()
+            } else {
+                ep = g.newTmp()
+            }
+            g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, lt, buf, idx))
             return ep, elem, true
         }
         else {

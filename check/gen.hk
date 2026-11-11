@@ -331,6 +331,16 @@ func (g mut Gen) newTmp() string {
     return sp("%%t%d", str(g.tmp))
 }
 
+// elemTmp names the address of an element of a slice of scalars: emit
+// gives the loads and stores through it a type-based alias tag (tbaaTag),
+// so LLVM knows they never change a slice header (whose loads are tagged
+// too) and can keep a length in a register across a loop that writes
+// elements, which drops the bounds checks it proves.
+func (g mut Gen) elemTmp() string {
+    g.tmp++
+    return sp("%%te%d", str(g.tmp))
+}
+
 func (g mut Gen) newLabel(name string) string {
     g.label++
     return sp("%s.%d", name, str(g.label))
@@ -345,7 +355,96 @@ func (g mut Gen) emit(line string) {
     }
     append(mut g.body, "  ")
     append(mut g.body, line)
+    append(mut g.body, elemAccessTag(line))
     append(mut g.body, "\n")
+}
+
+// the type-based alias metadata (tbaa): a root, the slice header's type
+// and one type per scalar; a tag is { type, type, 0 }. !917: a length's
+// range (never negative), for loads of one.
+let tbaaNodes = `!900 = !{!"honk tbaa"}
+!901 = !{!"slice header", !900, i64 0}
+!902 = !{!901, !901, i64 0}
+!903 = !{!"i1", !900, i64 0}
+!904 = !{!903, !903, i64 0}
+!905 = !{!"i8", !900, i64 0}
+!906 = !{!905, !905, i64 0}
+!907 = !{!"i16", !900, i64 0}
+!908 = !{!907, !907, i64 0}
+!909 = !{!"i32", !900, i64 0}
+!910 = !{!909, !909, i64 0}
+!911 = !{!"i64", !900, i64 0}
+!912 = !{!911, !911, i64 0}
+!913 = !{!"float", !900, i64 0}
+!914 = !{!913, !913, i64 0}
+!915 = !{!"double", !900, i64 0}
+!916 = !{!915, !915, i64 0}
+!917 = !{i64 0, i64 9223372036854775807}
+`
+
+// tbaaTag is the access tag of a scalar's LLVM type ("" if not one).
+func tbaaTag(lt string) string {
+    match lt {
+        "i1" {
+            return "!904"
+        }
+        "i8" {
+            return "!906"
+        }
+        "i16" {
+            return "!908"
+        }
+        "i32" {
+            return "!910"
+        }
+        "i64" {
+            return "!912"
+        }
+        "float" {
+            return "!914"
+        }
+        "double" {
+            return "!916"
+        }
+        else {
+            return ""
+        }
+    }
+}
+
+// elemAccessTag is the tbaa attachment of a load or store through an
+// elemTmp address (", !tbaa !N"), or "".
+func elemAccessTag(line string) string {
+    // the address ends the line: digits after ", ptr %te" (from the end:
+    // every emitted line comes here)
+    let mut at = len(line)
+    for at > 0 && line[at - 1] >= '0' && line[at - 1] <= '9' {
+        at--
+    }
+    if at == len(line) || at < 9 || substr(line, at - 9, at) != ", ptr %te" {
+        return ""
+    }
+    let mut lt = ""
+    if strings.HasPrefix(line, "store ") {
+        let rest = substr(line, 6, len(line))
+        lt = substr(rest, 0, strings.IndexByte(rest, ' '))
+    } else {
+        let l = strings.Index(line, " = load ")
+        if l < 0 {
+            return ""
+        }
+        let rest = substr(line, l + 8, len(line))
+        let c = strings.IndexByte(rest, ',')
+        if c < 0 {
+            return ""
+        }
+        lt = substr(rest, 0, c)
+    }
+    let tag = tbaaTag(lt)
+    if tag == "" {
+        return ""
+    }
+    return ", !tbaa " + tag
 }
 
 func (g mut Gen) startBlock(label string) {

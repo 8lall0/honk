@@ -1333,4 +1333,21 @@ borrows; most others are real conflicts with `g mut` methods).
   arm64}.hk; `cpu.Asm()`), R mod n = R - n when n's top bit is set:
   RSA-2048 sign 1.9 → 1.45 ms, verify 98 → 55 µs (Go 1.6/54 generic,
   1.05/32 asm). Next: SHA-512, wider ChaCha20, arm64 AES interleaving.
+- **Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang
+  already removes most checks (the compiler: ~2/3 of the bounds checks,
+  ~3/4 of the overflow ones); what stayed were loops writing elements
+  through a `mut` slice (LLVM could not tell an element store from a
+  change of the slice's own length, so it reloaded and rechecked it).
+  Now type-based alias metadata says so: slice header loads (index's
+  data/len, `len()`) carry `!tbaa !902`, and loads/stores through the
+  address of a scalar slice element (`elemTmp`, named `%teN`; tagged by
+  `elemAccessTag` in emit, from the line's end) one tag per scalar LLVM
+  type (`tbaaNodes`, !900-!917 in the runtime text); length loads carry
+  `!range` [0, 2^63) (signed loop tests and unsigned checks then agree).
+  Sound because a slice buffer holds only its elements; fixed arrays are
+  never tagged (they live in enum payloads that other variants reuse)
+  and everything else stays untagged (aliases all). Effect: 20 rounds of
+  xor over 8 MB 102 → 24 ms (vectorized), a histogram 116 → 79 ms; the
+  compiler unchanged. Left: overflow checks on index arithmetic
+  (`i * n + j`), which need ranges LLVM cannot see.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.
