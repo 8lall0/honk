@@ -23,8 +23,20 @@ struct OState {
 }
 
 struct LoopCtx {
+    label  string
     breaks []OState
     conts  []OState
+}
+
+// ownLoopOf is the index of the loop a break or continue leaves (the
+// innermost, or the one with its label), or -1.
+func (c Checker) ownLoopOf(label string) int {
+    for let mut i = len(c.ownLoops) - 1; i >= 0; i-- {
+        if label == "" || c.ownLoops[i].label == label {
+            return i
+        }
+    }
+    return -1
 }
 
 func merge(a own OState, b own OState) OState {
@@ -179,16 +191,16 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         }
         return c.ofor(p, f, own st)
     } else if s is syntax.SBreak(b) {
-        let n = len(c.ownLoops)
-        if n > 0 {
-            append(mut c.ownLoops[n - 1].breaks, clone(st))
+        let n = c.ownLoopOf(b.Label)
+        if n >= 0 {
+            append(mut c.ownLoops[n].breaks, clone(st))
         }
         st.dead = true
         return st
     } else if s is syntax.SContinue(b) {
-        let n = len(c.ownLoops)
-        if n > 0 {
-            append(mut c.ownLoops[n - 1].conts, clone(st))
+        let n = c.ownLoopOf(b.Label)
+        if n >= 0 {
+            append(mut c.ownLoops[n].conts, clone(st))
         }
         st.dead = true
         return st
@@ -389,7 +401,7 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
         if !isNone(s.Cond) {
             c.oread(p, s.Cond, mut cs)
         }
-        append(mut c.ownLoops, LoopCtx{})
+        append(mut c.ownLoops, LoopCtx{ label: clone(s.Label) })
         let body = c.oblock(p, s.Body, clone(cs))
         let n = len(c.ownLoops)
         let mut ctx = take(mut c.ownLoops[n - 1])

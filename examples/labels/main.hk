@@ -1,0 +1,60 @@
+module main
+
+import "fmt"
+
+struct Res {
+    name string
+}
+
+func (r mut Res) drop() {
+    fmt.Println("drop", r.name)
+}
+
+// find returns the first pair summing to target (a forever loop left
+// only through its label, so the function still needs its return).
+func find(xs []int, target int) (int, int) {
+    search: for i in 0..len(xs) {
+        for j in i + 1..len(xs) {
+            if xs[i] + xs[j] == target {
+                fmt.Println("found at", i, j)
+                break search
+            }
+        }
+    }
+    let mut n = 0
+    outer: for {
+        for {
+            n++
+            if n == 3 {
+                break outer
+            }
+        }
+    }
+    return n, 0
+}
+
+func main() {
+    let a, _ = find([]int{1, 4, 6, 9}, 15)
+    fmt.Println(a)
+    rows: for r in 0..3 {
+        let res = Res{ name: "row " + str(r) }
+        for c in 0..3 {
+            let cell = Res{ name: format("cell {},{}", r, c) }
+            if c == 1 {
+                continue rows // drops cell, then res
+            }
+            fmt.Println("visit", r, c, cell.name, res.name)
+        }
+    }
+    let words = []string{"ab", "cd", "stop", "ef"}
+    let mut seen = ""
+    each: for w in words {
+        for ch in w {
+            if ch == 'o' {
+                break each
+            }
+            seen += str(ch)
+        }
+    }
+    fmt.Println(seen)
+}

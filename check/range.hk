@@ -107,7 +107,7 @@ func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
     append(mut body, syntax.SBlock(clone(f.Body)))
     let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rCopy(f.Range),
         Type: syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: clone(tname) }) }
-    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(own post),
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: cond, Post: new(own post),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
@@ -157,7 +157,7 @@ func (c mut Checker) rangeIndexed(f syntax.ForStmt, isMap bool) syntax.Stmt {
     }
     append(mut body, syntax.SBlock(clone(f.Body)))
     let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
-    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(own post),
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: cond, Post: new(own post),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
 }
@@ -188,7 +188,7 @@ func (c mut Checker) rangeString(f syntax.ForStmt) syntax.Stmt {
         Value: c.rBin("+", c.rId(".i", pos), c.rId(".w", pos), pos) }))
     append(mut body, syntax.SBlock(clone(f.Body)))
     let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
-    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(syntax.SNone),
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: cond, Post: new(syntax.SNone),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
 }
@@ -215,7 +215,7 @@ func (c mut Checker) rangeChan(f syntax.ForStmt) syntax.Stmt {
     append(mut body, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: notOk, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: brk },
         Else: new(syntax.SNone) }))
     append(mut body, syntax.SBlock(clone(f.Body)))
-    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Post: new(syntax.SNone),
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), Post: new(syntax.SNone),
         Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
 }

@@ -561,8 +561,25 @@ func (ps mut parser) block() Block {
     return b
 }
 
+// branchLabel reads the label after break or continue, if any.
+func (ps mut parser) branchLabel() string {
+    if ps.kind() != TokIdent {
+        return ""
+    }
+    let name, _ = ps.expectIdent()
+    return name
+}
+
 func (ps mut parser) stmt() Stmt {
     let p = ps.pos()
+    if ps.kind() == TokIdent && ps.isOpAt(1, ":") && ps.kindAt(2) == TokKeyword && ps.toks[ps.cur() + 2].Text == "for" {
+        // outer: for ... { break outer }
+        let label, _ = ps.expectIdent()
+        ps.advance() // :
+        let mut fs = ps.forStmt()
+        fs.Label = label
+        return SFor(own fs)
+    }
     if ps.kind() == TokKeyword {
         let kw = ps.text()
         if kw == "let" {
@@ -573,10 +590,10 @@ func (ps mut parser) stmt() Stmt {
             return SFor(ps.forStmt())
         } else if kw == "break" {
             ps.advance()
-            return SBreak(BranchStmt{ Id: ps.id(), Pos: p })
+            return SBreak(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
         } else if kw == "continue" {
             ps.advance()
-            return SContinue(BranchStmt{ Id: ps.id(), Pos: p })
+            return SContinue(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
         } else if kw == "return" {
             ps.advance()
             let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }

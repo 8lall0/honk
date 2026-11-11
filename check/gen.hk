@@ -45,6 +45,7 @@ func boolStr(b bool) string {
 }
 
 struct genLoop {
+    label      string
     brk        string
     cont       string
     scopeDepth int
@@ -1091,12 +1092,12 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         g.forStmt(p, f)
     } else if s is syntax.SBreak(b) {
-        let n = len(g.loops) - 1
+        let n = g.loopOf(b.Label)
         g.dropTemps(g.loops[n].tempMark)
         g.dropScopes(g.loops[n].scopeDepth)
         g.terminate(sp("br label %%%s", g.loops[n].brk))
     } else if s is syntax.SContinue(b) {
-        let n = len(g.loops) - 1
+        let n = g.loopOf(b.Label)
         g.dropTemps(g.loops[n].tempMark)
         g.dropScopes(g.loops[n].scopeDepth)
         g.terminate(sp("br label %%%s", g.loops[n].cont))
@@ -1522,7 +1523,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(body)
-    append(mut g.loops, genLoop{ brk: clone(end), cont: clone(post), scopeDepth: len(g.scopes), tempMark: mark })
+    append(mut g.loops, genLoop{ label: clone(s.Label), brk: clone(end), cont: clone(post), scopeDepth: len(g.scopes), tempMark: mark })
     g.block(p, s.Body, false)
     if !g.term {
         g.dropTemps(mark)
@@ -1540,6 +1541,17 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     g.startBlock(end)
     g.dropTop()
     truncate(mut g.scopes, len(g.scopes) - 1)
+}
+
+// loopOf is the index of the loop a break or continue leaves: the
+// innermost, or the one with its label.
+func (g Gen) loopOf(label string) int {
+    for let mut i = len(g.loops) - 1; i > 0; i-- {
+        if label == "" || g.loops[i].label == label {
+            return i
+        }
+    }
+    return 0
 }
 
 // boundedLoop reports whether a loop surely ends soon, so that its

@@ -116,6 +116,12 @@ changed) before committing.
   for two constants), hi read once into `.n` unless constant (then the
   loop is a boundedLoop), `.i++` cannot overflow; the sources were
   migrated where neither i nor the bound can change in the body.
+  **Labels** (2026-11-11): `outer: for ...` (parser: ident `:` `for`;
+  `ForStmt.Label`, `BranchStmt.Label`; range expansions copy the label
+  to their loop), `break outer`/`continue outer`; the checker keeps the
+  enclosing labels (`c.loops []string`), own.hk's LoopCtx and gen's
+  genLoop find theirs (`ownLoopOf`/`loopOf`); a forever loop holding a
+  labeled break of an outer loop does not "always return".
   No ternary. **String `+`** (2026-11-11, reopened by the user): `a + b
   + c` is one new string (`stringPlus`: the chain's operands read in
   order, `honk_str_concat_n`: one allocation), constants fold; `s += t`

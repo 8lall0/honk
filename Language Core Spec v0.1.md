@@ -592,7 +592,7 @@ for { ... }                                    // forever
 for x in xs { ... }                            // over a collection
 ```
 
-`break` and `continue` apply to the innermost `for`. There are no labels.
+`break` and `continue` apply to the innermost `for`, or to the loop named by a label: `outer: for ... { for ... { break outer } }` (`continue outer` goes on with outer's next iteration). Labels name loops only; one used by an enclosing loop cannot be reused inside it. Leaving loops drops the variables of every scope left, innermost first.
 
 **Range loops** walk a slice, an array, a view, a string, a map or a channel:
 

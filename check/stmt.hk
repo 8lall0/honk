@@ -18,7 +18,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     let nr = len(c.results)
     c.lastIsError = nr > 0 && c.results[nr - 1] == TError
     c.inHandler = 0
-    c.loops = 0
+    truncate(mut c.loops, 0)
     truncate(mut c.handlers, 0)
     truncate(mut c.scopes, 0)
     c.push()
@@ -126,6 +126,9 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
     } else if s is syntax.SIf(x) {
         c.ifStmt(p, x, true)
     } else if s is syntax.SFor(f) {
+        if f.Label != "" && labelIn(c.loops, f.Label) {
+            c.errorf(f.Pos, format("label {} is already used by an enclosing loop", f.Label))
+        }
         if f.IsRange {
             c.rangeStmt(p, f)
             return
@@ -138,18 +141,14 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
             c.valueOf(p, f.Cond, TBool, "for condition")
         }
         c.stmt(p, f.Post)
-        c.loops++
+        append(mut c.loops, clone(f.Label))
         c.block(p, f.Body)
-        c.loops--
+        truncate(mut c.loops, len(c.loops) - 1)
         c.pop()
     } else if s is syntax.SBreak(b) {
-        if c.loops == 0 {
-            c.errorf(b.Pos, "break outside a for loop")
-        }
+        c.branch("break", b)
     } else if s is syntax.SContinue(b) {
-        if c.loops == 0 {
-            c.errorf(b.Pos, "continue outside a for loop")
-        }
+        c.branch("continue", b)
     } else if s is syntax.SReturn(r) {
         c.returnStmt(p, r)
     } else if s is syntax.SExpr(x) {
@@ -164,8 +163,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
         sym.Owned = true
         let id = c.declareVar(own sym)
         c.info.Handlers.set(h.Id, id)
-        let saved = c.loops
-        c.loops = 0
+        let saved = take(mut c.loops)
         c.inHandler++
         c.block(p, h.Body)
         c.inHandler--
@@ -698,6 +696,27 @@ func (c Checker) alwaysReturns(b syntax.Block) bool {
     return c.stmtReturns(b.Stmts[n - 1])
 }
 
+// branch checks a break or continue: inside a loop, its label one of an
+// enclosing loop's.
+func (c mut Checker) branch(kw string, b syntax.BranchStmt) {
+    if len(c.loops) == 0 {
+        c.errorf(b.Pos, format("{} outside a for loop", kw))
+        return
+    }
+    if b.Label != "" && !labelIn(c.loops, b.Label) {
+        c.errorf(b.Pos, format("{} {}: no enclosing loop has that label", kw, b.Label))
+    }
+}
+
+func labelIn(labels []string, l string) bool {
+    for x in labels {
+        if x == l {
+            return true
+        }
+    }
+    return false
+}
+
 func (c Checker) stmtReturns(s syntax.Stmt) bool {
     if s is syntax.SReturn(r) {
         return true
@@ -767,6 +786,40 @@ func stmtBreaks(s syntax.Stmt) bool {
             }
         }
         return x.HasElse && hasBreak(x.Else)
+    } else if s is syntax.SFor(f) {
+        return labeledBreak(f.Body, f.Label) // break outer leaves this loop too
+    } else {
+    }
+    return false
+}
+
+// labeledBreak reports whether b holds a break with a label other than
+// mine (one that may leave the loops around b's loop).
+func labeledBreak(b syntax.Block, mine string) bool {
+    for s in b.Stmts {
+        if stmtLabeledBreak(s, mine) {
+            return true
+        }
+    }
+    return false
+}
+
+func stmtLabeledBreak(s syntax.Stmt, mine string) bool {
+    if s is syntax.SBreak(x) {
+        return x.Label != "" && x.Label != mine
+    } else if s is syntax.SBlock(x) {
+        return labeledBreak(x, mine)
+    } else if s is syntax.SIf(x) {
+        return labeledBreak(x.Then, mine) || stmtLabeledBreak(x.Else, mine)
+    } else if s is syntax.SFor(x) {
+        return labeledBreak(x.Body, mine)
+    } else if s is syntax.SSelect(x) {
+        for a in x.Arms {
+            if labeledBreak(a.Body, mine) {
+                return true
+            }
+        }
+        return x.HasElse && labeledBreak(x.Else, mine)
     } else {
     }
     return false
