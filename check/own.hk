@@ -293,7 +293,20 @@ func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState
     let mut st = st0
     let mark = len(c.ownLocks)
     c.oread(p, s.Cond, mut st)
-    let thenSt = c.oblock(p, s.Then, clone(st))
+    let mut thenIn = clone(st)
+    if s.Cond is syntax.EIs(x) {
+        if c.info.IsOwn.has(x.Id) {
+            // the then block takes the payload: the subject is consumed
+            c.omove(p, x.X, mut thenIn)
+            for b in x.Bindings {
+                let sym = c.defOf(b.Id)
+                if b.Own && c.tracked(sym) {
+                    thenIn.st.set(sym, sOwned)
+                }
+            }
+        }
+    }
+    let thenSt = c.oblock(p, s.Then, own thenIn)
     truncate(mut c.ownLocks, mark)
     match s.Else {
         syntax.SIf(e) {
@@ -576,6 +589,9 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 sub = format(".{}", c.ts.named[v.Named].VariantNames[v.Index])
             }
             for i in 0..len(x.Bindings) {
+                if c.info.IsOwn.has(x.Id) {
+                    continue // owned or copies: oif moves the subject, its storage stays
+                }
                 let mut bsub = clone(sub)
                 if sub != "" {
                     append(mut bsub, format(".{}", i))

@@ -1542,7 +1542,22 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
     let end = g.newLabel("endif")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", cond, then, els))
     g.startBlock(then)
-    g.block(p, s.Then, false)
+    if s.Cond is syntax.EIs(x) {
+        if g.c.info.IsOwn.has(x.Id) {
+            let mut sc []cvar
+            append(mut g.scopes, own sc) // the bindings' scope
+            g.ownBindings(x)
+            g.block(p, s.Then, false)
+            if !g.term {
+                g.dropTop()
+            }
+            truncate(mut g.scopes, len(g.scopes) - 1)
+        } else {
+            g.block(p, s.Then, false)
+        }
+    } else {
+        g.block(p, s.Then, false)
+    }
     if !g.term {
         g.terminate(sp("br label %%%s", end))
     }
@@ -1561,6 +1576,43 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(end)
+}
+
+// ownBindings takes x is V(own a, ...) apart at the start of the then
+// block: each own binding becomes an owned local holding its field, a _
+// field is dropped, and x no longer owns anything.
+func (g mut Gen) ownBindings(x syntax.IsExpr) {
+    let vr, _ = g.c.info.IsVariants.get(x.Id)
+    let mut sym = -1
+    if x.X is syntax.EIdent(id) {
+        sym = g.c.useOf(id.Id)
+    }
+    let mut c, _ = g.locals.get(sym)
+    let lt = g.typeOf(g.c.ts.named[vr.Named].T, x.Pos)
+    let vt = g.variantType(vr.Named, vr.Index)
+    let pp = g.newTmp()
+    g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, c.addr))
+    for i in 0..len(x.Bindings) {
+        let b = x.Bindings[i]
+        let bt = g.c.ts.named[vr.Named].VFields[vr.Index][i]
+        if !b.Own && b.Name != "_" {
+            continue // a copy: the binding reads it in place
+        }
+        let fp = g.newTmp()
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(i)))
+        if b.Name == "_" {
+            if g.needsDrop(bt) {
+                g.emitDrop(fp, bt)
+            }
+            continue
+        }
+        let v = g.newTmp()
+        g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(bt, b.Pos), fp))
+        let _ = g.declare(g.c.defOf(b.Id), v, bt, b.Pos, true)
+    }
+    if c.flag != "" {
+        g.emit(sp("store i1 false, ptr %s", c.flag))
+    }
 }
 
 func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {

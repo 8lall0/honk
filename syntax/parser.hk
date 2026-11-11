@@ -741,8 +741,12 @@ func (ps mut parser) matchPattern() Expr {
         ps.advance()
         ie.HasParen = true
         for ps.until(")") {
+            let isOwn = ps.isKw("own")
+            if isOwn {
+                ps.advance()
+            }
             let bname, bp = ps.expectIdent()
-            append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname })
+            append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname, Own: isOwn })
             if !ps.isOp(")") {
                 ps.expectOp(",")
             }
@@ -764,6 +768,9 @@ func (ps parser) isPatternShape() bool {
     if ps.isOpAt(k, "(") {
         k++
         for !ps.isOpAt(k, ")") {
+            if ps.isKwAt(k, "own") {
+                k++
+            }
             if ps.kindAt(k) != TokIdent {
                 return false
             }
@@ -1095,8 +1102,12 @@ func (ps mut parser) cmpExpr() Expr {
             ps.advance()
             ie.HasParen = true
             for ps.until(")") {
+                let isOwn = ps.isKw("own")
+                if isOwn {
+                    ps.advance()
+                }
                 let bname, bp = ps.expectIdent()
-                append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname })
+                append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname, Own: isOwn })
                 if !ps.isOp(")") {
                     ps.expectOp(",")
                 }

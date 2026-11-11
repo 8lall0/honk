@@ -694,8 +694,53 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         return TBool
     }
     let pl = c.placeOf(e.X)
+    if hasOwnBinding(e) {
+        c.ownBindings(e, vn, vi, pl)
+    }
     c.declareBindings(e, vn, vi, pl.isPlace && pl.mutable)
     return TBool
+}
+
+func hasOwnBinding(e syntax.IsExpr) bool {
+    for b in e.Bindings {
+        if b.Own {
+            return true
+        }
+    }
+    return false
+}
+
+// ownBindings checks x is V(own a, ...): the test is a whole if condition,
+// x an owned local whose enum has no drop method (so its payload can be
+// taken apart), and every field that is not a copy is taken (own) or
+// dropped (_). The then block consumes x.
+func (c mut Checker) ownBindings(e syntax.IsExpr, vn int, vi int, pl PlaceInfo) {
+    if c.wholeIs != e.Id {
+        c.errorf(e.Pos, "own bindings need the is test to be the whole if condition (or a match arm of one pattern)")
+        return
+    }
+    let mut owned = false
+    if e.X is syntax.EIdent(id) {
+        if pl.isPlace && pl.direct && pl.root >= 0 {
+            let s = c.syms[pl.root]
+            owned = s.Kind == SymVar && s.Owned && !s.Borrow
+        }
+    }
+    if !owned {
+        c.errorf(e.Pos, format("own bindings move out of {}, which must be a local variable that owns its value", exprString(e.X)))
+        return
+    }
+    if c.ts.named[vn].Methods.has("drop") {
+        c.errorf(e.Pos, format("{} has a drop method, so its payload cannot be taken apart", c.ts.named[vn].Name))
+        return
+    }
+    for i in 0..len(e.Bindings) {
+        let b = e.Bindings[i]
+        if !b.Own && b.Name != "_" && !c.isCopy(c.ts.named[vn].VFields[vi][i]) {
+            c.errorf(b.Pos, format("{} would borrow from {}, which the own bindings consume: write own {} (or _ to drop it)", b.Name, exprString(e.X), b.Name))
+        }
+    }
+    c.info.IsOwn.set(e.Id, true)
 }
 
 // declareBindings declares an is pattern's bindings: borrows of variant
@@ -712,6 +757,11 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         }
         sym.Mut = mut_
         sym.Borrow = true
+        if e.Bindings[i].Own {
+            sym.Mut = false
+            sym.Borrow = false
+            sym.Owned = true
+        }
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
     }

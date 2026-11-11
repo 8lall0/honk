@@ -578,7 +578,7 @@ if s is Circle(r) {
 
 - If `v` is a read borrow or a plain `let`, the bindings are **read** borrows.
 - If `v` is `let mut` or a `mut` parameter, the bindings are **mutable** borrows: `if s is Circle(r) { r = r * 2.0 }` changes `s`.
-- A payload can never be moved out through `is`. To take ownership, move the whole value first (for example with `take(mut v)`) and match on that.
+- `own` before a binding takes the field instead: `if m is Text(own s, n) { ... }` (or a `match` arm `Text(own s, n) { ... }`) moves `s` out, so the block owns it with no clone. Then `m` is consumed in that block (not in the others): it must be a local variable that owns its value, its enum must have no `drop` method, the test must be the whole `if` condition, and every field that is not a copy must be `own` or `_` (dropped there).
 
 ### match
 

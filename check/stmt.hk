@@ -570,7 +570,11 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
 
 func (c mut Checker) ifStmt(p load.Program, s syntax.IfStmt, head bool) {
     c.push()
+    if s.Cond is syntax.EIs(ie) {
+        c.wholeIs = ie.Id // own bindings move at the start of the then block
+    }
     c.valueOf(p, s.Cond, TBool, "if condition")
+    c.wholeIs = -1
     c.block(p, s.Then)
     c.pop()
     match s.Else {
