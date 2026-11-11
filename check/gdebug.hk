@@ -29,9 +29,18 @@ func (g mut Gen) dbgStart(root string) {
     g.dbgRoot = clone(root)
     let f = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString("<honk>"), mdString(root)))
     g.dbgKeptId = g.dbgReserve()
-    g.dbgCU = g.dbgNew(sp("distinct !DICompileUnit(language: DW_LANG_C99, file: !%d, producer: %s, isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug, retainedTypes: !%d)",
-        str(f), mdString("honk"), str(g.dbgKeptId)))
+    g.dbgCU = g.dbgNew(sp("distinct !DICompileUnit(language: DW_LANG_C99, file: !%d, producer: %s, isOptimized: true, runtimeVersion: 0, emissionKind: %s, nameTableKind: None, retainedTypes: !%d)",
+        str(f), mdString("honk"), g.dbgKind(), str(g.dbgKeptId)))
     g.dbgType = g.dbgNew("!DISubroutineType(types: !{})")
+}
+
+// dbgKind is the compile unit's emission kind: always full (without -g
+// there are no variables or types to emit): line tables only would leave
+// out the subprogram of a function with nothing inlined in it (LLVM
+// counts on the symbol table, which private functions are not in), and
+// stack traces need every function.
+func (g Gen) dbgKind() string {
+    return "FullDebug"
 }
 
 // dbgFile is the DIFile of source file f.
@@ -50,21 +59,28 @@ func (g mut Gen) dbgFile(f int) int {
 }
 
 // dbgSubprogram is the DISubprogram of a function named name, emitted as
-// symbol (its IR name), declared at pos.
-func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos) int {
+// symbol (its IR name), declared at pos. An artificial one (helpers,
+// thunks, the runtime) is left out of stack traces.
+func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artificial bool) int {
     let file = g.dbgFile(pos.File)
     let mut link = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(symbol, "@"), "\""), "\"")
     if symbol == "" {
         link = clone(name)
     }
-    // named module.function (as Go's are): what gdb shows and breaks on
-    return g.dbgNew(sp("distinct !DISubprogram(name: %s, scope: !%d, file: !%d, line: %d, type: !%d, scopeLine: %d, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !%d)",
-        mdString(link), str(file), str(file), str(pos.Line), str(g.dbgType), str(pos.Line), str(g.dbgCU)))
+    // named module.function (as Go's are, std modules without std.): what
+    // gdb shows and breaks on, and stack traces print
+    link = strings.TrimPrefix(link, "std.")
+    let mut flags = ""
+    if artificial {
+        flags = "flags: DIFlagArtificial, "
+    }
+    return g.dbgNew(sp("distinct !DISubprogram(name: %s, scope: !%d, file: !%d, line: %d, type: !%d, scopeLine: %d, %sspFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !%d)",
+        mdString(link), str(file), str(file), str(pos.Line), str(g.dbgType), str(pos.Line), flags, str(g.dbgCU)))
 }
 
 // dbgMark leaves the position of what follows in the function's text.
 func (g mut Gen) dbgMark(pos syntax.Pos) {
-    if g.debug && pos.Line > 0 {
+    if g.lines && pos.Line > 0 {
         append(mut g.body, sp("; dbg %d %d %d\n", str(pos.File), str(pos.Line), str(pos.Col)))
     }
 }
@@ -124,7 +140,7 @@ func (g mut Gen) dbgAttach(text string) string {
             let mut sym = substr(header, at, len(header))
             sym = substr(sym, 0, strings.Index(sym, "("))
             let name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(sym, "@"), "\""), "\"")
-            sub = g.dbgSubprogram(name, sym, syntax.Pos{ File: file, Line: line })
+            sub = g.dbgSubprogram(name, sym, syntax.Pos{ File: file, Line: line }, true)
             header = strings.TrimSuffix(header, " {") + sp(" !dbg !%d {", str(sub))
         }
         append(mut out, header)
@@ -240,7 +256,7 @@ func irBytes(s string) string {
 
 // dbgScript is the global holding gdbScript for gdb (ELF only).
 func (g Gen) dbgScript() string {
-    if g.goos != "linux" {
+    if g.goos != "linux" || !g.debug {
         return ""
     }
     // an inline script: 4, its name, a newline, the text, a NUL

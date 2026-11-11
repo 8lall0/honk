@@ -225,8 +225,8 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     }
     let mut dbgRef = ""
     g.dbgSP = 0
-    if g.debug {
-        g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos)
+    if g.lines {
+        g.dbgSP = g.dbgSubprogram(sp("func literal at %s", g.c.posText(fl.Pos)), "", fl.Pos, false)
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
     let header = sp("define private %s %s(%s)%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "), dbgRef)
@@ -271,7 +271,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     // a frame (and the stack check) like a named function's
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
-    let text = sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.pushFrame(lname), g.stackCheck(lname, fl.Pos), g.popFrames(g.body))
+    let text = sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.pushFrame(), g.stackCheck(lname, fl.Pos), g.body)
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(own saved)
     append(mut g.helperDefs, text)

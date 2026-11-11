@@ -96,7 +96,9 @@ struct Gen {
     ifaceKeys   map[string]bool
     ifaceDone   bool
     usesGo      bool
-    debug       bool // -g: DWARF line tables (gdebug.hk)
+    debug       bool   // -g: DWARF line tables (gdebug.hk)
+    lines       bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
+    tracePrint  string // std/internal/trace's Print, which honk_trace calls (trace)
     dbg         string
     dbgId       int
     dbgCU       int
@@ -170,7 +172,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     map[string]bool, bool) {
     let mut g = Gen{ c: c, goos: clone(goos), arch: clone(p.Arch), fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
     let mut noLeafs map[string]bool
-    if debug {
+    g.lines = trace || debug
+    if g.lines {
         g.dbgStart(p.Root)
     }
     for let mut m = 0; m < len(p.Modules); m++ {
@@ -195,6 +198,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
                 }
             }
         }
+    }
+    if trace {
+        g.tracePrint = g.traceFunc(p)
     }
     for len(g.stdQueue) > 0 {
         let fd = g.stdQueue[0]
@@ -261,13 +267,31 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         // func main() error: print "error: msg" and exit 1 if it fails
         append(mut out, sp("define i32 @main(i32 %%argc, ptr %%argv) {\n%s  %%e = call %%err %s()\n%s  call void @honk_exit_error(%%err %%e)\n  ret i32 0\n}\n", setup, name, end))
     }
-    if g.debug {
+    if g.lines {
         out = g.dbgAttach(out)
         append(mut out, g.dbgModule())
     }
     let mut none []string
     let used = g.usesGo
     return out, none, false, take(mut g.c), take(mut g.leafs), used
+}
+
+// traceFunc is the LLVM name of std/internal/trace's Print (queued for
+// compiling), or "" if the program does not have it.
+func (g mut Gen) traceFunc(p load.Program) string {
+    for m in p.Modules {
+        if m.Path != "std/internal/trace" {
+            continue
+        }
+        for f in m.Files {
+            for fd in f.Funcs {
+                if fd.Name == "Print" && !fd.HasRecv {
+                    return g.fnNameById(fd.Id)
+                }
+            }
+        }
+    }
+    return ""
 }
 
 func isStdPath(p string) bool {
@@ -631,8 +655,8 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     let mut dbgRef = ""
     g.dbgSP = 0
-    if g.debug {
-        g.dbgSP = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos)
+    if g.lines {
+        g.dbgSP = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos, false)
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
     // no tail calls: recursion stays recursion, so the stack check below
@@ -665,43 +689,11 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.emitExits()
     if isLeaf(g.body, g.pureNames) {
         // a leaf (it calls no function): no stack check (it cannot
-        // recurse), and its frame is pushed only on the way to a panic
-        let leafBody = clone(g.body)
-        let lbody = g.lazyFrames(leafBody, fname)
+        // recurse)
         g.leafs.set(g.fnName(p, fd.Id), true)
-        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, lbody)
+        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.body)
     }
-    let body = g.popFrames(g.body)
-    return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(fname), g.stackCheck(fname, fd.Pos), body)
-}
-
-// lazyFrames pushes a leaf function's frame just before each of its
-// panics (cold paths), so that traces still show it, called where its
-// caller recorded.
-func (g mut Gen) lazyFrames(body string, fname string) string {
-    if !g.trace {
-        return clone(body)
-    }
-    let info = g.posGlobal(fname)
-    let lines = strings.Split(body, "\n")
-    let mut out = ""
-    let mut n = 0
-    for line in lines {
-        if strings.HasPrefix(line, "  call void @honk_panic") {
-            n++
-            let k = str(n)
-            append(mut out, sp("  %%lf.s%s = call ptr @honk_cur_fst()\n  %%lf.dp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 0\n", k, k, k))
-            append(mut out, sp("  %%lf.d%s = load i64, ptr %%lf.dp%s\n  %%lf.rp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 2\n", k, k, k, k))
-            append(mut out, sp("  %%lf.ring%s = load ptr, ptr %%lf.rp%s\n  %%lf.i%s = and i64 %%lf.d%s, 63\n", k, k, k, k))
-            append(mut out, sp("  %%lf.slot%s = getelementptr { ptr, ptr }, ptr %%lf.ring%s, i64 %%lf.i%s\n  store ptr %s, ptr %%lf.slot%s\n", k, k, k, info, k))
-            append(mut out, sp("  %%lf.cpp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 1\n  %%lf.cp%s = load ptr, ptr %%lf.cpp%s\n", k, k, k, k))
-            append(mut out, sp("  %%lf.pp%s = getelementptr { ptr, ptr }, ptr %%lf.slot%s, i32 0, i32 1\n  store ptr %%lf.cp%s, ptr %%lf.pp%s\n", k, k, k, k))
-            append(mut out, sp("  %%lf.e%s = add i64 %%lf.d%s, 1\n  store i64 %%lf.e%s, ptr %%lf.dp%s\n", k, k, k, k))
-        }
-        append(mut out, line)
-        append(mut out, "\n")
-    }
-    return substr(out, 0, len(out) - 1)
+    return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(), g.stackCheck(fname, fd.Pos), g.body)
 }
 
 // isBitsNative reports whether callee is a math/bits or std/simd native:
@@ -739,49 +731,17 @@ func isLeaf(body string, pure map[string]bool) bool {
     }
 }
 
-// popFrames pops the frame before every return of body.
-func (g Gen) popFrames(body string) string {
-    if !g.trace {
-        return clone(body)
-    }
-    return strings.ReplaceAll(body, "\n  ret ", "\n  store i64 %fr.d0, ptr %fr.dp\n  ret ")
-}
-
 // pushFrame starts a function: it gets the frame state of the code running
 // (%fst: a thread-local, or the goroutine's in a program with goroutines,
-// which move between threads) for the stack check, and records the
-// function's frame for panics' stack traces: its name and where it was
-// called from, in the ring of the latest 64 frames.
-func (g mut Gen) pushFrame(fname string) string {
-    let fs = "  %fr.s = call ptr @honk_cur_fst()\n"
-    if !g.trace {
-        return fs
-    }
-    let info = g.posGlobal(fname)
-    return fs + sp("  %%fr.dp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 0\n  %%fr.d0 = load i64, ptr %%fr.dp\n  %%fr.rp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 2\n  %%fr.ring = load ptr, ptr %%fr.rp\n  %%fr.i = and i64 %%fr.d0, 63\n  %%fr.slot = getelementptr { ptr, ptr }, ptr %%fr.ring, i64 %%fr.i\n  store ptr %s, ptr %%fr.slot\n  %%fr.cpp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 1\n  %%fr.cp = load ptr, ptr %%fr.cpp\n  %%fr.pp = getelementptr { ptr, ptr }, ptr %%fr.slot, i32 0, i32 1\n  store ptr %%fr.cp, ptr %%fr.pp\n  %%fr.d1 = add i64 %%fr.d0, 1\n  store i64 %%fr.d1, ptr %%fr.dp\n",
-        info)
+// which move between threads) for the stack check.
+func (g mut Gen) pushFrame() string {
+    return "  %fr.s = call ptr @honk_cur_fst()\n"
 }
 
-// markCall records a call site's position for the callee's frame.
+// markCall records a call site's position in the line tables: panics'
+// stack traces read it back (the return address's line).
 func (g mut Gen) markCall(pos syntax.Pos) {
     g.dbgMark(pos)
-    if !g.trace {
-        return
-    }
-    g.emit(sp("store ptr %s, ptr %%fr.cpp", g.posGlobal("called at " + g.c.posText(pos))))
-}
-
-// posGlobal is a global %str constant holding s (made once).
-func (g mut Gen) posGlobal(s string) string {
-    let key = "pos:" + s
-    if !g.strs.has(key) {
-        let name = sp("@.pos.%d", str(len(g.strs)))
-        let v = g.strConst(s)
-        g.strs.set(clone(key), clone(name))
-        append(mut g.globals, sp("%s = private unnamed_addr constant %%str %s\n", name, v))
-    }
-    let mut name, _ = g.strs.get(key)
-    return name
 }
 
 // stackCheck is the entry block's end: a panic if the stack is below the

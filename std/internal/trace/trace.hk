@@ -1,0 +1,905 @@
+// Package trace prints a panic's stack trace. The runtime captures the
+// return addresses on the stack (backtrace, RtlCaptureStackBackTrace),
+// reads the executable file and calls Print; its DWARF (line tables and inlined calls,
+// which every build without -notrace carries) gives each address its
+// function, the functions inlined there and where each was called. The
+// compiler links this module into every program; nothing runs until a
+// panic.
+//
+// Read from the executable file: ELF (Linux) and PE (Windows) sections;
+// DWARF 4 units (others are skipped). macOS keeps DWARF outside the
+// executable, so there the trace is left out.
+module trace
+
+// a range of addresses, [lo, hi)
+struct span {
+    lo u64
+    hi u64
+}
+
+// a function (subprogram) or a function inlined into one, from .debug_info
+struct scope {
+    spans      []span
+    origin     int // .debug_info offset of the DIE with the name (or -1)
+    name       string
+    artificial bool
+    parent     int // the enclosing scope (-1 for a subprogram)
+    callFile   int // where an inlined one was called (files index, -1: none)
+    callLine   int
+    callCol    int
+}
+
+// a line table row: from addr on, file:line:col (end: the sequence's end)
+struct row {
+    addr u64
+    file int
+    line int
+    col  int
+    end  bool
+}
+
+// an attribute's specification in an abbreviation
+struct attrSpec {
+    name int
+    form int
+    imp  i64 // DW_FORM_implicit_const's value
+}
+
+struct abbrev {
+    tag      int
+    children bool
+    attrs    []attrSpec
+}
+
+// the executable's DWARF, as far as traces need it
+struct dwarf {
+    scopes []scope
+    rows   []row
+    files  []string
+    names  map[int]string // DIE offset → name
+    art    map[int]bool   // DIE offset → artificial
+    origin map[int]int    // DIE offset → its abstract origin
+}
+
+// a section's place in the file
+struct section {
+    off  int
+    size int
+}
+
+// Print prints the trace of the return addresses in pcs (innermost
+// first) from data, the executable file; anchor is the run-time address
+// of the C entry point main, which locates the executable in memory.
+func Print(pcs []u64, anchor u64, data []u8) {
+    let mut secs map[string]section
+    if !sections(data, mut secs) {
+        return
+    }
+    let mut d dwarf
+    if !load(data, secs, mut d) {
+        return
+    }
+    // the C main's link-time address against its run-time one
+    let mut mainLo = u64(0)
+    let mut found = false
+    for s in d.scopes {
+        if s.parent < 0 && s.name == "main" && len(s.spans) > 0 {
+            mainLo = s.spans[0].lo
+            found = true
+            break
+        }
+    }
+    if !found {
+        return
+    }
+    let bias = wrap_sub(anchor, mainLo)
+    let mut addrs []u64
+    for pc in pcs {
+        // the call instruction: just before the return address
+        append(mut addrs, wrap_sub(wrap_sub(pc, bias), 1))
+    }
+    let mut chains [][]int
+    for a in addrs {
+        append(mut chains, chainAt(d, a))
+    }
+    let mut names []string
+    let mut poss []string
+    for i in 0..len(chains) {
+        let ch = chains[i]
+        for let mut k = len(ch) - 1; k >= 0; k-- {
+            let s = d.scopes[ch[k]]
+            if s.artificial {
+                continue
+            }
+            let mut pos = ""
+            if k > 0 {
+                // inlined: where, in the nearest function around it
+                let mut j = k - 1
+                for j >= 0 && d.scopes[ch[j]].artificial {
+                    j--
+                }
+                if j >= 0 {
+                    pos = "called at " + callPos(d, d.scopes[ch[j + 1]])
+                } else if isGo(d.scopes[ch[0]].name) {
+                    pos = "go at " + callPos(d, d.scopes[ch[1]])
+                } else {
+                    pos = callerPos(d, chains, addrs, i + 1)
+                }
+            } else {
+                pos = callerPos(d, chains, addrs, i + 1)
+            }
+            append(mut names, clone(s.name))
+            append(mut poss, own pos)
+        }
+    }
+    printFrames(names, poss, len(pcs) >= 1024)
+}
+
+// isGo reports whether name is a go statement's trampoline.
+func isGo(name string) bool {
+    return len(name) > 3 && name[0] == 'g' && name[1] == 'o' && name[2] == '.'
+}
+
+// callerPos is where the function of a frame was called: the first frame
+// from start on that is Honk code (artificial ones, thunks and helpers,
+// are skipped; a go statement's trampoline says "go at").
+func callerPos(d dwarf, chains [][]int, addrs []u64, start int) string {
+    for m in start..len(chains) {
+        let ch = chains[m]
+        if len(ch) == 0 {
+            continue
+        }
+        let mut j = len(ch) - 1
+        for j >= 0 && d.scopes[ch[j]].artificial {
+            j--
+        }
+        if j < 0 {
+            let name = d.scopes[ch[0]].name
+            if isGo(name) {
+                return "go at " + rowPos(d, addrs[m])
+            }
+            if name == "main" {
+                return ""
+            }
+            continue
+        }
+        if j == len(ch) - 1 {
+            return "called at " + rowPos(d, addrs[m])
+        }
+        return "called at " + callPos(d, d.scopes[ch[j + 1]])
+    }
+    return ""
+}
+
+// printFrames prints the frames as the trace's lines: up to 30, a run of
+// the same frame (recursion) as one line and a count, then how many are
+// left. full: the capture filled up, so there are more than these (and
+// the last one's caller is unknown: it is left out).
+func printFrames(names []string, poss []string, full bool) {
+    let mut n = len(names)
+    if full && n > 0 {
+        n--
+    }
+    let mut shown = 0
+    let mut i = 0
+    for i < n && shown < 30 {
+        let mut line = "    in " + names[i]
+        if poss[i] != "" {
+            line += " (" + poss[i] + ")"
+        }
+        eprint(line)
+        shown++
+        let mut rep = 0
+        for i + 1 + rep < n && names[i + 1 + rep] == names[i] && poss[i + 1 + rep] == poss[i] {
+            rep++
+        }
+        if rep > 0 {
+            eprint("    ... repeated " + str(rep) + " more times")
+            shown++
+        }
+        i += 1 + rep
+    }
+    if i < n {
+        let mut more = str(n - i)
+        if full {
+            more += "+"
+        }
+        eprint("    ... " + more + " more calls")
+    } else if full {
+        eprint("    ... more calls")
+    }
+}
+
+// chainAt is the scopes holding addr, outermost (the function) first.
+func chainAt(d dwarf, addr u64) []int {
+    let mut inner = -1
+    for i in 0..len(d.scopes) {
+        if covers(d.scopes[i], addr) {
+            // scopes come in DIE order: a nested one after its parent
+            inner = i
+        }
+    }
+    let mut rev []int
+    for let mut s = inner; s >= 0; s = d.scopes[s].parent {
+        append(mut rev, s)
+    }
+    let mut ch []int
+    for let mut k = len(rev) - 1; k >= 0; k-- {
+        append(mut ch, rev[k])
+    }
+    return ch
+}
+
+func covers(s scope, addr u64) bool {
+    for sp in s.spans {
+        if addr >= sp.lo && addr < sp.hi {
+            return true
+        }
+    }
+    return false
+}
+
+// callPos is where an inlined scope was called, as file:line:col.
+func callPos(d dwarf, s scope) string {
+    if s.callFile < 0 || s.callFile >= len(d.files) || s.callLine == 0 {
+        return "?"
+    }
+    return posText(d.files[s.callFile], s.callLine, s.callCol)
+}
+
+// rowPos is the line table's position of addr.
+func rowPos(d dwarf, addr u64) string {
+    for i in 0..len(d.rows) - 1 {
+        let r = d.rows[i]
+        if r.end || addr < r.addr || addr >= d.rows[i + 1].addr {
+            continue
+        }
+        if r.line == 0 || r.file < 0 || r.file >= len(d.files) {
+            return "?"
+        }
+        return posText(d.files[r.file], r.line, r.col)
+    }
+    return "?"
+}
+
+func posText(file string, line int, col int) string {
+    if col == 0 {
+        return file + ":" + str(line)
+    }
+    return file + ":" + str(line) + ":" + str(col)
+}
+
+// ---------- executable files ----------
+
+// sections finds the sections of an ELF or PE file by name.
+func sections(b []u8, secs mut map[string]section) bool {
+    if len(b) > 64 && b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F' {
+        if b[4] != 2 {
+            return false // 32-bit
+        }
+        let shoff = int(rd64(b, 0x28))
+        let shentsize = rd16(b, 0x3a)
+        let shnum = rd16(b, 0x3c)
+        let shstrndx = rd16(b, 0x3e)
+        if shoff <= 0 || shentsize < 0x40 || shoff + shnum * shentsize > len(b) || shstrndx >= shnum {
+            return false
+        }
+        let strOff = int(rd64(b, shoff + shstrndx * shentsize + 0x18))
+        for i in 0..shnum {
+            let h = shoff + i * shentsize
+            let name = cstr(b, strOff + rd32(b, h))
+            let off = int(rd64(b, h + 0x18))
+            let size = int(rd64(b, h + 0x20))
+            if off >= 0 && size >= 0 && off + size <= len(b) {
+                secs.set(own name, section{ off: off, size: size })
+            }
+        }
+        return true
+    }
+    if len(b) > 0x40 && b[0] == 'M' && b[1] == 'Z' {
+        let pe = rd32(b, 0x3c)
+        if pe + 24 > len(b) || b[pe] != 'P' || b[pe + 1] != 'E' {
+            return false
+        }
+        let coff = pe + 4
+        let nsec = rd16(b, coff + 2)
+        let symtab = rd32(b, coff + 8)
+        let nsym = rd32(b, coff + 12)
+        let optSize = rd16(b, coff + 16)
+        let strtab = symtab + nsym * 18
+        let table = coff + 20 + optSize
+        for i in 0..nsec {
+            let h = table + i * 40
+            if h + 40 > len(b) {
+                return false
+            }
+            let mut name = cstr(b, h)
+            if len(name) > 8 {
+                name = substr(name, 0, 8)
+            }
+            if len(name) > 1 && name[0] == '/' && symtab > 0 {
+                // a long name, in the COFF string table
+                let mut n = 0
+                for k in 1..len(name) {
+                    n = n * 10 + int(name[k] - '0')
+                }
+                name = cstr(b, strtab + n)
+            }
+            let mut size = rd32(b, h + 8) // the data's size (the raw size is padded)
+            let raw = rd32(b, h + 16)
+            if size == 0 || size > raw {
+                size = raw
+            }
+            let off = rd32(b, h + 20)
+            if off + size <= len(b) {
+                secs.set(own name, section{ off: off, size: size })
+            }
+        }
+        return true
+    }
+    return false
+}
+
+func rd16(b []u8, at int) int {
+    if at < 0 || at + 2 > len(b) {
+        return 0
+    }
+    return int(b[at]) | int(b[at + 1]) << 8
+}
+
+func rd32(b []u8, at int) int {
+    if at < 0 || at + 4 > len(b) {
+        return 0
+    }
+    return int(b[at]) | int(b[at + 1]) << 8 | int(b[at + 2]) << 16 | int(b[at + 3]) << 24
+}
+
+func rd64(b []u8, at int) u64 {
+    if at < 0 || at + 8 > len(b) {
+        return 0
+    }
+    let mut v = u64(0)
+    for k in 0..8 {
+        v |= u64(b[at + k]) << u64(8 * k)
+    }
+    return v
+}
+
+// cstr is the NUL-terminated string at at (empty if out of range or not
+// UTF-8).
+func cstr(b []u8, at int) string {
+    if at < 0 || at >= len(b) {
+        return ""
+    }
+    let mut end = at
+    for end < len(b) && b[end] != 0 {
+        end++
+    }
+    let mut bs []u8
+    for k in at..end {
+        append(mut bs, b[k])
+    }
+    let s, err = string(bs)
+    if err != nil {
+        return ""
+    }
+    return s
+}
+
+// ---------- reading DWARF ----------
+
+// a cursor over a section: past its end, every read gives 0
+struct cur {
+    at  int
+    end int
+}
+
+func u8at(b []u8, c mut cur) int {
+    if c.at >= c.end {
+        c.at = c.end + 1
+        return 0
+    }
+    let v = int(b[c.at])
+    c.at++
+    return v
+}
+
+func fixed(b []u8, c mut cur, n int) u64 {
+    if c.at + n > c.end {
+        c.at = c.end + 1
+        return 0
+    }
+    let mut v = u64(0)
+    for k in 0..n {
+        v |= u64(b[c.at + k]) << u64(8 * k)
+    }
+    c.at += n
+    return v
+}
+
+func uleb(b []u8, c mut cur) u64 {
+    let mut v = u64(0)
+    let mut shift = u64(0)
+    for c.at < c.end {
+        let x = b[c.at]
+        c.at++
+        if shift < 64 {
+            v |= u64(x & 0x7f) << shift
+        }
+        shift += 7
+        if x & 0x80 == 0 {
+            return v
+        }
+    }
+    c.at = c.end + 1
+    return v
+}
+
+func sleb(b []u8, c mut cur) i64 {
+    let mut v = u64(0)
+    let mut shift = u64(0)
+    for c.at < c.end {
+        let x = b[c.at]
+        c.at++
+        if shift < 64 {
+            v |= u64(x & 0x7f) << shift
+        }
+        shift += 7
+        if x & 0x80 == 0 {
+            if shift < 64 && x & 0x40 != 0 {
+                v |= wrap_sub(u64(0), u64(1) << shift) // sign extension
+            }
+            if v < u64(1) << 63 {
+                return i64(v)
+            }
+            return i64(v - u64(1) << 63) - 9223372036854775807 - 1
+        }
+    }
+    c.at = c.end + 1
+    return 0
+}
+
+func skipStr(b []u8, c mut cur) {
+    for c.at < c.end && b[c.at] != 0 {
+        c.at++
+    }
+    c.at++
+}
+
+// readStr reads a NUL-terminated string at the cursor.
+func readStr(b []u8, c mut cur) string {
+    let s = cstr(b, c.at)
+    skipStr(b, mut c)
+    return s
+}
+
+// load reads the units of .debug_info with their line tables.
+func load(b []u8, secs map[string]section, d mut dwarf) bool {
+    if !secs.has(".debug_info") || !secs.has(".debug_abbrev") || !secs.has(".debug_line") {
+        return false
+    }
+    let info, _ = secs.get(".debug_info")
+    let mut c = cur{ at: info.off, end: info.off + info.size }
+    for c.at + 11 <= c.end {
+        let start = c.at
+        let length = int(fixed(b, mut c, 4))
+        if length == 0xffffffff || length < 7 {
+            return len(d.scopes) > 0 // 64-bit DWARF: not ours
+        }
+        let next = c.at + length
+        let version = int(fixed(b, mut c, 2))
+        if version == 4 && next <= c.end {
+            let abbrOff = int(fixed(b, mut c, 4))
+            let addrSize = u8at(b, mut c)
+            let mut u = cur{ at: c.at, end: next }
+            unit(b, secs, info.off, start, abbrOff, addrSize, mut u, mut d)
+        }
+        c.at = next
+    }
+    // names and artificial flags (helpers, thunks, the runtime) through
+    // abstract origins
+    for let mut i = 0; i < len(d.scopes); i++ {
+        let mut o = d.scopes[i].origin
+        for let mut hops = 0; hops < 4; hops++ {
+            if o < 0 {
+                break
+            }
+            if d.art.has(o) {
+                d.scopes[i].artificial = true
+            }
+            if d.names.has(o) && d.scopes[i].name == "" {
+                let n, _ = d.names.get(o)
+                d.scopes[i].name = clone(n)
+            }
+            if !d.origin.has(o) {
+                break
+            }
+            let p, _ = d.origin.get(o)
+            o = p
+        }
+    }
+    return true
+}
+
+// abbrevs reads the abbreviation table at off.
+func abbrevs(b []u8, secs map[string]section, off int) map[u64]abbrev {
+    let mut m map[u64]abbrev
+    let sec, _ = secs.get(".debug_abbrev")
+    let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
+    for c.at < c.end {
+        let code = uleb(b, mut c)
+        if code == 0 {
+            break
+        }
+        let mut a = abbrev{ tag: int(uleb(b, mut c)) }
+        a.children = u8at(b, mut c) != 0
+        for c.at < c.end {
+            let name = int(uleb(b, mut c))
+            let form = int(uleb(b, mut c))
+            if name == 0 && form == 0 {
+                break
+            }
+            let mut sp = attrSpec{ name: name, form: form }
+            if form == 0x21 {
+                sp.imp = sleb(b, mut c)
+            }
+            append(mut a.attrs, sp)
+        }
+        m.set(code, own a)
+    }
+    return m
+}
+
+// an attribute's value: a number, or a string
+struct value {
+    n   u64
+    s   string
+    str bool
+}
+
+// readForm reads a value of form at the cursor.
+func readForm(b []u8, secs map[string]section, form int, addrSize int, imp i64, c mut cur) value {
+    match form {
+        0x01 {
+            return value{ n: fixed(b, mut c, addrSize) }
+        }
+        0x0b, 0x11 {
+            return value{ n: fixed(b, mut c, 1) }
+        }
+        0x05, 0x12 {
+            return value{ n: fixed(b, mut c, 2) }
+        }
+        0x06, 0x13, 0x10, 0x17 {
+            return value{ n: fixed(b, mut c, 4) }
+        }
+        0x07, 0x14, 0x20 {
+            return value{ n: fixed(b, mut c, 8) }
+        }
+        0x0c {
+            return value{ n: fixed(b, mut c, 1) }
+        }
+        0x19 {
+            return value{ n: 1 }
+        }
+        0x0d {
+            return value{ n: u64(sleb(b, mut c)) }
+        }
+        0x0f, 0x15 {
+            return value{ n: uleb(b, mut c) }
+        }
+        0x08 {
+            return value{ s: readStr(b, mut c), str: true }
+        }
+        0x0e {
+            let off = int(fixed(b, mut c, 4))
+            if !secs.has(".debug_str") {
+                return value{ str: true }
+            }
+            let sec, _ = secs.get(".debug_str")
+            if off >= sec.size {
+                return value{ str: true }
+            }
+            return value{ s: cstr(b, sec.off + off), str: true }
+        }
+        // blocks: a length, then the bytes (the length is read before
+        // the cursor moves past it)
+        0x0a {
+            let n = int(fixed(b, mut c, 1))
+            c.at += n
+        }
+        0x03 {
+            let n = int(fixed(b, mut c, 2))
+            c.at += n
+        }
+        0x04 {
+            let n = int(fixed(b, mut c, 4))
+            c.at += n
+        }
+        0x09, 0x18 {
+            let n = int(uleb(b, mut c))
+            c.at += n
+        }
+        0x16 {
+            let f = int(uleb(b, mut c))
+            return readForm(b, secs, f, addrSize, imp, mut c)
+        }
+        0x21 {
+            return value{ n: u64(imp) }
+        }
+        else {
+            c.at = c.end + 1 // a form DWARF 4 does not have
+        }
+    }
+    return value{}
+}
+
+// unit reads the DIEs of a unit (u: after its header): its line table,
+// then its functions and the functions inlined in them.
+func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, addrSize int, u mut cur, d mut dwarf) {
+    let abbrs = abbrevs(b, secs, abbrOff)
+    let mut stack []int // the scope open at each DIE depth (-1: none)
+    let mut fileBase = len(d.files)
+    let mut base = u64(0) // the unit's base address (its low_pc)
+    let mut first = true
+    for u.at < u.end {
+        let off = u.at - infoOff
+        let code = uleb(b, mut u)
+        if code == 0 {
+            if len(stack) > 0 {
+                truncate(mut stack, len(stack) - 1)
+            }
+            continue
+        }
+        if !abbrs.has(code) {
+            return
+        }
+        let a, _ = abbrs.get(code)
+        let mut lo = u64(0)
+        let mut hi = u64(0)
+        let mut hiOff = false
+        let mut hasLo = false
+        let mut ranges = -1
+        let mut name = ""
+        let mut origin = -1
+        let mut art = false
+        let mut stmt = -1
+        let mut cfile = -1
+        let mut cline = 0
+        let mut ccol = 0
+        for at in a.attrs {
+            let v = readForm(b, secs, at.form, addrSize, at.imp, mut u)
+            match at.name {
+                0x03 {
+                    name = clone(v.s)
+                }
+                0x11 {
+                    lo = v.n
+                    hasLo = true
+                }
+                0x12 {
+                    hi = v.n
+                    hiOff = at.form != 0x01
+                }
+                0x55 {
+                    ranges = int(v.n)
+                }
+                0x31, 0x47 {
+                    if at.form == 0x10 {
+                        origin = int(v.n)
+                    } else {
+                        origin = start - infoOff + int(v.n)
+                    }
+                }
+                0x34 {
+                    art = v.n != 0
+                }
+                0x10 {
+                    stmt = int(v.n)
+                }
+                0x58 {
+                    cfile = int(v.n)
+                }
+                0x59 {
+                    cline = int(v.n)
+                }
+                0x57 {
+                    ccol = int(v.n)
+                }
+                else {
+                }
+            }
+        }
+        if u.at > u.end {
+            return
+        }
+        if first {
+            // the compile unit
+            first = false
+            base = lo
+            if stmt >= 0 {
+                fileBase = len(d.files)
+                lines(b, secs, stmt, addrSize, mut d)
+            }
+        }
+        if name != "" {
+            d.names.set(off, clone(name))
+        }
+        if art {
+            d.art.set(off, true)
+        }
+        if origin >= 0 {
+            d.origin.set(off, origin)
+        }
+        let mut parent = -1
+        if len(stack) > 0 {
+            parent = stack[len(stack) - 1]
+        }
+        let mut open = parent
+        if a.tag == 0x2e || a.tag == 0x1d {
+            let mut spans []span
+            if hasLo && hi > 0 {
+                let mut h = hi
+                if hiOff {
+                    h = wrap_add(lo, hi)
+                }
+                append(mut spans, span{ lo: lo, hi: h })
+            } else if ranges >= 0 {
+                rangeList(b, secs, ranges, base, mut spans)
+            }
+            if len(spans) > 0 {
+                let mut cf = -1
+                if cfile > 0 {
+                    cf = fileBase + cfile - 1
+                }
+                let mut p = parent
+                if a.tag == 0x2e {
+                    p = -1
+                }
+                append(mut d.scopes, scope{ spans: spans, origin: origin, name: name, artificial: art, parent: p, callFile: cf, callLine: cline,
+                    callCol: ccol })
+                open = len(d.scopes) - 1
+            }
+        }
+        if a.children {
+            append(mut stack, open)
+        }
+    }
+}
+
+// rangeList reads a .debug_ranges list (DWARF 4).
+func rangeList(b []u8, secs map[string]section, off int, base u64, spans mut []span) {
+    if !secs.has(".debug_ranges") {
+        return
+    }
+    let sec, _ = secs.get(".debug_ranges")
+    let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
+    let mut bs = base
+    for c.at + 16 <= c.end {
+        let lo = fixed(b, mut c, 8)
+        let hi = fixed(b, mut c, 8)
+        if lo == 0 && hi == 0 {
+            return
+        }
+        if lo == 0xffffffffffffffff {
+            bs = hi
+            continue
+        }
+        append(mut spans, span{ lo: wrap_add(bs, lo), hi: wrap_add(bs, hi) })
+    }
+}
+
+// lines reads the line table at off (DWARF 2-4) into d's rows and files.
+func lines(b []u8, secs map[string]section, off int, addrSize int, d mut dwarf) {
+    let sec, _ = secs.get(".debug_line")
+    let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
+    let length = int(fixed(b, mut c, 4))
+    if length == 0xffffffff {
+        return
+    }
+    let end = c.at + length
+    if end > c.end {
+        return
+    }
+    c.end = end
+    let version = int(fixed(b, mut c, 2))
+    if version < 2 || version > 4 {
+        return
+    }
+    let hlen = int(fixed(b, mut c, 4))
+    let prog = c.at + hlen
+    let minInst = u64(u8at(b, mut c))
+    if version >= 4 {
+        let _ = u8at(b, mut c) // maximum operations per instruction
+    }
+    let _ = u8at(b, mut c) // default_is_stmt
+    let mut lineBase = u8at(b, mut c)
+    if lineBase >= 128 {
+        lineBase -= 256
+    }
+    let lineRange = u8at(b, mut c)
+    let opBase = u8at(b, mut c)
+    let mut opLens []int
+    for let mut k = 1; k < opBase; k++ {
+        append(mut opLens, u8at(b, mut c))
+    }
+    for c.at < c.end && b[c.at] != 0 {
+        skipStr(b, mut c) // include directories
+    }
+    c.at++
+    let fileBase = len(d.files)
+    for c.at < c.end && b[c.at] != 0 {
+        append(mut d.files, readStr(b, mut c))
+        let _ = uleb(b, mut c) // directory, time, size
+        let _ = uleb(b, mut c)
+        let _ = uleb(b, mut c)
+    }
+    if lineRange == 0 {
+        return
+    }
+    c.at = prog
+    let mut addr = u64(0)
+    let mut file = 1
+    let mut line = 1
+    let mut col = 0
+    for c.at < c.end {
+        let op = u8at(b, mut c)
+        if op >= opBase {
+            let adj = op - opBase
+            addr = wrap_add(addr, u64(adj / lineRange) * minInst)
+            line += lineBase + adj % lineRange
+            append(mut d.rows, row{ addr: addr, file: fileBase + file - 1, line: line, col: col })
+            continue
+        }
+        match op {
+            0 {
+                let n = int(uleb(b, mut c))
+                let next = c.at + n
+                let sub = u8at(b, mut c)
+                match sub {
+                    1 {
+                        append(mut d.rows, row{ addr: addr, end: true })
+                        addr = 0
+                        file = 1
+                        line = 1
+                        col = 0
+                    }
+                    2 {
+                        addr = fixed(b, mut c, addrSize)
+                    }
+                    else {
+                    }
+                }
+                c.at = next
+            }
+            1 {
+                append(mut d.rows, row{ addr: addr, file: fileBase + file - 1, line: line, col: col })
+            }
+            2 {
+                addr = wrap_add(addr, uleb(b, mut c) * minInst)
+            }
+            3 {
+                line += int(sleb(b, mut c))
+            }
+            4 {
+                file = int(uleb(b, mut c))
+            }
+            5 {
+                col = int(uleb(b, mut c))
+            }
+            8 {
+                addr = wrap_add(addr, u64((255 - opBase) / lineRange) * minInst)
+            }
+            9 {
+                addr = wrap_add(addr, fixed(b, mut c, 2))
+            }
+            else {
+                // 6, 7, 10, 11 take no operand; others (12...) their count
+                if op - 1 < len(opLens) {
+                    for let mut k = 0; k < opLens[op - 1]; k++ {
+                        let _ = uleb(b, mut c)
+                    }
+                }
+            }
+        }
+    }
+}

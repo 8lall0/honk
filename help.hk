@@ -53,7 +53,8 @@ Flags:
                 armv8.2-a, native...; default: the architecture's baseline)
     -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
                 newest clang-NN if clang is older than 15)
-    -notrace    no stack traces in panics (calls get a little faster)
+    -notrace    no stack traces in panics (no line tables: a smaller
+                executable, a faster build)
     -g          debug info: source lines and function names for gdb and lldb
                 (compiled at -O1, so lines and calls stay where they are)
     -noopt      no optimization (with -g, every variable stays readable)
@@ -106,9 +107,10 @@ Flags:
                 the code use the newer instructions (and need them)
     -cc clang   the clang to use (default: $HONK_CC, else clang on PATH, or the
                 newest clang-NN if clang is older than 15)
-    -notrace    no stack traces in panics: functions do not record their
-                frames, which makes calls a little faster (about 10% for
-                the compiler itself); panics still show message and position
+    -notrace    no stack traces in panics: the executable carries no DWARF
+                line tables (traces read them back when a panic happens;
+                they cost nothing until then, but take space and build
+                time); panics still show message and position
     -g          debug info (DWARF): gdb and lldb show Honk source lines and
                 function names, and break and step by line; the program is
                 compiled at -O1 instead of -O2, so lines and calls stay put;

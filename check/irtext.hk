@@ -3222,9 +3222,6 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   store i64 %pool, ptr %pp
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_init(ptr %cp)
-  %ring = call ptr @honk_alloc(i64 1024) ; 64 frames
-  %rp = getelementptr %gr, ptr %g, i32 0, i32 12, i32 2
-  store ptr %ring, ptr %rp
   %now = call i64 @honk_mono_raw()
   %stp = getelementptr %gr, ptr %g, i32 0, i32 17
   store i64 %now, ptr %stp
@@ -3250,9 +3247,6 @@ define private void @honk_free_g(ptr %g) {
   call void @honk_coro_free(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)
-  %rp = getelementptr %gr, ptr %g, i32 0, i32 12, i32 2
-  %ring = load ptr, ptr %rp
-  call void @free(ptr %ring)
   call void @free(ptr %g)
   ret void
 }

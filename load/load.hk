@@ -185,6 +185,9 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     }
     l.std = std
     let mainFile = l.fileIndex(relSlash(l.root, abs))
+    // panics' stack traces (read from the executable's DWARF) are in
+    // every program; the backend compiles them unless -notrace
+    l.load("std/internal/trace", "std/internal/trace", syntax.Pos{ File: mainFile })
     let main = l.load("", abs, syntax.Pos{ File: mainFile })
     if len(l.errs) > 0 {
         return l.failed()

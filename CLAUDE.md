@@ -430,8 +430,8 @@ changed) before committing.
   runs again with the stop checks on (`Gen.sawGo`; `goExprs` maps each
   go to whether it is in std), so importing os/exec (Start) or context
   costs nothing until used. Deadlock = every
-  live goroutine parked. Memory: a parked goroutine costs ~5.6 KB (one 4 KB
-  stack page, the 1 KB ring, the record); stacks get MADV_NOHUGEPAGE, since
+  live goroutine parked. Memory: a parked goroutine costs ~4.6 KB (one 4 KB
+  stack page, the record); stacks get MADV_NOHUGEPAGE, since
   with transparent huge pages = always a stack top could take 2 MB.
   Growable (copied) stacks were considered and dropped: they need precise
   stack maps for borrows (pointers into stacks) and would save ~2 KB. `go` builds a heap env + a per-site trampoline (read
@@ -699,13 +699,28 @@ borrows; most others are real conflicts with `g mut` methods).
   frames like the interpreter (`    in f (called at file:line)`, a
   goroutine's first frame `(go at file:line)`), innermost first, up to 30
   lines, runs of the same frame as `... repeated N more times`, then
-  `... N more calls`. Shadow stack in `%fst` (depth, call position, a
-  ring of the latest 64 `{ name, callpos }`, ptrs to %str globals,
-  `posGlobal`; a thread-local, or the goroutine's): `pushFrame` at entry
-  (`%fr.s = honk_cur_fst()`), the call position set at each call site
-  (`markCall`), depth restored before every `ret` (a textual rewrite of
-  the body). Cost: ~8% at run time, ~9% clang time,
-  +44% binary size (the compiler); `honk build/run -notrace` (Gen.trace) turns it off.
+  `... N more calls`. **From tables** (2026-11-11, zero cost; it was a
+  shadow stack: ~5% at run time, +13% code): every build without
+  -notrace carries DWARF (`Gen.lines`: gdebug's markers and dbgAttach,
+  emissionKind FullDebug without variables or types, since LineTablesOnly
+  drops the subprogram of a function with nothing inlined in it; names
+  module.function without `std.`, Go-style: `main.walk`, `fmt.Println`;
+  helpers/thunks/runtime DIFlagArtificial; a go trampoline's call has the
+  go statement's position). On a panic `honk_trace` (traceIR) captures
+  the return addresses (backtrace / RtlCaptureStackBackTrace, 1024),
+  reads the executable with stdio (`honk_read_self`: the os natives
+  would take the scheduler's lock, held by a deadlock's panic) and calls
+  `std/internal/trace`'s Print (loaded into every program by the loader,
+  compiled only with traces): ELF/PE sections, DWARF 4 DIEs (subprograms,
+  inlined subroutines, ranges) and line programs; frames = each address's
+  chain of inlined functions, artificial ones skipped; a frame's "called
+  at" = the inlined call's position, else the next Honk frame's line
+  (`go at` from a trampoline, none from C main); the C main's DWARF
+  address against `@main` gives the load bias. A full capture ends in
+  `... more calls`. macOS keeps DWARF outside the executable: no frames
+  there. Stripping removes them too. Code: .text 2.57 → 2.27 MB, .rodata
+  2.68 → 2.36 (the compiler; DWARF 1.2 MB on disk, not loaded); clang
+  +3%. `-notrace` drops the DWARF (and the module).
 - **Windows UTF-8** (2026-10-31): argv from GetCommandLineW +
   CommandLineToArgvW (`@honk_win_args` at startup), getenv from
   GetEnvironmentVariableW, environ from GetEnvironmentStringsW (without
@@ -1247,7 +1262,8 @@ borrows; most others are real conflicts with `g mut` methods).
 - **Performance pass** (2026-11-05; numbers vs Go 1.27 on the same
   machine, Go asm / Go -tags purego / Honk): backend: a leaf function
   (calls only intrinsics, panics, math/bits: `isLeaf`) has no stack
-  check and pushes its frame only on its panic paths (`lazyFrames`);
+  check (it pushed its frame only on its panic paths, `lazyFrames`,
+  until traces came from tables);
   programs with goroutines: a stop point is an inline monotonic load of
   `@honk_attention` (bumped by the monitor's preempt and by shutdown,
   2^32) with `honk_should_stop` cold, and `Generate` runs a second pass
