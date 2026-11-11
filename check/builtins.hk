@@ -386,11 +386,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             }
         }
         "panic" {
-            // the standard library's own check of a caller's mistake (an
-            // invalid argument): programs return errors instead
-            if !strings.HasPrefix(c.modPaths[c.mod], "std/") {
-                c.errorf(call.Pos, "panic is internal to the standard library: return an error instead")
-            }
+            // a broken invariant (a bug): expected failures are errors
             if c.arity(p, name, call, 1, 1) {
                 c.barg(p, name, call, mut ci, 0, syntax.ModeRead, TString)
                 let mut empty []int

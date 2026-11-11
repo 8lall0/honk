@@ -730,7 +730,8 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 | Conversions | `int(x)`, `float(x)`, `f32(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
 | Wrapping arithmetic | `wrap_add(a, b)`, `wrap_sub(a, b)`, `wrap_mul(a, b)` (modulo 2^n, never panic) |
 | Formatting | `str(x) string`, `str_base(n, base) string`, `format(tmpl, args...) string` |
-| Output | none for programs: use `fmt` (`print(x)`, `eprint(x)` and `panic(msg)` are internal to the standard library) |
+| Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
+| Failure | `panic(msg)`: prints `panic: msg` and the stack, exits with status 2 (for broken invariants; expected failures are `error` values) |
 
 **Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. And `*T` dereferences automatically for `.`, `is`, method calls and arguments: a `*T` passed to a read or `mut` parameter of type `T` (or an interface `T` implements) is borrowed through the box. An `own T` parameter needs the value itself: `unbox(own p)` moves it out of the box.
 

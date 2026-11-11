@@ -266,9 +266,9 @@ changed) before committing.
 - `rune` type; `s[i]` is a byte; `decode_rune`, `append_rune`.
 - **Output is `fmt`** (decided): programs use `fmt.Println/Print/Printf/
   Fprintln...`; the built-ins `print`/`eprint` exist only inside std
-  modules (compile error elsewhere), and so does `panic(msg string)`
-  (2026-11-04: `@honk_panic` + unreachable, ends a block for return
-  checking; rand's bad bounds. big's division by zero still divides by
+  modules (compile error elsewhere). `panic(msg string)` (2026-11-04
+  in std, 2026-11-11 everywhere: user's call; `@honk_panic` +
+  unreachable, ends a block for return checking; rand's bad bounds. big's division by zero still divides by
   zero: the compiler imports math/big, so it waits for the next seed). `parse_int` is gone: `strconv.Atoi`,
   `strconv.ParseInt(s, 0)`. The backend compiles std functions only
   when referenced (`stdQueue`).
