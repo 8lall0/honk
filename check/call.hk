@@ -441,9 +441,14 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, TBool)
         }
         "get" {
-            let r = c.clonable(val)
-            if r != "" {
-                c.errorf(f.Pos, format("m.get returns a clone of the value, but {}; use m.del and m.set", r))
+            if c.getLet == call.Id && !c.isCopy(val) && c.placeOf(f.X).isPlace {
+                // let v, ok = m.get(k): v borrows the map's entry (or a zero value)
+                c.info.GetBorrows.set(call.Id, true)
+            } else {
+                let r = c.clonable(val)
+                if r != "" {
+                    c.errorf(f.Pos, format("m.get returns a clone of the value, but {}; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
+                }
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
             append(mut rs, val)
@@ -601,7 +606,7 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
     if !c.info.Calls.has(call.Id) {
         return TInvalid
     }
-    let ci, _ = c.info.Calls.get(call.Id)
+    let mut ci, _ = c.info.Calls.get(call.Id)
     let name = exprString(call.Fun)
     let k = ci.Kind
     if !(k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue || k == CallIface) {

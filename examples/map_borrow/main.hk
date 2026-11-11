@@ -1,0 +1,32 @@
+module main
+
+import "fmt"
+
+struct Big {
+    name  string
+    items []int
+}
+
+func main() {
+    let mut m map[string]Big
+    m.set("a", Big{ name: "alpha", items: []int{1, 2, 3} })
+    // v borrows the entry: no copy of the string and the slice
+    let v, ok = m.get("a")
+    fmt.Println(ok, v.name, len(v.items))
+    // a missing key borrows a zero value
+    let w, found = m.get("zz")
+    fmt.Println(found, w.name == "", len(w.items))
+    // let mut takes a value of its own (a clone) that may change
+    let mut c, _ = m.get("a")
+    append(mut c.items, 4)
+    m.set("b", own c)
+    let b, _ = m.get("b")
+    let a, _ = m.get("a")
+    fmt.Println(len(a.items), len(b.items))
+    // keep one: clone it
+    let mut kept []Big
+    let x, _ = m.get("a")
+    append(mut kept, clone(x))
+    m.del("a")
+    fmt.Println(kept[0].name, len(m))
+}

@@ -95,6 +95,7 @@ struct Info {
     IsVariants    map[int]VRef
     LetTypes      map[int]int
     LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
+    GetBorrows    map[int]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
@@ -161,6 +162,7 @@ struct Checker {
     results      []int
     lastIsError  bool
     inHandler    int
+    getLet       int               // the m.get call of a let v, ok = ... being checked (may borrow), else -1
     goLits       map[int]bool      // own func literals started by go at once (their captures need no clone)
     matchFull    map[int]bool      // match statements on enums with an arm for every variant
     loops        []string          // the enclosing loops' labels ("" for none), innermost last
@@ -228,7 +230,7 @@ func emptySym(kind int, name own string, pos syntax.Pos, mod int) Symbol {
 // Check type-checks a program. The ownership checker runs only if there
 // is no type error. The errors are sorted by file and position.
 func Check(p load.Program) Checker {
-    let mut c = Checker{ ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
+    let mut c = Checker{ getLet: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
         root: clone(p.Root), mainMod: p.Main, fn: -1 }
     let natives = nativeKeys()
     for i in 0..len(natives) {

@@ -278,7 +278,14 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         }
         let mut t = TInvalid
         if s.Value is syntax.ECall(call) {
+            if !s.Mut && len(s.Names) == 2 && !s.Names[0].Check {
+                c.getLet = call.Id // let v, ok = m.get(k) borrows the entry
+            }
             t = c.call(p, call)
+            c.getLet = -1
+            if c.info.GetBorrows.has(call.Id) {
+                c.info.GetBorrows.set(s.Id, true)
+            }
         } else {
             c.expr(p, s.Value)
             c.errorf(s.Pos, format("let with {} names needs a call that returns {} values", len(s.Names), len(s.Names)))
@@ -308,6 +315,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         c.letBorrow(s, types[0])
     }
     let borrow = c.info.LetBorrows.has(s.Id)
+    let getBorrow = c.info.GetBorrows.has(s.Id)
     for i in 0..len(s.Names) {
         let t = types[i]
         let bpos = s.Names[i].Pos
@@ -335,6 +343,9 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         sym.Owned = true
         if borrow {
             sym.Mut = s.MutBorrow
+            sym.Owned = false
+            sym.Borrow = true
+        } else if getBorrow && i == 0 {
             sym.Owned = false
             sym.Borrow = true
         }

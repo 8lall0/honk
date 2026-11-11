@@ -418,7 +418,7 @@ let names = ages.keys()                 // []string, cloned keys
 | Method | Receiver | Behavior |
 | --- | --- | --- |
 | `m.has(k) bool` | read | whether `k` is present |
-| `m.get(k) (V, bool)` | read | a copy of the value (a `clone` for move types; compile error if V is not clonable), or `(zero, false)` if absent |
+| `m.get(k) (V, bool)` | read | the value, or `(zero, false)` if absent. In `let v, ok = m.get(k)` (a map variable or field, a move type V) `v` **borrows** the entry, like `let x = xs[i]`: nothing is copied, and changing the map ends the borrow; `let mut v, ok = m.get(k)` takes a clone of its own. Elsewhere (assignment, `return`) it is a clone, which needs V clonable |
 | `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
 | `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |
 | `m.keys() []K` | read | the keys, cloned |
@@ -517,7 +517,7 @@ func (f File) clone() File {
 ```
 
 - `clone(x)` on a non-clonable type is a compile error that names the field or `drop` method responsible.
-- The same rule covers `get` on a map: `m.get(k)` needs a clonable value type. For other values, use `del` and `set`.
+- The same rule covers a cloning `get` on a map (`let mut v, ok = m.get(k)`, assignment, `return`). A borrowing `let v, ok = m.get(k)` reads any value; to take one out, use `del`.
 
 `new`, `make`, `clone` and `[]T{...}` are built-ins, not keywords: they parse as ordinary calls and literals, but the compiler implements them for every type.
 

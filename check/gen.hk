@@ -469,7 +469,7 @@ func (g mut Gen) isArrayConst(k int) bool {
 func (g mut Gen) constArray(p load.Program, k int) (string, int) {
     let t, _ = g.c.info.ConstTypes.get(k)
     if g.constArrays.has(k) {
-        let name, _ = g.constArrays.get(k)
+        let mut name, _ = g.constArrays.get(k)
         return name, t
     }
     let name = sp("@const.%d", str(k))
@@ -589,7 +589,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.allocas = ""
     g.resetExits()
     let mut params []string
-    let syms, _ = g.c.info.Params.get(fd.Id)
+    let mut syms, _ = g.c.info.Params.get(fd.Id)
     let np = len(g.c.ts.list[sig].Params)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
@@ -750,7 +750,7 @@ func (g mut Gen) posGlobal(s string) string {
         g.strs.set(clone(key), clone(name))
         append(mut g.globals, sp("%s = private unnamed_addr constant %%str %s\n", name, v))
     }
-    let name, _ = g.strs.get(key)
+    let mut name, _ = g.strs.get(key)
     return name
 }
 
@@ -879,7 +879,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
             continue
         }
         let sym = g.c.useOf(op.Var.Id)
-        let c, _ = g.locals.get(sym)
+        let mut c, _ = g.locals.get(sym)
         let t = g.c.syms[sym].Type
         let mut lt = g.typeOf(t, op.Pos)
         let isBool = lt == "i1" // registers hold bytes, not bits
@@ -1096,14 +1096,14 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SFor(f) {
             if f.IsRange {
-                let x, _ = g.c.info.Ranges.get(f.Id)
+                let mut x, _ = g.c.info.Ranges.get(f.Id)
                 g.stmt(p, x)
                 return
             }
             g.forStmt(p, f)
         }
         syntax.SMatch(m) {
-            let x, _ = g.c.info.Ranges.get(m.Id)
+            let mut x, _ = g.c.info.Ranges.get(m.Id)
             g.stmt(p, x)
         }
         syntax.SBreak(b) {
@@ -1180,6 +1180,19 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         // a closure that borrows: a value that owns nothing (its env is here)
         let v, t, _ = g.expr(p, s.Value)
         g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, false)
+        return
+    }
+    if g.c.info.GetBorrows.has(s.Id) {
+        if s.Value is syntax.ECall(call) {
+            let at, found = g.mapBorrow(p, call)
+            let sym = g.c.defOf(s.Names[0].Id)
+            let t = g.c.syms[sym].Type
+            g.dbgBorrow(sym, at, t, 0)
+            g.locals.set(sym, cvar{ addr: at, t: t })
+            if s.Names[1].Name != "_" {
+                let _ = g.declare(g.c.defOf(s.Names[1].Id), found, TBool, s.Pos, false)
+            }
+        }
         return
     }
     if g.c.info.LetBorrows.has(s.Id) {
@@ -1499,7 +1512,7 @@ func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t int, po
     if s.Target is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {
-            let c, _ = g.locals.get(sym)
+            let mut c, _ = g.locals.get(sym)
             if c.flag != "" {
                 g.dropVar(clone(c))
                 g.emit(sp("store %s %s, ptr %s", g.typeOf(t, s.Pos), v, c.addr))

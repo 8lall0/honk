@@ -234,7 +234,7 @@ changed) before committing.
   **Sentinel errors**: `let ErrX = error("...")` constants have an identity;
   `wrap` keeps it; `errors.Is(err, ErrX)` tests it (ErrVal.Kinds). `==` on
   errors still only compares with nil. Sentinels are shared, never moved.
-- **Maps**: `m.has(k)`, `m.get(k)` (returns a clone), `m.set(k, v)`,
+- **Maps**: `m.has(k)`, `m.get(k)`, `m.set(k, v)`,
   `m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`. Keys (2026-10-31): integers,
   bool, rune, string, and structs/enums/arrays made of those (no floats, so ==
   is bit equality); checked after all types resolve (`checkMapKeys`).
@@ -242,6 +242,13 @@ changed) before committing.
   `{ %str enc, V, K }`: the runtime hashes/compares `enc` (`keyEncFn`:
   scalar bytes, string = len + bytes, enum = tag + variant fields) as a
   string key; K is kept for keys()/formatting.
+  **Borrowing get** (2026-11-11, zero cost): `let v, ok = m.get(k)` with
+  a move-type V and the map a place binds v to the entry (`GetBorrows`,
+  set by letStmt through `c.getLet` and mapMethod; own.hk locks the map
+  for v; gen `mapBorrow`: phi of the entry's value address and a zeroed
+  slot). `let mut v, ok = m.get(k)` (and assignments, return) clone as
+  before; 47 declarations in the compiler/std became `let mut` (the value
+  was moved or the map changed while it lived).
 - **f32** (2026-11-04): a 32-bit float (`TF32`, LLVM `float`); float
   literals are untyped (`TUntypedFloat`, default float, assignable to
   float/f32, untyped int + untyped float = untyped float; `int(2.5)`

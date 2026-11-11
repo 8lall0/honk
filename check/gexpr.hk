@@ -182,7 +182,7 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
     if e is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {
-            let c, _ = g.locals.get(sym)
+            let mut c, _ = g.locals.get(sym)
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(c.t, id.Pos), c.addr))
             if c.flag != "" {
@@ -1316,10 +1316,10 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
 func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
     if g.c.info.Embeds.has(call.Id) {
         // embed.File: the contents, read when compiling, as a static string
-        let text, _ = g.c.info.Embeds.get(call.Id)
+        let mut text, _ = g.c.info.Embeds.get(call.Id)
         return g.strConst(text), oneT(TString)
     }
-    let ci, _ = g.c.info.Calls.get(call.Id)
+    let mut ci, _ = g.c.info.Calls.get(call.Id)
     if g.c.info.EmbedDirs.has(call.Id) {
         return g.embedDir(call, ci), clone(ci.Results)
     }
@@ -1791,6 +1791,35 @@ func (g mut Gen) mapValueOrEnd(out string, end string, hit string, found string,
     return r
 }
 
+// mapBorrow compiles the m.get(k) of let v, ok = m.get(k): the address of
+// the entry's value, or of a zero value, and found.
+func (g mut Gen) mapBorrow(p load.Program, call syntax.CallExpr) (string, string) {
+    let mut addr = ""
+    let mut mt = 0
+    if call.Fun is syntax.ESelector(sel) {
+        let a, t = g.subject(p, sel.X)
+        addr = a
+        mt = t
+    }
+    let es, isStr = g.mapArgs(mt)
+    let et = g.mapEntryType(mt)
+    let vt = g.typeOf(g.c.ts.list[mt].Val, call.Pos)
+    let zero = g.alloca(vt)
+    g.emit(sp("store %s zeroinitializer, ptr %s", vt, zero))
+    let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
+    let hit = g.newLabel("map.hit")
+    let join = g.newLabel("map.join")
+    let from = g.curLabel()
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, hit, join))
+    g.startBlock(hit)
+    let at = g.mapValueAt(m, idx, es, et)
+    g.terminate(sp("br label %%%s", join))
+    g.startBlock(join)
+    let r = g.newTmp()
+    g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ]", r, at, hit, zero, from))
+    return r, found
+}
+
 // mapMethod compiles m.has, get, set, del and keys.
 // rcMethod compiles r.read(f), r.update(f), r.get(), r.set(v), r.count().
 func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
@@ -2113,7 +2142,7 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
 // embedDir builds the []embed.Entry of an embed.Dir call: static strings,
 // so the slice owns nothing but its buffer.
 func (g mut Gen) embedDir(call syntax.CallExpr, ci CallInfo) string {
-    let files, _ = g.c.info.EmbedDirs.get(call.Id)
+    let mut files, _ = g.c.info.EmbedDirs.get(call.Id)
     let et = g.c.ts.elem(ci.Results[0])
     let lt = g.typeOf(et, call.Pos)
     let n = len(files)
