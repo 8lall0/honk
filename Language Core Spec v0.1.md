@@ -452,10 +452,19 @@ let MaxRetries u32 = 5
 let Greeting = "hello"               // stored read-only in the binary
 let mask = 0xFF << 8                 // private
 let K = [4]u32{0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5}   // a table
+let Origin = Point{ x: 0, y: 0 }      // a struct of copy fields
+let Width = Screen.max.x - Screen.min.x   // fields of struct constants fold
+
+let (                                 // a group: iota counts its lines
+    FlagRead u8 = 1 << iota           // 1
+    FlagWrite                         // 2: the expression and type repeat
+    FlagExec                          // 4
+)
 ```
 
-- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals `[N]T{...}` of constant elements (also nested: `[2][3]i8{...}`), and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`, no struct literals and no slices.
-- An **array constant** is a table kept once in the program, read in place: `K[i]` reads the table without copying it, and `let k = K` copies it like any array.
+- The initializer must be a **constant expression**: literals, other constants, arithmetic, bitwise and comparison operators, conversions, fixed array literals `[N]T{...}` and struct literals `T{...}` of constant elements and fields (nested too: `[2][3]i8{...}`, `[2]Point{...}`), fields of struct constants, and `embed.File("path")` (a file of the project, read when compiling; see *Standard library*). No other function calls, no `new`, `make` or `clone`, and no slices.
+- An **array or struct constant** is kept once in the program, read in place: `K[i]` and `Origin.x` read it without copying it, and `let k = K` copies it like any value.
+- A **group** `let ( ... )` declares one constant per line. A line with only a name (and maybe a type) repeats the previous line's expression and type; `iota` is the line's index in the group (0 first).
 - The type must be a copy type, `string`, or `error` made with `error("literal")`: a **sentinel error** (see Errors). No `let mut` at module level: there is **no global mutable state**, which is what keeps goroutines race-free.
 - Constants are exported by capitalization like everything else (`math.Pi`).
 - **A constant is never moved.** Using it anywhere a value is consumed (returning it, passing it to an `own` parameter, storing it in a field or slice) gives a copy, with no `clone` and no `own` at the call site. A `string` constant is a static literal, so the copy costs nothing and dropping it frees nothing; a sentinel error constant is shared by every use. Constants cannot be passed `mut` or assigned.

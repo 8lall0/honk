@@ -192,6 +192,11 @@ func (ps mut parser) file() File {
         } else if ps.isKw("interface") {
             let id = ps.interfaceDecl()
             append(mut f.Interfaces, own id)
+        } else if ps.isKw("let") && ps.isOpAt(1, "(") {
+            let mut group = ps.constGroup()
+            for i in 0..len(group) {
+                append(mut f.Consts, take(mut group[i]))
+            }
         } else if ps.isKw("let") {
             let cd = ps.constDecl()
             append(mut f.Consts, own cd)
@@ -448,6 +453,54 @@ func (ps mut parser) constDecl() ConstDecl {
     ps.expectOp("=")
     cd.Value = ps.expr()
     return cd
+}
+
+// constGroup parses let ( A = iota ... ): one constant per line; a line
+// with only a name (and maybe a type) repeats the previous expression and
+// type, and iota is the line's index in the group.
+func (ps mut parser) constGroup() []ConstDecl {
+    ps.expectKw("let")
+    ps.expectOp("(")
+    ps.skipSemis()
+    let mut out []ConstDecl
+    let mut prevType = TNone
+    let mut prevValue = ENone
+    let mut have = false
+    let mut iota = 0
+    for ps.until(")") {
+        if ps.kind() == TokEOF {
+            ps.fail(ps.pos(), "unclosed let group")
+            break
+        }
+        let p = ps.pos()
+        let name, _ = ps.expectIdent()
+        let mut cd = ConstDecl{ Id: ps.id(), Pos: p, Name: name }
+        let typed = !ps.isOp("=") && !ps.isSemi() && !ps.isOp(")")
+        if typed {
+            cd.Type = ps.typeExpr()
+        }
+        if ps.isOp("=") {
+            ps.advance()
+            prevValue = ps.expr()
+            prevType = clone(cd.Type)
+            have = true
+        } else if !have {
+            ps.fail(p, "the first constant of a let group needs a value")
+        } else if !typed {
+            cd.Type = clone(prevType)
+            RenumberType(mut cd.Type, mut ps.nextId)
+        }
+        let mut consts map[string]string
+        consts.set("iota", str(iota))
+        cd.Value = clone(prevValue)
+        RenumberExprWith(mut cd.Value, mut ps.nextId, consts)
+        append(mut out, own cd)
+        iota++
+        ps.endStmt()
+        ps.skipSemis()
+    }
+    ps.advance()
+    return out
 }
 
 // ---------- types ----------

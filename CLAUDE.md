@@ -56,8 +56,13 @@ changed) before committing.
   protocol tables): a fixed `[N]T{...}` literal of constant elements
   (nested arrays too; T copy) is a constant; the backend emits it once
   as a private global (`constArray`, `@const.<decl id>`) and `place`
-  returns it, so `K[i]` reads in place; a value use loads it. No struct
-  literals or slices. **Constants are never moved** (decided 2026-10-30):
+  returns it, so `K[i]` reads in place; a value use loads it. No slices.
+  **Struct constants** (2026-11-11): `T{...}` of constant fields (T copy;
+  nested in arrays too) go the same way (`isAggConstType`,
+  constArrayText); `Origin.x` folds in other constants (`constStructOf`).
+  **Groups**: `let ( A = iota; B; C )` (parser `constGroup`: a bare
+  name repeats the previous expression and type, renumbered with
+  `RenumberExprWith` replacing iota by the line's index). **Constants are never moved** (decided 2026-10-30):
   consuming one needs no clone and no `own` (own.hk omove, call.hk).
 - **embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
   (also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,

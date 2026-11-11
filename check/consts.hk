@@ -164,6 +164,43 @@ func (c mut Checker) ConstValue(p load.Program, k int) CVal {
     return v
 }
 
+// constStructOf is the struct literal a constant expression stands for
+// (through named constants and fields), or ENone.
+func (c mut Checker) constStructOf(p load.Program, e syntax.Expr) syntax.Expr {
+    let mut sym = -1
+    match e {
+        syntax.EStructLit(s) {
+            return clone(e)
+        }
+        syntax.EIdent(id) {
+            sym = c.useOf(id.Id)
+        }
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let x, _ = c.info.Sels.get(s.Id)
+                sym = x
+            } else {
+                let lit = c.constStructOf(p, s.X)
+                if lit is syntax.EStructLit(sl) {
+                    for f in sl.Fields {
+                        if f.Name == s.Name {
+                            return c.constStructOf(p, f.Value)
+                        }
+                    }
+                }
+                return syntax.ENone
+            }
+        }
+        else {
+        }
+    }
+    if sym >= 0 && c.syms[sym].Kind == SymConst {
+        let loc, _ = c.constLoc.get(c.syms[sym].Const)
+        return c.constStructOf(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value)
+    }
+    return syntax.ENone
+}
+
 // evalConst evaluates a constant expression (the checker accepted it).
 func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
     let lv, isLit = c.litVal(e)
@@ -191,6 +228,17 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
                 let sym, _ = c.info.Sels.get(s.Id)
                 if c.syms[sym].Kind == SymConst {
                     return c.ConstValue(p, c.syms[sym].Const)
+                }
+            } else {
+                // a field of a struct constant: Origin.x
+                let lit = c.constStructOf(p, s.X)
+                if lit is syntax.EStructLit(sl) {
+                    for f in sl.Fields {
+                        if f.Name == s.Name {
+                            return c.evalConst(p, f.Value)
+                        }
+                    }
+                    return CVal{ Kind: CInt } // a field the literal leaves zero
                 }
             }
         }

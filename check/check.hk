@@ -1376,11 +1376,16 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
     } else if e is syntax.EArrayLit(a) {
         // a table: [N]T{...} of constant elements (T a copy type)
         if !a.Fixed {
-            c.errorf(a.Pos, "constants must be a copy type or string built from literals and other constants (a [N]T array, not a []T slice)")
+            c.errorf(a.Pos, "constants must be a copy type or string built from literals and other constants (a [N]T array or a struct, not a []T slice)")
             return
         }
         for i in 0..len(a.Elems) {
             c.constExprOK(a.Elems[i])
+        }
+    } else if e is syntax.EStructLit(s) {
+        // a record: T{...} of constant fields (T a copy type)
+        for f in s.Fields {
+            c.constExprOK(f.Value)
         }
     } else if isAggregate(e) {
         c.errorf(exprPos(e), "constants must be a copy type or string built from literals and other constants")

@@ -1,0 +1,42 @@
+module main
+
+import "fmt"
+
+struct Point {
+    x int
+    y int
+}
+
+struct Rect {
+    min   Point
+    max   Point
+    color [3]u8
+    alpha float
+}
+
+let Origin = Point{}
+let Unit = Point{ x: 1, y: 1 }
+let Screen = Rect{ max: Point{ x: 640, y: 480 }, color: [3]u8{255, 128, 0}, alpha: 0.5 }
+let Width = Screen.max.x - Screen.min.x // fields fold in constants
+let Corners = [2]Point{Origin, Point{ x: Width, y: Screen.max.y }}
+
+func area(r Rect) int {
+    return (r.max.x - r.min.x) * (r.max.y - r.min.y)
+}
+
+func main() {
+    fmt.Println(Origin, Unit, Width)
+    fmt.Println(area(Screen), Screen.color[1], Screen.alpha)
+    fmt.Println(Corners[1], Corners[0] == Origin)
+    let mut p = Unit // a copy
+    p.x = 5
+    fmt.Println(p, Unit)
+    match p {
+        Origin {
+            fmt.Println("origin")
+        }
+        else {
+            fmt.Println("elsewhere")
+        }
+    }
+}

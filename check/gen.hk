@@ -458,10 +458,19 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
     return "0", TInt
 }
 
-// isArrayConst reports whether constant declaration k is an array.
+// isArrayConst reports whether constant declaration k is an array or a
+// struct (a global read in place).
 func (g mut Gen) isArrayConst(k int) bool {
     let t, _ = g.c.info.ConstTypes.get(k)
-    return g.c.ts.kind(t) == KArray
+    return g.isAggConstType(t)
+}
+
+func (g Gen) isAggConstType(t int) bool {
+    if g.c.ts.kind(t) == KArray {
+        return true
+    }
+    let n = g.c.ts.namedOf(t)
+    return n >= 0 && g.c.ts.named[n].Kind == NStruct
 }
 
 // constArray is the global holding array constant k (emitted once):
@@ -480,8 +489,9 @@ func (g mut Gen) constArray(p load.Program, k int) (string, int) {
     return name, t
 }
 
-// constArrayText is the LLVM constant of array expression e of type t: a
-// [N]T{...} literal (missing elements zero) or another array constant.
+// constArrayText is the LLVM constant of array or struct expression e of
+// type t: a [N]T{...} literal (missing elements zero), a T{...} literal
+// (missing fields zero), or another such constant.
 func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
     let mut sym = -1
     match e {
@@ -509,7 +519,7 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
         for let mut i = 0; i < g.c.ts.list[t].Len; i++ {
             if i >= len(a.Elems) {
                 append(mut parts, sp("%s zeroinitializer", lt))
-            } else if g.c.ts.kind(et) == KArray {
+            } else if g.isAggConstType(et) {
                 append(mut parts, sp("%s %s", lt, g.constArrayText(p, a.Elems[i], et)))
             } else {
                 let v = g.c.evalConst(p, a.Elems[i])
@@ -517,6 +527,26 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
             }
         }
         return sp("[ %s ]", strings.Join(parts, ", "))
+    }
+    if e is syntax.EStructLit(s) {
+        let n = g.c.ts.namedOf(t)
+        let mut parts []string
+        for i in 0..len(g.c.ts.named[n].Fields) {
+            let ft = g.c.ts.named[n].Fields[i]
+            let lt = g.llType(ft)
+            let mut text = "zeroinitializer"
+            for f in s.Fields {
+                if f.Name == g.c.ts.named[n].FieldNames[i] {
+                    if g.isAggConstType(ft) {
+                        text = g.constArrayText(p, f.Value, ft)
+                    } else {
+                        text = scalarConstText(g.c.evalConst(p, f.Value), ft)
+                    }
+                }
+            }
+            append(mut parts, sp("%s %s", lt, text))
+        }
+        return sp("{ %s }", strings.Join(parts, ", "))
     }
     return "zeroinitializer"
 }

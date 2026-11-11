@@ -13,6 +13,21 @@ func RenumberExpr(e mut Expr, next mut int) {
     next = r.next
 }
 
+// RenumberExprWith is RenumberExpr that also replaces each name in consts
+// by its literal (iota in a let group).
+func RenumberExprWith(e mut Expr, next mut int, consts map[string]string) {
+    let mut r = renum{ next: next, consts: clone(consts) }
+    rnExpr(mut e, mut r)
+    next = r.next
+}
+
+// RenumberType gives t and its children fresh ids.
+func RenumberType(t mut TypeExpr, next mut int) {
+    let mut r = renum{ next: next }
+    rnType(mut t, mut r)
+    next = r.next
+}
+
 // renum is the next id, and the constant parameters to replace by their
 // values (an instance of func f[N int]: each use of N becomes the literal).
 struct renum {
