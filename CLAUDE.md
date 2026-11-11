@@ -562,7 +562,11 @@ changed) before committing.
   multiply, short division for one limb, else bit-by-bit (fine for
   constants). Division by zero panics through an integer division.
   `examples/big_port`: every operation on 20 edge values pairwise (and
-  Parse cases), with Go's math/big output.
+  Parse cases), with Go's math/big output. In place (2026-11-11, zero
+  cost): `z.Set(x)`, `SetInt64`, `AddAssign`, `SubAssign`, `MulAssign`,
+  `LshAssign(n)`, `RshAssign(n)` change z by one operand in its own limbs
+  (Go's z.Add(z, y) would borrow z twice); Parse accumulates in place.
+  `examples/big_inplace` checks them against the value forms.
 - **Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
   Method receiver modes must match (a read method serves a mut one).
   Borrowed (interface params: no allocation; never assigned whole) and owned

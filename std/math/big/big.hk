@@ -1,10 +1,16 @@
 // Package big implements arbitrary-precision integers, like Go's
-// math/big.Int. Honk has no pointers to share between operands, so the
-// operations return new values instead of setting a receiver:
+// math/big.Int. Go's z.Add(x, y) would borrow z twice in z.Add(z, y), so
+// the operations return new values, and the in-place forms change their
+// receiver by one operand, reusing its limbs (no allocation once they
+// fit):
 //
 //     let a, _ = big.Parse("123456789012345678901234567890", 10)
 //     let b = a.Mul(big.NewInt(1000)).Add(big.NewInt(7))
 //     fmt.Println(b.String(), b.Cmp(a), b.BitLen())
+//     let mut sum = big.NewInt(0)
+//     for x in xs {
+//         sum.AddAssign(x) // sum = sum + x, in place
+//     }
 //
 // Division (Quo, Rem, Div, Mod) by zero panics, like integer division.
 // Bitwise operations treat negative values as infinite two's complement,
@@ -307,6 +313,152 @@ func (x Int) Mul(y Int) Int {
     return mk(x.neg != y.neg, mulAbs(x.abs, y.abs))
 }
 
+// ---------- in place ----------
+
+// Set makes z a copy of x, in z's limbs.
+func (z mut Int) Set(x Int) {
+    truncate(mut z.abs, 0)
+    append(mut z.abs, x.abs...)
+    z.neg = x.neg
+}
+
+// SetInt64 makes z equal to x.
+func (z mut Int) SetInt64(x int) {
+    truncate(mut z.abs, 0)
+    z.neg = x < 0
+    let mut u = u64(0)
+    if x < 0 {
+        u = u64(-(x + 1)) + 1
+    } else {
+        u = u64(x)
+    }
+    append(mut z.abs, u32(u & mask))
+    append(mut z.abs, u32(u >> 32))
+    z.norm()
+}
+
+// AddAssign sets z = z + y.
+func (z mut Int) AddAssign(y Int) {
+    z.addSigned(y.neg, y.abs)
+}
+
+// SubAssign sets z = z - y.
+func (z mut Int) SubAssign(y Int) {
+    z.addSigned(!y.neg, y.abs)
+}
+
+// MulAssign sets z = z * y.
+func (z mut Int) MulAssign(y Int) {
+    z.abs = mulAbs(z.abs, y.abs)
+    z.neg = z.neg != y.neg
+    z.norm()
+}
+
+// LshAssign sets z = z << n.
+func (z mut Int) LshAssign(n int) {
+    if len(z.abs) == 0 || n == 0 {
+        return
+    }
+    let limbs = n / 32
+    let bits = u64(n % 32)
+    let old = len(z.abs)
+    for _ in 0..limbs + 1 {
+        append(mut z.abs, 0)
+    }
+    // from the top down, so each limb is read before it is overwritten
+    let mut carry = u64(0)
+    for let mut i = old - 1; i >= 0; i-- {
+        let v = u64(z.abs[i]) << bits
+        z.abs[i + limbs + 1] = u32((v >> 32) | carry)
+        carry = v & mask
+    }
+    z.abs[limbs] = u32(carry)
+    for i in 0..limbs {
+        z.abs[i] = 0
+    }
+    z.norm()
+}
+
+// RshAssign sets z = z >> n (rounding toward negative infinity, as Rsh).
+func (z mut Int) RshAssign(n int) {
+    if z.neg {
+        z.Set(z.Rsh(n))
+        return
+    }
+    let limbs = n / 32
+    let bits = u64(n % 32)
+    if limbs >= len(z.abs) {
+        truncate(mut z.abs, 0)
+        return
+    }
+    for i in limbs..len(z.abs) {
+        let lo = u64(z.abs[i]) >> bits
+        let hi = (limb(z.abs, i + 1) << (32 - bits)) & mask
+        z.abs[i - limbs] = u32(lo | hi)
+    }
+    truncate(mut z.abs, len(z.abs) - limbs)
+    z.norm()
+}
+
+// addSigned sets z = z + (-1)^neg * |b| in z's limbs.
+func (z mut Int) addSigned(neg bool, b []u32) {
+    if z.neg == neg {
+        // same sign: |z| + |b|
+        for len(z.abs) < len(b) {
+            append(mut z.abs, 0)
+        }
+        let mut carry = u64(0)
+        for i in 0..len(z.abs) {
+            let s = u64(z.abs[i]) + limb(b, i) + carry
+            z.abs[i] = u32(s & mask)
+            carry = s >> 32
+            if carry == 0 && i >= len(b) {
+                break
+            }
+        }
+        if carry != 0 {
+            append(mut z.abs, u32(carry))
+        }
+        return
+    }
+    if cmpAbs(z.abs, b) >= 0 {
+        // |z| - |b|, z keeps its sign
+        let mut borrow = u64(0)
+        for i in 0..len(z.abs) {
+            if i >= len(b) && borrow == 0 {
+                break
+            }
+            let d = u64(z.abs[i]) + 4294967296 - limb(b, i) - borrow
+            z.abs[i] = u32(d & mask)
+            borrow = 1 - (d >> 32)
+        }
+        z.norm()
+        return
+    }
+    // |b| - |z|, with b's sign
+    for len(z.abs) < len(b) {
+        append(mut z.abs, 0)
+    }
+    let mut borrow = u64(0)
+    for i in 0..len(b) {
+        let d = u64(b[i]) + 4294967296 - u64(z.abs[i]) - borrow
+        z.abs[i] = u32(d & mask)
+        borrow = 1 - (d >> 32)
+    }
+    z.neg = neg
+    z.norm()
+}
+
+// norm drops leading zero limbs (zero is never negative).
+func (z mut Int) norm() {
+    for len(z.abs) > 0 && z.abs[len(z.abs) - 1] == 0 {
+        truncate(mut z.abs, len(z.abs) - 1)
+    }
+    if len(z.abs) == 0 {
+        z.neg = false
+    }
+}
+
 // QuoRem returns x / y truncated toward zero and x - y*q (with x's sign).
 func (x Int) QuoRem(y Int) (Int, Int) {
     if len(y.abs) == 0 {
@@ -589,7 +741,7 @@ func Parse(s string, base0 int) (Int, bool) {
         if d >= base {
             return Int{}, false
         }
-        abs = mulAddSmall(abs, u64(base), u64(d))
+        mulAddSmall(mut abs, u64(base), u64(d))
         any = true
     }
     if !any {
@@ -598,19 +750,17 @@ func Parse(s string, base0 int) (Int, bool) {
     return mk(neg, own abs), true
 }
 
-// mulAddSmall returns a * m + d for small m and d.
-func mulAddSmall(a []u32, m u64, d u64) []u32 {
-    let mut r []u32
+// mulAddSmall sets a = a * m + d for small m and d.
+func mulAddSmall(a mut []u32, m u64, d u64) {
     let mut carry = d
     for i in 0..len(a) {
         let t = u64(a[i]) * m + carry
-        append(mut r, u32(t & mask))
+        a[i] = u32(t & mask)
         carry = t >> 32
     }
     if carry != 0 {
-        append(mut r, u32(carry))
+        append(mut a, u32(carry))
     }
-    return r
 }
 
 func lower(c u8) u8 {

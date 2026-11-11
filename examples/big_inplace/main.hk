@@ -1,0 +1,64 @@
+module main
+
+import "fmt"
+import "math/big"
+import "math/rand"
+
+func val(r mut rand.Rand) big.Int {
+    let mut x = big.NewInt(int(r.Uint64() >> 1))
+    let limbs = r.IntN(6)
+    for _ in 0..limbs {
+        x.LshAssign(32)
+        x.AddAssign(big.NewUint64(r.Uint64() & 0xffffffff))
+    }
+    if r.IntN(2) == 0 {
+        x = x.Neg()
+    }
+    if r.IntN(8) == 0 {
+        x = big.NewInt(r.IntN(3) - 1)
+    }
+    return x
+}
+
+func main() {
+    let mut r = rand.New(1, 2)
+    let mut bad = 0
+    for i in 0..3000 {
+        let x = val(mut r)
+        let y = val(mut r)
+        let n = r.IntN(100)
+        let mut a = clone(x)
+        a.AddAssign(y)
+        let mut s = clone(x)
+        s.SubAssign(y)
+        let mut m = clone(x)
+        m.MulAssign(y)
+        let mut l = clone(x)
+        l.LshAssign(n)
+        let mut h = clone(x)
+        h.RshAssign(n)
+        let mut c big.Int
+        c.Set(x)
+        let mut self = clone(x)
+        self.AddAssign(clone(self))
+        if a.Cmp(x.Add(y)) != 0 || s.Cmp(x.Sub(y)) != 0 || m.Cmp(x.Mul(y)) != 0 || l.Cmp(x.Lsh(n)) != 0 || h.Cmp(x.Rsh(n)) != 0 ||
+            c.Cmp(x) != 0 || self.Cmp(x.Add(x)) != 0 || a.String() != x.Add(y).String() {
+            bad++
+            if bad < 5 {
+                fmt.Println("mismatch", i, x, y, n)
+            }
+        }
+    }
+    let mut sum = big.NewInt(0)
+    for k in 1..101 {
+        sum.AddAssign(big.NewInt(k))
+    }
+    let mut f = big.NewInt(1)
+    for k in 1..31 {
+        f.MulAssign(big.NewInt(k))
+    }
+    let mut z big.Int
+    z.SetInt64(-9223372036854775807 - 1)
+    let p, _ = big.Parse("123456789012345678901234567890123456789", 10)
+    fmt.Println(bad, sum, f, z, p)
+}
