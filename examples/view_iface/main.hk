@@ -1,0 +1,42 @@
+module main
+
+import "fmt"
+
+interface Filler {
+    mut Fill(dst mut []u8) int
+}
+
+struct Ones {}
+
+func (o Ones) Fill(dst mut []u8) int {
+    for i in 0..len(dst) {
+        dst[i] = 1
+    }
+    return len(dst)
+}
+
+struct Count {
+    n u8
+}
+
+func (c mut Count) Fill(dst mut []u8) int {
+    for i in 0..len(dst) {
+        c.n++
+        dst[i] = c.n
+    }
+    return len(dst)
+}
+
+// fillHalf writes into the second half of buf through any Filler: a
+// view, since no implementation grows its argument.
+func fillHalf(f mut Filler, buf mut [8]u8) int {
+    return f.Fill(mut buf[4:])
+}
+
+func main() {
+    let mut buf [8]u8
+    let mut o = Ones{}
+    fmt.Println(fillHalf(mut o, mut buf), buf)
+    let mut c = Count{}
+    fmt.Println(fillHalf(mut c, mut buf), buf)
+}

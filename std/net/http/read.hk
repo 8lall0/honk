@@ -31,9 +31,11 @@ interface transport {
 // call (a reader cannot hold the borrow).
 struct reader {
     buf   []u8
-    start int  // the unread bytes are buf[start:]
-    tmp   []u8 // the read buffer
+    start int // the unread bytes are buf[start:]
 }
+
+// readRoom is what fill adds to the buffer for one read.
+let readRoom = [4096]u8{}
 
 func (r reader) buffered() int {
     return len(r.buf) - r.start
@@ -43,23 +45,16 @@ func (r reader) buffered() int {
 func (r mut reader) fill(c mut transport) error {
     if r.start > 0 {
         let mut rest []u8
-        for i in r.start..len(r.buf) {
-            append(mut rest, r.buf[i])
-        }
+        append(mut rest, r.buf[r.start:]...)
         r.buf = rest
         r.start = 0
     }
-    // a whole slice: through an interface method a view could be grown
-    if len(r.tmp) == 0 {
-        for i in 0..4096 {
-            append(mut r.tmp, 0)
-        }
-    }
-    let n, ?err = c.Read(mut r.tmp)
-    for i in 0..n {
-        append(mut r.buf, r.tmp[i])
-    }
-    return nil
+    // read in place: room at the end, a view of it, then the bytes read
+    let at = len(r.buf)
+    append(mut r.buf, readRoom[:]...)
+    let n, err = c.Read(mut r.buf[at:])
+    truncate(mut r.buf, at + n)
+    return err
 }
 
 // line is the next line without its "\r\n" (or "\n"); errTooLarge past

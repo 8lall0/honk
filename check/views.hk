@@ -3,9 +3,10 @@
 // A parameter grows if its function appends to it, truncates it, takes
 // it, assigns it, borrows it whole as mut, captures it in a closure that
 // changes it, is native, or passes it as mut to a parameter that grows
-// (or to a function value or interface method, which the compiler cannot
-// see). This is found over every function, then each view passed as mut
-// is checked against it.
+// (or to a function value, which the compiler cannot see). An interface
+// method's parameter grows if it does in any method of the program that
+// implements the interface. This is found over every function, then each
+// view passed as mut is checked against it.
 module check
 
 import "syntax"
@@ -34,6 +35,60 @@ struct ViewArg {
     Name string // the function
 }
 
+// IfaceCallee is an interface method as a callee: ParamRef.Fn is
+// ifaceBase - its index in Checker.ifaceCallees.
+struct IfaceCallee {
+    Iface  int
+    Method string
+}
+
+let ifaceBase = -10
+
+// viewCallee is a call's callee for views: its FuncDecl, an interface
+// method (ifaceBase - k), or -1.
+func (c mut Checker) viewCallee(ci CallInfo) int {
+    if ci.Kind != CallIface {
+        return ci.Func
+    }
+    let t = c.ts.derefAll(ci.Recv.T)
+    for k in 0..len(c.ifaceCallees) {
+        if c.ifaceCallees[k].Iface == t && c.ifaceCallees[k].Method == ci.Name {
+            return ifaceBase - k
+        }
+    }
+    append(mut c.ifaceCallees, IfaceCallee{ Iface: t, Method: clone(ci.Name) })
+    return ifaceBase - (len(c.ifaceCallees) - 1)
+}
+
+// ifaceEdges links each interface method parameter that views or mut
+// parameters reach to the same parameter of every method implementing it.
+func (c mut Checker) ifaceEdges() {
+    let mut used []ParamRef
+    for v in c.viewArgs {
+        if v.To.Fn <= ifaceBase {
+            append(mut used, v.To)
+        }
+    }
+    for e in c.growEdges {
+        if e.To.Fn <= ifaceBase {
+            append(mut used, e.To)
+        }
+    }
+    for r in used {
+        let ic = clone(c.ifaceCallees[ifaceBase - r.Fn])
+        for n in 0..len(c.ts.named) {
+            if c.ts.named[n].Kind == NIface || !c.ts.named[n].Methods.has(ic.Method) {
+                continue
+            }
+            if c.ts.implements(c.ts.named[n].T, ic.Iface) != "" {
+                continue
+            }
+            let d, _ = c.ts.named[n].Methods.get(ic.Method)
+            append(mut c.growEdges, GrowEdge{ From: r, To: ParamRef{ Fn: d, Idx: r.Idx } })
+        }
+    }
+}
+
 // growParam records that parameter symbol sym (if it is a mut []T
 // parameter) may grow or be replaced.
 func (c mut Checker) growParam(sym int) {
@@ -56,7 +111,7 @@ func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
         }
         return
     }
-    if callee < 0 {
+    if callee < 0 && callee > ifaceBase {
         c.growParam(sym)
         return
     }
@@ -73,8 +128,8 @@ func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, f
         if builtin != "swap" && builtin != "copy" {
             c.errorf(pos, format("{}: the view {} cannot grow or be replaced, so it cannot be passed to {}", fname, what, builtin))
         }
-    } else if callee < 0 {
-        c.errorf(pos, format("{}: a view can be passed as mut only to a function the compiler can see, not a function value or interface method", fname))
+    } else if callee < 0 && callee > ifaceBase {
+        c.errorf(pos, format("{}: a view can be passed as mut only to a function the compiler can see, not a function value", fname))
     } else {
         append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: what, Name: clone(fname) })
     }
@@ -94,6 +149,7 @@ func (c mut Checker) checkViewArgs() {
             c.growParam(syms[j])
         }
     }
+    c.ifaceEdges()
     let mut changed = true
     for changed {
         changed = false
@@ -108,8 +164,12 @@ func (c mut Checker) checkViewArgs() {
     for let mut i = 0; i < len(c.viewArgs); i++ {
         let v = clone(c.viewArgs[i])
         if c.grows.has(v.To.key()) {
-            c.errorf(v.Pos, format("{} may grow or replace argument {} (append, truncate, take, assignment, ...), so it cannot take the view {}; pass a slice of its own",
-                v.Name, v.To.Idx + 1, v.What))
+            let mut where = ""
+            if v.To.Fn <= ifaceBase {
+                where = " in some implementation"
+            }
+            c.errorf(v.Pos, format("{} may grow or replace argument {}{} (append, truncate, take, assignment, ...), so it cannot take the view {}; pass a slice of its own",
+                v.Name, v.To.Idx + 1, where, v.What))
         }
     }
 }

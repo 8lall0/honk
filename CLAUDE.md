@@ -145,8 +145,13 @@ changed) before committing.
   `Maybe.None[T]` and `x is Shape.Circle(r)` name one through its enum
   (`enumVariants`, `qualifiedVariant`).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
-  are borrows: read, or mut if the subject is mutable; payloads can't be
-  moved out). An `is` chain of two or more tests must cover every variant
+  are borrows: read, or mut if the subject is mutable). **Own bindings**
+  (2026-11-11): `x is V(own a, n, _)` moves fields out of an owned local
+  x whose enum has no drop (`ownBindings` in expr.hk: the test is the
+  whole if condition, `c.wholeIs`; non-copy fields own or `_`;
+  `Info.IsOwn`); own.hk's oif consumes x in the then block, gen's
+  ownBindings declares owned locals from the fields at its start, drops
+  `_` fields and clears x's drop flag. An `is` chain of two or more tests must cover every variant
   or end in `else`; a single `if x is V(...)` is a plain condition and
   needs no else (relaxed 2026-10-30).
 - **Built-in function names** (2026-11-11) are in the universe scope:
@@ -755,7 +760,12 @@ borrows; most others are real conflicts with `g mut` methods).
   assignment, whole mut borrow, mut capture, natives except
   os.read_fd) and param→param mut edges (`argCallee`, captured at the
   top of checkArg), then a fixed point after the ownership pass
-  (`checkViewArgs`); function values/interface methods count as growing.
+  (`checkViewArgs`); function values count as growing. Interface
+  methods (2026-11-11): a call's callee is `ifaceBase - k`
+  (`viewCallee`, `c.ifaceCallees`), linked by `ifaceEdges` to the same
+  parameter of every implementing method (closed world), so views reach
+  io.Reader.Read, cipher.Block.Encrypt (GCM's buffers are stack arrays
+  now; http's reader reads in place).
 - **Fixed arrays** (2026-11-03): `[N]T` (`KArray`, `TypeInfo.Len`; N a
   constant expression, `arrayLen`/`lenValue` in check.hk, also through
   named constants), stored in place (LLVM `[N x T]`), copy iff T is;

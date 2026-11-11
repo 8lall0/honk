@@ -1,0 +1,31 @@
+// expect: may grow or replace argument 1 in some implementation
+module main
+
+import "fmt"
+
+interface Filler {
+    Fill(dst mut []u8) int
+}
+
+struct Ones {}
+
+func (o Ones) Fill(dst mut []u8) int {
+    dst[0] = 1
+    return 1
+}
+
+struct Grower {}
+
+func (g Grower) Fill(dst mut []u8) int {
+    append(mut dst, 9)
+    return 1
+}
+
+func use(f Filler, buf mut []u8) int {
+    return f.Fill(mut buf[1:])
+}
+
+func main() {
+    let mut buf = []u8{0, 0, 0}
+    fmt.Println(use(Ones{}, mut buf), use(Grower{}, mut buf))
+}

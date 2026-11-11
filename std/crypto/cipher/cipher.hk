@@ -62,11 +62,7 @@ func NewGCMWithSize(b own Block, nonceSize int, tagSize int) (GCM, error) {
     }
     let mut g = GCM{ b: b, nonceSize: nonceSize, tagSize: tagSize, hw: cpu.AES() }
     let zero [16]u8
-    let mut h = block16()
-    g.b.Encrypt(mut h, zero[:])
-    for i in 0..16 {
-        g.h[i] = h[i]
-    }
+    g.b.Encrypt(mut g.h[:], zero[:])
     if g.hw {
         g.hp = ghashPowers(g.h)
     }
@@ -79,12 +75,6 @@ func (g GCM) NonceSize() int {
 
 func (g GCM) Overhead() int {
     return g.tagSize
-}
-
-// block16 is a 16-byte buffer (interface methods take whole slices: a
-// view could be grown through them, as far as the checker knows).
-func block16() []u8 {
-    return []u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 }
 
 func be32(p []u8, at int) u32 {
@@ -260,9 +250,9 @@ func (g GCM) crypt(out mut []u8, at int, src []u8, ctr mut [16]u8) {
         cb.CTR32(mut out, at, src, mut ctr)
         return
     }
-    let mut mask = block16()
+    let mut mask [16]u8
     for let mut i = 0; i < len(src); i += 16 {
-        g.b.Encrypt(mut mask, ctr[:])
+        g.b.Encrypt(mut mask[:], ctr[:])
         inc32(mut ctr)
         for let mut j = 0; j < 16 && i + j < len(src); j++ {
             out[at + i + j] = src[i + j] ^ mask[j]
@@ -281,13 +271,9 @@ func withRoom(dst []u8, n int) []u8 {
 
 // mask is E(K, ctr).
 func (g GCM) mask(ctr [16]u8) [16]u8 {
-    let mut m = block16()
-    g.b.Encrypt(mut m, ctr[:])
-    let mut out [16]u8
-    for i in 0..16 {
-        out[i] = m[i]
-    }
-    return out
+    let mut m [16]u8
+    g.b.Encrypt(mut m[:], ctr[:])
+    return m
 }
 
 // tag is the authentication tag of ciphertext and additionalData.

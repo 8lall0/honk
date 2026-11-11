@@ -210,8 +210,9 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
         c.errorf(call.Pos, format("{} takes {} argument(s), got {}", name, len(params), len(call.Args)))
         c.argsOnly(p, call)
     } else {
+        let callee = c.viewCallee(ci)
         for i in 0..len(call.Args) {
-            c.argCallee = ci.Func
+            c.argCallee = callee
             c.checkArg(p, call.Args[i], params[i], name, i)
         }
     }
@@ -244,7 +245,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
         if call.Args[i].Spread {
             c.errorf(exprPos(call.Args[i].X), "only the last argument can be spread with ...")
         }
-        c.argCallee = ci.Func
+        c.argCallee = c.viewCallee(ci)
         c.checkArg(p, call.Args[i], params[i], name, i)
         append(mut ci.Params, params[i])
     }
