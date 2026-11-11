@@ -128,7 +128,7 @@ func (g mut Gen) namedType(t int) string {
     let pos = g.c.ts.named[n].Pos
     if g.c.ts.named[n].Kind == NStruct {
         let mut fs []string
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             append(mut fs, g.typeOf(g.c.ts.named[n].Fields[i], pos))
         }
         append(mut g.typeDefs, sp("%s = type { %s }\n", name, strings.Join(fs, ", ")))
@@ -142,10 +142,10 @@ func (g mut Gen) namedType(t int) string {
 // words (each field rounded up to a word).
 func (g Gen) payloadWords(n int) int {
     let mut max = 0
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i = i + 1 {
+    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
         let mut w = 0
-        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j = j + 1 {
-            w = w + g.words(g.c.ts.named[n].VFields[i][j])
+        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
+            w += g.words(g.c.ts.named[n].VFields[i][j])
         }
         if w > max {
             max = w
@@ -181,8 +181,8 @@ func (g Gen) words(t int) int {
         }
         if nk == NStruct {
             let mut w = 0
-            for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
-                w = w + g.words(g.c.ts.named[n].Fields[i])
+            for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
+                w += g.words(g.c.ts.named[n].Fields[i])
             }
             return w
         }
@@ -195,7 +195,7 @@ func (g Gen) words(t int) int {
 func (g mut Gen) variantType(n int, idx int) string {
     let pos = g.c.ts.named[n].Pos
     let mut fs []string
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields[idx]); i = i + 1 {
+    for let mut i = 0; i < len(g.c.ts.named[n].VFields[idx]); i++ {
         append(mut fs, g.typeOf(g.c.ts.named[n].VFields[idx][i], pos))
     }
     return sp("{ %s }", strings.Join(fs, ", "))
@@ -246,11 +246,11 @@ func (g mut Gen) needsDrop(t int) bool {
         g.dropMemo.set(t, false) // recursion goes through pointers, which are true
         let n = g.c.ts.namedOf(t)
         r = g.c.ts.named[n].Methods.has("drop") || g.c.ts.named[n].Kind == NIface
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             r = r || g.needsDrop(g.c.ts.named[n].Fields[i])
         }
-        for let mut i = 0; i < len(g.c.ts.named[n].VFields); i = i + 1 {
-            for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j = j + 1 {
+        for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
+            for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
                 r = r || g.needsDrop(g.c.ts.named[n].VFields[i][j])
             }
         }
@@ -278,13 +278,13 @@ func (g Gen) hasUserDrop(t int) bool {
     if g.c.ts.named[n].Methods.has("drop") {
         return true
     }
-    for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
         if g.hasUserDrop(g.c.ts.named[n].Fields[i]) {
             return true
         }
     }
-    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i = i + 1 {
-        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j = j + 1 {
+    for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
+        for let mut j = 0; j < len(g.c.ts.named[n].VFields[i]); j++ {
             if g.hasUserDrop(g.c.ts.named[n].VFields[i][j]) {
                 return true
             }
@@ -299,11 +299,11 @@ func mangle(s string) string {
     let mut i = 0
     for i < len(s) {
         let r, size = decode_rune(s, i)
-        i = i + size
+        i += size
         if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' {
             append_rune(mut out, r)
         } else {
-            append(mut out, concat(concat("_", str_base(int(r), 16)), "_"))
+            append(mut out, "_" + str_base(int(r), 16) + "_")
         }
     }
     return out
@@ -327,7 +327,7 @@ struct Helper {
 }
 
 func (h mut Helper) t() string {
-    h.tmp = h.tmp + 1
+    h.tmp++
     return sp("%%h%d", str(h.tmp))
 }
 
@@ -338,7 +338,7 @@ func (h mut Helper) line(s string) {
 }
 
 func (h mut Helper) label(name string) string {
-    h.tmp = h.tmp + 1
+    h.tmp++
     return sp("%s%d", name, str(h.tmp))
 }
 
@@ -570,7 +570,7 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
         h.line(sp("call void %s(ptr %%p)", g.fnNameById(fd)))
     }
     if g.c.ts.named[n].Kind == NStruct {
-        for let mut i = len(g.c.ts.named[n].Fields) - 1; i >= 0; i = i - 1 {
+        for let mut i = len(g.c.ts.named[n].Fields) - 1; i >= 0; i-- {
             let ft = g.c.ts.named[n].Fields[i]
             if g.needsDrop(ft) {
                 let fp = h.t()
@@ -587,9 +587,9 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
     let done = h.label("done")
     let mut cases []string
     let mut bodies = ""
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         let mut drops []int
-        for let mut fi = len(g.c.ts.named[n].VFields[vi]) - 1; fi >= 0; fi = fi - 1 {
+        for let mut fi = len(g.c.ts.named[n].VFields[vi]) - 1; fi >= 0; fi-- {
             if g.needsDrop(g.c.ts.named[n].VFields[vi][fi]) {
                 append(mut drops, fi)
             }
@@ -601,7 +601,7 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut bodies, sp("%s:\n", l))
         let vt = g.variantType(n, vi)
-        for let mut j = 0; j < len(drops); j = j + 1 {
+        for let mut j = 0; j < len(drops); j++ {
             let fi = drops[j]
             let fp = h.t()
             append(mut bodies, sp("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", fp, vt, pp, str(fi)))
@@ -684,7 +684,7 @@ func (g mut Gen) eqFn(t int) string {
         let yes = h.label("yes")
         let mut cases []string
         let mut bodies []string
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
             if len(g.c.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
@@ -694,12 +694,12 @@ func (g mut Gen) eqFn(t int) string {
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, yes, strings.Join(cases, " ")))
         let mut k = 0
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
             if len(g.c.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             h.put(sp("%s:\n", bodies[k]))
-            k = k + 1
+            k++
             let vt = g.variantType(n, vi)
             let fields = clone(g.c.ts.named[n].VFields[vi])
             g.eqFields(mut h, vt, pa, pb, fields, no)
@@ -760,7 +760,7 @@ func (g mut Gen) cmpFn(t int) string {
         let same = h.label("same")
         let mut cases []string
         let mut bodies []string
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
             if len(g.c.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
@@ -770,12 +770,12 @@ func (g mut Gen) cmpFn(t int) string {
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, same, strings.Join(cases, " ")))
         let mut k = 0
-        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+        for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
             if len(g.c.ts.named[n].VFields[vi]) == 0 {
                 continue
             }
             h.put(sp("%s:\n", bodies[k]))
-            k = k + 1
+            k++
             let vt = g.variantType(n, vi)
             let fields = clone(g.c.ts.named[n].VFields[vi])
             g.cmpFields(mut h, vt, pa, pb, fields, lo, hi)
@@ -796,7 +796,7 @@ func (g mut Gen) cmpFn(t int) string {
 // cmpFields orders the fields at two addresses, branching to lo or hi on
 // the first difference.
 func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []int, lo string, hi string) {
-    for let mut i = 0; i < len(types); i = i + 1 {
+    for let mut i = 0; i < len(types); i++ {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
@@ -852,7 +852,7 @@ func (g mut Gen) cmpScalar(h mut Helper, lt string, signed bool, x string, y str
 // eqFields compares the fields at two addresses, branching to no on the
 // first difference.
 func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []int, no string) {
-    for let mut i = 0; i < len(types); i = i + 1 {
+    for let mut i = 0; i < len(types); i++ {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
@@ -951,7 +951,7 @@ func (g mut Gen) keyEncFn(t int) string {
             let done = h.label("done")
             let mut cases []string
             let mut bodies []string
-            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
                 if len(g.c.ts.named[n].VFields[vi]) == 0 {
                     continue
                 }
@@ -961,12 +961,12 @@ func (g mut Gen) keyEncFn(t int) string {
             }
             h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
             let mut k = 0
-            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+            for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
                 if len(g.c.ts.named[n].VFields[vi]) == 0 {
                     continue
                 }
                 h.put(sp("%s:\n", bodies[k]))
-                k = k + 1
+                k++
                 let vt = g.variantType(n, vi)
                 let fields = clone(g.c.ts.named[n].VFields[vi])
                 g.keyEncFields(mut h, vt, pp, fields)
@@ -987,7 +987,7 @@ func (g mut Gen) keyEncFn(t int) string {
 // keyEncFields encodes the fields of the struct (or variant) of LLVM type
 // st at address a.
 func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
-    for let mut i = 0; i < len(types); i = i + 1 {
+    for let mut i = 0; i < len(types); i++ {
         let fp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, st, a, str(i)))
         h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(types[i]), fp))
@@ -1206,7 +1206,7 @@ func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
     }
     if g.c.ts.named[n].Kind == NStruct {
         let mut acc = "undef"
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             let f = g.c.ts.named[n].Fields[i]
             let fp = h.t()
             let v = h.t()
@@ -1237,7 +1237,7 @@ func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
     let done = h.label("done")
     let mut cases []string
     let mut bodies = ""
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         if len(g.c.ts.named[n].VFields[vi]) == 0 {
             continue
         }
@@ -1245,7 +1245,7 @@ func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut bodies, sp("%s:\n", l))
         let vt = g.variantType(n, vi)
-        for let mut fi = 0; fi < len(g.c.ts.named[n].VFields[vi]); fi = fi + 1 {
+        for let mut fi = 0; fi < len(g.c.ts.named[n].VFields[vi]); fi++ {
             let f = g.c.ts.named[n].VFields[vi][fi]
             let spp = h.t()
             let dp = h.t()

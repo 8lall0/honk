@@ -60,7 +60,7 @@ func testCmd(args []string) int {
     if fs.NArg() == 0 {
         append(mut dirs, ".")
     }
-    for let mut i = 0; i < fs.NArg(); i = i + 1 {
+    for let mut i = 0; i < fs.NArg(); i++ {
         let a = fs.Arg(i)
         if a == "..." || strings.HasSuffix(a, "/...") {
             let mut base = strings.TrimSuffix(strings.TrimSuffix(a, "..."), "/")
@@ -70,7 +70,7 @@ func testCmd(args []string) int {
             let mut found []string
             testDirs(base, mut found)
             sort.Strings(mut found)
-            for let mut j = 0; j < len(found); j = j + 1 {
+            for let mut j = 0; j < len(found); j++ {
                 append(mut dirs, clone(found[j]))
             }
         } else {
@@ -78,7 +78,7 @@ func testCmd(args []string) int {
         }
     }
     let mut code = 0
-    for let mut i = 0; i < len(dirs); i = i + 1 {
+    for let mut i = 0; i < len(dirs); i++ {
         if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc")) {
             code = 1
         }
@@ -94,7 +94,7 @@ func testDirs(dir string, out mut []string) {
         return
     }
     let mut has = false
-    for let mut i = 0; i < len(entries); i = i + 1 {
+    for let mut i = 0; i < len(entries); i++ {
         let name = entries[i].Name()
         if entries[i].IsDir() {
             if !strings.HasPrefix(name, ".") {
@@ -116,7 +116,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     let arch = hostArch()
     let p, errs, n = load.LoadTest(dir, arch)
     if len(errs) > 0 {
-        for let mut i = 0; i < len(errs); i = i + 1 {
+        for let mut i = 0; i < len(errs); i++ {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
         fmt.Println(format("FAIL\t{} [build failed]", dir))
@@ -130,7 +130,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     let cerrs = c.Errors()
     if len(cerrs) > 0 {
         let names = c.FileNames()
-        for let mut i = 0; i < len(cerrs); i = i + 1 {
+        for let mut i = 0; i < len(cerrs); i++ {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
         fmt.Println(format("FAIL\t{} [build failed]", dir))
@@ -138,7 +138,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     }
     let ir, unsupported = check.Generate(p, own c, os.GOOS(), true, false)
     if len(unsupported) > 0 {
-        for let mut i = 0; i < len(unsupported); i = i + 1 {
+        for let mut i = 0; i < len(unsupported); i++ {
             eprintln(unsupported[i])
         }
         fmt.Println(format("FAIL\t{} [build failed]", dir))
@@ -169,7 +169,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     let text, _ = string(out)
     let lines = strings.Split(strings.TrimSuffix(text, "\n"), "\n")
     let mut current = ""
-    for let mut i = 0; i < len(lines); i = i + 1 {
+    for let mut i = 0; i < len(lines); i++ {
         if strings.HasPrefix(lines[i], "=== RUN   ") {
             current = strings.TrimPrefix(lines[i], "=== RUN   ")
             if !verbose {

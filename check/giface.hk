@@ -9,7 +9,7 @@ import "syntax"
 
 // methodKey identifies a method by name and signature (without receiver).
 func (g Gen) methodKey(name string, sig int) string {
-    return concat(name, g.c.ts.funcString(sig, 1))
+    return name + g.c.ts.funcString(sig, 1)
 }
 
 func (g mut Gen) methodID(key string) int {
@@ -27,10 +27,10 @@ func (g mut Gen) methodID(key string) int {
 func (g mut Gen) ifaceKeysHas(key string) bool {
     if !g.ifaceDone {
         g.ifaceDone = true
-        for let mut n = 0; n < len(g.c.ts.named); n = n + 1 {
+        for let mut n = 0; n < len(g.c.ts.named); n++ {
             if g.c.ts.named[n].Kind == NIface && g.c.ts.named[n].Decl >= 0 {
                 let names = g.c.ts.named[n].IMSigs.keys()
-                for let mut i = 0; i < len(names); i = i + 1 {
+                for let mut i = 0; i < len(names); i++ {
                     let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
                     g.ifaceKeys.set(g.methodKey(names[i], sig), true)
                 }
@@ -56,7 +56,7 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
     if n >= 0 {
         let mut names = g.c.ts.named[n].Methods.keys()
         sort.Strings(mut names)
-        for let mut i = 0; i < len(names); i = i + 1 {
+        for let mut i = 0; i < len(names); i++ {
             if !g.c.ts.named[n].MSigs.has(names[i]) {
                 continue
             }
@@ -112,7 +112,7 @@ func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) str
         h.line(sp("%s = load %s, ptr %%self", v, g.typeOf(t, pos)))
         append(mut args, sp("%s %s", g.typeOf(t, pos), v))
     }
-    for let mut i = 1; i < len(g.c.ts.list[sig].Params); i = i + 1 {
+    for let mut i = 1; i < len(g.c.ts.list[sig].Params); i++ {
         let a = sp("%s %%a%d", g.paramType(g.c.ts.list[sig].Params[i], pos), str(i - 1))
         append(mut params, clone(a))
         append(mut args, own a)
@@ -209,12 +209,12 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     let fn = g.newTmp()
     g.emit(sp("%s = call ptr @honk_method(ptr %s, i64 %d)", fn, desc, str(g.methodID(g.methodKey(ci.Name, sig)))))
     let mut args []string
-    append(mut args, concat("ptr ", data))
+    append(mut args, "ptr " + data)
     let mut nfixed = len(call.Args)
     if ci.Variadic && !ci.Spread {
         nfixed = ci.VarStart
     }
-    for let mut i = 0; i < nfixed; i = i + 1 {
+    for let mut i = 0; i < nfixed; i++ {
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
     let mut borrowed = ""
@@ -256,7 +256,7 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target int) string {
         let n = g.c.ts.namedOf(target)
         let mut names = g.c.ts.named[n].IMSigs.keys()
         sort.Strings(mut names)
-        for let mut i = 0; i < len(names); i = i + 1 {
+        for let mut i = 0; i < len(names); i++ {
             let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
             let mut mut_ = 0
             if g.c.ts.list[sig].Params[0].Mode == syntax.ModeMut {
@@ -380,7 +380,7 @@ func (g mut Gen) textFn(t int) string {
         let done = h.label("done")
         h.line(sp("br i1 %s, label %%%s, label %%%s", null, zero, live))
         h.put(sp("%s:\n", zero))
-        g.text(mut h, concat(g.c.ts.str(elem), "{}"))
+        g.text(mut h, g.c.ts.str(elem) + "{}")
         h.line(sp("br label %%%s", done))
         h.put(sp("%s:\n", live))
         g.child(mut h, q, elem)
@@ -580,12 +580,12 @@ func (g mut Gen) namedText(h mut Helper, t int) {
     }
     let lt = g.llType(t)
     if g.c.ts.named[n].Kind == NStruct {
-        g.text(mut h, concat(g.c.ts.str(t), "{"))
-        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i = i + 1 {
+        g.text(mut h, g.c.ts.str(t) + "{")
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             if i > 0 {
                 g.text(mut h, ", ")
             }
-            g.text(mut h, concat(g.c.ts.named[n].FieldNames[i], ": "))
+            g.text(mut h, g.c.ts.named[n].FieldNames[i] + ": ")
             let fp = h.t()
             h.line(sp("%s = getelementptr %s, ptr %%p, i32 0, i32 %d", fp, lt, str(i)))
             g.child(mut h, fp, g.c.ts.named[n].Fields[i])
@@ -596,7 +596,7 @@ func (g mut Gen) namedText(h mut Helper, t int) {
     let mut prefix = ""
     let m = g.c.ts.named[n].Mod
     if m >= 0 && g.c.modNames[m] != "main" {
-        prefix = concat(g.c.modNames[m], ".")
+        prefix = g.c.modNames[m] + "."
     }
     let tag = h.t()
     let pp = h.t()
@@ -605,20 +605,20 @@ func (g mut Gen) namedText(h mut Helper, t int) {
     let done = h.label("done")
     let mut cases []string
     let mut labels []string
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         let l = h.label("v")
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut labels, own l)
     }
     h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
-    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi = vi + 1 {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         h.put(sp("%s:\n", labels[vi]))
-        g.text(mut h, concat(prefix, g.c.ts.named[n].VariantNames[vi]))
+        g.text(mut h, prefix + g.c.ts.named[n].VariantNames[vi])
         let nf = len(g.c.ts.named[n].VFields[vi])
         if nf > 0 {
             g.text(mut h, "(")
             let vt = g.variantType(n, vi)
-            for let mut fi = 0; fi < nf; fi = fi + 1 {
+            for let mut fi = 0; fi < nf; fi++ {
                 if fi > 0 {
                     g.text(mut h, ", ")
                 }

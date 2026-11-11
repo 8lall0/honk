@@ -33,7 +33,7 @@ func echo(c own net.Conn) {
 
 func server(l own net.Listener, n int) error {
     let mut ln = l
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let c, ?err = ln.Accept()
         go echo(own c)
     }
@@ -48,7 +48,7 @@ func client(addr string, k int) (int, error) {
     let mut sum = 0
     for sc.Scan() {
         let v, ?aerr = strconv.Atoi(sc.Text())
-        sum = sum + v
+        sum += v
     }
     return sum, nil
 }
@@ -60,7 +60,7 @@ func main() error {
     let clients = 40
     let srv = go server(own l, clients)
     let mut results []chan int
-    for let mut k = 0; k < clients; k = k + 1 {
+    for let mut k = 0; k < clients; k++ {
         let mut target = net.JoinHostPort("localhost", port)
         if k % 3 == 1 {
             target = net.JoinHostPort("127.0.0.1", port)
@@ -73,9 +73,9 @@ func main() error {
     }
     let mut total = 0
     let mut want = 0
-    for let mut k = 0; k < clients; k = k + 1 {
+    for let mut k = 0; k < clients; k++ {
         let v, _ = recv(results[k])
-        total = total + v
+        total += v
         want = want + k * k + (k + 1) * (k + 1)
     }
     fmt.Println(total == want, total)

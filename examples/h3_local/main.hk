@@ -30,7 +30,7 @@ func proxy(front own net.UDPConn, target own string) {
         return
     }
     let mut buf []u8
-    for let mut i = 0; i < 65536; i = i + 1 {
+    for let mut i = 0; i < 65536; i++ {
         append(mut buf, 0)
     }
     let mut client = ""
@@ -41,7 +41,7 @@ func proxy(front own net.UDPConn, target own string) {
         let n, from, ferr = f.ReadFrom(mut buf)
         if ferr == nil {
             client = from
-            up = up + 1
+            up++
             if up % 7 != 0 {
                 let _, _ = back.Write(buf[0:n])
             }
@@ -51,7 +51,7 @@ func proxy(front own net.UDPConn, target own string) {
         let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
         let m, berr = back.Read(mut buf)
         if berr == nil && client != "" {
-            down = down + 1
+            down++
             if down % 7 != 0 {
                 let _, _ = f.WriteTo(buf[0:m], client)
             }
@@ -99,18 +99,18 @@ func main() error {
     c.TLSClientConfig.RootCAs = clone(roots)
     let base = format("https://{}", addr)
 
-    let r0, ?e0 = c.Get(concat(base, "/n/0"))
+    let r0, ?e0 = c.Get(base + "/n/0")
     let b0, _ = string(r0.Body)
     fmt.Println(r0.Proto, r0.StatusCode, b0, r0.Header.Get("Content-Type"))
 
     // 20 at once: one connection, handled side by side
     let t = time.Now()
     let done = make(chan string, 32)
-    for let mut i = 0; i < 20; i = i + 1 {
-        go fetch(clone(c), concat(base, "/slow"), done)
+    for let mut i = 0; i < 20; i++ {
+        go fetch(clone(c), base + "/slow", done)
     }
     let mut last = ""
-    for let mut i = 0; i < 20; i = i + 1 {
+    for let mut i = 0; i < 20; i++ {
         let s, _ = recv(done)
         last = s
     }
@@ -118,23 +118,23 @@ func main() error {
 
     // 150 more in turn: past the first 100 streams the server allows
     let mut ok = 0
-    for let mut i = 1; i <= 150; i = i + 1 {
+    for let mut i = 1; i <= 150; i++ {
         let r, err = c.Get(format("{}/n/{}", base, i))
         let text, _ = string(r.Body)
         if err == nil && text == str(i) {
-            ok = ok + 1
+            ok++
         }
     }
     fmt.Println("in turn:", ok, "connections:", conns.Len())
 
-    let mut req, ?qerr = http.NewRequest("POST", concat(base, "/echo"), bytes(strings.Repeat("p", 2 << 20)))
+    let mut req, ?qerr = http.NewRequest("POST", base + "/echo", bytes(strings.Repeat("p", 2 << 20)))
     req.Header.Set("X-Test", "yes")
     let r1, ?e1 = c.Do(req)
     let b1, _ = string(r1.Body)
     fmt.Println("post:", b1)
-    let r2, ?e2 = c.Get(concat(base, "/big"))
+    let r2, ?e2 = c.Get(base + "/big")
     fmt.Println("big:", len(r2.Body), r2.ContentLength)
-    let hreq, ?herr = http.NewRequest("HEAD", concat(base, "/big"), []u8{})
+    let hreq, ?herr = http.NewRequest("HEAD", base + "/big", []u8{})
     let r3, ?e3 = c.Do(hreq)
     fmt.Println("head:", r3.StatusCode, len(r3.Body), r3.ContentLength)
 

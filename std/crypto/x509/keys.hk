@@ -15,7 +15,7 @@ func ParsePKCS1PrivateKey(der []u8) (rsa.PrivateKey, error) {
     // version, n, e, d, p, q, dp, dq, qinv
     let mut ints [][]u8
     let mut at = seq.start
-    for let mut i = 0; i < 9; i = i + 1 {
+    for let mut i = 0; i < 9; i++ {
         let e = read(der, at, seq.end)
         if !e.ok || e.tag != 2 {
             return key, error("x509: failed to parse private key (use ParsePKCS8PrivateKey instead for this key format)")
@@ -30,7 +30,7 @@ func ParsePKCS1PrivateKey(der []u8) (rsa.PrivateKey, error) {
         return key, error("x509: invalid RSA private key")
     }
     let mut ex = 0
-    for let mut i = 0; i < len(ints[2]); i = i + 1 {
+    for let mut i = 0; i < len(ints[2]); i++ {
         ex = (ex << 8) | int(ints[2][i])
     }
     key.PublicKey = rsa.PublicKey{ N: clone(ints[1]), E: ex }
@@ -91,10 +91,10 @@ func parseEC(der []u8, curve string) (ecdsa.PrivateKey, error) {
     if n > size {
         return ecdsa.PrivateKey{}, error("x509: invalid private key length")
     }
-    for let mut i = 0; i < size - n; i = i + 1 {
+    for let mut i = 0; i < size - n; i++ {
         append(mut scalar, 0)
     }
-    for let mut i = priv.start; i < priv.end; i = i + 1 {
+    for let mut i = priv.start; i < priv.end; i++ {
         append(mut scalar, der[i])
     }
     return ecdsa.ParseRawPrivateKey(name, scalar)

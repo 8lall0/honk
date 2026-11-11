@@ -65,10 +65,10 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
         if x.Slice {
             // a view borrows its elements (or bytes) of the base
             return PlaceInfo{ isPlace: true, root: base.root, view: true, mutable: base.mutable, derefed: base.derefed || c.ts.kind(xt) == KPointer,
-                path: concat(base.path, "[*]") }
+                path: base.path + "[*]" }
         }
         if c.ts.derefAll(xt) == TString {
-            return PlaceInfo{ isPlace: true, root: base.root, stringByte: true, path: concat(base.path, "[*]") }
+            return PlaceInfo{ isPlace: true, root: base.root, stringByte: true, path: base.path + "[*]" }
         }
         if c.ts.kind(xt) == KPointer {
             base.derefed = true
@@ -91,7 +91,7 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
                 }
                 append(mut base.path, "[*]")
                 // a key and a value do not overlap
-                append(mut base.path, concat(".", substr(f.Name, 1, len(f.Name))))
+                append(mut base.path, "." + substr(f.Name, 1, len(f.Name)))
                 base.direct = false
                 return base
             }
@@ -109,7 +109,7 @@ func pathsOverlap(a string, b string) bool {
     if len(sb) < n {
         n = len(sb)
     }
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         if sa[i] == sb[i] {
             continue
         }
@@ -127,7 +127,7 @@ func splitPath(p string) []string {
     for i < len(p) {
         let mut j = i + 1
         for j < len(p) && p[j] != '.' && p[j] != '[' {
-            j = j + 1
+            j++
         }
         append(mut segs, substr(p, i, j))
         i = j
@@ -141,7 +141,7 @@ func exprString(e syntax.Expr) string {
     if e is syntax.EIndex(x) {
         if x.Index is syntax.EIdent(i) {
             if i.Name == ".i" {
-                return concat("an element of ", exprString(x.X)) // a range loop's
+                return "an element of " + exprString(x.X) // a range loop's
             }
         }
     }
@@ -149,9 +149,9 @@ func exprString(e syntax.Expr) string {
         if call.Fun is syntax.EIdent(f) {
             if (f.Name == ".key" || f.Name == ".val") && len(call.Args) == 2 {
                 if f.Name == ".key" {
-                    return concat("a key of ", exprString(call.Args[0].X))
+                    return "a key of " + exprString(call.Args[0].X)
                 }
-                return concat("a value of ", exprString(call.Args[0].X))
+                return "a value of " + exprString(call.Args[0].X)
             }
         }
     }
@@ -177,17 +177,17 @@ func exprString(e syntax.Expr) string {
     } else if e is syntax.EString(s) {
         return strconv.Quote(s.Val)
     } else if e is syntax.ECall(call) {
-        return concat(exprString(call.Fun), "(...)")
+        return exprString(call.Fun) + "(...)"
     } else if e is syntax.EBool(b) {
         return strconv.FormatBool(b.Val)
     } else if e is syntax.ENil(n) {
         return "nil"
     } else if e is syntax.EUnary(u) {
-        return concat(u.Op, exprString(u.X))
+        return u.Op + exprString(u.X)
     } else if e is syntax.EBinary(b) {
         return format("{} {} {}", exprString(b.L), b.Op, exprString(b.R))
     } else if e is syntax.EStructLit(s) {
-        return concat(s.Type, "{...}")
+        return s.Type + "{...}"
     } else if e is syntax.EGo(g) {
         return format("go {}(...)", exprString(g.Call.Fun))
     } else {
@@ -202,19 +202,19 @@ func typeString(t syntax.TypeExpr) string {
         }
         return clone(n.Name)
     } else if t is syntax.TPtr(x) {
-        return concat("*", typeString(x.Elem))
+        return "*" + typeString(x.Elem)
     } else if t is syntax.TSlice(x) {
-        return concat("[]", typeString(x.Elem))
+        return "[]" + typeString(x.Elem)
     } else if t is syntax.TArray(x) {
         return format("[{}]{}", exprString(x.Len), typeString(x.Elem))
     } else if t is syntax.TMap(x) {
         return format("map[{}]{}", typeString(x.Key), typeString(x.Val))
     } else if t is syntax.TChan(x) {
-        return concat("chan ", typeString(x.Elem))
+        return "chan " + typeString(x.Elem)
     } else if t is syntax.TRc(x) {
-        return concat("rc ", typeString(x.Elem))
+        return "rc " + typeString(x.Elem)
     } else if t is syntax.TWeak(x) {
-        return concat("weak ", typeString(x.Elem))
+        return "weak " + typeString(x.Elem)
     } else if t is syntax.TFunc(x) {
         return "func(...)"
     } else {

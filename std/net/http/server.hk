@@ -51,7 +51,7 @@ struct Request {
 // PathValue is the value of wildcard name of the pattern that matched
 // ("{id}" in "GET /items/{id}"), or "".
 func (r Request) PathValue(name string) string {
-    for let mut i = 0; i < len(r.names); i = i + 1 {
+    for let mut i = 0; i < len(r.names); i++ {
         if r.names[i] == name {
             return clone(r.values[i])
         }
@@ -61,7 +61,7 @@ func (r Request) PathValue(name string) string {
 
 // SetPathValue sets what PathValue(name) returns.
 func (r mut Request) SetPathValue(name string, value string) {
-    for let mut i = 0; i < len(r.names); i = i + 1 {
+    for let mut i = 0; i < len(r.names); i++ {
         if r.names[i] == name {
             r.values[i] = clone(value)
             return
@@ -226,7 +226,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     if !bodyAllowedForStatus(w.status) {
         return 0, ErrBodyNotAllowed
     }
-    w.written = w.written + len(data)
+    w.written += len(data)
     if w.clen != -1 && w.written > w.clen {
         return 0, ErrContentLength
     }
@@ -235,7 +235,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     }
     if w.h2 {
         // a HEAD keeps only what sniffing its Content-Type needs
-        for let mut i = 0; i < len(data) && (w.method != "HEAD" || len(w.buf) < 512); i = i + 1 {
+        for let mut i = 0; i < len(data) && (w.method != "HEAD" || len(w.buf) < 512); i++ {
             append(mut w.buf, data[i])
         }
         // past 16 KB, what is buffered goes out (the rest streams)
@@ -257,11 +257,11 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         }
         for len(w.buf) < 2048 {
             append(mut w.buf, data[at])
-            at = at + 1
+            at++
         }
         w.flushBuf()
     }
-    for let mut i = at; i < len(data); i = i + 1 {
+    for let mut i = at; i < len(data); i++ {
         append(mut w.buf, data[i])
     }
     if w.err != nil {
@@ -471,7 +471,7 @@ func htmlEscape(s string) string {
 func hexEscapeNonASCII(s string) string {
     let mut out = ""
     let hex = "0123456789ABCDEF"
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] >= 128 {
             append(mut out, "%")
             append(mut out, substr(hex, int(s[i] >> 4), int(s[i] >> 4) + 1))
@@ -495,7 +495,7 @@ func Redirect(w mut ResponseWriter, r Request, target string, code int) {
         }
         if to == "" || to[0] != '/' {
             let dir, _ = path.Split(old)
-            to = concat(dir, to)
+            to = dir + to
         }
         let mut query = ""
         let q = strings.Index(to, "?")
@@ -627,7 +627,7 @@ func (s Server) Serve(l own net.Listener) error {
             if pause == 0 {
                 pause = 5 * time.Millisecond
             } else if pause < time.Second {
-                pause = pause * 2
+                pause *= 2
             }
             time.Sleep(pause)
             continue
@@ -696,7 +696,7 @@ func (s Server) ServeTLS(l own net.Listener, certFile string, keyFile string) er
 func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
     let mut config = clone(s.TLSConfig)
     let mut certs = []tls.Certificate{clone(cert)}
-    for let mut i = 0; i < len(config.Certificates); i = i + 1 {
+    for let mut i = 0; i < len(config.Certificates); i++ {
         append(mut certs, clone(config.Certificates[i]))
     }
     config.Certificates = certs
@@ -729,7 +729,7 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
             if pause == 0 {
                 pause = 5 * time.Millisecond
             } else if pause < time.Second {
-                pause = pause * 2
+                pause *= 2
             }
             time.Sleep(pause)
             continue
@@ -895,7 +895,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     req.ProtoMinor = minor
     let mut raw = clone(req.RequestURI)
     if req.Method == "CONNECT" && !strings.HasPrefix(raw, "/") {
-        raw = concat("http://", raw)
+        raw = "http://" + raw
     }
     let u, uerr = url.ParseRequestURI(raw)
     if uerr != nil {
@@ -910,7 +910,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
         return req, readFailure(herr), ""
     }
     let keys = req.Header.Keys()
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         if strings.Contains(keys[i], " ") {
             return req, 400, "invalid header name"
         }
@@ -973,7 +973,7 @@ func readFailure(err error) int {
 
 // validHost is Go's httpguts.ValidHostHeader: the bytes a host may hold.
 func validHost(h string) bool {
-    for let mut i = 0; i < len(h); i = i + 1 {
+    for let mut i = 0; i < len(h); i++ {
         let c = h[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 128 {
             continue

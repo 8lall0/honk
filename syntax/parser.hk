@@ -34,7 +34,7 @@ func Parse(file int, path string, src string, firstId int) (File, int, Diag, boo
 
 func (ps mut parser) id() int {
     let i = ps.nextId
-    ps.nextId = ps.nextId + 1
+    ps.nextId++
     return i
 }
 
@@ -81,7 +81,7 @@ func (ps parser) isOpAt(k int, text string) bool {
 
 func (ps mut parser) advance() {
     if !ps.failed && ps.p < len(ps.toks) - 1 {
-        ps.p = ps.p + 1
+        ps.p++
     }
 }
 
@@ -132,7 +132,7 @@ func (ps mut parser) expectKw(text string) Pos {
 func (ps mut parser) expectIdent() (string, Pos) {
     let p = ps.pos()
     if ps.kind() != TokIdent {
-        ps.fail(p, concat("expected a name, found ", ps.describe()))
+        ps.fail(p, "expected a name, found " + ps.describe())
         return "", p
     }
     let name = ps.text()
@@ -155,7 +155,7 @@ func (ps mut parser) endStmt() {
     if ps.isOp("}") || ps.kind() == TokEOF {
         return
     }
-    ps.fail(ps.pos(), concat("expected end of statement, found ", ps.describe()))
+    ps.fail(ps.pos(), "expected end of statement, found " + ps.describe())
 }
 
 // ---------- file and declarations ----------
@@ -198,7 +198,7 @@ func (ps mut parser) file() File {
         } else if ps.isKw("import") {
             ps.fail(ps.pos(), "imports must come right after the module line")
         } else {
-            ps.fail(ps.pos(), concat("expected func, struct, enum, interface or let at top level, found ", ps.describe()))
+            ps.fail(ps.pos(), "expected func, struct, enum, interface or let at top level, found " + ps.describe())
         }
         ps.endStmt()
         ps.skipSemis()
@@ -215,7 +215,7 @@ func (ps mut parser) importDecl() ImportDecl {
         ps.advance()
     }
     if ps.kind() != TokString {
-        ps.fail(ps.pos(), concat("expected an import path string, found ", ps.describe()))
+        ps.fail(ps.pos(), "expected an import path string, found " + ps.describe())
         return imp
     }
     imp.Path = clone(ps.toks[ps.cur()].Str)
@@ -297,7 +297,7 @@ func (ps mut parser) typeParams() []TypeParam {
             append(mut pending, own tp)
         } else {
             tp.Constraint = ps.typeExpr()
-            for let mut i = 0; i < len(pending); i = i + 1 {
+            for let mut i = 0; i < len(pending); i++ {
                 let mut q = take(mut pending[i])
                 q.Constraint = clone(tp.Constraint)
                 append(mut list, own q)
@@ -537,7 +537,7 @@ func (ps mut parser) typeExpr() TypeExpr {
         }
         return TNamed(own nt)
     }
-    ps.fail(p, concat("expected a type, found ", ps.describe()))
+    ps.fail(p, "expected a type, found " + ps.describe())
     return TNone
 }
 
@@ -620,7 +620,7 @@ func (ps mut parser) asmStmt() AsmStmt {
         let t = ps.text()
         let isMut = ps.isKw("mut")
         if !isMut && (ps.kind() != TokIdent || (t != "in" && t != "out" && t != "clobber")) {
-            ps.fail(p, concat("expected an asm operand (in x: \"reg\", mut x: \"reg\", out x: \"reg\" or clobber \"reg\"), found ", ps.describe()))
+            ps.fail(p, "expected an asm operand (in x: \"reg\", mut x: \"reg\", out x: \"reg\" or clobber \"reg\"), found " + ps.describe())
             break
         }
         ps.advance()
@@ -632,7 +632,7 @@ func (ps mut parser) asmStmt() AsmStmt {
             ps.expectOp(":")
         }
         if ps.kind() != TokString {
-            ps.fail(ps.pos(), concat("expected a register name string, found ", ps.describe()))
+            ps.fail(ps.pos(), "expected a register name string, found " + ps.describe())
             break
         }
         op.Reg = clone(ps.toks[ps.cur()].Str)
@@ -740,9 +740,9 @@ func (ps mut parser) letStmt() LetStmt {
 
 func (ps mut parser) ifStmt() IfStmt {
     let kw = ps.expectKw("if")
-    ps.noLit = ps.noLit + 1
+    ps.noLit++
     let cond = ps.expr()
-    ps.noLit = ps.noLit - 1
+    ps.noLit--
     let id = ps.id()
     let then = ps.block()
     let mut st = IfStmt{ Id: id, Pos: kw, Cond: cond, Then: then, Else: new(SNone) }
@@ -782,13 +782,13 @@ func (ps mut parser) forStmt() ForStmt {
             ps.advance()
             fs.RangeMut = true
         }
-        ps.noLit = ps.noLit + 1
+        ps.noLit++
         fs.Range = ps.expr()
-        ps.noLit = ps.noLit - 1
+        ps.noLit--
         fs.Body = ps.block()
         return fs
     }
-    ps.noLit = ps.noLit + 1
+    ps.noLit++
     if ps.isKw("let") {
         fs.HasInit = true
         fs.Init = ps.letStmt()
@@ -805,7 +805,7 @@ func (ps mut parser) forStmt() ForStmt {
     } else {
         fs.Cond = ps.expr()
     }
-    ps.noLit = ps.noLit - 1
+    ps.noLit--
     fs.Body = ps.block()
     return fs
 }
@@ -844,7 +844,7 @@ func (ps mut parser) expectSemiInHeader() {
         ps.advance()
         return
     }
-    ps.fail(ps.pos(), concat("expected ';' in for header, found ", ps.describe()))
+    ps.fail(ps.pos(), "expected ';' in for header, found " + ps.describe())
 }
 
 // ---------- expressions ----------
@@ -1017,7 +1017,7 @@ func (ps mut parser) postfixExpr() Expr {
                 append(mut args, own first)
                 ps.advance()
                 let rest = ps.typeList()
-                for let mut i = 0; i < len(rest); i = i + 1 {
+                for let mut i = 0; i < len(rest); i++ {
                     append(mut args, clone(rest[i]))
                 }
                 ps.noLit = saved
@@ -1368,7 +1368,7 @@ func (ps mut parser) primaryExpr() Expr {
             return ps.arrayLitBody(p, typ)
         }
     }
-    ps.fail(p, concat("expected an expression, found ", ps.describe()))
+    ps.fail(p, "expected an expression, found " + ps.describe())
     return ENone
 }
 
@@ -1404,7 +1404,7 @@ func (ps mut parser) selectStmt() SelectStmt {
             continue
         }
         let mut arm = SelectArm{ Id: ps.id(), Pos: ps.pos() }
-        ps.noLit = ps.noLit + 1
+        ps.noLit++
         if ps.isKw("let") {
             arm.IsRecv = true
             arm.Recv = ps.letStmt()
@@ -1418,7 +1418,7 @@ func (ps mut parser) selectStmt() SelectStmt {
             }
             arm.Send = callOf(own x)
         }
-        ps.noLit = ps.noLit - 1
+        ps.noLit--
         arm.Body = ps.block()
         append(mut ss.Arms, own arm)
         ps.skipSemis()

@@ -11,7 +11,7 @@ import "fmt"
 
 func data(n int, seed int) []u8 {
     let mut b []u8
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut b, u8((i * 13 + seed * 7 + n) % 256))
     }
     return b
@@ -19,7 +19,7 @@ func data(n int, seed int) []u8 {
 
 func zeros(n int) []u8 {
     let mut b []u8
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut b, 0)
     }
     return b
@@ -76,7 +76,7 @@ func main() {
         }
     }
     let mut ct = a.Seal([]u8{}, data(12, 0), data(10, 7), []u8{})
-    ct[0] = ct[0] ^ 1
+    ct[0] ^= 1
     let _, cerr = a.Open([]u8{}, data(12, 0), ct, []u8{})
     fmt.Println("tampered", cerr)
     let mut c, _ = chacha20.NewUnauthenticatedCipher(data(32, 9), data(12, 9))

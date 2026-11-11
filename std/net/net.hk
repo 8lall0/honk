@@ -80,7 +80,7 @@ func IPv4(a u8, b u8, c u8, d u8) IP {
 
 func mapped(v4 []u8) IP {
     let mut b = []u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255}
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < 4; i++ {
         append(mut b, v4[i])
     }
     return IP{ b: b }
@@ -90,18 +90,18 @@ func mapped(v4 []u8) IP {
 func parseIPv4(s string, lo int, hi int) ([]u8, bool) {
     let mut out []u8
     let mut i = lo
-    for let mut k = 0; k < 4; k = k + 1 {
+    for let mut k = 0; k < 4; k++ {
         if k > 0 {
             if i >= hi || s[i] != '.' {
                 return out, false
             }
-            i = i + 1
+            i++
         }
         let start = i
         let mut n = 0
         for i < hi && s[i] >= '0' && s[i] <= '9' {
             n = n * 10 + int(s[i] - '0')
-            i = i + 1
+            i++
             if i - start > 3 || n > 255 {
                 return out, false
             }
@@ -129,7 +129,7 @@ func hexDigit(c u8) int {
 // "::" for a run of zero groups, an IPv4 address in the last 32 bits.
 func parseIPv6(s string) (IP, bool) {
     let mut ip []u8
-    for let mut k = 0; k < 16; k = k + 1 {
+    for let mut k = 0; k < 16; k++ {
         append(mut ip, 0)
     }
     let mut ellipsis = -1
@@ -148,7 +148,7 @@ func parseIPv6(s string) (IP, bool) {
         let mut n = 0
         for at < len(s) && hexDigit(s[at]) >= 0 && at - start < 4 {
             n = n * 16 + hexDigit(s[at])
-            at = at + 1
+            at++
         }
         if at == start || (at < len(s) && hexDigit(s[at]) >= 0) {
             return IP{}, false
@@ -165,29 +165,29 @@ func parseIPv6(s string) (IP, bool) {
             if !ok {
                 return IP{}, false
             }
-            for let mut k = 0; k < 4; k = k + 1 {
+            for let mut k = 0; k < 4; k++ {
                 ip[i + k] = v4[k]
             }
-            i = i + 4
+            i += 4
             at = len(s)
             break
         }
         ip[i] = u8(n >> 8)
         ip[i + 1] = u8(n & 255)
-        i = i + 2
+        i += 2
         if at == len(s) {
             break
         }
         if s[at] != ':' || at + 1 == len(s) {
             return IP{}, false
         }
-        at = at + 1
+        at++
         if s[at] == ':' {
             if ellipsis >= 0 {
                 return IP{}, false
             }
             ellipsis = i
-            at = at + 1
+            at++
             if at == len(s) {
                 break
             }
@@ -202,10 +202,10 @@ func parseIPv6(s string) (IP, bool) {
         }
         // move the groups after the ellipsis to the end
         let n = 16 - i
-        for let mut j = i - 1; j >= ellipsis; j = j - 1 {
+        for let mut j = i - 1; j >= ellipsis; j-- {
             ip[j + n] = ip[j]
         }
-        for let mut j = ellipsis + n - 1; j >= ellipsis; j = j - 1 {
+        for let mut j = ellipsis + n - 1; j >= ellipsis; j-- {
             ip[j] = 0
         }
     } else if ellipsis >= 0 {
@@ -220,7 +220,7 @@ func (ip IP) v4() bool {
     if len(ip.b) != 16 {
         return false
     }
-    for let mut i = 0; i < 10; i = i + 1 {
+    for let mut i = 0; i < 10; i++ {
         if ip.b[i] != 0 {
             return false
         }
@@ -248,10 +248,10 @@ func (ip IP) String() string {
     // the longest run of two or more zero groups (the first of equals)
     let mut e0 = -1
     let mut e1 = -1
-    for let mut i = 0; i < 16; i = i + 2 {
+    for let mut i = 0; i < 16; i += 2 {
         let mut j = i
         for j < 16 && ip.b[j] == 0 && ip.b[j + 1] == 0 {
-            j = j + 2
+            j += 2
         }
         if j > i && j - i > e1 - e0 {
             e0 = i
@@ -264,7 +264,7 @@ func (ip IP) String() string {
         e1 = -1
     }
     let mut out = ""
-    for let mut i = 0; i < 16; i = i + 2 {
+    for let mut i = 0; i < 16; i += 2 {
         if i == e0 {
             append(mut out, "::")
             i = e1
@@ -284,7 +284,7 @@ func (ip IP) Equal(x IP) bool {
     if len(ip.b) != len(x.b) {
         return false
     }
-    for let mut i = 0; i < len(ip.b); i = i + 1 {
+    for let mut i = 0; i < len(ip.b); i++ {
         if ip.b[i] != x.b[i] {
             return false
         }
@@ -300,7 +300,7 @@ func (ip IP) IsLoopback() bool {
     if len(ip.b) != 16 {
         return false
     }
-    for let mut i = 0; i < 15; i = i + 1 {
+    for let mut i = 0; i < 15; i++ {
         if ip.b[i] != 0 {
             return false
         }
@@ -317,7 +317,7 @@ func (ip IP) IsUnspecified() bool {
     if ip.v4() {
         from = 12
     }
-    for let mut i = from; i < 16; i = i + 1 {
+    for let mut i = from; i < 16; i++ {
         if ip.b[i] != 0 {
             return false
         }
@@ -397,7 +397,7 @@ func LookupPort(network string, service string) (int, error) {
             "telnet"}
         let ports = []int{21, 990, 70, 80, 443, 143, 220, 993, 110, 995, 25, 465, 22, 23}
         let name = strings.ToLower(service)
-        for let mut i = 0; i < len(names); i = i + 1 {
+        for let mut i = 0; i < len(names); i++ {
             if names[i] == name {
                 return ports[i], nil
             }
@@ -441,7 +441,7 @@ func parsePort(service string) (int, bool) {
             n = max
             break
         }
-        i = i + 1
+        i++
     }
     let mut port = n
     if !neg && n >= cutoff {
@@ -460,7 +460,7 @@ func parsePort(service string) (int, bool) {
 func LookupHost(host string) ([]string, error) {
     let mut out []string
     let ips, ?err = resolveHost(host)
-    for let mut i = 0; i < len(ips); i = i + 1 {
+    for let mut i = 0; i < len(ips); i++ {
         append(mut out, ips[i].String())
     }
     return out, nil
@@ -480,14 +480,14 @@ func resolveHost(host string) ([]IP, error) {
     if code != 0 {
         return ips, error(format("lookup {}: {}", host, lookupErrorText(code)))
     }
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let mut len_ = 16
         if buf[i * 17] == 4 {
             len_ = 4
         }
         let a = ipOf(buf[i * 17 + 1:i * 17 + 17], len_)
         let mut seen = false
-        for let mut j = 0; j < len(ips); j = j + 1 {
+        for let mut j = 0; j < len(ips); j++ {
             if ips[j].Equal(a) {
                 seen = true
             }
@@ -530,7 +530,7 @@ func errorText(code int) string {
 
 func lowerFirst(t string) string {
     if len(t) > 0 && t[0] >= 'A' && t[0] <= 'Z' && !(len(t) > 1 && t[1] >= 'A' && t[1] <= 'Z') {
-        return concat(strings.ToLower(substr(t, 0, 1)), substr(t, 1, len(t)))
+        return strings.ToLower(substr(t, 0, 1)) + substr(t, 1, len(t))
     }
     return clone(t)
 }
@@ -624,7 +624,7 @@ func Listen(network string, address string) (Listener, error) {
         }
         // the first that suits, IPv4 first (as Go)
         let mut pick = -1
-        for let mut i = 0; i < len(ips); i = i + 1 {
+        for let mut i = 0; i < len(ips); i++ {
             if suits(network, ips[i]) && (pick < 0 || (ips[i].v4() && !ips[pick].v4())) {
                 pick = i
             }
@@ -672,7 +672,7 @@ func Listen(network string, address string) (Listener, error) {
     if mode == 0 && wild {
         bind = []u8{0, 0, 0, 0}
     } else if wild {
-        for let mut i = 0; i < 16; i = i + 1 {
+        for let mut i = 0; i < 16; i++ {
             append(mut bind, 0)
         }
     } else {
@@ -827,7 +827,7 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
         if rerr != nil {
             return Conn{}, opError("dial", network, "", "", own rerr)
         }
-        for let mut i = 0; i < len(found); i = i + 1 {
+        for let mut i = 0; i < len(found); i++ {
             if suits(network, found[i]) {
                 append(mut ips, clone(found[i]))
             }
@@ -837,7 +837,7 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
         }
     }
     let mut first error
-    for let mut i = 0; i < len(ips); i = i + 1 {
+    for let mut i = 0; i < len(ips); i++ {
         let c, derr = dialOne(network, ips[i], pn, dl)
         if derr == nil {
             return c, nil
@@ -924,7 +924,7 @@ func (c mut Conn) Write(data []u8) (int, error) {
         if code != 0 {
             return done, opError("write", c.net, c.local, c.remote, sysError("write", code))
         }
-        done = done + n
+        done += n
     }
     return done, nil
 }
@@ -1042,8 +1042,8 @@ func DialUDP(network string, address string) (UDPConn, error) {
             return UDPConn{}, opError("dial", network, "", "", own rerr)
         }
         let mut pick = -1
-        for let mut i = 0; i < len(found) && pick < 0; i = i + 1 {
-            let tcpNet = concat("tcp", substr(network, 3, len(network)))
+        for let mut i = 0; i < len(found) && pick < 0; i++ {
+            let tcpNet = "tcp" + substr(network, 3, len(network))
             if suits(tcpNet, found[i]) {
                 pick = i
             }
@@ -1086,7 +1086,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
     if perr != nil {
         return UDPConn{}, opError("listen", network, "", "", own perr)
     }
-    let tcpNet = concat("tcp", substr(network, 3, len(network)))
+    let tcpNet = "tcp" + substr(network, 3, len(network))
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)
@@ -1094,7 +1094,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
             return UDPConn{}, opError("listen", network, "", "", own rerr)
         }
         let mut pick = -1
-        for let mut i = 0; i < len(ips); i = i + 1 {
+        for let mut i = 0; i < len(ips); i++ {
             if suits(tcpNet, ips[i]) && (pick < 0 || (ips[i].v4() && !ips[pick].v4())) {
                 pick = i
             }
@@ -1141,7 +1141,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
     if mode == 0 && wild {
         bind = []u8{0, 0, 0, 0}
     } else if wild {
-        for let mut i = 0; i < 16; i = i + 1 {
+        for let mut i = 0; i < 16; i++ {
             append(mut bind, 0)
         }
     } else {

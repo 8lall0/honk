@@ -58,13 +58,13 @@ func (n Name) String() string {
     if n.CommonName != "" {
         append(mut parts, format("CN={}", n.CommonName))
     }
-    for let mut i = len(n.OrganizationalUnit) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(n.OrganizationalUnit) - 1; i >= 0; i-- {
         append(mut parts, format("OU={}", n.OrganizationalUnit[i]))
     }
-    for let mut i = len(n.Organization) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(n.Organization) - 1; i >= 0; i-- {
         append(mut parts, format("O={}", n.Organization[i]))
     }
-    for let mut i = len(n.Country) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(n.Country) - 1; i >= 0; i-- {
         append(mut parts, format("C={}", n.Country[i]))
     }
     return strings.Join(parts, ",")
@@ -140,7 +140,7 @@ func read(b []u8, at int, limit int) elem {
         if count == 0 || count > 4 || at + 2 + count > limit {
             return e
         }
-        for let mut i = 0; i < count; i = i + 1 {
+        for let mut i = 0; i < count; i++ {
             n = (n << 8) | int(b[at + 2 + i])
         }
         if n < 128 || (count > 1 && b[at + 2] == 0) {
@@ -167,7 +167,7 @@ func oid(b []u8, start int, end int) string {
     let first = int(b[start])
     let mut v = 0
     let mut started = false
-    for let mut i = start; i < end; i = i + 1 {
+    for let mut i = start; i < end; i++ {
         v = (v << 7) | int(b[i] & 0x7f)
         if b[i] & 0x80 == 0 {
             if !started {
@@ -205,14 +205,14 @@ func malformed(what string) error {
 func text(b []u8, e elem) string {
     if e.tag == 0x1e {
         let mut out = ""
-        for let mut i = e.start; i + 1 < e.end; i = i + 2 {
+        for let mut i = e.start; i + 1 < e.end; i += 2 {
             append(mut out, str(rune((int(b[i]) << 8) | int(b[i + 1]))))
         }
         return out
     }
     if e.tag == 0x14 {
         let mut out = ""
-        for let mut i = e.start; i < e.end; i = i + 1 {
+        for let mut i = e.start; i < e.end; i++ {
             append(mut out, str(rune(b[i])))
         }
         return out
@@ -263,7 +263,7 @@ func parseName(b []u8, e elem) Name {
 
 func digits(b []u8, at int, n int) (int, bool) {
     let mut v = 0
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let c = b[at + i]
         if c < '0' || c > '9' {
             return 0, false
@@ -277,11 +277,11 @@ func digits(b []u8, at int, n int) (int, bool) {
 func daysFromCivil(y0 int, m int, d int) int {
     let mut y = y0
     if m <= 2 {
-        y = y - 1
+        y--
     }
     let mut era = y / 400
     if y < 0 && y % 400 != 0 {
-        era = era - 1
+        era--
     }
     let yoe = y - era * 400
     let mut mp = m - 3
@@ -310,7 +310,7 @@ func parseTime(b []u8, e elem) (time.Time, bool) {
         if yy >= 50 {
             y = 1900 + yy
         }
-        at = at + 2
+        at += 2
     } else if e.tag == 0x18 {
         if e.end - e.start != 15 {
             return time.Time{}, false
@@ -320,7 +320,7 @@ func parseTime(b []u8, e elem) (time.Time, bool) {
             return time.Time{}, false
         }
         y = yyyy
-        at = at + 4
+        at += 4
     } else {
         return time.Time{}, false
     }
@@ -396,7 +396,7 @@ func signatureAlgorithm(b []u8, e elem) (int, int) {
 func integerBytes(b []u8, e elem) []u8 {
     let mut i = e.start
     for i < e.end - 1 && b[i] == 0 {
-        i = i + 1
+        i++
     }
     return clone(b[i:e.end])
 }
@@ -425,7 +425,7 @@ func parsePublicKey(b []u8, e elem, c mut Certificate) error {
         c.PublicKeyAlgorithm = RSA
         c.RSAModulus = integerBytes(b, n)
         let mut v = 0
-        for let mut i = ex.start; i < ex.end; i = i + 1 {
+        for let mut i = ex.start; i < ex.end; i++ {
             v = (v << 8) | int(b[i])
         }
         c.RSAExponent = v
@@ -533,8 +533,8 @@ func elemStart(b []u8, e elem) int {
     let mut count = 0
     let mut v = n
     for v > 0 {
-        count = count + 1
-        v = v >> 8
+        count++
+        v >>= 8
     }
     return e.start - 2 - count
 }
@@ -588,7 +588,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
         }
         if e.ok && e.tag == 2 && e.end - e.start <= 4 {
             let mut n = 0
-            for let mut i = e.start; i < e.end; i = i + 1 {
+            for let mut i = e.start; i < e.end; i++ {
                 n = (n << 8) | int(b[i])
             }
             c.MaxPathLen = n
@@ -598,10 +598,10 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
         // keyUsage: a BIT STRING, bit 0 the most significant
         let bs = read(b, v.start, v.end)
         let mut ku = 0
-        for let mut i = 0; i < 9; i = i + 1 {
+        for let mut i = 0; i < 9; i++ {
             let byteAt = bs.start + 1 + i / 8
             if byteAt < bs.end && (b[byteAt] >> u8(7 - i % 8)) & 1 == 1 {
-                ku = ku | (1 << i)
+                ku |= 1 << i
             }
         }
         c.KeyUsage = ku
@@ -706,7 +706,7 @@ func ipText(b []u8, start int, end int) string {
     }
     if end - start == 16 {
         let mut t = ""
-        for let mut i = 0; i < 16; i = i + 2 {
+        for let mut i = 0; i < 16; i += 2 {
             if i > 0 {
                 append(mut t, ":")
             }
@@ -724,11 +724,11 @@ func ipText(b []u8, start int, end int) string {
 // maskBits is the prefix length of a netmask's bytes.
 func maskBits(b []u8, start int, end int) int {
     let mut n = 0
-    for let mut i = start; i < end; i = i + 1 {
+    for let mut i = start; i < end; i++ {
         let mut v = b[i]
         for v & 0x80 != 0 {
-            n = n + 1
-            v = v << 1
+            n++
+            v <<= 1
         }
     }
     return n

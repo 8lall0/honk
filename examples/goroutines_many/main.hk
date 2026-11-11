@@ -15,7 +15,7 @@ func count(id int, done chan int) {
 func spin(stop chan bool, done chan int) {
     let mut n = 0
     for {
-        n = n + 1
+        n++
         if n % 1000 == 0 && len(stop) > 0 {
             send(done, -1)
             return
@@ -24,7 +24,7 @@ func spin(stop chan bool, done chan int) {
 }
 
 func tick(times int, done chan int) {
-    for let mut i = 0; i < times; i = i + 1 {
+    for let mut i = 0; i < times; i++ {
         time.Sleep(time.Millisecond)
     }
     send(done, times)
@@ -34,13 +34,13 @@ func main() {
     // 20000 goroutines at once
     let n = 20000
     let done = make(chan int, n)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         go count(i, done)
     }
     let mut sum = 0
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let v, _ = recv(done)
-        sum = sum + v
+        sum += v
     }
     fmt.Println(sum)
 

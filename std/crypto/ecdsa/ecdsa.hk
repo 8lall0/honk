@@ -139,16 +139,16 @@ func VerifyASN1(pub PublicKey, hash []u8, sig []u8) bool {
 func fixed(b []u8, size int) ([]u8, bool) {
     let mut start = 0
     for start < len(b) && b[start] == 0 {
-        start = start + 1
+        start++
     }
     let mut out []u8
     if len(b) - start > size {
         return out, false
     }
-    for let mut i = 0; i < size - (len(b) - start); i = i + 1 {
+    for let mut i = 0; i < size - (len(b) - start); i++ {
         append(mut out, 0)
     }
-    for let mut i = start; i < len(b); i = i + 1 {
+    for let mut i = start; i < len(b); i++ {
         append(mut out, b[i])
     }
     return out, true
@@ -193,18 +193,18 @@ func Verify(pub PublicKey, hash []u8, rb []u8, sb []u8) bool {
 func derInt(b []u8) []u8 {
     let mut start = 0
     for start < len(b) - 1 && b[start] == 0 {
-        start = start + 1
+        start++
     }
     let mut body []u8
     if b[start] >= 128 {
         append(mut body, 0)
     }
-    for let mut i = start; i < len(b); i = i + 1 {
+    for let mut i = start; i < len(b); i++ {
         append(mut body, b[i])
     }
     let mut out = []u8{2}
     append(mut out, u8(len(body)))
-    for let mut i = 0; i < len(body); i = i + 1 {
+    for let mut i = 0; i < len(body); i++ {
         append(mut out, body[i])
     }
     return out
@@ -219,10 +219,10 @@ func encodeSig(r []u8, s []u8) []u8 {
         append(mut out, 0x81)
     }
     append(mut out, u8(n))
-    for let mut i = 0; i < len(ri); i = i + 1 {
+    for let mut i = 0; i < len(ri); i++ {
         append(mut out, ri[i])
     }
-    for let mut i = 0; i < len(si); i = i + 1 {
+    for let mut i = 0; i < len(si); i++ {
         append(mut out, si[i])
     }
     return out
@@ -255,7 +255,7 @@ func parseSig(sig []u8) ([]u8, []u8, bool) {
     if !ok || at + n != len(sig) {
         return r, s, false
     }
-    for let mut k = 0; k < 2; k = k + 1 {
+    for let mut k = 0; k < 2; k++ {
         if at >= len(sig) || sig[at] != 2 {
             return r, s, false
         }
@@ -269,7 +269,7 @@ func parseSig(sig []u8) ([]u8, []u8, bool) {
             return r, s, false
         }
         let mut v []u8
-        for let mut i = 0; i < m; i = i + 1 {
+        for let mut i = 0; i < m; i++ {
             append(mut v, sig[at + i])
         }
         if k == 0 {
@@ -277,7 +277,7 @@ func parseSig(sig []u8) ([]u8, []u8, bool) {
         } else {
             s = v
         }
-        at = at + m
+        at += m
     }
     return r, s, at == len(sig)
 }

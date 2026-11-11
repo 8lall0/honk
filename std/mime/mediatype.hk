@@ -27,7 +27,7 @@ func isToken(s string) bool {
     if s == "" {
         return false
     }
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if !isTokenChar(s[i]) {
             return false
         }
@@ -38,7 +38,7 @@ func isToken(s string) bool {
 // needsEncoding reports whether s holds a rune outside printable ASCII
 // (tab allowed).
 func needsEncoding(s string) bool {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if (s[i] < ' ' || s[i] > '~') && s[i] != '\t' {
             return true
         }
@@ -49,13 +49,13 @@ func needsEncoding(s string) bool {
 func sortedKeys(m map[string]string) []string {
     let mut keys = m.keys()
     // insertion sort: parameter lists are short
-    for let mut i = 1; i < len(keys); i = i + 1 {
+    for let mut i = 1; i < len(keys); i++ {
         let mut j = i
         for j > 0 && keys[j - 1] > keys[j] {
             let t = take(mut keys[j])
             keys[j] = take(mut keys[j - 1])
             keys[j - 1] = t
-            j = j - 1
+            j--
         }
     }
     return keys
@@ -93,7 +93,7 @@ func FormatMediaType(t string, param map[string]string) string {
         if needsEncoding(value) {
             // RFC 2231 §4
             append(mut b, "*=utf-8''")
-            for let mut i = 0; i < len(value); i = i + 1 {
+            for let mut i = 0; i < len(value); i++ {
                 let ch = value[i]
                 if ch <= ' ' || ch >= 0x7f || ch == '*' || ch == '\'' || ch == '%' || isTSpecial(ch) {
                     append(mut b, "%")
@@ -111,7 +111,7 @@ func FormatMediaType(t string, param map[string]string) string {
             continue
         }
         append(mut b, "\"")
-        for let mut i = 0; i < len(value); i = i + 1 {
+        for let mut i = 0; i < len(value); i++ {
             if value[i] == '"' || value[i] == '\\' {
                 append(mut b, "\\")
             }
@@ -146,7 +146,7 @@ func checkMediaTypeDisposition(s string) error {
 func trimLeftSpace(s string) string {
     let mut i = 0
     for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == 11 || s[i] == 12) {
-        i = i + 1
+        i++
     }
     return substr(s, i, len(s))
 }
@@ -229,7 +229,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
         }
         let mut buf = ""
         let mut valid = false
-        for let mut n = 0; n < 10000; n = n + 1 {
+        for let mut n = 0; n < 10000; n++ {
             let simple = format("{}*{}", key, n)
             if pieces.has(simple) {
                 valid = true
@@ -279,7 +279,7 @@ func decode2231Enc(v string) (string, bool) {
 
 // consumeToken is the token starting v, and the rest.
 func consumeToken(v string) (string, string) {
-    for let mut i = 0; i < len(v); i = i + 1 {
+    for let mut i = 0; i < len(v); i++ {
         if !isTokenChar(v[i]) {
             return substr(v, 0, i), substr(v, i, len(v))
         }
@@ -308,14 +308,14 @@ func consumeValue(v string) (string, string) {
         // unescaped paths: "C:\dev\go\foo.txt")
         if r == '\\' && i + 1 < len(v) && isTSpecial(v[i + 1]) {
             append(mut b, v[i + 1])
-            i = i + 2
+            i += 2
             continue
         }
         if r == '\r' || r == '\n' {
             return "", clone(v)
         }
         append(mut b, r)
-        i = i + 1
+        i++
     }
     return "", clone(v)
 }
@@ -362,23 +362,23 @@ func percentHexUnescape(s string) (string, bool) {
     let mut i = 0
     for i < len(s) {
         if s[i] != '%' {
-            i = i + 1
+            i++
             continue
         }
         if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
             return "", false
         }
-        i = i + 3
+        i += 3
     }
     let mut t []u8
     i = 0
     for i < len(s) {
         if s[i] == '%' {
             append(mut t, (unhex(s[i + 1]) << 4) | unhex(s[i + 2]))
-            i = i + 3
+            i += 3
         } else {
             append(mut t, s[i])
-            i = i + 1
+            i++
         }
     }
     let out, err = string(t)

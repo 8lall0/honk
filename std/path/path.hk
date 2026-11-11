@@ -23,15 +23,15 @@ func Clean(p string) string {
     }
     for r < n {
         if p[r] == '/' {
-            r = r + 1
+            r++
         } else if p[r] == '.' && (r + 1 == n || p[r + 1] == '/') {
-            r = r + 1
+            r++
         } else if p[r] == '.' && p[r + 1] == '.' && (r + 2 == n || p[r + 2] == '/') {
-            r = r + 2
+            r += 2
             if len(out) > dotdot {
                 let mut w = len(out) - 1
                 for w > dotdot && out[w] != '/' {
-                    w = w - 1
+                    w--
                 }
                 out = substr(out, 0, w)
             } else if !rooted {
@@ -47,7 +47,7 @@ func Clean(p string) string {
             }
             let mut e = r
             for e < n && p[e] != '/' {
-                e = e + 1
+                e++
             }
             append(mut out, substr(p, r, e))
             r = e
@@ -67,14 +67,14 @@ func Base(p string) string {
     }
     let mut end = len(p)
     for end > 0 && p[end - 1] == '/' {
-        end = end - 1
+        end--
     }
     if end == 0 {
         return "/"
     }
     let mut start = end
     for start > 0 && p[start - 1] != '/' {
-        start = start - 1
+        start--
     }
     return substr(p, start, end)
 }
@@ -87,7 +87,7 @@ func Dir(p string) string {
 
 // Ext returns the extension of the last element, dot included, or "".
 func Ext(p string) string {
-    for let mut i = len(p) - 1; i >= 0 && p[i] != '/'; i = i - 1 {
+    for let mut i = len(p) - 1; i >= 0 && p[i] != '/'; i-- {
         if p[i] == '.' {
             return substr(p, i, len(p))
         }
@@ -104,7 +104,7 @@ func IsAbs(p string) bool {
 // it returns "" if every element is empty: Join("a", "b/../c") is "a/c".
 func Join(elems ...string) string {
     let mut parts []string
-    for let mut i = 0; i < len(elems); i = i + 1 {
+    for let mut i = 0; i < len(elems); i++ {
         if len(elems[i]) > 0 {
             append(mut parts, clone(elems[i]))
         }

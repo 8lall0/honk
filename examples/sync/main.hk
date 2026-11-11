@@ -7,14 +7,14 @@ import "sort"
 import "sync"
 
 func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.WaitGroup) {
-    for let mut i = 0; i < 1000; i = i + 1 {
+    for let mut i = 0; i < 1000; i++ {
         counter.Lock(func(n mut int) {
-            n = n + 1
+            n++
         })
     }
     let name = format("worker{}", id % 3)
     words.Update(own name, func(n mut int) {
-        n = n + 1
+        n++
     })
     wg.Done()
 }
@@ -24,7 +24,7 @@ func main() {
     let words = sync.NewMap[string, int]()
     let wg = sync.NewWaitGroup()
     wg.Add(8)
-    for let mut id = 0; id < 8; id = id + 1 {
+    for let mut id = 0; id < 8; id++ {
         go work(id, counter, words, wg)
     }
     wg.Wait()
@@ -33,7 +33,7 @@ func main() {
     })
     let mut keys = words.Keys()
     sort.Strings(mut keys)
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         let n, _ = words.Get(keys[i])
         fmt.Println(keys[i], n)
     }

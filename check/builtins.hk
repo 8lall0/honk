@@ -11,7 +11,7 @@ func isBuiltinFunc(name string) bool {
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         if names[i] == name {
             return true
         }
@@ -83,7 +83,7 @@ func two(a int, b int) []int {
 }
 
 func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if call.Args[i].Spread && !(name == "append" && i == 1) {
             c.errorf(exprPos(call.Args[i].X), format("{} is a built-in: {}... cannot be spread into it", name, exprString(call.Args[i].X)))
         }
@@ -341,7 +341,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         if lit {
             c.checkTemplate(call, call.Args[0].X)
         }
-        for let mut i = 1; i < len(call.Args); i = i + 1 {
+        for let mut i = 1; i < len(call.Args); i++ {
             c.wantFormattable(call, c.barg(p, name, call, mut ci, i, syntax.ModeRead, -1))
         }
         return done(mut ci, mut c.ts, one(TString))
@@ -419,7 +419,7 @@ func (c mut Checker) checkTemplate(call syntax.CallExpr, lit syntax.Expr) {
     if lit is syntax.EString(s) {
         let n, msg = countPlaceholders(s.Val)
         if msg != "" {
-            c.errorf(s.Pos, concat("format: ", msg))
+            c.errorf(s.Pos, "format: " + msg)
         } else if n != len(call.Args) - 1 {
             c.errorf(call.Pos, format("format: the template has {} {{}} but {} argument(s) were given", n, len(call.Args) - 1))
         }
@@ -444,7 +444,7 @@ func (c mut Checker) wantFormattable(call syntax.CallExpr, t int) {
 // untyped constant takes the other operand's type (int if both are untyped).
 func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
     let mut ts []int
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if call.Args[i].Mode != syntax.ModeRead {
             c.errorf(exprPos(call.Args[i].X), format("{}: remove '{}'", name, modeName(call.Args[i].Mode)))
         }
@@ -466,7 +466,7 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
         c.errorf(exprPos(call.Args[0].X), format("{} needs integers, not {}", name, c.ts.str(t)))
         return TInvalid
     }
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if c.ts.isUntyped(ts[i]) {
             if ts[i] != TUntypedInt {
                 c.errorf(exprPos(call.Args[i].X), format("{} needs integers, not {}", name, c.ts.str(defaultType(ts[i]))))
@@ -529,14 +529,14 @@ func countPlaceholders(s string) (int, string) {
     for i < len(s) {
         let c = s[i]
         if i + 1 < len(s) && ((c == '{' && s[i + 1] == '{') || (c == '}' && s[i + 1] == '}')) {
-            i = i + 1
+            i++
         } else if i + 1 < len(s) && c == '{' && s[i + 1] == '}' {
-            n = n + 1
-            i = i + 1
+            n++
+            i++
         } else if c == '{' || c == '}' {
             return 0, format("stray {} in template; write {{{{ or }}}} for a literal brace", str(rune(c)))
         }
-        i = i + 1
+        i++
     }
     return n, ""
 }

@@ -133,7 +133,7 @@ func NewWaitGroup() WaitGroup {
 // Add adds n to the count.
 func (w WaitGroup) Add(n int) {
     w.m.Lock(func(s mut wgState) {
-        s.count = s.count + n
+        s.count += n
         wake(mut s)
     })
 }
@@ -163,7 +163,7 @@ func wake(s mut wgState) {
     if s.count > 0 {
         return
     }
-    for let mut i = 0; i < len(s.waiters); i = i + 1 {
+    for let mut i = 0; i < len(s.waiters); i++ {
         send(s.waiters[i], true)
     }
     truncate(mut s.waiters, 0)

@@ -98,7 +98,7 @@ func (f mut FlagSet) define(name string, v own value, usage string) {
 }
 
 func (f FlagSet) find(name string) int {
-    for let mut i = 0; i < len(f.flags); i = i + 1 {
+    for let mut i = 0; i < len(f.flags); i++ {
         if f.flags[i].name == name {
             return i
         }
@@ -180,9 +180,9 @@ func (f FlagSet) IsSet(name string) bool {
 // NFlag returns how many flags were set.
 func (f FlagSet) NFlag() int {
     let mut n = 0
-    for let mut i = 0; i < len(f.flags); i = i + 1 {
+    for let mut i = 0; i < len(f.flags); i++ {
         if f.flags[i].set {
-            n = n + 1
+            n++
         }
     }
     return n
@@ -238,7 +238,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
         if s[1] == u8('-') {
             minuses = 2
             if len(s) == 2 {
-                i = i + 1 // "--" ends the flags
+                i++ // "--" ends the flags
                 break
             }
         }
@@ -246,7 +246,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
         if len(name) == 0 || name[0] == u8('-') || name[0] == u8('=') {
             return error(format("bad flag syntax: {}", s))
         }
-        i = i + 1
+        i++
         let mut text = ""
         let mut hasValue = false
         let eq = strings.IndexByte(name, u8('='))
@@ -275,7 +275,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
             if !hasValue && i < len(arguments) {
                 text = clone(arguments[i])
                 hasValue = true
-                i = i + 1
+                i++
             }
             if !hasValue {
                 return error(format("flag needs an argument: -{}", name))
@@ -290,7 +290,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
     }
     for i < len(arguments) {
         append(mut f.args, clone(arguments[i]))
-        i = i + 1
+        i++
     }
     return nil
 }
@@ -367,22 +367,22 @@ func (f FlagSet) Usage(w mut io.Writer) {
 //         the file to write (default "a.out")
 func (f FlagSet) PrintDefaults(w mut io.Writer) {
     let mut order []int
-    for let mut i = 0; i < len(f.flags); i = i + 1 {
+    for let mut i = 0; i < len(f.flags); i++ {
         let mut j = len(order)
         append(mut order, i)
         for j > 0 && f.flags[order[j - 1]].name > f.flags[i].name {
             order[j] = order[j - 1]
-            j = j - 1
+            j--
         }
         order[j] = i
     }
-    for let mut k = 0; k < len(order); k = k + 1 {
+    for let mut k = 0; k < len(order); k++ {
         let _, _ = io.WriteString(mut w, describe(f.flags[order[k]]))
     }
 }
 
 func describe(fl flagDef) string {
-    let mut s = concat("  -", fl.name)
+    let mut s = "  -" + fl.name
     let argName, usage = unquoteUsage(fl)
     if len(argName) > 0 {
         append(mut s, " ")

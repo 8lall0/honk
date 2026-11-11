@@ -78,7 +78,7 @@ func (c Conn) clientHello(hp helloParams, share keyShare) []u8 {
     if minV <= VersionTLS12 {
         let list = []int{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
             TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256}
-        for let mut i = 0; i < len(list); i = i + 1 {
+        for let mut i = 0; i < len(list); i++ {
             if len(c.config.CipherSuites) == 0 || hasInt(c.config.CipherSuites, list[i]) {
                 put16(mut suites, list[i])
             }
@@ -112,7 +112,7 @@ func (c Conn) clientHello(hp helloParams, share keyShare) []u8 {
     putVec(mut ext, 2, schemeList(supportedSchemes()))
     if len(c.config.NextProtos) > 0 {
         let mut protos []u8
-        for let mut i = 0; i < len(c.config.NextProtos); i = i + 1 {
+        for let mut i = 0; i < len(c.config.NextProtos); i++ {
             putVec(mut protos, 1, bytes(c.config.NextProtos[i]))
         }
         let mut pl []u8
@@ -163,7 +163,7 @@ func (c Conn) clientHello(hp helloParams, share keyShare) []u8 {
             let mut ids []u8
             putVec(mut ids, 2, id)
             let mut binder []u8
-            for let mut i = 0; i < hp.binderLen; i = i + 1 {
+            for let mut i = 0; i < hp.binderLen; i++ {
                 append(mut binder, 0)
             }
             let mut bl []u8
@@ -191,7 +191,7 @@ func pskBinder(s suite, psk []u8, prefix []u8, hello []u8) []u8 {
 // setBinder writes binder over the end of hello.
 func setBinder(hello mut []u8, binder []u8) {
     let at = len(hello) - len(binder)
-    for let mut i = 0; i < len(binder); i = i + 1 {
+    for let mut i = 0; i < len(binder); i++ {
         hello[at + i] = binder[i]
     }
 }
@@ -225,7 +225,7 @@ func parseServerHello(msg []u8) (serverHello, bool) {
         return sh, false
     }
     sh.retry = true
-    for let mut i = 0; i < 32; i = i + 1 {
+    for let mut i = 0; i < 32; i++ {
         if sh.random[i] != helloRetryRandom[i] {
             sh.retry = false
         }
@@ -366,7 +366,7 @@ func (c mut Conn) clientHandshake() error {
     if sh.version == VersionTLS12 && minV <= VersionTLS12 {
         if maxV >= VersionTLS13 {
             let mut down = true
-            for let mut i = 0; i < 8; i = i + 1 {
+            for let mut i = 0; i < 8; i++ {
                 if sh.random[24 + i] != downgradeTLS12[i] {
                     down = false
                 }
@@ -386,8 +386,8 @@ func sameBytes(a []u8, b []u8) bool {
         return false
     }
     let mut d = u8(0)
-    for let mut i = 0; i < len(a); i = i + 1 {
-        d = d | (a[i] ^ b[i])
+    for let mut i = 0; i < len(a); i++ {
+        d |= a[i] ^ b[i]
     }
     return d == 0
 }
@@ -398,7 +398,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
         return c.sendAlert(alertBadCertificate, error("tls: server didn't provide a certificate"))
     }
     let mut certs []x509.Certificate
-    for let mut i = 0; i < len(ders); i = i + 1 {
+    for let mut i = 0; i < len(ders); i++ {
         let cert, err = x509.ParseCertificate(ders[i])
         if err != nil {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse certificate from server: {}", err)))
@@ -407,7 +407,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
     }
     if !c.config.InsecureSkipVerify {
         let mut opts = x509.VerifyOptions{ DNSName: clone(c.config.ServerName), Roots: clone(c.config.RootCAs) }
-        for let mut i = 1; i < len(certs); i = i + 1 {
+        for let mut i = 1; i < len(certs); i++ {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
@@ -434,7 +434,7 @@ func verifyAlert(verr error) int {
 // restorePeer sets the peer's certificates from a resumed session.
 func (c mut Conn) restorePeer(sess session) {
     let mut certs []x509.Certificate
-    for let mut i = 0; i < len(sess.certs); i = i + 1 {
+    for let mut i = 0; i < len(sess.certs); i++ {
         let cert, err = x509.ParseCertificate(sess.certs[i])
         if err == nil {
             append(mut certs, own cert)
@@ -598,7 +598,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
 }
 
 func hasString(list []string, v string) bool {
-    for let mut i = 0; i < len(list); i = i + 1 {
+    for let mut i = 0; i < len(list); i++ {
         if list[i] == v {
             return true
         }

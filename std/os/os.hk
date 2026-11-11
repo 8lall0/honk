@@ -164,7 +164,7 @@ func ReadFile(name string) ([]u8, error) {
     let mut buf = make([]u8, 16384)
     for {
         let n, err = f.Read(mut buf)
-        for let mut i = 0; i < n; i = i + 1 {
+        for let mut i = 0; i < n; i++ {
             append(mut data, buf[i])
         }
         if err != nil {
@@ -215,11 +215,11 @@ func Stat(name string) (FileInfo, error) {
 func baseName(p string) string {
     let mut end = len(p)
     for end > 1 && (p[end - 1] == '/' || p[end - 1] == '\\') {
-        end = end - 1
+        end--
     }
     let mut start = end
     for start > 0 && p[start - 1] != '/' && p[start - 1] != '\\' {
-        start = start - 1
+        start--
     }
     return substr(p, start, end)
 }
@@ -243,8 +243,8 @@ func ReadDir(name string) ([]DirEntry, error) {
     let mut names, ?err = read_dir(name)
     sort.Strings(mut names)
     let mut entries []DirEntry
-    for let mut i = 0; i < len(names); i = i + 1 {
-        let full = concat(concat(name, "/"), names[i])
+    for let mut i = 0; i < len(names); i++ {
+        let full = name + "/" + names[i]
         let dir, _ = stat(full)
         append(mut entries, DirEntry{ name: clone(names[i]), dir: dir })
     }
@@ -285,11 +285,11 @@ func MkdirAll(path string) error {
     }
     let mut end = len(path)
     for end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\') {
-        end = end - 1
+        end--
     }
     let mut start = end
     for start > 0 && path[start - 1] != '/' && path[start - 1] != '\\' {
-        start = start - 1
+        start--
     }
     if start > 1 {
         let ?err = MkdirAll(substr(path, 0, start - 1))

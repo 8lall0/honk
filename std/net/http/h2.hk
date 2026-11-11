@@ -71,7 +71,7 @@ func writeFrame(c mut transport, typ int, flags int, stream int, payload []u8) e
     append(mut f, u8((stream >> 16) & 255))
     append(mut f, u8((stream >> 8) & 255))
     append(mut f, u8(stream & 255))
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut f, payload[i])
     }
     let _, ?err = c.Write(f)
@@ -137,11 +137,11 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait int) (h2F
 // settingsPayload is a SETTINGS frame's payload of (id, value) pairs.
 func settingsPayload(pairs []int) []u8 {
     let mut settings []u8
-    for let mut i = 0; i + 1 < len(pairs); i = i + 2 {
+    for let mut i = 0; i + 1 < len(pairs); i += 2 {
         append(mut settings, u8(pairs[i] >> 8))
         append(mut settings, u8(pairs[i] & 255))
         let v = u32be(pairs[i + 1])
-        for let mut j = 0; j < 4; j = j + 1 {
+        for let mut j = 0; j < 4; j++ {
             append(mut settings, v[j])
         }
     }
@@ -166,7 +166,7 @@ func writeHeaderBlock(c mut transport, stream int, block []u8, maxFrame int, end
         if first {
             typ = frameHeaders
             if endStream {
-                flags = flags | flagEndStream
+                flags |= flagEndStream
             }
         }
         let ?err = writeFrame(mut c, typ, flags, stream, block[at:end])
@@ -199,10 +199,10 @@ func unpad(f h2Frame, priority bool) ([]u8, bool) {
         }
         let pad = int(f.payload[0])
         start = 1
-        end = end - pad
+        end -= pad
     }
     if priority && f.flags & flagPriority != 0 {
-        start = start + 5
+        start += 5
     }
     if start > end {
         return []u8{}, false

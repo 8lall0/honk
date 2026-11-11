@@ -30,7 +30,7 @@ struct Header {
 // "Content-Type"); keys with spaces or other odd bytes are kept as they
 // are (textproto.CanonicalMIMEHeaderKey).
 func canonical(key string) string {
-    for let mut i = 0; i < len(key); i = i + 1 {
+    for let mut i = 0; i < len(key); i++ {
         let c = key[i]
         let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
             strings.IndexByte("!#$%&'*+.^_`|~", c) >= 0
@@ -40,12 +40,12 @@ func canonical(key string) string {
     }
     let mut b []u8
     let mut upper = true
-    for let mut i = 0; i < len(key); i = i + 1 {
+    for let mut i = 0; i < len(key); i++ {
         let mut c = key[i]
         if upper && c >= 'a' && c <= 'z' {
-            c = c - 32
+            c -= 32
         } else if !upper && c >= 'A' && c <= 'Z' {
-            c = c + 32
+            c += 32
         }
         append(mut b, c)
         upper = c == '-'
@@ -56,7 +56,7 @@ func canonical(key string) string {
 
 func (h Header) index(key string) int {
     let k = canonical(key)
-    for let mut i = 0; i < len(h.keys); i = i + 1 {
+    for let mut i = 0; i < len(h.keys); i++ {
         if h.keys[i] == k {
             return i
         }
@@ -107,7 +107,7 @@ func (h mut Header) Del(key string) {
     }
     let mut keys []string
     let mut vals [][]string
-    for let mut j = 0; j < len(h.keys); j = j + 1 {
+    for let mut j = 0; j < len(h.keys); j++ {
         if j != i {
             append(mut keys, take(mut h.keys[j]))
             append(mut vals, take(mut h.vals[j]))
@@ -172,7 +172,7 @@ func NewReader(body []u8, boundary string) Reader {
 func (r mut Reader) line() (string, bool) {
     let start = r.at
     for r.at < len(r.data) {
-        r.at = r.at + 1
+        r.at++
         if r.data[r.at - 1] == '\n' {
             let s, _ = string(clone(r.data[start:r.at]))
             return s, false
@@ -185,7 +185,7 @@ func (r mut Reader) line() (string, bool) {
 func skipLWSP(s string) string {
     let mut i = 0
     for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
-        i = i + 1
+        i++
     }
     return substr(s, i, len(s))
 }
@@ -237,7 +237,7 @@ func hasPrefixAt(buf []u8, at int, p string) bool {
     if at + len(p) > len(buf) {
         return false
     }
-    for let mut i = 0; i < len(p); i = i + 1 {
+    for let mut i = 0; i < len(p); i++ {
         if buf[at + i] != p[i] {
             return false
         }
@@ -252,7 +252,7 @@ func (r mut Reader) body() ([]u8, error) {
         return []u8{}, nil
     }
     let nlb = format("{}{}", r.nl, r.dashBoundary)
-    for let mut i = start; i + len(nlb) <= len(r.data); i = i + 1 {
+    for let mut i = start; i + len(nlb) <= len(r.data); i++ {
         if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
             r.at = i
             return clone(r.data[start:i]), nil
@@ -285,7 +285,7 @@ func (r mut Reader) header() (Header, error) {
         if colon <= 0 {
             return h, error(format("malformed MIME header line: {}", line))
         }
-        count = count + 1
+        count++
         if count > maxHeaders {
             return h, ErrMessageTooLarge
         }
@@ -321,7 +321,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
             return Part{}, error(format("multipart: NextPart: {}", io.EOF))
         }
         if r.isBoundaryDelimiterLine(line) {
-            r.partsRead = r.partsRead + 1
+            r.partsRead++
             let mut h, ?herr = r.header()
             let mut data, berr = r.body()
             if !raw && strings.EqualFold(h.Get("Content-Transfer-Encoding"), "quoted-printable") {
@@ -357,7 +357,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
 
 func quote(s string) string {
     let mut out = "\""
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c == '\n' {
             append(mut out, "\\n")
@@ -382,16 +382,16 @@ func decodeQP(data []u8) ([]u8, error) {
     for lineStart < len(data) {
         let mut end = lineStart
         for end < len(data) && data[end] != '\n' {
-            end = end + 1
+            end++
         }
         let hasLF = end < len(data)
         let mut e = end
         if e > lineStart && data[e - 1] == '\r' {
-            e = e - 1
+            e--
         }
         // trailing white space is not part of the data
         for e > lineStart && (data[e - 1] == ' ' || data[e - 1] == '\t') {
-            e = e - 1
+            e--
         }
         let mut soft = false
         let mut i = lineStart
@@ -400,7 +400,7 @@ func decodeQP(data []u8) ([]u8, error) {
             if c == '=' {
                 if i + 1 == e {
                     soft = true
-                    i = i + 1
+                    i++
                     continue
                 }
                 if i + 2 < e {
@@ -408,14 +408,14 @@ func decodeQP(data []u8) ([]u8, error) {
                     let lo = hexVal(data[i + 2])
                     if hi >= 0 && lo >= 0 {
                         append(mut out, u8(hi * 16 + lo))
-                        i = i + 3
+                        i += 3
                         continue
                     }
                 }
                 return []u8{}, error("multipart: invalid quoted-printable escape")
             }
             append(mut out, c)
-            i = i + 1
+            i++
         }
         if hasLF && !soft {
             if end > lineStart && data[end - 1] == '\r' {
@@ -471,7 +471,7 @@ func (r mut Reader) ReadForm() (Form, error) {
         if parts >= maxParts {
             return Form{}, ErrMessageTooLarge
         }
-        parts = parts + 1
+        parts++
         let name = p.FormName()
         if name == "" {
             continue
@@ -527,7 +527,7 @@ func (w mut Writer) SetBoundary(boundary string) error {
     if len(boundary) < 1 || len(boundary) > 70 {
         return error("mime: invalid boundary length")
     }
-    for let mut i = 0; i < len(boundary); i = i + 1 {
+    for let mut i = 0; i < len(boundary); i++ {
         let b = boundary[i]
         if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || strings.IndexByte("'()+_,-./:=?", b) >= 0 ||
             (b == ' ' && i != len(boundary) - 1) {
@@ -560,13 +560,13 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
         append(mut b, format("--{}\r\n", w.boundary))
     }
     let mut keys = header.Keys()
-    for let mut i = 1; i < len(keys); i = i + 1 {
+    for let mut i = 1; i < len(keys); i++ {
         let mut j = i
         for j > 0 && keys[j - 1] > keys[j] {
             let t = take(mut keys[j])
             keys[j] = take(mut keys[j - 1])
             keys[j - 1] = t
-            j = j - 1
+            j--
         }
     }
     for k in keys {
@@ -576,19 +576,19 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
         }
     }
     append(mut b, "\r\n")
-    for let mut i = 0; i < len(b); i = i + 1 {
+    for let mut i = 0; i < len(b); i++ {
         append(mut w.out, b[i])
     }
-    for let mut i = 0; i < len(data); i = i + 1 {
+    for let mut i = 0; i < len(data); i++ {
         append(mut w.out, data[i])
     }
-    w.parts = w.parts + 1
+    w.parts++
     return nil
 }
 
 func escapeQuotes(s string) string {
     let mut out = ""
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c == '\\' {
             append(mut out, "\\\\")
@@ -632,7 +632,7 @@ func (w mut Writer) Close() error {
     }
     w.closed = true
     let end = format("\r\n--{}--\r\n", w.boundary)
-    for let mut i = 0; i < len(end); i = i + 1 {
+    for let mut i = 0; i < len(end); i++ {
         append(mut w.out, end[i])
     }
     return nil

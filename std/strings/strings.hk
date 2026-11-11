@@ -11,7 +11,7 @@ func ToUpper(s string) string {
     for let mut i = 0; i < len(s); {
         let r, size = decode_rune(s, i)
         append_rune(mut out, unicode.ToUpper(r))
-        i = i + size
+        i += size
     }
     return out
 }
@@ -22,7 +22,7 @@ func ToLower(s string) string {
     for let mut i = 0; i < len(s); {
         let r, size = decode_rune(s, i)
         append_rune(mut out, unicode.ToLower(r))
-        i = i + size
+        i += size
     }
     return out
 }
@@ -35,8 +35,8 @@ func EqualFold(a string, b string) bool {
     for i < len(a) && j < len(b) {
         let ra, na = decode_rune(a, i)
         let rb, nb = decode_rune(b, j)
-        i = i + na
-        j = j + nb
+        i += na
+        j += nb
         if ra == rb {
             continue
         }
@@ -80,7 +80,7 @@ func ContainsAny(s string, chars string) bool {
         if ContainsRune(chars, r) {
             return true
         }
-        i = i + size
+        i += size
     }
     return false
 }
@@ -93,7 +93,7 @@ func IndexAny(s string, chars string) int {
         if ContainsRune(chars, r) {
             return i
         }
-        i = i + size
+        i += size
     }
     return -1
 }
@@ -105,7 +105,7 @@ func Index(s string, sub string) int {
 
 // LastIndex returns the byte offset of the last sub in s, or -1.
 func LastIndex(s string, sub string) int {
-    for let mut i = len(s) - len(sub); i >= 0; i = i - 1 {
+    for let mut i = len(s) - len(sub); i >= 0; i-- {
         if hasAt(s, sub, i) {
             return i
         }
@@ -120,14 +120,14 @@ func IndexRune(s string, r rune) int {
         if c == r {
             return i
         }
-        i = i + size
+        i += size
     }
     return -1
 }
 
 // IndexByte returns the offset of the first byte c in s, or -1.
 func IndexByte(s string, c u8) int {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] == c {
             return i
         }
@@ -183,12 +183,12 @@ func TrimFunc(s string, f func(rune) bool) string {
         if !f(r) {
             break
         }
-        start = start + size
+        start += size
     }
     let mut end = start
     for let mut i = start; i < len(s); {
         let r, size = decode_rune(s, i)
-        i = i + size
+        i += size
         if !f(r) {
             end = i
         }
@@ -206,7 +206,7 @@ func trim(s string, cutset string, spaces bool, left bool, right bool) string {
             if !cut(r, cutset, spaces) {
                 break
             }
-            start = start + size
+            start += size
         }
     }
     let mut end = len(s)
@@ -214,7 +214,7 @@ func trim(s string, cutset string, spaces bool, left bool, right bool) string {
         end = start
         for let mut i = start; i < len(s); {
             let r, size = decode_rune(s, i)
-            i = i + size
+            i += size
             if !cut(r, cutset, spaces) {
                 end = i
             }
@@ -250,7 +250,7 @@ func SplitN(s string, sep string, n int) []string {
                 return parts
             }
             append(mut parts, substr(s, i, i + size))
-            i = i + size
+            i += size
         }
         return parts
     }
@@ -258,10 +258,10 @@ func SplitN(s string, sep string, n int) []string {
     for let mut i = 0; i + len(sep) <= len(s); {
         if (n < 0 || len(parts) < n - 1) && hasAt(s, sep, i) {
             append(mut parts, substr(s, start, i))
-            i = i + len(sep)
+            i += len(sep)
             start = i
         } else {
-            i = i + 1
+            i++
         }
     }
     append(mut parts, substr(s, start, len(s)))
@@ -282,7 +282,7 @@ func Fields(s string) []string {
         } else if start < 0 {
             start = i
         }
-        i = i + size
+        i += size
     }
     if start >= 0 {
         append(mut parts, substr(s, start, len(s)))
@@ -293,7 +293,7 @@ func Fields(s string) []string {
 // Join concatenates elems with sep between them.
 func Join(elems []string, sep string) string {
     let mut out = ""
-    for let mut i = 0; i < len(elems); i = i + 1 {
+    for let mut i = 0; i < len(elems); i++ {
         if i > 0 {
             append(mut out, sep)
         }
@@ -310,19 +310,19 @@ func Repeat(s string, n int) string
 func Count(s string, sub string) int {
     if len(sub) == 0 {
         let mut n = 1
-        for let mut i = 0; i < len(s); n = n + 1 {
+        for let mut i = 0; i < len(s); n++ {
             let _, size = decode_rune(s, i)
-            i = i + size
+            i += size
         }
         return n
     }
     let mut n = 0
     for let mut i = 0; i + len(sub) <= len(s); {
         if hasAt(s, sub, i) {
-            n = n + 1
-            i = i + len(sub)
+            n++
+            i += len(sub)
         } else {
-            i = i + 1
+            i++
         }
     }
     return n
@@ -337,14 +337,14 @@ func Replace(s string, old string, repl string, n int) string {
         for let mut i = 0; i <= len(s); {
             if n < 0 || done < n {
                 append(mut out, repl)
-                done = done + 1
+                done++
             }
             if i == len(s) {
                 break
             }
             let _, size = decode_rune(s, i)
             append(mut out, substr(s, i, i + size))
-            i = i + size
+            i += size
         }
         return out
     }
@@ -353,11 +353,11 @@ func Replace(s string, old string, repl string, n int) string {
         if (n < 0 || done < n) && hasAt(s, old, i) {
             append(mut out, substr(s, start, i))
             append(mut out, repl)
-            done = done + 1
-            i = i + len(old)
+            done++
+            i += len(old)
             start = i
         } else {
-            i = i + 1
+            i++
         }
     }
     append(mut out, substr(s, start, len(s)))
@@ -373,7 +373,7 @@ func hasAt(s string, sub string, at int) bool {
     if at < 0 || at + len(sub) > len(s) {
         return false
     }
-    for let mut j = 0; j < len(sub); j = j + 1 {
+    for let mut j = 0; j < len(sub); j++ {
         if s[at + j] != sub[j] {
             return false
         }
@@ -398,8 +398,8 @@ func (r mut Reader) Read(buf mut []u8) (int, error) {
     let mut n = 0
     for n < len(buf) && r.pos < len(r.s) {
         buf[n] = r.s[r.pos]
-        n = n + 1
-        r.pos = r.pos + 1
+        n++
+        r.pos++
     }
     return n, nil
 }

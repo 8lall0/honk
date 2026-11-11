@@ -122,7 +122,7 @@ func (c mut Checker) setTypes(e syntax.Expr, to int) {
 func (c mut Checker) view(p load.Program, x syntax.IndexExpr) int {
     let xt = c.ts.derefAll(c.expr(p, x.X))
     let mut bounds []int
-    for let mut k = 0; k < 2; k = k + 1 {
+    for let mut k = 0; k < 2; k++ {
         let mut b = clone(x.Index)
         if k == 1 {
             b = clone(x.Hi)
@@ -365,7 +365,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     } else if e is syntax.EArrayLit(a) {
         let et = c.resolveType(p, a.Elem, c.mod, c.file)
         c.info.ArrayElems.set(a.Id, et)
-        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+        for let mut i = 0; i < len(a.Elems); i++ {
             c.valueOf(p, a.Elems[i], et, "array literal")
         }
         if a.Fixed {
@@ -530,7 +530,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
         } else {
             c.errorf(e.Pos, format("{} is not a struct type", e.Type))
         }
-        for let mut i = 0; i < len(e.Fields); i = i + 1 {
+        for let mut i = 0; i < len(e.Fields); i++ {
             c.expr(p, e.Fields[i].Value)
         }
         return TInvalid
@@ -539,7 +539,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     if c.genTypes.has(sym) {
         t = c.genericType(p, sym, syntax.NamedType{ Id: e.Id, Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Type), Args: clone(e.Args) }, c.mod, c.file)
         if t == TInvalid {
-            for let mut i = 0; i < len(e.Fields); i = i + 1 {
+            for let mut i = 0; i < len(e.Fields); i++ {
                 c.expr(p, e.Fields[i].Value)
             }
             return TInvalid
@@ -548,7 +548,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     let n = c.ts.namedOf(t)
     c.info.StructLits.set(e.Id, t)
     let mut set map[string]bool
-    for let mut i = 0; i < len(e.Fields); i = i + 1 {
+    for let mut i = 0; i < len(e.Fields); i++ {
         let name = e.Fields[i].Name
         let fi = fieldIndex(c.ts.named[n].FieldNames, name)
         if fi < 0 {
@@ -563,7 +563,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
         if c.ts.named[n].Mod != c.mod && !exported(name) {
             c.errorf(e.Fields[i].Pos, format("field {} of {} is not exported; outside its module it starts at its zero value", name, c.ts.str(t)))
         }
-        c.valueOf(p, e.Fields[i].Value, c.ts.named[n].Fields[fi], concat("field ", name))
+        c.valueOf(p, e.Fields[i].Value, c.ts.named[n].Fields[fi], "field " + name)
     }
     return t
 }
@@ -654,7 +654,7 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
 // declareBindings declares an is pattern's bindings: borrows of variant
 // vi's fields of enum vn (TInvalid if vn < 0).
 func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool) {
-    for let mut i = 0; i < len(e.Bindings); i = i + 1 {
+    for let mut i = 0; i < len(e.Bindings); i++ {
         if e.Bindings[i].Name == "_" {
             continue
         }
@@ -695,7 +695,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
         return TBool
     }
     let pl = c.placeOf(e.X)
-    for let mut i = 0; i < len(e.Bindings); i = i + 1 {
+    for let mut i = 0; i < len(e.Bindings); i++ {
         if e.Bindings[i].Name == "_" {
             continue
         }
@@ -738,10 +738,6 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
         }
         return lt
     }
-    if lt == TString && rt == TString && op == "+" {
-        c.errorf(e.Pos, "Honk has no + on strings: use concat(a, b) or append(mut s, t)")
-        return TInvalid
-    }
     let t = c.unify(e, lt, rt)
     if t == TInvalid {
         return TInvalid
@@ -777,6 +773,9 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
             c.errorf(e.Pos, format("{} is not defined on {}", op, c.ts.str(t)))
         }
         return TBool
+    }
+    if op == "+" && t == TString {
+        return t // a new string: a + b + c is one allocation
     }
     if op == "+" || op == "-" {
         if !c.ts.isNumeric(t) {
@@ -873,7 +872,7 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
 // visible; the outer variables it uses are its captures.
 func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     let mut ps []PType
-    for let mut i = 0; i < len(fl.Params); i = i + 1 {
+    for let mut i = 0; i < len(fl.Params); i++ {
         if fl.Params[i].Variadic {
             c.errorf(fl.Params[i].Pos, "a function literal cannot be variadic")
         }
@@ -881,7 +880,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
         append(mut ps, PType{ Mode: fl.Params[i].Mode, T: t })
     }
     let mut rs []int
-    for let mut i = 0; i < len(fl.Results); i = i + 1 {
+    for let mut i = 0; i < len(fl.Results); i++ {
         append(mut rs, c.resolveType(p, fl.Results[i], c.mod, c.file))
     }
     let sig = c.ts.function(clone(ps), clone(rs), false)
@@ -900,7 +899,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     let symStart = len(c.syms)
     c.push()
     let mut syms []int
-    for let mut i = 0; i < len(fl.Params); i = i + 1 {
+    for let mut i = 0; i < len(fl.Params); i++ {
         append(mut syms, c.addParam(fl.Params[i].Name, fl.Params[i].Pos, ps[i]))
     }
     c.info.Params.set(fl.Id, own syms)
@@ -919,7 +918,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     sort.Ints(mut ids)
     let mut caps []int
     let mut seen map[int]bool
-    for let mut i = 0; i < len(ids); i = i + 1 {
+    for let mut i = 0; i < len(ids); i++ {
         if ids[i] <= fl.Id || ids[i] > fl.End {
             continue
         }

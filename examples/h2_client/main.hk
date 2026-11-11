@@ -23,10 +23,10 @@ func frame(typ int, flags int, stream int, payload []u8) []u8 {
     let n = len(payload)
     let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
     let s = beInt(stream)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < 4; i++ {
         append(mut f, s[i])
     }
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut f, payload[i])
     }
     return f
@@ -45,7 +45,7 @@ func readFrame(c mut tls.Conn) (int, int, int, []u8, error) {
 
 func readN(c mut tls.Conn, n int, out mut []u8) error {
     let mut buf []u8
-    for let mut i = 0; i < 1; i = i + 1 {
+    for let mut i = 0; i < 1; i++ {
         append(mut buf, 0)
     }
     for len(out) < n {
@@ -80,7 +80,7 @@ func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (int, string, int, erro
                 }
             }
         } else if typ == 0 {
-            body = body + len(p)
+            body += len(p)
         } else if typ == 4 && flags & 1 == 0 {
             let _, ?w = c.Write(frame(4, 1, 0, []u8{}))
             continue
@@ -106,7 +106,7 @@ func serve(l own tls.Listener) error {
     let _, ?w0b = c.Write(frame(6, 0, 0, []u8{1, 2, 3, 4, 5, 6, 7, 8}))
     // the connection's window: 1 MB more for the client's bodies
     let _, ?w0c = c.Write(frame(8, 0, 0, beInt(1048576)))
-    for let mut k = 0; k < 6; k = k + 1 {
+    for let mut k = 0; k < 6; k++ {
         let sid, path, n, ?rerr = awaitRequest(mut c, mut dec)
         if path == "/plain" {
             let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200"), field("content-type", "text/plain"), field("content-length", "6")})))
@@ -115,7 +115,7 @@ func serve(l own tls.Listener) error {
             // padded HEADERS (PADDED flag) split by CONTINUATION; padded DATA
             let block = headers([]hpack.HeaderField{field(":status", "201"), field("x-long", strings.Repeat("h", 300)), field("x-after", "yes")})
             let mut first = []u8{3}
-            for let mut i = 0; i < 100; i = i + 1 {
+            for let mut i = 0; i < 100; i++ {
                 append(mut first, block[i])
             }
             append(mut first, 0)
@@ -125,7 +125,7 @@ func serve(l own tls.Listener) error {
             let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
             let mut data = []u8{2}
             let msg = format("got {} bytes", n)
-            for let mut i = 0; i < len(msg); i = i + 1 {
+            for let mut i = 0; i < len(msg); i++ {
                 append(mut data, msg[i])
             }
             append(mut data, 0)
@@ -136,7 +136,7 @@ func serve(l own tls.Listener) error {
             let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
             // 200 KB in 16 KB frames: more than a default 64 KB window
             let chunk = bytes(strings.Repeat("x", 16000))
-            for let mut i = 0; i < 12; i = i + 1 {
+            for let mut i = 0; i < 12; i++ {
                 let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
             }
             let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
@@ -162,19 +162,19 @@ func main() error {
     c.TLSClientConfig.RootCAs = clone(pool)
     c.Timeout = 20 * time.Second
     let base = format("https://localhost:{}", port)
-    let r1, ?e1 = c.Get(concat(base, "/plain"))
+    let r1, ?e1 = c.Get(base + "/plain")
     let b1, _ = string(r1.Body)
     fmt.Println(r1.Proto, r1.Status, r1.Header.Get("Content-Type"), r1.ContentLength, b1)
-    let r2, ?e2 = c.Post(concat(base, "/split"), "text/plain", bytes(strings.Repeat("p", 70000)))
+    let r2, ?e2 = c.Post(base + "/split", "text/plain", bytes(strings.Repeat("p", 70000)))
     let b2, _ = string(r2.Body)
     fmt.Println(r2.Status, len(r2.Header.Get("X-Long")), r2.Header.Get("X-After"), b2)
-    let r3, ?e3 = c.Get(concat(base, "/big"))
+    let r3, ?e3 = c.Get(base + "/big")
     fmt.Println(r3.Status, len(r3.Body), r3.Header.Get("X-Trailer"), r3.Header.Has("Link"))
-    let _, e4 = c.Get(concat(base, "/reset"))
+    let _, e4 = c.Get(base + "/reset")
     fmt.Println(strings.Replace(str(e4), port, "PORT", 1))
     // GOAWAY below the request's stream: unprocessed, so sent again on a
     // new connection, which this server (gone) refuses
-    let _, e5 = c.Post(concat(base, "/goaway"), "text/plain", bytes("x"))
+    let _, e5 = c.Post(base + "/goaway", "text/plain", bytes("x"))
     fmt.Println(strings.HasPrefix(str(e5), format("Post \"{}/goaway\": dial tcp ", base)))
     let _ = io.EOF
     return nil

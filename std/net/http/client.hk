@@ -149,7 +149,7 @@ func urlErrorOp(method string) string {
     if method == "" {
         return "Get"
     }
-    return concat(substr(method, 0, 1), strings.ToLower(substr(method, 1, len(method))))
+    return substr(method, 0, 1) + strings.ToLower(substr(method, 1, len(method)))
 }
 
 func isRedirect(code int) bool {
@@ -193,7 +193,7 @@ func (c Client) Do(req Request) (Response, error) {
         if !isRedirect(resp.StatusCode) || loc == "" {
             return resp, nil
         }
-        redirects = redirects + 1
+        redirects++
         if redirects > 10 {
             return Response{}, error(format("{}: stopped after 10 redirects", ctx))
         }
@@ -344,7 +344,7 @@ func (c Client) findH2(key string) (h2handle, bool) {
     c.pool.Lock(func(p mut idlePool) {
         let mut keep []h2entry
         let mut list = take(mut p.h2s)
-        for let mut i = 0; i < len(list); i = i + 1 {
+        for let mut i = 0; i < len(list); i++ {
             if !list[i].h.usable(timeout) {
                 list[i].h.closeIdle()
                 continue
@@ -373,7 +373,7 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
     c.pool.Lock(func(p mut idlePool) {
         let mut keep []idleConn
         let mut list = take(mut p.conns)
-        for let mut i = len(list) - 1; i >= 0; i = i - 1 {
+        for let mut i = len(list) - 1; i >= 0; i-- {
             if time.Since(list[i].since) > timeout {
                 continue
             }
@@ -386,7 +386,7 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
             append(mut keep, take(mut list[i]))
         }
         // back in their order, oldest first
-        for let mut i = len(keep) - 1; i >= 0; i = i - 1 {
+        for let mut i = len(keep) - 1; i >= 0; i-- {
             append(mut p.conns, take(mut keep[i]))
         }
     })
@@ -409,9 +409,9 @@ func (c Client) release(key string, conn own transport, rd own reader, reuse boo
     let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
     c.pool.Lock(func(p mut idlePool) {
         let mut n = 0
-        for let mut i = 0; i < len(p.conns); i = i + 1 {
+        for let mut i = 0; i < len(p.conns); i++ {
             if p.conns[i].key == key {
-                n = n + 1
+                n++
             }
         }
         if n < max {

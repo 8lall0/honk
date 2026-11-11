@@ -18,7 +18,7 @@ struct fe {
 
 func le64(b []u8, at int) u64 {
     let mut v = u64(0)
-    for let mut i = 7; i >= 0; i = i - 1 {
+    for let mut i = 7; i >= 0; i-- {
         v = (v << 8) | u64(b[at + i])
     }
     return v
@@ -180,21 +180,21 @@ func cswap(a mut fe, b mut fe, c u64) {
     let t2 = m & (a.l2 ^ b.l2)
     let t3 = m & (a.l3 ^ b.l3)
     let t4 = m & (a.l4 ^ b.l4)
-    a.l0 = a.l0 ^ t0
-    b.l0 = b.l0 ^ t0
-    a.l1 = a.l1 ^ t1
-    b.l1 = b.l1 ^ t1
-    a.l2 = a.l2 ^ t2
-    b.l2 = b.l2 ^ t2
-    a.l3 = a.l3 ^ t3
-    b.l3 = b.l3 ^ t3
-    a.l4 = a.l4 ^ t4
-    b.l4 = b.l4 ^ t4
+    a.l0 ^= t0
+    b.l0 ^= t0
+    a.l1 ^= t1
+    b.l1 ^= t1
+    a.l2 ^= t2
+    b.l2 ^= t2
+    a.l3 ^= t3
+    b.l3 ^= t3
+    a.l4 ^= t4
+    b.l4 ^= t4
 }
 
 func squares(a fe, n int) fe {
     let mut t = a
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         t = square(t)
     }
     return t
@@ -224,22 +224,22 @@ func feBytes(v0 fe) [32]u8 {
     c = (v.l2 + c) >> 51
     c = (v.l3 + c) >> 51
     c = (v.l4 + c) >> 51
-    v.l0 = v.l0 + 19 * c
-    v.l1 = v.l1 + (v.l0 >> 51)
-    v.l0 = v.l0 & mask51
-    v.l2 = v.l2 + (v.l1 >> 51)
-    v.l1 = v.l1 & mask51
-    v.l3 = v.l3 + (v.l2 >> 51)
-    v.l2 = v.l2 & mask51
-    v.l4 = v.l4 + (v.l3 >> 51)
-    v.l3 = v.l3 & mask51
-    v.l4 = v.l4 & mask51
+    v.l0 += 19 * c
+    v.l1 += v.l0 >> 51
+    v.l0 &= mask51
+    v.l2 += v.l1 >> 51
+    v.l1 &= mask51
+    v.l3 += v.l2 >> 51
+    v.l2 &= mask51
+    v.l4 += v.l3 >> 51
+    v.l3 &= mask51
+    v.l4 &= mask51
     let ls = [5]u64{v.l0, v.l1, v.l2, v.l3, v.l4}
     let mut out [32]u8
-    for let mut i = 0; i < 5; i = i + 1 {
+    for let mut i = 0; i < 5; i++ {
         let off = i * 51
         let w = ls[i] << u64(off % 8)
-        for let mut j = 0; j < 8 && off / 8 + j < 32; j = j + 1 {
+        for let mut j = 0; j < 8 && off / 8 + j < 32; j++ {
             out[off / 8 + j] = out[off / 8 + j] | u8((w >> u64(8 * j)) & 255)
         }
     }
@@ -250,10 +250,10 @@ func feBytes(v0 fe) [32]u8 {
 // u-coordinate.
 func ScalarMult(scalar []u8, point []u8) [32]u8 {
     let mut e [32]u8
-    for let mut i = 0; i < 32; i = i + 1 {
+    for let mut i = 0; i < 32; i++ {
         e[i] = scalar[i]
     }
-    e[0] = e[0] & 248
+    e[0] &= 248
     e[31] = (e[31] & 127) | 64
     let x1 = feFromBytes(point)
     let mut x2 = fe{ l0: 1 }
@@ -261,9 +261,9 @@ func ScalarMult(scalar []u8, point []u8) [32]u8 {
     let mut x3 = x1
     let mut z3 = fe{ l0: 1 }
     let mut sw = u64(0)
-    for let mut pos = 254; pos >= 0; pos = pos - 1 {
+    for let mut pos = 254; pos >= 0; pos-- {
         let b = u64((e[pos / 8] >> u8(pos & 7)) & 1)
-        sw = sw ^ b
+        sw ^= b
         cswap(mut x2, mut x3, sw)
         cswap(mut z2, mut z3, sw)
         sw = b

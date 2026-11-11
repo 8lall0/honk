@@ -111,7 +111,11 @@ changed) before committing.
   the internal built-ins `.key(m, i)`/`.val(m, i)`, places at `m[*].key`/
   `.val`, compiled from the entry index), decode_rune, or recv; own.hk and
   the backend run the expansion. Length read once, `.i < len` rechecked.
-  No ternary, no match, no `+` on strings (use `concat`).
+  No ternary. **String `+`** (2026-11-11, reopened by the user): `a + b
+  + c` is one new string (`stringPlus`: the chain's operands read in
+  order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
+  appends in place (`honk_str_append`, amortized; it frees the old
+  buffer after copying, so `s += s` works). `concat` stays.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is

@@ -66,9 +66,9 @@ func (r mut Rand) next() (u64, u64) {
 func (r mut Rand) Uint64() u64 {
     let mut hi, lo = r.next()
     let cheapMul = u64(15750249268501108917)
-    hi = hi ^ (hi >> 32)
+    hi ^= hi >> 32
     hi = wrap_mul(hi, cheapMul)
-    hi = hi ^ (hi >> 48)
+    hi ^= hi >> 48
     hi = wrap_mul(hi, lo | 1)
     return hi
 }
@@ -144,7 +144,7 @@ func (r mut Rand) Uint32N(n u32) u32 {
 // positive is n as a u64, panicking unless n > 0 (Go's message).
 func positive(n int, name string) u64 {
     if n <= 0 {
-        panic(concat("invalid argument to ", name))
+        panic("invalid argument to " + name)
     }
     return u64(n)
 }
@@ -162,10 +162,10 @@ func (r mut Rand) Float32() f32 {
 // Perm returns a random permutation of 0, 1, ..., n-1.
 func (r mut Rand) Perm(n int) []int {
     let mut p = make([]int, n)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         p[i] = i
     }
-    for let mut i = n - 1; i > 0; i = i - 1 {
+    for let mut i = n - 1; i > 0; i-- {
         let j = int(r.uint64n(u64(i + 1)))
         swap(mut p, i, j)
     }
@@ -174,7 +174,7 @@ func (r mut Rand) Perm(n int) []int {
 
 // Shuffle shuffles n elements by calling swap(i, j) (Fisher-Yates, as Go's).
 func (r mut Rand) Shuffle(n int, swap_ func(int, int)) {
-    for let mut i = n - 1; i > 0; i = i - 1 {
+    for let mut i = n - 1; i > 0; i-- {
         let j = int(r.uint64n(u64(i + 1)))
         swap_(i, j)
     }

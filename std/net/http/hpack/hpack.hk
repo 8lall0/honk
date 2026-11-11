@@ -30,7 +30,7 @@ struct Decoder {
 // NewDecoder is a decoder whose table holds maxSize bytes at most.
 func NewDecoder(maxSize int) Decoder {
     let mut d = Decoder{ maxSize: maxSize, allowed: maxSize }
-    for let mut s = 0; s < 256; s = s + 1 {
+    for let mut s = 0; s < 256; s++ {
         d.huff.set((int(huffmanCodeLen[s]) << 32) | int(huffmanCodes[s]), s)
     }
     return d
@@ -58,7 +58,7 @@ func (d Decoder) at(i int) (HeaderField, bool) {
 func (d mut Decoder) evict() {
     for d.size > d.maxSize && len(d.dyn) > 0 {
         let last = len(d.dyn) - 1
-        d.size = d.size - d.dyn[last].Size()
+        d.size -= d.dyn[last].Size()
         truncate(mut d.dyn, last)
     }
 }
@@ -72,11 +72,11 @@ func (d mut Decoder) add(f HeaderField) {
         return
     }
     let mut next = []HeaderField{clone(f)}
-    for let mut i = 0; i < len(d.dyn); i = i + 1 {
+    for let mut i = 0; i < len(d.dyn); i++ {
         append(mut next, clone(d.dyn[i]))
     }
     d.dyn = next
-    d.size = d.size + s
+    d.size += s
     d.evict()
 }
 
@@ -103,9 +103,9 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
             return 0, i, false
         }
         let c = int(b[i])
-        i = i + 1
-        v = v + ((c & 127) << m)
-        m = m + 7
+        i++
+        v += (c & 127) << m
+        m += 7
         if c & 128 == 0 {
             return v, i, true
         }
@@ -132,10 +132,10 @@ func (d Decoder) readString(b []u8, at int) (string, int, error) {
     let mut out []u8
     let mut code = 0
     let mut bits = 0
-    for let mut k = i; k < i + n; k = k + 1 {
-        for let mut bit = 7; bit >= 0; bit = bit - 1 {
+    for let mut k = i; k < i + n; k++ {
+        for let mut bit = 7; bit >= 0; bit-- {
             code = (code << 1) | ((int(b[k]) >> bit) & 1)
-            bits = bits + 1
+            bits++
             if bits > 30 {
                 return "", i, error("hpack: invalid Huffman-encoded data")
             }
@@ -239,14 +239,14 @@ func putInt(out mut []u8, first u8, n int, v int) {
     let mut rest = v - mask
     for rest >= 128 {
         append(mut out, u8((rest & 127) | 128))
-        rest = rest >> 7
+        rest >>= 7
     }
     append(mut out, u8(rest))
 }
 
 func putString(out mut []u8, s string) {
     putInt(mut out, 0, 7, len(s))
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         append(mut out, s[i])
     }
 }
@@ -258,7 +258,7 @@ func Encode(out mut []u8, f HeaderField) {
     let names = staticNames()
     let values = staticValues()
     let mut nameAt = 0
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         if names[i] == f.Name {
             if values[i] == f.Value {
                 putInt(mut out, 0x80, 7, i + 1)
@@ -279,7 +279,7 @@ func Encode(out mut []u8, f HeaderField) {
 // EncodeAll is the block of fields.
 func EncodeAll(fields []HeaderField) []u8 {
     let mut out []u8
-    for let mut i = 0; i < len(fields); i = i + 1 {
+    for let mut i = 0; i < len(fields); i++ {
         Encode(mut out, fields[i])
     }
     return out
@@ -295,7 +295,7 @@ func HuffmanDecode(b []u8) (string, error) {
     let d = NewDecoder(0)
     let mut lit []u8
     putInt(mut lit, 0x80, 7, len(b))
-    for let mut i = 0; i < len(b); i = i + 1 {
+    for let mut i = 0; i < len(b); i++ {
         append(mut lit, b[i])
     }
     let s, _, err = d.readString(lit, 0)

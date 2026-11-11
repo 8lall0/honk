@@ -38,7 +38,7 @@ func serve(l own quic.Listener) {
             for id in ss {
                 let data, fin, _ = ln.Take(h, id)
                 let mut k = -1
-                for let mut j = 0; j < len(ids); j = j + 1 {
+                for let mut j = 0; j < len(ids); j++ {
                     if ids[j] == id && owners[j] == h {
                         k = j
                     }
@@ -49,7 +49,7 @@ func serve(l own quic.Listener) {
                     append(mut bufs, []u8{})
                     k = len(ids) - 1
                 }
-                for let mut b = 0; b < len(data); b = b + 1 {
+                for let mut b = 0; b < len(data); b++ {
                     append(mut bufs[k], data[b])
                 }
                 if fin {
@@ -76,7 +76,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         return
     }
     let mut buf []u8
-    for let mut i = 0; i < 65536; i = i + 1 {
+    for let mut i = 0; i < 65536; i++ {
         append(mut buf, 0)
     }
     let mut client = ""
@@ -106,7 +106,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         let k, from, ferr = f.ReadFrom(mut buf)
         if ferr == nil {
             client = from
-            n = n + 1
+            n++
             if !lose || n % 5 != 0 {
                 let _, _ = back.Write(buf[0:k])
             }
@@ -116,7 +116,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
         let m, berr = back.Read(mut buf)
         if berr == nil && client != "" && !mute {
-            n = n + 1
+            n++
             if !lose || n % 5 != 0 {
                 let _, _ = f.WriteTo(buf[0:m], client)
             }
@@ -132,7 +132,7 @@ func echo(c mut quic.Conn, msg string) (string, error) {
     let dl = time.Now().Add(60 * time.Second)
     for {
         let d, fin, ?rerr = c.Read(id, dl)
-        for let mut i = 0; i < len(d); i = i + 1 {
+        for let mut i = 0; i < len(d); i++ {
             append(mut got, d[i])
         }
         if fin {

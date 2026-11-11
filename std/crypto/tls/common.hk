@@ -127,7 +127,7 @@ func VersionName(v int) string {
 func hex4(v int) string {
     let digits = "0123456789ABCDEF"
     let mut out = ""
-    for let mut i = 12; i >= 0; i = i - 4 {
+    for let mut i = 12; i >= 0; i -= 4 {
         let d = (v >> i) & 15
         append(mut out, substr(digits, d, d + 1))
     }
@@ -192,7 +192,7 @@ func alertText(a int) string {
         "insufficient security level", "internal error", "inappropriate fallback", "user canceled", "no renegotiation",
         "missing extension", "unsupported extension", "certificate unobtainable", "unrecognized name", "bad certificate status response",
         "bad certificate hash value", "unknown PSK identity", "certificate required", "no application protocol"}
-    for let mut i = 0; i < len(codes); i = i + 1 {
+    for let mut i = 0; i < len(codes); i++ {
         if codes[i] == a {
             return clone(texts[i])
         }
@@ -218,7 +218,7 @@ func put24(b mut []u8, v int) {
 }
 
 func putBytes(b mut []u8, data []u8) {
-    for let mut i = 0; i < len(data); i = i + 1 {
+    for let mut i = 0; i < len(data); i++ {
         append(mut b, data[i])
     }
 }
@@ -263,7 +263,7 @@ func (p mut parser) u8() int {
         p.ok = false
         return 0
     }
-    p.at = p.at + 1
+    p.at++
     return int(p.b[p.at - 1])
 }
 
@@ -272,7 +272,7 @@ func (p mut parser) u16() int {
         p.ok = false
         return 0
     }
-    p.at = p.at + 2
+    p.at += 2
     return (int(p.b[p.at - 2]) << 8) | int(p.b[p.at - 1])
 }
 
@@ -281,7 +281,7 @@ func (p mut parser) u24() int {
         p.ok = false
         return 0
     }
-    p.at = p.at + 3
+    p.at += 3
     return (int(p.b[p.at - 3]) << 16) | (int(p.b[p.at - 2]) << 8) | int(p.b[p.at - 1])
 }
 
@@ -290,7 +290,7 @@ func (p mut parser) bytes(n int) []u8 {
         p.ok = false
         return []u8{}
     }
-    p.at = p.at + n
+    p.at += n
     return clone(p.b[p.at - n:p.at])
 }
 

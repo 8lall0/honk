@@ -24,7 +24,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
         let sym = c.genericSym(x.X)
         if sym >= 0 {
             let mut targs []int
-            for let mut i = 0; i < len(x.Args); i = i + 1 {
+            for let mut i = 0; i < len(x.Args); i++ {
                 append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
             }
             return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
@@ -42,7 +42,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             let args, ok = indexAsType(x.Index)
             if ok {
                 let mut targs []int
-                for let mut i = 0; i < len(args); i = i + 1 {
+                for let mut i = 0; i < len(args); i++ {
                     append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
                 }
                 return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
@@ -127,7 +127,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
 }
 
 func (c mut Checker) argsOnly(p load.Program, call syntax.CallExpr) {
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if !isTypeArg(call.Args[i].X) {
             c.expr(p, call.Args[i].X)
         }
@@ -187,13 +187,13 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         first = 1
     }
-    for let mut i = first; i < len(c.ts.list[sig].Params); i = i + 1 {
+    for let mut i = first; i < len(c.ts.list[sig].Params); i++ {
         append(mut params, c.ts.list[sig].Params[i])
     }
     if c.ts.list[sig].Variadic {
         return c.variadicCall(p, call, sig, params, own ci, name)
     }
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if call.Args[i].Spread {
             c.errorf(exprPos(call.Args[i].X), format("{} is not variadic, so {}... cannot be spread into it", name, exprString(call.Args[i].X)))
         }
@@ -202,7 +202,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
         c.errorf(call.Pos, format("{} takes {} argument(s), got {}", name, len(params), len(call.Args)))
         c.argsOnly(p, call)
     } else {
-        for let mut i = 0; i < len(call.Args); i = i + 1 {
+        for let mut i = 0; i < len(call.Args); i++ {
             c.argCallee = ci.Func
             c.checkArg(p, call.Args[i], params[i], name, i)
         }
@@ -232,7 +232,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     ci.Variadic = true
     ci.VarStart = fixed
     ci.VarMode = vp.Mode
-    for let mut i = 0; i < fixed; i = i + 1 {
+    for let mut i = 0; i < fixed; i++ {
         if call.Args[i].Spread {
             c.errorf(exprPos(call.Args[i].X), "only the last argument can be spread with ...")
         }
@@ -251,7 +251,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
         c.info.Calls.set(call.Id, own ci)
         return result
     }
-    for let mut j = 0; j < rest; j = j + 1 {
+    for let mut j = 0; j < rest; j++ {
         if call.Args[fixed + j].Spread {
             c.errorf(exprPos(call.Args[fixed + j].X), format("{}... must be the only variadic argument", exprString(call.Args[fixed + j].X)))
         }
@@ -593,7 +593,7 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
     if k == CallMethod || k == CallIface {
         c.goParam(pos, name, ci.Recv, "the receiver")
     }
-    for let mut i = 0; i < len(ci.Params); i = i + 1 {
+    for let mut i = 0; i < len(ci.Params); i++ {
         c.goParam(pos, name, ci.Params[i], format("argument {}", i + 1))
     }
     if k == CallValue {
@@ -675,10 +675,10 @@ func (c mut Checker) embedWalk(dir string, rel string, files mut []EmbedFile) st
     if err != nil {
         return fmt.Sprint(err)
     }
-    for let mut i = 0; i < len(entries); i = i + 1 {
+    for let mut i = 0; i < len(entries); i++ {
         let name = entries[i].Name()
-        let p = concat(concat(rel, "/"), name)
-        let full = concat(concat(dir, "/"), name)
+        let p = rel + "/" + name
+        let full = dir + "/" + name
         if entries[i].IsDir() {
             let why = c.embedWalk(full, p, mut files)
             if why != "" {

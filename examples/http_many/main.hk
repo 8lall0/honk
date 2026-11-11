@@ -10,7 +10,7 @@ import "sync"
 
 func client(base own string, k int, out chan int) {
     let mut sum = 0
-    for let mut i = 0; i < 5; i = i + 1 {
+    for let mut i = 0; i < 5; i++ {
         let resp, err = http.Get(format("{}/sq/{}?from={}", base, k * 5 + i, k))
         if err != nil {
             fmt.Println("client", k, err)
@@ -19,7 +19,7 @@ func client(base own string, k int, out chan int) {
         }
         let text, _ = string(clone(resp.Body))
         let v, _ = strconv.Atoi(text)
-        sum = sum + v
+        sum += v
     }
     send(out, sum)
 }
@@ -38,17 +38,17 @@ func main() error {
     let _ = go http.Serve(own l, own mux)
     let clients = 30
     let out = make(chan int, clients)
-    for let mut k = 0; k < clients; k = k + 1 {
+    for let mut k = 0; k < clients; k++ {
         go client(clone(base), k, out)
     }
     let mut total = 0
-    for let mut k = 0; k < clients; k = k + 1 {
+    for let mut k = 0; k < clients; k++ {
         let v, _ = recv(out)
-        total = total + v
+        total += v
     }
     let mut want = 0
-    for let mut n = 0; n < clients * 5; n = n + 1 {
-        want = want + n * n
+    for let mut n = 0; n < clients * 5; n++ {
+        want += n * n
     }
     let served, _ = counts.Get("squares")
     fmt.Println(total == want, total, served)

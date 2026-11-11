@@ -20,12 +20,12 @@ func monthNames(long bool) []string {
 // match reports whether s1 and s2 (of the same length) match ignoring
 // ASCII case.
 func match(s1 string, s2 string) bool {
-    for let mut i = 0; i < len(s1); i = i + 1 {
+    for let mut i = 0; i < len(s1); i++ {
         let mut c1 = s1[i]
         let mut c2 = s2[i]
         if c1 != c2 {
-            c1 = c1 | 32
-            c2 = c2 | 32
+            c1 |= 32
+            c2 |= 32
             if c1 != c2 || c1 < 'a' || c1 > 'z' {
                 return false
             }
@@ -36,7 +36,7 @@ func match(s1 string, s2 string) bool {
 
 // lookup finds which of tab starts val: (index, rest, ok).
 func lookup(tab []string, val string) (int, string, bool) {
-    for let mut i = 0; i < len(tab); i = i + 1 {
+    for let mut i = 0; i < len(tab); i++ {
         let v = tab[i]
         if len(val) >= len(v) && match(substr(val, 0, len(v)), v) {
             return i, substr(val, len(v), len(val)), true
@@ -65,7 +65,7 @@ func getnum3(s string, fixed bool) (int, string, bool) {
     let mut i = 0
     for i < 3 && isDigitAt(s, i) {
         n = n * 10 + int(s[i] - '0')
-        i = i + 1
+        i++
     }
     if i == 0 || (fixed && i != 3) {
         return 0, clone(s), false
@@ -76,7 +76,7 @@ func getnum3(s string, fixed bool) (int, string, bool) {
 func cutspace(s string) string {
     let mut i = 0
     for i < len(s) && s[i] == ' ' {
-        i = i + 1
+        i++
     }
     return substr(s, i, len(s))
 }
@@ -115,7 +115,7 @@ func atoi(s string) (int, bool) {
         return 0, false
     }
     let mut x = 0
-    for let mut i = 0; i < len(t); i = i + 1 {
+    for let mut i = 0; i < len(t); i++ {
         if t[i] < '0' || t[i] > '9' {
             return 0, false
         }
@@ -131,7 +131,7 @@ func atoi(s string) (int, bool) {
 func leadingDigits(s string) int {
     let mut i = 0
     for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-        i = i + 1
+        i++
     }
     return i
 }
@@ -158,8 +158,8 @@ func parseNanoseconds(value string, nbytes0 int) (int, string, bool) {
         return 0, "fractional second", true
     }
     let mut v = ns
-    for let mut i = 0; i < 10 - nbytes; i = i + 1 {
-        v = v * 10
+    for let mut i = 0; i < 10 - nbytes; i++ {
+        v *= 10
     }
     return v, "", true
 }
@@ -207,7 +207,7 @@ func parseTimeZone(value string) (int, bool) {
     }
     let mut upper = 0
     for upper < 6 && upper < len(value) && value[upper] >= 'A' && value[upper] <= 'Z' {
-        upper = upper + 1
+        upper++
     }
     if upper == 5 && value[4] == 'T' {
         return 5, true
@@ -317,9 +317,9 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 ok = yok
                 year = y
                 if year >= 69 {
-                    year = year + 1900
+                    year += 1900
                 } else {
-                    year = year + 2000
+                    year += 2000
                 }
             }
         } else if k == stdLongYear {
@@ -358,7 +358,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             value = rest
             ok = dok
         } else if k == stdUnderYearDay || k == stdZeroYearDay {
-            for let mut i = 0; i < 2; i = i + 1 {
+            for let mut i = 0; i < 2; i++ {
                 if k == stdUnderYearDay && len(value) > 0 && value[0] == ' ' {
                     value = substr(value, 1, len(value))
                 }
@@ -405,7 +405,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 if nk != stdFracSecond0 && nk != stdFracSecond9 {
                     let mut n = 2
                     for n < len(value) && isDigitAt(value, n) {
-                        n = n + 1
+                        n++
                     }
                     let ns, re, nok = parseNanoseconds(value, n)
                     nsec = ns
@@ -535,7 +535,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             if len(value) >= 2 && commaOrPeriod(value[0]) && value[1] >= '0' && value[1] <= '9' {
                 let mut i = 0
                 for i + 1 < len(value) && value[i + 1] >= '0' && value[i + 1] <= '9' {
-                    i = i + 1
+                    i++
                 }
                 let ns, re, nok = parseNanoseconds(value, 1 + i)
                 nsec = ns
@@ -552,7 +552,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         }
     }
     if pmSet && hour < 12 {
-        hour = hour + 12
+        hour += 12
     } else if amSet && hour == 12 {
         hour = 0
     }
@@ -565,7 +565,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 m = 2
                 d = 29
             } else if yday > 31 + 29 {
-                yday = yday - 1
+                yday--
             }
         }
         if yday < 1 || yday > 365 {
@@ -574,7 +574,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         if m == 0 {
             m = (yday - 1) / 31 + 1
             if daysBefore(m + 1) < yday {
-                m = m + 1
+                m++
             }
             d = yday - daysBefore(m)
         }

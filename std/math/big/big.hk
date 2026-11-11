@@ -60,7 +60,7 @@ func cmpAbs(a []u32, b []u32) int {
         }
         return 1
     }
-    for let mut i = len(a) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(a) - 1; i >= 0; i-- {
         if a[i] != b[i] {
             if a[i] < b[i] {
                 return -1
@@ -85,7 +85,7 @@ func addAbs(a []u32, b []u32) []u32 {
     }
     let mut r []u32
     let mut carry = u64(0)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let s = limb(a, i) + limb(b, i) + carry
         append(mut r, u32(s & mask))
         carry = s >> 32
@@ -100,7 +100,7 @@ func addAbs(a []u32, b []u32) []u32 {
 func subAbs(a []u32, b []u32) []u32 {
     let mut r []u32
     let mut borrow = u64(0)
-    for let mut i = 0; i < len(a); i = i + 1 {
+    for let mut i = 0; i < len(a); i++ {
         let d = u64(a[i]) + 4294967296 - limb(b, i) - borrow
         append(mut r, u32(d & mask))
         if d >> 32 == 0 {
@@ -118,13 +118,13 @@ func mulAbs(a []u32, b []u32) []u32 {
         return none
     }
     let mut r []u32
-    for let mut k = 0; k < len(a) + len(b); k = k + 1 {
+    for let mut k = 0; k < len(a) + len(b); k++ {
         append(mut r, u32(0))
     }
-    for let mut i = 0; i < len(a); i = i + 1 {
+    for let mut i = 0; i < len(a); i++ {
         let mut carry = u64(0)
         let ai = u64(a[i])
-        for let mut j = 0; j < len(b); j = j + 1 {
+        for let mut j = 0; j < len(b); j++ {
             let t = ai * u64(b[j]) + u64(r[i + j]) + carry
             r[i + j] = u32(t & mask)
             carry = t >> 32
@@ -137,12 +137,12 @@ func mulAbs(a []u32, b []u32) []u32 {
 // divSmall divides a by d (not 0): quotient and remainder.
 func divSmall(a []u32, d u32) ([]u32, u32) {
     let mut q []u32
-    for let mut k = 0; k < len(a); k = k + 1 {
+    for let mut k = 0; k < len(a); k++ {
         append(mut q, u32(0))
     }
     let dd = u64(d)
     let mut rem = u64(0)
-    for let mut i = len(a) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(a) - 1; i >= 0; i-- {
         let cur = (rem << 32) | u64(a[i])
         q[i] = u32(cur / dd)
         rem = cur % dd
@@ -157,8 +157,8 @@ func bitLenAbs(a []u32) int {
     let mut top = a[len(a) - 1]
     let mut n = 0
     for top != 0 {
-        top = top >> 1
-        n = n + 1
+        top >>= 1
+        n++
     }
     return (len(a) - 1) * 32 + n
 }
@@ -174,11 +174,11 @@ func lshAbs(a []u32, n int) []u32 {
     }
     let limbs = n / 32
     let bits = u64(n % 32)
-    for let mut i = 0; i < limbs; i = i + 1 {
+    for let mut i = 0; i < limbs; i++ {
         append(mut r, u32(0))
     }
     let mut carry = u64(0)
-    for let mut i = 0; i < len(a); i = i + 1 {
+    for let mut i = 0; i < len(a); i++ {
         let v = (u64(a[i]) << bits) | carry
         append(mut r, u32(v & mask))
         carry = v >> 32
@@ -191,7 +191,7 @@ func rshAbs(a []u32, n int) []u32 {
     let mut r []u32
     let limbs = n / 32
     let bits = u64(n % 32)
-    for let mut i = limbs; i < len(a); i = i + 1 {
+    for let mut i = limbs; i < len(a); i++ {
         let lo = u64(a[i]) >> bits
         let hi = (limb(a, i + 1) << (32 - bits)) & mask
         append(mut r, u32(lo | hi))
@@ -212,17 +212,17 @@ func divAbs(a []u32, b []u32) ([]u32, []u32) {
         return q, rem
     }
     let mut q []u32
-    for let mut k = 0; k < len(a); k = k + 1 {
+    for let mut k = 0; k < len(a); k++ {
         append(mut q, u32(0))
     }
     let mut r []u32
-    for let mut i = bitLenAbs(a) - 1; i >= 0; i = i - 1 {
+    for let mut i = bitLenAbs(a) - 1; i >= 0; i-- {
         r = trim(lshAbs(r, 1))
         if bitAt(a, i) {
             if len(r) == 0 {
                 append(mut r, u32(1))
             } else {
-                r[0] = r[0] | 1
+                r[0] |= 1
             }
         }
         if cmpAbs(r, b) >= 0 {
@@ -376,7 +376,7 @@ func (x Int) Rsh(n int) Int {
 func twos(x Int, n int) []u32 {
     let mut r []u32
     if !x.neg {
-        for let mut i = 0; i < n; i = i + 1 {
+        for let mut i = 0; i < n; i++ {
             append(mut r, u32(limb(x.abs, i)))
         }
         return r
@@ -384,7 +384,7 @@ func twos(x Int, n int) []u32 {
     let mut one []u32
     append(mut one, u32(1))
     let m = subAbs(x.abs, one)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut r, ^u32(limb(m, i)))
     }
     return r
@@ -396,7 +396,7 @@ func fromTwos(t own []u32) Int {
         return mk(false, own t)
     }
     let mut m []u32
-    for let mut i = 0; i < len(t); i = i + 1 {
+    for let mut i = 0; i < len(t); i++ {
         append(mut m, ^t[i])
     }
     let mut one []u32
@@ -416,7 +416,7 @@ func (x Int) And(y Int) Int {
     let a = twos(x, n)
     let b = twos(y, n)
     let mut r []u32
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut r, a[i] & b[i])
     }
     return fromTwos(own r)
@@ -427,7 +427,7 @@ func (x Int) Or(y Int) Int {
     let a = twos(x, n)
     let b = twos(y, n)
     let mut r []u32
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut r, a[i] | b[i])
     }
     return fromTwos(own r)
@@ -438,7 +438,7 @@ func (x Int) Xor(y Int) Int {
     let a = twos(x, n)
     let b = twos(y, n)
     let mut r []u32
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut r, a[i] ^ b[i])
     }
     return fromTwos(own r)
@@ -523,7 +523,7 @@ func (x Int) Text(base int) string {
     if x.neg {
         append(mut out, '-')
     }
-    for let mut i = len(rev) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(rev) - 1; i >= 0; i-- {
         append(mut out, rev[i])
     }
     let s, _ = string(out)
@@ -554,16 +554,16 @@ func Parse(s string, base0 int) (Int, bool) {
             let c = lower(s[i + 1])
             if c == 'x' {
                 base = 16
-                i = i + 2
+                i += 2
             } else if c == 'b' {
                 base = 2
-                i = i + 2
+                i += 2
             } else if c == 'o' {
                 base = 8
-                i = i + 2
+                i += 2
             } else {
                 base = 8
-                i = i + 1
+                i++
             }
         }
     }
@@ -571,7 +571,7 @@ func Parse(s string, base0 int) (Int, bool) {
     let mut any = false
     for i < len(s) {
         let c = s[i]
-        i = i + 1
+        i++
         if c == '_' && underscores {
             continue
         }
@@ -597,7 +597,7 @@ func Parse(s string, base0 int) (Int, bool) {
 func mulAddSmall(a []u32, m u64, d u64) []u32 {
     let mut r []u32
     let mut carry = d
-    for let mut i = 0; i < len(a); i = i + 1 {
+    for let mut i = 0; i < len(a); i++ {
         let t = u64(a[i]) * m + carry
         append(mut r, u32(t & mask))
         carry = t >> 32
@@ -628,7 +628,7 @@ func underscoreOK(s string) bool {
     }
     for i < len(s) {
         let c = s[i]
-        i = i + 1
+        i++
         if c >= '0' && c <= '9' || hex && lower(c) >= 'a' && lower(c) <= 'f' {
             saw = '0'
         } else if c == '_' {

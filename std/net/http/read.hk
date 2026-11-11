@@ -43,7 +43,7 @@ func (r reader) buffered() int {
 func (r mut reader) fill(c mut transport) error {
     if r.start > 0 {
         let mut rest []u8
-        for let mut i = r.start; i < len(r.buf); i = i + 1 {
+        for let mut i = r.start; i < len(r.buf); i++ {
             append(mut rest, r.buf[i])
         }
         r.buf = rest
@@ -51,12 +51,12 @@ func (r mut reader) fill(c mut transport) error {
     }
     // a whole slice: through an interface method a view could be grown
     if len(r.tmp) == 0 {
-        for let mut i = 0; i < 4096; i = i + 1 {
+        for let mut i = 0; i < 4096; i++ {
             append(mut r.tmp, 0)
         }
     }
     let n, ?err = c.Read(mut r.tmp)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut r.buf, r.tmp[i])
     }
     return nil
@@ -67,11 +67,11 @@ func (r mut reader) fill(c mut transport) error {
 func (r mut reader) line(c mut transport, limit int) (string, error) {
     let mut scanned = 0 // bytes after start known to hold no newline
     for {
-        for let mut i = r.start + scanned; i < len(r.buf); i = i + 1 {
+        for let mut i = r.start + scanned; i < len(r.buf); i++ {
             if r.buf[i] == '\n' {
                 let mut end = i
                 if end > r.start && r.buf[end - 1] == '\r' {
-                    end = end - 1
+                    end--
                 }
                 let text, serr = string(clone(r.buf[r.start:end]))
                 r.start = i + 1
@@ -112,11 +112,11 @@ func (r mut reader) take(c mut transport, n int, out mut []u8) error {
         if k > left {
             k = left
         }
-        for let mut i = 0; i < k; i = i + 1 {
+        for let mut i = 0; i < k; i++ {
             append(mut out, r.buf[r.start + i])
         }
-        r.start = r.start + k
-        left = left - k
+        r.start += k
+        left -= k
     }
     return nil
 }
@@ -125,7 +125,7 @@ func (r mut reader) take(c mut transport, n int, out mut []u8) error {
 // limit bytes).
 func (r mut reader) rest(c mut transport, out mut []u8, limit int) error {
     for {
-        for let mut i = r.start; i < len(r.buf); i = i + 1 {
+        for let mut i = r.start; i < len(r.buf); i++ {
             append(mut out, r.buf[i])
         }
         r.start = len(r.buf)
@@ -190,13 +190,13 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
         if key == "" {
             return error(format("malformed MIME header line: {}", strconv.Quote(line)))
         }
-        for let mut i = 0; i < len(key); i = i + 1 {
+        for let mut i = 0; i < len(key); i++ {
             if !validHeaderFieldByte(key[i]) && key[i] != ' ' {
                 return error(format("malformed MIME header line: {}", strconv.Quote(line)))
             }
         }
         let value = strings.TrimLeft(substr(line, colon + 1, len(line)), " \t")
-        for let mut i = 0; i < len(value); i = i + 1 {
+        for let mut i = 0; i < len(value); i++ {
             if (value[i] < ' ' && value[i] != '\t') || value[i] == 127 {
                 return error(format("malformed MIME header line: {}", strconv.Quote(line)))
             }
@@ -220,7 +220,7 @@ func validMethod(m string) bool {
     if m == "" {
         return false
     }
-    for let mut i = 0; i < len(m); i = i + 1 {
+    for let mut i = 0; i < len(m); i++ {
         if !validHeaderFieldByte(m[i]) {
             return false
         }
@@ -259,7 +259,7 @@ func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit int,
 // digits only).
 func contentLength(cls []string) (int, error) {
     let first = strings.TrimSpace(cls[0])
-    for let mut i = 1; i < len(cls); i = i + 1 {
+    for let mut i = 1; i < len(cls); i++ {
         if strings.TrimSpace(cls[i]) != first {
             return 0, error("http: message cannot contain multiple Content-Length headers")
         }
@@ -268,7 +268,7 @@ func contentLength(cls []string) (int, error) {
         return 0, error(format("bad Content-Length {}", strconv.Quote(first)))
     }
     let mut n = 0
-    for let mut i = 0; i < len(first); i = i + 1 {
+    for let mut i = 0; i < len(first); i++ {
         if first[i] < '0' || first[i] > '9' || n > 1000000000000000 {
             return 0, error(format("bad Content-Length {}", strconv.Quote(first)))
         }
@@ -291,7 +291,7 @@ func (r mut reader) chunked(c mut transport, h mut Header, out mut []u8, limit i
             return error("invalid byte in chunk length")
         }
         let mut n = 0
-        for let mut i = 0; i < len(size); i = i + 1 {
+        for let mut i = 0; i < len(size); i++ {
             let d = hexVal(size[i])
             if d < 0 {
                 return error("invalid byte in chunk length")

@@ -138,12 +138,12 @@ func (l lexer) peekAt(n int) u8 {
 
 func (l mut lexer) next() rune {
     let r, size = decode_rune(l.src, l.off)
-    l.off = l.off + size
+    l.off += size
     if r == '\n' {
-        l.line = l.line + 1
+        l.line++
         l.col = 1
     } else {
-        l.col = l.col + 1
+        l.col++
     }
     return r
 }
@@ -151,7 +151,7 @@ func (l mut lexer) next() rune {
 func (l lexer) needSemi() bool {
     let mut last = len(l.toks) - 1
     for last >= 0 && l.toks[last].Kind == TokComment {
-        last = last - 1
+        last--
     }
     if last < 0 {
         return false
@@ -292,9 +292,9 @@ func (l mut lexer) run() bool {
         } else {
             let op = l.operatorAt()
             if op == "" {
-                return l.fail(pos, concat("unexpected character ", strconv.QuoteRune(c)))
+                return l.fail(pos, "unexpected character " + strconv.QuoteRune(c))
             }
-            for let mut i = 0; i < len(op); i = i + 1 {
+            for let mut i = 0; i < len(op); i++ {
                 l.next()
             }
             if op == ";" {
@@ -311,7 +311,7 @@ func (l mut lexer) run() bool {
 
 // operatorAt returns the longest operator at the current offset, or "".
 func (l lexer) operatorAt() string {
-    for let mut i = 0; i < len(l.ops); i = i + 1 {
+    for let mut i = 0; i < len(l.ops); i++ {
         if hasAt(l.src, l.off, l.ops[i]) {
             return clone(l.ops[i])
         }
@@ -323,7 +323,7 @@ func hasAt(s string, at int, sub string) bool {
     if at + len(sub) > len(s) {
         return false
     }
-    for let mut i = 0; i < len(sub); i = i + 1 {
+    for let mut i = 0; i < len(sub); i++ {
         if s[at + i] != sub[i] {
             return false
         }
@@ -335,9 +335,9 @@ func hasAt(s string, at int, sub string) bool {
 // header, the text up to the first line holding only '}' is one TokAsm.
 func (l mut lexer) trackAsm(op string, pos Pos) bool {
     if l.asmState == 1 && op == "(" {
-        l.asmDepth = l.asmDepth + 1
+        l.asmDepth++
     } else if l.asmState == 1 && op == ")" {
-        l.asmDepth = l.asmDepth - 1
+        l.asmDepth--
         if l.asmDepth == 0 {
             l.asmState = 2
         }
@@ -423,7 +423,7 @@ func (l mut lexer) number(pos Pos) {
             let d = l.peekAt(n)
             if d >= '0' && d <= '9' {
                 isFloat = true
-                for let mut i = 0; i < n; i = i + 1 {
+                for let mut i = 0; i < n; i++ {
                     l.next()
                 }
                 for l.off < len(l.src) && (unicode.IsDigit(l.peek()) || l.peek() == '_') {
@@ -476,10 +476,10 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
             } else if d >= 'A' && d <= 'F' {
                 n = int(d) - int('A') + 10
             } else {
-                return rune(0), l.fail(pos, concat(concat("invalid hex digit ", strconv.QuoteRune(d)), " in \\u{...}"))
+                return rune(0), l.fail(pos, "invalid hex digit " + strconv.QuoteRune(d) + " in \\u{...}")
             }
             v = wrap_add(wrap_mul(v, 16), i32(n))
-            digits = digits + 1
+            digits++
         }
         if l.off >= len(l.src) || digits == 0 {
             return rune(0), l.fail(pos, "malformed \\u{...} escape")
@@ -490,7 +490,7 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
         }
         return rune(int(v)), true
     }
-    return rune(0), l.fail(pos, concat("unknown escape \\", str(c)))
+    return rune(0), l.fail(pos, "unknown escape \\" + str(c))
 }
 
 func (l mut lexer) str(pos Pos) bool {

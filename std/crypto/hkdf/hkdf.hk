@@ -12,7 +12,7 @@ func Extract(h func() hash.Hash, secret []u8, salt []u8) ([]u8, error) {
     let mut s = clone(salt)
     if len(s) == 0 {
         let size = h().Size()
-        for let mut i = 0; i < size; i = i + 1 {
+        for let mut i = 0; i < size; i++ {
             append(mut s, 0)
         }
     }
@@ -36,11 +36,11 @@ func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength int) 
         let _, _ = m.Write(info)
         let _, _ = m.Write([]u8{counter})
         prev = m.Sum([]u8{})
-        for let mut i = 0; i < len(prev) && len(out) < keyLength; i = i + 1 {
+        for let mut i = 0; i < len(prev) && len(out) < keyLength; i++ {
             append(mut out, prev[i])
         }
         if counter < 255 {
-            counter = counter + 1
+            counter++
         }
     }
     return out, nil

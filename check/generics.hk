@@ -140,7 +140,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     let tps = clone(p.Modules[tloc.Mod].Files[tloc.File].Funcs[tloc.Idx].TypeParams)
     let consts = c.constBinds(tps, mut targs, pos, funcName(p.Modules[tloc.Mod].Files[tloc.File].Funcs[tloc.Idx]))
     let mut parts []string
-    for let mut i = 0; i < len(targs); i = i + 1 {
+    for let mut i = 0; i < len(targs); i++ {
         append(mut parts, str(targs[i]))
     }
     let mut key = format("{}:{}", tmpl, strings.Join(parts, ","))
@@ -156,7 +156,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     c.renumberInst(mut fd, consts)
     let mut binds map[string]int
     let mut names []string
-    for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i = i + 1 {
+    for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i++ {
         binds.set(clone(fd.TypeParams[i].Name), targs[i])
         append(mut names, c.ts.str(targs[i]))
         if isConstParam(fd.TypeParams[i]) {
@@ -191,7 +191,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
 // instance adds no errors of its own.
 func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []int, pos syntax.Pos, what string) map[string]string {
     let mut consts map[string]string
-    for let mut i = 0; i < len(tps) && i < len(targs); i = i + 1 {
+    for let mut i = 0; i < len(tps) && i < len(targs); i++ {
         let why = c.argKindError(tps[i], targs[i])
         if why != "" {
             c.errorf(pos, format("{}: {}", what, why))
@@ -223,7 +223,7 @@ func (c mut Checker) drainInstances(p load.Program) {
     for len(c.instQueue) > 0 {
         let k = c.instQueue[0]
         let mut rest []int
-        for let mut i = 1; i < len(c.instQueue); i = i + 1 {
+        for let mut i = 1; i < len(c.instQueue); i++ {
             append(mut rest, c.instQueue[i])
         }
         c.instQueue = rest
@@ -257,7 +257,7 @@ func (c mut Checker) drainInstances(p load.Program) {
 // archetypes checks every generic template once against its constraints.
 func (c mut Checker) archetypes(p load.Program) {
     let tmpls = c.generics.keys()
-    for let mut t = 0; t < len(tmpls); t = t + 1 {
+    for let mut t = 0; t < len(tmpls); t++ {
         if c.genMethodOf.has(tmpls[t]) {
             continue // checked with its struct's archetype
         }
@@ -268,15 +268,15 @@ func (c mut Checker) archetypes(p load.Program) {
         }
         // ordered and number are checked with each representative type
         let mut reps = 1
-        for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+        for let mut i = 0; i < len(fd.TypeParams); i++ {
             let cn = constraintName(fd.TypeParams[i].Constraint)
             if cn == "ordered" || cn == "number" {
                 reps = 2
             }
         }
-        for let mut r = 0; r < reps; r = r + 1 {
+        for let mut r = 0; r < reps; r++ {
             let mut targs []int
-            for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+            for let mut i = 0; i < len(fd.TypeParams); i++ {
                 append(mut targs, c.archetype(p, fd.TypeParams[i], r, loc.Mod, loc.File))
             }
             c.instantiate(p, tmpls[t], targs, fd.Pos, true)
@@ -284,22 +284,22 @@ func (c mut Checker) archetypes(p load.Program) {
     }
     // generic structs and enums, and their methods
     let syms = c.genTypes.keys()
-    for let mut s = 0; s < len(syms); s = s + 1 {
+    for let mut s = 0; s < len(syms); s++ {
         let gt, _ = c.genTypes.get(syms[s])
         let tps = genTypeParams(p, gt)
         if hasConstParam(tps) {
             continue // checked per instance
         }
         let mut reps = 1
-        for let mut i = 0; i < len(tps); i = i + 1 {
+        for let mut i = 0; i < len(tps); i++ {
             let cn = constraintName(tps[i].Constraint)
             if cn == "ordered" || cn == "number" {
                 reps = 2
             }
         }
-        for let mut r = 0; r < reps; r = r + 1 {
+        for let mut r = 0; r < reps; r++ {
             let mut targs []int
-            for let mut i = 0; i < len(tps); i = i + 1 {
+            for let mut i = 0; i < len(tps); i++ {
                 append(mut targs, c.archetype(p, tps[i], r, gt.Mod, gt.File))
             }
             c.instType(p, syms[s], targs, c.syms[syms[s]].Pos, true)
@@ -337,7 +337,7 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
         let ni = c.ts.namedOf(it)
         if ni >= 0 && c.ts.named[ni].Kind == NIface {
             let names = c.ts.named[ni].IMSigs.keys()
-            for let mut i = 0; i < len(names); i = i + 1 {
+            for let mut i = 0; i < len(names); i++ {
                 let sig, _ = c.ts.named[ni].IMSigs.get(names[i])
                 c.ts.named[idx].Methods.set(clone(names[i]), -1)
                 c.ts.named[idx].MSigs.set(clone(names[i]), sig)
@@ -356,11 +356,11 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl in
     let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
     let mut index map[string]int
     let mut targs []int
-    for let mut i = 0; i < len(fd.TypeParams); i = i + 1 {
+    for let mut i = 0; i < len(fd.TypeParams); i++ {
         index.set(clone(fd.TypeParams[i].Name), i)
         append(mut targs, TInvalid)
     }
-    for let mut i = 0; i < len(call.Args) && i < len(fd.Params); i = i + 1 {
+    for let mut i = 0; i < len(call.Args) && i < len(fd.Params); i++ {
         if isTypeArg(call.Args[i].X) {
             continue
         }
@@ -368,7 +368,7 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl in
         t = defaultType(t)
         c.unifyType(fd.Params[i].Type, t, index, mut targs)
     }
-    for let mut i = 0; i < len(targs); i = i + 1 {
+    for let mut i = 0; i < len(targs); i++ {
         if targs[i] == TInvalid {
             c.errorf(call.Pos, format("cannot infer {} for {}: write {}[...](...) with the type arguments", fd.TypeParams[i].Name, fd.Name, fd.Name))
             return targs, false
@@ -429,10 +429,10 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t int, index map[string]int, 
         }
     } else if te is syntax.TFunc(x) {
         if c.ts.kind(t) == KFunc {
-            for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i = i + 1 {
+            for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i++ {
                 c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
             }
-            for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i = i + 1 {
+            for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i++ {
                 c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
             }
         }
@@ -474,7 +474,7 @@ func (c mut Checker) explicitInst(p load.Program, fun syntax.Expr, args []syntax
         return -1
     }
     let mut targs []int
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
     }
     let tmpl = c.syms[sym].Func
@@ -554,7 +554,7 @@ func (c mut Checker) genericType(p load.Program, sym int, t syntax.NamedType, m 
         return TInvalid
     }
     let mut targs []int
-    for let mut i = 0; i < len(t.Args); i = i + 1 {
+    for let mut i = 0; i < len(t.Args); i++ {
         let a = c.resolveType(p, t.Args[i], m, f)
         if a == TInvalid {
             return TInvalid
@@ -573,7 +573,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     let tname0 = clone(c.syms[sym].Name)
     let _ = c.constBinds(tps0, mut targs, pos, tname0)
     let mut parts []string
-    for let mut i = 0; i < len(targs); i = i + 1 {
+    for let mut i = 0; i < len(targs); i++ {
         append(mut parts, str(targs[i]))
     }
     let key = format("{}:{}", sym, strings.Join(parts, ","))
@@ -586,7 +586,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     let tname = clone(c.syms[sym].Name)
     let mut names []string
     let mut binds map[string]int
-    for let mut i = 0; i < len(tps); i = i + 1 {
+    for let mut i = 0; i < len(tps); i++ {
         binds.set(clone(tps[i].Name), targs[i])
         append(mut names, c.ts.str(targs[i]))
         if !archetype && !isConstParam(tps[i]) {
@@ -601,13 +601,13 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     if gt.Kind == NEnum {
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
         n.Decl = ed.Id
-        for let mut j = 0; j < len(ed.Variants); j = j + 1 {
+        for let mut j = 0; j < len(ed.Variants); j++ {
             append(mut n.VariantNames, clone(ed.Variants[j].Name))
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
         n.Decl = sd.Id
-        for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+        for let mut j = 0; j < len(sd.Fields); j++ {
             append(mut n.FieldNames, clone(sd.Fields[j].Name))
         }
     }
@@ -619,23 +619,23 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     append(mut c.binds, clone(binds))
     if gt.Kind == NEnum {
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
-        for let mut j = 0; j < len(ed.Variants); j = j + 1 {
+        for let mut j = 0; j < len(ed.Variants); j++ {
             let mut vts []int
-            for let mut k = 0; k < len(ed.Variants[j].Fields); k = k + 1 {
+            for let mut k = 0; k < len(ed.Variants[j].Fields); k++ {
                 append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
             }
             append(mut c.ts.named[idx].VFields, own vts)
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
-        for let mut j = 0; j < len(sd.Fields); j = j + 1 {
+        for let mut j = 0; j < len(sd.Fields); j++ {
             let ft = c.resolveType(p, sd.Fields[j].Type, gt.Mod, gt.File)
             append(mut c.ts.named[idx].Fields, ft)
         }
     }
     truncate(mut c.binds, len(c.binds) - 1)
     let methods, _ = c.genMethods.get(sym)
-    for let mut i = 0; i < len(methods); i = i + 1 {
+    for let mut i = 0; i < len(methods); i++ {
         c.instMethod(p, methods[i], targs, archetype, idx)
     }
     return t
@@ -649,7 +649,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     let mut binds map[string]int
     let rt = fd.Recv.Type
     if rt is syntax.TNamed(nt) {
-        for let mut i = 0; i < len(nt.Args) && i < len(targs); i = i + 1 {
+        for let mut i = 0; i < len(nt.Args) && i < len(targs); i++ {
             if nt.Args[i] is syntax.TNamed(a) {
                 binds.set(clone(a.Name), targs[i])
             } else {
@@ -684,7 +684,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
 // typeArgs resolves a type argument list.
 func (c mut Checker) typeArgs(p load.Program, args []syntax.TypeExpr) []int {
     let mut targs []int
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
     }
     return targs
@@ -772,7 +772,7 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
             c.errorf(pos, format("{} takes {} type argument(s), not {}", ename, len(tps), len(explicit)))
             return -1
         }
-        for let mut i = 0; i < len(explicit); i = i + 1 {
+        for let mut i = 0; i < len(explicit); i++ {
             if explicit[i] == TInvalid {
                 return -1
             }
@@ -787,13 +787,13 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
             }
         }
         let mut index map[string]int
-        for let mut i = 0; i < len(tps); i = i + 1 {
+        for let mut i = 0; i < len(tps); i++ {
             index.set(clone(tps[i].Name), i)
             append(mut targs, TInvalid)
         }
         if hasCall {
             let v = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx].Variants[c.syms[vsym].VIndex]
-            for let mut i = 0; i < len(call.Args) && i < len(v.Fields); i = i + 1 {
+            for let mut i = 0; i < len(call.Args) && i < len(v.Fields); i++ {
                 if c.bareGenVariant(call.Args[i].X) {
                     continue // typed by the argument check, from the instance (Cons(1, Nil))
                 }
@@ -801,7 +801,7 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
                 c.unifyType(v.Fields[i], t, index, mut targs)
             }
         }
-        for let mut i = 0; i < len(targs); i = i + 1 {
+        for let mut i = 0; i < len(targs); i++ {
             if targs[i] == TInvalid {
                 c.errorf(pos, format("cannot infer {} for {} ({}): write {}[...] with the type arguments, or give the value a type", tps[i].Name, vname, ename, vname))
                 return -1
@@ -834,7 +834,7 @@ func (c mut Checker) variantValue(p load.Program, vsym int, explicit []int, hasE
 // variantCall checks V(args), constructing variant vi of enum vn.
 func (c mut Checker) variantCall(p load.Program, call syntax.CallExpr, vn int, vi int, name string) int {
     let mut ps []PType
-    for let mut i = 0; i < len(c.ts.named[vn].VFields[vi]); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[vn].VFields[vi]); i++ {
         append(mut ps, PType{ Mode: syntax.ModeOwn, T: c.ts.named[vn].VFields[vi][i] })
     }
     let mut rs []int

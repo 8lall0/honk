@@ -71,7 +71,7 @@ func (t T) Skipped() bool {
 
 func (t mut T) log(msg string) {
     let lines = strings.Split(strings.TrimSuffix(msg, "\n"), "\n")
-    for let mut i = 0; i < len(lines); i = i + 1 {
+    for let mut i = 0; i < len(lines); i++ {
         append(mut t.lines, clone(lines[i]))
     }
 }
@@ -90,12 +90,12 @@ struct M {
 func NewM() M {
     let mut m M
     let args = os.Args()
-    for let mut i = 1; i < len(args); i = i + 1 {
+    for let mut i = 1; i < len(args); i++ {
         if args[i] == "-test.v" {
             m.verbose = true
         } else if args[i] == "-test.run" && i + 1 < len(args) {
             m.run = clone(args[i + 1])
-            i = i + 1
+            i++
         }
     }
     return m
@@ -130,8 +130,8 @@ func (m mut M) RunErr(name string, f func(mut T) error) {
 func (m mut M) start(name string) T {
     // always printed: honk test shows it only with -v, and names the test
     // that was running if the program panics
-    fmt.Println(concat("=== RUN   ", name))
-    m.ran = m.ran + 1
+    fmt.Println("=== RUN   " + name)
+    m.ran++
     return T{ name: clone(name) }
 }
 
@@ -139,7 +139,7 @@ func (m mut M) finish(t mut T, d int) {
     let mut status = "PASS"
     if t.failed {
         status = "FAIL"
-        m.failed = m.failed + 1
+        m.failed++
     } else if t.skipped {
         status = "SKIP"
     }
@@ -147,8 +147,8 @@ func (m mut M) finish(t mut T, d int) {
         return
     }
     fmt.Println(format("--- {}: {} ({}s)", status, t.name, strconv.FormatFloat(float(d) / 1e9, 'f', 2)))
-    for let mut i = 0; i < len(t.lines); i = i + 1 {
-        fmt.Println(concat("    ", t.lines[i]))
+    for let mut i = 0; i < len(t.lines); i++ {
+        fmt.Println("    " + t.lines[i])
     }
 }
 

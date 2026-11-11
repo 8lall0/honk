@@ -29,7 +29,7 @@ func NewCipher(key []u8) (Block, error) {
     b.expand(key)
     if cpu.AES() {
         b.hw = true
-        for let mut i = 0; i < (b.rounds + 1) * 4; i = i + 1 {
+        for let mut i = 0; i < (b.rounds + 1) * 4; i++ {
             put32(mut b.ekeys[:], i * 4, b.enc[i])
             put32(mut b.dkeys[:], i * 4, b.dec[i])
         }
@@ -60,10 +60,10 @@ func rotw(w u32) u32 {
 func (b mut Block) expand(key []u8) {
     let nk = len(key) / 4
     let n = (b.rounds + 1) * 4
-    for let mut i = 0; i < nk; i = i + 1 {
+    for let mut i = 0; i < nk; i++ {
         b.enc[i] = be32(key, 4 * i)
     }
-    for let mut i = nk; i < n; i = i + 1 {
+    for let mut i = nk; i < n; i++ {
         let mut t = b.enc[i - 1]
         if i % nk == 0 {
             t = subw(rotw(t)) ^ (u32(powx[i / nk - 1]) << 24)
@@ -72,9 +72,9 @@ func (b mut Block) expand(key []u8) {
         }
         b.enc[i] = b.enc[i - nk] ^ t
     }
-    for let mut i = 0; i < n; i = i + 4 {
+    for let mut i = 0; i < n; i += 4 {
         let ei = n - i - 4
-        for let mut j = 0; j < 4; j = j + 1 {
+        for let mut j = 0; j < 4; j++ {
             let mut x = b.enc[ei + j]
             if i > 0 && i + 4 < n {
                 x = td0[int(sbox0[int(x >> 24)])] ^ td1[int(sbox0[int((x >> 16) & 255)])] ^ td2[int(sbox0[int((x >> 8) & 255)])] ^
@@ -103,12 +103,12 @@ func (b Block) Encrypt(dst mut []u8, src []u8) {
     let mut s2 = be32(src, 8) ^ b.enc[2]
     let mut s3 = be32(src, 12) ^ b.enc[3]
     let mut k = 4
-    for let mut r = 0; r < b.rounds - 1; r = r + 1 {
+    for let mut r = 0; r < b.rounds - 1; r++ {
         let t0 = b.enc[k] ^ te0[int(s0 >> 24)] ^ te1[int((s1 >> 16) & 255)] ^ te2[int((s2 >> 8) & 255)] ^ te3[int(s3 & 255)]
         let t1 = b.enc[k + 1] ^ te0[int(s1 >> 24)] ^ te1[int((s2 >> 16) & 255)] ^ te2[int((s3 >> 8) & 255)] ^ te3[int(s0 & 255)]
         let t2 = b.enc[k + 2] ^ te0[int(s2 >> 24)] ^ te1[int((s3 >> 16) & 255)] ^ te2[int((s0 >> 8) & 255)] ^ te3[int(s1 & 255)]
         let t3 = b.enc[k + 3] ^ te0[int(s3 >> 24)] ^ te1[int((s0 >> 16) & 255)] ^ te2[int((s1 >> 8) & 255)] ^ te3[int(s2 & 255)]
-        k = k + 4
+        k += 4
         s0 = t0
         s1 = t1
         s2 = t2
@@ -142,12 +142,12 @@ func (b Block) Decrypt(dst mut []u8, src []u8) {
     let mut s2 = be32(src, 8) ^ b.dec[2]
     let mut s3 = be32(src, 12) ^ b.dec[3]
     let mut k = 4
-    for let mut r = 0; r < b.rounds - 1; r = r + 1 {
+    for let mut r = 0; r < b.rounds - 1; r++ {
         let t0 = b.dec[k] ^ td0[int(s0 >> 24)] ^ td1[int((s3 >> 16) & 255)] ^ td2[int((s2 >> 8) & 255)] ^ td3[int(s1 & 255)]
         let t1 = b.dec[k + 1] ^ td0[int(s1 >> 24)] ^ td1[int((s0 >> 16) & 255)] ^ td2[int((s3 >> 8) & 255)] ^ td3[int(s2 & 255)]
         let t2 = b.dec[k + 2] ^ td0[int(s2 >> 24)] ^ td1[int((s1 >> 16) & 255)] ^ td2[int((s0 >> 8) & 255)] ^ td3[int(s3 & 255)]
         let t3 = b.dec[k + 3] ^ td0[int(s3 >> 24)] ^ td1[int((s2 >> 16) & 255)] ^ td2[int((s1 >> 8) & 255)] ^ td3[int(s0 & 255)]
-        k = k + 4
+        k += 4
         s0 = t0
         s1 = t1
         s2 = t2
@@ -185,9 +185,9 @@ func (b Block) CTR32(out mut []u8, at int, src []u8, ctr mut [16]u8) {
     for done < len(src) {
         b.Encrypt(mut mask, ctr[:])
         put32(mut ctr[:], 12, wrap_add(be32(ctr[:], 12), 1))
-        for let mut i = 0; i < 16 && done < len(src); i = i + 1 {
+        for let mut i = 0; i < 16 && done < len(src); i++ {
             out[at + done] = src[done] ^ mask[i]
-            done = done + 1
+            done++
         }
     }
 }

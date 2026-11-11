@@ -136,7 +136,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     }
     if q.state == 0 {
         let prefs = []int{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
-        for let mut i = 0; i < len(prefs) && q.suiteId == 0; i = i + 1 {
+        for let mut i = 0; i < len(prefs) && q.suiteId == 0; i++ {
             if hasInt(ch.suites, prefs[i]) {
                 q.suiteId = prefs[i]
             }
@@ -149,7 +149,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     }
     let s = q.st
     let mut pick = -1
-    for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i = i + 1 {
+    for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i++ {
         let g = ch.shareGroup[i]
         if (q.state == 0 && (g == X25519 || g == CurveP256 || g == CurveP384)) || (q.state == 1 && g == q.retryGroup) {
             pick = i
@@ -160,7 +160,7 @@ func (q mut QUICServer) hello(msg []u8) error {
             return q.fail(alertIllegalParameter, error("tls: client sent invalid key share in second ClientHello"))
         }
         let wants = []int{X25519, CurveP256, CurveP384}
-        for let mut i = 0; i < len(wants) && q.retryGroup == 0; i = i + 1 {
+        for let mut i = 0; i < len(wants) && q.retryGroup == 0; i++ {
             if hasInt(ch.groups, wants[i]) {
                 q.retryGroup = wants[i]
             }
@@ -179,7 +179,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     }
     putBytes(mut q.transcript, msg)
     // ALPN: QUIC requires one
-    for let mut i = 0; i < len(q.config.NextProtos) && q.alpn == ""; i = i + 1 {
+    for let mut i = 0; i < len(q.config.NextProtos) && q.alpn == ""; i++ {
         if hasString(ch.alpn, q.config.NextProtos[i]) {
             q.alpn = clone(q.config.NextProtos[i])
         }

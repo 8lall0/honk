@@ -207,7 +207,7 @@ func (c mut Conn) pickALPN(offered []string) error {
     if len(offered) == 0 || len(c.config.NextProtos) == 0 {
         return nil
     }
-    for let mut i = 0; i < len(c.config.NextProtos); i = i + 1 {
+    for let mut i = 0; i < len(c.config.NextProtos); i++ {
         if hasString(offered, c.config.NextProtos[i]) {
             c.alpn = clone(c.config.NextProtos[i])
             return nil
@@ -239,7 +239,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
         return nil
     }
     let mut certs []x509.Certificate
-    for let mut i = 0; i < len(ders); i = i + 1 {
+    for let mut i = 0; i < len(ders); i++ {
         let cert, err = x509.ParseCertificate(ders[i])
         if err != nil {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse client certificate: {}", err)))
@@ -248,7 +248,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
     }
     if c.config.ClientAuth >= VerifyClientCertIfGiven {
         let mut opts = x509.VerifyOptions{ Roots: clone(c.config.ClientCAs), KeyUsages: []int{x509.ExtKeyUsageClientAuth} }
-        for let mut i = 1; i < len(certs); i = i + 1 {
+        for let mut i = 1; i < len(certs); i++ {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
@@ -265,7 +265,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
 func (c Conn) caNames() []u8 {
     let subjects = c.config.ClientCAs.Subjects()
     let mut names []u8
-    for let mut i = 0; i < len(subjects); i = i + 1 {
+    for let mut i = 0; i < len(subjects); i++ {
         putVec(mut names, 2, subjects[i])
     }
     let mut out []u8
@@ -296,7 +296,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     let mut msg = clone(msg0)
     let prefs = []int{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
     let mut suiteId = 0
-    for let mut i = 0; i < len(prefs) && suiteId == 0; i = i + 1 {
+    for let mut i = 0; i < len(prefs) && suiteId == 0; i++ {
         if hasInt(ch.suites, prefs[i]) {
             suiteId = prefs[i]
         }
@@ -314,7 +314,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     let mut transcript []u8 // before this ClientHello (a HelloRetryRequest's)
     // a key share we can use, else a HelloRetryRequest for one
     let mut pick = -1
-    for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i = i + 1 {
+    for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i++ {
         if ch.shareGroup[i] == X25519 || ch.shareGroup[i] == CurveP256 || ch.shareGroup[i] == CurveP384 {
             pick = i
         }
@@ -322,7 +322,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     if pick < 0 {
         let mut group = 0
         let wants = []int{X25519, CurveP256, CurveP384}
-        for let mut i = 0; i < len(wants) && group == 0; i = i + 1 {
+        for let mut i = 0; i < len(wants) && group == 0; i++ {
             if hasInt(ch.groups, wants[i]) {
                 group = wants[i]
             }
@@ -344,7 +344,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid second ClientHello"))
         }
         ch = ch2
-        for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i = i + 1 {
+        for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i++ {
             if ch.shareGroup[i] == group {
                 pick = i
             }
@@ -544,7 +544,7 @@ func (c Conn) serverHello12(ch clientHello, random []u8, sessionId []u8, suiteId
 func serverRandom12(maxV int) []u8 {
     let mut r = rand.Bytes(32)
     if maxV >= VersionTLS13 {
-        for let mut i = 0; i < 8; i = i + 1 {
+        for let mut i = 0; i < 8; i++ {
             r[24 + i] = downgradeTLS12[i]
         }
     }
@@ -629,7 +629,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
         prefs = clone(c.config.CipherSuites)
     }
     let mut suiteId = 0
-    for let mut i = 0; i < len(prefs) && suiteId == 0; i = i + 1 {
+    for let mut i = 0; i < len(prefs) && suiteId == 0; i++ {
         let ps, known = suiteOf(prefs[i])
         if known && !ps.tls13 && ps.ecdsa != cert.isRSA() && hasInt(ch.suites, prefs[i]) {
             suiteId = prefs[i]
@@ -642,7 +642,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     c.suiteId = suiteId
     let mut group = 0
     let wants = []int{X25519, CurveP256, CurveP384}
-    for let mut i = 0; i < len(wants) && group == 0; i = i + 1 {
+    for let mut i = 0; i < len(wants) && group == 0; i++ {
         if hasInt(ch.groups, wants[i]) {
             group = wants[i]
         }

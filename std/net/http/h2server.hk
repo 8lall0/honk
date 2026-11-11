@@ -97,7 +97,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
                 let r, ok = recv(sv.results) {
                     if ok {
                         if !r.part {
-                            sv.running = sv.running - 1
+                            sv.running--
                         }
                         sv.ready(own r)
                     }
@@ -162,7 +162,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
 func (sv mut h2Server) goAway(code int) error {
     let mut p = u32be(sv.lastStream)
     let c = u32be(code)
-    for let mut i = 0; i < 4; i = i + 1 {
+    for let mut i = 0; i < 4; i++ {
         append(mut p, c[i])
     }
     sv.goaway = true
@@ -170,7 +170,7 @@ func (sv mut h2Server) goAway(code int) error {
 }
 
 func (sv h2Server) index(id int) int {
-    for let mut i = 0; i < len(sv.streams); i = i + 1 {
+    for let mut i = 0; i < len(sv.streams); i++ {
         if sv.streams[i].id == id {
             return i
         }
@@ -182,7 +182,7 @@ func (sv h2Server) index(id int) int {
 func (sv mut h2Server) forget(i int) {
     let mut keep []h2sstream
     let mut list = take(mut sv.streams)
-    for let mut j = 0; j < len(list); j = j + 1 {
+    for let mut j = 0; j < len(list); j++ {
         if j != i {
             append(mut keep, take(mut list[j]))
         }
@@ -213,7 +213,7 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
     let mut path = ""
     let mut authority = ""
     let mut bad = false
-    for let mut k = 0; k < len(hs); k = k + 1 {
+    for let mut k = 0; k < len(hs); k++ {
         let name = hs[k].Name
         if name == ":method" {
             req.Method = clone(hs[k].Value)
@@ -267,13 +267,13 @@ func responseFields(r h2result) []hpack.HeaderField {
     let mut keys = r.header.Keys()
     sortStrings(mut keys)
     let allowed = bodyAllowedForStatus(r.status)
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         let k = strings.ToLower(keys[i])
         if isHopHeader(k) || (!allowed && k == "content-length") {
             continue
         }
         let vs = r.header.Values(keys[i])
-        for let mut j = 0; j < len(vs); j = j + 1 {
+        for let mut j = 0; j < len(vs); j++ {
             append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
@@ -320,7 +320,7 @@ func (sv mut h2Server) pump() error {
     let mut i = 0
     for i < len(sv.streams) {
         if !sv.streams[i].ready {
-            i = i + 1
+            i++
             continue
         }
         let id = sv.streams[i].id
@@ -353,8 +353,8 @@ func (sv mut h2Server) pump() error {
             }
             let ?derr = writeFrame(mut sv.conn, frameData, flags, id, sv.streams[i].data[at:at + k])
             sv.streams[i].at = at + k
-            sv.sendWindow = sv.sendWindow - k
-            sv.streams[i].window = sv.streams[i].window - k
+            sv.sendWindow -= k
+            sv.streams[i].window -= k
         }
         if sv.streams[i].at >= n && final {
             if n == 0 {
@@ -363,7 +363,7 @@ func (sv mut h2Server) pump() error {
             }
             sv.forget(i)
         } else {
-            i = i + 1
+            i++
         }
     }
     return nil
@@ -376,14 +376,14 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             return sv.fail(1)
         }
         if f.flags & flagAck == 0 {
-            for let mut i = 0; i + 6 <= len(f.payload); i = i + 6 {
+            for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
                 let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
                 if id == 4 {
                     if v > 0x7fffffff {
                         return sv.fail(3)
                     }
-                    for let mut j = 0; j < len(sv.streams); j = j + 1 {
+                    for let mut j = 0; j < len(sv.streams); j++ {
                         sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
                     }
                     sv.initWindow = v
@@ -413,11 +413,11 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
         }
         let inc = be32(f.payload, 0) & 0x7fffffff
         if f.stream == 0 {
-            sv.sendWindow = sv.sendWindow + inc
+            sv.sendWindow += inc
         } else {
             let i = sv.index(f.stream)
             if i >= 0 {
-                sv.streams[i].window = sv.streams[i].window + inc
+                sv.streams[i].window += inc
             }
         }
         return true
@@ -441,7 +441,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
     }
     if f.typ == frameData {
         // the credit back at once: bodies are bounded by MaxBodyBytes
-        sv.recvd = sv.recvd + len(f.payload)
+        sv.recvd += len(f.payload)
         if sv.recvd > h2Window / 2 {
             let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(sv.recvd))
             sv.recvd = 0
@@ -466,7 +466,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             sv.respondNow(i, 413, "http: request body too large")
             return true
         }
-        for let mut k = 0; k < len(data); k = k + 1 {
+        for let mut k = 0; k < len(data); k++ {
             append(mut sv.streams[i].req.Body, data[k])
         }
         if f.flags & flagEndStream == 0 && len(f.payload) > 0 {
@@ -520,7 +520,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
         if i < 0 {
             return sv.fail(1)
         }
-        for let mut k = 0; k < len(f.payload); k = k + 1 {
+        for let mut k = 0; k < len(f.payload); k++ {
             append(mut sv.streams[i].hblock, f.payload[k])
         }
     }
@@ -541,7 +541,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     }
     if sv.streams[i].gotHeaders {
         // trailers: they end the request
-        for let mut k = 0; k < len(hs); k = k + 1 {
+        for let mut k = 0; k < len(hs); k++ {
             if !strings.HasPrefix(hs[k].Name, ":") {
                 sv.streams[i].req.Header.Add(hs[k].Name, hs[k].Value)
             }
@@ -585,7 +585,7 @@ func (sv mut h2Server) dispatch(i int, mux ServeMux) {
     sv.streams[i].dispatched = true
     let mut req = take(mut sv.streams[i].req)
     req.ContentLength = len(req.Body)
-    sv.running = sv.running + 1
+    sv.running++
     go h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results)
 }
 

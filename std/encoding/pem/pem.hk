@@ -57,11 +57,11 @@ func Decode(data []u8) (Block, []u8, bool) {
                     break
                 }
                 block.Headers.set(strings.TrimSpace(substr(lines[first], 0, colon)), strings.TrimSpace(substr(lines[first], colon + 1, len(lines[first]))))
-                first = first + 1
+                first++
             }
         }
         let mut b64 = ""
-        for let mut i = first; i < len(lines); i = i + 1 {
+        for let mut i = first; i < len(lines); i++ {
             append(mut b64, strings.TrimSpace(lines[i]))
         }
         let bytes_, err = base64.StdEncoding().DecodeString(b64)
@@ -96,7 +96,7 @@ func indexFrom(s string, sub string, from int) int {
 func EncodeToMemory(b Block) []u8 {
     let mut out = format("-----BEGIN {}-----\n", b.Type)
     let keys = b.Headers.keys()
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         let v, _ = b.Headers.get(keys[i])
         append(mut out, format("{}: {}\n", keys[i], v))
     }
@@ -104,7 +104,7 @@ func EncodeToMemory(b Block) []u8 {
         append(mut out, "\n")
     }
     let enc = base64.StdEncoding().EncodeToString(b.Bytes)
-    for let mut i = 0; i < len(enc); i = i + 64 {
+    for let mut i = 0; i < len(enc); i += 64 {
         let mut j = i + 64
         if j > len(enc) {
             j = len(enc)

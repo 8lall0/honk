@@ -28,9 +28,9 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
             return 0, i, false
         }
         let c = int(b[i])
-        i = i + 1
-        v = v + ((c & 127) << m)
-        m = m + 7
+        i++
+        v += (c & 127) << m
+        m += 7
         if c & 128 == 0 {
             return v, i, true
         }
@@ -139,14 +139,14 @@ func putInt(out mut []u8, first u8, n int, v int) {
     let mut rest = v - mask
     for rest >= 128 {
         append(mut out, u8((rest & 127) | 128))
-        rest = rest >> 7
+        rest >>= 7
     }
     append(mut out, u8(rest))
 }
 
 func putString(out mut []u8, first u8, n int, s string) {
     putInt(mut out, first, n, len(s))
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         append(mut out, s[i])
     }
 }
@@ -157,11 +157,11 @@ func Encode(fields []HeaderField) []u8 {
     let mut out = []u8{0, 0}
     let names = staticNames()
     let values = staticValues()
-    for let mut k = 0; k < len(fields); k = k + 1 {
+    for let mut k = 0; k < len(fields); k++ {
         let f = fields[k]
         let mut nameAt = -1
         let mut exact = -1
-        for let mut i = 0; i < len(names); i = i + 1 {
+        for let mut i = 0; i < len(names); i++ {
             if names[i] == f.Name {
                 if values[i] == f.Value && exact < 0 {
                     exact = i

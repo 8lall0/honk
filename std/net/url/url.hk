@@ -155,7 +155,7 @@ func PathUnescape(s string) (string, error) {
 func escape(s string, mode int) string {
     let upper = "0123456789ABCDEF"
     let mut out []u8
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c == ' ' && mode == encodeQueryComponent {
             append(mut out, '+')
@@ -183,7 +183,7 @@ func unescape(s string, mode int) (string, error) {
     let mut i = 0
     for i < len(s) {
         if s[i] == '%' {
-            n = n + 1
+            n++
             if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
                 let mut end = len(s)
                 if end - i > 3 {
@@ -200,25 +200,25 @@ func unescape(s string, mode int) (string, error) {
                     return "", escapeError(substr(s, i, i + 3))
                 }
             }
-            i = i + 3
+            i += 3
         } else if s[i] == '+' {
             hasPlus = mode == encodeQueryComponent
-            i = i + 1
+            i++
         } else {
             if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
                 return "", error(format("invalid character {} in host name", strconv.Quote(substr(s, i, i + 1))))
             }
-            i = i + 1
+            i++
         }
     }
     if n == 0 && !hasPlus {
         return clone(s), nil
     }
     let mut out []u8
-    for let mut j = 0; j < len(s); j = j + 1 {
+    for let mut j = 0; j < len(s); j++ {
         if s[j] == '%' {
             append(mut out, unhex(s[j + 1]) << 4 | unhex(s[j + 2]))
-            j = j + 2
+            j += 2
         } else if s[j] == '+' && mode == encodeQueryComponent {
             append(mut out, ' ')
         } else {
@@ -242,7 +242,7 @@ func parseError(op string, u string, err own error) error {
 
 // getScheme splits "scheme:rest" ([a-zA-Z][a-zA-Z0-9+.-]*), else ("", s).
 func getScheme(raw string) (string, string, error) {
-    for let mut i = 0; i < len(raw); i = i + 1 {
+    for let mut i = 0; i < len(raw); i++ {
         let c = raw[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
             continue
@@ -296,7 +296,7 @@ func ParseRequestURI(raw string) (URL, error) {
 }
 
 func ctlByte(s string) bool {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] < ' ' || s[i] == 127 {
             return true
         }
@@ -397,7 +397,7 @@ func validOptionalPort(port string) bool {
     if port[0] != ':' {
         return false
     }
-    for let mut i = 1; i < len(port); i = i + 1 {
+    for let mut i = 1; i < len(port); i++ {
         if port[i] < '0' || port[i] > '9' {
             return false
         }
@@ -427,7 +427,7 @@ func parseHost(scheme string, host string) (string, error) {
         if zone >= 0 {
             let h, ?herr = unescape(substr(hostname, 0, zone), encodeHost)
             let z, ?zerr = unescape(substr(hostname, zone, len(hostname)), encodeZone)
-            name = concat(h, z)
+            name = h + z
         } else {
             let h, ?herr = unescape(hostname, encodeHost)
             name = h
@@ -470,7 +470,7 @@ func parseHost(scheme string, host string) (string, error) {
 }
 
 func validUserinfo(s string) bool {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
             continue
@@ -511,7 +511,7 @@ func (u mut URL) setFragment(f string) error {
 // validEncoded reports whether s needs no escaping in mode (sub-delims,
 // : @ [ ] and % allowed).
 func validEncoded(s string, mode int) bool {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if strings.IndexByte("!$&'()*+,;=:@[]%", s[i]) >= 0 {
             continue
         }
@@ -703,7 +703,7 @@ func resolvePath(base string, ref string) string {
         full = clone(base)
     } else if ref[0] != '/' {
         let i = strings.LastIndex(base, "/")
-        full = concat(substr(base, 0, i + 1), ref)
+        full = substr(base, 0, i + 1) + ref
     } else {
         full = clone(ref)
     }
@@ -829,7 +829,7 @@ func ParseQuery(query string) (Values, error) {
         return v, error("number of URL query parameters exceeded limit")
     }
     let pairs = strings.Split(query, "&")
-    for let mut i = 0; i < len(pairs); i = i + 1 {
+    for let mut i = 0; i < len(pairs); i++ {
         let pair = pairs[i]
         if strings.Contains(pair, ";") {
             if first == nil {
@@ -870,10 +870,10 @@ func ParseQuery(query string) (Values, error) {
 func (v Values) Encode() string {
     let mut out = ""
     let keys = v.Keys()
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         let vs, _ = v.m.get(keys[i])
         let k = QueryEscape(keys[i])
-        for let mut j = 0; j < len(vs); j = j + 1 {
+        for let mut j = 0; j < len(vs); j++ {
             if len(out) > 0 {
                 append(mut out, "&")
             }

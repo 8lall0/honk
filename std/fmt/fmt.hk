@@ -29,7 +29,7 @@ func formatted(v any) string {
 // strings.
 func Sprint(args ...any) string {
     let mut out = ""
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         if i > 0 && !(args[i - 1] is string) && !(args[i] is string) {
             append(mut out, " ")
         }
@@ -41,7 +41,7 @@ func Sprint(args ...any) string {
 // Sprintln formats its arguments with spaces between them and a newline.
 func Sprintln(args ...any) string {
     let mut out = ""
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         if i > 0 {
             append(mut out, " ")
         }
@@ -62,7 +62,7 @@ func Sprintf(tmpl string, args ...any) string {
         let c = tmpl[i]
         if (c == '{' || c == '}') && i + 1 < len(tmpl) && tmpl[i + 1] == c {
             append(mut out, substr(tmpl, start, i + 1))
-            i = i + 2
+            i += 2
             start = i
         } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
             append(mut out, substr(tmpl, start, i))
@@ -71,17 +71,17 @@ func Sprintf(tmpl string, args ...any) string {
             } else {
                 append(mut out, "{MISSING}")
             }
-            next = next + 1
-            i = i + 2
+            next++
+            i += 2
             start = i
         } else {
-            i = i + 1
+            i++
         }
     }
     append(mut out, substr(tmpl, start, len(tmpl)))
     for next < len(args) {
         append(mut out, format("{{EXTRA {}}}", formatted(args[next])))
-        next = next + 1
+        next++
     }
     return out
 }

@@ -119,7 +119,7 @@ Strings are built and compared through built-ins. There is no `+` on strings, si
 | Built-in | Result |
 | --- | --- |
 | `a == b`, `!=`, `<`, `<=`, `>`, `>=` | byte-wise comparison |
-| `concat(a, b) string` | a new owned string; `a` and `b` are read-borrowed |
+| `concat(a, b) string` | a new owned string; `a` and `b` are read-borrowed (same as `a + b`) |
 | `append(mut s, t)` | appends string `t` to `s` in place |
 | `substr(s, start, end) string` | a copy of bytes `[start, end)`; panics if out of range or not on a character boundary |
 | `index(s, sub) int` | byte offset of the first match, or `-1` |
@@ -697,7 +697,7 @@ Primitives the library cannot write itself:
 | Creation | `new(v) *T`, `rc(v) rc T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
 | Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
 | Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `append(mut xs, ys...)` (all of a slice, or a string's bytes onto a `[]u8`), `copy(mut dst, src) int` (`min(len(dst), len(src))` elements; `dst` may be a view: `copy(mut buf[n:], src)`), `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)`. `copy` and `append(..., ys...)` move bytes (one `memmove`), so their elements must be copy types |
-| Strings | `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
+| Strings | `a + b` (a new string; a chain is one allocation), `s += t` (appends in place), `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
 | Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |

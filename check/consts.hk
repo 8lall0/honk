@@ -71,7 +71,7 @@ func roundF32(f float) float {
     let rest = full & ((u64(1) << u64(shift)) - 1)
     let half = u64(1) << u64(shift - 1)
     if rest > half || (rest == half && q & 1 == 1) {
-        q = q + 1
+        q++
     }
     // q times 2^(e - 52 + shift)
     let k = e - 52 + shift
@@ -217,7 +217,7 @@ func normInt(v int, k int) CVal {
     let mask = (1 << bits) - 1
     let mut x = v & mask
     if intSigned(k) && x >= (1 << (bits - 1)) {
-        x = x - (1 << bits)
+        x -= 1 << bits
     }
     return intConst(x, k)
 }
@@ -249,6 +249,9 @@ func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
             res = cmp >= 0
         }
         return CVal{ Kind: CBool, B: res }
+    }
+    if l.Kind == CString {
+        return CVal{ Kind: CString, S: l.S + r.S } // only + reaches here
     }
     if l.Kind == CFloat {
         let mut f = 0.0

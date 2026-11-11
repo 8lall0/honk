@@ -504,7 +504,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         // a type with String() string formats through it, as with fmt
         let fd = g.stringMethod(t)
         let addr = g.spill(v, t, owned, pos)
-        let mut arg = concat("ptr ", addr)
+        let mut arg = "ptr " + addr
         if !g.byPtr(t) {
             let rv = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", rv, g.typeOf(t, pos), addr))
@@ -592,27 +592,27 @@ func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call sy
         let c = tmpl[i]
         if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '{' {
             append(mut piece, "{")
-            i = i + 1
+            i++
         } else if c == '}' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
             append(mut piece, "}")
-            i = i + 1
+            i++
         } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
             if piece != "" {
                 g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))
                 piece = ""
             }
             g.appendText(p, out, call.Args[next].X)
-            next = next + 1
-            i = i + 1
+            next++
+            i++
         } else {
             let mut j = i + 1
             for j < len(tmpl) && tmpl[j] != '{' && tmpl[j] != '}' {
-                j = j + 1
+                j++
             }
             append(mut piece, substr(tmpl, i, j))
             i = j - 1
         }
-        i = i + 1
+        i++
     }
     if piece != "" {
         g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))

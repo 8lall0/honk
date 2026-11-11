@@ -93,7 +93,7 @@ func (s suite) aead(key []u8) cipher.AEAD {
 func (s suite) expandLabel(secret []u8, label string, context []u8, n int) []u8 {
     let mut info []u8
     put16(mut info, n)
-    putVec(mut info, 1, bytes(concat("tls13 ", label)))
+    putVec(mut info, 1, bytes("tls13 " + label))
     putVec(mut info, 1, context)
     if s.sha384 {
         let out, _ = hkdf.Expand(sha512.New384, secret, info, n)
@@ -106,7 +106,7 @@ func (s suite) expandLabel(secret []u8, label string, context []u8, n int) []u8 
 func (s suite) extract(secret []u8, salt []u8) []u8 {
     let mut sec = clone(secret)
     if len(sec) == 0 {
-        for let mut i = 0; i < s.hashLen(); i = i + 1 {
+        for let mut i = 0; i < s.hashLen(); i++ {
             append(mut sec, 0)
         }
     }
@@ -145,7 +145,7 @@ func (s suite) prf12(secret []u8, label string, seed []u8, n int) []u8 {
         let mut in2 = clone(a)
         putBytes(mut in2, ls)
         let p = s.hmac(secret, in2)
-        for let mut i = 0; i < len(p) && len(out) < n; i = i + 1 {
+        for let mut i = 0; i < len(p) && len(out) < n; i++ {
             append(mut out, p[i])
         }
         a = s.hmac(secret, a)

@@ -82,24 +82,24 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     c.TLSClientConfig.RootCAs = clone(roots)
 
     // a cookie, set then sent back
-    let r1, ?e1 = c.Get(concat(base, "/login"))
+    let r1, ?e1 = c.Get(base + "/login")
     let cookies = r1.Cookies()
     fmt.Println(label, r1.Proto, r1.Header.Get("Set-Cookie"), len(cookies))
-    let mut req, ?qerr = http.NewRequest("GET", concat(base, "/me"), []u8{})
+    let mut req, ?qerr = http.NewRequest("GET", base + "/me", []u8{})
     for ck in cookies {
         req.AddCookie(ck)
     }
     let r2, ?e2 = c.Do(req)
     let b2, _ = string(r2.Body)
-    let r3, ?e3 = c.Get(concat(base, "/me"))
+    let r3, ?e3 = c.Get(base + "/me")
     let b3, _ = string(r3.Body)
     fmt.Println(label, b2, "|", r3.StatusCode, strings.TrimSpace(b3))
     // a client with a jar keeps the cookie by itself
     let mut jc = http.NewClient()
     jc.Jar = cookiejar.New()
     jc.TLSClientConfig.RootCAs = clone(roots)
-    let _, ?j1 = jc.Get(concat(base, "/login"))
-    let r6, ?j2 = jc.Get(concat(base, "/me"))
+    let _, ?j1 = jc.Get(base + "/login")
+    let r6, ?j2 = jc.Get(base + "/me")
     let b6, _ = string(r6.Body)
     fmt.Println(label, "jar:", b6)
 
@@ -108,23 +108,23 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     let ?f1 = w.WriteField("title", "my goose")
     let ?f2 = w.WriteFile("file", "goose.txt", bytes(strings.Repeat("Honk! ", 1000)))
     let ?f3 = w.Close()
-    let r4, ?e4 = c.Post(concat(base, "/upload"), w.FormDataContentType(), w.Bytes())
+    let r4, ?e4 = c.Post(base + "/upload", w.FormDataContentType(), w.Bytes())
     let b4, _ = string(r4.Body)
     fmt.Println(label, r4.StatusCode, b4)
-    let r5, ?e5 = c.Post(concat(base, "/upload"), "text/plain", bytes("not a form"))
+    let r5, ?e5 = c.Post(base + "/upload", "text/plain", bytes("not a form"))
     let b5, _ = string(r5.Body)
     fmt.Println(label, r5.StatusCode, strings.TrimSpace(b5))
 
     // shutdown while a request runs: it completes, then Serve returns
     let out = make(chan string, 1)
     let t = time.Now()
-    go fetch(clone(c), concat(base, "/slow"), out)
+    go fetch(clone(c), base + "/slow", out)
     time.Sleep(100 * time.Millisecond)
     cancel()
     let slow, _ = recv(out)
     let served, _ = recv(done)
     fmt.Println(label, slow, "|", served, "| waited for it:", time.Since(t) >= 400 * time.Millisecond)
-    let _, refused = http.Client{ TLSClientConfig: tls.Config{ RootCAs: clone(roots) } }.Get(concat(base, "/me"))
+    let _, refused = http.Client{ TLSClientConfig: tls.Config{ RootCAs: clone(roots) } }.Get(base + "/me")
     fmt.Println(label, "after shutdown, refused:", refused != nil)
     return nil
 }

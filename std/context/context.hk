@@ -153,7 +153,7 @@ func child(parent Context) Context {
     ctx.hasParent = true
     ctx.parent = parent.st
     ctx.id = ps.nextId
-    ps.nextId = ps.nextId + 1
+    ps.nextId++
     append(mut ps.kids, kid{ id: ctx.id, done: ctx.done, st: ctx.st })
     send(parent.st, own ps)
     return ctx
@@ -168,7 +168,7 @@ func cancel(ctx Context, err error, detach bool) {
         if !ok {
             return
         }
-        for let mut i = 0; i < len(ps.kids); i = i + 1 {
+        for let mut i = 0; i < len(ps.kids); i++ {
             if ps.kids[i].id == ctx.id {
                 swap(mut ps.kids, i, len(ps.kids) - 1)
                 truncate(mut ps.kids, len(ps.kids) - 1)

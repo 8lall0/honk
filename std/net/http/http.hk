@@ -82,7 +82,7 @@ func StatusText(code int) string {
         "Request Header Fields Too Large", "Unavailable For Legal Reasons", "Internal Server Error", "Not Implemented", "Bad Gateway",
         "Service Unavailable", "Gateway Timeout", "HTTP Version Not Supported", "Variant Also Negotiates", "Insufficient Storage",
         "Loop Detected", "Not Extended", "Network Authentication Required"}
-    for let mut i = 0; i < len(codes); i = i + 1 {
+    for let mut i = 0; i < len(codes); i++ {
         if codes[i] == code {
             return clone(texts[i])
         }
@@ -123,19 +123,19 @@ func validHeaderFieldByte(c u8) bool {
 // letter and those after a '-' upper case, the rest lower; a key with a
 // byte that is not a token's is returned as it is.
 func CanonicalHeaderKey(s string) string {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if !validHeaderFieldByte(s[i]) {
             return clone(s)
         }
     }
     let mut out []u8
     let mut upper = true
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let mut c = s[i]
         if upper && c >= 'a' && c <= 'z' {
-            c = c - 32
+            c -= 32
         } else if !upper && c >= 'A' && c <= 'Z' {
-            c = c + 32
+            c += 32
         }
         append(mut out, c)
         upper = c == '-'
@@ -212,9 +212,9 @@ func (h Header) text(skip []string) string {
     let mut keys = h.m.keys()
     sortStrings(mut keys)
     let mut out = ""
-    for let mut i = 0; i < len(keys); i = i + 1 {
+    for let mut i = 0; i < len(keys); i++ {
         let mut skipped = false
-        for let mut j = 0; j < len(skip); j = j + 1 {
+        for let mut j = 0; j < len(skip); j++ {
             if skip[j] == keys[i] {
                 skipped = true
             }
@@ -223,7 +223,7 @@ func (h Header) text(skip []string) string {
             continue
         }
         let vs, _ = h.m.get(keys[i])
-        for let mut j = 0; j < len(vs); j = j + 1 {
+        for let mut j = 0; j < len(vs); j++ {
             let v = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(vs[j], "\r", " "), "\n", " "))
             append(mut out, format("{}: {}\r\n", keys[i], v))
         }
@@ -232,8 +232,8 @@ func (h Header) text(skip []string) string {
 }
 
 func sortStrings(xs mut []string) {
-    for let mut i = 1; i < len(xs); i = i + 1 {
-        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j = j - 1 {
+    for let mut i = 1; i < len(xs); i++ {
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j-- {
             swap(mut xs, j, j - 1)
         }
     }
@@ -243,7 +243,7 @@ func sortStrings(xs mut []string) {
 // token (case-insensitive): "keep-alive, Upgrade" has "upgrade".
 func hasToken(v string, token string) bool {
     let parts = strings.Split(v, ",")
-    for let mut i = 0; i < len(parts); i = i + 1 {
+    for let mut i = 0; i < len(parts); i++ {
         if strings.EqualFold(strings.TrimSpace(parts[i]), token) {
             return true
         }
@@ -263,11 +263,11 @@ func DetectContentType(data []u8) string {
     let d = data[0:n]
     let mut ws = 0
     for ws < n && isWS(d[ws]) {
-        ws = ws + 1
+        ws++
     }
     let html = []string{"<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE", "<TITLE",
         "<B", "<BODY", "<BR", "<P", "<!--"}
-    for let mut i = 0; i < len(html); i = i + 1 {
+    for let mut i = 0; i < len(html); i++ {
         if htmlSig(d, ws, html[i]) {
             return "text/html; charset=utf-8"
         }
@@ -285,7 +285,7 @@ func DetectContentType(data []u8) string {
         "FFFFFFFF00000000FFFFFFFF", "audio/aiff", "494433", "FFFFFF", "audio/mpeg", "4F67675300", "FFFFFFFFFF", "application/ogg",
         "4D54686400000006", "FFFFFFFFFFFFFFFF", "audio/midi", "524946460000000041564920", "FFFFFFFF00000000FFFFFFFF", "video/avi",
         "524946460000000057415645", "FFFFFFFF00000000FFFFFFFF", "audio/wave"}
-    for let mut i = 0; i < len(sigs); i = i + 3 {
+    for let mut i = 0; i < len(sigs); i += 3 {
         if sigMatch(d, sigs[i], sigs[i + 1]) {
             return clone(sigs[i + 2])
         }
@@ -299,12 +299,12 @@ func DetectContentType(data []u8) string {
         "font/ttf", "4F54544F", "", "font/otf", "74746366", "", "font/collection", "774F4646", "", "font/woff", "774F4632", "", "font/woff2",
         "1F8B08", "", "application/x-gzip", "504B0304", "", "application/zip", "526172211A0700", "", "application/x-rar-compressed",
         "526172211A070100", "", "application/x-rar-compressed", "0061736D", "", "application/wasm"}
-    for let mut i = 0; i < len(sigs2); i = i + 3 {
+    for let mut i = 0; i < len(sigs2); i += 3 {
         if sigMatch(d, sigs2[i], sigs2[i + 1]) {
             return clone(sigs2[i + 2])
         }
     }
-    for let mut i = ws; i < n; i = i + 1 {
+    for let mut i = ws; i < n; i++ {
         let b = d[i]
         if b <= 8 || b == 11 || (b >= 14 && b <= 26) || (b >= 28 && b <= 31) {
             return "application/octet-stream"
@@ -321,12 +321,12 @@ func isWS(b u8) bool {
 func hexBytes(h string) []u8 {
     let mut out []u8
     let mut digits []u8
-    for let mut i = 0; i < len(h); i = i + 1 {
+    for let mut i = 0; i < len(h); i++ {
         if h[i] != ' ' {
             append(mut digits, h[i])
         }
     }
-    for let mut i = 0; i + 1 < len(digits); i = i + 2 {
+    for let mut i = 0; i + 1 < len(digits); i += 2 {
         append(mut out, u8(hexVal(digits[i]) * 16 + hexVal(digits[i + 1])))
     }
     return out
@@ -350,7 +350,7 @@ func sigMatch(d []u8, pat string, mask string) bool {
         if len(d) < len(p) {
             return false
         }
-        for let mut i = 0; i < len(p); i = i + 1 {
+        for let mut i = 0; i < len(p); i++ {
             if d[i] != p[i] {
                 return false
             }
@@ -366,7 +366,7 @@ func masked(d []u8, mask string, pat string) bool {
     if len(m) != len(p) || len(d) < len(p) {
         return false
     }
-    for let mut i = 0; i < len(p); i = i + 1 {
+    for let mut i = 0; i < len(p); i++ {
         if d[i] & m[i] != p[i] {
             return false
         }
@@ -378,11 +378,11 @@ func htmlSig(d []u8, ws int, sig string) bool {
     if len(d) - ws < len(sig) + 1 {
         return false
     }
-    for let mut i = 0; i < len(sig); i = i + 1 {
+    for let mut i = 0; i < len(sig); i++ {
         let b = sig[i]
         let mut db = d[ws + i]
         if b >= 'A' && b <= 'Z' {
-            db = db & 223
+            db &= 223
         }
         if b != db {
             return false
@@ -403,7 +403,7 @@ func mp4Sig(d []u8) bool {
     if !(d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') {
         return false
     }
-    for let mut st = 8; st < box; st = st + 4 {
+    for let mut st = 8; st < box; st += 4 {
         if st == 12 {
             continue
         }

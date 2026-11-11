@@ -47,7 +47,7 @@ func (s session) encode() []u8 {
     putVec(mut b, 1, s.secret)
     putVec(mut b, 1, bytes(s.alpn))
     put16(mut b, len(s.certs))
-    for let mut i = 0; i < len(s.certs); i = i + 1 {
+    for let mut i = 0; i < len(s.certs); i++ {
         putVec(mut b, 3, s.certs[i])
     }
     return b
@@ -68,7 +68,7 @@ func decodeSession(b []u8) (session, bool) {
     let alpn, _ = string(p.vec(1))
     s.alpn = alpn
     let n = p.u16()
-    for let mut i = 0; i < n && p.ok; i = i + 1 {
+    for let mut i = 0; i < n && p.ok; i++ {
         append(mut s.certs, p.vec(3))
     }
     return s, p.ok && p.empty()
@@ -90,7 +90,7 @@ func ticketKeySet(c Config) bool {
     if c.SessionTicketsDisabled {
         return false
     }
-    for let mut i = 0; i < 32; i = i + 1 {
+    for let mut i = 0; i < 32; i++ {
         if c.SessionTicketKey[i] != 0 {
             return true
         }
@@ -156,7 +156,7 @@ func NewLRUClientSessionCache(capacity int) ClientSessionCache {
 func (st mut cacheState) remove(key string) {
     let mut keys []string
     let mut vals []session
-    for let mut i = 0; i < len(st.keys); i = i + 1 {
+    for let mut i = 0; i < len(st.keys); i++ {
         if st.keys[i] != key {
             append(mut keys, take(mut st.keys[i]))
             append(mut vals, take(mut st.vals[i]))
@@ -173,7 +173,7 @@ func (c ClientSessionCache) get(key string) (session, bool) {
         return out, false
     }
     c.m.Lock(func(st mut cacheState) {
-        for let mut i = 0; i < len(st.keys); i = i + 1 {
+        for let mut i = 0; i < len(st.keys); i++ {
             if st.keys[i] == key {
                 out = clone(st.vals[i])
                 found = true

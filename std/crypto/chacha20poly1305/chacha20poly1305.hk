@@ -115,13 +115,13 @@ func (p mut poly) update(data []u8) {
         p.h1 = h1
         p.h2 = h2
     } else {
-        for let mut at = 0; at < full; at = at + 16 {
+        for let mut at = 0; at < full; at += 16 {
             p.block(data, at)
         }
     }
     if full < len(data) {
         let mut last [16]u8
-        for let mut i = full; i < len(data); i = i + 1 {
+        for let mut i = full; i < len(data); i++ {
             last[i - full] = data[i]
         }
         p.block(last[:], 0)
@@ -140,7 +140,7 @@ func (p mut poly) sum() [16]u8 {
     let o0, c = bits.Add64(h0, p.s0, 0)
     let o1, _ = bits.Add64(h1, p.s1, c)
     let mut out [16]u8
-    for let mut i = 0; i < 8; i = i + 1 {
+    for let mut i = 0; i < 8; i++ {
         out[i] = u8((o0 >> u64(8 * i)) & 255)
         out[8 + i] = u8((o1 >> u64(8 * i)) & 255)
     }
@@ -151,7 +151,7 @@ func (p mut poly) sum() [16]u8 {
 // one-time key from block 0.
 func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
     let mut nw [3]u32
-    for let mut i = 0; i < 3; i = i + 1 {
+    for let mut i = 0; i < 3; i++ {
         nw[i] = le32(nonce, i * 4)
     }
     let mut p = newPoly(chacha20.Block(chacha20.KeyWords(a.key), 0, nw))
@@ -160,7 +160,7 @@ func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
     let mut lens [16]u8
     let la = u64(len(additionalData))
     let lc = u64(len(ciphertext))
-    for let mut i = 0; i < 8; i = i + 1 {
+    for let mut i = 0; i < 8; i++ {
         lens[i] = u8((la >> u64(8 * i)) & 255)
         lens[8 + i] = u8((lc >> u64(8 * i)) & 255)
     }
@@ -171,7 +171,7 @@ func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
 // withRoom is a copy of dst with n zero bytes after it.
 func withRoom(dst []u8, n int) []u8 {
     let mut out = make([]u8, len(dst) + n)
-    for let mut i = 0; i < len(dst); i = i + 1 {
+    for let mut i = 0; i < len(dst); i++ {
         out[i] = dst[i]
     }
     return out
@@ -188,7 +188,7 @@ func (a AEAD) Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []
     let mut out = withRoom(dst, len(plaintext) + 16)
     c.XORKeyStreamAt(mut out, start, plaintext)
     let t = a.tag(nonce, out[start:start + len(plaintext)], additionalData)
-    for let mut i = 0; i < 16; i = i + 1 {
+    for let mut i = 0; i < 16; i++ {
         out[start + len(plaintext) + i] = t[i]
     }
     return out

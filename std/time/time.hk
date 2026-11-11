@@ -69,15 +69,15 @@ func FixedZone(name string, offset int) Location {
 
 func packName(name string) int {
     let mut v = 0
-    for let mut i = 0; i < len(name) && i < 8; i = i + 1 {
-        v = v | (int(name[i]) << (8 * i))
+    for let mut i = 0; i < len(name) && i < 8; i++ {
+        v |= int(name[i]) << (8 * i)
     }
     return v
 }
 
 func unpackName(v int) string {
     let mut b []u8
-    for let mut i = 0; i < 8; i = i + 1 {
+    for let mut i = 0; i < 8; i++ {
         let c = (v >> (8 * i)) & 255
         if c == 0 {
             break
@@ -128,21 +128,21 @@ func DurationString(d int) string {
             unit = "µs"
         }
         let frac, whole = fmtFrac(u, prec)
-        out = concat(concat(str(whole), frac), unit)
+        out = str(whole) + frac + unit
     } else {
         let frac, secs = fmtFrac(u, 9)
-        out = concat(concat(str(secs % 60), frac), "s")
+        out = str(secs % 60) + frac + "s"
         let mins = secs / 60
         if mins > 0 {
-            out = concat(concat(str(mins % 60), "m"), out)
+            out = str(mins % 60) + "m" + out
             let hours = mins / 60
             if hours > 0 {
-                out = concat(concat(str(hours), "h"), out)
+                out = str(hours) + "h" + out
             }
         }
     }
     if neg {
-        return concat("-", out)
+        return "-" + out
     }
     return out
 }
@@ -163,25 +163,25 @@ func ParseDuration(s string) (int, error) {
         return 0, nil
     }
     if rest == "" {
-        return 0, error(concat("time: invalid duration ", quote(s)))
+        return 0, error("time: invalid duration " + quote(s))
     }
     for rest != "" {
         let c0 = rest[0]
         if !(c0 == u8('.') || (c0 >= u8('0') && c0 <= u8('9'))) {
-            return 0, error(concat("time: invalid duration ", quote(s)))
+            return 0, error("time: invalid duration " + quote(s))
         }
         // the integer part
         let mut v = u64(0)
         let mut i = 0
         for i < len(rest) && rest[i] >= u8('0') && rest[i] <= u8('9') {
             if v > max / 10 {
-                return 0, error(concat("time: invalid duration ", quote(s)))
+                return 0, error("time: invalid duration " + quote(s))
             }
             v = v * 10 + u64(rest[i] - u8('0'))
             if v > max {
-                return 0, error(concat("time: invalid duration ", quote(s)))
+                return 0, error("time: invalid duration " + quote(s))
             }
-            i = i + 1
+            i++
         }
         let pre = i > 0
         rest = substr(rest, i, len(rest))
@@ -203,25 +203,25 @@ func ParseDuration(s string) (int, error) {
                             overflow = true
                         } else {
                             f = y
-                            scale = scale * 10.0
+                            scale *= 10.0
                         }
                     }
                 }
-                j = j + 1
+                j++
             }
             post = j > 0
             rest = substr(rest, j, len(rest))
         }
         if !pre && !post {
-            return 0, error(concat("time: invalid duration ", quote(s)))
+            return 0, error("time: invalid duration " + quote(s))
         }
         // the unit
         let mut k = 0
         for k < len(rest) && rest[k] != u8('.') && !(rest[k] >= u8('0') && rest[k] <= u8('9')) {
-            k = k + 1
+            k++
         }
         if k == 0 {
-            return 0, error(concat("time: missing unit in duration ", quote(s)))
+            return 0, error("time: missing unit in duration " + quote(s))
         }
         let u = substr(rest, 0, k)
         rest = substr(rest, k, len(rest))
@@ -230,19 +230,19 @@ func ParseDuration(s string) (int, error) {
             return 0, error(format("time: unknown unit {} in duration {}", quote(u), quote(s)))
         }
         if v > max / unit {
-            return 0, error(concat("time: invalid duration ", quote(s)))
+            return 0, error("time: invalid duration " + quote(s))
         }
-        v = v * unit
+        v *= unit
         if f > 0 {
             // a float is precise enough for fractions of hours
-            v = v + u64(float(f) * (float(unit) / scale))
+            v += u64(float(f) * (float(unit) / scale))
             if v > max {
-                return 0, error(concat("time: invalid duration ", quote(s)))
+                return 0, error("time: invalid duration " + quote(s))
             }
         }
-        d = d + v
+        d += v
         if d > max {
-            return 0, error(concat("time: invalid duration ", quote(s)))
+            return 0, error("time: invalid duration " + quote(s))
         }
     }
     if neg {
@@ -252,7 +252,7 @@ func ParseDuration(s string) (int, error) {
         return -int(d), nil
     }
     if d > max - 1 {
-        return 0, error(concat("time: invalid duration ", quote(s)))
+        return 0, error("time: invalid duration " + quote(s))
     }
     return int(d), nil
 }
@@ -280,7 +280,7 @@ func quote(s string) string {
     let hex = "0123456789abcdef"
     let mut out []u8
     append(mut out, u8('"'))
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c >= u8(128) || c < u8(' ') {
             append(mut out, u8('\\'))
@@ -305,16 +305,16 @@ func fmtFrac(v0 u64, prec int) (string, u64) {
     let mut v = v0
     let mut digits = ""
     let mut print = false
-    for let mut i = 0; i < prec; i = i + 1 {
+    for let mut i = 0; i < prec; i++ {
         let digit = v % 10
         print = print || digit != 0
         if print {
-            digits = concat(str(digit), digits)
+            digits = str(digit) + digits
         }
-        v = v / 10
+        v /= 10
     }
     if print {
-        return concat(".", digits), v
+        return "." + digits, v
     }
     return "", v
 }
@@ -375,7 +375,7 @@ func (t Time) Sub(u Time) int {
 func (t Time) Add(d int) Time {
     let mut mono = t.mono
     if mono != 0 {
-        mono = mono + d
+        mono += d
     }
     let carry = floorDiv(t.nsec + d % Second, Second)
     let nsec = t.nsec + d % Second - carry * Second
@@ -545,7 +545,7 @@ func (t Time) Nanosecond() int {
 func Date(year int, month int, day int, hour int, min int, sec int, nsec int, loc Location) Time {
     let mut y = year
     let mut m = month - 1
-    y = y + floorDiv(m, 12)
+    y += floorDiv(m, 12)
     m = m - floorDiv(m, 12) * 12 + 1
     let mut s = sec + floorDiv(nsec, Second)
     let ns = nsec - floorDiv(nsec, Second) * Second
@@ -640,7 +640,7 @@ func holds(layout string, i int, lit string) bool {
 // it, the element, and the text after it (Go's).
 func nextStdChunk(layout string) (string, int, string) {
     let n = len(layout)
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let c = layout[i]
         let before = substr(layout, 0, i)
         if c == 'J' {
@@ -745,7 +745,7 @@ func nextStdChunk(layout string) (string, int, string) {
                 let ch = layout[i + 1]
                 let mut j = i + 1
                 for j < n && layout[j] == ch {
-                    j = j + 1
+                    j++
                 }
                 // the digits must end here
                 if !isDigitAt(layout, j) {
@@ -755,7 +755,7 @@ func nextStdChunk(layout string) (string, int, string) {
                     }
                     let mut std = code | (((j - (i + 1)) & 0xfff) << stdArgShift)
                     if c == ',' {
-                        std = std | (1 << stdSeparatorShift)
+                        std |= 1 << stdSeparatorShift
                     }
                     return before, std, substr(layout, j, n)
                 }
@@ -773,7 +773,7 @@ func appendInt(out mut string, x int, width int) {
         u = -x
     }
     let s = str(u)
-    for let mut pad = width - len(s); pad > 0; pad = pad - 1 {
+    for let mut pad = width - len(s); pad > 0; pad-- {
         append(mut out, "0")
     }
     append(mut out, s)
@@ -798,7 +798,7 @@ func appendNano(out mut string, nanosec int, std int) {
     if trim {
         let mut k = len(digits)
         for k > 0 && digits[k - 1] == '0' {
-            k = k - 1
+            k--
         }
         digits = substr(digits, 0, k)
         if k == 0 {
@@ -834,7 +834,7 @@ func civil(days int) (int, int, int) {
     }
     let mut y = yoe + era * 400
     if m <= 2 {
-        y = y + 1
+        y++
     }
     return y, m, d
 }
@@ -843,7 +843,7 @@ func civil(days int) (int, int, int) {
 func daysFrom(year int, m int, d int) int {
     let mut y = year
     if m <= 2 {
-        y = y - 1
+        y--
     }
     let era = floorDiv(y, 400)
     let yoe = y - era * 400

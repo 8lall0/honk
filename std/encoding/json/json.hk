@@ -35,7 +35,7 @@ func Int(n int) Value {
 // between 1e-6 and 1e21). NaN and infinities are not JSON: an error.
 func Float(f float) (Value, error) {
     if math.IsNaN(f) || math.IsInf(f, 0) {
-        return Null, error(concat("json: unsupported value: ", strconv.FormatFloat(f, 'g', -1)))
+        return Null, error("json: unsupported value: " + strconv.FormatFloat(f, 'g', -1))
     }
     let abs = math.Abs(f)
     let mut verb = 'f'
@@ -46,7 +46,7 @@ func Float(f float) (Value, error) {
     let n = len(s)
     if verb == 'e' && n >= 4 && s[n - 4] == 'e' && s[n - 3] == '-' && s[n - 2] == '0' {
         // e-07 → e-7, as Go
-        s = concat(substr(s, 0, n - 2), substr(s, n - 1, n))
+        s = substr(s, 0, n - 2) + substr(s, n - 1, n)
     }
     return Number(own s), nil
 }
@@ -84,7 +84,7 @@ func Valid(data string) bool {
 
 func (p mut parser) ws(s string) {
     for p.i < len(s) && (s[p.i] == ' ' || s[p.i] == '\t' || s[p.i] == '\n' || s[p.i] == '\r') {
-        p.i = p.i + 1
+        p.i++
     }
 }
 
@@ -150,8 +150,8 @@ func (p mut parser) nest(s string) bool {
         }
         return false
     }
-    p.depth = p.depth + 1
-    p.i = p.i + 1
+    p.depth++
+    p.i++
     return true
 }
 
@@ -162,8 +162,8 @@ func (p mut parser) object(s string) Value {
     }
     p.ws(s)
     if p.i < len(s) && s[p.i] == '}' {
-        p.i = p.i + 1
-        p.depth = p.depth - 1
+        p.i++
+        p.depth--
         return Object(own ms)
     }
     for {
@@ -185,7 +185,7 @@ func (p mut parser) object(s string) Value {
             p.bad(s, "after object key")
             return Null
         }
-        p.i = p.i + 1
+        p.i++
         let v = p.value(s)
         if p.err != "" {
             return Null
@@ -197,11 +197,11 @@ func (p mut parser) object(s string) Value {
             return Null
         }
         if s[p.i] == ',' {
-            p.i = p.i + 1
+            p.i++
             p.ws(s)
         } else if s[p.i] == '}' {
-            p.i = p.i + 1
-            p.depth = p.depth - 1
+            p.i++
+            p.depth--
             return Object(own ms)
         } else {
             p.bad(s, "after object key:value pair")
@@ -217,8 +217,8 @@ func (p mut parser) array(s string) Value {
     }
     p.ws(s)
     if p.i < len(s) && s[p.i] == ']' {
-        p.i = p.i + 1
-        p.depth = p.depth - 1
+        p.i++
+        p.depth--
         return Array(own vs)
     }
     for {
@@ -233,22 +233,22 @@ func (p mut parser) array(s string) Value {
             return Null
         }
         if s[p.i] == ']' {
-            p.i = p.i + 1
-            p.depth = p.depth - 1
+            p.i++
+            p.depth--
             return Array(own vs)
         }
         if s[p.i] != ',' {
             p.bad(s, "after array element")
             return Null
         }
-        p.i = p.i + 1
+        p.i++
     }
 }
 
 // str reads a string literal (p.i at its quote) and returns its text.
 func (p mut parser) str(s string) string {
     let mut out = ""
-    p.i = p.i + 1
+    p.i++
     for {
         if p.i >= len(s) {
             p.eof()
@@ -256,7 +256,7 @@ func (p mut parser) str(s string) string {
         }
         let c = s[p.i]
         if c == '"' {
-            p.i = p.i + 1
+            p.i++
             return out
         }
         if c < 32 {
@@ -266,12 +266,12 @@ func (p mut parser) str(s string) string {
         if c != '\\' {
             let start = p.i
             for p.i < len(s) && s[p.i] != '"' && s[p.i] != '\\' && s[p.i] >= 32 {
-                p.i = p.i + 1
+                p.i++
             }
             append(mut out, s[start:p.i])
             continue
         }
-        p.i = p.i + 1
+        p.i++
         if p.i >= len(s) {
             p.eof()
             return out
@@ -291,7 +291,7 @@ func (p mut parser) str(s string) string {
             append_rune(mut out, '\t')
         } else if e == 'u' {
             let esc = p.i - 1
-            p.i = p.i + 1
+            p.i++
             let r = p.hex4(s, esc)
             if p.err != "" {
                 return out
@@ -302,7 +302,7 @@ func (p mut parser) str(s string) string {
             p.badEscape(s, p.i - 1, p.i + 1)
             return out
         }
-        p.i = p.i + 1
+        p.i++
     }
 }
 
@@ -316,7 +316,7 @@ func (p mut parser) badEscape(s string, from int, to int) {
 // hex4 reads the 4 hex digits of a \u escape (starting at esc).
 func (p mut parser) hex4(s string, esc int) int {
     let mut v = 0
-    for let mut k = 0; k < 4; k = k + 1 {
+    for let mut k = 0; k < 4; k++ {
         if p.i >= len(s) {
             p.eof()
             return 0
@@ -332,7 +332,7 @@ func (p mut parser) hex4(s string, esc int) int {
             return 0
         }
         v = v * 16 + h
-        p.i = p.i + 1
+        p.i++
     }
     return v
 }
@@ -359,7 +359,7 @@ func (p mut parser) surrogate(s string, r int) rune {
     if r <= 56319 && p.i + 6 <= len(s) && s[p.i] == '\\' && s[p.i + 1] == 'u' {
         let mut lo = 0
         let mut ok = true
-        for let mut k = 2; k < 6; k = k + 1 {
+        for let mut k = 2; k < 6; k++ {
             let h = hexVal(s[p.i + k])
             if h < 0 {
                 ok = false
@@ -367,7 +367,7 @@ func (p mut parser) surrogate(s string, r int) rune {
             lo = lo * 16 + h
         }
         if ok && lo >= 56320 && lo <= 57343 {
-            p.i = p.i + 6
+            p.i += 6
             return rune(65536 + (r - 55296) * 1024 + (lo - 56320))
         }
     }
@@ -383,7 +383,7 @@ func isDigit(c u8) bool {
 func (p mut parser) number(s string) Value {
     let start = p.i
     if s[p.i] == '-' {
-        p.i = p.i + 1
+        p.i++
         if p.i >= len(s) {
             p.eof()
             return Null
@@ -394,14 +394,14 @@ func (p mut parser) number(s string) Value {
         }
     }
     if s[p.i] == '0' {
-        p.i = p.i + 1
+        p.i++
     } else {
         for p.i < len(s) && isDigit(s[p.i]) {
-            p.i = p.i + 1
+            p.i++
         }
     }
     if p.i < len(s) && s[p.i] == '.' {
-        p.i = p.i + 1
+        p.i++
         if p.i >= len(s) {
             p.eof()
             return Null
@@ -411,13 +411,13 @@ func (p mut parser) number(s string) Value {
             return Null
         }
         for p.i < len(s) && isDigit(s[p.i]) {
-            p.i = p.i + 1
+            p.i++
         }
     }
     if p.i < len(s) && (s[p.i] == 'e' || s[p.i] == 'E') {
-        p.i = p.i + 1
+        p.i++
         if p.i < len(s) && (s[p.i] == '+' || s[p.i] == '-') {
-            p.i = p.i + 1
+            p.i++
         }
         if p.i >= len(s) {
             p.eof()
@@ -428,7 +428,7 @@ func (p mut parser) number(s string) Value {
             return Null
         }
         for p.i < len(s) && isDigit(s[p.i]) {
-            p.i = p.i + 1
+            p.i++
         }
     }
     return Number(substr(s, start, p.i))
@@ -436,8 +436,8 @@ func (p mut parser) number(s string) Value {
 
 // lit reads the literal word (its first character already seen).
 func (p mut parser) lit(s string, word string) {
-    p.i = p.i + 1
-    for let mut k = 1; k < len(word); k = k + 1 {
+    p.i++
+    for let mut k = 1; k < len(word); k++ {
         if p.i >= len(s) {
             p.eof()
             return
@@ -446,7 +446,7 @@ func (p mut parser) lit(s string, word string) {
             p.bad(s, format("in literal {} (expecting {})", word, quoteChar(word[k])))
             return
         }
-        p.i = p.i + 1
+        p.i++
     }
 }
 
@@ -471,7 +471,7 @@ func MarshalIndent(v Value, prefix string, indent string) (string, error) {
 func newline(out mut string, prefix string, indent string, depth int) {
     append(mut out, "\n")
     append(mut out, prefix)
-    for let mut i = 0; i < depth; i = i + 1 {
+    for let mut i = 0; i < depth; i++ {
         append(mut out, indent)
     }
 }
@@ -489,7 +489,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
         if n == "" {
             append(mut out, "0")
         } else if !validNumber(n) {
-            return error(concat("json: invalid number literal ", strconv.Quote(n)))
+            return error("json: invalid number literal " + strconv.Quote(n))
         } else {
             append(mut out, n)
         }
@@ -497,7 +497,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
         writeString(mut out, s)
     } else if v is Array(vs) {
         append(mut out, "[")
-        for let mut i = 0; i < len(vs); i = i + 1 {
+        for let mut i = 0; i < len(vs); i++ {
             if i > 0 {
                 append(mut out, ",")
             }
@@ -512,7 +512,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
         append(mut out, "]")
     } else if v is Object(ms) {
         append(mut out, "{")
-        for let mut i = 0; i < len(ms); i = i + 1 {
+        for let mut i = 0; i < len(ms); i++ {
             if i > 0 {
                 append(mut out, ",")
             }
@@ -546,7 +546,7 @@ func writeString(out mut string, s string) {
         let c = s[i]
         if c < 128 {
             if c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
-                i = i + 1
+                i++
                 continue
             }
             append(mut out, s[start:i])
@@ -568,7 +568,7 @@ func writeString(out mut string, s string) {
                 append_rune(mut out, rune(hexDigits[int(c >> 4)]))
                 append_rune(mut out, rune(hexDigits[int(c & 15)]))
             }
-            i = i + 1
+            i++
             start = i
             continue
         }
@@ -577,11 +577,11 @@ func writeString(out mut string, s string) {
             append(mut out, s[start:i])
             append(mut out, "\\u202")
             append_rune(mut out, rune(hexDigits[int(r) & 15]))
-            i = i + size
+            i += size
             start = i
             continue
         }
-        i = i + size
+        i += size
     }
     append(mut out, s[start:len(s)])
     append(mut out, "\"")
@@ -599,7 +599,7 @@ func validNumber(n string) bool {
 // Get returns the value of key in an object (the last, if it repeats).
 func (v Value) Get(key string) (Value, bool) {
     if v is Object(ms) {
-        for let mut i = len(ms) - 1; i >= 0; i = i - 1 {
+        for let mut i = len(ms) - 1; i >= 0; i-- {
             if ms[i].Key == key {
                 return clone(ms[i].Val), true
             }
@@ -633,7 +633,7 @@ func (v Value) Len() int {
 func (v Value) Keys() []string {
     let mut out []string
     if v is Object(ms) {
-        for let mut i = 0; i < len(ms); i = i + 1 {
+        for let mut i = 0; i < len(ms); i++ {
             append(mut out, clone(ms[i].Key))
         }
     }

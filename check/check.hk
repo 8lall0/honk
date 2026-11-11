@@ -215,7 +215,7 @@ func (c mut Checker) newSym(s own Symbol) int {
 
 func (c mut Checker) freshId() int {
     let id = c.nextId
-    c.nextId = c.nextId + 1
+    c.nextId++
     return id
 }
 
@@ -229,10 +229,10 @@ func Check(p load.Program) Checker {
     let mut c = Checker{ ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
         root: clone(p.Root), mainMod: p.Main, fn: -1 }
     let natives = nativeKeys()
-    for let mut i = 0; i < len(natives); i = i + 1 {
+    for let mut i = 0; i < len(natives); i++ {
         c.natives.set(clone(natives[i]), true)
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
         c.byPath.set(clone(p.Modules[m].Path), m)
         append(mut c.modNames, clone(p.Modules[m].Name))
         append(mut c.modPaths, clone(p.Modules[m].Path))
@@ -240,36 +240,36 @@ func Check(p load.Program) Checker {
         append(mut c.trusted, p.Modules[m].Trusted)
     }
     c.ts.modNames = clone(c.modNames)
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
         c.declare(p, m)
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
         c.resolveNamed(p, m)
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
-        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
                 let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Interfaces[i].Id)
                 let mut visiting map[int]bool
                 c.ifaceMethods(p, c.ts.namedOf(t), mut visiting)
             }
         }
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
         c.checkRecursion(p, m)
         c.signatures(p, m)
     }
     c.checkMain(p)
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
-        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i = i + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i++ {
                 c.constType(p, p.Modules[m].Files[f].Consts[i])
             }
         }
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
-        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                 if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
                     c.funcBody(p, p.Modules[m].Files[f].Funcs[i], m, f)
                 }
@@ -283,9 +283,9 @@ func Check(p load.Program) Checker {
     c.checkCallbackArgs()
     c.checkCVarArgs()
     if len(c.errs) == 0 {
-        for let mut m = 0; m < len(p.Modules); m = m + 1 {
-            for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-                for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+        for let mut m = 0; m < len(p.Modules); m++ {
+            for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+                for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                     if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
                         c.fn = p.Modules[m].Files[f].Funcs[i].Id
                         c.ownFunc(p, p.Modules[m].Files[f].Funcs[i])
@@ -293,7 +293,7 @@ func Check(p load.Program) Checker {
                 }
             }
         }
-        for let mut k = 0; k < len(c.insts); k = k + 1 {
+        for let mut k = 0; k < len(c.insts); k++ {
             let fd = clone(c.insts[k])
             c.fn = fd.Id
             c.ownFunc(p, fd)
@@ -315,11 +315,11 @@ func (c Checker) FileNames() []string {
 
 // sortErrors orders the errors by file name, then position (stable).
 func (c mut Checker) sortErrors() {
-    for let mut i = 1; i < len(c.errs); i = i + 1 {
+    for let mut i = 1; i < len(c.errs); i++ {
         let mut j = i
         for j > 0 && c.before(c.errs[j].Pos, c.errs[j - 1].Pos) {
             swap(mut c.errs, j, j - 1)
-            j = j - 1
+            j--
         }
     }
 }
@@ -369,24 +369,24 @@ func (c mut Checker) declare(p load.Program, m int) {
     let mut scope map[string]int
     append(mut c.modScopes, own scope)
     let mut imports []map[string]int
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             c.declareNamed(p, m, f, NStruct, i)
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i++ {
             c.declareNamed(p, m, f, NEnum, i)
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
             c.declareNamed(p, m, f, NIface, i)
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i++ {
             let k = p.Modules[m].Files[f].Consts[i].Id
             c.constLoc.set(k, Loc{ Mod: m, File: f, Idx: i })
             let mut s = emptySym(SymConst, clone(p.Modules[m].Files[f].Consts[i].Name), p.Modules[m].Files[f].Consts[i].Pos, m)
             s.Const = k
             c.addDecl(m, own s)
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
             let fd = p.Modules[m].Files[f].Funcs[i].Id
             c.funcLoc.set(fd, Loc{ Mod: m, File: f, Idx: i })
             if len(p.Modules[m].Files[f].Funcs[i].TypeParams) > 0 {
@@ -399,9 +399,9 @@ func (c mut Checker) declare(p load.Program, m int) {
             }
         }
     }
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         let mut imps map[string]int
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Imports); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Imports); i++ {
             let path = p.Modules[m].Files[f].Imports[i].Path
             if !c.byPath.has(path) {
                 continue
@@ -430,8 +430,8 @@ func (c mut Checker) declare(p load.Program, m int) {
     }
     append(mut c.fileImports, own imports)
     // methods of generic structs are generic too
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
             if !p.Modules[m].Files[f].Funcs[i].HasRecv {
                 continue
             }
@@ -478,7 +478,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         if genEnum {
             // its variants name no type: each use finds its instance
             let mut vsyms []int
-            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
                 let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
                 v.VNamed = -1
                 v.VIndex = j
@@ -496,14 +496,14 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         n.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
         n.Decl = p.Modules[m].Files[f].Structs[i].Id
         n.Pos = p.Modules[m].Files[f].Structs[i].Pos
-        for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j = j + 1 {
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j++ {
             append(mut n.FieldNames, clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name))
         }
     } else if kind == NEnum {
         n.Name = clone(p.Modules[m].Files[f].Enums[i].Name)
         n.Decl = p.Modules[m].Files[f].Enums[i].Id
         n.Pos = p.Modules[m].Files[f].Enums[i].Pos
-        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
             append(mut n.VariantNames, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name))
         }
     } else {
@@ -523,7 +523,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
     if kind == NEnum {
         let tsym = c.newestSym()
         let mut vs []int
-        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+        for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
             let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
             v.VNamed = c.ts.namedOf(t)
             v.VIndex = j
@@ -588,7 +588,7 @@ func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
     let cands, _ = c.variantSets.get(sym)
     let n = c.ts.namedOf(c.ts.derefAll(t))
     let mut names []string
-    for let mut i = 0; i < len(cands); i = i + 1 {
+    for let mut i = 0; i < len(cands); i++ {
         let v = cands[i]
         if c.genVariantOf.has(v) {
             let es, _ = c.genVariantOf.get(v)
@@ -619,7 +619,7 @@ func (c Checker) typeVariant(tsym int, name string) int {
         return -1
     }
     let vs, _ = c.enumVariants.get(tsym)
-    for let mut i = 0; i < len(vs); i = i + 1 {
+    for let mut i = 0; i < len(vs); i++ {
         if c.syms[vs[i]].Name == name {
             return vs[i]
         }
@@ -657,15 +657,15 @@ func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) int {
 }
 
 func (c mut Checker) resolveNamed(p load.Program, m int) {
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
                 continue // resolved per instance
             }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
             let n = c.ts.namedOf(t)
             let mut seen map[string]bool
-            for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j = j + 1 {
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j++ {
                 let name = clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name)
                 if seen.has(name) {
                     c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, format("duplicate field {} in struct {}", name, p.Modules[m].Files[f].Structs[i].Name))
@@ -678,15 +678,15 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
             let fs = c.ts.named[n].Fields
             c.ts.named[n].Vector = c.modPaths[m] == "std/simd" && len(fs) == 1 && c.ts.kind(fs[0]) == KArray
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i++ {
             if len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0 {
                 continue // resolved per instance
             }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             let n = c.ts.namedOf(t)
-            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j = j + 1 {
+            for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
                 let mut ts []int
-                for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k = k + 1 {
+                for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k++ {
                     append(mut ts, c.resolveType(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f))
                 }
                 append(mut c.ts.named[n].VFields, own ts)
@@ -699,7 +699,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
 // []T and makes the signature variadic.
 func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f int, out mut []PType) bool {
     let mut variadic = false
-    for let mut i = 0; i < len(params); i = i + 1 {
+    for let mut i = 0; i < len(params); i++ {
         let mut t = c.resolveType(p, params[i].Type, m, f)
         if params[i].Variadic {
             if i != len(params) - 1 {
@@ -738,12 +738,12 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
     let f = c.ts.named[n].File
     let self = c.ts.named[n].T
     let mut set map[string]int
-    for let mut i = 0; i < len(id.Methods); i = i + 1 {
+    for let mut i = 0; i < len(id.Methods); i++ {
         let mut ps []PType
         append(mut ps, PType{ Mode: id.Methods[i].Recv, T: self })
         let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
         let mut rs []int
-        for let mut j = 0; j < len(id.Methods[i].Results); j = j + 1 {
+        for let mut j = 0; j < len(id.Methods[i].Results); j++ {
             append(mut rs, c.resolveType(p, id.Methods[i].Results[j], m, f))
         }
         let sig = c.ts.function(own ps, own rs, variadic)
@@ -752,7 +752,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         }
         c.addMethod(n, mut set, id.Methods[i].Name, sig, id.Methods[i].Pos)
     }
-    for let mut i = 0; i < len(id.Embeds); i = i + 1 {
+    for let mut i = 0; i < len(id.Embeds); i++ {
         let et = c.resolveNamedType(p, id.Embeds[i], m, f)
         if !c.ts.isIface(et) {
             if c.ts.namedOf(et) >= 0 {
@@ -764,12 +764,12 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         // the embedded interface's set may need building first
         c.ifaceMethods(p, en, mut visiting)
         let names = c.ts.named[en].IMSigs.keys()
-        for let mut j = 0; j < len(names); j = j + 1 {
+        for let mut j = 0; j < len(names); j++ {
             let sig, _ = c.ts.named[en].IMSigs.get(names[j])
             // the receiver of an embedded method is now this interface
             let mut ps []PType
             append(mut ps, PType{ Mode: c.ts.list[sig].Params[0].Mode, T: self })
-            for let mut k = 1; k < len(c.ts.list[sig].Params); k = k + 1 {
+            for let mut k = 1; k < len(c.ts.list[sig].Params); k++ {
                 append(mut ps, c.ts.list[sig].Params[k])
             }
             let own_ = c.ts.function(own ps, clone(c.ts.list[sig].Results), c.ts.list[sig].Variadic)
@@ -797,19 +797,19 @@ func (c Checker) declLoc(p load.Program, n int) Loc {
     let decl = c.ts.named[n].Decl
     let kind = c.ts.named[n].Kind
     if kind == NStruct {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             if p.Modules[m].Files[f].Structs[i].Id == decl {
                 return Loc{ Mod: m, File: f, Idx: i }
             }
         }
     } else if kind == NEnum {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i++ {
             if p.Modules[m].Files[f].Enums[i].Id == decl {
                 return Loc{ Mod: m, File: f, Idx: i }
             }
         }
     } else {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
             if p.Modules[m].Files[f].Interfaces[i].Id == decl {
                 return Loc{ Mod: m, File: f, Idx: i }
             }
@@ -860,7 +860,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
     } else if te is syntax.TFunc(ft) {
         let mut ps []PType
         let mut variadic = false
-        for let mut i = 0; i < len(ft.Params); i = i + 1 {
+        for let mut i = 0; i < len(ft.Params); i++ {
             let mut pt = c.resolveType(p, ft.Params[i].Type, m, f)
             if ft.Params[i].Variadic {
                 if i != len(ft.Params) - 1 || ft.Params[i].Mode == syntax.ModeMut {
@@ -872,7 +872,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
             append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
         }
         let mut rs []int
-        for let mut i = 0; i < len(ft.Results); i = i + 1 {
+        for let mut i = 0; i < len(ft.Results); i++ {
             append(mut rs, c.resolveType(p, ft.Results[i], m, f))
         }
         return c.ts.function(own ps, own rs, variadic)
@@ -956,23 +956,23 @@ func exported(name string) bool {
 
 // checkRecursion rejects types of infinite size and infinite zero values.
 func (c mut Checker) checkRecursion(p load.Program, m int) {
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         let mut named []int
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
                 continue
             }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Structs[i].Id)
             append(mut named, c.ts.namedOf(t))
         }
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i = i + 1 {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Enums); i++ {
             if len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0 {
                 continue
             }
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             append(mut named, c.ts.namedOf(t))
         }
-        for let mut i = 0; i < len(named); i = i + 1 {
+        for let mut i = 0; i < len(named); i++ {
             let n = named[i]
             let mut seen map[int]bool
             let mut seen2 map[int]bool
@@ -993,7 +993,7 @@ struct MapKeyUse {
 
 // checkMapKeys rejects map types whose key cannot be a key.
 func (c mut Checker) checkMapKeys() {
-    for let mut i = 0; i < len(c.mapKeys); i = i + 1 {
+    for let mut i = 0; i < len(c.mapKeys); i++ {
         if !c.ts.mapKeyOK(c.mapKeys[i].T) {
             c.errorf(c.mapKeys[i].Pos, format("{} cannot be a map key (integers, bool, rune, string, and structs and enums made of those)", c.ts.str(c.mapKeys[i].T)))
         }
@@ -1006,7 +1006,7 @@ func (c mut Checker) checkMapKeys() {
 func (c mut Checker) checkInstRecursion() {
     let insts = c.instOf.keys()
     let mut reported map[int]bool
-    for let mut i = 0; i < len(insts); i = i + 1 {
+    for let mut i = 0; i < len(insts); i++ {
         let n = insts[i]
         let sym, _ = c.instOf.get(n)
         if reported.has(sym) {
@@ -1029,13 +1029,13 @@ func (c Checker) directlyContains(target int, n int, seen mut map[int]bool) bool
         return false
     }
     seen.set(n, true)
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
         if c.containsVia(target, c.ts.named[n].Fields[i], mut seen) {
             return true
         }
     }
-    for let mut i = 0; i < len(c.ts.named[n].VFields); i = i + 1 {
-        for let mut j = 0; j < len(c.ts.named[n].VFields[i]); j = j + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].VFields); i++ {
+        for let mut j = 0; j < len(c.ts.named[n].VFields[i]); j++ {
             if c.containsVia(target, c.ts.named[n].VFields[i][j], mut seen) {
                 return true
             }
@@ -1063,13 +1063,13 @@ func (c Checker) zeroCycle(target int, n int, seen mut map[int]bool) bool {
     }
     seen.set(n, true)
     if c.ts.named[n].Kind == NStruct {
-        for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+        for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
             if c.zeroWalk(target, c.ts.named[n].Fields[i], mut seen) {
                 return true
             }
         }
     } else if len(c.ts.named[n].VFields) > 0 {
-        for let mut i = 0; i < len(c.ts.named[n].VFields[0]); i = i + 1 {
+        for let mut i = 0; i < len(c.ts.named[n].VFields[0]); i++ {
             if c.zeroWalk(target, c.ts.named[n].VFields[0][i], mut seen) {
                 return true
             }
@@ -1172,8 +1172,8 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth
 }
 
 func (c mut Checker) signatures(p load.Program, m int) {
-    for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+    for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
             if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
                 c.signature(p, p.Modules[m].Files[f].Funcs[i], m, f)
             }
@@ -1217,7 +1217,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
     }
     let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
     let mut rs []int
-    for let mut i = 0; i < len(fd.Results); i = i + 1 {
+    for let mut i = 0; i < len(fd.Results); i++ {
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
     let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
@@ -1239,7 +1239,7 @@ func isNoType(t syntax.TypeExpr) bool {
 }
 
 func fieldIndex(names []string, name string) int {
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         if names[i] == name {
             return i
         }
@@ -1323,7 +1323,7 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
     if e is syntax.ECall(call) {
         if call.Fun is syntax.EIdent(id) {
             if isConversion(id.Name) && id.Name != "string" {
-                for let mut i = 0; i < len(call.Args); i = i + 1 {
+                for let mut i = 0; i < len(call.Args); i++ {
                     c.constExprOK(call.Args[i].X)
                 }
                 return
@@ -1352,7 +1352,7 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
             c.errorf(a.Pos, "constants must be a copy type or string built from literals and other constants (a [N]T array, not a []T slice)")
             return
         }
-        for let mut i = 0; i < len(a.Elems); i = i + 1 {
+        for let mut i = 0; i < len(a.Elems); i++ {
             c.constExprOK(a.Elems[i])
         }
     } else if isAggregate(e) {
@@ -1389,7 +1389,7 @@ func isAggregate(e syntax.Expr) bool {
 // the file's imports, then the module: a symbol, or -1.
 func (c Checker) lookup(name string, locals bool) int {
     if locals {
-        for let mut i = len(c.scopes) - 1; i >= 0; i = i - 1 {
+        for let mut i = len(c.scopes) - 1; i >= 0; i-- {
             if c.scopes[i].has(name) {
                 let s, _ = c.scopes[i].get(name)
                 return s
@@ -1443,7 +1443,7 @@ func (c mut Checker) pop() {
 // constArgValue is the value of a constant type argument's literal.
 func constArgValue(s string) (int, bool) {
     let mut v = 0
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] == '_' {
             continue
         }

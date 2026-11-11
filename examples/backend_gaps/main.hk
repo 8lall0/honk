@@ -21,7 +21,7 @@ func (c Console) Log(prefix string, parts ...string) int {
 }
 
 func (c mut Console) Collect(items own ...string) {
-    for let mut i = 0; i < len(items); i = i + 1 {
+    for let mut i = 0; i < len(items); i++ {
         append(mut c.lines, take(mut items[i]))
     }
 }
@@ -37,15 +37,15 @@ func use(l mut Logger) {
 
 func sum(done chan int, xs ...int) {
     let mut t = 0
-    for let mut i = 0; i < len(xs); i = i + 1 {
-        t = t + xs[i]
+    for let mut i = 0; i < len(xs); i++ {
+        t += xs[i]
     }
     send(done, t)
 }
 
 func join(done chan string, parts own ...string) {
     let mut s = ""
-    for let mut i = 0; i < len(parts); i = i + 1 {
+    for let mut i = 0; i < len(parts); i++ {
         append(mut s, parts[i])
     }
     send(done, own s)
@@ -69,7 +69,7 @@ struct Task {
 
 func (t own Task) Run(done chan string, times int) {
     let mut s = ""
-    for let mut i = 0; i < times; i = i + 1 {
+    for let mut i = 0; i < times; i++ {
         append(mut s, t.label)
     }
     send(done, own s)
@@ -138,7 +138,7 @@ func main() {
 
     // own interface methods consume the value (and free its box)
     let jobs = make(chan string, 2)
-    let mut j Job = Task{ label: concat("a", "b") }
+    let mut j Job = Task{ label: "a" + "b" }
     j.Run(jobs, 2)
     let r1, _ = recv(jobs)
     fmt.Println(r1)
@@ -147,7 +147,7 @@ func main() {
     let r2, _ = recv(jobs)
     fmt.Println(r2)
     // own methods through a box consume the box
-    let note = new(Note{ text: concat("bo", "x") })
+    let note = new(Note{ text: "bo" + "x" })
     fmt.Println(note.take())
     let posted = new(Note{ text: "posted" })
     go posted.post(jobs)

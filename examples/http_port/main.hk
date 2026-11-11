@@ -31,10 +31,10 @@ func handlers() http.ServeMux {
         let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
     })
     mux.HandleFunc("GET /small-writes", own func(w mut http.ResponseWriter, r http.Request) {
-        for let mut i = 0; i < 300; i = i + 1 {
+        for let mut i = 0; i < 300; i++ {
             let mut n = str(i)
             for len(n) < 3 {
-                n = concat("0", n)
+                n = "0" + n
             }
             let _, _ = fmt.Fprint(mut w, format("line {}\n", n))
         }
@@ -102,7 +102,7 @@ func exchange(addr string, raw string) string {
 func shown(resp string) string {
     let lines = strings.Split(resp, "\r\n")
     let mut out []string
-    for let mut i = 0; i < len(lines); i = i + 1 {
+    for let mut i = 0; i < len(lines); i++ {
         if strings.HasPrefix(lines[i], "Date: ") {
             append(mut out, "Date: DATE")
         } else {
@@ -120,7 +120,7 @@ func main() error {
         let _ = go http.Serve(own l, handlers())
     }
     let reqs = strings.Split(strings.TrimSuffix(embed.File("requests.txt"), "\n"), "\n")
-    for let mut i = 0; i < len(reqs); i = i + 1 {
+    for let mut i = 0; i < len(reqs); i++ {
         let mut raw = strings.ReplaceAll(reqs[i], "|", "\r\n")
         raw = strings.ReplaceAll(raw, "BIG", strings.Repeat("b", 1100000))
         // a request with a body ends with it; the others end with an empty line
@@ -129,13 +129,13 @@ func main() error {
         }
         let mut label = clone(reqs[i])
         if len(label) > 70 {
-            label = concat(substr(label, 0, 70), "...")
+            label = substr(label, 0, 70) + "..."
         }
         fmt.Println(format("> {}", label))
         let resp = exchange(addr, raw)
         let mut text = shown(resp)
         if len(text) > 3000 {
-            text = concat(substr(text, 0, 3000), format("... ({} bytes)", len(resp)))
+            text = substr(text, 0, 3000) + format("... ({} bytes)", len(resp))
         }
         fmt.Println(format("    {}", text))
     }

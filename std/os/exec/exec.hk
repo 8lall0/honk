@@ -73,7 +73,7 @@ func windows() bool
 func Command(name string, args ...string) Cmd {
     let mut c = Cmd{ Path: clone(name) }
     append(mut c.Args, clone(name))
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         append(mut c.Args, clone(args[i]))
     }
     if !hasSeparator(name) {
@@ -126,7 +126,7 @@ func (c Cmd) ExitCode() int {
 // String describes the command: its path and arguments.
 func (c Cmd) String() string {
     let mut s = clone(c.Path)
-    for let mut i = 1; i < len(c.Args); i = i + 1 {
+    for let mut i = 1; i < len(c.Args); i++ {
         append(mut s, " ")
         append(mut s, c.Args[i])
     }
@@ -282,7 +282,7 @@ func LookPath(file string) (string, error) {
         sep = ";"
     }
     let dirs = strings.Split(os.Getenv("PATH"), sep)
-    for let mut i = 0; i < len(dirs); i = i + 1 {
+    for let mut i = 0; i < len(dirs); i++ {
         let mut dir = clone(dirs[i])
         if dir == "" {
             dir = "."
@@ -307,16 +307,16 @@ func findExecutable(p string) (string, bool) {
     }
     let list = strings.Split(strings.ToLower(exts), ";")
     let ext = strings.ToLower(path.Ext(p))
-    for let mut i = 0; i < len(list); i = i + 1 {
+    for let mut i = 0; i < len(list); i++ {
         if list[i] != "" && list[i] == ext && is_executable(p) {
             return clone(p), true
         }
     }
-    for let mut i = 0; i < len(list); i = i + 1 {
+    for let mut i = 0; i < len(list); i++ {
         if list[i] == "" {
             continue
         }
-        let candidate = concat(p, list[i])
+        let candidate = p + list[i]
         if is_executable(candidate) {
             return candidate, true
         }
@@ -329,7 +329,7 @@ func findExecutable(p string) (string, bool) {
 // syscall.EscapeArg). Other systems pass the arguments as they are.
 func cmdLine(args []string) string {
     let mut out []u8
-    for let mut i = 0; i < len(args); i = i + 1 {
+    for let mut i = 0; i < len(args); i++ {
         if i > 0 {
             append(mut out, u8(' '))
         }
@@ -347,7 +347,7 @@ func escapeArg(out mut []u8, s string) {
     }
     let mut special = false
     let mut space = false
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c == u8('"') || c == u8('\\') {
             special = true
@@ -357,7 +357,7 @@ func escapeArg(out mut []u8, s string) {
     }
     if !special && !space {
         let b = bytes(s)
-        for let mut i = 0; i < len(b); i = i + 1 {
+        for let mut i = 0; i < len(b); i++ {
             append(mut out, b[i])
         }
         return
@@ -366,14 +366,14 @@ func escapeArg(out mut []u8, s string) {
         append(mut out, u8('"'))
     }
     let mut slashes = 0
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c == u8('\\') {
-            slashes = slashes + 1
+            slashes++
         } else if c == u8('"') {
             for slashes > 0 {
                 append(mut out, u8('\\'))
-                slashes = slashes - 1
+                slashes--
             }
             append(mut out, u8('\\'))
         } else {
@@ -384,7 +384,7 @@ func escapeArg(out mut []u8, s string) {
     if space {
         for slashes > 0 {
             append(mut out, u8('\\'))
-            slashes = slashes - 1
+            slashes--
         }
         append(mut out, u8('"'))
     }

@@ -99,16 +99,16 @@ func rotr(x u64, n u64) u64 {
 // block hashes the 128-byte blocks of p[from:to] into h.
 func block(h mut [8]u64, p []u8, from int, to int) {
     let mut w [80]u64
-    for let mut at = from; at + 128 <= to; at = at + 128 {
-        for let mut i = 0; i < 16; i = i + 1 {
+    for let mut at = from; at + 128 <= to; at += 128 {
+        for let mut i = 0; i < 16; i++ {
             let j = at + i * 8
             let mut v = u64(0)
-            for let mut b = 0; b < 8; b = b + 1 {
+            for let mut b = 0; b < 8; b++ {
                 v = (v << 8) | u64(p[j + b])
             }
             w[i] = v
         }
-        for let mut i = 16; i < 80; i = i + 1 {
+        for let mut i = 16; i < 80; i++ {
             let v1 = w[i - 2]
             let t1 = rotr(v1, 19) ^ rotr(v1, 61) ^ (v1 >> 6)
             let v2 = w[i - 15]
@@ -123,7 +123,7 @@ func block(h mut [8]u64, p []u8, from int, to int) {
         let mut f = h[5]
         let mut g = h[6]
         let mut hh = h[7]
-        for let mut i = 0; i < 80; i = i + 1 {
+        for let mut i = 0; i < 80; i++ {
             let t1 = wrap_add(wrap_add(wrap_add(hh, rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)), wrap_add((e & f) ^ ((^e) & g), k[i])), w[i])
             let t2 = wrap_add(rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39), (a & b) ^ (a & c) ^ (b & c))
             hh = g
@@ -153,8 +153,8 @@ func (d mut Digest) Write(p []u8) (int, error) {
     if d.nx > 0 {
         for at < len(p) && d.nx < 128 {
             d.x[d.nx] = p[at]
-            d.nx = d.nx + 1
-            at = at + 1
+            d.nx++
+            at++
         }
         if d.nx == 128 {
             block(mut d.h, d.x[:], 0, 128)
@@ -168,8 +168,8 @@ func (d mut Digest) Write(p []u8) (int, error) {
     }
     for at < len(p) {
         d.x[d.nx] = p[at]
-        d.nx = d.nx + 1
-        at = at + 1
+        d.nx++
+        at++
     }
     return len(p), nil
 }
@@ -179,7 +179,7 @@ func (d Digest) Sum(b []u8) []u8 {
     let mut c = d
     let sum = c.finish()
     let mut out = clone(b)
-    for let mut i = 0; i < d.size; i = i + 1 {
+    for let mut i = 0; i < d.size; i++ {
         append(mut out, sum[i])
     }
     return out
@@ -192,16 +192,16 @@ func (d mut Digest) finish() [64]u8 {
     pad[0] = 128
     let mut n = 112 - int(d.len % 128)
     if n <= 0 {
-        n = n + 128
+        n += 128
     }
     // a 128-bit length: the upper 64 bits are 0 (pad is zeroed)
-    for let mut i = 0; i < 8; i = i + 1 {
+    for let mut i = 0; i < 8; i++ {
         pad[n + 8 + i] = u8((bits >> u64(56 - 8 * i)) & 255)
     }
     let _, _ = d.Write(pad[0:n + 16])
     let mut out [64]u8
-    for let mut i = 0; i < 8; i = i + 1 {
-        for let mut b = 0; b < 8; b = b + 1 {
+    for let mut i = 0; i < 8; i++ {
+        for let mut b = 0; b < 8; b++ {
             out[i * 8 + b] = u8((d.h[i] >> u64(56 - 8 * b)) & 255)
         }
     }
@@ -221,7 +221,7 @@ func Sum384(data []u8) [48]u8 {
     let _, _ = d.Write(data)
     let full = d.finish()
     let mut out [48]u8
-    for let mut i = 0; i < 48; i = i + 1 {
+    for let mut i = 0; i < 48; i++ {
         out[i] = full[i]
     }
     return out

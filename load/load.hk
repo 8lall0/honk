@@ -99,11 +99,11 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
     let m = p.Main
     let mut src = format("module {}\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {{\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
     let mut n = 0
-    for let mut i = 0; i < len(p.Modules[m].Files); i = i + 1 {
+    for let mut i = 0; i < len(p.Modules[m].Files); i++ {
         if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
             continue
         }
-        for let mut j = 0; j < len(p.Modules[m].Files[i].Funcs); j = j + 1 {
+        for let mut j = 0; j < len(p.Modules[m].Files[i].Funcs); j++ {
             let fd = p.Modules[m].Files[i].Funcs[j]
             if fd.HasRecv || !isTestName(fd.Name) {
                 continue
@@ -117,7 +117,7 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
             } else {
                 append(mut src, format("    m.Run(\"{}\", {})\n", fd.Name, fd.Name))
             }
-            n = n + 1
+            n++
         }
     }
     append(mut src, "    m.Exit()\n}\n")
@@ -196,7 +196,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     // the modules in load order: dependencies first, main last
     let mut mods []Module
     let mut mainIdx = 0
-    for let mut i = 0; i < len(l.order); i = i + 1 {
+    for let mut i = 0; i < len(l.order); i++ {
         if l.order[i] == main {
             mainIdx = i
         }
@@ -257,7 +257,7 @@ func relSlash(root string, p string) string {
     if p == root {
         return "."
     }
-    let prefix = concat(root, "/")
+    let prefix = root + "/"
     if strings.HasPrefix(p, prefix) {
         return substr(p, len(prefix), len(p))
     }
@@ -276,7 +276,7 @@ func Links(dir string) []string {
         if err == nil {
             let src, _ = string(data)
             let lines = strings.Split(src, "\n")
-            for let mut i = 0; i < len(lines); i = i + 1 {
+            for let mut i = 0; i < len(lines); i++ {
                 let fields = strings.Fields(lines[i])
                 if len(fields) == 2 && fields[0] == "link" {
                     append(mut out, clone(fields[1]))
@@ -300,7 +300,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
         if err == nil {
             let src, _ = string(data)
             let lines = strings.Split(src, "\n")
-            for let mut i = 0; i < len(lines); i = i + 1 {
+            for let mut i = 0; i < len(lines); i++ {
                 let text = strings.TrimSpace(lines[i])
                 if text == "" || strings.HasPrefix(text, "//") {
                     continue
@@ -340,7 +340,7 @@ func (l mut loader) readTrusted() bool {
     }
     let src, _ = string(data)
     let lines = strings.Split(src, "\n")
-    for let mut i = 0; i < len(lines); i = i + 1 {
+    for let mut i = 0; i < len(lines); i++ {
         let text = strings.TrimSpace(lines[i])
         if text == "" || strings.HasPrefix(text, "//") {
             continue
@@ -401,7 +401,7 @@ func StdModules() []string {
     let files, _ = stdSources()
     let mut seen map[string]bool
     let mut out []string
-    for let mut i = 0; i < len(files); i = i + 1 {
+    for let mut i = 0; i < len(files); i++ {
         let p = files[i].Path
         let slash = strings.LastIndex(p, "/")
         if slash <= 4 {
@@ -423,10 +423,10 @@ func readStd(dir string, rel string, files mut []embed.Entry) string {
     if err != nil {
         return fmt.Sprint(err)
     }
-    for let mut i = 0; i < len(entries); i = i + 1 {
+    for let mut i = 0; i < len(entries); i++ {
         let name = entries[i].Name()
-        let full = concat(concat(dir, "/"), name)
-        let p = concat(concat(rel, "/"), name)
+        let full = dir + "/" + name
+        let p = rel + "/" + name
         if entries[i].IsDir() {
             let why = readStd(full, p, mut files)
             if why != "" {
@@ -446,16 +446,16 @@ func readStd(dir string, rel string, files mut []embed.Entry) string {
 
 // stdHas reports whether the standard library has a module at p.
 func (l loader) stdHas(p string) bool {
-    let _, found = l.stdFiles(concat("std/", p))
+    let _, found = l.stdFiles("std/" + p)
     return found
 }
 
 // stdFiles returns the names of the .hk files of a standard library module
 // (dir is std/<name>), or false if there is no such module.
 func (l loader) stdFiles(dir string) ([]string, bool) {
-    let prefix = concat(dir, "/")
+    let prefix = dir + "/"
     let mut names []string
-    for let mut i = 0; i < len(l.std); i = i + 1 {
+    for let mut i = 0; i < len(l.std); i++ {
         let p = l.std[i].Path
         if strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".hk") && !strings.Contains(substr(p, len(prefix), len(p)), "/") {
             append(mut names, substr(p, len(prefix), len(p)))
@@ -467,7 +467,7 @@ func (l loader) stdFiles(dir string) ([]string, bool) {
 
 // stdSource returns a standard library file (p is std/<module>/<file>).
 func (l loader) stdSource(p string) string {
-    for let mut i = 0; i < len(l.std); i = i + 1 {
+    for let mut i = 0; i < len(l.std); i++ {
         if l.std[i].Path == p {
             return clone(l.std[i].Data)
         }
@@ -488,7 +488,7 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
         if st == 1 {
             let mut cycle = clone(l.stack)
             append(mut cycle, displayPath(importPath))
-            l.errorf(from, concat("import cycle: ", strings.Join(cycle, " -> ")))
+            l.errorf(from, "import cycle: " + strings.Join(cycle, " -> "))
         }
         return idx
     }
@@ -534,14 +534,14 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             }
             return
         }
-        for let mut i = 0; i < len(entries); i = i + 1 {
+        for let mut i = 0; i < len(entries); i++ {
             if !entries[i].IsDir() && strings.HasSuffix(entries[i].Name(), ".hk") {
                 append(mut names, entries[i].Name())
             }
         }
     }
     let mut kept []string
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         let a = archOf(names[i])
         if strings.HasSuffix(names[i], "_test.hk") && (std || importPath != "" || !l.tests) {
             continue // tests belong to honk test (and check) of their own module
@@ -559,7 +559,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         l.errorf(from, format("no .hk files for {} in {}", l.arch, shown))
         return
     }
-    for let mut i = 0; i < len(kept); i = i + 1 {
+    for let mut i = 0; i < len(kept); i++ {
         let full = path.Join(dir, kept[i])
         let mut display = clone(full)
         let mut src = ""
@@ -589,7 +589,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     }
     // every file in a directory must declare the same module
     l.mods[idx].Name = clone(l.mods[idx].Files[0].Module)
-    for let mut i = 1; i < len(l.mods[idx].Files); i = i + 1 {
+    for let mut i = 1; i < len(l.mods[idx].Files); i++ {
         if l.mods[idx].Files[i].Module != l.mods[idx].Name {
             l.errorf(l.mods[idx].Files[i].ModulePos, format("module {} conflicts with module {} in {}: all files in one directory must declare the same module",
                 l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
@@ -601,8 +601,8 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             l.errorf(l.mods[idx].Files[0].ModulePos, format("module {} must be named {} (the last segment of its directory)", l.mods[idx].Name, want))
         }
     }
-    for let mut i = 0; i < len(l.mods[idx].Files); i = i + 1 {
-        for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j = j + 1 {
+    for let mut i = 0; i < len(l.mods[idx].Files); i++ {
+        for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j++ {
             let p = clone(l.mods[idx].Files[i].Imports[j].Path)
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
             if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") {
@@ -620,7 +620,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                         strconv.Quote(p), p, p))
                     continue
                 }
-                let full = concat("std/", p)
+                let full = "std/" + p
                 l.mods[idx].Files[i].Imports[j].Path = clone(full) // the checker resolves imports by this path
                 l.load(full, full, ipos)
                 continue

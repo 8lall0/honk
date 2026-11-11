@@ -67,7 +67,7 @@ func parseUint(s string, base0 int) (u64, int) {
     let cutoff = maxU64 / ubase + 1
     let mut underscores = false
     let mut n = u64(0)
-    for let mut i = 0; i < len(digits); i = i + 1 {
+    for let mut i = 0; i < len(digits); i++ {
         let c = digits[i]
         let mut d = u8(0)
         if c == '_' && isBase0 {
@@ -86,11 +86,11 @@ func parseUint(s string, base0 int) (u64, int) {
         if n >= cutoff {
             return maxU64, outOfRange
         }
-        n = n * ubase
+        n *= ubase
         if u64(d) > maxU64 - n {
             return maxU64, outOfRange
         }
-        n = n + u64(d)
+        n += u64(d)
     }
     if underscores && !underscoreOK(s) {
         return 0, badSyntax
@@ -115,7 +115,7 @@ func underscoreOK(s0 string) bool {
     }
     for i < len(s) {
         let c = s[i]
-        i = i + 1
+        i++
         if c >= '0' && c <= '9' || hex && lower(c) >= 'a' && lower(c) <= 'f' {
             saw = '0'
         } else if c == '_' {
@@ -217,7 +217,7 @@ func strtod(s string) float
 func foldPrefix(s string, i int, word string) int {
     let mut n = 0
     for n < len(word) && i + n < len(s) && lower(s[i + n]) == word[n] {
-        n = n + 1
+        n++
     }
     return n
 }
@@ -261,12 +261,12 @@ func floatText(s string) (string, bool) {
     let mut out = ""
     let mut underscores = false
     if i < n && (s[i] == '+' || s[i] == '-') {
-        i = i + 1
+        i++
     }
     let mut hex = false
     if i + 2 < n && s[i] == '0' && lower(s[i + 1]) == 'x' {
         hex = true
-        i = i + 2
+        i += 2
     }
     let mut sawdot = false
     let mut sawdigits = false
@@ -284,7 +284,7 @@ func floatText(s string) (string, bool) {
         } else {
             break
         }
-        i = i + 1
+        i++
     }
     if !sawdigits {
         return "", false
@@ -294,9 +294,9 @@ func floatText(s string) (string, bool) {
         expChar = 'p'
     }
     if i < n && lower(s[i]) == expChar {
-        i = i + 1
+        i++
         if i < n && (s[i] == '+' || s[i] == '-') {
-            i = i + 1
+            i++
         }
         if i >= n || s[i] < '0' || s[i] > '9' {
             return "", false
@@ -305,7 +305,7 @@ func floatText(s string) (string, bool) {
             if s[i] == '_' {
                 underscores = true
             }
-            i = i + 1
+            i++
         }
     } else if hex {
         return "", false // a hexadecimal mantissa needs a p exponent
@@ -316,7 +316,7 @@ func floatText(s string) (string, bool) {
     if underscores && !underscoreOK(s) {
         return "", false
     }
-    for let mut k = 0; k < n; k = k + 1 {
+    for let mut k = 0; k < n; k++ {
         if s[k] != '_' {
             append(mut out, substr(s, k, k + 1))
         }
@@ -352,32 +352,32 @@ func formatHex(f float, fmt rune, prec int) string {
         return "+Inf"
     }
     if exp == 0 {
-        exp = exp + 1 // denormalized
+        exp++ // denormalized
     } else {
-        mant = mant | (u64(1) << 52) // the implicit top bit
+        mant |= u64(1) << 52 // the implicit top bit
     }
-    exp = exp - 1023
+    exp -= 1023
     if mant == 0 {
         exp = 0
     }
     // shift the digits so that the leading 1 (if any) is at bit 60
-    mant = mant << 8
+    mant <<= 8
     for mant != 0 && mant & (u64(1) << 60) == 0 {
-        mant = mant << 1
-        exp = exp - 1
+        mant <<= 1
+        exp--
     }
     // round to prec digits, if given
     if prec >= 0 && prec < 15 {
         let shift = prec * 4
         let extra = (mant << shift) & ((u64(1) << 60) - 1)
-        mant = mant >> (60 - shift)
+        mant >>= 60 - shift
         if extra | (mant & 1) > u64(1) << 59 {
-            mant = mant + 1
+            mant++
         }
-        mant = mant << (60 - shift)
+        mant <<= 60 - shift
         if mant & (u64(1) << 61) != 0 {
-            mant = mant >> 1 // it carried into a new digit
-            exp = exp + 1
+            mant >>= 1 // it carried into a new digit
+            exp++
         }
     }
     let mut hex = "0123456789abcdef"
@@ -393,20 +393,20 @@ func formatHex(f float, fmt rune, prec int) string {
     append(mut out, "0")
     append_rune(mut out, fmt)
     append(mut out, str((mant >> 60) & 1))
-    mant = mant << 4 // drop the leading digit
+    mant <<= 4 // drop the leading digit
     if prec < 0 && mant != 0 {
         append(mut out, ".")
         for mant != 0 {
             let d = int((mant >> 60) & 15)
             append(mut out, substr(hex, d, d + 1))
-            mant = mant << 4
+            mant <<= 4
         }
     } else if prec > 0 {
         append(mut out, ".")
-        for let mut i = 0; i < prec; i = i + 1 {
+        for let mut i = 0; i < prec; i++ {
             let d = int((mant >> 60) & 15)
             append(mut out, substr(hex, d, d + 1))
-            mant = mant << 4
+            mant <<= 4
         }
     }
     append(mut out, p)
@@ -444,7 +444,7 @@ let hexDigits = "0123456789abcdef"
 func appendHex(out mut string, letter string, v int, n int) {
     append(mut out, "\\")
     append(mut out, letter)
-    for let mut k = n - 1; k >= 0; k = k - 1 {
+    for let mut k = n - 1; k >= 0; k-- {
         let d = (v >> (4 * k)) & 15
         append(mut out, substr(hexDigits, d, d + 1))
     }
@@ -495,7 +495,7 @@ func Quote(s string) string {
         } else {
             appendQuoted(mut out, r, '"')
         }
-        i = i + size
+        i += size
     }
     append(mut out, "\"")
     return out
@@ -568,14 +568,14 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         if j + n > len(s) {
             return -1
         }
-        for let mut k = 0; k < n; k = k + 1 {
+        for let mut k = 0; k < n; k++ {
             let x = unhex(s[j + k])
             if x < 0 {
                 return -1
             }
             v = v * 16 + x
         }
-        j = j + n
+        j += n
         if e == 'x' {
             append(mut out, u8(v)) // a single byte, possibly not UTF-8
             return j
@@ -585,7 +585,7 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         }
         let mut enc = ""
         append_rune(mut enc, rune(v))
-        for let mut k = 0; k < len(enc); k = k + 1 {
+        for let mut k = 0; k < len(enc); k++ {
             append(mut out, enc[k])
         }
         return j
@@ -594,14 +594,14 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         if j + 2 > len(s) {
             return -1
         }
-        for let mut k = 0; k < 2; k = k + 1 {
+        for let mut k = 0; k < 2; k++ {
             let x = int(s[j + k]) - int('0')
             if x < 0 || x > 7 {
                 return -1
             }
             v = v * 8 + x
         }
-        j = j + 2
+        j += 2
         if v > 255 {
             return -1
         }
@@ -635,7 +635,7 @@ func Unquote(s string) (string, error) {
             if r != '\r' {
                 append_rune(mut out, r)
             }
-            i = i + size
+            i += size
         }
         return out, nil
     }
@@ -651,17 +651,17 @@ func Unquote(s string) (string, error) {
         }
         if s[i] >= 128 {
             let r, size = decode_rune(s, i)
-            for let mut k = 0; k < size; k = k + 1 {
+            for let mut k = 0; k < size; k++ {
                 append(mut buf, s[i + k])
             }
-            i = i + size
+            i += size
         } else {
             i = unquoteChar(s, i, q, mut buf)
             if i < 0 {
                 return "", ErrSyntax
             }
         }
-        runes = runes + 1
+        runes++
     }
     // '' is accepted (as ""), like Go
     if i != n - 1 || q == '\'' && runes > 1 {

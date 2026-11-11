@@ -17,17 +17,17 @@ func worker(jobs chan int, results chan int) {
 func pool() {
     let jobs = make(chan int, 10)
     let results = make(chan int, 10)
-    for let mut w = 0; w < 3; w = w + 1 {
+    for let mut w = 0; w < 3; w++ {
         go worker(jobs, results)
     }
-    for let mut i = 1; i <= 5; i = i + 1 {
+    for let mut i = 1; i <= 5; i++ {
         send(jobs, i)
     }
     close(jobs)
     let mut total = 0
-    for let mut i = 0; i < 5; i = i + 1 {
+    for let mut i = 0; i < 5; i++ {
         let r, _ = recv(results)
-        total = total + r
+        total += r
     }
     fmt.Println(format("pool total {}", total)) // 55
 }
@@ -41,10 +41,10 @@ func fetch(id int) error {
 
 func fetch_all() error {
     let mut done []chan error
-    for let mut i = 1; i <= 4; i = i + 1 {
+    for let mut i = 1; i <= 4; i++ {
         append(mut done, go fetch(i))
     }
-    for let mut i = 0; i < len(done); i = i + 1 {
+    for let mut i = 0; i < len(done); i++ {
         let ?err, _ = recv(done[i])
     }
     return nil
@@ -56,7 +56,7 @@ struct Msg {
 }
 
 func producer(out chan Msg, name own string, n int) {
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         let m = Msg{ from: clone(name), body: format("message {}", i) }
         send(out, own m) // m is moved into the channel
     }
@@ -65,14 +65,14 @@ func producer(out chan Msg, name own string, n int) {
 func relay() {
     let ch = make(chan Msg)
     go producer(ch, "alpha", 2)
-    for let mut i = 0; i < 2; i = i + 1 {
+    for let mut i = 0; i < 2; i++ {
         let m, _ = recv(ch)
         fmt.Println(format("{} says {}", m.from, m.body))
     }
 }
 
 func pinger(ch chan string, n int) {
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         send(ch, "ping")
     }
     close(ch)
@@ -103,7 +103,7 @@ func selects() {
                         stopping = true
                     }
                 } else {
-                    count = count + 1
+                    count++
                 }
             }
             let _, _ = recv(stop) {

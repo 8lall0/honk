@@ -44,7 +44,7 @@ func (h mut halfConn) set12(s suite, key []u8, iv []u8) {
 // nonce is iv XOR the sequence number (TLS 1.3 and ChaCha20 in 1.2).
 func (h halfConn) nonce() []u8 {
     let mut n = clone(h.iv)
-    for let mut i = 0; i < 8; i = i + 1 {
+    for let mut i = 0; i < 8; i++ {
         n[11 - i] = n[11 - i] ^ u8((h.seq >> u64(8 * i)) & 255)
     }
     return n
@@ -52,7 +52,7 @@ func (h halfConn) nonce() []u8 {
 
 func seqBytes(seq u64) []u8 {
     let mut b []u8
-    for let mut i = 7; i >= 0; i = i - 1 {
+    for let mut i = 7; i >= 0; i-- {
         append(mut b, u8((seq >> u64(8 * i)) & 255))
     }
     return b
@@ -164,7 +164,7 @@ func (c mut Conn) fill() error {
     let ?ferr = c.flush()
     let mut buf [8192]u8
     let n, ?err = c.conn.Read(mut buf[:])
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         append(mut c.raw, buf[i])
     }
     return nil
@@ -205,7 +205,7 @@ func (c mut Conn) readRecord() error {
     let header = clone(c.raw[0:5])
     let body = clone(c.raw[5:5 + n])
     let mut rest []u8
-    for let mut i = 5 + n; i < len(c.raw); i = i + 1 {
+    for let mut i = 5 + n; i < len(c.raw); i++ {
         append(mut rest, c.raw[i])
     }
     c.raw = rest
@@ -220,11 +220,11 @@ func (c mut Conn) readRecord() error {
             if oerr != nil {
                 return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
             }
-            c.in.seq = c.in.seq + 1
+            c.in.seq++
             // strip the padding; the last non-zero byte is the real type
             let mut end = len(pt)
             for end > 0 && pt[end - 1] == 0 {
-                end = end - 1
+                end--
             }
             if end == 0 {
                 return c.sendAlert(alertUnexpectedMessage, error("tls: invalid record (no content type)"))
@@ -239,7 +239,7 @@ func (c mut Conn) readRecord() error {
                     return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
                 }
                 nonce = clone(c.in.iv)
-                for let mut i = 0; i < 8; i = i + 1 {
+                for let mut i = 0; i < 8; i++ {
                     append(mut nonce, body[i])
                 }
                 ct = clone(body[8:])
@@ -254,7 +254,7 @@ func (c mut Conn) readRecord() error {
             if oerr != nil {
                 return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
             }
-            c.in.seq = c.in.seq + 1
+            c.in.seq++
             content = pt
         }
     }
@@ -304,7 +304,7 @@ func (c mut Conn) readMessage() ([]u8, error) {
     let n = 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3]))
     let msg = clone(c.hs[0:n])
     let mut rest []u8
-    for let mut i = n; i < len(c.hs); i = i + 1 {
+    for let mut i = n; i < len(c.hs); i++ {
         append(mut rest, c.hs[i])
     }
     c.hs = rest
@@ -334,7 +334,7 @@ func (c mut Conn) writeRecord(typ int, data []u8) error {
             put16(mut header, VersionTLS12)
             put16(mut header, len(inner) + 16)
             let ct = c.out.aead.Seal([]u8{}, c.out.nonce(), inner, header)
-            c.out.seq = c.out.seq + 1
+            c.out.seq++
             rec = header
             putBytes(mut rec, ct)
         } else {
@@ -352,7 +352,7 @@ func (c mut Conn) writeRecord(typ int, data []u8) error {
             } else {
                 payload = c.out.aead.Seal([]u8{}, c.out.nonce(), chunk, aad)
             }
-            c.out.seq = c.out.seq + 1
+            c.out.seq++
             put8(mut rec, typ)
             put16(mut rec, VersionTLS12)
             putVec(mut rec, 2, payload)
@@ -447,8 +447,8 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
     let mut n = 0
     for n < len(buf) && c.appAt < len(c.app) {
         buf[n] = c.app[c.appAt]
-        n = n + 1
-        c.appAt = c.appAt + 1
+        n++
+        c.appAt++
     }
     return n, nil
 }
@@ -578,7 +578,7 @@ func withTicketKey(config Config) Config {
     let mut c = clone(config)
     if !c.SessionTicketsDisabled && !ticketKeySet(c) {
         let k = rand.Bytes(32)
-        for let mut i = 0; i < 32; i = i + 1 {
+        for let mut i = 0; i < 32; i++ {
             c.SessionTicketKey[i] = k[i]
         }
     }

@@ -20,19 +20,19 @@ func sp(t string, args ...string) string {
             let n = t[i + 1]
             if n == '%' {
                 append(mut out, "%")
-                i = i + 2
+                i += 2
                 continue
             }
             if n == 's' || n == 'd' || n == 't' {
                 append(mut out, args[k])
-                k = k + 1
-                i = i + 2
+                k++
+                i += 2
                 continue
             }
         }
         let mut j = i + 1
         for j < len(t) && t[j] != '%' {
-            j = j + 1
+            j++
         }
         append(mut out, substr(t, i, j))
         i = j
@@ -142,7 +142,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut chk = c
     let mut force = false
     let mut known map[string]bool
-    for let mut pass = 0; pass < 3; pass = pass + 1 {
+    for let mut pass = 0; pass < 3; pass++ {
         let ir, errs, again, c2, leafs, used = generate(p, own chk, goos, trace, debug, force, known)
         chk = c2
         if again {
@@ -172,9 +172,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if debug {
         g.dbgStart(p.Root)
     }
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
-        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                 g.fnNames.set(p.Modules[m].Files[f].Funcs[i].Id, funcName(p.Modules[m].Files[f].Funcs[i]))
             }
         }
@@ -183,12 +183,12 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     // the program's own functions are all compiled; those of the standard
     // library only once something refers to them (see fnName)
     let mut funcs = ""
-    for let mut m = 0; m < len(p.Modules); m = m + 1 {
+    for let mut m = 0; m < len(p.Modules); m++ {
         if isStdPath(p.Modules[m].Path) {
             continue
         }
-        for let mut f = 0; f < len(p.Modules[m].Files); f = f + 1 {
-            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i = i + 1 {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                 if !g.c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
                     append(mut funcs, g.function(p, p.Modules[m].Files[f].Funcs[i]))
                 }
@@ -198,7 +198,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     for len(g.stdQueue) > 0 {
         let fd = g.stdQueue[0]
         let mut rest []int
-        for let mut i = 1; i < len(g.stdQueue); i = i + 1 {
+        for let mut i = 1; i < len(g.stdQueue); i++ {
             append(mut rest, g.stdQueue[i])
         }
         g.stdQueue = rest
@@ -230,7 +230,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let rt = g.runtime()
     append(mut out, rt)
     let names = g.externs.keys()
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         // a libc function the runtime uses is declared there already
         if !strings.Contains(rt, sp("@%s(", names[i])) {
             let d, _ = g.externs.get(names[i])
@@ -278,7 +278,7 @@ func isStdPath(p string) bool {
 // is compiled (Generate then runs again: Gen.sawGo).
 func (c Checker) usesGoroutines() bool {
     let ids = c.goExprs.keys()
-    for let mut i = 0; i < len(ids); i = i + 1 {
+    for let mut i = 0; i < len(ids); i++ {
         let inStd, _ = c.goExprs.get(ids[i])
         if !inStd {
             return true
@@ -291,7 +291,7 @@ func (c Checker) usesGoroutines() bool {
 
 func (g mut Gen) errorf(pos syntax.Pos, what string) {
     let msg = sp("%s: not supported by honk build yet: %s", g.c.posText(pos), what)
-    for let mut i = 0; i < len(g.errs); i = i + 1 {
+    for let mut i = 0; i < len(g.errs); i++ {
         if g.errs[i] == msg {
             return
         }
@@ -300,12 +300,12 @@ func (g mut Gen) errorf(pos syntax.Pos, what string) {
 }
 
 func (g mut Gen) newTmp() string {
-    g.tmp = g.tmp + 1
+    g.tmp++
     return sp("%%t%d", str(g.tmp))
 }
 
 func (g mut Gen) newLabel(name string) string {
-    g.label = g.label + 1
+    g.label++
     return sp("%s.%d", name, str(g.label))
 }
 
@@ -381,7 +381,7 @@ func (g mut Gen) resultTypeOf(results []int, pos syntax.Pos) string {
         return g.typeOf(results[0], pos)
     }
     let mut ts []string
-    for let mut i = 0; i < len(results); i = i + 1 {
+    for let mut i = 0; i < len(results); i++ {
         append(mut ts, g.typeOf(results[i], pos))
     }
     return sp("{ %s }", strings.Join(ts, ", "))
@@ -406,7 +406,7 @@ func (g mut Gen) strConst(s string) string {
 func llEscape(s string) string {
     let hex = "0123456789ABCDEF"
     let mut out []u8
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         let c = s[i]
         if c >= 32 && c < 127 && c != '"' && c != '\\' {
             append(mut out, c)
@@ -424,7 +424,7 @@ func llEscape(s string) string {
 func hex16(v u64) string {
     let hex = "0123456789ABCDEF"
     let mut out []u8
-    for let mut i = 15; i >= 0; i = i - 1 {
+    for let mut i = 15; i >= 0; i-- {
         append(mut out, hex[int((v >> u64(i * 4)) & 15)])
     }
     let r, _ = string(out)
@@ -441,9 +441,9 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
         return boolStr(v.B), TBool
     } else if v.Kind == CFloat && v.F32 {
         // LLVM writes a float constant as the double of the same value
-        return concat("0x", hex16(math.Float64bits(roundF32(v.F)))), TF32
+        return "0x" + hex16(math.Float64bits(roundF32(v.F))), TF32
     } else if v.Kind == CFloat {
-        return concat("0x", hex16(math.Float64bits(v.F))), TFloat
+        return "0x" + hex16(math.Float64bits(v.F)), TFloat
     } else if v.Kind == CString {
         return g.strConst(v.S), TString
     } else if v.Kind == CError {
@@ -501,7 +501,7 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
         let et = g.c.ts.elem(t)
         let lt = g.llType(et)
         let mut parts []string
-        for let mut i = 0; i < g.c.ts.list[t].Len; i = i + 1 {
+        for let mut i = 0; i < g.c.ts.list[t].Len; i++ {
             if i >= len(a.Elems) {
                 append(mut parts, sp("%s zeroinitializer", lt))
             } else if g.c.ts.kind(et) == KArray {
@@ -529,7 +529,7 @@ func scalarConstText(v CVal, t int) string {
         if t == TF32 {
             f = roundF32(f)
         }
-        return concat("0x", hex16(math.Float64bits(f)))
+        return "0x" + hex16(math.Float64bits(f))
     }
     return str(v.I)
 }
@@ -538,7 +538,7 @@ func scalarConstText(v CVal, t int) string {
 // sentinel (error constant) of the program, assigned on first use.
 func (g mut Gen) kindBits(kinds []int, pos syntax.Pos) u64 {
     let mut bits = u64(0)
-    for let mut i = 0; i < len(kinds); i = i + 1 {
+    for let mut i = 0; i < len(kinds); i++ {
         let k = kinds[i]
         let mut b = 0
         if g.sentinels.has(k) {
@@ -552,7 +552,7 @@ func (g mut Gen) kindBits(kinds []int, pos syntax.Pos) u64 {
             }
             g.sentinels.set(k, b)
         }
-        bits = bits | (u64(1) << u64(b))
+        bits |= u64(1) << u64(b)
     }
     return bits
 }
@@ -586,7 +586,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     let mut params []string
     let syms, _ = g.c.info.Params.get(fd.Id)
     let np = len(g.c.ts.list[sig].Params)
-    for let mut i = 0; i < np; i = i + 1 {
+    for let mut i = 0; i < np; i++ {
         let pt = g.c.ts.list[sig].Params[i]
         append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
     }
@@ -604,7 +604,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     // catches runaway recursion instead of looping forever
     let header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
         strings.Join(params, ", "), dbgRef)
-    for let mut i = 0; i < np; i = i + 1 {
+    for let mut i = 0; i < np; i++ {
         let pt = g.c.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T }) // a borrow
@@ -653,7 +653,7 @@ func (g mut Gen) lazyFrames(body string, fname string) string {
     let mut n = 0
     for line in lines {
         if strings.HasPrefix(line, "  call void @honk_panic") {
-            n = n + 1
+            n++
             let k = str(n)
             append(mut out, sp("  %%lf.s%s = call ptr @honk_cur_fst()\n  %%lf.dp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 0\n", k, k, k))
             append(mut out, sp("  %%lf.d%s = load i64, ptr %%lf.dp%s\n  %%lf.rp%s = getelementptr %%fst, ptr %%lf.s%s, i32 0, i32 2\n", k, k, k, k))
@@ -723,8 +723,8 @@ func (g mut Gen) pushFrame(fname string) string {
         return fs
     }
     let info = g.posGlobal(fname)
-    return concat(fs, sp("  %%fr.dp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 0\n  %%fr.d0 = load i64, ptr %%fr.dp\n  %%fr.rp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 2\n  %%fr.ring = load ptr, ptr %%fr.rp\n  %%fr.i = and i64 %%fr.d0, 63\n  %%fr.slot = getelementptr { ptr, ptr }, ptr %%fr.ring, i64 %%fr.i\n  store ptr %s, ptr %%fr.slot\n  %%fr.cpp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 1\n  %%fr.cp = load ptr, ptr %%fr.cpp\n  %%fr.pp = getelementptr { ptr, ptr }, ptr %%fr.slot, i32 0, i32 1\n  store ptr %%fr.cp, ptr %%fr.pp\n  %%fr.d1 = add i64 %%fr.d0, 1\n  store i64 %%fr.d1, ptr %%fr.dp\n",
-        info))
+    return fs + sp("  %%fr.dp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 0\n  %%fr.d0 = load i64, ptr %%fr.dp\n  %%fr.rp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 2\n  %%fr.ring = load ptr, ptr %%fr.rp\n  %%fr.i = and i64 %%fr.d0, 63\n  %%fr.slot = getelementptr { ptr, ptr }, ptr %%fr.ring, i64 %%fr.i\n  store ptr %s, ptr %%fr.slot\n  %%fr.cpp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 1\n  %%fr.cp = load ptr, ptr %%fr.cpp\n  %%fr.pp = getelementptr { ptr, ptr }, ptr %%fr.slot, i32 0, i32 1\n  store ptr %%fr.cp, ptr %%fr.pp\n  %%fr.d1 = add i64 %%fr.d0, 1\n  store i64 %%fr.d1, ptr %%fr.dp\n",
+        info)
 }
 
 // markCall records a call site's position for the callee's frame.
@@ -733,12 +733,12 @@ func (g mut Gen) markCall(pos syntax.Pos) {
     if !g.trace {
         return
     }
-    g.emit(sp("store ptr %s, ptr %%fr.cpp", g.posGlobal(concat("called at ", g.c.posText(pos)))))
+    g.emit(sp("store ptr %s, ptr %%fr.cpp", g.posGlobal("called at " + g.c.posText(pos))))
 }
 
 // posGlobal is a global %str constant holding s (made once).
 func (g mut Gen) posGlobal(s string) string {
-    let key = concat("pos:", s)
+    let key = "pos:" + s
     if !g.strs.has(key) {
         let name = sp("@.pos.%d", str(len(g.strs)))
         let v = g.strConst(s)
@@ -809,8 +809,8 @@ func (g mut Gen) dropVar(c cvar) {
 // first) and every pending temporary, without leaving them: for return,
 // break and continue, which jump out.
 func (g mut Gen) dropScopes(depth int) {
-    for let mut i = len(g.scopes) - 1; i >= depth; i = i - 1 {
-        for let mut j = len(g.scopes[i]) - 1; j >= 0; j = j - 1 {
+    for let mut i = len(g.scopes) - 1; i >= depth; i-- {
+        for let mut j = len(g.scopes[i]) - 1; j >= 0; j-- {
             let c = clone(g.scopes[i][j])
             g.dropVar(c)
         }
@@ -818,7 +818,7 @@ func (g mut Gen) dropScopes(depth int) {
 }
 
 func (g mut Gen) dropTemps(mark int) {
-    for let mut i = len(g.temps) - 1; i >= mark; i = i - 1 {
+    for let mut i = len(g.temps) - 1; i >= mark; i-- {
         let c = clone(g.temps[i])
         if c.flag != "" {
             g.dropVar(c) // only if it was created; clears the flag
@@ -867,7 +867,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     let mut ins []string
     let mut inArgs []string
     let mut clobbers []string
-    for let mut i = 0; i < len(a.Operands); i = i + 1 {
+    for let mut i = 0; i < len(a.Operands); i++ {
         let op = a.Operands[i]
         if op.Kind == "clobber" {
             append(mut clobbers, sp("~{%s}", op.Reg))
@@ -892,7 +892,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
                 g.emit(sp("%s = extractvalue %s %s, 0", addr, g.typeOf(t, op.Pos), h))
             }
             append(mut ins, sp("{%s}", op.Reg))
-            append(mut inArgs, concat("ptr ", addr))
+            append(mut inArgs, "ptr " + addr)
             continue
         }
         if op.Kind == "in" {
@@ -913,13 +913,13 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         }
     }
     let mut cons []string
-    for let mut i = 0; i < len(outs); i = i + 1 {
+    for let mut i = 0; i < len(outs); i++ {
         append(mut cons, clone(outs[i]))
     }
-    for let mut i = 0; i < len(ins); i = i + 1 {
+    for let mut i = 0; i < len(ins); i++ {
         append(mut cons, clone(ins[i]))
     }
-    for let mut i = 0; i < len(clobbers); i = i + 1 {
+    for let mut i = 0; i < len(clobbers); i++ {
         append(mut cons, clone(clobbers[i]))
     }
     append(mut cons, "~{memory}")
@@ -947,7 +947,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         // the AES, PMULL and SHA-2 instructions are an extension: the
         // assembler accepts them, the program tests the processor before
         // running them (crypto/internal/cpu)
-        text = concat(".arch_extension crypto\\0A", text)
+        text = ".arch_extension crypto\\0A" + text
     }
     let call = sp("call %s asm sideeffect%s \"%s\", \"%s\"(%s)", rt, dialect, text, strings.Join(cons, ","),
         strings.Join(inArgs, ", "))
@@ -957,7 +957,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     }
     let r = g.newTmp()
     g.emit(sp("%s = %s", r, call))
-    for let mut i = 0; i < len(outTypes); i = i + 1 {
+    for let mut i = 0; i < len(outTypes); i++ {
         let mut v = clone(r)
         if len(outTypes) > 1 {
             v = g.newTmp()
@@ -995,12 +995,12 @@ func asmText(text string, local string) string {
         }
     }
     let mut out = ""
-    for let mut i = 0; i < len(text); i = i + 1 {
+    for let mut i = 0; i < len(text); i++ {
         let c = text[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
             let mut j = i
             for j < len(text) && asmWord(substr(text, j, j + 1)) && text[j] != '$' {
-                j = j + 1
+                j++
             }
             let w = substr(text, i, j)
             if labels.has(w) {
@@ -1030,7 +1030,7 @@ func asmText(text string, local string) string {
 
 func hex2(n int) string {
     let digits = "0123456789ABCDEF"
-    return concat(substr(digits, n / 16, n / 16 + 1), substr(digits, n % 16, n % 16 + 1))
+    return substr(digits, n / 16, n / 16 + 1) + substr(digits, n % 16, n % 16 + 1)
 }
 
 // ---------- statements ----------
@@ -1041,7 +1041,7 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
         let mut s []cvar
         append(mut g.scopes, own s)
     }
-    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+    for let mut i = 0; i < len(b.Stmts); i++ {
         g.stmt(p, b.Stmts[i])
     }
     if !fnScope {
@@ -1055,7 +1055,7 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
 // dropTop drops the variables of the innermost scope, last first.
 func (g mut Gen) dropTop() {
     let top = len(g.scopes) - 1
-    for let mut j = len(g.scopes[top]) - 1; j >= 0; j = j - 1 {
+    for let mut j = len(g.scopes[top]) - 1; j >= 0; j-- {
         let c = clone(g.scopes[top][j])
         g.dropVar(c)
     }
@@ -1125,7 +1125,7 @@ func (g mut Gen) exprStmt(p load.Program, s syntax.ExprStmt) {
         if len(types) == 1 {
             g.spill(v, types[0], true, s.Pos)
         } else {
-            for let mut i = 0; i < len(types); i = i + 1 {
+            for let mut i = 0; i < len(types); i++ {
                 let x = g.newTmp()
                 g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(types, s.Pos), v, str(i)))
                 g.spill(x, types[i], true, s.Pos)
@@ -1200,7 +1200,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             return
         }
         let mut vals []string
-        for let mut i = 0; i < len(types); i = i + 1 {
+        for let mut i = 0; i < len(types); i++ {
             if len(types) == 1 {
                 append(mut vals, clone(agg))
             } else {
@@ -1210,12 +1210,12 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             }
         }
         // ?err: check the error first; the other results are dropped if it fails
-        for let mut i = 0; i < len(s.Names); i = i + 1 {
+        for let mut i = 0; i < len(s.Names); i++ {
             if s.Names[i].Check {
                 g.checkErr(p, s.Names[i], vals, types, i, s.Pos)
             }
         }
-        for let mut i = 0; i < len(s.Names); i = i + 1 {
+        for let mut i = 0; i < len(s.Names); i++ {
             if s.Names[i].Check {
             } else if s.Names[i].Name == "_" {
                 g.spill(vals[i], types[i], true, s.Pos)
@@ -1239,7 +1239,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
     let ok = g.newLabel("noerr")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", isErr, bad, ok))
     g.startBlock(bad)
-    for let mut i = 0; i < len(types); i = i + 1 {
+    for let mut i = 0; i < len(types); i++ {
         if i != idx && g.needsDrop(types[i]) {
             let a = g.spill(vals[i], types[i], false, pos)
             g.emitDrop(a, types[i])
@@ -1272,7 +1272,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
 // handlerBody finds handler h in b (nested blocks included) and emits its
 // statements.
 func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h int) bool {
-    for let mut i = 0; i < len(b.Stmts); i = i + 1 {
+    for let mut i = 0; i < len(b.Stmts); i++ {
         if g.handlerIn(p, b.Stmts[i], h) {
             return true
         }
@@ -1283,7 +1283,7 @@ func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h int) bool {
 func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h int) bool {
     if s is syntax.SHandler(x) {
         if x.Id == h {
-            for let mut i = 0; i < len(x.Body.Stmts); i = i + 1 {
+            for let mut i = 0; i < len(x.Body.Stmts); i++ {
                 g.stmt(p, x.Body.Stmts[i])
             }
             return true
@@ -1296,7 +1296,7 @@ func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h int) bool {
     } else if s is syntax.SFor(f) {
         return g.handlerBody(p, f.Body, h)
     } else if s is syntax.SSelect(x) {
-        for let mut i = 0; i < len(x.Arms); i = i + 1 {
+        for let mut i = 0; i < len(x.Arms); i++ {
             if g.handlerBody(p, x.Arms[i].Body, h) {
                 return true
             }
@@ -1387,13 +1387,25 @@ func (g mut Gen) emitExits() {
 // dropExitVars drops every flagged variable still owning its value, the
 // last declared first (as the scopes would).
 func (g mut Gen) dropExitVars() {
-    for let mut i = len(g.exitVars) - 1; i >= 0; i = i - 1 {
+    for let mut i = len(g.exitVars) - 1; i >= 0; i-- {
         let c = clone(g.exitVars[i])
         g.dropVar(c)
     }
 }
 
 func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
+    if s.Compound == "+=" && g.c.typeOf(s.Target) == TString {
+        if s.Value is syntax.EBinary(b) {
+            // s += t appends in place (amortized growth), t first
+            let mut parts []string
+            g.plusParts(p, b.R, mut parts)
+            let addr, _, _ = g.place(p, s.Target)
+            for let mut i = 0; i < len(parts); i++ {
+                g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, parts[i]))
+            }
+            return
+        }
+    }
     let v, t = g.moveTo(p, s.Value, g.c.typeOf(s.Target))
     g.storeTo(p, s.Target, v, t, s.Pos)
 }
@@ -1406,7 +1418,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
     if len(s.Values) == 1 && len(s.Targets) > 1 {
         if s.Values[0] is syntax.ECall(call) {
             let agg, rts = g.call(p, call)
-            for let mut i = 0; i < len(rts); i = i + 1 {
+            for let mut i = 0; i < len(rts); i++ {
                 let x = g.newTmp()
                 g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(rts, s.Pos), agg, str(i)))
                 append(mut vals, own x)
@@ -1414,7 +1426,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             types = rts
         }
     } else {
-        for let mut i = 0; i < len(s.Values); i = i + 1 {
+        for let mut i = 0; i < len(s.Values); i++ {
             let mut want = g.c.typeOf(s.Values[i])
             if !isBlank(s.Targets[i]) {
                 want = g.c.typeOf(s.Targets[i])
@@ -1424,7 +1436,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             append(mut types, t)
         }
     }
-    for let mut i = 0; i < len(s.Targets) && i < len(vals); i = i + 1 {
+    for let mut i = 0; i < len(s.Targets) && i < len(vals); i++ {
         if isBlank(s.Targets[i]) {
             g.spill(vals[i], types[i], true, s.Pos) // a temporary: dropped at the statement's end
         } else {
@@ -1678,7 +1690,7 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
     } else {
         let rt = g.resultType(s.Pos)
         let mut agg = "undef"
-        for let mut i = 0; i < len(s.Values); i = i + 1 {
+        for let mut i = 0; i < len(s.Values); i++ {
             let x, t = g.moveTo(p, s.Values[i], g.results[i])
             let next = g.newTmp()
             g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(t, s.Pos), x, str(i)))

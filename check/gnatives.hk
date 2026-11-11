@@ -23,7 +23,7 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig int) str
     }
     let mut params []string
     let mut loads = ""
-    for let mut i = 0; i < len(g.c.ts.list[sig].Params); i = i + 1 {
+    for let mut i = 0; i < len(g.c.ts.list[sig].Params); i++ {
         let pt = g.c.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeRead && g.byPtr(pt.T) && g.c.isCopy(pt.T) {
             // the bodies take a large copy value as a value
@@ -88,7 +88,7 @@ func mathFn(name string) string {
     let fns = []string{"llvm.sqrt.f64", "llvm.floor.f64", "llvm.ceil.f64", "llvm.round.f64", "llvm.trunc.f64", "llvm.fabs.f64",
         "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "pow", "atan2", "hypot",
         "llvm.maximum.f64", "llvm.minimum.f64"}
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         if names[i] == name {
             return clone(fns[i])
         }
@@ -254,7 +254,7 @@ func (g mut Gen) runtime() string {
     let mut sb = ""
     let mut decls = g.intrinsics.keys()
     sort.Strings(mut decls)
-    for let mut i = 0; i < len(decls); i = i + 1 {
+    for let mut i = 0; i < len(decls); i++ {
         append(mut sb, decls[i])
         append(mut sb, "\n")
     }
@@ -666,7 +666,7 @@ func (g Gen) osRuntime() string {
         // _write is declared with the rest of the runtime on Windows
         decls = "declare i32 @{{open}}(ptr, i32, ...)\ndeclare i64 @{{read}}(i32, ptr, i64)\ndeclare i32 @{{close}}(i32)\n"
     }
-    let mut s = concat(decls, inner)
+    let mut s = decls + inner
     s = strings.ReplaceAll(s, "{{open}}", open)
     s = strings.ReplaceAll(s, "{{read}}", read)
     s = strings.ReplaceAll(s, "{{write}}", write)
@@ -682,7 +682,7 @@ func (g Gen) osRuntime() string {
         // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
         s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
     }
-    return concat(concat(concat(concat(s, g.mkdirIR()), g.executableIR()), g.osDirIR()), g.fileOpsIR())
+    return s + g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR()
 }
 
 // fileOpsIR is rename, chmod and seek. On Windows, rename removes an
@@ -711,7 +711,7 @@ replace:
         seekCall = "  %r = call i64 @_lseeki64(i32 %fd32, i64 %off, i32 %wh)\n"
     }
     if windows {
-        decls = concat("declare i32 @rename(ptr, ptr)\n", decls)
+        decls = "declare i32 @rename(ptr, ptr)\n" + decls
     }
     return sp(`%s
 @.op_rename = private unnamed_addr constant [6 x i8] c"rename"
@@ -785,24 +785,24 @@ func (g Gen) mkdirIR() string {
 // osDirIR is the IR of stat and read_dir.
 func (g Gen) osDirIR() string {
     if g.goos == "windows" {
-        return concat(osDirCommonIR(), osDirWindowsIR())
+        return osDirCommonIR() + osDirWindowsIR()
     }
     let mut off = "19"
     if g.goos == "darwin" {
         off = "21"
     }
-    return concat(osDirCommonIR(), strings.ReplaceAll(osDirPosixIR(), "{{DNAME}}", off))
+    return osDirCommonIR() + strings.ReplaceAll(osDirPosixIR(), "{{DNAME}}", off)
 }
 
 func (g Gen) timeRuntime() string {
     if g.goos == "windows" {
-        return concat(timeCommonIR(), timeWindowsIR())
+        return timeCommonIR() + timeWindowsIR()
     }
     let mut mono = "1" // CLOCK_MONOTONIC on Linux
     if g.goos == "darwin" {
         mono = "6"
     }
-    return concat(timeCommonIR(), strings.Replace(timePosixIR(), "{{MONO}}", mono, 1))
+    return timeCommonIR() + strings.Replace(timePosixIR(), "{{MONO}}", mono, 1)
 }
 
 // schedRuntime is the IR of the scheduler and channels for the target.
@@ -814,7 +814,7 @@ func (g Gen) schedRuntime() string {
         "close of zero channel", "cannot start a thread", "thread: a pool needs between 1 and 4096 threads, not ",
         "honk: goroutine ", " (", ") has been running for ", " without blocking (alive for ", ")\n", "0s", "ms", "h", "m",
         "s", "."}
-    for let mut i = 0; i < len(names); i = i + 1 {
+    for let mut i = 0; i < len(names); i++ {
         append(mut sb, sp("@.sb.%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", names[i], str(len(texts[i])), llEscape(texts[i])))
         append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
     }
@@ -918,7 +918,7 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
 `
     }
     let mut sb = "\n; ---------- coroutine context switch ----------\n\n"
-    for let mut i = 0; i < len(lines); i = i + 1 {
+    for let mut i = 0; i < len(lines); i++ {
         append(mut sb, sp("module asm \"%s\"\n", lines[i]))
     }
     append(mut sb, "\ndeclare void @honk_ctx_switch(ptr, ptr)\ndeclare void @honk_ctx_entry()\n")
@@ -928,13 +928,13 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
 
 func (g Gen) execRuntime() string {
     if g.goos == "windows" {
-        return concat(execCommonIR(), execWindowsIR())
+        return execCommonIR() + execWindowsIR()
     }
     let mut environ = "@environ = external global ptr\n\ndefine private ptr @honk_environ_ptr() {\n  ret ptr @environ\n}\n"
     if g.goos == "darwin" {
         environ = "declare ptr @_NSGetEnviron()\n\ndefine private ptr @honk_environ_ptr() {\n  %p = call ptr @_NSGetEnviron()\n  ret ptr %p\n}\n"
     }
-    return concat(execCommonIR(), strings.ReplaceAll(execPosixIR(), "{{ENVIRON}}", environ))
+    return execCommonIR() + strings.ReplaceAll(execPosixIR(), "{{ENVIRON}}", environ)
 }
 
 // executableIR is honk_os_executable: the path of the running executable,
@@ -1189,7 +1189,7 @@ ok:
     }
     if !g.helpers.has(decl) {
         g.helpers.set(clone(decl), true)
-        append(mut g.globals, concat(decl, "\n"))
+        append(mut g.globals, decl + "\n")
     }
     return body
 }
@@ -1208,7 +1208,7 @@ func (g mut Gen) certStoreNative(name string) string {
     let decls = "declare ptr @CertOpenSystemStoreW(ptr, ptr)\ndeclare ptr @CertEnumCertificatesInStore(ptr, ptr)\ndeclare i32 @CertCloseStore(ptr, i32)\n@.honk_root_store = private unnamed_addr constant [5 x i16] [i16 82, i16 79, i16 79, i16 84, i16 0]"
     if !g.helpers.has(decls) {
         g.helpers.set(clone(decls), true)
-        append(mut g.globals, concat(decls, "\n"))
+        append(mut g.globals, decls + "\n")
     }
     if name == "store_open" {
         return "\n  %s = call ptr @CertOpenSystemStoreW(ptr null, ptr @.honk_root_store)\n  %r = ptrtoint ptr %s to i64\n  ret i64 %r"
@@ -1312,11 +1312,11 @@ func (g mut Gen) bitsNative(name string) string {
 func simdType(ty string) (int, string, int, u8) {
     let x = strings.IndexByte(ty, 'x')
     let mut bits = 0
-    for let mut i = 1; i < x; i = i + 1 {
+    for let mut i = 1; i < x; i++ {
         bits = bits * 10 + int(ty[i] - '0')
     }
     let mut lanes = 0
-    for let mut i = x + 1; i < len(ty); i = i + 1 {
+    for let mut i = x + 1; i < len(ty); i++ {
         lanes = lanes * 10 + int(ty[i] - '0')
     }
     let kind = ty[0]
@@ -1354,7 +1354,7 @@ func simdSplat(x string, n string, ty string) string {
 
 // simdMaskType is the unsigned type of the masks a comparison of ty gives.
 func simdMaskType(ty string) string {
-    return concat("u", substr(ty, 1, len(ty)))
+    return "u" + substr(ty, 1, len(ty))
 }
 
 // simdNative is the body of a std/simd native, v_<op>_<type>: LLVM vector
@@ -1374,13 +1374,13 @@ func (g mut Gen) simdNative(name string) string {
     if op == "add" || op == "sub" || op == "mul" || op == "div" || op == "and" || op == "or" || op == "xor" {
         let mut ins = clone(op)
         if isF {
-            ins = concat("f", op)
+            ins = "f" + op
         }
         return sp("%s%s\n  %%r = %s %s %%a, %%b%s", simdIn("%p0", "a", ty), simdIn("%p1", "b", ty), ins, vt, simdOut("%r", ty))
     }
     if op == "andnot" || op == "not" {
         let mut ones = ""
-        for let mut i = 0; i < lanes; i = i + 1 {
+        for let mut i = 0; i < lanes; i++ {
             if i > 0 {
                 append(mut ones, ", ")
             }
@@ -1481,7 +1481,7 @@ func (g mut Gen) simdNative(name string) string {
         // from an array value, lane by lane
         let mut out = ""
         let mut prev = "poison"
-        for let mut i = 0; i < lanes; i = i + 1 {
+        for let mut i = 0; i < lanes; i++ {
             append(mut out, sp("\n  %%e%d = extractvalue %s %%p0, %d\n  %%v%d = insertelement %s %s, %s %%e%d, i32 %d", str(i), at, str(i), str(i), vt,
                 prev, et, str(i), str(i)))
             prev = sp("%%v%d", str(i))
@@ -1491,7 +1491,7 @@ func (g mut Gen) simdNative(name string) string {
     if op == "array" {
         let mut out = ""
         let mut prev = "poison"
-        for let mut i = 0; i < lanes; i = i + 1 {
+        for let mut i = 0; i < lanes; i++ {
             append(mut out, sp("\n  %%e%d = extractelement %s %%p0, i32 %d\n  %%a%d = insertvalue %s %s, %s %%e%d, %d", str(i), vt, str(i), str(i), at,
                 prev, et, str(i), str(i)))
             prev = sp("%%a%d", str(i))
@@ -1541,7 +1541,7 @@ func (g mut Gen) simdNative(name string) string {
         if op == "hi" {
             base = lanes / 2
         }
-        for let mut i = 0; i < lanes / 2; i = i + 1 {
+        for let mut i = 0; i < lanes / 2; i++ {
             if i > 0 {
                 append(mut mask, ", ")
             }
@@ -1554,13 +1554,13 @@ func (g mut Gen) simdNative(name string) string {
         // rotate lanes left by k mod lanes: a constant k folds the switch
         let mut out = simdIn("%p0", "a", ty)
         append(mut out, sp("\n  %%k = urem i64 %%p1, %d\n  switch i64 %%k, label %%l0 [", str(lanes)))
-        for let mut k = 1; k < lanes; k = k + 1 {
+        for let mut k = 1; k < lanes; k++ {
             append(mut out, sp(" i64 %d, label %%l%d", str(k), str(k)))
         }
         append(mut out, " ]")
-        for let mut k = 0; k < lanes; k = k + 1 {
+        for let mut k = 0; k < lanes; k++ {
             let mut mask = ""
-            for let mut i = 0; i < lanes; i = i + 1 {
+            for let mut i = 0; i < lanes; i++ {
                 if i > 0 {
                     append(mut mask, ", ")
                 }
@@ -1570,7 +1570,7 @@ func (g mut Gen) simdNative(name string) string {
                 str(lanes), mask))
         }
         append(mut out, sp("\njoin:\n  %%r = phi %s", vt))
-        for let mut k = 0; k < lanes; k = k + 1 {
+        for let mut k = 0; k < lanes; k++ {
             if k > 0 {
                 append(mut out, ",")
             }

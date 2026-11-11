@@ -13,14 +13,14 @@ import "syntax"
 // fnValue is the named function fd as a value.
 func (g mut Gen) fnValue(fd int, sig int) string {
     let name = g.fnNameById(fd)
-    let thunk = concat(substr(name, 0, len(name) - 1), ".fv\"")
+    let thunk = substr(name, 0, len(name) - 1) + ".fv\""
     if !g.helpers.has(thunk) {
         g.helpers.set(clone(thunk), true)
         let mut params []string
         let mut args []string
         append(mut params, "ptr %env")
         let n = len(g.c.ts.list[sig].Params)
-        for let mut i = 0; i < n; i = i + 1 {
+        for let mut i = 0; i < n; i++ {
             let pt = g.paramType(g.c.ts.list[sig].Params[i], syntax.Pos{})
             append(mut params, sp("%s %%p%d", pt, str(i)))
             append(mut args, sp("%s %%p%d", pt, str(i)))
@@ -129,14 +129,14 @@ func (g mut Gen) restoreFn(s own genFn) {
 func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) {
     let sig, _ = g.c.info.Sigs.get(fl.Id)
     let caps, _ = g.c.info.Captures.get(fl.Id)
-    g.lits = g.lits + 1
+    g.lits++
     let name = sp("@\"lit.%d\"", str(g.lits))
     // the env: references, drop, clone, then the captures
     let mut fields []string
     append(mut fields, "i64")
     append(mut fields, "ptr")
     append(mut fields, "ptr")
-    for let mut i = 0; i < len(caps); i = i + 1 {
+    for let mut i = 0; i < len(caps); i++ {
         if fl.Own {
             append(mut fields, g.typeOf(g.c.syms[caps[i]].Type, fl.Pos))
         } else {
@@ -150,7 +150,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     if len(caps) > 0 {
         let mut dropName = "null"
         let mut anyDrop = false
-        for let mut i = 0; i < len(caps); i = i + 1 {
+        for let mut i = 0; i < len(caps); i++ {
             anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
         }
         if fl.Own {
@@ -175,7 +175,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         let cp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", cp, envT, env))
         g.emit(sp("store ptr %s, ptr %s", cloneName, cp))
-        for let mut i = 0; i < len(caps); i = i + 1 {
+        for let mut i = 0; i < len(caps); i++ {
             let c, _ = g.locals.get(caps[i])
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
@@ -219,7 +219,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     let mut params []string
     append(mut params, "ptr %env")
     let np = len(g.c.ts.list[sig].Params)
-    for let mut i = 0; i < np; i = i + 1 {
+    for let mut i = 0; i < np; i++ {
         let pt = g.c.ts.list[sig].Params[i]
         append(mut params, sp("%s %%p%d", g.paramType(pt, fl.Pos), str(i)))
     }
@@ -230,7 +230,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
     let header = sp("define private %s %s(%s)%s {\nentry:\n", g.resultType(fl.Pos), name, strings.Join(params, ", "), dbgRef)
-    for let mut i = 0; i < len(caps); i = i + 1 {
+    for let mut i = 0; i < len(caps); i++ {
         let t = g.c.syms[caps[i]].Type
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 3)))
@@ -245,7 +245,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         }
     }
     let syms, _ = g.c.info.Params.get(fl.Id)
-    for let mut i = 0; i < np; i = i + 1 {
+    for let mut i = 0; i < np; i++ {
         let pt = g.c.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T })
@@ -289,7 +289,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
 func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
-    for let mut i = 0; i < len(caps); i = i + 1 {
+    for let mut i = 0; i < len(caps); i++ {
         let t = g.c.syms[caps[i]].Type
         if !g.needsDrop(t) {
             continue
@@ -314,7 +314,7 @@ func (g mut Gen) envClone(name string, envT string, caps []int, pos syntax.Pos) 
     h.line(sp("%s = call ptr @honk_alloc(i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64))", n, envT))
     h.line(sp("call void @llvm.memcpy.p0.p0.i64(ptr %s, ptr %%p, i64 ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64), i1 false)", n, envT))
     h.line(sp("store i64 1, ptr %s", n))
-    for let mut i = 0; i < len(caps); i = i + 1 {
+    for let mut i = 0; i < len(caps); i++ {
         let t = g.c.syms[caps[i]].Type
         if g.plainCopy(t) {
             continue // copied with the bits

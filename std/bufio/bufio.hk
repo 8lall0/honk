@@ -64,7 +64,7 @@ func (s mut Scanner) scanLine() bool {
         return false
     }
     for {
-        for let mut i = s.start; i < s.end; i = i + 1 {
+        for let mut i = s.start; i < s.end; i++ {
             if s.buf[i] == '\n' {
                 s.token = s.text(s.start, i)
                 s.start = i + 1
@@ -87,7 +87,7 @@ func (s mut Scanner) scanWord() bool {
     for {
         if s.next < len(s.words) {
             s.token = take(mut s.words[s.next])
-            s.next = s.next + 1
+            s.next++
             return true
         }
         if !s.scanLine() {
@@ -102,10 +102,10 @@ func (s mut Scanner) scanWord() bool {
 func (s mut Scanner) text(from int, to int) string {
     let mut end = to
     if end > from && s.buf[end - 1] == '\r' {
-        end = end - 1
+        end--
     }
     let mut bs = make([]u8, 0)
-    for let mut i = from; i < end; i = i + 1 {
+    for let mut i = from; i < end; i++ {
         append(mut bs, s.buf[i])
     }
     let t, err = string(bs)
@@ -121,7 +121,7 @@ func (s mut Scanner) text(from int, to int) string {
 func (s mut Scanner) fill() {
     if s.start > 0 {
         let n = s.end - s.start
-        for let mut i = 0; i < n; i = i + 1 {
+        for let mut i = 0; i < n; i++ {
             s.buf[i] = s.buf[s.start + i]
         }
         s.start = 0
@@ -129,7 +129,7 @@ func (s mut Scanner) fill() {
     }
     if s.end == len(s.buf) {
         let mut bigger = make([]u8, 2 * len(s.buf))
-        for let mut i = 0; i < s.end; i = i + 1 {
+        for let mut i = 0; i < s.end; i++ {
             bigger[i] = s.buf[i]
         }
         s.buf = bigger
@@ -145,10 +145,10 @@ func (s mut Scanner) fill() {
         s.eof = true
         return
     }
-    for let mut i = 0; i < n; i = i + 1 {
+    for let mut i = 0; i < n; i++ {
         s.buf[s.end + i] = chunk[i]
     }
-    s.end = s.end + n
+    s.end += n
 }
 
 // Writer buffers writes to an io.Writer, and is one itself. Dropping it
@@ -169,7 +169,7 @@ func (w mut Writer) drop() {
 }
 
 func (w mut Writer) Write(data []u8) (int, error) {
-    for let mut i = 0; i < len(data); i = i + 1 {
+    for let mut i = 0; i < len(data); i++ {
         append(mut w.buf, data[i])
     }
     if len(w.buf) >= 4096 {

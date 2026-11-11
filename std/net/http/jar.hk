@@ -193,7 +193,7 @@ func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
     let now = time.Now()
     j.m.Lock(func(st mut jarState) {
         let mut ki = -1
-        for let mut i = 0; i < len(st.keys); i = i + 1 {
+        for let mut i = 0; i < len(st.keys); i++ {
             if st.keys[i] == key {
                 ki = i
             }
@@ -236,7 +236,7 @@ func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
             e.httpOnly = c.HttpOnly
             let id = e.id()
             let mut found = -1
-            for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+            for let mut i = 0; i < len(st.entries[ki]); i++ {
                 if st.entries[ki][i].id() == id {
                     found = i
                 }
@@ -244,7 +244,7 @@ func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
             if remove {
                 if found >= 0 {
                     let mut keep []jarEntry
-                    for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+                    for let mut i = 0; i < len(st.entries[ki]); i++ {
                         if i != found {
                             append(mut keep, clone(st.entries[ki][i]))
                         }
@@ -287,12 +287,12 @@ func (j CookieJar) Cookies(u url.URL) []Cookie {
     let now = time.Now()
     let mut selected []jarEntry
     j.m.Lock(func(st mut jarState) {
-        for let mut ki = 0; ki < len(st.keys); ki = ki + 1 {
+        for let mut ki = 0; ki < len(st.keys); ki++ {
             if st.keys[ki] != key {
                 continue
             }
             let mut keep []jarEntry
-            for let mut i = 0; i < len(st.entries[ki]); i = i + 1 {
+            for let mut i = 0; i < len(st.entries[ki]); i++ {
                 let e = st.entries[ki][i]
                 if e.persistent && !e.expires.After(now) {
                     continue
@@ -306,13 +306,13 @@ func (j CookieJar) Cookies(u url.URL) []Cookie {
         }
     })
     // longer paths first, then by creation (and order of arrival)
-    for let mut i = 1; i < len(selected); i = i + 1 {
+    for let mut i = 1; i < len(selected); i++ {
         let mut k = i
         for k > 0 && jarBefore(selected[k], selected[k - 1]) {
             let t = take(mut selected[k])
             selected[k] = take(mut selected[k - 1])
             selected[k - 1] = t
-            k = k - 1
+            k--
         }
     }
     for e in selected {
@@ -336,15 +336,15 @@ func jarBefore(a jarEntry, b jarEntry) bool {
 func punyAdapt(delta0 int, numPoints int, firstTime bool) int {
     let mut delta = delta0
     if firstTime {
-        delta = delta / 700
+        delta /= 700
     } else {
-        delta = delta / 2
+        delta /= 2
     }
-    delta = delta + delta / numPoints
+    delta += delta / numPoints
     let mut k = 0
     for delta > ((36 - 1) * 26) / 2 {
-        delta = delta / 35
-        k = k + 36
+        delta /= 35
+        k += 36
     }
     return k + (36 - 1 + 1) * delta / (delta + 38)
 }
@@ -361,17 +361,17 @@ func punyEncode(prefix string, s string) (string, bool) {
     for let mut i = 0; i < len(s); {
         let r, size = decode_rune(s, i)
         append(mut runes, int(r))
-        i = i + size
+        i += size
     }
     let mut out = bytes(prefix)
     let mut b = 0
     let mut remaining = 0
     for r in runes {
         if r < 128 {
-            b = b + 1
+            b++
             append(mut out, u8(r))
         } else {
-            remaining = remaining + 1
+            remaining++
         }
     }
     let mut h = b
@@ -388,21 +388,21 @@ func punyEncode(prefix string, s string) (string, bool) {
                 m = r
             }
         }
-        delta = delta + (m - n) * (h + 1)
+        delta += (m - n) * (h + 1)
         if delta > 0x7fffffff {
             return "", false
         }
         n = m
         for r in runes {
             if r < n {
-                delta = delta + 1
+                delta++
                 continue
             }
             if r > n {
                 continue
             }
             let mut q = delta
-            for let mut k = 36; k < 100000; k = k + 36 {
+            for let mut k = 36; k < 100000; k += 36 {
                 let mut t = k - bias
                 if t < 1 {
                     t = 1
@@ -418,18 +418,18 @@ func punyEncode(prefix string, s string) (string, bool) {
             append(mut out, punyDigit(q))
             bias = punyAdapt(delta, h + 1, h == b)
             delta = 0
-            h = h + 1
-            remaining = remaining - 1
+            h++
+            remaining--
         }
-        delta = delta + 1
-        n = n + 1
+        delta++
+        n++
     }
     let res, _ = string(out)
     return res, true
 }
 
 func isASCIIString(s string) bool {
-    for let mut i = 0; i < len(s); i = i + 1 {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] >= 0x80 {
             return false
         }
@@ -443,7 +443,7 @@ func toASCII(s string) (string, bool) {
         return clone(s), true
     }
     let mut labels = strings.Split(s, ".")
-    for let mut i = 0; i < len(labels); i = i + 1 {
+    for let mut i = 0; i < len(labels); i++ {
         if !isASCIIString(labels[i]) {
             let a, ok = punyEncode("xn--", labels[i])
             if !ok {

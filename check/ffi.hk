@@ -32,7 +32,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         return
     }
     let ps = clone(c.ts.list[sig].Params)
-    for let mut i = 0; i < len(ps); i = i + 1 {
+    for let mut i = 0; i < len(ps); i++ {
         let t = ps[i].T
         let m = ps[i].Mode
         if c.ts.list[sig].Variadic && i == len(ps) - 1 {
@@ -81,7 +81,7 @@ func (c Checker) ffiScalar(t int) bool {
 // scalar parameters and at most one scalar result.
 func (c Checker) ffiCallback(t int) bool {
     let ps = c.ts.list[t].Params
-    for let mut i = 0; i < len(ps); i = i + 1 {
+    for let mut i = 0; i < len(ps); i++ {
         if ps[i].Mode != syntax.ModeRead || !c.ffiScalar(ps[i].T) {
             return false
         }
@@ -125,7 +125,7 @@ func (c Checker) namedFunc(x syntax.Expr) int {
 // checkCallbackArgs requires a named function where a C function takes
 // a callback: C gets code with no environment.
 func (c mut Checker) checkCallbackArgs() {
-    for let mut i = 0; i < len(c.cbArgs); i = i + 1 {
+    for let mut i = 0; i < len(c.cbArgs); i++ {
         if c.info.Externs.has(c.cbArgs[i].Fn) && c.cbArgs[i].Named < 0 {
             c.errorf(c.cbArgs[i].Pos, "a C callback must be a named top-level function (C cannot call a closure or a function value)")
         }
@@ -170,7 +170,7 @@ func (c Checker) cVarOK(t int) bool {
 // checkCVarArgs checks the variadic arguments of calls to C functions and
 // records the types they travel as (Info.CVarArgs, by call).
 func (c mut Checker) checkCVarArgs() {
-    for let mut i = 0; i < len(c.cVarArgs); i = i + 1 {
+    for let mut i = 0; i < len(c.cVarArgs); i++ {
         let a = clone(c.cVarArgs[i])
         if !c.info.Externs.has(a.Fn) {
             continue
@@ -206,7 +206,7 @@ func (c Checker) ffiPlain(t int) bool {
     if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Decl < 0 {
         return false
     }
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
         if !c.ffiPlain(c.ts.named[n].Fields[i]) {
             return false
         }
@@ -238,7 +238,7 @@ func (c Checker) hasDrop(t int) bool {
     if c.ts.named[n].Methods.has("drop") {
         return true
     }
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
         if c.hasDrop(c.ts.named[n].Fields[i]) {
             return true
         }
@@ -271,7 +271,7 @@ func (c Checker) cSize(t int) (int, int) {
     let n = c.ts.namedOf(t)
     let mut off = 0
     let mut al = 1
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
         let s, a = c.cSize(c.ts.named[n].Fields[i])
         off = alignUp(off, a) + s
         if a > al {
@@ -301,19 +301,19 @@ func (c Checker) cFields(t int, off int, out mut []CField) {
     }
     if c.ts.kind(t) == KArray {
         let s, _ = c.cSize(c.ts.elem(t))
-        for let mut i = 0; i < c.ts.list[t].Len; i = i + 1 {
+        for let mut i = 0; i < c.ts.list[t].Len; i++ {
             c.cFields(c.ts.elem(t), off + i * s, mut out)
         }
         return
     }
     let n = c.ts.namedOf(t)
     let mut o = 0
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i = i + 1 {
+    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
         let f = c.ts.named[n].Fields[i]
         let s, a = c.cSize(f)
         o = alignUp(o, a)
         c.cFields(f, off + o, mut out)
-        o = o + s
+        o += s
     }
 }
 
@@ -336,9 +336,9 @@ func (g mut Gen) cType(t int) string {
     }
     if lt == "i8" || lt == "i16" {
         if g.signed(t) {
-            return concat(lt, " signext")
+            return lt + " signext"
         }
-        return concat(lt, " zeroext")
+        return lt + " zeroext"
     }
     return lt
 }
@@ -381,7 +381,7 @@ func (g mut Gen) cPass(t int) CPass {
     if g.arch == "arm64" {
         // an HFA: one to four floats of one size
         let mut hfa = len(fs) <= 4
-        for let mut i = 0; i < len(fs); i = i + 1 {
+        for let mut i = 0; i < len(fs); i++ {
             hfa = hfa && fs[i].Float && fs[i].Size == fs[0].Size
         }
         if hfa && fs[0].Size == 4 {
@@ -406,15 +406,15 @@ func (g mut Gen) cPass(t int) CPass {
         return p
     }
     p.Kind = cSplit
-    for let mut e = 0; e * 8 < size; e = e + 1 {
+    for let mut e = 0; e * 8 < size; e++ {
         let mut sse = true
         let mut f32s = 0
-        for let mut i = 0; i < len(fs); i = i + 1 {
+        for let mut i = 0; i < len(fs); i++ {
             if fs[i].Off / 8 == e && !fs[i].Float {
                 sse = false
             }
             if fs[i].Off / 8 == e && fs[i].Size == 4 {
-                f32s = f32s + 1
+                f32s++
             }
         }
         if sse && f32s == 2 {
@@ -449,7 +449,7 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
         // calls go through cVarCall's wrappers, made for their argument
         // types; only a function value can reach this one
         let mut params []string
-        for let mut i = 0; i < len(ps); i = i + 1 {
+        for let mut i = 0; i < len(ps); i++ {
             append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
         }
         let msg = g.strConst(sp("variadic C function %s called through a function value (call it directly)", fd.Name))
@@ -487,7 +487,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
                 append(mut body, sp("  %%rb = alloca %s, align 8\n", rt))
                 append(mut cparams, sp("ptr sret(%s) align 8", rt))
                 append(mut args, sp("ptr sret(%s) align 8 %%rb", rt))
-                intRegs = intRegs - 1
+                intRegs--
             } else if len(rpass.Types) == 1 {
                 crt = clone(rpass.Types[0])
             } else {
@@ -496,16 +496,16 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
         }
     }
     let mut fixedC []string // the C types of the declared parameters
-    for let mut i = 0; i < len(ps); i = i + 1 {
+    for let mut i = 0; i < len(ps); i++ {
         let t = ps[i].T
         if i == nfixed {
             fixedC = clone(cparams)
         }
         append(mut params, sp("%s %%p%d", g.paramType(ps[i], pos), str(i)))
         if t == TFloat || t == TF32 {
-            sseRegs = sseRegs - 1
+            sseRegs--
         } else if ps[i].Mode != syntax.ModeOwn || g.c.ffiScalar(t) {
-            intRegs = intRegs - 1 // a scalar or an address
+            intRegs-- // a scalar or an address
         }
         if nfixed >= 0 && i >= nfixed && g.c.ffiScalar(t) {
             // a variadic argument: C's default argument promotions
@@ -548,17 +548,17 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
             let pass = g.cPass(t)
             let mut ints = 0
             let mut sses = 0
-            for let mut j = 0; j < len(pass.Types); j = j + 1 {
+            for let mut j = 0; j < len(pass.Types); j++ {
                 if pass.Types[j][0] != 'i' {
-                    sses = sses + 1
+                    sses++
                 } else {
-                    ints = ints + 1
+                    ints++
                 }
             }
             if pass.Kind == cSplit && ints <= intRegs && sses <= sseRegs {
-                intRegs = intRegs - ints
-                sseRegs = sseRegs - sses
-                for let mut j = 0; j < len(pass.Types); j = j + 1 {
+                intRegs -= ints
+                sseRegs -= sses
+                for let mut j = 0; j < len(pass.Types); j++ {
                     append(mut body, sp("  %%c%d.%dp = getelementptr i8, ptr %%a%d, i64 %d\n  %%c%d.%d = load %s, ptr %%c%d.%dp\n",
                         str(i), str(j), str(i), str(j * 8), str(i), str(j), pass.Types[j], str(i), str(j)))
                     append(mut cparams, clone(pass.Types[j]))
@@ -576,7 +576,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
             } else {
                 append(mut cparams, "ptr") // the address of the copy
                 append(mut args, sp("ptr %%a%d", str(i)))
-                intRegs = intRegs - 1
+                intRegs--
             }
         } else if g.paramType(ps[i], pos) == "ptr" {
             // a mut scalar, or a struct or array passed by address
@@ -593,7 +593,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
             append(mut args, sp("%s %%p%d", g.cType(t), str(i)))
         }
     }
-    let mut fnRef = concat("@", cname)
+    let mut fnRef = "@" + cname
     let mut decl = sp("declare %s @%s(%s)\n", crt, cname, strings.Join(cparams, ", "))
     if nfixed >= 0 {
         if nfixed == len(ps) {
@@ -630,13 +630,13 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
 func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let sig, _ = g.c.info.Sigs.get(ci.Func)
     let mut ps []PType
-    for let mut i = 0; i < ci.VarStart; i = i + 1 {
+    for let mut i = 0; i < ci.VarStart; i++ {
         append(mut ps, ci.Params[i])
     }
     let mut key = str(ci.Func)
     if g.c.info.CVarArgs.has(call.Id) {
         let vts, _ = g.c.info.CVarArgs.get(call.Id)
-        for let mut j = 0; j < len(vts); j = j + 1 {
+        for let mut j = 0; j < len(vts); j++ {
             append(mut ps, PType{ Mode: syntax.ModeRead, T: vts[j] })
             key = format("{}.{}", key, vts[j])
         }
@@ -653,7 +653,7 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let wrapper, _ = g.cvarFns.get(key)
     let mut args []string
     let mut pending []string
-    for let mut i = 0; i < len(call.Args); i = i + 1 {
+    for let mut i = 0; i < len(call.Args); i++ {
         if ps[i].Mode == syntax.ModeOwn {
             let v, t = g.moveTo(p, call.Args[i].X, ps[i].T)
             append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
@@ -686,12 +686,12 @@ func (g mut Gen) cThunk(fd int) {
     }
     let sig, _ = g.c.info.Sigs.get(fd)
     let name = g.fnNameById(fd)
-    let thunk = concat(substr(name, 0, len(name) - 1), ".c\"")
+    let thunk = substr(name, 0, len(name) - 1) + ".c\""
     g.cbThunks.set(fd, clone(thunk))
     let mut params []string
     let mut args []string
     let ps = clone(g.c.ts.list[sig].Params)
-    for let mut i = 0; i < len(ps); i = i + 1 {
+    for let mut i = 0; i < len(ps); i++ {
         append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
         append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
     }

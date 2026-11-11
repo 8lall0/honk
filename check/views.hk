@@ -88,16 +88,16 @@ func (c mut Checker) checkViewArgs() {
     }
     // closures that change a captured mut []T parameter
     let lits = c.info.MutCaptures.keys()
-    for let mut i = 0; i < len(lits); i = i + 1 {
+    for let mut i = 0; i < len(lits); i++ {
         let syms, _ = c.info.MutCaptures.get(lits[i])
-        for let mut j = 0; j < len(syms); j = j + 1 {
+        for let mut j = 0; j < len(syms); j++ {
             c.growParam(syms[j])
         }
     }
     let mut changed = true
     for changed {
         changed = false
-        for let mut i = 0; i < len(c.growEdges); i = i + 1 {
+        for let mut i = 0; i < len(c.growEdges); i++ {
             let e = c.growEdges[i]
             if !c.grows.has(e.From.key()) && c.grows.has(e.To.key()) {
                 c.grows.set(e.From.key(), true)
@@ -105,7 +105,7 @@ func (c mut Checker) checkViewArgs() {
             }
         }
     }
-    for let mut i = 0; i < len(c.viewArgs); i = i + 1 {
+    for let mut i = 0; i < len(c.viewArgs); i++ {
         let v = clone(c.viewArgs[i])
         if c.grows.has(v.To.key()) {
             c.errorf(v.Pos, format("{} may grow or replace argument {} (append, truncate, take, assignment, ...), so it cannot take the view {}; pass a slice of its own",
