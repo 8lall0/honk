@@ -7,7 +7,7 @@ module syntax
 struct parser {
     toks   []Token
     p      int
-    noLit  int // >0 while parsing an if/for header: Ident{ is not a struct literal
+    noLit  int // >0 while parsing an if/for/match header: Ident{ is a literal only if it looks like one
     nextId int
     failed bool
     diag   Diag
@@ -776,7 +776,19 @@ func (ps parser) isPatternShape() bool {
         }
         k++
     }
+    if ps.isOpAt(k, "{") && ((ps.kindAt(k + 1) == TokIdent && ps.isOpAt(k + 2, ":") && !ps.isKwAt(k + 3, "for")) ||
+        (ps.isOpAt(k + 1, "}") && ps.isOpAt(k + 2, "{"))) {
+        return false // Point{ x: 1 } { ...: a struct literal value
+    }
     return ps.isOpAt(k, ",") || ps.isOpAt(k, "{")
+}
+
+func (ps parser) isKwAt(k int, word string) bool {
+    let mut i = ps.cur() + k
+    if i > len(ps.toks) - 1 {
+        i = len(ps.toks) - 1
+    }
+    return ps.toks[i].Kind == TokKeyword && ps.toks[i].Text == word
 }
 
 // asmStmt parses asm(in x: "reg", mut b: "reg", out y: "reg", clobber
@@ -1217,9 +1229,7 @@ func (ps mut parser) postfixExpr() Expr {
         } else if ps.isOp("(") {
             let args = ps.args()
             x = ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(own x), Args: args })
-        } else if ps.isOp("{") && ps.noLit > 0 && ps.looksLikeStructLit(x) {
-            ps.fail(p, format("a struct literal in an if, for or select header must be in parentheses: ({}{{...}})", litName(x)))
-        } else if ps.isOp("{") && ps.noLit == 0 {
+        } else if ps.isOp("{") && (ps.noLit == 0 || ps.looksLikeStructLit(x)) {
             let ok, lp, mod, name, args = litTargetArgs(x)
             if !ok {
                 return x
@@ -1337,15 +1347,6 @@ func litTargetArgs(x Expr) (bool, Pos, string, string, []TypeExpr) {
     }
 }
 
-// litName is how the parser writes Ident or mod.Ident in a message.
-func litName(x Expr) string {
-    let _, _, mod, name = litTarget(x)
-    if mod == "" {
-        return name
-    }
-    return format("{}.{}", mod, name)
-}
-
 // looksLikeStructLit reports whether x followed by the current '{' reads as
 // a struct literal rather than a block: T{ name: ...  or  T{} {.
 func (ps parser) looksLikeStructLit(x Expr) bool {
@@ -1362,7 +1363,9 @@ func (ps parser) looksLikeStructLit(x Expr) bool {
             return false
         }
     }
-    if ps.kindAt(1) == TokIdent && ps.isOpAt(2, ":") {
+    // in a header, Name { x: ... } is a literal (a block holds no
+    // field: value; a label is followed by for), and so is Name{} {
+    if ps.kindAt(1) == TokIdent && ps.isOpAt(2, ":") && !ps.isKwAt(3, "for") {
         return true
     }
     return ps.isOpAt(1, "}") && ps.isOpAt(2, "{")

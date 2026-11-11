@@ -336,7 +336,10 @@ changed) before committing.
   `trusted` file at the root (root-relative paths, `.` for the root dir).
   `_amd64.hk` / `_arm64.hk` files are loaded only for that target
   (`-arch`, default host). No pluggable allocators (decided).
-- Struct literals in `if`/`for`/`select` headers need parentheses.
+- Struct literals in `if`/`for`/`match` headers (2026-11-11: no more
+  parentheses): `Name {` there is a literal when `{` is followed by
+  `field:` (not a label's `for`) or by `} {` (`looksLikeStructLit`; match
+  patterns check the same in `isPatternShape`).
 - **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
   clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
   `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed; the

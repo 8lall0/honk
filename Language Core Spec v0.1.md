@@ -601,7 +601,7 @@ match v {                          // an interface: the held type
 }
 ```
 
-The subject is evaluated once; the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression; a struct literal needs parentheses). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
+The subject is evaluated once; the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
 
 ### for
 
