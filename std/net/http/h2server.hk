@@ -215,18 +215,26 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
     let mut bad = false
     for let mut k = 0; k < len(hs); k++ {
         let name = hs[k].Name
-        if name == ":method" {
-            req.Method = clone(hs[k].Value)
-        } else if name == ":path" {
-            path = clone(hs[k].Value)
-        } else if name == ":authority" {
-            authority = clone(hs[k].Value)
-        } else if name == ":scheme" {
-        } else if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
-            name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
-            bad = true
-        } else {
-            req.Header.Add(name, hs[k].Value)
+        match name {
+            ":method" {
+                req.Method = clone(hs[k].Value)
+            }
+            ":path" {
+                path = clone(hs[k].Value)
+            }
+            ":authority" {
+                authority = clone(hs[k].Value)
+            }
+            ":scheme" {
+            }
+            else {
+                if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
+                    name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
+                    bad = true
+                } else {
+                    req.Header.Add(name, hs[k].Value)
+                }
+            }
         }
     }
     if bad || !validMethod(req.Method) || (path == "" && req.Method != "CONNECT") {
@@ -379,19 +387,22 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
                 let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
-                if id == 4 {
-                    if v > 0x7fffffff {
-                        return sv.fail(3)
+                match id {
+                    4 {
+                        if v > 0x7fffffff {
+                            return sv.fail(3)
+                        }
+                        for let mut j = 0; j < len(sv.streams); j++ {
+                            sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
+                        }
+                        sv.initWindow = v
                     }
-                    for let mut j = 0; j < len(sv.streams); j++ {
-                        sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
+                    5 {
+                        if v < 16384 || v > 16777215 {
+                            return sv.fail(1)
+                        }
+                        sv.maxFrame = v
                     }
-                    sv.initWindow = v
-                } else if id == 5 {
-                    if v < 16384 || v > 16777215 {
-                        return sv.fail(1)
-                    }
-                    sv.maxFrame = v
                 }
             }
             return writeFrame(mut sv.conn, frameSettings, flagAck, 0, []u8{}) == nil

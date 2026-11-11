@@ -1,0 +1,132 @@
+// match statements: match subject { pattern, pattern { body } ... else
+// { body } }. The checker expands one into an if chain (Info.Ranges, as
+// range loops), which the ownership checker and the backend process
+// instead:
+//
+//     { [let .m = subject]                (unless the subject is a path)
+//       if S == v1 || S == v2 { body }    (value patterns)
+//       else if S is Circle(r) { body }   (is patterns: variants, types)
+//       else { body } }
+//
+// so an arm's bindings are is bindings, and LLVM turns the chain of
+// constant comparisons into a switch. On an enum without else every
+// variant needs an arm.
+module check
+
+import "load"
+import "strings"
+import "syntax"
+
+func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
+    let t = c.ts.derefAll(c.expr(p, m.Subject))
+    if t == TInvalid {
+        return
+    }
+    let byIs = c.ts.isEnum(t) || c.ts.isIface(t)
+    let pos = m.Pos
+    let mut outer []syntax.Stmt
+    let mut subj = clone(m.Subject)
+    if !isPath(m.Subject) {
+        append(mut outer, c.rLet(".m", false, clone(m.Subject), false, pos))
+        subj = c.rId(".m", pos)
+    }
+    let mut isIds []int
+    let mut valIds []int
+    let mut conds []syntax.Expr
+    for arm in m.Arms {
+        let mut cond = syntax.ENone
+        for pat in arm.Patterns {
+            let mut test = syntax.ENone
+            if pat is syntax.EIs(ie) {
+                if byIs || ie.HasParen || ie.HasType {
+                    if len(arm.Patterns) > 1 && len(ie.Bindings) > 0 {
+                        c.errorf(ie.Pos, "an arm with several patterns cannot bind names: give each its own arm")
+                    }
+                    let mut x = clone(ie)
+                    x.X = new(c.rCopy(subj))
+                    append(mut isIds, ie.Id)
+                    test = syntax.EIs(own x)
+                } else {
+                    // a name (or mod.name) on a value subject: a constant
+                    let mut v = syntax.EIdent(syntax.Ident{ Id: ie.Id, Pos: ie.Pos, Name: clone(ie.Variant) })
+                    if ie.Mod != "" {
+                        let base = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: clone(ie.Mod) })
+                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(own base), Name: clone(ie.Variant) })
+                    }
+                    append(mut valIds, ie.Id)
+                    test = c.rBin("==", c.rCopy(subj), own v, ie.Pos)
+                }
+            } else {
+                append(mut valIds, exprId(pat))
+                test = c.rBin("==", c.rCopy(subj), clone(pat), exprPos(pat))
+            }
+            if isNone(cond) {
+                cond = test
+            } else {
+                cond = c.rBin("||", own cond, own test, arm.Pos)
+            }
+        }
+        append(mut conds, own cond)
+    }
+    // the chain, from its end
+    let mut tail = syntax.SNone
+    if m.HasElse {
+        tail = syntax.SBlock(clone(m.Else))
+    } else if c.ts.isEnum(t) {
+        tail = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos }) // exhaustiveness is checked below
+    }
+    for let mut i = len(m.Arms) - 1; i >= 0; i-- {
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: m.Arms[i].Pos, Cond: take(mut conds[i]), Then: clone(m.Arms[i].Body),
+            Else: new(own tail) })
+    }
+    append(mut outer, own tail)
+    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+    c.info.Ranges.set(m.Id, clone(s))
+    c.stmt(p, s)
+    c.matchChecks(m, t, isIds, valIds)
+}
+
+// matchChecks reports repeated constant patterns, and the variants an
+// enum match without else misses.
+func (c mut Checker) matchChecks(m syntax.MatchStmt, t int, isIds []int, valIds []int) {
+    let mut seen map[string]bool
+    for id in valIds {
+        if !c.info.ConstVals.has(id) {
+            continue
+        }
+        let v, _ = c.info.ConstVals.get(id)
+        let key = v.String()
+        if seen.has(key) {
+            c.errorf(m.Pos, format("match has the value {} in two arms", key))
+        }
+        seen.set(own key, true)
+    }
+    if m.HasElse || !c.ts.isEnum(t) {
+        return
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 {
+        return
+    }
+    let mut covered map[int]bool
+    for id in isIds {
+        if c.info.IsVariants.has(id) {
+            let vr, _ = c.info.IsVariants.get(id)
+            if vr.Named == n {
+                covered.set(vr.Index, true)
+            }
+        }
+    }
+    let mut missing []string
+    for i in 0..len(c.ts.named[n].VariantNames) {
+        if !covered.has(i) {
+            append(mut missing, clone(c.ts.named[n].VariantNames[i]))
+        }
+    }
+    if len(missing) > 0 {
+        c.errorf(m.Pos, format("non-exhaustive match on {}: missing {} (cover every variant or add an else)", c.ts.named[n].Name,
+            strings.Join(missing, ", ")))
+        return
+    }
+    c.matchFull.set(m.Id, true)
+}

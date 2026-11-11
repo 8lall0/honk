@@ -16,104 +16,112 @@ func newCallInfo(kind int) CallInfo {
 
 func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
     // f[T](...): a generic function with explicit type arguments
-    if call.Fun is syntax.EInst(x) {
-        let vsym = c.genVariantSym(x.X)
-        if vsym >= 0 {
-            return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, clone(c.syms[vsym].Name))
-        }
-        let sym = c.genericSym(x.X)
-        if sym >= 0 {
-            let mut targs []int
-            for i in 0..len(x.Args) {
-                append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
+    match call.Fun {
+        syntax.EInst(x) {
+            let vsym = c.genVariantSym(x.X)
+            if vsym >= 0 {
+                return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, clone(c.syms[vsym].Name))
             }
-            return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
-        }
-    } else if call.Fun is syntax.EIndex(x) {
-        let vsym = c.genVariantSym(x.X)
-        if vsym >= 0 {
-            let args, ok = indexAsType(x.Index)
-            if ok {
-                return c.genVariantCall(p, call, vsym, c.typeArgs(p, args), true, clone(c.syms[vsym].Name))
-            }
-        }
-        let sym = c.genericSym(x.X)
-        if sym >= 0 {
-            let args, ok = indexAsType(x.Index)
-            if ok {
+            let sym = c.genericSym(x.X)
+            if sym >= 0 {
                 let mut targs []int
-                for i in 0..len(args) {
-                    append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
+                for i in 0..len(x.Args) {
+                    append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
                 }
                 return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
             }
         }
-    } else {
-    }
-    if call.Fun is syntax.EIdent(f) {
-        let sym = c.lookup(f.Name, true)
-        if sym < 0 {
-            if isBuiltinFunc(f.Name) {
-                return c.builtin(p, f.Name, call)
+        syntax.EIndex(x) {
+            let vsym = c.genVariantSym(x.X)
+            if vsym >= 0 {
+                let args, ok = indexAsType(x.Index)
+                if ok {
+                    return c.genVariantCall(p, call, vsym, c.typeArgs(p, args), true, clone(c.syms[vsym].Name))
+                }
             }
-            c.errorf(f.Pos, format("undefined: {}", f.Name))
-            c.argsOnly(p, call)
-            return TInvalid
+            let sym = c.genericSym(x.X)
+            if sym >= 0 {
+                let args, ok = indexAsType(x.Index)
+                if ok {
+                    let mut targs []int
+                    for i in 0..len(args) {
+                        append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
+                    }
+                    return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
+                }
+            }
         }
-        c.info.Uses.set(f.Id, sym)
-        if c.variantSets.has(sym) {
-            let v = c.variantFor(sym, c.want, f.Pos)
-            if v < 0 {
+        else {
+        }
+    }
+    match call.Fun {
+        syntax.EIdent(f) {
+            let sym = c.lookup(f.Name, true)
+            if sym < 0 {
+                if isBuiltinFunc(f.Name) {
+                    return c.builtin(p, f.Name, call)
+                }
+                c.errorf(f.Pos, format("undefined: {}", f.Name))
                 c.argsOnly(p, call)
                 return TInvalid
             }
-            c.info.Uses.set(f.Id, v)
-            return c.callSym(p, call, v, f.Name)
-        }
-        return c.callSym(p, call, sym, f.Name)
-    } else if call.Fun is syntax.ESelector(f) {
-        if f.X is syntax.EIdent(id) {
-            let sym = c.lookup(id.Name, true)
-            if sym >= 0 && (c.syms[sym].Kind == SymModule || c.syms[sym].Kind == SymType) {
-                c.info.Uses.set(id.Id, sym)
-                if c.syms[sym].Kind == SymModule {
-                    let m = c.member(c.syms[sym].Import, id.Name, f.Name, f.Pos)
-                    if m < 0 {
-                        c.argsOnly(p, call)
-                        return TInvalid
-                    }
-                    let v = c.variantFor(m, c.want, f.Pos)
-                    if v < 0 {
-                        c.argsOnly(p, call)
-                        return TInvalid
-                    }
-                    c.info.Sels.set(f.Id, v)
-                    return c.callSym(p, call, v, format("{}.{}", id.Name, f.Name))
-                }
-                let qv = c.qualifiedVariant(f)
-                if qv >= 0 {
-                    c.info.Sels.set(f.Id, qv)
-                    return c.callSym(p, call, qv, format("{}.{}", id.Name, f.Name))
-                }
-                let ft = c.selector(p, f)
-                if c.ts.kind(ft) != KFunc {
+            c.info.Uses.set(f.Id, sym)
+            if c.variantSets.has(sym) {
+                let v = c.variantFor(sym, c.want, f.Pos)
+                if v < 0 {
                     c.argsOnly(p, call)
                     return TInvalid
                 }
-                let fsym, _ = c.info.Sels.get(f.Id)
-                let mut ci = newCallInfo(CallTypeMethod)
-                ci.Func = c.syms[fsym].Func
-                return c.callSig(p, call, ft, own ci, format("{}.{}", id.Name, f.Name))
+                c.info.Uses.set(f.Id, v)
+                return c.callSym(p, call, v, f.Name)
             }
+            return c.callSym(p, call, sym, f.Name)
         }
-        // mod.Shape.Circle(...)
-        let qv = c.qualifiedVariant(f)
-        if qv >= 0 {
-            c.info.Sels.set(f.Id, qv)
-            return c.callSym(p, call, qv, exprString(call.Fun))
+        syntax.ESelector(f) {
+            if f.X is syntax.EIdent(id) {
+                let sym = c.lookup(id.Name, true)
+                if sym >= 0 && (c.syms[sym].Kind == SymModule || c.syms[sym].Kind == SymType) {
+                    c.info.Uses.set(id.Id, sym)
+                    if c.syms[sym].Kind == SymModule {
+                        let m = c.member(c.syms[sym].Import, id.Name, f.Name, f.Pos)
+                        if m < 0 {
+                            c.argsOnly(p, call)
+                            return TInvalid
+                        }
+                        let v = c.variantFor(m, c.want, f.Pos)
+                        if v < 0 {
+                            c.argsOnly(p, call)
+                            return TInvalid
+                        }
+                        c.info.Sels.set(f.Id, v)
+                        return c.callSym(p, call, v, format("{}.{}", id.Name, f.Name))
+                    }
+                    let qv = c.qualifiedVariant(f)
+                    if qv >= 0 {
+                        c.info.Sels.set(f.Id, qv)
+                        return c.callSym(p, call, qv, format("{}.{}", id.Name, f.Name))
+                    }
+                    let ft = c.selector(p, f)
+                    if c.ts.kind(ft) != KFunc {
+                        c.argsOnly(p, call)
+                        return TInvalid
+                    }
+                    let fsym, _ = c.info.Sels.get(f.Id)
+                    let mut ci = newCallInfo(CallTypeMethod)
+                    ci.Func = c.syms[fsym].Func
+                    return c.callSig(p, call, ft, own ci, format("{}.{}", id.Name, f.Name))
+                }
+            }
+            // mod.Shape.Circle(...)
+            let qv = c.qualifiedVariant(f)
+            if qv >= 0 {
+                c.info.Sels.set(f.Id, qv)
+                return c.callSym(p, call, qv, exprString(call.Fun))
+            }
+            return c.methodCall(p, call, f)
         }
-        return c.methodCall(p, call, f)
-    } else {
+        else {
+        }
     }
     let t = c.expr(p, call.Fun)
     if c.ts.kind(t) != KFunc {
@@ -427,36 +435,43 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     let mut ps []PType
     let mut rs []int
     append(mut ps, PType{ Mode: syntax.ModeRead, T: mt }) // the receiver, replaced below
-    if f.Name == "has" {
-        append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
-        append(mut rs, TBool)
-    } else if f.Name == "get" {
-        let r = c.clonable(val)
-        if r != "" {
-            c.errorf(f.Pos, format("m.get returns a clone of the value, but {}; use m.del and m.set", r))
+    match f.Name {
+        "has" {
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, TBool)
         }
-        append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
-        append(mut rs, val)
-        append(mut rs, TBool)
-    } else if f.Name == "set" {
-        recvMode = syntax.ModeMut
-        append(mut ps, PType{ Mode: syntax.ModeOwn, T: key })
-        append(mut ps, PType{ Mode: syntax.ModeOwn, T: val })
-    } else if f.Name == "del" {
-        recvMode = syntax.ModeMut
-        append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
-        append(mut rs, val)
-        append(mut rs, TBool)
-    } else if f.Name == "keys" {
-        let r = c.clonable(key)
-        if r != "" {
-            c.errorf(f.Pos, own r)
+        "get" {
+            let r = c.clonable(val)
+            if r != "" {
+                c.errorf(f.Pos, format("m.get returns a clone of the value, but {}; use m.del and m.set", r))
+            }
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, val)
+            append(mut rs, TBool)
         }
-        append(mut rs, c.ts.slice(key))
-    } else {
-        c.errorf(f.Pos, format("map has no method {} (has, get, set, del, keys)", f.Name))
-        c.argsOnly(p, call)
-        return TInvalid
+        "set" {
+            recvMode = syntax.ModeMut
+            append(mut ps, PType{ Mode: syntax.ModeOwn, T: key })
+            append(mut ps, PType{ Mode: syntax.ModeOwn, T: val })
+        }
+        "del" {
+            recvMode = syntax.ModeMut
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, val)
+            append(mut rs, TBool)
+        }
+        "keys" {
+            let r = c.clonable(key)
+            if r != "" {
+                c.errorf(f.Pos, own r)
+            }
+            append(mut rs, c.ts.slice(key))
+        }
+        else {
+            c.errorf(f.Pos, format("map has no method {} (has, get, set, del, keys)", f.Name))
+            c.argsOnly(p, call)
+            return TInvalid
+        }
     }
     if recvMode == syntax.ModeMut {
         let pl = c.placeOf(f.X)

@@ -102,10 +102,13 @@ func (q mut QUICServer) Feed(level int, data []u8) error {
     putBytes(mut q.inbuf[level], data)
     for {
         let mut lv = QUICInitial
-        if q.state == 2 {
-            lv = QUICHandshake
-        } else if q.state == 3 {
-            return nil
+        match q.state {
+            2 {
+                lv = QUICHandshake
+            }
+            3 {
+                return nil
+            }
         }
         let msg, ok = q.next(lv)
         if !ok {

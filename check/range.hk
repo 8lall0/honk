@@ -235,20 +235,25 @@ func (c mut Checker) rangeSubject(f syntax.ForStmt, outer mut []syntax.Stmt) syn
 // isPath reports whether e names a place without side effects: x, x.f,
 // x[0], and so on.
 func isPath(e syntax.Expr) bool {
-    if e is syntax.EIdent(id) {
-        return true
-    } else if e is syntax.ESelector(s) {
-        return isPath(s.X)
-    } else if e is syntax.EIndex(x) {
-        if x.Index is syntax.EInt(l) {
-            return isPath(x.X)
+    match e {
+        syntax.EIdent(id) {
+            return true
         }
-        if x.Index is syntax.EIdent(i) {
-            return isPath(x.X)
+        syntax.ESelector(s) {
+            return isPath(s.X)
         }
-        return false
-    } else {
-        return false
+        syntax.EIndex(x) {
+            if x.Index is syntax.EInt(l) {
+                return isPath(x.X)
+            }
+            if x.Index is syntax.EIdent(i) {
+                return isPath(x.X)
+            }
+            return false
+        }
+        else {
+            return false
+        }
     }
 }
 

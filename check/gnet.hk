@@ -14,40 +14,58 @@ import "strings"
 func (g mut Gen) netNative(key string) string {
     let name = substr(key, len("std/net."), len(key))
     g.netUsed = true
-    if name == "sock_open" {
-        return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 0)\n  ret { i64, i64 } %r"
-    } else if name == "sock_open_udp" {
-        return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 1)\n  ret { i64, i64 } %r"
-    } else if name == "sock_bind" {
-        return "\n  %r = call i64 @honk_net_bind(i64 %p0, ptr %p1, i64 %p2)\n  ret i64 %r"
-    } else if name == "sock_listen" {
-        return "\n  %r = call i64 @honk_net_listen(i64 %p0)\n  ret i64 %r"
-    } else if name == "sock_connect" {
-        return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2, i64 %p3)\n  ret i64 %r"
-    } else if name == "sock_wait" {
-        return "\n  %r = call { i64, i64 } @honk_net_wait(i64 %p0, i64 %p1, i64 %p2)\n  ret { i64, i64 } %r"
-    } else if name == "sock_accept" {
-        return "\n  %r = call { i64, i64 } @honk_net_accept(i64 %p0)\n  ret { i64, i64 } %r"
-    } else if name == "sock_name" {
-        return "\n  %r = call { i64, i64 } @honk_net_name(i64 %p0, i64 %p1, ptr %p2)\n  ret { i64, i64 } %r"
-    } else if name == "sock_recv" {
-        return "\n  %r = call { i64, i64 } @honk_net_recv(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
-    } else if name == "sock_send" {
-        return "\n  %r = call { i64, i64 } @honk_net_send(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
-    } else if name == "sock_recvfrom" {
-        return "\n  %r = call { i64, i64 } @honk_net_recvfrom(i64 %p0, ptr %p1, ptr %p2)\n  ret { i64, i64 } %r"
-    } else if name == "sock_sendto" {
-        return "\n  %r = call { i64, i64 } @honk_net_sendto(i64 %p0, ptr %p1, ptr %p2, i64 %p3)\n  ret { i64, i64 } %r"
-    } else if name == "sock_close" {
-        return "\n  %r = call i64 @honk_net_close(i64 %p0)\n  ret i64 %r"
-    } else if name == "sock_shutdown" {
-        return "\n  %r = call i64 @honk_net_shutdown(i64 %p0, i64 %p1)\n  ret i64 %r"
-    } else if name == "lookup" {
-        return "\n  %h = load %str, ptr %p0\n  %r = call { i64, i64 } @honk_net_lookup(%str %h, ptr %p1)\n  ret { i64, i64 } %r"
-    } else if name == "error_text" {
-        return "\n  %r = call %str @honk_net_error_text(i64 %p0)\n  ret %str %r"
-    } else if name == "lookup_error_text" {
-        return "\n  %r = call %str @honk_net_lookup_error_text(i64 %p0)\n  ret %str %r"
+    match name {
+        "sock_open" {
+            return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 0)\n  ret { i64, i64 } %r"
+        }
+        "sock_open_udp" {
+            return "\n  %r = call { i64, i64 } @honk_net_open(i64 %p0, i64 1)\n  ret { i64, i64 } %r"
+        }
+        "sock_bind" {
+            return "\n  %r = call i64 @honk_net_bind(i64 %p0, ptr %p1, i64 %p2)\n  ret i64 %r"
+        }
+        "sock_listen" {
+            return "\n  %r = call i64 @honk_net_listen(i64 %p0)\n  ret i64 %r"
+        }
+        "sock_connect" {
+            return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2, i64 %p3)\n  ret i64 %r"
+        }
+        "sock_wait" {
+            return "\n  %r = call { i64, i64 } @honk_net_wait(i64 %p0, i64 %p1, i64 %p2)\n  ret { i64, i64 } %r"
+        }
+        "sock_accept" {
+            return "\n  %r = call { i64, i64 } @honk_net_accept(i64 %p0)\n  ret { i64, i64 } %r"
+        }
+        "sock_name" {
+            return "\n  %r = call { i64, i64 } @honk_net_name(i64 %p0, i64 %p1, ptr %p2)\n  ret { i64, i64 } %r"
+        }
+        "sock_recv" {
+            return "\n  %r = call { i64, i64 } @honk_net_recv(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
+        }
+        "sock_send" {
+            return "\n  %r = call { i64, i64 } @honk_net_send(i64 %p0, ptr %p1)\n  ret { i64, i64 } %r"
+        }
+        "sock_recvfrom" {
+            return "\n  %r = call { i64, i64 } @honk_net_recvfrom(i64 %p0, ptr %p1, ptr %p2)\n  ret { i64, i64 } %r"
+        }
+        "sock_sendto" {
+            return "\n  %r = call { i64, i64 } @honk_net_sendto(i64 %p0, ptr %p1, ptr %p2, i64 %p3)\n  ret { i64, i64 } %r"
+        }
+        "sock_close" {
+            return "\n  %r = call i64 @honk_net_close(i64 %p0)\n  ret i64 %r"
+        }
+        "sock_shutdown" {
+            return "\n  %r = call i64 @honk_net_shutdown(i64 %p0, i64 %p1)\n  ret i64 %r"
+        }
+        "lookup" {
+            return "\n  %h = load %str, ptr %p0\n  %r = call { i64, i64 } @honk_net_lookup(%str %h, ptr %p1)\n  ret { i64, i64 } %r"
+        }
+        "error_text" {
+            return "\n  %r = call %str @honk_net_error_text(i64 %p0)\n  ret %str %r"
+        }
+        "lookup_error_text" {
+            return "\n  %r = call %str @honk_net_lookup_error_text(i64 %p0)\n  ret %str %r"
+        }
     }
     return ""
 }
@@ -75,12 +93,15 @@ func (g Gen) netRuntime() string {
     let mut setFam = "  %f16 = trunc i32 %fam to i16\n  store i16 %f16, ptr %sa\n"
     let mut getFam = "  %f16 = load i16, ptr %sa\n  %fam = zext i16 %f16 to i32\n"
     let mut af6 = "10"
-    if g.goos == "darwin" {
-        setFam = "  %l8 = trunc i32 %len to i8\n  store i8 %l8, ptr %sa\n  %f8 = trunc i32 %fam to i8\n  %fp = getelementptr i8, ptr %sa, i64 1\n  store i8 %f8, ptr %fp\n"
-        getFam = "  %fp = getelementptr i8, ptr %sa, i64 1\n  %f8 = load i8, ptr %fp\n  %fam = zext i8 %f8 to i32\n"
-        af6 = "30"
-    } else if g.goos == "windows" {
-        af6 = "23"
+    match g.goos {
+        "darwin" {
+            setFam = "  %l8 = trunc i32 %len to i8\n  store i8 %l8, ptr %sa\n  %f8 = trunc i32 %fam to i8\n  %fp = getelementptr i8, ptr %sa, i64 1\n  store i8 %f8, ptr %fp\n"
+            getFam = "  %fp = getelementptr i8, ptr %sa, i64 1\n  %f8 = load i8, ptr %fp\n  %fam = zext i8 %f8 to i32\n"
+            af6 = "30"
+        }
+        "windows" {
+            af6 = "23"
+        }
     }
     let mut s = netCommonIR + netPosixIR
     if g.goos == "windows" {

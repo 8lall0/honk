@@ -96,31 +96,38 @@ func constraintName(te syntax.TypeExpr) string {
 // satisfies reports why t does not satisfy constraint te ("" if it does).
 func (c mut Checker) satisfies(p load.Program, t int, te syntax.TypeExpr, m int, f int) string {
     let name = constraintName(te)
-    if name == "any" {
-        return ""
-    } else if name == "copy" {
-        if c.isCopy(t) {
+    match name {
+        "any" {
             return ""
         }
-        return "it is not a copy type"
-    } else if name == "comparable" {
-        let bad = c.ts.uncomparable(t)
-        if bad >= 0 {
-            return format("{} has no ==", c.ts.str(bad))
+        "copy" {
+            if c.isCopy(t) {
+                return ""
+            }
+            return "it is not a copy type"
         }
-        return ""
-    } else if name == "ordered" {
-        if c.ts.isTypedInt(t) || t == TFloat || t == TF32 || t == TString || t == TRune || c.ts.orderedNamed(t) {
+        "comparable" {
+            let bad = c.ts.uncomparable(t)
+            if bad >= 0 {
+                return format("{} has no ==", c.ts.str(bad))
+            }
             return ""
         }
-        return "it is not ordered (an integer, float, rune or string, or a struct or enum of integers, runes and strings)"
-    } else if name == "number" {
-        if c.ts.isTypedInt(t) || t == TFloat || t == TF32 {
-            return ""
+        "ordered" {
+            if c.ts.isTypedInt(t) || t == TFloat || t == TF32 || t == TString || t == TRune || c.ts.orderedNamed(t) {
+                return ""
+            }
+            return "it is not ordered (an integer, float, rune or string, or a struct or enum of integers, runes and strings)"
         }
-        return "it is not a number (an integer or float)"
-    } else if name == "clonable" {
-        return c.clonable(t)
+        "number" {
+            if c.ts.isTypedInt(t) || t == TFloat || t == TF32 {
+                return ""
+            }
+            return "it is not a number (an integer or float)"
+        }
+        "clonable" {
+            return c.clonable(t)
+        }
     }
     let it = c.resolveType(p, te, m, f)
     if it == TInvalid {
@@ -325,12 +332,16 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
     append(mut n.FieldNames, "")
     let t = c.ts.newNamed(own n)
     let idx = c.ts.namedOf(t)
-    if cn == "copy" {
-        append(mut c.ts.named[idx].Fields, TInt)
-    } else if cn == "comparable" {
-        append(mut c.ts.named[idx].Fields, TString)
-    } else {
-        append(mut c.ts.named[idx].Fields, c.ts.slice(TU8))
+    match cn {
+        "copy" {
+            append(mut c.ts.named[idx].Fields, TInt)
+        }
+        "comparable" {
+            append(mut c.ts.named[idx].Fields, TString)
+        }
+        else {
+            append(mut c.ts.named[idx].Fields, c.ts.slice(TU8))
+        }
     }
     if cn == "" {
         let it = c.resolveType(p, tp.Constraint, m, f)
@@ -382,61 +393,72 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t int, index map[string]int, 
     if t == TInvalid {
         return
     }
-    if te is syntax.TNamed(n) {
-        if n.Mod == "" && index.has(n.Name) {
-            let i, _ = index.get(n.Name)
-            if targs[i] == TInvalid {
-                targs[i] = t
-            }
-        }
-    } else if te is syntax.TPtr(x) {
-        if c.ts.kind(t) == KPointer {
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
-        }
-    } else if te is syntax.TSlice(x) {
-        if c.ts.kind(t) == KSlice {
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
-        }
-    } else if te is syntax.TArray(x) {
-        if c.ts.kind(t) == KArray {
-            // [N]T against [4]T: the constant parameter N is 4
-            if x.Len is syntax.EIdent(ln) {
-                if index.has(ln.Name) {
-                    let i, _ = index.get(ln.Name)
-                    if targs[i] == TInvalid {
-                        targs[i] = c.ts.constArg(c.ts.list[t].Len)
-                    }
+    match te {
+        syntax.TNamed(n) {
+            if n.Mod == "" && index.has(n.Name) {
+                let i, _ = index.get(n.Name)
+                if targs[i] == TInvalid {
+                    targs[i] = t
                 }
             }
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
         }
-    } else if te is syntax.TChan(x) {
-        if c.ts.kind(t) == KChan {
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
-        }
-    } else if te is syntax.TRc(x) {
-        if c.ts.kind(t) == KRc {
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
-        }
-    } else if te is syntax.TWeak(x) {
-        if c.ts.kind(t) == KWeak {
-            c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
-        }
-    } else if te is syntax.TMap(x) {
-        if c.ts.kind(t) == KMap {
-            c.unifyType(x.Key, c.ts.list[t].Elem, index, mut targs)
-            c.unifyType(x.Val, c.ts.list[t].Val, index, mut targs)
-        }
-    } else if te is syntax.TFunc(x) {
-        if c.ts.kind(t) == KFunc {
-            for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i++ {
-                c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
-            }
-            for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i++ {
-                c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+        syntax.TPtr(x) {
+            if c.ts.kind(t) == KPointer {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
             }
         }
-    } else {
+        syntax.TSlice(x) {
+            if c.ts.kind(t) == KSlice {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TArray(x) {
+            if c.ts.kind(t) == KArray {
+                // [N]T against [4]T: the constant parameter N is 4
+                if x.Len is syntax.EIdent(ln) {
+                    if index.has(ln.Name) {
+                        let i, _ = index.get(ln.Name)
+                        if targs[i] == TInvalid {
+                            targs[i] = c.ts.constArg(c.ts.list[t].Len)
+                        }
+                    }
+                }
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TChan(x) {
+            if c.ts.kind(t) == KChan {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TRc(x) {
+            if c.ts.kind(t) == KRc {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TWeak(x) {
+            if c.ts.kind(t) == KWeak {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TMap(x) {
+            if c.ts.kind(t) == KMap {
+                c.unifyType(x.Key, c.ts.list[t].Elem, index, mut targs)
+                c.unifyType(x.Val, c.ts.list[t].Val, index, mut targs)
+            }
+        }
+        syntax.TFunc(x) {
+            if c.ts.kind(t) == KFunc {
+                for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i++ {
+                    c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
+                }
+                for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i++ {
+                    c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+                }
+            }
+        }
+        else {
+        }
     }
 }
 
@@ -490,23 +512,27 @@ func (c mut Checker) explicitInst(p load.Program, fun syntax.Expr, args []syntax
 // genericSym is the generic function fun names (f or mod.F), or -1.
 func (c mut Checker) genericSym(fun syntax.Expr) int {
     let mut sym = -1
-    if fun is syntax.EIdent(id) {
-        sym = c.lookup(id.Name, true)
-        if sym >= 0 {
-            c.info.Uses.set(id.Id, sym)
+    match fun {
+        syntax.EIdent(id) {
+            sym = c.lookup(id.Name, true)
+            if sym >= 0 {
+                c.info.Uses.set(id.Id, sym)
+            }
         }
-    } else if fun is syntax.ESelector(s) {
-        if s.X is syntax.EIdent(m) {
-            let ms = c.lookup(m.Name, true)
-            if ms >= 0 && c.syms[ms].Kind == SymModule {
-                c.info.Uses.set(m.Id, ms)
-                sym = c.member(c.syms[ms].Import, m.Name, s.Name, s.Pos)
-                if sym >= 0 {
-                    c.info.Sels.set(s.Id, sym)
+        syntax.ESelector(s) {
+            if s.X is syntax.EIdent(m) {
+                let ms = c.lookup(m.Name, true)
+                if ms >= 0 && c.syms[ms].Kind == SymModule {
+                    c.info.Uses.set(m.Id, ms)
+                    sym = c.member(c.syms[ms].Import, m.Name, s.Name, s.Pos)
+                    if sym >= 0 {
+                        c.info.Sels.set(s.Id, sym)
+                    }
                 }
             }
         }
-    } else {
+        else {
+        }
     }
     if sym < 0 || c.syms[sym].Kind != SymFunc || !c.isGeneric(c.syms[sym].Func) {
         return -1
@@ -693,37 +719,41 @@ func (c mut Checker) typeArgs(p load.Program, args []syntax.TypeExpr) []int {
 // genVariantSym is the generic enum variant fun names (V or mod.V), or -1.
 func (c mut Checker) genVariantSym(fun syntax.Expr) int {
     let mut sym = -1
-    if fun is syntax.EIdent(id) {
-        sym = c.lookup(id.Name, true)
-        if sym >= 0 && c.variantSets.has(sym) && c.want > 0 {
-            sym = c.variantFor(sym, c.want, id.Pos) // None[int] where two enums have None
-        }
-        if sym >= 0 && c.genVariantOf.has(sym) {
-            c.info.Uses.set(id.Id, sym)
-        }
-    } else if fun is syntax.ESelector(s) {
-        // Maybe.None[string]: through the enum
-        let qv = c.qualifiedVariant(s)
-        if qv >= 0 {
-            if !c.genVariantOf.has(qv) {
-                return -1
+    match fun {
+        syntax.EIdent(id) {
+            sym = c.lookup(id.Name, true)
+            if sym >= 0 && c.variantSets.has(sym) && c.want > 0 {
+                sym = c.variantFor(sym, c.want, id.Pos) // None[int] where two enums have None
             }
-            c.info.Sels.set(s.Id, qv)
-            return qv
+            if sym >= 0 && c.genVariantOf.has(sym) {
+                c.info.Uses.set(id.Id, sym)
+            }
         }
-        if s.X is syntax.EIdent(m) {
-            let ms = c.lookup(m.Name, true)
-            if ms >= 0 && c.syms[ms].Kind == SymModule && c.scopeSym(c.syms[ms].Import, s.Name) >= 0 {
-                sym = c.scopeSym(c.syms[ms].Import, s.Name)
-                if c.genVariantOf.has(sym) && exported(s.Name) {
-                    c.info.Uses.set(m.Id, ms)
-                    c.info.Sels.set(s.Id, sym)
-                } else {
-                    sym = -1
+        syntax.ESelector(s) {
+            // Maybe.None[string]: through the enum
+            let qv = c.qualifiedVariant(s)
+            if qv >= 0 {
+                if !c.genVariantOf.has(qv) {
+                    return -1
+                }
+                c.info.Sels.set(s.Id, qv)
+                return qv
+            }
+            if s.X is syntax.EIdent(m) {
+                let ms = c.lookup(m.Name, true)
+                if ms >= 0 && c.syms[ms].Kind == SymModule && c.scopeSym(c.syms[ms].Import, s.Name) >= 0 {
+                    sym = c.scopeSym(c.syms[ms].Import, s.Name)
+                    if c.genVariantOf.has(sym) && exported(s.Name) {
+                        c.info.Uses.set(m.Id, ms)
+                        c.info.Sels.set(s.Id, sym)
+                    } else {
+                        sym = -1
+                    }
                 }
             }
         }
-    } else {
+        else {
+        }
     }
     if sym < 0 || !c.genVariantOf.has(sym) {
         return -1
@@ -735,24 +765,29 @@ func (c mut Checker) genVariantSym(fun syntax.Expr) int {
 // type arguments (None, mod.None, or boxed: new(None)): its type comes
 // from its context.
 func (c Checker) bareGenVariant(e syntax.Expr) bool {
-    if e is syntax.ECall(call) {
-        if call.Fun is syntax.EIdent(f) {
-            if f.Name == "new" && c.lookup("new", true) < 0 && len(call.Args) == 1 {
-                return c.bareGenVariant(call.Args[0].X)
+    match e {
+        syntax.ECall(call) {
+            if call.Fun is syntax.EIdent(f) {
+                if f.Name == "new" && c.lookup("new", true) < 0 && len(call.Args) == 1 {
+                    return c.bareGenVariant(call.Args[0].X)
+                }
             }
         }
-    } else if e is syntax.EIdent(id) {
-        let sym = c.lookup(id.Name, true)
-        return sym >= 0 && (c.genVariantOf.has(sym) || c.variantSets.has(sym))
-    } else if e is syntax.ESelector(s) {
-        if s.X is syntax.EIdent(m) {
-            let ms = c.lookup(m.Name, true)
-            if ms >= 0 && c.syms[ms].Kind == SymModule {
-                let sym = c.scopeSym(c.syms[ms].Import, s.Name)
-                return sym >= 0 && c.genVariantOf.has(sym)
+        syntax.EIdent(id) {
+            let sym = c.lookup(id.Name, true)
+            return sym >= 0 && (c.genVariantOf.has(sym) || c.variantSets.has(sym))
+        }
+        syntax.ESelector(s) {
+            if s.X is syntax.EIdent(m) {
+                let ms = c.lookup(m.Name, true)
+                if ms >= 0 && c.syms[ms].Kind == SymModule {
+                    let sym = c.scopeSym(c.syms[ms].Import, s.Name)
+                    return sym >= 0 && c.genVariantOf.has(sym)
+                }
             }
         }
-    } else {
+        else {
+        }
     }
     return false
 }

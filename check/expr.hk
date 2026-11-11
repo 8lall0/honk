@@ -103,17 +103,24 @@ func (c mut Checker) setTypes(e syntax.Expr, to int) {
         return
     }
     c.info.Types.set(exprId(e), to)
-    if e is syntax.EUnary(u) {
-        c.setTypes(u.X, to)
-    } else if e is syntax.EBinary(b) {
-        let op = b.Op
-        if op == "<<" || op == ">>" {
-            c.setTypes(b.L, to)
-        } else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" {
-            c.setTypes(b.L, to)
-            c.setTypes(b.R, to)
+    match e {
+        syntax.EUnary(u) {
+            c.setTypes(u.X, to)
         }
-    } else {
+        syntax.EBinary(b) {
+            let op = b.Op
+            match op {
+                "<<", ">>" {
+                    c.setTypes(b.L, to)
+                }
+                "+", "-", "*", "/", "%", "&", "|", "^" {
+                    c.setTypes(b.L, to)
+                    c.setTypes(b.R, to)
+                }
+            }
+        }
+        else {
+        }
     }
 }
 
@@ -174,60 +181,75 @@ func isView(e syntax.Expr) bool {
 
 // constValue folds an untyped integer or rune constant expression.
 func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
-    if e is syntax.EInt(l) {
-        return big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
-    } else if e is syntax.ERune(r) {
-        return big.NewInt(int(r.Val)), true
-    } else if e is syntax.EUnary(u) {
-        let x, ok = c.constValue(u.X)
-        if !ok {
-            return big.Int{}, false
+    match e {
+        syntax.EInt(l) {
+            return big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
         }
-        if u.Op == "-" {
-            return x.Neg(), true
+        syntax.ERune(r) {
+            return big.NewInt(int(r.Val)), true
         }
-        if u.Op == "^" {
-            return x.Not(), true
-        }
-    } else if e is syntax.EBinary(b) {
-        let l, ok1 = c.constValue(b.L)
-        let r, ok2 = c.constValue(b.R)
-        if !ok1 || !ok2 {
-            return big.Int{}, false
-        }
-        let op = b.Op
-        if op == "+" {
-            return l.Add(r), true
-        } else if op == "-" {
-            return l.Sub(r), true
-        } else if op == "*" {
-            return l.Mul(r), true
-        } else if op == "/" || op == "%" {
-            if r.Sign() == 0 {
-                c.errorf(b.Pos, "division by zero in constant expression")
+        syntax.EUnary(u) {
+            let x, ok = c.constValue(u.X)
+            if !ok {
                 return big.Int{}, false
             }
-            if op == "/" {
-                return l.Quo(r), true
+            if u.Op == "-" {
+                return x.Neg(), true
             }
-            return l.Rem(r), true
-        } else if op == "&" {
-            return l.And(r), true
-        } else if op == "|" {
-            return l.Or(r), true
-        } else if op == "^" {
-            return l.Xor(r), true
-        } else if op == "<<" || op == ">>" {
-            if r.Sign() < 0 || r.Cmp(big.NewInt(1024)) > 0 {
-                c.errorf(b.Pos, format("invalid shift count {} in constant expression", r.String()))
+            if u.Op == "^" {
+                return x.Not(), true
+            }
+        }
+        syntax.EBinary(b) {
+            let l, ok1 = c.constValue(b.L)
+            let r, ok2 = c.constValue(b.R)
+            if !ok1 || !ok2 {
                 return big.Int{}, false
             }
-            if op == "<<" {
-                return l.Lsh(r.Int64()), true
+            let op = b.Op
+            match op {
+                "+" {
+                    return l.Add(r), true
+                }
+                "-" {
+                    return l.Sub(r), true
+                }
+                "*" {
+                    return l.Mul(r), true
+                }
+                "/", "%" {
+                    if r.Sign() == 0 {
+                        c.errorf(b.Pos, "division by zero in constant expression")
+                        return big.Int{}, false
+                    }
+                    if op == "/" {
+                        return l.Quo(r), true
+                    }
+                    return l.Rem(r), true
+                }
+                "&" {
+                    return l.And(r), true
+                }
+                "|" {
+                    return l.Or(r), true
+                }
+                "^" {
+                    return l.Xor(r), true
+                }
+                "<<", ">>" {
+                    if r.Sign() < 0 || r.Cmp(big.NewInt(1024)) > 0 {
+                        c.errorf(b.Pos, format("invalid shift count {} in constant expression", r.String()))
+                        return big.Int{}, false
+                    }
+                    if op == "<<" {
+                        return l.Lsh(r.Int64()), true
+                    }
+                    return l.Rsh(r.Int64()), true
+                }
             }
-            return l.Rsh(r.Int64()), true
         }
-    } else {
+        else {
+        }
     }
     return big.Int{}, false
 }
@@ -242,12 +264,16 @@ func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
     c.want = savedWant
     if c.ts.kind(t) == KTuple {
         let n = len(c.ts.list[t].Results)
-        if n == 0 {
-            c.errorf(exprPos(e), format("{} has no value", exprString(e)))
-        } else if n == 1 {
-            t = c.ts.list[t].Results[0]
-        } else {
-            c.errorf(exprPos(e), format("{} returns {} values; use let a, b = ...", exprString(e), n))
+        match n {
+            0 {
+                c.errorf(exprPos(e), format("{} has no value", exprString(e)))
+            }
+            1 {
+                t = c.ts.list[t].Results[0]
+            }
+            else {
+                c.errorf(exprPos(e), format("{} returns {} values; use let a, b = ...", exprString(e), n))
+            }
         }
         if n != 1 {
             t = TInvalid
@@ -258,151 +284,172 @@ func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
 }
 
 func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
-    if e is syntax.EInt(l) {
-        let _, ok = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
-        if !ok {
-            c.errorf(l.Pos, format("malformed integer literal {}", l.Text))
-        }
-        return TUntypedInt
-    } else if e is syntax.EFloat(l) {
-        let _, err = strconv.ParseFloat(strings.ReplaceAll(l.Text, "_", ""))
-        if err != nil {
-            c.errorf(l.Pos, format("malformed float literal {}", l.Text))
-        }
-        return TUntypedFloat
-    } else if e is syntax.EString(s) {
-        return TString
-    } else if e is syntax.ERune(r) {
-        return TUntypedRune
-    } else if e is syntax.EBool(b) {
-        return TBool
-    } else if e is syntax.ENil(n) {
-        return TUntypedNil
-    } else if e is syntax.EIdent(id) {
-        let sym = c.lookup(id.Name, true)
-        if sym < 0 {
-            if isBuiltinFunc(id.Name) {
-                c.errorf(id.Pos, format("built-in {} must be called; it is not a function value", id.Name))
-            } else if basicByName(id.Name) >= 0 {
-                c.errorf(id.Pos, format("{} is a type, not a value", id.Name))
-            } else {
-                c.errorf(id.Pos, format("undefined: {}", id.Name))
+    match e {
+        syntax.EInt(l) {
+            let _, ok = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+            if !ok {
+                c.errorf(l.Pos, format("malformed integer literal {}", l.Text))
             }
-            return TInvalid
+            return TUntypedInt
         }
-        c.info.Uses.set(id.Id, sym)
-        if c.variantSets.has(sym) {
-            let v = c.variantFor(sym, c.want, id.Pos)
-            if v < 0 {
+        syntax.EFloat(l) {
+            let _, err = strconv.ParseFloat(strings.ReplaceAll(l.Text, "_", ""))
+            if err != nil {
+                c.errorf(l.Pos, format("malformed float literal {}", l.Text))
+            }
+            return TUntypedFloat
+        }
+        syntax.EString(s) {
+            return TString
+        }
+        syntax.ERune(r) {
+            return TUntypedRune
+        }
+        syntax.EBool(b) {
+            return TBool
+        }
+        syntax.ENil(n) {
+            return TUntypedNil
+        }
+        syntax.EIdent(id) {
+            let sym = c.lookup(id.Name, true)
+            if sym < 0 {
+                if isBuiltinFunc(id.Name) {
+                    c.errorf(id.Pos, format("built-in {} must be called; it is not a function value", id.Name))
+                } else if basicByName(id.Name) >= 0 {
+                    c.errorf(id.Pos, format("{} is a type, not a value", id.Name))
+                } else {
+                    c.errorf(id.Pos, format("undefined: {}", id.Name))
+                }
                 return TInvalid
             }
-            c.info.Uses.set(id.Id, v)
-            return c.symValue(p, v, id.Pos, id.Id)
-        }
-        return c.symValue(p, sym, id.Pos, id.Id)
-    } else if e is syntax.ESelector(s) {
-        return c.selector(p, s)
-    } else if e is syntax.EIndex(x) {
-        if x.Slice {
-            return c.view(p, x)
-        }
-        if c.genVariantSym(x.X) >= 0 {
-            // None[int]: a generic enum's variant with its type arguments
-            let args, ok = indexAsType(x.Index)
-            if ok {
-                return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, args), true, x.Pos, x.Id)
-            }
-        }
-        if c.genericSym(x.X) >= 0 {
-            // Max[int]: a generic function's instance as a value
-            let args, ok = indexAsType(x.Index)
-            if ok {
-                let inst = c.explicitInst(p, x.X, args, x.Pos)
-                if inst < 0 {
+            c.info.Uses.set(id.Id, sym)
+            if c.variantSets.has(sym) {
+                let v = c.variantFor(sym, c.want, id.Pos)
+                if v < 0 {
                     return TInvalid
                 }
-                c.info.Insts.set(x.Id, inst)
-                let sig, _ = c.info.Sigs.get(inst)
-                return sig
+                c.info.Uses.set(id.Id, v)
+                return c.symValue(p, v, id.Pos, id.Id)
             }
+            return c.symValue(p, sym, id.Pos, id.Id)
         }
-        let xt = c.ts.derefAll(c.expr(p, x.X))
-        c.valueOf(p, x.Index, -1, "index")
-        let it = c.typeOf(x.Index)
-        if it != TInvalid && !c.ts.isIntType(it) {
-            c.errorf(exprPos(x.Index), format("index must be an integer, not {}", c.ts.str(it)))
+        syntax.ESelector(s) {
+            return c.selector(p, s)
         }
-        let k = c.ts.kind(xt)
-        if k == KSlice {
-            return c.ts.elem(xt)
-        }
-        if k == KArray {
-            let iv, isConst = c.constValue(x.Index)
-            if isConst && (iv.Sign() < 0 || iv.Cmp(big.NewInt(c.ts.list[xt].Len)) >= 0) {
-                c.errorf(exprPos(x.Index), format("index {} out of range for {}", iv.String(), c.ts.str(xt)))
+        syntax.EIndex(x) {
+            if x.Slice {
+                return c.view(p, x)
             }
-            return c.ts.elem(xt)
-        }
-        if k == KMap {
-            c.errorf(x.Pos, "maps have no [] syntax: use m.get(k), m.set(k, v), m.has(k), m.del(k)")
+            if c.genVariantSym(x.X) >= 0 {
+                // None[int]: a generic enum's variant with its type arguments
+                let args, ok = indexAsType(x.Index)
+                if ok {
+                    return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, args), true, x.Pos, x.Id)
+                }
+            }
+            if c.genericSym(x.X) >= 0 {
+                // Max[int]: a generic function's instance as a value
+                let args, ok = indexAsType(x.Index)
+                if ok {
+                    let inst = c.explicitInst(p, x.X, args, x.Pos)
+                    if inst < 0 {
+                        return TInvalid
+                    }
+                    c.info.Insts.set(x.Id, inst)
+                    let sig, _ = c.info.Sigs.get(inst)
+                    return sig
+                }
+            }
+            let xt = c.ts.derefAll(c.expr(p, x.X))
+            c.valueOf(p, x.Index, -1, "index")
+            let it = c.typeOf(x.Index)
+            if it != TInvalid && !c.ts.isIntType(it) {
+                c.errorf(exprPos(x.Index), format("index must be an integer, not {}", c.ts.str(it)))
+            }
+            let k = c.ts.kind(xt)
+            if k == KSlice {
+                return c.ts.elem(xt)
+            }
+            if k == KArray {
+                let iv, isConst = c.constValue(x.Index)
+                if isConst && (iv.Sign() < 0 || iv.Cmp(big.NewInt(c.ts.list[xt].Len)) >= 0) {
+                    c.errorf(exprPos(x.Index), format("index {} out of range for {}", iv.String(), c.ts.str(xt)))
+                }
+                return c.ts.elem(xt)
+            }
+            if k == KMap {
+                c.errorf(x.Pos, "maps have no [] syntax: use m.get(k), m.set(k, v), m.has(k), m.del(k)")
+                return TInvalid
+            }
+            if xt == TString {
+                return TU8
+            }
+            if xt != TInvalid {
+                c.errorf(x.Pos, format("cannot index {}", c.ts.str(xt)))
+            }
             return TInvalid
         }
-        if xt == TString {
-            return TU8
+        syntax.ECall(call) {
+            return c.call(p, call)
         }
-        if xt != TInvalid {
-            c.errorf(x.Pos, format("cannot index {}", c.ts.str(xt)))
+        syntax.EBinary(b) {
+            return c.binary(p, b)
         }
-        return TInvalid
-    } else if e is syntax.ECall(call) {
-        return c.call(p, call)
-    } else if e is syntax.EBinary(b) {
-        return c.binary(p, b)
-    } else if e is syntax.EUnary(u) {
-        return c.unary(p, u)
-    } else if e is syntax.EStructLit(s) {
-        return c.structLit(p, s)
-    } else if e is syntax.EArrayLit(a) {
-        let et = c.resolveType(p, a.Elem, c.mod, c.file)
-        c.info.ArrayElems.set(a.Id, et)
-        for i in 0..len(a.Elems) {
-            c.valueOf(p, a.Elems[i], et, "array literal")
+        syntax.EUnary(u) {
+            return c.unary(p, u)
         }
-        if a.Fixed {
-            let n = c.arrayLen(p, a.Len, c.mod, c.file)
-            if len(a.Elems) > n {
-                c.errorf(a.Pos, format("{} elements in a [{}]{} literal", len(a.Elems), n, c.ts.str(et)))
+        syntax.EStructLit(s) {
+            return c.structLit(p, s)
+        }
+        syntax.EArrayLit(a) {
+            let et = c.resolveType(p, a.Elem, c.mod, c.file)
+            c.info.ArrayElems.set(a.Id, et)
+            for i in 0..len(a.Elems) {
+                c.valueOf(p, a.Elems[i], et, "array literal")
             }
-            return c.ts.array(n, et)
+            if a.Fixed {
+                let n = c.arrayLen(p, a.Len, c.mod, c.file)
+                if len(a.Elems) > n {
+                    c.errorf(a.Pos, format("{} elements in a [{}]{} literal", len(a.Elems), n, c.ts.str(et)))
+                }
+                return c.ts.array(n, et)
+            }
+            return c.ts.slice(et)
         }
-        return c.ts.slice(et)
-    } else if e is syntax.EIs(x) {
-        return c.isExpr(p, x)
-    } else if e is syntax.ETypeArg(t) {
-        c.errorf(t.Pos, "a type is not a value here")
-        return TInvalid
-    } else if e is syntax.EFunc(fl) {
-        return c.funcLit(p, fl)
-    } else if e is syntax.EInst(x) {
-        if c.genVariantSym(x.X) >= 0 {
-            return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, x.Args), true, x.Pos, x.Id)
+        syntax.EIs(x) {
+            return c.isExpr(p, x)
         }
-        let inst = c.explicitInst(p, x.X, x.Args, x.Pos)
-        if inst < 0 {
-            c.errorf(x.Pos, format("{} is not a generic function", exprString(x.X)))
+        syntax.ETypeArg(t) {
+            c.errorf(t.Pos, "a type is not a value here")
             return TInvalid
         }
-        c.info.Insts.set(x.Id, inst)
-        let sig, _ = c.info.Sigs.get(inst)
-        return sig
-    } else if e is syntax.EGo(g) {
-        let t = c.goExpr(p, g.Id, g.Pos, g.Call)
-        if t == TVoid {
-            c.errorf(g.Pos, format("go {} has no value: the function returns nothing", exprString(g.Call.Fun)))
-            return TInvalid
+        syntax.EFunc(fl) {
+            return c.funcLit(p, fl)
         }
-        return t
-    } else {
+        syntax.EInst(x) {
+            if c.genVariantSym(x.X) >= 0 {
+                return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, x.Args), true, x.Pos, x.Id)
+            }
+            let inst = c.explicitInst(p, x.X, x.Args, x.Pos)
+            if inst < 0 {
+                c.errorf(x.Pos, format("{} is not a generic function", exprString(x.X)))
+                return TInvalid
+            }
+            c.info.Insts.set(x.Id, inst)
+            let sig, _ = c.info.Sigs.get(inst)
+            return sig
+        }
+        syntax.EGo(g) {
+            let t = c.goExpr(p, g.Id, g.Pos, g.Call)
+            if t == TVoid {
+                c.errorf(g.Pos, format("go {} has no value: the function returns nothing", exprString(g.Call.Fun)))
+                return TInvalid
+            }
+            return t
+        }
+        else {
+        }
     }
     c.errorf(exprPos(e), "unexpected expression")
     return TInvalid

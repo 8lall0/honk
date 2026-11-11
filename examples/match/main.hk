@@ -1,0 +1,124 @@
+module main
+
+import "fmt"
+
+enum Shape {
+    Circle(float)
+    Rect(float, float)
+    Empty
+}
+
+let Big = 100
+
+func area(s Shape) float {
+    match s {
+        Circle(r) {
+            return 3.0 * r * r
+        }
+        Rect(w, h) {
+            return w * h
+        }
+        Empty {
+            return 0.0
+        }
+    }
+}
+
+func kind(n int) string {
+    match n {
+        0 {
+            return "zero"
+        }
+        1, 2, 3 {
+            return "small"
+        }
+        Big {
+            return "big"
+        }
+        else {
+            return "other"
+        }
+    }
+}
+
+func word() string {
+    fmt.Println("word runs once")
+    return "beta"
+}
+
+func describe(v any) string {
+    match v {
+        int(n) {
+            return format("int {}", n)
+        }
+        string(s) {
+            return "string " + s
+        }
+        []int(xs) {
+            return format("{} ints", len(xs))
+        }
+        else {
+            return "something"
+        }
+    }
+}
+
+struct Point {
+    x int
+    y int
+}
+
+func main() {
+    let shapes = []Shape{Circle(1.0), Rect(2.0, 3.0), Empty}
+    for s in shapes {
+        fmt.Println(area(s))
+    }
+    for n in []int{0, 2, 100, 7} {
+        fmt.Println(n, kind(n))
+    }
+    match word() {
+        "alpha" {
+            fmt.Println("a")
+        }
+        "beta", "gamma" {
+            fmt.Println("b or g")
+        }
+    }
+    match 'x' {
+        'a' {
+            fmt.Println("no")
+        }
+        'x' {
+            fmt.Println("rune x")
+        }
+    }
+    fmt.Println(describe(3), describe("hi"), describe([]int{1, 2}), describe(2.5))
+    let p = Point{ x: 1, y: 2 }
+    match p {
+        (Point{ x: 1, y: 2 }) {
+            fmt.Println("the point")
+        }
+    }
+    let mut total = 0
+    for i in 0..10 {
+        match i % 3 {
+            0 {
+                continue
+            }
+            2 {
+                if i > 6 {
+                    break
+                }
+            }
+        }
+        total += i
+    }
+    fmt.Println(total)
+    match(total) {
+        19 {
+            fmt.Println("parenthesized")
+        }
+    }
+    let match = 5 // still a name
+    fmt.Println(match)
+}

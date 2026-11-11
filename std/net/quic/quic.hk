@@ -533,22 +533,26 @@ func (c mut Conn) packet(d []u8, at int) int {
             return len(d)
         }
         let mut p = srcEnd
-        if ptype == 0 {
-            let tl, p2, ok = readVarint(d, p)
-            if !ok {
-                return at
+        match ptype {
+            0 {
+                let tl, p2, ok = readVarint(d, p)
+                if !ok {
+                    return at
+                }
+                p = p2 + tl
+                sp = 0
             }
-            p = p2 + tl
-            sp = 0
-        } else if ptype == 2 {
-            sp = 1
-        } else {
-            // 0-RTT: refused (we offer no tickets); skip the packet
-            let length, p3, ok = readVarint(d, p)
-            if !ok {
-                return len(d)
+            2 {
+                sp = 1
             }
-            return p3 + length
+            else {
+                // 0-RTT: refused (we offer no tickets); skip the packet
+                let length, p3, ok = readVarint(d, p)
+                if !ok {
+                    return len(d)
+                }
+                return p3 + length
+            }
         }
         let length, p3, ok = readVarint(d, p)
         if !ok || p3 + length > len(d) {
@@ -1053,10 +1057,13 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
     }
     putBytes(mut c.spaces[sp].cryptoIn, fresh)
     let mut level = tls.QUICInitial
-    if sp == 1 {
-        level = tls.QUICHandshake
-    } else if sp == 2 {
-        level = tls.QUICApplication
+    match sp {
+        1 {
+            level = tls.QUICHandshake
+        }
+        2 {
+            level = tls.QUICApplication
+        }
     }
     let ferr = c.hs.Feed(level, fresh)
     if ferr != nil {

@@ -140,11 +140,14 @@ func parseInt(fn string, s string, base int) (int, error) {
     }
     let mut digits = clone(s)
     let mut neg = false
-    if s[0] == '+' {
-        digits = substr(s, 1, len(s))
-    } else if s[0] == '-' {
-        neg = true
-        digits = substr(s, 1, len(s))
+    match s[0] {
+        '+' {
+            digits = substr(s, 1, len(s))
+        }
+        '-' {
+            neg = true
+            digits = substr(s, 1, len(s))
+        }
     }
     let un, outcome = parseUint(digits, base)
     if outcome != parsedOK && outcome != outOfRange {
@@ -560,10 +563,13 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         v = int(e)
     } else if e == 'x' || e == 'u' || e == 'U' {
         let mut n = 2
-        if e == 'u' {
-            n = 4
-        } else if e == 'U' {
-            n = 8
+        match e {
+            'u' {
+                n = 4
+            }
+            'U' {
+                n = 8
+            }
         }
         if j + n > len(s) {
             return -1

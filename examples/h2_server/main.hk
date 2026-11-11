@@ -96,18 +96,21 @@ func (r mut raw) response(stream int, autoWindow bool) string {
         if typ == 3 {
             return format("RST_STREAM code {}", int(p[3]))
         }
-        if typ == 1 {
-            let fs, _ = r.dec.Decode(p)
-            for f in fs {
-                if f.Name == ":status" {
-                    status = clone(f.Value)
+        match typ {
+            1 {
+                let fs, _ = r.dec.Decode(p)
+                for f in fs {
+                    if f.Name == ":status" {
+                        status = clone(f.Value)
+                    }
                 }
             }
-        } else if typ == 0 {
-            data += len(p)
-            if autoWindow && len(p) > 0 {
-                r.send(frame(8, 0, 0, beInt(len(p))))
-                r.send(frame(8, 0, stream, beInt(len(p))))
+            0 {
+                data += len(p)
+                if autoWindow && len(p) > 0 {
+                    r.send(frame(8, 0, 0, beInt(len(p))))
+                    r.send(frame(8, 0, stream, beInt(len(p))))
+                }
             }
         }
         if flags & 1 != 0 {

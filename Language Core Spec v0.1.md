@@ -10,7 +10,7 @@ Honk is a small, C-like, Turing-complete language with Rust-level memory safety 
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
 - **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except in handles: channels (and the `sync` types built on them), and the shared values `rc T` asks for by name.
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
-- **Little syntactic sugar.** No ternary, no operator overloading, no `match`, no exceptions.
+- **Little syntactic sugar.** No ternary, no operator overloading, no exceptions.
 
 The key trick: **borrows are second-class.** They exist only as function parameters and local bindings (`let t = xs[i]`, `is` bindings), never stored in a struct, returned, or sent to a goroutine. A borrow therefore can never outlive its owner, so no lifetime analysis is needed; the checker only makes sure the owner does not change underneath a local borrow while it is used.
 
@@ -29,7 +29,7 @@ The language has 19 keywords, 3 literal words, and C-style operators and comment
 | Concurrency | `go` `select` | start a goroutine, wait on several channels |
 | Escape hatch | `asm` | inline assembly block (trusted modules only) |
 
-`in`, `out` and `clobber` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, and all three remain usable as names elsewhere.
+`in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{`; all four remain usable as names elsewhere.
 
 **Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``).
 
@@ -580,6 +580,29 @@ if s is Circle(r) {
 - If `v` is `let mut` or a `mut` parameter, the bindings are **mutable** borrows: `if s is Circle(r) { r = r * 2.0 }` changes `s`.
 - A payload can never be moved out through `is`. To take ownership, move the whole value first (for example with `take(mut v)`) and match on that.
 
+### match
+
+```
+match shape {
+    Circle(r) { ... }              // an enum variant, binding its fields (as is)
+    Rect(w, h) { ... }
+    Empty { ... }
+}
+match n {
+    0 { ... }
+    1, 2, 3 { ... }                // several patterns: any of them
+    Limit { ... }                  // a named constant
+    else { ... }                   // none of the above
+}
+match v {                          // an interface: the held type
+    int(n) { ... }
+    []string(xs) { ... }
+    else { ... }
+}
+```
+
+The subject is evaluated once; the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression; a struct literal needs parentheses). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
+
 ### for
 
 One loop keyword, four shapes:
@@ -626,6 +649,7 @@ A function with results must return on every path. The compiler accepts a block 
 - a `return`, or
 - an `if` / `else if` / `else` chain where **every** branch always returns, or
 - an `if` chain of `is` tests that covers every variant of the enum (exhaustive), where every branch always returns, or
+- a `match` whose arms all return, with an `else` or an arm for every variant of its enum, or
 - a `for` with no condition and no `break`.
 
 Anything else that can fall off the end is a compile error.

@@ -572,6 +572,9 @@ func (ps mut parser) branchLabel() string {
 
 func (ps mut parser) stmt() Stmt {
     let p = ps.pos()
+    if ps.isMatchStart() {
+        return SMatch(ps.matchStmt())
+    }
     if ps.kind() == TokIdent && ps.isOpAt(1, ":") && ps.kindAt(2) == TokKeyword && ps.toks[ps.cur() + 2].Text == "for" {
         // outer: for ... { break outer }
         let label, _ = ps.expectIdent()
@@ -582,35 +585,44 @@ func (ps mut parser) stmt() Stmt {
     }
     if ps.kind() == TokKeyword {
         let kw = ps.text()
-        if kw == "let" {
-            return SLet(ps.letStmt())
-        } else if kw == "if" {
-            return SIf(ps.ifStmt())
-        } else if kw == "for" {
-            return SFor(ps.forStmt())
-        } else if kw == "break" {
-            ps.advance()
-            return SBreak(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
-        } else if kw == "continue" {
-            ps.advance()
-            return SContinue(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
-        } else if kw == "return" {
-            ps.advance()
-            let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }
-            if !ps.isSemi() && !ps.isOp("}") {
-                let v = ps.expr()
-                append(mut rs.Values, own v)
-                for !ps.failed && ps.isOp(",") {
-                    ps.advance()
-                    let w = ps.expr()
-                    append(mut rs.Values, own w)
-                }
+        match kw {
+            "let" {
+                return SLet(ps.letStmt())
             }
-            return SReturn(own rs)
-        } else if kw == "select" {
-            return SSelect(ps.selectStmt())
-        } else if kw == "asm" {
-            return SAsm(ps.asmStmt())
+            "if" {
+                return SIf(ps.ifStmt())
+            }
+            "for" {
+                return SFor(ps.forStmt())
+            }
+            "break" {
+                ps.advance()
+                return SBreak(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
+            }
+            "continue" {
+                ps.advance()
+                return SContinue(BranchStmt{ Id: ps.id(), Pos: p, Label: ps.branchLabel() })
+            }
+            "return" {
+                ps.advance()
+                let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }
+                if !ps.isSemi() && !ps.isOp("}") {
+                    let v = ps.expr()
+                    append(mut rs.Values, own v)
+                    for !ps.failed && ps.isOp(",") {
+                        ps.advance()
+                        let w = ps.expr()
+                        append(mut rs.Values, own w)
+                    }
+                }
+                return SReturn(own rs)
+            }
+            "select" {
+                return SSelect(ps.selectStmt())
+            }
+            "asm" {
+                return SAsm(ps.asmStmt())
+            }
         }
     }
     if ps.isOp("?") {
@@ -624,6 +636,147 @@ func (ps mut parser) stmt() Stmt {
         return SBlock(ps.block())
     }
     return ps.simpleStmt()
+}
+
+// isMatchStart reports whether a statement is match subject { ... }:
+// match is a name everywhere else (match(x) is a call unless a { follows
+// its parenthesis).
+func (ps parser) isMatchStart() bool {
+    if ps.kind() != TokIdent || ps.text() != "match" {
+        return false
+    }
+    let k = ps.kindAt(1)
+    if k == TokIdent || k == TokInt || k == TokString || k == TokRune || k == TokFloat {
+        return true
+    }
+    if !ps.isOpAt(1, "(") {
+        return false
+    }
+    let mut depth = 0
+    for let mut i = ps.cur() + 1; i < len(ps.toks); i++ {
+        let t = ps.toks[i]
+        if t.Kind == TokOp && (t.Text == "(" || t.Text == "[") {
+            depth++
+        } else if t.Kind == TokOp && (t.Text == ")" || t.Text == "]") {
+            depth--
+            if depth == 0 {
+                return i + 1 < len(ps.toks) && ps.toks[i + 1].Kind == TokOp && ps.toks[i + 1].Text == "{"
+            }
+        } else if t.Kind == TokSemi || t.Kind == TokEOF {
+            return false
+        }
+    }
+    return false
+}
+
+func (ps mut parser) matchStmt() MatchStmt {
+    let kw = ps.pos()
+    ps.advance() // match
+    let mut ms = MatchStmt{ Id: ps.id(), Pos: kw }
+    ps.noLit++
+    ms.Subject = ps.expr()
+    ps.noLit--
+    ps.expectOp("{")
+    ps.skipSemis()
+    for ps.until("}") {
+        if ps.kind() == TokEOF {
+            ps.fail(kw, "unclosed match")
+            break
+        }
+        if ps.isKw("else") {
+            let e = ps.pos()
+            ps.advance()
+            if ms.HasElse {
+                ps.fail(e, "match has two else arms")
+            }
+            ms.HasElse = true
+            ms.Else = ps.block()
+            ps.skipSemis()
+            continue
+        }
+        let mut arm = MatchArm{ Id: ps.id(), Pos: ps.pos() }
+        ps.noLit++
+        for !ps.failed {
+            let pat = ps.matchPattern()
+            append(mut arm.Patterns, own pat)
+            if !ps.isOp(",") {
+                break
+            }
+            ps.advance()
+        }
+        ps.noLit--
+        arm.Body = ps.block()
+        append(mut ms.Arms, own arm)
+        ps.skipSemis()
+    }
+    ps.advance()
+    return ms
+}
+
+// matchPattern parses one pattern of a match arm: an is pattern (Name,
+// mod.Name, Name(a, b), a composite type) when its tokens have that shape
+// and end the pattern, else a value expression.
+func (ps mut parser) matchPattern() Expr {
+    let p = ps.pos()
+    let composite = ps.isOp("[") || ps.isOp("*") || ps.isKw("func") ||
+        (ps.kind() == TokIdent && (ps.text() == "map" || ps.text() == "chan"))
+    if !composite && !ps.isPatternShape() {
+        return ps.expr()
+    }
+    let mut ie = IsExpr{ Id: ps.id(), Pos: p, X: new(ENone) }
+    if composite {
+        ie.Type = ps.typeExpr()
+        ie.HasType = true
+    } else {
+        let name, _ = ps.expectIdent()
+        ie.Variant = name
+        if ps.isOp(".") {
+            ps.advance()
+            let sel, _ = ps.expectIdent()
+            ie.Mod = take(mut ie.Variant)
+            ie.Variant = sel
+        }
+    }
+    if ps.isOp("(") {
+        ps.advance()
+        ie.HasParen = true
+        for ps.until(")") {
+            let bname, bp = ps.expectIdent()
+            append(mut ie.Bindings, Binding{ Id: ps.id(), Pos: bp, Name: bname })
+            if !ps.isOp(")") {
+                ps.expectOp(",")
+            }
+        }
+        ps.advance()
+    }
+    return EIs(own ie)
+}
+
+// isPatternShape: Name [. Name] [( names )] followed by , or {.
+func (ps parser) isPatternShape() bool {
+    if ps.kind() != TokIdent {
+        return false
+    }
+    let mut k = 1
+    if ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent {
+        k = 3
+    }
+    if ps.isOpAt(k, "(") {
+        k++
+        for !ps.isOpAt(k, ")") {
+            if ps.kindAt(k) != TokIdent {
+                return false
+            }
+            k++
+            if ps.isOpAt(k, ",") {
+                k++
+            } else if !ps.isOpAt(k, ")") {
+                return false
+            }
+        }
+        k++
+    }
+    return ps.isOpAt(k, ",") || ps.isOpAt(k, "{")
 }
 
 // asmStmt parses asm(in x: "reg", mut b: "reg", out y: "reg", clobber
@@ -1115,34 +1268,43 @@ func (ps mut parser) typeList() []TypeExpr {
 // ExprToType reads an expression as a type: T or mod.T, or an integer
 // literal as a constant type argument (f[4]: a TNamed named 4).
 func ExprToType(e Expr) (TypeExpr, bool) {
-    if e is EIdent(id) {
-        return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: clone(id.Name) }), true
-    } else if e is EInt(n) {
-        return TNamed(NamedType{ Id: n.Id, Pos: n.Pos, Name: clone(n.Text) }), true
-    } else if e is ESelector(s) {
-        if s.X is EIdent(m) {
-            return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: clone(m.Name), Name: clone(s.Name) }), true
-        } else {
+    match e {
+        EIdent(id) {
+            return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: clone(id.Name) }), true
+        }
+        EInt(n) {
+            return TNamed(NamedType{ Id: n.Id, Pos: n.Pos, Name: clone(n.Text) }), true
+        }
+        ESelector(s) {
+            if s.X is EIdent(m) {
+                return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: clone(m.Name), Name: clone(s.Name) }), true
+            } else {
+                return TNone, false
+            }
+        }
+        else {
             return TNone, false
         }
-    } else {
-        return TNone, false
     }
 }
 
 // litTarget reports whether x can name a struct type (Ident or
 // mod.Ident), with its position, module and name.
 func litTarget(x Expr) (bool, Pos, string, string) {
-    if x is EIdent(v) {
-        return true, v.Pos, "", clone(v.Name)
-    } else if x is ESelector(v) {
-        if v.X is EIdent(m) {
-            return true, m.Pos, clone(m.Name), clone(v.Name)
-        } else {
+    match x {
+        EIdent(v) {
+            return true, v.Pos, "", clone(v.Name)
+        }
+        ESelector(v) {
+            if v.X is EIdent(m) {
+                return true, m.Pos, clone(m.Name), clone(v.Name)
+            } else {
+                return false, Pos{}, "", ""
+            }
+        }
+        else {
             return false, Pos{}, "", ""
         }
-    } else {
-        return false, Pos{}, "", ""
     }
 }
 
@@ -1150,24 +1312,28 @@ func litTarget(x Expr) (bool, Pos, string, string) {
 // or Pair[int, string] before a struct literal.
 func litTargetArgs(x Expr) (bool, Pos, string, string, []TypeExpr) {
     let mut none []TypeExpr
-    if x is EIndex(ix) {
-        let ok, lp, mod, name = litTarget(ix.X)
-        let t, tok = ExprToType(ix.Index)
-        if ok && tok {
-            let mut args []TypeExpr
-            append(mut args, own t)
-            return true, lp, mod, name, args
+    match x {
+        EIndex(ix) {
+            let ok, lp, mod, name = litTarget(ix.X)
+            let t, tok = ExprToType(ix.Index)
+            if ok && tok {
+                let mut args []TypeExpr
+                append(mut args, own t)
+                return true, lp, mod, name, args
+            }
+            return false, Pos{}, "", "", none
         }
-        return false, Pos{}, "", "", none
-    } else if x is EInst(in) {
-        let ok, lp, mod, name = litTarget(in.X)
-        if ok {
-            return true, lp, mod, name, clone(in.Args)
+        EInst(in) {
+            let ok, lp, mod, name = litTarget(in.X)
+            if ok {
+                return true, lp, mod, name, clone(in.Args)
+            }
+            return false, Pos{}, "", "", none
         }
-        return false, Pos{}, "", "", none
-    } else {
-        let ok, lp, mod, name = litTarget(x)
-        return ok, lp, mod, name, none
+        else {
+            let ok, lp, mod, name = litTarget(x)
+            return ok, lp, mod, name, none
+        }
     }
 }
 
@@ -1183,14 +1349,18 @@ func litName(x Expr) string {
 // looksLikeStructLit reports whether x followed by the current '{' reads as
 // a struct literal rather than a block: T{ name: ...  or  T{} {.
 func (ps parser) looksLikeStructLit(x Expr) bool {
-    if x is EIdent(v) {
-    } else if x is ESelector(v) {
-        if v.X is EIdent(m) {
-        } else {
+    match x {
+        EIdent(v) {
+        }
+        ESelector(v) {
+            if v.X is EIdent(m) {
+            } else {
+                return false
+            }
+        }
+        else {
             return false
         }
-    } else {
-        return false
     }
     if ps.kindAt(1) == TokIdent && ps.isOpAt(2, ":") {
         return true
@@ -1298,13 +1468,17 @@ func (ps mut parser) arrayLitBody(pos Pos, typ TypeExpr) Expr {
     let saved = ps.noLit
     ps.noLit = 0
     let mut al = ArrayLit{ Id: ps.id(), Pos: pos, Elem: new(TNone), Len: new(ENone) }
-    if typ is TSlice(s) {
-        al.Elem = clone(s.Elem)
-    } else if typ is TArray(a) {
-        al.Elem = clone(a.Elem)
-        al.Fixed = true
-        al.Len = clone(a.Len)
-    } else {
+    match typ {
+        TSlice(s) {
+            al.Elem = clone(s.Elem)
+        }
+        TArray(a) {
+            al.Elem = clone(a.Elem)
+            al.Fixed = true
+            al.Len = clone(a.Len)
+        }
+        else {
+        }
     }
     ps.skipSemis()
     for ps.until("}") {
@@ -1395,12 +1569,16 @@ func (ps mut parser) primaryExpr() Expr {
 }
 
 func isSlice(t TypeExpr) bool {
-    if t is TSlice(s) {
-        return true
-    } else if t is TArray(a) {
-        return true
-    } else {
-        return false
+    match t {
+        TSlice(s) {
+            return true
+        }
+        TArray(a) {
+            return true
+        }
+        else {
+            return false
+        }
     }
 }
 

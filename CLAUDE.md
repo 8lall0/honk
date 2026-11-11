@@ -122,7 +122,17 @@ changed) before committing.
   enclosing labels (`c.loops []string`), own.hk's LoopCtx and gen's
   genLoop find theirs (`ownLoopOf`/`loopOf`); a forever loop holding a
   labeled break of an outer loop does not "always return".
-  No ternary. **String `+`** (2026-11-11, reopened by the user): `a + b
+  No ternary. **match** (2026-11-11, reopened by the user; contextual
+  keyword: a statement starting `match` + a subject + `{`, `isMatchStart`):
+  `match s { A(x) {..} 1, 2 {..} else {..} }` (`SMatch`, `MatchArm.Patterns`:
+  an is pattern is an EIs with X ENone when its tokens have the shape
+  `Name[.Name][(names)]` + `,`/`{`, else a value expression). match.hk
+  expands it into an if chain (in `Info.Ranges`, like range loops):
+  is tests on enum/interface subjects, `S == v` otherwise (a bare name on
+  a value subject is a constant), the subject bound to `.m` unless a path;
+  missing variants without else and repeated constants are errors;
+  `c.matchFull` feeds return checking. The sources use it (111 chains
+  converted). **String `+`** (2026-11-11, reopened by the user): `a + b
   + c` is one new string (`stringPlus`: the chain's operands read in
   order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
   appends in place (`honk_str_append`, amortized; it frees the old

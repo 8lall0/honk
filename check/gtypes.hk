@@ -879,25 +879,29 @@ func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
         let y = h.t()
         h.line(sp("%s = load %s, ptr %s", x, flt, ap))
         h.line(sp("%s = load %s, ptr %s", y, flt, bp))
-        if flt == "double" || flt == "float" {
-            h.line(sp("%s = fcmp oeq %s %s, %s", eq, flt, x, y))
-        } else if flt == "%fn" {
-            // the same code and the same environment
-            let c1 = h.t()
-            let c2 = h.t()
-            let l1 = h.t()
-            let l2 = h.t()
-            let r1 = h.t()
-            let r2 = h.t()
-            h.line(sp("%s = extractvalue %%fn %s, 0", l1, x))
-            h.line(sp("%s = extractvalue %%fn %s, 0", r1, y))
-            h.line(sp("%s = extractvalue %%fn %s, 1", l2, x))
-            h.line(sp("%s = extractvalue %%fn %s, 1", r2, y))
-            h.line(sp("%s = icmp eq ptr %s, %s", c1, l1, r1))
-            h.line(sp("%s = icmp eq ptr %s, %s", c2, l2, r2))
-            h.line(sp("%s = and i1 %s, %s", eq, c1, c2))
-        } else {
-            h.line(sp("%s = icmp eq %s %s, %s", eq, flt, x, y))
+        match flt {
+            "double", "float" {
+                h.line(sp("%s = fcmp oeq %s %s, %s", eq, flt, x, y))
+            }
+            "%fn" {
+                // the same code and the same environment
+                let c1 = h.t()
+                let c2 = h.t()
+                let l1 = h.t()
+                let l2 = h.t()
+                let r1 = h.t()
+                let r2 = h.t()
+                h.line(sp("%s = extractvalue %%fn %s, 0", l1, x))
+                h.line(sp("%s = extractvalue %%fn %s, 0", r1, y))
+                h.line(sp("%s = extractvalue %%fn %s, 1", l2, x))
+                h.line(sp("%s = extractvalue %%fn %s, 1", r2, y))
+                h.line(sp("%s = icmp eq ptr %s, %s", c1, l1, r1))
+                h.line(sp("%s = icmp eq ptr %s, %s", c2, l2, r2))
+                h.line(sp("%s = and i1 %s, %s", eq, c1, c2))
+            }
+            else {
+                h.line(sp("%s = icmp eq %s %s, %s", eq, flt, x, y))
+            }
         }
     }
     let next = h.label("f")

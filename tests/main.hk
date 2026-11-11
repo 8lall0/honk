@@ -140,12 +140,16 @@ func worker(todo chan Job, results chan Result, honk own string, update bool) {
             return
         }
         let mut r = Result{ name: clone(job.name) }
-        if job.kind == 0 {
-            r.msg = runExample(job.dir, honk, update)
-        } else if job.kind == 1 {
-            r.msg = runFailing(job.dir, job.name, honk)
-        } else {
-            r.msg = checkOnly(job.dir, honk)
+        match job.kind {
+            0 {
+                r.msg = runExample(job.dir, honk, update)
+            }
+            1 {
+                r.msg = runFailing(job.dir, job.name, honk)
+            }
+            else {
+                r.msg = checkOnly(job.dir, honk)
+            }
         }
         r.ok = r.msg == "" || strings.HasPrefix(r.msg, "SKIP ")
         send(results, own r)

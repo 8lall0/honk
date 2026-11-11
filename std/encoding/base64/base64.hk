@@ -169,22 +169,26 @@ func (e Encoding) quantum(out mut []u8, s string, si0 int) (int, error) {
     let b0 = u8(val >> 16)
     let b1 = u8((val >> 8) & 255)
     let b2 = u8(val & 255)
-    if dlen == 4 {
-        append(mut out, b0)
-        append(mut out, b1)
-        append(mut out, b2)
-    } else if dlen == 3 {
-        append(mut out, b0)
-        if e.strict && b2 != 0 {
-            truncate(mut out, len(out) - 1)
-            return si, corrupt(si - 1)
+    match dlen {
+        4 {
+            append(mut out, b0)
+            append(mut out, b1)
+            append(mut out, b2)
         }
-        append(mut out, b1)
-    } else if dlen == 2 {
-        if e.strict && (b1 != 0 || b2 != 0) {
-            return si, corrupt(si - 2)
+        3 {
+            append(mut out, b0)
+            if e.strict && b2 != 0 {
+                truncate(mut out, len(out) - 1)
+                return si, corrupt(si - 1)
+            }
+            append(mut out, b1)
         }
-        append(mut out, b0)
+        2 {
+            if e.strict && (b1 != 0 || b2 != 0) {
+                return si, corrupt(si - 2)
+            }
+            append(mut out, b0)
+        }
     }
     if trailing != nil {
         return si, trailing

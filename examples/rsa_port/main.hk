@@ -15,10 +15,13 @@ func h(s string) []u8 {
 }
 
 func check(kind string, pub rsa.PublicKey, hh int, digest []u8, sig []u8) error {
-    if kind == "pkcs1" {
-        return rsa.VerifyPKCS1v15(pub, hh, digest, sig)
-    } else if kind == "pss-hash" {
-        return rsa.VerifyPSS(pub, hh, digest, sig, rsa.PSSSaltLengthEqualsHash)
+    match kind {
+        "pkcs1" {
+            return rsa.VerifyPKCS1v15(pub, hh, digest, sig)
+        }
+        "pss-hash" {
+            return rsa.VerifyPSS(pub, hh, digest, sig, rsa.PSSSaltLengthEqualsHash)
+        }
     }
     return rsa.VerifyPSS(pub, hh, digest, sig, rsa.PSSSaltLengthAuto)
 }

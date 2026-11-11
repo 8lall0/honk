@@ -420,11 +420,14 @@ func parsePort(service string) (int, bool) {
     let cutoff = 1073741824
     let mut neg = false
     let mut i = 0
-    if service[0] == '+' {
-        i = 1
-    } else if service[0] == '-' {
-        neg = true
-        i = 1
+    match service[0] {
+        '+' {
+            i = 1
+        }
+        '-' {
+            neg = true
+            i = 1
+        }
     }
     let mut n = 0
     for i < len(service) {
@@ -543,14 +546,19 @@ func sysError(call string, code int) error {
 // callName is the call as Go names it on Windows (ConnectEx, WSARecv...).
 func callName(call string) string {
     if os.GOOS() == "windows" {
-        if call == "connect" {
-            return "connectex"
-        } else if call == "accept" {
-            return "acceptex"
-        } else if call == "read" {
-            return "wsarecv"
-        } else if call == "write" {
-            return "wsasend"
+        match call {
+            "connect" {
+                return "connectex"
+            }
+            "accept" {
+                return "acceptex"
+            }
+            "read" {
+                return "wsarecv"
+            }
+            "write" {
+                return "wsasend"
+            }
         }
     }
     return clone(call)
@@ -573,10 +581,13 @@ func tcpNetwork(network string) bool {
 
 // suits reports whether ip can be used on network.
 func suits(network string, ip IP) bool {
-    if network == "tcp4" {
-        return ip.v4()
-    } else if network == "tcp6" {
-        return !ip.v4()
+    match network {
+        "tcp4" {
+            return ip.v4()
+        }
+        "tcp6" {
+            return !ip.v4()
+        }
     }
     return true
 }

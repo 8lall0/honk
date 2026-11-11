@@ -163,63 +163,72 @@ func ParseSetCookie(line string) (Cookie, error) {
             append(mut c.Unparsed, clone(part))
             continue
         }
-        if lowerAttr == "samesite" {
-            let lowerVal, ascii = asciiLower(val)
-            if !ascii {
-                c.SameSite = SameSiteDefaultMode
-            } else if lowerVal == "lax" {
-                c.SameSite = SameSiteLaxMode
-            } else if lowerVal == "strict" {
-                c.SameSite = SameSiteStrictMode
-            } else if lowerVal == "none" {
-                c.SameSite = SameSiteNoneMode
-            } else {
-                c.SameSite = SameSiteDefaultMode
-            }
-            continue
-        } else if lowerAttr == "secure" {
-            c.Secure = true
-            continue
-        } else if lowerAttr == "httponly" {
-            c.HttpOnly = true
-            continue
-        } else if lowerAttr == "domain" {
-            c.Domain = val
-            continue
-        } else if lowerAttr == "max-age" {
-            let secs, err = strconv.Atoi(val)
-            if err == nil && !(secs != 0 && val[0] == '0') {
-                let mut s = secs
-                if s <= 0 {
-                    s = -1
+        match lowerAttr {
+            "samesite" {
+                let lowerVal, ascii = asciiLower(val)
+                if !ascii {
+                    c.SameSite = SameSiteDefaultMode
+                } else if lowerVal == "lax" {
+                    c.SameSite = SameSiteLaxMode
+                } else if lowerVal == "strict" {
+                    c.SameSite = SameSiteStrictMode
+                } else if lowerVal == "none" {
+                    c.SameSite = SameSiteNoneMode
+                } else {
+                    c.SameSite = SameSiteDefaultMode
                 }
-                c.MaxAge = s
                 continue
             }
-        } else if lowerAttr == "expires" {
-            c.RawExpires = clone(val)
-            let mut exptime, err = time.Parse(time.RFC1123, val)
-            if err != nil {
-                let t2, err2 = time.Parse("Mon, 02-Jan-2006 15:04:05 MST", val)
-                if err2 != nil {
-                    c.Expires = time.Time{}
-                } else {
-                    exptime = t2
+            "secure" {
+                c.Secure = true
+                continue
+            }
+            "httponly" {
+                c.HttpOnly = true
+                continue
+            }
+            "domain" {
+                c.Domain = val
+                continue
+            }
+            "max-age" {
+                let secs, err = strconv.Atoi(val)
+                if err == nil && !(secs != 0 && val[0] == '0') {
+                    let mut s = secs
+                    if s <= 0 {
+                        s = -1
+                    }
+                    c.MaxAge = s
+                    continue
                 }
-                if err2 == nil {
+            }
+            "expires" {
+                c.RawExpires = clone(val)
+                let mut exptime, err = time.Parse(time.RFC1123, val)
+                if err != nil {
+                    let t2, err2 = time.Parse("Mon, 02-Jan-2006 15:04:05 MST", val)
+                    if err2 != nil {
+                        c.Expires = time.Time{}
+                    } else {
+                        exptime = t2
+                    }
+                    if err2 == nil {
+                        c.Expires = exptime.UTC()
+                        continue
+                    }
+                } else {
                     c.Expires = exptime.UTC()
                     continue
                 }
-            } else {
-                c.Expires = exptime.UTC()
+            }
+            "path" {
+                c.Path = val
                 continue
             }
-        } else if lowerAttr == "path" {
-            c.Path = val
-            continue
-        } else if lowerAttr == "partitioned" {
-            c.Partitioned = true
-            continue
+            "partitioned" {
+                c.Partitioned = true
+                continue
+            }
         }
         append(mut c.Unparsed, clone(part))
     }

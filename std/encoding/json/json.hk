@@ -196,16 +196,20 @@ func (p mut parser) object(s string) Value {
             p.eof()
             return Null
         }
-        if s[p.i] == ',' {
-            p.i++
-            p.ws(s)
-        } else if s[p.i] == '}' {
-            p.i++
-            p.depth--
-            return Object(own ms)
-        } else {
-            p.bad(s, "after object key:value pair")
-            return Null
+        match s[p.i] {
+            ',' {
+                p.i++
+                p.ws(s)
+            }
+            '}' {
+                p.i++
+                p.depth--
+                return Object(own ms)
+            }
+            else {
+                p.bad(s, "after object key:value pair")
+                return Null
+            }
         }
     }
 }
@@ -277,30 +281,39 @@ func (p mut parser) str(s string) string {
             return out
         }
         let e = s[p.i]
-        if e == '"' || e == '\\' || e == '/' {
-            append_rune(mut out, rune(e))
-        } else if e == 'b' {
-            append_rune(mut out, '\u{8}')
-        } else if e == 'f' {
-            append_rune(mut out, '\u{c}')
-        } else if e == 'n' {
-            append_rune(mut out, '\n')
-        } else if e == 'r' {
-            append_rune(mut out, '\r')
-        } else if e == 't' {
-            append_rune(mut out, '\t')
-        } else if e == 'u' {
-            let esc = p.i - 1
-            p.i++
-            let r = p.hex4(s, esc)
-            if p.err != "" {
+        match e {
+            '"', '\\', '/' {
+                append_rune(mut out, rune(e))
+            }
+            'b' {
+                append_rune(mut out, '\u{8}')
+            }
+            'f' {
+                append_rune(mut out, '\u{c}')
+            }
+            'n' {
+                append_rune(mut out, '\n')
+            }
+            'r' {
+                append_rune(mut out, '\r')
+            }
+            't' {
+                append_rune(mut out, '\t')
+            }
+            'u' {
+                let esc = p.i - 1
+                p.i++
+                let r = p.hex4(s, esc)
+                if p.err != "" {
+                    return out
+                }
+                append_rune(mut out, p.surrogate(s, r))
+                continue
+            }
+            else {
+                p.badEscape(s, p.i - 1, p.i + 1)
                 return out
             }
-            append_rune(mut out, p.surrogate(s, r))
-            continue
-        } else {
-            p.badEscape(s, p.i - 1, p.i + 1)
-            return out
         }
         p.i++
     }
@@ -477,59 +490,66 @@ func newline(out mut string, prefix string, indent string, depth int) {
 }
 
 func write(out mut string, v Value, pretty bool, prefix string, indent string, depth int) error {
-    if v is Null {
-        append(mut out, "null")
-    } else if v is Bool(b) {
-        if b {
-            append(mut out, "true")
-        } else {
-            append(mut out, "false")
+    match v {
+        Null {
+            append(mut out, "null")
         }
-    } else if v is Number(n) {
-        if n == "" {
-            append(mut out, "0")
-        } else if !validNumber(n) {
-            return error("json: invalid number literal " + strconv.Quote(n))
-        } else {
-            append(mut out, n)
-        }
-    } else if v is String(s) {
-        writeString(mut out, s)
-    } else if v is Array(vs) {
-        append(mut out, "[")
-        for i in 0..len(vs) {
-            if i > 0 {
-                append(mut out, ",")
+        Bool(b) {
+            if b {
+                append(mut out, "true")
+            } else {
+                append(mut out, "false")
             }
-            if pretty {
-                newline(mut out, prefix, indent, depth + 1)
-            }
-            let ?err = write(mut out, vs[i], pretty, prefix, indent, depth + 1)
         }
-        if pretty && len(vs) > 0 {
-            newline(mut out, prefix, indent, depth)
-        }
-        append(mut out, "]")
-    } else if v is Object(ms) {
-        append(mut out, "{")
-        for i in 0..len(ms) {
-            if i > 0 {
-                append(mut out, ",")
+        Number(n) {
+            if n == "" {
+                append(mut out, "0")
+            } else if !validNumber(n) {
+                return error("json: invalid number literal " + strconv.Quote(n))
+            } else {
+                append(mut out, n)
             }
-            if pretty {
-                newline(mut out, prefix, indent, depth + 1)
-            }
-            writeString(mut out, ms[i].Key)
-            append(mut out, ":")
-            if pretty {
-                append(mut out, " ")
-            }
-            let ?err = write(mut out, ms[i].Val, pretty, prefix, indent, depth + 1)
         }
-        if pretty && len(ms) > 0 {
-            newline(mut out, prefix, indent, depth)
+        String(s) {
+            writeString(mut out, s)
         }
-        append(mut out, "}")
+        Array(vs) {
+            append(mut out, "[")
+            for i in 0..len(vs) {
+                if i > 0 {
+                    append(mut out, ",")
+                }
+                if pretty {
+                    newline(mut out, prefix, indent, depth + 1)
+                }
+                let ?err = write(mut out, vs[i], pretty, prefix, indent, depth + 1)
+            }
+            if pretty && len(vs) > 0 {
+                newline(mut out, prefix, indent, depth)
+            }
+            append(mut out, "]")
+        }
+        Object(ms) {
+            append(mut out, "{")
+            for i in 0..len(ms) {
+                if i > 0 {
+                    append(mut out, ",")
+                }
+                if pretty {
+                    newline(mut out, prefix, indent, depth + 1)
+                }
+                writeString(mut out, ms[i].Key)
+                append(mut out, ":")
+                if pretty {
+                    append(mut out, " ")
+                }
+                let ?err = write(mut out, ms[i].Val, pretty, prefix, indent, depth + 1)
+            }
+            if pretty && len(ms) > 0 {
+                newline(mut out, prefix, indent, depth)
+            }
+            append(mut out, "}")
+        }
     }
     return nil
 }
@@ -550,23 +570,31 @@ func writeString(out mut string, s string) {
                 continue
             }
             append(mut out, s[start:i])
-            if c == '"' || c == '\\' {
-                append_rune(mut out, '\\')
-                append_rune(mut out, rune(c))
-            } else if c == 8 {
-                append(mut out, "\\b")
-            } else if c == 12 {
-                append(mut out, "\\f")
-            } else if c == '\n' {
-                append(mut out, "\\n")
-            } else if c == '\r' {
-                append(mut out, "\\r")
-            } else if c == '\t' {
-                append(mut out, "\\t")
-            } else {
-                append(mut out, "\\u00")
-                append_rune(mut out, rune(hexDigits[int(c >> 4)]))
-                append_rune(mut out, rune(hexDigits[int(c & 15)]))
+            match c {
+                '"', '\\' {
+                    append_rune(mut out, '\\')
+                    append_rune(mut out, rune(c))
+                }
+                8 {
+                    append(mut out, "\\b")
+                }
+                12 {
+                    append(mut out, "\\f")
+                }
+                '\n' {
+                    append(mut out, "\\n")
+                }
+                '\r' {
+                    append(mut out, "\\r")
+                }
+                '\t' {
+                    append(mut out, "\\t")
+                }
+                else {
+                    append(mut out, "\\u00")
+                    append_rune(mut out, rune(hexDigits[int(c >> 4)]))
+                    append_rune(mut out, rune(hexDigits[int(c & 15)]))
+                }
             }
             i++
             start = i
@@ -620,11 +648,15 @@ func (v Value) Index(i int) (Value, bool) {
 
 // Len is the number of elements of an array or members of an object.
 func (v Value) Len() int {
-    if v is Array(vs) {
-        return len(vs)
-    } else if v is Object(ms) {
-        return len(ms)
-    } else {
+    match v {
+        Array(vs) {
+            return len(vs)
+        }
+        Object(ms) {
+            return len(ms)
+        }
+        else {
+        }
     }
     return 0
 }

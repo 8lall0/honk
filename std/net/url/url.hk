@@ -182,33 +182,37 @@ func unescape(s string, mode int) (string, error) {
     let mut hasPlus = false
     let mut i = 0
     for i < len(s) {
-        if s[i] == '%' {
-            n++
-            if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
-                let mut end = len(s)
-                if end - i > 3 {
-                    end = i + 3
+        match s[i] {
+            '%' {
+                n++
+                if i + 2 >= len(s) || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
+                    let mut end = len(s)
+                    if end - i > 3 {
+                        end = i + 3
+                    }
+                    return "", escapeError(substr(s, i, end))
                 }
-                return "", escapeError(substr(s, i, end))
-            }
-            if mode == encodeHost && unhex(s[i + 1]) < 8 && substr(s, i, i + 3) != "%25" {
-                return "", escapeError(substr(s, i, i + 3))
-            }
-            if mode == encodeZone {
-                let v = unhex(s[i + 1]) << 4 | unhex(s[i + 2])
-                if substr(s, i, i + 3) != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
+                if mode == encodeHost && unhex(s[i + 1]) < 8 && substr(s, i, i + 3) != "%25" {
                     return "", escapeError(substr(s, i, i + 3))
                 }
+                if mode == encodeZone {
+                    let v = unhex(s[i + 1]) << 4 | unhex(s[i + 2])
+                    if substr(s, i, i + 3) != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
+                        return "", escapeError(substr(s, i, i + 3))
+                    }
+                }
+                i += 3
             }
-            i += 3
-        } else if s[i] == '+' {
-            hasPlus = mode == encodeQueryComponent
-            i++
-        } else {
-            if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
-                return "", error(format("invalid character {} in host name", strconv.Quote(substr(s, i, i + 1))))
+            '+' {
+                hasPlus = mode == encodeQueryComponent
+                i++
             }
-            i++
+            else {
+                if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
+                    return "", error(format("invalid character {} in host name", strconv.Quote(substr(s, i, i + 1))))
+                }
+                i++
+            }
         }
     }
     if n == 0 && !hasPlus {
@@ -725,23 +729,27 @@ func resolvePath(base string, ref string) string {
             remaining = ""
             found = false
         }
-        if elem == "." {
-            first = false
-            continue
-        } else if elem == ".." {
-            let k = strings.LastIndex(substr(dst, 1, len(dst)), "/")
-            if k >= 0 {
-                dst = substr(dst, 0, k + 1)
-            } else {
-                dst = "/"
+        match elem {
+            "." {
+                first = false
+                continue
             }
-            first = len(dst) == 1
-        } else {
-            if !first {
-                append(mut dst, "/")
+            ".." {
+                let k = strings.LastIndex(substr(dst, 1, len(dst)), "/")
+                if k >= 0 {
+                    dst = substr(dst, 0, k + 1)
+                } else {
+                    dst = "/"
+                }
+                first = len(dst) == 1
             }
-            append(mut dst, elem)
-            first = false
+            else {
+                if !first {
+                    append(mut dst, "/")
+                }
+                append(mut dst, elem)
+                first = false
+            }
         }
     }
     if elem == "." || elem == ".." {

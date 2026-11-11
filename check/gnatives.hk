@@ -636,22 +636,25 @@ func (g Gen) osRuntime() string {
     let mut create = "577"    // Linux: O_WRONLY 1, O_CREAT 0x40, O_TRUNC 0x200
     let mut appendFl = "1089" // O_APPEND 0x400
     let mut perm = "420"      // 0o644
-    if g.goos == "windows" {
-        open = "_open"
-        read = "_read"
-        write = "_write"
-        close = "_close"
-        getcwd = "_getcwd"
-        rmdir = "_rmdir"
-        errno = "_errno"
-        rdonly = "32768"
-        create = "33537"
-        appendFl = "33033"
-        perm = "384"
-    } else if g.goos == "darwin" {
-        errno = "__error"
-        create = "1537"
-        appendFl = "521"
+    match g.goos {
+        "windows" {
+            open = "_open"
+            read = "_read"
+            write = "_write"
+            close = "_close"
+            getcwd = "_getcwd"
+            rmdir = "_rmdir"
+            errno = "_errno"
+            rdonly = "32768"
+            create = "33537"
+            appendFl = "33033"
+            perm = "384"
+        }
+        "darwin" {
+            errno = "__error"
+            create = "1537"
+            appendFl = "521"
+        }
     }
     let windows = g.goos == "windows"
     let mut readIR = "  %got = call i64 @{{read}}(i32 %fd32, ptr %at, i64 %want)"
@@ -1210,14 +1213,19 @@ func (g mut Gen) certStoreNative(name string) string {
         g.helpers.set(clone(decls), true)
         append(mut g.globals, decls + "\n")
     }
-    if name == "store_open" {
-        return "\n  %s = call ptr @CertOpenSystemStoreW(ptr null, ptr @.honk_root_store)\n  %r = ptrtoint ptr %s to i64\n  ret i64 %r"
-    } else if name == "store_next" {
-        return "\n  %s = inttoptr i64 %p0 to ptr\n  %prev = inttoptr i64 %p1 to ptr\n  %c = call ptr @CertEnumCertificatesInStore(ptr %s, ptr %prev)\n  %r = ptrtoint ptr %c to i64\n  ret i64 %r"
-    } else if name == "cert_len" {
-        return "\n  %c = inttoptr i64 %p0 to ptr\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %r = zext i32 %n to i64\n  ret i64 %r"
-    } else if name == "cert_copy" {
-        return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %n64, i1 false)\n  ret void"
+    match name {
+        "store_open" {
+            return "\n  %s = call ptr @CertOpenSystemStoreW(ptr null, ptr @.honk_root_store)\n  %r = ptrtoint ptr %s to i64\n  ret i64 %r"
+        }
+        "store_next" {
+            return "\n  %s = inttoptr i64 %p0 to ptr\n  %prev = inttoptr i64 %p1 to ptr\n  %c = call ptr @CertEnumCertificatesInStore(ptr %s, ptr %prev)\n  %r = ptrtoint ptr %c to i64\n  ret i64 %r"
+        }
+        "cert_len" {
+            return "\n  %c = inttoptr i64 %p0 to ptr\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %r = zext i32 %n to i64\n  ret i64 %r"
+        }
+        "cert_copy" {
+            return "\n  %c = inttoptr i64 %p0 to ptr\n  %pp = getelementptr i8, ptr %c, i64 8\n  %p = load ptr, ptr %pp\n  %np = getelementptr i8, ptr %c, i64 16\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %b = load %slice, ptr %p1\n  %d = extractvalue %slice %b, 0\n  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %p, i64 %n64, i1 false)\n  ret void"
+        }
     }
     return "\n  %s = inttoptr i64 %p0 to ptr\n  %r = call i32 @CertCloseStore(ptr %s, i32 0)\n  ret void"
 }
@@ -1269,12 +1277,15 @@ func (g mut Gen) bitsNative(name string) string {
     if base == "LeadingZeros" || base == "TrailingZeros" || base == "OnesCount" || base == "Len" {
         let mut f = "ctpop"
         let mut extra = ""
-        if base == "LeadingZeros" || base == "Len" {
-            f = "ctlz"
-            extra = ", i1 false"
-        } else if base == "TrailingZeros" {
-            f = "cttz"
-            extra = ", i1 false"
+        match base {
+            "LeadingZeros", "Len" {
+                f = "ctlz"
+                extra = ", i1 false"
+            }
+            "TrailingZeros" {
+                f = "cttz"
+                extra = ", i1 false"
+            }
         }
         if extra == "" {
             g.useIntrinsic(sp("declare %s @llvm.%s.%s(%s)", w, f, w, w))

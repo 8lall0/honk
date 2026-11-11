@@ -107,14 +107,18 @@ func (c mut Checker) callbackArg(x syntax.Expr, callee int, pos syntax.Pos) {
 // mod.F), or -1.
 func (c Checker) namedFunc(x syntax.Expr) int {
     let mut sym = -1
-    if x is syntax.EIdent(id) {
-        sym = c.useOf(id.Id)
-    } else if x is syntax.ESelector(s) {
-        if c.info.Sels.has(s.Id) {
-            let s2, _ = c.info.Sels.get(s.Id)
-            sym = s2
+    match x {
+        syntax.EIdent(id) {
+            sym = c.useOf(id.Id)
         }
-    } else {
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let s2, _ = c.info.Sels.get(s.Id)
+                sym = s2
+            }
+        }
+        else {
+        }
     }
     if sym < 0 || c.syms[sym].Kind != SymFunc || c.isGeneric(c.syms[sym].Func) {
         return -1

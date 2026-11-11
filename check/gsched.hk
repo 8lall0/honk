@@ -353,54 +353,59 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
     g.schedUsed = true
     let pos = call.Pos
     let ps = g.strConst(g.c.posText(pos))
-    if ci.Name == "make" {
-        let mut ct = TInvalid
-        if call.Args[0].X is syntax.ETypeArg(ta) {
-            let x, _ = g.c.info.TypeArgs.get(ta.Id)
-            ct = x
+    match ci.Name {
+        "make" {
+            let mut ct = TInvalid
+            if call.Args[0].X is syntax.ETypeArg(ta) {
+                let x, _ = g.c.info.TypeArgs.get(ta.Id)
+                ct = x
+            }
+            let elem = g.c.ts.elem(ct)
+            let mut n = "0"
+            if len(call.Args) == 2 {
+                n = g.indexInt(p, call.Args[1].X)
+                let neg = g.newTmp()
+                g.emit(sp("%s = icmp slt i64 %s, 0", neg, n))
+                g.panicIf(neg, "make: negative channel buffer", pos)
+            }
+            let c = g.newTmp()
+            let size = g.sizeOf(g.typeOf(elem, pos))
+            g.emit(sp("%s = call ptr @honk_chan_new(i64 %s, i64 %s, ptr %s)", c, n, size, g.elemDrop(elem)))
+            return c, oneT(ct)
         }
-        let elem = g.c.ts.elem(ct)
-        let mut n = "0"
-        if len(call.Args) == 2 {
-            n = g.indexInt(p, call.Args[1].X)
-            let neg = g.newTmp()
-            g.emit(sp("%s = icmp slt i64 %s, 0", neg, n))
-            g.panicIf(neg, "make: negative channel buffer", pos)
+        "send" {
+            let ch = g.value(p, call.Args[0].X)
+            let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
+            let v, _ = g.moveTo(p, call.Args[1].X, elem)
+            let et = g.typeOf(elem, pos)
+            let addr = g.alloca(et)
+            g.emit(sp("store %s %s, ptr %s", et, v, addr))
+            g.emit(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr %s, %%str %s)", ch, addr, g.elemDrop(elem), ps))
+            g.stopCheck()
+            return "", noTypes()
         }
-        let c = g.newTmp()
-        let size = g.sizeOf(g.typeOf(elem, pos))
-        g.emit(sp("%s = call ptr @honk_chan_new(i64 %s, i64 %s, ptr %s)", c, n, size, g.elemDrop(elem)))
-        return c, oneT(ct)
-    } else if ci.Name == "send" {
-        let ch = g.value(p, call.Args[0].X)
-        let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
-        let v, _ = g.moveTo(p, call.Args[1].X, elem)
-        let et = g.typeOf(elem, pos)
-        let addr = g.alloca(et)
-        g.emit(sp("store %s %s, ptr %s", et, v, addr))
-        g.emit(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr %s, %%str %s)", ch, addr, g.elemDrop(elem), ps))
-        g.stopCheck()
-        return "", noTypes()
-    } else if ci.Name == "recv" {
-        let ch = g.value(p, call.Args[0].X)
-        let elem = ci.Results[0]
-        let et = g.typeOf(elem, pos)
-        let out = g.alloca(et)
-        let ok = g.newTmp()
-        g.emit(sp("%s = call i1 @honk_chan_recv(ptr %s, ptr %s, i64 %s, %%str %s)", ok, ch, out, g.sizeOf(et), ps))
-        g.stopCheck()
-        let v = g.newTmp()
-        let a = g.newTmp()
-        let b = g.newTmp()
-        g.emit(sp("%s = load %s, ptr %s", v, et, out))
-        let rt = g.resultTypeOf(clone(ci.Results), pos)
-        g.emit(sp("%s = insertvalue %s undef, %s %s, 0", a, rt, et, v))
-        g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", b, rt, a, ok))
-        return b, clone(ci.Results)
-    } else if ci.Name == "close" {
-        let ch = g.value(p, call.Args[0].X)
-        g.emit(sp("call void @honk_chan_close(ptr %s, %%str %s)", ch, ps))
-        return "", noTypes()
+        "recv" {
+            let ch = g.value(p, call.Args[0].X)
+            let elem = ci.Results[0]
+            let et = g.typeOf(elem, pos)
+            let out = g.alloca(et)
+            let ok = g.newTmp()
+            g.emit(sp("%s = call i1 @honk_chan_recv(ptr %s, ptr %s, i64 %s, %%str %s)", ok, ch, out, g.sizeOf(et), ps))
+            g.stopCheck()
+            let v = g.newTmp()
+            let a = g.newTmp()
+            let b = g.newTmp()
+            g.emit(sp("%s = load %s, ptr %s", v, et, out))
+            let rt = g.resultTypeOf(clone(ci.Results), pos)
+            g.emit(sp("%s = insertvalue %s undef, %s %s, 0", a, rt, et, v))
+            g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", b, rt, a, ok))
+            return b, clone(ci.Results)
+        }
+        "close" {
+            let ch = g.value(p, call.Args[0].X)
+            g.emit(sp("call void @honk_chan_close(ptr %s, %%str %s)", ch, ps))
+            return "", noTypes()
+        }
     }
     g.errorf(pos, sp("the built-in %s on channels", ci.Name))
     return "0", clone(ci.Results)

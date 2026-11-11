@@ -110,18 +110,21 @@ func (r Request) postValue(key string) (string, bool) {
     if err != nil {
         return "", false
     }
-    if ct == "application/x-www-form-urlencoded" {
-        let text, _ = string(clone(r.Body))
-        let form, _ = url.ParseQuery(text)
-        if form.Has(key) {
-            return form.Get(key), true
+    match ct {
+        "application/x-www-form-urlencoded" {
+            let text, _ = string(clone(r.Body))
+            let form, _ = url.ParseQuery(text)
+            if form.Has(key) {
+                return form.Get(key), true
+            }
         }
-    } else if ct == "multipart/form-data" {
-        let form, ferr = r.MultipartForm()
-        if ferr == nil && form.Value.has(key) {
-            let vs, _ = form.Value.get(key)
-            if len(vs) > 0 {
-                return clone(vs[0]), true
+        "multipart/form-data" {
+            let form, ferr = r.MultipartForm()
+            if ferr == nil && form.Value.has(key) {
+                let vs, _ = form.Value.get(key)
+                if len(vs) > 0 {
+                    return clone(vs[0]), true
+                }
             }
         }
     }

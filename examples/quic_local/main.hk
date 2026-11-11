@@ -86,17 +86,22 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
     for {
         select {
             let cmd, _ = recv(control) {
-                if cmd == "rebind" {
-                    let nb, berr = net.DialUDP("udp", target)
-                    if berr == nil {
-                        back = nb
+                match cmd {
+                    "rebind" {
+                        let nb, berr = net.DialUDP("udp", target)
+                        if berr == nil {
+                            back = nb
+                        }
                     }
-                } else if cmd == "lose" {
-                    lose = true
-                } else if cmd == "mute" {
-                    mute = true
-                } else if cmd == "unmute" {
-                    mute = false
+                    "lose" {
+                        lose = true
+                    }
+                    "mute" {
+                        mute = true
+                    }
+                    "unmute" {
+                        mute = false
+                    }
                 }
             }
             else {

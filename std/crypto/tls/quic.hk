@@ -187,10 +187,13 @@ func (q mut QUICClient) Feed(level int, data []u8) error {
     putBytes(mut q.inbuf[level], data)
     for {
         let mut lv = QUICHandshake
-        if q.state == 0 {
-            lv = QUICInitial
-        } else if q.state == 5 {
-            lv = QUICApplication
+        match q.state {
+            0 {
+                lv = QUICInitial
+            }
+            5 {
+                lv = QUICApplication
+            }
         }
         let msg, ok = q.next(lv)
         if !ok {
@@ -254,12 +257,15 @@ func (q mut QUICClient) handle(msg []u8) error {
         for ext.ok && !ext.empty() {
             let t = ext.u16()
             let mut data = newParser(ext.vec(2))
-            if t == 16 {
-                let mut list = newParser(data.vec(2))
-                let proto, _ = string(list.vec(1))
-                q.alpn = proto
-            } else if t == 57 {
-                q.peerParams = clone(data.b)
+            match t {
+                16 {
+                    let mut list = newParser(data.vec(2))
+                    let proto, _ = string(list.vec(1))
+                    q.alpn = proto
+                }
+                57 {
+                    q.peerParams = clone(data.b)
+                }
             }
         }
         if q.alpn == "" {

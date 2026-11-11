@@ -284,43 +284,46 @@ func (lp mut h3Client) parse(i int) error {
         if !ok {
             return nil
         }
-        if typ == 1 {
-            let hs, ?herr = qpack.Decode(payload)
-            if !lp.streams[i].got {
-                let mut status = 0
-                let mut h Header
-                for k in 0..len(hs) {
-                    if hs[k].Name == ":status" {
-                        let v, _ = strconv.Atoi(hs[k].Value)
-                        status = v
-                    } else if !strings.HasPrefix(hs[k].Name, ":") {
-                        h.Add(hs[k].Name, hs[k].Value)
+        match typ {
+            1 {
+                let hs, ?herr = qpack.Decode(payload)
+                if !lp.streams[i].got {
+                    let mut status = 0
+                    let mut h Header
+                    for k in 0..len(hs) {
+                        if hs[k].Name == ":status" {
+                            let v, _ = strconv.Atoi(hs[k].Value)
+                            status = v
+                        } else if !strings.HasPrefix(hs[k].Name, ":") {
+                            h.Add(hs[k].Name, hs[k].Value)
+                        }
+                    }
+                    if status >= 100 && status <= 199 {
+                        continue
+                    }
+                    if status == 0 {
+                        return error("http3: response without :status")
+                    }
+                    lp.streams[i].got = true
+                    let mut resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/3.0", ProtoMajor: 3,
+                        Header: h, ContentLength: -1 }
+                    if resp.Header.Has("Content-Length") {
+                        let v, _ = contentLength(resp.Header.Values("Content-Length"))
+                        resp.ContentLength = v
+                    }
+                    lp.streams[i].resp = resp
+                } else {
+                    for k in 0..len(hs) {
+                        lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
                     }
                 }
-                if status >= 100 && status <= 199 {
-                    continue
-                }
-                if status == 0 {
-                    return error("http3: response without :status")
-                }
-                lp.streams[i].got = true
-                let mut resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/3.0", ProtoMajor: 3,
-                    Header: h, ContentLength: -1 }
-                if resp.Header.Has("Content-Length") {
-                    let v, _ = contentLength(resp.Header.Values("Content-Length"))
-                    resp.ContentLength = v
-                }
-                lp.streams[i].resp = resp
-            } else {
-                for k in 0..len(hs) {
-                    lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
-                }
             }
-        } else if typ == 0 {
-            if !lp.streams[i].got {
-                return error("http3: DATA before HEADERS")
+            0 {
+                if !lp.streams[i].got {
+                    return error("http3: DATA before HEADERS")
+                }
+                putBytes(mut lp.streams[i].resp.Body, payload)
             }
-            putBytes(mut lp.streams[i].resp.Body, payload)
         }
         // other frame types (reserved, PUSH_PROMISE...) are skipped
     }
@@ -575,31 +578,34 @@ func (sv mut h3Server) dispatch(h int, id int, data own []u8, mux ServeMux) {
         if !ok {
             break
         }
-        if typ == 1 {
-            let hs, derr = qpack.Decode(payload)
-            if derr != nil {
-                sv.plain(h, id, 400, "http3: invalid QPACK block")
-                return
-            }
-            if !got {
-                let r, rok = pseudoRequest(toHpack(hs), 3)
-                if !rok {
-                    sv.plain(h, id, 400, "malformed request")
+        match typ {
+            1 {
+                let hs, derr = qpack.Decode(payload)
+                if derr != nil {
+                    sv.plain(h, id, 400, "http3: invalid QPACK block")
                     return
                 }
-                req = r
-                got = true
-            } else {
-                for k in 0..len(hs) {
-                    req.Header.Add(hs[k].Name, hs[k].Value)
+                if !got {
+                    let r, rok = pseudoRequest(toHpack(hs), 3)
+                    if !rok {
+                        sv.plain(h, id, 400, "malformed request")
+                        return
+                    }
+                    req = r
+                    got = true
+                } else {
+                    for k in 0..len(hs) {
+                        req.Header.Add(hs[k].Name, hs[k].Value)
+                    }
                 }
             }
-        } else if typ == 0 {
-            if !got {
-                sv.plain(h, id, 400, "DATA before HEADERS")
-                return
+            0 {
+                if !got {
+                    sv.plain(h, id, 400, "DATA before HEADERS")
+                    return
+                }
+                putBytes(mut req.Body, payload)
             }
-            putBytes(mut req.Body, payload)
         }
     }
     if !got || len(buf) > 0 {

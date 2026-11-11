@@ -484,15 +484,19 @@ func (g mut Gen) constArray(p load.Program, k int) (string, int) {
 // [N]T{...} literal (missing elements zero) or another array constant.
 func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
     let mut sym = -1
-    if e is syntax.EIdent(id) {
-        sym = g.c.useOf(id.Id)
-    } else if e is syntax.ESelector(sel) {
-        if g.c.info.Sels.has(sel.Id) {
-            let s, _ = g.c.info.Sels.get(sel.Id)
-            sym = s
+    match e {
+        syntax.EIdent(id) {
+            sym = g.c.useOf(id.Id)
         }
-    } else {
-        sym = -1 // a literal
+        syntax.ESelector(sel) {
+            if g.c.info.Sels.has(sel.Id) {
+                let s, _ = g.c.info.Sels.get(sel.Id)
+                sym = s
+            }
+        }
+        else {
+            sym = -1 // a literal
+        }
     }
     if sym >= 0 && g.c.syms[sym].Kind == SymConst {
         let loc, _ = g.c.constLoc.get(g.c.syms[sym].Const)
@@ -1074,44 +1078,63 @@ func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
 }
 
 func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
-    if s is syntax.SBlock(b) {
-        g.block(p, b, false)
-    } else if s is syntax.SLet(l) {
-        g.letStmt(p, l)
-    } else if s is syntax.SAssign(a) {
-        g.assign(p, a)
-    } else if s is syntax.SMultiAssign(m) {
-        g.multiAssign(p, m)
-    } else if s is syntax.SIf(x) {
-        g.ifStmt(p, x)
-    } else if s is syntax.SFor(f) {
-        if f.IsRange {
-            let x, _ = g.c.info.Ranges.get(f.Id)
-            g.stmt(p, x)
-            return
+    match s {
+        syntax.SBlock(b) {
+            g.block(p, b, false)
         }
-        g.forStmt(p, f)
-    } else if s is syntax.SBreak(b) {
-        let n = g.loopOf(b.Label)
-        g.dropTemps(g.loops[n].tempMark)
-        g.dropScopes(g.loops[n].scopeDepth)
-        g.terminate(sp("br label %%%s", g.loops[n].brk))
-    } else if s is syntax.SContinue(b) {
-        let n = g.loopOf(b.Label)
-        g.dropTemps(g.loops[n].tempMark)
-        g.dropScopes(g.loops[n].scopeDepth)
-        g.terminate(sp("br label %%%s", g.loops[n].cont))
-    } else if s is syntax.SReturn(r) {
-        g.returnStmt(p, r)
-    } else if s is syntax.SSelect(x) {
-        g.selectStmt(p, x)
-    } else if s is syntax.SExpr(x) {
-        g.exprStmt(p, x)
-    } else if s is syntax.SHandler(h) {
-        // emitted at each ?err that uses it
-    } else if s is syntax.SAsm(a) {
-        g.asmStmt(a)
-    } else {
+        syntax.SLet(l) {
+            g.letStmt(p, l)
+        }
+        syntax.SAssign(a) {
+            g.assign(p, a)
+        }
+        syntax.SMultiAssign(m) {
+            g.multiAssign(p, m)
+        }
+        syntax.SIf(x) {
+            g.ifStmt(p, x)
+        }
+        syntax.SFor(f) {
+            if f.IsRange {
+                let x, _ = g.c.info.Ranges.get(f.Id)
+                g.stmt(p, x)
+                return
+            }
+            g.forStmt(p, f)
+        }
+        syntax.SMatch(m) {
+            let x, _ = g.c.info.Ranges.get(m.Id)
+            g.stmt(p, x)
+        }
+        syntax.SBreak(b) {
+            let n = g.loopOf(b.Label)
+            g.dropTemps(g.loops[n].tempMark)
+            g.dropScopes(g.loops[n].scopeDepth)
+            g.terminate(sp("br label %%%s", g.loops[n].brk))
+        }
+        syntax.SContinue(b) {
+            let n = g.loopOf(b.Label)
+            g.dropTemps(g.loops[n].tempMark)
+            g.dropScopes(g.loops[n].scopeDepth)
+            g.terminate(sp("br label %%%s", g.loops[n].cont))
+        }
+        syntax.SReturn(r) {
+            g.returnStmt(p, r)
+        }
+        syntax.SSelect(x) {
+            g.selectStmt(p, x)
+        }
+        syntax.SExpr(x) {
+            g.exprStmt(p, x)
+        }
+        syntax.SHandler(h) {
+            // emitted at each ?err that uses it
+        }
+        syntax.SAsm(a) {
+            g.asmStmt(a)
+        }
+        else {
+        }
     }
 }
 
@@ -1138,12 +1161,16 @@ func (g mut Gen) exprStmt(p load.Program, s syntax.ExprStmt) {
 }
 
 func zeroScalar(lt string) string {
-    if lt == "double" || lt == "float" {
-        return "0.0"
-    } else if lt == "i1" {
-        return "false"
-    } else if lt == "ptr" {
-        return "null"
+    match lt {
+        "double", "float" {
+            return "0.0"
+        }
+        "i1" {
+            return "false"
+        }
+        "ptr" {
+            return "null"
+        }
     }
     return "0"
 }
@@ -1282,29 +1309,44 @@ func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h int) bool {
 }
 
 func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h int) bool {
-    if s is syntax.SHandler(x) {
-        if x.Id == h {
-            for i in 0..len(x.Body.Stmts) {
-                g.stmt(p, x.Body.Stmts[i])
-            }
-            return true
-        }
-        return g.handlerBody(p, x.Body, h)
-    } else if s is syntax.SBlock(b) {
-        return g.handlerBody(p, b, h)
-    } else if s is syntax.SIf(x) {
-        return g.handlerInIf(p, x, h)
-    } else if s is syntax.SFor(f) {
-        return g.handlerBody(p, f.Body, h)
-    } else if s is syntax.SSelect(x) {
-        for i in 0..len(x.Arms) {
-            if g.handlerBody(p, x.Arms[i].Body, h) {
+    match s {
+        syntax.SHandler(x) {
+            if x.Id == h {
+                for i in 0..len(x.Body.Stmts) {
+                    g.stmt(p, x.Body.Stmts[i])
+                }
                 return true
             }
+            return g.handlerBody(p, x.Body, h)
         }
-        return x.HasElse && g.handlerBody(p, x.Else, h)
-    } else {
-        return false
+        syntax.SBlock(b) {
+            return g.handlerBody(p, b, h)
+        }
+        syntax.SIf(x) {
+            return g.handlerInIf(p, x, h)
+        }
+        syntax.SFor(f) {
+            return g.handlerBody(p, f.Body, h)
+        }
+        syntax.SSelect(x) {
+            for i in 0..len(x.Arms) {
+                if g.handlerBody(p, x.Arms[i].Body, h) {
+                    return true
+                }
+            }
+            return x.HasElse && g.handlerBody(p, x.Else, h)
+        }
+        syntax.SMatch(x) {
+            for arm in x.Arms {
+                if g.handlerBody(p, arm.Body, h) {
+                    return true
+                }
+            }
+            return x.HasElse && g.handlerBody(p, x.Else, h)
+        }
+        else {
+            return false
+        }
     }
 }
 
@@ -1312,12 +1354,16 @@ func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h int) bool {
     if g.handlerBody(p, s.Then, h) {
         return true
     }
-    if s.Else is syntax.SIf(e) {
-        return g.handlerInIf(p, e, h)
-    } else if s.Else is syntax.SBlock(b) {
-        return g.handlerBody(p, b, h)
-    } else {
-        return false
+    match s.Else {
+        syntax.SIf(e) {
+            return g.handlerInIf(p, e, h)
+        }
+        syntax.SBlock(b) {
+            return g.handlerBody(p, b, h)
+        }
+        else {
+            return false
+        }
     }
 }
 
@@ -1488,11 +1534,15 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(els)
-    if s.Else is syntax.SIf(e) {
-        g.stmt(p, s.Else)
-    } else if s.Else is syntax.SBlock(b) {
-        g.block(p, b, false)
-    } else {
+    match s.Else {
+        syntax.SIf(e) {
+            g.stmt(p, s.Else)
+        }
+        syntax.SBlock(b) {
+            g.block(p, b, false)
+        }
+        else {
+        }
     }
     if !g.term {
         g.terminate(sp("br label %%%s", end))
@@ -1635,35 +1685,48 @@ func isNamed(e syntax.Expr, name string) bool {
 // asm) or hold a loop.
 func touchesOrLoops(stmts []syntax.Stmt, name string) bool {
     for st in stmts {
-        if st is syntax.SAssign(a) {
-            if isNamed(a.Target, name) {
-                return true
-            }
-        } else if st is syntax.SMultiAssign(m) {
-            for t in m.Targets {
-                if isNamed(t, name) {
+        match st {
+            syntax.SAssign(a) {
+                if isNamed(a.Target, name) {
                     return true
                 }
             }
-        } else if st is syntax.SFor(_) {
-            return true
-        } else if st is syntax.SBlock(b) {
-            if touchesOrLoops(b.Stmts, name) {
+            syntax.SMultiAssign(m) {
+                for t in m.Targets {
+                    if isNamed(t, name) {
+                        return true
+                    }
+                }
+            }
+            syntax.SFor(_) {
                 return true
             }
-        } else if st is syntax.SIf(i) {
-            if touchesIf(i, name) {
+            syntax.SBlock(b) {
+                if touchesOrLoops(b.Stmts, name) {
+                    return true
+                }
+            }
+            syntax.SIf(i) {
+                if touchesIf(i, name) {
+                    return true
+                }
+            }
+            syntax.SSelect(_) {
                 return true
             }
-        } else if st is syntax.SSelect(_) {
-            return true
-        } else if st is syntax.SAsm(_) {
-            return true
-        } else if st is syntax.SHandler(h) {
-            if touchesOrLoops(h.Body.Stmts, name) {
+            syntax.SMatch(_) {
                 return true
             }
-        } else {
+            syntax.SAsm(_) {
+                return true
+            }
+            syntax.SHandler(h) {
+                if touchesOrLoops(h.Body.Stmts, name) {
+                    return true
+                }
+            }
+            else {
+            }
         }
     }
     return false
@@ -1673,11 +1736,15 @@ func touchesIf(i syntax.IfStmt, name string) bool {
     if touchesOrLoops(i.Then.Stmts, name) {
         return true
     }
-    if i.Else is syntax.SIf(e) {
-        return touchesIf(e, name)
-    } else if i.Else is syntax.SBlock(b) {
-        return touchesOrLoops(b.Stmts, name)
-    } else {
+    match i.Else {
+        syntax.SIf(e) {
+            return touchesIf(e, name)
+        }
+        syntax.SBlock(b) {
+            return touchesOrLoops(b.Stmts, name)
+        }
+        else {
+        }
     }
     return false
 }

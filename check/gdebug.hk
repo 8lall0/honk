@@ -210,10 +210,13 @@ let lldbScript = embed.File("debug/honk_lldb.py")
 
 // DebugScript is the debugger script for gdb or lldb, or "".
 func DebugScript(debugger string) string {
-    if debugger == "gdb" {
-        return gdbScript
-    } else if debugger == "lldb" {
-        return lldbScript
+    match debugger {
+        "gdb" {
+            return gdbScript
+        }
+        "lldb" {
+            return lldbScript
+        }
     }
     return ""
 }
@@ -255,34 +258,52 @@ func (g Gen) dbgModule() string {
 
 // stmtPos is where a statement starts (no position for SNone).
 func stmtPos(s syntax.Stmt) syntax.Pos {
-    if s is syntax.SBlock(x) {
-        return x.Pos
-    } else if s is syntax.SLet(x) {
-        return x.Pos
-    } else if s is syntax.SMultiAssign(x) {
-        return x.Pos
-    } else if s is syntax.SAssign(x) {
-        return x.Pos
-    } else if s is syntax.SIf(x) {
-        return x.Pos
-    } else if s is syntax.SFor(x) {
-        return x.Pos
-    } else if s is syntax.SBreak(x) {
-        return x.Pos
-    } else if s is syntax.SContinue(x) {
-        return x.Pos
-    } else if s is syntax.SReturn(x) {
-        return x.Pos
-    } else if s is syntax.SExpr(x) {
-        return x.Pos
-    } else if s is syntax.SHandler(x) {
-        return x.Pos
-    } else if s is syntax.SSelect(x) {
-        return x.Pos
-    } else if s is syntax.SAsm(x) {
-        return x.Pos
-    } else {
-        return syntax.Pos{}
+    match s {
+        syntax.SBlock(x) {
+            return x.Pos
+        }
+        syntax.SLet(x) {
+            return x.Pos
+        }
+        syntax.SMultiAssign(x) {
+            return x.Pos
+        }
+        syntax.SAssign(x) {
+            return x.Pos
+        }
+        syntax.SIf(x) {
+            return x.Pos
+        }
+        syntax.SFor(x) {
+            return x.Pos
+        }
+        syntax.SBreak(x) {
+            return x.Pos
+        }
+        syntax.SContinue(x) {
+            return x.Pos
+        }
+        syntax.SReturn(x) {
+            return x.Pos
+        }
+        syntax.SExpr(x) {
+            return x.Pos
+        }
+        syntax.SHandler(x) {
+            return x.Pos
+        }
+        syntax.SSelect(x) {
+            return x.Pos
+        }
+        syntax.SMatch(x) {
+            return x.Pos
+        }
+        syntax.SAsm(x) {
+            return x.Pos
+        }
+        else {
+            return syntax.Pos{}
+        }
     }
 }
 

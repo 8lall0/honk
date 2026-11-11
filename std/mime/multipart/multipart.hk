@@ -359,15 +359,20 @@ func quote(s string) string {
     let mut out = "\""
     for i in 0..len(s) {
         let c = s[i]
-        if c == '\n' {
-            append(mut out, "\\n")
-        } else if c == '\r' {
-            append(mut out, "\\r")
-        } else if c == '"' || c == '\\' {
-            append(mut out, "\\")
-            append(mut out, substr(s, i, i + 1))
-        } else {
-            append(mut out, substr(s, i, i + 1))
+        match c {
+            '\n' {
+                append(mut out, "\\n")
+            }
+            '\r' {
+                append(mut out, "\\r")
+            }
+            '"', '\\' {
+                append(mut out, "\\")
+                append(mut out, substr(s, i, i + 1))
+            }
+            else {
+                append(mut out, substr(s, i, i + 1))
+            }
         }
     }
     append(mut out, "\"")
@@ -590,16 +595,22 @@ func escapeQuotes(s string) string {
     let mut out = ""
     for i in 0..len(s) {
         let c = s[i]
-        if c == '\\' {
-            append(mut out, "\\\\")
-        } else if c == '"' {
-            append(mut out, "\\\"")
-        } else if c == '\r' {
-            append(mut out, "%0D")
-        } else if c == '\n' {
-            append(mut out, "%0A")
-        } else {
-            append(mut out, substr(s, i, i + 1))
+        match c {
+            '\\' {
+                append(mut out, "\\\\")
+            }
+            '"' {
+                append(mut out, "\\\"")
+            }
+            '\r' {
+                append(mut out, "%0D")
+            }
+            '\n' {
+                append(mut out, "%0A")
+            }
+            else {
+                append(mut out, substr(s, i, i + 1))
+            }
         }
     }
     return out

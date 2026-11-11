@@ -225,12 +225,16 @@ func putBytes(b mut []u8, data []u8) {
 
 // putVec appends data with a length prefix of n bytes.
 func putVec(b mut []u8, n int, data []u8) {
-    if n == 1 {
-        put8(mut b, len(data))
-    } else if n == 2 {
-        put16(mut b, len(data))
-    } else {
-        put24(mut b, len(data))
+    match n {
+        1 {
+            put8(mut b, len(data))
+        }
+        2 {
+            put16(mut b, len(data))
+        }
+        else {
+            put24(mut b, len(data))
+        }
     }
     putBytes(mut b, data)
 }
@@ -297,12 +301,16 @@ func (p mut parser) bytes(n int) []u8 {
 // vec reads a vector with a length prefix of n bytes.
 func (p mut parser) vec(n int) []u8 {
     let mut l = 0
-    if n == 1 {
-        l = p.u8()
-    } else if n == 2 {
-        l = p.u16()
-    } else {
-        l = p.u24()
+    match n {
+        1 {
+            l = p.u8()
+        }
+        2 {
+            l = p.u16()
+        }
+        else {
+            l = p.u24()
+        }
     }
     return p.bytes(l)
 }

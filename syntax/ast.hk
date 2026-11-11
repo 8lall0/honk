@@ -218,6 +218,7 @@ enum Stmt {
     SHandler(HandlerStmt)
     SSelect(SelectStmt)
     SAsm(AsmStmt)
+    SMatch(MatchStmt)
 }
 
 struct Block {
@@ -332,6 +333,27 @@ struct SelectStmt {
     Arms    []SelectArm
     HasElse bool
     Else    Block
+}
+
+// MatchStmt is match subject { pattern, pattern { body } ... else { body } }.
+// A pattern is a value (a constant expression, compared with ==) or an
+// is pattern (an EIs whose X is ENone: Variant(a, b), mod.Variant, a
+// type for interface subjects); the checker expands the statement into
+// an if chain (Info.Ranges).
+struct MatchStmt {
+    Id      int
+    Pos     Pos
+    Subject Expr
+    Arms    []MatchArm
+    HasElse bool
+    Else    Block
+}
+
+struct MatchArm {
+    Id       int
+    Pos      Pos
+    Patterns []Expr
+    Body     Block
 }
 
 // AsmStmt is asm(operands) { text }.

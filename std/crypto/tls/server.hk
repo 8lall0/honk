@@ -62,70 +62,83 @@ func parseClientHello(msg []u8) (clientHello, bool) {
         let dataStart = extBase + ext.at + 2
         let mut data = newParser(ext.vec(2))
         last = typ
-        if typ == 0 {
-            let mut list = newParser(data.vec(2))
-            for list.ok && !list.empty() {
-                let kind = list.u8()
-                let name = list.vec(2)
-                if kind == 0 {
-                    let n, _ = string(name)
-                    ch.serverName = n
+        match typ {
+            0 {
+                let mut list = newParser(data.vec(2))
+                for list.ok && !list.empty() {
+                    let kind = list.u8()
+                    let name = list.vec(2)
+                    if kind == 0 {
+                        let n, _ = string(name)
+                        ch.serverName = n
+                    }
                 }
             }
-        } else if typ == 10 {
-            let mut list = newParser(data.vec(2))
-            for list.ok && !list.empty() {
-                append(mut ch.groups, list.u16())
+            10 {
+                let mut list = newParser(data.vec(2))
+                for list.ok && !list.empty() {
+                    append(mut ch.groups, list.u16())
+                }
             }
-        } else if typ == 13 {
-            ch.schemes = parseSchemes(data.b)
-        } else if typ == 16 {
-            let mut list = newParser(data.vec(2))
-            for list.ok && !list.empty() {
-                let proto, _ = string(list.vec(1))
-                append(mut ch.alpn, own proto)
+            13 {
+                ch.schemes = parseSchemes(data.b)
             }
-        } else if typ == 23 {
-            ch.ems = true
-        } else if typ == 35 {
-            ch.ticketExt = true
-            ch.ticket = clone(data.b)
-        } else if typ == 41 {
-            let ids = data.vec(2)
-            ch.bindersAt = dataStart + 2 + len(ids)
-            let mut il = newParser(ids)
-            for il.ok && !il.empty() {
-                append(mut ch.pskIds, il.vec(2))
-                append(mut ch.pskAges, il.u32())
+            16 {
+                let mut list = newParser(data.vec(2))
+                for list.ok && !list.empty() {
+                    let proto, _ = string(list.vec(1))
+                    append(mut ch.alpn, own proto)
+                }
             }
-            let mut bl = newParser(data.vec(2))
-            for bl.ok && !bl.empty() {
-                append(mut ch.binders, bl.vec(1))
+            23 {
+                ch.ems = true
             }
-            if !il.ok || !bl.ok || len(ch.pskIds) != len(ch.binders) || len(ch.pskIds) == 0 {
-                return ch, false
+            35 {
+                ch.ticketExt = true
+                ch.ticket = clone(data.b)
             }
-        } else if typ == 43 {
-            let mut list = newParser(data.vec(1))
-            for list.ok && !list.empty() {
-                append(mut ch.versions, list.u16())
+            41 {
+                let ids = data.vec(2)
+                ch.bindersAt = dataStart + 2 + len(ids)
+                let mut il = newParser(ids)
+                for il.ok && !il.empty() {
+                    append(mut ch.pskIds, il.vec(2))
+                    append(mut ch.pskAges, il.u32())
+                }
+                let mut bl = newParser(data.vec(2))
+                for bl.ok && !bl.empty() {
+                    append(mut ch.binders, bl.vec(1))
+                }
+                if !il.ok || !bl.ok || len(ch.pskIds) != len(ch.binders) || len(ch.pskIds) == 0 {
+                    return ch, false
+                }
             }
-        } else if typ == 45 {
-            let mut list = newParser(data.vec(1))
-            for list.ok && !list.empty() {
-                append(mut ch.pskModes, list.u8())
+            43 {
+                let mut list = newParser(data.vec(1))
+                for list.ok && !list.empty() {
+                    append(mut ch.versions, list.u16())
+                }
             }
-        } else if typ == 51 {
-            let mut list = newParser(data.vec(2))
-            for list.ok && !list.empty() {
-                append(mut ch.shareGroup, list.u16())
-                append(mut ch.shareKey, list.vec(2))
+            45 {
+                let mut list = newParser(data.vec(1))
+                for list.ok && !list.empty() {
+                    append(mut ch.pskModes, list.u8())
+                }
             }
-        } else if typ == 0xff01 {
-            ch.reneg = true
-        } else if typ == 57 {
-            ch.sawQUIC = true
-            ch.quicParams = clone(data.b)
+            51 {
+                let mut list = newParser(data.vec(2))
+                for list.ok && !list.empty() {
+                    append(mut ch.shareGroup, list.u16())
+                    append(mut ch.shareKey, list.vec(2))
+                }
+            }
+            0xff01 {
+                ch.reneg = true
+            }
+            57 {
+                ch.sawQUIC = true
+                ch.quicParams = clone(data.b)
+            }
         }
     }
     // pre_shared_key must be the last extension

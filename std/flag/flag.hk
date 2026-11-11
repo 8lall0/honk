@@ -306,32 +306,38 @@ func isBool(v value) bool {
 // parseAs parses text as a value of v's kind; the error is "parse error"
 // or "value out of range", like Go's flag.
 func parseAs(v value, text string) (value, error) {
-    if v is stringV(s) {
-        return stringV(clone(text)), nil
-    } else if v is boolV(b) {
-        let nb, err = strconv.ParseBool(text)
-        if err != nil {
-            return boolV(false), error("parse error")
+    match v {
+        stringV(s) {
+            return stringV(clone(text)), nil
         }
-        return boolV(nb), nil
-    } else if v is intV(n) {
-        let nn, err = strconv.ParseInt(text, 0)
-        if err != nil {
-            return intV(0), numError(err)
+        boolV(b) {
+            let nb, err = strconv.ParseBool(text)
+            if err != nil {
+                return boolV(false), error("parse error")
+            }
+            return boolV(nb), nil
         }
-        return intV(nn), nil
-    } else if v is floatV(x) {
-        let nx, err = strconv.ParseFloat(text)
-        if err != nil {
-            return floatV(0.0), numError(err)
+        intV(n) {
+            let nn, err = strconv.ParseInt(text, 0)
+            if err != nil {
+                return intV(0), numError(err)
+            }
+            return intV(nn), nil
         }
-        return floatV(nx), nil
-    } else {
-        let nd, err = time.ParseDuration(text)
-        if err != nil {
-            return durationV(0), error("parse error")
+        floatV(x) {
+            let nx, err = strconv.ParseFloat(text)
+            if err != nil {
+                return floatV(0.0), numError(err)
+            }
+            return floatV(nx), nil
         }
-        return durationV(nd), nil
+        else {
+            let nd, err = time.ParseDuration(text)
+            if err != nil {
+                return durationV(0), error("parse error")
+            }
+            return durationV(nd), nil
+        }
     }
 }
 
@@ -423,44 +429,62 @@ func unquoteUsage(fl flagDef) (string, string) {
         }
     }
     let mut kind = ""
-    if fl.def is stringV(s) {
-        kind = "string"
-    } else if fl.def is boolV(b) {
-        kind = ""
-    } else if fl.def is intV(n) {
-        kind = "int"
-    } else if fl.def is floatV(x) {
-        kind = "float"
-    } else if fl.def is durationV(d) {
-        kind = "duration"
+    match fl.def {
+        stringV(s) {
+            kind = "string"
+        }
+        boolV(b) {
+            kind = ""
+        }
+        intV(n) {
+            kind = "int"
+        }
+        floatV(x) {
+            kind = "float"
+        }
+        durationV(d) {
+            kind = "duration"
+        }
     }
     return kind, clone(fl.usage)
 }
 
 func isZero(v value) bool {
-    if v is stringV(s) {
-        return s == ""
-    } else if v is boolV(b) {
-        return !b
-    } else if v is intV(n) {
-        return n == 0
-    } else if v is floatV(x) {
-        return x == 0.0
-    } else {
-        return durationOf(v) == 0
+    match v {
+        stringV(s) {
+            return s == ""
+        }
+        boolV(b) {
+            return !b
+        }
+        intV(n) {
+            return n == 0
+        }
+        floatV(x) {
+            return x == 0.0
+        }
+        else {
+            return durationOf(v) == 0
+        }
     }
 }
 
 func text(v value) string {
-    if v is stringV(s) {
-        return clone(s)
-    } else if v is boolV(b) {
-        return strconv.FormatBool(b)
-    } else if v is intV(n) {
-        return strconv.Itoa(n)
-    } else if v is floatV(x) {
-        return strconv.FormatFloat(x, 'g', -1)
-    } else {
-        return time.DurationString(durationOf(v))
+    match v {
+        stringV(s) {
+            return clone(s)
+        }
+        boolV(b) {
+            return strconv.FormatBool(b)
+        }
+        intV(n) {
+            return strconv.Itoa(n)
+        }
+        floatV(x) {
+            return strconv.FormatFloat(x, 'g', -1)
+        }
+        else {
+            return time.DurationString(durationOf(v))
+        }
     }
 }

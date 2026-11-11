@@ -45,18 +45,24 @@ func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error) {
         return out, error("tls: failed to find any PEM data in key input")
     }
     let leaf, ?lerr = x509.ParseCertificate(out.Certificate[0])
-    if kb.Type == "RSA PRIVATE KEY" {
-        let k, ?kerr = x509.ParsePKCS1PrivateKey(kb.Bytes)
-        return setRSA(own out, leaf, k)
-    } else if kb.Type == "EC PRIVATE KEY" {
-        let k, ?kerr = x509.ParseECPrivateKey(kb.Bytes)
-        return setECDSA(own out, leaf, k)
+    match kb.Type {
+        "RSA PRIVATE KEY" {
+            let k, ?kerr = x509.ParsePKCS1PrivateKey(kb.Bytes)
+            return setRSA(own out, leaf, k)
+        }
+        "EC PRIVATE KEY" {
+            let k, ?kerr = x509.ParseECPrivateKey(kb.Bytes)
+            return setECDSA(own out, leaf, k)
+        }
     }
     let anyKey, ?kerr = x509.ParsePKCS8PrivateKey(kb.Bytes)
-    if anyKey is rsa.PrivateKey(rk) {
-        return setRSA(own out, leaf, rk)
-    } else if anyKey is ecdsa.PrivateKey(ek) {
-        return setECDSA(own out, leaf, ek)
+    match anyKey {
+        rsa.PrivateKey(rk) {
+            return setRSA(own out, leaf, rk)
+        }
+        ecdsa.PrivateKey(ek) {
+            return setECDSA(own out, leaf, ek)
+        }
     }
     return out, error("tls: failed to parse private key")
 }

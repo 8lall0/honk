@@ -161,6 +161,7 @@ struct Checker {
     results      []int
     lastIsError  bool
     inHandler    int
+    matchFull    map[int]bool      // match statements on enums with an arm for every variant
     loops        []string          // the enclosing loops' labels ("" for none), innermost last
     handlers     []map[string]int  // active handler scopes, innermost last
     ownLoops     []LoopCtx         // the ownership checker's enclosing loops
@@ -631,24 +632,28 @@ func (c Checker) typeVariant(tsym int, name string) int {
 // symbol, or -1 if sel is something else.
 func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) int {
     let mut tsym = -1
-    if sel.X is syntax.EIdent(id) {
-        let s = c.lookup(id.Name, true)
-        if s >= 0 && c.syms[s].Kind == SymType {
-            tsym = s
-            c.info.Uses.set(id.Id, s)
+    match sel.X {
+        syntax.EIdent(id) {
+            let s = c.lookup(id.Name, true)
+            if s >= 0 && c.syms[s].Kind == SymType {
+                tsym = s
+                c.info.Uses.set(id.Id, s)
+            }
         }
-    } else if sel.X is syntax.ESelector(inner) {
-        if inner.X is syntax.EIdent(mid) {
-            let ms = c.lookup(mid.Name, true)
-            if ms >= 0 && c.syms[ms].Kind == SymModule {
-                let s = c.scopeSym(c.syms[ms].Import, inner.Name)
-                if s >= 0 && c.syms[s].Kind == SymType && exported(inner.Name) {
-                    tsym = s
-                    c.info.Uses.set(mid.Id, ms)
+        syntax.ESelector(inner) {
+            if inner.X is syntax.EIdent(mid) {
+                let ms = c.lookup(mid.Name, true)
+                if ms >= 0 && c.syms[ms].Kind == SymModule {
+                    let s = c.scopeSym(c.syms[ms].Import, inner.Name)
+                    if s >= 0 && c.syms[s].Kind == SymType && exported(inner.Name) {
+                        tsym = s
+                        c.info.Uses.set(mid.Id, ms)
+                    }
                 }
             }
         }
-    } else {
+        else {
+        }
     }
     if tsym < 0 {
         return -1
@@ -819,64 +824,75 @@ func (c Checker) declLoc(p load.Program, n int) Loc {
 }
 
 func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f int) int {
-    if te is syntax.TNamed(nt) {
-        return c.resolveNamedType(p, nt, m, f)
-    } else if te is syntax.TPtr(pt) {
-        let e = c.resolveType(p, pt.Elem, m, f)
-        return c.ts.pointer(e)
-    } else if te is syntax.TSlice(st) {
-        let e = c.resolveType(p, st.Elem, m, f)
-        return c.ts.slice(e)
-    } else if te is syntax.TArray(at) {
-        let n = c.arrayLen(p, at.Len, m, f)
-        let e = c.resolveType(p, at.Elem, m, f)
-        if e == TInvalid {
-            return TInvalid
+    match te {
+        syntax.TNamed(nt) {
+            return c.resolveNamedType(p, nt, m, f)
         }
-        return c.ts.array(n, e)
-    } else if te is syntax.TMap(mt) {
-        let k = c.resolveType(p, mt.Key, m, f)
-        if k != TInvalid {
-            // checked once every type's fields are resolved
-            append(mut c.mapKeys, MapKeyUse{ T: k, Pos: mt.Pos })
+        syntax.TPtr(pt) {
+            let e = c.resolveType(p, pt.Elem, m, f)
+            return c.ts.pointer(e)
         }
-        let v = c.resolveType(p, mt.Val, m, f)
-        return c.ts.mapOf(k, v)
-    } else if te is syntax.TChan(ct) {
-        let e = c.resolveType(p, ct.Elem, m, f)
-        return c.ts.chanOf(e)
-    } else if te is syntax.TRc(rt) {
-        let e = c.resolveType(p, rt.Elem, m, f)
-        if e == TInvalid {
-            return TInvalid
+        syntax.TSlice(st) {
+            let e = c.resolveType(p, st.Elem, m, f)
+            return c.ts.slice(e)
         }
-        return c.ts.rcOf(e)
-    } else if te is syntax.TWeak(wt) {
-        let e = c.resolveType(p, wt.Elem, m, f)
-        if e == TInvalid {
-            return TInvalid
-        }
-        return c.ts.weakOf(e)
-    } else if te is syntax.TFunc(ft) {
-        let mut ps []PType
-        let mut variadic = false
-        for i in 0..len(ft.Params) {
-            let mut pt = c.resolveType(p, ft.Params[i].Type, m, f)
-            if ft.Params[i].Variadic {
-                if i != len(ft.Params) - 1 || ft.Params[i].Mode == syntax.ModeMut {
-                    c.errorf(ft.Pos, "only the last parameter can be variadic, and it cannot be mut")
-                }
-                pt = c.ts.slice(pt)
-                variadic = true
+        syntax.TArray(at) {
+            let n = c.arrayLen(p, at.Len, m, f)
+            let e = c.resolveType(p, at.Elem, m, f)
+            if e == TInvalid {
+                return TInvalid
             }
-            append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
+            return c.ts.array(n, e)
         }
-        let mut rs []int
-        for i in 0..len(ft.Results) {
-            append(mut rs, c.resolveType(p, ft.Results[i], m, f))
+        syntax.TMap(mt) {
+            let k = c.resolveType(p, mt.Key, m, f)
+            if k != TInvalid {
+                // checked once every type's fields are resolved
+                append(mut c.mapKeys, MapKeyUse{ T: k, Pos: mt.Pos })
+            }
+            let v = c.resolveType(p, mt.Val, m, f)
+            return c.ts.mapOf(k, v)
         }
-        return c.ts.function(own ps, own rs, variadic)
-    } else {
+        syntax.TChan(ct) {
+            let e = c.resolveType(p, ct.Elem, m, f)
+            return c.ts.chanOf(e)
+        }
+        syntax.TRc(rt) {
+            let e = c.resolveType(p, rt.Elem, m, f)
+            if e == TInvalid {
+                return TInvalid
+            }
+            return c.ts.rcOf(e)
+        }
+        syntax.TWeak(wt) {
+            let e = c.resolveType(p, wt.Elem, m, f)
+            if e == TInvalid {
+                return TInvalid
+            }
+            return c.ts.weakOf(e)
+        }
+        syntax.TFunc(ft) {
+            let mut ps []PType
+            let mut variadic = false
+            for i in 0..len(ft.Params) {
+                let mut pt = c.resolveType(p, ft.Params[i].Type, m, f)
+                if ft.Params[i].Variadic {
+                    if i != len(ft.Params) - 1 || ft.Params[i].Mode == syntax.ModeMut {
+                        c.errorf(ft.Pos, "only the last parameter can be variadic, and it cannot be mut")
+                    }
+                    pt = c.ts.slice(pt)
+                    variadic = true
+                }
+                append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
+            }
+            let mut rs []int
+            for i in 0..len(ft.Results) {
+                append(mut rs, c.resolveType(p, ft.Results[i], m, f))
+            }
+            return c.ts.function(own ps, own rs, variadic)
+        }
+        else {
+        }
     }
     return TInvalid
 }
@@ -1111,58 +1127,64 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth
         return big.Int{}, false
     }
     let mut sym = -1
-    if e is syntax.EIdent(id) {
-        let nb = len(c.binds)
-        if nb > 0 && c.binds[nb - 1].has(id.Name) {
-            // a constant parameter of the instance being made: [N]u64
-            let bt, _ = c.binds[nb - 1].get(id.Name)
-            if c.ts.kind(bt) == KConst {
-                return big.NewInt(c.ts.list[bt].Len), true
+    match e {
+        syntax.EIdent(id) {
+            let nb = len(c.binds)
+            if nb > 0 && c.binds[nb - 1].has(id.Name) {
+                // a constant parameter of the instance being made: [N]u64
+                let bt, _ = c.binds[nb - 1].get(id.Name)
+                if c.ts.kind(bt) == KConst {
+                    return big.NewInt(c.ts.list[bt].Len), true
+                }
+            }
+            if c.fileImports[m][f].has(id.Name) {
+                return big.Int{}, false
+            }
+            sym = c.scopeSym(m, id.Name)
+        }
+        syntax.ESelector(s) {
+            if s.X is syntax.EIdent(mi) {
+                if c.fileImports[m][f].has(mi.Name) && exported(s.Name) {
+                    let imp, _ = c.fileImports[m][f].get(mi.Name)
+                    sym = c.scopeSym(c.syms[imp].Import, s.Name)
+                }
             }
         }
-        if c.fileImports[m][f].has(id.Name) {
+        syntax.EUnary(u) {
+            let x, ok = c.lenValue(p, u.X, m, f, depth + 1)
+            if ok && u.Op == "-" {
+                return x.Neg(), true
+            }
             return big.Int{}, false
         }
-        sym = c.scopeSym(m, id.Name)
-    } else if e is syntax.ESelector(s) {
-        if s.X is syntax.EIdent(mi) {
-            if c.fileImports[m][f].has(mi.Name) && exported(s.Name) {
-                let imp, _ = c.fileImports[m][f].get(mi.Name)
-                sym = c.scopeSym(c.syms[imp].Import, s.Name)
+        syntax.EBinary(b) {
+            let l, ok1 = c.lenValue(p, b.L, m, f, depth + 1)
+            let r, ok2 = c.lenValue(p, b.R, m, f, depth + 1)
+            if !ok1 || !ok2 {
+                return big.Int{}, false
             }
-        }
-    } else if e is syntax.EUnary(u) {
-        let x, ok = c.lenValue(p, u.X, m, f, depth + 1)
-        if ok && u.Op == "-" {
-            return x.Neg(), true
-        }
-        return big.Int{}, false
-    } else if e is syntax.EBinary(b) {
-        let l, ok1 = c.lenValue(p, b.L, m, f, depth + 1)
-        let r, ok2 = c.lenValue(p, b.R, m, f, depth + 1)
-        if !ok1 || !ok2 {
+            if b.Op == "+" {
+                return l.Add(r), true
+            } else if b.Op == "-" {
+                return l.Sub(r), true
+            } else if b.Op == "*" {
+                return l.Mul(r), true
+            } else if (b.Op == "/" || b.Op == "%") && r.Sign() != 0 {
+                if b.Op == "/" {
+                    return l.Quo(r), true
+                }
+                return l.Rem(r), true
+            } else if (b.Op == "<<" || b.Op == ">>") && r.Sign() >= 0 && r.Cmp(big.NewInt(64)) < 0 {
+                if b.Op == "<<" {
+                    return l.Lsh(r.Int64()), true
+                }
+                return l.Rsh(r.Int64()), true
+            }
             return big.Int{}, false
         }
-        if b.Op == "+" {
-            return l.Add(r), true
-        } else if b.Op == "-" {
-            return l.Sub(r), true
-        } else if b.Op == "*" {
-            return l.Mul(r), true
-        } else if (b.Op == "/" || b.Op == "%") && r.Sign() != 0 {
-            if b.Op == "/" {
-                return l.Quo(r), true
-            }
-            return l.Rem(r), true
-        } else if (b.Op == "<<" || b.Op == ">>") && r.Sign() >= 0 && r.Cmp(big.NewInt(64)) < 0 {
-            if b.Op == "<<" {
-                return l.Lsh(r.Int64()), true
-            }
-            return l.Rsh(r.Int64()), true
+        else {
+            return c.constValue(e)
         }
-        return big.Int{}, false
-    } else {
-        return c.constValue(e)
     }
     if sym < 0 || c.syms[sym].Kind != SymConst {
         return big.Int{}, false
@@ -1205,13 +1227,16 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
         }
         c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
         append(mut ps, PType{ Mode: fd.Recv.Mode, T: rt })
-        if fd.Name == "drop" {
-            if fd.Recv.Mode != syntax.ModeMut || len(fd.Params) != 0 || len(fd.Results) != 0 {
-                c.errorf(fd.Pos, format("a drop method must be exactly: func (x mut {}) drop()", c.ts.named[n].Name))
+        match fd.Name {
+            "drop" {
+                if fd.Recv.Mode != syntax.ModeMut || len(fd.Params) != 0 || len(fd.Results) != 0 {
+                    c.errorf(fd.Pos, format("a drop method must be exactly: func (x mut {}) drop()", c.ts.named[n].Name))
+                }
             }
-        } else if fd.Name == "clone" {
-            if fd.Recv.Mode != syntax.ModeRead || len(fd.Params) != 0 || len(fd.Results) != 1 || isNoType(fd.Results[0]) {
-                c.errorf(fd.Pos, format("a clone method must be exactly: func (x {}) clone() {}", c.ts.named[n].Name, c.ts.named[n].Name))
+            "clone" {
+                if fd.Recv.Mode != syntax.ModeRead || len(fd.Params) != 0 || len(fd.Results) != 1 || isNoType(fd.Results[0]) {
+                    c.errorf(fd.Pos, format("a clone method must be exactly: func (x {}) clone() {}", c.ts.named[n].Name, c.ts.named[n].Name))
+                }
             }
         }
     }
@@ -1368,17 +1393,24 @@ func isStringLit(e syntax.Expr) bool {
 }
 
 func isAggregate(e syntax.Expr) bool {
-    if e is syntax.EStructLit(s) {
-        return true
-    } else if e is syntax.EArrayLit(a) {
-        return true
-    } else if e is syntax.EIs(x) {
-        return true
-    } else if e is syntax.EGo(g) {
-        return true
-    } else if e is syntax.EIndex(x) {
-        return true
-    } else {
+    match e {
+        syntax.EStructLit(s) {
+            return true
+        }
+        syntax.EArrayLit(a) {
+            return true
+        }
+        syntax.EIs(x) {
+            return true
+        }
+        syntax.EGo(g) {
+            return true
+        }
+        syntax.EIndex(x) {
+            return true
+        }
+        else {
+        }
     }
     return false
 }

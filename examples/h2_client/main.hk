@@ -108,44 +108,50 @@ func serve(l own tls.Listener) error {
     let _, ?w0c = c.Write(frame(8, 0, 0, beInt(1048576)))
     for k in 0..6 {
         let sid, path, n, ?rerr = awaitRequest(mut c, mut dec)
-        if path == "/plain" {
-            let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200"), field("content-type", "text/plain"), field("content-length", "6")})))
-            let _, ?w2 = c.Write(frame(0, 1, sid, bytes("plain!")))
-        } else if path == "/split" {
-            // padded HEADERS (PADDED flag) split by CONTINUATION; padded DATA
-            let block = headers([]hpack.HeaderField{field(":status", "201"), field("x-long", strings.Repeat("h", 300)), field("x-after", "yes")})
-            let mut first = []u8{3}
-            for i in 0..100 {
-                append(mut first, block[i])
+        match path {
+            "/plain" {
+                let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200"), field("content-type", "text/plain"), field("content-length", "6")})))
+                let _, ?w2 = c.Write(frame(0, 1, sid, bytes("plain!")))
             }
-            append(mut first, 0)
-            append(mut first, 0)
-            append(mut first, 0)
-            let _, ?w = c.Write(frame(1, 8, sid, first))
-            let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
-            let mut data = []u8{2}
-            let msg = format("got {} bytes", n)
-            for i in 0..len(msg) {
-                append(mut data, msg[i])
+            "/split" {
+                // padded HEADERS (PADDED flag) split by CONTINUATION; padded DATA
+                let block = headers([]hpack.HeaderField{field(":status", "201"), field("x-long", strings.Repeat("h", 300)), field("x-after", "yes")})
+                let mut first = []u8{3}
+                for i in 0..100 {
+                    append(mut first, block[i])
+                }
+                append(mut first, 0)
+                append(mut first, 0)
+                append(mut first, 0)
+                let _, ?w = c.Write(frame(1, 8, sid, first))
+                let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
+                let mut data = []u8{2}
+                let msg = format("got {} bytes", n)
+                for i in 0..len(msg) {
+                    append(mut data, msg[i])
+                }
+                append(mut data, 0)
+                append(mut data, 0)
+                let _, ?w3 = c.Write(frame(0, 9, sid, data))
             }
-            append(mut data, 0)
-            append(mut data, 0)
-            let _, ?w3 = c.Write(frame(0, 9, sid, data))
-        } else if path == "/big" {
-            let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "103"), field("link", "</a.css>; rel=preload")})))
-            let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
-            // 200 KB in 16 KB frames: more than a default 64 KB window
-            let chunk = bytes(strings.Repeat("x", 16000))
-            for i in 0..12 {
-                let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
+            "/big" {
+                let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "103"), field("link", "</a.css>; rel=preload")})))
+                let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
+                // 200 KB in 16 KB frames: more than a default 64 KB window
+                let chunk = bytes(strings.Repeat("x", 16000))
+                for i in 0..12 {
+                    let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
+                }
+                let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
+                let _, ?w4 = c.Write(frame(1, 5, sid, headers([]hpack.HeaderField{field("x-trailer", "done")})))
             }
-            let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
-            let _, ?w4 = c.Write(frame(1, 5, sid, headers([]hpack.HeaderField{field("x-trailer", "done")})))
-        } else if path == "/reset" {
-            let _, ?w = c.Write(frame(3, 0, sid, beInt(2)))
-        } else if path == "/goaway" {
-            let _, ?w = c.Write(frame(7, 0, 0, bytes("\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{0}bye")))
-            return nil
+            "/reset" {
+                let _, ?w = c.Write(frame(3, 0, sid, beInt(2)))
+            }
+            "/goaway" {
+                let _, ?w = c.Write(frame(7, 0, 0, bytes("\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{0}bye")))
+                return nil
+            }
         }
     }
     return nil

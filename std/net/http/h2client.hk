@@ -387,15 +387,19 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
                 let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
-                if id == 3 {
-                    lp.st.maxStreams = v
-                } else if id == 4 {
-                    for let mut j = 0; j < len(lp.streams); j++ {
-                        lp.streams[j].window = lp.streams[j].window + v - lp.st.initWindow
+                match id {
+                    3 {
+                        lp.st.maxStreams = v
                     }
-                    lp.st.initWindow = v
-                } else if id == 5 {
-                    lp.st.maxFrame = v
+                    4 {
+                        for let mut j = 0; j < len(lp.streams); j++ {
+                            lp.streams[j].window = lp.streams[j].window + v - lp.st.initWindow
+                        }
+                        lp.st.initWindow = v
+                    }
+                    5 {
+                        lp.st.maxFrame = v
+                    }
                 }
             }
             let aerr = writeFrame(mut lp.conn, frameSettings, flagAck, 0, []u8{})

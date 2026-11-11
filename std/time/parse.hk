@@ -265,10 +265,13 @@ func ParseInLocation(layout string, value string, loc Location) (Time, error) {
 
 // zoneAt is loc's zone name and offset at Unix time unix.
 func zoneAt(loc Location, unix int) (string, int) {
-    if loc.kind == 1 {
-        return "UTC", 0
-    } else if loc.kind == 2 {
-        return unpackName(loc.abbr), loc.off
+    match loc.kind {
+        1 {
+            return "UTC", 0
+        }
+        2 {
+            return unpackName(loc.abbr), loc.off
+        }
     }
     return zone_name(unix), zone_offset(unix)
 }

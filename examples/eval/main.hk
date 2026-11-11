@@ -12,19 +12,23 @@ enum Expr {
 }
 
 func (e Expr) eval() (int, error) {
-    if e is Num(n) {
-        return n, nil
-    } else if e is Add(l, r) {
-        let a, ?err = l.eval()
-        let b, ?err = r.eval()
-        return a + b, nil
-    } else if e is Div(l, r) {
-        let a, ?err = l.eval()
-        let b, ?err = r.eval()
-        if b == 0 {
-            return 0, error("division by zero")
+    match e {
+        Num(n) {
+            return n, nil
         }
-        return a / b, nil
+        Add(l, r) {
+            let a, ?err = l.eval()
+            let b, ?err = r.eval()
+            return a + b, nil
+        }
+        Div(l, r) {
+            let a, ?err = l.eval()
+            let b, ?err = r.eval()
+            if b == 0 {
+                return 0, error("division by zero")
+            }
+            return a / b, nil
+        }
     }
     // exhaustive is-chain: no fall-through possible
 }

@@ -244,14 +244,19 @@ func parseName(b []u8, e elem) Name {
             if id.ok && val.ok {
                 let o = oid(b, id.start, id.end)
                 let v = text(b, val)
-                if o == "2.5.4.3" {
-                    n.CommonName = v
-                } else if o == "2.5.4.10" {
-                    append(mut n.Organization, own v)
-                } else if o == "2.5.4.11" {
-                    append(mut n.OrganizationalUnit, own v)
-                } else if o == "2.5.4.6" {
-                    append(mut n.Country, own v)
+                match o {
+                    "2.5.4.3" {
+                        n.CommonName = v
+                    }
+                    "2.5.4.10" {
+                        append(mut n.Organization, own v)
+                    }
+                    "2.5.4.11" {
+                        append(mut n.OrganizationalUnit, own v)
+                    }
+                    "2.5.4.6" {
+                        append(mut n.Country, own v)
+                    }
                 }
             }
             pos = atv.next
@@ -298,31 +303,35 @@ func daysFromCivil(y0 int, m int, d int) int {
 func parseTime(b []u8, e elem) (time.Time, bool) {
     let mut at = e.start
     let mut y = 0
-    if e.tag == 0x17 {
-        if e.end - e.start != 13 {
+    match e.tag {
+        0x17 {
+            if e.end - e.start != 13 {
+                return time.Time{}, false
+            }
+            let yy, ok = digits(b, at, 2)
+            if !ok {
+                return time.Time{}, false
+            }
+            y = 2000 + yy
+            if yy >= 50 {
+                y = 1900 + yy
+            }
+            at += 2
+        }
+        0x18 {
+            if e.end - e.start != 15 {
+                return time.Time{}, false
+            }
+            let yyyy, ok = digits(b, at, 4)
+            if !ok {
+                return time.Time{}, false
+            }
+            y = yyyy
+            at += 4
+        }
+        else {
             return time.Time{}, false
         }
-        let yy, ok = digits(b, at, 2)
-        if !ok {
-            return time.Time{}, false
-        }
-        y = 2000 + yy
-        if yy >= 50 {
-            y = 1900 + yy
-        }
-        at += 2
-    } else if e.tag == 0x18 {
-        if e.end - e.start != 15 {
-            return time.Time{}, false
-        }
-        let yyyy, ok = digits(b, at, 4)
-        if !ok {
-            return time.Time{}, false
-        }
-        y = yyyy
-        at += 4
-    } else {
-        return time.Time{}, false
     }
     if b[e.end - 1] != 'Z' {
         return time.Time{}, false
@@ -347,46 +356,61 @@ func signatureAlgorithm(b []u8, e elem) (int, int) {
         return UnknownSignatureAlgorithm, 0
     }
     let o = oid(b, id.start, id.end)
-    if o == "1.2.840.113549.1.1.11" {
-        return SHA256WithRSA, 0
-    } else if o == "1.2.840.113549.1.1.12" {
-        return SHA384WithRSA, 0
-    } else if o == "1.2.840.113549.1.1.13" {
-        return SHA512WithRSA, 0
-    } else if o == "1.2.840.113549.1.1.5" {
-        return SHA1WithRSA, 0
-    } else if o == "1.2.840.10045.4.3.2" {
-        return ECDSAWithSHA256, 0
-    } else if o == "1.2.840.10045.4.3.3" {
-        return ECDSAWithSHA384, 0
-    } else if o == "1.2.840.10045.4.3.4" {
-        return ECDSAWithSHA512, 0
-    } else if o == "1.2.840.10045.4.1" {
-        return ECDSAWithSHA1, 0
-    } else if o == "1.3.101.112" {
-        return PureEd25519, 0
-    } else if o == "1.2.840.113549.1.1.10" {
-        // RSASSA-PSS: the hash is in the parameters ([0] AlgorithmIdentifier)
-        let params = read(b, id.next, e.end)
-        if !params.ok || params.tag != 0x30 {
-            return UnknownSignatureAlgorithm, 0
+    match o {
+        "1.2.840.113549.1.1.11" {
+            return SHA256WithRSA, 0
         }
-        let h0 = read(b, params.start, params.end)
-        if !h0.ok || h0.tag != 0xa0 {
-            return UnknownSignatureAlgorithm, 0
+        "1.2.840.113549.1.1.12" {
+            return SHA384WithRSA, 0
         }
-        let alg = read(b, h0.start, h0.end)
-        let hid = read(b, alg.start, alg.end)
-        if !alg.ok || !hid.ok {
-            return UnknownSignatureAlgorithm, 0
+        "1.2.840.113549.1.1.13" {
+            return SHA512WithRSA, 0
         }
-        let ho = oid(b, hid.start, hid.end)
-        if ho == "2.16.840.1.101.3.4.2.1" {
-            return SHA256WithRSAPSS, 5
-        } else if ho == "2.16.840.1.101.3.4.2.2" {
-            return SHA384WithRSAPSS, 6
-        } else if ho == "2.16.840.1.101.3.4.2.3" {
-            return SHA512WithRSAPSS, 7
+        "1.2.840.113549.1.1.5" {
+            return SHA1WithRSA, 0
+        }
+        "1.2.840.10045.4.3.2" {
+            return ECDSAWithSHA256, 0
+        }
+        "1.2.840.10045.4.3.3" {
+            return ECDSAWithSHA384, 0
+        }
+        "1.2.840.10045.4.3.4" {
+            return ECDSAWithSHA512, 0
+        }
+        "1.2.840.10045.4.1" {
+            return ECDSAWithSHA1, 0
+        }
+        "1.3.101.112" {
+            return PureEd25519, 0
+        }
+        "1.2.840.113549.1.1.10" {
+            // RSASSA-PSS: the hash is in the parameters ([0] AlgorithmIdentifier)
+            let params = read(b, id.next, e.end)
+            if !params.ok || params.tag != 0x30 {
+                return UnknownSignatureAlgorithm, 0
+            }
+            let h0 = read(b, params.start, params.end)
+            if !h0.ok || h0.tag != 0xa0 {
+                return UnknownSignatureAlgorithm, 0
+            }
+            let alg = read(b, h0.start, h0.end)
+            let hid = read(b, alg.start, alg.end)
+            if !alg.ok || !hid.ok {
+                return UnknownSignatureAlgorithm, 0
+            }
+            let ho = oid(b, hid.start, hid.end)
+            match ho {
+                "2.16.840.1.101.3.4.2.1" {
+                    return SHA256WithRSAPSS, 5
+                }
+                "2.16.840.1.101.3.4.2.2" {
+                    return SHA384WithRSAPSS, 6
+                }
+                "2.16.840.1.101.3.4.2.3" {
+                    return SHA512WithRSAPSS, 7
+                }
+            }
         }
     }
     return UnknownSignatureAlgorithm, 0
@@ -415,41 +439,51 @@ func parsePublicKey(b []u8, e elem, c mut Certificate) error {
     let o = oid(b, id.start, id.end)
     // the key: a BIT STRING with no unused bits
     let kstart = key.start + 1
-    if o == "1.2.840.113549.1.1.1" {
-        let seq = read(b, kstart, key.end)
-        let n = read(b, seq.start, seq.end)
-        let ex = read(b, n.next, seq.end)
-        if !seq.ok || !n.ok || !ex.ok || n.tag != 2 || ex.tag != 2 || ex.end - ex.start > 4 {
-            return malformed("RSA public key")
+    match o {
+        "1.2.840.113549.1.1.1" {
+            let seq = read(b, kstart, key.end)
+            let n = read(b, seq.start, seq.end)
+            let ex = read(b, n.next, seq.end)
+            if !seq.ok || !n.ok || !ex.ok || n.tag != 2 || ex.tag != 2 || ex.end - ex.start > 4 {
+                return malformed("RSA public key")
+            }
+            c.PublicKeyAlgorithm = RSA
+            c.RSAModulus = integerBytes(b, n)
+            let mut v = 0
+            for i in ex.start..ex.end {
+                v = (v << 8) | int(b[i])
+            }
+            c.RSAExponent = v
         }
-        c.PublicKeyAlgorithm = RSA
-        c.RSAModulus = integerBytes(b, n)
-        let mut v = 0
-        for i in ex.start..ex.end {
-            v = (v << 8) | int(b[i])
+        "1.2.840.10045.2.1" {
+            let curve = read(b, id.next, alg.end)
+            if !curve.ok || curve.tag != 6 {
+                return malformed("ECDSA parameters")
+            }
+            let co = oid(b, curve.start, curve.end)
+            match co {
+                "1.2.840.10045.3.1.7" {
+                    c.ECDSACurve = "P-256"
+                }
+                "1.3.132.0.34" {
+                    c.ECDSACurve = "P-384"
+                }
+                "1.3.132.0.35" {
+                    c.ECDSACurve = "P-521"
+                }
+                else {
+                    return error("x509: unsupported elliptic curve")
+                }
+            }
+            c.PublicKeyAlgorithm = ECDSA
+            c.ECDSAPoint = clone(b[kstart:key.end])
         }
-        c.RSAExponent = v
-    } else if o == "1.2.840.10045.2.1" {
-        let curve = read(b, id.next, alg.end)
-        if !curve.ok || curve.tag != 6 {
-            return malformed("ECDSA parameters")
+        "1.3.101.112" {
+            c.PublicKeyAlgorithm = Ed25519
         }
-        let co = oid(b, curve.start, curve.end)
-        if co == "1.2.840.10045.3.1.7" {
-            c.ECDSACurve = "P-256"
-        } else if co == "1.3.132.0.34" {
-            c.ECDSACurve = "P-384"
-        } else if co == "1.3.132.0.35" {
-            c.ECDSACurve = "P-521"
-        } else {
-            return error("x509: unsupported elliptic curve")
+        else {
+            c.PublicKeyAlgorithm = UnknownPublicKeyAlgorithm
         }
-        c.PublicKeyAlgorithm = ECDSA
-        c.ECDSAPoint = clone(b[kstart:key.end])
-    } else if o == "1.3.101.112" {
-        c.PublicKeyAlgorithm = Ed25519
-    } else {
-        c.PublicKeyAlgorithm = UnknownPublicKeyAlgorithm
     }
     return nil
 }
@@ -572,129 +606,147 @@ func parseExtensions(b []u8, x elem, c mut Certificate) error {
 
 // parseExtension reads extension o (its value in v); false if unknown.
 func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
-    if o == "2.5.29.19" {
-        // basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLen
-        // INTEGER OPTIONAL }; MaxPathLen -1 when absent (0 without the
-        // extension, as Go's)
-        c.BasicConstraintsValid = true
-        c.MaxPathLen = -1
-        let seq = read(b, v.start, v.end)
-        let mut pos = seq.start
-        let mut e = read(b, pos, seq.end)
-        if e.ok && e.tag == 1 {
-            c.IsCA = e.end - e.start == 1 && b[e.start] != 0
-            pos = e.next
-            e = read(b, pos, seq.end)
+    match o {
+        "2.5.29.19" {
+            // basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLen
+            // INTEGER OPTIONAL }; MaxPathLen -1 when absent (0 without the
+            // extension, as Go's)
+            c.BasicConstraintsValid = true
+            c.MaxPathLen = -1
+            let seq = read(b, v.start, v.end)
+            let mut pos = seq.start
+            let mut e = read(b, pos, seq.end)
+            if e.ok && e.tag == 1 {
+                c.IsCA = e.end - e.start == 1 && b[e.start] != 0
+                pos = e.next
+                e = read(b, pos, seq.end)
+            }
+            if e.ok && e.tag == 2 && e.end - e.start <= 4 {
+                let mut n = 0
+                for i in e.start..e.end {
+                    n = (n << 8) | int(b[i])
+                }
+                c.MaxPathLen = n
+            }
+            return true
         }
-        if e.ok && e.tag == 2 && e.end - e.start <= 4 {
-            let mut n = 0
-            for i in e.start..e.end {
-                n = (n << 8) | int(b[i])
+        "2.5.29.15" {
+            // keyUsage: a BIT STRING, bit 0 the most significant
+            let bs = read(b, v.start, v.end)
+            let mut ku = 0
+            for i in 0..9 {
+                let byteAt = bs.start + 1 + i / 8
+                if byteAt < bs.end && (b[byteAt] >> u8(7 - i % 8)) & 1 == 1 {
+                    ku |= 1 << i
+                }
             }
-            c.MaxPathLen = n
+            c.KeyUsage = ku
+            return true
         }
-        return true
-    } else if o == "2.5.29.15" {
-        // keyUsage: a BIT STRING, bit 0 the most significant
-        let bs = read(b, v.start, v.end)
-        let mut ku = 0
-        for i in 0..9 {
-            let byteAt = bs.start + 1 + i / 8
-            if byteAt < bs.end && (b[byteAt] >> u8(7 - i % 8)) & 1 == 1 {
-                ku |= 1 << i
-            }
-        }
-        c.KeyUsage = ku
-        return true
-    } else if o == "2.5.29.37" {
-        let seq = read(b, v.start, v.end)
-        let mut at = seq.start
-        for at < seq.end {
-            let e = read(b, at, seq.end)
-            if !e.ok {
-                break
-            }
-            let u = oid(b, e.start, e.end)
-            if u == "2.5.29.37.0" {
-                append(mut c.ExtKeyUsage, ExtKeyUsageAny)
-            } else if u == "1.3.6.1.5.5.7.3.1" {
-                append(mut c.ExtKeyUsage, ExtKeyUsageServerAuth)
-            } else if u == "1.3.6.1.5.5.7.3.2" {
-                append(mut c.ExtKeyUsage, ExtKeyUsageClientAuth)
-            } else {
-                append(mut c.UnknownExtKeyUsage, own u)
-            }
-            at = e.next
-        }
-        return true
-    } else if o == "2.5.29.17" {
-        let seq = read(b, v.start, v.end)
-        let mut at = seq.start
-        for at < seq.end {
-            let e = read(b, at, seq.end)
-            if !e.ok {
-                break
-            }
-            if e.tag == 0x82 {
-                append(mut c.DNSNames, text(b, e))
-            } else if e.tag == 0x81 {
-                append(mut c.EmailAddresses, text(b, e))
-            } else if e.tag == 0x87 {
-                append(mut c.IPAddresses, ipText(b, e.start, e.end))
-            }
-            at = e.next
-        }
-        return true
-    } else if o == "2.5.29.14" {
-        let id = read(b, v.start, v.end)
-        c.SubjectKeyId = clone(b[id.start:id.end])
-        return true
-    } else if o == "2.5.29.35" {
-        let seq = read(b, v.start, v.end)
-        let e = read(b, seq.start, seq.end)
-        if e.ok && e.tag == 0x80 {
-            c.AuthorityKeyId = clone(b[e.start:e.end])
-        }
-        return true
-    } else if o == "2.5.29.30" {
-        // nameConstraints: [0] permitted, [1] excluded GeneralSubtrees
-        let seq = read(b, v.start, v.end)
-        let mut at = seq.start
-        for at < seq.end {
-            let trees = read(b, at, seq.end)
-            if !trees.ok {
-                break
-            }
-            let mut pos = trees.start
-            for pos < trees.end {
-                let sub = read(b, pos, trees.end)
-                if !sub.ok {
+        "2.5.29.37" {
+            let seq = read(b, v.start, v.end)
+            let mut at = seq.start
+            for at < seq.end {
+                let e = read(b, at, seq.end)
+                if !e.ok {
                     break
                 }
-                let base = read(b, sub.start, sub.end)
-                if base.ok && base.tag == 0x82 {
-                    if trees.tag == 0xa0 {
-                        append(mut c.PermittedDNSDomains, text(b, base))
-                    } else {
-                        append(mut c.ExcludedDNSDomains, text(b, base))
+                let u = oid(b, e.start, e.end)
+                match u {
+                    "2.5.29.37.0" {
+                        append(mut c.ExtKeyUsage, ExtKeyUsageAny)
                     }
-                } else if base.ok && base.tag == 0x87 {
-                    let n = (base.end - base.start) / 2
-                    let cidr = format("{}/{}", ipText(b, base.start, base.start + n), maskBits(b, base.start + n, base.end))
-                    if trees.tag == 0xa0 {
-                        append(mut c.PermittedIPRanges, own cidr)
-                    } else {
-                        append(mut c.ExcludedIPRanges, own cidr)
+                    "1.3.6.1.5.5.7.3.1" {
+                        append(mut c.ExtKeyUsage, ExtKeyUsageServerAuth)
+                    }
+                    "1.3.6.1.5.5.7.3.2" {
+                        append(mut c.ExtKeyUsage, ExtKeyUsageClientAuth)
+                    }
+                    else {
+                        append(mut c.UnknownExtKeyUsage, own u)
                     }
                 }
-                pos = sub.next
+                at = e.next
             }
-            at = trees.next
+            return true
         }
-        return true
-    } else if o == "2.5.29.32" || o == "2.5.29.36" || o == "2.5.29.54" || o == "2.5.29.33" {
-        // certificate policies and their constraints: accepted, not enforced
-        return true
+        "2.5.29.17" {
+            let seq = read(b, v.start, v.end)
+            let mut at = seq.start
+            for at < seq.end {
+                let e = read(b, at, seq.end)
+                if !e.ok {
+                    break
+                }
+                match e.tag {
+                    0x82 {
+                        append(mut c.DNSNames, text(b, e))
+                    }
+                    0x81 {
+                        append(mut c.EmailAddresses, text(b, e))
+                    }
+                    0x87 {
+                        append(mut c.IPAddresses, ipText(b, e.start, e.end))
+                    }
+                }
+                at = e.next
+            }
+            return true
+        }
+        "2.5.29.14" {
+            let id = read(b, v.start, v.end)
+            c.SubjectKeyId = clone(b[id.start:id.end])
+            return true
+        }
+        "2.5.29.35" {
+            let seq = read(b, v.start, v.end)
+            let e = read(b, seq.start, seq.end)
+            if e.ok && e.tag == 0x80 {
+                c.AuthorityKeyId = clone(b[e.start:e.end])
+            }
+            return true
+        }
+        "2.5.29.30" {
+            // nameConstraints: [0] permitted, [1] excluded GeneralSubtrees
+            let seq = read(b, v.start, v.end)
+            let mut at = seq.start
+            for at < seq.end {
+                let trees = read(b, at, seq.end)
+                if !trees.ok {
+                    break
+                }
+                let mut pos = trees.start
+                for pos < trees.end {
+                    let sub = read(b, pos, trees.end)
+                    if !sub.ok {
+                        break
+                    }
+                    let base = read(b, sub.start, sub.end)
+                    if base.ok && base.tag == 0x82 {
+                        if trees.tag == 0xa0 {
+                            append(mut c.PermittedDNSDomains, text(b, base))
+                        } else {
+                            append(mut c.ExcludedDNSDomains, text(b, base))
+                        }
+                    } else if base.ok && base.tag == 0x87 {
+                        let n = (base.end - base.start) / 2
+                        let cidr = format("{}/{}", ipText(b, base.start, base.start + n), maskBits(b, base.start + n, base.end))
+                        if trees.tag == 0xa0 {
+                            append(mut c.PermittedIPRanges, own cidr)
+                        } else {
+                            append(mut c.ExcludedIPRanges, own cidr)
+                        }
+                    }
+                    pos = sub.next
+                }
+                at = trees.next
+            }
+            return true
+        }
+        "2.5.29.32", "2.5.29.36", "2.5.29.54", "2.5.29.33" {
+            // certificate policies and their constraints: accepted, not enforced
+            return true
+        }
     }
     return false
 }

@@ -449,46 +449,53 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
         return rune(0), l.fail(pos, "unterminated escape")
     }
     let c = l.next()
-    if c == 'n' {
-        return '\n', true
-    } else if c == 't' {
-        return '\t', true
-    } else if c == 'r' {
-        return '\r', true
-    } else if c == '0' {
-        return rune(0), true
-    } else if c == '\\' || c == '\'' || c == '"' {
-        return c, true
-    } else if c == 'u' {
-        if l.peek() != '{' {
-            return rune(0), l.fail(pos, "expected '{' after \\u")
+    match c {
+        'n' {
+            return '\n', true
         }
-        l.next()
-        let mut v = i32(0) // wraps on overflow, like the Go lexer's rune
-        let mut digits = 0
-        for l.off < len(l.src) && l.peek() != '}' {
-            let d = l.next()
-            let mut n = 0
-            if d >= '0' && d <= '9' {
-                n = int(d) - int('0')
-            } else if d >= 'a' && d <= 'f' {
-                n = int(d) - int('a') + 10
-            } else if d >= 'A' && d <= 'F' {
-                n = int(d) - int('A') + 10
-            } else {
-                return rune(0), l.fail(pos, "invalid hex digit " + strconv.QuoteRune(d) + " in \\u{...}")
+        't' {
+            return '\t', true
+        }
+        'r' {
+            return '\r', true
+        }
+        '0' {
+            return rune(0), true
+        }
+        '\\', '\'', '"' {
+            return c, true
+        }
+        'u' {
+            if l.peek() != '{' {
+                return rune(0), l.fail(pos, "expected '{' after \\u")
             }
-            v = wrap_add(wrap_mul(v, 16), i32(n))
-            digits++
+            l.next()
+            let mut v = i32(0) // wraps on overflow, like the Go lexer's rune
+            let mut digits = 0
+            for l.off < len(l.src) && l.peek() != '}' {
+                let d = l.next()
+                let mut n = 0
+                if d >= '0' && d <= '9' {
+                    n = int(d) - int('0')
+                } else if d >= 'a' && d <= 'f' {
+                    n = int(d) - int('a') + 10
+                } else if d >= 'A' && d <= 'F' {
+                    n = int(d) - int('A') + 10
+                } else {
+                    return rune(0), l.fail(pos, "invalid hex digit " + strconv.QuoteRune(d) + " in \\u{...}")
+                }
+                v = wrap_add(wrap_mul(v, 16), i32(n))
+                digits++
+            }
+            if l.off >= len(l.src) || digits == 0 {
+                return rune(0), l.fail(pos, "malformed \\u{...} escape")
+            }
+            l.next()
+            if !validRune(int(v)) {
+                return rune(0), l.fail(pos, "invalid code point in \\u{...}")
+            }
+            return rune(int(v)), true
         }
-        if l.off >= len(l.src) || digits == 0 {
-            return rune(0), l.fail(pos, "malformed \\u{...} escape")
-        }
-        l.next()
-        if !validRune(int(v)) {
-            return rune(0), l.fail(pos, "invalid code point in \\u{...}")
-        }
-        return rune(int(v)), true
     }
     return rune(0), l.fail(pos, "unknown escape \\" + str(c))
 }

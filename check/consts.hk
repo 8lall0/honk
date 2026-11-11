@@ -130,16 +130,21 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
     if !c.info.Types.has(id) {
         return CVal{}, false
     }
-    if e is syntax.EInt(l) {
-        let n, _ = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
-        return c.constOf(n, t)
-    } else if e is syntax.ERune(r) {
-        return c.constOf(big.NewInt(int(r.Val)), t)
-    } else if e is syntax.EFloat(f) {
-        let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
-        return floatConst(v, t == TF32), true
-    } else {
-        return CVal{}, false
+    match e {
+        syntax.EInt(l) {
+            let n, _ = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
+            return c.constOf(n, t)
+        }
+        syntax.ERune(r) {
+            return c.constOf(big.NewInt(int(r.Val)), t)
+        }
+        syntax.EFloat(f) {
+            let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
+            return floatConst(v, t == TF32), true
+        }
+        else {
+            return CVal{}, false
+        }
     }
 }
 
@@ -165,45 +170,55 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
     if isLit {
         return lv
     }
-    if e is syntax.EString(s) {
-        return CVal{ Kind: CString, S: clone(s.Val) }
-    } else if e is syntax.EBool(b) {
-        return CVal{ Kind: CBool, B: b.Val }
-    } else if e is syntax.ENil(n) {
-        return CVal{ Kind: CError, Nil: true }
-    } else if e is syntax.EIdent(id) {
-        let sym = c.useOf(id.Id)
-        if sym >= 0 && c.syms[sym].Kind == SymConst {
-            return c.ConstValue(p, c.syms[sym].Const)
+    match e {
+        syntax.EString(s) {
+            return CVal{ Kind: CString, S: clone(s.Val) }
         }
-    } else if e is syntax.ESelector(s) {
-        if c.info.Sels.has(s.Id) {
-            let sym, _ = c.info.Sels.get(s.Id)
-            if c.syms[sym].Kind == SymConst {
+        syntax.EBool(b) {
+            return CVal{ Kind: CBool, B: b.Val }
+        }
+        syntax.ENil(n) {
+            return CVal{ Kind: CError, Nil: true }
+        }
+        syntax.EIdent(id) {
+            let sym = c.useOf(id.Id)
+            if sym >= 0 && c.syms[sym].Kind == SymConst {
                 return c.ConstValue(p, c.syms[sym].Const)
             }
         }
-    } else if e is syntax.EUnary(u) {
-        let x = c.evalConst(p, u.X)
-        if u.Op == "!" {
-            return CVal{ Kind: CBool, B: !x.B }
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let sym, _ = c.info.Sels.get(s.Id)
+                if c.syms[sym].Kind == SymConst {
+                    return c.ConstValue(p, c.syms[sym].Const)
+                }
+            }
         }
-        if x.Kind == CFloat {
-            return floatConst(-x.F, x.F32)
+        syntax.EUnary(u) {
+            let x = c.evalConst(p, u.X)
+            if u.Op == "!" {
+                return CVal{ Kind: CBool, B: !x.B }
+            }
+            if x.Kind == CFloat {
+                return floatConst(-x.F, x.F32)
+            }
+            if u.Op == "-" {
+                return normInt(wrap_sub(0, x.I), x.IK)
+            }
+            return normInt(^x.I, x.IK)
         }
-        if u.Op == "-" {
-            return normInt(wrap_sub(0, x.I), x.IK)
+        syntax.EBinary(b) {
+            return c.evalBinary(p, b)
         }
-        return normInt(^x.I, x.IK)
-    } else if e is syntax.EBinary(b) {
-        return c.evalBinary(p, b)
-    } else if e is syntax.ECall(call) {
-        if c.info.Embeds.has(call.Id) {
-            let text, _ = c.info.Embeds.get(call.Id)
-            return CVal{ Kind: CString, S: text }
+        syntax.ECall(call) {
+            if c.info.Embeds.has(call.Id) {
+                let text, _ = c.info.Embeds.get(call.Id)
+                return CVal{ Kind: CString, S: text }
+            }
+            return c.evalConvert(p, call)
         }
-        return c.evalConvert(p, call)
-    } else {
+        else {
+        }
     }
     return CVal{}
 }
@@ -235,18 +250,25 @@ func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
     if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" {
         let cmp = compareConst(l, r)
         let mut res = false
-        if op == "==" {
-            res = cmp == 0
-        } else if op == "!=" {
-            res = cmp != 0
-        } else if op == "<" {
-            res = cmp < 0
-        } else if op == "<=" {
-            res = cmp <= 0
-        } else if op == ">" {
-            res = cmp > 0
-        } else {
-            res = cmp >= 0
+        match op {
+            "==" {
+                res = cmp == 0
+            }
+            "!=" {
+                res = cmp != 0
+            }
+            "<" {
+                res = cmp < 0
+            }
+            "<=" {
+                res = cmp <= 0
+            }
+            ">" {
+                res = cmp > 0
+            }
+            else {
+                res = cmp >= 0
+            }
         }
         return CVal{ Kind: CBool, B: res }
     }
@@ -255,39 +277,55 @@ func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
     }
     if l.Kind == CFloat {
         let mut f = 0.0
-        if op == "+" {
-            f = l.F + r.F
-        } else if op == "-" {
-            f = l.F - r.F
-        } else if op == "*" {
-            f = l.F * r.F
-        } else if op == "/" {
-            f = l.F / r.F
+        match op {
+            "+" {
+                f = l.F + r.F
+            }
+            "-" {
+                f = l.F - r.F
+            }
+            "*" {
+                f = l.F * r.F
+            }
+            "/" {
+                f = l.F / r.F
+            }
         }
         return floatConst(f, l.F32 || r.F32)
     }
     let k = l.IK
     let mut v = 0
-    if op == "+" {
-        v = wrap_add(l.I, r.I)
-    } else if op == "-" {
-        v = wrap_sub(l.I, r.I)
-    } else if op == "*" {
-        v = wrap_mul(l.I, r.I)
-    } else if op == "/" {
-        v = l.I / r.I
-    } else if op == "%" {
-        v = l.I % r.I
-    } else if op == "&" {
-        v = l.I & r.I
-    } else if op == "|" {
-        v = l.I | r.I
-    } else if op == "^" {
-        v = l.I ^ r.I
-    } else if op == "<<" {
-        v = l.I << r.I
-    } else if op == ">>" {
-        v = l.I >> r.I
+    match op {
+        "+" {
+            v = wrap_add(l.I, r.I)
+        }
+        "-" {
+            v = wrap_sub(l.I, r.I)
+        }
+        "*" {
+            v = wrap_mul(l.I, r.I)
+        }
+        "/" {
+            v = l.I / r.I
+        }
+        "%" {
+            v = l.I % r.I
+        }
+        "&" {
+            v = l.I & r.I
+        }
+        "|" {
+            v = l.I | r.I
+        }
+        "^" {
+            v = l.I ^ r.I
+        }
+        "<<" {
+            v = l.I << r.I
+        }
+        ">>" {
+            v = l.I >> r.I
+        }
     }
     let mut out = normInt(v, k)
     if l.Kind == CRune {

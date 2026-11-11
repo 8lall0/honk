@@ -160,111 +160,132 @@ func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OSta
 
 func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState {
     let mut st = st0
-    if s is syntax.SBlock(b) {
-        return c.oblock(p, b, own st)
-    } else if s is syntax.SLet(l) {
-        return c.olet(p, l, own st)
-    } else if s is syntax.SAssign(a) {
-        c.omove(p, a.Value, mut st)
-        c.oassignTo(p, a.Target, a.Pos, mut st)
-        return st
-    } else if s is syntax.SMultiAssign(m) {
-        // every value moves first, then the targets change
-        for v in m.Values {
-            c.omove(p, v, mut st)
+    match s {
+        syntax.SBlock(b) {
+            return c.oblock(p, b, own st)
         }
-        for t in m.Targets {
-            if !isBlank(t) {
-                c.oassignTo(p, t, m.Pos, mut st)
-            }
+        syntax.SLet(l) {
+            return c.olet(p, l, own st)
         }
-        return st
-    } else if s is syntax.SIf(x) {
-        return c.oif(p, x, own st)
-    } else if s is syntax.SFor(f) {
-        if f.IsRange {
-            if !c.info.Ranges.has(f.Id) {
-                return st
-            }
-            let x, _ = c.info.Ranges.get(f.Id)
-            return c.ostmt(p, x, own st)
-        }
-        return c.ofor(p, f, own st)
-    } else if s is syntax.SBreak(b) {
-        let n = c.ownLoopOf(b.Label)
-        if n >= 0 {
-            append(mut c.ownLoops[n].breaks, clone(st))
-        }
-        st.dead = true
-        return st
-    } else if s is syntax.SContinue(b) {
-        let n = c.ownLoopOf(b.Label)
-        if n >= 0 {
-            append(mut c.ownLoops[n].conts, clone(st))
-        }
-        st.dead = true
-        return st
-    } else if s is syntax.SReturn(r) {
-        for i in 0..len(r.Values) {
-            c.omove(p, r.Values[i], mut st)
-        }
-        st.dead = true
-        return st
-    } else if s is syntax.SExpr(x) {
-        c.oread(p, x.X, mut st)
-        return st
-    } else if s is syntax.SAsm(a) {
-        // in operands are read, out operands assigned (like x = ...), mut
-        // ones (memory) read and changed
-        for i in 0..len(a.Operands) {
-            if !a.Operands[i].HasVar {
-                continue
-            }
-            let v = syntax.EIdent(clone(a.Operands[i].Var))
-            if a.Operands[i].Kind == "in" || a.Operands[i].Kind == "mut" {
-                c.oread(p, v, mut st)
-            }
-        }
-        for i in 0..len(a.Operands) {
-            // out operands are assigned; mut ones change like mut arguments
-            if a.Operands[i].HasVar && (a.Operands[i].Kind == "out" || a.Operands[i].Kind == "mut") {
-                c.ochange(syntax.EIdent(clone(a.Operands[i].Var)), a.Operands[i].Pos, mut st)
-            }
-        }
-        return st
-    } else if s is syntax.SSelect(x) {
-        let mut out = OState{}
-        let mut have = false
-        for i in 0..len(x.Arms) {
-            let mut as = clone(st)
-            if x.Arms[i].IsRecv {
-                as = c.olet(p, x.Arms[i].Recv, own as)
-            } else {
-                c.ocall(p, x.Arms[i].Send, mut as)
-            }
-            as = c.oblock(p, x.Arms[i].Body, own as)
-            if !have {
-                out = as
-                have = true
-            } else {
-                out = merge(own out, own as)
-            }
-        }
-        if x.HasElse {
-            let es = c.oblock(p, x.Else, clone(st))
-            if !have {
-                out = es
-                have = true
-            } else {
-                out = merge(own out, own es)
-            }
-        }
-        if !have {
+        syntax.SAssign(a) {
+            c.omove(p, a.Value, mut st)
+            c.oassignTo(p, a.Target, a.Pos, mut st)
             return st
         }
-        return out
-    } else {
-        return st // a handler is checked where each ?err uses it
+        syntax.SMultiAssign(m) {
+            // every value moves first, then the targets change
+            for v in m.Values {
+                c.omove(p, v, mut st)
+            }
+            for t in m.Targets {
+                if !isBlank(t) {
+                    c.oassignTo(p, t, m.Pos, mut st)
+                }
+            }
+            return st
+        }
+        syntax.SIf(x) {
+            return c.oif(p, x, own st)
+        }
+        syntax.SFor(f) {
+            if f.IsRange {
+                if !c.info.Ranges.has(f.Id) {
+                    return st
+                }
+                let x, _ = c.info.Ranges.get(f.Id)
+                return c.ostmt(p, x, own st)
+            }
+            return c.ofor(p, f, own st)
+        }
+        syntax.SMatch(m) {
+            if !c.info.Ranges.has(m.Id) {
+                return st
+            }
+            let x, _ = c.info.Ranges.get(m.Id)
+            return c.ostmt(p, x, own st)
+        }
+        syntax.SBreak(b) {
+            let n = c.ownLoopOf(b.Label)
+            if n >= 0 {
+                append(mut c.ownLoops[n].breaks, clone(st))
+            }
+            st.dead = true
+            return st
+        }
+        syntax.SContinue(b) {
+            let n = c.ownLoopOf(b.Label)
+            if n >= 0 {
+                append(mut c.ownLoops[n].conts, clone(st))
+            }
+            st.dead = true
+            return st
+        }
+        syntax.SReturn(r) {
+            for i in 0..len(r.Values) {
+                c.omove(p, r.Values[i], mut st)
+            }
+            st.dead = true
+            return st
+        }
+        syntax.SExpr(x) {
+            c.oread(p, x.X, mut st)
+            return st
+        }
+        syntax.SAsm(a) {
+            // in operands are read, out operands assigned (like x = ...), mut
+            // ones (memory) read and changed
+            for i in 0..len(a.Operands) {
+                if !a.Operands[i].HasVar {
+                    continue
+                }
+                let v = syntax.EIdent(clone(a.Operands[i].Var))
+                if a.Operands[i].Kind == "in" || a.Operands[i].Kind == "mut" {
+                    c.oread(p, v, mut st)
+                }
+            }
+            for i in 0..len(a.Operands) {
+                // out operands are assigned; mut ones change like mut arguments
+                if a.Operands[i].HasVar && (a.Operands[i].Kind == "out" || a.Operands[i].Kind == "mut") {
+                    c.ochange(syntax.EIdent(clone(a.Operands[i].Var)), a.Operands[i].Pos, mut st)
+                }
+            }
+            return st
+        }
+        syntax.SSelect(x) {
+            let mut out = OState{}
+            let mut have = false
+            for i in 0..len(x.Arms) {
+                let mut as = clone(st)
+                if x.Arms[i].IsRecv {
+                    as = c.olet(p, x.Arms[i].Recv, own as)
+                } else {
+                    c.ocall(p, x.Arms[i].Send, mut as)
+                }
+                as = c.oblock(p, x.Arms[i].Body, own as)
+                if !have {
+                    out = as
+                    have = true
+                } else {
+                    out = merge(own out, own as)
+                }
+            }
+            if x.HasElse {
+                let es = c.oblock(p, x.Else, clone(st))
+                if !have {
+                    out = es
+                    have = true
+                } else {
+                    out = merge(own out, own es)
+                }
+            }
+            if !have {
+                return st
+            }
+            return out
+        }
+        else {
+            return st // a handler is checked where each ?err uses it
+        }
     }
 }
 
@@ -274,14 +295,18 @@ func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState
     c.oread(p, s.Cond, mut st)
     let thenSt = c.oblock(p, s.Then, clone(st))
     truncate(mut c.ownLocks, mark)
-    if s.Else is syntax.SIf(e) {
-        let elseSt = c.oif(p, e, clone(st))
-        return merge(own thenSt, own elseSt)
-    } else if s.Else is syntax.SBlock(b) {
-        let elseSt = c.oblock(p, b, clone(st))
-        return merge(own thenSt, own elseSt)
-    } else {
-        return merge(own thenSt, own st)
+    match s.Else {
+        syntax.SIf(e) {
+            let elseSt = c.oif(p, e, clone(st))
+            return merge(own thenSt, own elseSt)
+        }
+        syntax.SBlock(b) {
+            let elseSt = c.oblock(p, b, clone(st))
+            return merge(own thenSt, own elseSt)
+        }
+        else {
+            return merge(own thenSt, own st)
+        }
     }
 }
 
@@ -352,27 +377,42 @@ func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own O
 }
 
 func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OState) bool {
-    if s is syntax.SHandler(x) {
-        if x.Id == h {
-            let _ = c.oblock(p, x.Body, own st)
-            return true
-        }
-        return c.findHandler(p, x.Body, h, own st)
-    } else if s is syntax.SBlock(b) {
-        return c.findHandler(p, b, h, own st)
-    } else if s is syntax.SIf(x) {
-        return c.handlerInIf(p, x, h, own st)
-    } else if s is syntax.SFor(f) {
-        return c.findHandler(p, f.Body, h, own st)
-    } else if s is syntax.SSelect(x) {
-        for i in 0..len(x.Arms) {
-            if c.findHandler(p, x.Arms[i].Body, h, clone(st)) {
+    match s {
+        syntax.SHandler(x) {
+            if x.Id == h {
+                let _ = c.oblock(p, x.Body, own st)
                 return true
             }
+            return c.findHandler(p, x.Body, h, own st)
         }
-        return x.HasElse && c.findHandler(p, x.Else, h, own st)
-    } else {
-        return false
+        syntax.SBlock(b) {
+            return c.findHandler(p, b, h, own st)
+        }
+        syntax.SIf(x) {
+            return c.handlerInIf(p, x, h, own st)
+        }
+        syntax.SFor(f) {
+            return c.findHandler(p, f.Body, h, own st)
+        }
+        syntax.SSelect(x) {
+            for i in 0..len(x.Arms) {
+                if c.findHandler(p, x.Arms[i].Body, h, clone(st)) {
+                    return true
+                }
+            }
+            return x.HasElse && c.findHandler(p, x.Else, h, own st)
+        }
+        syntax.SMatch(x) {
+            for arm in x.Arms {
+                if c.findHandler(p, arm.Body, h, clone(st)) {
+                    return true
+                }
+            }
+            return x.HasElse && c.findHandler(p, x.Else, h, own st)
+        }
+        else {
+            return false
+        }
     }
 }
 
@@ -380,12 +420,16 @@ func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h int, st own 
     if c.findHandler(p, s.Then, h, clone(st)) {
         return true
     }
-    if s.Else is syntax.SIf(e) {
-        return c.handlerInIf(p, e, h, own st)
-    } else if s.Else is syntax.SBlock(b) {
-        return c.findHandler(p, b, h, own st)
-    } else {
-        return false
+    match s.Else {
+        syntax.SIf(e) {
+            return c.handlerInIf(p, e, h, own st)
+        }
+        syntax.SBlock(b) {
+            return c.findHandler(p, b, h, own st)
+        }
+        else {
+            return false
+        }
     }
 }
 
@@ -475,56 +519,69 @@ func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
 
 // oread walks e as a read: every variable it mentions must be usable.
 func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
-    if e is syntax.EIdent(id) {
-        c.ouse(c.useOf(id.Id), id.Pos, mut st)
-    } else if e is syntax.ESelector(s) {
-        if c.oplaceRead(p, e, mut st) {
-            return
+    match e {
+        syntax.EIdent(id) {
+            c.ouse(c.useOf(id.Id), id.Pos, mut st)
         }
-        if !c.info.Sels.has(s.Id) {
-            c.oread(p, s.X, mut st)
-        }
-    } else if e is syntax.EIndex(x) {
-        if c.oplaceRead(p, e, mut st) {
-            return
-        }
-        c.oread(p, x.X, mut st)
-        c.oread(p, x.Index, mut st)
-        c.oread(p, x.Hi, mut st)
-    } else if e is syntax.EBinary(b) {
-        c.oread(p, b.L, mut st)
-        c.oread(p, b.R, mut st)
-    } else if e is syntax.EUnary(u) {
-        c.oread(p, u.X, mut st)
-    } else if e is syntax.ECall(call) {
-        c.ocall(p, call, mut st)
-    } else if e is syntax.EStructLit(s) {
-        for i in 0..len(s.Fields) {
-            c.omove(p, s.Fields[i].Value, mut st)
-        }
-    } else if e is syntax.EArrayLit(a) {
-        for i in 0..len(a.Elems) {
-            c.omove(p, a.Elems[i], mut st)
-        }
-    } else if e is syntax.EIs(x) {
-        c.oread(p, x.X, mut st)
-        let mut sub = ""
-        if c.info.IsVariants.has(x.Id) {
-            let v, _ = c.info.IsVariants.get(x.Id)
-            sub = format(".{}", c.ts.named[v.Named].VariantNames[v.Index])
-        }
-        for i in 0..len(x.Bindings) {
-            let mut bsub = clone(sub)
-            if sub != "" {
-                append(mut bsub, format(".{}", i))
+        syntax.ESelector(s) {
+            if c.oplaceRead(p, e, mut st) {
+                return
             }
-            c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
+            if !c.info.Sels.has(s.Id) {
+                c.oread(p, s.X, mut st)
+            }
         }
-    } else if e is syntax.EGo(g) {
-        c.ocall(p, g.Call, mut st)
-    } else if e is syntax.EFunc(fl) {
-        c.ofuncLit(p, fl, mut st)
-    } else {
+        syntax.EIndex(x) {
+            if c.oplaceRead(p, e, mut st) {
+                return
+            }
+            c.oread(p, x.X, mut st)
+            c.oread(p, x.Index, mut st)
+            c.oread(p, x.Hi, mut st)
+        }
+        syntax.EBinary(b) {
+            c.oread(p, b.L, mut st)
+            c.oread(p, b.R, mut st)
+        }
+        syntax.EUnary(u) {
+            c.oread(p, u.X, mut st)
+        }
+        syntax.ECall(call) {
+            c.ocall(p, call, mut st)
+        }
+        syntax.EStructLit(s) {
+            for i in 0..len(s.Fields) {
+                c.omove(p, s.Fields[i].Value, mut st)
+            }
+        }
+        syntax.EArrayLit(a) {
+            for i in 0..len(a.Elems) {
+                c.omove(p, a.Elems[i], mut st)
+            }
+        }
+        syntax.EIs(x) {
+            c.oread(p, x.X, mut st)
+            let mut sub = ""
+            if c.info.IsVariants.has(x.Id) {
+                let v, _ = c.info.IsVariants.get(x.Id)
+                sub = format(".{}", c.ts.named[v.Named].VariantNames[v.Index])
+            }
+            for i in 0..len(x.Bindings) {
+                let mut bsub = clone(sub)
+                if sub != "" {
+                    append(mut bsub, format(".{}", i))
+                }
+                c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
+            }
+        }
+        syntax.EGo(g) {
+            c.ocall(p, g.Call, mut st)
+        }
+        syntax.EFunc(fl) {
+            c.ofuncLit(p, fl, mut st)
+        }
+        else {
+        }
     }
 }
 
@@ -944,13 +1001,17 @@ func (c mut Checker) oplaceRead(p load.Program, e syntax.Expr, st mut OState) bo
 
 // oindexes reads the index expressions of a place chain.
 func (c mut Checker) oindexes(p load.Program, e syntax.Expr, st mut OState) {
-    if e is syntax.ESelector(s) {
-        c.oindexes(p, s.X, mut st)
-    } else if e is syntax.EIndex(x) {
-        c.oindexes(p, x.X, mut st)
-        c.oread(p, x.Index, mut st)
-        c.oread(p, x.Hi, mut st)
-    } else {
+    match e {
+        syntax.ESelector(s) {
+            c.oindexes(p, s.X, mut st)
+        }
+        syntax.EIndex(x) {
+            c.oindexes(p, x.X, mut st)
+            c.oread(p, x.Index, mut st)
+            c.oread(p, x.Hi, mut st)
+        }
+        else {
+        }
     }
 }
 
@@ -1018,19 +1079,23 @@ func (c mut Checker) ocloneFunc(e syntax.Expr) {
         return
     }
     let mut why = ""
-    if e is syntax.EFunc(fl) {
-        let caps, _ = c.info.Captures.get(fl.Id)
-        if !fl.Own && len(caps) > 0 {
-            why = "this closure borrows its captures"
+    match e {
+        syntax.EFunc(fl) {
+            let caps, _ = c.info.Captures.get(fl.Id)
+            if !fl.Own && len(caps) > 0 {
+                why = "this closure borrows its captures"
+            }
         }
-    } else if e is syntax.EIdent(id) {
-        let f = c.useOf(id.Id)
-        if c.closureSyms.has(f) {
-            why = format("{} is a closure that borrows its captures", id.Name)
-        } else if f >= 0 && c.syms[f].Kind == SymVar && c.syms[f].Borrow {
-            why = format("{} is a read parameter, which may be a closure that borrows", id.Name)
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            if c.closureSyms.has(f) {
+                why = format("{} is a closure that borrows its captures", id.Name)
+            } else if f >= 0 && c.syms[f].Kind == SymVar && c.syms[f].Borrow {
+                why = format("{} is a read parameter, which may be a closure that borrows", id.Name)
+            }
         }
-    } else {
+        else {
+        }
     }
     if why != "" {
         c.errorf(exprPos(e), format("cannot clone {}: {}; take it own (an own closure can be cloned)", exprString(e), why))
@@ -1040,16 +1105,20 @@ func (c mut Checker) ocloneFunc(e syntax.Expr) {
 // closureCall applies closureChanges when e is a closure that borrows: a
 // let-bound one, or a literal.
 func (c mut Checker) closureCall(e syntax.Expr, pos syntax.Pos, st mut OState) {
-    if e is syntax.EIdent(id) {
-        let f = c.useOf(id.Id)
-        if c.closureSyms.has(f) {
-            let lit, _ = c.closureSyms.get(f)
-            c.closureChanges(lit, pos, f, mut st)
+    match e {
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            if c.closureSyms.has(f) {
+                let lit, _ = c.closureSyms.get(f)
+                c.closureChanges(lit, pos, f, mut st)
+            }
         }
-    } else if e is syntax.EFunc(fl) {
-        if !fl.Own {
-            c.closureChanges(fl.Id, pos, -1, mut st)
+        syntax.EFunc(fl) {
+            if !fl.Own {
+                c.closureChanges(fl.Id, pos, -1, mut st)
+            }
         }
-    } else {
+        else {
+        }
     }
 }

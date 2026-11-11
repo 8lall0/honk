@@ -201,12 +201,15 @@ func (c mut Cmd) prepare(capture int) (job, error) {
     let mut fds = make([]int, 3)
     let mut input []u8
     fds[0] = -2
-    if c.Stdin is os.File(f) {
-        fds[0] = f.Fd()
-    } else if c.Stdin is io.Reader(r) {
-        let data, ?err = io.ReadAll(mut r)
-        input = data
-        fds[0] = -1
+    match c.Stdin {
+        os.File(f) {
+            fds[0] = f.Fd()
+        }
+        io.Reader(r) {
+            let data, ?err = io.ReadAll(mut r)
+            input = data
+            fds[0] = -1
+        }
     }
     fds[1] = stream(c.Stdout)
     fds[2] = stream(c.Stderr)

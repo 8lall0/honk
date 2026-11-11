@@ -237,26 +237,34 @@ func parseServerHello(msg []u8) (serverHello, bool) {
     for ext.ok && !ext.empty() {
         let typ = ext.u16()
         let mut data = newParser(ext.vec(2))
-        if typ == 43 {
-            sh.version = data.u16()
-        } else if typ == 51 {
-            sh.group = data.u16()
-            if !sh.retry {
-                sh.key = data.vec(2)
+        match typ {
+            43 {
+                sh.version = data.u16()
             }
-        } else if typ == 44 {
-            sh.cookie = data.vec(2)
-        } else if typ == 16 {
-            let mut list = newParser(data.vec(2))
-            let proto, _ = string(list.vec(1))
-            sh.alpn = proto
-        } else if typ == 23 {
-            sh.ems = true
-        } else if typ == 41 {
-            sh.psk = true
-            sh.pskId = data.u16()
-        } else if typ == 35 {
-            sh.ticket = true
+            51 {
+                sh.group = data.u16()
+                if !sh.retry {
+                    sh.key = data.vec(2)
+                }
+            }
+            44 {
+                sh.cookie = data.vec(2)
+            }
+            16 {
+                let mut list = newParser(data.vec(2))
+                let proto, _ = string(list.vec(1))
+                sh.alpn = proto
+            }
+            23 {
+                sh.ems = true
+            }
+            41 {
+                sh.psk = true
+                sh.pskId = data.u16()
+            }
+            35 {
+                sh.ticket = true
+            }
         }
         if !data.ok {
             return sh, false
