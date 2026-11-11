@@ -691,6 +691,10 @@ borrows; most others are real conflicts with `g mut` methods).
   a child canceled first removes itself from its parent. WithTimeout/
   WithDeadline start an `expire` goroutine that sleeps in <= 50ms steps
   (ends soon after an earlier cancel).
+- A local `[131072]int` (1 MB) makes clang take minutes: the backend
+  moves fixed arrays as first-class LLVM aggregates (`store [N x T]
+  zeroinitializer`, loads of the whole value), which LLVM handles badly
+  when large; to fix with the IR-size work (memset/memcpy for big ones).
 - Backend gaps: none known. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is
@@ -729,14 +733,25 @@ borrows; most others are real conflicts with `g mut` methods).
   the exact result, as the interpreter did (`integer overflow: 200 + 100 =
   300 does not fit in u8`, `-(-128)`, `u8(300)`): computed in i128 on the
   panic path only (`arithPanicIf`, `@honk_panic_arith/neg/conv`). Stack
-  overflow: every function's entry compares the stack pointer with the
-  stack limit in `%fst` (lowest usable address + 256 KB: `@honk_stack_init`
-  on the main thread via pthread_getattr_np / pthread_get_stackaddr_np /
-  GetCurrentThreadStackLimits, also on a Windows goroutine's fiber; a POSIX
-  goroutine's from its mmap'd stack; 0 = unchecked) and panics `stack
-  overflow in f`; functions carry "disable-tail-calls"
-  so clang keeps runaway recursion recursive. No measurable cost on the
-  self-build.
+  overflow (2026-11-11: guard areas, zero cost on Linux/macOS; it was a
+  check at every function's entry, ~4%): `faultIR` in gnatives.hk
+  installs a SIGSEGV/SIGBUS handler (`honk_signals_init` in @main) on a
+  256 KB signal stack per thread (`honk_thread_stack`, in
+  honk_thread_entry too); a fault within 64 KB of the stack pointer (from
+  the ucontext; offsets per OS/arch) is an overflow: `honk_overflow(pc)`
+  backtraces and calls std/internal/trace's Overflow (`panic: stack
+  overflow in main.down`, at the fault's line, the trace with the fault's
+  pc taken as is); other faults get the default action. Main thread: the
+  kernel's guard gap; goroutines: their 16 KB guard. Honk functions carry
+  `uwtable` (arm64's unwind tables are otherwise exact only at calls, and
+  libgcc crashed unwinding from a prologue) and "probe-stack"="inline-asm"
+  (a frame over a page cannot jump the guard). **Windows keeps the entry
+  check** (`stackCheck`, `%fst`'s limit via GetCurrentThreadStackLimits,
+  also per fiber; `honk_stack_overflow`): a vectored handler +
+  SetThreadStackGuarantee (Rust's way) could not be tested (wine raises
+  STATUS_STACK_OVERFLOW only on the last page, no room left; fibers hung).
+  Functions carry "disable-tail-calls" so clang keeps runaway recursion
+  recursive.
 - **Own receivers** (2026-10-31): an own interface method call moves the
   interface value (clearing its drop flag) and frees the box after the
   thunk moved the value out (it used to double-free); `go x.M()` on an

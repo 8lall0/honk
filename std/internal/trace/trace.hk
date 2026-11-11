@@ -71,13 +71,55 @@ struct section {
 // first) from data, the executable file; anchor is the run-time address
 // of the C entry point main, which locates the executable in memory.
 func Print(pcs []u64, anchor u64, data []u8) {
+    let mut names []string
+    let mut poss []string
+    let mut at = ""
+    if collect(pcs, anchor, data, 0, mut names, mut poss, mut at) {
+        printFrames(names, poss, len(pcs) >= 1024)
+    }
+}
+
+// Overflow reports a stack overflow at pc (where the fault was: not a
+// return address) as a panic, in the function there, with the trace of
+// pcs.
+func Overflow(pcs []u64, anchor u64, data []u8, pc u64) {
+    let mut all []u64
+    let mut seen = false
+    for x in pcs {
+        seen = seen || x == pc
+    }
+    if !seen {
+        append(mut all, pc)
+    }
+    for x in pcs {
+        append(mut all, x)
+    }
+    let mut names []string
+    let mut poss []string
+    let mut at = ""
+    if !collect(all, anchor, data, pc, mut names, mut poss, mut at) || len(names) == 0 {
+        eprint("panic: stack overflow")
+        return
+    }
+    eprint("panic: stack overflow in " + names[0])
+    if at != "" && at != "?" {
+        eprint("    at " + at)
+    }
+    printFrames(names, poss, len(pcs) >= 1024)
+}
+
+// collect makes the frames of pcs: each address's function and the
+// functions inlined there, innermost first, with where each was called.
+// exact is an address that is not a return address (a fault's; 0: none),
+// whose position goes to at.
+func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, poss mut []string, at mut string) bool {
     let mut secs map[string]section
     if !sections(data, mut secs) {
-        return
+        return false
     }
     let mut d dwarf
     if !load(data, secs, mut d) {
-        return
+        return false
     }
     // the C main's link-time address against its run-time one
     let mut mainLo = u64(0)
@@ -90,20 +132,23 @@ func Print(pcs []u64, anchor u64, data []u8) {
         }
     }
     if !found {
-        return
+        return false
     }
     let bias = wrap_sub(anchor, mainLo)
     let mut addrs []u64
     for pc in pcs {
-        // the call instruction: just before the return address
-        append(mut addrs, wrap_sub(wrap_sub(pc, bias), 1))
+        if exact != 0 && pc == exact {
+            append(mut addrs, wrap_sub(pc, bias))
+            at = rowPos(d, wrap_sub(pc, bias))
+        } else {
+            // the call instruction: just before the return address
+            append(mut addrs, wrap_sub(wrap_sub(pc, bias), 1))
+        }
     }
     let mut chains [][]int
     for a in addrs {
         append(mut chains, chainAt(d, a))
     }
-    let mut names []string
-    let mut poss []string
     for i in 0..len(chains) {
         let ch = chains[i]
         for let mut k = len(ch) - 1; k >= 0; k-- {
@@ -132,7 +177,7 @@ func Print(pcs []u64, anchor u64, data []u8) {
             append(mut poss, own pos)
         }
     }
-    printFrames(names, poss, len(pcs) >= 1024)
+    return true
 }
 
 // isGo reports whether name is a go statement's trampoline.

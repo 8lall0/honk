@@ -4615,9 +4615,9 @@ ok:
   ret void
 }
 
-; coro_enter runs first on the fiber: its stack bounds for the stack check
+; coro_enter runs first on the fiber: room for the overflow handler
 define private void @honk_coro_enter(ptr %g) {
-  call void @honk_stack_init()
+  %s = call ptr @honk_thread_stack()
   ret void
 }
 
@@ -4633,7 +4633,9 @@ define private i32 @honk_thread_entry(ptr %rec) {
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
   call void @free(ptr %rec)
+  %st = call ptr @honk_thread_stack()
   call void %fn(ptr %arg)
+  call void @honk_thread_unstack(ptr %st)
   ret i32 0
 }
 
@@ -4809,9 +4811,6 @@ ok:
   %ctx = call ptr @honk_ctx_init(ptr %top, ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 7
   store ptr %ctx, ptr %cp
-  %lim = add i64 %bi, 278528 ; the guard + 256 KB for the panic's own calls
-  %lp = getelementptr %gr, ptr %g, i32 0, i32 12, i32 3
-  store i64 %lim, ptr %lp
   ret void
 }
 
@@ -4840,7 +4839,9 @@ define private ptr @honk_thread_entry(ptr %rec) {
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
   call void @free(ptr %rec)
+  %st = call ptr @honk_thread_stack()
   call void %fn(ptr %arg)
+  call void @honk_thread_unstack(ptr %st)
   ret ptr null
 }
 

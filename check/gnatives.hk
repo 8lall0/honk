@@ -275,7 +275,25 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.execRuntime())
     append(mut sb, g.netRuntime())
     append(mut sb, g.panicRuntime())
-    return sb
+    return dedupeDecls(sb)
+}
+
+// dedupeDecls drops repeated declare lines from the runtime's text: its
+// parts declare what they call, and some call the same libc functions.
+func dedupeDecls(text string) string {
+    let mut seen map[string]bool
+    let mut out = ""
+    for line in strings.Split(text, "\n") {
+        if strings.HasPrefix(line, "declare ") {
+            if seen.has(line) {
+                continue
+            }
+            seen.set(clone(line), true)
+        }
+        append(mut out, line)
+        append(mut out, "\n")
+    }
+    return substr(out, 0, len(out) - 1)
 }
 
 // traceIR is honk_trace, which prints the panicking thread's stack: the
@@ -284,7 +302,18 @@ func (g mut Gen) runtime() string {
 // line tables. A panic while printing one (honk_tracing) prints none.
 func (g Gen) traceIR() string {
     if !g.trace || g.tracePrint == "" {
-        return "define private void @honk_trace() {\n  ret void\n}\n"
+        return `define private void @honk_trace() {
+  ret void
+}
+
+; honk_overflow reports a stack overflow at pc (buf: n return addresses)
+define private void @honk_overflow(i64 %pc, ptr %buf, i64 %n) noreturn {
+  call void @honk_write(i32 2, ptr @.tr.ovf, i64 22)
+  call void @honk_panic_more()
+  call void @exit(i32 2)
+  unreachable
+}
+`
     }
     let mut decl = "declare i32 @backtrace(ptr, i32)\n"
     let mut capture = "  %n32 = call i32 @backtrace(ptr %buf, i32 1024)\n  %n = sext i32 %n32 to i64\n"
@@ -356,82 +385,63 @@ go:
 done:
   ret void
 }
-`
-}
 
-// panicRuntime is the IR of the overflow panics with their operands (Go's
-// interpreter's messages: integer overflow: 250 + 10 = 260 does not fit in
-// u8) and of the stack limit: each thread's lowest usable stack address,
-// which every function checks on entry.
-func (g Gen) panicRuntime() string {
-    let mut init = `
-declare i64 @pthread_self()
-declare i32 @pthread_getattr_np(i64, ptr)
-declare i32 @pthread_attr_getstack(ptr, ptr, ptr)
-declare i32 @pthread_attr_destroy(ptr)
-
-define private void @honk_stack_init() {
+; honk_overflow reports a stack overflow at pc (buf: n return addresses):
+; std/internal/trace's Overflow names the function and prints the trace
+define private void @honk_overflow(i64 %pc, ptr %buf, i64 %n) noreturn {
 entry:
-  %attr = alloca [16 x i64], align 8
-  %addr = alloca ptr
-  %size = alloca i64
-  %self = call i64 @pthread_self()
-  %r = call i32 @pthread_getattr_np(i64 %self, ptr %attr)
-  %bad = icmp ne i32 %r, 0
-  br i1 %bad, label %done, label %ok
-ok:
-  %r2 = call i32 @pthread_attr_getstack(ptr %attr, ptr %addr, ptr %size)
-  %a = load ptr, ptr %addr
-  %low = ptrtoint ptr %a to i64
-  %lim = add i64 %low, 262144
-  call void @honk_set_limit(i64 %lim)
-  %r3 = call i32 @pthread_attr_destroy(ptr %attr)
-  br label %done
-done:
-  ret void
+  %was = atomicrmw xchg ptr @honk_tracing, i32 1 seq_cst
+  %busy = icmp ne i32 %was, 0
+  br i1 %busy, label %plain, label %go
+go:
+  %sl0 = insertvalue %slice undef, ptr %buf, 0
+  %sl1 = insertvalue %slice %sl0, i64 %n, 1
+  %sl2 = insertvalue %slice %sl1, i64 %n, 2
+  %slp = alloca %slice
+  store %slice %sl2, ptr %slp
+  %exe = alloca %slice
+  call void @honk_read_self(ptr %exe)
+  %anchor = ptrtoint ptr @main to i64
+  call void ` + g.traceOverflow + `(ptr %slp, i64 %anchor, ptr %exe, i64 %pc)
+  br label %end
+plain:
+  call void @honk_write(i32 2, ptr @.tr.ovf, i64 22)
+  br label %end
+end:
+  call void @honk_panic_more()
+  call void @exit(i32 2)
+  unreachable
 }
 `
-    if g.goos == "darwin" {
-        init = `
-declare ptr @pthread_self()
-declare ptr @pthread_get_stackaddr_np(ptr)
-declare i64 @pthread_get_stacksize_np(ptr)
-
-define private void @honk_stack_init() {
-  %self = call ptr @pthread_self()
-  %top = call ptr @pthread_get_stackaddr_np(ptr %self)
-  %size = call i64 @pthread_get_stacksize_np(ptr %self)
-  %t = ptrtoint ptr %top to i64
-  %low = sub i64 %t, %size
-  %lim = add i64 %low, 262144
-  call void @honk_set_limit(i64 %lim)
-  ret void
 }
-`
-    } else if g.goos == "windows" {
-        init = `
-declare void @GetCurrentThreadStackLimits(ptr, ptr)
 
-define private void @honk_stack_init() {
-  %lo = alloca i64
-  %hi = alloca i64
-  call void @GetCurrentThreadStackLimits(ptr %lo, ptr %hi)
-  %low = load i64, ptr %lo
-  %lim = add i64 %low, 262144
-  call void @honk_set_limit(i64 %lim)
-  ret void
-}
-`
-    }
-    let mut sb = `
-; ---------- panics with values, and the stack limit ----------
+// faultIR catches stack overflows: no function checks the stack; a
+// thread's (or goroutine's) stack ends in a guard area, and the fault of
+// touching it is caught: a SIGSEGV/SIGBUS handler on a signal stack of
+// each thread, which counts a fault within 64 KB of the stack pointer as
+// an overflow (any other fault gets the default action). Functions with
+// frames over a page probe them page by page ("probe-stack"), so none
+// can jump over the guard. honk_signals_init runs first on the main
+// thread, honk_thread_stack on every other thread (and Windows fiber)
+// that runs Honk code. Windows still checks in each function (below).
+func (g Gen) faultIR() string {
+    if g.goos == "windows" {
+        // Windows checks the stack in every function (stackCheck): its
+        // vectored handler could not be tested here (wine raises the
+        // overflow only on the last page, with no room left)
+        let mut cur = "define private ptr @honk_cur_fst() {\n  ret ptr @honk_fst\n}\n"
+        if g.usesGo {
+            cur = "define private ptr @honk_cur_fst() noinline memory(read) nounwind willreturn {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
+        }
+        return `declare void @GetCurrentThreadStackLimits(ptr, ptr)
+@.ov.stack = private unnamed_addr constant [18 x i8] c"stack overflow in "
 
-; the frame state (%fst: its last field is the stack limit) of the code
-; running: a thread-local for a program without goroutines, else the
-; goroutine's (they move between threads)
+; the frame state (%fst: its last field is the stack limit, the lowest
+; usable address + 256 KB, 0: unchecked) of the code running: a
+; thread-local for a program without goroutines, else the goroutine's
+; (they move between threads)
 @honk_fst = internal thread_local global %fst zeroinitializer
-{{CURFST}}
-; set_limit sets the stack limit of the code running
+` + cur + `
 define private void @honk_set_limit(i64 %lim) {
 entry:
   %s = call ptr @honk_cur_fst()
@@ -444,6 +454,148 @@ some:
 done:
   ret void
 }
+
+define private void @honk_signals_init() {
+  %s = call ptr @honk_thread_stack()
+  ret void
+}
+
+; thread_stack sets the stack limit of the thread (or fiber) running
+define private ptr @honk_thread_stack() {
+  %lo = alloca i64
+  %hi = alloca i64
+  call void @GetCurrentThreadStackLimits(ptr %lo, ptr %hi)
+  %low = load i64, ptr %lo
+  %lim = add i64 %low, 262144
+  call void @honk_set_limit(i64 %lim)
+  ret ptr null
+}
+
+define private void @honk_thread_unstack(ptr %s) {
+  ret void
+}
+
+; stack overflow in f (the function whose entry found the stack exhausted)
+define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
+  call void @honk_set_limit(i64 0)
+  %s0 = call %str @honk_static(ptr @.ov.stack, i64 18)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %f)
+  call void @honk_panic(%str %s1, %str %pos)
+  unreachable
+}
+`
+    }
+    // struct sigaction, stack_t, siginfo_t's si_addr, the stack pointer
+    // and the pc in a ucontext_t
+    let mut sa = "152" // glibc: handler, mask[128], flags at 136
+    let mut flagsAt = "136"
+    let mut flags = "134217732" // SA_ONSTACK | SA_SIGINFO
+    let mut bus = "7"
+    let mut stackT = "  %stp = getelementptr i8, ptr %st, i64 16 ; ss_size\n"
+    let mut addrAt = "16"
+    let mut ctx = "  %spp = getelementptr i8, ptr %ctx, i64 160 ; gregs[REG_RSP]\n  %pcp = getelementptr i8, ptr %ctx, i64 168\n"
+    if g.arch == "arm64" {
+        ctx = "  %spp = getelementptr i8, ptr %ctx, i64 432 ; uc_mcontext.sp\n  %pcp = getelementptr i8, ptr %ctx, i64 440\n"
+    }
+    if g.goos == "darwin" {
+        sa = "16"
+        flagsAt = "12"
+        flags = "65" // SA_ONSTACK | SA_SIGINFO
+        bus = "10"
+        stackT = "  %stp = getelementptr i8, ptr %st, i64 8 ; ss_size\n"
+        addrAt = "24"
+        ctx = "  %mcp = getelementptr i8, ptr %ctx, i64 48\n  %mc = load ptr, ptr %mcp\n  %spp = getelementptr i8, ptr %mc, i64 72 ; __ss.__rsp\n  %pcp = getelementptr i8, ptr %mc, i64 144\n"
+        if g.arch == "arm64" {
+            ctx = "  %mcp = getelementptr i8, ptr %ctx, i64 48\n  %mc = load ptr, ptr %mcp\n  %spp = getelementptr i8, ptr %mc, i64 264 ; __ss.__sp\n  %pcp = getelementptr i8, ptr %mc, i64 272\n"
+        }
+    }
+    let mut ir = `declare i32 @sigaction(i32, ptr, ptr)
+declare i32 @sigaltstack(ptr, ptr)
+declare ptr @signal(i32, ptr)
+
+define private void @honk_signals_init() {
+  %sa = alloca [{{SA}} x i8], align 8
+  store [{{SA}} x i8] zeroinitializer, ptr %sa
+  store ptr @honk_on_fault, ptr %sa
+  %fp = getelementptr i8, ptr %sa, i64 {{FLAGSAT}}
+  store i32 {{FLAGS}}, ptr %fp
+  %a = call i32 @sigaction(i32 11, ptr %sa, ptr null)
+  %b = call i32 @sigaction(i32 {{BUS}}, ptr %sa, ptr null)
+  %s = call ptr @honk_thread_stack()
+  ret void
+}
+
+; thread_stack gives the thread a signal stack (256 KB: the handler
+; prints the trace), returned for thread_unstack
+define private ptr @honk_thread_stack() {
+  %mem = call ptr @honk_alloc(i64 262144)
+  %st = alloca [24 x i8], align 8
+  store [24 x i8] zeroinitializer, ptr %st
+  store ptr %mem, ptr %st
+{{STACKT}}  store i64 262144, ptr %stp
+  %r = call i32 @sigaltstack(ptr %st, ptr null)
+  ret ptr %mem
+}
+
+define private void @honk_thread_unstack(ptr %mem) {
+  %st = alloca [24 x i8], align 8
+  store [24 x i8] zeroinitializer, ptr %st
+  %r = call i32 @sigaltstack(ptr null, ptr %st)
+  %fl = getelementptr i8, ptr %st, i64 {{SSFLAGS}}
+  store i32 4, ptr %fl ; SS_DISABLE
+  %r2 = call i32 @sigaltstack(ptr %st, ptr null)
+  call void @free(ptr %mem)
+  ret void
+}
+
+define private void @honk_on_fault(i32 %sig, ptr %info, ptr %ctx) {
+entry:
+  %ap = getelementptr i8, ptr %info, i64 {{ADDRAT}}
+  %fault = load i64, ptr %ap
+{{CTX}}  %sp = load i64, ptr %spp
+  %pc = load i64, ptr %pcp
+  %lo = sub i64 %sp, 65536
+  %hi = add i64 %sp, 65536
+  %above = icmp uge i64 %fault, %lo
+  %below = icmp ult i64 %fault, %hi
+  %near = and i1 %above, %below
+  br i1 %near, label %overflow, label %other
+other:
+  ; not the stack: the default action, when the instruction runs again
+  %d = call ptr @signal(i32 %sig, ptr null)
+  ret void
+overflow:
+  %buf = alloca [1024 x ptr], align 8
+{{CAPTURE}}  call void @honk_overflow(i64 %pc, ptr %buf, i64 %n)
+  unreachable
+}
+`
+    let mut ssFlags = "8"
+    if g.goos == "darwin" {
+        ssFlags = "16"
+    }
+    let mut capture = "  %n = add i64 0, 0\n"
+    if g.trace && g.tracePrint != "" {
+        capture = "  %n32 = call i32 @backtrace(ptr %buf, i32 1024)\n  %n = sext i32 %n32 to i64\n"
+    }
+    ir = strings.ReplaceAll(ir, "{{SA}}", sa)
+    ir = strings.ReplaceAll(ir, "{{FLAGSAT}}", flagsAt)
+    ir = strings.ReplaceAll(ir, "{{FLAGS}}", flags)
+    ir = strings.ReplaceAll(ir, "{{BUS}}", bus)
+    ir = strings.ReplaceAll(ir, "{{STACKT}}", stackT)
+    ir = strings.ReplaceAll(ir, "{{SSFLAGS}}", ssFlags)
+    ir = strings.ReplaceAll(ir, "{{ADDRAT}}", addrAt)
+    ir = strings.ReplaceAll(ir, "{{CTX}}", ctx)
+    return strings.ReplaceAll(ir, "{{CAPTURE}}", capture)
+}
+
+// panicRuntime is the IR of the overflow panics with their operands (Go's
+// interpreter's messages: integer overflow: 250 + 10 = 260 does not fit in
+// u8) and of stack overflows (faultIR).
+func (g Gen) panicRuntime() string {
+    let mut sb = `
+; ---------- panics with values, and stack overflows ----------
+
 {{TRACE}}
 @.ov.int = private unnamed_addr constant [18 x i8] c"integer overflow: "
 @.ov.fit = private unnamed_addr constant [17 x i8] c" does not fit in "
@@ -453,7 +605,7 @@ done:
 @.ov.neg = private unnamed_addr constant [2 x i8] c"-("
 @.ov.open = private unnamed_addr constant [1 x i8] c"("
 @.ov.close = private unnamed_addr constant [1 x i8] c")"
-@.ov.stack = private unnamed_addr constant [18 x i8] c"stack overflow in "
+@.tr.ovf = private unnamed_addr constant [22 x i8] c"panic: stack overflow\0A"
 
 ; honk_i128_str formats v in decimal (as unsigned if uns)
 define private %str @honk_i128_str(i128 %v, i1 %uns) {
@@ -546,22 +698,9 @@ define private void @honk_panic_conv(i128 %x, %str %kind, %str %pos) noreturn {
   unreachable
 }
 
-; stack overflow in f (the function whose entry found the stack exhausted)
-define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
-  call void @honk_set_limit(i64 0)
-  %s0 = call %str @honk_static(ptr @.ov.stack, i64 18)
-  %s1 = call %str @honk_str_concat(%str %s0, %str %f)
-  call void @honk_panic(%str %s1, %str %pos)
-  unreachable
-}
 `
-    append(mut sb, init)
-    sb = strings.ReplaceAll(sb, "{{TRACE}}", g.traceIR())
-    let mut cur = "define private ptr @honk_cur_fst() {\n  ret ptr @honk_fst\n}\n"
-    if g.usesGo {
-        cur = "define private ptr @honk_cur_fst() noinline memory(read) nounwind willreturn {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
-    }
-    return strings.Replace(sb, "{{CURFST}}", cur, 1)
+    append(mut sb, g.faultIR())
+    return strings.ReplaceAll(sb, "{{TRACE}}", g.traceIR())
 }
 
 // osRuntime is the IR of the os support for the target.

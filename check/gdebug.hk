@@ -63,13 +63,12 @@ func (g mut Gen) dbgFile(f int) int {
 // thunks, the runtime) is left out of stack traces.
 func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artificial bool) int {
     let file = g.dbgFile(pos.File)
-    let mut link = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(symbol, "@"), "\""), "\"")
+    // named module.function (as Go's are, std modules without std.): what
+    // gdb shows and breaks on, and stack traces print
+    let mut link = traceName(symbol)
     if symbol == "" {
         link = clone(name)
     }
-    // named module.function (as Go's are, std modules without std.): what
-    // gdb shows and breaks on, and stack traces print
-    link = strings.TrimPrefix(link, "std.")
     let mut flags = ""
     if artificial {
         flags = "flags: DIFlagArtificial, "

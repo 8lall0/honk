@@ -60,71 +60,72 @@ struct cvar {
 }
 
 struct Gen {
-    externs     map[string]string // C function name → its declare line (ffi.hk)
-    cbThunks    map[int]string    // FuncDecl → its C thunk, for C callbacks
-    cvarFns     map[string]string // C variadic function + its call's argument types → the wrapper
-    cbTable     []string          // { value code, C thunk } entries
-    cbUsed      bool              // a C function takes a callback
-    c           Checker
-    goos        string
-    arch        string
-    trace       bool            // record frames for panics' stack traces (honk build -notrace: off)
-    fnTable     []string        // { code, name } of each function value's code, for honk_fn_name
-    fnLookup    bool            // honk_fn_name is used (go through a function value)
-    leafs       map[string]bool // the leaf functions compiled (by symbol)
-    knownLeafs  map[string]bool // those of an earlier pass: no stop check after calling them
-    noAlias     bool            // the next arg needs no copy of a large copy value (callMayAlias)
-    pureMemo    map[int]bool    // pureFunc's answers, by FuncDecl id
-    pureNames   map[string]bool // the pure functions called (by symbol), for isLeaf
-    typeDefs    string
-    globals     string
-    helperDefs  string
-    body        string
-    allocas     string
-    strs        map[string]string
-    types       map[int]string // named index → LLVM type name
-    helpers     map[string]bool
-    dropMemo    map[int]bool
-    errs        []string
-    intrinsics  map[string]bool
-    stdUsed     map[int]bool
-    stdQueue    []int
-    sentinels   map[int]int // sentinel constant → its bit
-    sentinelN   int
-    utabs       map[string]int
-    methodIDs   map[string]int
-    ifaceKeys   map[string]bool
-    ifaceDone   bool
-    usesGo      bool
-    debug       bool   // -g: DWARF line tables (gdebug.hk)
-    lines       bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
-    tracePrint  string // std/internal/trace's Print, which honk_trace calls (trace)
-    dbg         string
-    dbgId       int
-    dbgCU       int
-    dbgType     int
-    dbgRoot     string
-    dbgFiles    map[int]int
-    dbgTypes    map[int]int // type → its debug type
-    dbgVoid     int
-    dbgDesc     int   // an interface's descriptor
-    dbgKept     []int // typedefs naming the types interfaces hold (retainedTypes)
-    dbgKeptId   int
-    dbgSP       int  // the subprogram of the function being emitted (0: none)
-    dbgArg      int  // the parameter being declared (1-based), or 0
-    sawGo       bool // a go was compiled with usesGo off (see generate)
-    schedUsed   bool
-    netUsed     bool           // a std/net native was compiled (netRuntime)
-    constArrays map[int]string // array constant → its global
-    exitVars    []cvar         // the function's flagged variables, in declaration order
-    retSlot     string         // the result's storage on the way to ret.exit ("" unused)
-    retExit     bool           // a return jumps to ret.exit
-    stopExit    bool           // a stop check jumps to stop.exit
-    goSites     int
-    fnNames     map[int]string // FuncDecl id → funcName
-    lits        int            // function literals emitted
-    litBodies   []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
-    condDepth   int
+    externs       map[string]string // C function name → its declare line (ffi.hk)
+    cbThunks      map[int]string    // FuncDecl → its C thunk, for C callbacks
+    cvarFns       map[string]string // C variadic function + its call's argument types → the wrapper
+    cbTable       []string          // { value code, C thunk } entries
+    cbUsed        bool              // a C function takes a callback
+    c             Checker
+    goos          string
+    arch          string
+    trace         bool            // record frames for panics' stack traces (honk build -notrace: off)
+    fnTable       []string        // { code, name } of each function value's code, for honk_fn_name
+    fnLookup      bool            // honk_fn_name is used (go through a function value)
+    leafs         map[string]bool // the leaf functions compiled (by symbol)
+    knownLeafs    map[string]bool // those of an earlier pass: no stop check after calling them
+    noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
+    pureMemo      map[int]bool    // pureFunc's answers, by FuncDecl id
+    pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
+    typeDefs      string
+    globals       string
+    helperDefs    string
+    body          string
+    allocas       string
+    strs          map[string]string
+    types         map[int]string // named index → LLVM type name
+    helpers       map[string]bool
+    dropMemo      map[int]bool
+    errs          []string
+    intrinsics    map[string]bool
+    stdUsed       map[int]bool
+    stdQueue      []int
+    sentinels     map[int]int // sentinel constant → its bit
+    sentinelN     int
+    utabs         map[string]int
+    methodIDs     map[string]int
+    ifaceKeys     map[string]bool
+    ifaceDone     bool
+    usesGo        bool
+    debug         bool   // -g: DWARF line tables (gdebug.hk)
+    lines         bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
+    tracePrint    string // std/internal/trace's Print, which honk_trace calls (trace)
+    traceOverflow string // and its Overflow, which honk_overflow calls
+    dbg           string
+    dbgId         int
+    dbgCU         int
+    dbgType       int
+    dbgRoot       string
+    dbgFiles      map[int]int
+    dbgTypes      map[int]int // type → its debug type
+    dbgVoid       int
+    dbgDesc       int   // an interface's descriptor
+    dbgKept       []int // typedefs naming the types interfaces hold (retainedTypes)
+    dbgKeptId     int
+    dbgSP         int  // the subprogram of the function being emitted (0: none)
+    dbgArg        int  // the parameter being declared (1-based), or 0
+    sawGo         bool // a go was compiled with usesGo off (see generate)
+    schedUsed     bool
+    netUsed       bool           // a std/net native was compiled (netRuntime)
+    constArrays   map[int]string // array constant → its global
+    exitVars      []cvar         // the function's flagged variables, in declaration order
+    retSlot       string         // the result's storage on the way to ret.exit ("" unused)
+    retExit       bool           // a return jumps to ret.exit
+    stopExit      bool           // a stop check jumps to stop.exit
+    goSites       int
+    fnNames       map[int]string // FuncDecl id → funcName
+    lits          int            // function literals emitted
+    litBodies     []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
+    condDepth     int
 
     // the function being emitted
     fd      int
@@ -200,7 +201,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         }
     }
     if trace {
-        g.tracePrint = g.traceFunc(p)
+        g.tracePrint = g.traceFunc(p, "Print")
+        g.traceOverflow = g.traceFunc(p, "Overflow")
     }
     for len(g.stdQueue) > 0 {
         let fd = g.stdQueue[0]
@@ -257,8 +259,8 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         append(mut setup, "  call void @honk_sched_init()\n")
         end = "  call void @honk_shutdown()\n" // stop the other goroutines
     }
-    // after sched_init: with goroutines, the main goroutine holds the frame state
-    append(mut setup, "  call void @honk_stack_init()\n")
+    // stack overflows: the fault handler and the main thread's signal stack
+    append(mut setup, "  call void @honk_signals_init()\n")
     let sig, _ = g.c.info.Sigs.get(mainFn)
     let name = g.fnName(p, mainFn)
     if len(g.c.ts.list[sig].Results) == 0 {
@@ -276,16 +278,16 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     return out, none, false, take(mut g.c), take(mut g.leafs), used
 }
 
-// traceFunc is the LLVM name of std/internal/trace's Print (queued for
-// compiling), or "" if the program does not have it.
-func (g mut Gen) traceFunc(p load.Program) string {
+// traceFunc is the LLVM name of std/internal/trace's function name
+// (queued for compiling), or "" if the program does not have it.
+func (g mut Gen) traceFunc(p load.Program, name string) string {
     for m in p.Modules {
         if m.Path != "std/internal/trace" {
             continue
         }
         for f in m.Files {
             for fd in f.Funcs {
-                if fd.Name == "Print" && !fd.HasRecv {
+                if fd.Name == name && !fd.HasRecv {
                     return g.fnNameById(fd.Id)
                 }
             }
@@ -659,10 +661,10 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         g.dbgSP = g.dbgSubprogram(fname, g.fnName(p, fd.Id), fd.Pos, false)
         dbgRef = sp(" !dbg !%d", str(g.dbgSP))
     }
-    // no tail calls: recursion stays recursion, so the stack check below
-    // catches runaway recursion instead of looping forever
-    let header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
-        strings.Join(params, ", "), dbgRef)
+    // no tail calls: recursion stays recursion, so runaway recursion
+    // overflows the stack instead of looping forever
+    let header = sp("define private %s %s(%s) \"disable-tail-calls\"=\"true\"%s%s {\nentry:\n", g.resultType(fd.Pos), g.fnName(p, fd.Id),
+        strings.Join(params, ", "), g.probeAttr(), dbgRef)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
@@ -688,12 +690,12 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     g.emitExits()
     if isLeaf(g.body, g.pureNames) {
-        // a leaf (it calls no function): no stack check (it cannot
-        // recurse)
+        // a leaf (it calls no function): its callers need no stop check
+        // after calling it, and it needs no stack check (it cannot recurse)
         g.leafs.set(g.fnName(p, fd.Id), true)
         return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.body)
     }
-    return sp("%s%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.pushFrame(), g.stackCheck(fname, fd.Pos), g.body)
+    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos), g.body)
 }
 
 // isBitsNative reports whether callee is a math/bits or std/simd native:
@@ -704,11 +706,8 @@ func isBitsNative(callee string) bool {
 
 // isLeaf reports whether body calls nothing but LLVM intrinsics, the
 // math/bits and std/simd natives, pure functions (pureFunc) and the
-// panic helpers, and does not use the frame state.
+// panic helpers.
 func isLeaf(body string, pure map[string]bool) bool {
-    if strings.Contains(body, "%fr.") {
-        return false
-    }
     let mut at = 0
     for {
         let i = strings.Index(substr(body, at, len(body)), "call ")
@@ -722,7 +721,7 @@ func isLeaf(body string, pure map[string]bool) bool {
         }
         let callee = substr(rest, 0, end)
         let at0 = strings.LastIndex(callee, "@")
-        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || strings.Contains(callee, "@honk_stack_overflow") || isBitsNative(callee) ||
+        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || isBitsNative(callee) ||
             (at0 >= 0 && pure.has(substr(callee, at0, len(callee))))
         if !ok {
             return false
@@ -731,27 +730,44 @@ func isLeaf(body string, pure map[string]bool) bool {
     }
 }
 
-// pushFrame starts a function: it gets the frame state of the code running
-// (%fst: a thread-local, or the goroutine's in a program with goroutines,
-// which move between threads) for the stack check.
-func (g mut Gen) pushFrame() string {
-    return "  %fr.s = call ptr @honk_cur_fst()\n"
+// stackCheck ends a function's entry block. Windows only (elsewhere a
+// guard area catches overflows: faultIR): a panic if the stack is below
+// the limit of the code running (thread or goroutine), else on to the
+// body.
+func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
+    if g.goos != "windows" {
+        return "  br label %start\n"
+    }
+    g.useIntrinsic("declare ptr @llvm.stacksave()")
+    let f = g.strConst(fname)
+    let pos = g.strConst(g.c.posText(at))
+    return sp("  %%fr.s = call ptr @honk_cur_fst()\n  %%sp.at = call ptr @llvm.stacksave()\n  %%sp.a = ptrtoint ptr %%sp.at to i64\n  %%sp.limp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 3\n  %%sp.lim = load i64, ptr %%sp.limp\n  %%sp.low = icmp ult i64 %%sp.a, %%sp.lim\n  br i1 %%sp.low, label %%stack.overflow, label %%start, !prof !0\nstack.overflow:\n  call void @honk_stack_overflow(%%str %s, %%str %s)\n  unreachable\n",
+        f, pos)
+}
+
+// traceName is a function's name in stack traces (and DWARF), from its
+// LLVM name: module.function without std. (main.walk, fmt.Println).
+func traceName(symbol string) string {
+    return strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(symbol, "@"), "\""), "\""), "std.")
+}
+
+// probeAttr makes a function touch a frame over a page one page at a
+// time, so it cannot jump over a stack's guard area (Windows' __chkstk
+// does it already), and gives it unwind tables exact at every
+// instruction (uwtable: asynchronous), which the overflow handler's
+// backtrace needs from a fault in a prologue (arm64's are exact only at
+// calls otherwise).
+func (g Gen) probeAttr() string {
+    if g.goos == "windows" {
+        return ""
+    }
+    return " uwtable \"probe-stack\"=\"inline-asm\""
 }
 
 // markCall records a call site's position in the line tables: panics'
 // stack traces read it back (the return address's line).
 func (g mut Gen) markCall(pos syntax.Pos) {
     g.dbgMark(pos)
-}
-
-// stackCheck is the entry block's end: a panic if the stack is below the
-// limit of the code running (thread or goroutine), else on to the body.
-func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
-    g.useIntrinsic("declare ptr @llvm.stacksave()")
-    let f = g.strConst(fname)
-    let pos = g.strConst(g.c.posText(at))
-    return sp("  %%sp.at = call ptr @llvm.stacksave()\n  %%sp.a = ptrtoint ptr %%sp.at to i64\n  %%sp.limp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 3\n  %%sp.lim = load i64, ptr %%sp.limp\n  %%sp.low = icmp ult i64 %%sp.a, %%sp.lim\n  br i1 %%sp.low, label %%stack.overflow, label %%start, !prof !0\nstack.overflow:\n  call void @honk_stack_overflow(%%str %s, %%str %s)\n  unreachable\n",
-        f, pos)
 }
 
 // alloca reserves storage in the entry block, so a loop does not grow the stack.
