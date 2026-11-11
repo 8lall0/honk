@@ -205,7 +205,7 @@ Several enums of a module may have a variant of the same name (`Empty`, `None`, 
 
 ### Function types
 
-A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own (a capture that cannot be cloned, such as a `File`, makes `clone` panic). Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `go` (`go own func() { ... }()`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
 
 ```
 func less(a int, b int) bool {

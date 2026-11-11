@@ -199,8 +199,9 @@ changed) before committing.
   **Function values move** (2026-11-03; they were copy types sharing a
   counted env, which let two goroutines race on an own closure's
   captures): `clone(f)` = `honk_fn_clone`, a new env from the literal's
-  `envClone` helper (captures cloned; a non-clonable capture panics, since
-  a func type does not tell its captures). Cloning a function value that
+  `envClone` helper (captures cloned). Since 2026-11-11 an own literal
+  must keep clonable captures only (funcLit; error at the literal),
+  except one started at once by go (`c.goLits`), so clone(f) cannot fail. Cloning a function value that
   may borrow (a borrowing closure, a func-typed read param) is an error
   (`ocloneFunc` in own.hk). Naming a function is a new value each time
   (`move` returns it as is).

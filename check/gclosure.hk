@@ -305,8 +305,9 @@ func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
 
 // envClone emits the clone function of an own closure's env: a new env
 // (one reference) holding clones of the captures, so the clone has state
-// of its own. A capture that cannot be cloned panics (a function type does
-// not tell what it captures, so the checker cannot).
+// of its own. The checker makes own closures keep clonable captures only,
+// except those go starts at once (never cloned): for them a capture that
+// cannot be cloned panics, unreachably.
 func (g mut Gen) envClone(name string, envT string, caps []int, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))

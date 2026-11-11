@@ -594,6 +594,9 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int 
 }
 
 func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr) int {
+    if call.Fun is syntax.EFunc(fl) {
+        c.goLits.set(fl.Id, true) // run once, never cloned: any captures
+    }
     c.call(p, call)
     if !c.info.Calls.has(call.Id) {
         return TInvalid

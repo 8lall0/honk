@@ -1,0 +1,20 @@
+// expect: the closure keeps f (File), which cannot be cloned
+module main
+
+import "fmt"
+
+struct File {
+    fd int
+}
+
+func (f mut File) drop() {
+    fmt.Println("close", f.fd)
+}
+
+func main() {
+    let f = File{ fd: 3 }
+    let g = own func() int {
+        return f.fd
+    }
+    fmt.Println(g())
+}

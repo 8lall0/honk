@@ -974,6 +974,21 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
             append(mut caps, s)
         }
     }
+    if fl.Own && !c.goLits.has(fl.Id) {
+        // a function value can be cloned (clone(f), a ServeMux per
+        // connection), so what an own closure keeps must be clonable
+        for s in caps {
+            let t = c.syms[s].Type
+            if c.isCopy(t) {
+                continue
+            }
+            let why = c.clonable(t)
+            if why != "" {
+                c.errorf(fl.Pos, format("the closure keeps {} ({}), which cannot be cloned: {}; function values must be clonable (keep it in an rc, or start the closure with go)",
+                    c.syms[s].Name, c.ts.str(t), why))
+            }
+        }
+    }
     c.info.Captures.set(fl.Id, own caps)
     return sig
 }
