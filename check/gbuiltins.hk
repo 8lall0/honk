@@ -188,7 +188,16 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = call i64 @llvm.umin.i64(i64 %s, i64 %s)", n, dn, sn))
         g.memmove(dp, src, n, size)
         return n, oneT(TInt)
-    } else if name == "append" {
+    }
+    return g.builtinMore(p, call, ci)
+}
+
+// builtinMore is builtin's second part (one function would be big enough
+// to slow clang down noticeably).
+func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    let pos = call.Pos
+    let name = ci.Name
+    if name == "append" {
         let addr, _, ok = g.place(p, call.Args[0].X)
         if !ok {
             g.errorf(pos, sp("append to %s", exprString(call.Args[0].X)))
@@ -295,7 +304,15 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = mul i64 %s, %s", total, size, n))
         g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
         return g.sliceValue(buf, n, n), oneT(tt)
-    } else if name == "unbox" {
+    }
+    return g.builtinRest(p, call, ci)
+}
+
+// builtinRest is builtin's third part.
+func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+    let pos = call.Pos
+    let name = ci.Name
+    if name == "unbox" {
         // the box is consumed: its value (a zero T if it was never used)
         // moves out, and the box is freed
         let v, t = g.move(p, call.Args[0].X)

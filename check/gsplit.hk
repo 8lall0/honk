@@ -1,0 +1,556 @@
+// Splitting a module into units that clang compiles in parallel and lld
+// links with ThinLTO (which still inlines across them): unit 0 holds the
+// runtime, the helpers, @main and every global with an identity (mutable ones, descriptors, tables); the program's own code
+// and closures are one unit; each big std module is one, the small ones
+// share a few. A unit declares what it calls elsewhere (those functions alone are hidden;
+// the others stay private, which keeps local inlining and the other
+// optimizations of functions with known callers), copies the string-like
+// constants it uses (private unnamed_addr: no identity) and declares the other
+// globals as external; it carries the metadata its lines refer to.
+module check
+
+import "strings"
+
+// a function's text: lines first..last (its header to its closing brace)
+struct irFunc {
+    name  string
+    first int
+    last  int
+    unit  int
+}
+
+// a global's line; dup: a constant without identity, copied into each
+// unit that uses it
+struct irGlobal {
+    line string
+    dup  bool
+}
+
+// SplitIR splits the text of a module into units (one unit if it has too
+// few functions to gain from it).
+func SplitIR(ir string) []string {
+    let lines = strings.Split(ir, "\n")
+    let mut types []string
+    let mut decls []string
+    let mut asmLines []string
+    let mut named []string
+    let mut meta map[int]string
+    let mut globals map[string]irGlobal
+    let mut globalOrder []string
+    let mut funcs []irFunc
+    let mut fnAt map[string]int
+    let mut i = 0
+    for i < len(lines) {
+        let l = lines[i]
+        if strings.HasPrefix(l, "define ") {
+            let mut end = i
+            for end < len(lines) && lines[end] != "}" {
+                end++
+            }
+            let name = defineName(l)
+            fnAt.set(clone(name), len(funcs))
+            append(mut funcs, irFunc{ name: name, first: i, last: end })
+            i = end + 1
+            continue
+        }
+        if strings.HasPrefix(l, "%") {
+            append(mut types, clone(l))
+        } else if strings.HasPrefix(l, "declare ") {
+            append(mut decls, clone(l))
+        } else if strings.HasPrefix(l, "module asm ") {
+            append(mut asmLines, clone(l))
+        } else if strings.HasPrefix(l, "!llvm.") {
+            append(mut named, clone(l))
+        } else if strings.HasPrefix(l, "!") {
+            let eq = strings.Index(l, " = ")
+            if eq > 1 {
+                let n = mdNumber(l, 1)
+                if n >= 0 {
+                    meta.set(n, clone(l))
+                }
+            }
+        } else if strings.HasPrefix(l, "@") {
+            let eq = strings.Index(l, " = ")
+            if eq > 0 {
+                let name = substr(l, 0, eq)
+                let rest = substr(l, eq + 3, len(l))
+                let dup = strings.HasPrefix(rest, "private unnamed_addr constant ")
+                globals.set(clone(name), irGlobal{ line: clone(l), dup: dup })
+                append(mut globalOrder, own name)
+            }
+        }
+        i++
+    }
+    if len(funcs) < 200 {
+        let mut one []string
+        append(mut one, clone(ir))
+        return one
+    }
+    // the units: by module (sizes in bytes); a big module is cut into
+    // consecutive chunks, small ones share a unit (by a stable hash of the
+    // name), so that units come out about the same size
+    let mut size map[string]int
+    for f in funcs {
+        let k = unitKey(f.name)
+        let mut n = 0
+        if size.has(k) {
+            let s, _ = size.get(k)
+            n = s
+        }
+        size.set(own k, n + funcBytes(lines, f))
+    }
+    let mut unitOf map[string]int
+    unitOf.set("rt", 0)
+    let mut nunits = 1
+    let mut keys = size.keys()
+    sortStrings(mut keys)
+    for k in keys {
+        if unitOf.has(k) {
+            continue
+        }
+        let s, _ = size.get(k)
+        let mut u = clone(k)
+        if s < smallUnit {
+            u = "misc." + str(int(fnv(k) % 4))
+        }
+        if !unitOf.has(u) {
+            unitOf.set(clone(u), nunits)
+            nunits++
+        }
+        let n, _ = unitOf.get(u)
+        unitOf.set(clone(k), n)
+    }
+    // chunks of the big ones
+    let mut filled map[int]int
+    let mut chunkOf map[int]int // a unit's current chunk
+    for let mut j = 0; j < len(funcs); j++ {
+        let k = unitKey(funcs[j].name)
+        let base, _ = unitOf.get(k)
+        let mut u = base
+        if chunkOf.has(base) {
+            let c, _ = chunkOf.get(base)
+            u = c
+        }
+        let mut have = 0
+        if filled.has(u) {
+            let h, _ = filled.get(u)
+            have = h
+        }
+        let b = funcBytes(lines, funcs[j])
+        if base != 0 && have > 0 && have + b > bigUnit {
+            u = nunits
+            nunits++
+            chunkOf.set(base, u)
+            have = 0
+        }
+        filled.set(u, have + b)
+        funcs[j].unit = u
+    }
+    // a function another unit refers to (or a global of unit 0, for one
+    // outside it) is linked across units (hidden); the others stay private
+    let mut exported map[string]bool
+    for f in funcs {
+        let mut refs map[string]bool
+        let mut none map[int]bool
+        for k in f.first..f.last + 1 {
+            scanRefs(lines[k], mut refs, mut none)
+        }
+        for r in refs.keys() {
+            if fnAt.has(r) {
+                let j, _ = fnAt.get(r)
+                if funcs[j].unit != f.unit {
+                    exported.set(clone(r), true)
+                }
+            }
+        }
+    }
+    for name in globalOrder {
+        let g, _ = globals.get(name)
+        if g.dup {
+            continue
+        }
+        let mut refs map[string]bool
+        let mut none map[int]bool
+        scanRefs(g.line, mut refs, mut none)
+        for r in refs.keys() {
+            if fnAt.has(r) {
+                let j, _ = fnAt.get(r)
+                if funcs[j].unit != 0 {
+                    exported.set(clone(r), true)
+                }
+            }
+        }
+    }
+    let mut out []string
+    for u in 0..nunits {
+        let text = unitText(lines, u, types, decls, named, meta, globals, globalOrder, funcs, fnAt, exported)
+        if text != "" {
+            append(mut out, own text)
+        }
+    }
+    if len(asmLines) > 0 {
+        // module asm makes ThinLTO import nothing from its unit (it could
+        // refer to local symbols), so it goes alone
+        let mut a = "; generated by honk build (module asm)\n"
+        for l in asmLines {
+            append(mut a, l)
+            append(mut a, "\n")
+        }
+        append(mut out, own a)
+    }
+    return out
+}
+
+// a module group below smallUnit bytes shares a unit; a unit is cut
+// past bigUnit bytes
+let smallUnit = 150000
+let bigUnit = 600000
+
+// funcBytes is the size of a function's text.
+func funcBytes(lines []string, f irFunc) int {
+    let mut n = 0
+    for k in f.first..f.last + 1 {
+        n += len(lines[k]) + 1
+    }
+    return n
+}
+
+// unitText is the text of unit u ("" if it has no function).
+func unitText(lines []string, u int, types []string, decls []string, named []string, meta map[int]string, globals map[string]irGlobal,
+    globalOrder []string, funcs []irFunc, fnAt map[string]int, exported map[string]bool) string {
+    let mut body = ""
+    let mut refs map[string]bool
+    let mut mds map[int]bool
+    let mut any = false
+    for f in funcs {
+        if f.unit != u {
+            continue
+        }
+        any = true
+        for k in f.first..f.last + 1 {
+            let l = lines[k]
+            if k == f.first {
+                if strings.HasPrefix(l, "define private ") && exported.has(f.name) {
+                    append(mut body, "define hidden " + substr(l, 15, len(l)))
+                } else {
+                    append(mut body, l)
+                }
+            } else {
+                append(mut body, l)
+            }
+            append(mut body, "\n")
+            scanRefs(l, mut refs, mut mds)
+        }
+        append(mut body, "\n")
+    }
+    if !any {
+        return ""
+    }
+    // unit 0 defines the globals with an identity
+    let mut owned = ""
+    if u == 0 {
+        for name in globalOrder {
+            let g, _ = globals.get(name)
+            if g.dup {
+                continue
+            }
+            append(mut owned, hiddenGlobal(g.line))
+            append(mut owned, "\n")
+            scanRefs(g.line, mut refs, mut mds)
+        }
+    }
+    // the constants copied in (and what they refer to), the others declared
+    let mut gtext = ""
+    let mut done map[string]bool
+    let mut work = refs.keys()
+    for len(work) > 0 {
+        let name = take(mut work[len(work) - 1])
+        truncate(mut work, len(work) - 1)
+        if done.has(name) || !globals.has(name) {
+            continue
+        }
+        done.set(clone(name), true)
+        let g, _ = globals.get(name)
+        if g.dup {
+            append(mut gtext, g.line)
+            append(mut gtext, "\n")
+            let mut more map[string]bool
+            scanRefs(g.line, mut more, mut mds)
+            for m in more.keys() {
+                refs.set(clone(m), true)
+                append(mut work, clone(m))
+            }
+        } else if u != 0 && !strings.HasPrefix(name, "@llvm.") {
+            let mut tls = ""
+            if strings.Contains(g.line, " thread_local ") {
+                tls = "thread_local "
+            }
+            append(mut gtext, name + " = external hidden " + tls + "global i8\n")
+        }
+    }
+    // functions defined in other units
+    let mut fdecls = ""
+    for name in refs.keys() {
+        if !fnAt.has(name) {
+            continue
+        }
+        let j, _ = fnAt.get(name)
+        if funcs[j].unit != u {
+            append(mut fdecls, declOf(lines[funcs[j].first]))
+            append(mut fdecls, "\n")
+        }
+    }
+    // the metadata the unit refers to, and what that refers to
+    for l in named {
+        let mut none map[string]bool
+        scanRefs(l, mut none, mut mds)
+    }
+    let mut mtext = ""
+    let mut seen map[int]bool
+    let mut mwork = mds.keys()
+    for len(mwork) > 0 {
+        let n = mwork[len(mwork) - 1]
+        truncate(mut mwork, len(mwork) - 1)
+        if seen.has(n) || !meta.has(n) {
+            continue
+        }
+        seen.set(n, true)
+        let l, _ = meta.get(n)
+        append(mut mtext, l)
+        append(mut mtext, "\n")
+        let mut none map[string]bool
+        let mut more map[int]bool
+        scanRefs(l, mut none, mut more)
+        for m in more.keys() {
+            append(mut mwork, m)
+        }
+    }
+    let mut text = "; generated by honk build (a unit)\n"
+    for t in types {
+        append(mut text, t)
+        append(mut text, "\n")
+    }
+    for d in decls {
+        append(mut text, d)
+        append(mut text, "\n")
+    }
+    append(mut text, fdecls)
+    append(mut text, owned)
+    append(mut text, gtext)
+    append(mut text, body)
+    for l in named {
+        append(mut text, l)
+        append(mut text, "\n")
+    }
+    append(mut text, mtext)
+    return text
+}
+
+// unitKey is the group of a function by its name: the runtime and the
+// helpers (unit 0), the program's own code and closures, or a std module
+// (its first three name segments).
+func unitKey(name string) string {
+    let n = strings.TrimSuffix(strings.TrimPrefix(name, "@\""), "\"")
+    if strings.HasPrefix(n, "std.") {
+        let parts = strings.Split(n, ".")
+        if len(parts) >= 4 {
+            return parts[0] + "." + parts[1] + "." + parts[2]
+        }
+        return parts[0] + "." + parts[1]
+    }
+    let dot = strings.IndexByte(n, '.')
+    if dot < 0 || strings.HasPrefix(n, "@") {
+        return "rt" // honk_*, main
+    }
+    match substr(n, 0, dot) {
+        "drop", "clone", "text", "thunk", "go", "eq", "cmp", "fv", "cb", "mtab", "hash", "key" {
+            return "rt"
+        }
+        else {
+            return "user"
+        }
+    }
+}
+
+// defineName is the symbol a define line defines.
+func defineName(l string) string {
+    let at = strings.IndexByte(l, '@')
+    if at < 0 {
+        return ""
+    }
+    if at + 1 < len(l) && l[at + 1] == '"' {
+        let end = strings.IndexByte(substr(l, at + 2, len(l)), '"')
+        return substr(l, at, at + 2 + end + 1)
+    }
+    let end = strings.IndexByte(substr(l, at, len(l)), '(')
+    return substr(l, at, at + end)
+}
+
+// declOf is the declaration of the function a define line defines: its
+// result, parameter types and attributes, hidden.
+func declOf(l string) string {
+    let name = defineName(l)
+    let at = strings.Index(l, name)
+    let mut head = substr(l, 0, at)
+    head = strings.TrimPrefix(strings.TrimPrefix(head, "define private "), "define hidden ")
+    head = strings.TrimPrefix(head, "define ")
+    let open = at + len(name)
+    // the parameters, to their closing parenthesis
+    let mut depth = 0
+    let mut close = open
+    for k in open..len(l) {
+        let c = l[k]
+        if c == '(' || c == '{' || c == '[' || c == '<' {
+            depth++
+        } else if c == ')' || c == '}' || c == ']' || c == '>' {
+            depth--
+            if depth == 0 {
+                close = k
+                break
+            }
+        }
+    }
+    let params = substr(l, open + 1, close)
+    let mut types []string
+    for p in splitTop(params) {
+        let s = strings.TrimSpace(p)
+        if s == "" {
+            continue
+        }
+        let sp = strings.LastIndex(s, " ")
+        if sp > 0 && s[sp + 1] == '%' {
+            append(mut types, substr(s, 0, sp))
+        } else {
+            append(mut types, clone(s))
+        }
+    }
+    let mut attrs = substr(l, close + 1, len(l))
+    attrs = strings.TrimSuffix(attrs, " {")
+    let d = strings.Index(attrs, " !dbg ")
+    if d >= 0 {
+        attrs = substr(attrs, 0, d)
+    }
+    return "declare hidden " + head + name + "(" + strings.Join(types, ", ") + ")" + attrs
+}
+
+// splitTop splits s at the commas outside brackets.
+func splitTop(s string) []string {
+    let mut out []string
+    let mut depth = 0
+    let mut start = 0
+    for k in 0..len(s) {
+        let c = s[k]
+        if c == '(' || c == '{' || c == '[' || c == '<' {
+            depth++
+        } else if c == ')' || c == '}' || c == ']' || c == '>' {
+            depth--
+        } else if c == ',' && depth == 0 {
+            append(mut out, substr(s, start, k))
+            start = k + 1
+        }
+    }
+    append(mut out, substr(s, start, len(s)))
+    return out
+}
+
+// hiddenGlobal is a global's line with private/internal linkage made
+// hidden (linked from the other units).
+func hiddenGlobal(l string) string {
+    let eq = strings.Index(l, " = ")
+    let name = substr(l, 0, eq)
+    let mut rest = substr(l, eq + 3, len(l))
+    if strings.HasPrefix(rest, "private ") {
+        rest = "hidden " + substr(rest, 8, len(rest))
+    } else if strings.HasPrefix(rest, "internal ") {
+        rest = "hidden " + substr(rest, 9, len(rest))
+    }
+    return name + " = " + rest
+}
+
+// scanRefs adds the globals (@name, @"name") and metadata (!N) a line
+// refers to.
+func scanRefs(l string, globals mut map[string]bool, mds mut map[int]bool) {
+    let n = len(l)
+    let mut k = 0
+    let mut inStr = false
+    for k < n {
+        let c = l[k]
+        if c == '"' && (k == 0 || l[k - 1] != '@') {
+            inStr = !inStr
+            k++
+            continue
+        }
+        if inStr {
+            k++
+            continue
+        }
+        if c == '@' && k + 1 < n {
+            if l[k + 1] == '"' {
+                let end = strings.IndexByte(substr(l, k + 2, n), '"')
+                if end >= 0 {
+                    globals.set(substr(l, k, k + 2 + end + 1), true)
+                    k = k + 2 + end + 1
+                    continue
+                }
+            }
+            let mut e = k + 1
+            for e < n && isSymChar(l[e]) {
+                e++
+            }
+            if e > k + 1 {
+                globals.set(substr(l, k, e), true)
+            }
+            k = e
+            continue
+        }
+        if c == '!' && k + 1 < n && l[k + 1] >= '0' && l[k + 1] <= '9' {
+            let v = mdNumber(l, k + 1)
+            if v >= 0 {
+                mds.set(v, true)
+            }
+            k++
+            for k < n && l[k] >= '0' && l[k] <= '9' {
+                k++
+            }
+            continue
+        }
+        k++
+    }
+}
+
+func isSymChar(c u8) bool {
+    return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '$' || c == '-'
+}
+
+// mdNumber is the number starting at l[at] (-1 if none).
+func mdNumber(l string, at int) int {
+    let mut v = 0
+    let mut k = at
+    for k < len(l) && l[k] >= '0' && l[k] <= '9' {
+        v = v * 10 + int(l[k] - '0')
+        k++
+    }
+    if k == at {
+        return -1
+    }
+    return v
+}
+
+// fnv is the 32-bit FNV-1a hash of s.
+func fnv(s string) u32 {
+    let mut h = u32(2166136261)
+    for k in 0..len(s) {
+        h = wrap_mul(h ^ u32(s[k]), u32(16777619))
+    }
+    return h
+}
+
+func sortStrings(xs mut []string) {
+    for i in 1..len(xs) {
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j-- {
+            let t = take(mut xs[j])
+            xs[j] = take(mut xs[j - 1])
+            xs[j - 1] = t
+        }
+    }
+}

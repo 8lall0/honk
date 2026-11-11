@@ -10,6 +10,8 @@ import "io"
 import "load"
 import "os"
 import "path"
+import "routine"
+import "sort"
 import "strconv"
 import "strings"
 import "syntax"
@@ -218,6 +220,7 @@ func build(args []string) int {
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
+    fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
@@ -261,7 +264,8 @@ func build(args []string) int {
         }
         return 0
     }
-    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+        fs.GetInt("units"))
 }
 
 // clang compiles ir to the executable out.
@@ -277,14 +281,7 @@ func optLevel(debug bool, noopt bool) string {
     return "-O2"
 }
 
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string) int {
-    let llPath = out + ".honk.ll"
-    let werr = os.WriteFile(llPath, bytes(ir))
-    if werr != nil {
-        let mut stderr = os.Stderr()
-        let _, _ = fmt.Fprintln(mut stderr, werr)
-        return 1
-    }
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units int) int {
     let mut cc = clone(explicit)
     if cc == "" {
         cc = os.Getenv("HONK_CC")
@@ -292,38 +289,63 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     if cc == "" {
         cc = defaultClang()
     }
-    let mut ccArgs []string
+    // the target's flags, for compiling and for linking
+    let mut target []string
+    let mut linkFlags []string
     if goos == "windows" {
-        let mut cpu = "x86_64"
+        let mut cpuName = "x86_64"
         if arch == "arm64" {
-            cpu = "aarch64"
+            cpuName = "aarch64"
         }
-        append(mut ccArgs, "--target=" + cpu + "-w64-windows-gnu")
+        append(mut target, "--target=" + cpuName + "-w64-windows-gnu")
         // the main thread's stack: 64 MB reserved, as a goroutine's (the
         // default 1 MB overflows on deep recursion that works elsewhere)
-        append(mut ccArgs, "-Wl,--stack,67108864")
+        append(mut linkFlags, "-Wl,--stack,67108864")
     } else {
-        append(mut ccArgs, "-pthread")
-        append(mut ccArgs, "-lm")
+        append(mut target, "-pthread")
+        append(mut linkFlags, "-lm")
     }
-    append(mut ccArgs, clone(opt))
+    append(mut target, clone(opt))
     if cpu != "" {
         // instructions beyond the baseline (std/simd's vectors get wider)
-        append(mut ccArgs, "-march=" + cpu)
+        append(mut target, "-march=" + cpu)
     }
-    append(mut ccArgs, "-Wno-override-module")
-    append(mut ccArgs, clone(llPath))
-    append(mut ccArgs, "-o")
-    append(mut ccArgs, clone(out))
-    for i in 0..len(links) {
-        append(mut ccArgs, "-l" + links[i])
+    append(mut target, "-Wno-override-module")
+    let mut libs []string
+    for l in links {
+        append(mut libs, "-l" + l)
     }
     if goos == "windows" {
         // Winsock for std/net, bcrypt for crypto/rand (after the objects;
         // unused, they add nothing)
-        append(mut ccArgs, "-lws2_32")
-        append(mut ccArgs, "-lbcrypt")
-        append(mut ccArgs, "-lcrypt32")
+        append(mut libs, "-lws2_32")
+        append(mut libs, "-lbcrypt")
+        append(mut libs, "-lcrypt32")
+    }
+    if units != 1 && goos != "darwin" {
+        let _, lerr = exec.LookPath("ld.lld")
+        if lerr == nil {
+            let parts = check.SplitIR(ir)
+            if len(parts) > 1 {
+                return clangUnits(parts, out, cc, target, linkFlags, libs)
+            }
+        }
+    }
+    let llPath = out + ".honk.ll"
+    let werr = os.WriteFile(llPath, bytes(ir))
+    if werr != nil {
+        eprintErr(werr)
+        return 1
+    }
+    let mut ccArgs = clone(target)
+    append(mut ccArgs, clone(llPath))
+    append(mut ccArgs, "-o")
+    append(mut ccArgs, clone(out))
+    for f in linkFlags {
+        append(mut ccArgs, clone(f))
+    }
+    for l in libs {
+        append(mut ccArgs, clone(l))
     }
     let mut cmd = exec.Command(cc, ccArgs...)
     cmd.Stdout = os.Stderr()
@@ -331,11 +353,107 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     let rerr = cmd.Run()
     let _ = os.Remove(llPath)
     if rerr != nil {
-        let mut stderr = os.Stderr()
-        let _, _ = fmt.Fprintln(mut stderr, format("honk build: {} failed:", cc), rerr)
+        eprintErr(error(format("honk build: {} failed: {}", cc, rerr)))
         return 1
     }
     return 0
+}
+
+// compileUnits compiles the units numbered in todo (lls[i] to objs[i]),
+// sending whether each worked.
+func compileUnits(todo chan int, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
+    for i in todo {
+        let mut args = clone(target)
+        append(mut args, "-flto=thin")
+        // a wrapper's linker flags are no use here (not a warning)
+        append(mut args, "-Wno-unused-command-line-argument")
+        append(mut args, "-c")
+        append(mut args, clone(lls[i]))
+        append(mut args, "-o")
+        append(mut args, clone(objs[i]))
+        let mut cmd = exec.Command(cc, args...)
+        cmd.Stdout = os.Stderr()
+        cmd.Stderr = os.Stderr()
+        let err = cmd.Run()
+        if err != nil {
+            eprintErr(error(format("honk build: {} failed: {}", cc, err)))
+        }
+        send(results, err == nil)
+    }
+}
+
+// clangUnits compiles the units of a split module (check.SplitIR) in
+// parallel, as ThinLTO bitcode, and links them with lld, which optimizes
+// them in parallel too, inlining across them.
+func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) int {
+    let jobs = routine.NumCPU()
+    let mut objs []string
+    let mut lls []string
+    for i in 0..len(parts) {
+        let ll = format("{}.honk.{}.ll", out, i)
+        let werr = os.WriteFile(ll, bytes(parts[i]))
+        if werr != nil {
+            eprintErr(werr)
+            return 1
+        }
+        append(mut lls, own ll)
+        append(mut objs, format("{}.honk.{}.o", out, i))
+    }
+    // a pool of jobs workers, the biggest units first
+    let todo = make(chan int, len(parts))
+    let mut order []int
+    for i in 0..len(parts) {
+        append(mut order, i)
+    }
+    sort.SliceFunc(mut order, func(a int, b int) bool {
+        return len(parts[a]) > len(parts[b])
+    })
+    for i in order {
+        send(todo, i)
+    }
+    close(todo)
+    let results = make(chan bool, len(parts))
+    for w in 0..jobs {
+        go compileUnits(todo, results, clone(cc), clone(target), clone(lls), clone(objs))
+    }
+    let mut failed = false
+    for i in 0..len(parts) {
+        let ok, _ = recv(results)
+        failed = failed || !ok
+    }
+    let mut code = 0
+    if !failed {
+        let mut args = clone(target)
+        append(mut args, "-flto=thin")
+        append(mut args, "-fuse-ld=lld")
+        append(mut args, format("-Wl,--thinlto-jobs={}", jobs))
+        for o in objs {
+            append(mut args, clone(o))
+        }
+        append(mut args, "-o")
+        append(mut args, clone(out))
+        for f in linkFlags {
+            append(mut args, clone(f))
+        }
+        for l in libs {
+            append(mut args, clone(l))
+        }
+        let mut cmd = exec.Command(cc, args...)
+        cmd.Stdout = os.Stderr()
+        cmd.Stderr = os.Stderr()
+        let rerr = cmd.Run()
+        if rerr != nil {
+            eprintErr(error(format("honk build: {} failed: {}", cc, rerr)))
+            code = 1
+        }
+    } else {
+        code = 1
+    }
+    for i in 0..len(lls) {
+        let _ = os.Remove(lls[i])
+        let _ = os.Remove(objs[i])
+    }
+    return code
 }
 
 // run builds the program in dir to a temporary executable and runs it with
@@ -346,6 +464,7 @@ func run(args []string) int {
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (no line tables: a smaller executable, a faster build)")
+    fs.Int("units", 0, "1: compile one module (no parallel units: slower to build, sometimes faster to run)")
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
@@ -368,7 +487,8 @@ func run(args []string) int {
     if goos == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    let code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+        fs.GetInt("units"))
     if code != 0 {
         return code
     }

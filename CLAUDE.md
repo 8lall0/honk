@@ -1350,4 +1350,26 @@ borrows; most others are real conflicts with `g mut` methods).
   xor over 8 MB 102 → 24 ms (vectorized), a histogram 116 → 79 ms; the
   compiler unchanged. Left: overflow checks on index arithmetic
   (`i * n + j`), which need ranges LLVM cannot see.
+- **Parallel units** (2026-11-12, user's call: everywhere, `-units 1`
+  for one module): clang ran single-threaded (an HTTPS program 28 s, the
+  compiler 65 s). `check.SplitIR` (gsplit.hk) cuts the module's text into
+  units: unit 0 = the runtime, helpers, @main and every global with an
+  identity or mutable (hidden there, `external hidden global i8`
+  elsewhere); the program's own code; std modules by their first three
+  name segments, big ones cut in ~600 KB chunks, small ones sharing 4
+  units by hash; `module asm` alone (it makes ThinLTO import nothing from
+  its module). Functions referred to from another unit become hidden
+  (declared there from their define line), the rest stay private;
+  string-like constants (private unnamed_addr) are copied per unit;
+  each unit carries the metadata it refers to (its own copy of the CU).
+  main.hk's clangUnits compiles them with -flto=thin in a pool of
+  NumCPU goroutines, biggest first, and links with lld
+  (--thinlto-jobs). Needs ld.lld on PATH; macOS (untested LTO linking)
+  and programs under 200 functions stay one module. Results: HTTPS
+  program 28 → 8 s, the compiler 65 → 11 s (after splitting
+  check.Gen.builtin, an 11000-line function that alone held the link
+  at 20 s: register coalescing and tail merging grow faster than
+  linear). Cost at run time: a function in another unit is not
+  specialized for its caller (base64 encode +35%, sort +5-20%, the
+  compiler +2.5%; data loops unchanged).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.
