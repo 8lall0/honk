@@ -43,7 +43,7 @@ func Listen(address string, config tls.Config) (Listener, error) {
     }
     let udp, ?err = net.ListenUDP("udp", address)
     let mut l = Listener{ udp: udp, config: clone(config), key: rand.Bytes(32) }
-    for let mut i = 0; i < 65536; i++ {
+    for i in 0..65536 {
         append(mut l.buf, 0)
     }
     return l, nil
@@ -57,7 +57,7 @@ func (l Listener) Addr() string {
 // Close closes every connection (CONNECTION_CLOSE, no error) and the
 // socket.
 func (l mut Listener) Close() error {
-    for let mut i = 0; i < len(l.conns); i++ {
+    for i in 0..len(l.conns) {
         let _ = l.conns[i].Close(0x100, "")
     }
     l.sendAll()
@@ -67,7 +67,7 @@ func (l mut Listener) Close() error {
 // find is the index of the connection a datagram's destination ID names,
 // or -1.
 func (l Listener) find(dcid []u8) int {
-    for let mut i = 0; i < len(l.conns); i++ {
+    for i in 0..len(l.conns) {
         if bytesEqual(l.conns[i].scid, dcid) || bytesEqual(l.conns[i].odcid, dcid) {
             return i
         }
@@ -113,7 +113,7 @@ func (l Listener) openToken(token []u8, addr string) ([]u8, bool) {
         return []u8{}, false
     }
     let mut made = 0
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         made = (made << 8) | int(plain[i])
     }
     let age = time.Now().Unix() - made
@@ -254,7 +254,7 @@ func (l mut Listener) Poll(wait int) error {
     if wait >= 0 {
         deadline = now.Add(wait)
     }
-    for let mut i = 0; i < len(l.conns); i++ {
+    for i in 0..len(l.conns) {
         let pa = l.conns[i].ptoAt()
         if !pa.IsZero() && pa.Before(deadline) {
             deadline = pa
@@ -308,7 +308,7 @@ func (l mut Listener) Poll(wait int) error {
 // sendOut writes a connection's outbox to its client.
 func sendOut(udp mut net.UDPConn, c mut Conn) {
     let out = take(mut c.outbox)
-    for let mut i = 0; i < len(out); i++ {
+    for i in 0..len(out) {
         let _, _ = udp.WriteTo(out[i], c.peerAddr)
     }
 }
@@ -317,7 +317,7 @@ func (l mut Listener) sendAll() {
     for let mut i = 0; i < len(l.conns); i++ {
         let out = take(mut l.conns[i].outbox)
         let addr = clone(l.conns[i].peerAddr)
-        for let mut k = 0; k < len(out); k++ {
+        for k in 0..len(out) {
             let _, _ = l.udp.WriteTo(out[k], addr)
         }
     }
@@ -331,7 +331,7 @@ func (l mut Listener) Accept() (int, bool) {
     }
     let h = l.accepted[0]
     let mut rest []int
-    for let mut i = 1; i < len(l.accepted); i++ {
+    for i in 1..len(l.accepted) {
         append(mut rest, l.accepted[i])
     }
     l.accepted = rest
@@ -339,7 +339,7 @@ func (l mut Listener) Accept() (int, bool) {
 }
 
 func (l Listener) index(h int) int {
-    for let mut i = 0; i < len(l.conns); i++ {
+    for i in 0..len(l.conns) {
         if l.conns[i].serial == h {
             return i
         }

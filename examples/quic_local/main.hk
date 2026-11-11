@@ -38,7 +38,7 @@ func serve(l own quic.Listener) {
             for id in ss {
                 let data, fin, _ = ln.Take(h, id)
                 let mut k = -1
-                for let mut j = 0; j < len(ids); j++ {
+                for j in 0..len(ids) {
                     if ids[j] == id && owners[j] == h {
                         k = j
                     }
@@ -49,7 +49,7 @@ func serve(l own quic.Listener) {
                     append(mut bufs, []u8{})
                     k = len(ids) - 1
                 }
-                for let mut b = 0; b < len(data); b++ {
+                for b in 0..len(data) {
                     append(mut bufs[k], data[b])
                 }
                 if fin {
@@ -76,7 +76,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         return
     }
     let mut buf []u8
-    for let mut i = 0; i < 65536; i++ {
+    for i in 0..65536 {
         append(mut buf, 0)
     }
     let mut client = ""
@@ -132,7 +132,7 @@ func echo(c mut quic.Conn, msg string) (string, error) {
     let dl = time.Now().Add(60 * time.Second)
     for {
         let d, fin, ?rerr = c.Read(id, dl)
-        for let mut i = 0; i < len(d); i++ {
+        for i in 0..len(d) {
             append(mut got, d[i])
         }
         if fin {

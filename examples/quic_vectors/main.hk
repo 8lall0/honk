@@ -45,7 +45,7 @@ func main() {
     fmt.Println("mask:", x(mask) == "437b9aec36")
     let mut prot = clone(header)
     prot[0] ^= mask[0] & 0x0f
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         prot[len(prot) - 4 + i] = prot[len(prot) - 4 + i] ^ mask[1 + i]
     }
     fmt.Println("protected header:", x(prot) == "c000000001088394c8f03e5157080000449e7b9aec34")
@@ -61,7 +61,7 @@ func main() {
     let a5 = tls.QUICAEAD(tls.TLS_CHACHA20_POLY1305_SHA256, k5)
     let pn = 654360564
     let mut n5 = clone(iv5)
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         n5[11 - i] = n5[11 - i] ^ u8((pn >> (8 * i)) & 255)
     }
     let ct5 = a5.Seal([]u8{}, n5, []u8{1}, h("4200bff4"))

@@ -44,7 +44,7 @@ func (h mut halfConn) set12(s suite, key []u8, iv []u8) {
 // nonce is iv XOR the sequence number (TLS 1.3 and ChaCha20 in 1.2).
 func (h halfConn) nonce() []u8 {
     let mut n = clone(h.iv)
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         n[11 - i] = n[11 - i] ^ u8((h.seq >> u64(8 * i)) & 255)
     }
     return n
@@ -164,7 +164,7 @@ func (c mut Conn) fill() error {
     let ?ferr = c.flush()
     let mut buf [8192]u8
     let n, ?err = c.conn.Read(mut buf[:])
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut c.raw, buf[i])
     }
     return nil
@@ -205,7 +205,7 @@ func (c mut Conn) readRecord() error {
     let header = clone(c.raw[0:5])
     let body = clone(c.raw[5:5 + n])
     let mut rest []u8
-    for let mut i = 5 + n; i < len(c.raw); i++ {
+    for i in 5 + n..len(c.raw) {
         append(mut rest, c.raw[i])
     }
     c.raw = rest
@@ -239,7 +239,7 @@ func (c mut Conn) readRecord() error {
                     return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
                 }
                 nonce = clone(c.in.iv)
-                for let mut i = 0; i < 8; i++ {
+                for i in 0..8 {
                     append(mut nonce, body[i])
                 }
                 ct = clone(body[8:])
@@ -304,7 +304,7 @@ func (c mut Conn) readMessage() ([]u8, error) {
     let n = 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3]))
     let msg = clone(c.hs[0:n])
     let mut rest []u8
-    for let mut i = n; i < len(c.hs); i++ {
+    for i in n..len(c.hs) {
         append(mut rest, c.hs[i])
     }
     c.hs = rest
@@ -578,7 +578,7 @@ func withTicketKey(config Config) Config {
     let mut c = clone(config)
     if !c.SessionTicketsDisabled && !ticketKeySet(c) {
         let k = rand.Bytes(32)
-        for let mut i = 0; i < 32; i++ {
+        for i in 0..32 {
             c.SessionTicketKey[i] = k[i]
         }
     }

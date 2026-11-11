@@ -30,7 +30,7 @@ func proxy(front own net.UDPConn, target own string) {
         return
     }
     let mut buf []u8
-    for let mut i = 0; i < 65536; i++ {
+    for i in 0..65536 {
         append(mut buf, 0)
     }
     let mut client = ""
@@ -106,11 +106,11 @@ func main() error {
     // 20 at once: one connection, handled side by side
     let t = time.Now()
     let done = make(chan string, 32)
-    for let mut i = 0; i < 20; i++ {
+    for i in 0..20 {
         go fetch(clone(c), base + "/slow", done)
     }
     let mut last = ""
-    for let mut i = 0; i < 20; i++ {
+    for i in 0..20 {
         let s, _ = recv(done)
         last = s
     }

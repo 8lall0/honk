@@ -161,13 +161,13 @@ func requestBlock(req Request) []u8 {
         ua = "Honk-http-client/2.0"
     }
     append(mut fields, hpack.HeaderField{ Name: "user-agent", Value: ua })
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let k = strings.ToLower(keys[i])
         if isHopHeader(k) || k == "user-agent" || k == "content-length" {
             continue
         }
         let vs = req.Header.Values(keys[i])
-        for let mut j = 0; j < len(vs); j++ {
+        for j in 0..len(vs) {
             append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
@@ -350,7 +350,7 @@ func (lp mut h2Client) failAll(err error) {
 
 // streamIndex is the index of stream id, or -1.
 func (lp h2Client) streamIndex(id int) int {
-    for let mut i = 0; i < len(lp.streams); i++ {
+    for i in 0..len(lp.streams) {
         if lp.streams[i].id == id {
             return i
         }
@@ -433,7 +433,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         // the streams above last were not processed: elsewhere
         for {
             let mut above = -1
-            for let mut i = 0; i < len(lp.streams); i++ {
+            for i in 0..len(lp.streams) {
                 if lp.streams[i].id > last {
                     above = i
                 }
@@ -480,7 +480,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         } else {
             part = clone(f.payload)
         }
-        for let mut k = 0; k < len(part); k++ {
+        for k in 0..len(part) {
             append(mut lp.streams[i].hblock, part[k])
         }
         if f.flags & flagEndHeaders == 0 {
@@ -495,7 +495,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         if !lp.streams[i].gotHeaders {
             let mut status = 0
             let mut h Header
-            for let mut k = 0; k < len(hs); k++ {
+            for k in 0..len(hs) {
                 if hs[k].Name == ":status" {
                     let v, _ = strconv.Atoi(hs[k].Value)
                     status = v
@@ -524,7 +524,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             lp.streams[i].resp = resp
         } else {
             // trailers
-            for let mut k = 0; k < len(hs); k++ {
+            for k in 0..len(hs) {
                 if !strings.HasPrefix(hs[k].Name, ":") {
                     lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
                 }
@@ -545,7 +545,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             lp.failAll(error("http2: invalid DATA frame"))
             return false
         }
-        for let mut k = 0; k < len(data); k++ {
+        for k in 0..len(data) {
             append(mut lp.streams[i].resp.Body, data[k])
         }
         lp.streams[i].recvd += len(f.payload)

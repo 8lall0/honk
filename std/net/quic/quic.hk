@@ -53,14 +53,14 @@ func readVarint(b []u8, at int) (int, int, bool) {
         return 0, at, false
     }
     let mut v = int(b[at] & 0x3f)
-    for let mut i = 1; i < n; i++ {
+    for i in 1..n {
         v = (v << 8) | int(b[at + i])
     }
     return v, at + n, true
 }
 
 func putBytes(b mut []u8, data []u8) {
-    for let mut i = 0; i < len(data); i++ {
+    for i in 0..len(data) {
         append(mut b, data[i])
     }
 }
@@ -94,7 +94,7 @@ func newKeys(suite int, secret []u8) pktKeys {
 
 func (k pktKeys) nonce(pn int) []u8 {
     let mut n = clone(k.iv)
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         n[11 - i] = n[11 - i] ^ u8((pn >> (8 * i)) & 255)
     }
     return n
@@ -288,7 +288,7 @@ func newConn(server bool, hs own handshake, dcid []u8, scid []u8, odcid []u8) Co
         c.nextBidi = 0
         c.nextUni = 2
     }
-    for let mut i = 0; i < 3; i++ {
+    for i in 0..3 {
         c.spaces[i].largest = -1
     }
     c.setInitialKeys()
@@ -434,14 +434,14 @@ func (c mut Conn) Poll(deadline time.Time) error {
     if time.Now().Before(wake) {
         let _ = c.udp.SetReadDeadline(wake)
         let mut buf []u8
-        for let mut i = 0; i < 65536; i++ {
+        for i in 0..65536 {
             append(mut buf, 0)
         }
         let n, err = c.udp.Read(mut buf)
         if err == nil {
             c.datagram(buf[0:n])
             // more that came meanwhile, without waiting
-            for let mut k = 0; k < 64; k++ {
+            for k in 0..64 {
                 let _ = c.udp.SetReadDeadline(time.Now())
                 let m, merr = c.udp.Read(mut buf)
                 if merr != nil {
@@ -587,7 +587,7 @@ func (c mut Conn) packet(d []u8, at int) int {
     }
     let pnLen = int(header[0] & 3) + 1
     let mut truncated = 0
-    for let mut i = 0; i < pnLen; i++ {
+    for i in 0..pnLen {
         let b = d[pnAt + i] ^ mask[1 + i]
         append(mut header, b)
         truncated = (truncated << 8) | int(b)
@@ -679,7 +679,7 @@ func (c mut Conn) noteReceived(sp int, pn int, eliciting bool) {
     // keep them highest first, and few
     let mut sorted []int
     let mut used []bool
-    for let mut i = 0; i < len(merged); i++ {
+    for i in 0..len(merged) {
         append(mut used, false)
     }
     for let mut k = 0; k < len(merged) / 2 && k < 32; k++ {
@@ -769,7 +769,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             let mut hi = largest
             let mut lo = largest - first
             c.acked(sp, lo, hi, largest)
-            for let mut i = 0; i < count; i++ {
+            for i in 0..count {
                 let gap, g1, _ = readVarint(b, at)
                 let rng, g2, _ = readVarint(b, g1)
                 at = g2
@@ -778,7 +778,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
                 c.acked(sp, lo, hi, -1)
             }
             if typ == 3 {
-                for let mut i = 0; i < 3; i++ {
+                for i in 0..3 {
                     let _, e1, _ = readVarint(b, at)
                     at = e1
                 }
@@ -1003,7 +1003,7 @@ func (c mut Conn) detectLoss(sp int, largest int) {
         c.cwnd = c.ssthresh
         c.recoveryPN = c.spaces[2].nextPN
     }
-    for let mut i = 0; i < len(lost); i++ {
+    for i in 0..len(lost) {
         let _ = c.retransmit(sp, lost[i].frames)
     }
 }
@@ -1013,7 +1013,7 @@ func (c mut Conn) detectLoss(sp int, largest int) {
 func (c mut Conn) retransmit(sp int, frames []pending) error {
     let mut out []u8
     let mut pend []pending
-    for let mut j = 0; j < len(frames); j++ {
+    for j in 0..len(frames) {
         let p = frames[j]
         if !p.crypto && p.stream >= 0 {
             let si = c.findStream(p.stream)
@@ -1045,7 +1045,7 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
         return
     }
     let mut fresh []u8
-    for let mut i = have - off; i < len(data); i++ {
+    for i in have - off..len(data) {
         append(mut fresh, data[i])
     }
     if len(fresh) == 0 {
@@ -1070,7 +1070,7 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
     c.afterTLS()
     // held data that now continues the stream
     let held = take(mut c.spaces[sp].cryptoHeld)
-    for let mut i = 0; i < len(held); i++ {
+    for i in 0..len(held) {
         let o, a, _ = readVarint(held[i], 0)
         c.cryptoData(sp, o, held[i][a:])
     }
@@ -1109,7 +1109,7 @@ func (c mut Conn) afterTLS() {
             }
             // 1-RTT packets that came early
             let held = take(mut c.held1RTT)
-            for let mut i = 0; i < len(held); i++ {
+            for i in 0..len(held) {
                 let _ = c.packet(held[i], 0)
             }
         }
@@ -1124,7 +1124,7 @@ func (c mut Conn) afterTLS() {
 
 // findStream is the index of stream id, or -1.
 func (c Conn) findStream(id int) int {
-    for let mut i = 0; i < len(c.streams); i++ {
+    for i in 0..len(c.streams) {
         if c.streams[i].id == id {
             return i
         }
@@ -1178,7 +1178,7 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
         putBytes(mut held, data)
         append(mut c.streams[si].held, own held)
     } else {
-        for let mut i = have - off; i < len(data); i++ {
+        for i in have - off..len(data) {
             append(mut c.streams[si].in, data[i])
         }
         let added = off + len(data) - have
@@ -1187,7 +1187,7 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
             c.recvData += added
         }
         let held = take(mut c.streams[si].held)
-        for let mut i = 0; i < len(held); i++ {
+        for i in 0..len(held) {
             let o, a, _ = readVarint(held[i], 0)
             c.streamData(id, o, held[i][a:], false)
         }
@@ -1288,7 +1288,7 @@ func (c Conn) protect(sp int, pn int, payload []u8) []u8 {
     } else {
         pkt[0] ^= mask[0] & 0x0f
     }
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         pkt[pnAt + i] = pkt[pnAt + i] ^ mask[1 + i]
     }
     return pkt
@@ -1326,7 +1326,7 @@ let maxPayload = 1100
 // streams' data the windows allow, and the ACKs that are due.
 func (c mut Conn) flush() error {
     let levels = []int{tls.QUICInitial, tls.QUICHandshake, tls.QUICApplication}
-    for let mut sp = 0; sp < 3; sp++ {
+    for sp in 0..3 {
         if !c.spaces[sp].send.ok || c.spaces[sp].discarded {
             continue
         }
@@ -1397,7 +1397,7 @@ func (c mut Conn) sendPacket(sp int, frames own []u8, pend own []pending, elicit
     if sp == 0 && !c.server {
         // a client's Initial datagram carries at least 1200 bytes
         let size = len(c.header(sp, 0, len(payload))) + len(payload) + 16
-        for let mut i = size; i < maxDatagram; i++ {
+        for i in size..maxDatagram {
             append(mut payload, 0)
         }
     } else if len(payload) < 4 {
@@ -1499,7 +1499,7 @@ func (c mut Conn) streamFrames(frames mut []u8, pend mut []pending) {
 
 // ptoAt is when the probe timeout fires (zero: nothing in flight).
 func (c Conn) ptoAt() time.Time {
-    for let mut sp = 0; sp < 3; sp++ {
+    for sp in 0..3 {
         if len(c.spaces[sp].sent) > 0 {
             return c.lastSend.Add(c.pto)
         }
@@ -1523,13 +1523,13 @@ func (c mut Conn) timers() error {
 // resend sends again the unacknowledged frames of every space (the probe
 // timeout fired).
 func (c mut Conn) resend() error {
-    for let mut sp = 0; sp < 3; sp++ {
+    for sp in 0..3 {
         if !c.spaces[sp].send.ok || c.spaces[sp].discarded {
             continue
         }
         let old = take(mut c.spaces[sp].sent)
         let mut any = false
-        for let mut i = 0; i < len(old); i++ {
+        for i in 0..len(old) {
             c.inFlight -= old[i].size
             if len(old[i].frames) > 0 {
                 let ?serr = c.retransmit(sp, old[i].frames)
@@ -1551,7 +1551,7 @@ func (c mut Conn) closeWith(code int, reason string) {
         return
     }
     let mut sp = 0
-    for let mut i = 0; i < 3; i++ {
+    for i in 0..3 {
         if c.spaces[i].send.ok && !c.spaces[i].discarded {
             sp = i
         }
@@ -1627,7 +1627,7 @@ func (c mut Conn) Take(id int) ([]u8, bool, bool) {
 // a reset).
 func (c Conn) Streams() []int {
     let mut out []int
-    for let mut i = 0; i < len(c.streams); i++ {
+    for i in 0..len(c.streams) {
         let s = c.streams[i]
         if !s.gone && (len(s.in) > 0 || (s.fin && !s.finTaken) || s.reset) {
             append(mut out, s.id)

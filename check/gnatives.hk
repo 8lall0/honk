@@ -88,7 +88,7 @@ func mathFn(name string) string {
     let fns = []string{"llvm.sqrt.f64", "llvm.floor.f64", "llvm.ceil.f64", "llvm.round.f64", "llvm.trunc.f64", "llvm.fabs.f64",
         "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "pow", "atan2", "hypot",
         "llvm.maximum.f64", "llvm.minimum.f64"}
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         if names[i] == name {
             return clone(fns[i])
         }
@@ -254,7 +254,7 @@ func (g mut Gen) runtime() string {
     let mut sb = ""
     let mut decls = g.intrinsics.keys()
     sort.Strings(mut decls)
-    for let mut i = 0; i < len(decls); i++ {
+    for i in 0..len(decls) {
         append(mut sb, decls[i])
         append(mut sb, "\n")
     }
@@ -814,7 +814,7 @@ func (g Gen) schedRuntime() string {
         "close of zero channel", "cannot start a thread", "thread: a pool needs between 1 and 4096 threads, not ",
         "honk: goroutine ", " (", ") has been running for ", " without blocking (alive for ", ")\n", "0s", "ms", "h", "m",
         "s", "."}
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         append(mut sb, sp("@.sb.%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", names[i], str(len(texts[i])), llEscape(texts[i])))
         append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
     }
@@ -918,7 +918,7 @@ define private ptr @honk_ctx_init(ptr %top, ptr %g) {
 `
     }
     let mut sb = "\n; ---------- coroutine context switch ----------\n\n"
-    for let mut i = 0; i < len(lines); i++ {
+    for i in 0..len(lines) {
         append(mut sb, sp("module asm \"%s\"\n", lines[i]))
     }
     append(mut sb, "\ndeclare void @honk_ctx_switch(ptr, ptr)\ndeclare void @honk_ctx_entry()\n")
@@ -1312,11 +1312,11 @@ func (g mut Gen) bitsNative(name string) string {
 func simdType(ty string) (int, string, int, u8) {
     let x = strings.IndexByte(ty, 'x')
     let mut bits = 0
-    for let mut i = 1; i < x; i++ {
+    for i in 1..x {
         bits = bits * 10 + int(ty[i] - '0')
     }
     let mut lanes = 0
-    for let mut i = x + 1; i < len(ty); i++ {
+    for i in x + 1..len(ty) {
         lanes = lanes * 10 + int(ty[i] - '0')
     }
     let kind = ty[0]
@@ -1380,7 +1380,7 @@ func (g mut Gen) simdNative(name string) string {
     }
     if op == "andnot" || op == "not" {
         let mut ones = ""
-        for let mut i = 0; i < lanes; i++ {
+        for i in 0..lanes {
             if i > 0 {
                 append(mut ones, ", ")
             }
@@ -1481,7 +1481,7 @@ func (g mut Gen) simdNative(name string) string {
         // from an array value, lane by lane
         let mut out = ""
         let mut prev = "poison"
-        for let mut i = 0; i < lanes; i++ {
+        for i in 0..lanes {
             append(mut out, sp("\n  %%e%d = extractvalue %s %%p0, %d\n  %%v%d = insertelement %s %s, %s %%e%d, i32 %d", str(i), at, str(i), str(i), vt,
                 prev, et, str(i), str(i)))
             prev = sp("%%v%d", str(i))
@@ -1491,7 +1491,7 @@ func (g mut Gen) simdNative(name string) string {
     if op == "array" {
         let mut out = ""
         let mut prev = "poison"
-        for let mut i = 0; i < lanes; i++ {
+        for i in 0..lanes {
             append(mut out, sp("\n  %%e%d = extractelement %s %%p0, i32 %d\n  %%a%d = insertvalue %s %s, %s %%e%d, %d", str(i), vt, str(i), str(i), at,
                 prev, et, str(i), str(i)))
             prev = sp("%%a%d", str(i))
@@ -1554,13 +1554,13 @@ func (g mut Gen) simdNative(name string) string {
         // rotate lanes left by k mod lanes: a constant k folds the switch
         let mut out = simdIn("%p0", "a", ty)
         append(mut out, sp("\n  %%k = urem i64 %%p1, %d\n  switch i64 %%k, label %%l0 [", str(lanes)))
-        for let mut k = 1; k < lanes; k++ {
+        for k in 1..lanes {
             append(mut out, sp(" i64 %d, label %%l%d", str(k), str(k)))
         }
         append(mut out, " ]")
-        for let mut k = 0; k < lanes; k++ {
+        for k in 0..lanes {
             let mut mask = ""
-            for let mut i = 0; i < lanes; i++ {
+            for i in 0..lanes {
                 if i > 0 {
                     append(mut mask, ", ")
                 }
@@ -1570,7 +1570,7 @@ func (g mut Gen) simdNative(name string) string {
                 str(lanes), mask))
         }
         append(mut out, sp("\njoin:\n  %%r = phi %s", vt))
-        for let mut k = 0; k < lanes; k++ {
+        for k in 0..lanes {
             if k > 0 {
                 append(mut out, ",")
             }

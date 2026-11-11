@@ -17,7 +17,7 @@ func h(s string) []u8 {
 
 func scalar(n int, seed int) []u8 {
     let mut b []u8
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut b, u8((i * 29 + seed * 11 + 1) % 256))
     }
     b[0] &= 0x7f
@@ -32,7 +32,7 @@ func main() {
     let s2, _ = b.ECDH(a.PublicKey())
     fmt.Println("x25519", hex.EncodeToString(a.PublicKey().Bytes()), hex.EncodeToString(b.PublicKey().Bytes()), hex.EncodeToString(s1),
         hex.EncodeToString(s1) == hex.EncodeToString(s2))
-    for let mut seed = 0; seed < 4; seed++ {
+    for seed in 0..4 {
         let k1, _ = x.NewPrivateKey(scalar(32, seed))
         let k2, _ = x.NewPrivateKey(scalar(32, seed + 10))
         let s, _ = k1.ECDH(k2.PublicKey())
@@ -47,7 +47,7 @@ func main() {
         if c.String() == "P-384" {
             size = 48
         }
-        for let mut seed = 0; seed < 4; seed++ {
+        for seed in 0..4 {
             let k1, _ = c.NewPrivateKey(scalar(size, seed))
             let k2, _ = c.NewPrivateKey(scalar(size, seed + 10))
             let s, _ = k1.ECDH(k2.PublicKey())
@@ -55,7 +55,7 @@ func main() {
             fmt.Println(c, seed, hex.EncodeToString(k1.PublicKey().Bytes()), hex.EncodeToString(s), hex.EncodeToString(s) == hex.EncodeToString(sb))
         }
         let mut zeros []u8
-        for let mut i = 0; i < size; i++ {
+        for i in 0..size {
             append(mut zeros, 0)
         }
         let _, zerr = c.NewPrivateKey(zeros)

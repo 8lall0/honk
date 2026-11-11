@@ -30,7 +30,7 @@ struct Decoder {
 // NewDecoder is a decoder whose table holds maxSize bytes at most.
 func NewDecoder(maxSize int) Decoder {
     let mut d = Decoder{ maxSize: maxSize, allowed: maxSize }
-    for let mut s = 0; s < 256; s++ {
+    for s in 0..256 {
         d.huff.set((int(huffmanCodeLen[s]) << 32) | int(huffmanCodes[s]), s)
     }
     return d
@@ -72,7 +72,7 @@ func (d mut Decoder) add(f HeaderField) {
         return
     }
     let mut next = []HeaderField{clone(f)}
-    for let mut i = 0; i < len(d.dyn); i++ {
+    for i in 0..len(d.dyn) {
         append(mut next, clone(d.dyn[i]))
     }
     d.dyn = next
@@ -246,7 +246,7 @@ func putInt(out mut []u8, first u8, n int, v int) {
 
 func putString(out mut []u8, s string) {
     putInt(mut out, 0, 7, len(s))
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         append(mut out, s[i])
     }
 }
@@ -258,7 +258,7 @@ func Encode(out mut []u8, f HeaderField) {
     let names = staticNames()
     let values = staticValues()
     let mut nameAt = 0
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         if names[i] == f.Name {
             if values[i] == f.Value {
                 putInt(mut out, 0x80, 7, i + 1)
@@ -279,7 +279,7 @@ func Encode(out mut []u8, f HeaderField) {
 // EncodeAll is the block of fields.
 func EncodeAll(fields []HeaderField) []u8 {
     let mut out []u8
-    for let mut i = 0; i < len(fields); i++ {
+    for i in 0..len(fields) {
         Encode(mut out, fields[i])
     }
     return out
@@ -295,7 +295,7 @@ func HuffmanDecode(b []u8) (string, error) {
     let d = NewDecoder(0)
     let mut lit []u8
     putInt(mut lit, 0x80, 7, len(b))
-    for let mut i = 0; i < len(b); i++ {
+    for i in 0..len(b) {
         append(mut lit, b[i])
     }
     let s, _, err = d.readString(lit, 0)

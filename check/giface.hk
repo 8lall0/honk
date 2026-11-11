@@ -30,7 +30,7 @@ func (g mut Gen) ifaceKeysHas(key string) bool {
         for let mut n = 0; n < len(g.c.ts.named); n++ {
             if g.c.ts.named[n].Kind == NIface && g.c.ts.named[n].Decl >= 0 {
                 let names = g.c.ts.named[n].IMSigs.keys()
-                for let mut i = 0; i < len(names); i++ {
+                for i in 0..len(names) {
                     let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
                     g.ifaceKeys.set(g.methodKey(names[i], sig), true)
                 }
@@ -56,7 +56,7 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
     if n >= 0 {
         let mut names = g.c.ts.named[n].Methods.keys()
         sort.Strings(mut names)
-        for let mut i = 0; i < len(names); i++ {
+        for i in 0..len(names) {
             if !g.c.ts.named[n].MSigs.has(names[i]) {
                 continue
             }
@@ -214,7 +214,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     if ci.Variadic && !ci.Spread {
         nfixed = ci.VarStart
     }
-    for let mut i = 0; i < nfixed; i++ {
+    for i in 0..nfixed {
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
     let mut borrowed = ""
@@ -256,7 +256,7 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target int) string {
         let n = g.c.ts.namedOf(target)
         let mut names = g.c.ts.named[n].IMSigs.keys()
         sort.Strings(mut names)
-        for let mut i = 0; i < len(names); i++ {
+        for i in 0..len(names) {
             let sig, _ = g.c.ts.named[n].IMSigs.get(names[i])
             let mut mut_ = 0
             if g.c.ts.list[sig].Params[0].Mode == syntax.ModeMut {
@@ -618,7 +618,7 @@ func (g mut Gen) namedText(h mut Helper, t int) {
         if nf > 0 {
             g.text(mut h, "(")
             let vt = g.variantType(n, vi)
-            for let mut fi = 0; fi < nf; fi++ {
+            for fi in 0..nf {
                 if fi > 0 {
                     g.text(mut h, ", ")
                 }

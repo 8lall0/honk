@@ -24,10 +24,10 @@ func frame(typ int, flags int, stream int, payload []u8) []u8 {
     let n = len(payload)
     let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
     let s = beInt(stream)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         append(mut f, s[i])
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut f, payload[i])
     }
     return f
@@ -44,7 +44,7 @@ func (r mut raw) need(n int) error {
     let mut tmp [4096]u8
     for len(r.buf) < n {
         let k, ?err = r.c.Read(mut tmp[:])
-        for let mut i = 0; i < k; i++ {
+        for i in 0..k {
             append(mut r.buf, tmp[i])
         }
     }
@@ -61,7 +61,7 @@ func (r mut raw) next() (int, int, int, []u8, error) {
     let s = ((int(r.buf[5]) & 127) << 24) | (int(r.buf[6]) << 16) | (int(r.buf[7]) << 8) | int(r.buf[8])
     let p = clone(r.buf[9:9 + n])
     let mut rest []u8
-    for let mut i = 9 + n; i < len(r.buf); i++ {
+    for i in 9 + n..len(r.buf) {
         append(mut rest, r.buf[i])
     }
     r.buf = rest
@@ -190,11 +190,11 @@ func main() error {
     let first, ?ferr = c.Get(base + "/slow")
     let t = time.Now()
     let done = make(chan string, 32)
-    for let mut i = 0; i < 20; i++ {
+    for i in 0..20 {
         go fetch(clone(c), base + "/slow", done)
     }
     let mut protos = ""
-    for let mut i = 0; i < 20; i++ {
+    for i in 0..20 {
         let s, _ = recv(done)
         protos = s
     }
@@ -240,10 +240,10 @@ func main() error {
     // padded HEADERS split by CONTINUATION, a body, then trailers
     let block = request("POST", "/echo", []hpack.HeaderField{field("x-long", strings.Repeat("l", 400))})
     let mut padded = []u8{4}
-    for let mut i = 0; i < 50; i++ {
+    for i in 0..50 {
         append(mut padded, block[i])
     }
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         append(mut padded, 0)
     }
     r.send(frame(1, 8, 3, padded))

@@ -28,7 +28,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
         append(mut syms, c.addParam(fd.Recv.Name, fd.Recv.Pos, c.ts.list[sig].Params[0]))
         i = 1
     }
-    for let mut j = 0; j < len(fd.Params); j++ {
+    for j in 0..len(fd.Params) {
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
         if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(format("{}.{}", c.modPaths[m], fd.Name)) {
@@ -97,7 +97,7 @@ func (c mut Checker) block(p load.Program, b syntax.Block) {
 func (c mut Checker) blockIn(p load.Program, b syntax.Block) {
     let mut hs map[string]int
     append(mut c.handlers, own hs)
-    for let mut i = 0; i < len(b.Stmts); i++ {
+    for i in 0..len(b.Stmts) {
         c.stmt(p, b.Stmts[i])
     }
     truncate(mut c.handlers, len(c.handlers) - 1)
@@ -179,7 +179,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
     } else if s is syntax.SAsm(a) {
         c.asmStmt(p, a)
     } else if s is syntax.SSelect(x) {
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             c.push()
             if x.Arms[i].IsRecv {
                 c.letStmt(p, x.Arms[i].Recv)
@@ -271,7 +271,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         if t != TInvalid && (!isTuple || n != len(s.Names)) {
             c.errorf(s.Pos, format("let binds {} names but {} returns {} value(s)", len(s.Names), exprString(s.Value), n))
         }
-        for let mut i = 0; i < len(s.Names); i++ {
+        for i in 0..len(s.Names) {
             if isTuple && i < n {
                 append(mut types, c.ts.list[t].Results[i])
             } else {
@@ -288,7 +288,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         c.letBorrow(s, types[0])
     }
     let borrow = c.info.LetBorrows.has(s.Id)
-    for let mut i = 0; i < len(s.Names); i++ {
+    for i in 0..len(s.Names) {
         let t = types[i]
         let bpos = s.Names[i].Pos
         if s.Names[i].Check {
@@ -443,7 +443,7 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             c.errorf(s.Pos, format("assignment of {} targets but {} returns {} value(s)", len(s.Targets), exprString(s.Values[0]), n))
             return
         }
-        for let mut i = 0; i < len(s.Targets); i++ {
+        for i in 0..len(s.Targets) {
             let r = c.ts.list[rt].Results[i]
             if tts[i] != TInvalid && r != tts[i] {
                 c.errorf(s.Pos, format("cannot assign {} (result {} of {}) to {} ({})", c.ts.str(r), i + 1, exprString(s.Values[0]),
@@ -456,7 +456,7 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
         c.errorf(s.Pos, format("assignment of {} targets but {} values", len(s.Targets), len(s.Values)))
         return
     }
-    for let mut i = 0; i < len(s.Targets); i++ {
+    for i in 0..len(s.Targets) {
         if tts[i] == TInvalid && isBlank(s.Targets[i]) {
             c.valueOf(p, s.Values[i], -1, "assignment")
         } else {
@@ -561,13 +561,13 @@ func (c mut Checker) returnStmt(p load.Program, s syntax.ReturnStmt) {
         return
     }
     if len(s.Values) != n {
-        for let mut i = 0; i < len(s.Values); i++ {
+        for i in 0..len(s.Values) {
             c.expr(p, s.Values[i])
         }
         c.errorf(s.Pos, format("{} returns {} value(s), but this return has {}", c.fnName(p), n, len(s.Values)))
         return
     }
-    for let mut i = 0; i < len(s.Values); i++ {
+    for i in 0..len(s.Values) {
         c.valueOf(p, s.Values[i], c.results[i], "return")
     }
 }
@@ -583,7 +583,7 @@ func (c mut Checker) forwardReturn(p load.Program, s syntax.ReturnStmt, call syn
     if c.ts.kind(t0) == KTuple {
         let k = len(c.ts.list[t0].Results)
         if k == n {
-            for let mut i = 0; i < k; i++ {
+            for i in 0..k {
                 let t = c.ts.list[t0].Results[i]
                 if !c.ts.assignable(t, c.results[i]) {
                     c.errorf(call.Pos, format("cannot return {}: result {} is {}, but {} returns {}", shown, i + 1, c.ts.str(t),
@@ -709,7 +709,7 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
     } else if s is syntax.SFor(f) {
         return !f.IsRange && isNone(f.Cond) && !f.HasInit && !hasBreak(f.Body)
     } else if s is syntax.SSelect(x) {
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             if !c.alwaysReturns(x.Arms[i].Body) {
                 return false
             }
@@ -745,7 +745,7 @@ func (c Checker) ifReturns(s syntax.IfStmt, acc mut chainAcc) bool {
 }
 
 func hasBreak(b syntax.Block) bool {
-    for let mut i = 0; i < len(b.Stmts); i++ {
+    for i in 0..len(b.Stmts) {
         if stmtBreaks(b.Stmts[i]) {
             return true
         }
@@ -761,7 +761,7 @@ func stmtBreaks(s syntax.Stmt) bool {
     } else if s is syntax.SIf(x) {
         return ifBreaks(x)
     } else if s is syntax.SSelect(x) {
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             if hasBreak(x.Arms[i].Body) {
                 return true
             }
@@ -790,7 +790,7 @@ func ifBreaks(s syntax.IfStmt) bool {
 func isReg(arch string, r string) bool {
     if arch == "amd64" {
         let named = []string{"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp"}
-        for let mut i = 0; i < len(named); i++ {
+        for i in 0..len(named) {
             if named[i] == r {
                 return true
             }
@@ -820,7 +820,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
     // the registers holding a slice, array or string's address: whether
     // the text may write through them (mut operands)
     let mut ptrs map[string]bool
-    for let mut i = 0; i < len(s.Operands); i++ {
+    for i in 0..len(s.Operands) {
         if !isReg(c.arch, s.Operands[i].Reg) {
             c.errorf(s.Operands[i].Pos, format("{} is not a register on {}", strconv.Quote(s.Operands[i].Reg), c.arch))
         }

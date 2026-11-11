@@ -155,7 +155,7 @@ func PathUnescape(s string) (string, error) {
 func escape(s string, mode int) string {
     let upper = "0123456789ABCDEF"
     let mut out []u8
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if c == ' ' && mode == encodeQueryComponent {
             append(mut out, '+')
@@ -242,7 +242,7 @@ func parseError(op string, u string, err own error) error {
 
 // getScheme splits "scheme:rest" ([a-zA-Z][a-zA-Z0-9+.-]*), else ("", s).
 func getScheme(raw string) (string, string, error) {
-    for let mut i = 0; i < len(raw); i++ {
+    for i in 0..len(raw) {
         let c = raw[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
             continue
@@ -296,7 +296,7 @@ func ParseRequestURI(raw string) (URL, error) {
 }
 
 func ctlByte(s string) bool {
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if s[i] < ' ' || s[i] == 127 {
             return true
         }
@@ -397,7 +397,7 @@ func validOptionalPort(port string) bool {
     if port[0] != ':' {
         return false
     }
-    for let mut i = 1; i < len(port); i++ {
+    for i in 1..len(port) {
         if port[i] < '0' || port[i] > '9' {
             return false
         }
@@ -470,7 +470,7 @@ func parseHost(scheme string, host string) (string, error) {
 }
 
 func validUserinfo(s string) bool {
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
             continue
@@ -829,7 +829,7 @@ func ParseQuery(query string) (Values, error) {
         return v, error("number of URL query parameters exceeded limit")
     }
     let pairs = strings.Split(query, "&")
-    for let mut i = 0; i < len(pairs); i++ {
+    for i in 0..len(pairs) {
         let pair = pairs[i]
         if strings.Contains(pair, ";") {
             if first == nil {
@@ -870,10 +870,10 @@ func ParseQuery(query string) (Values, error) {
 func (v Values) Encode() string {
     let mut out = ""
     let keys = v.Keys()
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let vs, _ = v.m.get(keys[i])
         let k = QueryEscape(keys[i])
-        for let mut j = 0; j < len(vs); j++ {
+        for j in 0..len(vs) {
             if len(out) > 0 {
                 append(mut out, "&")
             }

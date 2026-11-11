@@ -585,7 +585,8 @@ if s is Circle(r) {
 One loop keyword, four shapes:
 
 ```
-for let mut i = 0; i < 10; i = i + 1 { ... }   // counted
+for i in 0..10 { ... }                         // counted: 0 to 9
+for let mut i = 0; i < 10; i++ { ... }         // C-style
 for n > 0 { ... }                              // while
 for { ... }                                    // forever
 for x in xs { ... }                            // over a collection
@@ -602,6 +603,7 @@ for x in xs { ... }                            // over a collection
 | `for r in s`, `for i, r in s` | each rune of a string (and its byte offset) |
 | `for k in m`, `for k, v in m`, `for k, v in mut m` | each key of a map (and its value; mutable with `mut`), in an unspecified order |
 | `for v in ch` | each value received, until the channel is closed and drained |
+| `for i in lo..hi` | each integer from `lo` up to `hi - 1` (none if `lo >= hi`); `hi` is evaluated once; the type is the bounds' (`int` for constants) |
 
 - The variables are **borrows**, exactly like `let x = xs[i]` (a copy for copy types): they cannot be moved out or kept, and changing the collection inside the loop (an `append`, a `set`, an assignment) invalidates them for the rest of that iteration. A channel's values are received: `v` owns each one.
 - The subject is evaluated once (a call's result lives until the loop ends), and so is its length: a loop over a slice or map visits at most the elements it had at the start, and stops early if the body shrinks it.

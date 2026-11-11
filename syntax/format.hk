@@ -17,7 +17,7 @@ func Format(src string) (string, Diag, bool) {
         return "", diag, false
     }
     let mut f = formatter{}
-    for let mut i = 0; i < len(all); i++ {
+    for i in 0..len(all) {
         if all[i].Kind == TokEOF || (all[i].Kind == TokSemi && all[i].Text == "\n") {
             continue
         }
@@ -98,7 +98,7 @@ func runeLen(s string) int {
 
 func newlines(s string) int {
     let mut n = 0
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if s[i] == '\n' {
             n++
         }
@@ -146,7 +146,7 @@ func binaryOp(t Token) bool {
 func (f mut formatter) analyze() {
     let n = len(f.toks)
     let mut stack []int
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut f.match, -1)
         append(mut f.unary, false)
         append(mut f.typeBr, false)
@@ -158,14 +158,14 @@ func (f mut formatter) analyze() {
             f.endLine[i] = f.toks[i].Pos.Line + newlines(f.toks[i].Str) + 1
         }
     }
-    for let mut i = 1; i < n; i++ {
+    for i in 1..n {
         let p = i - 1
         if f.endLine[p] == f.toks[i].Pos.Line && f.toks[p].Kind != TokAsm {
             let endCol = f.toks[p].Pos.Col + runeLen(f.toks[p].Text)
             f.spaced[i] = f.toks[i].Pos.Col > endCol
         }
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if f.toks[i].Kind != TokOp {
             continue
         }
@@ -189,7 +189,7 @@ func (f mut formatter) analyze() {
             }
         }
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if ambiguous(f.toks[i]) || f.toks[i].isOp("!") {
             let prefix = !f.operand(i - 1) || (f.spaced[i] && i + 1 < n && !f.spaced[i + 1] && f.toks[i].Text != "!")
             f.unary[i] = prefix || f.toks[i].Text == "!"
@@ -215,7 +215,7 @@ func (f formatter) braceKind(i int) int {
         return openPlain
     }
     let mut depth = 0
-    for let mut j = i + 1; j < close; j++ {
+    for j in i + 1..close {
         let t = f.toks[j]
         if t.isOp("(") || t.isOp("[") || t.isOp("{") {
             depth++
@@ -252,8 +252,8 @@ func (f formatter) space(b int) bool {
     if ta.isOp(",") || ta.Kind == TokSemi || ta.isOp(":") {
         return true
     }
-    if ta.isOp(".") || tb.isOp(".") {
-        return false
+    if ta.isOp(".") || tb.isOp(".") || ta.isOp("..") || tb.isOp("..") {
+        return false // x.f, 0..n
     }
     if ta.isOp("?") || ta.isOp("...") {
         return false
@@ -332,7 +332,7 @@ func (f mut formatter) print() string {
     let mut structs = 0
     let mut structOf []int // per open bracket: struct body id, or 0
     let mut contOp = false // the last line ended with a binary operator
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let t = f.toks[i]
         let newLine = !have || t.Pos.Line > prevEnd
         if newLine {
@@ -446,7 +446,7 @@ func (f mut formatter) alignFields() {
             }
             j++
         }
-        for let mut k = i; k < j; k++ {
+        for k in i..j {
             let code = clone(f.lines[k].code)
             let nl = f.lines[k].nameLen
             let name = substrRunes(code, nl)
@@ -490,7 +490,7 @@ func (f mut formatter) alignComments() {
             j++
         }
         if j - i > 1 {
-            for let mut k = i; k < j; k++ {
+            for k in i..j {
                 let pad = width - runeLen(f.lines[k].code)
                 append(mut f.lines[k].code, strings.Repeat(" ", pad))
             }

@@ -40,7 +40,7 @@ func schemesFor(cert Certificate, tls13 bool) []int {
 // with.
 func pickScheme(cert Certificate, peer []int, tls13 bool) (int, bool) {
     let mine = schemesFor(cert, tls13)
-    for let mut i = 0; i < len(peer); i++ {
+    for i in 0..len(peer) {
         if hasInt(mine, peer[i]) {
             return peer[i], true
         }
@@ -49,7 +49,7 @@ func pickScheme(cert Certificate, peer []int, tls13 bool) (int, bool) {
 }
 
 func hasInt(list []int, v int) bool {
-    for let mut i = 0; i < len(list); i++ {
+    for i in 0..len(list) {
         if list[i] == v {
             return true
         }
@@ -98,7 +98,7 @@ func signWith(cert Certificate, scheme int, data []u8) ([]u8, error) {
 // the peer's schemes, else the first that can sign, else -1.
 func chooseCertificate(certs []Certificate, serverName string, peer []int, tls13 bool) int {
     let mut first = -1
-    for let mut i = 0; i < len(certs); i++ {
+    for i in 0..len(certs) {
         let _, ok = pickScheme(certs[i], peer, tls13)
         if !ok || len(certs[i].Certificate) == 0 {
             continue
@@ -119,7 +119,7 @@ func chooseCertificate(certs []Certificate, serverName string, peer []int, tls13
 // certMsg13 is a TLS 1.3 Certificate message (no per-entry extensions).
 func certMsg13(context []u8, chain [][]u8) []u8 {
     let mut certs []u8
-    for let mut i = 0; i < len(chain); i++ {
+    for i in 0..len(chain) {
         putVec(mut certs, 3, chain[i])
         put16(mut certs, 0)
     }
@@ -144,7 +144,7 @@ func parseCert13(msg []u8) ([]u8, [][]u8, bool) {
 
 func certMsg12(chain [][]u8) []u8 {
     let mut certs []u8
-    for let mut i = 0; i < len(chain); i++ {
+    for i in 0..len(chain) {
         putVec(mut certs, 3, chain[i])
     }
     let mut b []u8
@@ -165,7 +165,7 @@ func parseCert12(msg []u8) ([][]u8, bool) {
 // schemeList is a signature_algorithms list (2-byte length, then ids).
 func schemeList(schemes []int) []u8 {
     let mut b []u8
-    for let mut i = 0; i < len(schemes); i++ {
+    for i in 0..len(schemes) {
         put16(mut b, schemes[i])
     }
     let mut out []u8
@@ -186,7 +186,7 @@ func parseSchemes(data []u8) []int {
 // signedContent13 is what a TLS 1.3 CertificateVerify signs.
 func signedContent13(context string, hash []u8) []u8 {
     let mut b []u8
-    for let mut i = 0; i < 64; i++ {
+    for i in 0..64 {
         append(mut b, 32)
     }
     putBytes(mut b, bytes(context))

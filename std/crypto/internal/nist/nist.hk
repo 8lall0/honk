@@ -58,7 +58,7 @@ func NewField(pHex string, size int) Field {
     // -p⁻¹ mod 2⁶⁴ by Newton's iteration
     let p0 = f.p.l[0]
     let mut x = u64(1)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         x = wrap_mul(x, wrap_sub(2, wrap_mul(p0, x)))
     }
     f.np = wrap_sub(0, x)
@@ -99,14 +99,14 @@ func (f Field) Add(a Elem, b Elem) Elem {
 func addN[N int](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut carry = u64(0)
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         let s, c = bits.Add64(a.l[i], b.l[i], carry)
         t.l[i] = s
         carry = c
     }
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         let s, bo = bits.Sub64(t.l[i], f.p.l[i], borrow)
         d.l[i] = s
         borrow = bo
@@ -114,7 +114,7 @@ func addN[N int](f Field, a Elem, b Elem) Elem {
     // keep d unless t < p: borrow out and no carry in
     let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
     let mut r Elem
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
     }
     return r
@@ -124,7 +124,7 @@ func addN[N int](f Field, a Elem, b Elem) Elem {
 func (f Field) reduceOnce(t Elem, carry u64) Elem {
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < f.n; i++ {
+    for i in 0..f.n {
         let s, b = bits.Sub64(t.l[i], f.p.l[i], borrow)
         d.l[i] = s
         borrow = b
@@ -151,7 +151,7 @@ func (f Field) Sub(a Elem, b Elem) Elem {
 func subN[N int](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
         t.l[i] = s
         borrow = bo
@@ -159,7 +159,7 @@ func subN[N int](f Field, a Elem, b Elem) Elem {
     // add p back if it went below zero
     let mask = wrap_sub(u64(0), borrow)
     let mut carry = u64(0)
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         let s, c = bits.Add64(t.l[i], f.p.l[i] & mask, carry)
         t.l[i] = s
         carry = c
@@ -171,7 +171,7 @@ func subN[N int](f Field, a Elem, b Elem) Elem {
 func selectElem(cond u64, a Elem, b Elem, n int) Elem {
     let mask = wrap_sub(u64(0), cond)
     let mut out Elem
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         out.l[i] = (a.l[i] & mask) | (b.l[i] & ^mask)
     }
     return out
@@ -195,11 +195,11 @@ func (f Field) Mul(a Elem, b Elem) Elem {
 // (no bounds checks), and no calls (a leaf).
 func mulN[N int](f Field, a Elem, b Elem) Elem {
     let mut t [N + 2]u64
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         // t += a·b[i]
         let mut c = u64(0)
         let bi = b.l[i]
-        for let mut j = 0; j < N; j++ {
+        for j in 0..N {
             let hi, lo = bits.Mul64(a.l[j], bi)
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
@@ -214,7 +214,7 @@ func mulN[N int](f Field, a Elem, b Elem) Elem {
         let hi0, lo0 = bits.Mul64(m, f.p.l[0])
         let _, k0 = bits.Add64(lo0, t[0], 0)
         c = wrap_add(hi0, k0)
-        for let mut j = 1; j < N; j++ {
+        for j in 1..N {
             let hi, lo = bits.Mul64(m, f.p.l[j])
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
@@ -228,14 +228,14 @@ func mulN[N int](f Field, a Elem, b Elem) Elem {
     // t - p unless t < p (constant time)
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         let s, bo = bits.Sub64(t[i], f.p.l[i], borrow)
         d.l[i] = s
         borrow = bo
     }
     let keep = wrap_sub(u64(0), borrow & (t[N] ^ 1))
     let mut r Elem
-    for let mut i = 0; i < N; i++ {
+    for i in 0..N {
         r.l[i] = (t[i] & keep) | (d.l[i] & ^keep)
     }
     return r
@@ -266,7 +266,7 @@ func (f Field) One() Elem {
 // Less reports whether a < b (plain limbs), in constant time.
 func (f Field) less(a Elem, b Elem) bool {
     let mut borrow = u64(0)
-    for let mut i = 0; i < f.n; i++ {
+    for i in 0..f.n {
         let _, bo = bits.Sub64(a.l[i], b.l[i], borrow)
         borrow = bo
     }
@@ -280,7 +280,7 @@ func (f Field) FromBytes(b []u8) (Elem, bool) {
     if len(b) != f.size {
         return e, false
     }
-    for let mut i = 0; i < f.size; i++ {
+    for i in 0..f.size {
         let bit = (f.size - 1 - i) * 8
         e.l[bit / 64] = e.l[bit / 64] | (u64(b[i]) << u64(bit % 64))
     }
@@ -294,7 +294,7 @@ func (f Field) FromBytes(b []u8) (Elem, bool) {
 // mod p (for a hash), in Montgomery form; b < 2p.
 func (f Field) FromBytesReduce(b []u8) Elem {
     let mut e Elem
-    for let mut i = 0; i < len(b); i++ {
+    for i in 0..len(b) {
         let bit = (len(b) - 1 - i) * 8
         e.l[bit / 64] = e.l[bit / 64] | (u64(b[i]) << u64(bit % 64))
     }
@@ -306,7 +306,7 @@ func (f Field) FromBytesReduce(b []u8) Elem {
 func (f Field) Bytes(a Elem) []u8 {
     let e = f.FromMont(a)
     let mut out = make([]u8, f.size)
-    for let mut i = 0; i < f.size; i++ {
+    for i in 0..f.size {
         let bit = (f.size - 1 - i) * 8
         out[i] = u8((e.l[bit / 64] >> u64(bit % 64)) & 255)
     }
@@ -316,7 +316,7 @@ func (f Field) Bytes(a Elem) []u8 {
 // IsZero is 1 if a is 0, else 0 (constant time).
 func (f Field) IsZero(a Elem) u32 {
     let mut v = u64(0)
-    for let mut i = 0; i < f.n; i++ {
+    for i in 0..f.n {
         v |= a.l[i]
     }
     return u32(((v | wrap_sub(u64(0), v)) >> 63) ^ 1)
@@ -533,14 +533,14 @@ let p384P = [6]u64{0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0
 func p384Add(a Elem, b Elem) Elem {
     let mut t Elem
     let mut carry = u64(0)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         let s, c = bits.Add64(a.l[i], b.l[i], carry)
         t.l[i] = s
         carry = c
     }
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         let s, bo = bits.Sub64(t.l[i], p384P[i], borrow)
         d.l[i] = s
         borrow = bo
@@ -548,7 +548,7 @@ func p384Add(a Elem, b Elem) Elem {
     // keep d unless t < p: borrow out and no carry in
     let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
     let mut r Elem
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
     }
     return r
@@ -558,7 +558,7 @@ func p384Add(a Elem, b Elem) Elem {
 func p384Sub(a Elem, b Elem) Elem {
     let mut t Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
         t.l[i] = s
         borrow = bo
@@ -566,7 +566,7 @@ func p384Sub(a Elem, b Elem) Elem {
     // add p back if it went below zero
     let mask = wrap_sub(u64(0), borrow)
     let mut carry = u64(0)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         let s, c = bits.Add64(t.l[i], p384P[i] & mask, carry)
         t.l[i] = s
         carry = c
@@ -1015,14 +1015,14 @@ func p384Mul(a Elem, b Elem) Elem {
 func p256Add(a Elem, b Elem) Elem {
     let mut t Elem
     let mut carry = u64(0)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         let s, c = bits.Add64(a.l[i], b.l[i], carry)
         t.l[i] = s
         carry = c
     }
     let mut d Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         let s, bo = bits.Sub64(t.l[i], p256P[i], borrow)
         d.l[i] = s
         borrow = bo
@@ -1030,7 +1030,7 @@ func p256Add(a Elem, b Elem) Elem {
     // keep d unless t < p: borrow out and no carry in
     let keep = wrap_sub(u64(0), borrow & (carry ^ 1))
     let mut r Elem
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         r.l[i] = (t.l[i] & keep) | (d.l[i] & ^keep)
     }
     return r
@@ -1040,7 +1040,7 @@ func p256Add(a Elem, b Elem) Elem {
 func p256Sub(a Elem, b Elem) Elem {
     let mut t Elem
     let mut borrow = u64(0)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         let s, bo = bits.Sub64(a.l[i], b.l[i], borrow)
         t.l[i] = s
         borrow = bo
@@ -1048,7 +1048,7 @@ func p256Sub(a Elem, b Elem) Elem {
     // add p back if it went below zero
     let mask = wrap_sub(u64(0), borrow)
     let mut carry = u64(0)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         let s, c = bits.Add64(t.l[i], p256P[i] & mask, carry)
         t.l[i] = s
         carry = c
@@ -1295,7 +1295,7 @@ func newCurve(name string, p string, b string, gx string, gy string, n string, s
 // hexBytes is hex digits as size big-endian bytes.
 func hexBytes(h string, size int) []u8 {
     let mut out []u8
-    for let mut i = 0; i < size; i++ {
+    for i in 0..size {
         append(mut out, u8(hexVal(h[i * 2]) * 16 + hexVal(h[i * 2 + 1])))
     }
     return out
@@ -1389,10 +1389,10 @@ func (c Curve) Bytes(p Point) ([]u8, bool) {
     let mut out = []u8{4}
     let xb = c.f.Bytes(x)
     let yb = c.f.Bytes(y)
-    for let mut i = 0; i < len(xb); i++ {
+    for i in 0..len(xb) {
         append(mut out, xb[i])
     }
-    for let mut i = 0; i < len(yb); i++ {
+    for i in 0..len(yb) {
         append(mut out, yb[i])
     }
     return out, ok
@@ -1514,7 +1514,7 @@ func (c Curve) ScalarMult(q Point, k []u8) Point {
         table[i + 1] = c.Add(table[i], q)
     }
     let mut p = c.Identity()
-    for let mut i = 0; i < len(k); i++ {
+    for i in 0..len(k) {
         if i != 0 {
             p = c.Double(c.Double(c.Double(c.Double(p))))
         }
@@ -1528,7 +1528,7 @@ func (c Curve) ScalarMult(q Point, k []u8) Point {
 // pick is table[w - 1], or the identity for 0, reading every entry.
 func (c Curve) pick(table [15]Point, w u32, n int) Point {
     let mut p = c.Identity()
-    for let mut i = 1; i < 16; i++ {
+    for i in 1..16 {
         let eq = wrap_sub(u64(u32(i) ^ w), 1) >> 63
         p = selectPoint(eq, table[i - 1], p, n)
     }
@@ -1555,16 +1555,16 @@ func (c Curve) ScalarBaseMult(k []u8) Point {
         }
         let mut x Elem
         let mut y Elem
-        for let mut j = 1; j < 16; j++ {
+        for j in 1..16 {
             let mask = wrap_sub(u64(0), wrap_sub(u64(j) ^ d, 1) >> 63)
             let at = (i * 15 + j - 1) * 2 * n
             if n == 4 {
-                for let mut l = 0; l < 4; l++ {
+                for l in 0..4 {
                     x.l[l] |= p256Base[at + l] & mask
                     y.l[l] |= p256Base[at + 4 + l] & mask
                 }
             } else {
-                for let mut l = 0; l < 6; l++ {
+                for l in 0..6 {
                     x.l[l] |= p384Base[at + l] & mask
                     y.l[l] |= p384Base[at + 6 + l] & mask
                 }

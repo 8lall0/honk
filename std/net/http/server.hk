@@ -51,7 +51,7 @@ struct Request {
 // PathValue is the value of wildcard name of the pattern that matched
 // ("{id}" in "GET /items/{id}"), or "".
 func (r Request) PathValue(name string) string {
-    for let mut i = 0; i < len(r.names); i++ {
+    for i in 0..len(r.names) {
         if r.names[i] == name {
             return clone(r.values[i])
         }
@@ -261,7 +261,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         }
         w.flushBuf()
     }
-    for let mut i = at; i < len(data); i++ {
+    for i in at..len(data) {
         append(mut w.buf, data[i])
     }
     if w.err != nil {
@@ -696,7 +696,7 @@ func (s Server) ServeTLS(l own net.Listener, certFile string, keyFile string) er
 func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
     let mut config = clone(s.TLSConfig)
     let mut certs = []tls.Certificate{clone(cert)}
-    for let mut i = 0; i < len(config.Certificates); i++ {
+    for i in 0..len(config.Certificates) {
         append(mut certs, clone(config.Certificates[i]))
     }
     config.Certificates = certs
@@ -910,7 +910,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
         return req, readFailure(herr), ""
     }
     let keys = req.Header.Keys()
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         if strings.Contains(keys[i], " ") {
             return req, 400, "invalid header name"
         }
@@ -973,7 +973,7 @@ func readFailure(err error) int {
 
 // validHost is Go's httpguts.ValidHostHeader: the bytes a host may hold.
 func validHost(h string) bool {
-    for let mut i = 0; i < len(h); i++ {
+    for i in 0..len(h) {
         let c = h[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 128 {
             continue

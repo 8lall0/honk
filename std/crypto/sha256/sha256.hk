@@ -86,11 +86,11 @@ func rotr(x u32, n u32) u32 {
 func block(h mut [8]u32, p []u8, from int, to int) {
     let mut w [64]u32
     for let mut at = from; at + 64 <= to; at += 64 {
-        for let mut i = 0; i < 16; i++ {
+        for i in 0..16 {
             let j = at + i * 4
             w[i] = (u32(p[j]) << 24) | (u32(p[j + 1]) << 16) | (u32(p[j + 2]) << 8) | u32(p[j + 3])
         }
-        for let mut i = 16; i < 64; i++ {
+        for i in 16..64 {
             let v1 = w[i - 2]
             let t1 = rotr(v1, 17) ^ rotr(v1, 19) ^ (v1 >> 10)
             let v2 = w[i - 15]
@@ -105,7 +105,7 @@ func block(h mut [8]u32, p []u8, from int, to int) {
         let mut f = h[5]
         let mut g = h[6]
         let mut hh = h[7]
-        for let mut i = 0; i < 64; i++ {
+        for i in 0..64 {
             let t1 = wrap_add(wrap_add(wrap_add(hh, rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)), wrap_add((e & f) ^ ((^e) & g), k[i])), w[i])
             let t2 = wrap_add(rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22), (a & b) ^ (a & c) ^ (b & c))
             hh = g
@@ -166,7 +166,7 @@ func (d Digest) Sum(b []u8) []u8 {
     if d.is224 {
         n = Size224
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut out, sum[i])
     }
     return out
@@ -181,12 +181,12 @@ func (d mut Digest) finish() [32]u8 {
     if n <= 0 {
         n += 64
     }
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         pad[n + i] = u8((bits >> u64(56 - 8 * i)) & 255)
     }
     let _, _ = d.Write(pad[0:n + 8])
     let mut out [32]u8
-    for let mut i = 0; i < 8; i++ {
+    for i in 0..8 {
         out[i * 4] = u8(d.h[i] >> 24)
         out[i * 4 + 1] = u8((d.h[i] >> 16) & 255)
         out[i * 4 + 2] = u8((d.h[i] >> 8) & 255)
@@ -209,7 +209,7 @@ func Sum224(data []u8) [28]u8 {
     let _, _ = d.Write(data)
     let full = d.finish()
     let mut out [28]u8
-    for let mut i = 0; i < 28; i++ {
+    for i in 0..28 {
         out[i] = full[i]
     }
     return out

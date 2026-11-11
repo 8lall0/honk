@@ -67,7 +67,7 @@ func parseUint(s string, base0 int) (u64, int) {
     let cutoff = maxU64 / ubase + 1
     let mut underscores = false
     let mut n = u64(0)
-    for let mut i = 0; i < len(digits); i++ {
+    for i in 0..len(digits) {
         let c = digits[i]
         let mut d = u8(0)
         if c == '_' && isBase0 {
@@ -316,7 +316,7 @@ func floatText(s string) (string, bool) {
     if underscores && !underscoreOK(s) {
         return "", false
     }
-    for let mut k = 0; k < n; k++ {
+    for k in 0..n {
         if s[k] != '_' {
             append(mut out, substr(s, k, k + 1))
         }
@@ -403,7 +403,7 @@ func formatHex(f float, fmt rune, prec int) string {
         }
     } else if prec > 0 {
         append(mut out, ".")
-        for let mut i = 0; i < prec; i++ {
+        for i in 0..prec {
             let d = int((mant >> 60) & 15)
             append(mut out, substr(hex, d, d + 1))
             mant <<= 4
@@ -568,7 +568,7 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         if j + n > len(s) {
             return -1
         }
-        for let mut k = 0; k < n; k++ {
+        for k in 0..n {
             let x = unhex(s[j + k])
             if x < 0 {
                 return -1
@@ -585,7 +585,7 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         }
         let mut enc = ""
         append_rune(mut enc, rune(v))
-        for let mut k = 0; k < len(enc); k++ {
+        for k in 0..len(enc) {
             append(mut out, enc[k])
         }
         return j
@@ -594,7 +594,7 @@ func unquoteChar(s string, i int, q u8, out mut []u8) int {
         if j + 2 > len(s) {
             return -1
         }
-        for let mut k = 0; k < 2; k++ {
+        for k in 0..2 {
             let x = int(s[j + k]) - int('0')
             if x < 0 || x > 7 {
                 return -1
@@ -651,7 +651,7 @@ func Unquote(s string) (string, error) {
         }
         if s[i] >= 128 {
             let r, size = decode_rune(s, i)
-            for let mut k = 0; k < size; k++ {
+            for k in 0..size {
                 append(mut buf, s[i + k])
             }
             i += size

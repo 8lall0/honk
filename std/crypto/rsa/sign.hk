@@ -57,14 +57,14 @@ func (m mont) mulCT(a []u64, b []u64) []u64 {
 func (m mont) reduceOnce(r []u64, carry u64) []u64 {
     let mut d = make([]u64, len(r))
     let mut borrow = u64(0)
-    for let mut i = 0; i < len(r); i++ {
+    for i in 0..len(r) {
         let s, bo = bits.Sub64(r[i], m.n[i], borrow)
         d[i] = s
         borrow = bo
     }
     // keep d when there was a carry out or no borrow
     let keep = mask(carry | (borrow ^ 1))
-    for let mut i = 0; i < len(r); i++ {
+    for i in 0..len(r) {
         d[i] = (d[i] & keep) | (r[i] & ^keep)
     }
     return d
@@ -74,7 +74,7 @@ func (m mont) reduceOnce(r []u64, carry u64) []u64 {
 func (m mont) addMod(a []u64, b []u64) []u64 {
     let mut s = make([]u64, len(a))
     let mut carry = u64(0)
-    for let mut i = 0; i < len(a); i++ {
+    for i in 0..len(a) {
         let v, c = bits.Add64(a[i], b[i], carry)
         s[i] = v
         carry = c
@@ -86,7 +86,7 @@ func (m mont) addMod(a []u64, b []u64) []u64 {
 func (m mont) subMod(a []u64, b []u64) []u64 {
     let mut d = make([]u64, len(a))
     let mut borrow = u64(0)
-    for let mut i = 0; i < len(a); i++ {
+    for i in 0..len(a) {
         let v, bo = bits.Sub64(a[i], b[i], borrow)
         d[i] = v
         borrow = bo
@@ -132,7 +132,7 @@ func (m mont) expCT(x []u64, e []u8) []u64 {
     let xm = m.mulCT(x, m.rr)
     let mut table [][]u64
     append(mut table, m.mulCT(m.rr, m.one()))
-    for let mut i = 1; i < 16; i++ {
+    for i in 1..16 {
         append(mut table, m.mulCT(table[i - 1], xm))
     }
     let mut acc = clone(table[0])
@@ -144,18 +144,18 @@ func (m mont) expCT(x []u64, e []u8) []u64 {
             nib >>= 4
         }
         nib &= 15
-        for let mut k = 0; k < 4; k++ {
+        for k in 0..4 {
             acc = m.square(mut t, acc)
         }
         // table[nib], reading every entry
-        for let mut j = 0; j < n; j++ {
+        for j in 0..n {
             pick[j] = 0
         }
-        for let mut w = 0; w < 16; w++ {
+        for w in 0..16 {
             let diff = u64(w) ^ nib
             let eq = mask(((diff | wrap_sub(u64(0), diff)) >> 63) ^ 1)
             let row = table[w]
-            for let mut j = 0; j < n; j++ {
+            for j in 0..n {
                 pick[j] |= row[j] & eq
             }
         }
@@ -177,9 +177,9 @@ func (m mont) square(t mut []u64, a []u64) []u64 {
 // mulPlain is a·b (little-endian limbs).
 func mulPlain(a []u64, b []u64) []u64 {
     let mut t = make([]u64, len(a) + len(b))
-    for let mut i = 0; i < len(a); i++ {
+    for i in 0..len(a) {
         let mut c = u64(0)
-        for let mut j = 0; j < len(b); j++ {
+        for j in 0..len(b) {
             let hi, lo = bits.Mul64(a[i], b[j])
             let lo1, k1 = bits.Add64(lo, t[i + j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
@@ -194,7 +194,7 @@ func mulPlain(a []u64, b []u64) []u64 {
 // toBytes is the low k bytes of limbs x, big-endian.
 func toBytes(x []u64, k int) []u8 {
     let mut out = make([]u8, k)
-    for let mut i = 0; i < k; i++ {
+    for i in 0..k {
         let bit = (k - 1 - i) * 8
         if bit / 64 < len(x) {
             out[i] = u8((x[bit / 64] >> u64(bit % 64)) & 255)
@@ -225,7 +225,7 @@ func decrypt(priv PrivateKey, c []u8) ([]u8, error) {
     // m = m2 + h·q
     let mut m = make([]u64, len(hq))
     let mut carry = u64(0)
-    for let mut i = 0; i < len(hq); i++ {
+    for i in 0..len(hq) {
         let mut add = u64(0)
         if i < len(m2) {
             add = m2[i]
@@ -240,7 +240,7 @@ func decrypt(priv PrivateKey, c []u8) ([]u8, error) {
         return []u8{}, error("crypto/rsa: internal error")
     }
     let mut bad = u8(0)
-    for let mut i = 0; i < len(c); i++ {
+    for i in 0..len(c) {
         bad |= back[i] ^ c[i]
     }
     if bad != 0 {
@@ -266,10 +266,10 @@ func SignPKCS1v15(priv PrivateKey, h int, hashed []u8) ([]u8, error) {
         append(mut em, 0xff)
     }
     append(mut em, 0)
-    for let mut i = 0; i < len(prefix); i++ {
+    for i in 0..len(prefix) {
         append(mut em, prefix[i])
     }
-    for let mut i = 0; i < len(hashed); i++ {
+    for i in 0..len(hashed) {
         append(mut em, hashed[i])
     }
     return decrypt(priv, em)
@@ -315,7 +315,7 @@ func SignPSS(priv PrivateKey, h int, digest []u8, saltLength int) ([]u8, error) 
         append(mut em, 0)
     }
     let ps = dbLen - sLen - 1
-    for let mut i = 0; i < dbLen; i++ {
+    for i in 0..dbLen {
         let mut v = u8(0)
         if i == ps {
             v = 1
@@ -326,7 +326,7 @@ func SignPSS(priv PrivateKey, h int, digest []u8, saltLength int) ([]u8, error) 
     }
     let first = len(em) - dbLen
     em[first] &= u8(0xff >> u8(8 * emLen - emBits))
-    for let mut i = 0; i < len(hh); i++ {
+    for i in 0..len(hh) {
         append(mut em, hh[i])
     }
     append(mut em, 0xbc)

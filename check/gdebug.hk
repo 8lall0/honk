@@ -110,7 +110,7 @@ func (g mut Gen) dbgAttach(text string) string {
         } else {
             let mut file = 0
             let mut line = 0
-            for let mut j = i + 1; j < end; j++ {
+            for j in i + 1..end {
                 if strings.HasPrefix(lines[j], "; dbg ") {
                     let f = strings.Split(substr(lines[j], 6, len(lines[j])), " ")
                     let fi, _ = strconv.Atoi(f[0])
@@ -132,7 +132,7 @@ func (g mut Gen) dbgAttach(text string) string {
         let mut locs map[string]int
         let mut cur = g.dbgNew(sp("!DILocation(line: 0, scope: !%d)", str(sub)))
         let mut depth = 0 // open [ of an instruction spanning lines (a switch)
-        for let mut j = i + 1; j < end; j++ {
+        for j in i + 1..end {
             let l = lines[j]
             if strings.HasPrefix(l, "; dbg ") {
                 let f = strings.Split(substr(l, 6, len(l)), " ")
@@ -170,7 +170,7 @@ func (g mut Gen) dbgAttach(text string) string {
 func brackets(l string) int {
     let mut quoted = false
     let mut n = 0
-    for let mut i = 0; i < len(l); i++ {
+    for i in 0..len(l) {
         if l[i] == '"' {
             quoted = !quoted
         } else if !quoted && l[i] == '[' {
@@ -186,7 +186,7 @@ func brackets(l string) int {
 // end.
 func commentAt(l string) int {
     let mut quoted = false
-    for let mut i = 0; i < len(l); i++ {
+    for i in 0..len(l) {
         if l[i] == '"' {
             quoted = !quoted
         } else if l[i] == ';' && !quoted {
@@ -222,7 +222,7 @@ func DebugScript(debugger string) string {
 func irBytes(s string) string {
     let hex = "0123456789ABCDEF"
     let mut out = ""
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if c >= 32 && c < 127 && c != '"' && c != '\\' {
             append_rune(mut out, rune(c))
@@ -371,7 +371,7 @@ func (g mut Gen) dbgMemberOf(name string, ty int, size int, off int) int {
 
 func dbgList(ids []int) string {
     let mut parts []string
-    for let mut i = 0; i < len(ids); i++ {
+    for i in 0..len(ids) {
         append(mut parts, sp("!%d", str(ids[i])))
     }
     return sp("!{%s}", strings.Join(parts, ", "))
@@ -468,7 +468,7 @@ func (g mut Gen) dbgTypeText(t int) string {
         let fns = clone(g.c.ts.named[n].FieldNames)
         let mut ms []int
         let mut off = 0
-        for let mut i = 0; i < len(fts); i++ {
+        for i in 0..len(fts) {
             let s, a = g.dbgSize(fts[i])
             off = alignUp(off, a)
             append(mut ms, g.dbgMember(fns[i], fts[i], off))
@@ -482,14 +482,14 @@ func (g mut Gen) dbgTypeText(t int) string {
     let vnames = clone(g.c.ts.named[n].VariantNames)
     let vfields = clone(g.c.ts.named[n].VFields)
     let mut enumerators []int
-    for let mut i = 0; i < len(vnames); i++ {
+    for i in 0..len(vnames) {
         append(mut enumerators, g.dbgNew(sp("!DIEnumerator(name: %s, value: %d)", mdString(vnames[i]), str(i))))
     }
     let tagT = g.dbgNew(sp("!DICompositeType(tag: DW_TAG_enumeration_type, name: %s, baseType: !%d, size: 64, elements: %s)",
         mdString(name + ".tag"), str(g.dbgTypeOf(TInt)), dbgList(enumerators)))
     let words = g.payloadWords(n)
     let mut variants []int
-    for let mut i = 0; i < len(vnames); i++ {
+    for i in 0..len(vnames) {
         if len(vfields[i]) == 0 {
             continue
         }

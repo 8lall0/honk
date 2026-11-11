@@ -560,7 +560,7 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
         append(mut vals, "")
     }
     let mut pending []string
-    for let mut j = 0; j < len(e.Fields); j++ {
+    for j in 0..len(e.Fields) {
         let i = fieldIndex(g.c.ts.named[n].FieldNames, e.Fields[j].Name)
         let v, _ = g.moveTo(p, e.Fields[j].Value, g.c.ts.named[n].Fields[i])
         append(mut pending, g.pend(v, g.c.ts.named[n].Fields[i], e.Pos))
@@ -568,7 +568,7 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
     }
     g.unpend(pending)
     let mut acc = "zeroinitializer"
-    for let mut i = 0; i < len(vals); i++ {
+    for i in 0..len(vals) {
         if vals[i] == "" {
             continue
         }
@@ -619,7 +619,7 @@ func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
         return v
     }
     let arr = g.alloca(sp("[%d x %%str]", str(len(parts))))
-    for let mut i = 0; i < len(parts); i++ {
+    for i in 0..len(parts) {
         let at = g.newTmp()
         g.emit(sp("%s = getelementptr %%str, ptr %s, i64 %d", at, arr, str(i)))
         g.emit(sp("store %%str %s, ptr %s", parts[i], at))
@@ -667,7 +667,7 @@ func (g mut Gen) variantCall(p load.Program, n int, idx int, call syntax.CallExp
         let pp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, addr))
         let vt = g.variantType(n, idx)
-        for let mut i = 0; i < len(call.Args); i++ {
+        for i in 0..len(call.Args) {
             let v, ft = g.moveTo(p, call.Args[i].X, g.c.ts.named[n].VFields[idx][i])
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(i)))
@@ -688,7 +688,7 @@ func (g mut Gen) arrayLit(p load.Program, e syntax.ArrayLit) string {
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let v, _ = g.moveTo(p, e.Elems[i], elem)
         let ep = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
@@ -702,7 +702,7 @@ func (g mut Gen) fixedLit(p load.Program, e syntax.ArrayLit, at int) string {
     let elem = g.c.ts.elem(at)
     let lt = g.typeOf(at, e.Pos)
     let mut acc = "zeroinitializer"
-    for let mut i = 0; i < len(e.Elems); i++ {
+    for i in 0..len(e.Elems) {
         let v, _ = g.moveTo(p, e.Elems[i], elem)
         let r = g.newTmp()
         g.emit(sp("%s = insertvalue %s %s, %s %s, %d", r, lt, acc, g.typeOf(elem, e.Pos), v, str(i)))
@@ -739,7 +739,7 @@ func (g mut Gen) isExpr(p load.Program, e syntax.IsExpr) string {
         let pp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, addr))
         let vt = g.variantType(vr.Named, vr.Index)
-        for let mut i = 0; i < len(e.Bindings); i++ {
+        for i in 0..len(e.Bindings) {
             if e.Bindings[i].Name == "_" {
                 continue
             }
@@ -1504,7 +1504,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         nfixed = ci.VarStart
     }
     let mayAlias = g.callMayAlias(ci)
-    for let mut i = 0; i < nfixed; i++ {
+    for i in 0..nfixed {
         if ci.Params[i].Mode == syntax.ModeOwn {
             let v, t = g.moveTo(p, call.Args[i].X, ci.Params[i].T)
             append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
@@ -1573,7 +1573,7 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let pt = ci.Params[start + i].T
         let mut v = ""
         if mode == syntax.ModeOwn {
@@ -2042,7 +2042,7 @@ func (g mut Gen) embedDir(call syntax.CallExpr, ci CallInfo) string {
     let n = len(files)
     let buf = g.newTmp()
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, g.sizeOf(sp("[%d x %s]", str(n), lt))))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let a = g.newTmp()
         let b = g.newTmp()
         let at = g.newTmp()

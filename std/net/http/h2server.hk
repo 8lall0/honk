@@ -162,7 +162,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
 func (sv mut h2Server) goAway(code int) error {
     let mut p = u32be(sv.lastStream)
     let c = u32be(code)
-    for let mut i = 0; i < 4; i++ {
+    for i in 0..4 {
         append(mut p, c[i])
     }
     sv.goaway = true
@@ -170,7 +170,7 @@ func (sv mut h2Server) goAway(code int) error {
 }
 
 func (sv h2Server) index(id int) int {
-    for let mut i = 0; i < len(sv.streams); i++ {
+    for i in 0..len(sv.streams) {
         if sv.streams[i].id == id {
             return i
         }
@@ -267,13 +267,13 @@ func responseFields(r h2result) []hpack.HeaderField {
     let mut keys = r.header.Keys()
     sortStrings(mut keys)
     let allowed = bodyAllowedForStatus(r.status)
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let k = strings.ToLower(keys[i])
         if isHopHeader(k) || (!allowed && k == "content-length") {
             continue
         }
         let vs = r.header.Values(keys[i])
-        for let mut j = 0; j < len(vs); j++ {
+        for j in 0..len(vs) {
             append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
@@ -466,7 +466,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             sv.respondNow(i, 413, "http: request body too large")
             return true
         }
-        for let mut k = 0; k < len(data); k++ {
+        for k in 0..len(data) {
             append(mut sv.streams[i].req.Body, data[k])
         }
         if f.flags & flagEndStream == 0 && len(f.payload) > 0 {
@@ -520,7 +520,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
         if i < 0 {
             return sv.fail(1)
         }
-        for let mut k = 0; k < len(f.payload); k++ {
+        for k in 0..len(f.payload) {
             append(mut sv.streams[i].hblock, f.payload[k])
         }
     }
@@ -541,7 +541,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     }
     if sv.streams[i].gotHeaders {
         // trailers: they end the request
-        for let mut k = 0; k < len(hs); k++ {
+        for k in 0..len(hs) {
             if !strings.HasPrefix(hs[k].Name, ":") {
                 sv.streams[i].req.Header.Add(hs[k].Name, hs[k].Value)
             }

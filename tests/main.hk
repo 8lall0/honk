@@ -54,7 +54,7 @@ func main() error {
     fs.Bool("update-seed", false, "regenerate seed/ from this compiler (when the seed can no longer build it)")
     let mut args []string
     let all = os.Args()
-    for let mut i = 1; i < len(all); i++ {
+    for i in 1..len(all) {
         append(mut args, clone(all[i]))
     }
     let ?err = fs.Parse(args)
@@ -73,21 +73,21 @@ func main() error {
     let n = len(jobs)
     let todo = make(chan Job, n)
     let results = make(chan Result, n)
-    for let mut i = 0; i < len(jobs); i++ {
+    for i in 0..len(jobs) {
         send(todo, clone(jobs[i]))
     }
     close(todo)
     let workers = fs.GetInt("j")
-    for let mut i = 0; i < workers; i++ {
+    for i in 0..workers {
         go worker(todo, results, clone(honk), update)
     }
     let mut out []Result
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let r, _ = recv(results)
         append(mut out, own r)
     }
     let mut names []string
-    for let mut i = 0; i < len(out); i++ {
+    for i in 0..len(out) {
         if strings.HasPrefix(out[i].msg, "SKIP ") {
             fmt.Println(format("SKIP {}: {}", out[i].name, strings.TrimPrefix(out[i].msg, "SKIP ")))
         }
@@ -97,7 +97,7 @@ func main() error {
     }
     sort.Strings(mut names)
     let ci = os.Getenv("GITHUB_ACTIONS") == "true"
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         fmt.Println(names[i])
         if ci {
             // a GitHub annotation, readable from the run's summary
@@ -156,7 +156,7 @@ func worker(todo chan Job, results chan Result, honk own string, update bool) {
 func listJobs(filter string) ([]Job, error) {
     let mut jobs []Job
     let entries, ?err = os.ReadDir("examples")
-    for let mut i = 0; i < len(entries); i++ {
+    for i in 0..len(entries) {
         let name = entries[i].Name()
         let dir = "examples/" + name
         if !entries[i].IsDir() || name == "errors" || !strings.Contains(dir, filter) {
@@ -172,7 +172,7 @@ func listJobs(filter string) ([]Job, error) {
         append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
     }
     let errs, ?err = os.ReadDir("examples/errors")
-    for let mut i = 0; i < len(errs); i++ {
+    for i in 0..len(errs) {
         let name = errs[i].Name()
         let path = "examples/errors/" + name
         if !strings.Contains(path, filter) {
@@ -295,7 +295,7 @@ func runExample(dir string, honk string, update bool) string {
 func noTimes(s string) string {
     let lines = strings.Split(s, "\n")
     let mut out []string
-    for let mut i = 0; i < len(lines); i++ {
+    for i in 0..len(lines) {
         let mut l = clone(lines[i])
         if strings.HasPrefix(l, "--- ") && strings.HasSuffix(l, "s)") {
             let k = strings.LastIndex(l, " (")
@@ -412,7 +412,7 @@ func runFailing(path string, name string, honk string) string {
 // unknown target is rejected.
 func checkOnly(dir string, honk string) string {
     let archs = []string{"amd64", "arm64"}
-    for let mut i = 0; i < len(archs); i++ {
+    for i in 0..len(archs) {
         let args = []string{"check", "-arch", clone(archs[i]), clone(dir)}
         let _, eout, code = honkRun(honk, args, "")
         if code != 0 {
@@ -434,7 +434,7 @@ func lastElem(p string) string {
 
 func tempDir() string {
     let names = []string{"TMPDIR", "TEMP", "TMP"}
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         let d = os.Getenv(names[i])
         if d != "" {
             return strings.ReplaceAll(d, "\\", "/")
@@ -548,7 +548,7 @@ func seedCheck(honk string) string {
 // make it ~40% bigger).
 func updateSeed(honk string) string {
     let systems = []string{"windows", "linux", "darwin"}
-    for let mut i = 0; i < len(systems); i++ {
+    for i in 0..len(systems) {
         let args = []string{"build", "-notrace", "-os", clone(systems[i]), "-emit-llvm", "-o", format("seed/honk-{}.ll", systems[i]), "."}
         let _, e, c = honkRun(honk, args, "")
         if c != 0 {

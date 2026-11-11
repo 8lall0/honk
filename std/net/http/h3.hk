@@ -20,14 +20,14 @@ func h3Frame(typ int, payload []u8) []u8 {
     let mut f []u8
     quic.PutVarint(mut f, typ)
     quic.PutVarint(mut f, len(payload))
-    for let mut i = 0; i < len(payload); i++ {
+    for i in 0..len(payload) {
         append(mut f, payload[i])
     }
     return f
 }
 
 func putBytes(b mut []u8, data []u8) {
-    for let mut i = 0; i < len(data); i++ {
+    for i in 0..len(data) {
         append(mut b, data[i])
     }
 }
@@ -55,7 +55,7 @@ func nextH3Frame(buf mut []u8) (int, []u8, bool) {
 
 func toHpack(fs []qpack.HeaderField) []hpack.HeaderField {
     let mut out []hpack.HeaderField
-    for let mut i = 0; i < len(fs); i++ {
+    for i in 0..len(fs) {
         append(mut out, hpack.HeaderField{ Name: clone(fs[i].Name), Value: clone(fs[i].Value) })
     }
     return out
@@ -63,7 +63,7 @@ func toHpack(fs []qpack.HeaderField) []hpack.HeaderField {
 
 func toQpack(fs []hpack.HeaderField) []qpack.HeaderField {
     let mut out []qpack.HeaderField
-    for let mut i = 0; i < len(fs); i++ {
+    for i in 0..len(fs) {
         append(mut out, qpack.HeaderField{ Name: clone(fs[i].Name), Value: clone(fs[i].Value) })
     }
     return out
@@ -99,13 +99,13 @@ func h3Request(req Request) []u8 {
     append(mut fields, qpack.HeaderField{ Name: "user-agent", Value: ua })
     let mut keys = req.Header.Keys()
     sortStrings(mut keys)
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let k = strings.ToLower(keys[i])
         if isHopHeader(k) || k == "user-agent" || k == "content-length" {
             continue
         }
         let vs = req.Header.Values(keys[i])
-        for let mut j = 0; j < len(vs); j++ {
+        for j in 0..len(vs) {
             append(mut fields, qpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
@@ -233,11 +233,11 @@ func (lp mut h3Client) failAll(err error) {
 // own streams (control, QPACK), whose bytes are dropped.
 func (lp mut h3Client) collect() {
     let ids = lp.q.Streams()
-    for let mut k = 0; k < len(ids); k++ {
+    for k in 0..len(ids) {
         let id = ids[k]
         let data, fin, reset = lp.q.Take(id)
         let mut i = -1
-        for let mut j = 0; j < len(lp.streams); j++ {
+        for j in 0..len(lp.streams) {
             if lp.streams[j].id == id {
                 i = j
             }
@@ -289,7 +289,7 @@ func (lp mut h3Client) parse(i int) error {
             if !lp.streams[i].got {
                 let mut status = 0
                 let mut h Header
-                for let mut k = 0; k < len(hs); k++ {
+                for k in 0..len(hs) {
                     if hs[k].Name == ":status" {
                         let v, _ = strconv.Atoi(hs[k].Value)
                         status = v
@@ -312,7 +312,7 @@ func (lp mut h3Client) parse(i int) error {
                 }
                 lp.streams[i].resp = resp
             } else {
-                for let mut k = 0; k < len(hs); k++ {
+                for k in 0..len(hs) {
                     lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
                 }
             }
@@ -431,7 +431,7 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
     if certFile != "" || keyFile != "" {
         let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
         let mut certs = []tls.Certificate{cert}
-        for let mut i = 0; i < len(config.Certificates); i++ {
+        for i in 0..len(config.Certificates) {
             append(mut certs, clone(config.Certificates[i]))
         }
         config.Certificates = certs
@@ -512,7 +512,7 @@ func (sv mut h3Server) read(mux ServeMux) {
         }
         append(mut alive, h)
         let ids = sv.ln.Streams(h)
-        for let mut k = 0; k < len(ids); k++ {
+        for k in 0..len(ids) {
             let id = ids[k]
             let data, fin, reset = sv.ln.Take(h, id)
             if id % 4 != 0 {
@@ -520,7 +520,7 @@ func (sv mut h3Server) read(mux ServeMux) {
                 continue
             }
             let mut i = -1
-            for let mut j = 0; j < len(sv.reqs); j++ {
+            for j in 0..len(sv.reqs) {
                 if sv.reqs[j].conn == h && sv.reqs[j].id == id {
                     i = j
                 }
@@ -590,7 +590,7 @@ func (sv mut h3Server) dispatch(h int, id int, data own []u8, mux ServeMux) {
                 req = r
                 got = true
             } else {
-                for let mut k = 0; k < len(hs); k++ {
+                for k in 0..len(hs) {
                     req.Header.Add(hs[k].Name, hs[k].Value)
                 }
             }

@@ -17,7 +17,7 @@ func worker(jobs chan int, results chan int) {
 func pool() {
     let jobs = make(chan int, 10)
     let results = make(chan int, 10)
-    for let mut w = 0; w < 3; w++ {
+    for w in 0..3 {
         go worker(jobs, results)
     }
     for let mut i = 1; i <= 5; i++ {
@@ -25,7 +25,7 @@ func pool() {
     }
     close(jobs)
     let mut total = 0
-    for let mut i = 0; i < 5; i++ {
+    for i in 0..5 {
         let r, _ = recv(results)
         total += r
     }
@@ -44,7 +44,7 @@ func fetch_all() error {
     for let mut i = 1; i <= 4; i++ {
         append(mut done, go fetch(i))
     }
-    for let mut i = 0; i < len(done); i++ {
+    for i in 0..len(done) {
         let ?err, _ = recv(done[i])
     }
     return nil
@@ -56,7 +56,7 @@ struct Msg {
 }
 
 func producer(out chan Msg, name own string, n int) {
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let m = Msg{ from: clone(name), body: format("message {}", i) }
         send(out, own m) // m is moved into the channel
     }
@@ -65,14 +65,14 @@ func producer(out chan Msg, name own string, n int) {
 func relay() {
     let ch = make(chan Msg)
     go producer(ch, "alpha", 2)
-    for let mut i = 0; i < 2; i++ {
+    for i in 0..2 {
         let m, _ = recv(ch)
         fmt.Println(format("{} says {}", m.from, m.body))
     }
 }
 
 func pinger(ch chan string, n int) {
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         send(ch, "ping")
     }
     close(ch)

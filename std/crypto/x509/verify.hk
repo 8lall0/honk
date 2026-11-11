@@ -37,7 +37,7 @@ func (p mut CertPool) AddCert(c Certificate) {
     let key = hex.EncodeToString(c.RawSubject)
     if p.bySubject.has(key) {
         let list, _ = p.bySubject.get(key)
-        for let mut i = 0; i < len(list); i++ {
+        for i in 0..len(list) {
             if bytesEqual(p.certs[list[i]].Raw, c.Raw) {
                 return
             }
@@ -83,7 +83,7 @@ func (p CertPool) contains(c Certificate) bool {
         return false
     }
     let list, _ = p.bySubject.get(key)
-    for let mut i = 0; i < len(list); i++ {
+    for i in 0..len(list) {
         if bytesEqual(p.certs[list[i]].Raw, c.Raw) {
             return true
         }
@@ -95,7 +95,7 @@ func (p CertPool) contains(c Certificate) bool {
 // server lists as acceptable client certificate authorities).
 func (p CertPool) Subjects() [][]u8 {
     let mut out [][]u8
-    for let mut i = 0; i < len(p.certs); i++ {
+    for i in 0..len(p.certs) {
         append(mut out, clone(p.certs[i].RawSubject))
     }
     return out
@@ -244,7 +244,7 @@ func (c Certificate) VerifyHostname(host string) error {
     let ip, isIP = net.ParseIP(candidate)
     if isIP {
         let want = ip.String()
-        for let mut i = 0; i < len(c.IPAddresses); i++ {
+        for i in 0..len(c.IPAddresses) {
             if c.IPAddresses[i] == want {
                 return nil
             }
@@ -254,7 +254,7 @@ func (c Certificate) VerifyHostname(host string) error {
         }
         return error(format("x509: certificate is valid for {}, not {}", strings.Join(c.IPAddresses, ", "), host))
     }
-    for let mut i = 0; i < len(c.DNSNames); i++ {
+    for i in 0..len(c.DNSNames) {
         if matchHostnames(c.DNSNames[i], candidate) {
             return nil
         }
@@ -287,7 +287,7 @@ func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error
         return nil
     }
     if len(c.PermittedDNSDomains) > 0 || len(c.ExcludedDNSDomains) > 0 || len(c.PermittedIPRanges) > 0 || len(c.ExcludedIPRanges) > 0 {
-        for let mut i = 0; i < len(chain); i++ {
+        for i in 0..len(chain) {
             let ?nerr = c.checkNames(chain[i])
         }
     }
@@ -334,7 +334,7 @@ func ipWithin(ip string, cidr string) bool {
     if len(ab) != len(rb) {
         return false
     }
-    for let mut i = 0; i < bits; i++ {
+    for i in 0..bits {
         let mask = u8(0x80) >> u8(i % 8)
         if ab[i / 8] & mask != rb[i / 8] & mask {
             return false
@@ -345,7 +345,7 @@ func ipWithin(ip string, cidr string) bool {
 
 func strconvAtoi(s string) (int, bool) {
     let mut n = 0
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if s[i] < '0' || s[i] > '9' {
             return 0, false
         }
@@ -360,7 +360,7 @@ func ipBytes(ip net.IP) []u8 {
     let mut out []u8
     if !strings.Contains(t, ":") {
         let parts = strings.Split(t, ".")
-        for let mut i = 0; i < len(parts); i++ {
+        for i in 0..len(parts) {
             let v, _ = strconvAtoi(parts[i])
             append(mut out, u8(v))
         }
@@ -382,7 +382,7 @@ func ipBytes(ip net.IP) []u8 {
     for len(groups) + len(right) < 8 {
         append(mut groups, "0")
     }
-    for let mut i = 0; i < len(right); i++ {
+    for i in 0..len(right) {
         append(mut groups, clone(right[i]))
     }
     for let mut i = 0; i < len(groups); i++ {
@@ -407,16 +407,16 @@ func ipBytes(ip net.IP) []u8 {
 
 // checkNames checks the names of cert (below c) against c's constraints.
 func (c Certificate) checkNames(cert Certificate) error {
-    for let mut i = 0; i < len(cert.DNSNames); i++ {
+    for i in 0..len(cert.DNSNames) {
         let name = cert.DNSNames[i]
-        for let mut j = 0; j < len(c.ExcludedDNSDomains); j++ {
+        for j in 0..len(c.ExcludedDNSDomains) {
             if domainWithin(name, c.ExcludedDNSDomains[j]) {
                 return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"{}\" is excluded by constraint \"{}\"", name, c.ExcludedDNSDomains[j]))
             }
         }
         if len(c.PermittedDNSDomains) > 0 {
             let mut ok = false
-            for let mut j = 0; j < len(c.PermittedDNSDomains); j++ {
+            for j in 0..len(c.PermittedDNSDomains) {
                 if domainWithin(name, c.PermittedDNSDomains[j]) {
                     ok = true
                 }
@@ -426,16 +426,16 @@ func (c Certificate) checkNames(cert Certificate) error {
             }
         }
     }
-    for let mut i = 0; i < len(cert.IPAddresses); i++ {
+    for i in 0..len(cert.IPAddresses) {
         let ip = cert.IPAddresses[i]
-        for let mut j = 0; j < len(c.ExcludedIPRanges); j++ {
+        for j in 0..len(c.ExcludedIPRanges) {
             if ipWithin(ip, c.ExcludedIPRanges[j]) {
                 return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"{}\" is excluded by constraint \"{}\"", ip, c.ExcludedIPRanges[j]))
             }
         }
         if len(c.PermittedIPRanges) > 0 {
             let mut ok = false
-            for let mut j = 0; j < len(c.PermittedIPRanges); j++ {
+            for j in 0..len(c.PermittedIPRanges) {
                 if ipWithin(ip, c.PermittedIPRanges[j]) {
                     ok = true
                 }
@@ -489,7 +489,7 @@ func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
         append(mut wanted, ExtKeyUsageServerAuth)
     }
     let mut good [][]Certificate
-    for let mut i = 0; i < len(chains); i++ {
+    for i in 0..len(chains) {
         if chainAllows(chains[i], wanted) {
             append(mut good, clone(chains[i]))
         }
@@ -503,23 +503,23 @@ func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
 // chainAllows reports whether every certificate of chain permits one of
 // the wanted usages (no EKU or ExtKeyUsageAny permits all).
 func chainAllows(chain []Certificate, wanted []int) bool {
-    for let mut w = 0; w < len(wanted); w++ {
+    for w in 0..len(wanted) {
         if wanted[w] == ExtKeyUsageAny {
             return true
         }
     }
     let mut ok = true
-    for let mut i = 0; i < len(chain); i++ {
+    for i in 0..len(chain) {
         let cert = chain[i]
         if len(cert.ExtKeyUsage) == 0 && len(cert.UnknownExtKeyUsage) == 0 {
             continue
         }
         let mut allows = false
-        for let mut j = 0; j < len(cert.ExtKeyUsage); j++ {
+        for j in 0..len(cert.ExtKeyUsage) {
             if cert.ExtKeyUsage[j] == ExtKeyUsageAny {
                 allows = true
             }
-            for let mut w = 0; w < len(wanted); w++ {
+            for w in 0..len(wanted) {
                 if cert.ExtKeyUsage[j] == wanted[w] {
                     allows = true
                 }
@@ -540,12 +540,12 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
     if len(chain) > 10 {
         return
     }
-    for let mut pass = 0; pass < 2; pass++ {
+    for pass in 0..2 {
         let mut idx = roots.parents(cert)
         if pass == 1 {
             idx = inter.parents(cert)
         }
-        for let mut i = 0; i < len(idx); i++ {
+        for i in 0..len(idx) {
             let mut parent Certificate
             if pass == 0 {
                 parent = clone(roots.certs[idx[i]])
@@ -554,7 +554,7 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
             }
             // no loops
             let mut seen = false
-            for let mut k = 0; k < len(chain); k++ {
+            for k in 0..len(chain) {
                 if bytesEqual(chain[k].Raw, parent.Raw) {
                     seen = true
                 }

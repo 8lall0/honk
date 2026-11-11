@@ -47,7 +47,7 @@ func (s session) encode() []u8 {
     putVec(mut b, 1, s.secret)
     putVec(mut b, 1, bytes(s.alpn))
     put16(mut b, len(s.certs))
-    for let mut i = 0; i < len(s.certs); i++ {
+    for i in 0..len(s.certs) {
         putVec(mut b, 3, s.certs[i])
     }
     return b
@@ -90,7 +90,7 @@ func ticketKeySet(c Config) bool {
     if c.SessionTicketsDisabled {
         return false
     }
-    for let mut i = 0; i < 32; i++ {
+    for i in 0..32 {
         if c.SessionTicketKey[i] != 0 {
             return true
         }
@@ -173,7 +173,7 @@ func (c ClientSessionCache) get(key string) (session, bool) {
         return out, false
     }
     c.m.Lock(func(st mut cacheState) {
-        for let mut i = 0; i < len(st.keys); i++ {
+        for i in 0..len(st.keys) {
             if st.keys[i] == key {
                 out = clone(st.vals[i])
                 found = true

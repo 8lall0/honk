@@ -64,7 +64,7 @@ func isASCIISpace(c u8) bool {
 // asciiLower is s in lower case, and whether s is ASCII.
 func asciiLower(s string) (string, bool) {
     let mut b []u8
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if c >= 0x80 {
             return "", false
@@ -83,7 +83,7 @@ func isToken(s string) bool {
     if s == "" {
         return false
     }
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if !validHeaderFieldByte(s[i]) {
             return false
         }
@@ -148,7 +148,7 @@ func ParseSetCookie(line string) (Cookie, error) {
         return Cookie{}, errInvalidCookieValue
     }
     let mut c = Cookie{ Name: name, Value: value, Quoted: quoted, Raw: clone(line) }
-    for let mut i = 1; i < len(parts); i++ {
+    for i in 1..len(parts) {
         let part = trimString(parts[i])
         if len(part) == 0 {
             continue
@@ -352,12 +352,12 @@ func (c Cookie) Valid() error {
     if !c.Expires.IsZero() && !validCookieExpires(c.Expires) {
         return error("http: invalid Cookie.Expires")
     }
-    for let mut i = 0; i < len(c.Value); i++ {
+    for i in 0..len(c.Value) {
         if !validCookieValueByte(c.Value[i]) {
             return error(format("http: invalid byte {} in Cookie.Value", quoteByte(c.Value[i])))
         }
     }
-    for let mut i = 0; i < len(c.Path); i++ {
+    for i in 0..len(c.Path) {
         if !validCookiePathByte(c.Path[i]) {
             return error(format("http: invalid byte {} in Cookie.Path", quoteByte(c.Path[i])))
         }
@@ -403,7 +403,7 @@ func isCookieDomainName(s0 string) bool {
     let mut last = u8('.')
     let mut ok = false
     let mut partlen = 0
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
             ok = true
@@ -446,7 +446,7 @@ func validCookiePathByte(b u8) bool {
 // hold.
 func sanitize(v string, value bool) string {
     let mut b []u8
-    for let mut i = 0; i < len(v); i++ {
+    for i in 0..len(v) {
         if (value && validCookieValueByte(v[i])) || (!value && validCookiePathByte(v[i])) {
             append(mut b, v[i])
         }
@@ -474,7 +474,7 @@ func parseCookieValue(raw0 string, allowDoubleQuote bool) (string, bool, bool) {
         raw = substr(raw, 1, len(raw) - 1)
         quoted = true
     }
-    for let mut i = 0; i < len(raw); i++ {
+    for i in 0..len(raw) {
         if !validCookieValueByte(raw[i]) {
             return "", quoted, false
         }

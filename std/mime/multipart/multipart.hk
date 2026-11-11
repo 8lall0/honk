@@ -30,7 +30,7 @@ struct Header {
 // "Content-Type"); keys with spaces or other odd bytes are kept as they
 // are (textproto.CanonicalMIMEHeaderKey).
 func canonical(key string) string {
-    for let mut i = 0; i < len(key); i++ {
+    for i in 0..len(key) {
         let c = key[i]
         let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
             strings.IndexByte("!#$%&'*+.^_`|~", c) >= 0
@@ -40,7 +40,7 @@ func canonical(key string) string {
     }
     let mut b []u8
     let mut upper = true
-    for let mut i = 0; i < len(key); i++ {
+    for i in 0..len(key) {
         let mut c = key[i]
         if upper && c >= 'a' && c <= 'z' {
             c -= 32
@@ -56,7 +56,7 @@ func canonical(key string) string {
 
 func (h Header) index(key string) int {
     let k = canonical(key)
-    for let mut i = 0; i < len(h.keys); i++ {
+    for i in 0..len(h.keys) {
         if h.keys[i] == k {
             return i
         }
@@ -237,7 +237,7 @@ func hasPrefixAt(buf []u8, at int, p string) bool {
     if at + len(p) > len(buf) {
         return false
     }
-    for let mut i = 0; i < len(p); i++ {
+    for i in 0..len(p) {
         if buf[at + i] != p[i] {
             return false
         }
@@ -357,7 +357,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
 
 func quote(s string) string {
     let mut out = "\""
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if c == '\n' {
             append(mut out, "\\n")
@@ -527,7 +527,7 @@ func (w mut Writer) SetBoundary(boundary string) error {
     if len(boundary) < 1 || len(boundary) > 70 {
         return error("mime: invalid boundary length")
     }
-    for let mut i = 0; i < len(boundary); i++ {
+    for i in 0..len(boundary) {
         let b = boundary[i]
         if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || strings.IndexByte("'()+_,-./:=?", b) >= 0 ||
             (b == ' ' && i != len(boundary) - 1) {
@@ -576,10 +576,10 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
         }
     }
     append(mut b, "\r\n")
-    for let mut i = 0; i < len(b); i++ {
+    for i in 0..len(b) {
         append(mut w.out, b[i])
     }
-    for let mut i = 0; i < len(data); i++ {
+    for i in 0..len(data) {
         append(mut w.out, data[i])
     }
     w.parts++
@@ -588,7 +588,7 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
 
 func escapeQuotes(s string) string {
     let mut out = ""
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let c = s[i]
         if c == '\\' {
             append(mut out, "\\\\")
@@ -632,7 +632,7 @@ func (w mut Writer) Close() error {
     }
     w.closed = true
     let end = format("\r\n--{}--\r\n", w.boundary)
-    for let mut i = 0; i < len(end); i++ {
+    for i in 0..len(end) {
         append(mut w.out, end[i])
     }
     return nil

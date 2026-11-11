@@ -45,7 +45,7 @@ struct mont {
 
 func limbs(be []u8, count int) []u64 {
     let mut out = make([]u64, count)
-    for let mut i = 0; i < len(be); i++ {
+    for i in 0..len(be) {
         let bit = (len(be) - 1 - i) * 8
         if bit / 64 < count {
             out[bit / 64] = out[bit / 64] | (u64(be[i]) << u64(bit % 64))
@@ -77,7 +77,7 @@ func newMont(nBytes []u8) mont {
     let count = (len(nBytes) + 7) / 8
     let mut m = mont{ n: limbs(nBytes, count), hw: cpu.Asm() }
     let mut x = u64(1)
-    for let mut i = 0; i < 6; i++ {
+    for i in 0..6 {
         x = wrap_mul(x, wrap_sub(2, wrap_mul(m.n[0], x)))
     }
     m.np = wrap_sub(0, x)
@@ -95,7 +95,7 @@ func newMont(nBytes []u8) mont {
     if m.n[count - 1] >> 63 == 1 {
         // n > R/2: R mod n is R - n (n's two's complement)
         let mut borrow = u64(0)
-        for let mut i = 0; i < count; i++ {
+        for i in 0..count {
             let d, bo = bits.Sub64(0, m.n[i], borrow)
             r[i] = d
             borrow = bo
@@ -104,9 +104,9 @@ func newMont(nBytes []u8) mont {
     } else {
         r[0] = 1
     }
-    for let mut k = 0; k < doublings; k++ {
+    for k in 0..doublings {
         let mut carry = u64(0)
-        for let mut i = 0; i < count; i++ {
+        for i in 0..count {
             let top = r[i] >> 63
             r[i] = (r[i] << 1) | carry
             carry = top
@@ -115,7 +115,7 @@ func newMont(nBytes []u8) mont {
             subInPlace(mut r, m.n)
         }
     }
-    for let mut i = 0; i < sq; i++ {
+    for i in 0..sq {
         r = m.mul(r, r)
     }
     m.rr = r
@@ -126,10 +126,10 @@ func newMont(nBytes []u8) mont {
 // zero limbs), t[n] the carry above n limbs.
 func montInto(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
     let n = len(nn)
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let mut c = u64(0)
         let bi = b[i]
-        for let mut j = 0; j < n; j++ {
+        for j in 0..n {
             let hi, lo = bits.Mul64(a[j], bi)
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
@@ -143,7 +143,7 @@ func montInto(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
         let hi0, lo0 = bits.Mul64(q, nn[0])
         let _, k0 = bits.Add64(lo0, t[0], 0)
         c = wrap_add(hi0, k0)
-        for let mut j = 1; j < n; j++ {
+        for j in 1..n {
             let hi, lo = bits.Mul64(q, nn[j])
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
@@ -195,7 +195,7 @@ func (m mont) expPublic(x []u64, e int, k int) []u8 {
     one[0] = 1
     let r = m.mul(acc, one)
     let mut out = make([]u8, k)
-    for let mut i = 0; i < k; i++ {
+    for i in 0..k {
         let bit = (k - 1 - i) * 8
         out[i] = u8((r[bit / 64] >> u64(bit % 64)) & 255)
     }
@@ -255,10 +255,10 @@ func VerifyPKCS1v15(pub PublicKey, h int, hashed []u8, sig []u8) error {
         append(mut want, 0xff)
     }
     append(mut want, 0)
-    for let mut i = 0; i < len(prefix); i++ {
+    for i in 0..len(prefix) {
         append(mut want, prefix[i])
     }
-    for let mut i = 0; i < len(hashed); i++ {
+    for i in 0..len(hashed) {
         append(mut want, hashed[i])
     }
     if subtle.ConstantTimeCompare(em, want) != 1 {
@@ -322,7 +322,7 @@ func VerifyPSS(pub PublicKey, h int, digest []u8, sig []u8, saltLength int) erro
     let hh = em[dbLen:dbLen + hLen]
     let mask = mgf1(h, hh, dbLen)
     let mut db []u8
-    for let mut i = 0; i < dbLen; i++ {
+    for i in 0..dbLen {
         append(mut db, em[i] ^ mask[i])
     }
     let bits = 8 * emLen - emBits
@@ -334,7 +334,7 @@ func VerifyPSS(pub PublicKey, h int, digest []u8, sig []u8, saltLength int) erro
     // PS (zeros), 01, salt
     let mut psLen = -1
     if saltLength == PSSSaltLengthAuto {
-        for let mut i = 0; i < dbLen; i++ {
+        for i in 0..dbLen {
             if db[i] == 1 {
                 psLen = i
                 break
@@ -355,7 +355,7 @@ func VerifyPSS(pub PublicKey, h int, digest []u8, sig []u8, saltLength int) erro
         if psLen < 0 {
             return ErrVerification
         }
-        for let mut i = 0; i < psLen; i++ {
+        for i in 0..psLen {
             if db[i] != 0 {
                 return ErrVerification
             }

@@ -12,6 +12,10 @@ import "syntax"
 
 // rangeStmt checks a range loop through its expansion.
 func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
+    if f.Counted {
+        c.rangeCount(p, f)
+        return
+    }
     let t = c.ts.derefAll(c.expr(p, f.Range))
     if t == TInvalid {
         return
@@ -42,6 +46,70 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
         c.errorf(exprPos(f.Range), format("cannot range over {} ({}): only slices, strings, maps and channels", exprString(f.Range), c.ts.str(t)))
         return
     }
+    c.info.Ranges.set(f.Id, clone(s))
+    c.stmt(p, s)
+}
+
+// rangeCount expands a loop over integers, lo up to hi (excluded):
+//
+//     { [let .n T = hi]                (unless hi is a constant)
+//       for let mut .i T = lo; .i < .n; .i++ {
+//           let i = .i
+//           { body } } }
+//
+// T is the bounds' type (int for two untyped constants); hi is read
+// once; .i + 1 cannot overflow, as .i < .n.
+func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
+    let pos = f.Pos
+    if f.HasKey {
+        c.errorf(pos, "a range of integers gives one value per iteration: for i in lo..hi")
+        return
+    }
+    if f.RangeMut {
+        c.errorf(pos, "for i in lo..hi counts: mut has no meaning here")
+        return
+    }
+    let lt = c.expr(p, f.Range)
+    let ht = c.expr(p, f.Hi)
+    if lt == TInvalid || ht == TInvalid {
+        return
+    }
+    let mut t = lt
+    if c.ts.isUntyped(lt) {
+        t = ht
+    }
+    if c.ts.isUntyped(t) {
+        t = defaultType(t)
+    }
+    if !c.ts.isIntType(t) || (!c.ts.isUntyped(lt) && lt != t) || (!c.ts.isUntyped(ht) && ht != t) ||
+        (c.ts.isUntyped(lt) && !c.ts.assignable(lt, t)) || (c.ts.isUntyped(ht) && !c.ts.assignable(ht, t)) {
+        c.errorf(pos, format("for i in lo..hi needs integers of one type, not {} and {}", c.ts.str(lt), c.ts.str(ht)))
+        return
+    }
+    let tname = c.ts.str(t)
+    let mut outer []syntax.Stmt
+    let mut bound = c.rCopy(f.Hi)
+    if !c.info.ConstVals.has(exprId(f.Hi)) {
+        let mut n = c.rLet(".n", false, own bound, false, pos)
+        if n is syntax.SLet(l) {
+            l.Type = syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: clone(tname) })
+        }
+        append(mut outer, own n)
+        bound = c.rId(".n", pos)
+    }
+    let cond = c.rBin("<", c.rId(".i", pos), own bound, pos)
+    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
+        Value: c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos) })
+    let mut body []syntax.Stmt
+    if f.Val.Name != "_" {
+        append(mut body, c.rLetB(f.Val, false, c.rId(".i", pos), false, pos))
+    }
+    append(mut body, syntax.SBlock(clone(f.Body)))
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rCopy(f.Range),
+        Type: syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: clone(tname) }) }
+    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, HasInit: true, Init: init, Cond: cond, Post: new(own post),
+        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
+    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
     c.stmt(p, s)
 }

@@ -229,10 +229,10 @@ func Check(p load.Program) Checker {
     let mut c = Checker{ ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
         root: clone(p.Root), mainMod: p.Main, fn: -1 }
     let natives = nativeKeys()
-    for let mut i = 0; i < len(natives); i++ {
+    for i in 0..len(natives) {
         c.natives.set(clone(natives[i]), true)
     }
-    for let mut m = 0; m < len(p.Modules); m++ {
+    for m in 0..len(p.Modules) {
         c.byPath.set(clone(p.Modules[m].Path), m)
         append(mut c.modNames, clone(p.Modules[m].Name))
         append(mut c.modPaths, clone(p.Modules[m].Path))
@@ -240,10 +240,10 @@ func Check(p load.Program) Checker {
         append(mut c.trusted, p.Modules[m].Trusted)
     }
     c.ts.modNames = clone(c.modNames)
-    for let mut m = 0; m < len(p.Modules); m++ {
+    for m in 0..len(p.Modules) {
         c.declare(p, m)
     }
-    for let mut m = 0; m < len(p.Modules); m++ {
+    for m in 0..len(p.Modules) {
         c.resolveNamed(p, m)
     }
     for let mut m = 0; m < len(p.Modules); m++ {
@@ -255,7 +255,7 @@ func Check(p load.Program) Checker {
             }
         }
     }
-    for let mut m = 0; m < len(p.Modules); m++ {
+    for m in 0..len(p.Modules) {
         c.checkRecursion(p, m)
         c.signatures(p, m)
     }
@@ -588,7 +588,7 @@ func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
     let cands, _ = c.variantSets.get(sym)
     let n = c.ts.namedOf(c.ts.derefAll(t))
     let mut names []string
-    for let mut i = 0; i < len(cands); i++ {
+    for i in 0..len(cands) {
         let v = cands[i]
         if c.genVariantOf.has(v) {
             let es, _ = c.genVariantOf.get(v)
@@ -619,7 +619,7 @@ func (c Checker) typeVariant(tsym int, name string) int {
         return -1
     }
     let vs, _ = c.enumVariants.get(tsym)
-    for let mut i = 0; i < len(vs); i++ {
+    for i in 0..len(vs) {
         if c.syms[vs[i]].Name == name {
             return vs[i]
         }
@@ -699,7 +699,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
 // []T and makes the signature variadic.
 func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f int, out mut []PType) bool {
     let mut variadic = false
-    for let mut i = 0; i < len(params); i++ {
+    for i in 0..len(params) {
         let mut t = c.resolveType(p, params[i].Type, m, f)
         if params[i].Variadic {
             if i != len(params) - 1 {
@@ -752,7 +752,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         }
         c.addMethod(n, mut set, id.Methods[i].Name, sig, id.Methods[i].Pos)
     }
-    for let mut i = 0; i < len(id.Embeds); i++ {
+    for i in 0..len(id.Embeds) {
         let et = c.resolveNamedType(p, id.Embeds[i], m, f)
         if !c.ts.isIface(et) {
             if c.ts.namedOf(et) >= 0 {
@@ -764,7 +764,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         // the embedded interface's set may need building first
         c.ifaceMethods(p, en, mut visiting)
         let names = c.ts.named[en].IMSigs.keys()
-        for let mut j = 0; j < len(names); j++ {
+        for j in 0..len(names) {
             let sig, _ = c.ts.named[en].IMSigs.get(names[j])
             // the receiver of an embedded method is now this interface
             let mut ps []PType
@@ -860,7 +860,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
     } else if te is syntax.TFunc(ft) {
         let mut ps []PType
         let mut variadic = false
-        for let mut i = 0; i < len(ft.Params); i++ {
+        for i in 0..len(ft.Params) {
             let mut pt = c.resolveType(p, ft.Params[i].Type, m, f)
             if ft.Params[i].Variadic {
                 if i != len(ft.Params) - 1 || ft.Params[i].Mode == syntax.ModeMut {
@@ -872,7 +872,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
             append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
         }
         let mut rs []int
-        for let mut i = 0; i < len(ft.Results); i++ {
+        for i in 0..len(ft.Results) {
             append(mut rs, c.resolveType(p, ft.Results[i], m, f))
         }
         return c.ts.function(own ps, own rs, variadic)
@@ -972,7 +972,7 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             append(mut named, c.ts.namedOf(t))
         }
-        for let mut i = 0; i < len(named); i++ {
+        for i in 0..len(named) {
             let n = named[i]
             let mut seen map[int]bool
             let mut seen2 map[int]bool
@@ -1006,7 +1006,7 @@ func (c mut Checker) checkMapKeys() {
 func (c mut Checker) checkInstRecursion() {
     let insts = c.instOf.keys()
     let mut reported map[int]bool
-    for let mut i = 0; i < len(insts); i++ {
+    for i in 0..len(insts) {
         let n = insts[i]
         let sym, _ = c.instOf.get(n)
         if reported.has(sym) {
@@ -1217,7 +1217,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
     }
     let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
     let mut rs []int
-    for let mut i = 0; i < len(fd.Results); i++ {
+    for i in 0..len(fd.Results) {
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
     let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
@@ -1239,7 +1239,7 @@ func isNoType(t syntax.TypeExpr) bool {
 }
 
 func fieldIndex(names []string, name string) int {
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         if names[i] == name {
             return i
         }
@@ -1323,7 +1323,7 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
     if e is syntax.ECall(call) {
         if call.Fun is syntax.EIdent(id) {
             if isConversion(id.Name) && id.Name != "string" {
-                for let mut i = 0; i < len(call.Args); i++ {
+                for i in 0..len(call.Args) {
                     c.constExprOK(call.Args[i].X)
                 }
                 return
@@ -1352,7 +1352,7 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
             c.errorf(a.Pos, "constants must be a copy type or string built from literals and other constants (a [N]T array, not a []T slice)")
             return
         }
-        for let mut i = 0; i < len(a.Elems); i++ {
+        for i in 0..len(a.Elems) {
             c.constExprOK(a.Elems[i])
         }
     } else if isAggregate(e) {
@@ -1443,7 +1443,7 @@ func (c mut Checker) pop() {
 // constArgValue is the value of a constant type argument's literal.
 func constArgValue(s string) (int, bool) {
     let mut v = 0
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if s[i] == '_' {
             continue
         }

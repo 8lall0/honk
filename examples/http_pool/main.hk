@@ -9,7 +9,7 @@ import "time"
 
 func fetch(c own http.Client, base own string, k int, out chan int) {
     let mut sum = 0
-    for let mut i = 0; i < 10; i++ {
+    for i in 0..10 {
         let resp, err = c.Get(format("{}/n/{}", base, i))
         if err != nil {
             fmt.Println("worker", k, err)
@@ -51,7 +51,7 @@ func main() error {
     // one client, 20 requests in a row: one connection
     let mut c = http.NewClient()
     c.MaxIdleConnsPerHost = 8
-    for let mut i = 0; i < 20; i++ {
+    for i in 0..20 {
         let _, ?gerr = c.Get(format("{}/n/{}", base, i))
     }
     fmt.Println("sequential, connections:", seen.Len())
@@ -63,7 +63,7 @@ func main() error {
     fmt.Println("after the server closed it:", r1.StatusCode, b1, seen.Len())
 
     // the zero Client: a connection per request
-    for let mut i = 0; i < 3; i++ {
+    for i in 0..3 {
         let _, ?zerr = http.Get(format("{}/n/{}", base, i))
     }
     fmt.Println("zero client, connections:", seen.Len())
@@ -71,11 +71,11 @@ func main() error {
     // many goroutines sharing one pooled client
     let before = seen.Len()
     let out = make(chan int, 8)
-    for let mut k = 0; k < 8; k++ {
+    for k in 0..8 {
         go fetch(clone(c), clone(base), k, out)
     }
     let mut total = 0
-    for let mut k = 0; k < 8; k++ {
+    for k in 0..8 {
         let v, _ = recv(out)
         total += v
     }

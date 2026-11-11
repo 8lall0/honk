@@ -47,7 +47,7 @@ func NewServeMux() ServeMux {
 // registered already, panics (as Go's).
 func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWriter, Request)) {
     let mut r = parsePattern(pattern)
-    for let mut i = 0; i < len(m.routes); i++ {
+    for i in 0..len(m.routes) {
         if samePattern(m.routes[i], r) {
             panic(format("pattern {} conflicts with pattern {}: they match the same requests", strings.TrimSpace(pattern), m.routes[i].text))
         }
@@ -80,7 +80,7 @@ func parsePattern(pattern string) route {
         return r
     }
     let parts = strings.Split(p, "/")
-    for let mut i = 0; i < len(parts); i++ {
+    for i in 0..len(parts) {
         let s = parts[i]
         let last = i == len(parts) - 1
         if s == "" {
@@ -136,7 +136,7 @@ func samePattern(a route, b route) bool {
 // and values go to names and values.
 func matchPath(r route, segs []string, names mut []string, values mut []string) bool {
     let mut i = 0
-    for let mut k = 0; k < len(r.segs); k++ {
+    for k in 0..len(r.segs) {
         let s = r.segs[k]
         if s.kind == segMulti {
             if i >= len(segs) {
@@ -145,7 +145,7 @@ func matchPath(r route, segs []string, names mut []string, values mut []string) 
             }
             if s.text != "" {
                 let mut rest []string
-                for let mut j = i; j < len(segs); j++ {
+                for j in i..len(segs) {
                     append(mut rest, clone(segs[j]))
                 }
                 append(mut names, clone(s.text))
@@ -213,7 +213,7 @@ func methodMatches(r route, method string) bool {
 func splitPath(escaped string) []string {
     let mut out []string
     let parts = strings.Split(substr(escaped, 1, len(escaped)), "/")
-    for let mut i = 0; i < len(parts); i++ {
+    for i in 0..len(parts) {
         let s, err = url.PathUnescape(parts[i])
         if err != nil {
             append(mut out, clone(parts[i]))
@@ -229,7 +229,7 @@ func splitPath(escaped string) []string {
 // that match but for the method.
 func (m ServeMux) find(host string, method string, segs []string, names mut []string, values mut []string, allowed mut []string) int {
     let mut best = -1
-    for let mut i = 0; i < len(m.routes); i++ {
+    for i in 0..len(m.routes) {
         let r = m.routes[i]
         if r.host != "" && r.host != host {
             continue
@@ -318,7 +318,7 @@ func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
         if len(allowed) > 0 {
             sortStrings(mut allowed)
             let mut uniq []string
-            for let mut i = 0; i < len(allowed); i++ {
+            for i in 0..len(allowed) {
                 if len(uniq) == 0 || uniq[len(uniq) - 1] != allowed[i] {
                     append(mut uniq, clone(allowed[i]))
                 }
@@ -330,7 +330,7 @@ func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
         NotFound(mut w, req)
         return
     }
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         req.SetPathValue(names[i], values[i])
     }
     req.Pattern = clone(m.routes[best].text)

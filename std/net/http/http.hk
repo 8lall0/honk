@@ -82,7 +82,7 @@ func StatusText(code int) string {
         "Request Header Fields Too Large", "Unavailable For Legal Reasons", "Internal Server Error", "Not Implemented", "Bad Gateway",
         "Service Unavailable", "Gateway Timeout", "HTTP Version Not Supported", "Variant Also Negotiates", "Insufficient Storage",
         "Loop Detected", "Not Extended", "Network Authentication Required"}
-    for let mut i = 0; i < len(codes); i++ {
+    for i in 0..len(codes) {
         if codes[i] == code {
             return clone(texts[i])
         }
@@ -123,14 +123,14 @@ func validHeaderFieldByte(c u8) bool {
 // letter and those after a '-' upper case, the rest lower; a key with a
 // byte that is not a token's is returned as it is.
 func CanonicalHeaderKey(s string) string {
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if !validHeaderFieldByte(s[i]) {
             return clone(s)
         }
     }
     let mut out []u8
     let mut upper = true
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let mut c = s[i]
         if upper && c >= 'a' && c <= 'z' {
             c -= 32
@@ -212,9 +212,9 @@ func (h Header) text(skip []string) string {
     let mut keys = h.m.keys()
     sortStrings(mut keys)
     let mut out = ""
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let mut skipped = false
-        for let mut j = 0; j < len(skip); j++ {
+        for j in 0..len(skip) {
             if skip[j] == keys[i] {
                 skipped = true
             }
@@ -223,7 +223,7 @@ func (h Header) text(skip []string) string {
             continue
         }
         let vs, _ = h.m.get(keys[i])
-        for let mut j = 0; j < len(vs); j++ {
+        for j in 0..len(vs) {
             let v = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(vs[j], "\r", " "), "\n", " "))
             append(mut out, format("{}: {}\r\n", keys[i], v))
         }
@@ -243,7 +243,7 @@ func sortStrings(xs mut []string) {
 // token (case-insensitive): "keep-alive, Upgrade" has "upgrade".
 func hasToken(v string, token string) bool {
     let parts = strings.Split(v, ",")
-    for let mut i = 0; i < len(parts); i++ {
+    for i in 0..len(parts) {
         if strings.EqualFold(strings.TrimSpace(parts[i]), token) {
             return true
         }
@@ -267,7 +267,7 @@ func DetectContentType(data []u8) string {
     }
     let html = []string{"<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE", "<TITLE",
         "<B", "<BODY", "<BR", "<P", "<!--"}
-    for let mut i = 0; i < len(html); i++ {
+    for i in 0..len(html) {
         if htmlSig(d, ws, html[i]) {
             return "text/html; charset=utf-8"
         }
@@ -304,7 +304,7 @@ func DetectContentType(data []u8) string {
             return clone(sigs2[i + 2])
         }
     }
-    for let mut i = ws; i < n; i++ {
+    for i in ws..n {
         let b = d[i]
         if b <= 8 || b == 11 || (b >= 14 && b <= 26) || (b >= 28 && b <= 31) {
             return "application/octet-stream"
@@ -350,7 +350,7 @@ func sigMatch(d []u8, pat string, mask string) bool {
         if len(d) < len(p) {
             return false
         }
-        for let mut i = 0; i < len(p); i++ {
+        for i in 0..len(p) {
             if d[i] != p[i] {
                 return false
             }
@@ -366,7 +366,7 @@ func masked(d []u8, mask string, pat string) bool {
     if len(m) != len(p) || len(d) < len(p) {
         return false
     }
-    for let mut i = 0; i < len(p); i++ {
+    for i in 0..len(p) {
         if d[i] & m[i] != p[i] {
             return false
         }
@@ -378,7 +378,7 @@ func htmlSig(d []u8, ws int, sig string) bool {
     if len(d) - ws < len(sig) + 1 {
         return false
     }
-    for let mut i = 0; i < len(sig); i++ {
+    for i in 0..len(sig) {
         let b = sig[i]
         let mut db = d[ws + i]
         if b >= 'A' && b <= 'Z' {

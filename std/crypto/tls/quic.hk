@@ -84,7 +84,7 @@ func (q QUICClient) hello(cookie []u8) []u8 {
     putVec(mut ext, 2, gl)
     let mut schemes []u8
     let ss = supportedSchemes()
-    for let mut i = 0; i < len(ss); i++ {
+    for i in 0..len(ss) {
         put16(mut schemes, ss[i])
     }
     let mut sl []u8
@@ -92,7 +92,7 @@ func (q QUICClient) hello(cookie []u8) []u8 {
     put16(mut ext, 13)
     putVec(mut ext, 2, sl)
     let mut protos []u8
-    for let mut i = 0; i < len(q.config.NextProtos); i++ {
+    for i in 0..len(q.config.NextProtos) {
         putVec(mut protos, 1, bytes(q.config.NextProtos[i]))
     }
     let mut pl []u8
@@ -315,7 +315,7 @@ func (q mut QUICClient) handle(msg []u8) error {
         if len(msg) != 4 + len(want) {
             return error("tls: invalid server Finished")
         }
-        for let mut i = 0; i < len(want); i++ {
+        for i in 0..len(want) {
             if msg[4 + i] != want[i] {
                 return error("tls: invalid server finished hash")
             }
@@ -350,7 +350,7 @@ func (q mut QUICClient) verify(ders [][]u8) error {
         return error("tls: server didn't provide a certificate")
     }
     let mut certs []x509.Certificate
-    for let mut i = 0; i < len(ders); i++ {
+    for i in 0..len(ders) {
         let cert, err = x509.ParseCertificate(ders[i])
         if err != nil {
             return error(format("tls: failed to parse certificate from server: {}", err))
@@ -359,7 +359,7 @@ func (q mut QUICClient) verify(ders [][]u8) error {
     }
     if !q.config.InsecureSkipVerify {
         let mut opts = x509.VerifyOptions{ DNSName: clone(q.config.ServerName), Roots: clone(q.config.RootCAs) }
-        for let mut i = 1; i < len(certs); i++ {
+        for i in 1..len(certs) {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
@@ -405,7 +405,7 @@ func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
     if s.chacha {
         let counter = u32(sample[0]) | (u32(sample[1]) << 8) | (u32(sample[2]) << 16) | (u32(sample[3]) << 24)
         let mut nonce [3]u32
-        for let mut i = 0; i < 3; i++ {
+        for i in 0..3 {
             let at = 4 + 4 * i
             nonce[i] = u32(sample[at]) | (u32(sample[at + 1]) << 8) | (u32(sample[at + 2]) << 16) | (u32(sample[at + 3]) << 24)
         }

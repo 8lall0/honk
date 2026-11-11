@@ -114,7 +114,7 @@ func newTypes() Types {
     let mut ts = Types{}
     let names = []string{"invalid", "int", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "float", "bool", "rune",
         "string", "error", "untyped int", "untyped rune", "nil", "f32", "untyped float"}
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         let mut b = TypeInfo{ Kind: KBasic, Name: clone(names[i]) }
         if i >= TInt && i <= TU64 {
             b.IsInt = true
@@ -236,7 +236,7 @@ func (ts mut Types) chanOf(elem int) int {
 
 func intsKey(xs []int) string {
     let mut s = ""
-    for let mut i = 0; i < len(xs); i++ {
+    for i in 0..len(xs) {
         if i > 0 {
             append(mut s, ",")
         }
@@ -247,7 +247,7 @@ func intsKey(xs []int) string {
 
 func (ts mut Types) function(params own []PType, results own []int, variadic bool) int {
     let mut key = "f"
-    for let mut i = 0; i < len(params); i++ {
+    for i in 0..len(params) {
         append(mut key, format("{}:{},", params[i].Mode, params[i].T))
     }
     append(mut key, format(")({})", intsKey(results)))
@@ -406,7 +406,7 @@ func modeName(m int) string {
 func (ts Types) funcString(t int, skip int) string {
     let mut ps []string
     let n = len(ts.list[t].Params)
-    for let mut i = skip; i < n; i++ {
+    for i in skip..n {
         let pt = ts.list[t].Params[i].T
         let mut s = ts.str(pt)
         if ts.list[pt].Kind == KSlice && ts.list[t].Variadic && i == n - 1 {
@@ -423,7 +423,7 @@ func (ts Types) funcString(t int, skip int) string {
 
 func (ts Types) typesString(xs []int) string {
     let mut s []string
-    for let mut i = 0; i < len(xs); i++ {
+    for i in 0..len(xs) {
         append(mut s, ts.str(xs[i]))
     }
     return strings.Join(s, ", ")
@@ -488,7 +488,7 @@ func (ts Types) implements(t int, iface int) string {
     let mut names = ts.named[ni].IMSigs.keys()
     sort.Strings(mut names)
     let nt = ts.namedOf(t)
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         let want, _ = ts.named[ni].IMSigs.get(names[i])
         let mut have = -1
         if nt >= 0 {

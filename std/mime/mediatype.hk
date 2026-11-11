@@ -27,7 +27,7 @@ func isToken(s string) bool {
     if s == "" {
         return false
     }
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if !isTokenChar(s[i]) {
             return false
         }
@@ -93,7 +93,7 @@ func FormatMediaType(t string, param map[string]string) string {
         if needsEncoding(value) {
             // RFC 2231 §4
             append(mut b, "*=utf-8''")
-            for let mut i = 0; i < len(value); i++ {
+            for i in 0..len(value) {
                 let ch = value[i]
                 if ch <= ' ' || ch >= 0x7f || ch == '*' || ch == '\'' || ch == '%' || isTSpecial(ch) {
                     append(mut b, "%")
@@ -111,7 +111,7 @@ func FormatMediaType(t string, param map[string]string) string {
             continue
         }
         append(mut b, "\"")
-        for let mut i = 0; i < len(value); i++ {
+        for i in 0..len(value) {
             if value[i] == '"' || value[i] == '\\' {
                 append(mut b, "\\")
             }
@@ -229,7 +229,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
         }
         let mut buf = ""
         let mut valid = false
-        for let mut n = 0; n < 10000; n++ {
+        for n in 0..10000 {
             let simple = format("{}*{}", key, n)
             if pieces.has(simple) {
                 valid = true
@@ -279,7 +279,7 @@ func decode2231Enc(v string) (string, bool) {
 
 // consumeToken is the token starting v, and the rest.
 func consumeToken(v string) (string, string) {
-    for let mut i = 0; i < len(v); i++ {
+    for i in 0..len(v) {
         if !isTokenChar(v[i]) {
             return substr(v, 0, i), substr(v, i, len(v))
         }

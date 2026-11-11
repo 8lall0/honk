@@ -37,12 +37,12 @@ func merge(a own OState, b own OState) OState {
     let mut n = OState{}
     let mut keys = a.st.keys()
     let bk = b.st.keys()
-    for let mut i = 0; i < len(bk); i++ {
+    for i in 0..len(bk) {
         if !a.st.has(bk[i]) {
             append(mut keys, bk[i])
         }
     }
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         let k = keys[i]
         let va, _ = a.st.get(k)
         let vb, _ = b.st.get(k)
@@ -62,12 +62,12 @@ func merge(a own OState, b own OState) OState {
     // partial moves: a field moved on one side only is maybe moved
     let mut pk = a.pm.keys()
     let pb = b.pm.keys()
-    for let mut i = 0; i < len(pb); i++ {
+    for i in 0..len(pb) {
         if !a.pm.has(pb[i]) {
             append(mut pk, clone(pb[i]))
         }
     }
-    for let mut i = 0; i < len(pk); i++ {
+    for i in 0..len(pk) {
         let k = pk[i]
         let va, ina = a.pm.get(k)
         let vb, inb = b.pm.get(k)
@@ -92,7 +92,7 @@ func sameState(a OState, b OState) bool {
         return false
     }
     let ak = a.st.keys()
-    for let mut i = 0; i < len(ak); i++ {
+    for i in 0..len(ak) {
         let va, _ = a.st.get(ak[i])
         let vb, _ = b.st.get(ak[i])
         if va != vb {
@@ -100,7 +100,7 @@ func sameState(a OState, b OState) bool {
         }
     }
     let bk = b.st.keys()
-    for let mut i = 0; i < len(bk); i++ {
+    for i in 0..len(bk) {
         let va, _ = a.st.get(bk[i])
         let vb, _ = b.st.get(bk[i])
         if va != vb {
@@ -111,7 +111,7 @@ func sameState(a OState, b OState) bool {
         return false
     }
     let pk = a.pm.keys()
-    for let mut i = 0; i < len(pk); i++ {
+    for i in 0..len(pk) {
         let va, _ = a.pm.get(pk[i])
         let vb, inb = b.pm.get(pk[i])
         if !inb || va != vb {
@@ -136,7 +136,7 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
 func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
     let mut st = st0
     let mark = len(c.ownLocks)
-    for let mut i = 0; i < len(b.Stmts); i++ {
+    for i in 0..len(b.Stmts) {
         if st.dead {
             break
         }
@@ -193,7 +193,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         st.dead = true
         return st
     } else if s is syntax.SReturn(r) {
-        for let mut i = 0; i < len(r.Values); i++ {
+        for i in 0..len(r.Values) {
             c.omove(p, r.Values[i], mut st)
         }
         st.dead = true
@@ -204,7 +204,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     } else if s is syntax.SAsm(a) {
         // in operands are read, out operands assigned (like x = ...), mut
         // ones (memory) read and changed
-        for let mut i = 0; i < len(a.Operands); i++ {
+        for i in 0..len(a.Operands) {
             if !a.Operands[i].HasVar {
                 continue
             }
@@ -213,7 +213,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                 c.oread(p, v, mut st)
             }
         }
-        for let mut i = 0; i < len(a.Operands); i++ {
+        for i in 0..len(a.Operands) {
             // out operands are assigned; mut ones change like mut arguments
             if a.Operands[i].HasVar && (a.Operands[i].Kind == "out" || a.Operands[i].Kind == "mut") {
                 c.ochange(syntax.EIdent(clone(a.Operands[i].Var)), a.Operands[i].Pos, mut st)
@@ -223,7 +223,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     } else if s is syntax.SSelect(x) {
         let mut out = OState{}
         let mut have = false
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             let mut as = clone(st)
             if x.Arms[i].IsRecv {
                 as = c.olet(p, x.Arms[i].Recv, own as)
@@ -287,7 +287,7 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
         let f = c.defOf(s.Names[0].Id)
         if s.Value is syntax.EFunc(fl) {
             let caps, _ = c.info.Captures.get(fl.Id)
-            for let mut i = 0; i < len(caps); i++ {
+            for i in 0..len(caps) {
                 c.olockSym(f, caps[i], mut st)
             }
             c.closureSyms.set(f, fl.Id)
@@ -296,7 +296,7 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
         }
         return st
     }
-    for let mut i = 0; i < len(s.Names); i++ {
+    for i in 0..len(s.Names) {
         if s.Names[i].Check {
             // the error path runs the handler (or returns) and never continues here
             let h, found = c.info.CheckHandlers.get(s.Names[i].Id)
@@ -331,7 +331,7 @@ func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
 // findHandler looks for handler h among b's statements (nested blocks
 // included) and checks its body.
 func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own OState) bool {
-    for let mut i = 0; i < len(b.Stmts); i++ {
+    for i in 0..len(b.Stmts) {
         if c.handlerIn(p, b.Stmts[i], h, clone(st)) {
             return true
         }
@@ -353,7 +353,7 @@ func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OSta
     } else if s is syntax.SFor(f) {
         return c.findHandler(p, f.Body, h, own st)
     } else if s is syntax.SSelect(x) {
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             if c.findHandler(p, x.Arms[i].Body, h, clone(st)) {
                 return true
             }
@@ -384,7 +384,7 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
     }
     let mut head = clone(st)
     let mut exit = OState{}
-    for let mut iter = 0; iter < 4; iter++ {
+    for iter in 0..4 {
         let mut cs = clone(head)
         if !isNone(s.Cond) {
             c.oread(p, s.Cond, mut cs)
@@ -487,11 +487,11 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
     } else if e is syntax.ECall(call) {
         c.ocall(p, call, mut st)
     } else if e is syntax.EStructLit(s) {
-        for let mut i = 0; i < len(s.Fields); i++ {
+        for i in 0..len(s.Fields) {
             c.omove(p, s.Fields[i].Value, mut st)
         }
     } else if e is syntax.EArrayLit(a) {
-        for let mut i = 0; i < len(a.Elems); i++ {
+        for i in 0..len(a.Elems) {
             c.omove(p, a.Elems[i], mut st)
         }
     } else if e is syntax.EIs(x) {
@@ -501,7 +501,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
             let v, _ = c.info.IsVariants.get(x.Id)
             sub = format(".{}", c.ts.named[v.Named].VariantNames[v.Index])
         }
-        for let mut i = 0; i < len(x.Bindings); i++ {
+        for i in 0..len(x.Bindings) {
             let mut bsub = clone(sub)
             if sub != "" {
                 append(mut bsub, format(".{}", i))
@@ -521,7 +521,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
 // cannot be moved (the closure may be called again).
 func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) {
     let caps, _ = c.info.Captures.get(fl.Id)
-    for let mut i = 0; i < len(caps); i++ {
+    for i in 0..len(caps) {
         let s = caps[i]
         c.ouse(s, fl.Pos, mut st)
         if fl.Own && c.tracked(s) {
@@ -535,7 +535,7 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
         }
     }
     let mut set map[int]bool
-    for let mut i = 0; i < len(caps); i++ {
+    for i in 0..len(caps) {
         set.set(caps[i], true)
     }
     append(mut c.ownCaps, own set)
@@ -582,7 +582,7 @@ func (c mut Checker) closureChanges(lit int, pos syntax.Pos, except int, st mut 
         return
     }
     let changed, _ = c.info.MutCaptures.get(lit)
-    for let mut i = 0; i < len(changed); i++ {
+    for i in 0..len(changed) {
         c.ochangeSym(changed[i], pos, except, mut st)
     }
 }
@@ -675,7 +675,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     } else if ci.Kind == CallValue {
         c.oread(p, call.Fun, mut st)
     }
-    for let mut i = 0; i < len(call.Args); i++ {
+    for i in 0..len(call.Args) {
         let mut mode = call.Args[i].Mode
         if i < len(ci.Params) {
             mode = ci.Params[i].Mode
@@ -690,7 +690,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     if ci.Kind == CallValue {
         c.closureCall(call.Fun, call.Pos, mut st)
     }
-    for let mut i = 0; i < len(call.Args); i++ {
+    for i in 0..len(call.Args) {
         c.closureCall(call.Args[i].X, call.Pos, mut st)
     }
 }
@@ -702,7 +702,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
     if mode == syntax.ModeOwn {
         if pl.isPlace && pl.root >= 0 {
             if known && !c.isCopy(t) {
-                for let mut i = 0; i < len(borrows); i++ {
+                for i in 0..len(borrows) {
                     if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) {
                         c.errorf(exprPos(x), format("{}: cannot move {} while {} is borrowed in the same call", fname, exprString(x), borrows[i].desc))
                     }
@@ -724,7 +724,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
         c.ochange(x, exprPos(x), mut st)
     }
     let desc = exprString(x)
-    for let mut i = 0; i < len(borrows); i++ {
+    for i in 0..len(borrows) {
         if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) && (isMut || borrows[i].mut_) {
             let mut word = "read"
             if isMut {
@@ -814,10 +814,10 @@ func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
     c.noteMutCapture(pl.root)
     let mut chain []int
     let root, path = c.resolve(pl.root, pl.path, mut chain)
-    for let mut i = 0; i < len(c.ownLocks); i++ {
+    for i in 0..len(c.ownLocks) {
         let l = c.ownLocks[i].sym
         let mut through = false
-        for let mut j = 0; j < len(chain); j++ {
+        for j in 0..len(chain) {
             if chain[j] == l {
                 through = true
             }
@@ -880,7 +880,7 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
     }
     let prefix = format("{}|", sym)
     let keys = st.pm.keys()
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         if !strings.HasPrefix(keys[i], prefix) {
             continue
         }
@@ -904,7 +904,7 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
 func (c mut Checker) orestore(sym int, path string, st mut OState) {
     let prefix = format("{}|{}", sym, path)
     let keys = st.pm.keys()
-    for let mut i = 0; i < len(keys); i++ {
+    for i in 0..len(keys) {
         if strings.HasPrefix(keys[i], prefix) {
             let _, _ = st.pm.del(keys[i])
             let _, _ = st.pat.del(keys[i])
@@ -960,7 +960,7 @@ func (c mut Checker) oassignField(p load.Program, target syntax.Expr, st mut OSt
 
 // capturedHere reports whether sym is captured by a closure being walked.
 func (c Checker) capturedHere(sym int) bool {
-    for let mut i = 0; i < len(c.ownCaps); i++ {
+    for i in 0..len(c.ownCaps) {
         if c.ownCaps[i].has(sym) {
             return true
         }
@@ -978,7 +978,7 @@ func (c mut Checker) noteMutCapture(sym int) {
         let lit = c.ownLits[i]
         let mut list, _ = c.info.MutCaptures.get(lit)
         let mut found = false
-        for let mut j = 0; j < len(list); j++ {
+        for j in 0..len(list) {
             if list[j] == sym {
                 found = true
             }
@@ -992,7 +992,7 @@ func (c mut Checker) noteMutCapture(sym int) {
 
 func (c Checker) names(syms []int) string {
     let mut out []string
-    for let mut i = 0; i < len(syms); i++ {
+    for i in 0..len(syms) {
         append(mut out, clone(c.syms[syms[i]].Name))
     }
     return strings.Join(out, ", ")

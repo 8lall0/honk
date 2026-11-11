@@ -152,7 +152,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     if ci.Variadic && !ci.Spread {
         nfixed = ci.VarStart
     }
-    for let mut i = 0; i < nfixed; i++ {
+    for i in 0..nfixed {
         let pt = ci.Params[i]
         let mut v = ""
         if g.c.info.DerefArgs.has(exprId(call.Args[i].X)) {
@@ -184,7 +184,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     } else {
         append(mut fields, "ptr")
     }
-    for let mut i = 0; i < len(args); i++ {
+    for i in 0..len(args) {
         append(mut fields, g.typeOf(args[i].t, pos))
     }
     append(mut fields, "ptr")
@@ -211,7 +211,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         h.line(sp("%s = load ptr, ptr %%env", f))
     }
     let mut ifaceData = ""
-    for let mut i = 0; i < len(args); i++ {
+    for i in 0..len(args) {
         if i == 0 && ifaceID >= 0 {
             // the receiver: M's thunk takes the box's data and moves the value out
             let ap = h.t()
@@ -264,7 +264,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     if isValue {
         h.line(sp("call void @honk_fn_release(ptr %s)", fenv))
     }
-    for let mut i = 0; i < len(args); i++ {
+    for i in 0..len(args) {
         if args[i].drop && g.needsDrop(args[i].t) {
             h.line(sp("call void %s(ptr %s)", g.dropFn(args[i].t), addrs[i]))
         }
@@ -296,7 +296,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     } else {
         g.emit(sp("store ptr %s, ptr %s", callee, env))
     }
-    for let mut i = 0; i < len(args); i++ {
+    for i in 0..len(args) {
         let ap = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, envT, env, str(i + 1)))
         g.emit(sp("store %s %s, ptr %s", g.typeOf(args[i].t, pos), args[i].v, ap))
@@ -338,7 +338,7 @@ func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, po
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let v, _ = g.moveTo(p, call.Args[start + i].X, ci.Params[start + i].T)
         let ep = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
@@ -485,7 +485,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     let mut sends []sendVal
     let mut outs []string
     let mut elems []int
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let mut sv = sendVal{}
         let mut out = ""
         let mut elem = TInvalid
@@ -502,7 +502,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     }
     let idx = g.newTmp()
     g.emit(sp("%s = call i64 @honk_select(ptr %s, i64 %d, i1 %t, %%str %s)", idx, arms, str(n), boolStr(s.HasElse), g.strConst(g.c.posText(s.Pos))))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if !sends[i].has {
             continue
         }
@@ -531,13 +531,13 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     }
     let mut cases []string
     let mut labels []string
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let l = g.newLabel("select.arm")
         append(mut cases, sp("i64 %d, label %%%s", str(i), l))
         append(mut labels, own l)
     }
     g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         g.startBlock(labels[i])
         let mut top []cvar
         append(mut g.scopes, own top)

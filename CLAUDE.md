@@ -111,6 +111,11 @@ changed) before committing.
   the internal built-ins `.key(m, i)`/`.val(m, i)`, places at `m[*].key`/
   `.val`, compiled from the entry index), decode_rune, or recv; own.hk and
   the backend run the expansion. Length read once, `.i < len` rechecked.
+  **Integer ranges** (2026-11-11): `for i in lo..hi` (half-open; lexer
+  op `..`, `ForStmt.Counted`/`Hi`; `rangeCount`): T from the bounds (int
+  for two constants), hi read once into `.n` unless constant (then the
+  loop is a boundedLoop), `.i++` cannot overflow; the sources were
+  migrated where neither i nor the bound can change in the body.
   No ternary. **String `+`** (2026-11-11, reopened by the user): `a + b
   + c` is one new string (`stringPlus`: the chain's operands read in
   order, `honk_str_concat_n`: one allocation), constants fold; `s += t`

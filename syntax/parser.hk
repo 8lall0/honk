@@ -784,6 +784,11 @@ func (ps mut parser) forStmt() ForStmt {
         }
         ps.noLit++
         fs.Range = ps.expr()
+        if ps.isOp("..") {
+            ps.advance()
+            fs.Counted = true
+            fs.Hi = ps.expr()
+        }
         ps.noLit--
         fs.Body = ps.block()
         return fs
@@ -1017,7 +1022,7 @@ func (ps mut parser) postfixExpr() Expr {
                 append(mut args, own first)
                 ps.advance()
                 let rest = ps.typeList()
-                for let mut i = 0; i < len(rest); i++ {
+                for i in 0..len(rest) {
                     append(mut args, clone(rest[i]))
                 }
                 ps.noLit = saved

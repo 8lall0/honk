@@ -26,7 +26,7 @@ struct asmLine {
 func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
     let arch = clone(c.arch)
     let mut declared map[string]string // canonical register → in, out or clobber (out wins)
-    for let mut i = 0; i < len(s.Operands); i++ {
+    for i in 0..len(s.Operands) {
         let r = asmCanon(arch, strings.ToLower(s.Operands[i].Reg))
         if r == "" {
             continue // reported by asmStmt
@@ -43,7 +43,7 @@ func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
         }
     }
     let lines, labels = c.asmLines(s)
-    for let mut i = 0; i < len(lines); i++ {
+    for i in 0..len(lines) {
         let l = lines[i]
         if arch == "amd64" {
             c.asmAmd64(l, declared, labels, ptrs)
@@ -59,7 +59,7 @@ func (c mut Checker) asmLines(s syntax.AsmStmt) ([]asmLine, map[string]bool) {
     let mut out []asmLine
     let mut labels map[string]bool
     let texts = strings.Split(s.Text, "\n")
-    for let mut k = 0; k < len(texts); k++ {
+    for k in 0..len(texts) {
         let mut text = clone(texts[k])
         let cut = strings.Index(text, "//")
         if cut >= 0 {
@@ -72,7 +72,7 @@ func (c mut Checker) asmLines(s syntax.AsmStmt) ([]asmLine, map[string]bool) {
             }
         }
         let stmts = strings.Split(text, ";")
-        for let mut j = 0; j < len(stmts); j++ {
+        for j in 0..len(stmts) {
             let mut st = strings.TrimSpace(stmts[j])
             let col = strings.Index(texts[k], st) + 1
             let pos = syntax.Pos{ File: s.TextPos.File, Line: s.TextPos.Line + 1 + k, Col: col }
@@ -109,7 +109,7 @@ func asmArgs(s string) []string {
     }
     let mut depth = 0
     let mut start = 0
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let b = s[i]
         if b == '[' || b == '{' || b == '(' {
             depth++
@@ -130,7 +130,7 @@ func asmWord(s string) bool {
     if s == "" {
         return false
     }
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         let b = s[i]
         if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$') {
             return false
@@ -166,7 +166,7 @@ func asmNum(r string, prefix string, lo int, hi int) int {
         return -1
     }
     let mut n = 0
-    for let mut i = len(prefix); i < len(r); i++ {
+    for i in len(prefix)..len(r) {
         if r[i] < '0' || r[i] > '9' {
             return -1
         }
@@ -204,7 +204,7 @@ func asmCanon(arch string, r string) string {
             return "rip"
         }
         let suffixes = []string{"", "d", "w", "b", "l"}
-        for let mut i = 0; i < len(suffixes); i++ {
+        for i in 0..len(suffixes) {
             if strings.HasSuffix(r, suffixes[i]) {
                 let n = asmNum(substr(r, 0, len(r) - len(suffixes[i])), "r", 8, 15)
                 if n >= 0 {
@@ -213,7 +213,7 @@ func asmCanon(arch string, r string) string {
             }
         }
         let vecs = []string{"xmm", "ymm", "zmm"}
-        for let mut i = 0; i < len(vecs); i++ {
+        for i in 0..len(vecs) {
             let n = asmNum(r, vecs[i], 0, 31)
             if n >= 0 {
                 return format("xmm{}", n)
@@ -234,14 +234,14 @@ func asmCanon(arch string, r string) string {
         return "x30"
     }
     let gp = []string{"x", "w"}
-    for let mut i = 0; i < len(gp); i++ {
+    for i in 0..len(gp) {
         let n = asmNum(r, gp[i], 0, 30)
         if n >= 0 {
             return format("x{}", n)
         }
     }
     let vec = []string{"v", "q", "d", "s", "h", "b"}
-    for let mut i = 0; i < len(vec); i++ {
+    for i in 0..len(vec) {
         let n = asmNum(r, vec[i], 0, 31)
         if n >= 0 {
             return format("v{}", n)
@@ -261,7 +261,7 @@ func asmReserved(arch string, r string) bool {
 }
 
 func asmIn(xs []string, s string) bool {
-    for let mut i = 0; i < len(xs); i++ {
+    for i in 0..len(xs) {
         if xs[i] == s {
             return true
         }
@@ -298,7 +298,7 @@ func (c mut Checker) asmUse(l asmLine, arch string, name string, write bool, dec
 func (c mut Checker) asmOperand(l asmLine, a string, written bool, declared map[string]string, labels map[string]bool, skip []string) {
     let arch = clone(c.arch)
     let words = asmWords(a)
-    for let mut i = 0; i < len(words); i++ {
+    for i in 0..len(words) {
         let mut w = strings.ToLower(words[i])
         if arch == "arm64" {
             let dot = strings.Index(w, ".")
@@ -333,10 +333,10 @@ func (c mut Checker) asmJump(l asmLine, target string, labels map[string]bool) {
 // asmImplicit checks the registers an amd64 instruction uses without
 // naming them.
 func (c mut Checker) asmImplicit(l asmLine, reads []string, writes []string, declared map[string]string) {
-    for let mut i = 0; i < len(reads); i++ {
+    for i in 0..len(reads) {
         c.asmUse(l, "amd64", reads[i], false, declared)
     }
-    for let mut i = 0; i < len(writes); i++ {
+    for i in 0..len(writes) {
         c.asmUse(l, "amd64", writes[i], true, declared)
     }
 }
@@ -376,7 +376,7 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
         "vcomisd", "vcomiss", "nop", "pause", "lfence", "mfence", "sfence", "emms", "clc", "stc", "cmc", "cld", "std", "sahf",
         "prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta", "prefetchw"}
     let mut writes []bool
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         append(mut writes, i == 0 && !asmIn(noWrite, mn))
     }
     let one = n == 1 && (mn == "mul" || mn == "div" || mn == "idiv" || mn == "imul")
@@ -386,7 +386,7 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
     if (mn == "xchg" || mn == "xadd") && n == 2 {
         writes[1] = true
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if !strings.Contains(l.args[i], "[") {
             continue
         }
@@ -396,7 +396,7 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
         // the registers of an address are read (a store writes memory)
         writes[i] = false
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         c.asmOperand(l, l.args[i], writes[i], declared, labels, sizes)
     }
     let none []string
@@ -454,7 +454,7 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
     if isLoad || asmIn(stores, mn) {
         // data registers, then one [base, offset] (no writeback)
         let mut m = -1
-        for let mut i = 0; i < n; i++ {
+        for i in 0..n {
             if strings.HasPrefix(l.args[i], "[") {
                 m = i
             }
@@ -470,7 +470,7 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
         if !c.asmMemory(l, l.args[m], !isLoad, ptrs) {
             return
         }
-        for let mut i = 0; i < m; i++ {
+        for i in 0..m {
             if strings.Contains(l.args[i], "-") {
                 c.errorf(l.pos, format("asm: list the registers of {} one by one ({})", mn, l.args[i]))
                 return
@@ -484,7 +484,7 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
         c.errorf(l.pos, format("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
         return
     }
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if strings.HasPrefix(l.args[i], "[") || strings.HasPrefix(l.args[i], "=") {
             c.errorf(l.pos, format("asm: {} cannot access memory ({}): only the loads and stores can", mn, l.args[i]))
             return
@@ -503,7 +503,7 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
     }
     let noWrite = []string{"cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "fccmpe", "nop", "yield", "isb", "dmb", "dsb",
         "wfe", "wfi", "sev", "sevl", "clrex"}
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         if mn == "mrs" && i == 1 {
             continue // a system register: mrs x0, cntvct_el0
         }

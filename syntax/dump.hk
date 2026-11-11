@@ -11,7 +11,7 @@ func Dump(f File) string {
     append(mut o, " ")
     q(mut o, f.Module)
     append(mut o, ")\n")
-    for let mut i = 0; i < len(f.Imports); i++ {
+    for i in 0..len(f.Imports) {
         append(mut o, "(import ")
         pos(mut o, f.Imports[i].Pos)
         append(mut o, " ")
@@ -20,7 +20,7 @@ func Dump(f File) string {
         q(mut o, f.Imports[i].Path)
         append(mut o, ")\n")
     }
-    for let mut i = 0; i < len(f.Funcs); i++ {
+    for i in 0..len(f.Funcs) {
         funcDecl(mut o, f.Funcs[i])
         append(mut o, "\n")
     }
@@ -58,11 +58,11 @@ func Dump(f File) string {
         }
         append(mut o, ")\n")
     }
-    for let mut i = 0; i < len(f.Interfaces); i++ {
+    for i in 0..len(f.Interfaces) {
         iface(mut o, f.Interfaces[i])
         append(mut o, "\n")
     }
-    for let mut i = 0; i < len(f.Consts); i++ {
+    for i in 0..len(f.Consts) {
         append(mut o, "(const ")
         pos(mut o, f.Consts[i].Pos)
         append(mut o, " ")
@@ -121,7 +121,7 @@ func iface(o mut string, d InterfaceDecl) {
     pos(mut o, d.Pos)
     append(mut o, " ")
     q(mut o, d.Name)
-    for let mut i = 0; i < len(d.Methods); i++ {
+    for i in 0..len(d.Methods) {
         append(mut o, " (method ")
         pos(mut o, d.Methods[i].Pos)
         append(mut o, " ")
@@ -134,7 +134,7 @@ func iface(o mut string, d InterfaceDecl) {
         results(mut o, d.Methods[i].Results)
         append(mut o, ")")
     }
-    for let mut i = 0; i < len(d.Embeds); i++ {
+    for i in 0..len(d.Embeds) {
         append(mut o, " (embed ")
         named(mut o, d.Embeds[i])
         append(mut o, ")")
@@ -158,7 +158,7 @@ func param(o mut string, p Param) {
 
 func params(o mut string, ps []Param) {
     append(mut o, "(params")
-    for let mut i = 0; i < len(ps); i++ {
+    for i in 0..len(ps) {
         append(mut o, " ")
         param(mut o, ps[i])
     }
@@ -167,7 +167,7 @@ func params(o mut string, ps []Param) {
 
 func results(o mut string, rs []TypeExpr) {
     append(mut o, "(results")
-    for let mut i = 0; i < len(rs); i++ {
+    for i in 0..len(rs) {
         append(mut o, " ")
         rs[i].dumpTo(mut o)
     }
@@ -239,7 +239,7 @@ func (t TypeExpr) dumpTo(o mut string) {
         append(mut o, "(func ")
         pos(mut o, f.Pos)
         append(mut o, " (params")
-        for let mut i = 0; i < len(f.Params); i++ {
+        for i in 0..len(f.Params) {
             append(mut o, " (pt ")
             append(mut o, ModeName(f.Params[i].Mode))
             append(mut o, " ")
@@ -269,7 +269,7 @@ func call(o mut string, c CallExpr) {
     pos(mut o, c.Pos)
     append(mut o, " ")
     c.Fun.dumpTo(mut o)
-    for let mut i = 0; i < len(c.Args); i++ {
+    for i in 0..len(c.Args) {
         append(mut o, " (arg ")
         append(mut o, ModeName(c.Args[i].Mode))
         append(mut o, " ")
@@ -377,7 +377,7 @@ func (e Expr) dumpTo(o mut string) {
         q(mut o, s.Mod)
         append(mut o, " ")
         q(mut o, s.Type)
-        for let mut i = 0; i < len(s.Fields); i++ {
+        for i in 0..len(s.Fields) {
             append(mut o, " (fi ")
             pos(mut o, s.Fields[i].Pos)
             append(mut o, " ")
@@ -396,7 +396,7 @@ func (e Expr) dumpTo(o mut string) {
             append(mut o, " ")
         }
         a.Elem.dumpTo(mut o)
-        for let mut i = 0; i < len(a.Elems); i++ {
+        for i in 0..len(a.Elems) {
             append(mut o, " ")
             a.Elems[i].dumpTo(mut o)
         }
@@ -418,7 +418,7 @@ func (e Expr) dumpTo(o mut string) {
         q(mut o, x.Variant)
         append(mut o, " ")
         boolText(mut o, x.HasParen)
-        for let mut i = 0; i < len(x.Bindings); i++ {
+        for i in 0..len(x.Bindings) {
             append(mut o, " ")
             binding(mut o, x.Bindings[i])
         }
@@ -434,7 +434,7 @@ func (e Expr) dumpTo(o mut string) {
         pos(mut o, x.Pos)
         append(mut o, " ")
         x.X.dumpTo(mut o)
-        for let mut i = 0; i < len(x.Args); i++ {
+        for i in 0..len(x.Args) {
             append(mut o, " ")
             x.Args[i].dumpTo(mut o)
         }
@@ -457,7 +457,7 @@ func (e Expr) dumpTo(o mut string) {
 func block(o mut string, b Block) {
     append(mut o, "(block ")
     pos(mut o, b.Pos)
-    for let mut i = 0; i < len(b.Stmts); i++ {
+    for i in 0..len(b.Stmts) {
         append(mut o, " ")
         b.Stmts[i].dumpTo(mut o)
     }
@@ -472,7 +472,7 @@ func letStmt(o mut string, s LetStmt) {
     if s.MutBorrow {
         append(mut o, " mutborrow")
     }
-    for let mut i = 0; i < len(s.Names); i++ {
+    for i in 0..len(s.Names) {
         append(mut o, " ")
         binding(mut o, s.Names[i])
     }
@@ -536,6 +536,10 @@ func (s Stmt) dumpTo(o mut string) {
             }
             append(mut o, " ")
             f.Range.dumpTo(mut o)
+            if f.Counted {
+                append(mut o, " .. ")
+                f.Hi.dumpTo(mut o)
+            }
             append(mut o, " ")
             block(mut o, f.Body)
             append(mut o, ")")
@@ -567,7 +571,7 @@ func (s Stmt) dumpTo(o mut string) {
     } else if s is SReturn(r) {
         append(mut o, "(return ")
         pos(mut o, r.Pos)
-        for let mut i = 0; i < len(r.Values); i++ {
+        for i in 0..len(r.Values) {
             append(mut o, " ")
             r.Values[i].dumpTo(mut o)
         }
@@ -589,7 +593,7 @@ func (s Stmt) dumpTo(o mut string) {
     } else if s is SSelect(x) {
         append(mut o, "(select ")
         pos(mut o, x.Pos)
-        for let mut i = 0; i < len(x.Arms); i++ {
+        for i in 0..len(x.Arms) {
             append(mut o, " (arm ")
             pos(mut o, x.Arms[i].Pos)
             if x.Arms[i].IsRecv {
@@ -613,7 +617,7 @@ func (s Stmt) dumpTo(o mut string) {
     } else if s is SAsm(a) {
         append(mut o, "(asm ")
         pos(mut o, a.Pos)
-        for let mut i = 0; i < len(a.Operands); i++ {
+        for i in 0..len(a.Operands) {
             append(mut o, " (op ")
             pos(mut o, a.Operands[i].Pos)
             append(mut o, " ")

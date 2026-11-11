@@ -31,7 +31,7 @@ func handlers() http.ServeMux {
         let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
     })
     mux.HandleFunc("GET /small-writes", own func(w mut http.ResponseWriter, r http.Request) {
-        for let mut i = 0; i < 300; i++ {
+        for i in 0..300 {
             let mut n = str(i)
             for len(n) < 3 {
                 n = "0" + n
@@ -102,7 +102,7 @@ func exchange(addr string, raw string) string {
 func shown(resp string) string {
     let lines = strings.Split(resp, "\r\n")
     let mut out []string
-    for let mut i = 0; i < len(lines); i++ {
+    for i in 0..len(lines) {
         if strings.HasPrefix(lines[i], "Date: ") {
             append(mut out, "Date: DATE")
         } else {
@@ -120,7 +120,7 @@ func main() error {
         let _ = go http.Serve(own l, handlers())
     }
     let reqs = strings.Split(strings.TrimSuffix(embed.File("requests.txt"), "\n"), "\n")
-    for let mut i = 0; i < len(reqs); i++ {
+    for i in 0..len(reqs) {
         let mut raw = strings.ReplaceAll(reqs[i], "|", "\r\n")
         raw = strings.ReplaceAll(raw, "BIG", strings.Repeat("b", 1100000))
         // a request with a body ends with it; the others end with an empty line

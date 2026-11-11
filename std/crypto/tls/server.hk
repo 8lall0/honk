@@ -239,7 +239,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
         return nil
     }
     let mut certs []x509.Certificate
-    for let mut i = 0; i < len(ders); i++ {
+    for i in 0..len(ders) {
         let cert, err = x509.ParseCertificate(ders[i])
         if err != nil {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse client certificate: {}", err)))
@@ -248,7 +248,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
     }
     if c.config.ClientAuth >= VerifyClientCertIfGiven {
         let mut opts = x509.VerifyOptions{ Roots: clone(c.config.ClientCAs), KeyUsages: []int{x509.ExtKeyUsageClientAuth} }
-        for let mut i = 1; i < len(certs); i++ {
+        for i in 1..len(certs) {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
@@ -265,7 +265,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
 func (c Conn) caNames() []u8 {
     let subjects = c.config.ClientCAs.Subjects()
     let mut names []u8
-    for let mut i = 0; i < len(subjects); i++ {
+    for i in 0..len(subjects) {
         putVec(mut names, 2, subjects[i])
     }
     let mut out []u8
@@ -544,7 +544,7 @@ func (c Conn) serverHello12(ch clientHello, random []u8, sessionId []u8, suiteId
 func serverRandom12(maxV int) []u8 {
     let mut r = rand.Bytes(32)
     if maxV >= VersionTLS13 {
-        for let mut i = 0; i < 8; i++ {
+        for i in 0..8 {
             r[24 + i] = downgradeTLS12[i]
         }
     }

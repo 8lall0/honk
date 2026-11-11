@@ -24,7 +24,7 @@ func (c mut Checker) Symbols(p load.Program) string {
     let mut sb = strings.Builder{}
     let main = p.Main
     sb.WriteString(format("this\t{}\n", c.modPaths[main]))
-    for let mut m = 0; m < len(p.Modules); m++ {
+    for m in 0..len(p.Modules) {
         sb.WriteString(format("mod\t{}\t{}\n", c.modPaths[m], p.Modules[m].Name))
     }
     // top-level declarations
@@ -71,7 +71,7 @@ func (c mut Checker) Symbols(p load.Program) string {
             }
         }
         let names = c.ts.named[n].MSigs.keys()
-        for let mut i = 0; i < len(names); i++ {
+        for i in 0..len(names) {
             if names[i] == "drop" || !(local || exported(names[i])) {
                 continue
             }
@@ -79,7 +79,7 @@ func (c mut Checker) Symbols(p load.Program) string {
             sb.WriteString(format("method\t{}\t{}\t{}\n", key, names[i], c.ts.funcString(sig, 1)))
         }
         let inames = c.ts.named[n].IMSigs.keys()
-        for let mut i = 0; i < len(inames); i++ {
+        for i in 0..len(inames) {
             let sig, _ = c.ts.named[n].IMSigs.get(inames[i])
             sb.WriteString(format("method\t{}\t{}\t{}\n", key, inames[i], c.ts.funcString(sig, 1)))
         }
@@ -113,7 +113,7 @@ func (c mut Checker) Symbols(p load.Program) string {
         let line = c.syms[s].Pos.Line
         let ls, _ = starts.get(fi)
         let mut end = 1000000000
-        for let mut i = 0; i < len(ls); i++ {
+        for i in 0..len(ls) {
             if ls[i] > line && ls[i] - 1 < end {
                 end = ls[i] - 1
             }
@@ -156,23 +156,23 @@ func (c Checker) declStarts(p load.Program) map[int][]int {
         let mut lines []int
         let mut fi = -1
         let file = p.Modules[main].Files[f]
-        for let mut i = 0; i < len(file.Funcs); i++ {
+        for i in 0..len(file.Funcs) {
             append(mut lines, file.Funcs[i].Pos.Line)
             fi = file.Funcs[i].Pos.File
         }
-        for let mut i = 0; i < len(file.Structs); i++ {
+        for i in 0..len(file.Structs) {
             append(mut lines, file.Structs[i].Pos.Line)
             fi = file.Structs[i].Pos.File
         }
-        for let mut i = 0; i < len(file.Enums); i++ {
+        for i in 0..len(file.Enums) {
             append(mut lines, file.Enums[i].Pos.Line)
             fi = file.Enums[i].Pos.File
         }
-        for let mut i = 0; i < len(file.Interfaces); i++ {
+        for i in 0..len(file.Interfaces) {
             append(mut lines, file.Interfaces[i].Pos.Line)
             fi = file.Interfaces[i].Pos.File
         }
-        for let mut i = 0; i < len(file.Consts); i++ {
+        for i in 0..len(file.Consts) {
             append(mut lines, file.Consts[i].Pos.Line)
             fi = file.Consts[i].Pos.File
         }

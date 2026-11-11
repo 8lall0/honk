@@ -21,7 +21,7 @@ let Version = "0.1.0"
 func main() {
     let args = os.Args()
     let mut rest []string
-    for let mut i = 2; i < len(args); i++ {
+    for i in 2..len(args) {
         append(mut rest, clone(args[i]))
     }
     let mut cmd = ""
@@ -64,17 +64,17 @@ func main() {
         fmt.Print(check.DebugScript(rest[0]))
         return
     } else if cmd == "tokens" && len(rest) > 0 {
-        for let mut i = 0; i < len(rest); i++ {
+        for i in 0..len(rest) {
             dumpTokens(rest[i])
         }
         return
     } else if cmd == "ast" && len(rest) > 0 {
-        for let mut i = 0; i < len(rest); i++ {
+        for i in 0..len(rest) {
             dumpAST(rest[i])
         }
         return
     } else if cmd == "ir" && len(rest) >= 2 {
-        for let mut i = 1; i < len(rest); i++ {
+        for i in 1..len(rest) {
             dumpIR(rest[i], rest[0])
         }
         return
@@ -121,7 +121,7 @@ func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) 
 func compile(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool) {
     let p, errs = loadFor(dir, arch, gen)
     if len(errs) > 0 {
-        for let mut i = 0; i < len(errs); i++ {
+        for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
         return "", false
@@ -130,7 +130,7 @@ func compile(dir string, arch string, goos string, gen bool, trace bool, debug b
     let cerrs = c.Errors()
     if len(cerrs) > 0 {
         let names = c.FileNames()
-        for let mut i = 0; i < len(cerrs); i++ {
+        for i in 0..len(cerrs) {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
         return "", false
@@ -140,7 +140,7 @@ func compile(dir string, arch string, goos string, gen bool, trace bool, debug b
     }
     let ir, unsupported = check.Generate(p, own c, goos, trace, debug)
     if len(unsupported) > 0 {
-        for let mut i = 0; i < len(unsupported); i++ {
+        for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
         return "", false
@@ -278,7 +278,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     append(mut ccArgs, clone(llPath))
     append(mut ccArgs, "-o")
     append(mut ccArgs, clone(out))
-    for let mut i = 0; i < len(links); i++ {
+    for i in 0..len(links) {
         append(mut ccArgs, "-l" + links[i])
     }
     if goos == "windows" {
@@ -398,7 +398,7 @@ func clangMajor(cc string) int {
 // tempDir is the directory for temporary files.
 func tempDir() string {
     let names = []string{"TMPDIR", "TEMP", "TMP"}
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         let d = os.Getenv(names[i])
         if d != "" {
             return strings.ReplaceAll(d, "\\", "/")
@@ -503,7 +503,7 @@ func symbolsCmd(args []string) int {
     }
     let p, errs = load.LoadModule(dir, fs.GetString("arch"))
     if len(errs) > 0 {
-        for let mut i = 0; i < len(errs); i++ {
+        for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
         return 1
@@ -511,7 +511,7 @@ func symbolsCmd(args []string) int {
     let mut c = check.Check(p)
     fmt.Print(c.Symbols(p))
     let std = load.StdModules()
-    for let mut i = 0; i < len(std); i++ {
+    for i in 0..len(std) {
         fmt.Print(format("stdmod\t{}\n", std[i]))
     }
     return 0
@@ -562,7 +562,7 @@ func fmtCmd(args []string) int {
     let list = fs.GetBool("l")
     let write = fs.GetBool("w")
     let mut code = 0
-    for let mut i = 0; i < len(files); i++ {
+    for i in 0..len(files) {
         let data, err = os.ReadFile(files[i])
         if err != nil {
             eprintErr(err)
@@ -599,7 +599,7 @@ func hkFiles(dir string, files mut []string) {
     if err != nil {
         return
     }
-    for let mut i = 0; i < len(entries); i++ {
+    for i in 0..len(entries) {
         let p = format("{}/{}", dir, entries[i].Name())
         if entries[i].IsDir() {
             hkFiles(p, mut files)
@@ -626,7 +626,7 @@ func dumpTokens(file string) {
     if !ok {
         sb.WriteString(format("error: {}:{}: {}\n", diag.Pos.Line, diag.Pos.Col, diag.Msg))
     }
-    for let mut i = 0; i < len(toks); i++ {
+    for i in 0..len(toks) {
         sb.WriteString(format("{}:{} {} {} {} {}\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text),
             strconv.Quote(toks[i].Str), int(toks[i].Rune)))
     }

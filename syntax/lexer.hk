@@ -65,7 +65,7 @@ func isKeyword(w string) bool {
 
 // operators, longest first
 func operators() []string {
-    return []string{"...", "<<=", ">>=", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++",
+    return []string{"...", "..", "<<=", ">>=", "<<", ">>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++",
         "--",
         "+", "-", "*", "/", "%", "&", "|", "^", "!", "<", ">", "=",
         ".", ",", ":", "(", ")", "{", "}", "[", "]", "?", ";"}
@@ -294,7 +294,7 @@ func (l mut lexer) run() bool {
             if op == "" {
                 return l.fail(pos, "unexpected character " + strconv.QuoteRune(c))
             }
-            for let mut i = 0; i < len(op); i++ {
+            for i in 0..len(op) {
                 l.next()
             }
             if op == ";" {
@@ -311,7 +311,7 @@ func (l mut lexer) run() bool {
 
 // operatorAt returns the longest operator at the current offset, or "".
 func (l lexer) operatorAt() string {
-    for let mut i = 0; i < len(l.ops); i++ {
+    for i in 0..len(l.ops) {
         if hasAt(l.src, l.off, l.ops[i]) {
             return clone(l.ops[i])
         }
@@ -323,7 +323,7 @@ func hasAt(s string, at int, sub string) bool {
     if at + len(sub) > len(s) {
         return false
     }
-    for let mut i = 0; i < len(sub); i++ {
+    for i in 0..len(sub) {
         if s[at + i] != sub[i] {
             return false
         }
@@ -423,7 +423,7 @@ func (l mut lexer) number(pos Pos) {
             let d = l.peekAt(n)
             if d >= '0' && d <= '9' {
                 isFloat = true
-                for let mut i = 0; i < n; i++ {
+                for i in 0..n {
                     l.next()
                 }
                 for l.off < len(l.src) && (unicode.IsDigit(l.peek()) || l.peek() == '_') {

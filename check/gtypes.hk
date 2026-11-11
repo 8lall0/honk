@@ -601,7 +601,7 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut bodies, sp("%s:\n", l))
         let vt = g.variantType(n, vi)
-        for let mut j = 0; j < len(drops); j++ {
+        for j in 0..len(drops) {
             let fi = drops[j]
             let fp = h.t()
             append(mut bodies, sp("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", fp, vt, pp, str(fi)))
@@ -796,7 +796,7 @@ func (g mut Gen) cmpFn(t int) string {
 // cmpFields orders the fields at two addresses, branching to lo or hi on
 // the first difference.
 func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []int, lo string, hi string) {
-    for let mut i = 0; i < len(types); i++ {
+    for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
@@ -852,7 +852,7 @@ func (g mut Gen) cmpScalar(h mut Helper, lt string, signed bool, x string, y str
 // eqFields compares the fields at two addresses, branching to no on the
 // first difference.
 func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []int, no string) {
-    for let mut i = 0; i < len(types); i++ {
+    for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", ap, st, a, str(i)))
@@ -987,7 +987,7 @@ func (g mut Gen) keyEncFn(t int) string {
 // keyEncFields encodes the fields of the struct (or variant) of LLVM type
 // st at address a.
 func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
-    for let mut i = 0; i < len(types); i++ {
+    for i in 0..len(types) {
         let fp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, st, a, str(i)))
         h.line(sp("call void %s(ptr %%out, ptr %s)", g.keyEncFn(types[i]), fp))

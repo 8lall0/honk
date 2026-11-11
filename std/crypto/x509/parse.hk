@@ -140,7 +140,7 @@ func read(b []u8, at int, limit int) elem {
         if count == 0 || count > 4 || at + 2 + count > limit {
             return e
         }
-        for let mut i = 0; i < count; i++ {
+        for i in 0..count {
             n = (n << 8) | int(b[at + 2 + i])
         }
         if n < 128 || (count > 1 && b[at + 2] == 0) {
@@ -167,7 +167,7 @@ func oid(b []u8, start int, end int) string {
     let first = int(b[start])
     let mut v = 0
     let mut started = false
-    for let mut i = start; i < end; i++ {
+    for i in start..end {
         v = (v << 7) | int(b[i] & 0x7f)
         if b[i] & 0x80 == 0 {
             if !started {
@@ -212,7 +212,7 @@ func text(b []u8, e elem) string {
     }
     if e.tag == 0x14 {
         let mut out = ""
-        for let mut i = e.start; i < e.end; i++ {
+        for i in e.start..e.end {
             append(mut out, str(rune(b[i])))
         }
         return out
@@ -263,7 +263,7 @@ func parseName(b []u8, e elem) Name {
 
 func digits(b []u8, at int, n int) (int, bool) {
     let mut v = 0
-    for let mut i = 0; i < n; i++ {
+    for i in 0..n {
         let c = b[at + i]
         if c < '0' || c > '9' {
             return 0, false
@@ -425,7 +425,7 @@ func parsePublicKey(b []u8, e elem, c mut Certificate) error {
         c.PublicKeyAlgorithm = RSA
         c.RSAModulus = integerBytes(b, n)
         let mut v = 0
-        for let mut i = ex.start; i < ex.end; i++ {
+        for i in ex.start..ex.end {
             v = (v << 8) | int(b[i])
         }
         c.RSAExponent = v
@@ -588,7 +588,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
         }
         if e.ok && e.tag == 2 && e.end - e.start <= 4 {
             let mut n = 0
-            for let mut i = e.start; i < e.end; i++ {
+            for i in e.start..e.end {
                 n = (n << 8) | int(b[i])
             }
             c.MaxPathLen = n
@@ -598,7 +598,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
         // keyUsage: a BIT STRING, bit 0 the most significant
         let bs = read(b, v.start, v.end)
         let mut ku = 0
-        for let mut i = 0; i < 9; i++ {
+        for i in 0..9 {
             let byteAt = bs.start + 1 + i / 8
             if byteAt < bs.end && (b[byteAt] >> u8(7 - i % 8)) & 1 == 1 {
                 ku |= 1 << i
@@ -724,7 +724,7 @@ func ipText(b []u8, start int, end int) string {
 // maskBits is the prefix length of a netmask's bytes.
 func maskBits(b []u8, start int, end int) int {
     let mut n = 0
-    for let mut i = start; i < end; i++ {
+    for i in start..end {
         let mut v = b[i]
         for v & 0x80 != 0 {
             n++

@@ -32,7 +32,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         return
     }
     let ps = clone(c.ts.list[sig].Params)
-    for let mut i = 0; i < len(ps); i++ {
+    for i in 0..len(ps) {
         let t = ps[i].T
         let m = ps[i].Mode
         if c.ts.list[sig].Variadic && i == len(ps) - 1 {
@@ -381,7 +381,7 @@ func (g mut Gen) cPass(t int) CPass {
     if g.arch == "arm64" {
         // an HFA: one to four floats of one size
         let mut hfa = len(fs) <= 4
-        for let mut i = 0; i < len(fs); i++ {
+        for i in 0..len(fs) {
             hfa = hfa && fs[i].Float && fs[i].Size == fs[0].Size
         }
         if hfa && fs[0].Size == 4 {
@@ -409,7 +409,7 @@ func (g mut Gen) cPass(t int) CPass {
     for let mut e = 0; e * 8 < size; e++ {
         let mut sse = true
         let mut f32s = 0
-        for let mut i = 0; i < len(fs); i++ {
+        for i in 0..len(fs) {
             if fs[i].Off / 8 == e && !fs[i].Float {
                 sse = false
             }
@@ -449,7 +449,7 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
         // calls go through cVarCall's wrappers, made for their argument
         // types; only a function value can reach this one
         let mut params []string
-        for let mut i = 0; i < len(ps); i++ {
+        for i in 0..len(ps) {
             append(mut params, sp("%s %%p%d", g.paramType(ps[i], fd.Pos), str(i)))
         }
         let msg = g.strConst(sp("variadic C function %s called through a function value (call it directly)", fd.Name))
@@ -558,7 +558,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
             if pass.Kind == cSplit && ints <= intRegs && sses <= sseRegs {
                 intRegs -= ints
                 sseRegs -= sses
-                for let mut j = 0; j < len(pass.Types); j++ {
+                for j in 0..len(pass.Types) {
                     append(mut body, sp("  %%c%d.%dp = getelementptr i8, ptr %%a%d, i64 %d\n  %%c%d.%d = load %s, ptr %%c%d.%dp\n",
                         str(i), str(j), str(i), str(j * 8), str(i), str(j), pass.Types[j], str(i), str(j)))
                     append(mut cparams, clone(pass.Types[j]))
@@ -630,13 +630,13 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
 func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let sig, _ = g.c.info.Sigs.get(ci.Func)
     let mut ps []PType
-    for let mut i = 0; i < ci.VarStart; i++ {
+    for i in 0..ci.VarStart {
         append(mut ps, ci.Params[i])
     }
     let mut key = str(ci.Func)
     if g.c.info.CVarArgs.has(call.Id) {
         let vts, _ = g.c.info.CVarArgs.get(call.Id)
-        for let mut j = 0; j < len(vts); j++ {
+        for j in 0..len(vts) {
             append(mut ps, PType{ Mode: syntax.ModeRead, T: vts[j] })
             key = format("{}.{}", key, vts[j])
         }
@@ -653,7 +653,7 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let wrapper, _ = g.cvarFns.get(key)
     let mut args []string
     let mut pending []string
-    for let mut i = 0; i < len(call.Args); i++ {
+    for i in 0..len(call.Args) {
         if ps[i].Mode == syntax.ModeOwn {
             let v, t = g.moveTo(p, call.Args[i].X, ps[i].T)
             append(mut args, sp("%s %s", g.typeOf(t, call.Pos), v))
@@ -691,7 +691,7 @@ func (g mut Gen) cThunk(fd int) {
     let mut params []string
     let mut args []string
     let ps = clone(g.c.ts.list[sig].Params)
-    for let mut i = 0; i < len(ps); i++ {
+    for i in 0..len(ps) {
         append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
         append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
     }
