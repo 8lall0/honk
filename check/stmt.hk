@@ -406,12 +406,47 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
 }
 
 func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
-    if s.Compound != "" && hasCall(s.Target) {
-        // x op= v reads and writes the target: a call in it would run twice
-        c.errorf(s.Pos, format("{} {}: the target calls a function; compute that first (let i = ...)", exprString(s.Target), s.Compound))
-    }
+    let before = len(c.errs)
     let tt = c.assignTarget(p, s.Target, s.Pos)
     c.valueOf(p, s.Value, tt, "assignment")
+    if s.Compound != "" && !isCompoundTemp(s.Target) && len(c.errs) == before {
+        // (the source is checked too: its uses inside a closure are what
+        // makes the closure capture them)
+        if s.Value is syntax.EBinary(b) {
+            if hasCall(s.Target) || hasCall(b.R) {
+                c.compoundAssign(p, s, b.R)
+            }
+        }
+    }
+}
+
+// compoundAssign expands x op= v when x or v calls a function (in
+// Info.Ranges, as range loops):
+//
+//     { let .c = mut x; .c = .c op v }
+//
+// so x's place is found once (a call in it runs once), and a v that
+// changes x (passing it mut) invalidates the borrow: an error, where
+// x = x op v would read x first and lose v's change.
+func (c mut Checker) compoundAssign(p load.Program, s syntax.AssignStmt, v syntax.Expr) {
+    let pos = s.Pos
+    let name = ".c " + exprString(s.Target) + " " + s.Compound
+    let op = substr(s.Compound, 0, len(s.Compound) - 1)
+    let mut stmts []syntax.Stmt
+    append(mut stmts, c.rLet(name, false, c.rCopy(s.Target), true, pos))
+    append(mut stmts, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(name, pos), Value: c.rBin(op, c.rId(name, pos),
+        c.rCopy(v), pos), Compound: clone(s.Compound) }))
+    let x = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts })
+    c.info.Ranges.set(s.Id, clone(x))
+    c.stmt(p, x)
+}
+
+// isCompoundTemp reports whether x is compoundAssign's borrow.
+func isCompoundTemp(x syntax.Expr) bool {
+    if x is syntax.EIdent(id) {
+        return strings.HasPrefix(id.Name, ".c ")
+    }
+    return false
 }
 
 // isBlank reports whether x is _ (a discarded value).

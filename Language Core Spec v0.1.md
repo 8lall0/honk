@@ -43,7 +43,7 @@ The language has 19 keywords, 3 literal words, and C-style operators and comment
 | 2 | `&&` |
 | 1 | `\|\|` |
 
-Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`, `:` (views, `xs[1:3]`), and `...` (variadic parameters and spread arguments). No compound assignment (`+=`) and no `++`; that is sugar.
+Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`, `:` (views, `xs[1:3]`), and `...` (variadic parameters and spread arguments). Compound assignment (`+=`...) and `x++`/`x--` are statements (see Compound assignment).
 
 Integer literals: `42`, `0xFF`, `0b1010`, `0o755`, with optional `_` separators (`1_000_000`).
 
@@ -545,7 +545,7 @@ let a, err = parse(s)   // destructure multiple return values
 
 A type annotation is optional when it can be inferred from the right-hand side: `let n int = 0`. In a `let` with several names, `mut` applies to the named variables only, so `let mut f, ?err = os.Open(path)` gives a mutable `f`.
 
-**Compound assignment:** `x += v` is `x = x + v`, for `+ - * / % & | ^ << >>`; `x++` and `x--` are statements (`x = x + 1`), not expressions, as in Go: `for let mut i = 0; i < n; i++ { ... }`. The target is read and written, so it may not contain a call (`xs[next()] += 1` is an error: compute the index first).
+**Compound assignment:** `x += v` is `x = x + v`, for `+ - * / % & | ^ << >>`; `x++` and `x--` are statements (`x = x + 1`), not expressions, as in Go: `for let mut i = 0; i < n; i++ { ... }`. The target's place is found once, so a call in it runs once (`h[int(b)] += 1`). The right side may not change the target: `c.n += f(mut c)` is an error (`x = x + v` would read `c.n` before `f` changes it and lose that change); compute the right side first.
 
 **Several assignments at once:** `a, b = f()` assigns the results of a call, and `a, b = b, a` assigns several values; `_` discards one. Every value is made first (moved, as by `=`), then the targets are assigned in order, each dropping what it held. A target may not appear twice, and a target's index or field may not use another target of the same statement (`i, xs[i] = ...` is an error: write two statements).
 

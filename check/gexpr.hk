@@ -791,6 +791,7 @@ func (g mut Gen) isExpr(p load.Program, e syntax.IsExpr) string {
             let bt = g.c.ts.named[vr.Named].VFields[vr.Index][i]
             g.dbgBorrow(g.c.defOf(e.Bindings[i].Id), fp, bt, 0)
             g.locals.set(g.c.defOf(e.Bindings[i].Id), cvar{ addr: fp, t: bt })
+            append(mut g.isBound, g.c.defOf(e.Bindings[i].Id))
         }
     }
     return ok
@@ -946,6 +947,7 @@ func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
     g.startBlock(rhs)
     // the right operand may not run: its temporaries get drop flags
     g.condDepth++
+    let bound = len(g.isBound)
     let r = g.value(p, e.R)
     g.condDepth--
     let rEnd = g.curLabel()
@@ -957,6 +959,16 @@ func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
         short = "true"
     }
     g.emit(sp("%s = phi i1 [ %s, %%%s ], [ %s, %%%s ]", v, short, start, r, rEnd))
+    // is bindings of the right operand (a && x is V(b)): their addresses
+    // were made in its block, which the merge does not dominate
+    for k in bound..len(g.isBound) {
+        let sym = g.isBound[k]
+        let mut c, _ = g.locals.get(sym)
+        let a = g.newTmp()
+        g.emit(sp("%s = phi ptr [ poison, %%%s ], [ %s, %%%s ]", a, start, c.addr, rEnd))
+        c.addr = a
+        g.locals.set(sym, own c)
+    }
     return v, TBool
 }
 

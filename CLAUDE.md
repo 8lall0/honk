@@ -80,9 +80,19 @@ changed) before committing.
   in ++/-- gets a semicolon). The parser desugars to `x = x op v` with
   a renumbered copy of the target (`AssignStmt.Compound` keeps the op),
   so the checker and backend see a plain assignment and boundedLoop
-  recognizes `i++`; a target containing a call is an error (it would
-  run twice). The compiler's own sources can use them only after the
-  next seed.
+  recognizes `i++`. When the target or the value calls a function
+  (2026-11-12) the checker also expands it (`compoundAssign`, in
+  Info.Ranges like range loops) into `{ let .c = mut x; .c = .c op v }`:
+  the place is found once (a call in it runs once), and a v that changes
+  x invalidates the borrow, an error (own.hk's oborrowUse has its own
+  message for `.c` names), where x = x op v read x first and lost the
+  change. The source form is checked first (closure captures come from
+  its uses). Writing to a borrow binding (`t = v` for `let t = mut
+  place`) now checks that the borrow is still valid: it was a hole (a
+  write after `append` reallocated could land in freed memory).
+  Related backend fix: `a && x is V(b)` made b's address in the right
+  operand's block, which the merge does not dominate; logical() now
+  carries such bindings through a phi (`Gen.isBound`).
 - **Constant parameters** (2026-11-07, same request: one source for
   4- and 6-limb code): `[N int]` (`isConstParam`); the argument is a
   `KConst` type (`ts.constArg(v)`, str "4"), inferred by unifyType from

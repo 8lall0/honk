@@ -1,0 +1,27 @@
+// An is test with bindings on the right of && (its bindings are made in
+// the right operand's block, and used after the merge).
+module main
+
+import "fmt"
+
+enum Expr {
+    Num(int)
+    Add(int, int)
+}
+
+func describe(on bool, e Expr) string {
+    if on && e is Add(a, b) {
+        return format("add {} {}", a, b)
+    }
+    if !on || e is Num(n) && n > 0 {
+        return "num or off"
+    }
+    return "other"
+}
+
+func main() {
+    fmt.Println(describe(true, Expr.Add(1, 2)))
+    fmt.Println(describe(false, Expr.Add(1, 2)))
+    fmt.Println(describe(true, Expr.Num(3)))
+    fmt.Println(describe(true, Expr.Num(-3)))
+}

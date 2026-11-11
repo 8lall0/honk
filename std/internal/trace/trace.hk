@@ -711,6 +711,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
         let mut cfile = -1
         let mut cline = 0
         let mut ccol = 0
+        let mut compDir = ""
         for at in a.attrs {
             let v = readForm(b, secs, at.form, addrSize, at.imp, mut u)
             match at.name {
@@ -750,6 +751,9 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
                 0x57 {
                     ccol = int(v.n)
                 }
+                0x1b {
+                    compDir = clone(v.s)
+                }
                 else {
                 }
             }
@@ -763,7 +767,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
             base = lo
             if stmt >= 0 {
                 fileBase = len(d.files)
-                lines(b, secs, stmt, addrSize, mut d)
+                lines(b, secs, stmt, addrSize, compDir, mut d)
             }
         }
         if name != "" {
@@ -833,8 +837,10 @@ func rangeList(b []u8, secs map[string]section, off int, base u64, spans mut []s
     }
 }
 
-// lines reads the line table at off (DWARF 2-4) into d's rows and files.
-func lines(b []u8, secs map[string]section, off int, addrSize int, d mut dwarf) {
+// lines reads the line table at off (DWARF 2-4) into d's rows and files
+// (directory/name, relative to compDir, the unit's directory, as
+// positions are).
+func lines(b []u8, secs map[string]section, off int, addrSize int, compDir string, d mut dwarf) {
     let sec, _ = secs.get(".debug_line")
     let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
     let length = int(fixed(b, mut c, 4))
@@ -867,16 +873,25 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, d mut dwarf) 
     for let mut k = 1; k < opBase; k++ {
         append(mut opLens, u8at(b, mut c))
     }
+    let mut dirs []string
     for c.at < c.end && b[c.at] != 0 {
-        skipStr(b, mut c) // include directories
+        append(mut dirs, readStr(b, mut c))
     }
     c.at++
     let fileBase = len(d.files)
     for c.at < c.end && b[c.at] != 0 {
-        append(mut d.files, readStr(b, mut c))
-        let _ = uleb(b, mut c) // directory, time, size
+        let mut name = readStr(b, mut c)
+        let dir = int(uleb(b, mut c))
+        let _ = uleb(b, mut c) // time, size
         let _ = uleb(b, mut c)
-        let _ = uleb(b, mut c)
+        if dir > 0 && dir <= len(dirs) && (len(name) == 0 || name[0] != '/') {
+            name = dirs[dir - 1] + "/" + name
+        }
+        let prefix = compDir + "/"
+        if compDir != "" && len(name) > len(prefix) && substr(name, 0, len(prefix)) == prefix {
+            name = substr(name, len(prefix), len(name))
+        }
+        append(mut d.files, own name)
     }
     if lineRange == 0 {
         return

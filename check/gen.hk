@@ -99,6 +99,7 @@ struct Gen {
     debug         bool   // -g: DWARF line tables (gdebug.hk)
     lines         bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
     tracePrint    string // std/internal/trace's Print, which honk_trace calls (trace)
+    isBound       []int  // the symbols of is bindings made so far (logical)
     traceOverflow string // and its Overflow, which honk_overflow calls
     dbg           string
     dbgId         int
@@ -1191,6 +1192,11 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
             g.letStmt(p, l)
         }
         syntax.SAssign(a) {
+            if g.c.info.Ranges.has(a.Id) {
+                let mut x, _ = g.c.info.Ranges.get(a.Id)
+                g.stmt(p, x)
+                return
+            }
             g.assign(p, a)
         }
         syntax.SMultiAssign(m) {

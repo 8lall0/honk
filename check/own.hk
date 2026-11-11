@@ -168,6 +168,10 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             return c.olet(p, l, own st)
         }
         syntax.SAssign(a) {
+            if c.info.Ranges.has(a.Id) {
+                let mut x, _ = c.info.Ranges.get(a.Id)
+                return c.ostmt(p, x, own st)
+            }
             c.omove(p, a.Value, mut st)
             c.oassignTo(p, a.Target, a.Pos, mut st)
             return st
@@ -835,6 +839,14 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
 
 // oassignTo records that target is assigned (a new value moved in).
 func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Pos, st mut OState) {
+    if target is syntax.EIdent(bid) {
+        // writing through a borrow (let t = mut place) uses it: it must
+        // still be valid (else the write could land in freed memory)
+        let bs = c.useOf(bid.Id)
+        if bs >= 0 && c.lockOf(bs) >= 0 {
+            c.oborrowUse(bs, pos, mut st)
+        }
+    }
     c.ochange(target, pos, mut st)
     if target is syntax.EIdent(id) {
         let sym = c.useOf(id.Id)
@@ -937,7 +949,11 @@ func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
         let mut w, _ = c.lockWhy.get(sym)
         base = w
     }
-    if s == sMoved {
+    if s == sMoved && strings.HasPrefix(name, ".c ") {
+        // compoundAssign's borrow: x op= v where v changes x
+        c.errorf(pos, format("{}: the right side changes {} (at {}:{}), so x op= v would lose that change; compute the right side first (let v = ...)",
+            substr(name, 3, len(name)), base, at.Line, at.Col))
+    } else if s == sMoved {
         c.errorf(pos, format("{} borrows {}, which was changed at {}:{} (the change may have dropped what {} points to)", name, base, at.Line, at.Col, name))
     } else if s == sMaybe {
         c.errorf(pos, format("{} borrows {}, which may have been changed at {}:{} on another path", name, base, at.Line, at.Col))
