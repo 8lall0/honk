@@ -136,7 +136,8 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         fmt.Println(format("FAIL\t{} [build failed]", dir))
         return false
     }
-    let ir, unsupported = check.Generate(p, own c, os.GOOS(), true, false)
+    let goos = targetOS()
+    let ir, unsupported = check.Generate(p, own c, goos, true, false)
     if len(unsupported) > 0 {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
@@ -145,10 +146,10 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         return false
     }
     let mut exe = path.Join(tempDir(), format("honk-test-{}-{}", dirName(dir), time.Now().UnixNano()))
-    if os.GOOS() == "windows" {
+    if goos == "windows" {
         append(mut exe, ".exe")
     }
-    if clang(ir, exe, os.GOOS(), arch, cc, load.Links(dir), "-O2", "") != 0 {
+    if clang(ir, exe, goos, arch, cc, load.Links(dir), "-O2", "") != 0 {
         fmt.Println(format("FAIL\t{} [build failed]", dir))
         return false
     }
@@ -160,8 +161,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     if verbose {
         append(mut targs, "-test.v")
     }
-    let mut cmd = exec.Command(exe, targs...)
-    cmd.Args[0] = clone(dir)
+    let mut cmd = programCommand(exe, targs, dir)
     cmd.Stdin = os.Stdin()
     cmd.Stderr = os.Stderr()
     let out, err = cmd.Output()

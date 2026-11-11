@@ -98,8 +98,13 @@ func eprintErr(err error) {
     let _, _ = fmt.Fprintln(mut stderr, err)
 }
 
-// hostArch is the default target: the host's, when Honk supports it.
+// hostArch is the default target architecture: $HONK_ARCH, else the
+// host's when Honk supports it.
 func hostArch() string {
+    let env = os.Getenv("HONK_ARCH")
+    if env != "" {
+        return env
+    }
     let a = os.GOARCH()
     if a == "arm64" {
         return a
@@ -148,6 +153,38 @@ func compile(dir string, arch string, goos string, gen bool, trace bool, debug b
     return ir, true
 }
 
+// targetOS is the default target operating system: $HONK_OS, else the
+// host's.
+func targetOS() string {
+    let env = os.Getenv("HONK_OS")
+    if env != "" {
+        return env
+    }
+    return os.GOOS()
+}
+
+// programCommand runs the executable a run or test built: under
+// $HONK_EXEC if set (an emulator for another target: the wrapper gets the
+// executable and its arguments, argv[0] in $HONK_ARGV0), else directly
+// with argv[0] = argv0.
+func programCommand(exe string, args []string, argv0 string) exec.Cmd {
+    let wrapper = os.Getenv("HONK_EXEC")
+    if wrapper == "" {
+        let mut cmd = exec.Command(exe, args...)
+        cmd.Args[0] = clone(argv0)
+        cmd.Env = os.Environ()
+        return cmd
+    }
+    let mut all = []string{clone(exe)}
+    for a in args {
+        append(mut all, clone(a))
+    }
+    let mut cmd = exec.Command(wrapper, all...)
+    cmd.Env = os.Environ()
+    append(mut cmd.Env, "HONK_ARGV0=" + argv0)
+    return cmd
+}
+
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
 func checkCmd(args []string) int {
     let mut fs = flag.NewFlagSet("check")
@@ -164,7 +201,7 @@ func checkCmd(args []string) int {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
-    let _, ok = compile(dir, fs.GetString("arch"), os.GOOS(), false, false, false)
+    let _, ok = compile(dir, fs.GetString("arch"), targetOS(), false, false, false)
     if !ok {
         return 1
     }
@@ -177,7 +214,7 @@ func build(args []string) int {
     let mut fs = flag.NewFlagSet("build")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("o", "", "the executable to write (default: the directory's name)")
-    fs.String("os", os.GOOS(), "target operating system: windows, linux or darwin")
+    fs.String("os", targetOS(), "target operating system: windows, linux or darwin")
     fs.Bool("emit-llvm", false, "write the LLVM IR (.ll) instead of an executable")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
     fs.Bool("notrace", false, "no stack traces in panics (calls get a little faster)")
@@ -322,15 +359,16 @@ func run(args []string) int {
         dir = fs.Arg(0)
     }
     let arch = fs.GetString("arch")
-    let ir, ok = compile(dir, arch, os.GOOS(), true, !fs.GetBool("notrace"), fs.GetBool("g"))
+    let goos = targetOS()
+    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"), fs.GetBool("g"))
     if !ok {
         return 1
     }
     let mut exe = path.Join(tempDir(), format("honk-run-{}-{}", dirName(dir), time.Now().UnixNano()))
-    if os.GOOS() == "windows" {
+    if goos == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, os.GOOS(), arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    let code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
     if code != 0 {
         return code
     }
@@ -338,10 +376,8 @@ func run(args []string) int {
     for let mut i = 1; i < fs.NArg(); i++ {
         append(mut progArgs, fs.Arg(i))
     }
-    let mut cmd = exec.Command(exe, progArgs...)
-    cmd.Args[0] = clone(dir)
+    let mut cmd = programCommand(exe, progArgs, dir)
     // the watchdog of the program's runtime (goroutines' monitor thread)
-    cmd.Env = os.Environ()
     append(mut cmd.Env, format("HONK_MAX_RUN={}", fs.GetDuration("max-run")))
     cmd.Stdin = os.Stdin()
     cmd.Stdout = os.Stdout()

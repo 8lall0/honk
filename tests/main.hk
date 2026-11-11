@@ -48,6 +48,7 @@ func main() error {
     fs.String("honk", defHonk, "the compiler to test")
     fs.Bool("update", false, "rewrite examples/*/expected.out")
     fs.String("run", "", "run only the tests whose name contains this")
+    fs.String("skip", "", "skip the tests named here (comma-separated, as examples/x)")
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
     fs.Bool("seed", false, "also check that the seed (seed/honk-<os>.ll, compiled by clang) builds this compiler")
@@ -69,7 +70,26 @@ func main() error {
         failed++
     }
 
-    let jobs, ?err = listJobs(filter)
+    let mut jobs, ?err = listJobs(filter)
+    let skip = fs.GetString("skip")
+    if skip != "" {
+        let names = strings.Split(skip, ",")
+        let mut kept []Job
+        for j in jobs {
+            let mut skipped = false
+            for nm in names {
+                if j.name == nm {
+                    skipped = true
+                }
+            }
+            if skipped {
+                fmt.Println(format("SKIP {}: -skip", j.name))
+            } else {
+                append(mut kept, clone(j))
+            }
+        }
+        jobs = kept
+    }
     let n = len(jobs)
     let todo = make(chan Job, n)
     let results = make(chan Result, n)

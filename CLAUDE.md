@@ -35,6 +35,8 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk run tests -run text -bootstrap -seed   # filter; self-build IR fixed point; the seed still builds HEAD
 ./honk run tests -update-seed  # regenerate seed/honk-{windows,linux,darwin}.ll from this compiler
 ./honk build -os linux -emit-llvm -o x.ll .   # IR for another OS
+scripts/ci-local.sh [linux] [arm64] [windows] # CI's jobs on one Linux box (qemu-aarch64 + aarch64 glibc, wine)
+HONK_OS=windows HONK_EXEC=wrapper ./honk run x # default target from $HONK_OS/$HONK_ARCH; run/test exec through $HONK_EXEC (argv[0] in $HONK_ARGV0)
 # from scratch: clang seed/honk-<os>.ll (flags in README), then ./honk0 build -o honk .
 ```
 
@@ -658,7 +660,12 @@ borrows; most others are real conflicts with `g mut` methods).
   arm64 Linux runs every test in CI under qemu-user (2026-11-04: an
   amd64 honk cross-builds an arm64 one, static, clang
   --target=aarch64-linux-gnu; error cases for one arch say `// arch: X`
-  on their second line); macOS is only assembled, not run. The
+  on their second line); macOS is only assembled, not run.
+  Since 2026-11-11 GitHub Actions is unavailable (free tier used up):
+  `scripts/ci-local.sh` runs the same jobs locally (the cross ones
+  build with the native honk through HONK_OS/HONK_ARCH and run under
+  qemu-aarch64 or wine; under wine stdin_args is skipped, argv[0]
+  being the .exe's path, and native_exec without a Windows go.exe). The
   -max-run watchdog lives in the monitor thread.
 - **sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
   one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;

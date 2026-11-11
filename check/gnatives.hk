@@ -1084,10 +1084,12 @@ func (g mut Gen) zoneNative(name bool) string {
         g.useIntrinsic("declare void @_tzset()")
         g.useIntrinsic("declare i32 @_localtime64_s(ptr, ptr)")
         g.useIntrinsic("declare i64 @_mkgmtime64(ptr)")
-        // msvcrt rejects instants before 1970: they get 1970's offset
+        // msvcrt rejects instants before 1970: they get 1970's offset, read
+        // on January 2 (at 0, a zone west of UTC is still in 1969, which
+        // wine's msvcrt rejects too)
         append(mut b, `
-  %neg = icmp slt i64 %p0, 0
-  %q = select i1 %neg, i64 0, i64 %p0
+  %neg = icmp slt i64 %p0, 86400
+  %q = select i1 %neg, i64 86400, i64 %p0
   store i64 %q, ptr %t
   call void @_tzset()
   %e = call i32 @_localtime64_s(ptr %tm, ptr %t)
