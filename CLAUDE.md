@@ -62,6 +62,10 @@ changed) before committing.
   **Struct constants** (2026-11-11): `T{...}` of constant fields (T copy;
   nested in arrays too) go the same way (`isAggConstType`,
   constArrayText); `Origin.x` folds in other constants (`constStructOf`).
+  Since 2026-11-12 (user's call) also with string fields and elements
+  (`constData`: copy types and strings, no drop method; strings static,
+  so a value taken out owns nothing: gexpr's `isConstRef` lets it move);
+  base64.StdEncoding & co. and time.UTC/Local became constants.
   **Groups**: `let ( A = iota; B; C )` (parser `constGroup`: a bare
   name repeats the previous expression and type, renumbered with
   `RenumberExprWith` replacing iota by the line's index). **Constants are never moved** (decided 2026-10-30):
@@ -579,7 +583,7 @@ changed) before committing.
   + `mono` + `loc Location{kind 0 Local / 1 UTC / 2 fixed, off, abbr}`
   (the abbreviation packed into an int: Time stays a copy type), so any
   year holds (x509 no longer clamps past 2262); Sub saturates as Go's.
-  `time.UTC()`/`time.Local()` (functions: constants hold no structs),
+  constants `time.UTC`/`time.Local` (functions until 2026-11-12),
   `FixedZone`, `Date` (normalizing, Local via zone_offset twice), `In`,
   `Location`, `Zone`, `Year/Month/Day/Hour/Minute/Second/Nanosecond/
   Weekday/YearDay/Date/Clock` (months and weekdays as ints), `AddDate`,

@@ -233,13 +233,33 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
     if g.c.ts.kind(t) == KFunc && !g.isPlaceExpr(e) {
         return v, t // a named function (or method, or instance) as a value: a new one each time
     }
-    if !owned && !g.c.isCopy(t) && t != TString && t != TError {
+    if !owned && !g.c.isCopy(t) && t != TString && t != TError && !g.isConstRef(e) {
         let isBasic = kt >= 0 && g.c.ts.kind(kt) == KBasic
         if !isBasic || g.isPlaceExpr(e) {
             g.errorf(exprPos(e), sp("moving %s out of a field, element or temporary", exprString(e)))
         }
     }
     return v, t
+}
+
+// isConstRef reports whether e names a constant: its value (copy types
+// and static strings) is a copy that owns nothing, so it moves freely.
+func (g Gen) isConstRef(e syntax.Expr) bool {
+    let mut sym = -1
+    match e {
+        syntax.EIdent(id) {
+            sym = g.c.useOf(id.Id)
+        }
+        syntax.ESelector(sel) {
+            if g.c.info.Sels.has(sel.Id) {
+                let s, _ = g.c.info.Sels.get(sel.Id)
+                sym = s
+            }
+        }
+        else {
+        }
+    }
+    return sym >= 0 && g.c.syms[sym].Kind == SymConst
 }
 
 // rootIsTemp reports whether e is a temporary, or a field of one, through

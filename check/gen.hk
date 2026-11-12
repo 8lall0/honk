@@ -647,6 +647,8 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
                 append(mut parts, sp("%s zeroinitializer", lt))
             } else if g.isAggConstType(et) {
                 append(mut parts, sp("%s %s", lt, g.constArrayText(p, a.Elems[i], et)))
+            } else if et == TString {
+                append(mut parts, sp("%s %s", lt, g.strConst(g.c.evalConst(p, a.Elems[i]).S)))
             } else {
                 let v = g.c.evalConst(p, a.Elems[i])
                 append(mut parts, sp("%s %s", lt, scalarConstText(v, et)))
@@ -665,6 +667,8 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
                 if f.Name == g.c.ts.named[n].FieldNames[i] {
                     if g.isAggConstType(ft) {
                         text = g.constArrayText(p, f.Value, ft)
+                    } else if ft == TString {
+                        text = g.strConst(g.c.evalConst(p, f.Value).S)
                     } else {
                         text = scalarConstText(g.c.evalConst(p, f.Value), ft)
                     }

@@ -1371,8 +1371,8 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
         want = c.resolveType(p, k.Type, c.mod, c.file)
     }
     let t = c.valueOf(p, k.Value, want, "constant")
-    if t != TInvalid && !c.isCopy(t) && t != TString && t != TError {
-        c.errorf(k.Pos, fmt.Sprintf("constant {} must be a copy type, a string or a sentinel error, not {}", k.Name, c.ts.str(t)))
+    if t != TInvalid && !c.constData(t) && t != TError {
+        c.errorf(k.Pos, fmt.Sprintf("constant {} must be made of copy types and strings (or be a sentinel error), not {}", k.Name, c.ts.str(t)))
     }
     c.scopes = savedScopes
     c.mod = savedMod
@@ -1381,6 +1381,29 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
     c.info.ConstTypes.set(k.Id, t)
     let _, _ = c.constBusy.del(k.Id)
     return t
+}
+
+// constData reports whether a constant can have type t: a copy type, a
+// string, or a fixed array or struct of those (strings in constants are
+// static: copying and dropping them costs nothing).
+func (c mut Checker) constData(t int) bool {
+    if c.isCopy(t) || t == TString {
+        return true
+    }
+    if c.ts.kind(t) == KArray {
+        return c.constData(c.ts.elem(t))
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 || c.ts.named[n].Kind != NStruct || c.userDrop(t) {
+        // (a drop method would run on every copy taken out)
+        return false
+    }
+    for ft in c.ts.named[n].Fields {
+        if !c.constData(ft) {
+            return false
+        }
+    }
+    return true
 }
 
 func (c mut Checker) isCopy(t int) bool {
