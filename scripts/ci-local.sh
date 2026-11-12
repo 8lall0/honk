@@ -82,8 +82,10 @@ EOF
     chmod +x "$W/exec-windows"
     runner || return 1
     # wine makes the command line itself (argv[0] is the .exe's path);
-    # native_exec runs go and gofmt, which need Go for Windows in wine
-    skip=examples/stdin_args
+    # native_exec runs go and gofmt, which need Go for Windows in wine;
+    # wine raises a stack overflow only on the last page, with no room
+    # left for the handler (real Windows keeps the guarantee)
+    skip=examples/stdin_args,examples/errors/stack_overflow.hk
     if ! WINEDEBUG=-all wine cmd /c where go.exe >/dev/null 2>&1; then
         echo "no go.exe in wine: skipping examples/native_exec"
         skip=$skip,examples/native_exec

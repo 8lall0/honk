@@ -423,51 +423,34 @@ end:
 // frames over a page probe them page by page ("probe-stack"), so none
 // can jump over the guard. honk_signals_init runs first on the main
 // thread, honk_thread_stack on every other thread (and Windows fiber)
-// that runs Honk code. Windows still checks in each function (below).
+// that runs Honk code. Windows: a vectored exception handler instead.
 func (g Gen) faultIR() string {
     if g.goos == "windows" {
-        // Windows checks the stack in every function (stackCheck): its
-        // vectored handler could not be tested here (wine raises the
-        // overflow only on the last page, with no room left)
-        let mut cur = "define private ptr @honk_cur_fst() {\n  ret ptr @honk_fst\n}\n"
-        if g.usesGo {
-            cur = "define private ptr @honk_cur_fst() noinline memory(read) nounwind willreturn {\nentry:\n  %g = load ptr, ptr @honk_cur\n  %none = icmp eq ptr %g, null\n  br i1 %none, label %no, label %yes\nno:\n  ret ptr null\nyes:\n  %s = getelementptr %gr, ptr %g, i32 0, i32 12\n  ret ptr %s\n}\n"
-        }
-        return `declare void @GetCurrentThreadStackLimits(ptr, ptr)
-@.ov.stack = private unnamed_addr constant [18 x i8] c"stack overflow in "
-
-; the frame state (%fst: its last field is the stack limit, the lowest
-; usable address + 256 KB, 0: unchecked) of the code running: a
-; thread-local for a program without goroutines, else the goroutine's
-; (they move between threads)
-@honk_fst = internal thread_local global %fst zeroinitializer
-` + cur + `
-define private void @honk_set_limit(i64 %lim) {
-entry:
-  %s = call ptr @honk_cur_fst()
-  %none = icmp eq ptr %s, null
-  br i1 %none, label %done, label %some
-some:
-  %lp = getelementptr %fst, ptr %s, i32 0, i32 3
-  store i64 %lim, ptr %lp
-  br label %done
-done:
-  ret void
-}
+        // a vectored handler for STATUS_STACK_OVERFLOW, run in the
+        // guarantee (64 KB, SetThreadStackGuarantee) kept below the guard:
+        // it captures the frames and prints from a new thread, as little
+        // of the overflowed stack is left (Rust's way; wine cannot run it:
+        // it raises the overflow only on the last page)
+        return `declare ptr @AddVectoredExceptionHandler(i32, ptr)
+declare i32 @SetThreadStackGuarantee(ptr)
+declare i16 @RtlCaptureStackBackTrace(i32, i32, ptr, ptr)
+declare ptr @CreateThread(ptr, i64, ptr, ptr, i32, ptr)
+declare i32 @WaitForSingleObject(ptr, i32)
+@honk_ovf_pc = internal global i64 0
+@honk_ovf_n = internal global i64 0
+@honk_ovf_buf = internal global [1024 x ptr] zeroinitializer
 
 define private void @honk_signals_init() {
+  %h = call ptr @AddVectoredExceptionHandler(i32 1, ptr @honk_on_exception)
   %s = call ptr @honk_thread_stack()
   ret void
 }
 
-; thread_stack sets the stack limit of the thread (or fiber) running
+; thread_stack keeps 64 KB of the stack (thread or fiber) for the handler
 define private ptr @honk_thread_stack() {
-  %lo = alloca i64
-  %hi = alloca i64
-  call void @GetCurrentThreadStackLimits(ptr %lo, ptr %hi)
-  %low = load i64, ptr %lo
-  %lim = add i64 %low, 262144
-  call void @honk_set_limit(i64 %lim)
+  %g = alloca i32
+  store i32 65536, ptr %g
+  %r = call i32 @SetThreadStackGuarantee(ptr %g)
   ret ptr null
 }
 
@@ -475,12 +458,30 @@ define private void @honk_thread_unstack(ptr %s) {
   ret void
 }
 
-; stack overflow in f (the function whose entry found the stack exhausted)
-define private void @honk_stack_overflow(%str %f, %str %pos) noreturn {
-  call void @honk_set_limit(i64 0)
-  %s0 = call %str @honk_static(ptr @.ov.stack, i64 18)
-  %s1 = call %str @honk_str_concat(%str %s0, %str %f)
-  call void @honk_panic(%str %s1, %str %pos)
+define private i32 @honk_on_exception(ptr %ep) {
+entry:
+  %rec = load ptr, ptr %ep
+  %code = load i32, ptr %rec
+  %so = icmp eq i32 %code, -1073741571 ; STATUS_STACK_OVERFLOW
+  br i1 %so, label %overflow, label %pass
+pass:
+  ret i32 0 ; EXCEPTION_CONTINUE_SEARCH
+overflow:
+  %ap = getelementptr i8, ptr %rec, i64 16 ; ExceptionAddress
+  %pc = load i64, ptr %ap
+  store i64 %pc, ptr @honk_ovf_pc
+  %n16 = call i16 @RtlCaptureStackBackTrace(i32 0, i32 1024, ptr @honk_ovf_buf, ptr null)
+  %n = zext i16 %n16 to i64
+  store i64 %n, ptr @honk_ovf_n
+  %h = call ptr @CreateThread(ptr null, i64 0, ptr @honk_ovf_thread, ptr null, i32 0, ptr null)
+  %w = call i32 @WaitForSingleObject(ptr %h, i32 -1)
+  ret i32 0
+}
+
+define private i32 @honk_ovf_thread(ptr %unused) {
+  %pc = load i64, ptr @honk_ovf_pc
+  %n = load i64, ptr @honk_ovf_n
+  call void @honk_overflow(i64 %pc, ptr @honk_ovf_buf, i64 %n)
   unreachable
 }
 `

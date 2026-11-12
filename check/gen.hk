@@ -834,19 +834,10 @@ func isLeaf(body string, pure map[string]bool) bool {
     }
 }
 
-// stackCheck ends a function's entry block. Windows only (elsewhere a
-// guard area catches overflows: faultIR): a panic if the stack is below
-// the limit of the code running (thread or goroutine), else on to the
-// body.
+// stackCheck ends a function's entry block: no check (a guard area
+// catches overflows: faultIR).
 func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
-    if g.goos != "windows" {
-        return "  br label %start\n"
-    }
-    g.useIntrinsic("declare ptr @llvm.stacksave()")
-    let f = g.strConst(fname)
-    let pos = g.strConst(g.c.posText(at))
-    return sp("  %%fr.s = call ptr @honk_cur_fst()\n  %%sp.at = call ptr @llvm.stacksave()\n  %%sp.a = ptrtoint ptr %%sp.at to i64\n  %%sp.limp = getelementptr %%fst, ptr %%fr.s, i32 0, i32 3\n  %%sp.lim = load i64, ptr %%sp.limp\n  %%sp.low = icmp ult i64 %%sp.a, %%sp.lim\n  br i1 %%sp.low, label %%stack.overflow, label %%start, !prof !0\nstack.overflow:\n  call void @honk_stack_overflow(%%str %s, %%str %s)\n  unreachable\n",
-        f, pos)
+    return "  br label %start\n"
 }
 
 // traceName is a function's name in stack traces (and DWARF), from its

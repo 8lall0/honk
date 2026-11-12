@@ -806,11 +806,15 @@ borrows; most others are real conflicts with `g mut` methods).
   kernel's guard gap; goroutines: their 16 KB guard. Honk functions carry
   `uwtable` (arm64's unwind tables are otherwise exact only at calls, and
   libgcc crashed unwinding from a prologue) and "probe-stack"="inline-asm"
-  (a frame over a page cannot jump the guard). **Windows keeps the entry
-  check** (`stackCheck`, `%fst`'s limit via GetCurrentThreadStackLimits,
-  also per fiber; `honk_stack_overflow`): a vectored handler +
-  SetThreadStackGuarantee (Rust's way) could not be tested (wine raises
-  STATUS_STACK_OVERFLOW only on the last page, no room left; fibers hung).
+  (a frame over a page cannot jump the guard). **Windows** (2026-11-12,
+  user's call, untested: wine raises STATUS_STACK_OVERFLOW only on the
+  last page, with no room left, and its fibers hung, so the wine job
+  skips stack_overflow): a vectored exception handler
+  (AddVectoredExceptionHandler; SetThreadStackGuarantee 64 KB per thread
+  and fiber via honk_thread_stack/coro_enter) captures the frames and
+  prints from a new thread (CreateThread + wait), Rust's way; __chkstk
+  probes big frames. The per-function check and `%fst`'s limit are gone
+  on every OS.
   Functions carry "disable-tail-calls" so clang keeps runaway recursion
   recursive.
 - **Own receivers** (2026-10-31): an own interface method call moves the
