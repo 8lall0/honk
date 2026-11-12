@@ -346,6 +346,17 @@ func (g mut Gen) cType(t int) string {
     return lt
 }
 
+// cRetType is cType for a result: a return attribute comes before the
+// type (`zeroext i1`), where a parameter's follows it.
+func (g mut Gen) cRetType(t int) string {
+    let ct = g.cType(t)
+    let sp1 = strings.Index(ct, " ")
+    if sp1 < 0 {
+        return ct
+    }
+    return clone(ct[sp1 + 1:len(ct)]) + " " + clone(ct[0:sp1])
+}
+
 // How a struct travels by value to or from C (CPass.Kind).
 let cDirect = 0 // as one value of Types[0]
 let cSplit = 1  // x86-64 SysV: one value per eightbyte (Types), in registers
@@ -480,7 +491,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
     let mut rpass CPass
     let mut structResult = false
     if len(results) == 1 {
-        crt = g.cType(results[0])
+        crt = g.cRetType(results[0])
         rt = g.llType(results[0])
         if !g.c.ffiScalar(results[0]) {
             structResult = true
@@ -709,7 +720,7 @@ func (g mut Gen) cThunk(fd int) {
     } else {
         let rt = g.llType(results[0])
         body = sp("  %%r = call %s %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
-        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", g.cType(results[0]), thunk,
+        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", g.cRetType(results[0]), thunk,
             strings.Join(params, ", "), body))
     }
     let fv = g.fnValue(fd, sig)

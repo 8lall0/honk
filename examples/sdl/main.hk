@@ -1,0 +1,78 @@
+// A window with SDL3: a square bouncing around until the window is
+// closed or Escape is pressed. `honk run examples/sdl [frames [shot.bmp]]`
+// stops after that many frames, saving the last one.
+module main
+
+import "fmt"
+import "os"
+import "sdl"
+import "strconv"
+
+func main() error {
+    let args = os.Args()
+    let mut frames = -1
+    if len(args) > 1 {
+        let n, ?err = strconv.Atoi(args[1])
+        frames = n
+    }
+    let mut shot = ""
+    if len(args) > 2 {
+        shot = clone(args[2])
+    }
+    let win, ?err = sdl.Open("Honk + SDL3", 640, 480)
+    let mut x f32 = 40.0
+    let mut y f32 = 60.0
+    let mut dx f32 = 4.0
+    let mut dy f32 = 3.0
+    let size f32 = 80.0
+    let mut n = 0
+    run: for {
+        for {
+            match win.Poll() {
+                sdl.None {
+                    break
+                }
+                sdl.Quit {
+                    break run
+                }
+                sdl.Key(k) {
+                    if k == sdl.KeyEscape {
+                        break run
+                    }
+                }
+                sdl.Other {
+                }
+            }
+        }
+        x += dx
+        y += dy
+        if x < 0.0 || x + size > 640.0 {
+            dx = -dx
+        }
+        if y < 0.0 || y + size > 480.0 {
+            dy = -dy
+        }
+        win.Color(30, 30, 46)
+        win.Clear()
+        win.Color(137, 180, 250)
+        for i in 0..8 {
+            let fi = f32(i)
+            win.FillRect(fi * 80.0 + 10.0, 440.0, 60.0, 20.0)
+        }
+        win.Color(250, 179, 135)
+        win.FillRect(x, y, size, size)
+        n++
+        let last = frames >= 0 && n >= frames
+        if last && shot != "" {
+            let ?err = win.Screenshot(shot)
+            fmt.Println("saved", shot)
+        }
+        win.Present()
+        if last {
+            break
+        }
+        sdl.Delay(16)
+    }
+    fmt.Println("frames:", n)
+    return error.No
+}

@@ -1,0 +1,144 @@
+// Package sdl is a small safe layer over SDL3's C API: a window with a
+// renderer, filled rectangles, events and screenshots.
+module sdl
+
+// SDL3's C functions (linked by `link SDL3` in honk.mod). SDL's pointers
+// travel as ints (opaque handles); nothing outside this module sees them.
+func SDL_Init(flags u32) bool
+func SDL_Quit()
+func SDL_CreateWindow(title string, w i32, h i32, flags u64) int
+func SDL_DestroyWindow(win int)
+func SDL_CreateRenderer(win int, name int) int
+func SDL_DestroyRenderer(ren int)
+func SDL_SetRenderDrawColor(ren int, r u8, g u8, b u8, a u8) bool
+func SDL_RenderClear(ren int) bool
+func SDL_RenderFillRect(ren int, rect FRect) bool
+func SDL_RenderPresent(ren int) bool
+func SDL_RenderReadPixels(ren int, rect int) int
+func SDL_SaveBMP(surface int, file string) bool
+func SDL_DestroySurface(surface int)
+func SDL_PollEvent(event mut [128]u8) bool
+func SDL_Delay(ms u32)
+
+let initVideo = u32(0x20)
+let eventQuit = 0x100
+let eventKeyDown = 0x300
+
+// KeyEscape is the Escape key's code in a Key event.
+let KeyEscape = 0x1b
+
+// FRect is SDL_FRect: laid out as C does, passed by address.
+struct FRect {
+    x f32
+    y f32
+    w f32
+    h f32
+}
+
+// Event is what Poll found.
+enum Event {
+    None     // no event waiting
+    Quit     // the window was closed
+    Key(int) // a key went down: its code (KeyEscape...)
+    Other    // anything else
+}
+
+// Window is an SDL window with a renderer; dropping it closes both and
+// shuts SDL down.
+struct Window {
+    win int
+    ren int
+}
+
+let ErrInit = error("sdl: SDL_Init failed (no display?)")
+let ErrWindow = error("sdl: could not create the window")
+
+// Open opens a window of w x h pixels.
+func Open(title string, w int, h int) (Window, error) {
+    let mut none Window
+    if !SDL_Init(initVideo) {
+        return none, ErrInit
+    }
+    let win = SDL_CreateWindow(title, i32(w), i32(h), u64(0))
+    if win == 0 {
+        SDL_Quit()
+        return none, ErrWindow
+    }
+    let ren = SDL_CreateRenderer(win, 0)
+    if ren == 0 {
+        SDL_DestroyWindow(win)
+        SDL_Quit()
+        return none, ErrWindow
+    }
+    return Window{ win: win, ren: ren }, error.No
+}
+
+func (w mut Window) drop() {
+    if w.ren != 0 {
+        SDL_DestroyRenderer(w.ren)
+    }
+    if w.win != 0 {
+        SDL_DestroyWindow(w.win)
+        SDL_Quit()
+    }
+}
+
+// Color sets the color the next Clear and FillRect draw with.
+func (w Window) Color(r u8, g u8, b u8) {
+    let _ = SDL_SetRenderDrawColor(w.ren, r, g, b, 255)
+}
+
+// Clear fills the whole frame with the current color.
+func (w Window) Clear() {
+    let _ = SDL_RenderClear(w.ren)
+}
+
+// FillRect fills a rectangle with the current color.
+func (w Window) FillRect(x f32, y f32, width f32, height f32) {
+    let _ = SDL_RenderFillRect(w.ren, FRect{ x: x, y: y, w: width, h: height })
+}
+
+// Present shows the frame drawn since the last Present.
+func (w Window) Present() {
+    let _ = SDL_RenderPresent(w.ren)
+}
+
+// Screenshot saves the frame drawn so far (before Present) as a BMP file.
+func (w Window) Screenshot(path string) error {
+    let surface = SDL_RenderReadPixels(w.ren, 0)
+    if surface == 0 {
+        return error("sdl: could not read the frame")
+    }
+    let ok = SDL_SaveBMP(surface, path)
+    SDL_DestroySurface(surface)
+    if !ok {
+        return error("sdl: could not save " + path)
+    }
+    return error.No
+}
+
+// Poll returns the next waiting event, or None.
+func (w Window) Poll() Event {
+    let mut ev [128]u8
+    if !SDL_PollEvent(mut ev) {
+        return Event.None
+    }
+    let kind = u32le(ev, 0)
+    if kind == eventQuit {
+        return Event.Quit
+    }
+    if kind == eventKeyDown {
+        return Event.Key(u32le(ev, 28))
+    }
+    return Event.Other
+}
+
+// Delay waits ms milliseconds.
+func Delay(ms int) {
+    SDL_Delay(u32(ms))
+}
+
+// u32le reads a little-endian u32 at b[at].
+func u32le(b [128]u8, at int) int {
+    return int(b[at]) | int(b[at + 1]) << 8 | int(b[at + 2]) << 16 | int(b[at + 3]) << 24
+}
