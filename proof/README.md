@@ -59,11 +59,15 @@ hold integers, no shadowing, borrows only as a read through a box.
   panic): invariants 3 and 4 for element borrows, 1 and 2 for slices.
 - The examples run the hole fixed in a497c96's audit (borrow, push, read):
   rejected, and a use after free on the machine.
+- **Rule 6 within a call** (invariant 5): `pushVia xs r` is one call taking
+  a mut borrow of xs and a read borrow r; it grows xs (freeing its old
+  buffer) before reading through r. The checker refuses it when r borrows
+  from xs (overlapping storage), and the proof covers the rest. The
+  examples run the audit's `f(t, mut xs)`: rejected, and a use after free.
 
 ## Next
 
-1. Nested boxes; `mut` borrows and parameters (invariant 5, exclusive
-   mutation within a call); merging fragments 2 and 3.
+1. Nested boxes; `let` mut borrows; merging fragments 2 and 3.
 2. Closures (borrowing and own), partial moves.
 3. Concurrency: channels and threads (invariant 7).
 4. An executable checker from the model, compared with `own.hk` on

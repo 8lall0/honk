@@ -100,6 +100,17 @@ def borrowThenMove : Stmt :=
 def outOfRange : Stmt :=
   .letIn "xs" (.mk 1) (.letRef "r" "xs" 5 (.useRef "r"))
 
+/-- `let t = xs[0]; appendVia(mut xs, t)`: one call borrows xs's storage
+both ways (the audit's `f(t, mut xs)`). -/
+def sameCallConflict : Stmt :=
+  .letIn "xs" (.mk 1) (.letRef "t" "xs" 0 (.pushVia "xs" "t"))
+
+/-- `let t = ys[0]; appendVia(mut xs, t)`: different storage, fine. -/
+def otherStorage : Stmt :=
+  .letIn "xs" (.mk 1) (.letIn "ys" (.mk 7) (.letRef "t" "ys" 0 (.pushVia "xs" "t")))
+
+#eval run sameCallConflict
+#eval run otherStorage
 #eval run danglingAfterPush
 #eval run readThenPush
 #eval run borrowThenMove

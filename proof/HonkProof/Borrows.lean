@@ -64,6 +64,9 @@ inductive Stmt where
   | letRef (r : Var) (xs : Var) (i : Nat) (body : Stmt)
   /-- reads through borrow r -/
   | useRef (r : Var)
+  /-- `appendVia(mut xs, r)`: one call taking a mut borrow of xs and a read
+  borrow r; it grows xs (freeing its old buffer), then reads through r -/
+  | pushVia (xs : Var) (r : Var)
 
 structure St where
   env  : Var → Option Val
@@ -154,6 +157,25 @@ def exec (σ : St) : Stmt → Except Fault St
       | some buf => if i < buf.length then .ok σ else .error .uaf
       | none => .error .uaf
     | _ => .error .stuck
+  | .pushVia xs r =>
+    -- the arguments: r's pointer, xs's buffer; then the callee grows xs
+    -- and reads through r
+    match σ.env r, σ.env xs with
+    | some (.ref lr i), some (.slice l) =>
+      match σ.heap l with
+      | some buf =>
+        let heap1 := upd (upd σ.heap σ.next (some buf)) l none
+        match heap1 lr with
+        | some rb =>
+          match rb[i]? with
+          | some n =>
+            .ok { env := upd σ.env xs (some (.slice σ.next)),
+                  heap := upd heap1 σ.next (some (buf ++ [n])),
+                  next := σ.next + 1 }
+          | none => .error .uaf
+        | none => .error .uaf
+      | none => .error .uaf
+    | _, _ => .error .stuck
 
 /-! ## The checker -/
 
@@ -221,6 +243,12 @@ def check (Γ : Cx) : Stmt → Option Cx
     match Γ r with
     | some (.ref _, true) => some Γ
     | _ => none
+  | .pushVia xs r =>
+    -- rule 6: a mut borrow and another borrow of the same storage in one
+    -- call are refused
+    match Γ xs, Γ r with
+    | some (.slice, true), some (.ref t, true) => if t = xs then none else some (inval Γ xs)
+    | _, _ => none
 
 /-! ## The invariant -/
 
@@ -524,6 +552,63 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (σ : St),
             exact hyx (hi.uniq y xs l' hy hv)
         show upd (upd σ.heap σ.next (some (buf ++ [n]))) l none l' = _
         rw [upd_other _ _ hne]
+    · simp at h
+  | .pushVia xs r, Γ, Γ', σ, h, hi => by
+    unfold check at h
+    split at h
+    · rename_i t hgx hgr
+      split at h
+      · simp at h
+      · rename_i htx
+        simp at h; subst h
+        have a := hi.agree xs
+        rw [hgx] at a
+        have ar := hi.agree r
+        rw [hgr] at ar
+        generalize hv : σ.env xs = v at a
+        rcases v with _ | (n' | l | ⟨l, j⟩ | _) <;> simp only [Agree] at a
+        generalize hvr : σ.env r = w at ar
+        rcases w with _ | (n' | l' | ⟨lr, i⟩ | _) <;> simp only [Agree] at ar
+        obtain ⟨rbuf, hrb, hlt, hto⟩ := ar
+        -- r's buffer is t's, not xs's (unique ownership), and allocated
+        have hlr : lr ≠ l := by
+          intro e; subst e; exact htx (hi.uniq t xs lr hto hv)
+        have hlrn : lr ≠ σ.next := Nat.ne_of_lt (owned_alloc hi ⟨t, hto⟩).2
+        match hh : σ.heap l with
+        | none => exact absurd hh a.1
+        | some buf =>
+          have hget : rbuf[i]? = some rbuf[i] := List.getElem?_eq_getElem hlt
+          have hA : Inv (inval Γ xs) { σ with heap := upd σ.heap σ.next (some (buf ++ [rbuf[i]])), next := σ.next + 1 } := by
+            refine heap_frame (inv_inval xs hi) rfl (by simp) fun l' hl' => ?_
+            have hne : l' ≠ σ.next := Nat.ne_of_lt (owned_alloc hi hl').2
+            simp [upd_other _ _ hne]
+          have hB := rebind (o := some (.slice, true)) (w := some (.slice σ.next)) (x := xs) hA
+            (inval_norefs Γ xs) (by simp [Agree]) (fun l' hw y _ hy => by
+              simp at hw; subst hw
+              have := (owned_alloc hi ⟨y, hy⟩).2
+              simp at this)
+          have hΓ : upd (inval Γ xs) xs (some (.slice, true)) = inval Γ xs := by
+            funext y; by_cases e : y = xs
+            · subst e; simp [inval, hgx]
+            · simp [upd_other _ _ e]
+          rw [hΓ] at hB
+          let σC : St := ⟨upd σ.env xs (some (.slice σ.next)),
+            upd (upd (upd σ.heap σ.next (some buf)) l none) σ.next (some (buf ++ [rbuf[i]])),
+            σ.next + 1⟩
+          have hln : l ≠ σ.next := Nat.ne_of_lt a.2
+          refine Or.inl ⟨σC, ?_, heap_frame hB rfl (Nat.le_refl _) ?_⟩
+          · simp [σC, exec, hv, hvr, hh, upd_other _ _ hlr, upd_other _ _ hlrn, hrb, hget]
+          · intro l' ⟨y, hy⟩
+            show upd (upd (upd σ.heap σ.next (some buf)) l none) σ.next (some (buf ++ [rbuf[i]])) l' = _
+            by_cases hn : l' = σ.next
+            · subst hn; simp
+            · have hne : l' ≠ l := by
+                intro e; subst e
+                by_cases hyx : y = xs
+                · subst hyx; simp at hy; exact hn hy.symm
+                · simp only [upd_other _ _ hyx] at hy
+                  exact hyx (hi.uniq y xs l' hy hv)
+              simp [upd_other _ _ hn, upd_other _ _ hne]
     · simp at h
   | .letRef r xs i body, Γ, Γ', σ, h, hi => by
     unfold check at h
