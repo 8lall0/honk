@@ -1,4 +1,5 @@
 import HonkProof.Moves
+import HonkProof.Control
 /-! Programs of fragment 1 that the checker rejects, and what the machine
 does with them: the faults the theorem rules out for accepted programs. -/
 namespace Honk
@@ -10,6 +11,7 @@ def faultOf : Except Fault St → String
   | .error .uaf => "use after free"
   | .error .dfree => "double free"
   | .error .stuck => "stuck"
+  | .error .fuel => "out of fuel"
 
 /-- `let a = new 1; let b = a; use a`: a was moved into b. -/
 def useAfterMove : Stmt :=
@@ -28,3 +30,39 @@ def moves : Stmt :=
 #eval ((check (fun _ => none) moves).isSome, faultOf (exec empty moves))
 
 end Honk
+
+namespace Honk.Control
+open Honk
+
+def run (s : Control.Stmt) : Bool × String :=
+  ((Control.check (fun _ => none) s).isSome, faultOf (Control.exec 100 empty s))
+
+/-- `let c = 0; let a = new 1; if c == 0 { let b = a } else {}; use a`:
+a is maybe-moved after the if. -/
+def branchMove : Control.Stmt :=
+  .letIn "c" (.lit 0) (.letIn "a" (.new (.lit 1))
+    (.seq (.ifz "c" (.letIn "b" (.var "a") .skip) .skip) (.use "a")))
+
+/-- The same without the use: a maybe-moved box is dropped right at the end. -/
+def branchMoveOnly : Control.Stmt :=
+  .letIn "c" (.lit 1) (.letIn "a" (.new (.lit 1))
+    (.ifz "c" (.letIn "b" (.var "a") .skip) .skip))
+
+/-- `let n = 1; let a = new 1; for n != 0 { let b = a; n = 0 }`... with n
+set to 2 then 0, the body moves a twice. -/
+def loopMove : Control.Stmt :=
+  .letIn "n" (.lit 1) (.letIn "a" (.new (.lit 1))
+    (.while "n" (.seq (.letIn "b" (.var "a") .skip) (.set "n" (.lit 1)))))
+
+/-- The body reassigns a before the next iteration: accepted (it never
+ends: out of fuel, not a fault). -/
+def loopReassign : Control.Stmt :=
+  .letIn "n" (.lit 1) (.letIn "a" (.new (.lit 1))
+    (.while "n" (.seq (.letIn "b" (.var "a") .skip) (.set "a" (.new (.lit 2))))))
+
+#eval run branchMove
+#eval run branchMoveOnly
+#eval run loopMove
+#eval run loopReassign
+
+end Honk.Control

@@ -28,9 +28,25 @@ cd proof && lake build     # needs elan (Lean 4.35)
 Restrictions, lifted by the next fragments: no branches or loops, boxes
 hold integers, no shadowing, borrows only as a read through a box.
 
+## Fragment 2: branches and loops (`HonkProof/Control.lean`)
+
+- `ifz x a b` and `while x body` over fragment 1, the machine run with fuel
+  (running out is `Fault.fuel`, not a memory fault).
+- The checker joins branches (live after an `if` only if live after both:
+  maybe-moved is unusable) and requires a loop body to leave every
+  variable it mentions at least as live as before (no net move of an outer
+  variable: Honk's rule for `for`).
+- A maybe-moved variable may still own its box at run time; the invariant
+  allows it and the machine drops it, as Honk's drop flags do.
+- **`Control.check_sound`**: for any fuel, an accepted statement runs out of
+  fuel or ends without a fault, keeping the invariant. Lemmas: checking
+  keeps every variable's type (`check_shape`), leaves variables a statement
+  does not mention alone (frame), and the invariant survives knowing less
+  (`inv_weaken`).
+
 ## Next
 
-1. Branches and loops (move-state joins: maybe-moved), nested boxes.
+1. Nested boxes.
 2. Borrows: read and mut parameters, `let` borrows, the lock rule
    (invariants 3 to 5), slices that reallocate on append.
 3. Closures (borrowing and own), partial moves.

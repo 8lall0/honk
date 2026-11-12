@@ -71,6 +71,8 @@ inductive Fault where
   | uaf
   | dfree
   | stuck
+  /-- out of fuel: a loop ran longer than the run allowed (fragment 2) -/
+  | fuel
 
 def eval (σ : St) : Expr → Except Fault (Val × St)
   | .lit n => .ok (.int n, σ)
@@ -190,12 +192,14 @@ def check (Γ : Cx) : Stmt → Option Cx
 
 /-! ## The invariant -/
 
-/-- What the checker knows of a variable agrees with what it holds: a live
-box points to allocated memory. -/
+/-- What the checker knows of a variable agrees with what it holds: a box
+points to allocated memory. A variable the checker counts as moved holds
+`gone`, or (moved on one branch only: maybe-moved, fragment 2) still owns
+its box, which it must then drop. -/
 def Agree (σ : St) : Option (Ty × Bool) → Option Val → Prop
   | none, none => True
-  | some (.int, true), some (.int _) => True
-  | some (.box, true), some (.box l) => σ.heap l ≠ none ∧ l < σ.next
+  | some (.int, _), some (.int _) => True
+  | some (.box, _), some (.box l) => σ.heap l ≠ none ∧ l < σ.next
   | some (_, false), some .gone => True
   | _, _ => False
 
@@ -212,17 +216,15 @@ def ValOk (σ : St) : Ty → Val → Prop
   | .box, .box l => σ.heap l ≠ none ∧ l < σ.next ∧ ∀ y, σ.env y ≠ some (.box l)
   | _, _ => False
 
-/-- A variable holding a box is a live box variable. -/
+/-- A variable holding a box owns allocated memory. -/
 theorem box_live {Γ : Cx} {σ : St} {x : Var} {l : Loc} (h : Inv Γ σ)
-    (hx : σ.env x = some (.box l)) : Γ x = some (.box, true) ∧ σ.heap l ≠ none ∧ l < σ.next := by
+    (hx : σ.env x = some (.box l)) : True ∧ σ.heap l ≠ none ∧ l < σ.next := by
   have a := h.agree x
   rw [hx] at a
   match hg : Γ x with
-  | some (.box, true) => rw [hg] at a; exact ⟨rfl, a⟩
+  | some (.box, b) => rw [hg] at a; cases b <;> exact ⟨trivial, a⟩
   | none => rw [hg] at a; exact a.elim
-  | some (.int, true) => rw [hg] at a; exact a.elim
-  | some (.int, false) => rw [hg] at a; exact a.elim
-  | some (.box, false) => rw [hg] at a; exact a.elim
+  | some (.int, b) => rw [hg] at a; cases b <;> exact a.elim
 
 /-- Agreement survives a heap change that leaves the variable's own box
 alone and does not shrink the allocated range. -/
