@@ -8,3 +8,4 @@ import HonkProof.Rc
 import HonkProof.RcCount
 import HonkProof.Partial
 import HonkProof.Nested
+import HonkProof.Views

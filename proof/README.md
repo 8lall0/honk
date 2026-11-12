@@ -182,11 +182,64 @@ hold integers, no shadowing, borrows only as a read through a box.
   is one slice's buffer or one of its elements, so slices never share) and
   a frame lemma: a change confined to one slice keeps every other slice
   and every borrow not of it.
+- `remove xs i` drops element i and moves the rest to a new buffer: a
+  map's `del`. **Maps are this model**: the entries array is the buffer,
+  values are owned elements; `m.set` of a new key is a push (the entries
+  may reallocate), of an existing key an element write (the old value
+  dropped), `m.del` a removal, and `let v, ok = m.get(k)` a slot borrow
+  (own.hk locks `m[*]` for v; any `mut` use of m invalidates it). An
+  absent key binds v to a zeroed slot of the caller's: nothing to dangle.
 - The examples (`decide`): an inner borrow then an element write, a slot
   borrow then a push, a mut write under another borrow: rejected, and a
   use after free on the machine; a write through the mut borrow then a
   read of it, and a push to another slice under a borrow: accepted and
-  run. `honk check` gives the same verdicts on the same five programs.
+  run; `m.get` then `m.del` then a use of the value: rejected, a use
+  after free. `honk check` gives the same verdicts on the same programs,
+  and `scripts/ownmatrix.py` tests `m.get` against set, del, assignment,
+  a `mut` call, a move and another map, in every flow.
+
+## Fragment 10: views and the growth analysis (`HonkProof/Views.lean`)
+
+- Functions over one `mut []int` parameter: write or read an element,
+  append, assign, pass it on whole (`g(mut p)`) or as a view
+  (`g(mut p[a:b])`). A view at run time is a header (buffer, offset,
+  length) local to the call; the machine treats it as a slice header, so
+  growing it reallocates and frees the buffer under it: xs's.
+- The checker takes a growth summary G and requires it closed
+  (`progOk`): a function with `G f = false` never appends to or assigns
+  its parameter and passes it whole only to functions with `G g = false`;
+  every view argument goes to a function with `G g = false`.
+  `check/views.hk` computes the least such G (a fixed point over the call
+  graph, interface methods linked to every implementation); the theorem
+  holds for any closed G, so for that one.
+- **`ops_sound`**: a body respecting G never uses freed memory or frees
+  twice, and one with `G f = false` frees nothing at all;
+  **`main_sound`**: the caller's body and the final drop of xs only end
+  on a panic or out of fuel.
+- The examples: `f(mut xs[0:1])` with f appending, and the same through
+  an intermediate `g(p) { f(mut p) }`: no G accepts them
+  (`growing_rejected`, `transitive_rejected`), and the machine shows the
+  use after free; writing in place through a view while xs itself grows
+  elsewhere is accepted and runs. `honk check` agrees on all three.
+- Read-only views (`let v = xs[1:3]`) are borrows of `xs[*]`: fragments
+  3 and 9 cover them.
+
+## Generics and interfaces: by reduction
+
+- **Generics** are monomorphized, and own.hk runs on every instance
+  after substitution (`check.hk`: `c.insts`), as on ordinary code; a
+  template is also checked through archetype instances (opaque, not
+  copy), so even an unused one is held to the rules. An instance is a
+  program of the proven fragments.
+- **Interfaces**: an owned interface value holds its value in a box (a
+  fragment 1 box: moved, dropped once); a borrowed one (a parameter)
+  points to the caller's value, a read or mut borrow parameter
+  (fragments 3/4); `v is T(x)` binds a borrow under the lock rule, as an
+  enum's `is` (ownmatrix's enum rows); a method call through an
+  interface is a call of the method with the receiver borrowed in its
+  declared mode (modes must match). Views reach interface methods through
+  every implementation (closed world), which fragment 10's closed G
+  covers.
 
 ## The link to the compiler: `scripts/modeldiff.py`
 
@@ -214,11 +267,16 @@ borrows there too). (The
 model accepts a receive into a variable still holding a buffer, as honk's
 assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
-## Not covered yet
+## Not covered
 
-- Views (`x[i:j]`) and the mutable-view growth analysis, interfaces, maps,
-  generics: each would be a model of its own. The views analysis was
-  audited and is tested by `examples/errors`.
-- The compiler itself: the proofs are about models; `scripts/modeldiff.py`
-  links them to `check/own.hk` by testing, not by proof, and the backend
-  and runtime are trusted.
+- **The compiler itself.** The proofs are about models of the rules;
+  `check/own.hk` and `check/views.hk` are linked to them by testing
+  (`scripts/modeldiff.py`, `scripts/ownmatrix.py`, `examples/errors`),
+  not by proof. Proving the implementation (and the LLVM backend and the
+  runtime) would mean a verified compiler, CompCert-scale work in a proof
+  assistant the compiler is not written in. The backend and the runtime
+  (scheduler, channels, allocator) are trusted, and tested under
+  AddressSanitizer.
+- Trusted code: natives, `asm` blocks and C functions (FFI), allowed only
+  in trusted modules (the `trusted` file); the proofs assume they keep
+  the invariants.

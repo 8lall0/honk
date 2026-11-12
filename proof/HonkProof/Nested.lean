@@ -56,6 +56,8 @@ inductive Stmt where
   /-- `let mut xs = []T{n}` scoped over body -/
   | letSlice (xs : Var) (n : Int) (body : Stmt)
   | push (xs : Var) (n : Int)
+  /-- removes element i, dropping it, into a new buffer (a map's `del`) -/
+  | remove (xs : Var) (i : Nat)
   | setElem (xs : Var) (i : Nat) (n : Int)
   | borrowSlot (r : Var) (xs : Var) (i : Nat) (body : Stmt)
   | borrowInner (r : Var) (xs : Var) (i : Nat) (body : Stmt)
@@ -165,6 +167,23 @@ def exec (σ : St) : Stmt → Except Fault St
         | .error f => .error f
       | none => .error .uaf
     | _ => .error .stuck
+  | .remove xs i =>
+    match σ.env xs with
+    | some (.slice l) =>
+      match bufAt σ l with
+      | some es =>
+        match es[i]? with
+        | some e =>
+          let (l', σ1) := alloc σ (.buf (es.eraseIdx i))
+          match freeLoc σ1 e with
+          | .ok σ2 =>
+            match freeLoc σ2 l with
+            | .ok σ3 => .ok { σ3 with env := upd σ3.env xs (some (.slice l')) }
+            | .error f => .error f
+          | .error f => .error f
+        | none => .error .panic
+      | none => .error .uaf
+    | _ => .error .stuck
   | .setElem xs i n =>
     match σ.env xs with
     | some (.slice l) => replaceElem σ l i n
@@ -256,6 +275,10 @@ def check (Γ : Cx) : Stmt → Option Cx
       | some Γ2 => some (upd (inval Γ2 xs) xs none)
       | none => none
   | .push xs _ =>
+    match Γ xs with
+    | some (.slice, true) => some (inval Γ xs)
+    | _ => none
+  | .remove xs _ =>
     match Γ xs with
     | some (.slice, true) => some (inval Γ xs)
     | _ => none
@@ -611,6 +634,11 @@ theorem check_mono : ∀ (s : Stmt) (Γ Γ' : Cx), check Γ s = some Γ' → ∀
     simp only [check] at h; split at h
     · simp at h; subst h; exact ⟨fun h0 => inval_none.mpr h0, fun τ b h0 => inval_ty h0⟩
     · simp at h
+  | remove xs i =>
+    intro Γ Γ' h x
+    simp only [check] at h; split at h
+    · simp at h; subst h; exact ⟨fun h0 => inval_none.mpr h0, fun τ b h0 => inval_ty h0⟩
+    · simp at h
   | setElem xs i n =>
     intro Γ Γ' h x
     simp only [check] at h; split at h
@@ -751,6 +779,60 @@ theorem push_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {n :
     · simp at m; subst m
       have c1 : σ.next ≠ σ.next + 1 := Nat.ne_of_lt (Nat.lt_succ_self _)
       exact ⟨by simp [own', c1], ⟨n, by simp [σ', c1, hln.symm]⟩, Nat.lt_succ_of_lt (Nat.lt_succ_self _)⟩
+
+theorem erase_gone {es : List Loc} {e : Loc} (hn : es.Nodup) :
+    ∀ i, es[i]? = some e → e ∉ es.eraseIdx i := by
+  induction es with
+  | nil => intro i h; simp at h
+  | cons a t ih =>
+    intro i h
+    rw [List.nodup_cons] at hn
+    cases i with
+    | zero => simp at h; subst h; simpa using hn.1
+    | succ k =>
+      simp at h
+      have hm : e ∈ t := List.mem_of_getElem? h
+      simp only [List.eraseIdx_cons_succ, List.mem_cons, not_or]
+      exact ⟨fun h' => hn.1 (h' ▸ hm), ih hn.2 k h⟩
+
+/-- A removal (a map's `del`): the element dropped, the rest moved to a
+new buffer, the old one freed. -/
+theorem remove_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {i : Nat}
+    (hi : Inv Γ own σ) (hx : Γ xs = some (.slice, true)) :
+    exec σ (.remove xs i) = .error .panic ∨
+      ∃ σ' own', exec σ (.remove xs i) = .ok σ' ∧ Inv (inval Γ xs) own' σ' := by
+  obtain ⟨l, es, h1, h2, h3, h4, h5, h6⟩ := hi.slices xs true hx
+  have hb : σ.heap l = some (.buf es) := by
+    unfold bufAt at h2; split at h2 <;> simp_all
+  cases hei : es[i]? with
+  | none => left; simp [exec, h1, h2, hei]
+  | some e =>
+    right
+    have hm : e ∈ es := List.mem_of_getElem? hei
+    obtain ⟨o1, ⟨k, hk⟩, o3⟩ := h6 e hm
+    have hne : e ≠ σ.next := Nat.ne_of_lt o3
+    have hln : l ≠ σ.next := Nat.ne_of_lt h4
+    have hle : l ≠ e := fun h => by rw [h, o1] at h3; simp at h3
+    let own' := upd own σ.next (some (.buf xs))
+    let σ' : St := ⟨upd σ.env xs (some (.slice σ.next)),
+      upd (upd (upd σ.heap σ.next (some (.buf (es.eraseIdx i)))) e none) l none, σ.next + 1⟩
+    have hex : exec σ (.remove xs i) = .ok σ' := by
+      simp [exec, h1, h2, hei, alloc, freeLoc, hne, hk, hle, hln, hb, σ']
+    refine ⟨σ', own', hex, stepInv hi hx (fun y hy => by simp [σ', hy]) (Nat.le_succ _)
+      (fun l' hl' n1 n2 => ?_) (fun l' hl' _ _ => ?_) ?_ (fun r τ _ _ hk => by simp at hk)⟩
+    · have a1 : l' ≠ l := fun h => n1 (by rw [h, h3])
+      have a2 : l' ≠ e := fun h => n2 (by rw [h, o1])
+      have a3 : l' ≠ σ.next := Nat.ne_of_lt hl'
+      simp [σ', a1, a2, a3]
+    · simp [own', Nat.ne_of_lt hl']
+    · refine ⟨σ.next, es.eraseIdx i, by simp [σ'], by simp [bufAt, σ', hln.symm, hne.symm],
+        by simp [own'], Nat.lt_succ_self _, (List.eraseIdx_sublist es i).nodup h5, fun e'' m => ?_⟩
+      have m' : e'' ∈ es := List.mem_of_mem_eraseIdx m
+      obtain ⟨p1, ⟨k', p2⟩, p3⟩ := h6 e'' m'
+      have b1 : e'' ≠ σ.next := Nat.ne_of_lt p3
+      have b2 : e'' ≠ e := fun h => erase_gone h5 i hei (h ▸ m)
+      have b3 : e'' ≠ l := fun h => by rw [h, h3] at p1; simp at p1
+      exact ⟨by simp [own', b1, p1], ⟨k', by simp [σ', b1, b2, b3, p2]⟩, Nat.lt_succ_of_lt p3⟩
 
 /-- Opening a slice's scope. -/
 theorem open_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {n : Int}
@@ -912,6 +994,11 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
     subst h
     obtain ⟨σ', own', h1, h2⟩ := push_ok (n := n) hi hx
     exact .inr ⟨σ', own', h1, h2⟩
+  | remove xs i =>
+    intro Γ Γ' own σ h hi
+    rcases hx : Γ xs with _ | ⟨_ | _ | _ | _, _ | _⟩ <;> simp [check, hx] at h
+    subst h
+    exact remove_ok hi hx
   | setElem xs i n =>
     intro Γ Γ' own σ h hi
     rcases hx : Γ xs with _ | ⟨_ | _ | _ | _, _ | _⟩ <;> simp [check, hx] at h
@@ -1048,5 +1135,12 @@ def otherPush :=
   letSlice "xs" 1 (letSlice "ys" 2 (borrowInner "r" "xs" 0 (seq (push "ys" 3) (useRef "r"))))
 example : (check (fun _ => none) otherPush).isSome = true := by decide
 example : (exec σ0 otherPush).toOption.isSome = true := by decide
+
+open Stmt in
+/-- A map: `let v, ok = m.get(1); m.del(1); use(v)` (the entry's value
+dropped by del). -/
+def getThenDel := letSlice "m" 1 (borrowSlot "v" "m" 0 (seq (remove "m" 0) (useRef "v")))
+example : (check (fun _ => none) getThenDel).isNone = true := by decide
+example : faults (exec σ0 getThenDel) .uaf = true := by decide
 
 end Honk.Nested
