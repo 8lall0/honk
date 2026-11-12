@@ -44,11 +44,26 @@ hold integers, no shadowing, borrows only as a read through a box.
   does not mention alone (frame), and the invariant survives knowing less
   (`inv_weaken`).
 
+## Fragment 3: borrows into reallocating slices (`HonkProof/Borrows.lean`)
+
+- A slice variable owns a heap buffer; `push` always reallocates (a new
+  buffer, the old one freed): the worst case of Honk's `append`.
+- `letRef r xs i body` borrows element i (Honk's `let r = xs[i]`): at run
+  time a raw pointer (buffer, index), which really dangles after a push.
+- The checker's **lock rule** (own.hk's `OLock`): a push to xs, a move of
+  xs or an assignment to xs invalidates every borrow of xs; using an
+  invalid borrow is rejected. Borrows are not expressions (second-class).
+  An index out of range is a defined panic.
+- **`Borrows.check_sound`**: an accepted statement never reads through a
+  dangling borrow, never uses freed memory and never frees twice (it may
+  panic): invariants 3 and 4 for element borrows, 1 and 2 for slices.
+- The examples run the hole fixed in a497c96's audit (borrow, push, read):
+  rejected, and a use after free on the machine.
+
 ## Next
 
-1. Nested boxes.
-2. Borrows: read and mut parameters, `let` borrows, the lock rule
-   (invariants 3 to 5), slices that reallocate on append.
+1. Nested boxes; `mut` borrows and parameters (invariant 5, exclusive
+   mutation within a call); merging fragments 2 and 3.
 3. Closures (borrowing and own), partial moves.
 4. Concurrency: channels and threads (invariant 7).
 5. An executable checker from the model, compared with `own.hk` on

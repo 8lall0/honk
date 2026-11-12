@@ -1,5 +1,6 @@
 import HonkProof.Moves
 import HonkProof.Control
+import HonkProof.Borrows
 /-! Programs of fragment 1 that the checker rejects, and what the machine
 does with them: the faults the theorem rules out for accepted programs. -/
 namespace Honk
@@ -66,3 +67,42 @@ def loopReassign : Control.Stmt :=
 #eval run loopReassign
 
 end Honk.Control
+
+namespace Honk.Borrows
+
+def empty : St := ⟨fun _ => none, fun _ => none, 0⟩
+
+def outcome : Except Fault St → String
+  | .ok _ => "ok"
+  | .error .uaf => "use after free"
+  | .error .dfree => "double free"
+  | .error .stuck => "stuck"
+  | .error .panic => "panic (index out of range)"
+
+def run (s : Stmt) : Bool × String :=
+  ((check (fun _ => none) s).isSome, outcome (exec empty s))
+
+/-- `let xs = [1]; let r = xs[0]; append(mut xs, 2); use r`: the push frees
+the buffer r points into. -/
+def danglingAfterPush : Stmt :=
+  .letIn "xs" (.mk 1) (.letRef "r" "xs" 0 (.seq (.push "xs" 2) (.useRef "r")))
+
+/-- Read first, then push: fine. -/
+def readThenPush : Stmt :=
+  .letIn "xs" (.mk 1) (.letRef "r" "xs" 0 (.seq (.useRef "r") (.push "xs" 2)))
+
+/-- `let r = xs[0]; let ys = xs; use r`: moving xs invalidates r (ys could
+then free the buffer). -/
+def borrowThenMove : Stmt :=
+  .letIn "xs" (.mk 1) (.letRef "r" "xs" 0 (.letIn "ys" (.var "xs") (.useRef "r")))
+
+/-- `let r = xs[5]`: out of range, a defined panic. -/
+def outOfRange : Stmt :=
+  .letIn "xs" (.mk 1) (.letRef "r" "xs" 5 (.useRef "r"))
+
+#eval run danglingAfterPush
+#eval run readThenPush
+#eval run borrowThenMove
+#eval run outOfRange
+
+end Honk.Borrows
