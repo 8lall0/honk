@@ -189,9 +189,18 @@ borrows there too). (The
 model accepts a receive into a variable still holding a buffer, as honk's
 assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
-## Next
+## Not covered yet
 
-1. `let mut` borrows, nested boxes (boxes in boxes, slices of slices).
-2. rc programs in the comparison (Honk's rc lends are closures, always
-   bracketed, and a conflicting access is a run-time panic, so the checker
-   side has little to compare).
+- Nested ownership: owned values inside owned values (a slice of strings,
+  a struct holding a slice) and borrows into an element's insides. The
+  threads model has the rule that matters (writing an element invalidates
+  its borrows, since Honk drops the old element), but its elements are
+  integers.
+- `let mut` borrows writing in place (harmless for integer elements; for
+  owned elements, the item above).
+- Views (`x[i:j]`) and the mutable-view growth analysis, interfaces, maps,
+  generics: each would be a model of its own. The views analysis was
+  audited and is tested by `examples/errors`.
+- The compiler itself: the proofs are about models; `scripts/modeldiff.py`
+  links them to `check/own.hk` by testing, not by proof, and the backend
+  and runtime are trusted.
