@@ -941,6 +941,10 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
 }
 
 func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int, f int) int {
+    if t.Mod == "" && t.Name == "float" && len(t.Args) == 0 {
+        c.errorf(t.Pos, "float is not a type: write f64")
+        return TFloat
+    }
     if t.Mod != "" {
         if !c.fileImports[m][f].has(t.Mod) {
             c.errorf(t.Pos, fmt.Sprintf("unknown module {} (missing import?)", t.Mod))

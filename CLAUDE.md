@@ -281,13 +281,16 @@ changed) before committing.
   slot). `let mut v, ok = m.get(k)` (and assignments, return) clone as
   before; 47 declarations in the compiler/std became `let mut` (the value
   was moved or the map changed while it lived).
+- **f64** (2026-11-12, user's call: one numeric family i*/u*/f32/f64):
+  the 64-bit float is `f64` (`TFloat`, printed f64); `float` is gone
+  (`resolveNamedType` and the conversion name the replacement).
 - **f32** (2026-11-04): a 32-bit float (`TF32`, LLVM `float`); float
-  literals are untyped (`TUntypedFloat`, default float, assignable to
-  float/f32, untyped int + untyped float = untyped float; `int(2.5)`
+  literals are untyped (`TUntypedFloat`, default f64, assignable to
+  f64/f32, untyped int + untyped float = untyped float; `int(2.5)`
   converts the constant as a float). Constants of f32 are `CVal.F32`,
   rounded per operation by `roundF32` (bit arithmetic: the compiler
   cannot use f32 until the seed has it). `f32(x)` = fptrunc/sitofp,
-  `float(x)` = fpext; to integers through double (convertInt).
+  `f64(x)` = fpext; to integers through double (convertInt).
   Formatting: `honk_f32_str` (shortest digits that strtof reads back;
   checked against Go's float32 on 1500 values). Ordered, a number, not a
   map key, no struct ordering (like float). FFI: a C float; SysV packs

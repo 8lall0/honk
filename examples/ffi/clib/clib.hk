@@ -6,17 +6,17 @@ func abs(x i32) i32
 func strlen(s string) u64
 func toupper(c i32) i32
 func memset(buf mut []u8, c i32, n u64) u64 // returns the buffer's address
-func fabs(x float) float
+func fabs(x f64) f64
 func isdigit(c i32) i32
-func frexp(x float, exp mut i32) float
-func modf(x float, whole mut float) float
+func frexp(x f64, exp mut i32) f64
+func modf(x f64, whole mut f64) f64
 func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
 func memmove(dst mut i32, src int, n u64) int
 func qsort(base mut [8]i32, n u64, size u64, cmp func(int, int) i32)
 func div(n i32, d i32) DivT
 func lldiv(n int, d int) LLDivT
-func cabs(z own Complex) float
+func cabs(z own Complex) f64
 func conj(z own Complex) Complex
 func snprintf(buf mut []u8, n u64, format string, args ...any) i32
 func sqrtf(x f32) f32
@@ -42,8 +42,8 @@ struct LLDivT {
 // Complex is laid out as C's double complex: { re, im }. An own
 // parameter passes it by value.
 struct Complex {
-    re float
-    im float
+    re f64
+    im f64
 }
 
 // Abs is C's abs.
@@ -71,7 +71,7 @@ func Fill(buf mut []u8, b u8) {
 }
 
 // Fabs is libm's absolute value.
-func Fabs(x float) float {
+func Fabs(x f64) f64 {
     return fabs(x)
 }
 
@@ -81,14 +81,14 @@ func IsDigit(r rune) bool {
 }
 
 // Frexp splits x into a fraction and a power of two (an out parameter).
-func Frexp(x float) (float, i32) {
+func Frexp(x f64) (f64, i32) {
     let mut e i32
     let f = frexp(x, mut e)
     return f, e
 }
 
 // Modf splits x into its fraction and its whole part.
-func Modf(x float) (float, float) {
+func Modf(x f64) (f64, f64) {
     let mut whole = 0.0
     let frac = modf(x, mut whole)
     return frac, whole
@@ -148,19 +148,19 @@ func LongDivMod(n int, d int) (int, int) {
 }
 
 // Magnitude is cabs of re + im·i, the complex passed by value.
-func Magnitude(re float, im float) float {
+func Magnitude(re f64, im f64) f64 {
     return cabs(Complex{ re: re, im: im })
 }
 
 // Conjugate is C's conj: a complex in and out by value.
-func Conjugate(re float, im float) (float, float) {
+func Conjugate(re f64, im f64) (f64, f64) {
     let z = conj(Complex{ re: re, im: im })
     return z.re, z.im
 }
 
 // Report formats with C's snprintf: a variadic C function gets each
 // argument as its own C type (an untyped constant is an int).
-func Report(name string, n int, ratio float) string {
+func Report(name string, n int, ratio f64) string {
     let mut buf = make([]u8, 64)
     let k = snprintf(mut buf, 64, "%s: %lld items, %.3f, %c%c %x", name, n, ratio, 'o', 'k', 255)
     let s, _ = string(clone(buf[:int(k)]))

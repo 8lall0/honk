@@ -26,7 +26,7 @@ struct CVal {
     Kind  int
     I     int
     IK    int
-    F     float
+    F     f64
     F32   bool // F is an f32: rounded to its precision (roundF32)
     B     bool
     S     string
@@ -36,7 +36,7 @@ struct CVal {
 
 // floatConst is a float constant; an f32 one is rounded to its precision
 // (each operation of an f32 constant expression rounds, as at run time).
-func floatConst(f float, f32 bool) CVal {
+func floatConst(f f64, f32 bool) CVal {
     if f32 {
         return CVal{ Kind: CFloat, F: roundF32(f), F32: true }
     }
@@ -46,7 +46,7 @@ func floatConst(f float, f32 bool) CVal {
 // roundF32 rounds f to the nearest f32 value (ties to even; too big: an
 // infinity), as a float. The compiler has no f32 of its own yet (its seed
 // predates it), so this works on the bits.
-func roundF32(f float) float {
+func roundF32(f f64) f64 {
     let b = math.Float64bits(f)
     let neg = b >> 63 == 1
     let exp = int((b >> 52) & 2047)
@@ -75,7 +75,7 @@ func roundF32(f float) float {
     }
     // q times 2^(e - 52 + shift)
     let k = e - 52 + shift
-    let v = float(q) * math.Float64frombits(u64(k + 1023) << 52)
+    let v = f64(q) * math.Float64frombits(u64(k + 1023) << 52)
     if v > 3.4028234663852886e38 {
         return sign * math.Inf(1)
     }
@@ -433,7 +433,7 @@ func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
         if x.Kind == CFloat {
             return floatConst(x.F, to == TF32)
         }
-        return floatConst(float(x.I), to == TF32)
+        return floatConst(f64(x.I), to == TF32)
     }
     if to == TRune {
         return CVal{ Kind: CRune, I: x.I }

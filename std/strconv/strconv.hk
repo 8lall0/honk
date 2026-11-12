@@ -200,7 +200,7 @@ func ParseInt(s string, base int) (int, error) {
 // hexadecimal (with a p exponent), _ between digits, and "Inf",
 // "+Infinity", "NaN" in any case. A value too large for a float is ±Inf
 // with ErrRange.
-func ParseFloat(s string) (float, error) {
+func ParseFloat(s string) (f64, error) {
     let special, used = specialFloat(s)
     if used > 0 {
         if used == len(s) {
@@ -220,7 +220,7 @@ func ParseFloat(s string) (float, error) {
 }
 
 // strtod converts a well-formed float literal (no underscores).
-func strtod(s string) float
+func strtod(s string) f64
 
 // foldPrefix counts how many bytes of s from i match word, ignoring case.
 func foldPrefix(s string, i int, word string) int {
@@ -233,7 +233,7 @@ func foldPrefix(s string, i int, word string) int {
 
 // specialFloat recognizes infinities and NaN at the start of s (Go's
 // special): the value and how many bytes it used, or 0.
-func specialFloat(s string) (float, int) {
+func specialFloat(s string) (f64, int) {
     if len(s) == 0 {
         return 0.0, 0
     }
@@ -336,7 +336,7 @@ func floatText(s string) (string, bool) {
 // FormatFloat formats f with Go's verbs: 'f' (no exponent), 'e', 'g'
 // (shortest of the two), 'b', 'x'; prec -1 uses the fewest digits that
 // read back the same value.
-func FormatFloat(f float, fmt rune, prec int) string {
+func FormatFloat(f f64, fmt rune, prec int) string {
     if fmt == 'x' || fmt == 'X' {
         return formatHex(f, fmt, prec)
     }
@@ -344,10 +344,10 @@ func FormatFloat(f float, fmt rune, prec int) string {
 }
 
 // formatFloat is FormatFloat for the other verbs (snprintf and strtod).
-func formatFloat(f float, fmt rune, prec int) string
+func formatFloat(f f64, fmt rune, prec int) string
 
 // formatHex is Go's %x and %X (fmtX): -0x1.yyyyp±dd, or 0x0p+00.
-func formatHex(f float, fmt rune, prec int) string {
+func formatHex(f f64, fmt rune, prec int) string {
     let bits = math.Float64bits(f)
     let neg = bits >> 63 != 0
     let mut exp = int((bits >> 52) & 0x7ff)
