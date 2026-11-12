@@ -163,6 +163,31 @@ hold integers, no shadowing, borrows only as a read through a box.
   never frees twice; the invariant gives every owned location one owner
   (a box variable or one field of one pair).
 
+## Fragment 9: nested ownership and mut borrows (`HonkProof/Nested.lean`)
+
+- A slice's buffer holds its elements' locations and each element is an
+  owned heap value of its own (a `[]string`). `push` reallocates the
+  buffer (the elements move to the new one); `xs[i] = v` frees the old
+  element; dropping the slice frees the elements, then the buffer.
+- Three borrows: `let r = xs[i]` through the buffer's slot (dangles after
+  a push), into the element's contents (dangles after the element is
+  replaced), and `let r = mut xs[i]`, which writes in place: `r = v`
+  frees the old element.
+- The lock rule as own.hk applies it: a push, an element write, a move
+  of xs invalidate every borrow of xs; a write through a mut borrow
+  invalidates xs's other borrows, the mut borrow itself staying usable.
+- **`check_sound`** / **`no_fault`**: an accepted statement only ever
+  panics on an index out of range; never a use after free, a double free
+  or a stuck state. The invariant keeps a ghost owner map (each location
+  is one slice's buffer or one of its elements, so slices never share) and
+  a frame lemma: a change confined to one slice keeps every other slice
+  and every borrow not of it.
+- The examples (`decide`): an inner borrow then an element write, a slot
+  borrow then a push, a mut write under another borrow: rejected, and a
+  use after free on the machine; a write through the mut borrow then a
+  read of it, and a push to another slice under a borrow: accepted and
+  run. `honk check` gives the same verdicts on the same five programs.
+
 ## The link to the compiler: `scripts/modeldiff.py`
 
 `lake exe honkdiff N SEED SIZE` generates random fragment-4 programs (branches, loops, borrows, reallocating slices)
@@ -191,13 +216,6 @@ assignment does: the model leaks it, honk drops it; both safe.) The local CI's l
 
 ## Not covered yet
 
-- Nested ownership: owned values inside owned values (a slice of strings,
-  a struct holding a slice) and borrows into an element's insides. The
-  threads model has the rule that matters (writing an element invalidates
-  its borrows, since Honk drops the old element), but its elements are
-  integers.
-- `let mut` borrows writing in place (harmless for integer elements; for
-  owned elements, the item above).
 - Views (`x[i:j]`) and the mutable-view growth analysis, interfaces, maps,
   generics: each would be a model of its own. The views analysis was
   audited and is tested by `examples/errors`.

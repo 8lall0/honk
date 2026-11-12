@@ -7,3 +7,4 @@ import HonkProof.Conc
 import HonkProof.Rc
 import HonkProof.RcCount
 import HonkProof.Partial
+import HonkProof.Nested
