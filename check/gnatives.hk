@@ -423,7 +423,9 @@ end:
 // frames over a page probe them page by page ("probe-stack"), so none
 // can jump over the guard. honk_signals_init runs first on the main
 // thread, honk_thread_stack on every other thread (and Windows fiber)
-// that runs Honk code. Windows: a vectored exception handler instead.
+// that runs Honk code. A main-thread stack limit over 1 GB (unlimited)
+// is lowered to 1 GB, so that the main thread has a guard to hit too.
+// Windows: a vectored exception handler instead.
 func (g Gen) faultIR() string {
     if g.goos == "windows" {
         // a vectored handler for STATUS_STACK_OVERFLOW, run in the
@@ -511,6 +513,8 @@ define private i32 @honk_ovf_thread(ptr %unused) {
         }
     }
     let mut ir = `declare i32 @sigaction(i32, ptr, ptr)
+declare i32 @getrlimit(i32, ptr)
+declare i32 @setrlimit(i32, ptr)
 declare i32 @sigaltstack(ptr, ptr)
 declare ptr @signal(i32, ptr)
 
@@ -523,6 +527,21 @@ define private void @honk_signals_init() {
   %a = call i32 @sigaction(i32 11, ptr %sa, ptr null)
   %b = call i32 @sigaction(i32 {{BUS}}, ptr %sa, ptr null)
   %s = call ptr @honk_thread_stack()
+  ; an unlimited (or huge) stack limit leaves the main thread no guard to
+  ; hit: a runaway recursion would take all memory. Cap it at 1 GB (the
+  ; kernel reads the limit as the stack grows), like Go's maximum.
+  %rl = alloca [2 x i64], align 8
+  %g = call i32 @getrlimit(i32 3, ptr %rl)
+  %gok = icmp eq i32 %g, 0
+  %cur = load i64, ptr %rl
+  %big = icmp ugt i64 %cur, 1073741824
+  %cap = and i1 %gok, %big
+  br i1 %cap, label %lower, label %done
+lower:
+  store i64 1073741824, ptr %rl
+  %r = call i32 @setrlimit(i32 3, ptr %rl)
+  br label %done
+done:
   ret void
 }
 

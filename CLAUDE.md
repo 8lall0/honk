@@ -258,6 +258,9 @@ changed) before committing.
   grew the table).
 - **`*T` zero value is lazy**: no allocation until first use (null until then;
   a never-used box still drops a zero T).
+  `derefBox` installs the box by compare-and-swap on an acquire load
+  (2026-11-12, audit: a read allocated and stored too, and rc.read's
+  readers run at once; the loser frees its box).
 - **Closures** (decided 2026-10-30): `func(params) results { body }` borrows its
   captures (read, or mut if it changes them): second-class (call, pass, let;
   not store/return/send/own); `own func` moves non-copy captures in (copy
@@ -831,7 +834,11 @@ borrows; most others are real conflicts with `g mut` methods).
   and fiber via honk_thread_stack/coro_enter) captures the frames and
   prints from a new thread (CreateThread + wait), Rust's way; __chkstk
   probes big frames. The per-function check and `%fst`'s limit are gone
-  on every OS.
+  on every OS. A main-thread stack limit over 1 GB (`ulimit -s
+  unlimited`) is lowered to 1 GB at startup (`honk_signals_init`:
+  getrlimit/setrlimit), as Go caps stacks: without a guard to hit, a
+  runaway recursion took all memory (20 GB and the OOM killer, running
+  the suite unlimited under ASan). Child processes inherit the 1 GB.
   Functions carry "disable-tail-calls" so clang keeps runaway recursion
   recursive.
 - **Own receivers** (2026-10-31): an own interface method call moves the

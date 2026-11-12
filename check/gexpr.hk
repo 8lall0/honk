@@ -568,25 +568,36 @@ func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, int) {
 }
 
 // derefBox loads the pointer stored at addr, allocating the zero value if
-// the box was never used.
+// the box was never used. A read can be shared (rc.read's readers run at
+// once), so the new box is installed by a compare-and-swap: a reader that
+// loses frees its box and takes the winner's.
 func (g mut Gen) derefBox(addr string, elem int, pos syntax.Pos) string {
     let q = g.newTmp()
     let null = g.newTmp()
-    g.emit(sp("%s = load ptr, ptr %s", q, addr))
+    g.emit(sp("%s = load atomic ptr, ptr %s acquire, align 8", q, addr))
     g.emit(sp("%s = icmp eq ptr %s, null", null, q))
     let alloc = g.newLabel("alloc")
     let have = g.newLabel("box")
     let start = g.curLabel()
-    g.terminate(sp("br i1 %s, label %%%s, label %%%s", null, alloc, have))
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", null, alloc, have))
     g.startBlock(alloc)
     let size = g.sizeOf(g.typeOf(elem, pos))
     let nb = g.newTmp()
+    let cx = g.newTmp()
+    let won = g.newTmp()
+    let old = g.newTmp()
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", nb, size))
-    g.emit(sp("store ptr %s, ptr %s", nb, addr))
+    g.emit(sp("%s = cmpxchg ptr %s, ptr null, ptr %s acq_rel acquire", cx, addr, nb))
+    g.emit(sp("%s = extractvalue { ptr, i1 } %s, 1", won, cx))
+    g.emit(sp("%s = extractvalue { ptr, i1 } %s, 0", old, cx))
+    let lost = g.newLabel("lost")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", won, have, lost))
+    g.startBlock(lost)
+    g.emit(sp("call void @free(ptr %s)", nb))
     g.terminate(sp("br label %%%s", have))
     g.startBlock(have)
     let r = g.newTmp()
-    g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ]", r, q, start, nb, alloc))
+    g.emit(sp("%s = phi ptr [ %s, %%%s ], [ %s, %%%s ], [ %s, %%%s ]", r, q, start, nb, alloc, old, lost))
     return r
 }
 
