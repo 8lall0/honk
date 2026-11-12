@@ -351,6 +351,11 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         }
         let id = c.declareVar(own sym)
         c.info.Defs.set(s.Names[i].Id, id)
+        if s.Names[i].Name[0] != '.' && s.Names[i].Name[0] != '_' {
+            // _x binds (an owned value lives to the end of the block: a
+            // guard) without having to be used
+            append(mut c.mustUse, id)
+        }
     }
 }
 
@@ -745,7 +750,7 @@ func (c Checker) chain(s syntax.IfStmt, acc mut chainAcc) bool {
         syntax.SIf(e) {
             return c.chain(e, mut acc)
         }
-        syntax.SBlock(b) {
+        syntax.SBlock(_) {
             return true
         }
         else {
@@ -807,7 +812,7 @@ func labelIn(labels []string, l string) bool {
 
 func (c Checker) stmtReturns(s syntax.Stmt) bool {
     match s {
-        syntax.SReturn(r) {
+        syntax.SReturn(_) {
             return true
         }
         syntax.SBlock(b) {
@@ -885,7 +890,7 @@ func hasBreak(b syntax.Block) bool {
 
 func stmtBreaks(s syntax.Stmt) bool {
     match s {
-        syntax.SBreak(b) {
+        syntax.SBreak(_) {
             return true
         }
         syntax.SBlock(b) {

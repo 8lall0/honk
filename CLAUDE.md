@@ -72,6 +72,16 @@ changed) before committing.
   (`Checker.embedCall` → `Info.Embeds`/`EmbedDirs`); the backend emits static
   strings. Text must be UTF-8.
   `let mut f, ?err = g()`: mut applies to the named variables only.
+- **Unused names** (2026-11-12, user's call, Go's rule): a local never
+  used (let names, loop variables, is/match bindings; not parameters,
+  `?err`, `_`, the checker's `.names`) and an import never used are
+  errors (`reportUnused` after checking: a local is used if Info.Uses
+  holds it; imports also through `usedImps`, for types, struct literals
+  and qualified is tests). `_x` binds without being used (Rust's
+  convention): unlike `let _ = v`, an owned value then lives to the end
+  of the block (a guard), so the migration renamed unused lets to `_x`
+  (examples/ownership's drop order depends on it) and loop variables and
+  is bindings to `_`.
 - **Shadowing**: allowed in nested blocks; an error in the same block; the
   function body is the parameters' block (no shadowing a parameter).
 - `return f()` forwards all results of f when they match the function's.

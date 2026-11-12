@@ -299,16 +299,16 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
             }
             return TUntypedFloat
         }
-        syntax.EString(s) {
+        syntax.EString(_) {
             return TString
         }
-        syntax.ERune(r) {
+        syntax.ERune(_) {
             return TUntypedRune
         }
-        syntax.EBool(b) {
+        syntax.EBool(_) {
             return TBool
         }
-        syntax.ENil(n) {
+        syntax.ENil(_) {
             return TUntypedNil
         }
         syntax.EIdent(id) {
@@ -563,6 +563,9 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     let mut sym = -1
     if e.Mod != "" {
         let imp = c.lookup(e.Mod, false)
+        if imp >= 0 {
+            c.usedImps.set(imp, true)
+        }
         if imp < 0 || c.syms[imp].Kind != SymModule {
             c.errorf(e.Pos, format("unknown module {}", e.Mod))
             return TInvalid
@@ -630,6 +633,7 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
     if e.Mod != "" {
         let imp = c.lookup(e.Mod, false)
         if imp >= 0 && c.syms[imp].Kind == SymModule {
+            c.usedImps.set(imp, true)
             vsym = c.member(c.syms[imp].Import, e.Mod, e.Variant, e.Pos)
         } else if imp >= 0 && c.syms[imp].Kind == SymType {
             vsym = c.typeVariant(imp, e.Variant) // x is Shape.Circle(r)
@@ -720,7 +724,7 @@ func (c mut Checker) ownBindings(e syntax.IsExpr, vn int, vi int, pl PlaceInfo) 
         return
     }
     let mut owned = false
-    if e.X is syntax.EIdent(id) {
+    if e.X is syntax.EIdent(_) {
         if pl.isPlace && pl.direct && pl.root >= 0 {
             let s = c.syms[pl.root]
             owned = s.Kind == SymVar && s.Owned && !s.Borrow
@@ -764,6 +768,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         }
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
+        append(mut c.mustUse, id)
     }
 }
 
@@ -802,6 +807,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
         sym.Borrow = true
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
+        append(mut c.mustUse, id)
     }
     return TBool
 }

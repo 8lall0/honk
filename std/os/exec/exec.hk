@@ -96,7 +96,7 @@ func (c mut Cmd) Run() error {
 
 // Output runs the command and returns its standard output.
 func (c mut Cmd) Output() ([]u8, error) {
-    if c.Stdout is io.Writer(w) {
+    if c.Stdout is io.Writer(_) {
         return make([]u8, 0), error("exec: Stdout already set")
     }
     return c.execute(1)
@@ -105,10 +105,10 @@ func (c mut Cmd) Output() ([]u8, error) {
 // CombinedOutput runs the command and returns its standard output and
 // standard error together.
 func (c mut Cmd) CombinedOutput() ([]u8, error) {
-    if c.Stdout is io.Writer(w) {
+    if c.Stdout is io.Writer(_) {
         return make([]u8, 0), error("exec: Stdout already set")
     }
-    if c.Stderr is io.Writer(w) {
+    if c.Stderr is io.Writer(_) {
         return make([]u8, 0), error("exec: Stderr already set")
     }
     return c.execute(2)
@@ -256,7 +256,7 @@ func stream(w io.Writer) int {
     if w is os.File(f) {
         return f.Fd()
     }
-    if w is io.Writer(any) {
+    if w is io.Writer(_) {
         return -1
     }
     return -2

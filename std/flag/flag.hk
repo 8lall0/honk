@@ -296,7 +296,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
 }
 
 func isBool(v value) bool {
-    if v is boolV(b) {
+    if v is boolV(_) {
         return true
     } else {
         return false
@@ -307,24 +307,24 @@ func isBool(v value) bool {
 // or "value out of range", like Go's flag.
 func parseAs(v value, text string) (value, error) {
     match v {
-        stringV(s) {
+        stringV(_) {
             return stringV(clone(text)), nil
         }
-        boolV(b) {
+        boolV(_) {
             let nb, err = strconv.ParseBool(text)
             if err != nil {
                 return boolV(false), error("parse error")
             }
             return boolV(nb), nil
         }
-        intV(n) {
+        intV(_) {
             let nn, err = strconv.ParseInt(text, 0)
             if err != nil {
                 return intV(0), numError(err)
             }
             return intV(nn), nil
         }
-        floatV(x) {
+        floatV(_) {
             let nx, err = strconv.ParseFloat(text)
             if err != nil {
                 return floatV(0.0), numError(err)
@@ -430,19 +430,19 @@ func unquoteUsage(fl flagDef) (string, string) {
     }
     let mut kind = ""
     match fl.def {
-        stringV(s) {
+        stringV(_) {
             kind = "string"
         }
-        boolV(b) {
+        boolV(_) {
             kind = ""
         }
-        intV(n) {
+        intV(_) {
             kind = "int"
         }
-        floatV(x) {
+        floatV(_) {
             kind = "float"
         }
-        durationV(d) {
+        durationV(_) {
             kind = "duration"
         }
     }

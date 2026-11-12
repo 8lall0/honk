@@ -434,14 +434,14 @@ func (c mut Conn) Poll(deadline time.Time) error {
     if time.Now().Before(wake) {
         let _ = c.udp.SetReadDeadline(wake)
         let mut buf []u8
-        for i in 0..65536 {
+        for _ in 0..65536 {
             append(mut buf, 0)
         }
         let n, err = c.udp.Read(mut buf)
         if err == nil {
             c.datagram(buf[0:n])
             // more that came meanwhile, without waiting
-            for k in 0..64 {
+            for _ in 0..64 {
                 let _ = c.udp.SetReadDeadline(time.Now())
                 let m, merr = c.udp.Read(mut buf)
                 if merr != nil {
@@ -683,7 +683,7 @@ func (c mut Conn) noteReceived(sp int, pn int, eliciting bool) {
     // keep them highest first, and few
     let mut sorted []int
     let mut used []bool
-    for i in 0..len(merged) {
+    for _ in 0..len(merged) {
         append(mut used, false)
     }
     for let mut k = 0; k < len(merged) / 2 && k < 32; k++ {
@@ -773,7 +773,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             let mut hi = largest
             let mut lo = largest - first
             c.acked(sp, lo, hi, largest)
-            for i in 0..count {
+            for _ in 0..count {
                 let gap, g1, _ = readVarint(b, at)
                 let rng, g2, _ = readVarint(b, g1)
                 at = g2
@@ -782,7 +782,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
                 c.acked(sp, lo, hi, -1)
             }
             if typ == 3 {
-                for i in 0..3 {
+                for _ in 0..3 {
                     let _, e1, _ = readVarint(b, at)
                     at = e1
                 }
@@ -1404,7 +1404,7 @@ func (c mut Conn) sendPacket(sp int, frames own []u8, pend own []pending, elicit
     if sp == 0 && !c.server {
         // a client's Initial datagram carries at least 1200 bytes
         let size = len(c.header(sp, 0, len(payload))) + len(payload) + 16
-        for i in size..maxDatagram {
+        for _ in size..maxDatagram {
             append(mut payload, 0)
         }
     } else if len(payload) < 4 {

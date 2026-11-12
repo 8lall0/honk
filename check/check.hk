@@ -4,7 +4,7 @@ module check
 
 import "math/big"
 import "load"
-import "sort"
+import "strconv"
 import "strings"
 import "syntax"
 import "unicode"
@@ -124,6 +124,8 @@ struct Checker {
     info      Info
     syms      []Symbol
     errs      []syntax.Diag
+    mustUse   []int        // locals that must be used (let names, is bindings): reportUnused
+    usedImps  map[int]bool // import symbols used in a type (expressions: Info.Uses)
     errSeen   map[string]bool
     fileNames []string
     copyMemo  map[int]int
@@ -289,6 +291,7 @@ func Check(p load.Program) Checker {
     c.checkMapKeys()
     c.checkCallbackArgs()
     c.checkCVarArgs()
+    c.reportUnused()
     if len(c.errs) == 0 {
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {
@@ -309,6 +312,44 @@ func Check(p load.Program) Checker {
     }
     c.sortErrors()
     return c
+}
+
+// reportUnused reports locals declared and never used (let names, is
+// bindings; not parameters, _, names starting with _, which bind without
+// being used, or the checker's own .names) and imports never used, as Go
+// does. A generic function's locals are reported once
+// (its instances repeat them).
+func (c mut Checker) reportUnused() {
+    let mut used map[int]bool
+    for id in c.info.Uses.keys() {
+        let s, _ = c.info.Uses.get(id)
+        used.set(s, true)
+    }
+    let mut seen map[string]bool
+    for s in c.mustUse {
+        if used.has(s) {
+            continue
+        }
+        let at = c.posText(c.syms[s].Pos)
+        if seen.has(at) {
+            continue
+        }
+        seen.set(clone(at), true)
+        c.errorf(c.syms[s].Pos, format("declared and not used: {} (use it, write _ to drop it, or _{} to keep it alive unused)", c.syms[s].Name,
+            c.syms[s].Name))
+    }
+    for m in 0..len(c.fileImports) {
+        for f in 0..len(c.fileImports[m]) {
+            for alias in c.fileImports[m][f].keys() {
+                let s, _ = c.fileImports[m][f].get(alias)
+                if used.has(s) || c.usedImps.has(s) {
+                    continue
+                }
+                let path = strings.TrimPrefix(c.modPaths[c.syms[s].Import], "std/")
+                c.errorf(c.syms[s].Pos, format("{} imported and not used", strconv.Quote(path)))
+            }
+        }
+    }
 }
 
 // Errors returns the errors found, sorted.
@@ -906,6 +947,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
             return TInvalid
         }
         let imp, _ = c.fileImports[m][f].get(t.Mod)
+        c.usedImps.set(imp, true)
         let target = c.syms[imp].Import
         let s = c.scopeSym(target, t.Name)
         if s >= 0 && c.genTypes.has(s) && exported(t.Name) {
@@ -1393,7 +1435,7 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
 }
 
 func isStringLit(e syntax.Expr) bool {
-    if e is syntax.EString(s) {
+    if e is syntax.EString(_) {
         return true
     }
     return false
@@ -1401,19 +1443,19 @@ func isStringLit(e syntax.Expr) bool {
 
 func isAggregate(e syntax.Expr) bool {
     match e {
-        syntax.EStructLit(s) {
+        syntax.EStructLit(_) {
             return true
         }
-        syntax.EArrayLit(a) {
+        syntax.EArrayLit(_) {
             return true
         }
-        syntax.EIs(x) {
+        syntax.EIs(_) {
             return true
         }
-        syntax.EGo(g) {
+        syntax.EGo(_) {
             return true
         }
-        syntax.EIndex(x) {
+        syntax.EIndex(_) {
             return true
         }
         else {

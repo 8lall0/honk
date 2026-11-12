@@ -413,11 +413,11 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     }
     close(todo)
     let results = make(chan bool, len(parts))
-    for w in 0..jobs {
+    for _ in 0..jobs {
         go compileUnits(todo, results, clone(cc), clone(target), clone(lls), clone(objs))
     }
     let mut failed = false
-    for i in 0..len(parts) {
+    for _ in 0..len(parts) {
         let ok, _ = recv(results)
         failed = failed || !ok
     }

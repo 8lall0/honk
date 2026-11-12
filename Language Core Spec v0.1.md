@@ -549,6 +549,8 @@ A type annotation is optional when it can be inferred from the right-hand side: 
 
 **Several assignments at once:** `a, b = f()` assigns the results of a call, and `a, b = b, a` assigns several values; `_` discards one. Every value is made first (moved, as by `=`), then the targets are assigned in order, each dropping what it held. A target may not appear twice, and a target's index or field may not use another target of the same statement (`i, xs[i] = ...` is an error: write two statements).
 
+**Unused names** (as Go): a local declared and never used is an error (`let` names, loop variables, `is` and `match` bindings; not parameters), and so is an import never used. `_` discards a value: `let _ = f()` drops it at once. A name starting with `_` binds without having to be used: `let _guard = lock()` keeps an owned value (and its drop) to the end of the block.
+
 **Shadowing:** a nested block may declare a name that an outer block already has; the inner one hides the outer one until the end of the block. Declaring a name twice in the same block is an error, and a function's body is the same block as its parameters, so a `let` cannot hide a parameter.
 
 **Declarations put the name before the type, with no colon,** as in Go: parameters (`a int`, `s mut string`), receivers (`(c mut Counter)`), struct fields (`x int`), `let` (`let n int = 0`) and constants (`let Max u32 = 5`). Only struct literals use a colon: `Point{ x: 1 }`.

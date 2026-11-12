@@ -193,11 +193,11 @@ func main() error {
     let first, ?ferr = c.Get(base + "/slow")
     let t = time.Now()
     let done = make(chan string, 32)
-    for i in 0..20 {
+    for _ in 0..20 {
         go fetch(clone(c), base + "/slow", done)
     }
     let mut protos = ""
-    for i in 0..20 {
+    for _ in 0..20 {
         let s, _ = recv(done)
         protos = s
     }
@@ -246,7 +246,7 @@ func main() error {
     for i in 0..50 {
         append(mut padded, block[i])
     }
-    for i in 0..4 {
+    for _ in 0..4 {
         append(mut padded, 0)
     }
     r.send(frame(1, 8, 3, padded))

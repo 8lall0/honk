@@ -147,7 +147,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut chk = c
     let mut force = false
     let mut known map[string]bool
-    for pass in 0..3 {
+    for _ in 0..3 {
         let ir, errs, again, c2, leafs, used = generate(p, own chk, goos, trace, debug, force, known)
         chk = c2
         if again {
@@ -1238,7 +1238,7 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         syntax.SExpr(x) {
             g.exprStmt(p, x)
         }
-        syntax.SHandler(h) {
+        syntax.SHandler(_) {
             // emitted at each ?err that uses it
         }
         syntax.SAsm(a) {
@@ -1674,7 +1674,7 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
     }
     g.startBlock(els)
     match s.Else {
-        syntax.SIf(e) {
+        syntax.SIf(_) {
             g.stmt(p, s.Else)
         }
         syntax.SBlock(b) {

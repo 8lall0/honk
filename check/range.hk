@@ -236,17 +236,17 @@ func (c mut Checker) rangeSubject(f syntax.ForStmt, outer mut []syntax.Stmt) syn
 // x[0], and so on.
 func isPath(e syntax.Expr) bool {
     match e {
-        syntax.EIdent(id) {
+        syntax.EIdent(_) {
             return true
         }
         syntax.ESelector(s) {
             return isPath(s.X)
         }
         syntax.EIndex(x) {
-            if x.Index is syntax.EInt(l) {
+            if x.Index is syntax.EInt(_) {
                 return isPath(x.X)
             }
-            if x.Index is syntax.EIdent(i) {
+            if x.Index is syntax.EIdent(_) {
                 return isPath(x.X)
             }
             return false
@@ -258,7 +258,7 @@ func isPath(e syntax.Expr) bool {
 }
 
 func isCallExpr(e syntax.Expr) bool {
-    if e is syntax.ECall(call) {
+    if e is syntax.ECall(_) {
         return true
     }
     return false

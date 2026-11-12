@@ -17,7 +17,7 @@ func worker(jobs chan int, results chan int) {
 func pool() {
     let jobs = make(chan int, 10)
     let results = make(chan int, 10)
-    for w in 0..3 {
+    for _ in 0..3 {
         go worker(jobs, results)
     }
     for let mut i = 1; i <= 5; i++ {
@@ -25,7 +25,7 @@ func pool() {
     }
     close(jobs)
     let mut total = 0
-    for i in 0..5 {
+    for _ in 0..5 {
         let r, _ = recv(results)
         total += r
     }
@@ -65,14 +65,14 @@ func producer(out chan Msg, name own string, n int) {
 func relay() {
     let ch = make(chan Msg)
     go producer(ch, "alpha", 2)
-    for i in 0..2 {
+    for _ in 0..2 {
         let m, _ = recv(ch)
         fmt.Println(format("{} says {}", m.from, m.body))
     }
 }
 
 func pinger(ch chan string, n int) {
-    for i in 0..n {
+    for _ in 0..n {
         send(ch, "ping")
     }
     close(ch)
@@ -96,7 +96,7 @@ func selects() {
     let mut stopping = false
     for {
         select {
-            let msg, ok = recv(pings) {
+            let _msg, ok = recv(pings) {
                 if !ok {
                     if !stopping { // a closed pings stays ready: stop only once
                         send(stop, true)

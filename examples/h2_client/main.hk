@@ -45,7 +45,7 @@ func readFrame(c mut tls.Conn) (int, int, int, []u8, error) {
 
 func readN(c mut tls.Conn, n int, out mut []u8) error {
     let mut buf []u8
-    for i in 0..1 {
+    for _ in 0..1 {
         append(mut buf, 0)
     }
     for len(out) < n {
@@ -106,7 +106,7 @@ func serve(l own tls.Listener) error {
     let _, ?w0b = c.Write(frame(6, 0, 0, []u8{1, 2, 3, 4, 5, 6, 7, 8}))
     // the connection's window: 1 MB more for the client's bodies
     let _, ?w0c = c.Write(frame(8, 0, 0, beInt(1048576)))
-    for k in 0..6 {
+    for _ in 0..6 {
         let sid, path, n, ?rerr = awaitRequest(mut c, mut dec)
         match path {
             "/plain" {
@@ -139,7 +139,7 @@ func serve(l own tls.Listener) error {
                 let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
                 // 200 KB in 16 KB frames: more than a default 64 KB window
                 let chunk = bytes(strings.Repeat("x", 16000))
-                for i in 0..12 {
+                for _ in 0..12 {
                     let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
                 }
                 let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
