@@ -94,6 +94,11 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                             return TInvalid
                         }
                         c.info.Sels.set(f.Id, v)
+                        if f.Name == "Sprintf" && c.modPaths[c.syms[sym].Import] == "std/fmt" && len(call.Args) > 0 && isStringLit(call.Args[0].X) {
+                            // a literal template: checked here and compiled
+                            // inline, as format was
+                            return c.builtin(p, "format", call)
+                        }
                         return c.callSym(p, call, v, format("{}.{}", id.Name, f.Name))
                     }
                     let qv = c.qualifiedVariant(f)

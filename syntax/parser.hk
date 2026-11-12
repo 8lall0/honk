@@ -1624,6 +1624,15 @@ func (ps mut parser) primaryExpr() Expr {
         }
         if ps.isOp("[") {
             let typ = ps.typeExpr()
+            if isBytesType(typ) && ps.isOp("(") {
+                // []u8(s): a string's bytes (the built-in .bytes)
+                ps.advance()
+                let arg = ps.expr()
+                ps.expectOp(")")
+                let mut args []Arg
+                append(mut args, Arg{ X: arg })
+                return ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(EIdent(Ident{ Id: ps.id(), Pos: p, Name: ".bytes" })), Args: args })
+            }
             if !isSlice(typ) || !ps.isOp("{") {
                 ps.fail(p, "expected an array literal like []int{1, 2} or [2]int{1, 2}")
                 return ENone
@@ -1633,6 +1642,16 @@ func (ps mut parser) primaryExpr() Expr {
     }
     ps.fail(p, "expected an expression, found " + ps.describe())
     return ENone
+}
+
+// isBytesType reports whether t is []u8 (or []byte).
+func isBytesType(t TypeExpr) bool {
+    if t is TSlice(s) {
+        if s.Elem is TNamed(n) {
+            return n.Mod == "" && (n.Name == "u8" || n.Name == "byte") && len(n.Args) == 0
+        }
+    }
+    return false
 }
 
 func isSlice(t TypeExpr) bool {

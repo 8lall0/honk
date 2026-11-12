@@ -1,10 +1,19 @@
 // Package errors creates and inspects errors, like Go's errors. Honk errors
-// are values holding a message; see also the built-ins error and wrap.
+// are values holding a message; see also the built-in error (and
+// error.No, no error).
 //
 // A sentinel error is a top-level constant made with error("..."), like
 // io.EOF or os.ErrNotExist. Is tells whether an error is one, even after
 // wrap has added context to it.
 module errors
+
+// Wrap is err with context in front of its message ("ctx: message"),
+// keeping err's identity for Is (a nil err stays nil).
+//
+//     let f, ?err = os.Open(name) ?err { return errors.Wrap(own err, "config") }
+func Wrap(err own error, ctx string) error {
+    return wrap(own err, ctx)
+}
 
 // New returns an error with the given message.
 func New(text string) error {

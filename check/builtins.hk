@@ -9,7 +9,7 @@ func isBuiltinFunc(name string) bool {
     let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
-        "wrap_add", "wrap_sub", "wrap_mul", "print", "eprint", "panic", "send", "recv", "close",
+        "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
     for i in 0..len(names) {
         if names[i] == name {
@@ -30,12 +30,36 @@ func isConversion(name string) bool {
 
 // builtin type-checks a call to a built-in function or conversion and
 // records its parameter modes (for the ownership checker) and results.
-func (c mut Checker) builtin(p load.Program, name string, call syntax.CallExpr) int {
+func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr) int {
+    let name = builtinCore(name0)
     let mut ci = newCallInfo(CallBuiltin)
     ci.Name = clone(name)
     let t = c.builtin0(p, name, call, mut ci)
     c.info.Calls.set(call.Id, own ci)
     return t
+}
+
+// builtinCore is the name a built-in is checked and compiled under:
+// wrapAdd is wrap_add, a []u8(s) conversion (.bytes, from the parser)
+// is bytes.
+func builtinCore(name string) string {
+    match name {
+        "wrapAdd" {
+            return "wrap_add"
+        }
+        "wrapSub" {
+            return "wrap_sub"
+        }
+        "wrapMul" {
+            return "wrap_mul"
+        }
+        ".bytes" {
+            return "bytes"
+        }
+        else {
+            return clone(name)
+        }
+    }
 }
 
 // arity checks the number of arguments; on a mismatch the arguments are
