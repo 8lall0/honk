@@ -501,7 +501,11 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
         trustPath = relSlash(l.root, dir)
     }
     let listed, _ = l.trusted.get(trustPath)
-    let trusted = listed || strings.HasPrefix(trustPath, "std/")
+    // std (imported as std/x) is trusted; a main module never counts as
+    // std, though its directory be named std/x (it got asm and C
+    // functions without a trusted file)
+    let isStd = importPath != "" && strings.HasPrefix(trustPath, "std/")
+    let trusted = listed || isStd
     append(mut l.mods, Module{ Path: clone(importPath), Dir: clone(dir), Trusted: trusted })
     l.byPath.set(clone(importPath), idx)
     l.state.set(clone(importPath), 1)
