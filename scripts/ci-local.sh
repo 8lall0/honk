@@ -3,7 +3,8 @@
 # test.yml on one Linux amd64 machine (default: all three).
 #
 #   linux    honk from the seed (clang only), then every test, the
-#            bootstrap and the seed check, then scripts/ownmatrix.py
+#            bootstrap and the seed check, the Lean proof (if lake is
+#            installed), then scripts/ownmatrix.py
 #   arm64    every test built for arm64 Linux, linked statically against
 #            an aarch64 glibc ($SYSROOT, default /usr/aarch64-linux-gnu),
 #            and run under qemu-aarch64
@@ -35,6 +36,10 @@ linux() {
     HONK=$W/honk
     step "linux: tests"
     HONK_CC=$CC "$W/honk" run tests -honk "$W/honk" -bootstrap -seed || return 1
+    if command -v lake >/dev/null; then
+        step "linux: the Lean proof"
+        (cd proof && lake build) || return 1
+    fi
     step "linux: ownership matrix"
     HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix"
 }

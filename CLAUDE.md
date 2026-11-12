@@ -735,6 +735,7 @@ changed) before committing.
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`, `test`: honk test instead of run) |
 | `examples/errors/` | must-fail programs; first line `// expect: <message>`, optional `// skip: <why>` |
 | `seed/` | the compiler as LLVM IR per OS (`honk run tests -update-seed`): clang builds a first honk from it |
+| `proof/` | Lean 4 proof of the soundness argument (spec, Memory model): fragment 1 (`HonkProof/Moves.lean`: moves, copies, scoped drops; `check_sound`, no sorry); `lake build`; README lists the next fragments |
 
 The backend lives in the checker's module so it reads the checker's
 private state. The checker never holds the AST: every method takes
