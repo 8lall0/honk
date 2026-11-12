@@ -64,7 +64,7 @@ hold integers, no shadowing, borrows only as a read through a box.
 
 1. Nested boxes; `mut` borrows and parameters (invariant 5, exclusive
    mutation within a call); merging fragments 2 and 3.
-3. Closures (borrowing and own), partial moves.
-4. Concurrency: channels and threads (invariant 7).
-5. An executable checker from the model, compared with `own.hk` on
+2. Closures (borrowing and own), partial moves.
+3. Concurrency: channels and threads (invariant 7).
+4. An executable checker from the model, compared with `own.hk` on
    generated programs.
