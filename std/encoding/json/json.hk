@@ -46,7 +46,7 @@ func Float(f float) (Value, error) {
     let n = len(s)
     if verb == 'e' && n >= 4 && s[n - 4] == 'e' && s[n - 3] == '-' && s[n - 2] == '0' {
         // e-07 → e-7, as Go
-        s = substr(s, 0, n - 2) + substr(s, n - 1, n)
+        s = clone(s[0:n - 2]) + clone(s[n - 1:n])
     }
     return Number(own s), nil
 }
@@ -110,7 +110,7 @@ func quoteChar(c u8) string {
         return "'\"'"
     }
     let q = strconv.Quote(str(rune(c)))
-    return format("'{}'", substr(q, 1, len(q) - 1))
+    return format("'{}'", clone(q[1:len(q) - 1]))
 }
 
 func (p mut parser) value(s string) Value {
@@ -444,7 +444,7 @@ func (p mut parser) number(s string) Value {
             p.i++
         }
     }
-    return Number(substr(s, start, p.i))
+    return Number(clone(s[start:p.i]))
 }
 
 // lit reads the literal word (its first character already seen).

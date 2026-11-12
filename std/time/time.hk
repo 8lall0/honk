@@ -160,7 +160,7 @@ func ParseDuration(s string) (int, error) {
     let mut neg = false
     if rest != "" && (rest[0] == u8('-') || rest[0] == u8('+')) {
         neg = rest[0] == u8('-')
-        rest = substr(rest, 1, len(rest))
+        rest = clone(rest[1:len(rest)])
     }
     if rest == "0" {
         return 0, nil
@@ -187,13 +187,13 @@ func ParseDuration(s string) (int, error) {
             i++
         }
         let pre = i > 0
-        rest = substr(rest, i, len(rest))
+        rest = clone(rest[i:len(rest)])
         // the fraction
         let mut f = u64(0)
         let mut scale = 1.0
         let mut post = false
         if rest != "" && rest[0] == u8('.') {
-            rest = substr(rest, 1, len(rest))
+            rest = clone(rest[1:len(rest)])
             let mut j = 0
             let mut overflow = false
             for j < len(rest) && rest[j] >= u8('0') && rest[j] <= u8('9') {
@@ -213,7 +213,7 @@ func ParseDuration(s string) (int, error) {
                 j++
             }
             post = j > 0
-            rest = substr(rest, j, len(rest))
+            rest = clone(rest[j:len(rest)])
         }
         if !pre && !post {
             return 0, error("time: invalid duration " + quote(s))
@@ -226,8 +226,8 @@ func ParseDuration(s string) (int, error) {
         if k == 0 {
             return 0, error("time: missing unit in duration " + quote(s))
         }
-        let u = substr(rest, 0, k)
-        rest = substr(rest, k, len(rest))
+        let u = clone(rest[0:k])
+        rest = clone(rest[k:len(rest)])
         let unit = unitOf(u)
         if unit == 0 {
             return 0, error(format("time: unknown unit {} in duration {}", quote(u), quote(s)))
@@ -649,7 +649,7 @@ func isDigitAt(s string, i int) bool {
 
 // holds reports whether layout holds lit at i.
 func holds(layout string, i int, lit string) bool {
-    return len(layout) >= i + len(lit) && substr(layout, i, i + len(lit)) == lit
+    return len(layout) >= i + len(lit) && clone(layout[i:i + len(lit)]) == lit
 }
 
 // nextStdChunk finds the first layout element in layout: the text before
@@ -658,115 +658,115 @@ func nextStdChunk(layout string) (string, int, string) {
     let n = len(layout)
     for i in 0..n {
         let c = layout[i]
-        let before = substr(layout, 0, i)
+        let before = clone(layout[0:i])
         match c {
             'J' {
                 if holds(layout, i, "Jan") {
                     if holds(layout, i, "January") {
-                        return before, stdLongMonth, substr(layout, i + 7, n)
+                        return before, stdLongMonth, clone(layout[i + 7:n])
                     }
-                    if !startsWithLowerCase(substr(layout, i + 3, n)) {
-                        return before, stdMonth, substr(layout, i + 3, n)
+                    if !startsWithLowerCase(clone(layout[i + 3:n])) {
+                        return before, stdMonth, clone(layout[i + 3:n])
                     }
                 }
             }
             'M' {
                 if holds(layout, i, "Mon") {
                     if holds(layout, i, "Monday") {
-                        return before, stdLongWeekDay, substr(layout, i + 6, n)
+                        return before, stdLongWeekDay, clone(layout[i + 6:n])
                     }
-                    if !startsWithLowerCase(substr(layout, i + 3, n)) {
-                        return before, stdWeekDay, substr(layout, i + 3, n)
+                    if !startsWithLowerCase(clone(layout[i + 3:n])) {
+                        return before, stdWeekDay, clone(layout[i + 3:n])
                     }
                 }
                 if holds(layout, i, "MST") {
-                    return before, stdTZ, substr(layout, i + 3, n)
+                    return before, stdTZ, clone(layout[i + 3:n])
                 }
             }
             '0' {
                 if n >= i + 2 && layout[i + 1] >= '1' && layout[i + 1] <= '6' {
                     let std0x = []int{stdZeroMonth, stdZeroDay, stdZeroHour12, stdZeroMinute, stdZeroSecond, stdYear}
-                    return before, std0x[int(layout[i + 1] - '1')], substr(layout, i + 2, n)
+                    return before, std0x[int(layout[i + 1] - '1')], clone(layout[i + 2:n])
                 }
                 if holds(layout, i, "002") {
-                    return before, stdZeroYearDay, substr(layout, i + 3, n)
+                    return before, stdZeroYearDay, clone(layout[i + 3:n])
                 }
             }
             '1' {
                 if n >= i + 2 && layout[i + 1] == '5' {
-                    return before, stdHour, substr(layout, i + 2, n)
+                    return before, stdHour, clone(layout[i + 2:n])
                 }
-                return before, stdNumMonth, substr(layout, i + 1, n)
+                return before, stdNumMonth, clone(layout[i + 1:n])
             }
             '2' {
                 if holds(layout, i, "2006") {
-                    return before, stdLongYear, substr(layout, i + 4, n)
+                    return before, stdLongYear, clone(layout[i + 4:n])
                 }
-                return before, stdDay, substr(layout, i + 1, n)
+                return before, stdDay, clone(layout[i + 1:n])
             }
             '_' {
                 if n >= i + 2 && layout[i + 1] == '2' {
                     // _2006 is really a literal _, followed by stdLongYear
                     if holds(layout, i + 1, "2006") {
-                        return substr(layout, 0, i + 1), stdLongYear, substr(layout, i + 5, n)
+                        return clone(layout[0:i + 1]), stdLongYear, clone(layout[i + 5:n])
                     }
-                    return before, stdUnderDay, substr(layout, i + 2, n)
+                    return before, stdUnderDay, clone(layout[i + 2:n])
                 }
                 if holds(layout, i, "__2") {
-                    return before, stdUnderYearDay, substr(layout, i + 3, n)
+                    return before, stdUnderYearDay, clone(layout[i + 3:n])
                 }
             }
             '3' {
-                return before, stdHour12, substr(layout, i + 1, n)
+                return before, stdHour12, clone(layout[i + 1:n])
             }
             '4' {
-                return before, stdMinute, substr(layout, i + 1, n)
+                return before, stdMinute, clone(layout[i + 1:n])
             }
             '5' {
-                return before, stdSecond, substr(layout, i + 1, n)
+                return before, stdSecond, clone(layout[i + 1:n])
             }
             'P' {
                 if n >= i + 2 && layout[i + 1] == 'M' {
-                    return before, stdPM, substr(layout, i + 2, n)
+                    return before, stdPM, clone(layout[i + 2:n])
                 }
             }
             'p' {
                 if n >= i + 2 && layout[i + 1] == 'm' {
-                    return before, stdpm, substr(layout, i + 2, n)
+                    return before, stdpm, clone(layout[i + 2:n])
                 }
             }
             '-' {
                 if holds(layout, i, "-070000") {
-                    return before, stdNumSecondsTz, substr(layout, i + 7, n)
+                    return before, stdNumSecondsTz, clone(layout[i + 7:n])
                 }
                 if holds(layout, i, "-07:00:00") {
-                    return before, stdNumColonSecondsTZ, substr(layout, i + 9, n)
+                    return before, stdNumColonSecondsTZ, clone(layout[i + 9:n])
                 }
                 if holds(layout, i, "-0700") {
-                    return before, stdNumTZ, substr(layout, i + 5, n)
+                    return before, stdNumTZ, clone(layout[i + 5:n])
                 }
                 if holds(layout, i, "-07:00") {
-                    return before, stdNumColonTZ, substr(layout, i + 6, n)
+                    return before, stdNumColonTZ, clone(layout[i + 6:n])
                 }
                 if holds(layout, i, "-07") {
-                    return before, stdNumShortTZ, substr(layout, i + 3, n)
+                    return before, stdNumShortTZ, clone(layout[i + 3:n])
                 }
             }
             'Z' {
                 if holds(layout, i, "Z070000") {
-                    return before, stdISO8601SecondsTZ, substr(layout, i + 7, n)
+                    return before, stdISO8601SecondsTZ, clone(layout[i + 7:n])
                 }
                 if holds(layout, i, "Z07:00:00") {
-                    return before, stdISO8601ColonSecondsTZ, substr(layout, i + 9, n)
+                    return before, stdISO8601ColonSecondsTZ, clone(layout[i + 9:n])
                 }
                 if holds(layout, i, "Z0700") {
-                    return before, stdISO8601TZ, substr(layout, i + 5, n)
+                    return before, stdISO8601TZ, clone(layout[i + 5:n])
                 }
                 if holds(layout, i, "Z07:00") {
-                    return before, stdISO8601ColonTZ, substr(layout, i + 6, n)
+                    return before, stdISO8601ColonTZ, clone(layout[i + 6:n])
                 }
                 if holds(layout, i, "Z07") {
-                    return before, stdISO8601ShortTZ, substr(layout, i + 3, n)
+                    return before, stdISO8601ShortTZ, clone(layout[i + 3:n])
                 }
             }
             '.', ',' {
@@ -787,7 +787,7 @@ func nextStdChunk(layout string) (string, int, string) {
                         if c == ',' {
                             std |= 1 << stdSeparatorShift
                         }
-                        return before, std, substr(layout, j, n)
+                        return before, std, clone(layout[j:n])
                     }
                 }
             }
@@ -824,14 +824,14 @@ func appendNano(out mut string, nanosec int, std int) {
     let mut digits = ""
     appendInt(mut digits, nanosec, 9)
     if n < 9 {
-        digits = substr(digits, 0, n)
+        digits = clone(digits[0:n])
     }
     if trim {
         let mut k = len(digits)
         for k > 0 && digits[k - 1] == '0' {
             k--
         }
-        digits = substr(digits, 0, k)
+        digits = clone(digits[0:k])
         if k == 0 {
             return
         }
@@ -920,7 +920,7 @@ func formatTime(sec int, nsec int, offset int, name string, layout0 string) stri
         } else if k == stdLongYear {
             appendInt(mut out, year, 4)
         } else if k == stdMonth {
-            append(mut out, substr(longMonths[month - 1], 0, 3))
+            append(mut out, clone(longMonths[month - 1][0:3]))
         } else if k == stdLongMonth {
             append(mut out, longMonths[month - 1])
         } else if k == stdNumMonth {
@@ -928,7 +928,7 @@ func formatTime(sec int, nsec int, offset int, name string, layout0 string) stri
         } else if k == stdZeroMonth {
             appendInt(mut out, month, 2)
         } else if k == stdWeekDay {
-            append(mut out, substr(longDays[weekday], 0, 3))
+            append(mut out, clone(longDays[weekday][0:3]))
         } else if k == stdLongWeekDay {
             append(mut out, longDays[weekday])
         } else if k == stdDay {

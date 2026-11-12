@@ -239,7 +239,7 @@ func matchHostnames(pattern string, host string) bool {
 func (c Certificate) VerifyHostname(host string) error {
     let mut candidate = clone(host)
     if strings.HasPrefix(candidate, "[") && strings.HasSuffix(candidate, "]") {
-        candidate = substr(candidate, 1, len(candidate) - 1)
+        candidate = clone(candidate[1:len(candidate) - 1])
     }
     let ip, isIP = net.ParseIP(candidate)
     if isIP {
@@ -324,11 +324,11 @@ func domainWithin(name string, constraint string) bool {
 func ipWithin(ip string, cidr string) bool {
     let slash = strings.Index(cidr, "/")
     let a, okA = net.ParseIP(ip)
-    let r, okR = net.ParseIP(substr(cidr, 0, slash))
+    let r, okR = net.ParseIP(clone(cidr[0:slash]))
     if !okA || !okR {
         return false
     }
-    let bits, _ = strconvAtoi(substr(cidr, slash + 1, len(cidr)))
+    let bits, _ = strconvAtoi(clone(cidr[slash + 1:len(cidr)]))
     let ab = ipBytes(a)
     let rb = ipBytes(r)
     if len(ab) != len(rb) {

@@ -2,6 +2,7 @@
 // written in messages.
 module check
 
+import "fmt"
 import "strconv"
 import "strings"
 import "syntax"
@@ -78,7 +79,7 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
                 append(mut base.path, ".*")
             }
             if x.Index is syntax.EInt(lit) {
-                append(mut base.path, format("[{}]", lit.Text))
+                append(mut base.path, fmt.Sprintf("[{}]", lit.Text))
             } else {
                 append(mut base.path, "[*]")
             }
@@ -95,7 +96,7 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
                     }
                     append(mut base.path, "[*]")
                     // a key and a value do not overlap
-                    append(mut base.path, "." + substr(f.Name, 1, len(f.Name)))
+                    append(mut base.path, "." + clone(f.Name[1:len(f.Name)]))
                     base.direct = false
                     return base
                 }
@@ -135,7 +136,7 @@ func splitPath(p string) []string {
         for j < len(p) && p[j] != '.' && p[j] != '[' {
             j++
         }
-        append(mut segs, substr(p, i, j))
+        append(mut segs, clone(p[i:j]))
         i = j
     }
     return segs
@@ -166,7 +167,7 @@ func exprString(e syntax.Expr) string {
             return clone(id.Name)
         }
         syntax.ESelector(s) {
-            return format("{}.{}", exprString(s.X), s.Name)
+            return fmt.Sprintf("{}.{}", exprString(s.X), s.Name)
         }
         syntax.EIndex(x) {
             if x.Slice {
@@ -178,9 +179,9 @@ func exprString(e syntax.Expr) string {
                 if !(x.Hi is syntax.ENone) {
                     hi = exprString(x.Hi)
                 }
-                return format("{}[{}:{}]", exprString(x.X), lo, hi)
+                return fmt.Sprintf("{}[{}:{}]", exprString(x.X), lo, hi)
             }
-            return format("{}[{}]", exprString(x.X), exprString(x.Index))
+            return fmt.Sprintf("{}[{}]", exprString(x.X), exprString(x.Index))
         }
         syntax.EInt(l) {
             return clone(l.Text)
@@ -201,13 +202,13 @@ func exprString(e syntax.Expr) string {
             return u.Op + exprString(u.X)
         }
         syntax.EBinary(b) {
-            return format("{} {} {}", exprString(b.L), b.Op, exprString(b.R))
+            return fmt.Sprintf("{} {} {}", exprString(b.L), b.Op, exprString(b.R))
         }
         syntax.EStructLit(s) {
             return s.Type + "{...}"
         }
         syntax.EGo(g) {
-            return format("go {}(...)", exprString(g.Call.Fun))
+            return fmt.Sprintf("go {}(...)", exprString(g.Call.Fun))
         }
         else {
         }
@@ -219,7 +220,7 @@ func typeString(t syntax.TypeExpr) string {
     match t {
         syntax.TNamed(n) {
             if n.Mod != "" {
-                return format("{}.{}", n.Mod, n.Name)
+                return fmt.Sprintf("{}.{}", n.Mod, n.Name)
             }
             return clone(n.Name)
         }
@@ -230,10 +231,10 @@ func typeString(t syntax.TypeExpr) string {
             return "[]" + typeString(x.Elem)
         }
         syntax.TArray(x) {
-            return format("[{}]{}", exprString(x.Len), typeString(x.Elem))
+            return fmt.Sprintf("[{}]{}", exprString(x.Len), typeString(x.Elem))
         }
         syntax.TMap(x) {
-            return format("map[{}]{}", typeString(x.Key), typeString(x.Val))
+            return fmt.Sprintf("map[{}]{}", typeString(x.Key), typeString(x.Val))
         }
         syntax.TChan(x) {
             return "chan " + typeString(x.Elem)

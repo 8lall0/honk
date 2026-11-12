@@ -11,9 +11,9 @@ import "strconv"
 func main() error {
     let name = "honk_os_test.txt"
     ?err {
-        return wrap(own err, "main")
+        return errors.Wrap(own err, "main")
     }
-    let ?err = os.WriteFile(name, bytes("line one\nline two\n"))
+    let ?err = os.WriteFile(name, []u8("line one\nline two\n"))
     let data, ?err = os.ReadFile(name)
     let text, ?err = string(data)
     fmt.Print(text)
@@ -59,7 +59,7 @@ func main() error {
     let _, aerr = strconv.Atoi("12x")
     fmt.Println(aerr)
     // Seek, Rename (replacing a file) and Chmod
-    let ?err = os.WriteFile("native_os_a.tmp", bytes("hello, world"))
+    let ?err = os.WriteFile("native_os_a.tmp", []u8("hello, world"))
     let mut sf, ?err = os.Open("native_os_a.tmp")
     let pos, ?err = sf.Seek(7, io.SeekStart)
     let mut sbuf = make([]u8, 5)
@@ -69,7 +69,7 @@ func main() error {
     let back, ?err = sf.Seek(-5, io.SeekCurrent)
     fmt.Println(pos, word, end, back)
     let ?err = sf.Close()
-    let ?err = os.WriteFile("native_os_b.tmp", bytes("old"))
+    let ?err = os.WriteFile("native_os_b.tmp", []u8("old"))
     let ?err = os.Rename("native_os_a.tmp", "native_os_b.tmp")
     let moved, ?err = os.ReadFile("native_os_b.tmp")
     let mtext, _ = string(moved)

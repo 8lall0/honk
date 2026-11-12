@@ -54,7 +54,7 @@ func serve(s own http.Server, l own net.Listener, cert own tls.Certificate, secu
     } else {
         err = s.Serve(own l)
     }
-    send(done, format("serve returned: {}", err))
+    send(done, fmt.Sprintf("serve returned: {}", err))
 }
 
 func fetch(c own http.Client, url own string, out chan string) {
@@ -64,7 +64,7 @@ func fetch(c own http.Client, url own string, out chan string) {
         return
     }
     let text, _ = string(r.Body)
-    send(out, format("{} {}", r.Proto, text))
+    send(out, fmt.Sprintf("{} {}", r.Proto, text))
 }
 
 func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) error {
@@ -77,7 +77,7 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     if secure {
         scheme = "https"
     }
-    let base = format("{}://{}", scheme, addr)
+    let base = fmt.Sprintf("{}://{}", scheme, addr)
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(roots)
 
@@ -106,12 +106,12 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     // a multipart upload
     let mut w = multipart.NewWriter()
     let ?f1 = w.WriteField("title", "my goose")
-    let ?f2 = w.WriteFile("file", "goose.txt", bytes(strings.Repeat("Honk! ", 1000)))
+    let ?f2 = w.WriteFile("file", "goose.txt", []u8(strings.Repeat("Honk! ", 1000)))
     let ?f3 = w.Close()
     let r4, ?e4 = c.Post(base + "/upload", w.FormDataContentType(), w.Bytes())
     let b4, _ = string(r4.Body)
     fmt.Println(label, r4.StatusCode, b4)
-    let r5, ?e5 = c.Post(base + "/upload", "text/plain", bytes("not a form"))
+    let r5, ?e5 = c.Post(base + "/upload", "text/plain", []u8("not a form"))
     let b5, _ = string(r5.Body)
     fmt.Println(label, r5.StatusCode, strings.TrimSpace(b5))
 
@@ -130,9 +130,9 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
 }
 
 func main() error {
-    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let mut roots = x509.NewCertPool()
-    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let ?e1 = run("http:", false, roots, cert)
     let ?e2 = run("https:", true, roots, cert)
     return nil

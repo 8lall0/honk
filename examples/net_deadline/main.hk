@@ -13,7 +13,7 @@ func quiet(l own net.Listener, go_ chan bool) error {
     let mut ln = l
     let mut c, ?err = ln.Accept()
     let _, _ = recv(go_)
-    let _, ?werr = c.Write(bytes("late\n"))
+    let _, ?werr = c.Write([]u8("late\n"))
     return nil
 }
 
@@ -53,7 +53,7 @@ func main() error {
     // refused, through the timed connect (the listener is gone with
     // quiet); Windows retries a refused connection for about 2s first
     let _, refused = net.DialTimeout("tcp", addr, 10 * time.Second)
-    fmt.Println(errors.Is(refused, os.ErrDeadlineExceeded), strings.HasPrefix(str(refused), format("dial tcp {}: connect", addr)))
+    fmt.Println(errors.Is(refused, os.ErrDeadlineExceeded), strings.HasPrefix(str(refused), fmt.Sprintf("dial tcp {}: connect", addr)))
 
     // a deadline that has already passed
     let _, derr2 = net.DialTimeout("tcp", addr, 1)

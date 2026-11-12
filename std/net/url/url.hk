@@ -190,15 +190,15 @@ func unescape(s string, mode int) (string, error) {
                     if end - i > 3 {
                         end = i + 3
                     }
-                    return "", escapeError(substr(s, i, end))
+                    return "", escapeError(clone(s[i:end]))
                 }
-                if mode == encodeHost && unhex(s[i + 1]) < 8 && substr(s, i, i + 3) != "%25" {
-                    return "", escapeError(substr(s, i, i + 3))
+                if mode == encodeHost && unhex(s[i + 1]) < 8 && clone(s[i:i + 3]) != "%25" {
+                    return "", escapeError(clone(s[i:i + 3]))
                 }
                 if mode == encodeZone {
                     let v = unhex(s[i + 1]) << 4 | unhex(s[i + 2])
-                    if substr(s, i, i + 3) != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
-                        return "", escapeError(substr(s, i, i + 3))
+                    if clone(s[i:i + 3]) != "%25" && v != ' ' && shouldEscape(v, encodeHost) {
+                        return "", escapeError(clone(s[i:i + 3]))
                     }
                 }
                 i += 3
@@ -209,7 +209,7 @@ func unescape(s string, mode int) (string, error) {
             }
             else {
                 if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
-                    return "", error(format("invalid character {} in host name", strconv.Quote(substr(s, i, i + 1))))
+                    return "", error(format("invalid character {} in host name", strconv.Quote(clone(s[i:i + 1]))))
                 }
                 i++
             }
@@ -258,7 +258,7 @@ func getScheme(raw string) (string, string, error) {
             if i == 0 {
                 return "", "", error("missing protocol scheme")
             }
-            return substr(raw, 0, i), substr(raw, i + 1, len(raw)), nil
+            return clone(raw[0:i]), clone(raw[i + 1:len(raw)]), nil
         } else {
             return "", clone(raw), nil
         }
@@ -272,8 +272,8 @@ func Parse(raw string) (URL, error) {
     let mut frag = ""
     let hash = strings.Index(raw, "#")
     if hash >= 0 {
-        u = substr(raw, 0, hash)
-        frag = substr(raw, hash + 1, len(raw))
+        u = clone(raw[0:hash])
+        frag = clone(raw[hash + 1:len(raw)])
     }
     let mut url, err = parse(u, false)
     if err != nil {
@@ -325,12 +325,12 @@ func parse(raw string, viaRequest bool) (URL, error) {
     let mut rest = rest0
     if strings.HasSuffix(rest, "?") && strings.Count(rest, "?") == 1 {
         url.ForceQuery = true
-        rest = substr(rest, 0, len(rest) - 1)
+        rest = clone(rest[0:len(rest) - 1])
     } else {
         let q = strings.Index(rest, "?")
         if q >= 0 {
-            url.RawQuery = substr(rest, q + 1, len(rest))
-            rest = substr(rest, 0, q)
+            url.RawQuery = clone(rest[q + 1:len(rest)])
+            rest = clone(rest[0:q])
         }
     }
     if !strings.HasPrefix(rest, "/") {
@@ -345,19 +345,19 @@ func parse(raw string, viaRequest bool) (URL, error) {
         let mut segment = clone(rest)
         let slash = strings.Index(rest, "/")
         if slash >= 0 {
-            segment = substr(rest, 0, slash)
+            segment = clone(rest[0:slash])
         }
         if strings.Contains(segment, ":") {
             return URL{}, error("first path segment in URL cannot contain colon")
         }
     }
     if (url.Scheme != "" || (!viaRequest && !strings.HasPrefix(rest, "///"))) && strings.HasPrefix(rest, "//") {
-        let mut authority = substr(rest, 2, len(rest))
+        let mut authority = clone(rest[2:len(rest)])
         let mut after = ""
         let slash = strings.Index(authority, "/")
         if slash >= 0 {
-            after = substr(authority, slash, len(authority))
-            authority = substr(authority, 0, slash)
+            after = clone(authority[slash:len(authority)])
+            authority = clone(authority[0:slash])
         }
         let user, host, ?aerr = parseAuthority(url.Scheme, authority)
         url.User = user
@@ -374,13 +374,13 @@ func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
     let i = strings.LastIndex(authority, "@")
     let mut hostPart = clone(authority)
     if i >= 0 {
-        hostPart = substr(authority, i + 1, len(authority))
+        hostPart = clone(authority[i + 1:len(authority)])
     }
     let host, ?err = parseHost(scheme, hostPart)
     if i < 0 {
         return Userinfo{}, host, nil
     }
-    let userinfo = substr(authority, 0, i)
+    let userinfo = clone(authority[0:i])
     if !validUserinfo(userinfo) {
         return Userinfo{}, "", error("net/url: invalid userinfo")
     }
@@ -389,8 +389,8 @@ func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
         let name, ?uerr = unescape(userinfo, encodeUserPassword)
         return User(name), host, nil
     }
-    let name, ?nerr = unescape(substr(userinfo, 0, colon), encodeUserPassword)
-    let password, ?perr = unescape(substr(userinfo, colon + 1, len(userinfo)), encodeUserPassword)
+    let name, ?nerr = unescape(clone(userinfo[0:colon]), encodeUserPassword)
+    let password, ?perr = unescape(clone(userinfo[colon + 1:len(userinfo)]), encodeUserPassword)
     return UserPassword(name, password), host, nil
 }
 
@@ -420,17 +420,17 @@ func parseHost(scheme string, host string) (string, error) {
         if close < 0 {
             return "", error("missing ']' in host")
         }
-        let colonPort = substr(host, close + 1, len(host))
+        let colonPort = clone(host[close + 1:len(host)])
         if !validOptionalPort(colonPort) {
             return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
         }
         let port, ?perr = unescape(colonPort, encodeHost)
-        let hostname = substr(host, 1, close)
+        let hostname = clone(host[1:close])
         let mut name = ""
         let zone = strings.Index(hostname, "%25")
         if zone >= 0 {
-            let h, ?herr = unescape(substr(hostname, 0, zone), encodeHost)
-            let z, ?zerr = unescape(substr(hostname, zone, len(hostname)), encodeZone)
+            let h, ?herr = unescape(clone(hostname[0:zone]), encodeHost)
+            let z, ?zerr = unescape(clone(hostname[zone:len(hostname)]), encodeZone)
             name = h + z
         } else {
             let h, ?herr = unescape(hostname, encodeHost)
@@ -440,7 +440,7 @@ func parseHost(scheme string, host string) (string, error) {
         let mut addr = clone(name)
         let pct = strings.Index(name, "%")
         if pct >= 0 {
-            addr = substr(name, 0, pct)
+            addr = clone(name[0:pct])
         }
         let ip, ok = net.ParseIP(addr)
         if !ok || !strings.Contains(addr, ":") {
@@ -465,7 +465,7 @@ func parseHost(scheme string, host string) (string, error) {
         if last != i && scheme != "http" && scheme != "https" {
             i = last
         }
-        let colonPort = substr(host, i, len(host))
+        let colonPort = clone(host[i:len(host)])
         if !validOptionalPort(colonPort) {
             return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
         }
@@ -579,7 +579,7 @@ func (u URL) String() string {
         let mut path = u.EscapedPath()
         if u.OmitHost && u.Host == "" && !u.User.Set && strings.HasPrefix(path, "//") {
             append(mut out, "%2F")
-            path = substr(path, 1, len(path))
+            path = clone(path[1:len(path)])
         }
         if path != "" && path[0] != '/' && u.Host != "" {
             append(mut out, "/")
@@ -588,7 +588,7 @@ func (u URL) String() string {
             let mut segment = clone(path)
             let slash = strings.Index(path, "/")
             if slash >= 0 {
-                segment = substr(path, 0, slash)
+                segment = clone(path[0:slash])
             }
             if strings.Contains(segment, ":") {
                 append(mut out, "./")
@@ -652,12 +652,12 @@ func splitHostPort(hostPort string) (string, string) {
     let mut host = clone(hostPort)
     let mut port = ""
     let colon = strings.LastIndex(host, ":")
-    if colon >= 0 && validOptionalPort(substr(host, colon, len(host))) {
-        port = substr(host, colon + 1, len(host))
-        host = substr(host, 0, colon)
+    if colon >= 0 && validOptionalPort(clone(host[colon:len(host)])) {
+        port = clone(host[colon + 1:len(host)])
+        host = clone(host[0:colon])
     }
     if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-        host = substr(host, 1, len(host) - 1)
+        host = clone(host[1:len(host) - 1])
     }
     return host, port
 }
@@ -707,7 +707,7 @@ func resolvePath(base string, ref string) string {
         full = clone(base)
     } else if ref[0] != '/' {
         let i = strings.LastIndex(base, "/")
-        full = substr(base, 0, i + 1) + ref
+        full = clone(base[0:i + 1]) + ref
     } else {
         full = clone(ref)
     }
@@ -722,8 +722,8 @@ func resolvePath(base string, ref string) string {
     for found {
         let i = strings.Index(remaining, "/")
         if i >= 0 {
-            elem = substr(remaining, 0, i)
-            remaining = substr(remaining, i + 1, len(remaining))
+            elem = clone(remaining[0:i])
+            remaining = clone(remaining[i + 1:len(remaining)])
         } else {
             elem = clone(remaining)
             remaining = ""
@@ -735,9 +735,9 @@ func resolvePath(base string, ref string) string {
                 continue
             }
             ".." {
-                let k = strings.LastIndex(substr(dst, 1, len(dst)), "/")
+                let k = strings.LastIndex(clone(dst[1:len(dst)]), "/")
                 if k >= 0 {
-                    dst = substr(dst, 0, k + 1)
+                    dst = clone(dst[0:k + 1])
                 } else {
                     dst = "/"
                 }
@@ -756,7 +756,7 @@ func resolvePath(base string, ref string) string {
         append(mut dst, "/")
     }
     if len(dst) > 1 && dst[1] == '/' {
-        return substr(dst, 1, len(dst))
+        return clone(dst[1:len(dst)])
     }
     return dst
 }
@@ -852,8 +852,8 @@ func ParseQuery(query string) (Values, error) {
         let mut value = ""
         let eq = strings.Index(pair, "=")
         if eq >= 0 {
-            key = substr(pair, 0, eq)
-            value = substr(pair, eq + 1, len(pair))
+            key = clone(pair[0:eq])
+            value = clone(pair[eq + 1:len(pair)])
         }
         let k, kerr = QueryUnescape(key)
         if kerr != nil {

@@ -19,7 +19,7 @@ func describe(st tls.ConnectionState) string {
     if len(st.PeerCertificates) > 0 {
         peer = clone(st.PeerCertificates[0].Subject.CommonName)
     }
-    return format("{} {} resumed={} peer={}", tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.DidResume, peer)
+    return fmt.Sprintf("{} {} resumed={} peer={}", tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.DidResume, peer)
 }
 
 // serve answers each connection with "ok" and reports what it saw.
@@ -27,17 +27,17 @@ func serve(c own tls.Conn, done chan string) {
     let mut conn = c
     let err = conn.Handshake()
     if err != nil {
-        send(done, format("server: {}", err))
+        send(done, fmt.Sprintf("server: {}", err))
         return
     }
     let _, rerr = io.ReadAll(mut conn)
     if rerr != nil {
-        send(done, format("server: {}", rerr))
+        send(done, fmt.Sprintf("server: {}", rerr))
         return
     }
-    let _, _ = conn.Write(bytes("ok"))
+    let _, _ = conn.Write([]u8("ok"))
     let _ = conn.Close()
-    send(done, format("server: {}", describe(conn.ConnectionState())))
+    send(done, fmt.Sprintf("server: {}", describe(conn.ConnectionState())))
 }
 
 func accept(l own tls.Listener, done chan string) {
@@ -52,7 +52,7 @@ func accept(l own tls.Listener, done chan string) {
 }
 
 func pair(certPEM string, keyPEM string) tls.Certificate {
-    let c, err = tls.X509KeyPair(bytes(certPEM), bytes(keyPEM))
+    let c, err = tls.X509KeyPair([]u8(certPEM), []u8(keyPEM))
     if err != nil {
         fmt.Println(err)
     }
@@ -78,7 +78,7 @@ func try(label string, addr string, config tls.Config, done chan string) {
     if err != nil {
         fmt.Println(label, "dial:", err)
     } else {
-        let _, _ = c.Write(bytes("hello"))
+        let _, _ = c.Write([]u8("hello"))
         let _ = c.CloseWrite()
         let reply, rerr = io.ReadAll(mut c)
         if rerr != nil {
@@ -95,13 +95,13 @@ func try(label string, addr string, config tls.Config, done chan string) {
 func main() {
     let done = make(chan string, 4)
     let mut roots = x509.NewCertPool()
-    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let ecdsaCert = pair(embed.File("ecdsa.pem"), embed.File("ecdsa.key"))
     let rsaCert = pair(embed.File("rsa.pem"), embed.File("rsa.key"))
     let client = pair(embed.File("client.pem"), embed.File("client.key"))
     let clientRSA = pair(embed.File("clientrsa.pem"), embed.File("clientrsa.key"))
     let rogue = pair(embed.File("rogue.pem"), embed.File("rogue.key"))
-    let _, mismatch = tls.X509KeyPair(bytes(embed.File("rsa.pem")), bytes(embed.File("ecdsa.key")))
+    let _, mismatch = tls.X509KeyPair([]u8(embed.File("rsa.pem")), []u8(embed.File("ecdsa.key")))
     fmt.Println(mismatch)
     let base = tls.Config{ ServerName: "localhost", RootCAs: clone(roots) }
 
@@ -186,7 +186,7 @@ func main() {
     // HTTPS: a client certificate the handler sees in r.TLS, resumed
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = w.Write(bytes(describe(r.TLS)))
+        let _, _ = w.Write([]u8(describe(r.TLS)))
     })
     let ln, _ = net.Listen("tcp", "127.0.0.1:0")
     let haddr = ln.Addr()
@@ -196,7 +196,7 @@ func main() {
     hc.TLSClientConfig = clone(cachedCert)
     hc.TLSClientConfig.ServerName = ""
     for _ in 0..2 {
-        let resp, herr = hc.Get(format("https://{}/", haddr))
+        let resp, herr = hc.Get(fmt.Sprintf("https://{}/", haddr))
         if herr != nil {
             fmt.Println("https:", herr)
         } else {
@@ -204,7 +204,7 @@ func main() {
             fmt.Println("https:", resp.StatusCode, text)
         }
     }
-    let _, refused = http.Get(format("https://{}/", haddr))
+    let _, refused = http.Get(fmt.Sprintf("https://{}/", haddr))
     fmt.Println("https without a certificate:", refused != nil)
 }
 

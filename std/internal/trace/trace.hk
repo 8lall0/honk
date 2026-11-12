@@ -134,15 +134,15 @@ func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, po
     if !found {
         return false
     }
-    let bias = wrap_sub(anchor, mainLo)
+    let bias = wrapSub(anchor, mainLo)
     let mut addrs []u64
     for pc in pcs {
         if exact != 0 && pc == exact {
-            append(mut addrs, wrap_sub(pc, bias))
-            at = rowPos(d, wrap_sub(pc, bias))
+            append(mut addrs, wrapSub(pc, bias))
+            at = rowPos(d, wrapSub(pc, bias))
         } else {
             // the call instruction: just before the return address
-            append(mut addrs, wrap_sub(wrap_sub(pc, bias), 1))
+            append(mut addrs, wrapSub(wrapSub(pc, bias), 1))
         }
     }
     let mut chains [][]int
@@ -360,7 +360,7 @@ func sections(b []u8, secs mut map[string]section) bool {
             }
             let mut name = cstr(b, h)
             if len(name) > 8 {
-                name = substr(name, 0, 8)
+                name = clone(name[0:8])
             }
             if len(name) > 1 && name[0] == '/' && symtab > 0 {
                 // a long name, in the COFF string table
@@ -492,7 +492,7 @@ func sleb(b []u8, c mut cur) i64 {
         shift += 7
         if x & 0x80 == 0 {
             if shift < 64 && x & 0x40 != 0 {
-                v |= wrap_sub(u64(0), u64(1) << shift) // sign extension
+                v |= wrapSub(u64(0), u64(1) << shift) // sign extension
             }
             if v < u64(1) << 63 {
                 return i64(v)
@@ -789,7 +789,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
             if hasLo && hi > 0 {
                 let mut h = hi
                 if hiOff {
-                    h = wrap_add(lo, hi)
+                    h = wrapAdd(lo, hi)
                 }
                 append(mut spans, span{ lo: lo, hi: h })
             } else if ranges >= 0 {
@@ -833,7 +833,7 @@ func rangeList(b []u8, secs map[string]section, off int, base u64, spans mut []s
             bs = hi
             continue
         }
-        append(mut spans, span{ lo: wrap_add(bs, lo), hi: wrap_add(bs, hi) })
+        append(mut spans, span{ lo: wrapAdd(bs, lo), hi: wrapAdd(bs, hi) })
     }
 }
 
@@ -888,8 +888,8 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
             name = dirs[dir - 1] + "/" + name
         }
         let prefix = compDir + "/"
-        if compDir != "" && len(name) > len(prefix) && substr(name, 0, len(prefix)) == prefix {
-            name = substr(name, len(prefix), len(name))
+        if compDir != "" && len(name) > len(prefix) && clone(name[0:len(prefix)]) == prefix {
+            name = clone(name[len(prefix):len(name)])
         }
         append(mut d.files, own name)
     }
@@ -905,7 +905,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
         let op = u8at(b, mut c)
         if op >= opBase {
             let adj = op - opBase
-            addr = wrap_add(addr, u64(adj / lineRange) * minInst)
+            addr = wrapAdd(addr, u64(adj / lineRange) * minInst)
             line += lineBase + adj % lineRange
             append(mut d.rows, row{ addr: addr, file: fileBase + file - 1, line: line, col: col })
             continue
@@ -935,7 +935,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
                 append(mut d.rows, row{ addr: addr, file: fileBase + file - 1, line: line, col: col })
             }
             2 {
-                addr = wrap_add(addr, uleb(b, mut c) * minInst)
+                addr = wrapAdd(addr, uleb(b, mut c) * minInst)
             }
             3 {
                 line += int(sleb(b, mut c))
@@ -947,10 +947,10 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
                 col = int(uleb(b, mut c))
             }
             8 {
-                addr = wrap_add(addr, u64((255 - opBase) / lineRange) * minInst)
+                addr = wrapAdd(addr, u64((255 - opBase) / lineRange) * minInst)
             }
             9 {
-                addr = wrap_add(addr, fixed(b, mut c, 2))
+                addr = wrapAdd(addr, fixed(b, mut c, 2))
             }
             else {
                 // 6, 7, 10, 11 take no operand; others (12...) their count

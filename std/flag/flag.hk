@@ -242,7 +242,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
                 break
             }
         }
-        let mut name = substr(s, minuses, len(s))
+        let mut name = clone(s[minuses:len(s)])
         if len(name) == 0 || name[0] == u8('-') || name[0] == u8('=') {
             return error(format("bad flag syntax: {}", s))
         }
@@ -251,9 +251,9 @@ func (f mut FlagSet) Parse(arguments []string) error {
         let mut hasValue = false
         let eq = strings.IndexByte(name, u8('='))
         if eq > 0 {
-            text = substr(name, eq + 1, len(name))
+            text = clone(name[eq + 1:len(name)])
             hasValue = true
-            name = substr(name, 0, eq)
+            name = clone(name[0:eq])
         }
         let k = f.find(name)
         if k < 0 {
@@ -418,13 +418,13 @@ func describe(fl flagDef) string {
 func unquoteUsage(fl flagDef) (string, string) {
     let first = strings.IndexByte(fl.usage, u8('`'))
     if first >= 0 {
-        let after = substr(fl.usage, first + 1, len(fl.usage))
+        let after = clone(fl.usage[first + 1:len(fl.usage)])
         let second = strings.IndexByte(after, u8('`'))
         if second >= 0 {
-            let name = substr(after, 0, second)
-            let mut usage = substr(fl.usage, 0, first)
+            let name = clone(after[0:second])
+            let mut usage = clone(fl.usage[0:first])
             append(mut usage, name)
-            append(mut usage, substr(after, second + 1, len(after)))
+            append(mut usage, clone(after[second + 1:len(after)]))
             return name, usage
         }
     }

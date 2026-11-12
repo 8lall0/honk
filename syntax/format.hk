@@ -9,6 +9,7 @@
 module syntax
 
 import "strings"
+import "unicode/utf8"
 
 // Format returns src formatted, or the lexer's error.
 func Format(src string) (string, Diag, bool) {
@@ -89,7 +90,7 @@ func runeLen(s string) int {
     let mut n = 0
     let mut i = 0
     for i < len(s) {
-        let _, size = decode_rune(s, i)
+        let _, size = utf8.DecodeRuneInString(s[i:])
         i += size
         n++
     }
@@ -450,7 +451,7 @@ func (f mut formatter) alignFields() {
             let code = clone(f.lines[k].code)
             let nl = f.lines[k].nameLen
             let name = substrRunes(code, nl)
-            let rest = strings.TrimLeft(substr(code, len(name), len(code)), " ")
+            let rest = strings.TrimLeft(clone(code[len(name):len(code)]), " ")
             if rest != "" {
                 f.lines[k].code = name + strings.Repeat(" ", width - nl + 1) + rest
             }
@@ -464,11 +465,11 @@ func substrRunes(s string, n int) string {
     let mut i = 0
     let mut k = 0
     for i < len(s) && k < n {
-        let _, size = decode_rune(s, i)
+        let _, size = utf8.DecodeRuneInString(s[i:])
         i += size
         k++
     }
-    return substr(s, 0, i)
+    return clone(s[0:i])
 }
 
 // alignComments pads the code of consecutive lines with trailing comments.

@@ -31,12 +31,12 @@ func Decode(data []u8) (Block, []u8, bool) {
         if typeEnd < 0 {
             return Block{}, []u8{}, false
         }
-        let typ = substr(text, start + 11, typeEnd)
+        let typ = clone(text[start + 11:typeEnd])
         let mut lineEnd = indexFrom(text, "\n", typeEnd)
         if lineEnd < 0 {
             return Block{}, []u8{}, false
         }
-        if strings.TrimSpace(substr(text, typeEnd + 5, lineEnd)) != "" {
+        if strings.TrimSpace(clone(text[typeEnd + 5:lineEnd])) != "" {
             at = lineEnd
             continue
         }
@@ -47,7 +47,7 @@ func Decode(data []u8) (Block, []u8, bool) {
         }
         let mut block = Block{ Type: clone(typ) }
         // headers: "Key: value" lines before a blank line
-        let body = substr(text, lineEnd + 1, end)
+        let body = clone(text[lineEnd + 1:end])
         let lines = strings.Split(body, "\n")
         let mut first = 0
         if len(lines) > 0 && strings.Contains(lines[0], ":") {
@@ -56,7 +56,7 @@ func Decode(data []u8) (Block, []u8, bool) {
                 if colon < 0 {
                     break
                 }
-                block.Headers.set(strings.TrimSpace(substr(lines[first], 0, colon)), strings.TrimSpace(substr(lines[first], colon + 1, len(lines[first]))))
+                block.Headers.set(strings.TrimSpace(clone(lines[first][0:colon])), strings.TrimSpace(clone(lines[first][colon + 1:len(lines[first])])))
                 first++
             }
         }
@@ -85,7 +85,7 @@ func indexFrom(s string, sub string, from int) int {
     if from > len(s) {
         return -1
     }
-    let i = strings.Index(substr(s, from, len(s)), sub)
+    let i = strings.Index(clone(s[from:len(s)]), sub)
     if i < 0 {
         return -1
     }
@@ -109,9 +109,9 @@ func EncodeToMemory(b Block) []u8 {
         if j > len(enc) {
             j = len(enc)
         }
-        append(mut out, substr(enc, i, j))
+        append(mut out, clone(enc[i:j]))
         append(mut out, "\n")
     }
     append(mut out, format("-----END {}-----\n", b.Type))
-    return bytes(out)
+    return []u8(out)
 }

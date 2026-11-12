@@ -180,7 +180,7 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
             append(mut line, strings.Trim(more, " \t"))
         }
         let colon = strings.IndexByte(line, ':')
-        let key = substr(line, 0, colon)
+        let key = clone(line[0:colon])
         if key == "" {
             return error(format("malformed MIME header line: {}", strconv.Quote(line)))
         }
@@ -189,7 +189,7 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
                 return error(format("malformed MIME header line: {}", strconv.Quote(line)))
             }
         }
-        let value = strings.TrimLeft(substr(line, colon + 1, len(line)), " \t")
+        let value = strings.TrimLeft(clone(line[colon + 1:len(line)]), " \t")
         for let mut i = 0; i < len(value); i++ {
             if (value[i] < ' ' && value[i] != '\t') || value[i] == 127 {
                 return error(format("malformed MIME header line: {}", strconv.Quote(line)))
@@ -279,7 +279,7 @@ func (r mut reader) chunked(c mut transport, h mut Header, out mut []u8, limit i
         let mut size = strings.TrimSpace(line)
         let semi = strings.IndexByte(size, ';')
         if semi >= 0 {
-            size = strings.TrimSpace(substr(size, 0, semi))
+            size = strings.TrimSpace(clone(size[0:semi]))
         }
         if size == "" || len(size) > 15 {
             return error("invalid byte in chunk length")

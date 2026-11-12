@@ -118,7 +118,7 @@ func Post(target string, contentType string, body []u8) (Response, error) {
 
 // PostForm posts data urlencoded.
 func PostForm(target string, data url.Values) (Response, error) {
-    return Client{}.Post(target, "application/x-www-form-urlencoded", bytes(data.Encode()))
+    return Client{}.Post(target, "application/x-www-form-urlencoded", []u8(data.Encode()))
 }
 
 // Query sends a QUERY request: body, of contentType, is the query (safe
@@ -149,7 +149,7 @@ func urlErrorOp(method string) string {
     if method == "" {
         return "Get"
     }
-    return substr(method, 0, 1) + strings.ToLower(substr(method, 1, len(method)))
+    return clone(method[0:1]) + strings.ToLower(clone(method[1:len(method)]))
 }
 
 func isRedirect(code int) bool {
@@ -444,7 +444,7 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     }
     append(mut head, req.Header.text([]string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Connection"}))
     append(mut head, "\r\n")
-    let _, werr = cn.Write(bytes(head))
+    let _, werr = cn.Write([]u8(head))
     if werr != nil {
         return Response{}, werr, true, cn, r, false
     }
@@ -471,12 +471,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
             return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line))), false, cn, r, false
         }
         resp = Response{}
-        resp.Proto = substr(line, 0, sp)
-        resp.Status = strings.TrimLeft(substr(line, sp + 1, len(line)), " ")
+        resp.Proto = clone(line[0:sp])
+        resp.Status = strings.TrimLeft(clone(line[sp + 1:len(line)]), " ")
         let mut code = clone(resp.Status)
         let sp2 = strings.Index(code, " ")
         if sp2 >= 0 {
-            code = substr(code, 0, sp2)
+            code = clone(code[0:sp2])
         }
         let n, cerr = strconv.Atoi(code)
         if len(code) != 3 || cerr != nil || n < 0 {

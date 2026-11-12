@@ -72,8 +72,8 @@ func SplitIR(ir string) []string {
         } else if strings.HasPrefix(l, "@") {
             let eq = strings.Index(l, " = ")
             if eq > 0 {
-                let name = substr(l, 0, eq)
-                let rest = substr(l, eq + 3, len(l))
+                let name = clone(l[0:eq])
+                let rest = clone(l[eq + 3:len(l)])
                 let dup = strings.HasPrefix(rest, "private unnamed_addr constant ")
                 globals.set(clone(name), irGlobal{ line: clone(l), dup: dup })
                 append(mut globalOrder, own name)
@@ -231,7 +231,7 @@ func unitText(lines []string, u int, types []string, decls []string, named []str
             let l = lines[k]
             if k == f.first {
                 if strings.HasPrefix(l, "define private ") && exported.has(f.name) {
-                    append(mut body, "define hidden " + substr(l, 15, len(l)))
+                    append(mut body, "define hidden " + clone(l[15:len(l)]))
                 } else {
                     append(mut body, l)
                 }
@@ -362,7 +362,7 @@ func unitKey(name string) string {
     if dot < 0 || strings.HasPrefix(n, "@") {
         return "rt" // honk_*, main
     }
-    match substr(n, 0, dot) {
+    match clone(n[0:dot]) {
         "drop", "clone", "text", "thunk", "go", "eq", "cmp", "fv", "cb", "mtab", "hash", "key" {
             return "rt"
         }
@@ -379,11 +379,11 @@ func defineName(l string) string {
         return ""
     }
     if at + 1 < len(l) && l[at + 1] == '"' {
-        let end = strings.IndexByte(substr(l, at + 2, len(l)), '"')
-        return substr(l, at, at + 2 + end + 1)
+        let end = strings.IndexByte(clone(l[at + 2:len(l)]), '"')
+        return clone(l[at:at + 2 + end + 1])
     }
-    let end = strings.IndexByte(substr(l, at, len(l)), '(')
-    return substr(l, at, at + end)
+    let end = strings.IndexByte(clone(l[at:len(l)]), '(')
+    return clone(l[at:at + end])
 }
 
 // declOf is the declaration of the function a define line defines: its
@@ -391,7 +391,7 @@ func defineName(l string) string {
 func declOf(l string) string {
     let name = defineName(l)
     let at = strings.Index(l, name)
-    let mut head = substr(l, 0, at)
+    let mut head = clone(l[0:at])
     head = strings.TrimPrefix(strings.TrimPrefix(head, "define private "), "define hidden ")
     head = strings.TrimPrefix(head, "define ")
     let open = at + len(name)
@@ -410,7 +410,7 @@ func declOf(l string) string {
             }
         }
     }
-    let params = substr(l, open + 1, close)
+    let params = clone(l[open + 1:close])
     let mut types []string
     for p in splitTop(params) {
         let s = strings.TrimSpace(p)
@@ -419,16 +419,16 @@ func declOf(l string) string {
         }
         let sp = strings.LastIndex(s, " ")
         if sp > 0 && s[sp + 1] == '%' {
-            append(mut types, substr(s, 0, sp))
+            append(mut types, clone(s[0:sp]))
         } else {
             append(mut types, clone(s))
         }
     }
-    let mut attrs = substr(l, close + 1, len(l))
+    let mut attrs = clone(l[close + 1:len(l)])
     attrs = strings.TrimSuffix(attrs, " {")
     let d = strings.Index(attrs, " !dbg ")
     if d >= 0 {
-        attrs = substr(attrs, 0, d)
+        attrs = clone(attrs[0:d])
     }
     return "declare hidden " + head + name + "(" + strings.Join(types, ", ") + ")" + attrs
 }
@@ -445,11 +445,11 @@ func splitTop(s string) []string {
         } else if c == ')' || c == '}' || c == ']' || c == '>' {
             depth--
         } else if c == ',' && depth == 0 {
-            append(mut out, substr(s, start, k))
+            append(mut out, clone(s[start:k]))
             start = k + 1
         }
     }
-    append(mut out, substr(s, start, len(s)))
+    append(mut out, clone(s[start:len(s)]))
     return out
 }
 
@@ -457,12 +457,12 @@ func splitTop(s string) []string {
 // hidden (linked from the other units).
 func hiddenGlobal(l string) string {
     let eq = strings.Index(l, " = ")
-    let name = substr(l, 0, eq)
-    let mut rest = substr(l, eq + 3, len(l))
+    let name = clone(l[0:eq])
+    let mut rest = clone(l[eq + 3:len(l)])
     if strings.HasPrefix(rest, "private ") {
-        rest = "hidden " + substr(rest, 8, len(rest))
+        rest = "hidden " + clone(rest[8:len(rest)])
     } else if strings.HasPrefix(rest, "internal ") {
-        rest = "hidden " + substr(rest, 9, len(rest))
+        rest = "hidden " + clone(rest[9:len(rest)])
     }
     return name + " = " + rest
 }
@@ -486,9 +486,9 @@ func scanRefs(l string, globals mut map[string]bool, mds mut map[int]bool) {
         }
         if c == '@' && k + 1 < n {
             if l[k + 1] == '"' {
-                let end = strings.IndexByte(substr(l, k + 2, n), '"')
+                let end = strings.IndexByte(clone(l[k + 2:n]), '"')
                 if end >= 0 {
-                    globals.set(substr(l, k, k + 2 + end + 1), true)
+                    globals.set(clone(l[k:k + 2 + end + 1]), true)
                     k = k + 2 + end + 1
                     continue
                 }
@@ -498,7 +498,7 @@ func scanRefs(l string, globals mut map[string]bool, mds mut map[int]bool) {
                 e++
             }
             if e > k + 1 {
-                globals.set(substr(l, k, e), true)
+                globals.set(clone(l[k:e]), true)
             }
             k = e
             continue
@@ -540,7 +540,7 @@ func mdNumber(l string, at int) int {
 func fnv(s string) u32 {
     let mut h = u32(2166136261)
     for k in 0..len(s) {
-        h = wrap_mul(h ^ u32(s[k]), u32(16777619))
+        h = wrapMul(h ^ u32(s[k]), u32(16777619))
     }
     return h
 }

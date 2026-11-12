@@ -221,7 +221,7 @@ func baseName(p string) string {
     for start > 0 && p[start - 1] != '/' && p[start - 1] != '\\' {
         start--
     }
-    return substr(p, start, end)
+    return clone(p[start:end])
 }
 
 // DirEntry is one entry of a directory (a subset of Go's fs.DirEntry).
@@ -292,7 +292,7 @@ func MkdirAll(path string) error {
         start--
     }
     if start > 1 {
-        let ?err = MkdirAll(substr(path, 0, start - 1))
+        let ?err = MkdirAll(clone(path[0:start - 1]))
     }
     let err = mkdir(path)
     if err != nil {

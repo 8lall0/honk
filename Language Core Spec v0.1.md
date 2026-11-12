@@ -90,41 +90,39 @@ The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `r
 
 **Floats.** `float` is 64 bits and `f32` 32. Float literals and constant expressions are **untyped**, like integer ones: `let x f32 = 0.1` and `v.x * 0.5` with an `f32` field are `f32` arithmetic, and a float constant with no context is a `float`. Each `f32` operation rounds to 32 bits (also when a constant expression is folded). Mixing `f32` and `float` needs a conversion: `f32(d)` rounds to the nearest `f32` (an infinity when too big), `float(x)` is exact. Converting either to an integer truncates and panics when out of range, as for `float`.
 
-**Wrapping arithmetic** is explicit: `wrap_add(a, b)`, `wrap_sub(a, b)` and `wrap_mul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrap_add(u8(250), 10) == 4`, `wrap_add(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrap_mul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
+**Wrapping arithmetic** is explicit: `wrapAdd(a, b)`, `wrapSub(a, b)` and `wrapMul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrapAdd(u8(250), 10) == 4`, `wrapAdd(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrapMul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
 
 ### Runes and strings
 
-A `string` is a sequence of UTF-8 bytes; a `rune` is one decoded character. Indexing a string gives a **byte** (`s[i]` is O(1)); walking characters goes through `decode_rune`, which returns the rune and how many bytes it used.
+A `string` is a sequence of UTF-8 bytes (always valid UTF-8); a `rune` is one decoded character. Indexing a string gives a **byte** (`s[i]` is O(1)); walking characters is a range loop, `for i, r in s` (`i` the byte offset); `unicode/utf8` has Go's functions for the rest.
 
 ```
 let s = "héllo"
-for let mut i = 0; i < len(s); {
-    let r, size = decode_rune(s, i)
-    fmt.Println(r)
-    i = i + size
+for i, r in s {
+    fmt.Println(i, r)
 }
+let r, size = utf8.DecodeRuneInString(s[1:])    // 'é', 2
 
 let mut out = ""
-append_rune(mut out, 'é')     // encodes to 2 bytes
+out += str('é')               // encodes to 2 bytes
 ```
 
-Invalid UTF-8 decodes to `'\u{FFFD}'` with size 1, so `decode_rune` never fails. Conversions: `rune(b)` from a byte, `int(r)` for the code point, `rune(n)` from an int (panics if not a valid code point).
+ Conversions: `rune(b)` from a byte, `int(r)` for the code point, `rune(n)` from an int (panics if not a valid code point).
 
 **Raw strings** are written between backticks, as in Go: `` `C:\dir\file` `` has no escapes and may span lines (carriage returns are dropped). A raw string cannot contain a backtick.
 
 ### String operations
 
-Strings are built and compared through built-ins. There is no `+` on strings, since it would hide an allocation.
-
-| Built-in | Result |
+| Operation | Result |
 | --- | --- |
 | `a == b`, `!=`, `<`, `<=`, `>`, `>=` | byte-wise comparison |
-| `concat(a, b) string` | a new owned string; `a` and `b` are read-borrowed (same as `a + b`) |
-| `append(mut s, t)` | appends string `t` to `s` in place |
-| `substr(s, start, end) string` | a copy of bytes `[start, end)`; panics if out of range or not on a character boundary |
-| `index(s, sub) int` | byte offset of the first match, or `-1` |
-| `bytes(s) []byte` | a copy of the bytes |
-| `string(bs) (string, error)` | from `[]byte`; error if not valid UTF-8 |
+| `a + b + c` | a new owned string (a chain is one allocation) |
+| `s += t`, `append(mut s, t)` | appends `t` to `s` in place |
+| `s[i:j]` | a view of bytes `[i, j)` (a borrow; panics if out of range or not on a character boundary); `clone(s[i:j])` is a string of its own |
+| `[]u8(s)` | a copy of the bytes |
+| `string(bs) (string, error)` | from `[]u8`; error if not valid UTF-8 |
+
+Searching, splitting and the like are in `strings` (`strings.Index`, `strings.Split`...).
 
 A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
 
@@ -145,7 +143,7 @@ Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
 
 ### Formatting and output
 
-**Every value formats, and the same way everywhere**: `str(x)`, `format("{}", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
+**Every value formats, and the same way everywhere**: `str(x)`, `fmt.Sprintf("{}", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
 
 - **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
 - **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
@@ -155,22 +153,22 @@ Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
 | Built-in | Result |
 | --- | --- |
 | `str(x) string` | text of any value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`, `"[1 2]"`) |
-| `str_base(n, base) string` | an integer in base 2 to 36: `str_base(255, 16) == "ff"` |
-| `format(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
+| `fmt.Sprintf(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
+| `strconv.FormatInt(n, base)` | an integer in base 2 to 36: `strconv.FormatInt(255, 16) == "ff"` (`FormatUint` for a `u64`) |
 
-**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("{} items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr); they are a compile error outside it.
+**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("{} items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr), and implements `fmt`, `strings`, `strconv`, `errors` and `unicode/utf8` over a few more (`format`, `index`, `str_base`, `wrap`, `decode_rune`, `append_rune`); they are a compile error outside it, which names the function to use instead.
 
 ```
 let line = 12
-let msg = format("{}: found {} items, {}", path, n, ok)
+let msg = fmt.Sprintf("{}: found {} items, {}", path, n, ok)
 fmt.Println(msg)
 
 ?err {
-    return wrap(own err, format("line {}", line))
+    return errors.Wrap(own err, fmt.Sprintf("line {}", line))
 }
 ```
 
-- `format`'s template must be a **string literal**, so the compiler checks that the number of `{}` matches the arguments.
+- When `fmt.Sprintf`'s template is a **string literal**, the compiler checks that the number of `{}` matches the arguments (and formats it inline); another template is formatted at run time.
 - `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message (a `nil` error prints `<nil>`).
 
 ### Structs
@@ -360,10 +358,10 @@ for x in xs[2:] { ... }        // range over part of a slice
 let mine = clone(xs[1:3])      // a []int of its own
 ```
 
-- A view can be used where a read borrow can: a read argument, `let v = x[lo:hi]` (a local borrow), a range subject, an operand, `len`, `str`, `format`. It cannot be moved, stored, returned, sent, passed `mut` or `own`, or assigned to; `clone` makes an owned copy.
+- A view can be used where a read borrow can: a read argument, `let v = x[lo:hi]` (a local borrow), a range subject, an operand, `len`, `str`, `fmt.Sprintf`. It cannot be moved, stored, returned, sent, passed `mut` or `own`, or assigned to; `clone` makes an owned copy.
 - Like any borrow, it is invalidated when its base changes (`append(mut xs, ...)`, assigning `xs`, ...), and using it afterwards is an error.
 - Missing bounds are `0` and `len(x)`. It panics unless `0 <= lo <= hi <= len(x)` (`slice bounds out of range [1:3] with length 2`); a string view must also cut between characters. Constant bounds are checked at compile time where they can be.
-- **Mutable views**: `f(mut xs[2:5])` passes a view to a `mut []T` parameter **that never grows or replaces its slice**: it may change elements (`xs[i] = v`, `for x in mut xs`, `swap`), not `append`, `truncate`, `take` or assign the whole slice, nor pass it on as `mut` to a function that does (or to a function value, which the compiler cannot see). An interface method's parameter counts as growing if it grows in any method of the program that implements the interface, so `r.Read(mut buf[n:])` through an `io.Reader` works when no reader grows its buffer. The compiler works this out over every function, so `sort.Slice(mut xs[2:5])` and `f.Read(mut buf[n:])` work, and a function that may grow its argument is an error at the call with a view. Views of strings stay read only, and two views of one slice cannot be passed `mut` to the same call. (`substr` still makes an owned copy of part of a string.)
+- **Mutable views**: `f(mut xs[2:5])` passes a view to a `mut []T` parameter **that never grows or replaces its slice**: it may change elements (`xs[i] = v`, `for x in mut xs`, `swap`), not `append`, `truncate`, `take` or assign the whole slice, nor pass it on as `mut` to a function that does (or to a function value, which the compiler cannot see). An interface method's parameter counts as growing if it grows in any method of the program that implements the interface, so `r.Read(mut buf[n:])` through an `io.Reader` works when no reader grows its buffer. The compiler works this out over every function, so `sort.Slice(mut xs[2:5])` and `f.Read(mut buf[n:])` work, and a function that may grow its argument is an error at the call with a view. Views of strings stay read only, and two views of one slice cannot be passed `mut` to the same call. (`clone(s[i:j])` makes an owned copy of part of a string.)
 
 ### Shared values: `rc T`
 
@@ -732,15 +730,15 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 | Group | Built-ins |
 | --- | --- |
 | Creation | `new(v) *T`, `rc(v) rc T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
-| Errors | `error(msg) error`, `wrap(own err, msg) error` (message becomes `msg: inner`) |
+| Errors | `error(msg) error`; `errors.Wrap(own err, msg) error` (message becomes `msg: inner`) is in `errors` |
 | Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `append(mut xs, ys...)` (all of a slice, or a string's bytes onto a `[]u8`), `copy(mut dst, src) int` (`min(len(dst), len(src))` elements; `dst` may be a view: `copy(mut buf[n:], src)`), `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)`. `copy` and `append(..., ys...)` move bytes (one `memmove`), so their elements must be copy types |
-| Strings | `a + b` (a new string; a chain is one allocation), `s += t` (appends in place), `concat(a, b) string`, `append(mut s, t)`, `substr(s, i, j) string`, `index(s, sub) int`, `bytes(s) []byte`, `string(bs) (string, error)` |
-| Runes | `decode_rune(s, i) (rune, int)`, `append_rune(mut s, r)`, `str(r) string` |
+| Strings | `a + b` (a new string; a chain is one allocation), `s += t` (appends in place), `append(mut s, t)`, `s[i:j]` (a view), `[]u8(s)`, `string(bs) (string, error)` |
+| Runes | `for i, r in s`, `str(r) string`; `unicode/utf8` for decoding by hand |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |
 | Channels | `send(ch, own v)`, `recv(ch) (T, bool)`, `close(ch)` |
 | Conversions | `int(x)`, `float(x)`, `f32(x)`, `rune(x)`, and one per sized integer: `i8(x)` ... `u64(x)` |
-| Wrapping arithmetic | `wrap_add(a, b)`, `wrap_sub(a, b)`, `wrap_mul(a, b)` (modulo 2^n, never panic) |
-| Formatting | `str(x) string`, `str_base(n, base) string`, `format(tmpl, args...) string` |
+| Wrapping arithmetic | `wrapAdd(a, b)`, `wrapSub(a, b)`, `wrapMul(a, b)` (modulo 2^n, never panic) |
+| Formatting | `str(x) string`; `fmt.Sprintf(tmpl, args...)` and `strconv.FormatInt(n, base)` are in std |
 | Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
 | Failure | `panic(msg)`: prints `panic: msg` and the stack, exits with status 2 (for broken invariants; expected failures are `error` values) |
 
@@ -886,7 +884,7 @@ let ErrNotFound = error("not found")
 
 func Get(key string) (string, error) {
     ...
-    return "", wrap(ErrNotFound, format("get {}", key))   // "get k: not found"
+    return "", errors.Wrap(ErrNotFound, fmt.Sprintf("get {}", key))   // "get k: not found"
 }
 
 // a caller
@@ -905,7 +903,7 @@ Writing `?err` in place of `err` in a `let` binds the error, checks it, and retu
 ```
 func LoadConfig(path string) (Config, error) {
     ?err {
-        return wrap(own err, "load config")
+        return errors.Wrap(own err, "load config")
     }
 
     let data, ?err = read_file(path)
@@ -919,7 +917,7 @@ Each `?err` line means exactly this:
 ```
 let data, err = read_file(path)
 if err != nil {
-    return Config{}, wrap(own err, "load config")   // zero values + the handler's error
+    return Config{}, errors.Wrap(own err, "load config")   // zero values + the handler's error
 }
 ```
 
@@ -1609,7 +1607,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | `if` / `else`, `for`, `break`, `continue`, `return`, `?err` and handlers | |
 | **static type checking** and **static ownership checking**; shared ownership (`rc T`, `weak T`) | |
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
-| overflow panics; wrapping built-ins `wrap_add`/`wrap_sub`/`wrap_mul` | |
+| overflow panics; wrapping built-ins `wrapAdd`/`wrapSub`/`wrapMul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted; tested on x86-64 Linux and Windows and arm64 Linux | macOS run in CI (only assembled today) |
 | `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; M:N scheduler with preemption, goroutine ids, deadlock detection | |
 | `asm`: checked operands and text, trusted modules, compiled to inline assembly | |
@@ -1620,7 +1618,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 
 - [x] **Shadowing.** Decided: allowed in nested blocks, an error in the same block (see Bindings).
 - [x] **`own` receivers.** Decided: a method that consumes its receiver (`func (c own Conn) close()`) is called as `c.close()`, with no marker, like `mut` receivers; `c` is moved, and the checker rejects any use after it.
-- [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrap_add`, `wrap_sub`, `wrap_mul` wrap (see Overflow). No wrapping operators.
+- [x] **Wrapping arithmetic.** Decided: overflow panics, and the built-ins `wrapAdd`, `wrapSub`, `wrapMul` wrap (see Overflow). No wrapping operators.
 - [x] **`*T` cycles.** Decided: a cycle of `*T` must still pass through an enum (see `*T`), even though zero pointers are now allocated lazily, so every recursive type has an explicit empty case.
 - [x] **Shared ownership.** Decided: a built-in `rc T`, a counted handle like `chan T`, whose value is lent by `read`/`update` and guarded at run time (a conflicting access panics). Cycles leak unless broken with `weak T` handles.
 - [x] **Cancellation.** Decided: in the standard library, not the language: `context` (Go's, without values), on channels: a closed `Done()` channel is the signal every goroutine can wait on in a `select`.

@@ -33,7 +33,7 @@ func Clean(p string) string {
                 for w > dotdot && out[w] != '/' {
                     w--
                 }
-                out = substr(out, 0, w)
+                out = clone(out[0:w])
             } else if !rooted {
                 if len(out) > 0 {
                     append(mut out, "/")
@@ -49,7 +49,7 @@ func Clean(p string) string {
             for e < n && p[e] != '/' {
                 e++
             }
-            append(mut out, substr(p, r, e))
+            append(mut out, clone(p[r:e]))
             r = e
         }
     }
@@ -76,7 +76,7 @@ func Base(p string) string {
     for start > 0 && p[start - 1] != '/' {
         start--
     }
-    return substr(p, start, end)
+    return clone(p[start:end])
 }
 
 // Dir returns all but the last element, cleaned: Dir("a/b/c") is "a/b".
@@ -89,7 +89,7 @@ func Dir(p string) string {
 func Ext(p string) string {
     for let mut i = len(p) - 1; i >= 0 && p[i] != '/'; i-- {
         if p[i] == '.' {
-            return substr(p, i, len(p))
+            return clone(p[i:len(p)])
         }
     }
     return ""
@@ -118,5 +118,5 @@ func Join(elems ...string) string {
 // Split splits p after its last slash: Split("a/b.txt") is ("a/", "b.txt").
 func Split(p string) (string, string) {
     let i = strings.LastIndex(p, "/")
-    return substr(p, 0, i + 1), substr(p, i + 1, len(p))
+    return clone(p[0:i + 1]), clone(p[i + 1:len(p)])
 }

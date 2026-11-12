@@ -163,7 +163,7 @@ changed) before committing.
   + c` is one new string (`stringPlus`: the chain's operands read in
   order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
   appends in place (`honk_str_append`, amortized; it frees the old
-  buffer after copying, so `s += s` works). `concat` stays.
+  buffer after copying, so `s += s` works).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -299,11 +299,23 @@ changed) before committing.
 - **Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,
   `MIN / -1`, and conversions (`u8(300)`, float→int out of range, NaN/Inf).
   Constant overflow is a compile error. Wrapping is explicit: built-ins
-  `wrap_add/wrap_sub/wrap_mul(a, b)` (same int type; an untyped constant
+  `wrapAdd/wrapSub/wrapMul(a, b)` (same int type; an untyped constant
   takes the other's type); no wrapping operators (decided).
 - **`*T` cycles must pass through an enum** (decided, even with lazy zero
   pointers): `struct Node { next *Node }` is rejected.
-- `rune` type; `s[i]` is a byte; `decode_rune`, `append_rune`.
+- `rune` type; `s[i]` is a byte; `for i, r in s`; `unicode/utf8`.
+- **Built-ins trimmed** (2026-11-12, user's call: coherence): `concat`,
+  `substr`, `bytes`, `wrap_add/sub/mul` are gone (`a + b`, views
+  `s[i:j]`/`clone(s[i:j])`, a `[]u8(s)` conversion (parser: `.bytes`,
+  also in argument position), `wrapAdd/Sub/Mul`); `format`, `index`,
+  `str_base`, `wrap`, `decode_rune`, `append_rune` are std-internal
+  primitives (`stdPrimitive`: fmt imports the modules that use format)
+  behind `fmt.Sprintf` (a literal template goes to the format built-in
+  as `.format`: checked and inline), `strings.Index`,
+  `strconv.FormatInt/FormatUint`, `errors.Wrap`, `std/unicode/utf8`
+  (Go's DecodeRuneInString...); range loops over strings use
+  `.decode_rune`. Using one outside std is an error naming the
+  replacement (`retiredBuiltin`).
 - **Output is `fmt`** (decided): programs use `fmt.Println/Print/Printf/
   Fprintln...`; the built-ins `print`/`eprint` exist only inside std
   modules (compile error elsewhere). `panic(msg string)` (2026-11-04
@@ -312,7 +324,7 @@ changed) before committing.
   zero: the compiler imports math/big, so it waits for the next seed). `parse_int` is gone: `strconv.Atoi`,
   `strconv.ParseInt(s, 0)`. The backend compiles std functions only
   when referenced (`stdQueue`).
-- Formatting: `str`, `str_base`, `format("{}", ...)` (literal
+- Formatting: `str`, `fmt.Sprintf("{}", ...)` (a literal
   template; checked at compile time). Every value formats, the same way
   as `fmt.Println` (decided 2026-11-03): a top-level `String() string`
   method is called (`stringMethod` in gbuiltins.hk), else `textFn`

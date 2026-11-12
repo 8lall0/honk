@@ -13,7 +13,7 @@ import "syntax"
 // fnValue is the named function fd as a value.
 func (g mut Gen) fnValue(fd int, sig int) string {
     let name = g.fnNameById(fd)
-    let thunk = substr(name, 0, len(name) - 1) + ".fv\""
+    let thunk = clone(name[0:len(name) - 1]) + ".fv\""
     if !g.helpers.has(thunk) {
         g.helpers.set(clone(thunk), true)
         let mut params []string
@@ -258,7 +258,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         g.dbgArg = 0
     }
     // the captures and parameters first, as in a named function
-    let paramStores = substr(g.body, len("start:\n"), len(g.body))
+    let paramStores = clone(g.body[len("start:\n"):len(g.body)])
     g.body = "start:\n"
     g.block(p, fl.Body, true)
     if !g.term {

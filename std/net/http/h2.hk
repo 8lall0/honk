@@ -86,7 +86,7 @@ func u32be(v int) []u8 {
 func h2Start(c mut transport) (h2conn, error) {
     let mut st = h2conn{ dec: hpack.NewDecoder(4096), nextStream: 1, maxFrame: 16384, sendWindow: 65535, initWindow: 65535,
         maxStreams: 1000 }
-    let _, ?perr = c.Write(bytes(h2Preface))
+    let _, ?perr = c.Write([]u8(h2Preface))
     // ENABLE_PUSH = 0, INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE = 10 MB
     let ?serr = writeFrame(mut c, frameSettings, 0, 0, settingsPayload([]int{2, 0, 4, h2Window, 6, 10485760}))
     let ?werr = writeFrame(mut c, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))

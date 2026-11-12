@@ -81,13 +81,13 @@ func isLocalhost(host0 string) bool {
     let mut host = strings.TrimSuffix(host0, ".")
     let i = strings.LastIndex(host, ".")
     if i >= 0 {
-        host = substr(host, i + 1, len(host))
+        host = clone(host[i + 1:len(host)])
     }
     return strings.EqualFold(host, "localhost")
 }
 
 func hasDotSuffix(s string, suffix string) bool {
-    return len(s) > len(suffix) && s[len(s) - len(suffix) - 1] == '.' && substr(s, len(s) - len(suffix), len(s)) == suffix
+    return len(s) > len(suffix) && s[len(s) - len(suffix) - 1] == '.' && clone(s[len(s) - len(suffix):len(s)]) == suffix
 }
 
 func jarHasPort(host string) bool {
@@ -137,8 +137,8 @@ func jarKey(host string) string {
     if i <= 0 {
         return clone(host)
     }
-    let prevDot = strings.LastIndex(substr(host, 0, i), ".")
-    return substr(host, prevDot + 1, len(host))
+    let prevDot = strings.LastIndex(clone(host[0:i]), ".")
+    return clone(host[prevDot + 1:len(host)])
 }
 
 func defaultPath(path string) string {
@@ -149,7 +149,7 @@ func defaultPath(path string) string {
     if i == 0 {
         return "/"
     }
-    return substr(path, 0, i)
+    return clone(path[0:i])
 }
 
 // domainAndType is the cookie's domain and whether it is host-only, or
@@ -363,7 +363,7 @@ func punyEncode(prefix string, s string) (string, bool) {
         append(mut runes, int(r))
         i += size
     }
-    let mut out = bytes(prefix)
+    let mut out = []u8(prefix)
     let mut b = 0
     let mut remaining = 0
     for r in runes {

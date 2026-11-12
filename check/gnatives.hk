@@ -72,10 +72,10 @@ func isDynamicNative(key string) bool {
         return true
     }
     if strings.HasPrefix(key, "std/math.") {
-        return mathFn(substr(key, 9, len(key))) != ""
+        return mathFn(clone(key[9:len(key)])) != ""
     }
     if strings.HasPrefix(key, "std/unicode.") {
-        let _, n = unicodeTableText(substr(key, 12, len(key)))
+        let _, n = unicodeTableText(clone(key[12:len(key)]))
         return n > 0
     }
     return false
@@ -124,7 +124,7 @@ func (g mut Gen) nativeBody(key string) string {
         return g.randNative()
     }
     if strings.HasPrefix(key, "std/crypto/x509.") {
-        return g.certStoreNative(substr(key, len("std/crypto/x509."), len(key)))
+        return g.certStoreNative(clone(key[len("std/crypto/x509."):len(key)]))
     }
     let fixed, isFixed = fixedNativeBody(key)
     if isFixed {
@@ -134,13 +134,13 @@ func (g mut Gen) nativeBody(key string) string {
         return fixed
     }
     if strings.HasPrefix(key, "std/math/bits.") {
-        return g.bitsNative(substr(key, 14, len(key)))
+        return g.bitsNative(clone(key[14:len(key)]))
     }
     if strings.HasPrefix(key, "std/simd.v_") {
-        return g.simdNative(substr(key, 9, len(key)))
+        return g.simdNative(clone(key[9:len(key)]))
     }
     if strings.HasPrefix(key, "std/math.") {
-        let name = substr(key, 9, len(key))
+        let name = clone(key[9:len(key)])
         let f = mathFn(name)
         if isMath2(name) {
             g.useIntrinsic(sp("declare double @%s(double, double)", f))
@@ -150,7 +150,7 @@ func (g mut Gen) nativeBody(key string) string {
         return sp("\n  %%r = call double @%s(double %%p0)\n  ret double %%r", f)
     }
     if strings.HasPrefix(key, "std/unicode.") {
-        let name = substr(key, 12, len(key))
+        let name = clone(key[12:len(key)])
         let table, n = g.unicodeTable(name)
         if isUnicodePred(name) {
             return sp("\n  %%r = call i1 @honk_in_table(i32 %%p0, ptr %s, i64 %d)\n  ret i1 %%r", table, str(n))
@@ -293,7 +293,7 @@ func dedupeDecls(text string) string {
         append(mut out, line)
         append(mut out, "\n")
     }
-    return substr(out, 0, len(out) - 1)
+    return clone(out[0:len(out) - 1])
 }
 
 // traceIR is honk_trace, which prints the panicking thread's stack: the
@@ -1323,7 +1323,7 @@ func (g mut Gen) bitsNative(name string) string {
         wide = "i64"
         bits = "32"
     }
-    let base = substr(name, 0, len(name) - 2)
+    let base = clone(name[0:len(name) - 2])
     if base == "Mul" {
         return sp(`
   %%a = zext %s %%p0 to %s
@@ -1447,13 +1447,13 @@ func simdSplat(x string, n string, ty string) string {
 
 // simdMaskType is the unsigned type of the masks a comparison of ty gives.
 func simdMaskType(ty string) string {
-    return "u" + substr(ty, 1, len(ty))
+    return "u" + clone(ty[1:len(ty)])
 }
 
 // simdNative is the body of a std/simd native, v_<op>_<type>: LLVM vector
 // operations (integer arithmetic wraps).
 func (g mut Gen) simdNative(name string) string {
-    let parts = strings.Split(substr(name, 2, len(name)), "_")
+    let parts = strings.Split(clone(name[2:len(name)]), "_")
     let op = parts[0]
     let ty = parts[1]
     let lanes, et, bits, kind = simdType(ty)

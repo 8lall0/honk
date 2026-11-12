@@ -145,14 +145,14 @@ func HasSuffix(s string, suffix string) bool {
 
 func TrimPrefix(s string, prefix string) string {
     if HasPrefix(s, prefix) {
-        return substr(s, len(prefix), len(s))
+        return clone(s[len(prefix):len(s)])
     }
     return clone(s)
 }
 
 func TrimSuffix(s string, suffix string) string {
     if HasSuffix(s, suffix) {
-        return substr(s, 0, len(s) - len(suffix))
+        return clone(s[0:len(s) - len(suffix)])
     }
     return clone(s)
 }
@@ -193,7 +193,7 @@ func TrimFunc(s string, f func(rune) bool) string {
             end = i
         }
     }
-    return substr(s, start, end)
+    return clone(s[start:end])
 }
 
 // trim cuts runes that are spaces (if spaces) or in cutset from the left
@@ -220,7 +220,7 @@ func trim(s string, cutset string, spaces bool, left bool, right bool) string {
             }
         }
     }
-    return substr(s, start, end)
+    return clone(s[start:end])
 }
 
 func cut(r rune, cutset string, spaces bool) bool {
@@ -246,10 +246,10 @@ func SplitN(s string, sep string, n int) []string {
         for let mut i = 0; i < len(s); {
             let _, size = decode_rune(s, i)
             if n > 0 && len(parts) == n - 1 {
-                append(mut parts, substr(s, i, len(s)))
+                append(mut parts, clone(s[i:len(s)]))
                 return parts
             }
-            append(mut parts, substr(s, i, i + size))
+            append(mut parts, clone(s[i:i + size]))
             i += size
         }
         return parts
@@ -257,14 +257,14 @@ func SplitN(s string, sep string, n int) []string {
     let mut start = 0
     for let mut i = 0; i + len(sep) <= len(s); {
         if (n < 0 || len(parts) < n - 1) && hasAt(s, sep, i) {
-            append(mut parts, substr(s, start, i))
+            append(mut parts, clone(s[start:i]))
             i += len(sep)
             start = i
         } else {
             i++
         }
     }
-    append(mut parts, substr(s, start, len(s)))
+    append(mut parts, clone(s[start:len(s)]))
     return parts
 }
 
@@ -276,7 +276,7 @@ func Fields(s string) []string {
         let r, size = decode_rune(s, i)
         if unicode.IsSpace(r) {
             if start >= 0 {
-                append(mut parts, substr(s, start, i))
+                append(mut parts, clone(s[start:i]))
                 start = -1
             }
         } else if start < 0 {
@@ -285,7 +285,7 @@ func Fields(s string) []string {
         i += size
     }
     if start >= 0 {
-        append(mut parts, substr(s, start, len(s)))
+        append(mut parts, clone(s[start:len(s)]))
     }
     return parts
 }
@@ -343,7 +343,7 @@ func Replace(s string, old string, repl string, n int) string {
                 break
             }
             let _, size = decode_rune(s, i)
-            append(mut out, substr(s, i, i + size))
+            append(mut out, clone(s[i:i + size]))
             i += size
         }
         return out
@@ -351,7 +351,7 @@ func Replace(s string, old string, repl string, n int) string {
     let mut start = 0
     for let mut i = 0; i + len(old) <= len(s); {
         if (n < 0 || done < n) && hasAt(s, old, i) {
-            append(mut out, substr(s, start, i))
+            append(mut out, clone(s[start:i]))
             append(mut out, repl)
             done++
             i += len(old)
@@ -360,7 +360,7 @@ func Replace(s string, old string, repl string, n int) string {
             i++
         }
     }
-    append(mut out, substr(s, start, len(s)))
+    append(mut out, clone(s[start:len(s)]))
     return out
 }
 

@@ -2,8 +2,10 @@
 // layouts, and the drop, clone and equality helpers made once per type.
 module check
 
+import "strconv"
 import "strings"
 import "syntax"
+import "unicode/utf8"
 
 // llType returns the LLVM type of t, or "" if not supported yet.
 func (g mut Gen) llType(t int) string {
@@ -298,12 +300,12 @@ func mangle(s string) string {
     let mut out = ""
     let mut i = 0
     for i < len(s) {
-        let r, size = decode_rune(s, i)
+        let r, size = utf8.DecodeRuneInString(s[i:])
         i += size
         if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' {
-            append_rune(mut out, r)
+            out += str(r)
         } else {
-            append(mut out, "_" + str_base(int(r), 16) + "_")
+            append(mut out, "_" + strconv.FormatInt(int(r), 16) + "_")
         }
     }
     return out

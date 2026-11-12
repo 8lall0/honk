@@ -111,7 +111,7 @@ func serve(l own tls.Listener) error {
         match path {
             "/plain" {
                 let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200"), field("content-type", "text/plain"), field("content-length", "6")})))
-                let _, ?w2 = c.Write(frame(0, 1, sid, bytes("plain!")))
+                let _, ?w2 = c.Write(frame(0, 1, sid, []u8("plain!")))
             }
             "/split" {
                 // padded HEADERS (PADDED flag) split by CONTINUATION; padded DATA
@@ -126,7 +126,7 @@ func serve(l own tls.Listener) error {
                 let _, ?w = c.Write(frame(1, 8, sid, first))
                 let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
                 let mut data = []u8{2}
-                let msg = format("got {} bytes", n)
+                let msg = fmt.Sprintf("got {} bytes", n)
                 for i in 0..len(msg) {
                     append(mut data, msg[i])
                 }
@@ -138,18 +138,18 @@ func serve(l own tls.Listener) error {
                 let _, ?w = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "103"), field("link", "</a.css>; rel=preload")})))
                 let _, ?w1 = c.Write(frame(1, 4, sid, headers([]hpack.HeaderField{field(":status", "200")})))
                 // 200 KB in 16 KB frames: more than a default 64 KB window
-                let chunk = bytes(strings.Repeat("x", 16000))
+                let chunk = []u8(strings.Repeat("x", 16000))
                 for _ in 0..12 {
                     let _, ?w2 = c.Write(frame(0, 0, sid, chunk))
                 }
-                let _, ?w3 = c.Write(frame(0, 0, sid, bytes(strings.Repeat("y", 8000))))
+                let _, ?w3 = c.Write(frame(0, 0, sid, []u8(strings.Repeat("y", 8000))))
                 let _, ?w4 = c.Write(frame(1, 5, sid, headers([]hpack.HeaderField{field("x-trailer", "done")})))
             }
             "/reset" {
                 let _, ?w = c.Write(frame(3, 0, sid, beInt(2)))
             }
             "/goaway" {
-                let _, ?w = c.Write(frame(7, 0, 0, bytes("\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{0}bye")))
+                let _, ?w = c.Write(frame(7, 0, 0, []u8("\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{0}bye")))
                 return nil
             }
         }
@@ -158,20 +158,20 @@ func serve(l own tls.Listener) error {
 }
 
 func main() error {
-    let cert, ?err = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let cert, ?err = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"} })
     let _, port, _ = net.SplitHostPort(l.Addr())
     let _ = go serve(own l)
     let mut pool = x509.NewCertPool()
-    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(pool)
     c.Timeout = 20 * time.Second
-    let base = format("https://localhost:{}", port)
+    let base = fmt.Sprintf("https://localhost:{}", port)
     let r1, ?e1 = c.Get(base + "/plain")
     let b1, _ = string(r1.Body)
     fmt.Println(r1.Proto, r1.Status, r1.Header.Get("Content-Type"), r1.ContentLength, b1)
-    let r2, ?e2 = c.Post(base + "/split", "text/plain", bytes(strings.Repeat("p", 70000)))
+    let r2, ?e2 = c.Post(base + "/split", "text/plain", []u8(strings.Repeat("p", 70000)))
     let b2, _ = string(r2.Body)
     fmt.Println(r2.Status, len(r2.Header.Get("X-Long")), r2.Header.Get("X-After"), b2)
     let r3, ?e3 = c.Get(base + "/big")
@@ -180,8 +180,8 @@ func main() error {
     fmt.Println(strings.Replace(str(e4), port, "PORT", 1))
     // GOAWAY below the request's stream: unprocessed, so sent again on a
     // new connection, which this server (gone) refuses
-    let _, e5 = c.Post(base + "/goaway", "text/plain", bytes("x"))
-    fmt.Println(strings.HasPrefix(str(e5), format("Post \"{}/goaway\": dial tcp ", base)))
+    let _, e5 = c.Post(base + "/goaway", "text/plain", []u8("x"))
+    fmt.Println(strings.HasPrefix(str(e5), fmt.Sprintf("Post \"{}/goaway\": dial tcp ", base)))
     let _ = io.EOF
     return nil
 }

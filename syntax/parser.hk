@@ -4,6 +4,8 @@
 // so the parse unwinds without cascading errors.
 module syntax
 
+import "fmt"
+
 struct parser {
     toks   []Token
     p      int
@@ -113,7 +115,7 @@ func (ps parser) until(close string) bool {
 func (ps mut parser) expectOp(text string) Pos {
     let p = ps.pos()
     if !ps.isOp(text) {
-        ps.fail(p, format("expected '{}', found {}", text, ps.describe()))
+        ps.fail(p, fmt.Sprintf("expected '{}', found {}", text, ps.describe()))
     }
     ps.advance()
     return p
@@ -122,7 +124,7 @@ func (ps mut parser) expectOp(text string) Pos {
 func (ps mut parser) expectKw(text string) Pos {
     let p = ps.pos()
     if !ps.isKw(text) {
-        ps.fail(p, format("expected '{}', found {}", text, ps.describe()))
+        ps.fail(p, fmt.Sprintf("expected '{}', found {}", text, ps.describe()))
     }
     ps.advance()
     return p
@@ -397,7 +399,7 @@ func (ps mut parser) enumDecl() EnumDecl {
     }
     ps.advance()
     if len(ed.Variants) == 0 {
-        ps.fail(ed.Pos, format("enum {} needs at least one variant", ed.Name))
+        ps.fail(ed.Pos, fmt.Sprintf("enum {} needs at least one variant", ed.Name))
     }
     return ed
 }
@@ -411,7 +413,7 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
     ps.skipSemis()
     for ps.until("}") {
         if ps.kind() == TokEOF {
-            ps.fail(kw, format("unclosed interface {}", id.Name))
+            ps.fail(kw, fmt.Sprintf("unclosed interface {}", id.Name))
             break
         }
         let p = ps.pos()
@@ -929,10 +931,10 @@ func (ps mut parser) simpleStmt() Stmt {
         // through a renumbered copy of itself
         let opPos = ps.pos()
         ps.advance()
-        let mut bin = substr(op, 0, len(op) - 1)
+        let mut bin = clone(op[0:len(op) - 1])
         let mut v = EInt(BasicLit{ Id: ps.id(), Pos: opPos, Text: "1" })
         if op == "++" || op == "--" {
-            bin = substr(op, 0, 1)
+            bin = clone(op[0:1])
         } else {
             v = ps.expr()
         }
@@ -1492,7 +1494,8 @@ func (ps mut parser) args() []Arg {
 // argExpr parses an argument, which may also be a bare type (make([]int, 3)).
 func (ps mut parser) argExpr() Expr {
     let p = ps.pos()
-    if ps.isOp("[") && ps.isOpAt(1, "]") {
+    let conversion = ps.kindAt(2) == TokIdent && (ps.toks[ps.cur() + 2].Text == "u8" || ps.toks[ps.cur() + 2].Text == "byte") && ps.isOpAt(3, "(")
+    if ps.isOp("[") && ps.isOpAt(1, "]") && !conversion {
         let typ = ps.typeExpr()
         if ps.isOp("{") {
             return ps.arrayLitBody(p, typ)

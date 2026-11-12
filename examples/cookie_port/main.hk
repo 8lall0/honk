@@ -19,9 +19,7 @@ func show(c http.Cookie) string {
     for u in c.Unparsed {
         append(mut unparsed, strconv.Quote(u))
     }
-    return format("name={} value={} quoted={} path={} domain={} expires={} raw-expires={} max-age={} secure={} httponly={} samesite={} partitioned={} unparsed=[{}] | {}",
-        strconv.Quote(c.Name), strconv.Quote(c.Value), c.Quoted, strconv.Quote(c.Path), strconv.Quote(c.Domain), strconv.Quote(exp),
-        strconv.Quote(c.RawExpires), c.MaxAge, c.Secure, c.HttpOnly, c.SameSite, c.Partitioned, strings.Join(unparsed, " "), c.String())
+    return fmt.Sprintf("name={} value={} quoted={} path={} domain={} expires={} raw-expires={} max-age={} secure={} httponly={} samesite={} partitioned={} unparsed=[{}] | {}", strconv.Quote(c.Name), strconv.Quote(c.Value), c.Quoted, strconv.Quote(c.Path), strconv.Quote(c.Domain), strconv.Quote(exp), strconv.Quote(c.RawExpires), c.MaxAge, c.Secure, c.HttpOnly, c.SameSite, c.Partitioned, strings.Join(unparsed, " "), c.String())
 }
 
 func lines(text string) []string {
@@ -51,7 +49,7 @@ func main() error {
             fmt.Println("cookie error:", err)
         } else {
             for c in cs {
-                fmt.Println(format("cookie {}={} quoted={}", strconv.Quote(c.Name), strconv.Quote(c.Value), c.Quoted))
+                fmt.Println(fmt.Sprintf("cookie {}={} quoted={}", strconv.Quote(c.Name), strconv.Quote(c.Value), c.Quoted))
             }
         }
         let mut r http.Request
@@ -59,7 +57,7 @@ func main() error {
         let read = r.Cookies()
         fmt.Println("  read:", len(read))
         for c in read {
-            fmt.Println(format("  {}", c.String()))
+            fmt.Println(fmt.Sprintf("  {}", c.String()))
         }
     }
     let made = []http.Cookie{http.Cookie{ Name: "a", Value: "b" }, http.Cookie{ Name: "a", Value: "b c", Path: "/x;y", Domain: ".example.com",
@@ -70,12 +68,12 @@ func main() error {
             SameSite: http.SameSiteStrictMode }, http.Cookie{ Name: "a", Value: "v", SameSite: http.SameSiteNoneMode, Secure: true, Partitioned: true },
         http.Cookie{ Name: "a", Value: "é" }}
     for c in made {
-        fmt.Println(format("string {} valid={}", strconv.Quote(c.String()), valid(c)))
+        fmt.Println(fmt.Sprintf("string {} valid={}", strconv.Quote(c.String()), valid(c)))
     }
     let mut req, ?rerr = http.NewRequest("GET", "http://x/", []u8{})
     req.AddCookie(http.Cookie{ Name: "a", Value: "1" })
     req.AddCookie(http.Cookie{ Name: "b", Value: "2 3" })
-    fmt.Println(format("request {}", strconv.Quote(req.Header.Get("Cookie"))))
+    fmt.Println(fmt.Sprintf("request {}", strconv.Quote(req.Header.Get("Cookie"))))
     let c, err = req.Cookie("b")
     fmt.Println("named:", c.Value, err)
     let _, missing = req.Cookie("zz")

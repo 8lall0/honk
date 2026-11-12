@@ -40,7 +40,7 @@ func trimmed(b []u8) []u8 {
 
 // mask is all ones if bit is 1, else 0.
 func mask(bit u64) u64 {
-    return wrap_sub(u64(0), bit)
+    return wrapSub(u64(0), bit)
 }
 
 // mulCT is mul with a constant-time final subtraction.
@@ -153,7 +153,7 @@ func (m mont) expCT(x []u64, e []u8) []u64 {
         }
         for w in 0..16 {
             let diff = u64(w) ^ nib
-            let eq = mask(((diff | wrap_sub(u64(0), diff)) >> 63) ^ 1)
+            let eq = mask(((diff | wrapSub(u64(0), diff)) >> 63) ^ 1)
             let row = table[w]
             for j in 0..n {
                 pick[j] |= row[j] & eq
@@ -184,7 +184,7 @@ func mulPlain(a []u64, b []u64) []u64 {
             let lo1, k1 = bits.Add64(lo, t[i + j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
             t[i + j] = lo2
-            c = wrap_add(wrap_add(hi, k1), k2)
+            c = wrapAdd(wrapAdd(hi, k1), k2)
         }
         t[i + len(b)] = c
     }

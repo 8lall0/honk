@@ -187,7 +187,7 @@ func skipLWSP(s string) string {
     for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
         i++
     }
-    return substr(s, i, len(s))
+    return clone(s[i:len(s)])
 }
 
 func (r Reader) isFinalBoundary(line string) bool {
@@ -195,7 +195,7 @@ func (r Reader) isFinalBoundary(line string) bool {
     if !strings.HasPrefix(line, dd) {
         return false
     }
-    let rest = skipLWSP(substr(line, len(dd), len(line)))
+    let rest = skipLWSP(clone(line[len(dd):len(line)]))
     return len(rest) == 0 || rest == r.nl
 }
 
@@ -203,7 +203,7 @@ func (r mut Reader) isBoundaryDelimiterLine(line string) bool {
     if !strings.HasPrefix(line, r.dashBoundary) {
         return false
     }
-    let rest = skipLWSP(substr(line, len(r.dashBoundary), len(line)))
+    let rest = skipLWSP(clone(line[len(r.dashBoundary):len(line)]))
     // the first boundary line says whether lines end in "\n" only
     if r.partsRead == 0 && rest == "\n" {
         r.nl = "\n"
@@ -289,7 +289,7 @@ func (r mut Reader) header() (Header, error) {
         if count > maxHeaders {
             return h, ErrMessageTooLarge
         }
-        h.Add(substr(line, 0, colon), strings.TrimSpace(substr(line, colon + 1, len(line))))
+        h.Add(clone(line[0:colon]), strings.TrimSpace(clone(line[colon + 1:len(line)])))
         if eof {
             return h, io.EOF
         }
@@ -368,10 +368,10 @@ func quote(s string) string {
             }
             '"', '\\' {
                 append(mut out, "\\")
-                append(mut out, substr(s, i, i + 1))
+                append(mut out, clone(s[i:i + 1]))
             }
             else {
-                append(mut out, substr(s, i, i + 1))
+                append(mut out, clone(s[i:i + 1]))
             }
         }
     }
@@ -609,7 +609,7 @@ func escapeQuotes(s string) string {
                 append(mut out, "%0A")
             }
             else {
-                append(mut out, substr(s, i, i + 1))
+                append(mut out, clone(s[i:i + 1]))
             }
         }
     }
@@ -625,7 +625,7 @@ func FileContentDisposition(fieldname string, filename string) string {
 func (w mut Writer) WriteField(fieldname string, value string) error {
     let mut h Header
     h.Set("Content-Disposition", format("form-data; name=\"{}\"", escapeQuotes(fieldname)))
-    return w.WritePart(h, bytes(value))
+    return w.WritePart(h, []u8(value))
 }
 
 // WriteFile writes a form file (Content-Type application/octet-stream).

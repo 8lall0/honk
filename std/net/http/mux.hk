@@ -63,18 +63,18 @@ func parsePattern(pattern string) route {
     let slash = strings.Index(rest, "/")
     let sp = strings.IndexAny(rest, " \t")
     if sp >= 0 && (slash < 0 || sp < slash) {
-        r.method = substr(rest, 0, sp)
+        r.method = clone(rest[0:sp])
         if !validMethod(r.method) {
             panic(format("parsing {}: invalid method {}", r.text, r.method))
         }
-        rest = strings.TrimLeft(substr(rest, sp + 1, len(rest)), " \t")
+        rest = strings.TrimLeft(clone(rest[sp + 1:len(rest)]), " \t")
     }
     let start = strings.Index(rest, "/")
     if start < 0 {
         panic(format("parsing {}: host/path missing /", r.text))
     }
-    r.host = substr(rest, 0, start)
-    let p = substr(rest, start + 1, len(rest))
+    r.host = clone(rest[0:start])
+    let p = clone(rest[start + 1:len(rest)])
     if p == "" {
         append(mut r.segs, segment{ kind: segMulti })
         return r
@@ -92,7 +92,7 @@ func parsePattern(pattern string) route {
             continue
         }
         if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-            let name = substr(s, 1, len(s) - 1)
+            let name = clone(s[1:len(s) - 1])
             if name == "$" {
                 if !last {
                     panic(format("parsing {}: {{$}} not at end", r.text))
@@ -212,7 +212,7 @@ func methodMatches(r route, method string) bool {
 // ["a", "b/c", ""]).
 func splitPath(escaped string) []string {
     let mut out []string
-    let parts = strings.Split(substr(escaped, 1, len(escaped)), "/")
+    let parts = strings.Split(clone(escaped[1:len(escaped)]), "/")
     for i in 0..len(parts) {
         let s, err = url.PathUnescape(parts[i])
         if err != nil {
@@ -276,7 +276,7 @@ func stripPort(h string) string {
     if colon < 0 || strings.HasSuffix(h, "]") {
         return clone(h)
     }
-    return substr(h, 0, colon)
+    return clone(h[0:colon])
 }
 
 // serve routes r to its handler.

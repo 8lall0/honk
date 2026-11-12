@@ -15,7 +15,7 @@ func main() {
     let lines = strings.Split(strings.TrimSuffix(embed.File("script.txt"), "\n"), "\n")
     for line in lines {
         if strings.HasPrefix(line, "set ") {
-            let p = strings.SplitN(substr(line, 4, len(line)), "|", 2)
+            let p = strings.SplitN(clone(line[4:len(line)]), "|", 2)
             let u, _ = url.Parse(p[0])
             let c, err = http.ParseSetCookie(p[1])
             if err != nil {
@@ -25,12 +25,12 @@ func main() {
             jar.SetCookies(u, []http.Cookie{c})
             continue
         }
-        let target = substr(line, 4, len(line))
+        let target = clone(line[4:len(line)])
         let u, _ = url.Parse(target)
         let mut b []string
         for c in jar.Cookies(u) {
             append(mut b, c.String())
         }
-        fmt.Println(format("{} -> {}", target, strings.Join(b, "; ")))
+        fmt.Println(fmt.Sprintf("{} -> {}", target, strings.Join(b, "; ")))
     }
 }

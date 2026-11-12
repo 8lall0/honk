@@ -29,12 +29,12 @@ func pool() {
         let r, _ = recv(results)
         total += r
     }
-    fmt.Println(format("pool total {}", total)) // 55
+    fmt.Println(fmt.Sprintf("pool total {}", total)) // 55
 }
 
 func fetch(id int) error {
     if id == 3 {
-        return error(format("fetch {} failed", id))
+        return error(fmt.Sprintf("fetch {} failed", id))
     }
     return nil
 }
@@ -57,7 +57,7 @@ struct Msg {
 
 func producer(out chan Msg, name own string, n int) {
     for i in 0..n {
-        let m = Msg{ from: clone(name), body: format("message {}", i) }
+        let m = Msg{ from: clone(name), body: fmt.Sprintf("message {}", i) }
         send(out, own m) // m is moved into the channel
     }
 }
@@ -67,7 +67,7 @@ func relay() {
     go producer(ch, "alpha", 2)
     for _ in 0..2 {
         let m, _ = recv(ch)
-        fmt.Println(format("{} says {}", m.from, m.body))
+        fmt.Println(fmt.Sprintf("{} says {}", m.from, m.body))
     }
 }
 
@@ -107,7 +107,7 @@ func selects() {
                 }
             }
             let _, _ = recv(stop) {
-                fmt.Println(format("got {} pings, then stop", count))
+                fmt.Println(fmt.Sprintf("got {} pings, then stop", count))
                 return
             }
         }

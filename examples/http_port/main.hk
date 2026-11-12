@@ -22,7 +22,7 @@ func handlers() http.ServeMux {
     mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r http.Request) {
         w.Header.Set("Content-Type", "application/octet-stream")
         let body, _ = string(clone(r.Body))
-        let _, _ = fmt.Fprint(mut w, format("{}:{}|{}", r.ContentLength, body, len(r.TransferEncoding)))
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{}:{}|{}", r.ContentLength, body, len(r.TransferEncoding)))
     })
     mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r http.Request) {
         let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path, r.URL.RawQuery)
@@ -36,7 +36,7 @@ func handlers() http.ServeMux {
             for len(n) < 3 {
                 n = "0" + n
             }
-            let _, _ = fmt.Fprint(mut w, format("line {}\n", n))
+            let _, _ = fmt.Fprint(mut w, fmt.Sprintf("line {}\n", n))
         }
     })
     mux.HandleFunc("GET /status/{code}", own func(w mut http.ResponseWriter, r http.Request) {
@@ -66,10 +66,10 @@ func handlers() http.ServeMux {
         let _, _ = fmt.Fprint(mut w, "root")
     })
     mux.HandleFunc("/items/{id}/{rest...}", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, format("{} {} {} {}", r.Method, r.PathValue("id"), r.PathValue("rest"), r.Pattern))
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {} {} {}", r.Method, r.PathValue("id"), r.PathValue("rest"), r.Pattern))
     })
     mux.HandleFunc("GET /items/new/{rest...}", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, format("new {}", r.PathValue("rest")))
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("new {}", r.PathValue("rest")))
     })
     return mux
 }
@@ -79,9 +79,9 @@ func handlers() http.ServeMux {
 func exchange(addr string, raw string) string {
     let mut c, err = net.Dial("tcp", addr)
     if err != nil {
-        return format("dial: {}", err)
+        return fmt.Sprintf("dial: {}", err)
     }
-    let _, _ = c.Write(bytes(raw))
+    let _, _ = c.Write([]u8(raw))
     let mut out = ""
     let mut buf [4096]u8
     for {
@@ -129,15 +129,15 @@ func main() error {
         }
         let mut label = clone(reqs[i])
         if len(label) > 70 {
-            label = substr(label, 0, 70) + "..."
+            label = clone(label[0:70]) + "..."
         }
-        fmt.Println(format("> {}", label))
+        fmt.Println(fmt.Sprintf("> {}", label))
         let resp = exchange(addr, raw)
         let mut text = shown(resp)
         if len(text) > 3000 {
-            text = substr(text, 0, 3000) + format("... ({} bytes)", len(resp))
+            text = clone(text[0:3000]) + fmt.Sprintf("... ({} bytes)", len(resp))
         }
-        fmt.Println(format("    {}", text))
+        fmt.Println(fmt.Sprintf("    {}", text))
     }
     return nil
 }

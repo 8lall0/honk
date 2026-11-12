@@ -118,11 +118,11 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
-        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
         return false
     }
     if n == 0 {
-        fmt.Println(format("?   \t{}\t[no test files]", dir))
+        fmt.Println(fmt.Sprintf("?   \t{}\t[no test files]", dir))
         return true
     }
     let c = check.Check(p)
@@ -132,7 +132,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         for i in 0..len(cerrs) {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
-        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
         return false
     }
     let goos = targetOS()
@@ -141,15 +141,15 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
-        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
         return false
     }
-    let mut exe = path.Join(tempDir(), format("honk-test-{}-{}", dirName(dir), time.Now().UnixNano()))
+    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-test-{}-{}", dirName(dir), time.Now().UnixNano()))
     if goos == "windows" {
         append(mut exe, ".exe")
     }
     if clang(ir, exe, goos, arch, cc, load.Links(dir), "-O2", "", 0) != 0 {
-        fmt.Println(format("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
         return false
     }
     let mut targs []string
@@ -185,16 +185,16 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
     let secs = strconv.FormatFloat(float(time.Since(start)) / 1e9, 'f', 3)
     let code = cmd.ExitCode()
     if err == nil && code == 0 {
-        fmt.Println(format("ok  \t{}\t{}s", dir, secs))
+        fmt.Println(fmt.Sprintf("ok  \t{}\t{}s", dir, secs))
         return true
     }
     if code != 1 {
         // a panic (2) or a signal: the test that was running did not finish
         if current != "" {
-            fmt.Println(format("--- FAIL: {} (panicked)", current))
+            fmt.Println(fmt.Sprintf("--- FAIL: {} (panicked)", current))
         }
         fmt.Println("FAIL")
     }
-    fmt.Println(format("FAIL\t{}\t{}s", dir, secs))
+    fmt.Println(fmt.Sprintf("FAIL\t{}\t{}s", dir, secs))
     return false
 }

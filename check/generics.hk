@@ -10,6 +10,7 @@
 // show at the definition.
 module check
 
+import "fmt"
 import "load"
 import "strings"
 import "syntax"
@@ -75,10 +76,10 @@ func (c Checker) argKindError(tp syntax.TypeParam, targ int) string {
     }
     let isConst = c.ts.kind(targ) == KConst
     if isConstParam(tp) && !isConst {
-        return format("{} is a constant parameter: its argument is an integer constant, not {}", tp.Name, c.ts.str(targ))
+        return fmt.Sprintf("{} is a constant parameter: its argument is an integer constant, not {}", tp.Name, c.ts.str(targ))
     }
     if !isConstParam(tp) && isConst {
-        return format("{} is a type parameter: its argument is a type, not the constant {}", tp.Name, c.ts.str(targ))
+        return fmt.Sprintf("{} is a type parameter: its argument is a type, not the constant {}", tp.Name, c.ts.str(targ))
     }
     return ""
 }
@@ -109,7 +110,7 @@ func (c mut Checker) satisfies(p load.Program, t int, te syntax.TypeExpr, m int,
         "comparable" {
             let bad = c.ts.uncomparable(t)
             if bad >= 0 {
-                return format("{} has no ==", c.ts.str(bad))
+                return fmt.Sprintf("{} has no ==", c.ts.str(bad))
             }
             return ""
         }
@@ -134,7 +135,7 @@ func (c mut Checker) satisfies(p load.Program, t int, te syntax.TypeExpr, m int,
         return ""
     }
     if !c.ts.isIface(it) {
-        return format("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it))
+        return fmt.Sprintf("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it))
     }
     return c.ts.implements(t, it)
 }
@@ -150,7 +151,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     for i in 0..len(targs) {
         append(mut parts, str(targs[i]))
     }
-    let mut key = format("{}:{}", tmpl, strings.Join(parts, ","))
+    let mut key = fmt.Sprintf("{}:{}", tmpl, strings.Join(parts, ","))
     if archetype {
         append(mut key, ":a")
     }
@@ -172,8 +173,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
         if !archetype {
             let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
             if why != "" {
-                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint),
-                    fd.TypeParams[i].Name, fd.Name, why))
+                c.errorf(pos, fmt.Sprintf("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint), fd.TypeParams[i].Name, fd.Name, why))
             }
         }
     }
@@ -181,7 +181,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     let k = len(c.insts)
     c.instKeys.set(own key, id)
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
-    let name = format("{}[{}]", funcName(fd), strings.Join(names, ", "))
+    let name = fmt.Sprintf("{}[{}]", funcName(fd), strings.Join(names, ", "))
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
     append(mut c.insts, clone(fd))
     // the signature, with the type parameters bound
@@ -201,7 +201,7 @@ func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []int, pos syn
     for let mut i = 0; i < len(tps) && i < len(targs); i++ {
         let why = c.argKindError(tps[i], targs[i])
         if why != "" {
-            c.errorf(pos, format("{}: {}", what, why))
+            c.errorf(pos, fmt.Sprintf("{}: {}", what, why))
             if isConstParam(tps[i]) {
                 targs[i] = c.ts.constArg(1)
             } else {
@@ -220,7 +220,7 @@ func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []int, pos syn
 func (c mut Checker) renumberInst(fd mut syntax.FuncDecl, consts map[string]string) {
     let shadows = syntax.RenumberWith(mut fd, mut c.nextId, consts)
     for name in shadows {
-        c.errorf(fd.Pos, format("{} declares {} again: it is a constant parameter of {}", funcName(fd), name, funcName(fd)))
+        c.errorf(fd.Pos, fmt.Sprintf("{} declares {} again: it is a constant parameter of {}", funcName(fd), name, funcName(fd)))
     }
 }
 
@@ -354,7 +354,7 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
                 c.ts.named[idx].MSigs.set(clone(names[i]), sig)
             }
         } else if it != TInvalid {
-            c.errorf(tp.Pos, format("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
+            c.errorf(tp.Pos, fmt.Sprintf("{} is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
         }
     }
     return t
@@ -381,7 +381,7 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl in
     }
     for i in 0..len(targs) {
         if targs[i] == TInvalid {
-            c.errorf(call.Pos, format("cannot infer {} for {}: write {}[...](...) with the type arguments", fd.TypeParams[i].Name, fd.Name, fd.Name))
+            c.errorf(call.Pos, fmt.Sprintf("cannot infer {} for {}: write {}[...](...) with the type arguments", fd.TypeParams[i].Name, fd.Name, fd.Name))
             return targs, false
         }
     }
@@ -477,7 +477,7 @@ func (c mut Checker) genericCall(p load.Program, call syntax.CallExpr, tmpl int,
     let loc, _ = c.funcLoc.get(tmpl)
     let want = len(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeParams)
     if len(targs) != want {
-        c.errorf(call.Pos, format("{} takes {} type argument(s), not {}", name, want, len(targs)))
+        c.errorf(call.Pos, fmt.Sprintf("{} takes {} type argument(s), not {}", name, want, len(targs)))
         c.argsOnly(p, call)
         return TInvalid
     }
@@ -503,7 +503,7 @@ func (c mut Checker) explicitInst(p load.Program, fun syntax.Expr, args []syntax
     let loc, _ = c.funcLoc.get(tmpl)
     let want = len(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeParams)
     if len(targs) != want {
-        c.errorf(pos, format("{} takes {} type argument(s), not {}", c.syms[sym].Name, want, len(targs)))
+        c.errorf(pos, fmt.Sprintf("{} takes {} type argument(s), not {}", c.syms[sym].Name, want, len(targs)))
         return -1
     }
     return c.instantiate(p, tmpl, targs, pos, false)
@@ -572,11 +572,11 @@ func (c mut Checker) genericType(p load.Program, sym int, t syntax.NamedType, m 
     let gt, _ = c.genTypes.get(sym)
     let want = len(genTypeParams(p, gt))
     if len(t.Args) == 0 {
-        c.errorf(t.Pos, format("{} is generic: write {}[...] with its type arguments", t.Name, t.Name))
+        c.errorf(t.Pos, fmt.Sprintf("{} is generic: write {}[...] with its type arguments", t.Name, t.Name))
         return TInvalid
     }
     if len(t.Args) != want {
-        c.errorf(t.Pos, format("{} takes {} type argument(s), not {}", t.Name, want, len(t.Args)))
+        c.errorf(t.Pos, fmt.Sprintf("{} takes {} type argument(s), not {}", t.Name, want, len(t.Args)))
         return TInvalid
     }
     let mut targs []int
@@ -602,7 +602,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     for i in 0..len(targs) {
         append(mut parts, str(targs[i]))
     }
-    let key = format("{}:{}", sym, strings.Join(parts, ","))
+    let key = fmt.Sprintf("{}:{}", sym, strings.Join(parts, ","))
     if c.typeInsts.has(key) {
         let t, _ = c.typeInsts.get(key)
         return t
@@ -618,12 +618,11 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
         if !archetype && !isConstParam(tps[i]) {
             let why = c.satisfies(p, targs[i], tps[i].Constraint, gt.Mod, gt.File)
             if why != "" {
-                c.errorf(pos, format("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(tps[i].Constraint),
-                    tps[i].Name, tname, why))
+                c.errorf(pos, fmt.Sprintf("{} does not satisfy {} for {} of {}: {}", c.ts.str(targs[i]), typeString(tps[i].Constraint), tps[i].Name, tname, why))
             }
         }
     }
-    let mut n = Named{ Kind: gt.Kind, Mod: gt.Mod, File: gt.File, Name: format("{}[{}]", tname, strings.Join(names, ", ")), Pos: c.syms[sym].Pos }
+    let mut n = Named{ Kind: gt.Kind, Mod: gt.Mod, File: gt.File, Name: fmt.Sprintf("{}[{}]", tname, strings.Join(names, ", ")), Pos: c.syms[sym].Pos }
     if gt.Kind == NEnum {
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
         n.Decl = ed.Id
@@ -696,7 +695,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     let id = fd.Id
     let k = len(c.insts)
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
-    let name = format("{}.{}", c.ts.named[named].Name, fd.Name)
+    let name = fmt.Sprintf("{}.{}", c.ts.named[named].Name, fd.Name)
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
     append(mut c.insts, clone(fd))
     append(mut c.binds, own binds)
@@ -804,7 +803,7 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
     let mut targs []int
     if hasExplicit {
         if len(explicit) != len(tps) {
-            c.errorf(pos, format("{} takes {} type argument(s), not {}", ename, len(tps), len(explicit)))
+            c.errorf(pos, fmt.Sprintf("{} takes {} type argument(s), not {}", ename, len(tps), len(explicit)))
             return -1
         }
         for i in 0..len(explicit) {
@@ -838,7 +837,7 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
         }
         for i in 0..len(targs) {
             if targs[i] == TInvalid {
-                c.errorf(pos, format("cannot infer {} for {} ({}): write {}[...] with the type arguments, or give the value a type", tps[i].Name, vname, ename, vname))
+                c.errorf(pos, fmt.Sprintf("cannot infer {} for {} ({}): write {}[...] with the type arguments, or give the value a type", tps[i].Name, vname, ename, vname))
                 return -1
             }
         }
@@ -861,7 +860,7 @@ func (c mut Checker) variantValue(p load.Program, vsym int, explicit []int, hasE
     }
     let n = len(c.ts.named[vn].VFields[vi])
     if n > 0 {
-        c.errorf(pos, format("{} needs {} value(s): {}(...)", c.syms[vsym].Name, n, c.syms[vsym].Name))
+        c.errorf(pos, fmt.Sprintf("{} needs {} value(s): {}(...)", c.syms[vsym].Name, n, c.syms[vsym].Name))
     }
     return c.ts.named[vn].T
 }

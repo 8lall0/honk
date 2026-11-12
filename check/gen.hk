@@ -34,7 +34,7 @@ func sp(t string, args ...string) string {
         for j < len(t) && t[j] != '%' {
             j++
         }
-        append(mut out, substr(t, i, j))
+        append(mut out, clone(t[i:j]))
         i = j
     }
     return out
@@ -422,24 +422,24 @@ func elemAccessTag(line string) string {
     for at > 0 && line[at - 1] >= '0' && line[at - 1] <= '9' {
         at--
     }
-    if at == len(line) || at < 9 || substr(line, at - 9, at) != ", ptr %te" {
+    if at == len(line) || at < 9 || clone(line[at - 9:at]) != ", ptr %te" {
         return ""
     }
     let mut lt = ""
     if strings.HasPrefix(line, "store ") {
-        let rest = substr(line, 6, len(line))
-        lt = substr(rest, 0, strings.IndexByte(rest, ' '))
+        let rest = clone(line[6:len(line)])
+        lt = clone(rest[0:strings.IndexByte(rest, ' ')])
     } else {
         let l = strings.Index(line, " = load ")
         if l < 0 {
             return ""
         }
-        let rest = substr(line, l + 8, len(line))
+        let rest = clone(line[l + 8:len(line)])
         let c = strings.IndexByte(rest, ',')
         if c < 0 {
             return ""
         }
-        lt = substr(rest, 0, c)
+        lt = clone(rest[0:c])
     }
     let tag = tbaaTag(lt)
     if tag == "" {
@@ -778,7 +778,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     }
     // the parameters' stores go first, before the frame and the stack
     // check: where the prologue ends for a debugger they are in place
-    let paramStores = substr(g.body, len("start:\n"), len(g.body))
+    let paramStores = clone(g.body[len("start:\n"):len(g.body)])
     g.body = "start:\n"
     g.block(p, fd.Body, true)
     if !g.term {
@@ -810,19 +810,19 @@ func isBitsNative(callee string) bool {
 func isLeaf(body string, pure map[string]bool) bool {
     let mut at = 0
     for {
-        let i = strings.Index(substr(body, at, len(body)), "call ")
+        let i = strings.Index(clone(body[at:len(body)]), "call ")
         if i < 0 {
             return true
         }
-        let rest = substr(body, at + i, len(body))
+        let rest = clone(body[at + i:len(body)])
         let mut end = strings.IndexByte(rest, '(')
         if end < 0 {
             return false
         }
-        let callee = substr(rest, 0, end)
+        let callee = clone(rest[0:end])
         let at0 = strings.LastIndex(callee, "@")
         let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || isBitsNative(callee) ||
-            (at0 >= 0 && pure.has(substr(callee, at0, len(callee))))
+            (at0 >= 0 && pure.has(clone(callee[at0:len(callee)])))
         if !ok {
             return false
         }
@@ -1097,11 +1097,11 @@ func asmText(text string, local string) string {
             let mut st = strings.TrimSpace(st0)
             for {
                 let colon = strings.Index(st, ":")
-                if colon <= 0 || !asmWord(substr(st, 0, colon)) || (st[0] >= '0' && st[0] <= '9') {
+                if colon <= 0 || !asmWord(clone(st[0:colon])) || (st[0] >= '0' && st[0] <= '9') {
                     break
                 }
-                labels.set(substr(st, 0, colon), true)
-                st = strings.TrimSpace(substr(st, colon + 1, len(st)))
+                labels.set(clone(st[0:colon]), true)
+                st = strings.TrimSpace(clone(st[colon + 1:len(st)]))
             }
         }
     }
@@ -1110,10 +1110,10 @@ func asmText(text string, local string) string {
         let c = text[i]
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
             let mut j = i
-            for j < len(text) && asmWord(substr(text, j, j + 1)) && text[j] != '$' {
+            for j < len(text) && asmWord(clone(text[j:j + 1])) && text[j] != '$' {
                 j++
             }
-            let w = substr(text, i, j)
+            let w = clone(text[i:j])
             if labels.has(w) {
                 append(mut out, local)
             }
@@ -1133,7 +1133,7 @@ func asmText(text string, local string) string {
         } else if c < 32 || c >= 127 {
             append(mut out, sp("\\%s", hex2(int(c))))
         } else {
-            append(mut out, substr(text, i, i + 1))
+            append(mut out, clone(text[i:i + 1]))
         }
     }
     return out
@@ -1141,7 +1141,7 @@ func asmText(text string, local string) string {
 
 func hex2(n int) string {
     let digits = "0123456789ABCDEF"
-    return substr(digits, n / 16, n / 16 + 1) + substr(digits, n % 16, n % 16 + 1)
+    return clone(digits[n / 16:n / 16 + 1]) + clone(digits[n % 16:n % 16 + 1])
 }
 
 // ---------- statements ----------

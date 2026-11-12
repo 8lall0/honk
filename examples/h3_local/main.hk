@@ -66,7 +66,7 @@ func fetch(c own http.Client, url own string, done chan string) {
         return
     }
     let text, _ = string(resp.Body)
-    send(done, format("{} {}", resp.Proto, text))
+    send(done, fmt.Sprintf("{} {}", resp.Proto, text))
 }
 
 func main() error {
@@ -82,22 +82,22 @@ func main() error {
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
     mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = w.Write(bytes(strings.Repeat("b", 2 << 20)))
+        let _, _ = w.Write([]u8(strings.Repeat("b", 2 << 20)))
     })
     mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
         let _, _ = fmt.Fprint(mut w, r.Method, " ", len(r.Body), " ", r.Header.Get("X-Test"), " ", r.TLS.NegotiatedProtocol)
     })
-    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let ln, ?lerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"} })
     let addr = ln.Addr()
     go serve(http.Server{ Handler: mux }, own ln)
     let mut roots = x509.NewCertPool()
-    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()
     c.HTTP3 = true
     c.Timeout = 30 * time.Second
     c.TLSClientConfig.RootCAs = clone(roots)
-    let base = format("https://{}", addr)
+    let base = fmt.Sprintf("https://{}", addr)
 
     let r0, ?e0 = c.Get(base + "/n/0")
     let b0, _ = string(r0.Body)
@@ -119,7 +119,7 @@ func main() error {
     // 150 more in turn: past the first 100 streams the server allows
     let mut ok = 0
     for let mut i = 1; i <= 150; i++ {
-        let r, err = c.Get(format("{}/n/{}", base, i))
+        let r, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
         let text, _ = string(r.Body)
         if err == nil && text == str(i) {
             ok++
@@ -127,7 +127,7 @@ func main() error {
     }
     fmt.Println("in turn:", ok, "connections:", conns.Len())
 
-    let mut req, ?qerr = http.NewRequest("POST", base + "/echo", bytes(strings.Repeat("p", 2 << 20)))
+    let mut req, ?qerr = http.NewRequest("POST", base + "/echo", []u8(strings.Repeat("p", 2 << 20)))
     req.Header.Set("X-Test", "yes")
     let r1, ?e1 = c.Do(req)
     let b1, _ = string(r1.Body)
@@ -147,8 +147,8 @@ func main() error {
     lossy.Timeout = 60 * time.Second
     lossy.TLSClientConfig.RootCAs = clone(roots)
     lossy.TLSClientConfig.ServerName = "127.0.0.1"
-    let r4, ?e4 = lossy.Get(format("https://{}/big", paddr))
-    let r5, ?e5 = lossy.Post(format("https://{}/echo", paddr), "text/plain", bytes(strings.Repeat("l", 300000)))
+    let r4, ?e4 = lossy.Get(fmt.Sprintf("https://{}/big", paddr))
+    let r5, ?e5 = lossy.Post(fmt.Sprintf("https://{}/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
     let b5, _ = string(r5.Body)
     fmt.Println("lossy:", r4.Proto, len(r4.Body), b5)
     return nil

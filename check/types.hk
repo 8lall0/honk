@@ -6,6 +6,7 @@
 // equal; every named type (struct, enum, interface) is its own entry.
 module check
 
+import "fmt"
 import "sort"
 import "strings"
 import "syntax"
@@ -217,36 +218,36 @@ func (ts mut Types) add(key own string, t own TypeInfo) int {
 }
 
 func (ts mut Types) pointer(elem int) int {
-    return ts.add(format("p{}", elem), TypeInfo{ Kind: KPointer, Elem: elem })
+    return ts.add(fmt.Sprintf("p{}", elem), TypeInfo{ Kind: KPointer, Elem: elem })
 }
 
 func (ts mut Types) slice(elem int) int {
-    return ts.add(format("s{}", elem), TypeInfo{ Kind: KSlice, Elem: elem })
+    return ts.add(fmt.Sprintf("s{}", elem), TypeInfo{ Kind: KSlice, Elem: elem })
 }
 
 // constArg is the type standing for constant argument v of a generic.
 func (ts mut Types) constArg(v int) int {
-    return ts.add(format("k{}", v), TypeInfo{ Kind: KConst, Len: v })
+    return ts.add(fmt.Sprintf("k{}", v), TypeInfo{ Kind: KConst, Len: v })
 }
 
 func (ts mut Types) array(n int, elem int) int {
-    return ts.add(format("a{}x{}", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
+    return ts.add(fmt.Sprintf("a{}x{}", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
 }
 
 func (ts mut Types) mapOf(key int, val int) int {
-    return ts.add(format("m{},{}", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
+    return ts.add(fmt.Sprintf("m{},{}", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
 }
 
 func (ts mut Types) rcOf(elem int) int {
-    return ts.add(format("r{}", elem), TypeInfo{ Kind: KRc, Elem: elem })
+    return ts.add(fmt.Sprintf("r{}", elem), TypeInfo{ Kind: KRc, Elem: elem })
 }
 
 func (ts mut Types) weakOf(elem int) int {
-    return ts.add(format("w{}", elem), TypeInfo{ Kind: KWeak, Elem: elem })
+    return ts.add(fmt.Sprintf("w{}", elem), TypeInfo{ Kind: KWeak, Elem: elem })
 }
 
 func (ts mut Types) chanOf(elem int) int {
-    return ts.add(format("c{}", elem), TypeInfo{ Kind: KChan, Elem: elem })
+    return ts.add(fmt.Sprintf("c{}", elem), TypeInfo{ Kind: KChan, Elem: elem })
 }
 
 func intsKey(xs []int) string {
@@ -263,9 +264,9 @@ func intsKey(xs []int) string {
 func (ts mut Types) function(params own []PType, results own []int, variadic bool) int {
     let mut key = "f"
     for i in 0..len(params) {
-        append(mut key, format("{}:{},", params[i].Mode, params[i].T))
+        append(mut key, fmt.Sprintf("{}:{},", params[i].Mode, params[i].T))
     }
-    append(mut key, format(")({})", intsKey(results)))
+    append(mut key, fmt.Sprintf(")({})", intsKey(results)))
     if variadic {
         append(mut key, "v")
     }
@@ -381,7 +382,7 @@ func (ts Types) str(t int) string {
         let n = ts.list[t].Named
         let m = ts.named[n].Mod
         if m >= 0 && ts.modNames[m] != "main" {
-            return format("{}.{}", ts.modNames[m], ts.named[n].Name)
+            return fmt.Sprintf("{}.{}", ts.modNames[m], ts.named[n].Name)
         }
         return clone(ts.named[n].Name)
     } else if k == KPointer {
@@ -389,9 +390,9 @@ func (ts Types) str(t int) string {
     } else if k == KSlice {
         return "[]" + ts.str(ts.list[t].Elem)
     } else if k == KArray {
-        return format("[{}]{}", ts.list[t].Len, ts.str(ts.list[t].Elem))
+        return fmt.Sprintf("[{}]{}", ts.list[t].Len, ts.str(ts.list[t].Elem))
     } else if k == KMap {
-        return format("map[{}]{}", ts.str(ts.list[t].Elem), ts.str(ts.list[t].Val))
+        return fmt.Sprintf("map[{}]{}", ts.str(ts.list[t].Elem), ts.str(ts.list[t].Val))
     } else if k == KChan {
         return "chan " + ts.str(ts.list[t].Elem)
     } else if k == KRc {
@@ -404,7 +405,7 @@ func (ts Types) str(t int) string {
     if len(ts.list[t].Results) == 0 {
         return "no value"
     }
-    return format("({})", ts.typesString(ts.list[t].Results))
+    return fmt.Sprintf("({})", ts.typesString(ts.list[t].Results))
 }
 
 func modeName(m int) string {
@@ -429,11 +430,11 @@ func (ts Types) funcString(t int, skip int) string {
         }
         let m = ts.list[t].Params[i].Mode
         if m != 0 {
-            s = format("{} {}", modeName(m), s)
+            s = fmt.Sprintf("{} {}", modeName(m), s)
         }
         append(mut ps, own s)
     }
-    return format("func({}){}", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
+    return fmt.Sprintf("func({}){}", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
 }
 
 func (ts Types) typesString(xs []int) string {
@@ -451,7 +452,7 @@ func (ts Types) resultsString(rs []int) string {
     if len(rs) == 1 {
         return " " + ts.str(rs[0])
     }
-    return format(" ({})", ts.typesString(rs))
+    return fmt.Sprintf(" ({})", ts.typesString(rs))
 }
 
 // methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (int, error)".
@@ -459,7 +460,7 @@ func (ts Types) methodString(f int) string {
     let s = strings.TrimPrefix(ts.funcString(f, 1), "func")
     let m = ts.list[f].Params[0].Mode
     if m != 0 {
-        return format("{} {}", modeName(m), s)
+        return fmt.Sprintf("{} {}", modeName(m), s)
     }
     return s
 }
@@ -518,10 +519,10 @@ func (ts Types) implements(t int, iface int) string {
             }
         }
         if have < 0 {
-            return format("{} has no method {}", ts.str(t), names[i])
+            return fmt.Sprintf("{} has no method {}", ts.str(t), names[i])
         }
         if !ts.sameMethod(have, want) {
-            return format("{}.{} is {}, but {} needs {}", ts.str(t), names[i], ts.methodString(have), ts.str(iface), ts.methodString(want))
+            return fmt.Sprintf("{}.{} is {}, but {} needs {}", ts.str(t), names[i], ts.methodString(have), ts.str(iface), ts.methodString(want))
         }
     }
     return ""
@@ -672,7 +673,7 @@ func (ts Types) clonable(t int, busy mut map[int]bool) string {
             return ""
         }
         if ts.named[n].Methods.has("drop") {
-            return format("{} has a drop method and no clone method, so it cannot be cloned", ts.str(t))
+            return fmt.Sprintf("{} has a drop method and no clone method, so it cannot be cloned", ts.str(t))
         }
         if busy.has(n) {
             return ""

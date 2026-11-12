@@ -23,18 +23,18 @@ func main() error {
         conns.Set(clone(r.RemoteAddr), true)
         let _, _ = fmt.Fprintln(mut w, "hello over https,", r.PathValue("name"))
     })
-    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let _, port, _ = net.SplitHostPort(l.Addr())
-    let base = format("https://localhost:{}", port)
+    let base = fmt.Sprintf("https://localhost:{}", port)
     let _ = go serve(http.Server{ Handler: mux }, own l, own cert)
 
     let mut pool = x509.NewCertPool()
-    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(pool)
     for i in 0..3 {
-        let r, ?err = c.Get(format("{}/hello/{}", base, i))
+        let r, ?err = c.Get(fmt.Sprintf("{}/hello/{}", base, i))
         let body, _ = string(r.Body)
         fmt.Print(r.Proto, " ", r.StatusCode, " ", body)
     }

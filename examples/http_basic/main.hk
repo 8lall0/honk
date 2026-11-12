@@ -24,7 +24,7 @@ func main() error {
         let _, _ = w.Write(r.Body)
     })
     mux.HandleFunc("POST /form", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, format("{} {} {}", r.FormValue("a"), r.FormValue("b"), r.FormValue("q")))
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {} {}", r.FormValue("a"), r.FormValue("b"), r.FormValue("q")))
     })
     mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r http.Request) {
         let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path)
@@ -38,7 +38,7 @@ func main() error {
             return
         }
         let n = r.PathValue("n")
-        http.Redirect(mut w, r, format("/hop/{}", substr("0123456789", 0, len(n) - 1)), http.StatusFound)
+        http.Redirect(mut w, r, fmt.Sprintf("/hop/{}", clone("0123456789"[0:len(n) - 1])), http.StatusFound)
     })
     mux.HandleFunc("GET /loop", own func(w mut http.ResponseWriter, r http.Request) {
         http.Redirect(mut w, r, "/loop", http.StatusFound)
@@ -47,20 +47,20 @@ func main() error {
         http.Redirect(mut w, r, "/method", http.StatusSeeOther)
     })
     mux.HandleFunc("/method", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, format("{} {}", r.Method, len(r.Body)))
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {}", r.Method, len(r.Body)))
     })
     mux.HandleFunc("GET /slow", own func(w mut http.ResponseWriter, r http.Request) {
         time.Sleep(500 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
-    let base = format("http://{}", l.Addr())
+    let base = fmt.Sprintf("http://{}", l.Addr())
     let _ = go http.Serve(own l, own mux)
 
     let r1, ?e1 = http.Get(base + "/hello/honk")
     let b1, _ = string(r1.Body)
     fmt.Print(r1.Status, " ", r1.Header.Get("Content-Type"), " ", b1)
-    let r2, ?e2 = http.Post(base + "/echo", "text/plain", bytes("ping"))
+    let r2, ?e2 = http.Post(base + "/echo", "text/plain", []u8("ping"))
     let b2, _ = string(r2.Body)
     fmt.Println(r2.StatusCode, r2.Header.Get("Content-Length"), b2)
     let r3, ?e3 = http.Get(base + "/files")
@@ -69,7 +69,7 @@ func main() error {
     let r4, ?e4 = http.Get(base + "/nope")
     let b4, _ = string(r4.Body)
     fmt.Print(r4.StatusCode, " ", b4)
-    let r5, ?e5 = http.Post(base + "/hello/x", "text/plain", bytes(""))
+    let r5, ?e5 = http.Post(base + "/hello/x", "text/plain", []u8(""))
     fmt.Println(r5.StatusCode, r5.Header.Get("Allow"))
     let r6, ?e6 = http.Get(base + "/big")
     fmt.Println(r6.StatusCode, len(r6.Body), r6.Header.Values("Transfer-Encoding"), r6.ContentLength)
@@ -88,7 +88,7 @@ func main() error {
     fmt.Println("hops:", b9)
     let _, loop = http.Get(base + "/loop")
     fmt.Println(strings.Replace(str(loop), base, "BASE", 1))
-    let r10, ?e10 = http.Post(base + "/see-other", "text/plain", bytes("data"))
+    let r10, ?e10 = http.Post(base + "/see-other", "text/plain", []u8("data"))
     let b10, _ = string(r10.Body)
     fmt.Println("303:", b10)
 

@@ -62,7 +62,7 @@ func main() {
     fmt.Println("hkdf", hex.EncodeToString(prk), hex.EncodeToString(okm))
     let okm3, _ = hkdf.Key(sha256.New, ikm, []u8{}, []u8{}, 42)
     fmt.Println("hkdf", hex.EncodeToString(okm3))
-    let okm4, _ = hkdf.Key(sha512.New384, data(80), data(80), bytes("tls13 derived"), 500)
+    let okm4, _ = hkdf.Key(sha512.New384, data(80), data(80), []u8("tls13 derived"), 500)
     fmt.Println("hkdf", hex.EncodeToString(okm4))
     let _, err = hkdf.Expand(sha256.New, prk, []u8{}, 255 * 32 + 1)
     fmt.Println(err)
@@ -71,7 +71,7 @@ func main() {
         let b, herr = hex.DecodeString(s)
         fmt.Println(hex.EncodeToString(b), herr)
     }
-    fmt.Println(subtle.ConstantTimeCompare(bytes("abc"), bytes("abc")), subtle.ConstantTimeCompare(bytes("abc"), bytes("abd")),
-        subtle.ConstantTimeCompare(bytes("ab"), bytes("abc")), subtle.ConstantTimeByteEq(3, 3), subtle.ConstantTimeSelect(1, 4, 5),
+    fmt.Println(subtle.ConstantTimeCompare([]u8("abc"), []u8("abc")), subtle.ConstantTimeCompare([]u8("abc"), []u8("abd")),
+        subtle.ConstantTimeCompare([]u8("ab"), []u8("abc")), subtle.ConstantTimeByteEq(3, 3), subtle.ConstantTimeSelect(1, 4, 5),
         subtle.ConstantTimeSelect(0, 4, 5), hmac.Equal([]u8{1}, []u8{1}))
 }

@@ -232,13 +232,13 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         let v = g.newTmp()
         g.emit(sp("%s = call %%str @honk_substr(%%str %s, i64 %s, i64 %s, %%str %s)", v, s, i, j, g.strConst(g.c.posText(pos))))
         return v, oneT(TString)
-    } else if name == "wrap_add" || name == "wrap_sub" || name == "wrap_mul" {
+    } else if name == "wrapAdd" || name == "wrapSub" || name == "wrapMul" {
         let t = ci.Results[0]
         let lt = g.typeOf(t, pos)
         let a = g.value(p, call.Args[0].X)
         let b = g.value(p, call.Args[1].X)
         let v = g.newTmp() // plain LLVM add/sub/mul wrap modulo 2^n
-        g.emit(sp("%s = %s %s %s, %s", v, strings.TrimPrefix(name, "wrap_"), lt, a, b))
+        g.emit(sp("%s = %s %s %s, %s", v, strings.ToLower(strings.TrimPrefix(name, "wrap")), lt, a, b))
         return v, oneT(t)
     } else if name == "index" {
         let s = g.value(p, call.Args[0].X)
@@ -635,7 +635,7 @@ func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call sy
             for j < len(tmpl) && tmpl[j] != '{' && tmpl[j] != '}' {
                 j++
             }
-            append(mut piece, substr(tmpl, i, j))
+            append(mut piece, clone(tmpl[i:j]))
             i = j - 1
         }
         i++

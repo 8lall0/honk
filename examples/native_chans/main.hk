@@ -13,7 +13,7 @@ struct Res {
 }
 
 func (r mut Res) drop() {
-    fmt.Println(format("drop {}", r.name))
+    fmt.Println(fmt.Sprintf("drop {}", r.name))
 }
 
 // waiter holds a Res while it blocks forever: when main ends it is stopped
@@ -30,7 +30,7 @@ func spinner(ready chan bool) {
     send(ready, true)
     let mut n = 0
     for {
-        n = wrap_add(n, 1)
+        n = wrapAdd(n, 1)
     }
 }
 
@@ -62,7 +62,7 @@ func selectSends() {
         }
     }
     let got, _ = recv(open)
-    fmt.Println(format("received {}", got.name))
+    fmt.Println(fmt.Sprintf("received {}", got.name))
 }
 
 func closedArms() {
@@ -73,7 +73,7 @@ func closedArms() {
     for n < 3 {
         select {
             let s, ok = recv(ch) {
-                fmt.Println(format("{} {}", s, ok))
+                fmt.Println(fmt.Sprintf("{} {}", s, ok))
             }
         }
         n++
@@ -108,6 +108,6 @@ func main() {
     let _, _ = recv(ready)
     go spinner(ready)
     let _, _ = recv(ready)
-    fmt.Println(format("goroutines: {}", routine.Count()))
+    fmt.Println(fmt.Sprintf("goroutines: {}", routine.Count()))
     fmt.Println("main ends")
 }

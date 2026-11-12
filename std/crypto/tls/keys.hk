@@ -93,7 +93,7 @@ func (s suite) aead(key []u8) cipher.AEAD {
 func (s suite) expandLabel(secret []u8, label string, context []u8, n int) []u8 {
     let mut info []u8
     put16(mut info, n)
-    putVec(mut info, 1, bytes("tls13 " + label))
+    putVec(mut info, 1, []u8("tls13 " + label))
     putVec(mut info, 1, context)
     if s.sha384 {
         let out, _ = hkdf.Expand(sha512.New384, secret, info, n)
@@ -137,7 +137,7 @@ func (s suite) finished(base []u8, transcript []u8) []u8 {
 
 // prf12 is TLS 1.2's PRF: P_hash(secret, label + seed), n bytes.
 func (s suite) prf12(secret []u8, label string, seed []u8, n int) []u8 {
-    let mut ls = bytes(label)
+    let mut ls = []u8(label)
     putBytes(mut ls, seed)
     let mut out []u8
     let mut a = s.hmac(secret, ls)

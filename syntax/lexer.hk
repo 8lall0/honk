@@ -5,6 +5,7 @@ module syntax
 import "strconv"
 import "strings"
 import "unicode"
+import "unicode/utf8"
 
 // token kinds
 let TokEOF = 0
@@ -125,7 +126,7 @@ func (l lexer) peek() rune {
     if l.off >= len(l.src) {
         return rune(0)
     }
-    let r, _ = decode_rune(l.src, l.off)
+    let r, _ = utf8.DecodeRuneInString(l.src[l.off:])
     return r
 }
 
@@ -137,7 +138,7 @@ func (l lexer) peekAt(n int) u8 {
 }
 
 func (l mut lexer) next() rune {
-    let r, size = decode_rune(l.src, l.off)
+    let r, size = utf8.DecodeRuneInString(l.src[l.off:])
     l.off += size
     if r == '\n' {
         l.line++
@@ -212,7 +213,7 @@ func (l mut lexer) run() bool {
                     l.next()
                 }
                 if l.comments {
-                    l.emit(TokComment, strings.TrimRight(substr(l.src, cstart, l.off), " \t\r"), cpos)
+                    l.emit(TokComment, strings.TrimRight(clone(l.src[cstart:l.off]), " \t\r"), cpos)
                 }
                 continue
             }
@@ -239,7 +240,7 @@ func (l mut lexer) run() bool {
                     l.semi(start)
                 }
                 if l.comments {
-                    l.emit(TokComment, substr(l.src, cstart, l.off), start)
+                    l.emit(TokComment, clone(l.src[cstart:l.off]), start)
                 }
                 continue
             }
@@ -264,7 +265,7 @@ func (l mut lexer) run() bool {
                     break
                 }
             }
-            let word = substr(l.src, start, l.off)
+            let word = clone(l.src[start:l.off])
             let mut kind = TokIdent
             if isKeyword(word) {
                 kind = TokKeyword
@@ -353,9 +354,9 @@ func (l mut lexer) trackAsm(op string, pos Pos) bool {
 }
 
 func (l mut lexer) asmText(open Pos) bool {
-    let rest = substr(l.src, l.off, len(l.src))
+    let rest = clone(l.src[l.off:len(l.src)])
     let nl = strings.IndexByte(rest, '\n')
-    if nl < 0 || strings.TrimSpace(strings.TrimSuffix(substr(rest, 0, nl), "\r")) != "" {
+    if nl < 0 || strings.TrimSpace(strings.TrimSuffix(clone(rest[0:nl]), "\r")) != "" {
         return l.fail(open, "asm text starts on the line after '{' and ends at a line holding only '}'")
     }
     for l.off < len(l.src) && l.next() != '\n' {
@@ -363,10 +364,10 @@ func (l mut lexer) asmText(open Pos) bool {
     let mut lines []string
     for l.off < len(l.src) {
         let start = l.off
-        let end = strings.IndexByte(substr(l.src, start, len(l.src)), '\n')
-        let mut line = substr(l.src, start, len(l.src))
+        let end = strings.IndexByte(clone(l.src[start:len(l.src)]), '\n')
+        let mut line = clone(l.src[start:len(l.src)])
         if end >= 0 {
-            line = substr(l.src, start, start + end)
+            line = clone(l.src[start:start + end])
         }
         if strings.TrimSpace(line) == "}" {
             for l.peek() != '}' {
@@ -436,7 +437,7 @@ func (l mut lexer) number(pos Pos) {
     if isFloat {
         kind = TokFloat
     }
-    l.emit(kind, substr(l.src, start, l.off), pos)
+    l.emit(kind, clone(l.src[start:l.off]), pos)
 }
 
 func validRune(v int) bool {
@@ -484,7 +485,7 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
                 } else {
                     return rune(0), l.fail(pos, "invalid hex digit " + strconv.QuoteRune(d) + " in \\u{...}")
                 }
-                v = wrap_add(wrap_mul(v, 16), i32(n))
+                v = wrapAdd(wrapMul(v, 16), i32(n))
                 digits++
             }
             if l.off >= len(l.src) || digits == 0 {
@@ -517,12 +518,12 @@ func (l mut lexer) str(pos Pos) bool {
             if !ok {
                 return false
             }
-            append_rune(mut sb, r)
+            sb += str(r)
             continue
         }
-        append_rune(mut sb, c)
+        sb += str(c)
     }
-    append(mut l.toks, Token{ Kind: TokString, Text: substr(l.src, start, l.off), Str: sb, Pos: pos })
+    append(mut l.toks, Token{ Kind: TokString, Text: clone(l.src[start:l.off]), Str: sb, Pos: pos })
     return true
 }
 
@@ -541,10 +542,10 @@ func (l mut lexer) rawStr(pos Pos) bool {
             break
         }
         if c != '\r' {
-            append_rune(mut sb, c)
+            sb += str(c)
         }
     }
-    append(mut l.toks, Token{ Kind: TokString, Text: substr(l.src, start, l.off), Str: sb, Pos: pos })
+    append(mut l.toks, Token{ Kind: TokString, Text: clone(l.src[start:l.off]), Str: sb, Pos: pos })
     return true
 }
 
@@ -566,6 +567,6 @@ func (l mut lexer) runeLit(pos Pos) bool {
         return l.fail(pos, "rune literal must hold exactly one character")
     }
     l.next()
-    append(mut l.toks, Token{ Kind: TokRune, Text: substr(l.src, start, l.off), Rune: c, Pos: pos })
+    append(mut l.toks, Token{ Kind: TokRune, Text: clone(l.src[start:l.off]), Rune: c, Pos: pos })
     return true
 }

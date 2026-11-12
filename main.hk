@@ -41,7 +41,7 @@ func main() {
         os.Exit(helpCmd(rest))
     }
     if cmd == "version" || cmd == "-version" || cmd == "--version" {
-        fmt.Println(format("honk {} ({}/{})", Version, os.GOOS(), os.GOARCH()))
+        fmt.Println(fmt.Sprintf("honk {} ({}/{})", Version, os.GOOS(), os.GOARCH()))
         return
     }
     if (cmd == "tokens" || cmd == "ast" || cmd == "ir" || cmd == "debugscript") && len(rest) > 0 && (rest[0] == "-h" || rest[0] == "-help" || rest[0] == "--help") {
@@ -82,10 +82,10 @@ func main() {
         return
     }
     if helpOf(cmd) != "" {
-        eprintln(format("honk {}: missing arguments", cmd))
+        eprintln(fmt.Sprintf("honk {}: missing arguments", cmd))
         os.Exit(usageError(cmd))
     }
-    eprintln(format("honk: unknown command {}", strconv.Quote(cmd)))
+    eprintln(fmt.Sprintf("honk: unknown command {}", strconv.Quote(cmd)))
     eprintln("Run \"honk help\" for the list of commands.")
     os.Exit(2)
 }
@@ -239,7 +239,7 @@ func build(args []string) int {
     let arch = fs.GetString("arch")
     let goos = fs.GetString("os")
     if goos != "windows" && goos != "linux" && goos != "darwin" {
-        eprintln(format("honk build: unsupported -os {} (windows, linux or darwin)", goos))
+        eprintln(fmt.Sprintf("honk build: unsupported -os {} (windows, linux or darwin)", goos))
         return usageError("build")
     }
     let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"), fs.GetBool("g"))
@@ -257,7 +257,7 @@ func build(args []string) int {
         }
     }
     if emit {
-        let err = os.WriteFile(out, bytes(ir))
+        let err = os.WriteFile(out, []u8(ir))
         if err != nil {
             eprintErr(err)
             return 1
@@ -332,7 +332,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         }
     }
     let llPath = out + ".honk.ll"
-    let werr = os.WriteFile(llPath, bytes(ir))
+    let werr = os.WriteFile(llPath, []u8(ir))
     if werr != nil {
         eprintErr(werr)
         return 1
@@ -353,7 +353,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     let rerr = cmd.Run()
     let _ = os.Remove(llPath)
     if rerr != nil {
-        eprintErr(error(format("honk build: {} failed: {}", cc, rerr)))
+        eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, rerr)))
         return 1
     }
     return 0
@@ -376,7 +376,7 @@ func compileUnits(todo chan int, results chan bool, cc own string, target own []
         cmd.Stderr = os.Stderr()
         let err = cmd.Run()
         if err != nil {
-            eprintErr(error(format("honk build: {} failed: {}", cc, err)))
+            eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, err)))
         }
         send(results, err == nil)
     }
@@ -390,14 +390,14 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     let mut objs []string
     let mut lls []string
     for i in 0..len(parts) {
-        let ll = format("{}.honk.{}.ll", out, i)
-        let werr = os.WriteFile(ll, bytes(parts[i]))
+        let ll = fmt.Sprintf("{}.honk.{}.ll", out, i)
+        let werr = os.WriteFile(ll, []u8(parts[i]))
         if werr != nil {
             eprintErr(werr)
             return 1
         }
         append(mut lls, own ll)
-        append(mut objs, format("{}.honk.{}.o", out, i))
+        append(mut objs, fmt.Sprintf("{}.honk.{}.o", out, i))
     }
     // a pool of jobs workers, the biggest units first
     let todo = make(chan int, len(parts))
@@ -426,7 +426,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         let mut args = clone(target)
         append(mut args, "-flto=thin")
         append(mut args, "-fuse-ld=lld")
-        append(mut args, format("-Wl,--thinlto-jobs={}", jobs))
+        append(mut args, fmt.Sprintf("-Wl,--thinlto-jobs={}", jobs))
         for o in objs {
             append(mut args, clone(o))
         }
@@ -443,7 +443,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         cmd.Stderr = os.Stderr()
         let rerr = cmd.Run()
         if rerr != nil {
-            eprintErr(error(format("honk build: {} failed: {}", cc, rerr)))
+            eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, rerr)))
             code = 1
         }
     } else {
@@ -483,7 +483,7 @@ func run(args []string) int {
     if !ok {
         return 1
     }
-    let mut exe = path.Join(tempDir(), format("honk-run-{}-{}", dirName(dir), time.Now().UnixNano()))
+    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-run-{}-{}", dirName(dir), time.Now().UnixNano()))
     if goos == "windows" {
         append(mut exe, ".exe")
     }
@@ -498,7 +498,7 @@ func run(args []string) int {
     }
     let mut cmd = programCommand(exe, progArgs, dir)
     // the watchdog of the program's runtime (goroutines' monitor thread)
-    append(mut cmd.Env, format("HONK_MAX_RUN={}", fs.GetDuration("max-run")))
+    append(mut cmd.Env, fmt.Sprintf("HONK_MAX_RUN={}", fs.GetDuration("max-run")))
     cmd.Stdin = os.Stdin()
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()
@@ -523,7 +523,7 @@ func defaultClang() string {
         return "clang"
     }
     for let mut v = 25; v >= minClang; v-- {
-        let name = format("clang-{}", v)
+        let name = fmt.Sprintf("clang-{}", v)
         let _, err = exec.LookPath(name)
         if err == nil && clangMajor(name) >= minClang {
             return name
@@ -602,13 +602,13 @@ func initCmd(args []string) int {
         name = dirName(dir)
     }
     if name == "" || strings.ContainsAny(name, " \t\r\n") {
-        eprintln(format("honk init: {} cannot be a project name (one word, no spaces); use -name", strconv.Quote(name)))
+        eprintln(fmt.Sprintf("honk init: {} cannot be a project name (one word, no spaces); use -name", strconv.Quote(name)))
         return 2
     }
     let modFile = path.Join(dir, "honk.mod")
     let _, serr = os.Stat(modFile)
     if serr == nil {
-        eprintln(format("honk init: {} already exists", modFile))
+        eprintln(fmt.Sprintf("honk init: {} already exists", modFile))
         return 1
     }
     let merr = os.MkdirAll(dir)
@@ -616,28 +616,28 @@ func initCmd(args []string) int {
         eprintErr(merr)
         return 1
     }
-    let werr = os.WriteFile(modFile, bytes(format("module {}\n", name)))
+    let werr = os.WriteFile(modFile, []u8(fmt.Sprintf("module {}\n", name)))
     if werr != nil {
         eprintErr(werr)
         return 1
     }
-    fmt.Println(format("created {}", modFile))
+    fmt.Println(fmt.Sprintf("created {}", modFile))
     let mut sources []string
     hkFiles(dir, mut sources)
     if len(sources) == 0 {
         let mainFile = path.Join(dir, "main.hk")
-        let src = format("module main\n\nimport \"fmt\"\n\nfunc main() {{\n    fmt.Println(\"hello from {}\")\n}}\n", name)
-        let err = os.WriteFile(mainFile, bytes(src))
+        let src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {{\n    fmt.Println(\"hello from {}\")\n}}\n", name)
+        let err = os.WriteFile(mainFile, []u8(src))
         if err != nil {
             eprintErr(err)
             return 1
         }
-        fmt.Println(format("created {}", mainFile))
+        fmt.Println(fmt.Sprintf("created {}", mainFile))
     }
     if dir == "." {
         fmt.Println("run it with: honk run")
     } else {
-        fmt.Println(format("run it with: honk run {}", dir))
+        fmt.Println(fmt.Sprintf("run it with: honk run {}", dir))
     }
     return 0
 }
@@ -668,7 +668,7 @@ func symbolsCmd(args []string) int {
     fmt.Print(c.Symbols(p))
     let std = load.StdModules()
     for i in 0..len(std) {
-        fmt.Print(format("stdmod\t{}\n", std[i]))
+        fmt.Print(fmt.Sprintf("stdmod\t{}\n", std[i]))
     }
     return 0
 }
@@ -695,7 +695,7 @@ func fmtCmd(args []string) int {
         let src, _ = string(data)
         let out, diag, ok = syntax.Format(src)
         if !ok {
-            eprintln(format("<stdin>:{}:{}: {}", diag.Pos.Line, diag.Pos.Col, diag.Msg))
+            eprintln(fmt.Sprintf("<stdin>:{}:{}: {}", diag.Pos.Line, diag.Pos.Col, diag.Msg))
             return 1
         }
         fmt.Print(out)
@@ -728,7 +728,7 @@ func fmtCmd(args []string) int {
         let src, _ = string(data)
         let out, diag, ok = syntax.Format(src)
         if !ok {
-            eprintln(format("{}:{}:{}: {}", files[i], diag.Pos.Line, diag.Pos.Col, diag.Msg))
+            eprintln(fmt.Sprintf("{}:{}:{}: {}", files[i], diag.Pos.Line, diag.Pos.Col, diag.Msg))
             code = 1
             continue
         }
@@ -736,7 +736,7 @@ func fmtCmd(args []string) int {
             fmt.Println(files[i])
         }
         if write && out != src {
-            let werr = os.WriteFile(files[i], bytes(out))
+            let werr = os.WriteFile(files[i], []u8(out))
             if werr != nil {
                 eprintErr(werr)
                 code = 1
@@ -756,7 +756,7 @@ func hkFiles(dir string, files mut []string) {
         return
     }
     for i in 0..len(entries) {
-        let p = format("{}/{}", dir, entries[i].Name())
+        let p = fmt.Sprintf("{}/{}", dir, entries[i].Name())
         if entries[i].IsDir() {
             hkFiles(p, mut files)
         } else if strings.HasSuffix(p, ".hk") {
@@ -778,13 +778,12 @@ func dumpTokens(file string) {
     let src, _ = string(data)
     let toks, diag, ok = syntax.Lex(0, src)
     let mut sb = strings.Builder{}
-    sb.WriteString(format("== {}\n", file))
+    sb.WriteString(fmt.Sprintf("== {}\n", file))
     if !ok {
-        sb.WriteString(format("error: {}:{}: {}\n", diag.Pos.Line, diag.Pos.Col, diag.Msg))
+        sb.WriteString(fmt.Sprintf("error: {}:{}: {}\n", diag.Pos.Line, diag.Pos.Col, diag.Msg))
     }
     for i in 0..len(toks) {
-        sb.WriteString(format("{}:{} {} {} {} {}\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text),
-            strconv.Quote(toks[i].Str), int(toks[i].Rune)))
+        sb.WriteString(fmt.Sprintf("{}:{} {} {} {} {}\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text), strconv.Quote(toks[i].Str), int(toks[i].Rune)))
     }
     fmt.Print(sb.String())
 }
@@ -799,16 +798,16 @@ func dumpAST(file string) {
     let src, _ = string(data)
     let f, _, diag, ok = syntax.Parse(0, file, src, 1)
     if !ok {
-        fmt.Print(format("== {}\nerror: {}:{}: {}\n", file, diag.Pos.Line, diag.Pos.Col, diag.Msg))
+        fmt.Print(fmt.Sprintf("== {}\nerror: {}:{}: {}\n", file, diag.Pos.Line, diag.Pos.Col, diag.Msg))
         return
     }
-    fmt.Print(format("== {}\n{}", file, syntax.Dump(f)))
+    fmt.Print(fmt.Sprintf("== {}\n{}", file, syntax.Dump(f)))
 }
 
 // dumpIR prints the LLVM IR of the program in dir for goos, or the errors
 // of loading, checking or generating it.
 func dumpIR(dir string, goos string) {
-    fmt.Print(format("== {}\n", dir))
+    fmt.Print(fmt.Sprintf("== {}\n", dir))
     let ir, ok = compile(dir, "amd64", goos, true, true, false)
     if ok {
         fmt.Print(ir)

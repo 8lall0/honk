@@ -73,8 +73,8 @@ func FormatMediaType(t string, param map[string]string) string {
         }
         append(mut b, strings.ToLower(t))
     } else {
-        let major = substr(t, 0, slash)
-        let sub = substr(t, slash + 1, len(t))
+        let major = clone(t[0:slash])
+        let sub = clone(t[slash + 1:len(t)])
         if !isToken(major) || !isToken(sub) {
             return ""
         }
@@ -97,10 +97,10 @@ func FormatMediaType(t string, param map[string]string) string {
                 let ch = value[i]
                 if ch <= ' ' || ch >= 0x7f || ch == '*' || ch == '\'' || ch == '%' || isTSpecial(ch) {
                     append(mut b, "%")
-                    append(mut b, substr(upperhex, int(ch >> 4), int(ch >> 4) + 1))
-                    append(mut b, substr(upperhex, int(ch & 15), int(ch & 15) + 1))
+                    append(mut b, clone(upperhex[int(ch >> 4):int(ch >> 4) + 1]))
+                    append(mut b, clone(upperhex[int(ch & 15):int(ch & 15) + 1]))
                 } else {
-                    append(mut b, substr(value, i, i + 1))
+                    append(mut b, clone(value[i:i + 1]))
                 }
             }
             continue
@@ -115,7 +115,7 @@ func FormatMediaType(t string, param map[string]string) string {
             if value[i] == '"' || value[i] == '\\' {
                 append(mut b, "\\")
             }
-            append(mut b, substr(value, i, i + 1))
+            append(mut b, clone(value[i:i + 1]))
         }
         append(mut b, "\"")
     }
@@ -133,7 +133,7 @@ func checkMediaTypeDisposition(s string) error {
     if !strings.HasPrefix(rest, "/") {
         return errNoSlashAfterFirstToken
     }
-    let subtype, rest2 = consumeToken(substr(rest, 1, len(rest)))
+    let subtype, rest2 = consumeToken(clone(rest[1:len(rest)]))
     if subtype == "" {
         return errNoTokenAfterSlash
     }
@@ -148,7 +148,7 @@ func trimLeftSpace(s string) string {
     for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == 11 || s[i] == 12) {
         i++
     }
-    return substr(s, i, len(s))
+    return clone(s[i:len(s)])
 }
 
 // ParseMediaType parses a Content-Type or Content-Disposition value: the
@@ -160,7 +160,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
     let semi = strings.IndexByte(v, ';')
     let mut base = clone(v)
     if semi >= 0 {
-        base = substr(v, 0, semi)
+        base = clone(v[0:semi])
     }
     let mediatype = strings.TrimSpace(strings.ToLower(base))
     let cerr = checkMediaTypeDisposition(mediatype)
@@ -170,7 +170,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
     }
     // parameters with a '*', by base name
     let mut cont map[string]map[string]string
-    let mut rest = substr(v, len(base), len(v))
+    let mut rest = clone(v[len(base):len(v)])
     for len(rest) > 0 {
         rest = trimLeftSpace(rest)
         if len(rest) == 0 {
@@ -187,7 +187,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
         }
         let star = strings.IndexByte(key, '*')
         if star >= 0 {
-            let baseName = substr(key, 0, star)
+            let baseName = clone(key[0:star])
             let mut pmap map[string]string
             if cont.has(baseName) {
                 let mut got, _ = cont.get(baseName)
@@ -265,8 +265,8 @@ func decode2231Enc(v string) (string, bool) {
     if q1 < 0 {
         return "", false
     }
-    let charset = strings.ToLower(substr(v, 0, q1))
-    let rest = substr(v, q1 + 1, len(v))
+    let charset = strings.ToLower(clone(v[0:q1]))
+    let rest = clone(v[q1 + 1:len(v)])
     let q2 = strings.IndexByte(rest, '\'')
     if q2 < 0 {
         return "", false
@@ -274,14 +274,14 @@ func decode2231Enc(v string) (string, bool) {
     if charset != "us-ascii" && charset != "utf-8" {
         return "", false
     }
-    return percentHexUnescape(substr(rest, q2 + 1, len(rest)))
+    return percentHexUnescape(clone(rest[q2 + 1:len(rest)]))
 }
 
 // consumeToken is the token starting v, and the rest.
 func consumeToken(v string) (string, string) {
     for i in 0..len(v) {
         if !isTokenChar(v[i]) {
-            return substr(v, 0, i), substr(v, i, len(v))
+            return clone(v[0:i]), clone(v[i:len(v)])
         }
     }
     return clone(v), ""
@@ -302,7 +302,7 @@ func consumeValue(v string) (string, string) {
         let r = v[i]
         if r == '"' {
             let s, _ = string(b)
-            return s, substr(v, i + 1, len(v))
+            return s, clone(v[i + 1:len(v)])
         }
         // an escape of a tspecial; any other backslash is literal (MSIE's
         // unescaped paths: "C:\dev\go\foo.txt")
@@ -325,7 +325,7 @@ func consumeMediaParam(v string) (string, string, string) {
     if !strings.HasPrefix(rest, ";") {
         return "", "", clone(v)
     }
-    rest = trimLeftSpace(substr(rest, 1, len(rest)))
+    rest = trimLeftSpace(clone(rest[1:len(rest)]))
     let p, r1 = consumeToken(rest)
     let param = strings.ToLower(p)
     if param == "" {
@@ -335,7 +335,7 @@ func consumeMediaParam(v string) (string, string, string) {
     if !strings.HasPrefix(rest, "=") {
         return "", "", clone(v)
     }
-    rest = trimLeftSpace(substr(rest, 1, len(rest)))
+    rest = trimLeftSpace(clone(rest[1:len(rest)]))
     let value, rest2 = consumeValue(rest)
     if value == "" && rest2 == rest {
         return "", "", clone(v)

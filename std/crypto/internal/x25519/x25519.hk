@@ -36,27 +36,27 @@ func feFromBytes(x []u8) fe {
 
 func carry(v fe) fe {
     return fe{
-        l0: wrap_add(v.l0 & mask51, wrap_mul(v.l4 >> 51, 19)),
-        l1: wrap_add(v.l1 & mask51, v.l0 >> 51),
-        l2: wrap_add(v.l2 & mask51, v.l1 >> 51),
-        l3: wrap_add(v.l3 & mask51, v.l2 >> 51),
-        l4: wrap_add(v.l4 & mask51, v.l3 >> 51),
+        l0: wrapAdd(v.l0 & mask51, wrapMul(v.l4 >> 51, 19)),
+        l1: wrapAdd(v.l1 & mask51, v.l0 >> 51),
+        l2: wrapAdd(v.l2 & mask51, v.l1 >> 51),
+        l3: wrapAdd(v.l3 & mask51, v.l2 >> 51),
+        l4: wrapAdd(v.l4 & mask51, v.l3 >> 51),
     }
 }
 
 func add(a fe, b fe) fe {
-    return carry(fe{ l0: wrap_add(a.l0, b.l0), l1: wrap_add(a.l1, b.l1), l2: wrap_add(a.l2, b.l2), l3: wrap_add(a.l3, b.l3),
-        l4: wrap_add(a.l4, b.l4) })
+    return carry(fe{ l0: wrapAdd(a.l0, b.l0), l1: wrapAdd(a.l1, b.l1), l2: wrapAdd(a.l2, b.l2), l3: wrapAdd(a.l3, b.l3),
+        l4: wrapAdd(a.l4, b.l4) })
 }
 
 // sub is a - b, with 2p added first so no limb goes below zero.
 func sub(a fe, b fe) fe {
     return carry(fe{
-        l0: wrap_sub(wrap_add(a.l0, 0xfffffffffffda), b.l0),
-        l1: wrap_sub(wrap_add(a.l1, 0xffffffffffffe), b.l1),
-        l2: wrap_sub(wrap_add(a.l2, 0xffffffffffffe), b.l2),
-        l3: wrap_sub(wrap_add(a.l3, 0xffffffffffffe), b.l3),
-        l4: wrap_sub(wrap_add(a.l4, 0xffffffffffffe), b.l4),
+        l0: wrapSub(wrapAdd(a.l0, 0xfffffffffffda), b.l0),
+        l1: wrapSub(wrapAdd(a.l1, 0xffffffffffffe), b.l1),
+        l2: wrapSub(wrapAdd(a.l2, 0xffffffffffffe), b.l2),
+        l3: wrapSub(wrapAdd(a.l3, 0xffffffffffffe), b.l3),
+        l4: wrapSub(wrapAdd(a.l4, 0xffffffffffffe), b.l4),
     })
 }
 
@@ -75,7 +75,7 @@ func prod(x u64, y u64) u128 {
 func mac(r u128, x u64, y u64) u128 {
     let h, l = bits.Mul64(x, y)
     let s, c = bits.Add64(r.lo, l, 0)
-    return u128{ hi: wrap_add(wrap_add(r.hi, h), c), lo: s }
+    return u128{ hi: wrapAdd(wrapAdd(r.hi, h), c), lo: s }
 }
 
 // shr51 is r >> 51.
@@ -84,10 +84,10 @@ func shr51(r u128) u64 {
 }
 
 func mul(a fe, b fe) fe {
-    let a1x = wrap_mul(a.l1, 19)
-    let a2x = wrap_mul(a.l2, 19)
-    let a3x = wrap_mul(a.l3, 19)
-    let a4x = wrap_mul(a.l4, 19)
+    let a1x = wrapMul(a.l1, 19)
+    let a2x = wrapMul(a.l2, 19)
+    let a3x = wrapMul(a.l3, 19)
+    let a4x = wrapMul(a.l4, 19)
     // r0 = a0b0 + 19(a1b4 + a2b3 + a3b2 + a4b1)
     let mut r0 = prod(a.l0, b.l0)
     r0 = mac(r0, a1x, b.l4)
@@ -119,24 +119,24 @@ func mul(a fe, b fe) fe {
     r4 = mac(r4, a.l3, b.l1)
     r4 = mac(r4, a.l4, b.l0)
     return carry(fe{
-        l0: wrap_add(r0.lo & mask51, wrap_mul(shr51(r4), 19)),
-        l1: wrap_add(r1.lo & mask51, shr51(r0)),
-        l2: wrap_add(r2.lo & mask51, shr51(r1)),
-        l3: wrap_add(r3.lo & mask51, shr51(r2)),
-        l4: wrap_add(r4.lo & mask51, shr51(r3)),
+        l0: wrapAdd(r0.lo & mask51, wrapMul(shr51(r4), 19)),
+        l1: wrapAdd(r1.lo & mask51, shr51(r0)),
+        l2: wrapAdd(r2.lo & mask51, shr51(r1)),
+        l3: wrapAdd(r3.lo & mask51, shr51(r2)),
+        l4: wrapAdd(r4.lo & mask51, shr51(r3)),
     })
 }
 
 // square is a² with the cross products doubled once (Go's
 // feSquareGeneric).
 func square(a fe) fe {
-    let l0x2 = wrap_mul(a.l0, 2)
-    let l1x2 = wrap_mul(a.l1, 2)
-    let l1x38 = wrap_mul(a.l1, 38)
-    let l2x38 = wrap_mul(a.l2, 38)
-    let l3x38 = wrap_mul(a.l3, 38)
-    let l3x19 = wrap_mul(a.l3, 19)
-    let l4x19 = wrap_mul(a.l4, 19)
+    let l0x2 = wrapMul(a.l0, 2)
+    let l1x2 = wrapMul(a.l1, 2)
+    let l1x38 = wrapMul(a.l1, 38)
+    let l2x38 = wrapMul(a.l2, 38)
+    let l3x38 = wrapMul(a.l3, 38)
+    let l3x19 = wrapMul(a.l3, 19)
+    let l4x19 = wrapMul(a.l4, 19)
     // r0 = l0² + 38(l1l4 + l2l3)
     let r0 = mac(mac(prod(a.l0, a.l0), l1x38, a.l4), l2x38, a.l3)
     // r1 = 2l0l1 + 38l2l4 + 19l3²
@@ -148,11 +148,11 @@ func square(a fe) fe {
     // r4 = 2l0l4 + 2l1l3 + l2²
     let r4 = mac(mac(prod(l0x2, a.l4), l1x2, a.l3), a.l2, a.l2)
     return carry(fe{
-        l0: wrap_add(r0.lo & mask51, wrap_mul(shr51(r4), 19)),
-        l1: wrap_add(r1.lo & mask51, shr51(r0)),
-        l2: wrap_add(r2.lo & mask51, shr51(r1)),
-        l3: wrap_add(r3.lo & mask51, shr51(r2)),
-        l4: wrap_add(r4.lo & mask51, shr51(r3)),
+        l0: wrapAdd(r0.lo & mask51, wrapMul(shr51(r4), 19)),
+        l1: wrapAdd(r1.lo & mask51, shr51(r0)),
+        l2: wrapAdd(r2.lo & mask51, shr51(r1)),
+        l3: wrapAdd(r3.lo & mask51, shr51(r2)),
+        l4: wrapAdd(r4.lo & mask51, shr51(r3)),
     })
 }
 
@@ -164,17 +164,17 @@ func mul121666(a fe) fe {
     let m3 = prod(a.l3, 121666)
     let m4 = prod(a.l4, 121666)
     return fe{
-        l0: wrap_add(m0.lo & mask51, wrap_mul(shr51(m4), 19)),
-        l1: wrap_add(m1.lo & mask51, shr51(m0)),
-        l2: wrap_add(m2.lo & mask51, shr51(m1)),
-        l3: wrap_add(m3.lo & mask51, shr51(m2)),
-        l4: wrap_add(m4.lo & mask51, shr51(m3)),
+        l0: wrapAdd(m0.lo & mask51, wrapMul(shr51(m4), 19)),
+        l1: wrapAdd(m1.lo & mask51, shr51(m0)),
+        l2: wrapAdd(m2.lo & mask51, shr51(m1)),
+        l3: wrapAdd(m3.lo & mask51, shr51(m2)),
+        l4: wrapAdd(m4.lo & mask51, shr51(m3)),
     }
 }
 
 // cswap exchanges a and b if c is 1 (constant time).
 func cswap(a mut fe, b mut fe, c u64) {
-    let m = wrap_sub(u64(0), c)
+    let m = wrapSub(u64(0), c)
     let t0 = m & (a.l0 ^ b.l0)
     let t1 = m & (a.l1 ^ b.l1)
     let t2 = m & (a.l2 ^ b.l2)

@@ -362,22 +362,22 @@ func SplitHostPort(hostport string) (string, string, error) {
             }
             return "", "", addrError(hostport, "missing port in address")
         }
-        host = substr(hostport, 1, end)
+        host = clone(hostport[1:end])
         j = 1
         k = end + 1
     } else {
-        host = substr(hostport, 0, i)
+        host = clone(hostport[0:i])
         if strings.IndexByte(host, ':') >= 0 {
             return "", "", addrError(hostport, "too many colons in address")
         }
     }
-    if strings.IndexByte(substr(hostport, j, len(hostport)), '[') >= 0 {
+    if strings.IndexByte(clone(hostport[j:len(hostport)]), '[') >= 0 {
         return "", "", addrError(hostport, "unexpected '[' in address")
     }
-    if strings.IndexByte(substr(hostport, k, len(hostport)), ']') >= 0 {
+    if strings.IndexByte(clone(hostport[k:len(hostport)]), ']') >= 0 {
         return "", "", addrError(hostport, "unexpected ']' in address")
     }
-    return host, substr(hostport, i + 1, len(hostport)), nil
+    return host, clone(hostport[i + 1:len(hostport)]), nil
 }
 
 // JoinHostPort is "host:port", or "[host]:port" if host has a colon.
@@ -533,7 +533,7 @@ func errorText(code int) string {
 
 func lowerFirst(t string) string {
     if len(t) > 0 && t[0] >= 'A' && t[0] <= 'Z' && !(len(t) > 1 && t[1] >= 'A' && t[1] <= 'Z') {
-        return strings.ToLower(substr(t, 0, 1)) + substr(t, 1, len(t))
+        return strings.ToLower(clone(t[0:1])) + clone(t[1:len(t)])
     }
     return clone(t)
 }
@@ -1054,7 +1054,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
         }
         let mut pick = -1
         for let mut i = 0; i < len(found) && pick < 0; i++ {
-            let tcpNet = "tcp" + substr(network, 3, len(network))
+            let tcpNet = "tcp" + clone(network[3:len(network)])
             if suits(tcpNet, found[i]) {
                 pick = i
             }
@@ -1097,7 +1097,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
     if perr != nil {
         return UDPConn{}, opError("listen", network, "", "", own perr)
     }
-    let tcpNet = "tcp" + substr(network, 3, len(network))
+    let tcpNet = "tcp" + clone(network[3:len(network)])
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)

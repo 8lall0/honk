@@ -31,7 +31,7 @@ func params(m map[string]string) string {
     let mut b []string
     for k in keys {
         let v, _ = m.get(k)
-        append(mut b, format("{}={}", k, strconv.Quote(v)))
+        append(mut b, fmt.Sprintf("{}={}", k, strconv.Quote(v)))
     }
     return strings.Join(b, " ")
 }
@@ -41,7 +41,7 @@ func quoteAll(vs []string) string {
     for v in vs {
         append(mut q, strconv.Quote(v))
     }
-    return format("[{}]", strings.Join(q, " "))
+    return fmt.Sprintf("[{}]", strings.Join(q, " "))
 }
 
 func header(h multipart.Header) string {
@@ -49,7 +49,7 @@ func header(h multipart.Header) string {
     sorted(mut keys)
     let mut b []string
     for k in keys {
-        append(mut b, format("{}={}", k, quoteAll(h.Values(k))))
+        append(mut b, fmt.Sprintf("{}={}", k, quoteAll(h.Values(k))))
     }
     return strings.Join(b, " ")
 }
@@ -63,8 +63,7 @@ func quoteBytes(b []u8) string {
     let mut out = "\""
     for c in b {
         if c < 0x20 || c >= 0x7f {
-            append(mut out, format("\\x{}{}", substr("0123456789abcdef", int(c >> 4), int(c >> 4) + 1), substr("0123456789abcdef",
-                int(c & 15), int(c & 15) + 1)))
+            append(mut out, fmt.Sprintf("\\x{}{}", clone("0123456789abcdef"[int(c >> 4):int(c >> 4) + 1]), clone("0123456789abcdef"[int(c & 15):int(c & 15) + 1])))
         } else if c == '"' || c == '\\' {
             append(mut out, "\\")
             append(mut out, str(rune(c)))
@@ -78,7 +77,7 @@ func quoteBytes(b []u8) string {
 
 func read(name string, body string, boundary string) {
     fmt.Println("==", name)
-    let mut r = multipart.NewReader(bytes(body), boundary)
+    let mut r = multipart.NewReader([]u8(body), boundary)
     for {
         let p, err = r.NextPart()
         if err != nil {
@@ -91,8 +90,7 @@ func read(name string, body string, boundary string) {
             }
             return
         }
-        fmt.Println(format("  part [{}] name={} file={} body={}", header(p.Header), strconv.Quote(p.FormName()), strconv.Quote(p.FileName()),
-            quoteBytes(p.Body)))
+        fmt.Println(fmt.Sprintf("  part [{}] name={} file={} body={}", header(p.Header), strconv.Quote(p.FormName()), strconv.Quote(p.FileName()), quoteBytes(p.Body)))
     }
 }
 
@@ -104,7 +102,7 @@ func main() error {
         if err != nil {
             e = str(err)
         }
-        fmt.Println(format("parse {} -> {} [{}] {}", strconv.Quote(l), strconv.Quote(mt), params(p), e))
+        fmt.Println(fmt.Sprintf("parse {} -> {} [{}] {}", strconv.Quote(l), strconv.Quote(mt), params(p), e))
     }
     let mut m1 map[string]string
     m1.set("charset", "utf-8")
@@ -151,7 +149,7 @@ func main() error {
     h.Set("Content-Type", "application/json")
     h.Set("X-Custom", "1")
     h.Set("Content-Disposition", "form-data; name=\"meta\"")
-    let ?f3 = w.WritePart(h, bytes("{\"a\":1}"))
+    let ?f3 = w.WritePart(h, []u8("{\"a\":1}"))
     let ?f4 = w.Close()
     fmt.Println(quoteBytes(w.Bytes()))
     fmt.Println(w.FormDataContentType())
@@ -166,12 +164,11 @@ func main() error {
     sorted(mut keys)
     for k in keys {
         let vs, _ = form.Value.get(k)
-        fmt.Println(format("value {}={}", k, quoteAll(vs)))
+        fmt.Println(fmt.Sprintf("value {}={}", k, quoteAll(vs)))
     }
     let files, _ = form.File.get("upload")
     for fh in files {
-        fmt.Println(format("file {} size={} content={} type={}", strconv.Quote(fh.Filename), fh.Size, quoteBytes(fh.Content),
-            strconv.Quote(fh.Header.Get("Content-Type"))))
+        fmt.Println(fmt.Sprintf("file {} size={} content={} type={}", strconv.Quote(fh.Filename), fh.Size, quoteBytes(fh.Content), strconv.Quote(fh.Header.Get("Content-Type"))))
     }
     return nil
 }

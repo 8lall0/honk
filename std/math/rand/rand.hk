@@ -24,7 +24,7 @@ func New(seed1 u64, seed2 u64) Rand {
 // numbers that differ between runs.
 func Seeded() Rand {
     let now = u64(time.Now().UnixNano())
-    return New(now, wrap_mul(now ^ u64(routine.ID()), 11400714819323198485))
+    return New(now, wrapMul(now ^ u64(routine.ID()), 11400714819323198485))
 }
 
 // mul64 is Go's bits.Mul64: the 128-bit product of x and y.
@@ -35,12 +35,12 @@ func mul64(x u64, y u64) (u64, u64) {
     let y0 = y & mask
     let y1 = y >> 32
     let w0 = x0 * y0
-    let t = wrap_add(x1 * y0, w0 >> 32)
+    let t = wrapAdd(x1 * y0, w0 >> 32)
     let w1 = t & mask
     let w2 = t >> 32
-    let w1b = wrap_add(w1, x0 * y1)
-    let hi = wrap_add(wrap_add(x1 * y1, w2), w1b >> 32)
-    return hi, wrap_mul(x, y)
+    let w1b = wrapAdd(w1, x0 * y1)
+    let hi = wrapAdd(wrapAdd(x1 * y1, w2), w1b >> 32)
+    return hi, wrapMul(x, y)
 }
 
 // next steps the state: state = state * mul + inc (mod 2^128).
@@ -50,13 +50,13 @@ func (r mut Rand) next() (u64, u64) {
     let incHi = u64(6364136223846793005)
     let incLo = u64(1442695040888963407)
     let mut hi, lo = mul64(r.lo, mulLo)
-    hi = wrap_add(hi, wrap_add(wrap_mul(r.hi, mulLo), wrap_mul(r.lo, mulHi)))
-    let lo2 = wrap_add(lo, incLo)
+    hi = wrapAdd(hi, wrapAdd(wrapMul(r.hi, mulLo), wrapMul(r.lo, mulHi)))
+    let lo2 = wrapAdd(lo, incLo)
     let mut carry = u64(0)
     if lo2 < lo {
         carry = 1
     }
-    hi = wrap_add(wrap_add(hi, incHi), carry)
+    hi = wrapAdd(wrapAdd(hi, incHi), carry)
     r.lo = lo2
     r.hi = hi
     return hi, lo2
@@ -67,9 +67,9 @@ func (r mut Rand) Uint64() u64 {
     let mut hi, lo = r.next()
     let cheapMul = u64(15750249268501108917)
     hi ^= hi >> 32
-    hi = wrap_mul(hi, cheapMul)
+    hi = wrapMul(hi, cheapMul)
     hi ^= hi >> 48
-    hi = wrap_mul(hi, lo | 1)
+    hi = wrapMul(hi, lo | 1)
     return hi
 }
 
@@ -100,7 +100,7 @@ func (r mut Rand) uint64n(n u64) u64 {
     }
     let mut hi, lo = mul64(r.Uint64(), n)
     if lo < n {
-        let thresh = wrap_sub(0, n) % n
+        let thresh = wrapSub(0, n) % n
         for lo < thresh {
             let h, l = mul64(r.Uint64(), n)
             hi = h

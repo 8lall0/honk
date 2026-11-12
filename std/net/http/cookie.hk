@@ -54,7 +54,7 @@ func trimString(s string) string {
     for b > a && isASCIISpace(s[b - 1]) {
         b--
     }
-    return substr(s, a, b)
+    return clone(s[a:b])
 }
 
 func isASCIISpace(c u8) bool {
@@ -97,7 +97,7 @@ func cut(s string, sep string) (string, string, bool) {
     if i < 0 {
         return clone(s), "", false
     }
-    return substr(s, 0, i), substr(s, i + len(sep), len(s)), true
+    return clone(s[0:i]), clone(s[i + len(sep):len(s)]), true
 }
 
 // ParseCookie parses a Cookie header value: every name=value it holds.
@@ -319,7 +319,7 @@ func (c Cookie) String() string {
         // a leading dot is accepted, but not sent
         let mut d = clone(c.Domain)
         if d[0] == '.' {
-            d = substr(d, 1, len(d))
+            d = clone(d[1:len(d)])
         }
         append(mut b, "; Domain=")
         append(mut b, d)
@@ -407,7 +407,7 @@ func isCookieDomainName(s0 string) bool {
     }
     let mut s = clone(s0)
     if s[0] == '.' {
-        s = substr(s, 1, len(s))
+        s = clone(s[1:len(s)])
     }
     let mut last = u8('.')
     let mut ok = false
@@ -480,7 +480,7 @@ func parseCookieValue(raw0 string, allowDoubleQuote bool) (string, bool, bool) {
     let mut raw = clone(raw0)
     let mut quoted = false
     if allowDoubleQuote && len(raw) > 1 && raw[0] == '"' && raw[len(raw) - 1] == '"' {
-        raw = substr(raw, 1, len(raw) - 1)
+        raw = clone(raw[1:len(raw) - 1])
         quoted = true
     }
     for i in 0..len(raw) {

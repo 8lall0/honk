@@ -21,12 +21,12 @@ func echo(c own net.Conn) {
         append(mut line, text)
         for strings.Contains(line, "\n") {
             let i = strings.Index(line, "\n")
-            let v, _ = strconv.Atoi(substr(line, 0, i))
-            let _, werr = conn.Write(bytes(format("{}\n", v * v)))
+            let v, _ = strconv.Atoi(clone(line[0:i]))
+            let _, werr = conn.Write([]u8(fmt.Sprintf("{}\n", v * v)))
             if werr != nil {
                 return
             }
-            line = substr(line, i + 1, len(line))
+            line = clone(line[i + 1:len(line)])
         }
     }
 }
@@ -42,7 +42,7 @@ func server(l own net.Listener, n int) error {
 
 func client(addr string, k int) (int, error) {
     let mut c, ?err = net.Dial("tcp", addr)
-    let _, ?werr = c.Write(bytes(format("{}\n{}\n", k, k + 1)))
+    let _, ?werr = c.Write([]u8(fmt.Sprintf("{}\n{}\n", k, k + 1)))
     let ?cerr = c.CloseWrite()
     let mut sc = bufio.NewScanner(own c)
     let mut sum = 0

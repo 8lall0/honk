@@ -1,6 +1,7 @@
 // Errors: ?err with and without handlers, nested handlers, wrap, main.
 module main
 
+import "errors"
 import "fmt"
 import "strconv"
 
@@ -12,14 +13,14 @@ struct Config {
 func parse_port(s string) (int, error) {
     let n, ?err = strconv.Atoi(s)
     if n < 1 || n > 65535 {
-        return 0, error(format("port {} out of range", n))
+        return 0, error(fmt.Sprintf("port {} out of range", n))
     }
     return n, nil
 }
 
 func load(name string, port string) (Config, error) {
     ?err {
-        return wrap(own err, format("load {}", name))
+        return errors.Wrap(own err, fmt.Sprintf("load {}", name))
     }
     let p, ?err = parse_port(port)
     return Config{ name: clone(name), port: p }, nil
@@ -28,7 +29,7 @@ func load(name string, port string) (Config, error) {
 func check_all(ports []string) error {
     for i in 0..len(ports) {
         ?err {
-            return wrap(own err, format("entry {}", i))
+            return errors.Wrap(own err, fmt.Sprintf("entry {}", i))
         }
         let _, ?err = parse_port(ports[i])
     }
@@ -37,7 +38,7 @@ func check_all(ports []string) error {
 
 func must_be_even(n int) error {
     if n % 2 != 0 {
-        return error(format("{} is odd", n))
+        return error(fmt.Sprintf("{} is odd", n))
     }
     return nil
 }
@@ -53,10 +54,10 @@ func evens(xs []int) (int, error) {
 
 func report(label string, err error) {
     if err != nil {
-        fmt.Println(format("{}: {}", label, str(false)))
+        fmt.Println(fmt.Sprintf("{}: {}", label, str(false)))
         fmt.Println(err)
     } else {
-        fmt.Println(format("{}: {}", label, str(true)))
+        fmt.Println(fmt.Sprintf("{}: {}", label, str(true)))
     }
 }
 

@@ -74,14 +74,14 @@ func newPoly(key [64]u8) poly {
 func (p mut poly) block(m []u8, at int) {
     let a0, c0 = bits.Add64(p.h0, le64(m, at), 0)
     let a1, c1 = bits.Add64(p.h1, le64(m, at + 8), c0)
-    let h2 = wrap_add(wrap_add(p.h2, c1), 1)
+    let h2 = wrapAdd(wrapAdd(p.h2, c1), 1)
     // h·r: h2 < 8 and r's top bits are clear, so h2·r fits 64 bits
     let h0r0hi, h0r0lo = bits.Mul64(a0, p.r0)
     let h1r0hi, h1r0lo = bits.Mul64(a1, p.r0)
     let h0r1hi, h0r1lo = bits.Mul64(a0, p.r1)
     let h1r1hi, h1r1lo = bits.Mul64(a1, p.r1)
-    let h2r0 = wrap_mul(h2, p.r0)
-    let h2r1 = wrap_mul(h2, p.r1)
+    let h2r0 = wrapMul(h2, p.r0)
+    let h2r1 = wrapMul(h2, p.r1)
     let m1lo, k1 = bits.Add64(h1r0lo, h0r1lo, 0)
     let m1hi, _ = bits.Add64(h1r0hi, h0r1hi, k1)
     let m2lo, k2 = bits.Add64(h2r0, h1r1lo, 0)
@@ -95,14 +95,14 @@ func (p mut poly) block(m []u8, at int) {
     let cchi = t3
     let mut h0, k5 = bits.Add64(t0, cclo, 0)
     let mut h1, k6 = bits.Add64(t1, cchi, k5)
-    let mut hh = wrap_add(t2 & 3, k6)
+    let mut hh = wrapAdd(t2 & 3, k6)
     let slo = (cclo >> 2) | (cchi << 62)
     let shi = cchi >> 2
     let h0b, k7 = bits.Add64(h0, slo, 0)
     let h1b, k8 = bits.Add64(h1, shi, k7)
     p.h0 = h0b
     p.h1 = h1b
-    p.h2 = wrap_add(hh, k8)
+    p.h2 = wrapAdd(hh, k8)
 }
 
 // update adds data, zero-padded to 16 bytes (as RFC 8439 pads the
@@ -134,7 +134,7 @@ func (p mut poly) sum() [16]u8 {
     let d1, b1 = bits.Sub64(p.h1, 0xffffffffffffffff, b0)
     let _, b2 = bits.Sub64(p.h2, 3, b1)
     // h - p unless that borrowed (constant time)
-    let keep = wrap_sub(u64(0), b2)
+    let keep = wrapSub(u64(0), b2)
     let h0 = (p.h0 & keep) | (d0 & ^keep)
     let h1 = (p.h1 & keep) | (d1 & ^keep)
     let o0, c = bits.Add64(h0, p.s0, 0)

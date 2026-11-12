@@ -31,12 +31,12 @@ func ekuText(c x509.Certificate) string {
             append(mut parts, "any")
         }
     }
-    return format("[{}]", strings.Join(parts, " "))
+    return fmt.Sprintf("[{}]", strings.Join(parts, " "))
 }
 
 func main() {
     let mut certs []x509.Certificate
-    let mut rest = bytes(embed.File("certs.pem"))
+    let mut rest = []u8(embed.File("certs.pem"))
     for {
         let block, next, found = pem.Decode(rest)
         if !found {
@@ -69,7 +69,7 @@ func main() {
         }
         let chains, err = certs[find(certs, p[0])].Verify(opts)
         if err != nil {
-            fmt.Println(format("{}: {}", line, err))
+            fmt.Println(fmt.Sprintf("{}: {}", line, err))
             continue
         }
         let mut cs []string
@@ -80,19 +80,17 @@ func main() {
             }
             append(mut cs, strings.Join(ns, " > "))
         }
-        fmt.Println(format("{}: ok {}", line, strings.Join(cs, "; ")))
+        fmt.Println(fmt.Sprintf("{}: ok {}", line, strings.Join(cs, "; ")))
     }
     // a root valid from 1600 to 3000 (beyond time.Time's years 1678-2262:
     // clamped) parses and verifies itself today
-    let far, _, _ = pem.Decode(bytes(embed.File("far.pem")))
+    let far, _, _ = pem.Decode([]u8(embed.File("far.pem")))
     let fc, ferr = x509.ParseCertificate(far.Bytes)
     let mut farRoots = x509.NewCertPool()
     farRoots.AddCert(fc)
     let farChains, fverr = fc.Verify(x509.VerifyOptions{ Roots: farRoots, CurrentTime: base })
     fmt.Println("far:", ferr, len(farChains), fverr)
     for c in certs {
-        fmt.Println(format("{}: v{} {} sig={} key={} ca={} pathlen={} dns=[{}] ips=[{}] eku={} ku={} from={} to={}", c.Subject.CommonName, c.Version,
-            c.Subject, c.SignatureAlgorithm, c.PublicKeyAlgorithm, c.IsCA, c.MaxPathLen, strings.Join(c.DNSNames, " "), strings.Join(c.IPAddresses, " "),
-            ekuText(c), c.KeyUsage, c.NotBefore.Format(time.RFC3339), c.NotAfter.Format(time.RFC3339)))
+        fmt.Println(fmt.Sprintf("{}: v{} {} sig={} key={} ca={} pathlen={} dns=[{}] ips=[{}] eku={} ku={} from={} to={}", c.Subject.CommonName, c.Version, c.Subject, c.SignatureAlgorithm, c.PublicKeyAlgorithm, c.IsCA, c.MaxPathLen, strings.Join(c.DNSNames, " "), strings.Join(c.IPAddresses, " "), ekuText(c), c.KeyUsage, c.NotBefore.Format(time.RFC3339), c.NotAfter.Format(time.RFC3339)))
     }
 }

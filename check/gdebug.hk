@@ -119,15 +119,15 @@ func (g mut Gen) dbgAttach(text string) string {
         let mut sub = 0
         let k = strings.Index(header, " !dbg !")
         if k >= 0 {
-            let rest = substr(header, k + 7, len(header))
-            let n, _ = strconv.Atoi(substr(rest, 0, strings.Index(rest, " ")))
+            let rest = clone(header[k + 7:len(header)])
+            let n, _ = strconv.Atoi(clone(rest[0:strings.Index(rest, " ")]))
             sub = n
         } else {
             let mut file = 0
             let mut line = 0
             for j in i + 1..end {
                 if strings.HasPrefix(lines[j], "; dbg ") {
-                    let f = strings.Split(substr(lines[j], 6, len(lines[j])), " ")
+                    let f = strings.Split(clone(lines[j][6:len(lines[j])]), " ")
                     let fi, _ = strconv.Atoi(f[0])
                     let li, _ = strconv.Atoi(f[1])
                     file = fi
@@ -136,8 +136,8 @@ func (g mut Gen) dbgAttach(text string) string {
                 }
             }
             let at = strings.Index(header, "@")
-            let mut sym = substr(header, at, len(header))
-            sym = substr(sym, 0, strings.Index(sym, "("))
+            let mut sym = clone(header[at:len(header)])
+            sym = clone(sym[0:strings.Index(sym, "(")])
             let name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(sym, "@"), "\""), "\"")
             sub = g.dbgSubprogram(name, sym, syntax.Pos{ File: file, Line: line }, true)
             header = strings.TrimSuffix(header, " {") + sp(" !dbg !%d {", str(sub))
@@ -150,7 +150,7 @@ func (g mut Gen) dbgAttach(text string) string {
         for j in i + 1..end {
             let l = lines[j]
             if strings.HasPrefix(l, "; dbg ") {
-                let f = strings.Split(substr(l, 6, len(l)), " ")
+                let f = strings.Split(clone(l[6:len(l)]), " ")
                 let key = f[1] + " " + f[2]
                 if locs.has(key) {
                     let id, _ = locs.get(key)
@@ -163,11 +163,11 @@ func (g mut Gen) dbgAttach(text string) string {
             }
             let c = commentAt(l)
             let inside = depth > 0
-            depth += brackets(substr(l, 0, c))
-            if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && strings.TrimSpace(substr(l, 0, c)) != "" {
-                append(mut out, substr(l, 0, c))
+            depth += brackets(clone(l[0:c]))
+            if (strings.HasPrefix(l, "  ") || inside) && depth == 0 && strings.TrimSpace(clone(l[0:c])) != "" {
+                append(mut out, clone(l[0:c]))
                 append(mut out, sp(", !dbg !%d", str(cur)))
-                append(mut out, substr(l, c, len(l)))
+                append(mut out, clone(l[c:len(l)]))
             } else {
                 append(mut out, l)
             }
@@ -243,11 +243,11 @@ func irBytes(s string) string {
     for i in 0..len(s) {
         let c = s[i]
         if c >= 32 && c < 127 && c != '"' && c != '\\' {
-            append_rune(mut out, rune(c))
+            out += str(rune(c))
         } else {
-            append_rune(mut out, '\\')
-            append_rune(mut out, rune(hex[int(c >> 4)]))
-            append_rune(mut out, rune(hex[int(c & 15)]))
+            out += str('\\')
+            out += str(rune(hex[int(c >> 4)]))
+            out += str(rune(hex[int(c & 15)]))
         }
     }
     return out

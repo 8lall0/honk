@@ -67,7 +67,7 @@ func mathDemo() {
 func sortDemo() {
     let mut xs = []int{5, 2, 8, 1, 9, 3}
     sort.Ints(mut xs)
-    fmt.Println(format("{} {} {} {} {} {}", xs[0], xs[1], xs[2], xs[3], xs[4], xs[5]))
+    fmt.Println(fmt.Sprintf("{} {} {} {} {} {}", xs[0], xs[1], xs[2], xs[3], xs[4], xs[5]))
     fmt.Println(sort.SearchInts(xs, 8))
     let mut names = []string{"walrus", "ant", "moose"}
     sort.Strings(mut names)
@@ -86,7 +86,7 @@ func pathDemo() {
     fmt.Println(path.Ext("archive.tar.gz"))
     fmt.Println(path.Dir("/x/y/report.pdf"))
     let dir, file = path.Split("static/app.js")
-    fmt.Println(format("{} + {}", dir, file))
+    fmt.Println(fmt.Sprintf("{} + {}", dir, file))
 }
 
 func unicodeDemo() {
@@ -123,7 +123,7 @@ func filesDemo() error {
         let f, ?err = os.Open(name)
         let mut sc = bufio.NewScanner(own f)
         for sc.Scan() {
-            fmt.Println(format("[{}]", sc.Text()))
+            fmt.Println(fmt.Sprintf("[{}]", sc.Text()))
         }
         let ?err = sc.Err()
     }
@@ -142,7 +142,7 @@ let ErrEmpty = error("empty input")
 func firstWord(s string) (string, error) {
     let words = strings.Fields(s)
     if len(words) == 0 {
-        return "", wrap(ErrEmpty, format("firstWord({})", strconv.Quote(s)))
+        return "", errors.Wrap(ErrEmpty, fmt.Sprintf("firstWord({})", strconv.Quote(s)))
     }
     return clone(words[0]), nil
 }
@@ -152,14 +152,14 @@ func sentinelDemo() {
     fmt.Println(e)
     fmt.Println(errors.Is(e, ErrEmpty))
     fmt.Println(errors.Is(e, os.ErrNotExist))
-    let wrapped = wrap(own e, "while loading")
+    let wrapped = errors.Wrap(own e, "while loading")
     fmt.Println(errors.Is(wrapped, ErrEmpty))
     let _, bad = strconv.Atoi("x")
     fmt.Println(errors.Is(bad, strconv.ErrSyntax))
     let mut empty = os.Stdin() // the example gets no input
     let mut buf = make([]u8, 8)
     let n, eof = empty.Read(mut buf)
-    fmt.Println(format("{} {}", n, errors.Is(eof, io.EOF)))
+    fmt.Println(fmt.Sprintf("{} {}", n, errors.Is(eof, io.EOF)))
 }
 
 func main() error {

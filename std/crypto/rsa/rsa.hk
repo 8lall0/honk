@@ -77,9 +77,9 @@ func newMont(nBytes []u8) mont {
     let mut m = mont{ n: limbs(nBytes, count), hw: cpu.Asm() }
     let mut x = u64(1)
     for _ in 0..6 {
-        x = wrap_mul(x, wrap_sub(2, wrap_mul(m.n[0], x)))
+        x = wrapMul(x, wrapSub(2, wrapMul(m.n[0], x)))
     }
-    m.np = wrap_sub(0, x)
+    m.np = wrapSub(0, x)
     // R² mod n: doubling 1 to R·2^s mod n (or R - n, then s doublings),
     // then squarings, each of which (x·x/R) doubles the power of 2 above
     // R, up to 64·count = s·2^sq
@@ -133,25 +133,25 @@ func montInto(t mut []u64, a []u64, b []u64, nn []u64, np u64) {
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
             t[j] = lo2
-            c = wrap_add(wrap_add(hi, k1), k2)
+            c = wrapAdd(wrapAdd(hi, k1), k2)
         }
         let s1, k = bits.Add64(t[n], c, 0)
         t[n] = s1
         t[n + 1] = k
-        let q = wrap_mul(t[0], np)
+        let q = wrapMul(t[0], np)
         let hi0, lo0 = bits.Mul64(q, nn[0])
         let _, k0 = bits.Add64(lo0, t[0], 0)
-        c = wrap_add(hi0, k0)
+        c = wrapAdd(hi0, k0)
         for j in 1..n {
             let hi, lo = bits.Mul64(q, nn[j])
             let lo1, k1 = bits.Add64(lo, t[j], 0)
             let lo2, k2 = bits.Add64(lo1, c, 0)
             t[j - 1] = lo2
-            c = wrap_add(wrap_add(hi, k1), k2)
+            c = wrapAdd(wrapAdd(hi, k1), k2)
         }
         let s3, k3 = bits.Add64(t[n], c, 0)
         t[n - 1] = s3
-        t[n] = wrap_add(t[n + 1], k3)
+        t[n] = wrapAdd(t[n + 1], k3)
     }
 }
 

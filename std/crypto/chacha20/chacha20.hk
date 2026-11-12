@@ -55,13 +55,13 @@ func rotl(x u32, n u32) u32 {
 }
 
 func quarter(x mut [16]u32, a int, b int, c int, d int) {
-    x[a] = wrap_add(x[a], x[b])
+    x[a] = wrapAdd(x[a], x[b])
     x[d] = rotl(x[d] ^ x[a], 16)
-    x[c] = wrap_add(x[c], x[d])
+    x[c] = wrapAdd(x[c], x[d])
     x[b] = rotl(x[b] ^ x[c], 12)
-    x[a] = wrap_add(x[a], x[b])
+    x[a] = wrapAdd(x[a], x[b])
     x[d] = rotl(x[d] ^ x[a], 8)
-    x[c] = wrap_add(x[c], x[d])
+    x[c] = wrapAdd(x[c], x[d])
     x[b] = rotl(x[b] ^ x[c], 7)
 }
 
@@ -93,7 +93,7 @@ func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8 {
     }
     let mut out [64]u8
     for i in 0..16 {
-        let v = wrap_add(x[i], s[i])
+        let v = wrapAdd(x[i], s[i])
         out[i * 4] = u8(v & 255)
         out[i * 4 + 1] = u8((v >> 8) & 255)
         out[i * 4 + 2] = u8((v >> 16) & 255)
@@ -196,13 +196,13 @@ func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at int, src []u8) {
     if c.hw {
         for len(src) - i >= 256 {
             c.xor4(mut dst, start + i, src, i)
-            c.counter = wrap_add(c.counter, 4)
+            c.counter = wrapAdd(c.counter, 4)
             i += 256
         }
     }
     for len(src) - i >= 64 {
         let ks = Block(c.key, c.counter, c.nonce)
-        c.counter = wrap_add(c.counter, 1)
+        c.counter = wrapAdd(c.counter, 1)
         for j in 0..64 {
             dst[start + i + j] = src[i + j] ^ ks[j]
         }
@@ -211,7 +211,7 @@ func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at int, src []u8) {
     // the start of the next one
     if i < len(src) {
         c.buf = Block(c.key, c.counter, c.nonce)
-        c.counter = wrap_add(c.counter, 1)
+        c.counter = wrapAdd(c.counter, 1)
         c.used = 0
         for i < len(src) {
             dst[start + i] = src[i] ^ c.buf[c.used]

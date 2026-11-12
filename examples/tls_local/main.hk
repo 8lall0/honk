@@ -17,11 +17,11 @@ func echo(c own tls.Conn, done chan string) {
     let mut conn = c
     let data, err = io.ReadAll(mut conn)
     if err != nil {
-        send(done, format("server: {}", err))
+        send(done, fmt.Sprintf("server: {}", err))
         return
     }
     let text, _ = string(data)
-    let _, _ = conn.Write(bytes(strings.ToUpper(text)))
+    let _, _ = conn.Write([]u8(strings.ToUpper(text)))
     let _ = conn.Close()
     send(done, "server: ok")
 }
@@ -38,21 +38,21 @@ func accept(l own tls.Listener, n int, done chan string) {
 }
 
 func main() error {
-    let cert, ?err = tls.X509KeyPair(bytes(embed.File("cert.pem")), bytes(embed.File("key.pem")))
+    let cert, ?err = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "honk/1"} })
     let addr = l.Addr()
     let _, port, _ = net.SplitHostPort(addr)
     let done = make(chan string, 4)
     go accept(own l, 4, done)
     let mut pool = x509.NewCertPool()
-    let _ = pool.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
 
     let mut c, ?derr = tls.Dial("tcp", net.JoinHostPort("127.0.0.1", port), tls.Config{ ServerName: "localhost", RootCAs: clone(pool), NextProtos: []string{"honk/1"} })
     let st = c.ConnectionState()
     fmt.Println(tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.NegotiatedProtocol, st.PeerCertificates[0].Subject.CommonName)
     // 40 KB: three records each way
     let msg = strings.Repeat("honk! ", 7000)
-    let _, ?werr = c.Write(bytes(msg))
+    let _, ?werr = c.Write([]u8(msg))
     let ?cerr = c.CloseWrite()
     let reply, ?rerr = io.ReadAll(mut c)
     let text, _ = string(reply)
@@ -62,7 +62,7 @@ func main() error {
 
     // by IP address, against the certificate's IP SAN
     let mut c2, ?d2err = tls.Dial("tcp", addr, tls.Config{ RootCAs: clone(pool) })
-    let _, ?w2err = c2.Write(bytes("ip"))
+    let _, ?w2err = c2.Write([]u8("ip"))
     let ?c2err = c2.CloseWrite()
     let r2, ?r2err = io.ReadAll(mut c2)
     let t2, _ = string(r2)

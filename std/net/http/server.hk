@@ -309,9 +309,9 @@ func (w mut ResponseWriter) send(p []u8) {
         return
     }
     if w.chunking {
-        w.raw(bytes(format("{}\r\n", strconv.FormatInt(len(p), 16))))
+        w.raw([]u8(format("{}\r\n", strconv.FormatInt(len(p), 16))))
         w.raw(p)
-        w.raw(bytes("\r\n"))
+        w.raw([]u8("\r\n"))
     } else {
         w.raw(p)
     }
@@ -430,7 +430,7 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
         append(mut out, format("Transfer-Encoding: {}\r\n", te))
     }
     append(mut out, "\r\n")
-    w.raw(bytes(out))
+    w.raw([]u8(out))
 }
 
 // finish ends the response after the handler returned.
@@ -444,7 +444,7 @@ func (w mut ResponseWriter) finish() {
     }
     w.flushBuf()
     if w.chunking {
-        w.raw(bytes("0\r\n\r\n"))
+        w.raw([]u8("0\r\n\r\n"))
     }
     if w.clen != -1 && w.written != w.clen && w.method != "HEAD" && bodyAllowedForStatus(w.status) {
         // a short body: the client cannot know where the next response starts
@@ -477,10 +477,10 @@ func hexEscapeNonASCII(s string) string {
     for let mut i = 0; i < len(s); i++ {
         if s[i] >= 128 {
             append(mut out, "%")
-            append(mut out, substr(hex, int(s[i] >> 4), int(s[i] >> 4) + 1))
-            append(mut out, substr(hex, int(s[i] & 15), int(s[i] & 15) + 1))
+            append(mut out, clone(hex[int(s[i] >> 4):int(s[i] >> 4) + 1]))
+            append(mut out, clone(hex[int(s[i] & 15):int(s[i] & 15) + 1]))
         } else {
-            append(mut out, substr(s, i, i + 1))
+            append(mut out, clone(s[i:i + 1]))
         }
     }
     return out
@@ -503,8 +503,8 @@ func Redirect(w mut ResponseWriter, r Request, target string, code int) {
         let mut query = ""
         let q = strings.Index(to, "?")
         if q >= 0 {
-            query = substr(to, q, len(to))
-            to = substr(to, 0, q)
+            query = clone(to[q:len(to)])
+            to = clone(to[0:q])
         }
         let trailing = strings.HasSuffix(to, "/")
         to = path.Clean(to)
@@ -818,7 +818,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
         let mut req, code, text = readRequest(mut rd, mut conn, lim)
         if code != 0 {
             if code > 0 {
-                let _, _ = conn.Write(bytes(errorResponse(code, text)))
+                let _, _ = conn.Write([]u8(errorResponse(code, text)))
             }
             if code == 431 || code == 413 {
                 // unread input: closing now would reset the connection and
@@ -884,9 +884,9 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     if sp1 < 0 || sp2 == sp1 {
         return req, 400, ""
     }
-    req.Method = substr(line, 0, sp1)
-    req.RequestURI = substr(line, sp1 + 1, sp2)
-    req.Proto = substr(line, sp2 + 1, len(line))
+    req.Method = clone(line[0:sp1])
+    req.RequestURI = clone(line[sp1 + 1:sp2])
+    req.Proto = clone(line[sp2 + 1:len(line)])
     if strings.Contains(req.RequestURI, " ") {
         return req, 400, ""
     }
@@ -943,7 +943,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
         if !strings.EqualFold(expect, "100-continue") || !req.ProtoAtLeast(1, 1) {
             return req, 417, "unsupported Expect"
         }
-        let _, _ = c.Write(bytes("HTTP/1.1 100 Continue\r\n\r\n"))
+        let _, _ = c.Write([]u8("HTTP/1.1 100 Continue\r\n\r\n"))
     }
     let chunked = req.Header.Has("Transfer-Encoding")
     let berr = rd.body(mut c, mut req.Header, mut req.Body, lim.maxBody, false)

@@ -19,7 +19,7 @@ func serve(c own net.Conn) error {
             return err
         }
         let text, _ = string(clone(buf[0:n]))
-        let _, ?werr = conn.Write(bytes(strings.ToUpper(text)))
+        let _, ?werr = conn.Write([]u8(strings.ToUpper(text)))
     }
 }
 
@@ -32,7 +32,7 @@ func main() error {
     let done = go accept(own l)
     let mut c, ?derr = net.Dial("tcp", addr)
     fmt.Println(c.RemoteAddr() == addr, strings.HasPrefix(c.LocalAddr(), "127.0.0.1:"))
-    let _, ?werr = c.Write(bytes("hello, net\n"))
+    let _, ?werr = c.Write([]u8("hello, net\n"))
     let mut buf [64]u8
     let n, ?rerr = c.Read(mut buf[:])
     let text, _ = string(clone(buf[0:n]))
@@ -43,12 +43,12 @@ func main() error {
     let serr, _ = recv(done)
     fmt.Println("server:", serr)
     let ?ccerr = c.Close()
-    let _, closed = c.Write(bytes("x"))
+    let _, closed = c.Write([]u8("x"))
     fmt.Println(errors.Is(closed, net.ErrClosed), strings.HasSuffix(str(closed), ": use of closed network connection"))
     // nobody listens there any more
     let _, refused = net.Dial("tcp", addr)
     // connect: connection refused (connectex: and the system's text on Windows)
-    fmt.Println(strings.HasPrefix(str(refused), format("dial tcp {}: connect", addr)))
+    fmt.Println(strings.HasPrefix(str(refused), fmt.Sprintf("dial tcp {}: connect", addr)))
     let _, bad = net.Dial("tcp", "127.0.0.1")
     fmt.Println(bad)
     let _, unk = net.Dial("udp", "x:1")

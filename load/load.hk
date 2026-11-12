@@ -38,9 +38,9 @@ struct Program {
 func FormatDiag(fileNames []string, d syntax.Diag) string {
     let f = d.Pos.File
     if f <= 0 || f >= len(fileNames) || fileNames[f] == "" {
-        return format("{}:{}: {}", d.Pos.Line, d.Pos.Col, d.Msg)
+        return fmt.Sprintf("{}:{}: {}", d.Pos.Line, d.Pos.Col, d.Msg)
     }
-    return format("{}:{}:{}: {}", fileNames[f], d.Pos.Line, d.Pos.Col, d.Msg)
+    return fmt.Sprintf("{}:{}:{}: {}", fileNames[f], d.Pos.Line, d.Pos.Col, d.Msg)
 }
 
 func isArch(a string) bool {
@@ -97,7 +97,7 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
     }
     let mut diags []syntax.Diag
     let m = p.Main
-    let mut src = format("module {}\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {{\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
+    let mut src = fmt.Sprintf("module {}\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {{\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
     let mut n = 0
     for let mut i = 0; i < len(p.Modules[m].Files); i++ {
         if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
@@ -109,13 +109,13 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
                 continue
             }
             if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 1 || len(fd.TypeParams) > 0 {
-                append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: format("test {} must be func {}(t mut testing.T), or return error", fd.Name, fd.Name) })
+                append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("test {} must be func {}(t mut testing.T), or return error", fd.Name, fd.Name) })
                 continue
             }
             if len(fd.Results) == 1 {
-                append(mut src, format("    m.RunErr(\"{}\", {})\n", fd.Name, fd.Name))
+                append(mut src, fmt.Sprintf("    m.RunErr(\"{}\", {})\n", fd.Name, fd.Name))
             } else {
-                append(mut src, format("    m.Run(\"{}\", {})\n", fd.Name, fd.Name))
+                append(mut src, fmt.Sprintf("    m.Run(\"{}\", {})\n", fd.Name, fd.Name))
             }
             n++
         }
@@ -163,7 +163,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     }
     let st, serr = os.Stat(abs)
     if serr != nil || !st.IsDir() {
-        l.errorf(syntax.Pos{}, format("{} is not a directory (honk run takes a module directory, like go run .)", dir))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("{} is not a directory (honk run takes a module directory, like go run .)", dir))
         return l.failed()
     }
     let root, name, ok = l.findRoot(abs)
@@ -171,7 +171,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, format("unsupported target architecture {} (amd64 or arm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture {} (amd64 or arm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = root
@@ -193,7 +193,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         return l.failed()
     }
     if needMain && l.mods[main].Name != "main" {
-        l.errorf(l.mods[main].Files[0].ModulePos, format("the module you run must be 'module main' (found module {})", l.mods[main].Name))
+        l.errorf(l.mods[main].Files[0].ModulePos, fmt.Sprintf("the module you run must be 'module main' (found module {})", l.mods[main].Name))
         return l.failed()
     }
     // the modules in load order: dependencies first, main last
@@ -262,7 +262,7 @@ func relSlash(root string, p string) string {
     }
     let prefix = root + "/"
     if strings.HasPrefix(p, prefix) {
-        return substr(p, len(prefix), len(p))
+        return clone(p[len(prefix):len(p)])
     }
     return clone(p)
 }
@@ -322,7 +322,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
         }
         let up = parent(d)
         if up == d {
-            l.errorf(syntax.Pos{}, format("no honk.mod found in {} or any parent directory", dir))
+            l.errorf(syntax.Pos{}, fmt.Sprintf("no honk.mod found in {} or any parent directory", dir))
             return "", "", false
         }
         d = up
@@ -351,7 +351,7 @@ func (l mut loader) readTrusted() bool {
         if strings.ContainsAny(text, " \t\\") || strings.HasPrefix(text, "/") || strings.Contains(text, "..") {
             let f = l.fileIndex("trusted")
             l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
-                format("invalid module path {}: one path per line, relative to the root, like cpu or util/text", strconv.Quote(text)))
+                fmt.Sprintf("invalid module path {}: one path per line, relative to the root, like cpu or util/text", strconv.Quote(text)))
             return false
         }
         l.trusted.set(strings.TrimSuffix(text, "/"), true)
@@ -363,8 +363,8 @@ func (l mut loader) readTrusted() bool {
 func archOf(name string) string {
     let stem = strings.TrimSuffix(strings.TrimSuffix(name, ".hk"), "_test")
     let i = strings.LastIndex(stem, "_")
-    if i > 0 && isArch(substr(stem, i + 1, len(stem))) {
-        return substr(stem, i + 1, len(stem))
+    if i > 0 && isArch(clone(stem[i + 1:len(stem)])) {
+        return clone(stem[i + 1:len(stem)])
     }
     return ""
 }
@@ -394,7 +394,7 @@ func stdSources() ([]embed.Entry, string) {
     let dir = path.Join(strings.ReplaceAll(root, "\\", "/"), "std")
     let why = readStd(dir, "std", mut files)
     if why != "" {
-        return files, format("cannot read the standard library in {} (HONKROOT): {}", dir, why)
+        return files, fmt.Sprintf("cannot read the standard library in {} (HONKROOT): {}", dir, why)
     }
     return files, ""
 }
@@ -410,7 +410,7 @@ func StdModules() []string {
         if slash <= 4 {
             continue
         }
-        let mod = substr(p, 4, slash)
+        let mod = clone(p[4:slash])
         if !seen.has(mod) {
             seen.set(clone(mod), true)
             append(mut out, own mod)
@@ -460,8 +460,8 @@ func (l loader) stdFiles(dir string) ([]string, bool) {
     let mut names []string
     for i in 0..len(l.std) {
         let p = l.std[i].Path
-        if strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".hk") && !strings.Contains(substr(p, len(prefix), len(p)), "/") {
-            append(mut names, substr(p, len(prefix), len(p)))
+        if strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".hk") && !strings.Contains(clone(p[len(prefix):len(p)]), "/") {
+            append(mut names, clone(p[len(prefix):len(p)]))
         }
     }
     let found = len(names) > 0
@@ -523,7 +523,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         dir = clone(importPath)
         let list, found = l.stdFiles(dir)
         if !found {
-            l.errorf(from, format("no standard library module {}", importPath))
+            l.errorf(from, fmt.Sprintf("no standard library module {}", importPath))
             return
         }
         names = list
@@ -531,9 +531,9 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         let entries, err = os.ReadDir(dir)
         if err != nil {
             if errors.Is(err, os.ErrNotExist) {
-                l.errorf(from, format("cannot read module {}: no such directory {}", displayPath(importPath), relSlash(l.root, dir)))
+                l.errorf(from, fmt.Sprintf("cannot read module {}: no such directory {}", displayPath(importPath), relSlash(l.root, dir)))
             } else {
-                l.errorf(from, format("cannot read module {}: {}", displayPath(importPath), errorText(err)))
+                l.errorf(from, fmt.Sprintf("cannot read module {}: {}", displayPath(importPath), errorText(err)))
             }
             return
         }
@@ -559,7 +559,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         if !std {
             shown = relSlash(l.root, dir)
         }
-        l.errorf(from, format("no .hk files for {} in {}", l.arch, shown))
+        l.errorf(from, fmt.Sprintf("no .hk files for {} in {}", l.arch, shown))
         return
     }
     for i in 0..len(kept) {
@@ -594,14 +594,13 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     l.mods[idx].Name = clone(l.mods[idx].Files[0].Module)
     for let mut i = 1; i < len(l.mods[idx].Files); i++ {
         if l.mods[idx].Files[i].Module != l.mods[idx].Name {
-            l.errorf(l.mods[idx].Files[i].ModulePos, format("module {} conflicts with module {} in {}: all files in one directory must declare the same module",
-                l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
+            l.errorf(l.mods[idx].Files[i].ModulePos, fmt.Sprintf("module {} conflicts with module {} in {}: all files in one directory must declare the same module", l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
         }
     }
     if importPath != "" {
         let want = path.Base(dir)
         if l.mods[idx].Name != want {
-            l.errorf(l.mods[idx].Files[0].ModulePos, format("module {} must be named {} (the last segment of its directory)", l.mods[idx].Name, want))
+            l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module {} must be named {} (the last segment of its directory)", l.mods[idx].Name, want))
         }
     }
     for let mut i = 0; i < len(l.mods[idx].Files); i++ {
@@ -609,18 +608,17 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             let p = clone(l.mods[idx].Files[i].Imports[j].Path)
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
             if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") {
-                l.errorf(ipos, format("invalid import path {}: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
+                l.errorf(ipos, fmt.Sprintf("invalid import path {}: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
                 continue
             }
             if isStd(p) {
-                l.errorf(ipos, format("standard library modules are imported without std/: import {}", strconv.Quote(strings.TrimPrefix(p, "std/"))))
+                l.errorf(ipos, fmt.Sprintf("standard library modules are imported without std/: import {}", strconv.Quote(strings.TrimPrefix(p, "std/"))))
                 continue
             }
             // the standard library is imported like Go's: import "strings"
             if l.stdHas(p) {
                 if !std && l.hasProjectModule(p) {
-                    l.errorf(ipos, format("import {} is ambiguous: the project has a {} directory and the standard library has a {} module; rename the directory",
-                        strconv.Quote(p), p, p))
+                    l.errorf(ipos, fmt.Sprintf("import {} is ambiguous: the project has a {} directory and the standard library has a {} module; rename the directory", strconv.Quote(p), p, p))
                     continue
                 }
                 let full = "std/" + p
@@ -629,7 +627,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 continue
             }
             if std {
-                l.errorf(ipos, format("no standard library module {}", p))
+                l.errorf(ipos, fmt.Sprintf("no standard library module {}", p))
                 continue
             }
             l.load(p, path.Join(l.root, p), ipos)

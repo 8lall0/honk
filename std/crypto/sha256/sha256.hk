@@ -95,7 +95,7 @@ func block(h mut [8]u32, p []u8, from int, to int) {
             let t1 = rotr(v1, 17) ^ rotr(v1, 19) ^ (v1 >> 10)
             let v2 = w[i - 15]
             let t2 = rotr(v2, 7) ^ rotr(v2, 18) ^ (v2 >> 3)
-            w[i] = wrap_add(wrap_add(t1, w[i - 7]), wrap_add(t2, w[i - 16]))
+            w[i] = wrapAdd(wrapAdd(t1, w[i - 7]), wrapAdd(t2, w[i - 16]))
         }
         let mut a = h[0]
         let mut b = h[1]
@@ -106,31 +106,31 @@ func block(h mut [8]u32, p []u8, from int, to int) {
         let mut g = h[6]
         let mut hh = h[7]
         for i in 0..64 {
-            let t1 = wrap_add(wrap_add(wrap_add(hh, rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)), wrap_add((e & f) ^ ((^e) & g), k[i])), w[i])
-            let t2 = wrap_add(rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22), (a & b) ^ (a & c) ^ (b & c))
+            let t1 = wrapAdd(wrapAdd(wrapAdd(hh, rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)), wrapAdd((e & f) ^ ((^e) & g), k[i])), w[i])
+            let t2 = wrapAdd(rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22), (a & b) ^ (a & c) ^ (b & c))
             hh = g
             g = f
             f = e
-            e = wrap_add(d, t1)
+            e = wrapAdd(d, t1)
             d = c
             c = b
             b = a
-            a = wrap_add(t1, t2)
+            a = wrapAdd(t1, t2)
         }
-        h[0] = wrap_add(h[0], a)
-        h[1] = wrap_add(h[1], b)
-        h[2] = wrap_add(h[2], c)
-        h[3] = wrap_add(h[3], d)
-        h[4] = wrap_add(h[4], e)
-        h[5] = wrap_add(h[5], f)
-        h[6] = wrap_add(h[6], g)
-        h[7] = wrap_add(h[7], hh)
+        h[0] = wrapAdd(h[0], a)
+        h[1] = wrapAdd(h[1], b)
+        h[2] = wrapAdd(h[2], c)
+        h[3] = wrapAdd(h[3], d)
+        h[4] = wrapAdd(h[4], e)
+        h[5] = wrapAdd(h[5], f)
+        h[6] = wrapAdd(h[6], g)
+        h[7] = wrapAdd(h[7], hh)
     }
 }
 
 // Write adds p to the hash.
 func (d mut Digest) Write(p []u8) (int, error) {
-    d.len = wrap_add(d.len, u64(len(p)))
+    d.len = wrapAdd(d.len, u64(len(p)))
     let mut at = 0
     if d.nx > 0 {
         for at < len(p) && d.nx < 64 {

@@ -57,7 +57,7 @@ func serve(l own quic.Listener) {
                     if text == "drop" {
                         ln.CloseConn(h, 0, "")
                     } else {
-                        let _ = ln.Write(h, id, bytes(strings.ToUpper(text)), true)
+                        let _ = ln.Write(h, id, []u8(strings.ToUpper(text)), true)
                         ln.Forget(h, id)
                     }
                 }
@@ -132,7 +132,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
 // echo sends msg on a new stream of c and returns the answer.
 func echo(c mut quic.Conn, msg string) (string, error) {
     let id = c.OpenStream()
-    let ?werr = c.Write(id, bytes(msg), true)
+    let ?werr = c.Write(id, []u8(msg), true)
     let mut got []u8
     let dl = time.Now().Add(60 * time.Second)
     for {
@@ -157,7 +157,7 @@ func through(addr string, config tls.Config, control chan string) (quic.Conn, er
 }
 
 func main() error {
-    let cert, ?cerr = tls.X509KeyPair(bytes(embed.File("ecdsa.pem")), bytes(embed.File("ecdsa.key")))
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let sconf = tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"echo"} }
     let ln, ?lerr = quic.Listen("127.0.0.1:0", sconf)
     let addr = ln.Addr()
@@ -167,7 +167,7 @@ func main() error {
     let saddr = strict.Addr()
     go serve(own strict)
     let mut roots = x509.NewCertPool()
-    let _ = roots.AppendCertsFromPEM(bytes(embed.File("ca.pem")))
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let cconf = tls.Config{ ServerName: "127.0.0.1", RootCAs: roots, NextProtos: []string{"echo"} }
 
     let mut c, ?derr = quic.Dial(addr, cconf, 5 * time.Second)
@@ -191,7 +191,7 @@ func main() error {
     // the client learns of it from the stateless reset its next packet gets
     send(control, "mute")
     let did = m.OpenStream()
-    let ?werr = m.Write(did, bytes("drop"), true)
+    let ?werr = m.Write(did, []u8("drop"), true)
     let _ = m.Poll(time.Now().Add(150 * time.Millisecond))
     send(control, "unmute")
     let t = time.Now()

@@ -61,11 +61,11 @@ func Sprintf(tmpl string, args ...any) string {
     for let mut i = 0; i < len(tmpl); {
         let c = tmpl[i]
         if (c == '{' || c == '}') && i + 1 < len(tmpl) && tmpl[i + 1] == c {
-            append(mut out, substr(tmpl, start, i + 1))
+            append(mut out, clone(tmpl[start:i + 1]))
             i += 2
             start = i
         } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
-            append(mut out, substr(tmpl, start, i))
+            append(mut out, clone(tmpl[start:i]))
             if next < len(args) {
                 append(mut out, formatted(args[next]))
             } else {
@@ -78,7 +78,7 @@ func Sprintf(tmpl string, args ...any) string {
             i++
         }
     }
-    append(mut out, substr(tmpl, start, len(tmpl)))
+    append(mut out, clone(tmpl[start:len(tmpl)]))
     for next < len(args) {
         append(mut out, format("{{EXTRA {}}}", formatted(args[next])))
         next++

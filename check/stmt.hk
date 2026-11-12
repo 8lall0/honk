@@ -1,6 +1,7 @@
 // Function bodies and statements.
 module check
 
+import "fmt"
 import "load"
 import "strconv"
 import "strings"
@@ -31,7 +32,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     for j in 0..len(fd.Params) {
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
-        if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(format("{}.{}", c.modPaths[m], fd.Name)) {
+        if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(fmt.Sprintf("{}.{}", c.modPaths[m], fd.Name)) {
             c.growParam(ps) // a native may do anything with it
         }
         append(mut syms, ps)
@@ -44,7 +45,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     }
     c.blockIn(p, fd.Body)
     if nr > 0 && !c.alwaysReturns(fd.Body) {
-        c.errorf(fd.Pos, format("missing return: {} does not return a value on every path", funcName(fd)))
+        c.errorf(fd.Pos, fmt.Sprintf("missing return: {} does not return a value on every path", funcName(fd)))
     }
     c.pop()
 }
@@ -64,21 +65,21 @@ func (c mut Checker) addParam(name string, pos syntax.Pos, pt PType) int {
 // nativeDecl checks a function declared without a body: only trusted
 // modules may rely on native code.
 func (c mut Checker) nativeDecl(fd syntax.FuncDecl, m int) {
-    let key = format("{}.{}", c.modPaths[m], fd.Name)
+    let key = fmt.Sprintf("{}.{}", c.modPaths[m], fd.Name)
     if !c.trusted[m] {
-        c.errorf(fd.Pos, format("{} has no body: only trusted modules can declare native functions", funcName(fd)))
+        c.errorf(fd.Pos, fmt.Sprintf("{} has no body: only trusted modules can declare native functions", funcName(fd)))
     } else if fd.HasRecv {
-        c.errorf(fd.Pos, format("method {} needs a body: only plain functions can be native", funcName(fd)))
+        c.errorf(fd.Pos, fmt.Sprintf("method {} needs a body: only plain functions can be native", funcName(fd)))
     } else if !c.natives.has(key) && !isStdPath(c.modPaths[m]) {
         c.externDecl(fd) // a C function
     } else if !c.natives.has(key) && !strings.HasPrefix(key, "std/simd.v_") {
-        c.errorf(fd.Pos, format("{} has no body and this interpreter has no native implementation of {}", funcName(fd), key))
+        c.errorf(fd.Pos, fmt.Sprintf("{} has no body and this interpreter has no native implementation of {}", funcName(fd), key))
     }
 }
 
 func funcName(fd syntax.FuncDecl) string {
     if fd.HasRecv {
-        return format("{}.{}", typeString(fd.Recv.Type), fd.Name)
+        return fmt.Sprintf("{}.{}", typeString(fd.Recv.Type), fd.Name)
     }
     return clone(fd.Name)
 }
@@ -133,7 +134,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
         }
         syntax.SFor(f) {
             if f.Label != "" && labelIn(c.loops, f.Label) {
-                c.errorf(f.Pos, format("label {} is already used by an enclosing loop", f.Label))
+                c.errorf(f.Pos, fmt.Sprintf("label {} is already used by an enclosing loop", f.Label))
             }
             if f.IsRange {
                 c.rangeStmt(p, f)
@@ -181,7 +182,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
             c.loops = saved
             c.pop()
             if !c.alwaysReturns(h.Body) {
-                c.errorf(h.Pos, format("every path through the ?{} handler must return", h.Name))
+                c.errorf(h.Pos, fmt.Sprintf("every path through the ?{} handler must return", h.Name))
             }
             let top = len(c.handlers) - 1
             c.handlers[top].set(clone(h.Name), h.Id)
@@ -217,20 +218,20 @@ func (c mut Checker) exprStmt(p load.Program, s syntax.ExprStmt) {
         syntax.ECall(call) {
             let t = c.call(p, call)
             if c.hasErrorResult(t) {
-                c.errorf(s.Pos, format("unused error result from {}: handle it, propagate it with ?err, or discard it with let _ = ...", exprString(call.Fun)))
+                c.errorf(s.Pos, fmt.Sprintf("unused error result from {}: handle it, propagate it with ?err, or discard it with let _ = ...", exprString(call.Fun)))
             }
             if c.ts.kind(t) == KChan && c.info.PoolGos.has(call.Id) {
-                c.errorf(s.Pos, format("{} returns a chan error: receive from it, or discard it with let _ = ...", exprString(s.X)))
+                c.errorf(s.Pos, fmt.Sprintf("{} returns a chan error: receive from it, or discard it with let _ = ...", exprString(s.X)))
             }
         }
         syntax.EGo(g) {
             if c.ts.kind(c.goExpr(p, g.Id, g.Pos, g.Call)) == KChan {
-                c.errorf(s.Pos, format("go {} returns a chan error: receive from it, or discard it with let _ = go ...", exprString(g.Call.Fun)))
+                c.errorf(s.Pos, fmt.Sprintf("go {} returns a chan error: receive from it, or discard it with let _ = go ...", exprString(g.Call.Fun)))
             }
         }
         else {
             c.expr(p, s.X)
-            c.errorf(s.Pos, format("{} is evaluated but not used", exprString(s.X)))
+            c.errorf(s.Pos, fmt.Sprintf("{} is evaluated but not used", exprString(s.X)))
         }
     }
 }
@@ -288,7 +289,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             }
         } else {
             c.expr(p, s.Value)
-            c.errorf(s.Pos, format("let with {} names needs a call that returns {} values", len(s.Names), len(s.Names)))
+            c.errorf(s.Pos, fmt.Sprintf("let with {} names needs a call that returns {} values", len(s.Names), len(s.Names)))
         }
         let isTuple = c.ts.kind(t) == KTuple
         let mut n = 1
@@ -296,7 +297,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             n = len(c.ts.list[t].Results)
         }
         if t != TInvalid && (!isTuple || n != len(s.Names)) {
-            c.errorf(s.Pos, format("let binds {} names but {} returns {} value(s)", len(s.Names), exprString(s.Value), n))
+            c.errorf(s.Pos, fmt.Sprintf("let binds {} names but {} returns {} value(s)", len(s.Names), exprString(s.Value), n))
         }
         for i in 0..len(s.Names) {
             if isTuple && i < n {
@@ -322,14 +323,14 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         if s.Names[i].Check {
             let name = s.Names[i].Name
             if !c.lastIsError {
-                c.errorf(bpos, format("?{} can only be used in a function whose last result is error", name))
+                c.errorf(bpos, fmt.Sprintf("?{} can only be used in a function whose last result is error", name))
             }
             if t != TError && t != TInvalid {
-                c.errorf(bpos, format("?{} must bind an error, but this value is {}", name, c.ts.str(t)))
+                c.errorf(bpos, fmt.Sprintf("?{} must bind an error, but this value is {}", name, c.ts.str(t)))
             }
             if s.Mut && !hasNamedBinding(s) {
                 // mut applies to the named variables only: let mut f, ?err = os.Open(p)
-                c.errorf(bpos, format("?{} introduces no variable, so it cannot be mut", name))
+                c.errorf(bpos, fmt.Sprintf("?{} introduces no variable, so it cannot be mut", name))
             }
             c.info.CheckHandlers.set(s.Names[i].Id, c.currentHandler(name))
             continue
@@ -373,7 +374,7 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
             return
         }
         if s.Mut {
-            c.errorf(s.Pos, format("{} is a closure that borrows, so it cannot be let mut (write own func(...) to make it a value)", s.Names[0].Name))
+            c.errorf(s.Pos, fmt.Sprintf("{} is a closure that borrows, so it cannot be let mut (write own func(...) to make it a value)", s.Names[0].Name))
             return
         }
         c.info.LetBorrows.set(s.Id, true)
@@ -384,11 +385,11 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
     let name = s.Names[0].Name
     if s.MutBorrow {
         if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
-            c.errorf(s.Pos, format("let {} = mut {}: only a variable, field or element can be borrowed (views are read only)", name, what))
+            c.errorf(s.Pos, fmt.Sprintf("let {} = mut {}: only a variable, field or element can be borrowed (views are read only)", name, what))
             return
         }
         if !pl.mutable {
-            c.errorf(s.Pos, format("cannot borrow {} as mut: it is not mutable (let mut, or a mut parameter)", what))
+            c.errorf(s.Pos, fmt.Sprintf("cannot borrow {} as mut: it is not mutable (let mut, or a mut parameter)", what))
             return
         }
         if pl.direct {
@@ -398,13 +399,11 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
         return
     }
     if s.Mut && pl.view {
-        c.errorf(s.Pos, format("{} borrows the view {}, so it cannot be let mut: views are read only (clone it to get a {} of its own)",
-            name, what, c.ts.str(t)))
+        c.errorf(s.Pos, fmt.Sprintf("{} borrows the view {}, so it cannot be let mut: views are read only (clone it to get a {} of its own)", name, what, c.ts.str(t)))
         return
     }
     if s.Mut {
-        c.errorf(s.Pos, format("{} borrows {}, so it cannot be let mut: write let {} = mut {} to change it through the borrow, or clone it",
-            name, what, name, what))
+        c.errorf(s.Pos, fmt.Sprintf("{} borrows {}, so it cannot be let mut: write let {} = mut {} to change it through the borrow, or clone it", name, what, name, what))
         return
     }
     c.info.LetBorrows.set(s.Id, true)
@@ -436,7 +435,7 @@ func (c mut Checker) assign(p load.Program, s syntax.AssignStmt) {
 func (c mut Checker) compoundAssign(p load.Program, s syntax.AssignStmt, v syntax.Expr) {
     let pos = s.Pos
     let name = ".c " + exprString(s.Target) + " " + s.Compound
-    let op = substr(s.Compound, 0, len(s.Compound) - 1)
+    let op = clone(s.Compound[0:len(s.Compound) - 1])
     let mut stmts []syntax.Stmt
     append(mut stmts, c.rLet(name, false, c.rCopy(s.Target), true, pos))
     append(mut stmts, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(name, pos), Value: c.rBin(op, c.rId(name, pos),
@@ -478,7 +477,7 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
         let pl = c.placeOf(t)
         if pl.isPlace && pl.direct {
             if asmIn2(roots, pl.root) {
-                c.errorf(s.Pos, format("{} is assigned twice in one statement", exprString(t)))
+                c.errorf(s.Pos, fmt.Sprintf("{} is assigned twice in one statement", exprString(t)))
             }
             append(mut roots, pl.root)
         }
@@ -489,7 +488,7 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
         }
         for r in roots {
             if c.mentions(t, r) {
-                c.errorf(s.Pos, format("{} uses {}, which this statement also assigns: assign them in two statements", exprString(t), c.syms[r].Name))
+                c.errorf(s.Pos, fmt.Sprintf("{} uses {}, which this statement also assigns: assign them in two statements", exprString(t), c.syms[r].Name))
             }
         }
     }
@@ -499,7 +498,7 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             rt = c.call(p, call)
         } else {
             c.expr(p, s.Values[0])
-            c.errorf(s.Pos, format("assigning {} targets needs {} values or a call that returns {}", len(s.Targets), len(s.Targets), len(s.Targets)))
+            c.errorf(s.Pos, fmt.Sprintf("assigning {} targets needs {} values or a call that returns {}", len(s.Targets), len(s.Targets), len(s.Targets)))
             return
         }
         if rt == TInvalid {
@@ -511,20 +510,19 @@ func (c mut Checker) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             if isTuple {
                 n = len(c.ts.list[rt].Results)
             }
-            c.errorf(s.Pos, format("assignment of {} targets but {} returns {} value(s)", len(s.Targets), exprString(s.Values[0]), n))
+            c.errorf(s.Pos, fmt.Sprintf("assignment of {} targets but {} returns {} value(s)", len(s.Targets), exprString(s.Values[0]), n))
             return
         }
         for i in 0..len(s.Targets) {
             let r = c.ts.list[rt].Results[i]
             if tts[i] != TInvalid && r != tts[i] {
-                c.errorf(s.Pos, format("cannot assign {} (result {} of {}) to {} ({})", c.ts.str(r), i + 1, exprString(s.Values[0]),
-                    exprString(s.Targets[i]), c.ts.str(tts[i])))
+                c.errorf(s.Pos, fmt.Sprintf("cannot assign {} (result {} of {}) to {} ({})", c.ts.str(r), i + 1, exprString(s.Values[0]), exprString(s.Targets[i]), c.ts.str(tts[i])))
             }
         }
         return
     }
     if len(s.Values) != len(s.Targets) {
-        c.errorf(s.Pos, format("assignment of {} targets but {} values", len(s.Targets), len(s.Values)))
+        c.errorf(s.Pos, fmt.Sprintf("assignment of {} targets but {} values", len(s.Targets), len(s.Values)))
         return
     }
     for i in 0..len(s.Targets) {
@@ -587,20 +585,20 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
     let pl = c.placeOf(s.Target)
     let target = exprString(s.Target)
     if !pl.isPlace {
-        c.errorf(s.Pos, format("cannot assign to {}", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to {}", target))
     } else if pl.stringByte {
         c.errorf(s.Pos, "string bytes cannot be assigned")
     } else if pl.view {
-        c.errorf(s.Pos, format("cannot assign to the view {}: assign its elements", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to the view {}: assign its elements", target))
     } else if pl.constant {
-        c.errorf(s.Pos, format("cannot assign to constant {}", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to constant {}", target))
     } else if !pl.mutable && pl.direct {
-        c.errorf(s.Pos, format("cannot assign to {}: declare it with let mut", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to {}: declare it with let mut", target))
     } else if !pl.mutable {
-        c.errorf(s.Pos, format("cannot assign to {}: it is not mutable (let mut, or a mut parameter)", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to {}: it is not mutable (let mut, or a mut parameter)", target))
     } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) {
         // it may borrow a value of another concrete type, which must keep its type
-        c.errorf(s.Pos, format("cannot assign to {}: a borrowed interface may hold a value of another type; call its methods instead", target))
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to {}: a borrowed interface may hold a value of another type; call its methods instead", target))
     }
     if pl.isPlace && pl.direct {
         c.growParam(pl.root) // replacing a mut []T parameter
@@ -651,7 +649,7 @@ func (c mut Checker) returnStmt(p load.Program, s syntax.ReturnStmt) {
         for i in 0..len(s.Values) {
             c.expr(p, s.Values[i])
         }
-        c.errorf(s.Pos, format("{} returns {} value(s), but this return has {}", c.fnName(p), n, len(s.Values)))
+        c.errorf(s.Pos, fmt.Sprintf("{} returns {} value(s), but this return has {}", c.fnName(p), n, len(s.Values)))
         return
     }
     for i in 0..len(s.Values) {
@@ -673,21 +671,20 @@ func (c mut Checker) forwardReturn(p load.Program, s syntax.ReturnStmt, call syn
             for i in 0..k {
                 let t = c.ts.list[t0].Results[i]
                 if !c.ts.assignable(t, c.results[i]) {
-                    c.errorf(call.Pos, format("cannot return {}: result {} is {}, but {} returns {}", shown, i + 1, c.ts.str(t),
-                        c.fnName(p), c.ts.str(c.results[i])))
+                    c.errorf(call.Pos, fmt.Sprintf("cannot return {}: result {} is {}, but {} returns {}", shown, i + 1, c.ts.str(t), c.fnName(p), c.ts.str(c.results[i])))
                 }
             }
             c.info.Forwards.set(s.Id, true)
             return
         }
-        c.errorf(call.Pos, format("{} returns {} values, but {} returns {}", shown, k, c.fnName(p), n))
+        c.errorf(call.Pos, fmt.Sprintf("{} returns {} values, but {} returns {}", shown, k, c.fnName(p), n))
         return
     }
     // a single value: only a handler may return just the error
     if c.inHandler == 0 {
-        c.errorf(s.Pos, format("{} returns {} value(s), but this return has 1", c.fnName(p), n))
+        c.errorf(s.Pos, fmt.Sprintf("{} returns {} value(s), but this return has 1", c.fnName(p), n))
     } else if t0 != TInvalid && !c.ts.assignable(t0, TError) {
-        c.errorf(call.Pos, format("cannot use {} ({}) as error in return", shown, c.ts.str(t0)))
+        c.errorf(call.Pos, fmt.Sprintf("cannot use {} ({}) as error in return", shown, c.ts.str(t0)))
     }
 }
 
@@ -776,8 +773,7 @@ func (c mut Checker) checkIsChain(s syntax.IfStmt) {
         }
     }
     if len(missing) > 0 {
-        c.errorf(s.Pos, format("non-exhaustive is chain on {}: missing {} (cover every variant or add an else)",
-            c.ts.named[n].Name, strings.Join(missing, ", ")))
+        c.errorf(s.Pos, fmt.Sprintf("non-exhaustive is chain on {}: missing {} (cover every variant or add an else)", c.ts.named[n].Name, strings.Join(missing, ", ")))
     }
 }
 
@@ -793,11 +789,11 @@ func (c Checker) alwaysReturns(b syntax.Block) bool {
 // enclosing loop's.
 func (c mut Checker) branch(kw string, b syntax.BranchStmt) {
     if len(c.loops) == 0 {
-        c.errorf(b.Pos, format("{} outside a for loop", kw))
+        c.errorf(b.Pos, fmt.Sprintf("{} outside a for loop", kw))
         return
     }
     if b.Label != "" && !labelIn(c.loops, b.Label) {
-        c.errorf(b.Pos, format("{} {}: no enclosing loop has that label", kw, b.Label))
+        c.errorf(b.Pos, fmt.Sprintf("{} {}: no enclosing loop has that label", kw, b.Label))
     }
 }
 
@@ -1006,7 +1002,7 @@ func isReg(arch string, r string) bool {
 
 func numbered(r string, prefix string, lo int, hi int, suffix string) bool {
     for let mut i = lo; i <= hi; i++ {
-        if r == format("{}{}{}", prefix, i, suffix) {
+        if r == fmt.Sprintf("{}{}{}", prefix, i, suffix) {
             return true
         }
     }
@@ -1018,14 +1014,14 @@ func numbered(r string, prefix string, lo int, hi int, suffix string) bool {
 // on the target.
 func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
     if !c.trusted[c.mod] {
-        c.errorf(s.Pos, format("asm is only allowed in trusted modules: add {} to the trusted file at the project root", c.trustName(c.mod)))
+        c.errorf(s.Pos, fmt.Sprintf("asm is only allowed in trusted modules: add {} to the trusted file at the project root", c.trustName(c.mod)))
     }
     // the registers holding a slice, array or string's address: whether
     // the text may write through them (mut operands)
     let mut ptrs map[string]bool
     for i in 0..len(s.Operands) {
         if !isReg(c.arch, s.Operands[i].Reg) {
-            c.errorf(s.Operands[i].Pos, format("{} is not a register on {}", strconv.Quote(s.Operands[i].Reg), c.arch))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("{} is not a register on {}", strconv.Quote(s.Operands[i].Reg), c.arch))
         }
         if !s.Operands[i].HasVar {
             continue
@@ -1039,23 +1035,23 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
         let name = s.Operands[i].Var.Name
         let kind = s.Operands[i].Kind
         if c.syms[sym].Kind != SymVar {
-            c.errorf(s.Operands[i].Pos, format("asm operand {} must be a local variable", name))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand {} must be a local variable", name))
         } else if kind == "mut" || (kind == "in" && c.asmMemType(t)) {
             if !c.asmMemType(t) {
-                c.errorf(s.Operands[i].Pos, format("asm operand mut {} has type {}: mut passes the memory of a slice or array of plain values (integers, floats, bools, runes, arrays and structs of them)", name, c.ts.str(t)))
+                c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand mut {} has type {}: mut passes the memory of a slice or array of plain values (integers, floats, bools, runes, arrays and structs of them)", name, c.ts.str(t)))
             } else if kind == "mut" && t == TString {
-                c.errorf(s.Operands[i].Pos, format("asm cannot write the string {}: strings are immutable (pass it in)", name))
+                c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot write the string {}: strings are immutable (pass it in)", name))
             } else if kind == "mut" && !c.syms[sym].Mut {
-                c.errorf(s.Operands[i].Pos, format("asm writes the memory of {}, so it must be mutable (let mut or a mut parameter)", name))
+                c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm writes the memory of {}, so it must be mutable (let mut or a mut parameter)", name))
             }
             let r = asmCanon(c.arch, strings.ToLower(s.Operands[i].Reg))
             if r != "" {
                 ptrs.set(own r, kind == "mut")
             }
         } else if !(c.ts.isTypedInt(t) || t == TFloat || t == TF32 || t == TRune || t == TBool) {
-            c.errorf(s.Operands[i].Pos, format("asm operand {} has type {}: only integers, float, f32, rune and bool can be passed to asm (and, by their address, slices, arrays and strings of plain values: in or mut)", name, c.ts.str(t)))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand {} has type {}: only integers, float, f32, rune and bool can be passed to asm (and, by their address, slices, arrays and strings of plain values: in or mut)", name, c.ts.str(t)))
         } else if s.Operands[i].Kind == "out" && !c.syms[sym].Mut {
-            c.errorf(s.Operands[i].Pos, format("asm writes {}, so it must be declared with let mut", name))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm writes {}, so it must be declared with let mut", name))
         }
     }
     c.asmText(s, ptrs)
@@ -1081,7 +1077,7 @@ func (c Checker) trustName(m int) string {
         return "."
     }
     if strings.HasPrefix(c.modDirs[m], prefix) {
-        return substr(c.modDirs[m], len(prefix), len(c.modDirs[m]))
+        return clone(c.modDirs[m][len(prefix):len(c.modDirs[m])])
     }
     return clone(c.modDirs[m])
 }

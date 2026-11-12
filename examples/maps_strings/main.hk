@@ -4,6 +4,8 @@ module main
 import "fmt"
 import "os"
 import "strconv"
+import "strings"
+import "unicode/utf8"
 
 enum Color { Red, Green, Blue }
 
@@ -18,7 +20,7 @@ func count_words(text string) map[string]int {
                 word = ""
             }
         } else {
-            append(mut word, substr(text, i, i + 1))
+            append(mut word, clone(text[i:i + 1]))
         }
     }
     return counts
@@ -32,18 +34,18 @@ func main() {
     ages.set("ada", 37)
     if ages.has("ada") {
         let a, _ = ages.get("ada")
-        fmt.Println(format("ada is {}", a))
+        fmt.Println(fmt.Sprintf("ada is {}", a))
     }
     let missing, found = ages.get("grace")
-    fmt.Println(format("grace: {} {}", missing, found))
+    fmt.Println(fmt.Sprintf("grace: {} {}", missing, found))
     let old, ok = ages.del("alan")
-    fmt.Println(format("deleted alan={} ok={} len={}", old, ok, len(ages)))
+    fmt.Println(fmt.Sprintf("deleted alan={} ok={} len={}", old, ok, len(ages)))
 
     let counts = count_words("the cat and the hat and the bat")
     let ks = counts.keys()
     for i in 0..len(ks) {
         let n, _ = counts.get(ks[i])
-        fmt.Println(format("{} x{}", ks[i], n))
+        fmt.Println(fmt.Sprintf("{} x{}", ks[i], n))
     }
 
     // enums as keys
@@ -51,13 +53,13 @@ func main() {
     votes.set(Green, 2)
     votes.set(Blue, 5)
     let g, _ = votes.get(Green)
-    fmt.Println(format("green {}", g))
+    fmt.Println(fmt.Sprintf("green {}", g))
 
     // strings
     let s = "héllo, world"
     fmt.Println(len(s))
-    fmt.Println(index(s, "world"))
-    fmt.Println(substr(s, 0, 6))
+    fmt.Println(strings.Index(s, "world"))
+    fmt.Println(clone(s[0:6]))
     fmt.Println("foo" + "bar")
     fmt.Println("abc" < "abd")
     let mut b = "x"
@@ -67,28 +69,28 @@ func main() {
     // runes
     let mut out = ""
     for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
+        let r, size = utf8.DecodeRuneInString(s[i:])
         if r == 'l' {
-            append_rune(mut out, 'L')
+            out += str('L')
         } else {
-            append_rune(mut out, r)
+            out += str(r)
         }
         i += size
     }
     fmt.Println(out)
     fmt.Println(str('é'))
-    let raw = bytes("hé")
+    let raw = []u8("hé")
     fmt.Println(len(raw))
     let back, err = string(raw)
-    fmt.Println(format("{} {}", back, err == nil))
+    fmt.Println(fmt.Sprintf("{} {}", back, err == nil))
 
     // formatting
     fmt.Println(str(42))
-    fmt.Println(str_base(255, 16))
-    fmt.Println(str_base(5, 2))
+    fmt.Println(strconv.FormatInt(255, 16))
+    fmt.Println(strconv.FormatInt(5, 2))
     let n, perr = strconv.ParseInt("0x1F", 0)
-    fmt.Println(format("{} {}", n, perr == nil))
-    fmt.Println(format("{{literal}} {} + {} = {}", 2, 3, 2 + 3))
+    fmt.Println(fmt.Sprintf("{} {}", n, perr == nil))
+    fmt.Println(fmt.Sprintf("{{literal}} {} + {} = {}", 2, 3, 2 + 3))
     let mut stderr = os.Stderr()
     let _, _ = fmt.Fprintln(mut stderr, "this goes to stderr")
 }

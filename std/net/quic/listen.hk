@@ -99,7 +99,7 @@ func (l Listener) retryToken(odcid []u8, addr string) []u8 {
     putBytes(mut plain, odcid)
     let nonce = rand.Bytes(12)
     let mut out = clone(nonce)
-    putBytes(mut out, l.tokenAEAD().Seal([]u8{}, nonce, plain, bytes(addr)))
+    putBytes(mut out, l.tokenAEAD().Seal([]u8{}, nonce, plain, []u8(addr)))
     return out
 }
 
@@ -108,7 +108,7 @@ func (l Listener) openToken(token []u8, addr string) ([]u8, bool) {
     if len(token) < 12 + 8 + 16 {
         return []u8{}, false
     }
-    let plain, err = l.tokenAEAD().Open([]u8{}, token[0:12], token[12:], bytes(addr))
+    let plain, err = l.tokenAEAD().Open([]u8{}, token[0:12], token[12:], []u8(addr))
     if err != nil || len(plain) < 8 {
         return []u8{}, false
     }

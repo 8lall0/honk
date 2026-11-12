@@ -48,7 +48,7 @@ func results() string {
                 let ct = g.Seal([]u8{9}, nonce, pt, ad)
                 let back, err = g.Open([]u8{}, nonce, ct[1:], ad)
                 let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
-                b.WriteString(format("{} {} {} {} {}\n", ks, ns, n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
+                b.WriteString(fmt.Sprintf("{} {} {} {} {}\n", ks, ns, n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
             }
         }
     }
@@ -60,7 +60,7 @@ func results() string {
         let ct = c.Seal([]u8{7}, nonce, pt, ad)
         let back, err = c.Open([]u8{}, nonce, ct[1:], ad)
         let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
-        b.WriteString(format("chacha20poly1305 {} {} {}\n", n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
+        b.WriteString(fmt.Sprintf("chacha20poly1305 {} {} {}\n", n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
     }
     // a stream in uneven pieces: the key stream carries across them
     let mut s, _ = chacha20.NewUnauthenticatedCipher(gen(32, 1), gen(12, 2))
@@ -77,13 +77,13 @@ func results() string {
         at = e
         step = step * 3 + 1
     }
-    b.WriteString(format("chacha20 {}\n", hex.EncodeToString(out[len(out) - 64:])))
+    b.WriteString(fmt.Sprintf("chacha20 {}\n", hex.EncodeToString(out[len(out) - 64:])))
     let ab, _ = aes.NewCipher(gen(16, 5))
     let mut enc = make([]u8, 16)
     let mut dec = make([]u8, 16)
     ab.Encrypt(mut enc, gen(16, 6))
     ab.Decrypt(mut dec, enc)
-    b.WriteString(format("block {} {}\n", hex.EncodeToString(enc), hex.EncodeToString(dec) == hex.EncodeToString(gen(16, 6))))
+    b.WriteString(fmt.Sprintf("block {} {}\n", hex.EncodeToString(enc), hex.EncodeToString(dec) == hex.EncodeToString(gen(16, 6))))
     for n in []int{0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 4096, 100000} {
         let d = gen(n, n)
         let a = sha256.Sum256(d)
@@ -97,7 +97,7 @@ func results() string {
             let _, _ = h.Write(d[i:e])
         }
         let chunked = hex.EncodeToString(h.Sum([]u8{})) == hex.EncodeToString(a[:])
-        b.WriteString(format("sha {} {} {} {}\n", n, hex.EncodeToString(a[:]), hex.EncodeToString(s224[:]), chunked))
+        b.WriteString(fmt.Sprintf("sha {} {} {} {}\n", n, hex.EncodeToString(a[:]), hex.EncodeToString(s224[:]), chunked))
     }
     return b.String()
 }
