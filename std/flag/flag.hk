@@ -220,7 +220,7 @@ func (f mut FlagSet) Set(name string, text string) error {
     let v, ?err = parseAs(f.flags[i].val, text)
     f.flags[i].val = v
     f.flags[i].set = true
-    return nil
+    return error.No
 }
 
 // Parse parses flags from arguments, which must not include the program
@@ -267,7 +267,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
                 text = "true"
             }
             let b, err = strconv.ParseBool(text)
-            if err != nil {
+            if err != error.No {
                 return error(format("invalid boolean value {} for -{}: parse error", strconv.Quote(text), name))
             }
             f.flags[k].val = boolV(b)
@@ -281,7 +281,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
                 return error(format("flag needs an argument: -{}", name))
             }
             let v, err = parseAs(f.flags[k].val, text)
-            if err != nil {
+            if err != error.No {
                 return wrap(own err, format("invalid value {} for flag -{}", strconv.Quote(text), name))
             }
             f.flags[k].val = v
@@ -292,7 +292,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
         append(mut f.args, clone(arguments[i]))
         i++
     }
-    return nil
+    return error.No
 }
 
 func isBool(v value) bool {
@@ -308,35 +308,35 @@ func isBool(v value) bool {
 func parseAs(v value, text string) (value, error) {
     match v {
         stringV(_) {
-            return stringV(clone(text)), nil
+            return stringV(clone(text)), error.No
         }
         boolV(_) {
             let nb, err = strconv.ParseBool(text)
-            if err != nil {
+            if err != error.No {
                 return boolV(false), error("parse error")
             }
-            return boolV(nb), nil
+            return boolV(nb), error.No
         }
         intV(_) {
             let nn, err = strconv.ParseInt(text, 0)
-            if err != nil {
+            if err != error.No {
                 return intV(0), numError(err)
             }
-            return intV(nn), nil
+            return intV(nn), error.No
         }
         floatV(_) {
             let nx, err = strconv.ParseFloat(text)
-            if err != nil {
+            if err != error.No {
                 return floatV(0.0), numError(err)
             }
-            return floatV(nx), nil
+            return floatV(nx), error.No
         }
         else {
             let nd, err = time.ParseDuration(text)
-            if err != nil {
+            if err != error.No {
                 return durationV(0), error("parse error")
             }
-            return durationV(nd), nil
+            return durationV(nd), error.No
         }
     }
 }

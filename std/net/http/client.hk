@@ -97,7 +97,7 @@ func NewRequest(method string, target string, body []u8) (Request, error) {
     let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: clone(body), ContentLength: len(body) }
     req.Host = clone(u.Host)
     req.URL = u
-    return req, nil
+    return req, error.No
 }
 
 // Get fetches target.
@@ -183,7 +183,7 @@ func (c Client) Do(req Request) (Response, error) {
             sent.AddCookie(ck)
         }
         let resp, err = c.roundTrip(sent, dl)
-        if err != nil {
+        if err != error.No {
             return Response{}, wrap(own err, ctx)
         }
         if c.Jar.on {
@@ -191,14 +191,14 @@ func (c Client) Do(req Request) (Response, error) {
         }
         let loc = resp.Header.Get("Location")
         if !isRedirect(resp.StatusCode) || loc == "" {
-            return resp, nil
+            return resp, error.No
         }
         redirects++
         if redirects > 10 {
             return Response{}, error(format("{}: stopped after 10 redirects", ctx))
         }
         let next, perr = url.Parse(loc)
-        if perr != nil {
+        if perr != error.No {
             return Response{}, error(format("{}: failed to parse Location header {}: {}", ctx, strconv.Quote(loc), perr))
         }
         let target = cur.URL.ResolveReference(next)
@@ -253,11 +253,11 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         let h, haveH2 = c.findH2(key)
         if haveH2 {
             let r, sent = h2Do(h, req, dl)
-            if sent && (r.err == nil || !r.unprocessed) {
-                if r.err != nil {
+            if sent && (r.err == error.No || !r.unprocessed) {
+                if r.err != error.No {
                     return Response{}, r.err
                 }
-                return r.resp, nil
+                return r.resp, error.No
             }
         }
         let mut conn, rd, found = c.takeIdle(key)
@@ -266,9 +266,9 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
                 let _ = conn.SetDeadline(dl)
             }
             let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
-            if err == nil {
+            if err == error.No {
                 c.release(key, own back, own brd, reuse)
-                return resp, nil
+                return resp, error.No
             }
             if !(early && idempotent(req.Method)) {
                 return Response{}, err
@@ -316,20 +316,20 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
         if !sent {
             return Response{}, error("http2: client connection lost")
         }
-        if r.err != nil {
+        if r.err != error.No {
             return Response{}, r.err
         }
-        return r.resp, nil
+        return r.resp, error.No
     }
     if !dl.IsZero() {
         let ?serr = conn.SetDeadline(dl)
     }
     let resp, err, _, back, brd, reuse = exchange(own conn, own rd, req)
-    if err != nil {
+    if err != error.No {
         return Response{}, err
     }
     c.release(key, own back, own brd, reuse)
-    return resp, nil
+    return resp, error.No
 }
 
 // findH2 is a live HTTP/2 connection to key with room for a request,
@@ -445,12 +445,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     append(mut head, req.Header.text([]string{"Host", "User-Agent", "Content-Length", "Transfer-Encoding", "Connection"}))
     append(mut head, "\r\n")
     let _, werr = cn.Write([]u8(head))
-    if werr != nil {
+    if werr != error.No {
         return Response{}, werr, true, cn, r, false
     }
     if len(req.Body) > 0 {
         let _, berr = cn.Write(req.Body)
-        if berr != nil {
+        if berr != error.No {
             return Response{}, berr, true, cn, r, false
         }
     }
@@ -458,7 +458,7 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     let mut first = true
     for {
         let line, lerr = r.line(mut cn, 1 << 20)
-        if lerr != nil {
+        if lerr != error.No {
             // nothing came back at all (EOF, a reset...): as Go, the server
             // had closed a kept-alive connection, so another may serve the
             // request; not if the time ran out
@@ -479,7 +479,7 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
             code = clone(code[0:sp2])
         }
         let n, cerr = strconv.Atoi(code)
-        if len(code) != 3 || cerr != nil || n < 0 {
+        if len(code) != 3 || cerr != error.No || n < 0 {
             return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code))), false, cn, r, false
         }
         resp.StatusCode = n
@@ -491,7 +491,7 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
         resp.ProtoMinor = minor
         let mut budget = 1 << 20
         let herr = r.header(mut cn, mut resp.Header, mut budget)
-        if herr != nil {
+        if herr != error.No {
             return Response{}, herr, false, cn, r, false
         }
         if n >= 100 && n <= 199 && n != 101 {
@@ -509,12 +509,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
             let v, _ = contentLength(resp.Header.Values("Content-Length"))
             resp.ContentLength = v
         }
-        return resp, nil, false, cn, r, reuse
+        return resp, error.No, false, cn, r, reuse
     }
     let chunked = resp.Header.Has("Transfer-Encoding")
     let framed = chunked || resp.Header.Has("Content-Length")
     let berr = r.body(mut cn, mut resp.Header, mut resp.Body, 1 << 30, true)
-    if berr != nil {
+    if berr != error.No {
         return Response{}, berr, false, cn, r, false
     }
     if chunked {
@@ -527,5 +527,5 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     }
     // a body read up to the end ends the connection with it
     reuse = reuse && framed && r.buffered() == 0
-    return resp, nil, false, cn, r, reuse
+    return resp, error.No, false, cn, r, reuse
 }

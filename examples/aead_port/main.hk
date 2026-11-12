@@ -47,7 +47,7 @@ func results() string {
                 let ad = gen(n % 37, n + 3)
                 let ct = g.Seal([]u8{9}, nonce, pt, ad)
                 let back, err = g.Open([]u8{}, nonce, ct[1:], ad)
-                let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
+                let ok = err == error.No && hex.EncodeToString(back) == hex.EncodeToString(pt)
                 b.WriteString(fmt.Sprintf("{} {} {} {} {}\n", ks, ns, n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
             }
         }
@@ -59,7 +59,7 @@ func results() string {
         let ad = gen(n % 23, n + 10)
         let ct = c.Seal([]u8{7}, nonce, pt, ad)
         let back, err = c.Open([]u8{}, nonce, ct[1:], ad)
-        let ok = err == nil && hex.EncodeToString(back) == hex.EncodeToString(pt)
+        let ok = err == error.No && hex.EncodeToString(back) == hex.EncodeToString(pt)
         b.WriteString(fmt.Sprintf("chacha20poly1305 {} {} {}\n", n, ok, hex.EncodeToString(ct[tail(len(ct)):])))
     }
     // a stream in uneven pieces: the key stream carries across them
@@ -106,7 +106,7 @@ func main() error {
     let r = results()
     if os.Getenv("HONK_CRYPTO") == "generic" {
         fmt.Print(r)
-        return nil
+        return error.No
     }
     fmt.Print(r)
     let self, ?err = os.Executable()
@@ -116,5 +116,5 @@ func main() error {
     let out, ?rerr = cmd.Output()
     let text, _ = string(out)
     fmt.Println("generic code agrees:", text == r)
-    return nil
+    return error.No
 }

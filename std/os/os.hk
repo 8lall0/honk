@@ -99,7 +99,7 @@ func OpenAppend(name string) (File, error) {
 
 func openMode(name string, mode int) (File, error) {
     let fd, ?err = open_fd(name, mode)
-    return File{ fd: fd, name: clone(name), open: true }, nil
+    return File{ fd: fd, name: clone(name), open: true }, error.No
 }
 
 func (f File) Name() string {
@@ -127,7 +127,7 @@ func (f mut File) Read(buf mut []u8) (int, error) {
         return 0, wrap(ErrClosed, format("read {}", f.name))
     }
     let n, ?err = read_fd(f.fd, mut buf)
-    return n, nil
+    return n, error.No
 }
 
 // Write writes data and returns how many bytes it wrote.
@@ -136,7 +136,7 @@ func (f mut File) Write(data []u8) (int, error) {
         return 0, wrap(ErrClosed, format("write {}", f.name))
     }
     let n, ?err = write_fd(f.fd, data)
-    return n, nil
+    return n, error.No
 }
 
 // WriteString writes s and returns how many bytes it wrote.
@@ -145,7 +145,7 @@ func (f mut File) WriteString(s string) (int, error) {
         return 0, wrap(ErrClosed, format("write {}", f.name))
     }
     let n, ?err = write_str(f.fd, s)
-    return n, nil
+    return n, error.No
 }
 
 // Close closes the file; using it afterwards is an error.
@@ -167,9 +167,9 @@ func ReadFile(name string) ([]u8, error) {
         for i in 0..n {
             append(mut data, buf[i])
         }
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, io.EOF) {
-                return data, nil
+                return data, error.No
             }
             return data, err
         }
@@ -181,7 +181,7 @@ func WriteFile(name string, data []u8) error {
     let mut f, ?err = Create(name)
     let _, werr = f.Write(data)
     let cerr = f.Close()
-    if werr != nil {
+    if werr != error.No {
         return werr
     }
     return cerr
@@ -209,7 +209,7 @@ func (fi FileInfo) IsDir() bool {
 // ErrNotExist.
 func Stat(name string) (FileInfo, error) {
     let dir, ?err = stat(name)
-    return FileInfo{ name: baseName(name), dir: dir }, nil
+    return FileInfo{ name: baseName(name), dir: dir }, error.No
 }
 
 func baseName(p string) string {
@@ -248,7 +248,7 @@ func ReadDir(name string) ([]DirEntry, error) {
         let dir, _ = stat(full)
         append(mut entries, DirEntry{ name: clone(names[i]), dir: dir })
     }
-    return entries, nil
+    return entries, error.No
 }
 
 // Remove removes a file or an empty directory.
@@ -280,8 +280,8 @@ func mkdir(name string) error
 // path is already a directory.
 func MkdirAll(path string) error {
     let info, serr = Stat(path)
-    if serr == nil && info.IsDir() {
-        return nil
+    if serr == error.No && info.IsDir() {
+        return error.No
     }
     let mut end = len(path)
     for end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\') {
@@ -295,14 +295,14 @@ func MkdirAll(path string) error {
         let ?err = MkdirAll(clone(path[0:start - 1]))
     }
     let err = mkdir(path)
-    if err != nil {
+    if err != error.No {
         let again, aerr = Stat(path)
-        if aerr == nil && again.IsDir() {
-            return nil // made meanwhile
+        if aerr == error.No && again.IsDir() {
+            return error.No // made meanwhile
         }
         return err
     }
-    return nil
+    return error.No
 }
 
 // Getwd returns the current directory.
@@ -316,7 +316,7 @@ func Executable() (string, error) {
     if p == "" {
         return "", error("os: cannot find the path of the executable")
     }
-    return p, nil
+    return p, error.No
 }
 
 // GOOS is the operating system the program runs on (Go's runtime.GOOS):

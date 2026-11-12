@@ -377,7 +377,7 @@ func SplitHostPort(hostport string) (string, string, error) {
     if strings.IndexByte(clone(hostport[k:len(hostport)]), ']') >= 0 {
         return "", "", addrError(hostport, "unexpected ']' in address")
     }
-    return host, clone(hostport[i + 1:len(hostport)]), nil
+    return host, clone(hostport[i + 1:len(hostport)]), error.No
 }
 
 // JoinHostPort is "host:port", or "[host]:port" if host has a colon.
@@ -399,7 +399,7 @@ func LookupPort(network string, service string) (int, error) {
         let name = strings.ToLower(service)
         for i in 0..len(names) {
             if names[i] == name {
-                return ports[i], nil
+                return ports[i], error.No
             }
         }
         return 0, error(format("lookup {}/{}: unknown port", network, service))
@@ -407,7 +407,7 @@ func LookupPort(network string, service string) (int, error) {
     if port < 0 || port > 65535 {
         return 0, addrError(service, "invalid port")
     }
-    return port, nil
+    return port, error.No
 }
 
 // parsePort is Go's: a decimal port (saturating), or true if service
@@ -466,7 +466,7 @@ func LookupHost(host string) ([]string, error) {
     for i in 0..len(ips) {
         append(mut out, ips[i].String())
     }
-    return out, nil
+    return out, error.No
 }
 
 // resolveHost is host's addresses: itself if an address, else the
@@ -476,7 +476,7 @@ func resolveHost(host string) ([]IP, error) {
     let ip, isIP = ParseIP(host)
     if isIP {
         append(mut ips, own ip)
-        return ips, nil
+        return ips, error.No
     }
     let mut buf [272]u8 // 16 records
     let n, code = lookup(host, mut buf[:])
@@ -502,7 +502,7 @@ func resolveHost(host string) ([]IP, error) {
     if len(ips) == 0 {
         return ips, error(format("lookup {}: no such host", host))
     }
-    return ips, nil
+    return ips, error.No
 }
 
 func lookupErrorText(code int) string {
@@ -620,17 +620,17 @@ func Listen(network string, address string) (Listener, error) {
         return Listener{}, error(format("listen {}: unknown network {}", network, network))
     }
     let host, port, err = SplitHostPort(address)
-    if err != nil {
+    if err != error.No {
         return Listener{}, opError("listen", network, "", "", own err)
     }
     let pn, perr = LookupPort(network, port)
-    if perr != nil {
+    if perr != error.No {
         return Listener{}, opError("listen", network, "", "", own perr)
     }
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)
-        if rerr != nil {
+        if rerr != error.No {
             return Listener{}, opError("listen", network, "", "", own rerr)
         }
         // the first that suits, IPv4 first (as Go)
@@ -699,7 +699,7 @@ func Listen(network string, address string) (Listener, error) {
         let _ = sock_close(fd)
         return Listener{}, opError("listen", network, "", at, sysError("listen", lc))
     }
-    return Listener{ fd: fd, open: true, net: clone(network), addr: sockAddr(fd, 0) }, nil
+    return Listener{ fd: fd, open: true, net: clone(network), addr: sockAddr(fd, 0) }, error.No
 }
 
 // Accept waits for the next connection.
@@ -718,7 +718,7 @@ func (l mut Listener) Accept() (Conn, error) {
     if code != 0 {
         return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", code))
     }
-    return newConn(fd, l.net), nil
+    return newConn(fd, l.net), error.No
 }
 
 // SetDeadline makes Accept fail with os.ErrDeadlineExceeded once t has
@@ -728,7 +728,7 @@ func (l mut Listener) SetDeadline(t time.Time) error {
         return opError("set", l.net, "", l.addr, ErrClosed)
     }
     l.dl = t
-    return nil
+    return error.No
 }
 
 // wait waits until fd is ready (write 0: to read or accept), unless
@@ -771,7 +771,7 @@ func (l mut Listener) Close() error {
     if code != 0 {
         return opError("close", l.net, "", l.addr, sysError("close", code))
     }
-    return nil
+    return error.No
 }
 
 func (l mut Listener) drop() {
@@ -818,11 +818,11 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
         return Conn{}, error(format("dial {}: unknown network {}", network, network))
     }
     let host, port, err = SplitHostPort(address)
-    if err != nil {
+    if err != error.No {
         return Conn{}, opError("dial", network, "", "", own err)
     }
     let pn, perr = LookupPort(network, port)
-    if perr != nil {
+    if perr != error.No {
         return Conn{}, opError("dial", network, "", "", own perr)
     }
     let mut ips []IP
@@ -835,7 +835,7 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
         }
     } else {
         let found, rerr = resolveHost(host)
-        if rerr != nil {
+        if rerr != error.No {
             return Conn{}, opError("dial", network, "", "", own rerr)
         }
         for i in 0..len(found) {
@@ -850,10 +850,10 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
     let mut first error
     for i in 0..len(ips) {
         let c, derr = dialOne(network, ips[i], pn, dl)
-        if derr == nil {
-            return c, nil
+        if derr == error.No {
+            return c, error.No
         }
-        if first == nil {
+        if first == error.No {
             first = derr
         }
     }
@@ -888,7 +888,7 @@ func dialOne(network string, ip IP, port int, dl time.Time) (Conn, error) {
         let _ = sock_close(fd)
         return Conn{}, opError("dial", network, "", at, sysError("connect", cc))
     }
-    return newConn(fd, network), nil
+    return newConn(fd, network), error.No
 }
 
 // Read reads what has arrived, up to len(buf) bytes, waiting for some;
@@ -898,7 +898,7 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
         return 0, opError("read", c.net, c.local, c.remote, ErrClosed)
     }
     if len(buf) == 0 {
-        return 0, nil
+        return 0, error.No
     }
     let late, wc = wait(c.fd, 0, c.rdl)
     if wc != 0 {
@@ -914,7 +914,7 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
     if n == 0 {
         return 0, io.EOF
     }
-    return n, nil
+    return n, error.No
 }
 
 // Write sends all of data (or fails, with the count sent).
@@ -937,7 +937,7 @@ func (c mut Conn) Write(data []u8) (int, error) {
         }
         done += n
     }
-    return done, nil
+    return done, error.No
 }
 
 // Close closes the connection.
@@ -950,7 +950,7 @@ func (c mut Conn) Close() error {
     if code != 0 {
         return opError("close", c.net, c.local, c.remote, sysError("close", code))
     }
-    return nil
+    return error.No
 }
 
 // CloseWrite shuts down the sending side: the other end reads io.EOF,
@@ -963,7 +963,7 @@ func (c mut Conn) CloseWrite() error {
     if code != 0 {
         return opError("close", c.net, c.local, c.remote, sysError("shutdown", code))
     }
-    return nil
+    return error.No
 }
 
 // SetDeadline sets both the read and the write deadline: past t, Read
@@ -975,7 +975,7 @@ func (c mut Conn) SetDeadline(t time.Time) error {
     }
     c.rdl = t
     c.wdl = t
-    return nil
+    return error.No
 }
 
 // SetReadDeadline is SetDeadline for Read only.
@@ -984,7 +984,7 @@ func (c mut Conn) SetReadDeadline(t time.Time) error {
         return opError("set", c.net, c.local, c.remote, ErrClosed)
     }
     c.rdl = t
-    return nil
+    return error.No
 }
 
 // SetWriteDeadline is SetDeadline for Write only.
@@ -993,7 +993,7 @@ func (c mut Conn) SetWriteDeadline(t time.Time) error {
         return opError("set", c.net, c.local, c.remote, ErrClosed)
     }
     c.wdl = t
-    return nil
+    return error.No
 }
 
 // LocalAddr is this end's address, "ip:port".
@@ -1041,7 +1041,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
     }
     let host, port, ?serr = SplitHostPort(address)
     let pn, perr = LookupPort("udp", port)
-    if perr != nil {
+    if perr != error.No {
         return UDPConn{}, opError("dial", network, "", "", own perr)
     }
     let mut ip IP
@@ -1049,7 +1049,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
         ip = IPv4(127, 0, 0, 1)
     } else {
         let found, rerr = resolveHost(host)
-        if rerr != nil {
+        if rerr != error.No {
             return UDPConn{}, opError("dial", network, "", "", own rerr)
         }
         let mut pick = -1
@@ -1079,7 +1079,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
         let _ = sock_close(fd)
         return UDPConn{}, opError("dial", network, "", at, sysError("connect", cc))
     }
-    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, nil
+    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, error.No
 }
 
 // ListenUDP opens a UDP socket bound to address on network ("udp",
@@ -1090,18 +1090,18 @@ func ListenUDP(network string, address string) (UDPConn, error) {
         return UDPConn{}, error(format("listen {}: unknown network {}", network, network))
     }
     let host, port, err = SplitHostPort(address)
-    if err != nil {
+    if err != error.No {
         return UDPConn{}, opError("listen", network, "", "", own err)
     }
     let pn, perr = LookupPort("udp", port)
-    if perr != nil {
+    if perr != error.No {
         return UDPConn{}, opError("listen", network, "", "", own perr)
     }
     let tcpNet = "tcp" + clone(network[3:len(network)])
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)
-        if rerr != nil {
+        if rerr != error.No {
             return UDPConn{}, opError("listen", network, "", "", own rerr)
         }
         let mut pick = -1
@@ -1163,7 +1163,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
         let _ = sock_close(fd)
         return UDPConn{}, opError("listen", network, "", at, sysError("bind", bc))
     }
-    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), six: mode != 0 }, nil
+    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), six: mode != 0 }, error.No
 }
 
 // ReadFrom receives a datagram into buf: its length and its sender's
@@ -1190,7 +1190,7 @@ func (c mut UDPConn) ReadFrom(buf mut []u8) (int, string, error) {
             return 0, "", opError("read", c.net, "", c.local, sysError("read", code))
         }
         let port = (int(from[17]) << 8) | int(from[18])
-        return n, JoinHostPort(ipOf(from[1:17], int(from[0])).String(), strconv.Itoa(port)), nil
+        return n, JoinHostPort(ipOf(from[1:17], int(from[0])).String(), strconv.Itoa(port)), error.No
     }
 }
 
@@ -1202,7 +1202,7 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
     let host, port, herr = SplitHostPort(addr)
     let ip, ok = ParseIP(host)
     let pn, perr = strconv.Atoi(port)
-    if herr != nil || !ok || perr != nil {
+    if herr != error.No || !ok || perr != error.No {
         return 0, opError("write", c.net, c.local, addr, error(format("invalid address {}", addr)))
     }
     let mut b = ip.sock()
@@ -1220,7 +1220,7 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
     if code != 0 {
         return 0, opError("write", c.net, c.local, addr, sysError("write", code))
     }
-    return n, nil
+    return n, error.No
 }
 
 // Read receives a datagram into buf (its length; 0 for an empty one).
@@ -1239,7 +1239,7 @@ func (c mut UDPConn) Read(buf mut []u8) (int, error) {
     if code != 0 {
         return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
     }
-    return n, nil
+    return n, error.No
 }
 
 // Write sends data as one datagram.
@@ -1258,7 +1258,7 @@ func (c mut UDPConn) Write(data []u8) (int, error) {
     if code != 0 {
         return 0, opError("write", c.net, c.local, c.remote, sysError("write", code))
     }
-    return n, nil
+    return n, error.No
 }
 
 func (c mut UDPConn) Close() error {
@@ -1270,23 +1270,23 @@ func (c mut UDPConn) Close() error {
     if code != 0 {
         return opError("close", c.net, c.local, c.remote, sysError("close", code))
     }
-    return nil
+    return error.No
 }
 
 func (c mut UDPConn) SetDeadline(t time.Time) error {
     c.rdl = t
     c.wdl = t
-    return nil
+    return error.No
 }
 
 func (c mut UDPConn) SetReadDeadline(t time.Time) error {
     c.rdl = t
-    return nil
+    return error.No
 }
 
 func (c mut UDPConn) SetWriteDeadline(t time.Time) error {
     c.wdl = t
-    return nil
+    return error.No
 }
 
 func (c UDPConn) LocalAddr() string {

@@ -265,7 +265,13 @@ changed) before committing.
   block; handlers must return. `func main() error` prints `error: msg`, exit 1.
   **Sentinel errors**: `let ErrX = error("...")` constants have an identity;
   `wrap` keeps it; `errors.Is(err, ErrX)` tests it (ErrVal.Kinds). `==` on
-  errors still only compares with nil. Sentinels are shared, never moved.
+  errors still only compares with error.No. Sentinels are shared, never moved.
+  **No nil** (2026-11-12, user's call: no nil or null in the language):
+  `error.No` is the no-error value (parser: `error . No` → the old
+  ENil node; error is a reserved type name), prints `error.No`; an
+  empty interface prints `<empty>` (`rc(<empty>)` for a zero rc);
+  `nil` stays reserved and is an error naming error.No. The ports'
+  expected outputs now differ from Go's there.
 - **Maps**: `m.has(k)`, `m.get(k)`, `m.set(k, v)`,
   `m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`. Keys (2026-10-31): integers,
   bool, rune, string, and structs/enums/arrays made of those (no floats, so ==
@@ -340,7 +346,7 @@ changed) before committing.
 - **Equality**: `==` on scalars, funcs, rc/weak handles (identity), and
   structs/enums/arrays whose fields are all comparable (field by field;
   variant, then payload). No `==` on chans, slices, maps, `*T`, interfaces. Floats are IEEE
-  (NaN != NaN). Errors compare only with nil, so an error field blocks `==`.
+  (NaN != NaN). Errors compare only with error.No, so an error field blocks `==`.
   **Ordering** (2026-11-03): `< <= > >=` on structs/enums made of
   integers, runes and strings (no floats: NaN breaks sort's order; no
   bools), field by field, enums by variant index then payload
@@ -415,7 +421,7 @@ changed) before committing.
   generated once from Go, now edited by hand; raw strings). Supported: integers (overflow
   panics), bool, rune, floats (formatting: shortest round-trip via
   snprintf+strtod, Go's %v rule), strings (owned; cap 0 = static literal),
-  errors (null ptr = nil) with ?err and handlers, structs, enums with is,
+  errors (null ptr = error.No) with ?err and handlers, structs, enums with is,
   == and formatting of both, []T, *T (null = zero, allocated on first use),
   maps (ptr to %maphdr, null = empty; insertion-ordered entries + open
   addressing index), interfaces (%iface {data, desc}; per-type descriptor
@@ -1307,7 +1313,7 @@ borrows; most others are real conflicts with `g mut` methods).
   (`command script import`); `honk debugscript gdb|lldb` prints either
   (`check.DebugScript`). Both checked by hand (gdb 18, lldb 23) at -O0
   and -O1; at -O1 lldb reads an optimized-out descriptor as 0, so such
-  an interface shows <nil>. Examples with a `flags` file (`-g`) run that
+  an interface shows <empty>. Examples with a `flags` file (`-g`) run that
   way in the suite: closures, concurrency, interfaces, generics.
 - **Performance pass** (2026-11-05; numbers vs Go 1.27 on the same
   machine, Go asm / Go -tags purego / Honk): backend: a leaf function

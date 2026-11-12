@@ -125,7 +125,7 @@ func ParseCookie(line string) ([]Cookie, error) {
         }
         append(mut cookies, Cookie{ Name: name, Value: value, Quoted: quoted })
     }
-    return cookies, nil
+    return cookies, error.No
 }
 
 // ParseSetCookie parses a Set-Cookie header value.
@@ -193,7 +193,7 @@ func ParseSetCookie(line string) (Cookie, error) {
             }
             "max-age" {
                 let secs, err = strconv.Atoi(val)
-                if err == nil && !(secs != 0 && val[0] == '0') {
+                if err == error.No && !(secs != 0 && val[0] == '0') {
                     let mut s = secs
                     if s <= 0 {
                         s = -1
@@ -205,14 +205,14 @@ func ParseSetCookie(line string) (Cookie, error) {
             "expires" {
                 c.RawExpires = clone(val)
                 let mut exptime, err = time.Parse(time.RFC1123, val)
-                if err != nil {
+                if err != error.No {
                     let t2, err2 = time.Parse("Mon, 02-Jan-2006 15:04:05 MST", val)
-                    if err2 != nil {
+                    if err2 != error.No {
                         c.Expires = time.Time{}
                     } else {
                         exptime = t2
                     }
-                    if err2 == nil {
+                    if err2 == error.No {
                         c.Expires = exptime.UTC()
                         continue
                     }
@@ -232,7 +232,7 @@ func ParseSetCookie(line string) (Cookie, error) {
         }
         append(mut c.Unparsed, clone(part))
     }
-    return c, nil
+    return c, error.No
 }
 
 // readSetCookies is the cookies of h's Set-Cookie lines that parse.
@@ -244,7 +244,7 @@ func readSetCookies(h Header) []Cookie {
     }
     for line in lines {
         let c, err = ParseSetCookie(line)
-        if err == nil {
+        if err == error.No {
             append(mut cookies, own c)
         }
     }
@@ -377,7 +377,7 @@ func (c Cookie) Valid() error {
     if c.Partitioned && !c.Secure {
         return error("http: partitioned cookies must be set with Secure")
     }
-    return nil
+    return error.No
 }
 
 // quoteByte is Go's %q of a byte: a quoted rune.
@@ -513,7 +513,7 @@ func (r Request) Cookie(name string) (Cookie, error) {
     if len(cs) == 0 {
         return Cookie{}, ErrNoCookie
     }
-    return clone(cs[0]), nil
+    return clone(cs[0]), error.No
 }
 
 // AddCookie adds c to the request's Cookie header (one header, "; "

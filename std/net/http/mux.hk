@@ -112,7 +112,7 @@ func parsePattern(pattern string) route {
             panic(format("parsing {}: bad wildcard segment (must be the whole segment)", r.text))
         }
         let lit, err = url.PathUnescape(s)
-        if err != nil {
+        if err != error.No {
             panic(format("parsing {}: {}", r.text, err))
         }
         append(mut r.segs, segment{ kind: segLit, text: lit })
@@ -215,7 +215,7 @@ func splitPath(escaped string) []string {
     let parts = strings.Split(clone(escaped[1:len(escaped)]), "/")
     for i in 0..len(parts) {
         let s, err = url.PathUnescape(parts[i])
-        if err != nil {
+        if err != error.No {
             append(mut out, clone(parts[i]))
         } else {
             append(mut out, own s)

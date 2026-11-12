@@ -601,16 +601,16 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         return Time{}, parseError(alayout, avalue, "", value, ": day out of range")
     }
     if isUTC {
-        return Date(year, month, day, hour, min, sec, nsec, UTC()), nil
+        return Date(year, month, day, hour, min, sec, nsec, UTC()), error.No
     }
     if zoneOffset != -1 {
         let t = Date(year, month, day, hour, min, sec, nsec, UTC()).Add(-zoneOffset * Second)
         // the local zone, if it had that offset (and name) then
         let name, off = zoneAt(local, t.Unix())
         if off == zoneOffset && (zoneName == "" || name == zoneName) {
-            return t.In(local), nil
+            return t.In(local), error.No
         }
-        return t.In(FixedZone(zoneName, zoneOffset)), nil
+        return t.In(FixedZone(zoneName, zoneOffset)), error.No
     }
     if zoneName != "" {
         let t = Date(year, month, day, hour, min, sec, nsec, UTC())
@@ -619,14 +619,14 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         let _, guess = zoneAt(local, unix)
         let name, off = zoneAt(local, unix - guess)
         if name == zoneName {
-            return t.Add(-off * Second).In(local), nil
+            return t.Add(-off * Second).In(local), error.No
         }
         let mut offset = 0
         if len(zoneName) > 3 && clone(zoneName[0:3]) == "GMT" {
             let h, _ = atoi(clone(zoneName[3:len(zoneName)]))
             offset = h * 3600
         }
-        return t.In(FixedZone(zoneName, offset)), nil
+        return t.In(FixedZone(zoneName, offset)), error.No
     }
-    return Date(year, month, day, hour, min, sec, nsec, defaultLoc), nil
+    return Date(year, month, day, hour, min, sec, nsec, defaultLoc), error.No
 }

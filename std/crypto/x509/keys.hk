@@ -44,7 +44,7 @@ func ParsePKCS1PrivateKey(der []u8) (rsa.PrivateKey, error) {
     if bits < 1024 || bits > 8192 || ex < 3 || ex % 2 == 0 {
         return key, error("x509: invalid RSA private key")
     }
-    return key, nil
+    return key, error.No
 }
 
 func curveName(o string) string {
@@ -127,7 +127,7 @@ func ParsePKCS8PrivateKey(der []u8) (any, error) {
         "1.2.840.113549.1.1.1" {
             let k, ?err = ParsePKCS1PrivateKey(inner)
             let out any = k
-            return out, nil
+            return out, error.No
         }
         "1.2.840.10045.2.1" {
             let param = read(der, id.next, alg.end)
@@ -141,7 +141,7 @@ func ParsePKCS8PrivateKey(der []u8) (any, error) {
             }
             let k, ?err = parseEC(inner, curve)
             let out any = k
-            return out, nil
+            return out, error.No
         }
     }
     let none any

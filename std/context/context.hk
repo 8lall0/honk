@@ -54,15 +54,15 @@ func (ctx Context) Done() chan bool {
     return ctx.done
 }
 
-// Err returns nil while ctx is not done, then Canceled or
+// Err returns error.No while ctx is not done, then Canceled or
 // DeadlineExceeded.
 func (ctx Context) Err() error {
     if !ctx.live {
-        return nil
+        return error.No
     }
     let s, ok = recv(ctx.st)
     if !ok {
-        return nil
+        return error.No
     }
     let err = clone(s.err)
     send(ctx.st, own s)
@@ -144,7 +144,7 @@ func child(parent Context) Context {
     if !ok {
         return ctx
     }
-    if ps.err != nil {
+    if ps.err != error.No {
         let err = clone(ps.err)
         send(parent.st, own ps)
         cancel(ctx, err, false)
@@ -185,7 +185,7 @@ func cancelState(done chan bool, st chan node, err error) {
     if !ok {
         return
     }
-    if s.err != nil {
+    if s.err != error.No {
         send(st, own s)
         return
     }

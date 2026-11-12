@@ -78,7 +78,7 @@ func Command(name string, args ...string) Cmd {
     }
     if !hasSeparator(name) {
         let p, err = LookPath(name)
-        if err != nil {
+        if err != error.No {
             c.err = err
         } else {
             c.Path = p
@@ -142,7 +142,7 @@ func (c mut Cmd) Start() error {
     let done = make(chan result, 1)
     go runJob(own j, done)
     c.wait = done
-    return nil
+    return error.No
 }
 
 // Wait waits for a command started by Start and returns its error, as
@@ -185,13 +185,13 @@ func (c mut Cmd) prepare(capture int) (job, error) {
     }
     c.done = true
     c.status = -1
-    if c.err != nil {
+    if c.err != error.No {
         return job{}, clone(c.err)
     }
     if c.Dir != "" {
         // checked here, not by the child: the command does not start
         let info, serr = os.Stat(c.Dir)
-        if serr != nil {
+        if serr != error.No {
             return job{}, wrap(own serr, "exec: Dir")
         }
         if !info.IsDir() {
@@ -220,14 +220,14 @@ func (c mut Cmd) prepare(capture int) (job, error) {
         fds[2] = -3
     }
     return job{ path: clone(c.Path), cmdline: cmdLine(c.Args), args: clone(c.Args), dir: clone(c.Dir), env: clone(c.Env),
-        inherit: len(c.Env) == 0, fds: fds, input: input }, nil
+        inherit: len(c.Env) == 0, fds: fds, input: input }, error.No
 }
 
 // finish records how the command ended and hands its captured output to
 // the Writers that are not files; it returns the output (for Output) and
 // the command's error.
 func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
-    if r.err != nil {
+    if r.err != error.No {
         return make([]u8, 0), take(mut r.err)
     }
     c.status = r.status
@@ -247,7 +247,7 @@ func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
     if r.status != 0 {
         return take(mut r.out), error(format("exit status {}", r.status))
     }
-    return take(mut r.out), nil
+    return take(mut r.out), error.No
 }
 
 // stream is how an output stream is passed: a file as it is, another
@@ -276,7 +276,7 @@ func LookPath(file string) (string, error) {
     if hasSeparator(file) {
         let p, ok = findExecutable(file)
         if ok {
-            return p, nil
+            return p, error.No
         }
         return "", wrap(ErrNotFound, format("exec: {}", strconv.Quote(file)))
     }
@@ -292,7 +292,7 @@ func LookPath(file string) (string, error) {
         }
         let p, ok = findExecutable(path.Join(dir, file))
         if ok {
-            return p, nil
+            return p, error.No
         }
     }
     return "", wrap(ErrNotFound, format("exec: {}", strconv.Quote(file)))

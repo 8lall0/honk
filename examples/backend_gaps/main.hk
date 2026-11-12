@@ -93,12 +93,12 @@ func firstError(errs chan error, quit chan bool) error {
         select {
             let ?err, ok = recv(errs) {
                 if !ok {
-                    return nil
+                    return error.No
                 }
                 fmt.Println("no error yet")
             }
             let _, _ = recv(quit) {
-                return nil
+                return error.No
             }
         }
     }
@@ -113,7 +113,7 @@ func withHandler(errs chan error) error {
             fmt.Println("unreachable")
         }
     }
-    return nil
+    return error.No
 }
 
 func main() {
@@ -161,7 +161,7 @@ func main() {
 
     let errs = make(chan error, 3)
     let quit = make(chan bool, 1)
-    send(errs, nil)
+    send(errs, error.No)
     send(errs, error("boom"))
     fmt.Println(firstError(errs, quit))
     send(errs, error("bad"))

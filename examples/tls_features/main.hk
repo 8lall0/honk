@@ -26,12 +26,12 @@ func describe(st tls.ConnectionState) string {
 func serve(c own tls.Conn, done chan string) {
     let mut conn = c
     let err = conn.Handshake()
-    if err != nil {
+    if err != error.No {
         send(done, fmt.Sprintf("server: {}", err))
         return
     }
     let _, rerr = io.ReadAll(mut conn)
-    if rerr != nil {
+    if rerr != error.No {
         send(done, fmt.Sprintf("server: {}", rerr))
         return
     }
@@ -44,7 +44,7 @@ func accept(l own tls.Listener, done chan string) {
     let mut ln = l
     for {
         let c, err = ln.Accept()
-        if err != nil {
+        if err != error.No {
             return
         }
         go serve(own c, done)
@@ -53,7 +53,7 @@ func accept(l own tls.Listener, done chan string) {
 
 func pair(certPEM string, keyPEM string) tls.Certificate {
     let c, err = tls.X509KeyPair([]u8(certPEM), []u8(keyPEM))
-    if err != nil {
+    if err != error.No {
         fmt.Println(err)
     }
     return c
@@ -62,7 +62,7 @@ func pair(certPEM string, keyPEM string) tls.Certificate {
 // listen starts a server with config; its address.
 func listen(config tls.Config, done chan string) string {
     let l, err = tls.Listen("tcp", "127.0.0.1:0", config)
-    if err != nil {
+    if err != error.No {
         fmt.Println(err)
         return ""
     }
@@ -75,13 +75,13 @@ func listen(config tls.Config, done chan string) string {
 // sides saw.
 func try(label string, addr string, config tls.Config, done chan string) {
     let mut c, err = tls.Dial("tcp", addr, config)
-    if err != nil {
+    if err != error.No {
         fmt.Println(label, "dial:", err)
     } else {
         let _, _ = c.Write([]u8("hello"))
         let _ = c.CloseWrite()
         let reply, rerr = io.ReadAll(mut c)
-        if rerr != nil {
+        if rerr != error.No {
             fmt.Println(label, "client:", rerr)
         } else {
             let text, _ = string(reply)
@@ -197,7 +197,7 @@ func main() {
     hc.TLSClientConfig.ServerName = ""
     for _ in 0..2 {
         let resp, herr = hc.Get(fmt.Sprintf("https://{}/", haddr))
-        if herr != nil {
+        if herr != error.No {
             fmt.Println("https:", herr)
         } else {
             let text, _ = string(resp.Body)
@@ -205,7 +205,7 @@ func main() {
         }
     }
     let _, refused = http.Get(fmt.Sprintf("https://{}/", haddr))
-    fmt.Println("https without a certificate:", refused != nil)
+    fmt.Println("https without a certificate:", refused != error.No)
 }
 
 func httpsServe(s own http.Server, l own net.Listener, cert own tls.Certificate) {

@@ -108,7 +108,7 @@ func chooseCertificate(certs []Certificate, serverName string, peer []int, tls13
         }
         if serverName != "" && len(certs) > 1 {
             let leaf, err = x509.ParseCertificate(certs[i].Certificate[0])
-            if err == nil && leaf.VerifyHostname(serverName) == nil {
+            if err == error.No && leaf.VerifyHostname(serverName) == error.No {
                 return i
             }
         }
@@ -224,7 +224,7 @@ func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u
         if !ecdsa.VerifyASN1(pub, d, sig) {
             return error(format("tls: invalid signature by the {} certificate: ECDSA verification failure", who))
         }
-        return nil
+        return error.No
     }
     let mut h = crypto.SHA256
     if scheme == PSSWithSHA384 || scheme == PKCS1WithSHA384 {
@@ -258,8 +258,8 @@ func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u
         }
         err = rsa.VerifyPKCS1v15(pub, h, digest, sig)
     }
-    if err != nil {
+    if err != error.No {
         return error(format("tls: invalid signature by the {} certificate: {}", who, err))
     }
-    return nil
+    return error.No
 }

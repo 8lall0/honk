@@ -28,7 +28,7 @@ func lines(text string) []string {
 
 func valid(c http.Cookie) string {
     let err = c.Valid()
-    if err == nil {
+    if err == error.No {
         return "<nil>"
     }
     return str(err)
@@ -37,7 +37,7 @@ func valid(c http.Cookie) string {
 func main() error {
     for l in lines(embed.File("setcookies.txt")) {
         let c, err = http.ParseSetCookie(l)
-        if err != nil {
+        if err != error.No {
             fmt.Println("set-cookie error:", err)
             continue
         }
@@ -45,7 +45,7 @@ func main() error {
     }
     for l in lines(embed.File("cookies.txt")) {
         let cs, err = http.ParseCookie(l)
-        if err != nil {
+        if err != error.No {
             fmt.Println("cookie error:", err)
         } else {
             for c in cs {
@@ -85,5 +85,5 @@ func main() error {
     for rc in resp.Cookies() {
         fmt.Println("response:", rc.String())
     }
-    return nil
+    return error.No
 }

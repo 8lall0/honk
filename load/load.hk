@@ -157,12 +157,12 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     let mut l = loader{ arch: clone(arch), nextId: 1, tests: tests }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
-    if aerr != nil {
+    if aerr != error.No {
         l.errorf(syntax.Pos{}, errorText(aerr))
         return l.failed()
     }
     let st, serr = os.Stat(abs)
-    if serr != nil || !st.IsDir() {
+    if serr != error.No || !st.IsDir() {
         l.errorf(syntax.Pos{}, fmt.Sprintf("{} is not a directory (honk run takes a module directory, like go run .)", dir))
         return l.failed()
     }
@@ -237,10 +237,10 @@ func isAbs(p string) bool {
 func absPath(dir string) (string, error) {
     let d = slashes(dir)
     if isAbs(d) {
-        return path.Clean(d), nil
+        return path.Clean(d), error.No
     }
     let wd, ?err = os.Getwd()
-    return path.Clean(path.Join(slashes(wd), d)), nil
+    return path.Clean(path.Join(slashes(wd), d)), error.No
 }
 
 // parent is the directory above p, or p itself at the top (/ or C:).
@@ -276,7 +276,7 @@ func Links(dir string) []string {
     let mut d = clone(dir)
     for {
         let data, err = os.ReadFile(path.Join(d, "honk.mod"))
-        if err == nil {
+        if err == error.No {
             let src, _ = string(data)
             let lines = strings.Split(src, "\n")
             for i in 0..len(lines) {
@@ -300,7 +300,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
     for {
         let modPath = path.Join(d, "honk.mod")
         let data, err = os.ReadFile(modPath)
-        if err == nil {
+        if err == error.No {
             let src, _ = string(data)
             let lines = strings.Split(src, "\n")
             for i in 0..len(lines) {
@@ -334,7 +334,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
 // A missing file trusts nothing.
 func (l mut loader) readTrusted() bool {
     let data, err = os.ReadFile(path.Join(l.root, "trusted"))
-    if err != nil {
+    if err != error.No {
         if errors.Is(err, os.ErrNotExist) {
             return true
         }
@@ -423,7 +423,7 @@ func StdModules() []string {
 // readStd appends the files under dir (shown as rel).
 func readStd(dir string, rel string, files mut []embed.Entry) string {
     let entries, err = os.ReadDir(dir)
-    if err != nil {
+    if err != error.No {
         return fmt.Sprint(err)
     }
     for i in 0..len(entries) {
@@ -437,7 +437,7 @@ func readStd(dir string, rel string, files mut []embed.Entry) string {
             }
         } else if strings.HasSuffix(name, ".hk") {
             let data, rerr = os.ReadFile(full)
-            if rerr != nil {
+            if rerr != error.No {
                 return fmt.Sprint(rerr)
             }
             let src, _ = string(data)
@@ -481,7 +481,7 @@ func (l loader) stdSource(p string) string {
 // hasProjectModule reports whether the project has a directory at p.
 func (l loader) hasProjectModule(p string) bool {
     let st, err = os.Stat(path.Join(l.root, p))
-    return err == nil && st.IsDir()
+    return err == error.No && st.IsDir()
 }
 
 func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
@@ -529,7 +529,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         names = list
     } else {
         let entries, err = os.ReadDir(dir)
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, os.ErrNotExist) {
                 l.errorf(from, fmt.Sprintf("cannot read module {}: no such directory {}", displayPath(importPath), relSlash(l.root, dir)))
             } else {
@@ -571,7 +571,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         } else {
             display = relSlash(l.root, full)
             let data, err = os.ReadFile(full)
-            if err != nil {
+            if err != error.No {
                 l.errorf(from, errorText(err))
                 continue
             }

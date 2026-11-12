@@ -11,7 +11,7 @@ func fetch(c own http.Client, base own string, k int, out chan int) {
     let mut sum = 0
     for i in 0..10 {
         let resp, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
-        if err != nil {
+        if err != error.No {
             fmt.Println("worker", k, err)
             send(out, -1)
             return
@@ -96,5 +96,5 @@ func main() error {
     let q4, ?qe4 = c.Get(base + "/search")
     fmt.Println("GET on a QUERY route:", q4.StatusCode, q4.Header.Get("Allow"))
     fmt.Println(http.MethodQuery)
-    return nil
+    return error.No
 }

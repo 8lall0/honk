@@ -13,9 +13,9 @@ func serve(c own net.Conn) error {
     for {
         let n, err = conn.Read(mut buf[:])
         if errors.Is(err, io.EOF) {
-            return nil
+            return error.No
         }
-        if err != nil {
+        if err != error.No {
             return err
         }
         let text, _ = string(clone(buf[0:n]))
@@ -53,7 +53,7 @@ func main() error {
     fmt.Println(bad)
     let _, unk = net.Dial("udp", "x:1")
     fmt.Println(unk)
-    return nil
+    return error.No
 }
 
 func accept(l own net.Listener) error {

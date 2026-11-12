@@ -132,7 +132,7 @@ struct Part {
 // form-data's name), or "".
 func (p Part) FormName() string {
     let disp, params, err = mime.ParseMediaType(p.Header.Get("Content-Disposition"))
-    if err != nil || disp != "form-data" || !params.has("name") {
+    if err != error.No || disp != "form-data" || !params.has("name") {
         return ""
     }
     let mut n, _ = params.get("name")
@@ -143,7 +143,7 @@ func (p Part) FormName() string {
 // filename), or "".
 func (p Part) FileName() string {
     let _, params, err = mime.ParseMediaType(p.Header.Get("Content-Disposition"))
-    if err != nil || !params.has("filename") {
+    if err != error.No || !params.has("filename") {
         return ""
     }
     let f, _ = params.get("filename")
@@ -249,13 +249,13 @@ func hasPrefixAt(buf []u8, at int, p string) bool {
 func (r mut Reader) body() ([]u8, error) {
     let start = r.at
     if hasPrefixAt(r.data, start, r.dashBoundary) && matchAfterPrefix(r.data, start, len(r.dashBoundary)) == 1 {
-        return []u8{}, nil
+        return []u8{}, error.No
     }
     let nlb = format("{}{}", r.nl, r.dashBoundary)
     for let mut i = start; i + len(nlb) <= len(r.data); i++ {
         if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
             r.at = i
-            return clone(r.data[start:i]), nil
+            return clone(r.data[start:i]), error.No
         }
     }
     r.at = len(r.data)
@@ -273,7 +273,7 @@ func (r mut Reader) header() (Header, error) {
             return h, io.EOF
         }
         if line == "" {
-            return h, nil
+            return h, error.No
         }
         // continuation lines
         for r.at < len(r.data) && (r.data[r.at] == ' ' || r.data[r.at] == '\t') {
@@ -327,15 +327,15 @@ func (r mut Reader) next(raw bool) (Part, error) {
             if !raw && strings.EqualFold(h.Get("Content-Transfer-Encoding"), "quoted-printable") {
                 h.Del("Content-Transfer-Encoding")
                 let dec, qerr = decodeQP(data)
-                if qerr != nil {
+                if qerr != error.No {
                     return Part{}, qerr
                 }
                 data = dec
             }
-            if berr != nil {
+            if berr != error.No {
                 return Part{}, berr
             }
-            return Part{ Header: h, Body: data }, nil
+            return Part{ Header: h, Body: data }, error.No
         }
         if r.isFinalBoundary(line) {
             return Part{}, io.EOF
@@ -430,7 +430,7 @@ func decodeQP(data []u8) ([]u8, error) {
         }
         lineStart = end + 1
     }
-    return out, nil
+    return out, error.No
 }
 
 func hexVal(c u8) int {
@@ -467,7 +467,7 @@ func (r mut Reader) ReadForm() (Form, error) {
     let mut parts = 0
     for {
         let p, err = r.NextPart()
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, io.EOF) {
                 break
             }
@@ -501,7 +501,7 @@ func (r mut Reader) ReadForm() (Form, error) {
         append(mut fs, FileHeader{ Filename: filename, Header: clone(p.Header), Size: len(p.Body), Content: clone(p.Body) })
         form.File.set(clone(name), own fs)
     }
-    return form, nil
+    return form, error.No
 }
 
 // ---------- writing ----------
@@ -541,7 +541,7 @@ func (w mut Writer) SetBoundary(boundary string) error {
         return error("mime: invalid boundary character")
     }
     w.boundary = clone(boundary)
-    return nil
+    return error.No
 }
 
 // FormDataContentType is the Content-Type of the form being written.
@@ -588,7 +588,7 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
         append(mut w.out, data[i])
     }
     w.parts++
-    return nil
+    return error.No
 }
 
 func escapeQuotes(s string) string {
@@ -639,14 +639,14 @@ func (w mut Writer) WriteFile(fieldname string, filename string, data []u8) erro
 // Close writes the final boundary.
 func (w mut Writer) Close() error {
     if w.closed {
-        return nil
+        return error.No
     }
     w.closed = true
     let end = format("\r\n--{}--\r\n", w.boundary)
     for i in 0..len(end) {
         append(mut w.out, end[i])
     }
-    return nil
+    return error.No
 }
 
 // Bytes is the body written so far.

@@ -31,7 +31,7 @@ The language has 19 keywords, 3 literal words, and C-style operators and comment
 
 `in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{`; all four remain usable as names elsewhere.
 
-**Literals:** `true`, `false`, `nil` (only valid for `error`), integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``).
+**Literals:** `true`, `false`, integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``). `error.No` is the `error` value that means no error (there is no `nil`).
 
 **Operators**, by precedence (Go's table, which avoids C's `a & b == c` trap):
 
@@ -67,7 +67,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `r
 | `rune` | Unicode code point, 32-bit | `'\0'` | copy |
 | `bool` | `true` / `false` | `false` | copy |
 | `string` | owned UTF-8 bytes | `""` | move |
-| `error` | `nil` or an owned message | `nil` | move |
+| `error` | `error.No` or an owned message | `error.No` | move |
 | `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
 | `[]T` | owned growable array | empty | move |
 | `[N]T` | `N` values of `T` stored in place (no heap) | `N` zero values | copy if `T` is, else move |
@@ -126,7 +126,7 @@ Searching, splitting and the like are in `strings` (`strings.Index`, `strings.Sp
 
 A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
 
-**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `nil`, `rc T` and `weak T` handles (the same shared value), and structs, enums and arrays whose fields or elements are all comparable. Structs compare field by field; enums compare the variant, then its payload; arrays element by element. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `nil`, a struct or enum holding an `error` (or a `[]T`, `*T`, map, channel or interface) has no `==`.
+**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `error.No`, `rc T` and `weak T` handles (the same shared value), and structs, enums and arrays whose fields or elements are all comparable. Structs compare field by field; enums compare the variant, then its payload; arrays element by element. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `error.No`, a struct or enum holding an `error` (or a `[]T`, `*T`, map, channel or interface) has no `==`.
 
 **Ordering** (`<`, `<=`, `>`, `>=`) is defined for numbers, runes and strings, and for structs, enums and arrays made of integers, runes and strings (no floats, whose NaN has no place in an order, and no bools, which have no `<` either). Structs compare field by field in declaration order, the first difference deciding; enums compare the variant's position in the declaration, then its payload. Such types satisfy the `ordered` constraint, so `sort.Slice` sorts them.
 
@@ -148,7 +148,7 @@ Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
 - **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
 - **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
 - Inside a struct, enum, slice or map, strings and runes are quoted (`Label{text: "a, b", mark: 'x'}`, `["a" "b"]`); at the top level they print as they are.
-- **Slices** print as `[1 2 3]`, **maps** as `map["a":1]` (insertion order), **arrays** like slices, a `*T` as `&` and its value, an `rc T` as `rc(` its value `)`, an interface as the value it holds (`<nil>` if none), and `weak T` handles, channels and function values as `weak`, `chan` and `func`. `String()` is used for the value itself, not for its fields or elements.
+- **Slices** print as `[1 2 3]`, **maps** as `map["a":1]` (insertion order), **arrays** like slices, a `*T` as `&` and its value, an `rc T` as `rc(` its value `)`, an interface as the value it holds (`<empty>` if none), and `weak T` handles, channels and function values as `weak`, `chan` and `func`. `String()` is used for the value itself, not for its fields or elements.
 
 | Built-in | Result |
 | --- | --- |
@@ -169,7 +169,7 @@ fmt.Println(msg)
 ```
 
 - When `fmt.Sprintf`'s template is a **string literal**, the compiler checks that the number of `{}` matches the arguments (and formats it inline); another template is formatted at run time.
-- `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message (a `nil` error prints `<nil>`).
+- `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message; `error.No` prints `error.No`.
 
 ### Structs
 
@@ -643,7 +643,7 @@ for x in xs { ... }                            // over a collection
 
 ### return
 
-`return` exits the function, optionally with values: `return v, nil`. A function with several results may also return a call that produces exactly those results: `return divmod(n, 2)`. A function with no return type ends by falling off the end of its block.
+`return` exits the function, optionally with values: `return v, error.No`. A function with several results may also return a call that produces exactly those results: `return divmod(n, 2)`. A function with no return type ends by falling off the end of its block.
 
 ### Evaluation order
 
@@ -821,7 +821,7 @@ func (f mut File) drop() {
 
 func (f mut File) Close() error {
     if !f.open {
-        return nil
+        return error.No
     }
     f.open = false
     return sys_close(f.fd)
@@ -843,7 +843,7 @@ func (f mut File) Close() error {
 | use after free | rules 2 and 5: borrows end before the owner can drop |
 | double free | rules 1 and 2: one owner, moved-from values are not dropped |
 | dangling pointer | rule 5: no stored or returned borrows; `*T` is owned |
-| null dereference | `*T` is never null; only `error` can be `nil` |
+| null dereference | there is no null: `*T` is never null, and an `error` is `error.No` or a message |
 | uninitialized read | zero values |
 | aliased mutation | rule 6 |
 | out-of-bounds | runtime bounds checks on indexing and views; panics |
@@ -859,24 +859,24 @@ func parse_digit(c rune) (int, error) {
     if c < '0' || c > '9' {
         return 0, error("not a digit")
     }
-    return int(c - '0'), nil
+    return int(c - '0'), error.No
 }
 
 let d, err = parse_digit(c)
-if err != nil {
+if err != error.No {
     fmt.Println(err)
     return
 }
 ```
 
-- `error` is a built-in type: either `nil` or an owned message string.
-- `nil` is valid **only** for `error`. Comparing an error with `nil` is the only null check in the language.
+- `error` is a built-in type: either `error.No` or an owned message string.
+- There is no `nil` or null in the language: `error.No` belongs to `error`, and comparing an error with it is how a failure is tested.
 - On failure, a function still returns a value for every result. By convention it is the zero value.
 - An unused `error` result is a compile error, so errors cannot be silently ignored. Discard explicitly with `let _, _ = f()`.
 
 ### Sentinel errors
 
-A top-level constant made with `error("literal")` is a **sentinel**: an error with an identity that callers can test for. `errors.Is(err, target)` reports whether `err` is the sentinel `target`, and it sees through `wrap`, which keeps the inner error's identity while adding context. Errors can still only be compared with `nil` using `==`.
+A top-level constant made with `error("literal")` is a **sentinel**: an error with an identity that callers can test for. `errors.Is(err, target)` reports whether `err` is the sentinel `target`, and it sees through `wrap`, which keeps the inner error's identity while adding context. Errors can still only be compared with `error.No` using `==`.
 
 ```
 // in module store
@@ -898,7 +898,7 @@ The standard library defines its own: `io.EOF`, `os.ErrNotExist`, `os.ErrExist`,
 
 ### Propagating errors: `?err`
 
-Writing `?err` in place of `err` in a `let` binds the error, checks it, and returns early if it is not `nil`. A **handler** block, declared with the same sigil, decides what gets returned.
+Writing `?err` in place of `err` in a `let` binds the error, checks it, and returns early if it is not `error.No`. A **handler** block, declared with the same sigil, decides what gets returned.
 
 ```
 func LoadConfig(path string) (Config, error) {
@@ -908,7 +908,7 @@ func LoadConfig(path string) (Config, error) {
 
     let data, ?err = read_file(path)
     let cfg, ?err = parse(data)
-    return cfg, nil
+    return cfg, error.No
 }
 ```
 
@@ -916,7 +916,7 @@ Each `?err` line means exactly this:
 
 ```
 let data, err = read_file(path)
-if err != nil {
+if err != error.No {
     return Config{}, errors.Wrap(own err, "load config")   // zero values + the handler's error
 }
 ```
@@ -924,9 +924,9 @@ if err != nil {
 **Rules**
 
 1. **Where `?` is allowed.** Only on the `error` position of a `let`, and only in functions whose last result is `error`. The error must always be named: `?err`, never a bare `?`.
-2. **No usable name.** After the check the error is known to be `nil`, so a `?err` binding introduces no variable. The same `?err` can therefore repeat on every line, with no `err2`.
+2. **No usable name.** After the check the error is known to be `error.No`, so a `?err` binding introduces no variable. The same `?err` can therefore repeat on every line, with no `err2`.
 3. **Default behavior.** With no handler in scope, `?err` returns the error unchanged, with zero values for the other results.
-4. **Handler scope.** `?name { ... }` applies from its declaration to the end of the enclosing block. A handler in an inner block overrides the outer one there. Handlers do not chain. Inside the handler, `name` is the owned, non-`nil` error.
+4. **Handler scope.** `?name { ... }` applies from its declaration to the end of the enclosing block. A handler in an inner block overrides the outer one there. Handlers do not chain. Inside the handler, `name` is the owned, non-`error.No` error.
 5. **Handlers must return.** Every path through a handler ends in `return`, with the function's full result list or just the error (other results are then zero-filled). A handler cannot swallow the error and fall through.
 6. **Ownership is checked per site.** The handler is expanded at each `?err`, so any local it reads must still be owned at every `?err` below it.
 
@@ -943,13 +943,13 @@ let ?err = send_all(conn, own buf)
 
 `main` may be declared as `func main()` or `func main() error`. Only the second may use `?err`, so `main` follows the same rule as every other function, with no special case.
 
-When `main` returns a non-`nil` error, the runtime prints `error: <message>` to stderr and exits with status 1. A `nil` return, or falling off the end, exits with status 0.
+When `main` returns a non-`error.No` error, the runtime prints `error: <message>` to stderr and exits with status 1. A `error.No` return, or falling off the end, exits with status 0.
 
 ```
 func main() error {
     let cfg, ?err = LoadConfig("app.conf")
     run(cfg)
-    return nil
+    return error.No
 }
 // on failure: error: load config: no such file   (exit 1)
 ```
@@ -1009,7 +1009,7 @@ func main() {
 
 ### Getting errors back from goroutines
 
-When `f` returns `error`, `go f(args)` is an expression of type `chan error`. The goroutine sends exactly one value when `f` finishes (`nil` on success), then closes the channel.
+When `f` returns `error`, `go f(args)` is an expression of type `chan error`. The goroutine sends exactly one value when `f` finishes (`error.No` on success), then closes the channel.
 
 ```
 let done = go fetch(own url)      // done: chan error
@@ -1378,7 +1378,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (templates use `{}`; `Errorf` keeps sentinels) |
 | `bytes` | `Buffer` (`NewBuffer`, `NewBufferString`; a Reader and a Writer), `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix` |
 | `thread` | `Pool` (`NewPool`, `New`, `Default`; methods `Go`, `Size`, `Resize`) |
-| `context` | cancellation, Go's `context` without values: `Background`, `WithCancel(parent) (Context, func())`, `WithTimeout(parent, d)`, `WithDeadline(parent, t)`; methods `Done() chan bool` (closed when done), `Err()` (`nil`, `Canceled` or `DeadlineExceeded`), `Deadline() (time.Time, bool)`. A child is done with its parent; canceling it leaves the parent alone |
+| `context` | cancellation, Go's `context` without values: `Background`, `WithCancel(parent) (Context, func())`, `WithTimeout(parent, d)`, `WithDeadline(parent, t)`; methods `Done() chan bool` (closed when done), `Err()` (`error.No`, `Canceled` or `DeadlineExceeded`), `Deadline() (time.Time, bool)`. A child is done with its parent; canceling it leaves the parent alone |
 | `routine` | `ID`, `Name`, `Count`, `Yield`, `NumCPU`, `SetMaxThreads`, `MaxThreads` |
 | `sync` | `Mutex[T]` (`NewMutex`; `Lock(f func(mut T))` lends the value, waiting for its turn), `Map[K, V]` (`NewMap`; `Set`, `Get`, `Has`, `Delete`, `Len`, `Keys`, `Update`), `WaitGroup` (`NewWaitGroup`; `Add`, `Done`, `Wait`); all handles, written in Honk on channels |
 | `os/exec` | `Command(name, args...)`, `Cmd` (`Path`, `Args`, `Dir`, `Env`, `Stdin`, `Stdout`, `Stderr`; methods `Run`, `Output`, `CombinedOutput`, `Start` and `Wait` (in the background), `ExitCode`, `String`), `LookPath`, `ErrNotFound`; used as `exec.` |
@@ -1412,7 +1412,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 Where it differs from Go, the language is the reason:
 
 - **Durations** are plain `int` nanoseconds (`time.Sleep(2 * time.Second)`), since there are no named number types.
-- **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `nil`.
+- **Errors** are tested with `errors.Is` against sentinels (`io.EOF`, `os.ErrNotExist`, …), as in Go; `==` on errors only compares with `error.No`.
 - **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
 - File errors read the same on every system: `open x.txt: no such file or directory`.
@@ -1452,11 +1452,11 @@ func TestCount(t mut testing.T) {
 func TestParse(t mut testing.T) error {   // fails if it returns an error
     let n, ?err = ParseLimit("12")
     ...
-    return nil
+    return error.No
 }
 ```
 
-- A test is `func TestXxx(t mut testing.T)`, or one returning `error`, which fails it when not `nil` (so `?err` works). Tests run one after the other, in file order.
+- A test is `func TestXxx(t mut testing.T)`, or one returning `error`, which fails it when not `error.No` (so `?err` works). Tests run one after the other, in file order.
 - `t.Error`, `t.Errorf` (a `fmt.Sprintf` template) and `t.Fail` fail the test and let it go on; there is no `t.Fatal`, since nothing can stop a function from outside it: return instead. `t.Log` and `t.Logf` record lines shown when the test fails (or with `-v`); `t.Skip` marks it skipped.
 - Each module reports `ok`, `FAIL` (with each failing test and what it logged) or `[no test files]`; `dir/...` tests every module below `dir` that has tests. The exit status is 1 if anything failed.
 - A panic ends the module's run, naming the test that was running.
@@ -1523,7 +1523,7 @@ unary      = [ "!" | "-" | "^" ] postfix ;
 postfix    = primary { "." IDENT | "[" expr "]" | "[" [ expr ] ":" [ expr ] "]" | targs | "(" [ args ] ")" } ;   // a view; targs: f[int], None[f64]
 args       = arg { "," arg } ;
 arg        = [ "mut" | "own" ] expr [ "..." ] | type ;   // xs... spreads; a type arg only for make
-primary    = INT | FLOAT | RUNE | STRING | RAW_STRING | "true" | "false" | "nil"
+primary    = INT | FLOAT | RUNE | STRING | RAW_STRING | "true" | "false" | "error.No"
            | IDENT
            | [ IDENT "." ] IDENT [ targs ] "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"   // struct literal
            | "[" [ expr ] "]" type "{" [ expr { "," expr } ] "}"   // a slice or array literal
@@ -1553,18 +1553,18 @@ enum Expr {
 
 func (e Expr) eval() (int, error) {
     if e is Num(n) {
-        return n, nil
+        return n, error.No
     } else if e is Add(l, r) {
         let a, ?err = l.eval()
         let b, ?err = r.eval()
-        return a + b, nil
+        return a + b, error.No
     } else if e is Div(l, r) {
         let a, ?err = l.eval()
         let b, ?err = r.eval()
         if b == 0 {
             return 0, error("division by zero")
         }
-        return a / b, nil
+        return a / b, error.No
     }
     // exhaustive is-chain: no fall-through possible
 }
@@ -1587,7 +1587,7 @@ func main() error {
     let e = Div(new(Num(10)), new(Add(new(Num(3)), new(Num(-3)))))
     let v, ?err = e.eval()               // fails: main returns the error
     fmt.Println(v)
-    return nil
+    return error.No
 }                                        // e and xs dropped here
 ```
 

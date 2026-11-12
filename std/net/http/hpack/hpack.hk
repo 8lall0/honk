@@ -124,10 +124,10 @@ func (d Decoder) readString(b []u8, at int) (string, int, error) {
     }
     if !h {
         let s, serr = string(clone(b[i:i + n]))
-        if serr != nil {
+        if serr != error.No {
             return "", i, error("hpack: invalid UTF-8 in a header")
         }
-        return s, i + n, nil
+        return s, i + n, error.No
     }
     let mut out []u8
     let mut code = 0
@@ -153,10 +153,10 @@ func (d Decoder) readString(b []u8, at int) (string, int, error) {
         return "", i, error("hpack: invalid Huffman-encoded data")
     }
     let s, serr = string(out)
-    if serr != nil {
+    if serr != error.No {
         return "", i, error("hpack: invalid UTF-8 in a header")
     }
-    return s, i + n, nil
+    return s, i + n, error.No
 }
 
 // Decode decodes a whole header block.
@@ -207,14 +207,14 @@ func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
             f.Name = clone(nf.Name)
         } else {
             let name, ni, nerr = d.readString(block, i)
-            if nerr != nil {
+            if nerr != error.No {
                 return out, nerr
             }
             f.Name = name
             i = ni
         }
         let value, vi, verr = d.readString(block, i)
-        if verr != nil {
+        if verr != error.No {
             return out, verr
         }
         f.Value = value
@@ -224,7 +224,7 @@ func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
         }
         append(mut out, own f)
     }
-    return out, nil
+    return out, error.No
 }
 
 // ---------- encoding ----------

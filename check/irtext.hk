@@ -17,7 +17,8 @@ declare i64 @llvm.umin.i64(i64, i64)
 @.empty = private unnamed_addr constant [1 x i8] zeroinitializer
 @.true = private unnamed_addr constant [4 x i8] c"true"
 @.false = private unnamed_addr constant [5 x i8] c"false"
-@.nil = private unnamed_addr constant [5 x i8] c"<nil>"
+@.nil = private unnamed_addr constant [8 x i8] c"error.No"
+@.emptyiface = private unnamed_addr constant [7 x i8] c"<empty>"
 @.colon = private unnamed_addr constant [2 x i8] c": "
 @.panic = private unnamed_addr constant [7 x i8] c"panic: "
 @.at = private unnamed_addr constant [8 x i8] c"\0A    at "
@@ -716,7 +717,7 @@ define private %str @honk_error_text(%err %e) {
   %nil = icmp eq ptr %p, null
   br i1 %nil, label %isnil, label %msg
 isnil:
-  %s = call %str @honk_static(ptr @.nil, i64 5)
+  %s = call %str @honk_static(ptr @.nil, i64 8)
   ret %str %s
 msg:
   %m = extractvalue %err %e, 0
@@ -5885,7 +5886,7 @@ func fixedNativeBody(key string) (string, bool) {
   %none = icmp eq ptr %desc, null
   br i1 %none, label %empty, label %held
 empty:
-  %nil = call %str @honk_static(ptr @.nil, i64 5)
+  %nil = call %str @honk_static(ptr @.emptyiface, i64 7)
   ret %str %nil
 held:
   %fp = getelementptr { ptr, ptr, i64, ptr }, ptr %desc, i32 0, i32 3

@@ -78,7 +78,7 @@ func handlers() http.ServeMux {
 // server closes (or goes quiet for 300ms).
 func exchange(addr string, raw string) string {
     let mut c, err = net.Dial("tcp", addr)
-    if err != nil {
+    if err != error.No {
         return fmt.Sprintf("dial: {}", err)
     }
     let _, _ = c.Write([]u8(raw))
@@ -91,7 +91,7 @@ func exchange(addr string, raw string) string {
             let text, _ = string(clone(buf[0:n]))
             append(mut out, text)
         }
-        if rerr != nil {
+        if rerr != error.No {
             break
         }
     }
@@ -139,5 +139,5 @@ func main() error {
         }
         fmt.Println(fmt.Sprintf("    {}", text))
     }
-    return nil
+    return error.No
 }

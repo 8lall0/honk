@@ -72,7 +72,7 @@ func serve(l own quic.Listener) {
 func proxy(front own net.UDPConn, target own string, control chan string) {
     let mut f = front
     let mut back, err = net.DialUDP("udp", target)
-    if err != nil {
+    if err != error.No {
         return
     }
     let mut buf []u8
@@ -89,7 +89,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
                 match cmd {
                     "rebind" {
                         let nb, berr = net.DialUDP("udp", target)
-                        if berr == nil {
+                        if berr == error.No {
                             back = nb
                         }
                     }
@@ -109,7 +109,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         }
         let _ = f.SetReadDeadline(time.Now().Add(time.Millisecond))
         let k, from, ferr = f.ReadFrom(mut buf)
-        if ferr == nil {
+        if ferr == error.No {
             client = from
             n++
             if !lose || n % 5 != 0 {
@@ -120,7 +120,7 @@ func proxy(front own net.UDPConn, target own string, control chan string) {
         }
         let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
         let m, berr = back.Read(mut buf)
-        if berr == nil && client != "" && !mute {
+        if berr == error.No && client != "" && !mute {
             n++
             if !lose || n % 5 != 0 {
                 let _, _ = f.WriteTo(buf[0:m], client)
@@ -145,7 +145,7 @@ func echo(c mut quic.Conn, msg string) (string, error) {
         }
     }
     let text, _ = string(got)
-    return text, nil
+    return text, error.No
 }
 
 // through starts a proxy to addr and dials through it.
@@ -203,5 +203,5 @@ func main() error {
     send(lossy, "lose")
     let a6, ?e6 = echo(mut l2, strings.Repeat("lossy ", 17000))
     fmt.Println("lossy:", len(a6), a6 == strings.ToUpper(strings.Repeat("lossy ", 17000)))
-    return nil
+    return error.No
 }

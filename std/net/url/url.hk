@@ -216,7 +216,7 @@ func unescape(s string, mode int) (string, error) {
         }
     }
     if n == 0 && !hasPlus {
-        return clone(s), nil
+        return clone(s), error.No
     }
     let mut out []u8
     for let mut j = 0; j < len(s); j++ {
@@ -230,11 +230,11 @@ func unescape(s string, mode int) (string, error) {
         }
     }
     let text, serr = string(out)
-    if serr != nil {
+    if serr != error.No {
         // Honk strings are UTF-8: escapes making invalid UTF-8 are refused
         return "", error(format("invalid UTF-8 in {}", strconv.Quote(s)))
     }
-    return text, nil
+    return text, error.No
 }
 
 // ---------- parsing ----------
@@ -252,18 +252,18 @@ func getScheme(raw string) (string, string, error) {
             continue
         } else if (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
             if i == 0 {
-                return "", clone(raw), nil
+                return "", clone(raw), error.No
             }
         } else if c == ':' {
             if i == 0 {
                 return "", "", error("missing protocol scheme")
             }
-            return clone(raw[0:i]), clone(raw[i + 1:len(raw)]), nil
+            return clone(raw[0:i]), clone(raw[i + 1:len(raw)]), error.No
         } else {
-            return "", clone(raw), nil
+            return "", clone(raw), error.No
         }
     }
-    return "", clone(raw), nil
+    return "", clone(raw), error.No
 }
 
 // Parse parses raw, an absolute or relative URL.
@@ -276,27 +276,27 @@ func Parse(raw string) (URL, error) {
         frag = clone(raw[hash + 1:len(raw)])
     }
     let mut url, err = parse(u, false)
-    if err != nil {
+    if err != error.No {
         return URL{}, parseError("parse", u, own err)
     }
     if frag == "" {
-        return url, nil
+        return url, error.No
     }
     let ferr = url.setFragment(frag)
-    if ferr != nil {
+    if ferr != error.No {
         return URL{}, parseError("parse", raw, own ferr)
     }
-    return url, nil
+    return url, error.No
 }
 
 // ParseRequestURI parses raw as an HTTP request's target: an absolute
 // URL or an absolute path, with no fragment.
 func ParseRequestURI(raw string) (URL, error) {
     let url, err = parse(raw, true)
-    if err != nil {
+    if err != error.No {
         return URL{}, parseError("parse", raw, own err)
     }
-    return url, nil
+    return url, error.No
 }
 
 func ctlByte(s string) bool {
@@ -318,7 +318,7 @@ func parse(raw string, viaRequest bool) (URL, error) {
     let mut url URL
     if raw == "*" {
         url.Path = "*"
-        return url, nil
+        return url, error.No
     }
     let scheme, rest0, ?err = getScheme(raw)
     url.Scheme = strings.ToLower(scheme)
@@ -337,7 +337,7 @@ func parse(raw string, viaRequest bool) (URL, error) {
         if url.Scheme != "" {
             // a rootless path is opaque (RFC 3986)
             url.Opaque = rest
-            return url, nil
+            return url, error.No
         }
         if viaRequest {
             return URL{}, error("invalid URI for request")
@@ -367,7 +367,7 @@ func parse(raw string, viaRequest bool) (URL, error) {
         url.OmitHost = true
     }
     let ?perr = url.setPath(rest)
-    return url, nil
+    return url, error.No
 }
 
 func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
@@ -378,7 +378,7 @@ func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
     }
     let host, ?err = parseHost(scheme, hostPart)
     if i < 0 {
-        return Userinfo{}, host, nil
+        return Userinfo{}, host, error.No
     }
     let userinfo = clone(authority[0:i])
     if !validUserinfo(userinfo) {
@@ -387,11 +387,11 @@ func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
     let colon = strings.Index(userinfo, ":")
     if colon < 0 {
         let name, ?uerr = unescape(userinfo, encodeUserPassword)
-        return User(name), host, nil
+        return User(name), host, error.No
     }
     let name, ?nerr = unescape(clone(userinfo[0:colon]), encodeUserPassword)
     let password, ?perr = unescape(clone(userinfo[colon + 1:len(userinfo)]), encodeUserPassword)
-    return UserPassword(name, password), host, nil
+    return UserPassword(name, password), host, error.No
 }
 
 func validOptionalPort(port string) bool {
@@ -456,7 +456,7 @@ func parseHost(scheme string, host string) (string, error) {
         if v4 {
             return "", error("invalid IP-literal")
         }
-        return format("[{}]{}", name, port), nil
+        return format("[{}]{}", name, port), error.No
     }
     let i0 = strings.Index(host, ":")
     if i0 >= 0 {
@@ -498,7 +498,7 @@ func (u mut URL) setPath(p string) error {
         u.RawPath = clone(p)
     }
     u.Path = path
-    return nil
+    return error.No
 }
 
 func (u mut URL) setFragment(f string) error {
@@ -509,7 +509,7 @@ func (u mut URL) setFragment(f string) error {
         u.RawFragment = clone(f)
     }
     u.Fragment = frag
-    return nil
+    return error.No
 }
 
 // validEncoded reports whether s needs no escaping in mode (sub-delims,
@@ -531,7 +531,7 @@ func validEncoded(s string, mode int) bool {
 func (u URL) EscapedPath() string {
     if u.RawPath != "" && validEncoded(u.RawPath, encodePath) {
         let p, err = unescape(u.RawPath, encodePath)
-        if err == nil && p == u.Path {
+        if err == error.No && p == u.Path {
             return clone(u.RawPath)
         }
     }
@@ -545,7 +545,7 @@ func (u URL) EscapedPath() string {
 func (u URL) EscapedFragment() string {
     if u.RawFragment != "" && validEncoded(u.RawFragment, encodeFragment) {
         let f, err = unescape(u.RawFragment, encodeFragment)
-        if err == nil && f == u.Fragment {
+        if err == error.No && f == u.Fragment {
             return clone(u.RawFragment)
         }
     }
@@ -840,7 +840,7 @@ func ParseQuery(query string) (Values, error) {
     for i in 0..len(pairs) {
         let pair = pairs[i]
         if strings.Contains(pair, ";") {
-            if first == nil {
+            if first == error.No {
                 first = error("invalid semicolon separator in query")
             }
             continue
@@ -856,15 +856,15 @@ func ParseQuery(query string) (Values, error) {
             value = clone(pair[eq + 1:len(pair)])
         }
         let k, kerr = QueryUnescape(key)
-        if kerr != nil {
-            if first == nil {
+        if kerr != error.No {
+            if first == error.No {
                 first = kerr
             }
             continue
         }
         let val, verr = QueryUnescape(value)
-        if verr != nil {
-            if first == nil {
+        if verr != error.No {
+            if first == error.No {
                 first = verr
             }
             continue

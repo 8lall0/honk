@@ -47,7 +47,7 @@ func NewQUICClient(config Config, params []u8) (QUICClient, error) {
     let hello = q.hello([]u8{})
     q.transcript = clone(hello)
     putBytes(mut q.out[QUICInitial], hello)
-    return q, nil
+    return q, error.No
 }
 
 // hello is the ClientHello: TLS 1.3 only, no session id, the transport
@@ -197,7 +197,7 @@ func (q mut QUICClient) Feed(level int, data []u8) error {
         }
         let msg, ok = q.next(lv)
         if !ok {
-            return nil
+            return error.No
         }
         let ?err = q.handle(msg)
     }
@@ -230,7 +230,7 @@ func (q mut QUICClient) handle(msg []u8) error {
             let hello2 = q.hello(sh.cookie)
             putBytes(mut q.transcript, hello2)
             putBytes(mut q.out[QUICInitial], hello2)
-            return nil
+            return error.No
         }
         let s, known = suiteOf(sh.suite)
         if sh.version != VersionTLS13 || !known || !s.tls13 || sh.group != q.share.group {
@@ -245,7 +245,7 @@ func (q mut QUICClient) handle(msg []u8) error {
         q.cHS = s.deriveSecret(q.hsSecret, "c hs traffic", q.transcript)
         q.sHS = s.deriveSecret(q.hsSecret, "s hs traffic", q.transcript)
         q.state = 1
-        return nil
+        return error.No
     }
     let s = q.st
     if q.state == 1 {
@@ -276,13 +276,13 @@ func (q mut QUICClient) handle(msg []u8) error {
         }
         putBytes(mut q.transcript, msg)
         q.state = 2
-        return nil
+        return error.No
     }
     if q.state == 2 {
         if typ == typeCertificateRequest {
             q.certReq = true
             putBytes(mut q.transcript, msg)
-            return nil
+            return error.No
         }
         if typ != typeCertificate {
             return error("tls: unexpected message; expected Certificate")
@@ -298,7 +298,7 @@ func (q mut QUICClient) handle(msg []u8) error {
         let ?verr = q.verify(ders)
         putBytes(mut q.transcript, msg)
         q.state = 3
-        return nil
+        return error.No
     }
     if q.state == 3 {
         if typ != typeCertificateVerify {
@@ -311,7 +311,7 @@ func (q mut QUICClient) handle(msg []u8) error {
         let ?serr = verifySignature(scheme, q.peer[0], signed, sig, true)
         putBytes(mut q.transcript, msg)
         q.state = 4
-        return nil
+        return error.No
     }
     if q.state == 4 {
         if typ != typeFinished {
@@ -341,11 +341,11 @@ func (q mut QUICClient) handle(msg []u8) error {
         let fin = message(typeFinished, s.finished(q.cHS, q.transcript))
         putBytes(mut q.out[QUICHandshake], fin)
         q.state = 5
-        return nil
+        return error.No
     }
     // after the handshake: tickets, ignored
     if typ == typeNewSessionTicket {
-        return nil
+        return error.No
     }
     return error("tls: unexpected post-handshake message over QUIC")
 }
@@ -358,7 +358,7 @@ func (q mut QUICClient) verify(ders [][]u8) error {
     let mut certs []x509.Certificate
     for i in 0..len(ders) {
         let cert, err = x509.ParseCertificate(ders[i])
-        if err != nil {
+        if err != error.No {
             return error(format("tls: failed to parse certificate from server: {}", err))
         }
         append(mut certs, own cert)
@@ -369,12 +369,12 @@ func (q mut QUICClient) verify(ders [][]u8) error {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
-        if verr != nil {
+        if verr != error.No {
             return error(format("tls: failed to verify certificate: {}", verr))
         }
     }
     q.peer = certs
-    return nil
+    return error.No
 }
 
 // ---------- QUIC packet keys ----------

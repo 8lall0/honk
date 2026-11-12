@@ -150,7 +150,7 @@ func main() error {
         return error(fmt.Sprintf("{} of {} tests failed", failed, n + 2))
     }
     fmt.Println(fmt.Sprintf("ok: {} tests", n + 2))
-    return nil
+    return error.No
 }
 
 func worker(todo chan Job, results chan Result, honk own string, update bool) {
@@ -206,17 +206,17 @@ func listJobs(filter string) ([]Job, error) {
             append(mut jobs, Job{ kind: 1, name: clone(path), dir: path })
         }
     }
-    return jobs, nil
+    return jobs, error.No
 }
 
 func exists(path string) bool {
     let _, err = os.Stat(path)
-    return err == nil
+    return err == error.No
 }
 
 func readText(path string) string {
     let data, err = os.ReadFile(path)
-    if err != nil {
+    if err != error.No {
         return ""
     }
     let s, _ = string(data)
@@ -244,7 +244,7 @@ func honkRunIn(honk string, args []string, stdin string, root string) (string, s
     cmd.Stderr = bb.Buffer{}
     if stdin != "" {
         let f, err = os.Open(stdin)
-        if err == nil {
+        if err == error.No {
             cmd.Stdin = f
         }
     }
@@ -302,7 +302,7 @@ func runExample(dir string, honk string, update bool) string {
     let golden = dir + "/expected.out"
     if update {
         let err = os.WriteFile(golden, []u8(got))
-        if err != nil {
+        if err != error.No {
             return fmt.Sprint(err)
         }
         return ""
@@ -385,7 +385,7 @@ func runFailing(path string, name string, honk string) string {
     if strings.HasSuffix(path, ".hk") {
         temp = fmt.Sprintf("{}/honk-test-{}-{}", tempDir(), strings.TrimSuffix(lastElem(name), ".hk"), time.Now().UnixNano())
         let merr = os.MkdirAll(temp)
-        if merr != nil {
+        if merr != error.No {
             return fmt.Sprint(merr)
         }
         let src = readText(path)
@@ -537,7 +537,7 @@ func seedCheck(honk string) string {
     append(mut args, clone(seed))
     let mut cmd = exec.Command(cc, args...)
     let cout, cerr = cmd.CombinedOutput()
-    if cerr != nil {
+    if cerr != error.No {
         let s, _ = string(cout)
         return fmt.Sprintf("  clang on the seed: {}\n{}", fmt.Sprint(cerr), s)
     }

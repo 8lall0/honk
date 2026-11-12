@@ -1,7 +1,7 @@
 // Package testing runs the tests of honk test, like Go's testing: a test
 // is a function func TestXxx(t mut testing.T) in a _test.hk file of the
 // module, and fails when it calls t.Error or t.Errorf (or t.Fail). A test
-// may also return error: a non-nil one fails it, so ?err works in tests.
+// may also return error: any but error.No fails it, so ?err works in tests.
 // There is no t.Fatal (nothing can stop a function from outside it):
 // return after an error the rest cannot survive.
 module testing
@@ -120,7 +120,7 @@ func (m mut M) RunErr(name string, f func(mut T) error) {
     let mut t = m.start(name)
     let begin = time.Now()
     let err = f(mut t)
-    if err != nil {
+    if err != error.No {
         t.failed = true
         t.log(fmt.Sprint(err))
     }

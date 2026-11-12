@@ -16,7 +16,7 @@ import "strings"
 func echo(c own tls.Conn, done chan string) {
     let mut conn = c
     let data, err = io.ReadAll(mut conn)
-    if err != nil {
+    if err != error.No {
         send(done, fmt.Sprintf("server: {}", err))
         return
     }
@@ -30,7 +30,7 @@ func accept(l own tls.Listener, n int, done chan string) {
     let mut ln = l
     for _ in 0..n {
         let c, err = ln.Accept()
-        if err != nil {
+        if err != error.No {
             return
         }
         go echo(own c, done)
@@ -81,6 +81,6 @@ func main() error {
     let s4, _ = recv(done)
     fmt.Println(s4)
     let _, noName = tls.Dial("tcp", "[::1]:1", tls.Config{ ServerName: "" })
-    fmt.Println(noName != nil)
-    return nil
+    fmt.Println(noName != error.No)
+    return error.No
 }

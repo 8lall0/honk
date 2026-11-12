@@ -401,7 +401,7 @@ func (c mut Conn) readPeerParams() error {
     for let mut i = 0; i < len(c.streams); i++ {
         c.streams[i].maxSend = c.initialMaxSend(c.streams[i].id)
     }
-    return nil
+    return error.No
 }
 
 // ours reports whether this side opened stream id.
@@ -438,13 +438,13 @@ func (c mut Conn) Poll(deadline time.Time) error {
             append(mut buf, 0)
         }
         let n, err = c.udp.Read(mut buf)
-        if err == nil {
+        if err == error.No {
             c.datagram(buf[0:n])
             // more that came meanwhile, without waiting
             for _ in 0..64 {
                 let _ = c.udp.SetReadDeadline(time.Now())
                 let m, merr = c.udp.Read(mut buf)
-                if merr != nil {
+                if merr != error.No {
                     break
                 }
                 c.datagram(buf[0:m])
@@ -605,7 +605,7 @@ func (c mut Conn) packet(d []u8, at int) int {
         let suite = c.spaces[2].recv.suite
         let next = newKeys(suite, tls.QUICNextSecret(suite, c.spaces[2].recv.secret))
         let pt, oerr = next.aead.Open([]u8{}, next.nonce(pn), body, header)
-        if oerr != nil {
+        if oerr != error.No {
             return end
         }
         plain = pt
@@ -615,7 +615,7 @@ func (c mut Conn) packet(d []u8, at int) int {
         c.spaces[2].send = newKeys(sendSuite, tls.QUICNextSecret(sendSuite, c.spaces[2].send.secret))
     } else {
         let pt, oerr = c.spaces[sp].recv.aead.Open([]u8{}, c.spaces[sp].recv.nonce(pn), body, header)
-        if oerr != nil {
+        if oerr != error.No {
             return end // not authentic: dropped
         }
         plain = pt
@@ -1033,7 +1033,7 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
         append(mut pend, clone(p))
     }
     if len(out) == 0 {
-        return nil
+        return error.No
     }
     return c.sendPacket(sp, own out, own pend, true)
 }
@@ -1066,7 +1066,7 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
         }
     }
     let ferr = c.hs.Feed(level, fresh)
-    if ferr != nil {
+    if ferr != error.No {
         let alert = c.hs.Alert()
         if alert != 0 {
             c.closeWith(0x100 + alert, str(ferr))
@@ -1110,7 +1110,7 @@ func (c mut Conn) afterTLS() {
                 c.spaces[2].recv = newKeys(suite, ss)
             }
             let perr = c.readPeerParams()
-            if perr != nil {
+            if perr != error.No {
                 c.closeWith(0x08, str(perr))
                 c.fail(own perr)
             }
@@ -1395,7 +1395,7 @@ func (c mut Conn) flush() error {
             }
         }
     }
-    return nil
+    return error.No
 }
 
 // sendPacket protects and sends one packet of frames in space sp.
@@ -1430,15 +1430,15 @@ func (c mut Conn) sendPacket(sp int, frames own []u8, pend own []pending, elicit
 func (c mut Conn) emit(pkt own []u8) error {
     if !c.server {
         let _, ?werr = c.udp.Write(pkt)
-        return nil
+        return error.No
     }
     if !c.validated && (len(c.ampHeld) > 0 || c.txBytes + len(pkt) > 3 * c.rxBytes) {
         append(mut c.ampHeld, own pkt)
-        return nil
+        return error.No
     }
     c.txBytes += len(pkt)
     append(mut c.outbox, own pkt)
-    return nil
+    return error.No
 }
 
 // releaseHeld sends the held datagrams the budget now allows.
@@ -1518,7 +1518,7 @@ func (c Conn) ptoAt() time.Time {
 func (c mut Conn) timers() error {
     let pa = c.ptoAt()
     if pa.IsZero() || time.Now().Before(pa) || len(c.ampHeld) > 0 {
-        return nil
+        return error.No
     }
     c.pto *= 2
     if c.pto > 4 * time.Second {
@@ -1669,7 +1669,7 @@ func (c mut Conn) Read(id int, deadline time.Time) ([]u8, bool, error) {
         }
         if len(c.streams[si].in) > 0 || c.streams[si].fin {
             let data, fin, _ = c.Take(id)
-            return data, fin || c.streams[si].fin, nil
+            return data, fin || c.streams[si].fin, error.No
         }
         if c.closed {
             return []u8{}, true, clone(c.closeErr)
@@ -1685,7 +1685,7 @@ func (c mut Conn) Read(id int, deadline time.Time) ([]u8, bool, error) {
 // H3_NO_ERROR is 0x100).
 func (c mut Conn) Close(code int, reason string) error {
     if c.closed {
-        return nil
+        return error.No
     }
     if c.spaces[2].send.ok {
         let mut f []u8
@@ -1698,7 +1698,7 @@ func (c mut Conn) Close(code int, reason string) error {
     c.closed = true
     c.closeErr = error("quic: connection closed")
     if c.server {
-        return nil
+        return error.No
     }
     return c.udp.Close()
 }
@@ -1711,7 +1711,7 @@ func Dial(address string, config tls.Config, timeout int) (Conn, error) {
     let mut cfg = clone(config)
     if cfg.ServerName == "" {
         let host, _, herr = net.SplitHostPort(address)
-        if herr == nil {
+        if herr == error.No {
             cfg.ServerName = host
         }
     }
@@ -1738,5 +1738,5 @@ func Dial(address string, config tls.Config, timeout int) (Conn, error) {
         let ?perr = c.Poll(deadline)
     }
     let ?ferr = c.flush()
-    return c, nil
+    return c, error.No
 }

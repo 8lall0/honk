@@ -37,7 +37,7 @@ func newKeyShare(group int) (keyShare, error) {
         curve = ecdh.P384()
     }
     let k, ?err = curve.GenerateKey()
-    return keyShare{ group: group, key: k }, nil
+    return keyShare{ group: group, key: k }, error.No
 }
 
 // shared is the ECDH of k and the peer's public key bytes.
@@ -408,7 +408,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
     let mut certs []x509.Certificate
     for i in 0..len(ders) {
         let cert, err = x509.ParseCertificate(ders[i])
-        if err != nil {
+        if err != error.No {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse certificate from server: {}", err)))
         }
         append(mut certs, own cert)
@@ -419,13 +419,13 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
             opts.Intermediates.AddCert(certs[i])
         }
         let _, verr = certs[0].Verify(opts)
-        if verr != nil {
+        if verr != error.No {
             return c.sendAlert(verifyAlert(verr), error(format("tls: failed to verify certificate: {}", verr)))
         }
     }
     c.peer = certs
     c.peerDER = clone(ders)
-    return nil
+    return error.No
 }
 
 // verifyAlert is the alert for a chain x509 refused.
@@ -444,7 +444,7 @@ func (c mut Conn) restorePeer(sess session) {
     let mut certs []x509.Certificate
     for i in 0..len(sess.certs) {
         let cert, err = x509.ParseCertificate(sess.certs[i])
-        if err == nil {
+        if err == error.No {
             append(mut certs, own cert)
         }
     }
@@ -468,7 +468,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
     c.suiteId = sh.suite
     c.suite13 = s
     let shared, serr = share.shared(sh.key)
-    if serr != nil {
+    if serr != error.No {
         return c.sendAlert(alertIllegalParameter, error("tls: invalid server key share"))
     }
     let mut early = s.extract([]u8{}, []u8{})
@@ -556,7 +556,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
             leaf = clone(c.peer[0])
         }
         let sverr = verifySignature(scheme, leaf, signed, sig, true)
-        if sverr != nil {
+        if sverr != error.No {
             return c.sendAlert(alertDecryptError, own sverr)
         }
         putBytes(mut transcript, cv)
@@ -602,7 +602,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
     c.resMaster = s.deriveSecret(master, "res master", transcript)
     c.in.set13(s, sAP)
     c.out.set13(s, cAP)
-    return nil
+    return error.No
 }
 
 func hasString(list []string, v string) bool {
@@ -663,7 +663,7 @@ func (c mut Conn) readTicket12(transcript mut []u8, s suite, master []u8, ems bo
             ticket: ticket, ems: ems, alpn: clone(c.alpn), certs: clone(c.peerDER) }
         c.config.ClientSessionCache.put(c.cacheKey, sess)
     }
-    return nil
+    return error.No
 }
 
 // client12 continues a TLS 1.2 handshake after the ServerHello: a full
@@ -741,7 +741,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     putBytes(mut signed, sh.random)
     putBytes(mut signed, ske[4:4 + paramsEnd])
     let sverr = verifySignature(scheme, leaf, signed, sig, false)
-    if sverr != nil {
+    if sverr != error.No {
         return c.sendAlert(alertDecryptError, own sverr)
     }
     putBytes(mut transcript, ske)
@@ -766,7 +766,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     putBytes(mut transcript, m)
     let share, ?kerr = newKeyShare(group)
     let pms, perr = share.shared(point)
-    if perr != nil {
+    if perr != error.No {
         return c.sendAlert(alertIllegalParameter, error("tls: invalid server key share"))
     }
     let mut idx = -1
@@ -819,5 +819,5 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     if !sameBytes(sf[4:], s.prf12(master, "server finished", s.digest(transcript), 12)) {
         return c.sendAlert(alertDecryptError, error("tls: server's Finished message was incorrect"))
     }
-    return nil
+    return error.No
 }

@@ -15,7 +15,7 @@ func parse_port(s string) (int, error) {
     if n < 1 || n > 65535 {
         return 0, error(fmt.Sprintf("port {} out of range", n))
     }
-    return n, nil
+    return n, error.No
 }
 
 func load(name string, port string) (Config, error) {
@@ -23,7 +23,7 @@ func load(name string, port string) (Config, error) {
         return errors.Wrap(own err, fmt.Sprintf("load {}", name))
     }
     let p, ?err = parse_port(port)
-    return Config{ name: clone(name), port: p }, nil
+    return Config{ name: clone(name), port: p }, error.No
 }
 
 func check_all(ports []string) error {
@@ -33,14 +33,14 @@ func check_all(ports []string) error {
         }
         let _, ?err = parse_port(ports[i])
     }
-    return nil
+    return error.No
 }
 
 func must_be_even(n int) error {
     if n % 2 != 0 {
         return error(fmt.Sprintf("{} is odd", n))
     }
-    return nil
+    return error.No
 }
 
 func evens(xs []int) (int, error) {
@@ -49,11 +49,11 @@ func evens(xs []int) (int, error) {
         let ?err = must_be_even(xs[i])
         count++
     }
-    return count, nil
+    return count, error.No
 }
 
 func report(label string, err error) {
-    if err != nil {
+    if err != error.No {
         fmt.Println(fmt.Sprintf("{}: {}", label, str(false)))
         fmt.Println(err)
     } else {
@@ -84,5 +84,5 @@ func main() error {
 
     let _, ?err = load("final", "-1")
     fmt.Println("not reached")
-    return nil
+    return error.No
 }

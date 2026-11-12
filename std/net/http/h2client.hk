@@ -227,12 +227,12 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
             break
         }
         let serr = lp.startQueued()
-        if serr != nil {
+        if serr != error.No {
             lp.failAll(serr)
             break
         }
         let berr = lp.pumpBodies()
-        if berr != nil {
+        if berr != error.No {
             lp.failAll(berr)
             break
         }
@@ -241,7 +241,7 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
             continue
         }
         let f, got, ferr = readFrameWithin(mut lp.rd, mut lp.conn, 1 << 24, h2Poll)
-        if ferr != nil {
+        if ferr != error.No {
             lp.failAll(ferr)
             break
         }
@@ -280,7 +280,7 @@ func (lp mut h2Client) startQueued() error {
         }
         lp.queue = []h2call{}
     }
-    return nil
+    return error.No
 }
 
 // pumpBodies sends request bodies as far as the windows allow.
@@ -309,7 +309,7 @@ func (lp mut h2Client) pumpBodies() error {
             lp.streams[i].window -= n
         }
     }
-    return nil
+    return error.No
 }
 
 // expire ends the streams whose request ran out of time.
@@ -358,20 +358,20 @@ func (lp h2Client) streamIndex(id int) int {
     return -1
 }
 
-// finish answers stream i (err nil: its response) and drops it.
+// finish answers stream i (err error.No: its response) and drops it.
 func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
     let mut keep []h2stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
             let mut resp = take(mut list[j].resp)
-            if err != nil {
+            if err != error.No {
                 lp.answer(list[j].call, Response{}, clone(err), unprocessed)
             } else {
                 if list[j].call.req.Method == "HEAD" {
                     resp.Body = []u8{}
                 }
-                lp.answer(list[j].call, own resp, nil, false)
+                lp.answer(list[j].call, own resp, error.No, false)
             }
         } else {
             append(mut keep, take(mut list[j]))
@@ -403,7 +403,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
                 }
             }
             let aerr = writeFrame(mut lp.conn, frameSettings, flagAck, 0, []u8{})
-            if aerr != nil {
+            if aerr != error.No {
                 lp.failAll(aerr)
                 return false
             }
@@ -491,7 +491,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             return true
         }
         let hs, herr = lp.st.dec.Decode(lp.streams[i].hblock)
-        if herr != nil {
+        if herr != error.No {
             // the decoder's state is lost with it: the connection too
             lp.failAll(error(format("http2: {}", herr)))
             return false
@@ -535,7 +535,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             }
         }
         if lp.streams[i].hEnd {
-            lp.finish(i, nil, false)
+            lp.finish(i, error.No, false)
         }
         return true
     }
@@ -554,7 +554,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         }
         lp.streams[i].recvd += len(f.payload)
         if f.flags & flagEndStream != 0 {
-            lp.finish(i, nil, false)
+            lp.finish(i, error.No, false)
             return true
         }
         if lp.streams[i].recvd > h2Window / 2 {

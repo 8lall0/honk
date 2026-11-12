@@ -68,7 +68,7 @@ func (p mut CertPool) AppendCertsFromPEM(pemCerts []u8) bool {
             continue
         }
         let c, err = ParseCertificate(block.Bytes)
-        if err != nil {
+        if err != error.No {
             continue
         }
         p.AddCert(c)
@@ -199,13 +199,13 @@ func checkSignature(algo int, pssHash int, signed []u8, signature []u8, key Cert
         return error("x509: signature algorithm specifies an ECDSA public key, but have public key of another type")
     }
     let pub, perr = ecdsa.ParseUncompressedPublicKey(key.ECDSACurve, key.ECDSAPoint)
-    if perr != nil {
+    if perr != error.No {
         return error(format("x509: unsupported elliptic curve {}", key.ECDSACurve))
     }
     if !ecdsa.VerifyASN1(pub, d, signature) {
         return error("x509: ECDSA verification failure")
     }
-    return nil
+    return error.No
 }
 
 // ---------- host names ----------
@@ -246,7 +246,7 @@ func (c Certificate) VerifyHostname(host string) error {
         let want = ip.String()
         for i in 0..len(c.IPAddresses) {
             if c.IPAddresses[i] == want {
-                return nil
+                return error.No
             }
         }
         if len(c.IPAddresses) == 0 {
@@ -256,7 +256,7 @@ func (c Certificate) VerifyHostname(host string) error {
     }
     for i in 0..len(c.DNSNames) {
         if matchHostnames(c.DNSNames[i], candidate) {
-            return nil
+            return error.No
         }
     }
     if len(c.DNSNames) == 0 {
@@ -284,7 +284,7 @@ func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error
         return error(format("x509: certificate has expired or is not yet valid: current time {} is after {}", rfc3339(now), rfc3339(c.NotAfter)))
     }
     if kind == 0 {
-        return nil
+        return error.No
     }
     if len(c.PermittedDNSDomains) > 0 || len(c.ExcludedDNSDomains) > 0 || len(c.PermittedIPRanges) > 0 || len(c.ExcludedIPRanges) > 0 {
         for i in 0..len(chain) {
@@ -300,7 +300,7 @@ func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error
             return error("x509: too many intermediates for path length constraint")
         }
     }
-    return nil
+    return error.No
 }
 
 // domainWithin reports whether name is constraint or below it (Go's
@@ -445,7 +445,7 @@ func (c Certificate) checkNames(cert Certificate) error {
             }
         }
     }
-    return nil
+    return error.No
 }
 
 // Verify builds the chains from c to opts.Roots through
@@ -478,7 +478,7 @@ func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
         buildChains(start, roots, opts.Intermediates, now, mut chains, mut hint, mut checks)
     }
     if len(chains) == 0 {
-        if hint != nil {
+        if hint != error.No {
             return none, hint
         }
         return none, error("x509: certificate signed by unknown authority")
@@ -497,7 +497,7 @@ func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
     if len(good) == 0 {
         return none, error("x509: certificate specifies an incompatible key usage")
     }
-    return good, nil
+    return good, error.No
 }
 
 // chainAllows reports whether every certificate of chain permits one of
@@ -567,8 +567,8 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
                 return
             }
             let serr = cert.CheckSignatureFrom(parent)
-            if serr != nil {
-                if hint == nil {
+            if serr != error.No {
+                if hint == error.No {
                     hint = error(format("x509: certificate signed by unknown authority (possibly because of \"{}\" while trying to verify candidate authority certificate \"{}\")", serr, parent.Subject.CommonName))
                 }
                 continue
@@ -578,8 +578,8 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
                 kind = 1
             }
             let verr = parent.isValid(kind, chain, now)
-            if verr != nil {
-                if hint == nil {
+            if verr != error.No {
+                if hint == error.No {
                     hint = clone(verr)
                 }
                 continue

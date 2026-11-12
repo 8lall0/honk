@@ -42,13 +42,13 @@ func SystemCertPool() (CertPool, error) {
             }
             cert_copy(ctx, mut buf)
             let c, err = ParseCertificate(buf)
-            if err == nil {
+            if err == error.No {
                 pool.AddCert(c)
             }
             ctx = store_next(st, ctx)
         }
         store_close(st)
-        return pool, nil
+        return pool, error.No
     }
     let env = os.Getenv("SSL_CERT_FILE")
     let mut files []string
@@ -59,7 +59,7 @@ func SystemCertPool() (CertPool, error) {
     }
     for i in 0..len(files) {
         let data, err = os.ReadFile(files[i])
-        if err == nil {
+        if err == error.No {
             let _ = pool.AppendCertsFromPEM(data)
             if pool.Len() > 0 {
                 break
@@ -71,12 +71,12 @@ func SystemCertPool() (CertPool, error) {
         let list = strings.Split(dirs, ":")
         for i in 0..len(list) {
             let entries, derr = os.ReadDir(list[i])
-            if derr != nil {
+            if derr != error.No {
                 continue
             }
             for j in 0..len(entries) {
                 let data, ferr = os.ReadFile(path.Join(list[i], entries[j].Name()))
-                if ferr == nil {
+                if ferr == error.No {
                     let _ = pool.AppendCertsFromPEM(data)
                 }
             }
@@ -85,5 +85,5 @@ func SystemCertPool() (CertPool, error) {
     if pool.Len() == 0 {
         return pool, error("x509: failed to load system roots and no roots provided")
     }
-    return pool, nil
+    return pool, error.No
 }

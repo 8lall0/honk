@@ -48,7 +48,7 @@ func Float(f f64) (Value, error) {
         // e-07 → e-7, as Go
         s = clone(s[0:n - 2]) + clone(s[n - 1:n])
     }
-    return Number(own s), nil
+    return Number(own s), error.No
 }
 
 // ---------- reading ----------
@@ -73,13 +73,13 @@ func Parse(data string) (Value, error) {
     if p.err != "" {
         return Null, error(clone(p.err))
     }
-    return v, nil
+    return v, error.No
 }
 
 // Valid reports whether data is one JSON value.
 func Valid(data string) bool {
     let _, err = Parse(data)
-    return err == nil
+    return err == error.No
 }
 
 func (p mut parser) ws(s string) {
@@ -470,7 +470,7 @@ func (p mut parser) lit(s string, word string) {
 func Marshal(v Value) (string, error) {
     let mut out = ""
     let ?err = write(mut out, v, false, "", "", 0)
-    return out, nil
+    return out, error.No
 }
 
 // MarshalIndent is Marshal with each element on a line of its own,
@@ -478,7 +478,7 @@ func Marshal(v Value) (string, error) {
 func MarshalIndent(v Value, prefix string, indent string) (string, error) {
     let mut out = ""
     let ?err = write(mut out, v, true, prefix, indent, 0)
-    return out, nil
+    return out, error.No
 }
 
 func newline(out mut string, prefix string, indent string, depth int) {
@@ -551,7 +551,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
             append(mut out, "}")
         }
     }
-    return nil
+    return error.No
 }
 
 let hexDigits = "0123456789abcdef"
@@ -684,7 +684,7 @@ func (v Value) AsString() (string, bool) {
 func (v Value) AsFloat() (f64, bool) {
     if v is Number(n) {
         let f, err = strconv.ParseFloat(n)
-        return f, err == nil
+        return f, err == error.No
     }
     return 0.0, false
 }
@@ -693,7 +693,7 @@ func (v Value) AsFloat() (f64, bool) {
 func (v Value) AsInt() (int, bool) {
     if v is Number(n) {
         let i, err = strconv.ParseInt(n, 10)
-        return i, err == nil
+        return i, err == error.No
     }
     return 0, false
 }
@@ -717,7 +717,7 @@ func (v Value) IsNull() bool {
 // String is v as compact JSON (an invalid Number shows as its text).
 func (v Value) String() string {
     let s, err = Marshal(v)
-    if err != nil {
+    if err != error.No {
         return strings.TrimPrefix(str(err), "json: ")
     }
     return s

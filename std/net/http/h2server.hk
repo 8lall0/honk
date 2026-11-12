@@ -76,7 +76,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
     let mut preface []u8
     let perr = sv.rd.take(mut sv.conn, len(h2Preface), mut preface)
     let text, _ = string(preface)
-    if perr != nil || text != h2Preface {
+    if perr != error.No || text != h2Preface {
         return
     }
     let _ = sv.conn.SetReadDeadline(time.Time{})
@@ -86,7 +86,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
     }
     let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]int{3, h2ServerStreams, 4, h2Window, 6, maxHeader}))
     let werr = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
-    if serr != nil || werr != nil {
+    if serr != error.No || werr != error.No {
         return
     }
     for {
@@ -108,7 +108,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
             }
         }
         let oerr = sv.pump()
-        if oerr != nil {
+        if oerr != error.No {
             return
         }
         if sv.goaway && sv.running == 0 && len(sv.streams) == 0 {
@@ -134,7 +134,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
             }
         }
         let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, sv.lim.maxBody + 16384, wait)
-        if ferr != nil {
+        if ferr != error.No {
             return
         }
         if got {
@@ -241,7 +241,7 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
         return req, false
     }
     let u, uerr = url.ParseRequestURI(path)
-    if uerr != nil {
+    if uerr != error.No {
         return req, false
     }
     req.URL = u
@@ -253,7 +253,7 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
     req.Header.Del("Host")
     if req.Header.Has("Content-Length") {
         let _, cerr = contentLength(req.Header.Values("Content-Length"))
-        if cerr != nil {
+        if cerr != error.No {
             return req, false
         }
     }
@@ -374,7 +374,7 @@ func (sv mut h2Server) pump() error {
             i++
         }
     }
-    return nil
+    return error.No
 }
 
 // frame handles a frame from the client; false: the connection is done.
@@ -405,7 +405,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
                     }
                 }
             }
-            return writeFrame(mut sv.conn, frameSettings, flagAck, 0, []u8{}) == nil
+            return writeFrame(mut sv.conn, frameSettings, flagAck, 0, []u8{}) == error.No
         }
         return true
     }
@@ -414,7 +414,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             return sv.fail(1)
         }
         if f.flags & flagAck == 0 {
-            return writeFrame(mut sv.conn, framePing, flagAck, 0, f.payload) == nil
+            return writeFrame(mut sv.conn, framePing, flagAck, 0, f.payload) == error.No
         }
         return true
     }
@@ -547,7 +547,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     }
     let end = f.flags & flagEndStream != 0
     let hs, herr = sv.dec.Decode(take(mut sv.streams[i].hblock))
-    if herr != nil {
+    if herr != error.No {
         return sv.fail(9)
     }
     if sv.streams[i].gotHeaders {

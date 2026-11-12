@@ -48,7 +48,7 @@ func (r mut raw) need(n int) error {
             append(mut r.buf, tmp[i])
         }
     }
-    return nil
+    return error.No
 }
 
 // next is the next frame: (type, flags, stream, payload).
@@ -65,7 +65,7 @@ func (r mut raw) next() (int, int, int, []u8, error) {
         append(mut rest, r.buf[i])
     }
     r.buf = rest
-    return typ, flags, s, p, nil
+    return typ, flags, s, p, error.No
 }
 
 func (r mut raw) send(f []u8) {
@@ -79,7 +79,7 @@ func (r mut raw) response(stream int, autoWindow bool) string {
     let mut data = 0
     for {
         let typ, flags, s, p, err = r.next()
-        if err != nil {
+        if err != error.No {
             return fmt.Sprintf("error: {}", err)
         }
         if typ == 4 && flags & 1 == 0 {
@@ -141,7 +141,7 @@ func dialRaw(addr string, pool x509.CertPool, window int) (raw, error) {
     // INITIAL_WINDOW_SIZE = window
     let w = beInt(window)
     r.send(frame(4, 0, 0, []u8{0, 4, w[0], w[1], w[2], w[3]}))
-    return r, nil
+    return r, error.No
 }
 
 func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
@@ -150,7 +150,7 @@ func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) erro
 
 func fetch(c own http.Client, url own string, done chan string) {
     let resp, err = c.Get(url)
-    if err != nil {
+    if err != error.No {
         send(done, str(err))
         return
     }
@@ -291,5 +291,5 @@ func main() error {
     // a request on an even stream: the connection ends
     r.send(frame(1, 5, 10, request("GET", "/big", []hpack.HeaderField{})))
     fmt.Println("even stream:", r.response(10, true))
-    return nil
+    return error.No
 }

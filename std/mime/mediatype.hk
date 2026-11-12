@@ -128,7 +128,7 @@ func checkMediaTypeDisposition(s string) error {
         return errNoMediaType
     }
     if rest == "" {
-        return nil
+        return error.No
     }
     if !strings.HasPrefix(rest, "/") {
         return errNoSlashAfterFirstToken
@@ -140,7 +140,7 @@ func checkMediaTypeDisposition(s string) error {
     if rest2 != "" {
         return errUnexpectedContentAfterMediaSubtype
     }
-    return nil
+    return error.No
 }
 
 func trimLeftSpace(s string) string {
@@ -164,7 +164,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
     }
     let mediatype = strings.TrimSpace(strings.ToLower(base))
     let cerr = checkMediaTypeDisposition(mediatype)
-    if cerr != nil {
+    if cerr != error.No {
         let none map[string]string
         return "", none, cerr
     }
@@ -257,7 +257,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
             params.set(clone(key), own buf)
         }
     }
-    return mediatype, params, nil
+    return mediatype, params, error.No
 }
 
 func decode2231Enc(v string) (string, bool) {
@@ -382,7 +382,7 @@ func percentHexUnescape(s string) (string, bool) {
         }
     }
     let out, err = string(t)
-    if err != nil {
+    if err != error.No {
         return "", false
     }
     return out, true

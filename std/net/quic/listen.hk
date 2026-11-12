@@ -46,7 +46,7 @@ func Listen(address string, config tls.Config) (Listener, error) {
     for _ in 0..65536 {
         append(mut l.buf, 0)
     }
-    return l, nil
+    return l, error.No
 }
 
 // Addr is the address the Listener is bound to.
@@ -109,7 +109,7 @@ func (l Listener) openToken(token []u8, addr string) ([]u8, bool) {
         return []u8{}, false
     }
     let plain, err = l.tokenAEAD().Open([]u8{}, token[0:12], token[12:], []u8(addr))
-    if err != nil || len(plain) < 8 {
+    if err != error.No || len(plain) < 8 {
         return []u8{}, false
     }
     let mut made = 0
@@ -269,7 +269,7 @@ func (l mut Listener) Poll(wait int) error {
         let _ = l.udp.SetReadDeadline(deadline)
         for got < 64 {
             let n, from, err = l.udp.ReadFrom(mut l.buf)
-            if err != nil {
+            if err != error.No {
                 if !errors.Is(err, os.ErrDeadlineExceeded) {
                     return err
                 }
@@ -302,7 +302,7 @@ func (l mut Listener) Poll(wait int) error {
         append(mut keep, take(mut list[i]))
     }
     l.conns = keep
-    return nil
+    return error.No
 }
 
 // sendOut writes a connection's outbox to its client.
@@ -399,7 +399,7 @@ func (l mut Listener) Write(h int, id int, data []u8, fin bool) error {
     }
     let ?err = l.conns[i].Write(id, data, fin)
     sendOut(mut l.udp, mut l.conns[i])
-    return nil
+    return error.No
 }
 
 // OpenUniStream opens a unidirectional stream on connection h.

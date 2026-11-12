@@ -144,7 +144,7 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
     let mut lp = h3Client{ q: q, h: h }
     let ctrl = lp.q.OpenUniStream()
     let cerr = lp.q.Write(ctrl, h3Control(), false)
-    if cerr == nil {
+    if cerr == error.No {
         for {
             if len(lp.streams) == 0 && len(lp.queue) == 0 {
                 if !keepIdle && lp.started > 0 {
@@ -183,14 +183,14 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
                 let werr = lp.q.Write(id, h3Request(call.req), true)
                 append(mut lp.streams, h3stream{ id: id, call: call })
                 lp.started++
-                if werr != nil {
+                if werr != error.No {
                     break
                 }
             }
             let perr = lp.q.Poll(time.Now().Add(h2Poll))
-            if perr != nil || lp.q.Closed() {
+            if perr != error.No || lp.q.Closed() {
                 let mut err = lp.q.Err()
-                if perr != nil {
+                if perr != error.No {
                     err = perr
                 }
                 lp.failAll(err)
@@ -252,7 +252,7 @@ func (lp mut h3Client) collect() {
         }
         putBytes(mut lp.streams[i].buf, data)
         let perr = lp.parse(i)
-        if perr != nil {
+        if perr != error.No {
             lp.finish(i, own perr)
             continue
         }
@@ -260,7 +260,7 @@ func (lp mut h3Client) collect() {
             if !lp.streams[i].got {
                 lp.finish(i, error("http3: the stream ended without a response"))
             } else {
-                lp.finish(i, nil)
+                lp.finish(i, error.No)
             }
         }
     }
@@ -282,7 +282,7 @@ func (lp mut h3Client) parse(i int) error {
     for {
         let typ, payload, ok = nextH3Frame(mut lp.streams[i].buf)
         if !ok {
-            return nil
+            return error.No
         }
         match typ {
             1 {
@@ -329,21 +329,21 @@ func (lp mut h3Client) parse(i int) error {
     }
 }
 
-// finish answers stream i (err nil: its response) and drops it.
+// finish answers stream i (err error.No: its response) and drops it.
 func (lp mut h3Client) finish(i int, err own error) {
     let mut keep []h3stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
             lp.q.Forget(list[j].id)
-            if err != nil {
+            if err != error.No {
                 lp.answer(list[j].call, Response{}, clone(err), false)
             } else {
                 let mut resp = take(mut list[j].resp)
                 if list[j].call.req.Method == "HEAD" {
                     resp.Body = []u8{}
                 }
-                lp.answer(list[j].call, own resp, nil, false)
+                lp.answer(list[j].call, own resp, error.No, false)
             }
         } else {
             append(mut keep, take(mut list[j]))
@@ -362,11 +362,11 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
         let h, found = c.findH2(key)
         if found {
             let r, sent = h2Do(h, req, dl)
-            if sent && (r.err == nil || !r.unprocessed) {
-                if r.err != nil {
+            if sent && (r.err == error.No || !r.unprocessed) {
+                if r.err != error.No {
                     return Response{}, r.err, true
                 }
-                return r.resp, nil, true
+                return r.resp, error.No, true
             }
         }
     }
@@ -380,7 +380,7 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
         }
     }
     let q, qerr = c.h3Dial(req, addr, timeout)
-    if qerr != nil {
+    if qerr != error.No {
         if strings.Contains(str(qerr), "failed to verify certificate") {
             return Response{}, qerr, true
         }
@@ -399,10 +399,10 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
     if !sent {
         return Response{}, error("http3: client connection lost"), true
     }
-    if r.err != nil {
+    if r.err != error.No {
         return Response{}, r.err, true
     }
-    return r.resp, nil, true
+    return r.resp, error.No, true
 }
 
 // ---------- the server ----------
@@ -581,7 +581,7 @@ func (sv mut h3Server) dispatch(h int, id int, data own []u8, mux ServeMux) {
         match typ {
             1 {
                 let hs, derr = qpack.Decode(payload)
-                if derr != nil {
+                if derr != error.No {
                     sv.plain(h, id, 400, "http3: invalid QPACK block")
                     return
                 }

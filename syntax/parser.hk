@@ -1586,6 +1586,13 @@ func (ps mut parser) primaryExpr() Expr {
         return ERune(RuneLit{ Id: ps.id(), Pos: p, Val: r })
     } else if k == TokIdent {
         let name = ps.text()
+        if name == "error" && ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent && ps.toks[ps.cur() + 2].Text == "No" {
+            // error.No: no error (error is a reserved type name)
+            ps.advance()
+            ps.advance()
+            ps.advance()
+            return ENil(NilLit{ Id: ps.id(), Pos: p })
+        }
         ps.advance()
         return EIdent(Ident{ Id: ps.id(), Pos: p, Name: name })
     } else if k == TokKeyword {
@@ -1595,7 +1602,8 @@ func (ps mut parser) primaryExpr() Expr {
             return EBool(BoolLit{ Id: ps.id(), Pos: p, Val: kw == "true" })
         }
         if kw == "nil" {
-            ps.advance()
+            // (reserved, so that no variable takes the name)
+            ps.fail(p, "there is no nil: write error.No for no error")
             return ENil(NilLit{ Id: ps.id(), Pos: p })
         }
         if kw == "func" {

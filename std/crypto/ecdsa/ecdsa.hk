@@ -50,7 +50,7 @@ func ParseUncompressedPublicKey(curve string, data []u8) (PublicKey, error) {
     if !valid {
         return PublicKey{}, error("ecdsa: invalid public key")
     }
-    return PublicKey{ curve: clone(curve), point: clone(data) }, nil
+    return PublicKey{ curve: clone(curve), point: clone(data) }, error.No
 }
 
 // ParseRawPrivateKey is the private key of scalar data (big-endian, the
@@ -65,7 +65,7 @@ func ParseRawPrivateKey(curve string, data []u8) (PrivateKey, error) {
         return PrivateKey{}, error("ecdsa: invalid private key")
     }
     let pub, _ = c.Bytes(c.ScalarBaseMult(data))
-    return PrivateKey{ pub: PublicKey{ curve: clone(curve), point: pub }, d: clone(data) }, nil
+    return PrivateKey{ pub: PublicKey{ curve: clone(curve), point: pub }, d: clone(data) }, error.No
 }
 
 // GenerateKey makes a random key on curve.
@@ -76,8 +76,8 @@ func GenerateKey(curve string) (PrivateKey, error) {
     }
     for {
         let key, err = ParseRawPrivateKey(curve, rand.Bytes(c.ElemSize()))
-        if err == nil {
-            return key, nil
+        if err == error.No {
+            return key, error.No
         }
     }
 }
@@ -124,7 +124,7 @@ func SignASN1(k PrivateKey, hash []u8) ([]u8, error) {
         if ord.IsZero(s) == 1 {
             continue
         }
-        return encodeSig(ord.Bytes(r), ord.Bytes(s)), nil
+        return encodeSig(ord.Bytes(r), ord.Bytes(s)), error.No
     }
 }
 

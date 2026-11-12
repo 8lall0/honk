@@ -107,12 +107,12 @@ func (q mut QUICServer) Feed(level int, data []u8) error {
                 lv = QUICHandshake
             }
             3 {
-                return nil
+                return error.No
             }
         }
         let msg, ok = q.next(lv)
         if !ok {
-            return nil
+            return error.No
         }
         if q.state < 2 {
             let ?err = q.hello(msg)
@@ -178,7 +178,7 @@ func (q mut QUICServer) hello(msg []u8) error {
         putBytes(mut q.transcript, hrr)
         putBytes(mut q.out[QUICInitial], hrr)
         q.state = 1
-        return nil
+        return error.No
     }
     putBytes(mut q.transcript, msg)
     // ALPN: QUIC requires one
@@ -200,7 +200,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     q.serverName = clone(ch.serverName)
     let share, ?kerr = newKeyShare(ch.shareGroup[pick])
     let shared, serr = share.shared(ch.shareKey[pick])
-    if serr != nil {
+    if serr != error.No {
         return q.fail(alertIllegalParameter, error("tls: invalid client key share"))
     }
     let sh = serverHello13(rand.Bytes(32), ch.sessionId, q.suiteId, ch.shareGroup[pick], share.key.PublicKey().Bytes(), false, false)
@@ -242,7 +242,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     q.cAP = s.deriveSecret(master, "c ap traffic", q.transcript)
     q.sAP = s.deriveSecret(master, "s ap traffic", q.transcript)
     q.state = 2
-    return nil
+    return error.No
 }
 
 func (q mut QUICServer) clientFinished(msg []u8) error {
@@ -255,5 +255,5 @@ func (q mut QUICServer) clientFinished(msg []u8) error {
     }
     putBytes(mut q.transcript, msg)
     q.state = 3
-    return nil
+    return error.No
 }

@@ -47,7 +47,7 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
         return want
     }
     if t == TUntypedNil {
-        c.errorf(exprPos(e), "nil needs a context: it is only an error value")
+        c.errorf(exprPos(e), "error.No needs a context: it is an error value")
         return TInvalid
     }
     if c.ts.isUntyped(t) {
@@ -295,7 +295,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
         }
         syntax.EFloat(l) {
             let _, err = strconv.ParseFloat(strings.ReplaceAll(l.Text, "_", ""))
-            if err != nil {
+            if err != error.No {
                 c.errorf(l.Pos, fmt.Sprintf("malformed float literal {}", l.Text))
             }
             return TUntypedFloat
@@ -849,10 +849,10 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
     if op == "==" || op == "!=" {
         c.defaultOperands(e, t)
         if t == TUntypedNil {
-            c.errorf(e.Pos, "cannot compare nil with nil")
+            c.errorf(e.Pos, "cannot compare error.No with error.No")
         } else if t == TError {
             if lt != TUntypedNil && rt != TUntypedNil {
-                c.errorf(e.Pos, "errors can only be compared with nil; to test for a sentinel error use errors.Is(err, target)")
+                c.errorf(e.Pos, "errors can only be compared with error.No; to test for a sentinel error use errors.Is(err, target)")
             }
         } else {
             let bad = c.ts.uncomparable(t)

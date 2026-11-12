@@ -97,7 +97,7 @@ func (e Encoding) DecodeString(s string) ([]u8, error) {
     let mut si = 0
     for si < len(s) {
         let next, err = e.quantum(mut out, s, si)
-        if err != nil {
+        if err != error.No {
             return out, err
         }
         if next == si {
@@ -105,7 +105,7 @@ func (e Encoding) DecodeString(s string) ([]u8, error) {
         }
         si = next
     }
-    return out, nil
+    return out, error.No
 }
 
 // quantum is Go's decodeQuantum: it decodes up to 4 symbols from s[si:]
@@ -119,7 +119,7 @@ func (e Encoding) quantum(out mut []u8, s string, si0 int) (int, error) {
     for j < 4 {
         if si == len(s) {
             if j == 0 {
-                return si, nil
+                return si, error.No
             }
             if j == 1 || e.pad {
                 return si, corrupt(si - j)
@@ -190,8 +190,8 @@ func (e Encoding) quantum(out mut []u8, s string, si0 int) (int, error) {
             append(mut out, b0)
         }
     }
-    if trailing != nil {
+    if trailing != error.No {
         return si, trailing
     }
-    return si, nil
+    return si, error.No
 }

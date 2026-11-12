@@ -75,7 +75,7 @@ func writeFrame(c mut transport, typ int, flags int, stream int, payload []u8) e
         append(mut f, payload[i])
     }
     let _, ?err = c.Write(f)
-    return nil
+    return error.No
 }
 
 func u32be(v int) []u8 {
@@ -90,7 +90,7 @@ func h2Start(c mut transport) (h2conn, error) {
     // ENABLE_PUSH = 0, INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE = 10 MB
     let ?serr = writeFrame(mut c, frameSettings, 0, 0, settingsPayload([]int{2, 0, 4, h2Window, 6, 10485760}))
     let ?werr = writeFrame(mut c, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
-    return st, nil
+    return st, error.No
 }
 
 // h2Frame is a frame read from the server.
@@ -115,7 +115,7 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait int) (h2F
             }
             if have >= 9 + n {
                 let f, ?err = readFrame(mut rd, mut c, maxSize)
-                return f, true, nil
+                return f, true, error.No
             }
         }
         if wait >= 0 {
@@ -125,9 +125,9 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait int) (h2F
         if wait >= 0 {
             let _ = c.SetReadDeadline(time.Time{})
         }
-        if err != nil {
+        if err != error.No {
             if wait >= 0 && errors.Is(err, os.ErrDeadlineExceeded) {
-                return h2Frame{}, false, nil
+                return h2Frame{}, false, error.No
             }
             return h2Frame{}, false, err
         }
@@ -173,7 +173,7 @@ func writeHeaderBlock(c mut transport, stream int, block []u8, maxFrame int, end
         at = end
         first = false
     }
-    return nil
+    return error.No
 }
 
 func readFrame(rd mut reader, c mut transport, maxSize int) (h2Frame, error) {
@@ -185,7 +185,7 @@ func readFrame(rd mut reader, c mut transport, maxSize int) (h2Frame, error) {
     }
     let mut f = h2Frame{ typ: int(head[3]), flags: int(head[4]), stream: be32(head, 5) & 0x7fffffff }
     let ?perr = rd.take(mut c, n, mut f.payload)
-    return f, nil
+    return f, error.No
 }
 
 // unpad is a DATA or HEADERS payload without its padding (and, for

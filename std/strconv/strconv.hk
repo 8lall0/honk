@@ -161,12 +161,12 @@ func parseInt(fn string, s string, base int) (int, error) {
         return -9223372036854775807 - 1, numError(fn, s, outOfRange, base)
     }
     if neg && un == cutoff {
-        return -9223372036854775807 - 1, nil
+        return -9223372036854775807 - 1, error.No
     }
     if neg {
-        return -int(un), nil
+        return -int(un), error.No
     }
-    return int(un), nil
+    return int(un), error.No
 }
 
 // Itoa formats an int in base 10.
@@ -204,7 +204,7 @@ func ParseFloat(s string) (f64, error) {
     let special, used = specialFloat(s)
     if used > 0 {
         if used == len(s) {
-            return special, nil
+            return special, error.No
         }
         return 0.0, numError("ParseFloat", s, badSyntax, 0)
     }
@@ -216,7 +216,7 @@ func ParseFloat(s string) (f64, error) {
     if math.IsInf(f, 0) {
         return f, numError("ParseFloat", s, outOfRange, 0)
     }
-    return f, nil
+    return f, error.No
 }
 
 // strtod converts a well-formed float literal (no underscores).
@@ -439,10 +439,10 @@ func FormatBool(b bool) string {
 // ParseBool accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False.
 func ParseBool(s string) (bool, error) {
     if s == "1" || s == "t" || s == "T" || s == "TRUE" || s == "true" || s == "True" {
-        return true, nil
+        return true, error.No
     }
     if s == "0" || s == "f" || s == "F" || s == "FALSE" || s == "false" || s == "False" {
-        return false, nil
+        return false, error.No
     }
     return false, wrap(ErrSyntax, format("strconv.ParseBool: parsing {}", Quote(s)))
 }
@@ -649,7 +649,7 @@ func Unquote(s string) (string, error) {
             }
             i += size
         }
-        return out, nil
+        return out, error.No
     }
     if q != '"' && q != '\'' {
         return "", ErrSyntax
@@ -680,8 +680,8 @@ func Unquote(s string) (string, error) {
         return "", ErrSyntax
     }
     let out, err = string(buf)
-    if err != nil {
+    if err != error.No {
         return "", ErrSyntax
     }
-    return out, nil
+    return out, error.No
 }

@@ -69,10 +69,10 @@ func (r mut reader) line(c mut transport, limit int) (string, error) {
                 }
                 let text, serr = string(clone(r.buf[r.start:end]))
                 r.start = i + 1
-                if serr != nil {
+                if serr != error.No {
                     return "", error("malformed MIME header line")
                 }
-                return text, nil
+                return text, error.No
             }
         }
         scanned = r.buffered()
@@ -80,7 +80,7 @@ func (r mut reader) line(c mut transport, limit int) (string, error) {
             return "", errTooLarge
         }
         let err = r.fill(mut c)
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, io.EOF) && scanned > 0 {
                 return "", io.ErrUnexpectedEOF
             }
@@ -95,7 +95,7 @@ func (r mut reader) take(c mut transport, n int, out mut []u8) error {
     for left > 0 {
         if r.buffered() == 0 {
             let err = r.fill(mut c)
-            if err != nil {
+            if err != error.No {
                 if errors.Is(err, io.EOF) {
                     return io.ErrUnexpectedEOF
                 }
@@ -112,7 +112,7 @@ func (r mut reader) take(c mut transport, n int, out mut []u8) error {
         r.start += k
         left -= k
     }
-    return nil
+    return error.No
 }
 
 // rest appends all that c sends until it closes (errBodyTooLarge past
@@ -128,9 +128,9 @@ func (r mut reader) rest(c mut transport, out mut []u8, limit int) error {
         }
         let err = r.fill(mut c)
         if errors.Is(err, io.EOF) {
-            return nil
+            return error.No
         }
-        if err != nil {
+        if err != error.No {
             return err
         }
     }
@@ -149,7 +149,7 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
             return errTooLarge
         }
         if line == "" {
-            return nil
+            return error.No
         }
         if first && (line[0] == ' ' || line[0] == '\t') {
             return error(format("malformed MIME header initial line: {}", strconv.Quote(line)))
@@ -163,7 +163,7 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
         for {
             if r.buffered() == 0 {
                 let ferr = r.fill(mut c)
-                if ferr != nil {
+                if ferr != error.No {
                     break
                 }
             }
@@ -246,7 +246,7 @@ func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit int,
     if untilClose {
         return r.rest(mut c, mut out, limit)
     }
-    return nil
+    return error.No
 }
 
 // contentLength is the Content-Length the values give (Go's: all equal,
@@ -268,7 +268,7 @@ func contentLength(cls []string) (int, error) {
         }
         n = n * 10 + int(first[i] - '0')
     }
-    return n, nil
+    return n, error.No
 }
 
 // chunked decodes a chunked body: hex size lines (extensions after ';'

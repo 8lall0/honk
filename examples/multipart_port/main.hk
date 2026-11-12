@@ -57,7 +57,7 @@ func header(h multipart.Header) string {
 // quoteBytes is Go's %q of a []u8 (bytes, not runes, for invalid UTF-8)
 func quoteBytes(b []u8) string {
     let s, err = string(clone(b))
-    if err == nil {
+    if err == error.No {
         return strconv.Quote(s)
     }
     let mut out = "\""
@@ -80,7 +80,7 @@ func read(name string, body string, boundary string) {
     let mut r = multipart.NewReader([]u8(body), boundary)
     for {
         let p, err = r.NextPart()
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, io.ErrUnexpectedEOF) {
                 fmt.Println("  part error:", err)
             } else if errors.Is(err, io.EOF) {
@@ -99,7 +99,7 @@ func main() error {
     for l in lines {
         let mt, p, err = mime.ParseMediaType(l)
         let mut e = "<nil>"
-        if err != nil {
+        if err != error.No {
             e = str(err)
         }
         fmt.Println(fmt.Sprintf("parse {} -> {} [{}] {}", strconv.Quote(l), strconv.Quote(mt), params(p), e))
@@ -170,5 +170,5 @@ func main() error {
     for fh in files {
         fmt.Println(fmt.Sprintf("file {} size={} content={} type={}", strconv.Quote(fh.Filename), fh.Size, quoteBytes(fh.Content), strconv.Quote(fh.Header.Get("Content-Type"))))
     }
-    return nil
+    return error.No
 }

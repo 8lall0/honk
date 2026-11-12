@@ -26,7 +26,7 @@ func serve(s own http.Server, l own quic.Listener) {
 func proxy(front own net.UDPConn, target own string) {
     let mut f = front
     let mut back, err = net.DialUDP("udp", target)
-    if err != nil {
+    if err != error.No {
         return
     }
     let mut buf []u8
@@ -39,7 +39,7 @@ func proxy(front own net.UDPConn, target own string) {
     for {
         let _ = f.SetReadDeadline(time.Now().Add(time.Millisecond))
         let n, from, ferr = f.ReadFrom(mut buf)
-        if ferr == nil {
+        if ferr == error.No {
             client = from
             up++
             if up % 7 != 0 {
@@ -50,7 +50,7 @@ func proxy(front own net.UDPConn, target own string) {
         }
         let _ = back.SetReadDeadline(time.Now().Add(time.Millisecond))
         let m, berr = back.Read(mut buf)
-        if berr == nil && client != "" {
+        if berr == error.No && client != "" {
             down++
             if down % 7 != 0 {
                 let _, _ = f.WriteTo(buf[0:m], client)
@@ -61,7 +61,7 @@ func proxy(front own net.UDPConn, target own string) {
 
 func fetch(c own http.Client, url own string, done chan string) {
     let resp, err = c.Get(url)
-    if err != nil {
+    if err != error.No {
         send(done, str(err))
         return
     }
@@ -121,7 +121,7 @@ func main() error {
     for let mut i = 1; i <= 150; i++ {
         let r, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
         let text, _ = string(r.Body)
-        if err == nil && text == str(i) {
+        if err == error.No && text == str(i) {
             ok++
         }
     }
@@ -151,5 +151,5 @@ func main() error {
     let r5, ?e5 = lossy.Post(fmt.Sprintf("https://{}/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
     let b5, _ = string(r5.Body)
     fmt.Println("lossy:", r4.Proto, len(r4.Body), b5)
-    return nil
+    return error.No
 }

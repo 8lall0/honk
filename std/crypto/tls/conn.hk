@@ -114,7 +114,7 @@ func DialTimeout(network string, address string, config Config, timeout int) (Co
     let mut cfg = clone(config)
     if cfg.ServerName == "" {
         let host, _, herr = net.SplitHostPort(address)
-        if herr == nil {
+        if herr == error.No {
             cfg.ServerName = host
         }
     }
@@ -127,7 +127,7 @@ func DialTimeout(network string, address string, config Config, timeout int) (Co
     if timeout > 0 {
         let _ = c.conn.SetDeadline(time.Time{})
     }
-    return c, nil
+    return c, error.No
 }
 
 // alertError is Go's text of an alert the peer sent.
@@ -151,11 +151,11 @@ func (c mut Conn) sendAlert(a int, err own error) error {
 // flush sends the records a handshake flight left in wbuf.
 func (c mut Conn) flush() error {
     if len(c.wbuf) == 0 {
-        return nil
+        return error.No
     }
     let data = take(mut c.wbuf)
     let _, ?err = c.conn.Write(data)
-    return nil
+    return error.No
 }
 
 // fill reads more bytes from the connection (sending a pending flight
@@ -167,7 +167,7 @@ func (c mut Conn) fill() error {
     for i in 0..n {
         append(mut c.raw, buf[i])
     }
-    return nil
+    return error.No
 }
 
 // readRecord reads, decrypts and dispatches one record: handshake bytes
@@ -175,7 +175,7 @@ func (c mut Conn) fill() error {
 func (c mut Conn) readRecord() error {
     for len(c.raw) < 5 {
         let ferr = c.fill()
-        if ferr != nil {
+        if ferr != error.No {
             if errors.Is(ferr, io.EOF) && len(c.raw) == 0 {
                 return io.EOF
             }
@@ -195,7 +195,7 @@ func (c mut Conn) readRecord() error {
     }
     for len(c.raw) < 5 + n {
         let ferr = c.fill()
-        if ferr != nil {
+        if ferr != error.No {
             if errors.Is(ferr, io.EOF) {
                 return io.ErrUnexpectedEOF
             }
@@ -217,7 +217,7 @@ func (c mut Conn) readRecord() error {
                 return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected plaintext record"))
             }
             let pt, oerr = c.in.aead.Open([]u8{}, c.in.nonce(), body, header)
-            if oerr != nil {
+            if oerr != error.No {
                 return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
             }
             c.in.seq++
@@ -251,7 +251,7 @@ func (c mut Conn) readRecord() error {
             put16(mut aad, VersionTLS12)
             put16(mut aad, len(ct) - 16)
             let pt, oerr = c.in.aead.Open([]u8{}, nonce, ct, aad)
-            if oerr != nil {
+            if oerr != error.No {
                 return c.sendAlert(alertBadRecordMAC, error("local error: tls: bad record MAC"))
             }
             c.in.seq++
@@ -277,24 +277,24 @@ func (c mut Conn) readRecord() error {
             c.in.set12(c.suite12, c.peerKey12, c.peerIV12)
             c.pending12 = false
         }
-        return nil
+        return error.No
     }
     if ctype == recordHandshake {
         putBytes(mut c.hs, content)
-        return nil
+        return error.No
     }
     if !c.done && !c.inHandshake {
         return c.sendAlert(alertUnexpectedMessage, error("tls: application data before the handshake"))
     }
     putBytes(mut c.app, content)
-    return nil
+    return error.No
 }
 
 // readMessage is the next handshake message (header included).
 func (c mut Conn) readMessage() ([]u8, error) {
     for len(c.hs) < 4 || len(c.hs) < 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3])) {
         let err = c.readRecord()
-        if err != nil {
+        if err != error.No {
             return []u8{}, err
         }
         if len(c.app) > 0 && !c.done {
@@ -308,7 +308,7 @@ func (c mut Conn) readMessage() ([]u8, error) {
         append(mut rest, c.hs[i])
     }
     c.hs = rest
-    return msg, nil
+    return msg, error.No
 }
 
 // writeRecord sends data as records of type typ (protected if keys are
@@ -367,15 +367,15 @@ func (c mut Conn) writeRecord(typ int, data []u8) error {
             break
         }
     }
-    return nil
+    return error.No
 }
 
 // Handshake runs the handshake (once; later calls return its result).
 func (c mut Conn) Handshake() error {
     if c.done {
-        return nil
+        return error.No
     }
-    if c.hsErr != nil {
+    if c.hsErr != error.No {
         return clone(c.hsErr)
     }
     let mut err error
@@ -387,20 +387,20 @@ func (c mut Conn) Handshake() error {
     }
     c.buffering = false
     let ferr = c.flush()
-    if err == nil && ferr != nil {
+    if err == error.No && ferr != error.No {
         err = ferr
     }
-    if err != nil && !c.isClient {
+    if err != error.No && !c.isClient {
         // let the client read our alert: closing with its data unread
         // would reset the connection and lose it (Windows does)
         c.drainAfterAlert()
     }
-    if err != nil {
+    if err != error.No {
         c.hsErr = clone(err)
         return err
     }
     c.done = true
-    return nil
+    return error.No
 }
 
 // drainAfterAlert half-closes the connection and reads what the peer
@@ -411,7 +411,7 @@ func (c mut Conn) drainAfterAlert() {
     let mut buf [4096]u8
     for {
         let _, err = c.conn.Read(mut buf[:])
-        if err != nil {
+        if err != error.No {
             break
         }
     }
@@ -423,7 +423,7 @@ func (c mut Conn) drainAfterAlert() {
 func (c mut Conn) Read(buf mut []u8) (int, error) {
     let ?herr = c.Handshake()
     if len(buf) == 0 {
-        return 0, nil
+        return 0, error.No
     }
     for c.appAt >= len(c.app) {
         c.app = []u8{}
@@ -432,13 +432,13 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
             return 0, io.EOF
         }
         let err = c.readRecord()
-        if err != nil {
+        if err != error.No {
             return 0, err
         }
         // post-handshake messages: tickets (ignored), key updates
         for len(c.hs) >= 4 {
             let msg, merr = c.readMessage()
-            if merr != nil {
+            if merr != error.No {
                 return 0, merr
             }
             let ?perr = c.postHandshake(msg)
@@ -450,7 +450,7 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
         n++
         c.appAt++
     }
-    return n, nil
+    return n, error.No
 }
 
 // postHandshake handles a TLS 1.3 NewSessionTicket (kept in the
@@ -467,7 +467,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
             return c.sendAlert(alertDecodeError, error("tls: invalid NewSessionTicket message"))
         }
         if lifetime == 0 || c.config.SessionTicketsDisabled || !c.config.ClientSessionCache.on {
-            return nil
+            return error.No
         }
         let mut life = lifetime
         if life > maxTicketLifetime {
@@ -478,7 +478,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
         let sess = session{ vers: VersionTLS13, suiteId: c.suiteId, secret: psk, created: time.Now().Unix(), lifetime: life, ageAdd: ageAdd,
             ticket: ticket, alpn: clone(c.alpn), certs: clone(c.peerDER) }
         c.config.ClientSessionCache.put(c.cacheKey, sess)
-        return nil
+        return error.No
     }
     if int(msg[0]) == typeKeyUpdate && c.vers == VersionTLS13 && len(msg) == 5 {
         let s = c.suite13
@@ -490,7 +490,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
             let nw = s.expandLabel(c.out.secret, "traffic upd", []u8{}, s.hashLen())
             c.out.set13(s, nw)
         }
-        return nil
+        return error.No
     }
     return c.sendAlert(alertUnexpectedMessage, error("tls: received unexpected handshake message"))
 }
@@ -502,7 +502,7 @@ func (c mut Conn) Write(data []u8) (int, error) {
         return 0, error("tls: use of closed connection")
     }
     let ?werr = c.writeRecord(recordApplicationData, data)
-    return len(data), nil
+    return len(data), error.No
 }
 
 // Close sends close_notify and closes the connection.
@@ -564,7 +564,7 @@ func Listen(network string, address string, config Config) (Listener, error) {
         return Listener{}, error("tls: neither Certificates, GetCertificate, nor GetConfigForClient set in Config")
     }
     let l, ?err = net.Listen(network, address)
-    return Listener{ l: l, config: withTicketKey(config) }, nil
+    return Listener{ l: l, config: withTicketKey(config) }, error.No
 }
 
 // NewListener wraps l: its connections become TLS servers (sharing one
@@ -587,7 +587,7 @@ func withTicketKey(config Config) Config {
 
 func (l mut Listener) Accept() (Conn, error) {
     let c, ?err = l.l.Accept()
-    return Server(own c, l.config), nil
+    return Server(own c, l.config), error.No
 }
 
 func (l Listener) Addr() string {

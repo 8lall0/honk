@@ -107,7 +107,7 @@ func (r Request) postValue(key string) (string, bool) {
         return "", false
     }
     let ct, _, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
-    if err != nil {
+    if err != error.No {
         return "", false
     }
     match ct {
@@ -120,7 +120,7 @@ func (r Request) postValue(key string) (string, bool) {
         }
         "multipart/form-data" {
             let form, ferr = r.MultipartForm()
-            if ferr == nil && form.Value.has(key) {
+            if ferr == error.No && form.Value.has(key) {
                 let vs, _ = form.Value.get(key)
                 if len(vs) > 0 {
                     return clone(vs[0]), true
@@ -139,14 +139,14 @@ let ErrMissingFile = error("http: no such file")
 // or multipart/mixed body).
 func (r Request) MultipartReader() (multipart.Reader, error) {
     let ct, params, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
-    if err != nil || (ct != "multipart/form-data" && ct != "multipart/mixed") {
+    if err != error.No || (ct != "multipart/form-data" && ct != "multipart/mixed") {
         return multipart.Reader{}, ErrNotMultipart
     }
     if !params.has("boundary") {
         return multipart.Reader{}, ErrMissingBoundary
     }
     let b, _ = params.get("boundary")
-    return multipart.NewReader(r.Body, b), nil
+    return multipart.NewReader(r.Body, b), error.No
 }
 
 // MultipartForm is the body as a multipart form (Go's ParseMultipartForm
@@ -154,7 +154,7 @@ func (r Request) MultipartReader() (multipart.Reader, error) {
 // call).
 func (r Request) MultipartForm() (multipart.Form, error) {
     let ct, _, cerr = mime.ParseMediaType(r.Header.Get("Content-Type"))
-    if cerr != nil || ct != "multipart/form-data" {
+    if cerr != error.No || ct != "multipart/form-data" {
         return multipart.Form{}, ErrNotMultipart
     }
     let mut mr, ?err = r.MultipartReader()
@@ -171,7 +171,7 @@ func (r Request) FormFile(key string) (multipart.FileHeader, error) {
     if len(fs) == 0 {
         return multipart.FileHeader{}, ErrMissingFile
     }
-    return clone(fs[0]), nil
+    return clone(fs[0]), error.No
 }
 
 // ---------- responses ----------
@@ -210,7 +210,7 @@ func (w mut ResponseWriter) WriteHeader(code int) {
     w.status = code
     if w.Header.Has("Content-Length") {
         let v, err = strconv.Atoi(strings.TrimSpace(w.Header.Get("Content-Length")))
-        if err == nil && v >= 0 {
+        if err == error.No && v >= 0 {
             w.clen = v
         } else {
             w.Header.Del("Content-Length")
@@ -224,7 +224,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         w.WriteHeader(200)
     }
     if len(data) == 0 {
-        return 0, nil
+        return 0, error.No
     }
     if !bodyAllowedForStatus(w.status) {
         return 0, ErrBodyNotAllowed
@@ -233,7 +233,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     if w.clen != -1 && w.written > w.clen {
         return 0, ErrContentLength
     }
-    if w.err != nil {
+    if w.err != error.No {
         return 0, clone(w.err)
     }
     if w.h2 {
@@ -245,12 +245,12 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         if len(w.buf) >= 16384 && w.method != "HEAD" {
             w.h2Flush()
         }
-        return len(data), nil
+        return len(data), error.No
     }
     // as Go's 2 KB bufio.Writer: what does not fit fills the buffer and
     // flushes it, and data that does not fit an empty buffer goes out as is
     let mut at = 0
-    for len(data) - at > 2048 - len(w.buf) && w.err == nil {
+    for len(data) - at > 2048 - len(w.buf) && w.err == error.No {
         if len(w.buf) == 0 {
             let p = clone(data[at:])
             w.writeHeader(p)
@@ -267,10 +267,10 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     for i in at..len(data) {
         append(mut w.buf, data[i])
     }
-    if w.err != nil {
+    if w.err != error.No {
         return 0, clone(w.err)
     }
-    return len(data), nil
+    return len(data), error.No
 }
 
 // Flush sends the header and what is buffered now.
@@ -305,7 +305,7 @@ func (w mut ResponseWriter) flushBuf() {
 
 // send writes body bytes (chunk-framed when chunking).
 func (w mut ResponseWriter) send(p []u8) {
-    if len(p) == 0 || w.err != nil || w.method == "HEAD" || !bodyAllowedForStatus(w.status) {
+    if len(p) == 0 || w.err != error.No || w.method == "HEAD" || !bodyAllowedForStatus(w.status) {
         return
     }
     if w.chunking {
@@ -318,11 +318,11 @@ func (w mut ResponseWriter) send(p []u8) {
 }
 
 func (w mut ResponseWriter) raw(p []u8) {
-    if w.err != nil {
+    if w.err != error.No {
         return
     }
     let _, err = w.conn.Write(p)
-    if err != nil {
+    if err != error.No {
         w.err = err
         w.closeAfter = true
     }
@@ -491,7 +491,7 @@ func hexEscapeNonASCII(s string) string {
 func Redirect(w mut ResponseWriter, r Request, target string, code int) {
     let mut to = clone(target)
     let u, err = url.Parse(target)
-    if err == nil && u.Scheme == "" && u.Host == "" {
+    if err == error.No && u.Scheme == "" && u.Host == "" {
         let mut old = clone(r.URL.Path)
         if old == "" {
             old = "/"
@@ -567,7 +567,7 @@ struct limits {
 
 // stopping reports whether the server is shutting down.
 func (l limits) stopping() bool {
-    return l.ctx.Err() != nil
+    return l.ctx.Err() != error.No
 }
 
 func (s Server) limits() limits {
@@ -620,7 +620,7 @@ func (s Server) Serve(l own net.Listener) error {
         }
         let _ = ln.SetDeadline(time.Now().Add(shutdownPoll))
         let c, err = ln.Accept()
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, os.ErrDeadlineExceeded) {
                 continue
             }
@@ -722,7 +722,7 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
         }
         let _ = ln.SetDeadline(time.Now().Add(shutdownPoll))
         let c, err = ln.Accept()
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, os.ErrDeadlineExceeded) {
                 continue
             }
@@ -755,7 +755,7 @@ func serveTLSConn1(c own tls.Conn, mux own ServeMux, lim limits) {
         let _ = t.SetDeadline(time.Now().Add(lim.read))
     }
     let herr = t.Handshake()
-    if herr != nil {
+    if herr != error.No {
         return
     }
     let _ = t.SetDeadline(time.Time{})
@@ -801,7 +801,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
                 }
                 let _ = conn.SetReadDeadline(time.Now().Add(step))
                 let ferr = rd.fill(mut conn)
-                if ferr == nil {
+                if ferr == error.No {
                     break
                 }
                 if !errors.Is(ferr, os.ErrDeadlineExceeded) {
@@ -875,7 +875,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     let mut req Request
     let mut budget = lim.maxHeader + 4096
     let line, lerr = rd.line(mut c, budget)
-    if lerr != nil {
+    if lerr != error.No {
         return req, readFailure(lerr), ""
     }
     budget = budget - len(line) - 2
@@ -901,12 +901,12 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
         raw = "http://" + raw
     }
     let u, uerr = url.ParseRequestURI(raw)
-    if uerr != nil {
+    if uerr != error.No {
         return req, 400, ""
     }
     req.URL = u
     let herr = rd.header(mut c, mut req.Header, mut budget)
-    if herr != nil {
+    if herr != error.No {
         if errors.Is(herr, errTooLarge) {
             return req, 431, ""
         }
@@ -947,7 +947,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     }
     let chunked = req.Header.Has("Transfer-Encoding")
     let berr = rd.body(mut c, mut req.Header, mut req.Body, lim.maxBody, false)
-    if berr != nil {
+    if berr != error.No {
         if errors.Is(berr, errUnsupportedTE) {
             return req, 501, ""
         }

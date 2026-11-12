@@ -67,21 +67,21 @@ func Copy(dst mut Writer, src mut Reader) (int, error) {
             }
             let w, werr = dst.Write(chunk)
             total += w
-            if werr != nil {
+            if werr != error.No {
                 return total, werr
             }
             if w < n {
                 return total, ErrShortWrite
             }
         }
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, EOF) {
-                return total, nil
+                return total, error.No
             }
             return total, err
         }
         if n == 0 {
-            return total, nil
+            return total, error.No
         }
     }
 }
@@ -95,14 +95,14 @@ func ReadAll(r mut Reader) ([]u8, error) {
         for i in 0..n {
             append(mut out, buf[i])
         }
-        if err != nil {
+        if err != error.No {
             if errors.Is(err, EOF) {
-                return out, nil
+                return out, error.No
             }
             return out, err
         }
         if n == 0 {
-            return out, nil
+            return out, error.No
         }
     }
 }

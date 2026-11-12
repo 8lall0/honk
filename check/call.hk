@@ -701,7 +701,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
 // returns why it failed, or "".
 func (c mut Checker) embedWalk(dir string, rel string, files mut []EmbedFile) string {
     let entries, err = os.ReadDir(dir)
-    if err != nil {
+    if err != error.No {
         return fmt.Sprint(err)
     }
     for i in 0..len(entries) {
@@ -727,11 +727,11 @@ func (c mut Checker) embedWalk(dir string, rel string, files mut []EmbedFile) st
 // readText reads a file as text: Honk strings are UTF-8.
 func readText(file string) (string, string) {
     let data, err = os.ReadFile(file)
-    if err != nil {
+    if err != error.No {
         return "", fmt.Sprint(err)
     }
     let s, serr = string(data)
-    if serr != nil {
+    if serr != error.No {
         return "", "not valid UTF-8 text"
     }
     return s, ""

@@ -258,7 +258,7 @@ func build(args []string) int {
     }
     if emit {
         let err = os.WriteFile(out, []u8(ir))
-        if err != nil {
+        if err != error.No {
             eprintErr(err)
             return 1
         }
@@ -324,7 +324,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     }
     if units != 1 && goos != "darwin" {
         let _, lerr = exec.LookPath("ld.lld")
-        if lerr == nil {
+        if lerr == error.No {
             let parts = check.SplitIR(ir)
             if len(parts) > 1 {
                 return clangUnits(parts, out, cc, target, linkFlags, libs)
@@ -333,7 +333,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     }
     let llPath = out + ".honk.ll"
     let werr = os.WriteFile(llPath, []u8(ir))
-    if werr != nil {
+    if werr != error.No {
         eprintErr(werr)
         return 1
     }
@@ -352,7 +352,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
     cmd.Stderr = os.Stderr()
     let rerr = cmd.Run()
     let _ = os.Remove(llPath)
-    if rerr != nil {
+    if rerr != error.No {
         eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, rerr)))
         return 1
     }
@@ -375,10 +375,10 @@ func compileUnits(todo chan int, results chan bool, cc own string, target own []
         cmd.Stdout = os.Stderr()
         cmd.Stderr = os.Stderr()
         let err = cmd.Run()
-        if err != nil {
+        if err != error.No {
             eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, err)))
         }
-        send(results, err == nil)
+        send(results, err == error.No)
     }
 }
 
@@ -392,7 +392,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
     for i in 0..len(parts) {
         let ll = fmt.Sprintf("{}.honk.{}.ll", out, i)
         let werr = os.WriteFile(ll, []u8(parts[i]))
-        if werr != nil {
+        if werr != error.No {
             eprintErr(werr)
             return 1
         }
@@ -442,7 +442,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         cmd.Stdout = os.Stderr()
         cmd.Stderr = os.Stderr()
         let rerr = cmd.Run()
-        if rerr != nil {
+        if rerr != error.No {
             eprintErr(error(fmt.Sprintf("honk build: {} failed: {}", cc, rerr)))
             code = 1
         }
@@ -504,7 +504,7 @@ func run(args []string) int {
     cmd.Stderr = os.Stderr()
     let err = cmd.Run()
     let _ = os.Remove(exe)
-    if err != nil && cmd.ExitCode() < 0 {
+    if err != error.No && cmd.ExitCode() < 0 {
         let mut stderr = os.Stderr()
         let _, _ = fmt.Fprintln(mut stderr, err)
         return 2
@@ -525,7 +525,7 @@ func defaultClang() string {
     for let mut v = 25; v >= minClang; v-- {
         let name = fmt.Sprintf("clang-{}", v)
         let _, err = exec.LookPath(name)
-        if err == nil && clangMajor(name) >= minClang {
+        if err == error.No && clangMajor(name) >= minClang {
             return name
         }
     }
@@ -536,7 +536,7 @@ func defaultClang() string {
 func clangMajor(cc string) int {
     let mut cmd = exec.Command(cc, "--version")
     let out, err = cmd.Output()
-    if err != nil {
+    if err != error.No {
         return 0
     }
     let text, _ = string(out)
@@ -572,7 +572,7 @@ func dirName(dir string) string {
         return path.Base(d)
     }
     let wd, err = os.Getwd()
-    if err != nil {
+    if err != error.No {
         return path.Base(d)
     }
     return path.Base(path.Join(strings.ReplaceAll(wd, "\\", "/"), d))
@@ -607,17 +607,17 @@ func initCmd(args []string) int {
     }
     let modFile = path.Join(dir, "honk.mod")
     let _, serr = os.Stat(modFile)
-    if serr == nil {
+    if serr == error.No {
         eprintln(fmt.Sprintf("honk init: {} already exists", modFile))
         return 1
     }
     let merr = os.MkdirAll(dir)
-    if merr != nil {
+    if merr != error.No {
         eprintErr(merr)
         return 1
     }
     let werr = os.WriteFile(modFile, []u8(fmt.Sprintf("module {}\n", name)))
-    if werr != nil {
+    if werr != error.No {
         eprintErr(werr)
         return 1
     }
@@ -628,7 +628,7 @@ func initCmd(args []string) int {
         let mainFile = path.Join(dir, "main.hk")
         let src = fmt.Sprintf("module main\n\nimport \"fmt\"\n\nfunc main() {{\n    fmt.Println(\"hello from {}\")\n}}\n", name)
         let err = os.WriteFile(mainFile, []u8(src))
-        if err != nil {
+        if err != error.No {
             eprintErr(err)
             return 1
         }
@@ -688,7 +688,7 @@ func fmtCmd(args []string) int {
     if fs.NArg() == 0 {
         let mut stdin = os.Stdin()
         let data, err = io.ReadAll(mut stdin)
-        if err != nil {
+        if err != error.No {
             eprintErr(err)
             return 1
         }
@@ -705,7 +705,7 @@ func fmtCmd(args []string) int {
     for let mut i = 0; i < fs.NArg(); i++ {
         let p = fs.Arg(i)
         let info, err = os.Stat(p)
-        if err != nil {
+        if err != error.No {
             eprintErr(err)
             return 1
         }
@@ -720,7 +720,7 @@ func fmtCmd(args []string) int {
     let mut code = 0
     for i in 0..len(files) {
         let data, err = os.ReadFile(files[i])
-        if err != nil {
+        if err != error.No {
             eprintErr(err)
             code = 1
             continue
@@ -737,7 +737,7 @@ func fmtCmd(args []string) int {
         }
         if write && out != src {
             let werr = os.WriteFile(files[i], []u8(out))
-            if werr != nil {
+            if werr != error.No {
                 eprintErr(werr)
                 code = 1
             }
@@ -752,7 +752,7 @@ func fmtCmd(args []string) int {
 // hkFiles appends the .hk files under dir.
 func hkFiles(dir string, files mut []string) {
     let entries, err = os.ReadDir(dir)
-    if err != nil {
+    if err != error.No {
         return
     }
     for i in 0..len(entries) {
@@ -771,7 +771,7 @@ func hkFiles(dir string, files mut []string) {
 // string and rune; or the lexer's error.
 func dumpTokens(file string) {
     let data, rerr = os.ReadFile(file)
-    if rerr != nil {
+    if rerr != error.No {
         eprintErr(rerr)
         return
     }
@@ -791,7 +791,7 @@ func dumpTokens(file string) {
 // dumpAST prints a file's syntax tree, or the parser's error.
 func dumpAST(file string) {
     let data, rerr = os.ReadFile(file)
-    if rerr != nil {
+    if rerr != error.No {
         eprintErr(rerr)
         return
     }

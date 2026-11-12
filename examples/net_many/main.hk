@@ -14,7 +14,7 @@ func echo(c own net.Conn) {
     let mut line = ""
     for {
         let n, err = conn.Read(mut buf[:])
-        if err != nil {
+        if err != error.No {
             return
         }
         let text, _ = string(clone(buf[0:n]))
@@ -23,7 +23,7 @@ func echo(c own net.Conn) {
             let i = strings.Index(line, "\n")
             let v, _ = strconv.Atoi(clone(line[0:i]))
             let _, werr = conn.Write([]u8(fmt.Sprintf("{}\n", v * v)))
-            if werr != nil {
+            if werr != error.No {
                 return
             }
             line = clone(line[i + 1:len(line)])
@@ -37,7 +37,7 @@ func server(l own net.Listener, n int) error {
         let c, ?err = ln.Accept()
         go echo(own c)
     }
-    return nil
+    return error.No
 }
 
 func client(addr string, k int) (int, error) {
@@ -50,7 +50,7 @@ func client(addr string, k int) (int, error) {
         let v, ?aerr = strconv.Atoi(sc.Text())
         sum += v
     }
-    return sum, nil
+    return sum, error.No
 }
 
 func main() error {
@@ -81,12 +81,12 @@ func main() error {
     fmt.Println(total == want, total)
     let e, _ = recv(srv)
     fmt.Println("server:", e)
-    return nil
+    return error.No
 }
 
 func run(addr own string, k int, out chan int) {
     let v, err = client(addr, k)
-    if err != nil {
+    if err != error.No {
         fmt.Println("client", k, err)
     }
     send(out, v)

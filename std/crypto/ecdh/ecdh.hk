@@ -66,8 +66,8 @@ func (c Curve) GenerateKey() (PrivateKey, error) {
     for {
         let k = rand.Bytes(n.ElemSize())
         let key, err = c.NewPrivateKey(k)
-        if err == nil {
-            return key, nil
+        if err == error.No {
+            return key, error.No
         }
     }
 }
@@ -81,7 +81,7 @@ func (c Curve) NewPrivateKey(key []u8) (PrivateKey, error) {
         }
         let base = x25519.Basepoint()
         let pub = x25519.ScalarMult(key, base[:])
-        return PrivateKey{ curve: c, key: clone(key), pub: clone(pub[:]) }, nil
+        return PrivateKey{ curve: c, key: clone(key), pub: clone(pub[:]) }, error.No
     }
     let n = c.nist()
     if len(key) != n.ElemSize() {
@@ -92,7 +92,7 @@ func (c Curve) NewPrivateKey(key []u8) (PrivateKey, error) {
         return PrivateKey{}, error("crypto/ecdh: invalid private key")
     }
     let pub, _ = n.Bytes(n.ScalarBaseMult(key))
-    return PrivateKey{ curve: c, key: clone(key), pub: pub }, nil
+    return PrivateKey{ curve: c, key: clone(key), pub: pub }, error.No
 }
 
 // NewPublicKey is the public key of key (checked to be on the curve).
@@ -101,14 +101,14 @@ func (c Curve) NewPublicKey(key []u8) (PublicKey, error) {
         if len(key) != 32 {
             return PublicKey{}, error("crypto/ecdh: invalid public key")
         }
-        return PublicKey{ curve: c, key: clone(key) }, nil
+        return PublicKey{ curve: c, key: clone(key) }, error.No
     }
     let n = c.nist()
     let _, ok = n.PointFromBytes(key)
     if !ok {
         return PublicKey{}, error("crypto/ecdh: invalid public key")
     }
-    return PublicKey{ curve: c, key: clone(key) }, nil
+    return PublicKey{ curve: c, key: clone(key) }, error.No
 }
 
 func (k PrivateKey) Curve() Curve {
@@ -146,7 +146,7 @@ func (k PrivateKey) ECDH(remote PublicKey) ([]u8, error) {
         if acc == 0 {
             return []u8{}, error("crypto/ecdh: bad X25519 remote ECDH input: low order point")
         }
-        return clone(s[:]), nil
+        return clone(s[:]), error.No
     }
     let n = k.curve.nist()
     let q, _ = n.PointFromBytes(remote.key)
@@ -154,5 +154,5 @@ func (k PrivateKey) ECDH(remote PublicKey) ([]u8, error) {
     if !ok {
         return []u8{}, error("crypto/ecdh: invalid shared point")
     }
-    return n.Field().Bytes(x), nil
+    return n.Field().Bytes(x), error.No
 }

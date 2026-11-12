@@ -26,7 +26,7 @@ func worker(ctx context.Context, id int, out chan string) {
 
 func main() {
     let bg = context.Background()
-    fmt.Println(bg.Err() == nil)
+    fmt.Println(bg.Err() == error.No)
 
     // cancel by hand: the children stop too
     let parent, cancel = context.WithCancel(bg)
@@ -35,7 +35,7 @@ func main() {
     let out = make(chan string, 4)
     go worker(a, 1, out)
     go worker(b, 2, out)
-    fmt.Println(parent.Err() == nil, a.Err() == nil)
+    fmt.Println(parent.Err() == error.No, a.Err() == error.No)
     cancel()
     let mut got []string
     let r1, _ = recv(out)
@@ -65,7 +65,7 @@ func main() {
     let p2, cancel2 = context.WithCancel(bg)
     let c2, cancelC2 = context.WithCancel(p2)
     cancelC2()
-    fmt.Println(c2.Err(), p2.Err() == nil)
+    fmt.Println(c2.Err(), p2.Err() == error.No)
     cancel2()
     fmt.Println(p2.Err())
 }

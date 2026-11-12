@@ -53,10 +53,10 @@ func readString(b []u8, at int, n int) (string, int, error) {
         return s, i + l, err
     }
     let s, serr = string(clone(b[i:i + l]))
-    if serr != nil {
+    if serr != error.No {
         return "", at, error("qpack: invalid UTF-8 in a header")
     }
-    return s, i + l, nil
+    return s, i + l, error.No
 }
 
 func static(i int) (HeaderField, bool) {
@@ -105,7 +105,7 @@ func Decode(b []u8) ([]HeaderField, error) {
                 return out, error("qpack: invalid static table index")
             }
             let value, vnext, verr = readString(b, next, 7)
-            if verr != nil {
+            if verr != error.No {
                 return out, verr
             }
             append(mut out, HeaderField{ Name: clone(f.Name), Value: value })
@@ -113,11 +113,11 @@ func Decode(b []u8) ([]HeaderField, error) {
         } else if first & 0x20 != 0 {
             // literal field line with literal name: the name's H bit is 0x08
             let name, nnext, nerr = readString(b, at, 3)
-            if nerr != nil {
+            if nerr != error.No {
                 return out, nerr
             }
             let value, vnext, verr = readString(b, nnext, 7)
-            if verr != nil {
+            if verr != error.No {
                 return out, verr
             }
             append(mut out, HeaderField{ Name: name, Value: value })
@@ -126,7 +126,7 @@ func Decode(b []u8) ([]HeaderField, error) {
             return out, error("qpack: decompression failed (a post-base reference)")
         }
     }
-    return out, nil
+    return out, error.No
 }
 
 func putInt(out mut []u8, first u8, n int, v int) {

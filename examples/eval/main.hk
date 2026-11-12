@@ -14,12 +14,12 @@ enum Expr {
 func (e Expr) eval() (int, error) {
     match e {
         Num(n) {
-            return n, nil
+            return n, error.No
         }
         Add(l, r) {
             let a, ?err = l.eval()
             let b, ?err = r.eval()
-            return a + b, nil
+            return a + b, error.No
         }
         Div(l, r) {
             let a, ?err = l.eval()
@@ -27,7 +27,7 @@ func (e Expr) eval() (int, error) {
             if b == 0 {
                 return 0, error("division by zero")
             }
-            return a / b, nil
+            return a / b, error.No
         }
     }
     // exhaustive is-chain: no fall-through possible
@@ -51,5 +51,5 @@ func main() error {
     let e = Div(new(Num(10)), new(Add(new(Num(3)), new(Num(-3)))))
     let v, ?err = e.eval() // fails: main returns the error
     fmt.Println(v)
-    return nil
+    return error.No
 }  // e and xs dropped here
