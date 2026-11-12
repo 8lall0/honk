@@ -342,7 +342,7 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
         // v borrows an entry: changes to the map invalidate it
         if s.Value is syntax.ECall(call) {
             if call.Fun is syntax.ESelector(sel) {
-                c.olock(c.defOf(s.Names[0].Id), sel.X, "", mut st)
+                c.olock(c.defOf(s.Names[0].Id), sel.X, "[*]", mut st) // an entry
             }
         }
         return st
@@ -623,11 +623,12 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     for i in 0..len(caps) {
         let s = caps[i]
         c.ouse(s, fl.Pos, mut st)
+        if fl.Own && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
+            // the env would own what s only borrows (and drop it)
+            c.errorf(fl.Pos, fmt.Sprintf("own func cannot move {} in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
+            continue
+        }
         if fl.Own && c.tracked(s) {
-            if c.syms[s].Borrow {
-                c.errorf(fl.Pos, fmt.Sprintf("own func cannot move {} in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
-                continue
-            }
             c.ochangeSym(s, fl.Pos, -1, mut st)
             st.st.set(s, sMoved)
             st.at.set(s, fl.Pos)
@@ -683,6 +684,8 @@ func (c mut Checker) closureChanges(lit int, pos syntax.Pos, except int, st mut 
     let mut changed, _ = c.info.MutCaptures.get(lit)
     for i in 0..len(changed) {
         c.ochangeSym(changed[i], pos, except, mut st)
+        // a closure being walked that calls this one changes them too
+        c.noteMutVia(changed[i], except)
     }
 }
 
@@ -762,7 +765,9 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     }
     let mut ci, _ = c.info.Calls.get(call.Id)
     let mut borrows []BRec
-    let name = exprString(call.Fun)
+    let mut temps []int
+    let errs0 = len(c.errs)
+    let name = closureName(call.Fun)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.ocloneFunc(call.Args[0].X)
     }
@@ -772,7 +777,10 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         }
     } else if ci.Kind == CallValue {
         c.oread(p, call.Fun, mut st)
+        // a closure being called borrows its captures for the call
+        c.oclosureArg(call.Fun, mut borrows, name)
     }
+    c.otempLocks(borrows, mut temps, mut st)
     for i in 0..len(call.Args) {
         let mut mode = call.Args[i].Mode
         if i < len(ci.Params) {
@@ -782,6 +790,30 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             continue
         }
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name)
+        c.otempLocks(borrows, mut temps, mut st)
+    }
+    // what the call borrows must survive its later arguments: a nested
+    // call there that changes or moves it (f(xs[0], g(mut xs))) would
+    // leave the borrow dangling
+    for k in 0..len(temps) {
+        let s, _ = st.st.get(temps[k])
+        let dangles = !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
+        if s != sOwned && dangles && len(c.errs) == errs0 {
+            let at, _ = st.at.get(temps[k])
+            c.errorf(at, fmt.Sprintf("{}: {} is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
+        }
+        let _, _ = st.st.del(temps[k])
+        let _, _ = st.at.del(temps[k])
+        let _, _ = c.lockWhy.del(temps[k])
+    }
+    if len(temps) > 0 {
+        let mut kept []OLock
+        for l in c.ownLocks {
+            if l.sym > temps[0] || l.sym < temps[len(temps) - 1] { // nested calls removed theirs
+                append(mut kept, clone(l))
+            }
+        }
+        c.ownLocks = kept
     }
     // calling a closure that changes its captures changes them; so does
     // passing one to a function, which may call it
@@ -797,11 +829,18 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
+    // the storage x names: through borrows to what they borrow (a borrow
+    // of xs[0] and xs itself overlap)
+    let mut chain []int
+    let root, path = c.resolve(pl.root, pl.path, mut chain)
     if mode == syntax.ModeOwn {
+        if x is syntax.EFunc(fl) {
+            c.oownLitArg(fl, borrows, fname)
+        }
         if pl.isPlace && pl.root >= 0 {
             if known && !c.isCopy(t) {
                 for i in 0..len(borrows) {
-                    if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) {
+                    if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
                         c.errorf(exprPos(x), fmt.Sprintf("{}: cannot move {} while {} is borrowed in the same call", fname, exprString(x), borrows[i].desc))
                     }
                 }
@@ -811,6 +850,10 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
         return
     }
     c.oread(p, x, mut st)
+    if c.closureLit(x) >= 0 {
+        c.oclosureArg(x, mut borrows, fname) // its captures, not the binding
+        return
+    }
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
@@ -821,17 +864,176 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
     if isMut {
         c.ochange(x, exprPos(x), mut st)
     }
-    let desc = exprString(x)
-    for i in 0..len(borrows) {
-        if borrows[i].root == pl.root && pathsOverlap(borrows[i].path, pl.path) && (isMut || borrows[i].mut_) {
-            let mut word = "read"
-            if isMut {
-                word = "mut"
-            }
-            c.errorf(exprPos(x), fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, desc, word, borrows[i].desc))
+    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x) }, exprPos(x), mut borrows, fname)
+}
+
+// stablePath: a place of struct fields only, whose storage stays where it
+// is while the variable lives (no element, box, map entry or payload,
+// which a change can free or reuse).
+func stablePath(path string) bool {
+    for seg in splitPath(path) {
+        if !strings.HasPrefix(seg, ".") || seg == ".*" || len(seg) > 1 && seg[1] >= '0' && seg[1] <= '9' {
+            return false
         }
     }
-    append(mut borrows, BRec{ root: pl.root, path: clone(pl.path), mut_: isMut, desc: desc })
+    return true
+}
+
+// movedOut: root, or a part of it overlapping path, is (maybe) moved.
+func (c mut Checker) movedOut(root int, path string, st OState) bool {
+    if !c.tracked(root) {
+        return false
+    }
+    let s, _ = st.st.get(root)
+    if s != sOwned {
+        return true
+    }
+    let prefix = fmt.Sprintf("{}|", root)
+    for k in st.pm.keys() {
+        if strings.HasPrefix(k, prefix) && pathsOverlap(k[len(prefix):len(k)], path) {
+            return true
+        }
+    }
+    return false
+}
+
+// otempLocks locks the places borrowed by a call's arguments since the
+// last call (temps[k] is borrows[k]'s lock), so that a later argument
+// changing one invalidates it.
+func (c mut Checker) otempLocks(borrows []BRec, temps mut []int, st mut OState) {
+    for k in len(temps)..len(borrows) {
+        if c.ownTemp > -2 {
+            c.ownTemp = -2
+        } else {
+            c.ownTemp--
+        }
+        let sym = c.ownTemp
+        append(mut c.ownLocks, OLock{ sym: sym, root: borrows[k].root, path: clone(borrows[k].path), desc: clone(borrows[k].desc) })
+        st.st.set(sym, sOwned)
+        let _, _ = st.at.del(sym)
+        append(mut temps, sym)
+    }
+}
+
+// oborrowArg adds b to the borrows of a call, reporting a conflict with
+// the earlier ones (one mut borrow, or many read borrows).
+func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, fname string) {
+    for i in 0..len(borrows) {
+        if borrows[i].root == b.root && pathsOverlap(borrows[i].path, b.path) && (b.mut_ || borrows[i].mut_) {
+            let mut word = "read"
+            if b.mut_ {
+                word = "mut"
+            }
+            c.errorf(pos, fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, b.desc, word, borrows[i].desc))
+        }
+    }
+    append(mut borrows, own b)
+}
+
+// closureLit is the literal of a closure that borrows: a borrowing literal
+// or a let-bound one; -1 otherwise.
+func (c Checker) closureLit(e syntax.Expr) int {
+    match e {
+        syntax.EFunc(fl) {
+            if !fl.Own {
+                return fl.Id
+            }
+        }
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            if c.closureSyms.has(f) {
+                let lit, _ = c.closureSyms.get(f)
+                return lit
+            }
+        }
+        else {
+        }
+    }
+    return -1
+}
+
+// closureCaps lists what the closure lit reaches: its captures and what
+// the closures it calls change.
+func (c Checker) closureCaps(lit int) []int {
+    let mut caps, _ = c.info.Captures.get(lit)
+    let changed, _ = c.info.MutCaptures.get(lit)
+    for s in changed {
+        let mut seen = false
+        for k in caps {
+            if k == s {
+                seen = true
+            }
+        }
+        if !seen {
+            append(mut caps, s)
+        }
+    }
+    return caps
+}
+
+// oclosureArg: a closure passed to a call (or called) borrows its
+// captures for the call: mut those it changes, read the others (copy
+// values read are copies, as for arguments).
+func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string) {
+    let lit = c.closureLit(x)
+    if lit < 0 {
+        return
+    }
+    let mut changed, _ = c.info.MutCaptures.get(lit)
+    let n = len(borrows) // checked against the call's others, not each other
+    let mut mine []BRec
+    for s in c.closureCaps(lit) {
+        let mut isMut = false
+        for k in changed {
+            if k == s {
+                isMut = true
+            }
+        }
+        if !isMut && c.isCopy(c.syms[s].Type) {
+            continue
+        }
+        let mut chain []int
+        let root, path = c.resolve(s, "", mut chain)
+        let desc = fmt.Sprintf("{} (captured by {})", c.syms[s].Name, closureName(x))
+        let mut word = "read"
+        if isMut {
+            word = "mut"
+        }
+        for i in 0..n {
+            if borrows[i].root == root && pathsOverlap(borrows[i].path, path) && (isMut || borrows[i].mut_) {
+                c.errorf(exprPos(x), fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, desc, word, borrows[i].desc))
+            }
+        }
+        append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc })
+    }
+    for b in mine {
+        append(mut borrows, clone(b))
+    }
+}
+
+func closureName(e syntax.Expr) string {
+    if e is syntax.EFunc(_) {
+        return "the function literal"
+    }
+    return exprString(e)
+}
+
+// oownLitArg: an own literal passed to a call moves its captures in,
+// which must not be borrowed by the same call.
+func (c mut Checker) oownLitArg(fl syntax.FuncLit, borrows []BRec, fname string) {
+    let mut caps, _ = c.info.Captures.get(fl.Id)
+    for s in caps {
+        if c.isCopy(c.syms[s].Type) {
+            continue
+        }
+        let mut chain []int
+        let root, path = c.resolve(s, "", mut chain)
+        for i in 0..len(borrows) {
+            if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
+                c.errorf(fl.Pos, fmt.Sprintf("{}: the own func moves {} in while {} is borrowed in the same call", fname, c.syms[s].Name, borrows[i].desc))
+            }
+        }
+    }
 }
 
 // ---------- local borrows ----------
@@ -1083,8 +1285,14 @@ func (c Checker) capturedHere(sym int) bool {
 // noteMutCapture records that the closures being walked change sym, if
 // they capture it.
 func (c mut Checker) noteMutCapture(sym int) {
+    c.noteMutVia(sym, -1)
+}
+
+// noteMutVia records that the closures being walked change sym, if they
+// capture it or capture via (a closure that changes it).
+func (c mut Checker) noteMutVia(sym int, via int) {
     for let mut i = 0; i < len(c.ownCaps); i++ {
-        if !c.ownCaps[i].has(sym) {
+        if !c.ownCaps[i].has(sym) && (via < 0 || !c.ownCaps[i].has(via)) {
             continue
         }
         let lit = c.ownLits[i]

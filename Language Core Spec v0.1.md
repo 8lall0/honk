@@ -252,6 +252,7 @@ A **function literal** is a function written as an expression: `func(params) res
 - An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `go`. It may change its own captures (when they were `let mut`); the state persists between calls.
 - A closure body cannot move a captured variable out, since the closure may be called again (clone it).
 - A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy.
+- An `own func` cannot capture a borrow (a read parameter, a local borrow, an `is` binding, a closure that borrows): it would own what it only borrows. Clone the value into a variable first.
 - A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `go` needs its function and function arguments `own`.
 
 ```
@@ -772,7 +773,7 @@ Six rules, all checkable one function at a time with no lifetime annotations.
 3. **Copies.** Copy types are duplicated instead of moved.
 4. **Drops.** When an owner goes out of scope (end of block, `break`, `continue`, `return`), its value is freed, recursively, in reverse declaration order. A moved-from variable is not dropped.
 5. **Second-class borrows.** Borrows exist only as parameters and local bindings (see *Local borrows*). They cannot be stored in a struct or array, returned, or passed `own`.
-6. **Exclusive mutation.** In one call, a value may be passed as many read borrows **or** as one `mut` borrow, never both. `f(mut a, a)` and `f(mut a, mut a)` are rejected. This also applies to parts: `f(mut a.x, a)` is rejected. A copy-type value passed in read mode is a copy, not a borrow, so it never conflicts: `add(mut c, c.n)` is fine when `c.n` is an `int`.
+6. **Exclusive mutation.** In one call, a value may be passed as many read borrows **or** as one `mut` borrow, never both. `f(mut a, a)` and `f(mut a, mut a)` are rejected. This also applies to parts: `f(mut a.x, a)` is rejected. A copy-type value passed in read mode is a copy, not a borrow, so it never conflicts: `add(mut c, c.n)` is fine when `c.n` is an `int`. A local borrow counts as the place it borrows (`let t = xs[0]` then `f(t, mut xs)` is rejected), and a closure passed to the call (or called) as the variables it captures, mutably for those it changes (`each(xs, func(s string) { append(mut xs, s) })` is rejected). Nor may a later argument change what an earlier one borrows inside the call: `f(xs[0], g(mut xs))` is rejected, since `g` could free the element; compute `g(mut xs)` first. (Changing a whole variable or its struct fields there is fine, `g.emit(g.next())`, unless it is moved away.)
 
 ### What the checker tracks
 

@@ -1,0 +1,10 @@
+// expect: f: p is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)
+module main
+import "fmt"
+struct P { name string }
+func f(a P, b own P) { fmt.Println(a.name, b.name) }
+func main() {
+    let mut p *P
+    p.name = "a" + "b"
+    f(p, unbox(own p))
+}

@@ -1,0 +1,9 @@
+// expect: g: cannot borrow xs as mut while xs (captured by f) is also borrowed in the same call (one mut borrow, or many read borrows)
+module main
+import "fmt"
+func g(f func(), xs mut []string) { let t = xs[0]; f(); fmt.Println(t) }
+func main() {
+    let mut xs = []string{"a" + "b"}
+    let f = func() { truncate(mut xs, 0) }
+    g(f, mut xs)
+}

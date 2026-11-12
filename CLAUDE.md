@@ -240,6 +240,22 @@ changed) before committing.
   normal drop of the rest is correct.
   One `mut` borrow or many read borrows per call (overlapping fields count);
   copy-type values in read mode are copies, not borrows (`add(mut c, c.n)`).
+  **Soundness audit** (2026-11-12, user's call; `scripts/ownmatrix.py`
+  checks 1262 generated programs, borrow form x change x use order x
+  control flow, run by ci-local's linux job): a call's borrows are
+  compared by the storage they reach (`resolve`: a borrow of xs[0] and
+  `mut xs` conflict); a closure argument, or the closure called, borrows
+  its captures for the call (`oclosureArg`: mut those in MutCaptures,
+  which now include what the closures it calls change, `noteMutVia`);
+  an own literal argument moves its captures (`oownLitArg`); an own
+  literal capturing a borrow is an error (it was a double free: the
+  check required `tracked`, never true for borrows); each argument's
+  borrow is a temporary lock (`otempLocks`, syms -2, -3...) so a later
+  argument changing it is an error when that frees it (`stablePath`:
+  not for a variable's own struct fields unless moved: `g.emit(g.t())`
+  stays legal); `m.get` borrows lock `m[*]`. Found one latent case in
+  the compiler (generics.hk appended to c.ts.named[i] while c.ts.slice
+  grew the table).
 - **`*T` zero value is lazy**: no allocation until first use (null until then;
   a never-used box still drops a zero T).
 - **Closures** (decided 2026-10-30): `func(params) results { body }` borrows its
@@ -757,10 +773,6 @@ borrows; most others are real conflicts with `g mut` methods).
   a child canceled first removes itself from its parent. WithTimeout/
   WithDeadline start an `expire` goroutine that sleeps in <= 50ms steps
   (ends soon after an earlier cancel).
-- A local `[131072]int` (1 MB) makes clang take minutes: the backend
-  moves fixed arrays as first-class LLVM aggregates (`store [N x T]
-  zeroinitializer`, loads of the whole value), which LLVM handles badly
-  when large; to fix with the IR-size work (memset/memcpy for big ones).
 - Backend gaps: none known. (`go f()` through a
   func value is named at run time after the function it holds:
   `@honk_fn_name` over a table of `.fv` thunks and literals; a literal is

@@ -1,0 +1,9 @@
+// expect: s.each: cannot borrow s (captured by the function literal) as mut while s is also borrowed in the same call (one mut borrow, or many read borrows)
+module main
+import "fmt"
+struct S { items []string }
+func (s mut S) each(f func()) { let t = s.items[0]; f(); fmt.Println(t) }
+func main() {
+    let mut s = S{ items: []string{"a" + "b"} }
+    s.each(func() { truncate(mut s.items, 0) })
+}

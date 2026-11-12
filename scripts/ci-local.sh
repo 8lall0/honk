@@ -3,7 +3,7 @@
 # test.yml on one Linux amd64 machine (default: all three).
 #
 #   linux    honk from the seed (clang only), then every test, the
-#            bootstrap and the seed check
+#            bootstrap and the seed check, then scripts/ownmatrix.py
 #   arm64    every test built for arm64 Linux, linked statically against
 #            an aarch64 glibc ($SYSROOT, default /usr/aarch64-linux-gnu),
 #            and run under qemu-aarch64
@@ -34,7 +34,9 @@ linux() {
         "$W/honk0" build -o "$W/honk" . || return 1
     HONK=$W/honk
     step "linux: tests"
-    HONK_CC=$CC "$W/honk" run tests -honk "$W/honk" -bootstrap -seed
+    HONK_CC=$CC "$W/honk" run tests -honk "$W/honk" -bootstrap -seed || return 1
+    step "linux: ownership matrix"
+    HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix"
 }
 
 # runner builds the test runner natively, so that only the programs it
