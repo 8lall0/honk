@@ -20,7 +20,7 @@ def main():
     out = subprocess.run(["lake", "exe", "honkdiff", n, seed, size], cwd=os.path.join(root, "proof"),
                          capture_output=True, text=True, check=True).stdout
     progs = []
-    for chunk in out.split("== ")[1:]:
+    for chunk in out.split("@@honkdiff ")[1:]:
         head, _, src = chunk.partition("\n")
         verdict, outcome = head.split()
         progs.append((verdict == "1", outcome, src))

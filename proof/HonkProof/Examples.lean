@@ -78,6 +78,7 @@ def outcome : Except Fault St → String
   | .error .dfree => "double free"
   | .error .stuck => "stuck"
   | .error .panic => "panic (index out of range)"
+  | .error .fuel => "out of fuel"
 
 def run (s : Stmt) : Bool × String :=
   ((check (fun _ => none) s).isSome, outcome (exec empty s))

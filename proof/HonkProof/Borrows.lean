@@ -79,6 +79,8 @@ inductive Fault where
   | stuck
   /-- a defined panic: an index out of range -/
   | panic
+  /-- out of fuel: a loop ran longer than the run allowed (fragment 4) -/
+  | fuel
 
 /-! ## The machine -/
 

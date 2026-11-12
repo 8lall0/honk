@@ -2,3 +2,4 @@ import HonkProof.Moves
 import HonkProof.Examples
 import HonkProof.Control
 import HonkProof.Borrows
+import HonkProof.Full
