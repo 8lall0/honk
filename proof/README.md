@@ -114,6 +114,22 @@ hold integers, no shadowing, borrows only as a read through a box.
 - The examples run a sender that keeps writing after sending (a data race
   in Go): rejected, and a use after free on the machine.
 
+## Fragment 6: `rc` between threads (`HonkProof/Rc.lean`)
+
+- An rc block holds a value and its access state: an updater thread, or
+  readers. Threads start a read or update lend of an rc they hold a handle
+  to (`r.read(f)`, `r.update(f)`), reach the value inside it, and end it.
+  A conflicting begin is a defined panic: Honk's rc never waits.
+- Each thread is checked on its own: lends well bracketed, writes only in
+  an update lend, reads in any lend.
+- **`run_safe`**: no interleaving gets stuck (no access outside a lend);
+  runs end or stop on a defined panic. **`write_excl`**: while a thread
+  writes an rc's value, no other thread is in a lend of it.
+  **`read_shared`**: while a thread reads it, no other thread updates it.
+  So no data race on an rc's value. Reference counting is left out (blocks
+  live forever here). `sync.Mutex` is a one-slot channel in Honk: fragment
+  5 covers it.
+
 ## The link to the compiler: `scripts/modeldiff.py`
 
 `lake exe honkdiff N SEED SIZE` generates random fragment-4 programs (branches, loops, borrows, reallocating slices)
@@ -140,5 +156,5 @@ assignment does: the model leaks it, honk drops it; both safe.) The local CI's l
 ## Next
 
 1. Partial moves (struct fields), `let mut` borrows, nested boxes.
-2. Fragment 5 with the borrow rules (borrows never cross threads), `rc`'s
-   run-time read/update states, and `sync.Mutex` over a channel.
+2. Fragment 5 with the borrow rules (borrows never cross threads); rc's
+   reference counting.
