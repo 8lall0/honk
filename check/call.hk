@@ -83,6 +83,9 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                 if sym >= 0 && (c.syms[sym].Kind == SymModule || c.syms[sym].Kind == SymType) {
                     c.info.Uses.set(id.Id, sym)
                     if c.syms[sym].Kind == SymModule {
+                        if f.Name == "Spawn" && c.modPaths[c.syms[sym].Import] == "std/thread" {
+                            return c.threadSpawn(p, call)
+                        }
                         let m = c.member(c.syms[sym].Import, id.Name, f.Name, f.Pos)
                         if m < 0 {
                             c.argsOnly(p, call)
@@ -619,7 +622,7 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int 
             ci.HasRecv = true
             ci.Recv = PType{ Mode: syntax.ModeRead, T: pool }
             c.info.Calls.set(call.Id, own ci)
-            let t = c.goExpr(p, ge, call.Pos, inner)
+            let t = c.goExpr(p, ge, call.Pos, inner, false)
             c.info.Types.set(inner.Id, t)
             return t
         }
@@ -629,7 +632,29 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int 
     return TInvalid
 }
 
-func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr) int {
+// threadSpawn checks thread.Spawn(f(args)): f runs on a new OS thread,
+// with go's rules (copy or own arguments; a chan error if f returns error).
+// Threads are not goroutines: they do not make the program use them.
+func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) int {
+    if len(call.Args) == 1 && call.Args[0].Mode == syntax.ModeRead {
+        if call.Args[0].X is syntax.ECall(inner) {
+            let ge = c.freshId()
+            c.info.PoolGos.set(call.Id, ge)
+            c.info.PoolGoCalls.set(ge, inner.Id)
+            let mut ci = newCallInfo(CallThreadSpawn)
+            ci.Name = "Spawn"
+            c.info.Calls.set(call.Id, own ci)
+            let t = c.goExpr(p, ge, call.Pos, inner, true)
+            c.info.Types.set(inner.Id, t)
+            return t
+        }
+    }
+    c.errorf(call.Pos, "thread.Spawn takes one function call: thread.Spawn(f(args))")
+    c.argsOnly(p, call)
+    return TInvalid
+}
+
+func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr, thread bool) int {
     if call.Fun is syntax.EFunc(fl) {
         c.goLits.set(fl.Id, true) // run once, never cloned: any captures
     }
@@ -672,7 +697,9 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
         c.errorf(pos, fmt.Sprintf("go needs a function that returns nothing or only error; {} returns {}", name, c.ts.str(rt)))
     }
     c.info.Types.set(id, t)
-    c.goExprs.set(id, isStdPath(c.modPaths[c.mod]))
+    if !thread {
+        c.goExprs.set(id, isStdPath(c.modPaths[c.mod]))
+    }
     return t
 }
 

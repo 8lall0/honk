@@ -1,0 +1,33 @@
+// thread.Spawn: OS threads outside the goroutine runtime
+module main
+
+import "errors"
+import "fmt"
+import "thread"
+import "time"
+
+func square(x int, out chan int) {
+    time.Sleep(time.Duration(20000000))
+    send(out, x * x)
+}
+
+func fails(msg own string) error {
+    return errors.New(msg)
+}
+
+func forever(c chan int) {
+    let _v, _ok = recv(c)
+}
+
+func main() {
+    let out = make(chan int, 0)
+    thread.Spawn(square(7, out))
+    let v, _ = recv(out)
+    fmt.Println("square", v)
+    let e = thread.Spawn(fails(own "boom"))
+    let err, _ = recv(e)
+    fmt.Println("error", err)
+    let never = make(chan int, 0)
+    thread.Spawn(forever(never))
+    fmt.Println("main returns")
+}

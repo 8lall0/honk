@@ -668,6 +668,18 @@ changed) before committing.
 - **Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
   never mut. Callee sees `[]T`; `xs...` spreads a slice (only argument for
   the variadic part). CallInfo.Params is expanded per argument.
+- **Threads** (2026-11-12, first stage of the approved threads/pools
+  design: no `go` keyword later, `p.Go` on explicit pools only):
+  `thread.Spawn(f(args))` (checker `threadSpawn`, CallThreadSpawn,
+  PoolGos like p.Go; gen: goStart with pool "-1", no sawGo) runs f on an
+  OS thread (`honk_spawn`: a G record bound to it, `%gr` field 24 = 1,
+  outside honk_live/honk_gs; `honk_bound` = main or a thread: park,
+  ready and sleep wait on its cond like main's; never blocked-counted,
+  never stopped (should_stop false), no native accounting;
+  `@honk_threads` > 0 forbids deadlock reports, the last thread's exit
+  checks for one). Threads end with the process without drops. Not yet:
+  per-channel locks and small waiters (threads still take the scheduler
+  lock), 64 MB thread stacks (pthread default now).
 - **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread)/`Default()`;
   `p.Go(f(args))` = `go` on that pool (CallPoolGo, PoolGos); `go f()` = default
   pool (NumCPU threads, `routine.SetMaxThreads`). A goroutine holds a pool slot
@@ -868,15 +880,27 @@ borrows; most others are real conflicts with `g mut` methods).
   thunk per function (`cThunk`: leave_native, call, enter_native) and
   the wrapper finds it by the value's .fv code in `@honk_cb_table`
   (`honk_cb_lookup`, panics if absent)). A callback runs only within a
-  C call Honk made on that goroutine (2026-11-12, audit): `honk_c_enter`/
-  `leave` around each C call count `c_depth` (`%gr` field 21; a
+  C call Honk made on that goroutine (2026-11-12, audit): `honk_enter_c`/
+  `leave_c` around each C call count `c_depth` (`%gr` field 21; a
   thread-local `@honk_c_tl` without goroutines), the thunk's
   `honk_cb_enter` requires > 0 (and sets 0 while the Honk function runs);
   a thread Honk did not start (no thread state, signal stack, G), a
   signal handler over Honk code, or a late call (atexit) prints `fatal:
   a C callback was called outside a call to C` and `_exit(2)`
   (examples/errors/c_callback_late). Attaching foreign threads (Go's
-  needm) is not done. Structs by value (2026-11-04):
+  needm) is not done. **Cheap C calls** (2026-11-12, 63 → 6 ns with
+  goroutines; 3 ns without): enter_c marks the goroutine in C (`%gr`
+  field 22: 0 Honk, 1 in C, 2 counted) with no lock, leave_c CASes 1→0;
+  the monitor (`honk_nat_check`, each tick, for the goroutine on every
+  busy worker and main) counts a call seen in C on two ticks in a row
+  (CAS 1→2, then the old enter_native accounting: native count, main's
+  cond, pool.native, pool_fill, busy flag) and ticks again within 1 ms
+  after a first sighting (`honk_nat_soon`; field 23 is the mark); leaving
+  a counted call takes the lock to undo it (`honk_nat_back`). So a
+  blocking C call frees its pool slot within ~1-11 ms (Go's
+  entersyscall/sysmon). std natives that block (read, accept, exec)
+  keep the eager enter/leave_native: a delayed handover would add
+  latency to servers. Structs by value (2026-11-04):
   `own p S` (`ffiByValue`: a struct of scalars, no drop, not empty) and
   struct results; the backend applies the C ABI itself (`cPass`, C
   layout from `cSize`/`cFields`): Windows x64 1/2/4/8 bytes as iN, else

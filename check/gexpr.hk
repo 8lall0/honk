@@ -1405,6 +1405,17 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         let v, types = g.ifaceCall(p, call, ci)
         g.stopCheck()
         return v, types
+    } else if k == CallThreadSpawn {
+        let ge, _ = g.c.info.PoolGos.get(call.Id)
+        if call.Args[0].X is syntax.ECall(inner) {
+            let v, t = g.goStart(p, ge, call.Pos, inner, "-1")
+            let mut rs []int
+            if v == "" {
+                return "", rs
+            }
+            append(mut rs, t)
+            return v, rs
+        }
     } else if k == CallPoolGo {
         if call.Fun is syntax.ESelector(sel) {
             let pv = g.value(p, sel.X)

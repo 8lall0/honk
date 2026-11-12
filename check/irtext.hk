@@ -2747,7 +2747,7 @@ func schedIR() string {
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64 }
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64 }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
@@ -2778,6 +2778,7 @@ func schedIR() string {
 @honk_live = internal global i64 0
 @honk_blocked = internal global i64 0
 @honk_native = internal global i64 0
+@honk_threads = internal global i64 0 ; live thread.Spawn threads: no deadlock while any runs
 @honk_gs = internal global %slice zeroinitializer
 @honk_pools = internal global %slice zeroinitializer
 @honk_wks = internal global %slice zeroinitializer
@@ -2904,6 +2905,9 @@ define private i1 @honk_is_dead() {
 define private i1 @honk_should_stop() {
 entry:
   %g = call ptr @honk_cur_g()
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %no, label %look
+look:
   %d = call i1 @honk_is_dead()
   br i1 %d, label %dead, label %live
 dead:
@@ -3320,8 +3324,94 @@ done:
   ret void
 }
 
+; is_thread reports whether g is a thread.Spawn thread (field 24)
+define private i1 @honk_is_thread(ptr %g) {
+  %kp = getelementptr %gr, ptr %g, i32 0, i32 24
+  %k = load i64, ptr %kp
+  %r = icmp eq i64 %k, 1
+  ret i1 %r
+}
+
+; bound reports whether g has a thread of its own (main or a thread): it
+; waits on its condition variable instead of leaving a worker
+define private i1 @honk_bound(ptr %g) {
+  %m = load ptr, ptr @honk_main_g
+  %ism = icmp eq ptr %g, %m
+  %ist = call i1 @honk_is_thread(ptr %g)
+  %r = or i1 %ism, %ist
+  ret i1 %r
+}
+
+; spawn runs fn(env) on a new OS thread (thread.Spawn). Its record is
+; outside the live count and the goroutine list: no deadlock is found
+; while it runs, it never stops at the program's end (it ends with the
+; process, its drops not run), and it belongs to no pool.
+define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
+  call void @honk_lock()
+  %g = call ptr @honk_new_g(%str %name, i64 -1)
+  %l = load i64, ptr @honk_live
+  %l1 = sub i64 %l, 1
+  store i64 %l1, ptr @honk_live
+  call void @honk_ptrs_remove(ptr @honk_gs, ptr %g)
+  %fp = getelementptr %gr, ptr %g, i32 0, i32 13
+  store ptr %fn, ptr %fp
+  %ep = getelementptr %gr, ptr %g, i32 0, i32 14
+  store ptr %env, ptr %ep
+  %kp = getelementptr %gr, ptr %g, i32 0, i32 24
+  store i64 1, ptr %kp
+  %t = load i64, ptr @honk_threads
+  %t1 = add i64 %t, 1
+  store i64 %t1, ptr @honk_threads
+  call void @honk_unlock()
+  call void @honk_thread_go(ptr @honk_spawn_entry, ptr %g)
+  ret void
+}
+
+define private void @honk_spawn_entry(ptr %g) {
+entry:
+  store ptr %g, ptr @honk_cur
+  %fp = getelementptr %gr, ptr %g, i32 0, i32 13
+  %fn = load ptr, ptr %fp
+  %ep = getelementptr %gr, ptr %g, i32 0, i32 14
+  %env = load ptr, ptr %ep
+  call void %fn(ptr %env)
+  call void @honk_lock()
+  %t = load i64, ptr @honk_threads
+  %t1 = sub i64 %t, 1
+  store i64 %t1, ptr @honk_threads
+  ; the last thread gone, the goroutines may all be blocked: a deadlock
+  %nothr = icmp eq i64 %t1, 0
+  %l = load i64, ptr @honk_live
+  %b = load i64, ptr @honk_blocked
+  %all = icmp eq i64 %b, %l
+  %some = icmp sgt i64 %l, 0
+  %dl0 = and i1 %nothr, %all
+  %dl = and i1 %dl0, %some
+  br i1 %dl, label %deadlock, label %free
+deadlock:
+  store i64 1, ptr @honk_deadlocked
+  %msg = load %str, ptr @.s.deadlock
+  %np = getelementptr %gr, ptr %g, i32 0, i32 1
+  %name = load %str, ptr %np
+  call void @honk_panic(%str %msg, %str %name)
+  unreachable
+free:
+  %cp = getelementptr %gr, ptr %g, i32 0, i32 6
+  call void @honk_cond_destroy(ptr %cp)
+  call void @free(ptr %g)
+  call void @honk_unlock()
+  ret void
+}
+
 ; go starts fn(env) as a new goroutine on a pool
 define private void @honk_go(ptr %fn, ptr %env, i64 %pool, %str %name) {
+entry:
+  %thr = icmp eq i64 %pool, -1
+  br i1 %thr, label %thread, label %co
+thread:
+  call void @honk_spawn(ptr %fn, ptr %env, %str %name)
+  ret void
+co:
   call void @honk_lock()
   %g = call ptr @honk_new_g(%str %name, i64 %pool)
   %fp = getelementptr %gr, ptr %g, i32 0, i32 13
@@ -3362,7 +3452,10 @@ check:
   %b = load i64, ptr @honk_blocked
   %some = icmp sgt i64 %l1, 0
   %all = icmp eq i64 %b, %l1
-  %dl = and i1 %some, %all
+  %nt = load i64, ptr @honk_threads
+  %nothr = icmp eq i64 %nt, 0
+  %dl0 = and i1 %some, %all
+  %dl = and i1 %dl0, %nothr
   br i1 %dl, label %deadlock, label %out
 deadlock:
   store i64 1, ptr @honk_deadlocked
@@ -3382,7 +3475,10 @@ out:
 ; It returns false if the program ended first.
 define private i1 @honk_park(ptr %g, ptr %op, %str %pos) {
 entry:
-  %d0 = call i1 @honk_is_dead()
+  %th = call i1 @honk_is_thread(ptr %g)
+  %dz = call i1 @honk_is_dead()
+  %nth = xor i1 %th, true
+  %d0 = and i1 %dz, %nth
   br i1 %d0, label %over, label %start
 over:
   ret i1 false
@@ -3394,11 +3490,16 @@ start:
   store %str %pos, ptr %atp
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   store i64 0, ptr %wp
+  br i1 %th, label %sleep, label %count
+count:
   %b = load i64, ptr @honk_blocked
   %b1 = add i64 %b, 1
   store i64 %b1, ptr @honk_blocked
   %l = load i64, ptr @honk_live
-  %all = icmp eq i64 %b1, %l
+  %allg = icmp eq i64 %b1, %l
+  %nt = load i64, ptr @honk_threads
+  %nothr = icmp eq i64 %nt, 0
+  %all = and i1 %allg, %nothr
   br i1 %all, label %deadlock, label %sleep
 deadlock:
   store i64 1, ptr @honk_deadlocked
@@ -3406,8 +3507,7 @@ deadlock:
   call void @honk_panic(%str %msg, %str %pos)
   unreachable
 sleep:
-  %m = load ptr, ptr @honk_main_g
-  %ismain = icmp eq ptr %g, %m
+  %ismain = call i1 @honk_bound(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   br label %loop
@@ -3416,7 +3516,8 @@ loop:
   %woke = icmp ne i64 %w, 0
   br i1 %woke, label %resumed, label %checkdead
 checkdead:
-  %d = call i1 @honk_is_dead()
+  %dd = call i1 @honk_is_dead()
+  %d = and i1 %dd, %nth
   br i1 %d, label %stopped, label %wait
 wait:
   br i1 %ismain, label %mainwait, label %cowait
@@ -3441,13 +3542,17 @@ resumed:
 ; ready wakes a parked goroutine (the lock is held)
 define private void @honk_ready(ptr %g) {
 entry:
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %wake, label %count
+count:
   %b = load i64, ptr @honk_blocked
   %b1 = sub i64 %b, 1
   store i64 %b1, ptr @honk_blocked
+  br label %wake
+wake:
   %wp = getelementptr %gr, ptr %g, i32 0, i32 4
   store i64 1, ptr %wp
-  %m = load ptr, ptr @honk_main_g
-  %ismain = icmp eq ptr %g, %m
+  %ismain = call i1 @honk_bound(ptr %g)
   br i1 %ismain, label %main, label %co
 main:
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
@@ -3487,13 +3592,16 @@ start:
   %dlp = getelementptr %gr, ptr %g, i32 0, i32 15
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
-  %ismain = icmp eq ptr %g, %m
+  %ismain = call i1 @honk_bound(ptr %g)
+  %th = call i1 @honk_is_thread(ptr %g)
+  %nth = xor i1 %th, true
   call void @honk_lock()
   store i64 %end, ptr %dlp
   call void @honk_busy(ptr %g, i1 false)
   br label %loop
 loop:
-  %dead = call i1 @honk_is_dead()
+  %dz = call i1 @honk_is_dead()
+  %dead = and i1 %dz, %nth
   br i1 %dead, label %out, label %check
 check:
   %now = call i64 @honk_mono_raw()
@@ -3578,6 +3686,8 @@ wbody:
   store i64 %j1, ptr %ip
   br i1 %idle, label %wloop, label %busy
 busy:
+  %first = call i1 @honk_nat_check(ptr %cur)
+  call void @honk_nat_soon(i1 %first, ptr %waitp)
   %sincep = getelementptr %wk, ptr %w, i32 0, i32 3
   %since = load i64, ptr %sincep
   %ran = sub i64 %now, %since
@@ -3592,6 +3702,9 @@ attend:
   %at = atomicrmw add ptr @honk_attention, i64 1 monotonic, align 8
   br label %wloop
 rest:
+  %mg = load ptr, ptr @honk_main_g
+  %mfirst = call i1 @honk_nat_check(ptr %mg)
+  call void @honk_nat_soon(i1 %mfirst, ptr %waitp)
   call void @honk_watchdog(i64 %now)
   %wait = load i64, ptr %waitp
   %wait1 = call i64 @llvm.smax.i64(i64 %wait, i64 1)
@@ -3774,25 +3887,164 @@ ok:
   ret ptr %p
 }
 
-; c_enter / c_leave surround a call to a C function
-define private void @honk_c_enter() {
-  %p = call ptr @honk_c_slot()
-  %n = load i64, ptr %p
+; enter_c / leave_c surround a call to a C function. With goroutines,
+; entering marks the goroutine in C (field 22: 0 running Honk code, 1 in
+; C, 2 in C and counted as native) with no lock: a short call costs two
+; stores and a compare-and-swap. The monitor counts a call it finds in C
+; on two ticks in a row (nat_check: the pool may start another worker,
+; shutdown stops waiting for it); leaving a counted call takes the lock
+; to undo that (nat_back).
+define private void @honk_enter_c() noinline {
+entry:
+  %m = load ptr, ptr @honk_main_g
+  %none = icmp eq ptr %m, null
+  br i1 %none, label %plain, label %sched
+plain:
+  %n = load i64, ptr @honk_c_tl
   %n1 = add i64 %n, 1
-  store i64 %n1, ptr %p
+  store i64 %n1, ptr @honk_c_tl
+  ret void
+sched:
+  %g = call ptr @honk_cur_g()
+  %dp = getelementptr %gr, ptr %g, i32 0, i32 21
+  %d = load i64, ptr %dp
+  %d1 = add i64 %d, 1
+  store i64 %d1, ptr %dp
+  call void @honk_nat_in(ptr %g)
   ret void
 }
 
-define private void @honk_c_leave() {
-  %p = call ptr @honk_c_slot()
-  %n = load i64, ptr %p
+define private void @honk_leave_c() noinline {
+entry:
+  %m = load ptr, ptr @honk_main_g
+  %none = icmp eq ptr %m, null
+  br i1 %none, label %plain, label %sched
+plain:
+  %n = load i64, ptr @honk_c_tl
   %n1 = sub i64 %n, 1
-  store i64 %n1, ptr %p
+  store i64 %n1, ptr @honk_c_tl
+  ret void
+sched:
+  %g = call ptr @honk_cur_g()
+  call void @honk_nat_out(ptr %g)
+  %dp = getelementptr %gr, ptr %g, i32 0, i32 21
+  %d = load i64, ptr %dp
+  %d1 = sub i64 %d, 1
+  store i64 %d1, ptr %dp
+  ret void
+}
+
+; nat_in / nat_out switch goroutine g between Honk code and C
+define private void @honk_nat_in(ptr %g) {
+  %mp = getelementptr %gr, ptr %g, i32 0, i32 23
+  store atomic i64 0, ptr %mp monotonic, align 8
+  %np = getelementptr %gr, ptr %g, i32 0, i32 22
+  store atomic i64 1, ptr %np release, align 8
+  ret void
+}
+
+define private void @honk_nat_out(ptr %g) {
+entry:
+  %np = getelementptr %gr, ptr %g, i32 0, i32 22
+  %r = cmpxchg ptr %np, i64 1, i64 0 acq_rel monotonic
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %done, label %counted
+counted:
+  call void @honk_nat_back(ptr %g)
+  br label %done
+done:
+  ret void
+}
+
+; nat_back undoes the monitor's counting of g's C call
+define private void @honk_nat_back(ptr %g) noinline {
+entry:
+  call void @honk_lock()
+  call void @honk_busy(ptr %g, i1 true)
+  %n = load i64, ptr @honk_native
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr @honk_native
+  %m = load ptr, ptr @honk_main_g
+  %ismain = icmp eq ptr %g, %m
+  br i1 %ismain, label %clear, label %co
+co:
+  %idp = getelementptr %gr, ptr %g, i32 0, i32 2
+  %id = load i64, ptr %idp
+  %p = call ptr @honk_pool(i64 %id)
+  %nap = getelementptr %pool, ptr %p, i32 0, i32 5
+  %na = load i64, ptr %nap
+  %na1 = sub i64 %na, 1
+  store i64 %na1, ptr %nap
+  br label %clear
+clear:
+  %np = getelementptr %gr, ptr %g, i32 0, i32 22
+  store atomic i64 0, ptr %np release, align 8
+  call void @honk_unlock()
+  ret void
+}
+
+; nat_check (the monitor, lock held) counts g's C call if it was already
+; in C at the previous tick; it reports a first sighting (the monitor
+; then looks again in 1 ms)
+define private i1 @honk_nat_check(ptr %g) {
+entry:
+  %np = getelementptr %gr, ptr %g, i32 0, i32 22
+  %s = load atomic i64, ptr %np acquire, align 8
+  %in = icmp eq i64 %s, 1
+  br i1 %in, label %look, label %no
+look:
+  %mp = getelementptr %gr, ptr %g, i32 0, i32 23
+  %mk = load atomic i64, ptr %mp monotonic, align 8
+  %seen = icmp ne i64 %mk, 0
+  br i1 %seen, label %promote, label %mark
+mark:
+  store atomic i64 1, ptr %mp monotonic, align 8
+  ret i1 true
+promote:
+  %r = cmpxchg ptr %np, i64 1, i64 2 acq_rel monotonic
+  %ok = extractvalue { i64, i1 } %r, 1
+  br i1 %ok, label %count, label %no
+count:
+  call void @honk_busy(ptr %g, i1 false)
+  %n = load i64, ptr @honk_native
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr @honk_native
+  %m = load ptr, ptr @honk_main_g
+  %mc = getelementptr %gr, ptr %m, i32 0, i32 6
+  call void @honk_cond_signal(ptr %mc)
+  %ismain = icmp eq ptr %g, %m
+  br i1 %ismain, label %no, label %co
+co:
+  %idp = getelementptr %gr, ptr %g, i32 0, i32 2
+  %id = load i64, ptr %idp
+  %p = call ptr @honk_pool(i64 %id)
+  %nap = getelementptr %pool, ptr %p, i32 0, i32 5
+  %na = load i64, ptr %nap
+  %na1 = add i64 %na, 1
+  store i64 %na1, ptr %nap
+  call void @honk_pool_fill(i64 %id)
+  br label %no
+no:
+  ret i1 false
+}
+
+; nat_soon brings the monitor's next tick within 1 ms after a first
+; sighting of a C call
+define private void @honk_nat_soon(i1 %first, ptr %waitp) {
+entry:
+  br i1 %first, label %soon, label %done
+soon:
+  %w = load i64, ptr %waitp
+  %w1 = call i64 @llvm.smin.i64(i64 %w, i64 1000000)
+  store i64 %w1, ptr %waitp
+  br label %done
+done:
   ret void
 }
 
 ; cb_enter starts a callback: it returns the depth to restore (cb_leave),
-; leaving 0 while the Honk function runs (a C call it makes counts anew)
+; leaving 0 while the Honk function runs (a C call it makes counts anew),
+; and the goroutine runs Honk code again
 define private i64 @honk_cb_enter() {
 entry:
   %p = call ptr @honk_c_slot()
@@ -3804,6 +4056,14 @@ look:
   br i1 %idle, label %bad, label %ok
 ok:
   store i64 0, ptr %p
+  %m = load ptr, ptr @honk_main_g
+  %none = icmp eq ptr %m, null
+  br i1 %none, label %done, label %sched
+sched:
+  %g = call ptr @honk_cur_g()
+  call void @honk_nat_out(ptr %g)
+  br label %done
+done:
   ret i64 %n
 bad:
   call void @honk_write(i32 2, ptr @.cbforeign, i64 151)
@@ -3812,8 +4072,17 @@ bad:
 }
 
 define private void @honk_cb_leave(i64 %n) {
+entry:
   %p = call ptr @honk_c_slot()
   store i64 %n, ptr %p
+  %m = load ptr, ptr @honk_main_g
+  %none = icmp eq ptr %m, null
+  br i1 %none, label %done, label %sched
+sched:
+  %g = call ptr @honk_cur_g()
+  call void @honk_nat_in(ptr %g)
+  br label %done
+done:
   ret void
 }
 
@@ -3824,6 +4093,9 @@ entry:
   br i1 %none, label %out, label %some
 some:
   %g = call ptr @honk_cur_g()
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %out, label %count
+count:
   call void @honk_lock()
   call void @honk_busy(ptr %g, i1 false)
   %n = load i64, ptr @honk_native
@@ -3859,6 +4131,9 @@ entry:
   br i1 %none, label %out, label %some
 some:
   %g = call ptr @honk_cur_g()
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %out, label %count
+count:
   call void @honk_lock()
   call void @honk_busy(ptr %g, i1 true)
   %n = load i64, ptr @honk_native

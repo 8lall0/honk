@@ -55,3 +55,11 @@ func (p Pool) Resize(threads int) {
 // p.Go(f(args)) starts f as a goroutine on the pool. It is built into the
 // language, like go: arguments must be copy types or own, and if f returns
 // error, p.Go returns the chan error that receives it.
+//
+// thread.Spawn(f(args)) starts f on a new OS thread of its own, with the
+// same rules. A thread is not a goroutine: it needs no scheduler (a
+// program with threads only starts none), blocking (a channel, a sleep)
+// blocks its thread, and when main returns it ends with the process,
+// without running its drops: wait for it (its chan error, a channel, a
+// sync.WaitGroup) if it must finish. No deadlock is reported while a
+// thread runs.
