@@ -527,16 +527,16 @@ func Redirect(w mut ResponseWriter, r Request, target string, code int) {
 // ---------- the server ----------
 
 // Server serves HTTP on its Addr (":http" if empty) with Handler.
-// Timeouts are nanoseconds (0: none): ReadTimeout for reading a request,
+// Timeouts (0: none): ReadTimeout for reading a request,
 // WriteTimeout from the end of the request to the end of the response,
 // IdleTimeout between requests on a kept-alive connection (ReadTimeout
 // if 0).
 struct Server {
     Addr           string
     Handler        ServeMux
-    ReadTimeout    int
-    WriteTimeout   int
-    IdleTimeout    int
+    ReadTimeout    time.Duration
+    WriteTimeout   time.Duration
+    IdleTimeout    time.Duration
     MaxHeaderBytes int        // 0: 1 MB
     MaxBodyBytes   int        // 0: 10 MB (bodies are read whole)
     TLSConfig      tls.Config // for ServeTLS: client certificates, versions, tickets...
@@ -546,7 +546,7 @@ struct Server {
     // ErrServerClosed once they are all done (or ShutdownTimeout ns
     // after, if set).
     Context         context.Context
-    ShutdownTimeout int
+    ShutdownTimeout time.Duration
 }
 
 let ErrServerClosed = error("http: Server closed")
@@ -556,9 +556,9 @@ let shutdownPoll = 100 * time.Millisecond
 
 // limits is what a connection's goroutine needs of its Server.
 struct limits {
-    read      int
-    write     int
-    idle      int
+    read      time.Duration
+    write     time.Duration
+    idle      time.Duration
     maxHeader int
     maxBody   int
     ctx       context.Context
@@ -612,7 +612,7 @@ func (s Server) ListenAndServe() error {
 func (s Server) Serve(l own net.Listener) error {
     let mut ln = l
     let lim = s.limits()
-    let mut pause = 0
+    let mut pause = time.Duration(0)
     for {
         if lim.stopping() {
             let _ = ln.Close()
@@ -714,7 +714,7 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
     }
     let mut ln = tls.NewListener(own l, cfg)
     let lim = s.limits()
-    let mut pause = 0
+    let mut pause = time.Duration(0)
     for {
         if lim.stopping() {
             let _ = ln.Close()

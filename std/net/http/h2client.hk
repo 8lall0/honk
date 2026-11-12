@@ -42,7 +42,7 @@ struct h2shared {
     dead      bool
     active    int // requests sent to the loop and not answered
     idleSince time.Time
-    idleLimit int // ns the connection may stay idle (QUIC's timeout; 0: the pool's)
+    idleLimit time.Duration // how long the connection may stay idle (QUIC's timeout; 0: the pool's)
 }
 
 // h2handle is a connection's loop as the pool holds it.
@@ -70,7 +70,7 @@ func (h h2handle) submit(call h2call) bool {
 
 // usable reports whether the connection is alive and was not idle longer
 // than timeout.
-func (h h2handle) usable(timeout int) bool {
+func (h h2handle) usable(timeout time.Duration) bool {
     let mut ok = false
     h.state.Lock(func(s mut h2shared) {
         let mut limit = timeout
@@ -83,7 +83,7 @@ func (h h2handle) usable(timeout int) bool {
 }
 
 // setIdleLimit bounds how long the pool keeps the connection idle.
-func (h h2handle) setIdleLimit(limit int) {
+func (h h2handle) setIdleLimit(limit time.Duration) {
     h.state.Lock(func(s mut h2shared) {
         s.idleLimit = limit
     })

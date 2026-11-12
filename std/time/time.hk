@@ -1,14 +1,21 @@
-// Package time measures and displays time, like Go's time. Honk has no
-// named number types, so a duration is a plain int of nanoseconds:
-// time.Sleep(2 * time.Second).
+// Package time measures and displays time, like Go's time: a Duration
+// is a count of nanoseconds, time.Sleep(2 * time.Second).
 module time
 
-let Nanosecond = 1
-let Microsecond = 1000
-let Millisecond = 1000000
-let Second = 1000000000
-let Minute = 60000000000
-let Hour = 3600000000000
+// Duration is an elapsed time in nanoseconds; it prints as Go's do
+// ("1h2m0.5s").
+type Duration int
+
+let Nanosecond Duration = 1
+let Microsecond Duration = 1000
+let Millisecond Duration = 1000000
+let Second Duration = 1000000000
+let Minute Duration = 60000000000
+let Hour Duration = 3600000000000
+
+// nanoseconds per second, for the arithmetic on Time's fields
+let nsPerSec = 1000000000
+let nsPerMs = 1000000
 
 // layouts for Format, as in Go: the reference time is Mon Jan 2 15:04:05 2006
 let Layout = "01/02 03:04:05PM '06 -0700"
@@ -103,8 +110,53 @@ func sleep_ns(d int)
 func zone_offset(sec int) int  // the local zone's offset from UTC at Unix time sec, in seconds
 func zone_name(sec int) string // its abbreviation ("CET"), or "" if unknown
 
-// DurationString formats a duration like Go: "1h2m0.5s", "1.5ms".
-func DurationString(d int) string {
+// Nanoseconds is d as an int count of nanoseconds.
+func (d Duration) Nanoseconds() int {
+    return int(d)
+}
+
+// Microseconds is d in whole microseconds.
+func (d Duration) Microseconds() int {
+    return int(d) / 1000
+}
+
+// Milliseconds is d in whole milliseconds.
+func (d Duration) Milliseconds() int {
+    return int(d) / nsPerMs
+}
+
+// Seconds is d in seconds.
+func (d Duration) Seconds() f64 {
+    return f64(int(d) / nsPerSec) + f64(int(d) % nsPerSec) / 1e9
+}
+
+// Minutes is d in minutes.
+func (d Duration) Minutes() f64 {
+    return d.Seconds() / 60.0
+}
+
+// Hours is d in hours.
+func (d Duration) Hours() f64 {
+    return d.Seconds() / 3600.0
+}
+
+// Abs is |d| (the largest duration for the smallest, as Go).
+func (d Duration) Abs() Duration {
+    if d >= 0 {
+        return d
+    }
+    if int(d) == -9223372036854775807 - 1 {
+        return Duration(9223372036854775807)
+    }
+    return -d
+}
+
+// String formats d like Go: "1h2m0.5s", "1.5ms", "0s".
+func (d Duration) String() string {
+    return durationString(int(d))
+}
+
+func durationString(d int) string {
     let neg = d < 0
     let mut u = u64(0)
     if neg {
@@ -149,7 +201,7 @@ func DurationString(d int) string {
 // ParseDuration parses a duration like "300ms", "-1.5h" or "2h45m", as
 // Go's time.ParseDuration: a sign, then numbers with optional fractions,
 // each with a unit (ns, us, µs, ms, s, m, h).
-func ParseDuration(s string) (int, error) {
+func ParseDuration(s string) (Duration, error) {
     let max = u64(9223372036854775808) // 1<<63
     let mut rest = clone(s)
     let mut d = u64(0)
@@ -246,14 +298,14 @@ func ParseDuration(s string) (int, error) {
     }
     if neg {
         if d == max {
-            return -9223372036854775807 - 1, error.No
+            return Duration(-9223372036854775807 - 1), error.No
         }
-        return -int(d), error.No
+        return Duration(-int(d)), error.No
     }
     if d > max - 1 {
         return 0, error("time: invalid duration " + quote(s))
     }
-    return int(d), error.No
+    return Duration(int(d)), error.No
 }
 
 func unitOf(u string) u64 {
@@ -327,34 +379,34 @@ func fmtFrac(v0 u64, prec int) (string, u64) {
 
 func Now() Time {
     let w = wall_ns()
-    return Time{ sec: floorDiv(w, Second), nsec: w - floorDiv(w, Second) * Second, mono: mono_ns() }
+    return Time{ sec: floorDiv(w, nsPerSec), nsec: w - floorDiv(w, nsPerSec) * nsPerSec, mono: mono_ns() }
 }
 
 // Unix returns the time sec seconds and nsec nanoseconds after January 1, 1970 UTC.
 func Unix(sec int, nsec int) Time {
-    let carry = floorDiv(nsec, Second)
-    return Time{ sec: sec + carry, nsec: nsec - carry * Second }
+    let carry = floorDiv(nsec, nsPerSec)
+    return Time{ sec: sec + carry, nsec: nsec - carry * nsPerSec }
 }
 
 // UnixMilli is the time msec milliseconds after the Unix epoch.
 func UnixMilli(msec int) Time {
-    return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * Millisecond)
+    return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * nsPerMs)
 }
 
 // Since returns the time elapsed since t.
-func Since(t Time) int {
+func Since(t Time) Duration {
     return Now().Sub(t)
 }
 
 // Until returns the time left until t.
-func Until(t Time) int {
+func Until(t Time) Duration {
     return t.Sub(Now())
 }
 
-// Sleep pauses the goroutine for at least d nanoseconds.
-func Sleep(d int) {
+// Sleep pauses the goroutine for at least d.
+func Sleep(d Duration) {
     if d > 0 {
-        sleep_ns(d)
+        sleep_ns(int(d))
     }
 }
 
@@ -364,28 +416,30 @@ let minDuration = -9223372036854775807 - 1
 // Sub returns t - u, using the monotonic readings when both have one;
 // a difference beyond what an int holds is the largest (or smallest)
 // duration, as in Go.
-func (t Time) Sub(u Time) int {
+func (t Time) Sub(u Time) Duration {
     if t.mono != 0 && u.mono != 0 {
-        return t.mono - u.mono
+        return Duration(t.mono - u.mono)
     }
     let ds = t.sec - u.sec
-    if ds > maxDuration / Second - 1 {
-        return maxDuration
+    if ds > maxDuration / nsPerSec - 1 {
+        return Duration(maxDuration)
     }
-    if ds < minDuration / Second + 1 {
-        return minDuration
+    if ds < minDuration / nsPerSec + 1 {
+        return Duration(minDuration)
     }
-    return ds * Second + (t.nsec - u.nsec)
+    return Duration(ds * nsPerSec + (t.nsec - u.nsec))
 }
 
-func (t Time) Add(d int) Time {
+// Add is t plus d.
+func (t Time) Add(dd Duration) Time {
+    let d = int(dd)
     let mut mono = t.mono
     if mono != 0 {
         mono += d
     }
-    let carry = floorDiv(t.nsec + d % Second, Second)
-    let nsec = t.nsec + d % Second - carry * Second
-    return Time{ sec: t.sec + d / Second + carry, nsec: nsec, mono: mono, loc: t.loc }
+    let carry = floorDiv(t.nsec + d % nsPerSec, nsPerSec)
+    let nsec = t.nsec + d % nsPerSec - carry * nsPerSec
+    return Time{ sec: t.sec + d / nsPerSec + carry, nsec: nsec, mono: mono, loc: t.loc }
 }
 
 // AddDate is t plus years, months and days, normalized as Date does
@@ -443,11 +497,11 @@ func (t Time) Unix() int {
 }
 
 func (t Time) UnixMilli() int {
-    return t.sec * 1000 + t.nsec / Millisecond
+    return t.sec * 1000 + t.nsec / nsPerMs
 }
 
 func (t Time) UnixNano() int {
-    return t.sec * Second + t.nsec
+    return t.sec * nsPerSec + t.nsec
 }
 
 // UTC is t shown in UTC.
@@ -556,8 +610,8 @@ func Date(year int, month int, day int, hour int, min int, sec int, nsec int, lo
     let mut m = month - 1
     y += floorDiv(m, 12)
     m = m - floorDiv(m, 12) * 12 + 1
-    let mut s = sec + floorDiv(nsec, Second)
-    let ns = nsec - floorDiv(nsec, Second) * Second
+    let mut s = sec + floorDiv(nsec, nsPerSec)
+    let ns = nsec - floorDiv(nsec, nsPerSec) * nsPerSec
     let days = daysFrom(y, m, 1) + day - 1
     let local = days * 86400 + hour * 3600 + min * 60 + s
     let mut unix = local

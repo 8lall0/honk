@@ -38,7 +38,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                     }
                     let v = g.c.ConstValue(p, g.c.syms[sym].Const)
                     let s, t = g.constText(v, id.Pos)
-                    return s, t, false
+                    return s, g.constTypeOf(g.c.syms[sym].Const, t), false
                 } else if k == SymFunc {
                     let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
                     return g.fnValue(g.c.syms[sym].Func, sig), sig, false
@@ -63,7 +63,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                     }
                     let v = g.c.ConstValue(p, g.c.syms[sym].Const)
                     let s, t = g.constText(v, sel.Pos)
-                    return s, t, false
+                    return s, g.constTypeOf(g.c.syms[sym].Const, t), false
                 } else if k == SymFunc {
                     let sig, _ = g.c.info.Sigs.get(g.c.syms[sym].Func)
                     return g.fnValue(g.c.syms[sym].Func, sig), sig, false
@@ -240,6 +240,18 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
         }
     }
     return v, t
+}
+
+// constTypeOf is constant k's type: t (from its value), or its defined
+// type (time.Second is a Duration, not an int).
+func (g Gen) constTypeOf(k int, t int) int {
+    if g.c.info.ConstTypes.has(k) {
+        let ct, _ = g.c.info.ConstTypes.get(k)
+        if ct >= 0 && g.c.ts.list[ct].Defined {
+            return ct
+        }
+    }
+    return t
 }
 
 // isConstRef reports whether e names a constant: its value (copy types

@@ -195,9 +195,9 @@ struct Conn {
     peerIdle       int // the peer's max_idle_timeout (ms; 0: none)
     closed         bool
     closeErr       error
-    pto            int // ns, backed off
-    srtt           int // ns (0: no sample yet)
-    rttvar         int
+    pto            time.Duration // backed off
+    srtt           time.Duration // 0: no sample yet
+    rttvar         time.Duration
     lastSend       time.Time
     lastRecv       time.Time
     keyPhase       int
@@ -332,17 +332,18 @@ func (c Conn) Err() error {
     return clone(c.closeErr)
 }
 
-// IdleFor is how long nothing came from the peer (ns).
-func (c Conn) IdleFor() int {
+// IdleFor is how long nothing came from the peer.
+func (c Conn) IdleFor() time.Duration {
     return time.Since(c.lastRecv)
 }
 
 // IdleTimeout is the idle timeout in effect: the lower of the peer's and
-// ours (ns).
-func (c Conn) IdleTimeout() int {
+// ours.
+func (c Conn) IdleTimeout() time.Duration {
     let mut t = 30 * time.Second
-    if c.peerIdle > 0 && c.peerIdle * time.Millisecond < t {
-        t = c.peerIdle * time.Millisecond
+    let peer = time.Duration(c.peerIdle) * time.Millisecond
+    if c.peerIdle > 0 && peer < t {
+        t = peer
     }
     return t
 }
@@ -955,7 +956,7 @@ func (c mut Conn) acked(sp int, lo int, hi int, largest int) {
 }
 
 // rttSample updates the RTT estimate (RFC 9002 §5) and the probe timeout.
-func (c mut Conn) rttSample(rtt int) {
+func (c mut Conn) rttSample(rtt time.Duration) {
     if c.srtt == 0 {
         c.srtt = rtt
         c.rttvar = rtt / 2
@@ -1705,9 +1706,9 @@ func (c mut Conn) Close(code int, reason string) error {
 
 // Dial connects to address (host:port; the host names the server for
 // TLS unless config.ServerName does) and completes the handshake within
-// timeout (ns; 0: 10s). config.NextProtos must hold the application's
-// ALPN ("h3").
-func Dial(address string, config tls.Config, timeout int) (Conn, error) {
+// timeout (0: 10s). config.NextProtos must hold the application's ALPN
+// ("h3").
+func Dial(address string, config tls.Config, timeout time.Duration) (Conn, error) {
     let mut cfg = clone(config)
     if cfg.ServerName == "" {
         let host, _, herr = net.SplitHostPort(address)

@@ -32,7 +32,7 @@ enum value {
     boolV(bool)
     intV(int)
     floatV(f64)
-    durationV(int)
+    durationV(time.Duration)
 }
 
 struct flagDef {
@@ -81,8 +81,8 @@ func (f mut FlagSet) Float(name string, def f64, usage string) {
     f.define(name, floatV(def), usage)
 }
 
-// Duration defines a duration flag (nanoseconds; values like "1.5s").
-func (f mut FlagSet) Duration(name string, def int, usage string) {
+// Duration defines a duration flag (values like "1.5s").
+func (f mut FlagSet) Duration(name string, def time.Duration, usage string) {
     f.define(name, durationV(def), usage)
 }
 
@@ -159,7 +159,7 @@ func (f FlagSet) GetFloat(name string) f64 {
 }
 
 // GetDuration returns the value of a duration flag.
-func (f FlagSet) GetDuration(name string) int {
+func (f FlagSet) GetDuration(name string) time.Duration {
     let i = f.find(name)
     if i >= 0 {
         if f.flags[i].val is durationV(d) {
@@ -341,7 +341,7 @@ func parseAs(v value, text string) (value, error) {
     }
 }
 
-func durationOf(v value) int {
+func durationOf(v value) time.Duration {
     if v is durationV(d) {
         return d
     } else {
@@ -484,7 +484,7 @@ func text(v value) string {
             return strconv.FormatFloat(x, 'g', -1)
         }
         else {
-            return time.DurationString(durationOf(v))
+            return durationOf(v).String()
         }
     }
 }

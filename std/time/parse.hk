@@ -604,7 +604,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         return Date(year, month, day, hour, min, sec, nsec, UTC), error.No
     }
     if zoneOffset != -1 {
-        let t = Date(year, month, day, hour, min, sec, nsec, UTC).Add(-zoneOffset * Second)
+        let t = Date(year, month, day, hour, min, sec, nsec, UTC).Add(Duration(-zoneOffset) * Second)
         // the local zone, if it had that offset (and name) then
         let name, off = zoneAt(local, t.Unix())
         if off == zoneOffset && (zoneName == "" || name == zoneName) {
@@ -619,7 +619,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         let _, guess = zoneAt(local, unix)
         let name, off = zoneAt(local, unix - guess)
         if name == zoneName {
-            return t.Add(-off * Second).In(local), error.No
+            return t.Add(Duration(-off) * Second).In(local), error.No
         }
         let mut offset = 0
         if len(zoneName) > 3 && clone(zoneName[0:3]) == "GMT" {

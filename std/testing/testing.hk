@@ -135,7 +135,7 @@ func (m mut M) start(name string) T {
     return T{ name: clone(name) }
 }
 
-func (m mut M) finish(t mut T, d int) {
+func (m mut M) finish(t mut T, d time.Duration) {
     let mut status = "PASS"
     if t.failed {
         status = "FAIL"
@@ -146,7 +146,7 @@ func (m mut M) finish(t mut T, d int) {
     if !t.failed && !m.verbose {
         return
     }
-    fmt.Println(format("--- {}: {} ({}s)", status, t.name, strconv.FormatFloat(f64(d) / 1e9, 'f', 2)))
+    fmt.Println(format("--- {}: {} ({}s)", status, t.name, strconv.FormatFloat(d.Seconds(), 'f', 2)))
     for i in 0..len(t.lines) {
         fmt.Println("    " + t.lines[i])
     }

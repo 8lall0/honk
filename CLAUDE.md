@@ -186,7 +186,12 @@ changed) before committing.
   signatures, implements, stringMethod, descriptors); no drop/clone.
   `Duration(x)` = the integer conversion typed as the call's result
   (`definedConversion`; gbuiltins returns ci.Results), also in constants
-  (constExprOK, evalConvert reads the call's result type).
+  (constExprOK, evalConvert reads the call's result type); a constant
+  of a defined type keeps it (gexpr `constTypeOf`). `time.Duration` is
+  one (2026-11-12): Sleep/Since/Until/Sub/Add/ParseDuration, Duration's
+  String (was DurationString) and Go's Seconds/Milliseconds/...; std's
+  APIs take it (net/tls DialTimeout, http timeouts, context.WithTimeout,
+  flag's Duration, quic.Dial, Listener.Poll, IdleTimeout).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable). **Own bindings**
   (2026-11-11): `x is V(own a, n, _)` moves fields out of an owned local
@@ -520,7 +525,7 @@ changed) before committing.
   `flag_port`, `big_port` hold Go's output as expected.out): path.*, strings.ToUpper/ToLower/
   EqualFold (over unicode natives; `unicode.SimpleFold` added),
   strconv.Atoi/ParseInt/Quote/Unquote/ParseFloat (syntax in Honk, value by
-  the `strconv.strtod` native), time.DurationString, os.ReadFile/WriteFile.
+  the `strconv.strtod` native), time.Duration's String, os.ReadFile/WriteFile.
   Deviation: Unquote of escapes making invalid UTF-8 (`"\xff"`) is
   ErrSyntax (Honk strings are always valid UTF-8). `math.Float64bits/
   Float64frombits` added (the self-hosted compiler needs them); `os.GOOS()`/
@@ -574,8 +579,7 @@ changed) before committing.
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
-  (`sentinelBits`). Deviations forced by the language: durations are `int`
-  ns, fmt templates use `{}` and Print* return nothing,
+  (`sentinelBits`). Deviations forced by the language: fmt templates use `{}` and Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
 - **os/exec** (`std/os/exec`, Go's os/exec subset; `import "os/exec"`, used as `exec.`): `Command(name, args...)`
   (LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,

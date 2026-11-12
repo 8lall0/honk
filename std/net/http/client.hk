@@ -34,13 +34,13 @@ struct Response {
 // IdleConnTimeout), shared by its copies; the zero Client (used by Get,
 // Post...) opens a connection per request.
 struct Client {
-    Timeout             int
-    TLSClientConfig     tls.Config // for https: RootCAs, Certificates, ClientSessionCache...
-    DisableHTTP2        bool       // https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)
-    HTTP3               bool       // https: HTTP/3 over QUIC first (TCP if QUIC cannot connect)
-    MaxIdleConnsPerHost int        // 0: 2, as Go's
-    IdleConnTimeout     int        // ns; 0: 90s, as Go's
-    Jar                 CookieJar  // cookies kept and sent back (zero: none); cookiejar.New
+    Timeout             time.Duration
+    TLSClientConfig     tls.Config    // for https: RootCAs, Certificates, ClientSessionCache...
+    DisableHTTP2        bool          // https: offer only HTTP/1.1 (HTTP/2 by ALPN otherwise)
+    HTTP3               bool          // https: HTTP/3 over QUIC first (TCP if QUIC cannot connect)
+    MaxIdleConnsPerHost int           // 0: 2, as Go's
+    IdleConnTimeout     time.Duration // 0: 90s, as Go's
+    Jar                 CookieJar     // cookies kept and sent back (zero: none); cookiejar.New
     pool                sync.Mutex[idlePool]
     pooled              bool
 }
@@ -275,7 +275,7 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
             }
         }
     }
-    let mut timeout = 0
+    let mut timeout = time.Duration(0)
     if !dl.IsZero() {
         timeout = time.Until(dl)
         if timeout <= 0 {
