@@ -42,6 +42,7 @@ linux() {
         (cd proof && lake build) || return 1
         step "linux: own.hk against the proven model checker"
         python3 scripts/modeldiff.py "$W/honk" 1000 1 10 || return 1
+        python3 scripts/modeldiff.py "$W/honk" 1000 1 10 conc || return 1
     fi
     step "linux: ownership matrix"
     HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix"

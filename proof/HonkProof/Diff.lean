@@ -7,6 +7,7 @@ honk accepts but the proven checker rejects is a hole in own.hk, or a
 gap in the model.
 -/
 import HonkProof.Full
+import HonkProof.Conc
 
 namespace Honk.Diff
 open Honk.Borrows
@@ -155,5 +156,71 @@ def outcome : Except Fault St → String
   | .error .fuel => "fuel"
 
 def empty : St := ⟨fun _ => none, fun _ => none, 0⟩
+
+/-! ## Threads and channels (fragment 5) -/
+
+/-- One thread's program over the variables it has declared. -/
+def genThread : Nat → List String → Gen (List Honk.Conc.Instr)
+  | 0, _ => pure []
+  | fuel + 1, vars => do
+    let k ← rand 8
+    let c ← rand 2
+    let n ← rand 9
+    let pickVar : Gen (Option String) := if vars.isEmpty then pure none else do pure (some (← pickFrom vars))
+    match k with
+    | 0 | 1 => do
+      let x ← fresh "_x"
+      pure (.new x n :: (← genThread fuel (x :: vars)))
+    | 2 => do
+      match ← pickVar with
+      | some x => pure (.send c x :: (← genThread fuel vars))
+      | none => genThread fuel vars
+    | 3 => do
+      if (← rand 2) == 0 || vars.isEmpty then do
+        let x ← fresh "_x"
+        pure (.recv c x :: (← genThread fuel (x :: vars)))
+      else do
+        let x ← pickFrom vars
+        pure (.recv c x :: (← genThread fuel vars))
+    | 4 | 5 => do
+      match ← pickVar with
+      | some x => pure (.write x n :: (← genThread fuel vars))
+      | none => genThread fuel vars
+    | 6 => do
+      match ← pickVar with
+      | some x => pure (.read x :: (← genThread fuel vars))
+      | none => genThread fuel vars
+    | _ => do
+      match ← pickVar with
+      | some x => pure (.free x :: (← genThread fuel vars))
+      | none => genThread fuel vars
+
+/-- A thread's program as the body of a Honk function. -/
+def threadSrc : List Honk.Conc.Instr → List String → List String
+  | [], _ => []
+  | i :: rest, decl =>
+    let line (s : String) := "    " ++ s
+    match i with
+    | .new x n => line s!"let mut {x} = []string\{\"{n}\"}" :: threadSrc rest (x :: decl)
+    | .send c x => line s!"send(c{c}, own {x})" :: threadSrc rest decl
+    | .recv c x =>
+      if decl.contains x then line s!"{x}, _ = recv(c{c})" :: threadSrc rest decl
+      else line s!"let mut {x}, _ = recv(c{c})" :: threadSrc rest (x :: decl)
+    | .write x n => line s!"{x}[0] = \"{n}\"" :: threadSrc rest decl
+    | .read x => line s!"use({x}[0])" :: threadSrc rest decl
+    | .free x => line s!"drop(own {x})" :: threadSrc rest decl
+
+def concProgram (ths : List (List Honk.Conc.Instr)) : String :=
+  let fns := (List.range ths.length).zip ths |>.map fun (t, p) =>
+    [s!"func th{t}(c0 chan []string, c1 chan []string) \{"] ++ threadSrc p [] ++ ["}", ""]
+  String.intercalate "\n" (["module main", "", "import \"thread\"", "",
+    "func use(s string) {", "}", "", "func drop(s own []string) {", "}", ""] ++ fns.flatten ++
+    ["func main() {", "    let c0 = make(chan []string, 64)", "    let c1 = make(chan []string, 64)"] ++
+    ((List.range ths.length).map fun t => s!"    thread.Spawn(th{t}(c0, c1))") ++ ["}", ""])
+
+def concOutcome : Except Honk.Conc.Fault Honk.Conc.World → String
+  | .ok _ => "ok"
+  | .error .uaf => "uaf"
+  | .error .dfree => "dfree"
 
 end Honk.Diff

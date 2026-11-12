@@ -131,9 +131,9 @@ def check (Γ : Cx) : List Instr → Bool
     | some true => check (upd Γ x (some false)) rest
     | _ => false
   | .recv _ x :: rest =>
-    match Γ x with
-    | some true => false
-    | _ => check (upd Γ x (some true)) rest
+    -- into any variable: a value it still held is no longer held (Honk's
+    -- assignment drops it; here it leaks, which is safe)
+    check (upd Γ x (some true)) rest
   | .write x _ :: rest =>
     match Γ x with
     | some true => check Γ rest
@@ -209,7 +209,7 @@ def ctxAfter (Γ : Cx) : Instr → Cx
 
 theorem check_cons {Γ : Cx} {i : Instr} {rest : List Instr} (h : check Γ (i :: rest) = true) :
     check (ctxAfter Γ i) rest = true := by
-  cases i <;> simp only [check, ctxAfter] at h ⊢ <;> split at h <;> simp_all
+  cases i <;> simp only [check, ctxAfter] at h ⊢ <;> (try split at h) <;> simp_all
 
 /-- Stepping thread t never faults, and the invariant holds after. -/
 theorem step_sound {Γs : Tid → Cx} {own : Loc → Option Holder} {w : World} {t : Tid}
@@ -326,19 +326,12 @@ theorem step_sound {Γs : Tid → Cx} {own : Loc → Option Holder} {w : World} 
           simp at hb; subst hb; subst e; exact notq c' ha
         · simp only [upd_other _ _ hc']; exact hi.nodup c'
     | recv c x =>
-      have hgx : Γs t x ≠ some true := by
-        simp only [check] at hc; split at hc <;> simp_all
       match hq : w.queues c with
       | [] => simp [step, hp, hq] at hs
       | l :: q =>
         have hlq : l ∈ w.queues c := by rw [hq]; simp
         obtain ⟨hol, hal, hln⟩ := hi.queued c l hlq
         have hnd : (l :: q).Nodup := hq ▸ hi.nodup c
-        have hxfree : ∀ l', (w.threads t).env x ≠ some (.slice l') := by
-          intro l' h
-          have a := hi.agree t x; rw [h] at a
-          generalize hg : Γs t x = g at a hgx
-          rcases g with _ | (_ | _) <;> simp_all [Agree]
         refine ⟨⟨upd w.threads t ⟨upd (w.threads t).env x (some (.slice l)), rest⟩, w.heap, w.next, upd w.queues c q⟩, upd Γs t (upd (Γs t) x (some true)), upd own l (some (.var t x)),
           by simp [step, hp, hq], ⟨?_, ?_, ?_, ?_, ?_⟩⟩
         · intro t' y

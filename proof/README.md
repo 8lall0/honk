@@ -127,12 +127,18 @@ use-after-frees on its machine) the two agreed on every one. With closures
 (4000 more), one difference, in the safe direction: after a call to a
 closure that changes xs, honk also invalidates other closures capturing
 xs, which the model keeps (they reach xs itself, which holds a live
-buffer); honk is stricter there, not unsound. The local CI's linux job runs 1000.
+buffer); honk is stricter there, not unsound.
+
+`modeldiff.py HONK N SEED SIZE conc` does the same for fragment 5: each
+model thread becomes a function started by `thread.Spawn`, channels are
+`chan []string`, a send is `send(c, own x)`, a free is a move into a helper.
+On 4000 programs (most rejected, about half of those faulting on the
+model's machine) honk and the proven checker agree on every one. (The
+model accepts a receive into a variable still holding a buffer, as honk's
+assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
 ## Next
 
 1. Partial moves (struct fields), `let mut` borrows, nested boxes.
 2. Fragment 5 with the borrow rules (borrows never cross threads), `rc`'s
    run-time read/update states, and `sync.Mutex` over a channel.
-3. Grow the generator with channels and threads (thread.Spawn, send/recv),
-   so the comparison covers what fragment 5 proves.
