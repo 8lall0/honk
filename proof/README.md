@@ -97,6 +97,23 @@ hold integers, no shadowing, borrows only as a read through a box.
   The loop case rests on the loop context being a fixed point
   (`join_fixed`): checked again, the loop gives it back.
 
+## Fragment 5: threads and channels (`HonkProof/Conc.lean`, invariant 7)
+
+- Threads share one heap; each has its own variables and a straight-line
+  program; channels hold owned buffers. The world steps one thread at a
+  time in any order: every interleaving.
+- A thread allocates, sends a variable's buffer (moving it out), receives
+  into a variable (blocking on an empty channel), writes or reads in place,
+  or frees. Each thread is checked on its own with the move rules.
+- **`step_sound`** and **`run_safe`**: no schedule of a world whose threads
+  all check faults (no use after free, no double free).
+- **`exclusive`**: what a thread reads, writes or frees is held by that
+  thread's variable and by nothing else (no other thread's variable, no
+  channel slot), so no other thread can touch it at the same time: no data
+  race. The proof keeps a ghost owner map (who holds each location).
+- The examples run a sender that keeps writing after sending (a data race
+  in Go): rejected, and a use after free on the machine.
+
 ## The link to the compiler: `scripts/modeldiff.py`
 
 `lake exe honkdiff N SEED SIZE` generates random fragment-4 programs (branches, loops, borrows, reallocating slices)
@@ -114,7 +131,8 @@ buffer); honk is stricter there, not unsound. The local CI's linux job runs 1000
 
 ## Next
 
-2. Partial moves (struct fields), `let mut` borrows, nested boxes.
-3. Concurrency: channels and threads (invariant 7).
-4. Grow the generator with each fragment (channels next), so the
-   comparison keeps covering what the proofs cover.
+1. Partial moves (struct fields), `let mut` borrows, nested boxes.
+2. Fragment 5 with the borrow rules (borrows never cross threads), `rc`'s
+   run-time read/update states, and `sync.Mutex` over a channel.
+3. Grow the generator with channels and threads (thread.Spawn, send/recv),
+   so the comparison covers what fragment 5 proves.

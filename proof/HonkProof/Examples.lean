@@ -1,6 +1,7 @@
 import HonkProof.Moves
 import HonkProof.Control
 import HonkProof.Borrows
+import HonkProof.Conc
 /-! Programs of fragment 1 that the checker rejects, and what the machine
 does with them: the faults the theorem rules out for accepted programs. -/
 namespace Honk
@@ -118,3 +119,34 @@ def otherStorage : Stmt :=
 #eval run outOfRange
 
 end Honk.Borrows
+
+namespace Honk.Conc
+
+def world (progs : Tid → List Instr) : World :=
+  ⟨fun t => ⟨fun _ => none, progs t⟩, fun _ => none, 0, fun _ => []⟩
+
+def outcome : Except Fault World → String
+  | .ok _ => "ok"
+  | .error .uaf => "use after free"
+  | .error .dfree => "double free"
+
+def checked (progs : Tid → List Instr) (n : Nat) : Bool :=
+  (List.range n).all fun t => check (fun _ => none) (progs t)
+
+/-- Thread 0 sends its buffer to thread 1, then keeps writing to it: a data
+race in Go. -/
+def racy : Tid → List Instr
+  | 0 => [.new "x" 1, .send 0 "x", .write "x" 5]
+  | 1 => [.recv 0 "y", .write "y" 7]
+  | _ => []
+
+/-- The hand-off done right: thread 1 owns the buffer once it receives it. -/
+def handoff : Tid → List Instr
+  | 0 => [.new "x" 1, .write "x" 2, .send 0 "x"]
+  | 1 => [.recv 0 "y", .write "y" 7, .read "y", .free "y"]
+  | _ => []
+
+#eval (checked racy 2, outcome (run (world racy) [0, 0, 1, 0, 1]))
+#eval (checked handoff 2, outcome (run (world handoff) [1, 0, 1, 0, 0, 1, 1, 1]))
+
+end Honk.Conc
