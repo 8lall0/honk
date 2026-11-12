@@ -797,9 +797,10 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         // a leaf (it calls no function): its callers need no stop check
         // after calling it, and it needs no stack check (it cannot recurse)
         g.leafs.set(g.fnName(p, fd.Id), true)
-        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.body)
+        return sp("%s%s%s%s  br label %%start\n%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, bigAggregates(g.body))
     }
-    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos), g.body)
+    return sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fd.Pos), g.allocas, paramStores, g.stackCheck(traceName(g.fnName(p, fd.Id)), fd.Pos),
+        bigAggregates(g.body))
 }
 
 // isBitsNative reports whether callee is a math/bits or std/simd native:
@@ -844,6 +845,90 @@ func (g mut Gen) stackCheck(fname string, at syntax.Pos) string {
 // LLVM name: module.function without std. (main.walk, fmt.Println).
 func traceName(symbol string) string {
     return strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(symbol, "@"), "\""), "\""), "std.")
+}
+
+// bigAggregates rewrites a function body's whole-array stores of big
+// arrays (16 elements or more): zeroing (store [N x T] zeroinitializer)
+// becomes a memset, and a load whose only use is the store right after
+// it (a copy) a memcpy. LLVM handles such first-class values badly (a
+// [131072]int local took clang over ten minutes).
+func bigAggregates(body string) string {
+    if !strings.Contains(body, " x ") {
+        return clone(body)
+    }
+    let lines = strings.Split(body, "\n")
+    let mut out = ""
+    let mut i = 0
+    for i < len(lines) {
+        let l = lines[i]
+        let zt = bigArrayType(l, "  store ")
+        if zt != "" && strings.HasPrefix(l[8 + len(zt):len(l)], " zeroinitializer, ptr ") {
+            let p = l[8 + len(zt) + 22:len(l)]
+            append(mut out, "  call void @llvm.memset.p0.i64(ptr " + p + ", i8 0, i64 " + sizeText(zt) + ", i1 false)\n")
+            i++
+            continue
+        }
+        let eq = strings.Index(l, " = load ")
+        if eq > 2 && i + 1 < len(lines) {
+            let x = clone(l[2:eq])
+            let lt = bigArrayType(l[eq + 2:len(l)], " load ")
+            let next = lines[i + 1]
+            let want = "  store " + lt + " " + x + ", ptr "
+            if lt != "" && strings.HasPrefix(next, want) && useCount(body, x) == 2 {
+                let src = l[eq + 8 + len(lt) + 6:len(l)]
+                let dst = next[len(want):len(next)]
+                append(mut out, "  call void @llvm.memcpy.p0.p0.i64(ptr " + dst + ", ptr " + src + ", i64 " + sizeText(lt) + ", i1 false)\n")
+                i += 2
+                continue
+            }
+        }
+        append(mut out, l)
+        if i + 1 < len(lines) {
+            append(mut out, "\n")
+        }
+        i++
+    }
+    return out
+}
+
+// bigArrayType is the [N x T] type right after prefix at the start of l,
+// if N >= 16, else "".
+func bigArrayType(l string, prefix string) string {
+    if !strings.HasPrefix(l, prefix + "[") {
+        return ""
+    }
+    let rest = l[len(prefix):len(l)]
+    let x = strings.Index(rest, " x ")
+    if x < 2 {
+        return ""
+    }
+    let n, err = strconv.Atoi(clone(rest[1:x]))
+    if err != error.No || n < 16 {
+        return ""
+    }
+    // the type ends at its matching ]
+    let mut depth = 0
+    for k in 0..len(rest) {
+        if rest[k] == '[' {
+            depth++
+        } else if rest[k] == ']' {
+            depth--
+            if depth == 0 {
+                return clone(rest[0:k + 1])
+            }
+        }
+    }
+    return ""
+}
+
+// sizeText is the byte size of LLVM type lt, as a constant expression.
+func sizeText(lt string) string {
+    return "ptrtoint (ptr getelementptr (" + lt + ", ptr null, i32 1) to i64)"
+}
+
+// useCount is how many times SSA value x occurs in body as a whole name.
+func useCount(body string, x string) int {
+    return strings.Count(body, x + " ") + strings.Count(body, x + ",") + strings.Count(body, x + ")") + strings.Count(body, x + "\n")
 }
 
 // probeAttr makes a function touch a frame over a page one page at a

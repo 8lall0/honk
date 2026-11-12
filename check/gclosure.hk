@@ -272,7 +272,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     // a frame (and the stack check) like a named function's
     let lname = sp("func literal at %s", g.c.posText(fl.Pos))
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
-    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), g.body)
+    let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.body))
     truncate(mut g.litBodies, len(g.litBodies) - 1)
     g.restoreFn(own saved)
     append(mut g.helperDefs, text)
