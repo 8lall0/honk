@@ -313,7 +313,13 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     } else {
         nameArg = g.strConst(name)
     }
-    g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, nameArg))
+    if pool == "-1" {
+        // a thread: straight to spawn, so a program with threads only
+        // keeps none of the goroutine runtime (coroutines, workers)
+        g.emit(sp("call void @honk_spawn(ptr %s, ptr %s, %%str %s)", tramp, env, nameArg))
+    } else {
+        g.emit(sp("call void @honk_go(ptr %s, ptr %s, i64 %s, %%str %s)", tramp, env, pool, nameArg))
+    }
     if !hasRes {
         return "", TVoid
     }

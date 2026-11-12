@@ -696,9 +696,20 @@ changed) before committing.
   ready and sleep wait on its cond like main's; never blocked-counted,
   never stopped (should_stop false), no native accounting;
   `@honk_threads` > 0 forbids deadlock reports, the last thread's exit
-  checks for one). Threads end with the process without drops. Not yet:
-  per-channel locks and small waiters (threads still take the scheduler
-  lock), 64 MB thread stacks (pthread default now).
+  checks for one). Threads end with the process without drops.
+  **Per-channel locks** (2026-11-12): `%chan` field 10 is its lock
+  (`honk_mx_*`, pthread mutex / SRW lock; `honk_cmx`); an operation holds
+  only it. One that must wait takes the scheduler's lock (a goroutine:
+  honk_park) or its thread's own (`%gr` field 25, `honk_th_wait` on its
+  cond, the wake flag consumed) BEFORE releasing the channel's; a waker,
+  holding the channel's lock, takes the same one (`honk_wake_g`): order
+  always channel, then scheduler/thread. select locks its distinct
+  channels in address order (`honk_sel_locks`). A wait ended by
+  shutdown re-locks and checks whether a waker completed it meanwhile.
+  8 independent thread ping-pong pairs: 6.4 s → 0.54 s (1 pair 0.52 →
+  0.38). Spawned threads reserve 64 MB stacks; thread.Spawn calls
+  honk_spawn directly (no honk_go: coroutine/worker code unreferenced,
+  though park/sleep still reference some).
 - **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread);
   `p.Go(f(args))` starts a goroutine on that pool (CallPoolGo, PoolGos);
   there is no default pool. A goroutine holds a pool slot

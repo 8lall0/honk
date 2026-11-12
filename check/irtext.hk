@@ -2747,15 +2747,16 @@ func schedIR() string {
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64 }
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64] }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
 ; a worker thread: pool id, its scheduler's context, the goroutine it runs,
 ; since when (monotonic ns)
 %wk = type { i64, ptr, ptr, i64 }
-; a channel: refs, cap, elem size, elem drop, closed, buf, head, count, recvq, sendq
-%chan = type { i64, i64, i64, ptr, i64, ptr, i64, i64, %slice, %slice }
+; a channel: refs, cap, elem size, elem drop, closed, buf, head, count, recvq, sendq,
+; its lock (a channel operation takes only it, unless it must wait)
+%chan = type { i64, i64, i64, ptr, i64, ptr, i64, i64, %slice, %slice, [8 x i64] }
 ; a waiting goroutine: g, value address, its %selst, arm
 %waiter = type { ptr, ptr, ptr, i64 }
 ; the outcome of a wait: done, arm, ok, woken by close (a send)
@@ -3377,6 +3378,8 @@ define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
   store ptr %env, ptr %ep
   %kp = getelementptr %gr, ptr %g, i32 0, i32 24
   store i64 1, ptr %kp
+  %mxp = getelementptr %gr, ptr %g, i32 0, i32 25
+  call void @honk_mx_init(ptr %mxp)
   %t = load i64, ptr @honk_threads
   %t1 = add i64 %t, 1
   store i64 %t1, ptr @honk_threads
@@ -3529,6 +3532,8 @@ deadlock:
 free:
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)
+  %mxp = getelementptr %gr, ptr %g, i32 0, i32 25
+  call void @honk_mx_destroy(ptr %mxp)
   call void @free(ptr %g)
   call void @honk_unlock()
   ret void
@@ -4375,6 +4380,8 @@ define private ptr @honk_chan_new(i64 %cap, i64 %esize, ptr %drop) {
   %buf = call ptr @honk_alloc(i64 %bytes)
   %bp = getelementptr %chan, ptr %c, i32 0, i32 5
   store ptr %buf, ptr %bp
+  %mx = getelementptr %chan, ptr %c, i32 0, i32 10
+  call void @honk_mx_init(ptr %mx)
   ret ptr %c
 }
 
@@ -4444,6 +4451,8 @@ freebuf:
   %sq = getelementptr %chan, ptr %c, i32 0, i32 9, i32 0
   %sqb = load ptr, ptr %sq
   call void @free(ptr %sqb)
+  %mx = getelementptr %chan, ptr %c, i32 0, i32 10
+  call void @honk_mx_destroy(ptr %mx)
   call void @free(ptr %c)
   br label %out
 out:
@@ -4457,11 +4466,21 @@ entry:
 zero:
   ret i64 0
 some:
-  call void @honk_lock()
+  %mx = call ptr @honk_cmx(ptr %c)
+  call void @honk_mx_lock(ptr %mx)
   %np = getelementptr %chan, ptr %c, i32 0, i32 7
   %n = load i64, ptr %np
-  call void @honk_unlock()
+  call void @honk_mx_unlock(ptr %mx)
   ret i64 %n
+}
+
+; cmx is channel c's lock. A channel operation holds only it; one that
+; must wait takes the scheduler's lock (a goroutine) or its own (a
+; thread) before releasing it, and a waker holding it takes the same
+; lock to wake the waiter: the order is always channel, then those.
+define private ptr @honk_cmx(ptr %c) {
+  %mx = getelementptr %chan, ptr %c, i32 0, i32 10
+  ret ptr %mx
 }
 
 ; q_pop removes and returns the first waiter whose wait is not over yet
@@ -4517,7 +4536,8 @@ no:
   ret i1 false
 }
 
-; wake ends a waiter's wait with the given outcome
+; wake ends a waiter's wait with the given outcome (its channel's lock is
+; held)
 define private void @honk_wake(ptr %w, i64 %ok, i64 %closed) {
   %stp = getelementptr %waiter, ptr %w, i32 0, i32 2
   %st = load ptr, ptr %stp
@@ -4531,8 +4551,81 @@ define private void @honk_wake(ptr %w, i64 %ok, i64 %closed) {
   %sc = getelementptr %selst, ptr %st, i32 0, i32 3
   store i64 %closed, ptr %sc
   %g = load ptr, ptr %w
-  call void @honk_ready(ptr %g)
+  call void @honk_wake_g(ptr %g)
   ret void
+}
+
+; wake_g wakes a waiting g: a thread through its own lock, a goroutine (or
+; main) through the scheduler
+define private void @honk_wake_g(ptr %g) {
+entry:
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %thread, label %co
+thread:
+  %mx = getelementptr %gr, ptr %g, i32 0, i32 25
+  call void @honk_mx_lock(ptr %mx)
+  %wp = getelementptr %gr, ptr %g, i32 0, i32 4
+  store i64 1, ptr %wp
+  %cp = getelementptr %gr, ptr %g, i32 0, i32 6
+  call void @honk_cond_signal(ptr %cp)
+  call void @honk_mx_unlock(ptr %mx)
+  ret void
+co:
+  call void @honk_lock()
+  call void @honk_ready(ptr %g)
+  call void @honk_unlock()
+  ret void
+}
+
+; th_wait waits until thread g is woken (its own lock held; released on
+; return), and consumes the wake
+define private void @honk_th_wait(ptr %g) {
+entry:
+  %mx = getelementptr %gr, ptr %g, i32 0, i32 25
+  %wp = getelementptr %gr, ptr %g, i32 0, i32 4
+  %cp = getelementptr %gr, ptr %g, i32 0, i32 6
+  br label %loop
+loop:
+  %w = load i64, ptr %wp
+  %woke = icmp ne i64 %w, 0
+  br i1 %woke, label %done, label %wait
+wait:
+  call void @honk_cond_wait_mx(ptr %cp, ptr %mx)
+  br label %loop
+done:
+  store i64 0, ptr %wp
+  call void @honk_mx_unlock(ptr %mx)
+  ret void
+}
+
+; block1 waits for g's waiter queued on channel c, whose lock is held and
+; released here: false if the program ended first (goroutines only)
+define private i1 @honk_block1(ptr %g, ptr %c, ptr %op, %str %pos) {
+entry:
+  %cm = call ptr @honk_cmx(ptr %c)
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %thread, label %co
+thread:
+  %mx = getelementptr %gr, ptr %g, i32 0, i32 25
+  call void @honk_mx_lock(ptr %mx)
+  call void @honk_mx_unlock(ptr %cm)
+  call void @honk_th_wait(ptr %g)
+  ret i1 true
+co:
+  call void @honk_lock()
+  call void @honk_mx_unlock(ptr %cm)
+  %ok = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
+  call void @honk_unlock()
+  ret i1 %ok
+}
+
+; park_nil blocks g forever (an operation on a zero channel): false once
+; the program ends
+define private i1 @honk_park_nil(ptr %g, ptr %op, %str %pos) {
+  call void @honk_lock()
+  %ok = call i1 @honk_park(ptr %g, ptr %op, %str %pos)
+  call void @honk_unlock()
+  ret i1 %ok
 }
 
 define private i64 @honk_esize(ptr %c) {
@@ -4542,7 +4635,7 @@ define private i64 @honk_esize(ptr %c) {
 }
 
 ; try_send sends the value at val on an open channel if it can without
-; waiting (the lock is held)
+; waiting (its lock is held)
 define private i1 @honk_try_send(ptr %c, ptr %val) {
 entry:
   %esize = call i64 @honk_esize(ptr %c)
@@ -4577,7 +4670,7 @@ full:
 }
 
 ; try_recv receives into out without waiting: 0 not ready, 1 received,
-; 2 closed (out is zeroed). The lock is held.
+; 2 closed (out is zeroed). Its lock is held.
 define private i64 @honk_try_recv(ptr %c, ptr %out) {
 entry:
   %esize = call i64 @honk_esize(ptr %c)
@@ -4635,7 +4728,6 @@ notready:
 }
 
 define private void @honk_send_closed(%str %pos) noreturn {
-  call void @honk_unlock()
   %msg = load %str, ptr @.s.sendclosed
   call void @honk_panic(%str %msg, %str %pos)
   unreachable
@@ -4648,13 +4740,14 @@ entry:
   %w = alloca %waiter
   %st = alloca %selst
   %g = call ptr @honk_cur_g()
-  call void @honk_lock()
   %null = icmp eq ptr %c, null
   br i1 %null, label %forever, label %open
 forever:
-  %ok0 = call i1 @honk_park(ptr %g, ptr @.s.opsend, %str %pos)
+  %ok0 = call i1 @honk_park_nil(ptr %g, ptr @.s.opsend, %str %pos)
   br label %stop
 open:
+  %cm = call ptr @honk_cmx(ptr %c)
+  call void @honk_mx_lock(ptr %cm)
   %cp = getelementptr %chan, ptr %c, i32 0, i32 4
   %closed = load i64, ptr %cp
   %isc = icmp ne i64 %closed, 0
@@ -4664,7 +4757,10 @@ bad:
   unreachable
 try:
   %sent = call i1 @honk_try_send(ptr %c, ptr %val)
-  br i1 %sent, label %out, label %block
+  br i1 %sent, label %done, label %block
+done:
+  call void @honk_mx_unlock(ptr %cm)
+  ret void
 block:
   store %selst zeroinitializer, ptr %st
   store %waiter { ptr null, ptr null, ptr null, i64 0 }, ptr %w
@@ -4675,20 +4771,24 @@ block:
   store ptr %st, ptr %ws
   %sq = getelementptr %chan, ptr %c, i32 0, i32 9
   call void @honk_ptrs_push(ptr %sq, ptr %w)
-  %ok = call i1 @honk_park(ptr %g, ptr @.s.opsend, %str %pos)
+  %ok = call i1 @honk_block1(ptr %g, ptr %c, ptr @.s.opsend, %str %pos)
   br i1 %ok, label %woke, label %abandon
 abandon:
+  ; the program ended: unless a receiver took the value meanwhile, it is
+  ; dropped here
+  call void @honk_mx_lock(ptr %cm)
   call void @honk_ptrs_remove(ptr %sq, ptr %w)
-  br label %stop
+  %sd = load i64, ptr %st
+  call void @honk_mx_unlock(ptr %cm)
+  %taken = icmp ne i64 %sd, 0
+  br i1 %taken, label %woke, label %stop
 stop:
   %hasdrop = icmp ne ptr %drop, null
   br i1 %hasdrop, label %dropit, label %out
 dropit:
-  call void @honk_unlock()
   call void @honk_unwind(i64 1)
   call void %drop(ptr %val)
   call void @honk_unwind(i64 -1)
-  call void @honk_lock()
   br label %out
 woke:
   %scp = getelementptr %selst, ptr %st, i32 0, i32 3
@@ -4696,7 +4796,6 @@ woke:
   %wasc = icmp ne i64 %sc, 0
   br i1 %wasc, label %bad, label %out
 out:
-  call void @honk_unlock()
   ret void
 }
 
@@ -4706,20 +4805,21 @@ entry:
   %w = alloca %waiter
   %st = alloca %selst
   %g = call ptr @honk_cur_g()
-  call void @honk_lock()
   %null = icmp eq ptr %c, null
   br i1 %null, label %forever, label %open
 forever:
-  %ok0 = call i1 @honk_park(ptr %g, ptr @.s.oprecv, %str %pos)
+  %ok0 = call i1 @honk_park_nil(ptr %g, ptr @.s.oprecv, %str %pos)
   br label %fail
 open:
+  %cm = call ptr @honk_cmx(ptr %c)
+  call void @honk_mx_lock(ptr %cm)
   %r = call i64 @honk_try_recv(ptr %c, ptr %out)
   switch i64 %r, label %block [ i64 1, label %yes i64 2, label %no ]
 yes:
-  call void @honk_unlock()
+  call void @honk_mx_unlock(ptr %cm)
   ret i1 true
 no:
-  call void @honk_unlock()
+  call void @honk_mx_unlock(ptr %cm)
   ret i1 false
 block:
   store %selst zeroinitializer, ptr %st
@@ -4731,40 +4831,42 @@ block:
   store ptr %st, ptr %ws
   %rq = getelementptr %chan, ptr %c, i32 0, i32 8
   call void @honk_ptrs_push(ptr %rq, ptr %w)
-  %ok = call i1 @honk_park(ptr %g, ptr @.s.oprecv, %str %pos)
+  %ok = call i1 @honk_block1(ptr %g, ptr %c, ptr @.s.oprecv, %str %pos)
   br i1 %ok, label %woke, label %abandon
 abandon:
+  call void @honk_mx_lock(ptr %cm)
   call void @honk_ptrs_remove(ptr %rq, ptr %w)
-  br label %fail
+  %sd = load i64, ptr %st
+  call void @honk_mx_unlock(ptr %cm)
+  %got = icmp ne i64 %sd, 0
+  br i1 %got, label %woke, label %fail
 fail:
   call void @llvm.memset.p0.i64(ptr %out, i8 0, i64 %esize, i1 false)
-  call void @honk_unlock()
   ret i1 false
 woke:
   %sop = getelementptr %selst, ptr %st, i32 0, i32 2
   %so = load i64, ptr %sop
   %okv = icmp ne i64 %so, 0
-  call void @honk_unlock()
   ret i1 %okv
 }
 
 define private void @honk_chan_close(ptr %c, %str %pos) {
 entry:
-  call void @honk_lock()
   %null = icmp eq ptr %c, null
   br i1 %null, label %zero, label %open
 zero:
-  call void @honk_unlock()
   %zm = load %str, ptr @.s.closezero
   call void @honk_panic(%str %zm, %str %pos)
   unreachable
 open:
+  %cm = call ptr @honk_cmx(ptr %c)
+  call void @honk_mx_lock(ptr %cm)
   %cp = getelementptr %chan, ptr %c, i32 0, i32 4
   %closed = load i64, ptr %cp
   %isc = icmp ne i64 %closed, 0
   br i1 %isc, label %twice, label %close
 twice:
-  call void @honk_unlock()
+  call void @honk_mx_unlock(ptr %cm)
   %tm = load %str, ptr @.s.closeclosed
   call void @honk_panic(%str %tm, %str %pos)
   unreachable
@@ -4792,7 +4894,50 @@ wakesend:
   call void @honk_wake(ptr %s, i64 0, i64 1)
   br label %sends
 done:
-  call void @honk_unlock()
+  call void @honk_mx_unlock(ptr %cm)
+  ret void
+}
+
+; sel_locks locks (lock true) or unlocks the distinct channels of a
+; select's arms, in address order: two selects then never wait on each
+; other in a cycle
+define private void @honk_sel_locks(ptr %arms, i64 %n, i1 %lock) {
+entry:
+  br label %pass
+pass:
+  %last = phi i64 [ 0, %entry ], [ %best, %dolock ], [ %best, %dounlock ]
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %pass ], [ %i1, %body ]
+  %best = phi i64 [ -1, %pass ], [ %best1, %body ]
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %scanned
+body:
+  %ap = getelementptr %selarm, ptr %arms, i64 %i
+  %c = load ptr, ptr %ap
+  %ci = ptrtoint ptr %c to i64
+  %nz = icmp ne i64 %ci, 0
+  %gt = icmp ugt i64 %ci, %last
+  %lt = icmp ult i64 %ci, %best
+  %a = and i1 %nz, %gt
+  %b = and i1 %a, %lt
+  %best1 = select i1 %b, i64 %ci, i64 %best
+  %i1 = add i64 %i, 1
+  br label %scan
+scanned:
+  %found = icmp ne i64 %best, -1
+  br i1 %found, label %one, label %done
+one:
+  %cp = inttoptr i64 %best to ptr
+  %mx = call ptr @honk_cmx(ptr %cp)
+  br i1 %lock, label %dolock, label %dounlock
+dolock:
+  call void @honk_mx_lock(ptr %mx)
+  br label %pass
+dounlock:
+  call void @honk_mx_unlock(ptr %mx)
+  br label %pass
+done:
   ret void
 }
 
@@ -4840,7 +4985,7 @@ entry:
   %cnt = alloca i64
   %st = alloca %selst
   %g = call ptr @honk_cur_g()
-  call void @honk_lock()
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 true)
   store i64 0, ptr %ip
   store i64 0, ptr %cnt
   br label %count
@@ -4863,15 +5008,15 @@ counted:
   %any = icmp sgt i64 %nready, 0
   br i1 %any, label %pick, label %none
 pick:
-  ; xorshift: a random ready arm
-  %x0 = load i64, ptr @honk_rng
+  ; xorshift: a random ready arm (a racy seed is still random enough)
+  %x0 = load atomic i64, ptr @honk_rng monotonic, align 8
   %x1s = shl i64 %x0, 13
   %x1 = xor i64 %x0, %x1s
   %x2s = lshr i64 %x1, 7
   %x2 = xor i64 %x1, %x2s
   %x3s = shl i64 %x2, 17
   %x3 = xor i64 %x2, %x3s
-  store i64 %x3, ptr @honk_rng
+  store atomic i64 %x3, ptr @honk_rng monotonic, align 8
   %want = urem i64 %x3, %nready
   store i64 0, ptr %ip
   store i64 0, ptr %cnt
@@ -4907,7 +5052,7 @@ bad:
   unreachable
 dosend:
   %sent = call i1 @honk_try_send(ptr %ch, ptr %val)
-  call void @honk_unlock()
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
   ret i64 %fi
 runrecv:
   %r = call i64 @honk_try_recv(ptr %ch, ptr %val)
@@ -4915,12 +5060,12 @@ runrecv:
   %got64 = zext i1 %got to i64
   %okp = getelementptr %selarm, ptr %fap, i32 0, i32 3
   store i64 %got64, ptr %okp
-  call void @honk_unlock()
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
   ret i64 %fi
 none:
   br i1 %haselse, label %else, label %wait
 else:
-  call void @honk_unlock()
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
   ret i64 -1
 wait:
   %wsz = mul i64 %n, 32
@@ -4959,7 +5104,25 @@ enqone:
   call void @honk_ptrs_push(ptr %eq, ptr %w)
   br label %enq
 park:
-  %ok = call i1 @honk_park(ptr %g, ptr @.s.opselect, %str %pos)
+  ; wait (the channels' locks released once the scheduler's, or the
+  ; thread's own, is held), then leave every queue
+  %th = call i1 @honk_is_thread(ptr %g)
+  br i1 %th, label %thwait, label %cowait
+thwait:
+  %tmx = getelementptr %gr, ptr %g, i32 0, i32 25
+  call void @honk_mx_lock(ptr %tmx)
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
+  call void @honk_th_wait(ptr %g)
+  br label %parked
+cowait:
+  call void @honk_lock()
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
+  %okc = call i1 @honk_park(ptr %g, ptr @.s.opselect, %str %pos)
+  call void @honk_unlock()
+  br label %parked
+parked:
+  %ok = phi i1 [ true, %thwait ], [ %okc, %cowait ]
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 true)
   store i64 0, ptr %ip
   br label %deq
 deq:
@@ -4981,10 +5144,13 @@ deqone:
   call void @honk_ptrs_remove(ptr %dsq, ptr %dw)
   br label %deq
 dequeued:
+  %sd = load i64, ptr %st
+  call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
   call void @free(ptr %ws)
-  br i1 %ok, label %woke, label %stopped
+  %done = icmp ne i64 %sd, 0
+  %fine0 = or i1 %ok, %done
+  br i1 %fine0, label %woke, label %stopped
 stopped:
-  call void @honk_unlock()
   ret i64 -2
 woke:
   %sap = getelementptr %selst, ptr %st, i32 0, i32 1
@@ -4999,7 +5165,6 @@ fine:
   %aap = getelementptr %selarm, ptr %arms, i64 %arm
   %aok = getelementptr %selarm, ptr %aap, i32 0, i32 3
   store i64 %so, ptr %aok
-  call void @honk_unlock()
   ret i64 %arm
 }
 `
@@ -5058,6 +5223,31 @@ define private void @honk_cond_wait_ns(ptr %c, i64 %ns) {
 
 define private void @honk_cond_signal(ptr %c) {
   call void @WakeConditionVariable(ptr %c)
+  ret void
+}
+
+; mx_*: a lock of its own (a channel's, a thread's), with cond_wait_mx
+define private void @honk_mx_init(ptr %m) {
+  store ptr null, ptr %m
+  ret void
+}
+
+define private void @honk_mx_destroy(ptr %m) {
+  ret void
+}
+
+define private void @honk_mx_lock(ptr %m) {
+  call void @AcquireSRWLockExclusive(ptr %m)
+  ret void
+}
+
+define private void @honk_mx_unlock(ptr %m) {
+  call void @ReleaseSRWLockExclusive(ptr %m)
+  ret void
+}
+
+define private void @honk_cond_wait_mx(ptr %c, ptr %m) {
+  %r = call i32 @SleepConditionVariableSRW(ptr %c, ptr %m, i32 -1, i32 0)
   ret void
 }
 
@@ -5180,6 +5370,7 @@ func schedPosixIR() string {
 declare i32 @pthread_mutex_init(ptr, ptr)
 declare i32 @pthread_mutex_lock(ptr)
 declare i32 @pthread_mutex_unlock(ptr)
+declare i32 @pthread_mutex_destroy(ptr)
 declare i32 @pthread_cond_init(ptr, ptr)
 declare i32 @pthread_cond_destroy(ptr)
 declare i32 @pthread_cond_wait(ptr, ptr)
@@ -5246,6 +5437,32 @@ define private void @honk_cond_wait_ns(ptr %c, i64 %ns) {
 
 define private void @honk_cond_signal(ptr %c) {
   %r = call i32 @pthread_cond_signal(ptr %c)
+  ret void
+}
+
+; mx_*: a lock of its own (a channel's, a thread's), with cond_wait_mx
+define private void @honk_mx_init(ptr %m) {
+  %r = call i32 @pthread_mutex_init(ptr %m, ptr null)
+  ret void
+}
+
+define private void @honk_mx_destroy(ptr %m) {
+  %r = call i32 @pthread_mutex_destroy(ptr %m)
+  ret void
+}
+
+define private void @honk_mx_lock(ptr %m) {
+  %r = call i32 @pthread_mutex_lock(ptr %m)
+  ret void
+}
+
+define private void @honk_mx_unlock(ptr %m) {
+  %r = call i32 @pthread_mutex_unlock(ptr %m)
+  ret void
+}
+
+define private void @honk_cond_wait_mx(ptr %c, ptr %m) {
+  %r = call i32 @pthread_cond_wait(ptr %c, ptr %m)
   ret void
 }
 
@@ -5340,6 +5557,9 @@ entry:
   store ptr %arg, ptr %ap
   %a = call i32 @pthread_attr_init(ptr %attr)
   %c = call i32 @pthread_attr_setdetachstate(ptr %attr, i32 {{DETACHED}})
+  ; 64 MB reserved (committed as used), like a goroutine's: deep recursion
+  ; works on a thread.Spawn thread too
+  %z = call i32 @pthread_attr_setstacksize(ptr %attr, i64 67108864)
   %r = call i32 @pthread_create(ptr %tid, ptr %attr, ptr @honk_thread_entry, ptr %rec)
   %bad = icmp ne i32 %r, 0
   br i1 %bad, label %fail, label %ok
