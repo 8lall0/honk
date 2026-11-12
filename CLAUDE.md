@@ -1440,6 +1440,9 @@ borrows; most others are real conflicts with `g mut` methods).
   check.Gen.builtin, an 11000-line function that alone held the link
   at 20 s: register coalescing and tail merging grow faster than
   linear). Cost at run time: a function in another unit is not
-  specialized for its caller (base64 encode +35%, sort +5-20%, the
-  compiler +2.5%; data loops unchanged).
+  specialized for its caller: base64 encode +35% (its alphabet, a
+  constant, folds only when the encoder is inlined into the caller;
+  moving small std callees into the caller's unit and a higher
+  -import-instr-limit were tried, no gain), the compiler +2.5%; sort and
+  the data loops at parity (measured idle, 2026-11-12).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.
