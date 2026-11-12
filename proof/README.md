@@ -138,6 +138,20 @@ hold integers, no shadowing, borrows only as a read through a box.
   live forever here). `sync.Mutex` is a one-slot channel in Honk: fragment
   5 covers it.
 
+## Fragment 7: rc's reference counting (`HonkProof/RcCount.lean`)
+
+- Threads share rc blocks through handles: create a block, clone a handle,
+  drop one, use one, send one on a channel. The last drop frees the block.
+  Each handle carries a token and a block keeps its live tokens: the
+  runtime's count is their number.
+- **`run_safe`**: no schedule of threads that each check reaches a freed
+  block or frees one twice. **`freed_unheld`**: a freed block has no handle
+  in any thread or channel, so the free happened at the last drop. The
+  proof keeps a ghost owner map from tokens to holders, and the fact that
+  a token belongs to one block.
+- The examples: dropping one of two handles leaves the block alive for the
+  other; dropping both frees it.
+
 ## The link to the compiler: `scripts/modeldiff.py`
 
 `lake exe honkdiff N SEED SIZE` generates random fragment-4 programs (branches, loops, borrows, reallocating slices)
@@ -167,4 +181,6 @@ assignment does: the model leaks it, honk drops it; both safe.) The local CI's l
 ## Next
 
 1. Partial moves (struct fields), `let mut` borrows, nested boxes.
-2. rc's reference counting; rc programs in the comparison.
+2. rc programs in the comparison (Honk's rc lends are closures, always
+   bracketed, and a conflicting access is a run-time panic, so the checker
+   side has little to compare).

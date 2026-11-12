@@ -2,6 +2,7 @@ import HonkProof.Moves
 import HonkProof.Control
 import HonkProof.Borrows
 import HonkProof.Conc
+import HonkProof.RcCount
 /-! Programs of fragment 1 that the checker rejects, and what the machine
 does with them: the faults the theorem rules out for accepted programs. -/
 namespace Honk
@@ -158,3 +159,45 @@ def borrowAcross : Tid → List Instr
 #eval (checked handoff 2, outcome (run (world handoff) [1, 0, 1, 0, 0, 1, 1, 1]))
 
 end Honk.Conc
+
+namespace Honk.RcCount
+
+def world (progs : Tid → List Instr) : World :=
+  ⟨fun t => ⟨fun _ => none, progs t⟩, fun _ => none, 0, 0, fun _ => []⟩
+
+def outcome : Except Fault World → String
+  | .ok _ => "ok"
+  | .error .uaf => "use after free"
+  | .error .dfree => "double free"
+  | .error .stuck => "stuck"
+
+def checked (progs : Tid → List Instr) (n : Nat) : Bool :=
+  (List.range n).all fun t => check (fun _ => false) (progs t)
+
+/-- Two handles: dropping one leaves the block alive for the other; the
+second drop frees it. -/
+def dropOneThenUse : Tid → List Instr
+  | 0 => [.newRc "a", .clone "b" "a", .drop "a", .use "b"]
+  | _ => []
+
+def dropBoth : Tid → List Instr
+  | 0 => [.newRc "a", .clone "b" "a", .drop "a", .drop "b"]
+  | _ => []
+
+def freed (r : Except Fault World) : String :=
+  match r with
+  | .ok w => if (w.rcs 0).isNone then "block freed" else "block alive"
+  | .error _ => "fault"
+
+/-- A handle shared with another thread: each drops its own; the block
+lives until the second drop. -/
+def shared : Tid → List Instr
+  | 0 => [.newRc "a", .clone "b" "a", .send 0 "b", .use "a", .drop "a"]
+  | 1 => [.recv 0 "c", .use "c", .drop "c"]
+  | _ => []
+
+#eval (checked dropOneThenUse 1, outcome (run (world dropOneThenUse) [0, 0, 0, 0]), freed (run (world dropOneThenUse) [0, 0, 0, 0]))
+#eval (checked dropBoth 1, freed (run (world dropBoth) [0, 0, 0, 0]))
+#eval (checked shared 2, outcome (run (world shared) [0, 0, 0, 1, 0, 0, 1, 1]))
+
+end Honk.RcCount
