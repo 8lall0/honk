@@ -50,8 +50,10 @@ changed) before committing.
 - **Syntax** is Go-like: `func`, results after params with no `->`
   (`func f(a int, b int) (int, error)`), declarations are `name type` with no
   colon (params, fields, `let n int = 0`); only struct literals use `x: 1`.
-- **19 keywords**: module import func struct enum interface let mut if else for
-  break continue return is own go select asm. `in/out/clobber` are contextual.
+- **18 keywords**: module import func struct enum interface let mut if else for
+  break continue return is own select asm. `in/out/clobber` are contextual.
+  `go` was removed (2026-11-12, threads/pools design): still reserved for
+  one release, a parse error naming p.Go / thread.Spawn (then a name).
 - `let` / `let mut`; top-level `let` is a compile-time constant (copy type,
   string, or a sentinel `error("literal")`; `embed.File("path")` allowed). No
   global mutable state. **Array constants** (2026-11-04: crypto and
@@ -400,10 +402,11 @@ changed) before committing.
   a directory must declare the same module name, matching the directory's last
   segment; imports are root-relative paths (`import "util/text"`, alias
   `import t "util/text"`); exports by capitalization. `honk run <dir>`.
-- **Concurrency**: `go f(args)` (args must be copy types or `own`); `chan T`
+- **Concurrency**: `p.Go(f(args))` on a `thread.Pool` the program made, or
+  `thread.Spawn(f(args))` (an OS thread; args must be copy types or `own`); `chan T`
   (copy handle), `make(chan T, n)`, `send`, `recv` → `(T, bool)`, `close`,
   `select { let v, ok = recv(ch) {..}  send(ch, own v) {..}  else {..} }`.
-  `go f()` where f returns `error` yields a `chan error` (unused → compile error).
+  `p.Go(f())` where f returns `error` yields a `chan error` (unused → compile error).
   Goroutines run M:N on their pool's threads (see Goroutines natively), have
   ids (main is 1), and a watchdog (`-max-run`) warns about any that runs too
   long without blocking. Channel handles are reference-counted: dropping the
@@ -668,8 +671,24 @@ changed) before committing.
 - **Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
   never mut. Callee sees `[]T`; `xs...` spreads a slice (only argument for
   the variadic part). CallInfo.Params is expanded per argument.
-- **Threads** (2026-11-12, first stage of the approved threads/pools
-  design: no `go` keyword later, `p.Go` on explicit pools only):
+- **Threads and explicit pools** (2026-11-12, the approved threads/pools
+  design: no `go` keyword, no default pool, `p.Go` on pools the program
+  makes; thread.Pool stores the runtime id + 1, so the zero Pool holds
+  none: p.Go panics on it (gexpr CallPoolGo), Size/Resize too;
+  Pool.IsZero; thread.Default, routine.SetMaxThreads/MaxThreads gone;
+  the runtime's pool 0 is unused by user code now). std: http.Server.Pool
+  (required: Serve/serveTLS/ServeHTTP3 return ErrNoPool; the package
+  functions use `cpuPool()`, NumCPU threads), connections and h2/h3
+  handlers on it; client h2/h3 loops, waitConns, exec.Start are threads.
+  `time.AfterFunc(d, own f) Timer` / `Stop` (2026-11-12): timers in
+  `@honk_timers` that the monitor fires (`honk_timers_due`, each tick;
+  natives std/time.after_func/stop_timer set schedUsed), f on a thread
+  (`honk_spawn_locked` + `honk_timer_run`); a pending timer, like a
+  thread, forbids deadlock reports (`honk_none_outside`); context's
+  WithDeadline uses one (node.timer, stopped in cancelState) instead of a
+  goroutine polling every 50 ms. `p.Go(own func() {...}())`: the parser
+  takes `own` on a called literal as the literal's (args); the formatter
+  indents a line that closes a bracket like the line that opened it.
   `thread.Spawn(f(args))` (checker `threadSpawn`, CallThreadSpawn,
   PoolGos like p.Go; gen: goStart with pool "-1", no sawGo) runs f on an
   OS thread (`honk_spawn`: a G record bound to it, `%gr` field 24 = 1,
@@ -680,9 +699,9 @@ changed) before committing.
   checks for one). Threads end with the process without drops. Not yet:
   per-channel locks and small waiters (threads still take the scheduler
   lock), 64 MB thread stacks (pthread default now).
-- **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread)/`Default()`;
-  `p.Go(f(args))` = `go` on that pool (CallPoolGo, PoolGos); `go f()` = default
-  pool (NumCPU threads, `routine.SetMaxThreads`). A goroutine holds a pool slot
+- **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread);
+  `p.Go(f(args))` starts a goroutine on that pool (CallPoolGo, PoolGos);
+  there is no default pool. A goroutine holds a pool slot
   while running and releases it while waiting (park, native call). Pools are
   detached handles. `routine`: ID, Name, Count, Yield, NumCPU.
 - **std imports have no prefix**: `import "strings"`, `import "math/big"`; `std/x` is an error; a

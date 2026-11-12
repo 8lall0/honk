@@ -1,9 +1,13 @@
-// expect: go func() {...}(): the closure borrows its captures, but a goroutine outlives them; write go own func() {...}()
+// expect: p.Go(func() {...}()): the closure borrows its captures, but a goroutine outlives them; write p.Go(own func() {...}())
 module main
 
+import "routine"
+import "thread"
+
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let s = "x"
-    go func() {
+    gp.Go(func() {
         let _ = len(s)
-    }()
+    }())
 }

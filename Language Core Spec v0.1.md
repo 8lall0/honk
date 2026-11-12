@@ -6,7 +6,7 @@ Oct 29, 2026 · @Blallo
 
 Honk is a small, C-like, Turing-complete language with Rust-level memory safety and no garbage collector, built from a minimal core so that everything else lives in the standard library.
 
-- **Few keywords.** 19 in total. If a feature can be a library function, it is not syntax.
+- **Few keywords.** 18 in total. If a feature can be a library function, it is not syntax.
 - **Small primitives.** The compiler provides only what cannot be written in the language itself.
 - **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except in handles: channels (and the `sync` types built on them), and the shared values `rc T` asks for by name.
 - **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
@@ -16,7 +16,7 @@ The key trick: **borrows are second-class.** They exist only as function paramet
 
 ## Lexical structure
 
-The language has 19 keywords, the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement) and `type` (a top-level declaration) are words only where they apply. `nil` is reserved: there is none.
+The language has 18 keywords (and `go`, reserved for one release), the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement) and `type` (a top-level declaration) are words only where they apply. `nil` is reserved: there is none.
 
 | Group | Words | Purpose |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ The language has 19 keywords, the literal words `true` and `false`, and C-style 
 | Control flow | `if` `else` `for` `break` `continue` `return` | branching and the single loop form |
 | Patterns | `is` | test an enum variant and bind its fields |
 | Ownership | `own` | parameter/argument that transfers ownership |
-| Concurrency | `go` `select` | start a goroutine, wait on several channels |
+| Concurrency | `select` | wait on several channels (goroutines start with `p.Go`, threads with `thread.Spawn`: no keyword; `go` stays reserved for one release, an error naming them) |
 | Escape hatch | `asm` | inline assembly block (trusted modules only) |
 
 `in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{`; all four remain usable as names elsewhere.
@@ -222,7 +222,7 @@ Several enums of a module may have a variant of the same name (`Empty`, `None`, 
 
 ### Function types
 
-A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `go` (`go own func() { ... }()`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `p.Go` or `thread.Spawn` (`p.Go(own func() { ... }())`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
 
 ```
 func less(a int, b int) bool {
@@ -249,11 +249,11 @@ sort(mut nums, less)
 A **function literal** is a function written as an expression: `func(params) results { body }`. It can use the variables around it, its **captures**. Ownership decides how:
 
 - A plain literal **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class: it can be called, passed to a parameter, or bound with `let`, but not stored in a struct or slice, returned, sent, or passed `own`. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
-- An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `go`. It may change its own captures (when they were `let mut`); the state persists between calls.
+- An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `p.Go`. It may change its own captures (when they were `let mut`); the state persists between calls.
 - A closure body cannot move a captured variable out, since the closure may be called again (clone it).
 - A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy.
 - An `own func` cannot capture a borrow (a read parameter, a local borrow, an `is` binding, a closure that borrows): it would own what it only borrows. Clone the value into a variable first.
-- A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `go` needs its function and function arguments `own`.
+- A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `p.Go` and `thread.Spawn` need their function and function arguments `own`.
 
 ```
 func counter() func() int {
@@ -980,10 +980,14 @@ func main() error {
 
 Go's model with Rust's guarantee: goroutines share nothing but handles, and values travel between them through channels by **moving**. Since a sent value has exactly one owner on each side of the send, data races are impossible without locks. The one shared value, `rc T`, is reached only through lends that the runtime guards.
 
+Concurrency is explicit about where code runs. A goroutine runs on a **thread pool** the program creates and sizes (there is no default pool, and no keyword: `go` was removed); a function can also get an **OS thread** of its own, which needs no scheduler at all.
+
 ```
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 func worker(jobs chan int, results chan int) {
     for {
@@ -996,56 +1000,77 @@ func worker(jobs chan int, results chan int) {
 }
 
 func main() {
+    let pool = thread.NewPool(routine.NumCPU())
     let jobs = make(chan int, 10)
     let results = make(chan int, 10)
 
-    for let mut w = 0; w < 3; w = w + 1 {
-        go worker(jobs, results)
+    for _ in 0..3 {
+        pool.Go(worker(jobs, results))
     }
-    for let mut i = 1; i <= 5; i = i + 1 {
+    for i in 1..6 {
         send(jobs, i)
     }
     close(jobs)
 
     let mut total = 0
-    for let mut i = 0; i < 5; i = i + 1 {
+    for _ in 0..5 {
         let r, _ = recv(results)
-        total = total + r
+        total += r
     }
     fmt.Println(total)                   // 55
 }
 ```
 
-### Goroutines: `go`
+### Goroutines: `p.Go`
 
-`go f(args)` starts `f` running concurrently and returns immediately. `f` must return either **nothing** or **just `error`**; a goroutine that produces data sends it on a channel you pass in.
+A `thread.Pool` (from the `thread` module) is a fixed number of threads. `p.Go(f(args))` starts `f` as a goroutine on pool `p` and returns immediately; the pool never runs more of its goroutines at once than its size, and a goroutine that waits (on a channel, a sleep, a lock) leaves its thread to the others. `f` must return either **nothing** or **just `error`**; a goroutine that produces data sends it on a channel you pass in.
 
-- **Every argument must be a copy type or passed `own`.** A spawned goroutine outlives the call, and borrows cannot outlive a call. `go f(own buf)` hands `buf` to the goroutine; `go f(buf)` with a read-borrow parameter is a compile error.
-- `go` takes a function call: a named function, a method, or a function value (an `own` closure: `go own func() { ... }()`).
+```
+let workers = thread.NewPool(4)        // 4 threads
+workers.Go(process(job, results))
+let done = workers.Go(fetch(own url))  // chan error (below)
+let serial = thread.New()              // one thread: its goroutines take turns
+```
+
+- **Every argument must be a copy type or passed `own`.** A goroutine outlives the call, and borrows cannot outlive a call. `p.Go(f(own buf))` hands `buf` to the goroutine; `p.Go(f(buf))` with a read-borrow parameter is a compile error.
+- `p.Go` takes a function call: a named function, a method, or a function value (an `own` closure: `p.Go(own func() { ... }())`).
+- **The zero `Pool` holds no threads**: `p.Go` on it panics (`thread: Go on the zero Pool`), so a pool is always one the program made. `p.IsZero()` tests it; `p.Size()` and `p.Resize(n)` read and change the size. A pool's size counts the threads running Honk code: a goroutine blocked in a C call or a blocking read leaves the count, and another worker starts meanwhile.
+- A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
 - When `main` returns, remaining goroutines are stopped. Each stops at its next loop iteration, function call or channel wait, then unwinds: everything it owns is dropped, innermost scope first, including a value it was blocked sending. The program exits once all of them have unwound. A `drop` method that would block on a channel during this is abandoned, and a panic inside one is ignored.
 - A panic in any goroutine ends the whole program at once, as in Go: no drops run, in that goroutine or in any other.
 - A goroutine blocked inside a native call (reading stdin, say) cannot be interrupted: at the end of the program it is abandoned, as Go abandons its goroutines, and its values are not dropped.
-- Every goroutine has an id: `main` is 1, and each `go` takes the next number. Panics, deadlock reports and runtime warnings name goroutines as `goroutine 2 (worker)`.
+- Every goroutine has an id: `main` is 1, and each `p.Go` takes the next number. Panics, deadlock reports and runtime warnings name goroutines as `goroutine 2 (worker)`. The `routine` module reports on them: `routine.ID()`, `Name()`, `Count()`, `Yield()`, and `NumCPU()` (a pool's usual size).
+- Each pool multiplexes its goroutines on its worker threads: each goroutine is a coroutine with its own stack, preempted at loop iterations and calls when it has run for 10 ms. A program that never calls `p.Go` has no scheduler, no worker threads and no preemption checks.
 
-### Getting errors back from goroutines
+### Threads: `thread.Spawn`
 
-When `f` returns `error`, `go f(args)` is an expression of type `chan error`. The goroutine sends exactly one value when `f` finishes (`error.No` on success), then closes the channel.
+`thread.Spawn(f(args))` runs `f` on a new **OS thread** of its own, with the same rules as `p.Go` (copy or `own` arguments; a `chan error` for an error-returning `f`). A thread is not a goroutine and needs no scheduler: a program that uses threads only starts none, and its code carries no preemption checks.
+
+- Blocking (a channel, a sleep, a `sync` lock) blocks the thread. A C call from a thread is a plain call.
+- **A thread ends with the process.** When `main` returns, threads are not stopped and their values are not dropped (Rust's rule): wait for a thread that must finish, through its `chan error`, a channel or a `sync.WaitGroup`.
+- Threads are outside deadlock detection: while a thread runs (or a timer is pending, below), no deadlock is reported, since it may still wake a goroutine.
+
+`time.AfterFunc(d, own f)` calls `f` on a thread of its own once `d` has passed, unless the returned `Timer`'s `Stop()` is called first; a stopped timer costs no thread.
+
+### Getting errors back
+
+When `f` returns `error`, `p.Go(f(args))` (or `thread.Spawn(f(args))`) is an expression of type `chan error`. The goroutine sends exactly one value when `f` finishes (`error.No` on success), then closes the channel.
 
 ```
-let done = go fetch(own url)      // done: chan error
+let done = pool.Go(fetch(own url))  // done: chan error
 ...
-let ?err, _ = recv(done)          // wait for fetch; propagate its error
+let ?err, _ = recv(done)            // wait for fetch; propagate its error
 ```
 
-- The unused-error rule applies: a bare `go f()` on an error-returning `f` is a compile error. Ignore it on purpose with `let _ = go f()`.
-- For a function that returns nothing, `go f()` is a statement with no value, as before.
+- The unused-error rule applies: a bare `p.Go(f())` on an error-returning `f` is a compile error. Ignore it on purpose with `let _ = p.Go(f())`.
+- For a function that returns nothing, `p.Go(f())` is a statement with no value.
 
 Common patterns use only channels, `recv` and `select`:
 
 ```
 // wait for several, fail on the first error
-let a = go fetch(own url1)
-let b = go fetch(own url2)
+let a = pool.Go(fetch(own url1))
+let b = pool.Go(fetch(own url2))
 let ?err, _ = recv(a)
 let ?err, _ = recv(b)
 
@@ -1057,10 +1082,10 @@ select {
 
 // many workers (Go's errgroup, no library needed)
 let mut done []chan error
-for let mut i = 0; i < len(urls); i = i + 1 {
-    append(mut done, go fetch(own take(mut urls[i])))
+for i in 0..len(urls) {
+    append(mut done, pool.Go(fetch(own take(mut urls[i]))))
 }
-for let mut i = 0; i < len(done); i = i + 1 {
+for i in 0..len(done) {
     let ?err, _ = recv(done[i])
 }
 ```
@@ -1069,7 +1094,7 @@ Nothing stops `b` by itself when `a` fails. To stop workers early, pass them a `
 
 ```
 let ctx, cancel = context.WithCancel(context.Background())
-go worker(ctx, jobs)              // a Context is a copy type: a shared handle
+pool.Go(worker(ctx, jobs))        // a Context is a copy type: a shared handle
 ...
 cancel()                          // closes ctx.Done(); ctx.Err() is context.Canceled
 
@@ -1084,27 +1109,7 @@ func worker(ctx context.Context, jobs chan Job) {
 }
 ```
 
-`context.WithTimeout(parent, d)` and `WithDeadline(parent, t)` are done by themselves when the time comes (`ctx.Err()` is `context.DeadlineExceeded`), and a context is done when its parent is.
-
-### Thread pools
-
-Goroutines run on **threads**, and you choose how many. A `thread.Pool` (from the `thread` module) is a fixed number of threads; goroutines started on it run only on those threads, so a pool of `n` never runs more than `n` of its goroutines at once. A goroutine that waits (on a channel, a sleep, input) leaves its thread to the others.
-
-```
-import "thread"
-
-let workers = thread.NewPool(4)        // 4 threads
-workers.Go(process(job, results))      // like go, on the pool
-let done = workers.Go(fetch(own url))  // chan error, as with go
-
-let serial = thread.New()              // one thread: its goroutines take turns
-```
-
-- `p.Go(f(args))` follows every rule of `go`: arguments are copy types or `own`, and an error-returning `f` gives a `chan error`.
-- Plain `go f()` runs on the **default pool**, with one thread per CPU; `routine.SetMaxThreads(n)` (or `thread.Default().Resize(n)`) changes it. `p.Resize(n)` resizes any pool.
-- A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
-- The `routine` module reports on goroutines: `routine.ID()` (main is 1), `Name()`, `Count()`, `Yield()`.
-- A pool never runs more of its goroutines at once than its size. A compiled program multiplexes goroutines on each pool's worker threads (as many as the pool's size): each goroutine is a coroutine with its own stack, preempted at loop iterations and calls when it has run for 10 ms.
+`context.WithTimeout(parent, d)` and `WithDeadline(parent, t)` are done by themselves when the time comes (`ctx.Err()` is `context.DeadlineExceeded`; a timer, not a goroutine), and a context is done when its parent is.
 
 ### Channels: `chan T`
 
@@ -1512,7 +1517,7 @@ ptype      = [ "mut" | "own" ] [ "..." ] type ;
 
 block      = "{" { stmt NL } "}" ;
 stmt       = let_stmt | assign | if_stmt | for_stmt | asm_stmt
-           | go_stmt | select_stmt | handler
+           | select_stmt | handler
            | "break" | "continue" | "return" [ expr { "," expr } ]
            | expr ;
 let_stmt   = "let" [ "mut" ] binding { "," binding } [ type ] [ "=" [ "mut" ] expr ] ;   // = mut place: a mut borrow
@@ -1527,7 +1532,6 @@ asm_stmt   = "asm" "(" [ operand { "," operand } ] ")" "{" ASM_TEXT "}" ;
 operand    = ( "in" | "mut" | "out" ) IDENT ":" STRING | "clobber" STRING ;
 binding    = IDENT | "?" IDENT ;                // ?err: check and propagate
 handler    = "?" IDENT block ;                  // error handler for ?err below
-go_stmt    = "go" postfix ;                    // must end in a call
 select_stmt = "select" "{" { arm } [ "else" block ] "}" ;
 arm        = ( let_stmt | expr ) block ;        // a recv in a let, or a send
 
@@ -1547,7 +1551,6 @@ primary    = INT | FLOAT | RUNE | STRING | RAW_STRING | "true" | "false" | "erro
            | [ IDENT "." ] IDENT [ targs ] "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"   // struct literal
            | "[" [ expr ] "]" type "{" [ expr { "," expr } ] "}"   // a slice or array literal
            | [ "own" ] "func" "(" [ param { "," param } ] ")" [ ret_type ] block   // a function literal
-           | "go" postfix                      // chan error, for error-returning calls
            | "(" expr ")" ;
 pattern    = [ IDENT "." ] IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } ")" ]   // the qualifier: a module or the enum
            | type "(" IDENT ")" ;                       // a type test on an interface: []int(xs)
@@ -1628,7 +1631,7 @@ The compiler (written in Honk, compiling itself; `seed/` holds it as LLVM IR to 
 | modules: `honk.mod`, one directory per module, imports, exports, `_amd64`/`_arm64` files | |
 | overflow panics; wrapping built-ins `wrapAdd`/`wrapSub`/`wrapMul` | |
 | `honk build` / `honk run`: LLVM IR backend for integers, floats, strings, errors and `?err`, structs, enums, slices, `*T`, maps, interfaces, variadics, methods, function values, formatting, drops, goroutines (M:N, coroutines on each pool's threads), channels, `select`, thread pools, the `-max-run` watchdog; the standard library compiles natively; the compiler is self-hosted; tested on x86-64 Linux and Windows and arm64 Linux | macOS run in CI (only assembled today) |
-| `go`, `chan T`, `send`/`recv`/`close`, `select`, `go` returning `chan error`; M:N scheduler with preemption, goroutine ids, deadlock detection | |
+| `p.Go` on thread pools, `thread.Spawn` (OS threads), `time.AfterFunc`, `chan T`, `send`/`recv`/`close`, `select`, `chan error` results; M:N scheduler with preemption per pool, goroutine ids, deadlock detection | |
 | `asm`: checked operands and text, trusted modules, compiled to inline assembly | |
 
 **Done when** the example program above runs, and the checker rejects each of these: a use after move, two `mut` borrows of one value in a call, a missing return, and a non-exhaustive `is` chain.

@@ -1,10 +1,14 @@
-// expect: go needs a function that returns nothing or only error
+// expect: p.Go needs a function that returns nothing or only error
 module main
+
+import "routine"
+import "thread"
 
 func compute() int {
     return 1
 }
 
 func main() {
-    let _ = go compute()
+    let gp = thread.NewPool(routine.NumCPU())
+    let _ = gp.Go(compute())
 }

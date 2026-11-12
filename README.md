@@ -63,14 +63,19 @@ when it no longer can (the compiler started using something newer),
 
 ## Goroutines
 
-Goroutines are scheduled M:N, like Go's: each is a coroutine with its own
-stack, run by the worker threads of its pool (one per processor by
-default), so a program can have many thousands of them; they run in
-parallel on all processors, and a busy one is preempted so it cannot starve
-the others. Every goroutine has
-an id (`main` is 1). A deadlock (every goroutine blocked) panics. Channel
+Goroutines start on a thread pool the program creates and sizes:
+`let pool = thread.NewPool(routine.NumCPU())`, then `pool.Go(f(args))`
+(there is no `go` keyword and no default pool). They are scheduled M:N,
+like Go's: each is a coroutine with its own stack, run by the worker
+threads of its pool, so a program can have many thousands of them; a busy
+one is preempted so it cannot starve the others. Every goroutine has an id
+(`main` is 1). A deadlock (every goroutine blocked) panics. Channel
 handles are reference-counted: when the last handle is dropped, values
 still buffered in the channel are dropped as well.
+
+`thread.Spawn(f(args))` runs a function on an OS thread of its own
+instead: no scheduler is involved (a program with threads only has none),
+blocking blocks the thread, and the thread ends with the process.
 
 When `main` returns (or any goroutine panics), the other goroutines are
 stopped at their next loop iteration, call or channel wait. Each unwinds and

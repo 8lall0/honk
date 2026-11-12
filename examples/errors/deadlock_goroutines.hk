@@ -1,13 +1,17 @@
 // expect: all goroutines are asleep - deadlock!
 module main
 
+import "routine"
+import "thread"
+
 func worker(jobs chan int) {
     let _, _ = recv(jobs)
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let jobs = make(chan int)
     let results = make(chan int)
-    go worker(jobs)
+    gp.Go(worker(jobs))
     let _, _ = recv(results)
 }

@@ -1,10 +1,14 @@
-// expect: go work returns a chan error
+// expect: gp.Go(...) returns a chan error
 module main
+
+import "routine"
+import "thread"
 
 func work() error {
     return error.No
 }
 
 func main() {
-    go work()
+    let gp = thread.NewPool(routine.NumCPU())
+    gp.Go(work())
 }

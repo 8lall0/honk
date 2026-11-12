@@ -1,7 +1,9 @@
-// expect: goroutine 2 (waiter): blocked in recv at main.hk:7:20
+// expect: goroutine 2 (waiter): blocked in recv at main.hk:9:20
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 func waiter(in chan int, out chan int) {
     let v, _ = recv(in)
@@ -9,9 +11,10 @@ func waiter(in chan int, out chan int) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let a = make(chan int)
     let b = make(chan int)
-    go waiter(a, b)
+    gp.Go(waiter(a, b))
     let r, _ = recv(b)
     fmt.Println(r)
 }

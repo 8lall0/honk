@@ -1,13 +1,16 @@
-// expect: go show: argument 1 is borrowed, but a goroutine outlives the call
+// expect: p.Go(show(...)): argument 1 is borrowed, but a goroutine outlives the call
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 func show(s string) {
     fmt.Println(s)
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let name = "ada"
-    go show(name)
+    gp.Go(show(name))
 }

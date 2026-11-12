@@ -1631,14 +1631,10 @@ func (ps mut parser) primaryExpr() Expr {
             return ps.funcLit(p, true)
         }
         if kw == "go" {
-            ps.advance()
-            let x = ps.postfixExpr()
-            if x is ECall(c) {
-                return EGo(GoExpr{ Id: ps.id(), Pos: p, Call: clone(c) })
-            } else {
-                ps.fail(p, "go needs a function call: go f(args)")
-                return ENone
-            }
+            // removed (2026-11-12): goroutines run on pools the program
+            // makes; the word stays reserved for one release, for this
+            ps.fail(p, "go is gone: start a goroutine with p.Go(f(args)) on a pool (thread.NewPool), or a thread with thread.Spawn(f(args))")
+            return ENone
         }
     } else if k == TokOp {
         if ps.isOp("(") {
