@@ -867,7 +867,16 @@ borrows; most others are real conflicts with `g mut` methods).
   top-level function (`checkCallbackArgs`); the backend makes a C-ABI
   thunk per function (`cThunk`: leave_native, call, enter_native) and
   the wrapper finds it by the value's .fv code in `@honk_cb_table`
-  (`honk_cb_lookup`, panics if absent)). Structs by value (2026-11-04):
+  (`honk_cb_lookup`, panics if absent)). A callback runs only within a
+  C call Honk made on that goroutine (2026-11-12, audit): `honk_c_enter`/
+  `leave` around each C call count `c_depth` (`%gr` field 21; a
+  thread-local `@honk_c_tl` without goroutines), the thunk's
+  `honk_cb_enter` requires > 0 (and sets 0 while the Honk function runs);
+  a thread Honk did not start (no thread state, signal stack, G), a
+  signal handler over Honk code, or a late call (atexit) prints `fatal:
+  a C callback was called outside a call to C` and `_exit(2)`
+  (examples/errors/c_callback_late). Attaching foreign threads (Go's
+  needm) is not done. Structs by value (2026-11-04):
   `own p S` (`ffiByValue`: a struct of scalars, no drop, not empty) and
   struct results; the backend applies the C ABI itself (`cPass`, C
   layout from `cSize`/`cFields`): Windows x64 1/2/4/8 bytes as iN, else
@@ -878,7 +887,9 @@ borrows; most others are real conflicts with `g mut` methods).
   scratch alloca, so coerced loads never read past it. Checked against
   clang's lowering on all four targets. The backend wraps it (`externFunction`, enter/leave_native)
   and declares the symbol unless the runtime already does. `link <lib>`
-  lines in honk.mod → `-l<lib>` (`load.Links`). C functions count as not
+  lines in honk.mod → `-l<lib>` (`load.Links`). A `link` line needs a
+  trusted project module in the program (`checkLinks`, 2026-11-12:
+  linking runs the library's constructors). C functions count as not
   growing their []u8 (views can be passed).
 - **Views** (2026-11-03): `x[lo:hi]` (`IndexExpr.Slice`, `Hi`; bounds may
   be ENone) of a []T, [N]T (→ []T) or string (→ string), a read-only

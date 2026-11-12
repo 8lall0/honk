@@ -1320,7 +1320,7 @@ Its code comes from outside the language. In the standard library, the compiler 
 
 ### C functions (FFI)
 
-In a trusted module of the project, a function without a body is a **C function of the same name**, from libc or from a library named in `honk.mod`:
+In a trusted module of the project, a function without a body is a **C function of the same name**, from libc or from a library named in `honk.mod` (a `link` line needs a trusted module in the program, like a C function: linking runs the library's own code, such as its constructors):
 
 ```
 // honk.mod
@@ -1374,7 +1374,7 @@ func byValue(a int, b int) i32 {   // C passes the elements' addresses
 qsort(mut xs, 8, 4, byValue)
 ```
 
-- The result, if any, is a scalar or a struct of scalars, returned by value (`func lldiv(n int, d int) LLDiv`). Structs by value follow each target's C ABI (x86-64 System V, Windows x64, arm64), which the compiler applies itself. A C pointer can travel as an `int` (an opaque handle). A variadic C function (`func snprintf(buf mut []u8, n u64, format string, args ...any) i32`) is called with the static types of each call's arguments, so `xs...` cannot be spread into one, and structs cannot be passed to its `...`. A callback is a named function (a closure has an environment C cannot pass): passing a function value that does not hold one panics. A callback must be called on the thread that called C, during that call (as `qsort` does), not saved for later or called from a thread C started.
+- The result, if any, is a scalar or a struct of scalars, returned by value (`func lldiv(n int, d int) LLDiv`). Structs by value follow each target's C ABI (x86-64 System V, Windows x64, arm64), which the compiler applies itself. A C pointer can travel as an `int` (an opaque handle). A variadic C function (`func snprintf(buf mut []u8, n u64, format string, args ...any) i32`) is called with the static types of each call's arguments, so `xs...` cannot be spread into one, and structs cannot be passed to its `...`. A callback is a named function (a closure has an environment C cannot pass): passing a function value that does not hold one panics. A callback must be called on the thread that called C, during that call (as `qsort` does), not saved for later, called from a thread C started, or from a signal handler: such a call stops the program (`fatal: a C callback was called outside a call to C`, exit status 2) instead of running Honk code without its thread state.
 - What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
 - Names must not be the runtime's (`main`, `honk_...`).
 

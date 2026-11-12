@@ -624,7 +624,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
         call = sp("  %%r = call %s %s(%s)\n", crt, fnRef, strings.Join(args, ", "))
         ret = sp("  ret %s %%r\n", rt)
     }
-    return sp("define private %s %s(%s) {\nentry:\n  call void @honk_enter_native()\n%s%s  call void @honk_leave_native()\n%s%s}\n\n", rt, name,
+    return sp("define private %s %s(%s) {\nentry:\n  call void @honk_c_enter()\n  call void @honk_enter_native()\n%s%s  call void @honk_leave_native()\n  call void @honk_c_leave()\n%s%s}\n\n", rt, name,
         strings.Join(params, ", "), body, call, frees, ret)
 }
 
@@ -682,7 +682,10 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
 
 // cThunk makes the C-ABI function that calls named function fd (a C
 // callback) and registers it for honk_cb_lookup. While it runs Honk
-// code, the thread counts in the scheduler again.
+// code, the thread counts in the scheduler again. It runs only within
+// a C call Honk made on that goroutine (honk_cb_enter): from a thread
+// Honk did not start, a signal handler, or after the C function
+// returned, the program stops with a message.
 func (g mut Gen) cThunk(fd int) {
     if g.cbThunks.has(fd) {
         return
@@ -701,12 +704,12 @@ func (g mut Gen) cThunk(fd int) {
     let results = clone(g.c.ts.list[sig].Results)
     let mut body = ""
     if len(results) == 0 {
-        body = sp("  call void %s(%s)\n  call void @honk_enter_native()\n  ret void", name, strings.Join(args, ", "))
-        append(mut g.helperDefs, sp("define private void %s(%s) {\nentry:\n  call void @honk_leave_native()\n%s\n}\n\n", thunk, strings.Join(params, ", "), body))
+        body = sp("  call void %s(%s)\n  call void @honk_enter_native()\n  call void @honk_cb_leave(i64 %%depth)\n  ret void", name, strings.Join(args, ", "))
+        append(mut g.helperDefs, sp("define private void %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n  call void @honk_leave_native()\n%s\n}\n\n", thunk, strings.Join(params, ", "), body))
     } else {
         let rt = g.llType(results[0])
-        body = sp("  %%r = call %s %s(%s)\n  call void @honk_enter_native()\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
-        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  call void @honk_leave_native()\n%s\n}\n\n", g.cType(results[0]), thunk,
+        body = sp("  %%r = call %s %s(%s)\n  call void @honk_enter_native()\n  call void @honk_cb_leave(i64 %%depth)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
+        append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n  call void @honk_leave_native()\n%s\n}\n\n", g.cType(results[0]), thunk,
             strings.Join(params, ", "), body))
     }
     let fv = g.fnValue(fd, sig)

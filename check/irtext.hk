@@ -5,6 +5,7 @@ module check
 
 func runtimeIR() string {
     return `declare void @exit(i32) noreturn
+declare void @_exit(i32) noreturn
 declare ptr @calloc(i64, i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
@@ -2746,7 +2747,7 @@ func schedIR() string {
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str }
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64 }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
@@ -3740,6 +3741,82 @@ unit:
 ; a native call that may block (a read): the goroutine's thread stops
 ; counting for its pool (another may start), and the goroutine is
 ; abandoned if the program ends meanwhile
+; ---------- C callbacks ----------
+; A C callback (the C-ABI thunk of a named Honk function) may run only
+; while a C function that Honk called is running on that goroutine:
+; c_depth counts the C calls in progress (per goroutine: a goroutine
+; can move to another thread; a thread-local without goroutines, where
+; Honk code runs on one thread). A thread Honk did not start (its
+; thread state, signal stack and scheduler record missing), or a signal
+; handler interrupting Honk code, finds no call in progress: the
+; program stops with a message instead of running Honk code there.
+
+@honk_c_tl = internal thread_local global i64 0
+@.cbforeign = private unnamed_addr constant [151 x i8] c"fatal: a C callback was called outside a call to C (from a thread Honk did not start, a signal handler, or after the C function returned): unsupported\0A"
+
+; c_slot is the current goroutine's count of C calls in progress, or null
+; on a thread Honk did not start
+define private ptr @honk_c_slot() noinline {
+entry:
+  %m = load ptr, ptr @honk_main_g
+  %none = icmp eq ptr %m, null
+  br i1 %none, label %tl, label %sched
+tl:
+  ret ptr @honk_c_tl
+sched:
+  %g = load ptr, ptr @honk_cur
+  %fg = icmp eq ptr %g, null
+  br i1 %fg, label %foreign, label %ok
+foreign:
+  ret ptr null
+ok:
+  %p = getelementptr %gr, ptr %g, i32 0, i32 21
+  ret ptr %p
+}
+
+; c_enter / c_leave surround a call to a C function
+define private void @honk_c_enter() {
+  %p = call ptr @honk_c_slot()
+  %n = load i64, ptr %p
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr %p
+  ret void
+}
+
+define private void @honk_c_leave() {
+  %p = call ptr @honk_c_slot()
+  %n = load i64, ptr %p
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr %p
+  ret void
+}
+
+; cb_enter starts a callback: it returns the depth to restore (cb_leave),
+; leaving 0 while the Honk function runs (a C call it makes counts anew)
+define private i64 @honk_cb_enter() {
+entry:
+  %p = call ptr @honk_c_slot()
+  %fg = icmp eq ptr %p, null
+  br i1 %fg, label %bad, label %look
+look:
+  %n = load i64, ptr %p
+  %idle = icmp sle i64 %n, 0
+  br i1 %idle, label %bad, label %ok
+ok:
+  store i64 0, ptr %p
+  ret i64 %n
+bad:
+  call void @honk_write(i32 2, ptr @.cbforeign, i64 151)
+  call void @_exit(i32 2) ; no atexit handlers: it may run in one
+  unreachable
+}
+
+define private void @honk_cb_leave(i64 %n) {
+  %p = call ptr @honk_c_slot()
+  store i64 %n, ptr %p
+  ret void
+}
+
 define private void @honk_enter_native() {
 entry:
   %m = load ptr, ptr @honk_main_g

@@ -196,6 +196,9 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         l.errorf(l.mods[main].Files[0].ModulePos, fmt.Sprintf("the module you run must be 'module main' (found module {})", l.mods[main].Name))
         return l.failed()
     }
+    if !l.checkLinks() {
+        return l.failed()
+    }
     // the modules in load order: dependencies first, main last
     let mut mods []Module
     let mut mainIdx = 0
@@ -355,6 +358,34 @@ func (l mut loader) readTrusted() bool {
             return false
         }
         l.trusted.set(strings.TrimSuffix(text, "/"), true)
+    }
+    return true
+}
+
+// checkLinks requires a trusted project module in the program when
+// honk.mod links a C library: linking runs native code (the library's
+// constructors, symbols it interposes), which, like declaring a C
+// function, is for trusted modules only.
+func (l mut loader) checkLinks() bool {
+    let data, err = os.ReadFile(path.Join(l.root, "honk.mod"))
+    if err != error.No {
+        return true
+    }
+    for i in 0..len(l.mods) {
+        if l.mods[i].Trusted && !isStd(l.mods[i].Path) {
+            return true
+        }
+    }
+    let src, _ = string(data)
+    let lines = strings.Split(src, "\n")
+    for i in 0..len(lines) {
+        let fields = strings.Fields(lines[i])
+        if len(fields) == 2 && fields[0] == "link" {
+            let f = l.fileIndex("honk.mod")
+            l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
+                fmt.Sprintf("link {}: linking a C library needs a trusted module in the program (list the module that declares its C functions in the trusted file at the project root)", fields[1]))
+            return false
+        }
     }
     return true
 }

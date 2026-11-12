@@ -1,0 +1,17 @@
+// expect: fatal: a C callback was called outside a call to C
+module main
+
+import "fmt"
+
+func atexit(f func()) i32
+
+// late runs after main returned, outside any call to C: Honk code cannot
+// run there (the same refusal covers threads Honk did not start)
+func late() {
+    fmt.Println("not reached")
+}
+
+func main() {
+    let _r = atexit(late)
+    fmt.Println("main returns")
+}
