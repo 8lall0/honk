@@ -16,7 +16,7 @@ The key trick: **borrows are second-class.** They exist only as function paramet
 
 ## Lexical structure
 
-The language has 19 keywords, 3 literal words, and C-style operators and comments.
+The language has 19 keywords, the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement) and `type` (a top-level declaration) are words only where they apply. `nil` is reserved: there is none.
 
 | Group | Words | Purpose |
 | --- | --- | --- |
@@ -170,6 +170,26 @@ fmt.Println(msg)
 
 - When `fmt.Sprintf`'s template is a **string literal**, the compiler checks that the number of `{}` matches the arguments (and formats it inline); another template is formatted at run time.
 - `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message; `error.No` prints `error.No`.
+
+### Defined types
+
+`type Name T` declares an integer type of its own over an integer type `T` (`int`, `i8`...`i64`, `u8`...`u64`), as Go's defined types:
+
+```
+type Duration int
+
+let Second = Duration(1000000000)
+
+func (d Duration) String() string { ... }
+
+let d = 2 * Second        // Duration: arithmetic stays within the type
+let n = int(d)            // conversions are explicit both ways
+```
+
+- It behaves as its integer type (arithmetic and overflow, comparison, ordering, map keys, a copy type), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not.
+- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)`, also in constants.
+- It may have methods (not `drop` or `clone`: it is a copy type), and satisfies interfaces through them; a `String()` method is how it formats.
+- Other underlying types (floats, `bool`, `string`) are not defined types yet.
 
 ### Structs
 

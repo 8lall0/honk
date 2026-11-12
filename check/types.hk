@@ -75,15 +75,17 @@ struct TypeInfo {
     Params   []PType
     Results  []int // function results; tuple elements
     Variadic bool
-    Named    int // index in Types.named
+    Named    int  // index in Types.named
+    Defined  bool // a defined type (type Duration int): a basic type of its own, Named its methods
 }
 
 // named kinds
 let NStruct = 0
 let NEnum = 1
 let NIface = 2
+let NDefined = 3 // type Name Int: a basic integer type of its own (TypeInfo.Defined)
 
-// Named is a struct, enum or interface declared in a module.
+// Named is a struct, enum, interface or defined type declared in a module.
 struct Named {
     Kind         int
     Mod          int // module index; -1 for any
@@ -294,6 +296,31 @@ func (ts mut Types) newNamed(n own Named) int {
     return t
 }
 
+// newDefined adds defined type n (type Duration int) over basic integer
+// type base: a basic type with base's properties, its own identity and
+// name, and n for its methods.
+func (ts mut Types) newDefined(n own Named, base int) int {
+    let idx = len(ts.named)
+    let t = len(ts.list)
+    let mut info = clone(ts.list[base])
+    info.Name = clone(n.Name)
+    info.Defined = true
+    info.Named = idx
+    append(mut ts.list, own info)
+    append(mut ts.named, own n)
+    ts.named[idx].T = t
+    return t
+}
+
+// methodsOf is the Named holding t's methods: a struct's, enum's or
+// interface's (namedOf), or a defined type's; -1 for none.
+func (ts Types) methodsOf(t int) int {
+    if ts.list[t].Defined {
+        return ts.list[t].Named
+    }
+    return ts.namedOf(t)
+}
+
 // ---------- queries ----------
 
 func (ts Types) kind(t int) int {
@@ -376,9 +403,9 @@ func (ts Types) str(t int) string {
     if k == KConst {
         return str(ts.list[t].Len)
     }
-    if k == KBasic {
+    if k == KBasic && !ts.list[t].Defined {
         return clone(ts.list[t].Name)
-    } else if k == KNamed {
+    } else if k == KNamed || ts.list[t].Defined {
         let n = ts.list[t].Named
         let m = ts.named[n].Mod
         if m >= 0 && ts.modNames[m] != "main" {
@@ -503,7 +530,7 @@ func (ts Types) implements(t int, iface int) string {
     let ni = ts.namedOf(iface)
     let mut names = ts.named[ni].IMSigs.keys()
     sort.Strings(mut names)
-    let nt = ts.namedOf(t)
+    let nt = ts.methodsOf(t)
     for i in 0..len(names) {
         let want, _ = ts.named[ni].IMSigs.get(names[i])
         let mut have = -1

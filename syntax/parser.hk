@@ -202,10 +202,17 @@ func (ps mut parser) file() File {
         } else if ps.isKw("let") {
             let cd = ps.constDecl()
             append(mut f.Consts, own cd)
+        } else if ps.kind() == TokIdent && ps.text() == "type" && ps.kindAt(1) == TokIdent {
+            // type Name Int (type is a word only here)
+            let p = ps.pos()
+            ps.advance()
+            let name, _ = ps.expectIdent()
+            let under = ps.typeExpr()
+            append(mut f.Types, TypeDecl{ Id: ps.id(), Pos: p, Name: name, Under: under })
         } else if ps.isKw("import") {
             ps.fail(ps.pos(), "imports must come right after the module line")
         } else {
-            ps.fail(ps.pos(), "expected func, struct, enum, interface or let at top level, found " + ps.describe())
+            ps.fail(ps.pos(), "expected func, struct, enum, interface, type or let at top level, found " + ps.describe())
         }
         ps.endStmt()
         ps.skipSemis()

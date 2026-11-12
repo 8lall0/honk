@@ -90,7 +90,8 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     }
     let k = intKindOf(name)
     if k >= 0 {
-        return g.convertInt(p, call, k), oneT(intType(k))
+        // (typed as the call's result: a defined type's conversion, Duration(x), too)
+        return g.convertInt(p, call, k), clone(ci.Results)
     }
     if name == "send" || name == "recv" || name == "close" {
         return g.chanBuiltin(p, call, ci)
@@ -562,7 +563,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
 // stringMethod is the FuncDecl of t's String() string method with a read
 // receiver, or -1.
 func (g Gen) stringMethod(t int) int {
-    let n = g.c.ts.namedOf(t)
+    let n = g.c.ts.methodsOf(t)
     if n < 0 || g.c.ts.named[n].Kind == NIface || !g.c.ts.named[n].Methods.has("String") {
         return -1
     }

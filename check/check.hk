@@ -424,6 +424,9 @@ func (c mut Checker) declare(p load.Program, m int) {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
             c.declareNamed(p, m, f, NIface, i)
         }
+        for let mut i = 0; i < len(p.Modules[m].Files[f].Types); i++ {
+            c.declareDefined(p, m, f, i)
+        }
         for let mut i = 0; i < len(p.Modules[m].Files[f].Consts); i++ {
             let k = p.Modules[m].Files[f].Consts[i].Id
             c.constLoc.set(k, Loc{ Mod: m, File: f, Idx: i })
@@ -495,6 +498,29 @@ func (c mut Checker) declare(p load.Program, m int) {
             }
         }
     }
+}
+
+// declareDefined declares defined type i of a file: type Duration int,
+// over a basic integer type.
+func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
+    let d = p.Modules[m].Files[f].Types[i]
+    let mut base = TInvalid
+    if d.Under is syntax.TNamed(u) {
+        if u.Mod == "" && len(u.Args) == 0 && isIntKindName(u.Name) {
+            base = basicByName(u.Name)
+        }
+    }
+    if base == TInvalid {
+        c.errorf(d.Pos, fmt.Sprintf("type {} must be over an integer type (int, i8...i64, u8...u64): type {} int", d.Name, d.Name))
+        base = TInt
+    }
+    let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
+    let t = c.ts.newDefined(own n, base)
+    c.info.NamedOf.set(d.Id, t)
+    let mut s = emptySym(SymType, clone(d.Name), d.Pos, m)
+    s.Named = c.ts.list[t].Named
+    s.Type = t
+    c.addDecl(m, own s)
 }
 
 // declareNamed declares the struct, enum or interface i of a file.
@@ -1256,14 +1282,14 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
     let mut n = -1
     if fd.HasRecv {
         let rt = c.resolveType(p, fd.Recv.Type, m, f)
-        n = c.ts.namedOf(rt)
+        n = c.ts.methodsOf(rt)
         if n >= 0 && c.ts.named[n].Kind == NIface {
             c.errorf(fd.Pos, "methods cannot be declared on an interface")
             return
         }
         if n < 0 || c.ts.named[n].Mod != m {
             if rt != TInvalid {
-                c.errorf(fd.Pos, "methods can only be declared on a struct or enum of this module")
+                c.errorf(fd.Pos, "methods can only be declared on a struct, enum or defined type of this module")
             }
             return
         }
@@ -1272,6 +1298,9 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
         }
         if c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, fd.Name) >= 0 {
             c.errorf(fd.Pos, fmt.Sprintf("{} has both a field and a method named {}", c.ts.named[n].Name, fd.Name))
+        }
+        if c.ts.named[n].Kind == NDefined && (fd.Name == "drop" || fd.Name == "clone") {
+            c.errorf(fd.Pos, fmt.Sprintf("{} is a copy type: it cannot have a {} method", c.ts.named[n].Name, fd.Name))
         }
         c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
         append(mut ps, PType{ Mode: fd.Recv.Mode, T: rt })
@@ -1406,6 +1435,12 @@ func (c mut Checker) constData(t int) bool {
     return true
 }
 
+// isDefinedType reports whether symbol s is a defined type (type Duration
+// int), whose name converts like int's.
+func (c Checker) isDefinedType(s int) bool {
+    return s >= 0 && c.syms[s].Kind == SymType && c.syms[s].Type >= 0 && c.ts.list[c.syms[s].Type].Defined
+}
+
 func (c mut Checker) isCopy(t int) bool {
     return c.ts.isCopy(t, mut c.copyMemo)
 }
@@ -1418,7 +1453,7 @@ func (c mut Checker) clonable(t int) string {
 func (c mut Checker) constExprOK(e syntax.Expr) {
     if e is syntax.ECall(call) {
         if call.Fun is syntax.EIdent(id) {
-            if isConversion(id.Name) && id.Name != "string" {
+            if isConversion(id.Name) && id.Name != "string" || c.isDefinedType(c.lookup(id.Name, false)) {
                 for i in 0..len(call.Args) {
                     c.constExprOK(call.Args[i].X)
                 }
@@ -1431,6 +1466,12 @@ func (c mut Checker) constExprOK(e syntax.Expr) {
         if call.Fun is syntax.ESelector(sel) {
             if sel.X is syntax.EIdent(m) {
                 let s = c.lookup(m.Name, false)
+                if s >= 0 && c.syms[s].Kind == SymModule && c.isDefinedType(c.scopeSym(c.syms[s].Import, sel.Name)) {
+                    for i in 0..len(call.Args) {
+                        c.constExprOK(call.Args[i].X)
+                    }
+                    return // a conversion to a defined type of a module: time.Duration(5)
+                }
                 if s >= 0 && c.syms[s].Kind == SymModule && c.modPaths[c.syms[s].Import] == "std/embed" && sel.Name == "File" {
                     return // let usage = embed.File("usage.txt")
                 }

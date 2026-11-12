@@ -184,6 +184,8 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         if t != TInvalid {
             c.errorf(call.Pos, fmt.Sprintf("cannot call {} ({})", name, c.ts.str(t)))
         }
+    } else if k == SymType && c.syms[sym].Type >= 0 && c.ts.list[c.syms[sym].Type].Defined {
+        return c.definedConversion(p, call, c.syms[sym].Type)
     } else if k == SymType {
         c.errorf(call.Pos, fmt.Sprintf("{} is a type; construct a struct with {}{{...}}", name, name))
     } else if k == SymModule {
@@ -191,6 +193,20 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
     }
     c.argsOnly(p, call)
     return TInvalid
+}
+
+// definedConversion checks Duration(x), a conversion to a defined type:
+// as one to its integer type (int(x)), the result typed Duration.
+func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t int) int {
+    let base = intType(c.ts.list[t].Int)
+    let r = c.builtin(p, c.ts.str(base), call)
+    if r == TInvalid {
+        return TInvalid
+    }
+    let mut ci, _ = c.info.Calls.get(call.Id)
+    ci.Results = one(t)
+    c.info.Calls.set(call.Id, own ci)
+    return t
 }
 
 func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 own CallInfo, name string) int {
@@ -387,7 +403,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     if c.ts.kind(base) == KMap {
         return c.mapMethod(p, call, f, base)
     }
-    let n = c.ts.namedOf(base)
+    let n = c.ts.methodsOf(base)
     if n < 0 {
         c.errorf(f.Pos, fmt.Sprintf("{} ({}) has no method {}", exprString(f.X), c.ts.str(xt), f.Name))
         c.argsOnly(p, call)

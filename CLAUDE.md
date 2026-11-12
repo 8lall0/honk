@@ -175,6 +175,18 @@ changed) before committing.
   passes see no difference; `Shape.Circle`, `mod.Shape.Circle`,
   `Maybe.None[T]` and `x is Shape.Circle(r)` name one through its enum
   (`enumVariants`, `qualifiedVariant`).
+- **Defined types** (2026-11-12, user's call, for time.Duration): `type
+  Duration int` (contextual word at top level; `syntax.TypeDecl`,
+  `File.Types`), over an integer type only (the checker compares
+  float/bool/string types by id in ~160 places). A basic TypeInfo copied
+  from the base (`newDefined`: IsInt, Int, `Defined`, Named → a Named of
+  kind NDefined holding methods), so arithmetic, overflow checks, map
+  keys and codegen are the integer's; identity is its own (`d + n` is
+  mismatched). `methodsOf(t)` finds its methods (method calls,
+  signatures, implements, stringMethod, descriptors); no drop/clone.
+  `Duration(x)` = the integer conversion typed as the call's result
+  (`definedConversion`; gbuiltins returns ci.Results), also in constants
+  (constExprOK, evalConvert reads the call's result type).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
   are borrows: read, or mut if the subject is mutable). **Own bindings**
   (2026-11-11): `x is V(own a, n, _)` moves fields out of an owned local

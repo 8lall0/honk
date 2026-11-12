@@ -428,7 +428,12 @@ func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
         return CVal{ Kind: CError, S: take(mut msg.S) }
     }
     let x = c.evalConst(p, call.Args[0].X)
-    let to = basicByName(name)
+    let mut to = basicByName(name)
+    if to < 0 && c.info.Calls.has(call.Id) {
+        // a defined type: Duration(5), time.Duration(5)
+        let ci, _ = c.info.Calls.get(call.Id)
+        to = ci.Results[0]
+    }
     if to == TFloat || to == TF32 {
         if x.Kind == CFloat {
             return floatConst(x.F, to == TF32)

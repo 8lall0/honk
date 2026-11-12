@@ -1,0 +1,38 @@
+// Defined types: type Name Int is an integer type of its own, with
+// methods; arithmetic stays within the type, conversions are explicit.
+module main
+
+import "fmt"
+
+type Duration int
+
+let Second = Duration(1000000000)
+let Millisecond Duration = 1000000
+
+func (d Duration) String() string {
+    if d % Second == 0 {
+        return str(int(d / Second)) + "s"
+    }
+    return str(int(d / Millisecond)) + "ms"
+}
+
+type Flags u8
+
+let Read Flags = 1
+let Write Flags = 2
+
+func (f Flags) Has(g Flags) bool {
+    return f & g == g
+}
+
+func twice(d Duration) Duration {
+    return d * 2
+}
+
+func main() {
+    let d = 2 * Second
+    let h = twice(1500 * Millisecond)
+    fmt.Println(d, h, int(h), str(d), d < h, Duration(7))
+    let rw = Read | Write
+    fmt.Println(rw.Has(Write), Read.Has(Write), u8(rw))
+}
