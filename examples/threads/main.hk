@@ -1,4 +1,5 @@
-// Thread pools: choose how many threads run your goroutines.
+// Thread pools: every goroutine runs on a pool the program sized; a
+// thread of its own is thread.Spawn.
 module main
 
 import "routine"
@@ -44,12 +45,20 @@ func main() {
     fmt.Println(err)
 
     let names = make(chan string)
-    go whoAmI(names) // the default pool
+    workers.Go(whoAmI(names))
     let who, _ = recv(names)
     fmt.Println(who)
 
     workers.Resize(3)
     fmt.Println(workers.Size())
-    routine.SetMaxThreads(2)
-    fmt.Println(routine.MaxThreads() == thread.Default().Size())
+
+    // the zero Pool holds no threads
+    let none thread.Pool
+    fmt.Println(none.IsZero(), workers.IsZero())
+
+    // a thread of its own, outside any pool
+    let out = make(chan int, 1)
+    thread.Spawn(square(9, out))
+    let sq, _ = recv(out)
+    fmt.Println(sq)
 }

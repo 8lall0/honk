@@ -13,8 +13,10 @@ import "net"
 import "net/http"
 import "net/quic"
 import "os"
+import "routine"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 func serve(s own http.Server, l own quic.Listener) {
@@ -70,6 +72,7 @@ func fetch(c own http.Client, url own string, done chan string) {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
@@ -90,7 +93,7 @@ func main() error {
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let ln, ?lerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"} })
     let addr = ln.Addr()
-    go serve(http.Server{ Handler: mux }, own ln)
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own ln))
     let mut roots = x509.NewCertPool()
     let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()
@@ -107,7 +110,7 @@ func main() error {
     let t = time.Now()
     let done = make(chan string, 32)
     for _ in 0..20 {
-        go fetch(clone(c), base + "/slow", done)
+        gp.Go(fetch(clone(c), base + "/slow", done))
     }
     let mut last = ""
     for _ in 0..20 {
@@ -141,7 +144,7 @@ func main() error {
     // through a path losing every 7th datagram
     let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
     let paddr = front.LocalAddr()
-    go proxy(own front, clone(addr))
+    gp.Go(proxy(own front, clone(addr)))
     let mut lossy = http.NewClient()
     lossy.HTTP3 = true
     lossy.Timeout = 60 * time.Second

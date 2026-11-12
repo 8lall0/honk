@@ -6,6 +6,8 @@ module main
 
 import "errors"
 import "fmt"
+import "routine"
+import "thread"
 
 interface Logger {
     Log(prefix string, parts ...string) int
@@ -117,23 +119,24 @@ func withHandler(errs chan error) error {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut c = Console{}
     use(mut c)
     fmt.Println(c.lines)
 
     let ints = make(chan int, 4)
-    go sum(ints)
-    go sum(ints, 1, 2, 3)
+    gp.Go(sum(ints))
+    gp.Go(sum(ints, 1, 2, 3))
     let a, _ = recv(ints)
     let b, _ = recv(ints)
     fmt.Println(a + b, a * b) // in either order: 0 and 6
     let strs = make(chan string, 1)
-    go join(strs, "go", "-", "lang")
+    gp.Go(join(strs, "go", "-", "lang"))
     let s, _ = recv(strs)
     fmt.Println(s)
 
     let box = new(Counter{ n: 4 })
-    go box.report(ints)
+    gp.Go(box.report(ints))
     let r, _ = recv(ints)
     fmt.Println(r)
 
@@ -144,18 +147,18 @@ func main() {
     let r1, _ = recv(jobs)
     fmt.Println(r1)
     j = Task{ label: "go" }
-    go j.Run(jobs, 3)
+    gp.Go(j.Run(jobs, 3))
     let r2, _ = recv(jobs)
     fmt.Println(r2)
     // own methods through a box consume the box
     let note = new(Note{ text: "bo" + "x" })
     fmt.Println(note.take())
     let posted = new(Note{ text: "posted" })
-    go posted.post(jobs)
+    gp.Go(posted.post(jobs))
     let r4, _ = recv(jobs)
     fmt.Println(r4)
     let counter = new(Counter{ n: 9 })
-    go counter.report(ints)
+    gp.Go(counter.report(ints))
     let r3, _ = recv(ints)
     fmt.Println(r3)
 

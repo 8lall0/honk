@@ -597,7 +597,7 @@ func (sv mut h2Server) dispatch(i int, mux ServeMux) {
     let mut req = take(mut sv.streams[i].req)
     req.ContentLength = len(req.Body)
     sv.running++
-    go h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results)
+    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results))
 }
 
 // h2Handle runs a request's handler and sends back its response.

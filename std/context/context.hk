@@ -30,6 +30,7 @@ struct node {
     err    error
     kids   []kid
     nextId int
+    timer  time.Timer // WithDeadline's, stopped when the context is done
 }
 
 // Context is a cancelable context, or Background (never done).
@@ -98,37 +99,31 @@ func WithDeadline(parent Context, t time.Time) (Context, func()) {
         ctx.deadline = t
         ctx.hasDeadline = true
     }
-    go expire(ctx, time.Until(ctx.deadline))
     let c = ctx
+    let timer = time.AfterFunc(time.Until(ctx.deadline), own func() {
+        cancel(c, DeadlineExceeded, true)
+    })
+    keepTimer(ctx.st, timer)
     return ctx, own func() {
         cancel(c, Canceled, true)
     }
 }
 
-// expire cancels ctx after d, unless it is done before: it sleeps in
-// steps of at most 50ms, so it ends soon after an earlier cancel.
-func expire(ctx Context, d time.Duration) {
-    let start = time.Now()
-    let done = ctx.done
-    for {
-        select {
-            let _, _ = recv(done) {
-                return
-            }
-            else {
-            }
-        }
-        let left = d - time.Since(start)
-        if left <= 0 {
-            break
-        }
-        if left > 50 * time.Millisecond {
-            time.Sleep(50 * time.Millisecond)
-        } else {
-            time.Sleep(left)
-        }
+// keepTimer records ctx's deadline timer in its state (stopping it at
+// once if ctx is already done).
+func keepTimer(st chan node, t time.Timer) {
+    let mut s, ok = recv(st)
+    if !ok {
+        return
     }
-    cancel(ctx, DeadlineExceeded, true)
+    let done = s.err != error.No
+    if !done {
+        s.timer = t
+    }
+    send(st, own s)
+    if done {
+        let _ = t.Stop()
+    }
 }
 
 // child makes a cancelable child of parent, registered with it (or done
@@ -192,7 +187,9 @@ func cancelState(done chan bool, st chan node, err error) {
     s.err = clone(err)
     close(done)
     let kids = take(mut s.kids)
+    let t = s.timer
     send(st, own s)
+    let _ = t.Stop()
     for k in kids {
         cancelState(k.done, k.st, err)
     }

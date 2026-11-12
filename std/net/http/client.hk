@@ -12,6 +12,7 @@ import "os"
 import "strconv"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 // Response is a server's response to a client's request.
@@ -311,7 +312,7 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
                 append(mut p.h2s, h2entry{ key: clone(key), h: h })
             })
         }
-        go h2Loop(own conn, own rd, own h2c, h, c.pooled)
+        thread.Spawn(h2Loop(own conn, own rd, own h2c, h, c.pooled))
         let r, sent = h2Do(h, req, dl)
         if !sent {
             return Response{}, error("http2: client connection lost")

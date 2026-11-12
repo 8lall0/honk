@@ -7,7 +7,9 @@
 module main
 
 import "fmt"
+import "routine"
 import "strconv"
+import "thread"
 
 func apply(xs []int, f func(int) int) []int {
     let mut out []int
@@ -48,6 +50,7 @@ func parseAll(xs []string, parse func(string) (int, error)) error {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let factor = 3
     fmt.Println(apply([]int{1, 2, 3, 4}, func(x int) int {
         return x * factor
@@ -106,9 +109,9 @@ func main() {
     // a goroutine runs an own closure, which owns msg
     let ch = make(chan int, 1)
     let msg = "from a goroutine"
-    go own func() {
+    gp.Go(own func() {
         send(ch, len(msg))
-    }()
+    }())
     let n, _ = recv(ch)
     fmt.Println(n)
 }

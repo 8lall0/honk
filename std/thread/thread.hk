@@ -3,8 +3,8 @@
 // A Pool is a fixed number of threads. Goroutines started on it with
 // p.Go(f(args)) run on its threads only, so a pool of n threads never runs
 // more than n of them at once; a goroutine that waits (on a channel, a
-// sleep, or input) leaves its thread to the others. `go f(args)` uses the
-// default pool, which has one thread per CPU.
+// sleep, or input) leaves its thread to the others. There is no default
+// pool: a program sizes its own (routine.NumCPU() threads is usual).
 //
 //     let workers = thread.NewPool(4)
 //     for let mut i = 0; i < 100; i = i + 1 {
@@ -18,7 +18,7 @@
 module thread
 
 struct Pool {
-    id int // 0 is the default pool, so the zero Pool is the default
+    id int // the runtime's pool id + 1: the zero Pool holds none
 }
 
 func new_pool(threads int) int
@@ -27,7 +27,7 @@ func pool_resize(id int, threads int)
 
 // NewPool creates a pool of threads (1 to 4096).
 func NewPool(threads int) Pool {
-    return Pool{ id: new_pool(threads) }
+    return Pool{ id: new_pool(threads) + 1 }
 }
 
 // New creates a single thread: a pool of one, whose goroutines run one at
@@ -36,25 +36,34 @@ func New() Pool {
     return NewPool(1)
 }
 
-// Default returns the pool that `go` uses.
-func Default() Pool {
-    return Pool{}
+// IsZero reports whether p is the zero Pool, which holds no threads.
+func (p Pool) IsZero() bool {
+    return p.id == 0
 }
 
 // Size returns how many threads the pool has.
 func (p Pool) Size() int {
-    return pool_size(p.id)
+    return pool_size(p.must())
 }
 
 // Resize changes the number of threads (1 to 4096). Goroutines already
 // running keep running; the new limit applies as they wait and resume.
 func (p Pool) Resize(threads int) {
-    pool_resize(p.id, threads)
+    pool_resize(p.must(), threads)
+}
+
+// must is p's runtime id; the zero Pool panics.
+func (p Pool) must() int {
+    if p.id == 0 {
+        panic("thread: the zero Pool holds no threads (create one with thread.NewPool)")
+    }
+    return p.id - 1
 }
 
 // p.Go(f(args)) starts f as a goroutine on the pool. It is built into the
-// language, like go: arguments must be copy types or own, and if f returns
-// error, p.Go returns the chan error that receives it.
+// language: arguments must be copy types or own, and if f returns error,
+// p.Go returns the chan error that receives it. On the zero Pool it
+// panics.
 //
 // thread.Spawn(f(args)) starts f on a new OS thread of its own, with the
 // same rules. A thread is not a goroutine: it needs no scheduler (a

@@ -5,8 +5,10 @@ module main
 import "bufio"
 import "fmt"
 import "net"
+import "routine"
 import "strconv"
 import "strings"
+import "thread"
 
 func echo(c own net.Conn) {
     let mut conn = c
@@ -32,10 +34,11 @@ func echo(c own net.Conn) {
 }
 
 func server(l own net.Listener, n int) error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut ln = l
     for _ in 0..n {
         let c, ?err = ln.Accept()
-        go echo(own c)
+        gp.Go(echo(own c))
     }
     return error.No
 }
@@ -54,11 +57,12 @@ func client(addr string, k int) (int, error) {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let l, ?err = net.Listen("tcp", ":0")
     let addr = l.Addr()
     let _, port, ?serr = net.SplitHostPort(addr)
     let clients = 40
-    let srv = go server(own l, clients)
+    let srv = gp.Go(server(own l, clients))
     let mut results []chan int
     for k in 0..clients {
         let mut target = net.JoinHostPort("localhost", port)
@@ -69,7 +73,7 @@ func main() error {
         }
         let ch = make(chan int, 1)
         append(mut results, ch)
-        go run(own target, k, ch)
+        gp.Go(run(own target, k, ch))
     }
     let mut total = 0
     let mut want = 0

@@ -20,6 +20,7 @@ import "os"
 import "path"
 import "strconv"
 import "strings"
+import "thread"
 
 // ErrNotFound is the error of a command that LookPath cannot find.
 let ErrNotFound = error("executable file not found in $PATH")
@@ -140,7 +141,7 @@ func (c Cmd) String() string {
 func (c mut Cmd) Start() error {
     let j, ?err = c.prepare(0)
     let done = make(chan result, 1)
-    go runJob(own j, done)
+    thread.Spawn(runJob(own j, done))
     c.wait = done
     return error.No
 }

@@ -4,7 +4,9 @@ module main
 import "fmt"
 import "net"
 import "net/http"
+import "routine"
 import "sync"
+import "thread"
 import "time"
 
 func fetch(c own http.Client, base own string, k int, out chan int) {
@@ -26,6 +28,7 @@ func serve(s own http.Server, l own net.Listener) error {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     // the server remembers the connections it saw (by remote address)
     let seen = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
@@ -45,8 +48,8 @@ func main() error {
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let base = fmt.Sprintf("http://{}", l.Addr())
-    let srv = http.Server{ Handler: mux, IdleTimeout: 200 * time.Millisecond }
-    let _ = go serve(own srv, own l)
+    let srv = http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux, IdleTimeout: 200 * time.Millisecond }
+    let _ = gp.Go(serve(own srv, own l))
 
     // one client, 20 requests in a row: one connection
     let mut c = http.NewClient()
@@ -72,7 +75,7 @@ func main() error {
     let before = seen.Len()
     let out = make(chan int, 8)
     for k in 0..8 {
-        go fetch(clone(c), clone(base), k, out)
+        gp.Go(fetch(clone(c), clone(base), k, out))
     }
     let mut total = 0
     for _ in 0..8 {

@@ -4,6 +4,8 @@
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 import "time"
 
 struct Loud {
@@ -35,7 +37,8 @@ func worker(ch chan int) {
 }
 
 func main() {
-    go worker(make(chan int))
+    let gp = thread.NewPool(routine.NumCPU())
+    gp.Go(worker(make(chan int)))
     time.Sleep(50 * time.Millisecond)
     fmt.Println("main returns")
 }

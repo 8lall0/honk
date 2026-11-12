@@ -3324,6 +3324,17 @@ done:
   ret void
 }
 
+; none_outside reports that nothing outside the goroutines can wake one:
+; no thread runs and no timer is pending (a deadlock needs both)
+define private i1 @honk_none_outside() {
+  %nt = load i64, ptr @honk_threads
+  %sl = load %slice, ptr @honk_timers
+  %nm = extractvalue %slice %sl, 1
+  %sum = or i64 %nt, %nm
+  %r = icmp eq i64 %sum, 0
+  ret i1 %r
+}
+
 ; is_thread reports whether g is a thread.Spawn thread (field 24)
 define private i1 @honk_is_thread(ptr %g) {
   %kp = getelementptr %gr, ptr %g, i32 0, i32 24
@@ -3348,6 +3359,13 @@ define private i1 @honk_bound(ptr %g) {
 ; process, its drops not run), and it belongs to no pool.
 define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
   call void @honk_lock()
+  call void @honk_spawn_locked(ptr %fn, ptr %env, %str %name)
+  call void @honk_unlock()
+  ret void
+}
+
+; spawn_locked is spawn with the lock held
+define private void @honk_spawn_locked(ptr %fn, ptr %env, %str %name) {
   %g = call ptr @honk_new_g(%str %name, i64 -1)
   %l = load i64, ptr @honk_live
   %l1 = sub i64 %l, 1
@@ -3362,8 +3380,121 @@ define private void @honk_spawn(ptr %fn, ptr %env, %str %name) {
   %t = load i64, ptr @honk_threads
   %t1 = add i64 %t, 1
   store i64 %t1, ptr @honk_threads
-  call void @honk_unlock()
   call void @honk_thread_go(ptr @honk_spawn_entry, ptr %g)
+  ret void
+}
+
+; ---------- timers (time.AfterFunc) ----------
+; A timer is { i64 id, i64 deadline, %fn f }, in @honk_timers. The
+; monitor fires the due ones: f runs on a new thread (spawn), so a timer
+; stopped first (stop_timer) never costs one.
+
+@honk_timers = internal global %slice zeroinitializer
+@honk_next_timer = internal global i64 0
+@.s.timer = private unnamed_addr constant [14 x i8] c"time.AfterFunc"
+
+define private i64 @honk_after_func(i64 %d, %fn %f) {
+entry:
+  %t = call ptr @honk_alloc(i64 32)
+  call void @honk_lock()
+  %id = load i64, ptr @honk_next_timer
+  %id1 = add i64 %id, 1
+  store i64 %id1, ptr @honk_next_timer
+  store i64 %id1, ptr %t
+  %now = call i64 @honk_mono_raw()
+  %pos = call i64 @llvm.smax.i64(i64 %d, i64 0)
+  %capd = call i64 @llvm.smin.i64(i64 %pos, i64 4611686018427387904) ; no overflow
+  %dl = add i64 %now, %capd
+  %dp = getelementptr i8, ptr %t, i64 8
+  store i64 %dl, ptr %dp
+  %fp = getelementptr i8, ptr %t, i64 16
+  store %fn %f, ptr %fp
+  call void @honk_ptrs_push(ptr @honk_timers, ptr %t)
+  call void @honk_monitor_on()
+  call void @honk_cond_signal(ptr @honk_mon)
+  call void @honk_unlock()
+  ret i64 %id1
+}
+
+; stop_timer removes timer id if it has not fired: true if it stopped it
+define private i1 @honk_stop_timer(i64 %id) {
+entry:
+  call void @honk_lock()
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %sl = load %slice, ptr @honk_timers
+  %buf = extractvalue %slice %sl, 0
+  %n = extractvalue %slice %sl, 1
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %none
+body:
+  %tp = getelementptr ptr, ptr %buf, i64 %i
+  %t = load ptr, ptr %tp
+  %tid = load i64, ptr %t
+  %hit = icmp eq i64 %tid, %id
+  %i1 = add i64 %i, 1
+  br i1 %hit, label %stop, label %next
+next:
+  br label %loop
+stop:
+  call void @honk_ptrs_remove(ptr @honk_timers, ptr %t)
+  call void @honk_unlock()
+  %fp = getelementptr i8, ptr %t, i64 16
+  %f = load %fn, ptr %fp
+  %env = extractvalue %fn %f, 1
+  call void @honk_fn_release(ptr %env)
+  call void @free(ptr %t)
+  ret i1 true
+none:
+  call void @honk_unlock()
+  ret i1 false
+}
+
+; timer_run is a fired timer's thread: f, then the timer is freed
+define private void @honk_timer_run(ptr %t) {
+  %fp = getelementptr i8, ptr %t, i64 16
+  %f = load %fn, ptr %fp
+  %code = extractvalue %fn %f, 0
+  %env = extractvalue %fn %f, 1
+  call void %code(ptr %env)
+  call void @honk_fn_release(ptr %env)
+  call void @free(ptr %t)
+  ret void
+}
+
+; timers_due (the monitor, lock held) fires the due timers and lowers
+; *waitp to the time left to the next one
+define private void @honk_timers_due(i64 %now, ptr %waitp) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i, %fire ], [ %i1, %later ]
+  %sl = load %slice, ptr @honk_timers
+  %buf = extractvalue %slice %sl, 0
+  %n = extractvalue %slice %sl, 1
+  %more = icmp slt i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %tp = getelementptr ptr, ptr %buf, i64 %i
+  %t = load ptr, ptr %tp
+  %dp = getelementptr i8, ptr %t, i64 8
+  %dl = load i64, ptr %dp
+  %left = sub i64 %dl, %now
+  %due = icmp sle i64 %left, 0
+  br i1 %due, label %fire, label %later
+fire:
+  call void @honk_ptrs_remove(ptr @honk_timers, ptr %t)
+  %name = call %str @honk_static(ptr @.s.timer, i64 14)
+  call void @honk_spawn_locked(ptr @honk_timer_run, ptr %t, %str %name)
+  br label %loop
+later:
+  %w0 = load i64, ptr %waitp
+  %w1 = call i64 @llvm.smin.i64(i64 %w0, i64 %left)
+  store i64 %w1, ptr %waitp
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
   ret void
 }
 
@@ -3380,7 +3511,7 @@ entry:
   %t1 = sub i64 %t, 1
   store i64 %t1, ptr @honk_threads
   ; the last thread gone, the goroutines may all be blocked: a deadlock
-  %nothr = icmp eq i64 %t1, 0
+  %nothr = call i1 @honk_none_outside()
   %l = load i64, ptr @honk_live
   %b = load i64, ptr @honk_blocked
   %all = icmp eq i64 %b, %l
@@ -3452,8 +3583,7 @@ check:
   %b = load i64, ptr @honk_blocked
   %some = icmp sgt i64 %l1, 0
   %all = icmp eq i64 %b, %l1
-  %nt = load i64, ptr @honk_threads
-  %nothr = icmp eq i64 %nt, 0
+  %nothr = call i1 @honk_none_outside()
   %dl0 = and i1 %some, %all
   %dl = and i1 %dl0, %nothr
   br i1 %dl, label %deadlock, label %out
@@ -3497,8 +3627,7 @@ count:
   store i64 %b1, ptr @honk_blocked
   %l = load i64, ptr @honk_live
   %allg = icmp eq i64 %b1, %l
-  %nt = load i64, ptr @honk_threads
-  %nothr = icmp eq i64 %nt, 0
+  %nothr = call i1 @honk_none_outside()
   %all = and i1 %allg, %nothr
   br i1 %all, label %deadlock, label %sleep
 deadlock:
@@ -3639,6 +3768,7 @@ tick:
   %now = call i64 @honk_mono_raw()
   store i64 0, ptr %ip
   store i64 10000000, ptr %waitp
+  call void @honk_timers_due(i64 %now, ptr %waitp)
   br label %sleepers
 sleepers:
   %i = load i64, ptr %ip
@@ -6379,6 +6509,16 @@ held:
   %s = load %str, ptr %p0
   %r = call %str @honk_repeat(%str %s, i64 %p1)
   ret %str %r`, true
+    }
+    if key == "std/time.after_func" {
+        return `
+  %r = call i64 @honk_after_func(i64 %p0, %fn %p1)
+  ret i64 %r`, true
+    }
+    if key == "std/time.stop_timer" {
+        return `
+  %r = call i1 @honk_stop_timer(i64 %p0)
+  ret i1 %r`, true
     }
     if key == "std/thread.new_pool" {
         return `

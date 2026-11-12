@@ -14,7 +14,9 @@ import "mime/multipart"
 import "net"
 import "net/http"
 import "net/http/cookiejar"
+import "routine"
 import "strings"
+import "thread"
 import "time"
 
 func mux() http.ServeMux {
@@ -68,11 +70,12 @@ func fetch(c own http.Client, url own string, out chan string) {
 }
 
 func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) error {
+    let gp = thread.NewPool(routine.NumCPU())
     let ctx, cancel = context.WithCancel(context.Background())
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     let done = make(chan string, 1)
-    go serve(http.Server{ Handler: mux(), Context: ctx }, own l, clone(cert), secure, done)
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux(), Context: ctx }, own l, clone(cert), secure, done))
     let mut scheme = "http"
     if secure {
         scheme = "https"
@@ -118,7 +121,7 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     // shutdown while a request runs: it completes, then Serve returns
     let out = make(chan string, 1)
     let t = time.Now()
-    go fetch(clone(c), base + "/slow", out)
+    gp.Go(fetch(clone(c), base + "/slow", out))
     time.Sleep(100 * time.Millisecond)
     cancel()
     let slow, _ = recv(out)

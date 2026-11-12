@@ -3,6 +3,8 @@
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 struct Res {
     name string
@@ -28,8 +30,9 @@ func fill(ch chan Res) error {
 }
 
 func shared() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let ch = make(chan Res, 1)
-    let done = go fill(ch) // the goroutine holds its own handle
+    let done = gp.Go(fill(ch)) // the goroutine holds its own handle
     let ?err, _ = recv(done)
     fmt.Println("goroutine finished, its handle is gone")
     return error.No

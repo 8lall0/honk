@@ -13,9 +13,11 @@ import "mime/multipart"
 import "net/url"
 import "os"
 import "path"
+import "routine"
 import "strconv"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 // ErrBodyNotAllowed is the error of writing a body that the request
@@ -547,9 +549,14 @@ struct Server {
     // after, if set).
     Context         context.Context
     ShutdownTimeout time.Duration
+    // Pool runs the connections and their handlers as goroutines; it must
+    // be set (thread.NewPool(routine.NumCPU()) is usual), else Serve
+    // returns ErrNoPool.
+    Pool thread.Pool
 }
 
 let ErrServerClosed = error("http: Server closed")
+let ErrNoPool = error("http: Server.Pool is not set (create one with thread.NewPool)")
 
 // the step at which a server looks whether its Context is done
 let shutdownPoll = 100 * time.Millisecond
@@ -563,6 +570,7 @@ struct limits {
     maxBody   int
     ctx       context.Context
     conns     sync.WaitGroup // the server's open connections
+    pool      thread.Pool    // runs connections and handlers
 }
 
 // stopping reports whether the server is shutting down.
@@ -572,7 +580,7 @@ func (l limits) stopping() bool {
 
 func (s Server) limits() limits {
     let mut l = limits{ read: s.ReadTimeout, write: s.WriteTimeout, idle: s.IdleTimeout, maxHeader: s.MaxHeaderBytes, maxBody: s.MaxBodyBytes,
-        ctx: s.Context, conns: sync.NewWaitGroup() }
+        ctx: s.Context, conns: sync.NewWaitGroup(), pool: s.Pool }
     if l.maxHeader <= 0 {
         l.maxHeader = 1 << 20
     }
@@ -586,14 +594,21 @@ func (s Server) limits() limits {
 }
 
 // ListenAndServe listens on addr and serves handler: Server{Addr: addr,
-// Handler: handler}.ListenAndServe().
+// Handler: handler, Pool: a pool of one thread per CPU}.ListenAndServe().
 func ListenAndServe(addr string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler }.ListenAndServe()
+    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServe()
 }
 
-// Serve serves handler on the connections l accepts.
+// Serve serves handler on the connections l accepts (on a pool of one
+// thread per CPU).
 func Serve(l own net.Listener, handler own ServeMux) error {
-    return Server{ Handler: handler }.Serve(own l)
+    return Server{ Handler: handler, Pool: cpuPool() }.Serve(own l)
+}
+
+// cpuPool is the package functions' pool: one thread per CPU, for the
+// server they start.
+func cpuPool() thread.Pool {
+    return thread.NewPool(routine.NumCPU())
 }
 
 // ListenAndServe listens on s.Addr and serves; it returns only on error.
@@ -611,6 +626,10 @@ func (s Server) ListenAndServe() error {
 // Accept (too many open files...) is retried after a pause, as Go does.
 func (s Server) Serve(l own net.Listener) error {
     let mut ln = l
+    if s.Pool.IsZero() {
+        let _ = ln.Close()
+        return ErrNoPool
+    }
     let lim = s.limits()
     let mut pause = time.Duration(0)
     for {
@@ -637,7 +656,7 @@ func (s Server) Serve(l own net.Listener) error {
         }
         pause = 0
         lim.conns.Add(1)
-        go serveTracked(own c, clone(s.Handler), lim)
+        lim.pool.Go(serveTracked(own c, clone(s.Handler), lim))
     }
 }
 
@@ -651,7 +670,7 @@ func serveTracked(c own net.Conn, mux own ServeMux, lim limits) {
 // ShutdownTimeout): the end of a graceful shutdown.
 func (s Server) drain(lim limits) error {
     let done = make(chan bool, 1)
-    go waitConns(lim.conns, done)
+    thread.Spawn(waitConns(lim.conns, done))
     let start = time.Now()
     for {
         select {
@@ -713,6 +732,10 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
         cfg.NextProtos = []string{"h2", "http/1.1"}
     }
     let mut ln = tls.NewListener(own l, cfg)
+    if s.Pool.IsZero() {
+        let _ = ln.Close()
+        return ErrNoPool
+    }
     let lim = s.limits()
     let mut pause = time.Duration(0)
     for {
@@ -739,7 +762,7 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
         }
         pause = 0
         lim.conns.Add(1)
-        go serveTLSConn(own c, clone(s.Handler), lim)
+        lim.pool.Go(serveTLSConn(own c, clone(s.Handler), lim))
     }
 }
 
@@ -770,7 +793,7 @@ func serveTLSConn1(c own tls.Conn, mux own ServeMux, lim limits) {
 
 // ListenAndServeTLS listens on addr and serves handler over TLS.
 func ListenAndServeTLS(addr string, certFile string, keyFile string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler }.ListenAndServeTLS(certFile, keyFile)
+    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServeTLS(certFile, keyFile)
 }
 
 // serveConn serves the requests of one connection until it closes, the

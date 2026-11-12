@@ -3,6 +3,8 @@
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 func worker(jobs chan int, results chan int) {
     for {
@@ -15,10 +17,11 @@ func worker(jobs chan int, results chan int) {
 }
 
 func pool() {
+    let gp = thread.NewPool(routine.NumCPU())
     let jobs = make(chan int, 10)
     let results = make(chan int, 10)
     for _ in 0..3 {
-        go worker(jobs, results)
+        gp.Go(worker(jobs, results))
     }
     for let mut i = 1; i <= 5; i++ {
         send(jobs, i)
@@ -40,9 +43,10 @@ func fetch(id int) error {
 }
 
 func fetch_all() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut done []chan error
     for let mut i = 1; i <= 4; i++ {
-        append(mut done, go fetch(i))
+        append(mut done, gp.Go(fetch(i)))
     }
     for i in 0..len(done) {
         let ?err, _ = recv(done[i])
@@ -63,8 +67,9 @@ func producer(out chan Msg, name own string, n int) {
 }
 
 func relay() {
+    let gp = thread.NewPool(routine.NumCPU())
     let ch = make(chan Msg)
-    go producer(ch, "alpha", 2)
+    gp.Go(producer(ch, "alpha", 2))
     for _ in 0..2 {
         let m, _ = recv(ch)
         fmt.Println(fmt.Sprintf("{} says {}", m.from, m.body))
@@ -79,6 +84,7 @@ func pinger(ch chan string, n int) {
 }
 
 func selects() {
+    let gp = thread.NewPool(routine.NumCPU())
     let quiet = make(chan int)
     select {
         let v, _ = recv(quiet) {
@@ -91,7 +97,7 @@ func selects() {
 
     let pings = make(chan string)
     let stop = make(chan bool, 1)
-    go pinger(pings, 3)
+    gp.Go(pinger(pings, 3))
     let mut count = 0
     let mut stopping = false
     for {

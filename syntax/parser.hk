@@ -1476,9 +1476,19 @@ func (ps mut parser) args() []Arg {
     let mut args []Arg
     ps.skipSemis()
     for ps.until(")") {
-        let m = ps.mode()
+        let mut m = ps.mode()
         let mut x = ps.argExpr()
         if m == ModeOwn {
+            if x is ECall(c) {
+                if c.Fun is EFunc(_) {
+                    // p.Go(own func() {...}()): own marks the literal, called
+                    // at once; the call's result is a plain value
+                    let mut cc = clone(c)
+                    cc.Fun = new(ownLit(unbox(take(mut cc.Fun))))
+                    x = ECall(own cc)
+                    m = ModeRead
+                }
+            }
             x = ownLit(own x) // f(own func() {...}): the closure moves its captures
         }
         let mut a = Arg{ Mode: m, X: x }

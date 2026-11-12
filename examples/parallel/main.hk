@@ -3,6 +3,8 @@
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 func spin() {
     let mut n = 0
@@ -23,10 +25,11 @@ func sum(from int, to int, out chan int) {
 }
 
 func main() {
-    go spin()
+    let gp = thread.NewPool(routine.NumCPU())
+    gp.Go(spin())
     let out = make(chan int)
-    go sum(0, 50000, out)
-    go sum(50000, 100000, out)
+    gp.Go(sum(0, 50000, out))
+    gp.Go(sum(50000, 100000, out))
     let a, _ = recv(out)
     let b, _ = recv(out)
     fmt.Println(fmt.Sprintf("sum = {}", a + b))

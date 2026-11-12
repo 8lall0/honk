@@ -13,6 +13,8 @@ import "fmt"
 import "io"
 import "net"
 import "net/http"
+import "routine"
+import "thread"
 
 func describe(st tls.ConnectionState) string {
     let mut peer = "-"
@@ -41,13 +43,14 @@ func serve(c own tls.Conn, done chan string) {
 }
 
 func accept(l own tls.Listener, done chan string) {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut ln = l
     for {
         let c, err = ln.Accept()
         if err != error.No {
             return
         }
-        go serve(own c, done)
+        gp.Go(serve(own c, done))
     }
 }
 
@@ -61,13 +64,14 @@ func pair(certPEM string, keyPEM string) tls.Certificate {
 
 // listen starts a server with config; its address.
 func listen(config tls.Config, done chan string) string {
+    let gp = thread.NewPool(routine.NumCPU())
     let l, err = tls.Listen("tcp", "127.0.0.1:0", config)
     if err != error.No {
         fmt.Println(err)
         return ""
     }
     let addr = l.Addr()
-    go accept(own l, done)
+    gp.Go(accept(own l, done))
     return addr
 }
 
@@ -93,6 +97,7 @@ func try(label string, addr string, config tls.Config, done chan string) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let done = make(chan string, 4)
     let mut roots = x509.NewCertPool()
     let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
@@ -190,8 +195,8 @@ func main() {
     })
     let ln, _ = net.Listen("tcp", "127.0.0.1:0")
     let haddr = ln.Addr()
-    let srv = http.Server{ Handler: mux, TLSConfig: tls.Config{ ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clone(roots) } }
-    go httpsServe(own srv, own ln, clone(ecdsaCert))
+    let srv = http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux, TLSConfig: tls.Config{ ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clone(roots) } }
+    gp.Go(httpsServe(own srv, own ln, clone(ecdsaCert)))
     let mut hc http.Client
     hc.TLSClientConfig = clone(cachedCert)
     hc.TLSClientConfig.ServerName = ""

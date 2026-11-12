@@ -4,6 +4,7 @@
 module main
 
 import "fmt"
+import "routine"
 import "thread"
 import "time"
 
@@ -31,11 +32,12 @@ func tick(times int, done chan int) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     // 20000 goroutines at once
     let n = 20000
     let done = make(chan int, n)
     for i in 0..n {
-        go count(i, done)
+        gp.Go(count(i, done))
     }
     let mut sum = 0
     for _ in 0..n {

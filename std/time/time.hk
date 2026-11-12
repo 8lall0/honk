@@ -410,6 +410,29 @@ func Sleep(d Duration) {
     }
 }
 
+func after_func(ns int, f own func()) int
+func stop_timer(id int) bool
+
+// Timer is a call AfterFunc will make, which Stop can cancel.
+struct Timer {
+    id int
+}
+
+// AfterFunc calls f once d has passed, on a thread of its own (an OS
+// thread, as thread.Spawn starts: not a goroutine), unless the Timer's
+// Stop is called first. A stopped timer costs no thread.
+func AfterFunc(d Duration, f own func()) Timer {
+    return Timer{ id: after_func(int(d), own f) }
+}
+
+// Stop cancels the call if it has not started; it reports whether it did.
+func (t Timer) Stop() bool {
+    if t.id == 0 {
+        return false
+    }
+    return stop_timer(t.id)
+}
+
 let maxDuration = 9223372036854775807
 let minDuration = -9223372036854775807 - 1
 

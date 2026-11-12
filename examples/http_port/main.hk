@@ -10,8 +10,10 @@ import "fmt"
 import "net"
 import "net/http"
 import "os"
+import "routine"
 import "strconv"
 import "strings"
+import "thread"
 import "time"
 
 func handlers() http.ServeMux {
@@ -113,11 +115,12 @@ func shown(resp string) string {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut addr = os.Getenv("HTTP_TARGET")
     if addr == "" {
         let l, ?err = net.Listen("tcp", "127.0.0.1:0")
         addr = l.Addr()
-        let _ = go http.Serve(own l, handlers())
+        let _ = gp.Go(http.Serve(own l, handlers()))
     }
     let reqs = strings.Split(strings.TrimSuffix(embed.File("requests.txt"), "\n"), "\n")
     for i in 0..len(reqs) {

@@ -13,7 +13,9 @@ import "fmt"
 import "net"
 import "net/quic"
 import "os"
+import "routine"
 import "strings"
+import "thread"
 import "time"
 
 // serve echoes each bidirectional stream back upper-cased; a stream
@@ -150,22 +152,24 @@ func echo(c mut quic.Conn, msg string) (string, error) {
 
 // through starts a proxy to addr and dials through it.
 func through(addr string, config tls.Config, control chan string) (quic.Conn, error) {
+    let gp = thread.NewPool(routine.NumCPU())
     let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
     let paddr = front.LocalAddr()
-    go proxy(own front, clone(addr), control)
+    gp.Go(proxy(own front, clone(addr), control))
     return quic.Dial(paddr, config, 5 * time.Second)
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let sconf = tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"echo"} }
     let ln, ?lerr = quic.Listen("127.0.0.1:0", sconf)
     let addr = ln.Addr()
-    go serve(own ln)
+    gp.Go(serve(own ln))
     let mut strict, ?rerr = quic.Listen("127.0.0.1:0", sconf)
     strict.RequireRetry = true
     let saddr = strict.Addr()
-    go serve(own strict)
+    gp.Go(serve(own strict))
     let mut roots = x509.NewCertPool()
     let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let cconf = tls.Config{ ServerName: "127.0.0.1", RootCAs: roots, NextProtos: []string{"echo"} }

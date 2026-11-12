@@ -25,6 +25,7 @@ import "os"
 import "routine"
 import "sort"
 import "strings"
+import "thread"
 import "time"
 
 struct Job {
@@ -40,6 +41,7 @@ struct Result {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut fs = flag.NewFlagSet("tests")
     let mut defHonk = "./honk"
     if os.GOOS() == "windows" {
@@ -99,7 +101,7 @@ func main() error {
     close(todo)
     let workers = fs.GetInt("j")
     for _ in 0..workers {
-        go worker(todo, results, clone(honk), update)
+        gp.Go(worker(todo, results, clone(honk), update))
     }
     let mut out []Result
     for _ in 0..n {

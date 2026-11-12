@@ -12,8 +12,10 @@ import "fmt"
 import "net"
 import "net/http"
 import "net/http/hpack"
+import "routine"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 func beInt(v int) []u8 {
@@ -159,6 +161,7 @@ func fetch(c own http.Client, url own string, done chan string) {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
@@ -182,7 +185,7 @@ func main() error {
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     let _, port, _ = net.SplitHostPort(addr)
-    let _ = go serve(http.Server{ Handler: mux }, own l, own cert)
+    let _ = gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own l, own cert))
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
 
@@ -194,7 +197,7 @@ func main() error {
     let t = time.Now()
     let done = make(chan string, 32)
     for _ in 0..20 {
-        go fetch(clone(c), base + "/slow", done)
+        gp.Go(fetch(clone(c), base + "/slow", done))
     }
     let mut protos = ""
     for _ in 0..20 {

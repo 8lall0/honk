@@ -4,6 +4,7 @@ module main
 
 import "fmt"
 import "routine"
+import "thread"
 
 func worker(done chan string) {
     send(done, routine.Name())
@@ -19,16 +20,17 @@ func pick(i int) func(chan string) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let done = make(chan string, 3)
-    go worker(done)
+    gp.Go(worker(done))
     let a, _ = recv(done)
     fmt.Println(a)
     let f = pick(0)
-    go f(done)
+    gp.Go(f(done))
     let b, _ = recv(done)
     fmt.Println(b)
     let h = pick(1)
-    go h(done)
+    gp.Go(h(done))
     let c, _ = recv(done)
     fmt.Println(c)
 }

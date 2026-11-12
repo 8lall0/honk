@@ -4,6 +4,8 @@ module main
 import "context"
 import "errors"
 import "fmt"
+import "routine"
+import "thread"
 import "time"
 
 // worker counts until ctx is done, then reports how it ended.
@@ -25,6 +27,7 @@ func worker(ctx context.Context, id int, out chan string) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let bg = context.Background()
     fmt.Println(bg.Err() == error.No)
 
@@ -33,8 +36,8 @@ func main() {
     let a, cancelA = context.WithCancel(parent)
     let b, _ = context.WithCancel(parent)
     let out = make(chan string, 4)
-    go worker(a, 1, out)
-    go worker(b, 2, out)
+    gp.Go(worker(a, 1, out))
+    gp.Go(worker(b, 2, out))
     fmt.Println(parent.Err() == error.No, a.Err() == error.No)
     cancel()
     let mut got []string
@@ -56,7 +59,7 @@ func main() {
     // a deadline
     let t, stop = context.WithTimeout(bg, 20 * time.Millisecond)
     let _, has = t.Deadline()
-    go worker(t, 3, out)
+    gp.Go(worker(t, 3, out))
     let r3, _ = recv(out)
     fmt.Println(r3, has, errors.Is(t.Err(), context.DeadlineExceeded))
     stop()

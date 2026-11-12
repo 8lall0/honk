@@ -14,6 +14,7 @@ import "net/http/qpack"
 import "net/quic"
 import "strconv"
 import "strings"
+import "thread"
 import "time"
 
 func h3Frame(typ int, payload []u8) []u8 {
@@ -394,7 +395,7 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
             append(mut p.h2s, h2entry{ key: clone(key), h: h })
         })
     }
-    go h3Loop(own q, h, c.pooled)
+    thread.Spawn(h3Loop(own q, h, c.pooled))
     let r, sent = h2Do(h, req, dl)
     if !sent {
         return Response{}, error("http3: client connection lost"), true
@@ -451,6 +452,9 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
 // ServeHTTP3 serves HTTP/3 on a QUIC listener (its config's NextProtos
 // must hold "h3").
 func (s Server) ServeHTTP3(l own quic.Listener) error {
+    if s.Pool.IsZero() {
+        return ErrNoPool
+    }
     let mut sv = h3Server{ ln: l, results: make(chan h2result, 1024), lim: s.limits() }
     let mut stopAt time.Time
     for {
@@ -631,7 +635,7 @@ func (sv mut h3Server) dispatch(h int, id int, data own []u8, mux ServeMux) {
     req.RemoteAddr = sv.ln.RemoteAddr(h)
     req.TLS = tls.ConnectionState{ Version: tls.VersionTLS13, HandshakeComplete: true, NegotiatedProtocol: "h3" }
     sv.running++
-    go h2Handle(clone(mux), own req, h, id, sv.results)
+    sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results))
 }
 
 // plain answers stream id of connection h without a handler.
@@ -668,5 +672,5 @@ func (sv mut h3Server) respond(r own h2result) {
 // ListenAndServeHTTP3 listens on addr (UDP) and serves handler over
 // HTTP/3.
 func ListenAndServeHTTP3(addr string, certFile string, keyFile string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler }.ListenAndServeHTTP3(certFile, keyFile)
+    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServeHTTP3(certFile, keyFile)
 }

@@ -9,14 +9,17 @@ import "embed"
 import "fmt"
 import "net"
 import "net/http"
+import "routine"
 import "strings"
 import "sync"
+import "thread"
 
 func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
     return s.ServeTLSWith(own l, cert)
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
@@ -27,7 +30,7 @@ func main() error {
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let _, port, _ = net.SplitHostPort(l.Addr())
     let base = fmt.Sprintf("https://localhost:{}", port)
-    let _ = go serve(http.Server{ Handler: mux }, own l, own cert)
+    let _ = gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own l, own cert))
 
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))

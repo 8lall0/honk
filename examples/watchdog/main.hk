@@ -8,7 +8,9 @@ module main
 import "fmt"
 import "os"
 import "os/exec"
+import "routine"
 import "strings"
+import "thread"
 import "time"
 
 func spin(stop chan bool, done chan bool) {
@@ -30,10 +32,11 @@ func napper(done chan bool) {
 }
 
 func child() {
+    let gp = thread.NewPool(routine.NumCPU())
     let stop = make(chan bool, 1)
     let done = make(chan bool, 2)
-    go spin(stop, done)
-    go napper(done)
+    gp.Go(spin(stop, done))
+    gp.Go(napper(done))
     let _, _ = recv(done) // the napper
     send(stop, true)
     let _, _ = recv(done)

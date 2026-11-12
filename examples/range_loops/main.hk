@@ -4,6 +4,8 @@
 module main
 
 import "fmt"
+import "routine"
+import "thread"
 
 struct Point {
     x int
@@ -31,6 +33,7 @@ func producer(n int, out chan int) {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let names = []string{"ada", "grace", "barbara"}
     for name in names {
         fmt.Print(name, " ")
@@ -88,7 +91,7 @@ func main() {
 
     // channels: until closed
     let ch = make(chan int, 2)
-    go producer(4, ch)
+    gp.Go(producer(4, ch))
     for v in ch {
         fmt.Print(v, " ")
     }

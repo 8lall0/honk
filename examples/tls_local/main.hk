@@ -10,7 +10,9 @@ import "embed"
 import "fmt"
 import "io"
 import "net"
+import "routine"
 import "strings"
+import "thread"
 
 // echo sends back, upper-cased, all the client sends until it closes
 func echo(c own tls.Conn, done chan string) {
@@ -27,23 +29,25 @@ func echo(c own tls.Conn, done chan string) {
 }
 
 func accept(l own tls.Listener, n int, done chan string) {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut ln = l
     for _ in 0..n {
         let c, err = ln.Accept()
         if err != error.No {
             return
         }
-        go echo(own c, done)
+        gp.Go(echo(own c, done))
     }
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let cert, ?err = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2", "honk/1"} })
     let addr = l.Addr()
     let _, port, _ = net.SplitHostPort(addr)
     let done = make(chan string, 4)
-    go accept(own l, 4, done)
+    gp.Go(accept(own l, 4, done))
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
 

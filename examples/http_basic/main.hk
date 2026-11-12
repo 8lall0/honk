@@ -8,11 +8,14 @@ import "net"
 import "net/http"
 import "net/url"
 import "os"
+import "routine"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let hits = sync.NewMutex(0)
     let mut mux = http.NewServeMux()
     mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
@@ -55,7 +58,7 @@ func main() error {
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let base = fmt.Sprintf("http://{}", l.Addr())
-    let _ = go http.Serve(own l, own mux)
+    let _ = gp.Go(http.Serve(own l, own mux))
 
     let r1, ?e1 = http.Get(base + "/hello/honk")
     let b1, _ = string(r1.Body)

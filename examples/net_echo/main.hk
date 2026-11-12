@@ -4,7 +4,9 @@ import "errors"
 import "fmt"
 import "io"
 import "net"
+import "routine"
 import "strings"
+import "thread"
 
 // serve echoes each line it reads, upper-cased, until the client closes
 func serve(c own net.Conn) error {
@@ -24,12 +26,13 @@ func serve(c own net.Conn) error {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     fmt.Println(strings.HasPrefix(addr, "127.0.0.1:"))
     let host, port, _ = net.SplitHostPort(addr)
     fmt.Println(host, port != "0")
-    let done = go accept(own l)
+    let done = gp.Go(accept(own l))
     let mut c, ?derr = net.Dial("tcp", addr)
     fmt.Println(c.RemoteAddr() == addr, strings.HasPrefix(c.LocalAddr(), "127.0.0.1:"))
     let _, ?werr = c.Write([]u8("hello, net\n"))

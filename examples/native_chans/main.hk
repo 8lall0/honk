@@ -81,13 +81,14 @@ func closedArms() {
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let out = make(chan int)
     let c = Counter{ base: 100 }
-    go c.add(5, out)
+    gp.Go(c.add(5, out))
     let v, _ = recv(out)
     fmt.Println(v)
     let f = double
-    go f(21, out)
+    gp.Go(f(21, out))
     let w, _ = recv(out)
     fmt.Println(w)
 
@@ -104,9 +105,9 @@ func main() {
 
     let ready = make(chan bool)
     let never = make(chan int)
-    go waiter(ready, never)
+    gp.Go(waiter(ready, never))
     let _, _ = recv(ready)
-    go spinner(ready)
+    gp.Go(spinner(ready))
     let _, _ = recv(ready)
     fmt.Println(fmt.Sprintf("goroutines: {}", routine.Count()))
     fmt.Println("main ends")

@@ -3,8 +3,10 @@
 module main
 
 import "fmt"
+import "routine"
 import "sort"
 import "sync"
+import "thread"
 
 func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.WaitGroup) {
     for _ in 0..1000 {
@@ -20,12 +22,13 @@ func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.
 }
 
 func main() {
+    let gp = thread.NewPool(routine.NumCPU())
     let counter = sync.NewMutex(0)
     let words = sync.NewMap[string, int]()
     let wg = sync.NewWaitGroup()
     wg.Add(8)
     for id in 0..8 {
-        go work(id, counter, words, wg)
+        gp.Go(work(id, counter, words, wg))
     }
     wg.Wait()
     counter.Lock(func(n mut int) {

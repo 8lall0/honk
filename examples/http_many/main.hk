@@ -5,8 +5,10 @@ module main
 import "fmt"
 import "net"
 import "net/http"
+import "routine"
 import "strconv"
 import "sync"
+import "thread"
 
 func client(base own string, k int, out chan int) {
     let mut sum = 0
@@ -25,6 +27,7 @@ func client(base own string, k int, out chan int) {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let counts = sync.NewMap[string, int]()
     let greeting = "squares"
     let mut mux = http.NewServeMux()
@@ -35,11 +38,11 @@ func main() error {
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let base = fmt.Sprintf("http://{}", l.Addr())
-    let _ = go http.Serve(own l, own mux)
+    let _ = gp.Go(http.Serve(own l, own mux))
     let clients = 30
     let out = make(chan int, clients)
     for k in 0..clients {
-        go client(clone(base), k, out)
+        gp.Go(client(clone(base), k, out))
     }
     let mut total = 0
     for _ in 0..clients {

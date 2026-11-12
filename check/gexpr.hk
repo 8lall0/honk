@@ -1419,8 +1419,13 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
     } else if k == CallPoolGo {
         if call.Fun is syntax.ESelector(sel) {
             let pv = g.value(p, sel.X)
+            let id1 = g.newTmp()
+            g.emit(sp("%s = extractvalue %s %s, 0", id1, g.typeOf(ci.Recv.T, call.Pos), pv))
+            let zero = g.newTmp()
+            g.emit(sp("%s = icmp eq i64 %s, 0", zero, id1))
+            g.panicIf(zero, "thread: Go on the zero Pool (create one with thread.NewPool)", call.Pos)
             let id = g.newTmp()
-            g.emit(sp("%s = extractvalue %s %s, 0", id, g.typeOf(ci.Recv.T, call.Pos), pv))
+            g.emit(sp("%s = sub i64 %s, 1", id, id1))
             let ge, _ = g.c.info.PoolGos.get(call.Id)
             if call.Args[0].X is syntax.ECall(inner) {
                 let v, t = g.goStart(p, ge, call.Pos, inner, id)

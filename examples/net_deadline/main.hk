@@ -5,7 +5,9 @@ import "errors"
 import "fmt"
 import "net"
 import "os"
+import "routine"
 import "strings"
+import "thread"
 import "time"
 
 // quiet accepts one connection and writes only when told to
@@ -18,6 +20,7 @@ func quiet(l own net.Listener, go_ chan bool) error {
 }
 
 func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
     let mut l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
 
@@ -30,7 +33,7 @@ func main() error {
     let ?zerr = l.SetDeadline(time.Time{})
 
     let tell = make(chan bool, 1)
-    let done = go quiet(own l, tell)
+    let done = gp.Go(quiet(own l, tell))
     let mut c, ?derr = net.DialTimeout("tcp", addr, time.Second)
 
     // Read with nothing coming
