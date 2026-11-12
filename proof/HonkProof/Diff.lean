@@ -32,25 +32,25 @@ def pickFrom (xs : List String) : Gen String := do
 
 /-- A statement sequence of at most `fuel` steps, over the variables in
 scope (ints, slices, borrows). -/
-def gen : Nat → List String → List String → List String → Gen Honk.Full.Stmt
-  | 0, _, _, _ => pure .skip
-  | fuel + 1, ints, slices, refs => do
-    let k ← rand 14
-    let rest := gen fuel ints slices refs
+def gen : Nat → List String → List String → List String → List String → Gen Honk.Full.Stmt
+  | 0, _, _, _, _ => pure .skip
+  | fuel + 1, ints, slices, refs, fns => do
+    let k ← rand 18
+    let rest := gen fuel ints slices refs fns
     match k with
     | 0 => do
       let x ← fresh "_i"
       let n ← rand 9
-      pure (.letIn x (.lit n) (← gen fuel (x :: ints) slices refs))
+      pure (.letIn x (.lit n) (← gen fuel (x :: ints) slices refs fns))
     | 1 | 2 => do
       let x ← fresh "_s"
       let n ← rand 9
-      pure (.letIn x (.mk n) (← gen fuel ints (x :: slices) refs))
+      pure (.letIn x (.mk n) (← gen fuel ints (x :: slices) refs fns))
     | 3 =>
       if slices.isEmpty then rest else do
         let y ← pickFrom slices
         let x ← fresh "_s"
-        pure (.letIn x (.var y) (← gen fuel ints (x :: slices) refs))
+        pure (.letIn x (.var y) (← gen fuel ints (x :: slices) refs fns))
     | 4 =>
       if slices.isEmpty then rest else do
         let x ← pickFrom slices
@@ -66,7 +66,7 @@ def gen : Nat → List String → List String → List String → Gen Honk.Full.
         let xs ← pickFrom slices
         let r ← fresh "_r"
         let i ← rand 2
-        pure (.letRef r xs i (← gen fuel ints slices (r :: refs)))
+        pure (.letRef r xs i (← gen fuel ints slices (r :: refs) fns))
     | 8 =>
       if refs.isEmpty then rest else do
         let r ← pickFrom refs
@@ -83,14 +83,28 @@ def gen : Nat → List String → List String → List String → Gen Honk.Full.
     | 11 | 12 =>
       if ints.isEmpty then rest else do
         let c ← pickFrom ints
-        let a ← gen (fuel / 2) ints slices refs
-        let b ← gen (fuel / 2) ints slices refs
-        pure (.seq (.ifz c a b) (← gen (fuel / 2) ints slices refs))
-    | _ =>
+        let a ← gen (fuel / 2) ints slices refs fns
+        let b ← gen (fuel / 2) ints slices refs fns
+        pure (.seq (.ifz c a b) (← gen (fuel / 2) ints slices refs fns))
+    | 13 =>
       if ints.isEmpty then rest else do
         let c ← pickFrom ints
-        let body ← gen (fuel / 2) ints slices refs
-        pure (.seq (.while c body) (← gen (fuel / 2) ints slices refs))
+        let body ← gen (fuel / 2) ints slices refs fns
+        pure (.seq (.while c body) (← gen (fuel / 2) ints slices refs fns))
+    | 14 | 15 =>
+      if slices.isEmpty then rest else do
+        let cap ← pickFrom slices
+        let f ← fresh "_f"
+        let m := (← rand 2) == 1
+        pure (.letFn f cap m (← gen fuel ints slices refs (f :: fns)))
+    | 16 =>
+      if fns.isEmpty then rest else do
+        pure (.seq (.callFn (← pickFrom fns)) (← rest))
+    | _ =>
+      if fns.isEmpty || refs.isEmpty then rest else do
+        let f ← pickFrom fns
+        let r ← pickFrom refs
+        pure (.seq (.callWith f r) (← rest))
 
 def exprSrc : Expr → String
   | .lit n => toString n
@@ -111,12 +125,18 @@ def src : Honk.Full.Stmt → Nat → List String
   | .pushVia xs r, d => [ind d ++ s!"appendVia(mut {xs}, {r})"]
   | .ifz c a b, d => [ind d ++ s!"if {c} == 0 \{"] ++ src a (d + 1) ++ [ind d ++ "} else {"] ++ src b (d + 1) ++ [ind d ++ "}"]
   | .while c body, d => [ind d ++ s!"for {c} != 0 \{"] ++ src body (d + 1) ++ [ind d ++ "}"]
+  | .letFn f cap m body, d =>
+    let call := if m then s!"append(mut {cap}, \"0\")" else s!"use({cap}[0])"
+    [ind d ++ "{", ind (d + 1) ++ s!"let {f} = func() \{ {call} }"] ++ src body (d + 1) ++ [ind d ++ "}"]
+  | .callFn f, d => [ind d ++ s!"{f}()"]
+  | .callWith f r, d => [ind d ++ s!"callWith({r}, {f})"]
 
 def program (s : Honk.Full.Stmt) : String :=
   String.intercalate "\n" ([
     "module main", "",
     "func use(s string) {", "}", "",
     "func appendVia(xs mut []string, s string) {", "    append(mut xs, clone(s))", "}", "",
+    "func callWith(s string, f func()) {", "    f()", "    use(s)", "}", "",
     "func main() {"] ++ src s 1 ++ ["}", ""])
 
 def outcome : Except Fault St → String

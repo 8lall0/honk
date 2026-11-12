@@ -65,9 +65,20 @@ hold integers, no shadowing, borrows only as a read through a box.
   from xs (overlapping storage), and the proof covers the rest. The
   examples run the audit's `f(t, mut xs)`: rejected, and a use after free.
 
+- **Closures** (borrowing): `letFn f cap m body` captures slice cap
+  (appending to it when called if m, else reading `cap[0]`); at run time it
+  reaches cap through the variable, so a call after cap was moved fails.
+  A closure locks its capture like a borrow: a move, assignment or append
+  of cap invalidates it; calling a closure that changes cap invalidates the
+  element borrows of cap (closures stay usable: cap holds the new buffer).
+  `callWith f r` is one call taking borrow r and closure f, calling f then
+  reading r (the audit's `g(xs[0], func() { truncate(mut xs, 0) })`); it is
+  refused when f changes the storage r borrows. Proven with the rest of
+  `check_sound` (`pushOp_sound`, `retarget`, `agree_transfer`).
+
 ## Fragment 4: borrows with branches and loops (`HonkProof/Full.lean`)
 
-- Fragment 3 plus `ifz` and `while`, the machine run on fuel: borrow
+- Fragment 3 (closures included) plus `ifz` and `while`, the machine run on fuel: borrow
   invalidation is flow-sensitive, as in own.hk.
 - A branch joins (usable only if usable after both). A loop's context is
   the join of the context before it and after one pass; the body is
@@ -89,12 +100,16 @@ checker's verdict and what the model's machine does with it;
 compares. A program honk accepts but the proven checker rejects would be a
 hole in `check/own.hk` (or a gap in the model). On 6000 fragment-4
 programs (a quarter rejected by the model, most of those real
-use-after-frees on its machine) the two agreed on every one. The local CI's linux job runs 1000.
+use-after-frees on its machine) the two agreed on every one. With closures
+(4000 more), one difference, in the safe direction: after a call to a
+closure that changes xs, honk also invalidates other closures capturing
+xs, which the model keeps (they reach xs itself, which holds a live
+buffer); honk is stricter there, not unsound. The local CI's linux job runs 1000.
 
 ## Next
 
 1. Nested boxes; `let` mut borrows.
-2. Closures (borrowing and own), partial moves.
+2. Own closures (moving captures in), partial moves.
 3. Concurrency: channels and threads (invariant 7).
-4. Grow the generator with each fragment (closures, channels), so the
+4. Grow the generator with each fragment (own closures, channels), so the
    comparison keeps covering what the proofs cover.
