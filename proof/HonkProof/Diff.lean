@@ -160,40 +160,50 @@ def empty : St := ⟨fun _ => none, fun _ => none, 0⟩
 /-! ## Threads and channels (fragment 5) -/
 
 /-- One thread's program over the variables it has declared. -/
-def genThread : Nat → List String → Gen (List Honk.Conc.Instr)
-  | 0, _ => pure []
-  | fuel + 1, vars => do
-    let k ← rand 8
+def genThread : Nat → List String → List String → Gen (List Honk.Conc.Instr)
+  | 0, _, _ => pure []
+  | fuel + 1, vars, refs => do
+    let k ← rand 10
     let c ← rand 2
     let n ← rand 9
     let pickVar : Gen (Option String) := if vars.isEmpty then pure none else do pure (some (← pickFrom vars))
     match k with
     | 0 | 1 => do
       let x ← fresh "_x"
-      pure (.new x n :: (← genThread fuel (x :: vars)))
+      pure (.new x n :: (← genThread fuel (x :: vars) refs))
     | 2 => do
       match ← pickVar with
-      | some x => pure (.send c x :: (← genThread fuel vars))
-      | none => genThread fuel vars
+      | some x => pure (.send c x :: (← genThread fuel vars refs))
+      | none => genThread fuel vars refs
     | 3 => do
       if (← rand 2) == 0 || vars.isEmpty then do
         let x ← fresh "_x"
-        pure (.recv c x :: (← genThread fuel (x :: vars)))
+        pure (.recv c x :: (← genThread fuel (x :: vars) refs))
       else do
         let x ← pickFrom vars
-        pure (.recv c x :: (← genThread fuel vars))
+        pure (.recv c x :: (← genThread fuel vars refs))
     | 4 | 5 => do
       match ← pickVar with
-      | some x => pure (.write x n :: (← genThread fuel vars))
-      | none => genThread fuel vars
+      | some x => pure (.write x n :: (← genThread fuel vars refs))
+      | none => genThread fuel vars refs
     | 6 => do
       match ← pickVar with
-      | some x => pure (.read x :: (← genThread fuel vars))
-      | none => genThread fuel vars
-    | _ => do
+      | some x => pure (.read x :: (← genThread fuel vars refs))
+      | none => genThread fuel vars refs
+    | 7 => do
       match ← pickVar with
-      | some x => pure (.free x :: (← genThread fuel vars))
-      | none => genThread fuel vars
+      | some x => pure (.free x :: (← genThread fuel vars refs))
+      | none => genThread fuel vars refs
+    | 8 => do
+      match ← pickVar with
+      | some x => do
+        let r ← fresh "_r"
+        pure (.borrow r x :: (← genThread fuel vars (r :: refs)))
+      | none => genThread fuel vars refs
+    | _ => do
+      if refs.isEmpty then genThread fuel vars refs else do
+        let r ← pickFrom refs
+        pure (.useRef r :: (← genThread fuel vars refs))
 
 /-- A thread's program as the body of a Honk function. -/
 def threadSrc : List Honk.Conc.Instr → List String → List String
@@ -209,6 +219,8 @@ def threadSrc : List Honk.Conc.Instr → List String → List String
     | .write x n => line s!"{x}[0] = \"{n}\"" :: threadSrc rest decl
     | .read x => line s!"use({x}[0])" :: threadSrc rest decl
     | .free x => line s!"drop(own {x})" :: threadSrc rest decl
+    | .borrow r x => line s!"let {r} = {x}[0]" :: threadSrc rest decl
+    | .useRef r => line s!"use({r})" :: threadSrc rest decl
 
 def concProgram (ths : List (List Honk.Conc.Instr)) : String :=
   let fns := (List.range ths.length).zip ths |>.map fun (t, p) =>

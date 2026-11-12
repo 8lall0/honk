@@ -113,6 +113,14 @@ hold integers, no shadowing, borrows only as a read through a box.
   race. The proof keeps a ghost owner map (who holds each location).
 - The examples run a sender that keeps writing after sending (a data race
   in Go): rejected, and a use after free on the machine.
+- **Borrows in threads**: `borrow r x` points into x's buffer, `useRef r`
+  reads through it. The lock rule: sending, receiving into, writing an
+  element of, or freeing x invalidates its borrows (a write replaces an
+  element, which Honk drops). **`exclusive_ref`**: a read through a borrow
+  reaches a location the reading thread's own variable holds, and nothing
+  else: borrows never reach another thread's memory. The example borrows,
+  sends the buffer, and reads while the other thread frees it: rejected,
+  and a use after free on the machine.
 
 ## Fragment 6: `rc` between threads (`HonkProof/Rc.lean`)
 
@@ -149,12 +157,14 @@ buffer); honk is stricter there, not unsound.
 model thread becomes a function started by `thread.Spawn`, channels are
 `chan []string`, a send is `send(c, own x)`, a free is a move into a helper.
 On 4000 programs (most rejected, about half of those faulting on the
-model's machine) honk and the proven checker agree on every one. (The
+model's machine) honk and the proven checker agree on every one; with
+borrows in threads, 4000 more agree (a first run showed honk stricter on
+element writes, which drop the borrowed string: the model now invalidates
+borrows there too). (The
 model accepts a receive into a variable still holding a buffer, as honk's
 assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
 ## Next
 
 1. Partial moves (struct fields), `let mut` borrows, nested boxes.
-2. Fragment 5 with the borrow rules (borrows never cross threads); rc's
-   reference counting.
+2. rc's reference counting; rc programs in the comparison.
