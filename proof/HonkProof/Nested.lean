@@ -15,9 +15,10 @@ owned heap value of its own (a string, say). So:
 At run time a slot borrow is (buffer, index) and an inner borrow is the
 element's location: a push leaves slot borrows dangling, an element
 replaced leaves inner borrows dangling. The checker applies the lock rule
-as own.hk does: a push, an element write, a move or an assignment of xs
-invalidates xs's borrows; a write through a mut borrow invalidates xs's
-other borrows (it stays usable).
+as own.hk does: a push, a removal, a move or an assignment of xs
+invalidates xs's borrows; an element write `xs[i] = v` those of index i
+(constant indices: own.hk tells `xs[0]` from `xs[1]`); a write through a
+mut borrow of index i those of index i but itself.
 
 `check_sound`: an accepted program never reads freed memory, never frees
 twice, and never reads past a buffer (an index out of range when
@@ -243,22 +244,26 @@ def exec (σ : St) : Stmt → Except Fault St
 mut) and whether it is usable. -/
 inductive Ty where
   | slice
-  | slot (t : Var)
-  | inner (t : Var)
-  | mutSlot (t : Var)
+  | slot (t : Var) (i : Nat)
+  | inner (t : Var) (i : Nat)
+  | mutSlot (t : Var) (i : Nat)
   deriving DecidableEq
 
 def target : Ty → Option Var
   | .slice => none
-  | .slot t | .inner t | .mutSlot t => some t
+  | .slot t _ | .inner t _ | .mutSlot t _ => some t
+
+def idx : Ty → Option Nat
+  | .slice => none
+  | .slot _ i | .inner _ i | .mutSlot _ i => some i
 
 abbrev Cx := Var → Option (Ty × Bool)
 
-/-- The lock rule: borrows of xs become unusable, except `keep`. -/
-def inval (Γ : Cx) (xs : Var) (keep : Option Var := none) : Cx := fun r =>
+/-- The lock rule: borrows of xs become unusable, but those `keep` spares. -/
+def inval (Γ : Cx) (xs : Var) (keep : Var → Ty → Bool := fun _ _ => false) : Cx := fun r =>
   match Γ r with
   | some (τ, true) =>
-    if target τ = some xs ∧ keep ≠ some r then some (τ, false) else Γ r
+    if target τ = some xs ∧ keep r τ = false then some (τ, false) else Γ r
   | o => o
 
 def check (Γ : Cx) : Stmt → Option Cx
@@ -282,34 +287,34 @@ def check (Γ : Cx) : Stmt → Option Cx
     match Γ xs with
     | some (.slice, true) => some (inval Γ xs)
     | _ => none
-  | .setElem xs _ _ =>
+  | .setElem xs i _ =>
     match Γ xs with
-    | some (.slice, true) => some (inval Γ xs)
+    | some (.slice, true) => some (inval Γ xs (fun _ τ => idx τ != some i))
     | _ => none
-  | .borrowSlot r xs _ body =>
+  | .borrowSlot r xs i body =>
     match Γ xs, Γ r with
     | some (.slice, true), none =>
-      match check (upd Γ r (some (.slot xs, true))) body with
+      match check (upd Γ r (some (.slot xs i, true))) body with
       | some Γ2 => some (upd Γ2 r none)
       | none => none
     | _, _ => none
-  | .borrowInner r xs _ body =>
+  | .borrowInner r xs i body =>
     match Γ xs, Γ r with
     | some (.slice, true), none =>
-      match check (upd Γ r (some (.inner xs, true))) body with
+      match check (upd Γ r (some (.inner xs i, true))) body with
       | some Γ2 => some (upd Γ2 r none)
       | none => none
     | _, _ => none
-  | .borrowMut r xs _ body =>
+  | .borrowMut r xs i body =>
     match Γ xs, Γ r with
     | some (.slice, true), none =>
-      match check (upd Γ r (some (.mutSlot xs, true))) body with
+      match check (upd Γ r (some (.mutSlot xs i, true))) body with
       | some Γ2 => some (upd Γ2 r none)
       | none => none
     | _, _ => none
   | .writeVia r _ =>
     match Γ r with
-    | some (.mutSlot t, true) => some (inval Γ t (some r))
+    | some (.mutSlot t i, true) => some (inval Γ t (fun r' τ => r' == r || idx τ != some i))
     | _ => none
   | .useRef r =>
     match Γ r with
@@ -335,10 +340,10 @@ def SliceOk (σ : St) (own : Loc → Option Owner) (x : Var) : Prop :=
 
 /-- A usable borrow of t points into what t owns now. -/
 def RefOk (σ : St) (r : Var) : Ty → Prop
-  | .slot t | .mutSlot t => ∃ l i es, σ.env r = some (.slot l i) ∧ σ.env t = some (.slice l) ∧
+  | .slot t i | .mutSlot t i => ∃ l es, σ.env r = some (.slot l i) ∧ σ.env t = some (.slice l) ∧
       bufAt σ l = some es ∧ i < es.length
-  | .inner t => ∃ e l es, σ.env r = some (.inner e) ∧ σ.env t = some (.slice l) ∧
-      bufAt σ l = some es ∧ e ∈ es
+  | .inner t i => ∃ e l es, σ.env r = some (.inner e) ∧ σ.env t = some (.slice l) ∧
+      bufAt σ l = some es ∧ es[i]? = some e
   | .slice => True
 
 structure Inv (Γ : Cx) (own : Loc → Option Owner) (σ : St) : Prop where
@@ -379,15 +384,15 @@ theorem frame {Γ : Cx} {own own' : Loc → Option Owner} {σ σ' : St} {x : Var
       rw [hl] at h1; simp at h1; subst h1
       exact bufEq t l ht h3 h4
     match τ, hR with
-    | .slot t, ⟨l, i, es, h1, h2, h3, h4⟩ =>
+    | .slot t _, ⟨l, es, h1, h2, h3, h4⟩ =>
       have ht : t ≠ x := fun e => htx (by simp [target, e])
-      exact ⟨l, i, es, by rw [he r hr]; exact h1, by rw [he t ht]; exact h2,
+      exact ⟨l, es, by rw [he r hr]; exact h1, by rw [he t ht]; exact h2,
         by rw [tbuf t l ht h2]; exact h3, h4⟩
-    | .mutSlot t, ⟨l, i, es, h1, h2, h3, h4⟩ =>
+    | .mutSlot t _, ⟨l, es, h1, h2, h3, h4⟩ =>
       have ht : t ≠ x := fun e => htx (by simp [target, e])
-      exact ⟨l, i, es, by rw [he r hr]; exact h1, by rw [he t ht]; exact h2,
+      exact ⟨l, es, by rw [he r hr]; exact h1, by rw [he t ht]; exact h2,
         by rw [tbuf t l ht h2]; exact h3, h4⟩
-    | .inner t, ⟨e, l, es, h1, h2, h3, h4⟩ =>
+    | .inner t _, ⟨e, l, es, h1, h2, h3, h4⟩ =>
       have ht : t ≠ x := fun e => htx (by simp [target, e])
       exact ⟨e, l, es, by rw [he r hr]; exact h1, by rw [he t ht]; exact h2,
         by rw [tbuf t l ht h2]; exact h3, h4⟩
@@ -395,12 +400,12 @@ theorem frame {Γ : Cx} {own own' : Loc → Option Owner} {σ σ' : St} {x : Var
 
 /-! ## Helpers -/
 
-theorem inval_none {Γ : Cx} {x y : Var} {k : Option Var} : inval Γ x k y = none ↔ Γ y = none := by
+theorem inval_none {Γ : Cx} {x y : Var} {k : Var → Ty → Bool} : inval Γ x k y = none ↔ Γ y = none := by
   unfold inval
   rcases h : Γ y with _ | ⟨τ, _ | _⟩ <;> simp
   split <;> simp
 
-theorem inval_ty {Γ : Cx} {x y : Var} {k : Option Var} {τ : Ty} {b : Bool} (h : Γ y = some (τ, b)) :
+theorem inval_ty {Γ : Cx} {x y : Var} {k : Var → Ty → Bool} {τ : Ty} {b : Bool} (h : Γ y = some (τ, b)) :
     ∃ b', inval Γ x k y = some (τ, b') := by
   unfold inval; rw [h]
   cases b
@@ -410,15 +415,15 @@ theorem inval_ty {Γ : Cx} {x y : Var} {k : Option Var} {τ : Ty} {b : Bool} (h 
     · exact ⟨false, rfl⟩
     · exact ⟨true, rfl⟩
 
-theorem inval_back {Γ : Cx} {x y : Var} {k : Option Var} {τ : Ty} {b : Bool}
+theorem inval_back {Γ : Cx} {x y : Var} {k : Var → Ty → Bool} {τ : Ty} {b : Bool}
     (h : inval Γ x k y = some (τ, b)) : ∃ b', Γ y = some (τ, b') := by
   unfold inval at h
   rcases hg : Γ y with _ | ⟨τ', _ | _⟩ <;> rw [hg] at h <;> simp at h
   · exact ⟨false, by rw [h.1]⟩
   · split at h <;> simp at h <;> exact ⟨true, by rw [h.1]⟩
 
-theorem inval_true {Γ : Cx} {x y : Var} {k : Option Var} {τ : Ty}
-    (h : inval Γ x k y = some (τ, true)) : Γ y = some (τ, true) ∧ (target τ = some x → k = some y) := by
+theorem inval_true {Γ : Cx} {x y : Var} {k : Var → Ty → Bool} {τ : Ty}
+    (h : inval Γ x k y = some (τ, true)) : Γ y = some (τ, true) ∧ (target τ = some x → k y τ = true) := by
   unfold inval at h
   rcases hg : Γ y with _ | ⟨τ', _ | _⟩ <;> rw [hg] at h <;> simp at h
   split at h
@@ -426,7 +431,9 @@ theorem inval_true {Γ : Cx} {x y : Var} {k : Option Var} {τ : Ty}
   · rename_i hn
     simp at h; subst h
     refine ⟨rfl, fun ht => ?_⟩
-    exact Classical.byContradiction fun hk => hn ⟨ht, hk⟩
+    cases hk : k y τ'
+    · exact absurd ⟨ht, hk⟩ hn
+    · rfl
 
 theorem nodup_set {es : List Loc} {e' : Loc} (hn : es.Nodup) (hf : e' ∉ es) :
     ∀ i, (es.set i e').Nodup := by
@@ -486,13 +493,13 @@ theorem freeAll_ok : ∀ (es : List Loc) (σ : St), es.Nodup → (∀ e ∈ es, 
 /-- A change confined to slice x, after which x is well formed again,
 satisfies the invariant with x's borrows invalidated (but `k`'s, which
 must hold). -/
-theorem stepInv {Γ : Cx} {own own' : Loc → Option Owner} {σ σ' : St} {x : Var} {k : Option Var}
+theorem stepInv {Γ : Cx} {own own' : Loc → Option Owner} {σ σ' : St} {x : Var} {k : Var → Ty → Bool}
     {b : Bool} (hi : Inv Γ own σ) (hx : Γ x = some (.slice, b))
     (he : ∀ y, y ≠ x → σ'.env y = σ.env y) (hn : σ.next ≤ σ'.next)
     (hh : ∀ l, l < σ.next → own l ≠ some (.buf x) → own l ≠ some (.elem x) → σ'.heap l = σ.heap l)
     (ho : ∀ l, l < σ.next → own l ≠ some (.buf x) → own l ≠ some (.elem x) → own' l = own l)
     (hok : SliceOk σ' own' x)
-    (hkeep : ∀ r τ, Γ r = some (τ, true) → target τ = some x → k = some r → RefOk σ' r τ) :
+    (hkeep : ∀ r τ, Γ r = some (τ, true) → target τ = some x → k r τ = true → RefOk σ' r τ) :
     Inv (inval Γ x k) own' σ' := by
   have fr := frame hi he hn hh ho
   constructor
@@ -558,7 +565,11 @@ theorem bindInv {Γ : Cx} {own : Loc → Option Owner} {σ : St} {r : Var} {τ :
       · -- a usable borrow of the undeclared r cannot exist
         exfalso
         have hR := hi.refs r' τ' hr'
-        cases τ' <;> simp [target] at ht <;> subst ht <;> simp [RefOk, er] at hR
+        cases τ' with
+        | slice => simp [target] at ht
+        | slot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; simp [er] at h2
+        | mutSlot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; simp [er] at h2
+        | inner t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; simp [er] at h2
       · exact fr.2 r' τ' hyr hr' ht
 
 /-- Ending a borrow's scope: r is removed. -/
@@ -592,9 +603,9 @@ theorem unbindInv {Γ : Cx} {own : Loc → Option Owner} {σ : St} {r : Var} {τ
           rw [hr] at h1; simp at h1; exact hτ h1.1
         cases τ' with
         | slice => simp [target] at ht
-        | slot t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; exact hk _ h2
-        | mutSlot t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; exact hk _ h2
-        | inner t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; exact hk _ h2
+        | slot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; exact hk _ h2
+        | mutSlot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; exact hk _ h2
+        | inner t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; exact hk _ h2
       · exact fr.2 r' τ' hyr hr' ht
 
 /-- The checker never changes a variable's declaration or kind (only
@@ -687,13 +698,13 @@ theorem read_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {r : Var} {τ :
   have hR := hi.refs r τ hr
   cases τ with
   | slice => exact absurd rfl hτ
-  | slot t | mutSlot t =>
-    obtain ⟨l, i, es, h1, h2, h3, h4⟩ := hR
+  | slot t i | mutSlot t i =>
+    obtain ⟨l, es, h1, h2, h3, h4⟩ := hR
     obtain ⟨k, hk⟩ := elemOf hi h2 h3 (List.getElem_mem h4)
     exact ⟨_, h1, by simp [readRef, h3, List.getElem?_eq_getElem h4, hk]⟩
-  | inner t =>
+  | inner t i =>
     obtain ⟨e, l, es, h1, h2, h3, h4⟩ := hR
-    obtain ⟨k, hk⟩ := elemOf hi h2 h3 h4
+    obtain ⟨k, hk⟩ := elemOf hi h2 h3 (List.mem_of_getElem? h4)
     exact ⟨_, h1, by simp [readRef, hk]⟩
 
 /-- Replacing an element of x's buffer: a panic, or x is well formed again
@@ -705,7 +716,7 @@ theorem replace_ok {σ : St} {own : Loc → Option Owner} {x : Var} {l : Loc} {i
       σ'.env = σ.env ∧ σ.next ≤ σ'.next ∧
       (∀ l', l' < σ.next → own l' ≠ some (.buf x) → own l' ≠ some (.elem x) → σ'.heap l' = σ.heap l') ∧
       SliceOk σ' (upd own σ.next (some (.elem x))) x ∧
-      (∀ es, bufAt σ l = some es → ∃ es', bufAt σ' l = some es' ∧ es'.length = es.length) := by
+      (∀ es, bufAt σ l = some es → ∃ e', bufAt σ' l = some (es.set i e')) := by
   obtain ⟨l0, es, h1, h2, h3, h4, h5, h6⟩ := hs
   rw [hl] at h1; cases h1
   cases hi : es[i]? with
@@ -737,7 +748,7 @@ theorem replace_ok {σ : St} {own : Loc → Option Owner} {x : Var} {l : Loc} {i
       · subst m'
         exact ⟨by simp, ⟨n, by simp [σ', hln.symm, hne.symm]⟩, Nat.lt_succ_self _⟩
     · rw [h2] at hb; cases hb
-      exact ⟨es.set i σ.next, by simp [bufAt, σ'], by simp⟩
+      exact ⟨σ.next, by simp [bufAt, σ']⟩
 
 /-- A push: a new element and a new buffer, the old buffer freed. -/
 theorem push_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {n : Int}
@@ -880,9 +891,9 @@ theorem open_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {n :
         have hR := hi.refs r τ hr
         cases τ with
         | slice => simp [target] at ht
-        | slot t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; simp [ex] at h2
-        | mutSlot t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; simp [ex] at h2
-        | inner t => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; simp [ex] at h2
+        | slot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; simp [ex] at h2
+        | mutSlot t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, h2, _⟩ := hR; simp [ex] at h2
+        | inner t _ => simp only [target, Option.some.injEq] at ht; subst ht; obtain ⟨_, _, _, _, h2, _⟩ := hR; simp [ex] at h2
       · exact fr.2 r τ h hr ht
 
 /-- Closing a slice's scope: its elements, then its buffer, are freed. -/
@@ -919,7 +930,7 @@ theorem close_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {b 
     · subst h; simp [σ'] at hl'
     · simp [σ', h, f2] at hl'
       obtain ⟨b1, h1'⟩ := hi.kinds y l' hl'
-      obtain ⟨b2, h2'⟩ := inval_ty (x := xs) (k := none) h1'
+      obtain ⟨b2, h2'⟩ := inval_ty (x := xs) (k := fun _ _ => false) h1'
       exact ⟨b2, by simp [h, h2']⟩
   · intro y b1 hy
     by_cases h : y = xs
@@ -932,7 +943,30 @@ theorem close_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {xs : Var} {b 
     · subst h; simp at hr
     · simp [h] at hr
       obtain ⟨t1, t2⟩ := inval_true hr
-      exact fr.2 r τ h t1 (fun ht => by simp at t2 ht; exact absurd (t2 ht) (by simp))
+      exact fr.2 r τ h t1 (fun ht => by have := t2 ht; simp at this)
+
+/-- After element i of t's buffer is replaced in place, t's borrows of
+other indices, and its slot borrows, still hold. -/
+theorem keepRef {σ σ' : St} {r t : Var} {τ : Ty} {l : Loc} {i : Nat}
+    (he : σ'.env = σ.env) (ht : σ.env t = some (.slice l))
+    (hb : ∀ es, bufAt σ l = some es → ∃ e', bufAt σ' l = some (es.set i e'))
+    (hR : RefOk σ r τ) (htg : target τ = some t) (hj : ∀ j, τ = .inner t j → j ≠ i) : RefOk σ' r τ := by
+  cases τ with
+  | slice => simp [target] at htg
+  | slot t' j | mutSlot t' j =>
+    simp only [target, Option.some.injEq] at htg; subst htg
+    obtain ⟨l', es, q1, q2, q3, q4⟩ := hR
+    rw [ht] at q2; cases q2
+    obtain ⟨e', h'⟩ := hb es q3
+    exact ⟨l, es.set i e', by rw [he]; exact q1, by rw [he]; exact ht, h', by simp; exact q4⟩
+  | inner t' j =>
+    simp only [target, Option.some.injEq] at htg; subst htg
+    obtain ⟨e, l', es, q1, q2, q3, q4⟩ := hR
+    rw [ht] at q2; cases q2
+    obtain ⟨e', h'⟩ := hb es q3
+    have hji : i ≠ j := fun h => hj j rfl h.symm
+    exact ⟨e, l, es.set i e', by rw [he]; exact q1, by rw [he]; exact ht, h',
+      by rw [List.getElem?_set_ne hji]; exact q4⟩
 
 /-- A borrow's scope: bind, run the body, unbind. -/
 theorem borrow_ok {Γ : Cx} {own : Loc → Option Owner} {σ : St} {r : Var} {τ : Ty} {v : Val} {body : Stmt}
@@ -1005,27 +1039,29 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
     subst h
     have hs := hi.slices xs true hx
     obtain ⟨l, _, h1, _⟩ := id hs
-    rcases replace_ok (i := i) (n := n) hs h1 with hp | ⟨σ', r1, r2, r3, r4, r5, _⟩
+    rcases replace_ok (i := i) (n := n) hs h1 with hp | ⟨σ', r1, r2, r3, r4, r5, r6⟩
     · left; simp [exec, h1, hp]
     · right
       refine ⟨σ', _, by simp [exec, h1, r1], stepInv hi hx (fun y _ => by rw [r2]) r3 r4
-        (fun l' hl' _ _ => by simp [Nat.ne_of_lt hl']) r5 (fun _ _ _ _ hk => by simp at hk)⟩
+        (fun l' hl' _ _ => by simp [Nat.ne_of_lt hl']) r5 (fun r' τ' hr' ht hk => ?_)⟩
+      exact keepRef r2 h1 r6 (hi.refs r' τ' hr') ht (fun j hj => by subst hj; simpa [idx] using hk)
   | writeVia r n =>
     intro Γ Γ' own σ h hi
-    rcases hx : Γ r with _ | ⟨_ | t | t | t, _ | _⟩ <;> simp [check, hx] at h
+    rcases hx : Γ r with _ | ⟨_ | ⟨t, i⟩ | ⟨t, i⟩ | ⟨t, i⟩, _ | _⟩ <;> simp [check, hx] at h
     subst h
-    obtain ⟨l, i, es, h1, h2, h3, h4⟩ := hi.refs r (.mutSlot t) hx
+    obtain ⟨l, es, h1, h2, h3, h4⟩ := hi.refs r (.mutSlot t i) hx
     obtain ⟨b, hgt⟩ := hi.kinds t l h2
     have hs := hi.slices t b hgt
     rcases replace_ok (i := i) (n := n) hs h2 with hp | ⟨σ', r1, r2, r3, r4, r5, r6⟩
     · left; simp [exec, h1, hp]
     · right
       refine ⟨σ', _, by simp [exec, h1, r1], stepInv hi hgt (fun y _ => by rw [r2]) r3 r4
-        (fun l' hl' _ _ => by simp [Nat.ne_of_lt hl']) r5 (fun r' τ' hr' _ hk => ?_)⟩
-      simp at hk; subst hk
-      rw [hx] at hr'; cases hr'
-      obtain ⟨es', q1, q2⟩ := r6 es h3
-      exact ⟨l, i, es', by rw [r2]; exact h1, by rw [r2]; exact h2, q1, by rw [q2]; exact h4⟩
+        (fun l' hl' _ _ => by simp [Nat.ne_of_lt hl']) r5 (fun r' τ' hr' ht hk => ?_)⟩
+      refine keepRef r2 h2 r6 (hi.refs r' τ' hr') ht (fun j hj => ?_)
+      subst hj
+      by_cases hrr : r' = r
+      · subst hrr; rw [hx] at hr'; cases hr'
+      · simpa [idx, hrr] using hk
   | useRef r =>
     intro Γ Γ' own σ h hi
     rcases hx : Γ r with _ | ⟨_ | t | t | t, _ | _⟩ <;> simp [check, hx] at h
@@ -1037,15 +1073,15 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
     intro Γ Γ' own σ h hi
     rcases hx : Γ xs with _ | ⟨_ | _ | _ | _, _ | _⟩ <;> rcases hr : Γ r with _ | _ <;>
       simp [check, hx, hr] at h
-    cases hb : check (upd Γ r (some (.slot xs, true))) body with
+    cases hb : check (upd Γ r (some (.slot xs i, true))) body with
     | none => simp [hb] at h
     | some Γ2 =>
       simp [hb] at h; subst h
       have hxr : xs ≠ r := fun e => by rw [e, hr] at hx; simp at hx
       obtain ⟨l, es, h1, h2, _⟩ := hi.slices xs true hx
       by_cases hil : i < es.length
-      · rcases borrow_ok (τ := .slot xs) (v := .slot l i) hi hr (by simp) (by simp)
-          ⟨l, i, es, by simp, by simp [hxr, h1], h2, hil⟩ hb (fun o s0 => ih _ Γ2 o s0 hb) with hp | ⟨σ2, own2, he2, hi2⟩
+      · rcases borrow_ok (τ := .slot xs i) (v := .slot l i) hi hr (by simp) (by simp)
+          ⟨l, es, by simp, by simp [hxr, h1], h2, hil⟩ hb (fun o s0 => ih _ Γ2 o s0 hb) with hp | ⟨σ2, own2, he2, hi2⟩
         · left; simp [exec, h1, h2, hil, hp]
         · right; exact ⟨_, own2, by simp [exec, h1, h2, hil, he2], hi2⟩
       · left; simp [exec, h1, h2, hil]
@@ -1053,15 +1089,15 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
     intro Γ Γ' own σ h hi
     rcases hx : Γ xs with _ | ⟨_ | _ | _ | _, _ | _⟩ <;> rcases hr : Γ r with _ | _ <;>
       simp [check, hx, hr] at h
-    cases hb : check (upd Γ r (some (.mutSlot xs, true))) body with
+    cases hb : check (upd Γ r (some (.mutSlot xs i, true))) body with
     | none => simp [hb] at h
     | some Γ2 =>
       simp [hb] at h; subst h
       have hxr : xs ≠ r := fun e => by rw [e, hr] at hx; simp at hx
       obtain ⟨l, es, h1, h2, _⟩ := hi.slices xs true hx
       by_cases hil : i < es.length
-      · rcases borrow_ok (τ := .mutSlot xs) (v := .slot l i) hi hr (by simp) (by simp)
-          ⟨l, i, es, by simp, by simp [hxr, h1], h2, hil⟩ hb (fun o s0 => ih _ Γ2 o s0 hb) with hp | ⟨σ2, own2, he2, hi2⟩
+      · rcases borrow_ok (τ := .mutSlot xs i) (v := .slot l i) hi hr (by simp) (by simp)
+          ⟨l, es, by simp, by simp [hxr, h1], h2, hil⟩ hb (fun o s0 => ih _ Γ2 o s0 hb) with hp | ⟨σ2, own2, he2, hi2⟩
         · left; simp [exec, h1, h2, hil, hp]
         · right; exact ⟨_, own2, by simp [exec, h1, h2, hil, he2], hi2⟩
       · left; simp [exec, h1, h2, hil]
@@ -1069,7 +1105,7 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
     intro Γ Γ' own σ h hi
     rcases hx : Γ xs with _ | ⟨_ | _ | _ | _, _ | _⟩ <;> rcases hr : Γ r with _ | _ <;>
       simp [check, hx, hr] at h
-    cases hb : check (upd Γ r (some (.inner xs, true))) body with
+    cases hb : check (upd Γ r (some (.inner xs i, true))) body with
     | none => simp [hb] at h
     | some Γ2 =>
       simp [hb] at h; subst h
@@ -1077,8 +1113,8 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (own : Loc → Option Owner) 
       obtain ⟨l, es, h1, h2, _⟩ := hi.slices xs true hx
       cases hei : es[i]? with
       | some e =>
-        rcases borrow_ok (τ := .inner xs) (v := .inner e) hi hr (by simp) (by simp)
-          ⟨e, l, es, by simp, by simp [hxr, h1], h2, List.mem_of_getElem? hei⟩ hb (fun o s0 => ih _ Γ2 o s0 hb)
+        rcases borrow_ok (τ := .inner xs i) (v := .inner e) hi hr (by simp) (by simp)
+          ⟨e, l, es, by simp, by simp [hxr, h1], h2, hei⟩ hb (fun o s0 => ih _ Γ2 o s0 hb)
           with hp | ⟨σ2, own2, he2, hi2⟩
         · left; simp [exec, h1, h2, hei, hp]
         · right; exact ⟨_, own2, by simp [exec, h1, h2, hei, he2], hi2⟩
@@ -1142,5 +1178,21 @@ dropped by del). -/
 def getThenDel := letSlice "m" 1 (borrowSlot "v" "m" 0 (seq (remove "m" 0) (useRef "v")))
 example : (check (fun _ => none) getThenDel).isNone = true := by decide
 example : faults (exec σ0 getThenDel) .uaf = true := by decide
+
+open Stmt in
+/-- `let r = xs[0].bytes; xs[1] = "b"; use(r)`: another element replaced,
+r's untouched: accepted (own.hk tells constant indices apart). -/
+def otherIndex :=
+  letSlice "xs" 1 (seq (push "xs" 2) (borrowInner "r" "xs" 0 (seq (setElem "xs" 1 3) (useRef "r"))))
+example : (check (fun _ => none) otherIndex).isSome = true := by decide
+example : (exec σ0 otherIndex).toOption.isSome = true := by decide
+
+open Stmt in
+/-- `let q = xs[0].bytes; let w = mut xs[1]; w = "b"; use(q)`: accepted. -/
+def writeViaOtherIndex :=
+  letSlice "xs" 1 (seq (push "xs" 2) (borrowInner "q" "xs" 0
+    (borrowMut "w" "xs" 1 (seq (writeVia "w" 5) (useRef "q")))))
+example : (check (fun _ => none) writeViaOtherIndex).isSome = true := by decide
+example : (exec σ0 writeViaOtherIndex).toOption.isSome = true := by decide
 
 end Honk.Nested

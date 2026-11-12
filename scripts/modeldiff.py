@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""modeldiff.py HONK [N] [SEED] [SIZE] [conc]: compare honk's ownership checker
-(own.hk) with the proven model checker (proof/HonkProof/Borrows.lean).
+"""modeldiff.py HONK [N] [SEED] [SIZE] [conc|nested|views]: compare honk's
+ownership checker (own.hk, views.hk) with the proven model checkers
+(proof/HonkProof: Full.lean by default, Conc.lean, Nested.lean, Views.lean).
 
 proof's honkdiff executable generates N random programs of the proof's
 fragment 3 (slices that reallocate, element borrows, calls taking a mut
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 def main():
     honk = os.path.abspath(sys.argv[1])
     n, seed, size = (sys.argv[2:5] + ["300", "1", "8"][len(sys.argv[2:5]):])[:3]
-    mode = sys.argv[5:6]  # ["conc"]: threads and channels (fragment 5)
+    mode = sys.argv[5:6]  # conc: fragment 5, nested: 9, views: 10
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out = subprocess.run(["lake", "exe", "honkdiff"] + mode + [n, seed, size], cwd=os.path.join(root, "proof"),
                          capture_output=True, text=True, check=True).stdout

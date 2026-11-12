@@ -8,6 +8,8 @@ gap in the model.
 -/
 import HonkProof.Full
 import HonkProof.Conc
+import HonkProof.Nested
+import HonkProof.Views
 
 namespace Honk.Diff
 open Honk.Borrows
@@ -234,5 +236,130 @@ def concOutcome : Except Honk.Conc.Fault Honk.Conc.World → String
   | .ok _ => "ok"
   | .error .uaf => "uaf"
   | .error .dfree => "dfree"
+
+
+/-! ## Nested ownership (fragment 9): `[]string` with owned elements -/
+
+def gen9 : Nat → List String → List String → List String → Gen Honk.Nested.Stmt
+  | 0, _, _, _ => pure .skip
+  | fuel + 1, slices, refs, muts => do
+    let k ← rand 13
+    let rest := gen9 fuel slices refs muts
+    let idx ← rand 2
+    let n ← rand 9
+    let bind (mk : String → String → Nat → Honk.Nested.Stmt → Honk.Nested.Stmt) (isMut : Bool) :
+        Gen Honk.Nested.Stmt := do
+      if slices.isEmpty then rest else do
+        let xs ← pickFrom slices
+        let r ← fresh "_r"
+        let body ← gen9 fuel slices (r :: refs) (if isMut then r :: muts else muts)
+        pure (.seq (mk r xs idx body) (← rest))
+    match k with
+    | 0 | 1 => do
+      let x ← fresh "_s"
+      pure (.letSlice x n (← gen9 fuel (x :: slices) refs muts))
+    | 2 => if slices.isEmpty then rest else do pure (.seq (.push (← pickFrom slices) n) (← rest))
+    | 3 => if slices.isEmpty then rest else do pure (.seq (.setElem (← pickFrom slices) idx n) (← rest))
+    | 4 => if slices.isEmpty then rest else do pure (.seq (.remove (← pickFrom slices) idx) (← rest))
+    | 5 => bind .borrowSlot false
+    | 6 => bind .borrowInner false
+    | 7 => bind .borrowMut true
+    | 8 | 9 | 10 => if refs.isEmpty then rest else do pure (.seq (.useRef (← pickFrom refs)) (← rest))
+    | 11 => if muts.isEmpty then rest else do pure (.seq (.writeVia (← pickFrom muts) n) (← rest))
+    | _ => rest
+
+def src9 : Honk.Nested.Stmt → Nat → List String
+  | .skip, _ => []
+  | .seq a b, d => src9 a d ++ src9 b d
+  | .letSlice x n body, d =>
+    [ind d ++ "{", ind (d + 1) ++ s!"let mut {x} = []string\{\"{n}\"}"] ++ src9 body (d + 1) ++ [ind d ++ "}"]
+  | .push xs n, d => [ind d ++ s!"append(mut {xs}, \"{n}\")"]
+  | .remove xs i, d => [ind d ++ s!"removeAt(mut {xs}, {i})"]
+  | .setElem xs i n, d => [ind d ++ s!"{xs}[{i}] = \"{n}\""]
+  | .borrowSlot r xs i body, d => [ind d ++ "{", ind (d + 1) ++ s!"let {r} = {xs}[{i}]"] ++ src9 body (d + 1) ++ [ind d ++ "}"]
+  | .borrowInner r xs i body, d => [ind d ++ "{", ind (d + 1) ++ s!"let {r} = {xs}[{i}][0:1]"] ++ src9 body (d + 1) ++ [ind d ++ "}"]
+  | .borrowMut r xs i body, d => [ind d ++ "{", ind (d + 1) ++ s!"let {r} = mut {xs}[{i}]"] ++ src9 body (d + 1) ++ [ind d ++ "}"]
+  | .writeVia r n, d => [ind d ++ s!"{r} = \"{n}\""]
+  | .useRef r, d => [ind d ++ s!"use({r})"]
+
+def program9 (s : Honk.Nested.Stmt) : String :=
+  String.intercalate "\n" ([
+    "module main", "",
+    "func use(s string) {", "}", "",
+    "func removeAt(xs mut []string, i int) {",
+    "    let mut ys []string",
+    "    for j, x in xs {",
+    "        if j != i {",
+    "            append(mut ys, clone(x))",
+    "        }",
+    "    }",
+    "    xs = ys",
+    "}", "",
+    "func main() {"] ++ src9 s 1 ++ ["}", ""])
+
+def outcome9 : Except Honk.Nested.Fault Honk.Nested.St → String
+  | .ok _ => "ok"
+  | .error .uaf => "uaf"
+  | .error .dfree => "dfree"
+  | .error .stuck => "stuck"
+  | .error .panic => "panic"
+
+/-! ## Views and the growth analysis (fragment 10) -/
+
+def genOp (nf : Nat) (whole : Bool) : Gen Honk.Views.Op := do
+  let k ← rand 8
+  let i ← rand 3
+  let n ← rand 9
+  match k with
+  | 0 => pure (.set i n)
+  | 1 => pure (.read i)
+  | 2 => pure (if whole then .grow n else .read i)
+  | 3 => pure (.assign n)
+  | 4 | 5 => pure (.call (← rand nf))
+  | _ => do
+    let a ← rand 2
+    let b ← rand 2
+    pure (.callSub (← rand nf) a (a + b))
+
+def genOps (nf : Nat) (whole : Bool) : Nat → Gen (List Honk.Views.Op)
+  | 0 => pure []
+  | k + 1 => do pure ((← genOp nf whole) :: (← genOps nf whole k))
+
+/-- The least growth summary: grows if it appends or assigns, or passes
+its parameter whole to one that grows (views.hk's fixed point). -/
+def leastG (P : Honk.Views.Prog) : Honk.Views.Name → Bool :=
+  let step (G : Honk.Views.Name → Bool) : Honk.Views.Name → Bool := fun f =>
+    (P.body f).any fun
+      | .grow _ | .assign _ => true
+      | .call g => G g
+      | _ => false
+  let gs := (List.range (P.fns.length + 1)).foldl (fun G _ => step G) (fun _ => false)
+  gs
+
+def accepts10 (P : Honk.Views.Prog) (main : List Honk.Views.Op) : Bool :=
+  let G := leastG P
+  (List.range P.fns.length).all (fun g => (P.body g).all (Honk.Views.opOk G (G g))) &&
+    main.all (Honk.Views.opOk G true)
+
+def opSrc (p : String) : Honk.Views.Op → String
+  | .set i n => s!"{p}[{i}] = {n}"
+  | .read i => s!"use({p}[{i}])"
+  | .grow n => s!"append(mut {p}, {n})"
+  | .assign n => s!"{p} = []int\{{n}}"
+  | .call g => s!"f{g}(mut {p})"
+  | .callSub g a b => s!"f{g}(mut {p}[{a}:{b}])"
+
+def program10 (P : Honk.Views.Prog) (main : List Honk.Views.Op) : String :=
+  let fns := (List.range P.fns.length).map fun g =>
+    [s!"func f{g}(p mut []int) \{"] ++ (P.body g).map (fun o => "    " ++ opSrc "p" o) ++ ["}", ""]
+  String.intercalate "\n" (["module main", "", "func use(n int) {", "}", ""] ++ fns.flatten ++
+    ["func main() {", "    let mut xs = []int{1, 2, 3}"] ++ main.map (fun o => "    " ++ opSrc "xs" o) ++ ["}", ""])
+
+def outcome10 : Except Honk.Views.Fault Honk.Views.St → String
+  | .ok _ => "ok"
+  | .error .uaf => "uaf"
+  | .error .dfree => "dfree"
+  | .error .panic => "panic"
+  | .error .fuel => "fuel"
 
 end Honk.Diff

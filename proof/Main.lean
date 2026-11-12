@@ -21,8 +21,38 @@ def concMain (args : List String) : IO Unit := do
     IO.println s!"@@honkdiff {if ok then 1 else 0} {concOutcome (Honk.Conc.run w sched)}"
     IO.println (concProgram ths)
 
+def nestedMain (args : List String) : IO Unit := do
+  let n := (args.getD 0 "100").toNat!
+  let seed := (args.getD 1 "1").toNat!
+  let size := (args.getD 2 "8").toNat!
+  let mut st := (seed, 0)
+  for _ in [0:n] do
+    let (s, st') := (gen9 size [] [] []).run st
+    st := (st'.1, 0)
+    let ok := (Honk.Nested.check (fun _ => none) s).isSome
+    IO.println s!"@@honkdiff {if ok then 1 else 0} {outcome9 (Honk.Nested.exec Honk.Nested.σ0 s)}"
+    IO.println (program9 s)
+
+def viewsMain (args : List String) : IO Unit := do
+  let n := (args.getD 0 "100").toNat!
+  let seed := (args.getD 1 "1").toNat!
+  let size := (args.getD 2 "4").toNat!
+  let mut st := (seed, 0)
+  for _ in [0:n] do
+    let ((P, main), st') := (do
+      let nf := 1 + (← rand 3)
+      let mut fns := []
+      for _ in [0:nf] do
+        fns := fns ++ [← genOps nf true (← rand (size + 1))]
+      pure (Honk.Views.Prog.mk fns, ← genOps nf true size) : Gen (Honk.Views.Prog × List Honk.Views.Op)).run st
+    st := (st'.1, 0)
+    IO.println s!"@@honkdiff {if accepts10 P main then 1 else 0} {outcome10 (Honk.Views.runMain P 200 Honk.Views.σ0 main)}"
+    IO.println (program10 P main)
+
 def main (args : List String) : IO Unit := do
   if args.head? == some "conc" then concMain args.tail else
+  if args.head? == some "nested" then nestedMain args.tail else
+  if args.head? == some "views" then viewsMain args.tail else
   let n := (args.getD 0 "100").toNat!
   let seed := (args.getD 1 "1").toNat!
   let size := (args.getD 2 "8").toNat!

@@ -173,9 +173,11 @@ hold integers, no shadowing, borrows only as a read through a box.
   a push), into the element's contents (dangles after the element is
   replaced), and `let r = mut xs[i]`, which writes in place: `r = v`
   frees the old element.
-- The lock rule as own.hk applies it: a push, an element write, a move
-  of xs invalidate every borrow of xs; a write through a mut borrow
-  invalidates xs's other borrows, the mut borrow itself staying usable.
+- The lock rule as own.hk applies it: a push, a removal, a move of xs
+  invalidate every borrow of xs; an element write `xs[i] = v` those of
+  index i (own.hk tells constant indices apart: a borrow of `xs[0]`
+  survives `xs[1] = v`, which frees only element 1); a write through a
+  mut borrow of index i those of index i but itself.
 - **`check_sound`** / **`no_fault`**: an accepted statement only ever
   panics on an index out of range; never a use after free, a double free
   or a stuck state. The invariant keeps a ghost owner map (each location
@@ -223,6 +225,22 @@ hold integers, no shadowing, borrows only as a read through a box.
   elsewhere is accepted and runs. `honk check` agrees on all three.
 - Read-only views (`let v = xs[1:3]`) are borrows of `xs[*]`: fragments
   3 and 9 cover them.
+
+## Differential tests for fragments 9 and 10
+
+`modeldiff.py HONK N SEED SIZE nested` generates fragment 9 programs
+(`[]string` slices, element writes, appends, a `removeAt` helper, slot,
+contents (`xs[i][0:1]`) and mut borrows, writes through them, nested
+scopes); `... views` generates fragment 10 programs (one to three
+functions over `p mut []int`, recursion included, calling each other
+whole or through views, and a main on `xs`), the model accepting when
+the least growth summary is closed (exactly when some closed summary
+exists). A first run found honk more precise than the model on constant
+indices (sound: an element write frees only that element); the model
+was refined to own.hk's rule and proven again. Now 5000 nested and 5000
+views programs agree on every verdict (about a third and a half
+rejected; 517 of those really fault on the model's machines). The local
+CI's linux job runs 1000 of each.
 
 ## Generics and interfaces: by reduction
 
