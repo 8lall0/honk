@@ -77,7 +77,8 @@ func handlers() http.ServeMux {
 }
 
 // exchange sends one raw request and returns what comes back until the
-// server closes (or goes quiet for 300ms).
+// server closes (or goes quiet for 300ms once it has answered; up to 5s
+// for the first byte, which a slow machine, or emulation, may need).
 func exchange(addr string, raw string) string {
     let mut c, err = net.Dial("tcp", addr)
     if err != error.No {
@@ -87,7 +88,11 @@ func exchange(addr string, raw string) string {
     let mut out = ""
     let mut buf [4096]u8
     for {
-        let _ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+        let mut quiet = 300 * time.Millisecond
+        if out == "" {
+            quiet = 5 * time.Second
+        }
+        let _ = c.SetReadDeadline(time.Now().Add(quiet))
         let n, rerr = c.Read(mut buf[:])
         if n > 0 {
             let text, _ = string(clone(buf[0:n]))
