@@ -1,5 +1,6 @@
-// Defined types: type Name Int is an integer type of its own, with
-// methods; arithmetic stays within the type, conversions are explicit.
+// Defined types: type Name T is a basic type of its own (an integer, a
+// float, bool, rune or string), with methods; operations stay within the
+// type, conversions are explicit.
 module main
 
 import "fmt"
@@ -25,6 +26,20 @@ func (f Flags) Has(g Flags) bool {
     return f & g == g
 }
 
+type Celsius f64
+
+func (c Celsius) String() string {
+    return fmt.Sprintf("{}°C", f64(c))
+}
+
+type Name string
+
+func (n Name) Initial() Name {
+    return Name(clone(n[0:1]))
+}
+
+type On bool
+
 func twice(d Duration) Duration {
     return d * 2
 }
@@ -35,4 +50,12 @@ func main() {
     fmt.Println(d, h, int(h), str(d), d < h, Duration(7))
     let rw = Read | Write
     fmt.Println(rw.Has(Write), Read.Has(Write), u8(rw))
+    let t = Celsius(21.5)
+    let n = Name("ada") + Name(" lovelace")
+    let on = On(true)
+    let mut seen map[Name]bool
+    seen.set(clone(n), true)
+    if on && t > 20.0 {
+        fmt.Println(t * 2.0, n, n.Initial(), len(n), string(n) == "ada lovelace", !on, seen, bool(on))
+    }
 }

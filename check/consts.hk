@@ -101,11 +101,11 @@ func fitInt(n big.Int, k int) (CVal, bool) {
 
 // constOf is Go's constValue: a folded integer as a value of type t.
 func (c Checker) constOf(n big.Int, t int) (CVal, bool) {
-    if t == TFloat || t == TF32 {
+    if c.ts.u(t) == TFloat || c.ts.u(t) == TF32 {
         let f, _ = strconv.ParseFloat(n.String())
-        return floatConst(f, t == TF32), true
+        return floatConst(f, c.ts.u(t) == TF32), true
     }
-    if t == TRune || t == TUntypedRune {
+    if c.ts.u(t) == TRune || t == TUntypedRune {
         return CVal{ Kind: CRune, I: n.Int64() }, true
     }
     let mut k = IKInt
@@ -140,7 +140,7 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
         }
         syntax.EFloat(f) {
             let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
-            return floatConst(v, t == TF32), true
+            return floatConst(v, c.ts.u(t) == TF32), true
         }
         else {
             return CVal{}, false
@@ -434,13 +434,13 @@ func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
         let ci, _ = c.info.Calls.get(call.Id)
         to = ci.Results[0]
     }
-    if to == TFloat || to == TF32 {
+    if c.ts.u(to) == TFloat || c.ts.u(to) == TF32 {
         if x.Kind == CFloat {
-            return floatConst(x.F, to == TF32)
+            return floatConst(x.F, c.ts.u(to) == TF32)
         }
-        return floatConst(f64(x.I), to == TF32)
+        return floatConst(f64(x.I), c.ts.u(to) == TF32)
     }
-    if to == TRune {
+    if c.ts.u(to) == TRune {
         return CVal{ Kind: CRune, I: x.I }
     }
     let k = c.ts.list[to].Int

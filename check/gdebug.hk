@@ -432,19 +432,19 @@ func (g mut Gen) dbgTypeText(t int) string {
             }
             return g.dbgBasic(name, sp("uint%d_t", str(bits)), bits, "DW_ATE_unsigned")
         }
-        if t == TBool {
+        if g.c.ts.u(t) == TBool {
             return g.dbgBasic(name, "_Bool", 8, "DW_ATE_boolean")
         }
-        if t == TRune {
+        if g.c.ts.u(t) == TRune {
             return g.dbgBasic(name, "char32_t", 32, "DW_ATE_UTF")
         }
-        if t == TFloat {
+        if g.c.ts.u(t) == TFloat {
             return g.dbgBasic(name, "double", 64, "DW_ATE_float")
         }
-        if t == TF32 {
+        if g.c.ts.u(t) == TF32 {
             return g.dbgBasic(name, "_Float32", 32, "DW_ATE_float")
         }
-        if t == TString {
+        if g.c.ts.u(t) == TString {
             let bytePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
             let mut ms []int
             append(mut ms, g.dbgMemberOf("data", bytePtr, 8, 0))
@@ -583,7 +583,7 @@ func (g mut Gen) dbgMapText(t int, name string) string {
         // the key in an i64 (little-endian: its low bytes are the K) or a
         // %str, then the value
         let mut kslot = 8
-        if keyT == TString {
+        if g.c.ts.u(keyT) == TString {
             kslot = 24
         }
         append(mut ms, g.dbgMember("key", keyT, 0))
@@ -649,13 +649,13 @@ func (g Gen) dbgSize(t int) (int, int) {
             let b = intBits(g.c.ts.list[t].Int) / 8
             return b, b
         }
-        if t == TBool {
+        if g.c.ts.u(t) == TBool {
             return 1, 1
         }
-        if t == TRune || t == TF32 {
+        if g.c.ts.u(t) == TRune || g.c.ts.u(t) == TF32 {
             return 4, 4
         }
-        if t == TString {
+        if g.c.ts.u(t) == TString {
             return 24, 8
         }
         if t == TError {

@@ -29,7 +29,7 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
         return t
     }
     if want >= 0 {
-        if !c.ts.assignable(t, want) {
+        if !c.ts.assignable(t, want) && !(c.loose && c.ts.u(t) == want) {
             if c.ts.isIface(want) && t != TUntypedNil {
                 c.errorf(exprPos(e), fmt.Sprintf("cannot use {} as {} in {}: {}", exprString(e), c.ts.str(want), ctx, c.ts.implements(defaultType(t), want)))
             } else {
@@ -81,7 +81,7 @@ func (c mut Checker) convert(e syntax.Expr, to int) {
                 c.errorf(exprPos(e), fmt.Sprintf("constant {} overflows {}", v.String(), c.ts.str(to)))
             }
         }
-        if to == TRune && (v.Sign() < 0 || v.Cmp(big.NewInt(1114111)) > 0) {
+        if c.ts.u(to) == TRune && (v.Sign() < 0 || v.Cmp(big.NewInt(1114111)) > 0) {
             c.errorf(exprPos(e), fmt.Sprintf("constant {} is not a valid rune", v.String()))
         }
     }
@@ -163,7 +163,7 @@ func (c mut Checker) view(p load.Program, x syntax.IndexExpr) int {
     if k == KArray {
         return c.ts.slice(c.ts.elem(xt))
     }
-    if xt == TString {
+    if c.ts.u(xt) == TString {
         return TString
     }
     if xt != TInvalid {
@@ -383,7 +383,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
                 c.errorf(x.Pos, "maps have no [] syntax: use m.get(k), m.set(k, v), m.has(k), m.del(k)")
                 return TInvalid
             }
-            if xt == TString {
+            if c.ts.u(xt) == TString {
                 return TU8
             }
             if xt != TInvalid {
@@ -818,8 +818,11 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
 func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
     let op = e.Op
     if op == "&&" || op == "||" {
+        let saved = c.loose
+        c.loose = true // any bool type (type On bool)
         c.valueOf(p, e.L, TBool, op)
         c.valueOf(p, e.R, TBool, op)
+        c.loose = saved
         return TBool
     }
     let lt = c.expr(p, e.L)
@@ -878,7 +881,7 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
         }
         return TBool
     }
-    if op == "+" && t == TString {
+    if op == "+" && c.ts.u(t) == TString {
         return t // a new string: a + b + c is one allocation
     }
     if op == "+" || op == "-" {
@@ -948,7 +951,7 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
         return t
     }
     if e.Op == "!" {
-        if t != TBool {
+        if c.ts.u(t) != TBool {
             c.errorf(e.Pos, fmt.Sprintf("! needs a bool, not {}", c.ts.str(t)))
             return TInvalid
         }

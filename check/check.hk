@@ -127,6 +127,7 @@ struct Checker {
     syms      []Symbol
     errs      []syntax.Diag
     mustUse   []int        // locals that must be used (let names, is bindings): reportUnused
+    loose     bool         // a built-in's argument or a condition: a defined type passes for its base (On for bool)
     usedImps  map[int]bool // import symbols used in a type (expressions: Info.Uses)
     errSeen   map[string]bool
     fileNames []string
@@ -501,17 +502,18 @@ func (c mut Checker) declare(p load.Program, m int) {
 }
 
 // declareDefined declares defined type i of a file: type Duration int,
-// over a basic integer type.
+// over a basic type (not error).
 func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
     let d = p.Modules[m].Files[f].Types[i]
     let mut base = TInvalid
     if d.Under is syntax.TNamed(u) {
-        if u.Mod == "" && len(u.Args) == 0 && isIntKindName(u.Name) {
+        let ok = isIntKindName(u.Name) || u.Name == "f64" || u.Name == "f32" || u.Name == "bool" || u.Name == "string" || u.Name == "rune"
+        if u.Mod == "" && len(u.Args) == 0 && ok {
             base = basicByName(u.Name)
         }
     }
     if base == TInvalid {
-        c.errorf(d.Pos, fmt.Sprintf("type {} must be over an integer type (int, i8...i64, u8...u64): type {} int", d.Name, d.Name))
+        c.errorf(d.Pos, fmt.Sprintf("type {} must be over a basic type (an integer, f32, f64, bool, rune or string): type {} int", d.Name, d.Name))
         base = TInt
     }
     let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
@@ -1416,7 +1418,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
 // string, or a fixed array or struct of those (strings in constants are
 // static: copying and dropping them costs nothing).
 func (c mut Checker) constData(t int) bool {
-    if c.isCopy(t) || t == TString {
+    if c.isCopy(t) || c.ts.u(t) == TString {
         return true
     }
     if c.ts.kind(t) == KArray {

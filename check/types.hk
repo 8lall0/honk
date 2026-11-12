@@ -77,6 +77,7 @@ struct TypeInfo {
     Variadic bool
     Named    int  // index in Types.named
     Defined  bool // a defined type (type Duration int): a basic type of its own, Named its methods
+    Base     int  // a defined type's underlying basic type
 }
 
 // named kinds
@@ -305,10 +306,20 @@ func (ts mut Types) newDefined(n own Named, base int) int {
     let mut info = clone(ts.list[base])
     info.Name = clone(n.Name)
     info.Defined = true
+    info.Base = base
     info.Named = idx
     append(mut ts.list, own info)
     append(mut ts.named, own n)
     ts.named[idx].T = t
+    return t
+}
+
+// u is t's underlying basic type: t, or a defined type's base (where a
+// rule is about strings, floats, bools or runes, a defined one follows it).
+func (ts Types) u(t int) int {
+    if t >= 0 && t < len(ts.list) && ts.list[t].Defined {
+        return ts.list[t].Base
+    }
     return t
 }
 
@@ -363,12 +374,12 @@ func (ts Types) isUntyped(t int) bool {
 }
 
 func (ts Types) isNumeric(t int) bool {
-    return ts.isIntType(t) || ts.isFloat(t) || t == TRune || t == TUntypedRune
+    return ts.isIntType(t) || ts.isFloat(t) || ts.u(t) == TRune || t == TUntypedRune
 }
 
 // isFloat reports whether t is float, f32 or an untyped float constant.
 func (ts Types) isFloat(t int) bool {
-    return t == TFloat || t == TF32 || t == TUntypedFloat
+    return ts.u(t) == TFloat || ts.u(t) == TF32 || t == TUntypedFloat
 }
 
 func (ts Types) elem(t int) int {
@@ -507,13 +518,13 @@ func (ts Types) assignable(from0 int, to int) bool {
         return ts.implements(from, to) == ""
     }
     if from == TUntypedInt {
-        return ts.isTypedInt(to) || to == TFloat || to == TF32
+        return ts.isTypedInt(to) || ts.u(to) == TFloat || ts.u(to) == TF32
     }
     if from == TUntypedFloat {
-        return to == TFloat || to == TF32
+        return ts.u(to) == TFloat || ts.u(to) == TF32
     }
     if from == TUntypedRune {
-        return to == TRune || ts.isTypedInt(to)
+        return ts.u(to) == TRune || ts.isTypedInt(to)
     }
     if from == TUntypedNil {
         return to == TError
@@ -592,7 +603,7 @@ func (ts Types) payloadFree(n int) bool {
 // equality of the bits, which the backend's key encoding relies on).
 func (ts Types) mapKeyOK(t int) bool {
     if ts.list[t].Kind == KBasic {
-        return ts.list[t].IsInt || t == TBool || t == TRune || t == TString
+        return ts.list[t].IsInt || ts.u(t) == TBool || ts.u(t) == TRune || ts.u(t) == TString
     }
     if ts.list[t].Kind == KArray {
         return ts.mapKeyOK(ts.list[t].Elem)
@@ -626,7 +637,7 @@ func (ts Types) mapKeyOK(t int) bool {
 }
 
 func (ts Types) ordered(t int) bool {
-    return ts.isIntType(t) || ts.isFloat(t) || t == TRune || t == TUntypedRune || t == TString
+    return ts.isIntType(t) || ts.isFloat(t) || ts.u(t) == TRune || t == TUntypedRune || ts.u(t) == TString
 }
 
 // ---------- type properties ----------
@@ -636,7 +647,7 @@ func (ts Types) ordered(t int) bool {
 func (ts Types) isCopy(t int, memo mut map[int]int) bool {
     let k = ts.list[t].Kind
     if k == KBasic {
-        return t != TString && t != TError && t != TUntypedNil
+        return ts.u(t) != TString && t != TError && t != TUntypedNil
     }
     if k == KChan || k == KRc || k == KWeak {
         return true // handles: a copy shares (and counts) the same value
@@ -771,7 +782,7 @@ func (ts Types) passes(t int, test int) bool {
         return ts.list[t].Kind == KFunc || ts.list[t].Kind == KRc || ts.list[t].Kind == KWeak // the same function; the same shared value
     }
     if test == 2 {
-        return ts.isIntType(t) || t == TRune || t == TUntypedRune || t == TString
+        return ts.isIntType(t) || ts.u(t) == TRune || t == TUntypedRune || ts.u(t) == TString
     }
     return false
 }

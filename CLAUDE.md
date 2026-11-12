@@ -177,8 +177,13 @@ changed) before committing.
   (`enumVariants`, `qualifiedVariant`).
 - **Defined types** (2026-11-12, user's call, for time.Duration): `type
   Duration int` (contextual word at top level; `syntax.TypeDecl`,
-  `File.Types`), over an integer type only (the checker compares
-  float/bool/string types by id in ~160 places). A basic TypeInfo copied
+  `File.Types`), over any basic type but error. Rules about strings,
+  floats, bools and runes compare the base: `ts.u(t)` (`TypeInfo.Base`)
+  wraps every `== TString`-style test in the compiler (132 sites, by
+  script). `c.loose` (built-in arguments, if/for conditions, && and ||)
+  lets a defined type pass for its base; elsewhere identity holds.
+  Conversions: numeric bases through the base's conversion, string/bool
+  through `.same` (moved when own, else cloned), `bool(x)` added. A basic TypeInfo copied
   from the base (`newDefined`: IsInt, Int, `Defined`, Named → a Named of
   kind NDefined holding methods), so arithmetic, overflow checks, map
   keys and codegen are the integer's; identity is its own (`d + n` is

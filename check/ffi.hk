@@ -50,7 +50,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if !c.ffiScalar(t) && c.ffiPlain(t) && m != syntax.ModeOwn {
             continue
         }
-        if t == TString && m == syntax.ModeRead {
+        if c.ts.u(t) == TString && m == syntax.ModeRead {
             continue
         }
         if m == syntax.ModeOwn && c.ffiByValue(t) {
@@ -73,7 +73,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
 }
 
 func (c Checker) ffiScalar(t int) bool {
-    return c.ts.isTypedInt(t) || t == TFloat || t == TF32 || t == TBool || t == TRune
+    return c.ts.isTypedInt(t) || c.ts.u(t) == TFloat || c.ts.u(t) == TF32 || c.ts.u(t) == TBool || c.ts.u(t) == TRune
 }
 
 // ffiCallback reports whether function type t can be a C callback: read
@@ -167,7 +167,7 @@ func (c mut Checker) cVarType(x syntax.Expr, t int) int {
 
 // cVarOK reports whether a value of type t can be a C variadic argument.
 func (c Checker) cVarOK(t int) bool {
-    return c.ffiScalar(t) || t == TString || (c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8)
+    return c.ffiScalar(t) || c.ts.u(t) == TString || (c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8)
 }
 
 // checkCVarArgs checks the variadic arguments of calls to C functions and
@@ -251,16 +251,16 @@ func (c Checker) hasDrop(t int) bool {
 
 // cSize is the size and alignment C gives plain type t.
 func (c Checker) cSize(t int) (int, int) {
-    if t == TBool {
+    if c.ts.u(t) == TBool {
         return 1, 1
     }
-    if t == TRune {
+    if c.ts.u(t) == TRune {
         return 4, 4
     }
-    if t == TFloat {
+    if c.ts.u(t) == TFloat {
         return 8, 8
     }
-    if t == TF32 {
+    if c.ts.u(t) == TF32 {
         return 4, 4
     }
     if c.ts.isTypedInt(t) {
@@ -299,7 +299,7 @@ struct CField {
 func (c Checker) cFields(t int, off int, out mut []CField) {
     if c.ffiScalar(t) {
         let size, _ = c.cSize(t)
-        append(mut out, CField{ Off: off, Size: size, Float: t == TFloat || t == TF32 })
+        append(mut out, CField{ Off: off, Size: size, Float: c.ts.u(t) == TFloat || c.ts.u(t) == TF32 })
         return
     }
     if c.ts.kind(t) == KArray {
@@ -334,7 +334,7 @@ func modePrefix(m int) string {
 // expects of small integers.
 func (g mut Gen) cType(t int) string {
     let lt = g.llType(t)
-    if t == TBool {
+    if g.c.ts.u(t) == TBool {
         return "i1 zeroext"
     }
     if lt == "i8" || lt == "i16" {
@@ -505,7 +505,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
             fixedC = clone(cparams)
         }
         append(mut params, sp("%s %%p%d", g.paramType(ps[i], pos), str(i)))
-        if t == TFloat || t == TF32 {
+        if g.c.ts.u(t) == TFloat || g.c.ts.u(t) == TF32 {
             sseRegs--
         } else if ps[i].Mode != syntax.ModeOwn || g.c.ffiScalar(t) {
             intRegs-- // a scalar or an address
@@ -513,10 +513,10 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
         if nfixed >= 0 && i >= nfixed && g.c.ffiScalar(t) {
             // a variadic argument: C's default argument promotions
             let lt = g.llType(t)
-            if t == TF32 {
+            if g.c.ts.u(t) == TF32 {
                 append(mut body, sp("  %%c%d = fpext float %%p%d to double\n", str(i), str(i)))
                 append(mut args, sp("double %%c%d", str(i)))
-            } else if t == TBool || ((lt == "i8" || lt == "i16") && !g.signed(t)) {
+            } else if g.c.ts.u(t) == TBool || ((lt == "i8" || lt == "i16") && !g.signed(t)) {
                 append(mut body, sp("  %%c%d = zext %s %%p%d to i32\n", str(i), lt, str(i)))
                 append(mut args, sp("i32 %%c%d", str(i)))
             } else if lt == "i8" || lt == "i16" {
@@ -526,7 +526,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
                 append(mut args, sp("%s %%p%d", lt, str(i)))
             }
             append(mut cparams, "")
-        } else if t == TString {
+        } else if g.c.ts.u(t) == TString {
             append(mut body, sp("  %%s%d = load %%str, ptr %%p%d\n  %%c%d = call ptr @honk_cstr(%%str %%s%d)\n", str(i), str(i), str(i), str(i)))
             append(mut frees, sp("  call void @free(ptr %%c%d)\n", str(i)))
             append(mut cparams, "ptr")

@@ -17,15 +17,15 @@ func (g mut Gen) llType(t int) string {
             }
             return sp("i%d", str(intBits(g.c.ts.list[t].Int)))
         }
-        if t == TBool {
+        if g.c.ts.u(t) == TBool {
             return "i1"
-        } else if t == TRune || t == TUntypedRune {
+        } else if g.c.ts.u(t) == TRune || t == TUntypedRune {
             return "i32"
-        } else if t == TFloat || t == TUntypedFloat {
+        } else if g.c.ts.u(t) == TFloat || t == TUntypedFloat {
             return "double"
-        } else if t == TF32 {
+        } else if g.c.ts.u(t) == TF32 {
             return "float"
-        } else if t == TString {
+        } else if g.c.ts.u(t) == TString {
             return "%str"
         } else if t == TError {
             return "%err"
@@ -61,7 +61,7 @@ func (g mut Gen) llType(t int) string {
 // %str for string keys), then the value.
 func (g mut Gen) mapEntryType(mt int) string {
     let mut k = "i64"
-    if g.c.ts.list[mt].Elem == TString {
+    if g.c.ts.u(g.c.ts.list[mt].Elem) == TString {
         k = "%str"
     }
     if g.encodedKey(mt) {
@@ -89,7 +89,7 @@ func (g Gen) encodedKey(mt int) bool {
 // mapArgs are the entry size (a constant) and whether keys are strings.
 func (g mut Gen) mapArgs(mt int) (string, string) {
     let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
-    return es, boolStr(g.c.ts.list[mt].Elem == TString || g.encodedKey(mt))
+    return es, boolStr(g.c.ts.u(g.c.ts.list[mt].Elem) == TString || g.encodedKey(mt))
 }
 
 func (g mut Gen) typeOf(t int, pos syntax.Pos) string {
@@ -160,7 +160,7 @@ func (g Gen) payloadWords(n int) int {
 func (g Gen) words(t int) int {
     let k = g.c.ts.kind(t)
     if k == KBasic {
-        if t == TString {
+        if g.c.ts.u(t) == TString {
             return 3
         }
         if t == TError {
@@ -208,7 +208,7 @@ func (g mut Gen) variantType(n int, idx int) string {
 func (g mut Gen) byPtr(t int) bool {
     let k = g.c.ts.kind(t)
     if k == KBasic {
-        return t == TString || t == TError
+        return g.c.ts.u(t) == TString || t == TError
     }
     if k == KPointer || k == KFunc {
         return false
@@ -239,7 +239,7 @@ func (g mut Gen) needsDrop(t int) bool {
     let mut r = false
     let k = g.c.ts.kind(t)
     if k == KBasic {
-        r = t == TString || t == TError
+        r = g.c.ts.u(t) == TString || t == TError
     } else if k == KSlice || k == KPointer || k == KMap || k == KChan || k == KFunc || k == KRc || k == KWeak {
         r = true // a chan handle is a copy type, but counted; a closure owns its env
     } else if k == KArray {
@@ -423,7 +423,7 @@ func (g mut Gen) emitDrop(addr string, t int) {
 
 // dropFn returns the function that drops a t stored at its argument.
 func (g mut Gen) dropFn(t int) string {
-    if t == TString || t == TError {
+    if g.c.ts.u(t) == TString || t == TError {
         return "@honk_str_free" // an error's message is its first field
     }
     let name = sp("@\"drop.%s\"", mangle(g.c.ts.str(t)))
@@ -493,9 +493,9 @@ func (g mut Gen) dropFn(t int) string {
         let key = g.c.ts.list[t].Elem
         let val = g.c.ts.list[t].Val
         let enc = g.encodedKey(t)
-        if key == TString || enc || g.needsDrop(val) {
+        if g.c.ts.u(key) == TString || enc || g.needsDrop(val) {
             let e, i, i1, loop, done = g.eachEntry(mut h, t, m)
-            if key == TString || enc {
+            if g.c.ts.u(key) == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))
             }
             if enc && g.needsDrop(key) {
@@ -640,7 +640,7 @@ func (g mut Gen) eqFn(t int) string {
         let r = h.t()
         h.line(sp("%s = load %s, ptr %%a", va, lt))
         h.line(sp("%s = load %s, ptr %%b", vb, lt))
-        if et == TFloat || et == TF32 {
+        if g.c.ts.u(et) == TFloat || g.c.ts.u(et) == TF32 {
             h.line(sp("%s = fcmp oeq %s %s, %s", c, lt, va, vb))
         } else {
             h.line(sp("%s = icmp eq %s %s, %s", c, lt, va, vb))
@@ -811,7 +811,7 @@ func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []
 // if they differ.
 func (g mut Gen) cmpOne(h mut Helper, ft int, ap string, bp string, lo string, hi string) {
     let c = h.t()
-    if ft == TString {
+    if g.c.ts.u(ft) == TString {
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %%str, ptr %s", x, ap))
@@ -867,7 +867,7 @@ func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []i
 // they differ.
 func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
     let eq = h.t()
-    if ft == TString {
+    if g.c.ts.u(ft) == TString {
         let x = h.t()
         let y = h.t()
         h.line(sp("%s = load %%str, ptr %s", x, ap))
@@ -926,7 +926,7 @@ func (g mut Gen) keyEncFn(t int) string {
     let lt = g.llType(t)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name))
-    if t == TString {
+    if g.c.ts.u(t) == TString {
         let s = h.t()
         let n = h.t()
         let np = h.t()
@@ -1022,7 +1022,7 @@ func (g Gen) isAggr(t int) bool {
 // cloneFn returns the function that deep-copies the t stored at its
 // argument and returns the copy.
 func (g mut Gen) cloneFn(t int) string {
-    if t == TString {
+    if g.c.ts.u(t) == TString {
         return "@honk_str_clone_at"
     }
     if t == TError {
@@ -1116,9 +1116,9 @@ func (g mut Gen) cloneFn(t int) string {
         let key = g.c.ts.list[t].Elem
         let val = g.c.ts.list[t].Val
         let enc = g.encodedKey(t)
-        if key == TString || enc || !g.plainCopy(val) {
+        if g.c.ts.u(key) == TString || enc || !g.plainCopy(val) {
             let e, i, i1, loop, done = g.eachEntry(mut h, t, cp)
-            if key == TString || enc {
+            if g.c.ts.u(key) == TString || enc {
                 let kv = h.t()
                 h.line(sp("%s = call %%str @honk_str_clone_at(ptr %s)", kv, e))
                 h.line(sp("store %%str %s, ptr %s", kv, e))

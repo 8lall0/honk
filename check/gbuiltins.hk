@@ -93,6 +93,23 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         // (typed as the call's result: a defined type's conversion, Duration(x), too)
         return g.convertInt(p, call, k), clone(ci.Results)
     }
+    if name == ".same" {
+        // a conversion between a defined type and its base: the value as
+        // it is (moved if passed own, else a clone of a value that owns)
+        let arg = call.Args[0].X
+        if len(ci.Params) > 0 && ci.Params[0].Mode == syntax.ModeOwn {
+            let v, _ = g.move(p, arg)
+            return v, clone(ci.Results)
+        }
+        let v, t, owned = g.expr(p, arg)
+        if !owned && g.needsDrop(t) {
+            let c = g.newTmp()
+            let addr = g.spill(v, t, false, call.Pos)
+            g.emit(sp("%s = call %s %s(ptr %s)", c, g.typeOf(t, call.Pos), g.cloneFn(t), addr))
+            return c, clone(ci.Results)
+        }
+        return v, clone(ci.Results)
+    }
     if name == "send" || name == "recv" || name == "close" {
         return g.chanBuiltin(p, call, ci)
     } else if name == "panic" {
@@ -143,7 +160,7 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let mut lt = "%str"
         if g.c.ts.kind(t) == KSlice {
             lt = "%slice"
-        } else if t != TString {
+        } else if g.c.ts.u(t) != TString {
             g.errorf(pos, sp("len of %s", g.c.ts.str(t)))
         }
         let lp = g.newTmp()
@@ -411,7 +428,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         return v, oneT(TError)
     } else if name == "string" {
         let t = g.c.typeOf(call.Args[0].X)
-        if t == TRune {
+        if g.c.ts.u(t) == TRune {
             let r = g.value(p, call.Args[0].X)
             let v = g.newTmp()
             g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", v, r))
@@ -458,8 +475,8 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         return v, oneT(g.c.ts.slice(TU8))
     } else if name == "rune" {
         let v, t, _ = g.expr(p, call.Args[0].X)
-        if t == TRune {
-            return v, oneT(TRune)
+        if g.c.ts.u(t) == TRune {
+            return v, clone(ci.Results)
         }
         let mut w = g.newTmp()
         let mut ext = "zext"
@@ -474,7 +491,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         }
         let r = g.newTmp()
         g.emit(sp("%s = call i32 @honk_rune_check(i64 %s, %%str %s)", r, w, g.strConst(g.c.posText(pos))))
-        return r, oneT(TRune)
+        return r, clone(ci.Results)
     } else if name == "f64" || name == "float" || name == "f32" {
         let v, t, _ = g.expr(p, call.Args[0].X)
         let mut to = TFloat
@@ -482,13 +499,13 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
             to = TF32
         }
         let tlt = g.llType(to)
-        if t == to {
-            return v, oneT(to)
+        if g.c.ts.u(t) == to {
+            return v, clone(ci.Results)
         }
         let r = g.newTmp()
-        if t == TF32 {
+        if g.c.ts.u(t) == TF32 {
             g.emit(sp("%s = fpext float %s to double", r, v)) // exact
-        } else if t == TFloat {
+        } else if g.c.ts.u(t) == TFloat {
             g.emit(sp("%s = fptrunc double %s to float", r, v)) // nearest; too big: an infinity
         } else {
             let mut op = "uitofp"
@@ -497,7 +514,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
             }
             g.emit(sp("%s = %s %s %s to %s", r, op, g.typeOf(t, pos), v, tlt))
         }
-        return r, oneT(to)
+        return r, clone(ci.Results)
     }
     g.errorf(pos, sp("the built-in %s", name))
     return "0", clone(ci.Results)
@@ -510,7 +527,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
     let v, t, owned = g.expr(p, x)
     let pos = exprPos(x)
     let s = g.newTmp()
-    if t == TString {
+    if g.c.ts.u(t) == TString {
         return v, owned
     } else if t == TError {
         if owned {
@@ -518,14 +535,14 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         }
         g.emit(sp("%s = call %%str @honk_error_text(%%err %s)", s, v))
         return s, false
-    } else if t == TBool {
+    } else if g.c.ts.u(t) == TBool {
         g.emit(sp("%s = call %%str @honk_bool_str(i1 %s)", s, v))
         return s, false
-    } else if t == TRune || t == TUntypedRune {
+    } else if g.c.ts.u(t) == TRune || t == TUntypedRune {
         g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
-    } else if t == TFloat {
+    } else if g.c.ts.u(t) == TFloat {
         g.emit(sp("%s = call %%str @honk_float_str(double %s)", s, v))
-    } else if t == TF32 {
+    } else if g.c.ts.u(t) == TF32 {
         g.emit(sp("%s = call %%str @honk_f32_str(float %s)", s, v))
     } else if g.stringMethod(t) >= 0 {
         // a type with String() string formats through it, as with fmt
@@ -574,7 +591,7 @@ func (g Gen) stringMethod(t int) int {
     let sig, _ = g.c.info.Sigs.get(fd)
     let ps = g.c.ts.list[sig].Params
     let rs = g.c.ts.list[sig].Results
-    if len(ps) != 1 || ps[0].Mode != syntax.ModeRead || len(rs) != 1 || rs[0] != TString {
+    if len(ps) != 1 || ps[0].Mode != syntax.ModeRead || len(rs) != 1 || g.c.ts.u(rs[0]) != TString {
         return -1
     }
     return fd
@@ -652,7 +669,7 @@ func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (stri
     let t = g.c.typeOf(x)
     let v = g.value(p, x)
     let mut lt = "%slice"
-    if t == TString {
+    if g.c.ts.u(t) == TString {
         lt = "%str"
     }
     let ptr = g.newTmp()

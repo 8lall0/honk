@@ -10,7 +10,7 @@ func isBuiltinFunc(name string) bool {
     let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
-        "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", "print", "eprint", "panic", "send", "recv", "close",
+        "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
         "parse_int", "has", "get", "set", "del", "keys"}
     for i in 0..len(names) {
         if names[i] == name {
@@ -26,7 +26,7 @@ func isIntKindName(name string) bool {
 }
 
 func isConversion(name string) bool {
-    return isIntKindName(name) || name == "f64" || name == "float" || name == "f32" || name == "rune" || name == "string"
+    return isIntKindName(name) || name == "f64" || name == "float" || name == "f32" || name == "rune" || name == "string" || name == "bool"
 }
 
 // builtin type-checks a call to a built-in function or conversion and
@@ -143,7 +143,10 @@ func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, mi
 func (c mut Checker) barg(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo, i int, mode int, want int) int {
     c.argCallee = -2
     c.argBuiltin = clone(name)
+    let saved = c.loose
+    c.loose = true
     let t = c.checkArg(p, call.Args[i], PType{ Mode: mode, T: want }, name, i)
+    c.loose = saved
     append(mut ci.Params, PType{ Mode: mode, T: t })
     return t
 }
@@ -175,7 +178,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
     }
     let none = TInvalid
     let b = basicByName(name)
-    if b >= 0 && (c.ts.isIntType(b) || b == TFloat || b == TF32 || b == TRune) {
+    if b >= 0 && (c.ts.isIntType(b) || c.ts.u(b) == TFloat || c.ts.u(b) == TF32 || c.ts.u(b) == TRune) {
         if !c.arity(p, name, call, 1, 1) {
             return b
         }
@@ -274,7 +277,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 1, 1) {
                 let t = c.ts.derefAll(c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1))
                 let k = c.ts.kind(t)
-                if k != KSlice && k != KArray && k != KMap && k != KChan && t != TString && t != TInvalid {
+                if k != KSlice && k != KArray && k != KMap && k != KChan && c.ts.u(t) != TString && t != TInvalid {
                     c.errorf(call.Pos, fmt.Sprintf("len needs a string, []T, [N]T, map or chan, not {}", c.ts.str(t)))
                 }
                 return done(mut ci, mut c.ts, one(TInt))
@@ -295,7 +298,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
                 if c.ts.kind(t) == KSlice {
                     c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, c.ts.elem(t))
-                } else if t == TString {
+                } else if c.ts.u(t) == TString {
                     c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TString)
                 } else {
                     if t != TInvalid {
@@ -381,10 +384,29 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 return done(mut ci, mut c.ts, one(c.ts.slice(TU8)))
             }
         }
+        ".same" {
+            // a defined string's conversion from its base: Name(own s)
+            if c.arity(p, name, call, 1, 1) {
+                c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, TString)
+                return done(mut ci, mut c.ts, one(TString))
+            }
+        }
+        "bool" {
+            // bool(on) for type On bool, and On(b)
+            if c.arity(p, name, call, 1, 1) {
+                c.barg(p, name, call, mut ci, 0, syntax.ModeRead, TBool)
+                ci.Name = ".same"
+                return done(mut ci, mut c.ts, one(TBool))
+            }
+        }
         "string" {
             if c.arity(p, name, call, 1, 1) {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
-                if t == TRune {
+                if c.ts.list[t].Defined && c.ts.u(t) == TString {
+                    ci.Name = ".same" // string(n) for type Name string: the string, cloned
+                    return done(mut ci, mut c.ts, one(TString))
+                }
+                if c.ts.u(t) == TRune {
                     c.errorf(call.Pos, "string(r) is gone: str(r) makes a string of a rune (string(bs) converts bytes)")
                     return done(mut ci, mut c.ts, one(TString))
                 }
@@ -601,7 +623,7 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
         c.errorf(exprPos(a.X), fmt.Sprintf("{}: remove '{}'", c.ts.str(to), modeName(a.Mode)))
     }
     let mut t = c.expr(p, a.X)
-    if t == TUntypedFloat && to != TFloat && to != TF32 {
+    if t == TUntypedFloat && c.ts.u(to) != TFloat && c.ts.u(to) != TF32 {
         // int(2.5): the constant is a float, converted (truncated) as one
         c.convert(a.X, TFloat)
         t = TFloat
@@ -613,9 +635,9 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
     if c.ts.isUntyped(t) {
         if c.ts.isIntType(to) {
             c.convert(a.X, to)
-        } else if (to == TFloat || to == TF32) && (t == TUntypedInt || t == TUntypedFloat) {
+        } else if (c.ts.u(to) == TFloat || c.ts.u(to) == TF32) && (t == TUntypedInt || t == TUntypedFloat) {
             c.convert(a.X, to)
-        } else if to == TRune && t != TUntypedFloat {
+        } else if c.ts.u(to) == TRune && t != TUntypedFloat {
             c.convert(a.X, TRune)
         } else {
             c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert {} to {}", c.ts.str(t), c.ts.str(to)))
@@ -625,11 +647,11 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
     }
     let mut ok = false
     if c.ts.isIntType(to) {
-        ok = c.ts.isIntType(t) || t == TRune || t == TFloat || t == TF32
-    } else if to == TFloat || to == TF32 {
-        ok = c.ts.isIntType(t) || t == TFloat || t == TF32
-    } else if to == TRune {
-        ok = c.ts.isIntType(t) || t == TRune
+        ok = c.ts.isIntType(t) || c.ts.u(t) == TRune || c.ts.u(t) == TFloat || c.ts.u(t) == TF32
+    } else if c.ts.u(to) == TFloat || c.ts.u(to) == TF32 {
+        ok = c.ts.isIntType(t) || c.ts.u(t) == TFloat || c.ts.u(t) == TF32
+    } else if c.ts.u(to) == TRune {
+        ok = c.ts.isIntType(t) || c.ts.u(t) == TRune
     }
     if !ok {
         c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert {} to {}", c.ts.str(t), c.ts.str(to)))
@@ -668,7 +690,7 @@ func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t int, st int)
         return
     }
     let elem = c.ts.elem(t)
-    if st == TString && elem == TU8 {
+    if c.ts.u(st) == TString && elem == TU8 {
         return
     }
     if c.ts.kind(st) != KSlice || c.ts.elem(st) != elem {

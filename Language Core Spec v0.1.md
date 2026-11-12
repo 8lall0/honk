@@ -173,7 +173,7 @@ fmt.Println(msg)
 
 ### Defined types
 
-`type Name T` declares an integer type of its own over an integer type `T` (`int`, `i8`...`i64`, `u8`...`u64`), as Go's defined types:
+`type Name T` declares a type of its own over a basic type `T` (an integer type, `f32`, `f64`, `bool`, `rune` or `string`), as Go's defined types:
 
 ```
 type Duration int
@@ -186,10 +186,9 @@ let d = 2 * Second        // Duration: arithmetic stays within the type
 let n = int(d)            // conversions are explicit both ways
 ```
 
-- It behaves as its integer type (arithmetic and overflow, comparison, ordering, map keys, a copy type), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not.
-- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)`, also in constants.
+- It behaves as its base type (arithmetic and overflow, comparison, ordering, map keys, `+` and indexing for strings; a copy type unless it is a string), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not. A defined bool works in conditions and with `&&`, `||`, `!`; built-ins such as `len` take a defined string as a string.
+- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)` (`Celsius(x)` like `f64(x)`, `On(b)` like `bool(b)`), also in constants. A string converts as is, moved: `Name(own s)` (`Name("ada")` for a literal), and back with `string(n)` (a copy).
 - It may have methods (not `drop` or `clone`: it is a copy type), and satisfies interfaces through them; a `String()` method is how it formats.
-- Other underlying types (floats, `bool`, `string`) are not defined types yet.
 
 ### Structs
 

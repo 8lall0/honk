@@ -196,10 +196,19 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
 }
 
 // definedConversion checks Duration(x), a conversion to a defined type:
-// as one to its integer type (int(x)), the result typed Duration.
+// as one to its base (int(x), f64(x), bool(x); a string moved as is), the
+// result typed Duration.
 func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t int) int {
-    let base = intType(c.ts.list[t].Int)
-    let r = c.builtin(p, c.ts.str(base), call)
+    let base = c.ts.list[t].Base
+    let mut r = TInvalid
+    if base == TString {
+        // Name(s): the string itself, retyped (moved: Name(own s))
+        r = c.builtin(p, ".same", call)
+    } else if base == TBool {
+        r = c.builtin(p, "bool", call)
+    } else {
+        r = c.builtin(p, c.ts.str(base), call) // as int(x), f64(x), rune(x)
+    }
     if r == TInvalid {
         return TInvalid
     }

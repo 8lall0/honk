@@ -302,7 +302,7 @@ func (g mut Gen) textFn(t int) string {
     if k == KBasic {
         let v = h.t()
         let s = h.t()
-        if t == TString {
+        if g.c.ts.u(t) == TString {
             h.line(sp("%s = load %%str, ptr %%p", v))
             let q = h.label("quote")
             let plain = h.label("plain")
@@ -312,7 +312,7 @@ func (g mut Gen) textFn(t int) string {
             h.line("ret void")
             h.put(sp("%s:\n", plain))
             h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", v))
-        } else if t == TRune {
+        } else if g.c.ts.u(t) == TRune {
             h.line(sp("%s = load i32, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
             let q = h.label("quote")
@@ -328,15 +328,15 @@ func (g mut Gen) textFn(t int) string {
             h.line(sp("%s = load %%err, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_error_text(%%err %s)", s, v))
             h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
-        } else if t == TBool {
+        } else if g.c.ts.u(t) == TBool {
             h.line(sp("%s = load i1, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_bool_str(i1 %s)", s, v))
             h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
-        } else if t == TFloat {
+        } else if g.c.ts.u(t) == TFloat {
             h.line(sp("%s = load double, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_float_str(double %s)", s, v))
             appendOwned(mut h, s)
-        } else if t == TF32 {
+        } else if g.c.ts.u(t) == TF32 {
             h.line(sp("%s = load float, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_f32_str(float %s)", s, v))
             appendOwned(mut h, s)
@@ -515,7 +515,7 @@ func (g mut Gen) mapText(h mut Helper, t int) {
     h.put(sp("%s:\n", elem))
     let e = h.t()
     h.line(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
-    if keyT == TString {
+    if g.c.ts.u(keyT) == TString {
         g.child(mut h, e, TString)
     } else if g.encodedKey(t) {
         let kp = h.t()

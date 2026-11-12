@@ -145,7 +145,9 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
                 c.letStmt(p, f.Init)
             }
             if !isNone(f.Cond) {
+                c.loose = true
                 c.valueOf(p, f.Cond, TBool, "for condition")
+                c.loose = false
             }
             c.stmt(p, f.Post)
             append(mut c.loops, clone(f.Label))
@@ -611,7 +613,9 @@ func (c mut Checker) ifStmt(p load.Program, s syntax.IfStmt, head bool) {
     if s.Cond is syntax.EIs(ie) {
         c.wholeIs = ie.Id // own bindings move at the start of the then block
     }
+    c.loose = true
     c.valueOf(p, s.Cond, TBool, "if condition")
+    c.loose = false
     c.wholeIs = -1
     c.block(p, s.Then)
     c.pop()
@@ -1039,7 +1043,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
         } else if kind == "mut" || (kind == "in" && c.asmMemType(t)) {
             if !c.asmMemType(t) {
                 c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand mut {} has type {}: mut passes the memory of a slice or array of plain values (integers, floats, bools, runes, arrays and structs of them)", name, c.ts.str(t)))
-            } else if kind == "mut" && t == TString {
+            } else if kind == "mut" && c.ts.u(t) == TString {
                 c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot write the string {}: strings are immutable (pass it in)", name))
             } else if kind == "mut" && !c.syms[sym].Mut {
                 c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm writes the memory of {}, so it must be mutable (let mut or a mut parameter)", name))
@@ -1048,7 +1052,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
             if r != "" {
                 ptrs.set(own r, kind == "mut")
             }
-        } else if !(c.ts.isTypedInt(t) || t == TFloat || t == TF32 || t == TRune || t == TBool) {
+        } else if !(c.ts.isTypedInt(t) || c.ts.u(t) == TFloat || c.ts.u(t) == TF32 || c.ts.u(t) == TRune || c.ts.u(t) == TBool) {
             c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm operand {} has type {}: only integers, float, f32, rune and bool can be passed to asm (and, by their address, slices, arrays and strings of plain values: in or mut)", name, c.ts.str(t)))
         } else if s.Operands[i].Kind == "out" && !c.syms[sym].Mut {
             c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm writes {}, so it must be declared with let mut", name))
@@ -1060,7 +1064,7 @@ func (c mut Checker) asmStmt(p load.Program, s syntax.AsmStmt) {
 // asmMemType reports whether asm can be given t's memory (its address in
 // a register): a string, or a slice or array of plain values.
 func (c Checker) asmMemType(t int) bool {
-    if t == TString {
+    if c.ts.u(t) == TString {
         return true
     }
     let k = c.ts.kind(t)

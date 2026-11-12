@@ -77,7 +77,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         }
         syntax.EBinary(b) {
             let v, t = g.binary(p, b)
-            return v, t, b.Op == "+" && t == TString
+            return v, t, b.Op == "+" && g.c.ts.u(t) == TString
         }
         syntax.EUnary(u) {
             let v, t = g.unary(p, u)
@@ -130,7 +130,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
                 let sig, _ = g.c.info.Sigs.get(inst)
                 return g.fnValue(inst, sig), sig, false
             }
-            if g.c.typeOf(x.X) == TString && !x.Slice {
+            if g.c.ts.u(g.c.typeOf(x.X)) == TString && !x.Slice {
                 return g.stringByte(p, x), TU8, false
             }
         }
@@ -233,7 +233,7 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
     if g.c.ts.kind(t) == KFunc && !g.isPlaceExpr(e) {
         return v, t // a named function (or method, or instance) as a value: a new one each time
     }
-    if !owned && !g.c.isCopy(t) && t != TString && t != TError && !g.isConstRef(e) {
+    if !owned && !g.c.isCopy(t) && g.c.ts.u(t) != TString && t != TError && !g.isConstRef(e) {
         let isBasic = kt >= 0 && g.c.ts.kind(kt) == KBasic
         if !isBasic || g.isPlaceExpr(e) {
             g.errorf(exprPos(e), sp("moving %s out of a field, element or temporary", exprString(e)))
@@ -383,7 +383,7 @@ func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, int, 
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
         return kp, key, false
     }
-    return e, key, key != TString
+    return e, key, g.c.ts.u(key) != TString
 }
 
 // genVariant is a generic enum's variant used as a value (None, None[int]).
@@ -500,7 +500,7 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
         elem = g.c.ts.elem(bt)
     } else {
         let mut ht = "%slice"
-        if bt == TString {
+        if g.c.ts.u(bt) == TString {
             ht = "%str"
         } else {
             elem = g.c.ts.elem(bt)
@@ -521,7 +521,7 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
         hi = g.indexInt(p, x.Hi)
     }
     let pos = g.strConst(g.c.posText(x.Pos))
-    if bt == TString {
+    if g.c.ts.u(bt) == TString {
         g.emit(sp("call void @honk_str_view_check(ptr %s, i64 %s, i64 %s, i64 %s, %%str %s)", buf, lo, hi, n, pos))
     } else {
         g.emit(sp("call void @honk_view_check(i64 %s, i64 %s, i64 %s, %%str %s)", lo, hi, n, pos))
@@ -533,7 +533,7 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
     let mut ht = "%slice"
     let mut cap = "0"
     let mut t = g.c.ts.slice(elem)
-    if bt == TString {
+    if g.c.ts.u(bt) == TString {
         ht = "%str"
         cap = "-1"
         t = TString
@@ -705,7 +705,7 @@ func (g mut Gen) stringPlus(p load.Program, e syntax.BinaryExpr) string {
 
 func (g mut Gen) plusParts(p load.Program, e syntax.Expr, parts mut []string) {
     if e is syntax.EBinary(b) {
-        if b.Op == "+" && g.c.typeOf(b.L) == TString {
+        if b.Op == "+" && g.c.ts.u(g.c.typeOf(b.L)) == TString {
             g.plusParts(p, b.L, mut parts)
             g.plusParts(p, b.R, mut parts)
             return
@@ -855,7 +855,7 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
         g.emit(sp("%s = xor i1 %s, true", v, eq))
         return v, TBool
     }
-    if e.Op == "+" && g.c.typeOf(e.L) == TString {
+    if e.Op == "+" && g.c.ts.u(g.c.typeOf(e.L)) == TString {
         return g.stringPlus(p, e), TString
     }
     let l = g.value(p, e.L)
@@ -872,12 +872,12 @@ func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
     if g.c.ts.isFloat(t) {
         return g.floatOp(e, l, r, t)
     }
-    if t == TBool {
+    if g.c.ts.u(t) == TBool {
         let v = g.newTmp()
         g.emit(sp("%s = icmp %s i1 %s, %s", v, eqPred(e.Op), l, r))
         return v, TBool
     }
-    if t == TString {
+    if g.c.ts.u(t) == TString {
         return g.stringCmp(e, l, r)
     }
     if t == TError || rt == TUntypedNil || t == TUntypedNil {
@@ -1007,10 +1007,10 @@ func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
 // signed is Go's signedness: runes and the signed kinds (and, after an
 // error, anything else) are signed.
 func (g Gen) signed(t int) bool {
-    if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && t != TRune) {
+    if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && g.c.ts.u(t) != TRune) {
         return true
     }
-    if t == TRune {
+    if g.c.ts.u(t) == TRune {
         return true
     }
     return intSigned(g.c.ts.list[t].Int)
@@ -1018,7 +1018,7 @@ func (g Gen) signed(t int) bool {
 
 // basicName is the name signedness reports a type under.
 func (g Gen) basicName(t int) string {
-    if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && t != TRune) {
+    if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && g.c.ts.u(t) != TRune) {
         return "int"
     }
     return g.c.ts.str(t)
@@ -1124,7 +1124,7 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
         return g.shift(e, l, r, t)
     }
     if op == "+" || op == "-" || op == "*" {
-        if t == TRune {
+        if g.c.ts.u(t) == TRune {
             g.errorf(e.Pos, "rune arithmetic")
             return "0", t
         }
@@ -1729,7 +1729,7 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
 // rune, an enum's tag) or a %str. A string key is moved if own is set.
 func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (string, string) {
     let key = g.c.ts.list[mt].Elem
-    if key == TString {
+    if g.c.ts.u(key) == TString {
         let mut sk = ""
         if own_ {
             let v, _ = g.move(p, x)
@@ -1755,7 +1755,7 @@ func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (strin
         return v, "zeroinitializer"
     }
     let mut ext = "zext"
-    if g.signed(t) && t != TBool {
+    if g.signed(t) && g.c.ts.u(t) != TBool {
         ext = "sext"
     }
     let ik = g.newTmp()
@@ -2021,7 +2021,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, have, add))
             g.startBlock(have)
             // the map keeps its key: drop the new one and the old value
-            if key == TString || enc {
+            if g.c.ts.u(key) == TString || enc {
                 g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
             }
             if enc {
@@ -2056,7 +2056,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let v = g.newTmp()
             let at = g.mapValueAt(m, idx, es, et)
             g.emit(sp("%s = load %s, ptr %s", v, vt, at))
-            if key == TString || enc {
+            if g.c.ts.u(key) == TString || enc {
                 let e = g.newTmp()
                 g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, idx, es))
                 g.emit(sp("call void @honk_str_free(ptr %s)", e))
@@ -2097,7 +2097,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let mut k = g.newTmp()
             let kp = g.newTmp()
             g.emit(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, i, es))
-            if key == TString {
+            if g.c.ts.u(key) == TString {
                 g.emit(sp("%s = call %%str @honk_str_clone_at(ptr %s)", k, e))
             } else if enc {
                 let kp0 = g.newTmp()
@@ -2125,14 +2125,14 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
     let to = intType(k)
     let tlt = g.typeOf(to, call.Pos)
     let kname = g.c.ts.str(to)
-    if t == TF32 {
+    if g.c.ts.u(t) == TF32 {
         // exact in a double: then as a float
         let w = g.newTmp()
         g.emit(sp("%s = fpext float %s to double", w, v))
         v = w
         t = TFloat
     }
-    if t == TFloat {
+    if g.c.ts.u(t) == TFloat {
         // truncate toward zero; NaN, infinities and values out of range panic
         g.useIntrinsic("declare double @llvm.trunc.f64(double)")
         let tr = g.newTmp()
