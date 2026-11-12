@@ -65,10 +65,21 @@ hold integers, no shadowing, borrows only as a read through a box.
   from xs (overlapping storage), and the proof covers the rest. The
   examples run the audit's `f(t, mut xs)`: rejected, and a use after free.
 
+## The link to the compiler: `scripts/modeldiff.py`
+
+`lake exe honkdiff N SEED SIZE` generates random fragment-3 programs
+(`HonkProof/Diff.lean`), prints each as Honk source with the model
+checker's verdict and what the model's machine does with it;
+`scripts/modeldiff.py HONK N SEED SIZE` runs `honk check` on each and
+compares. A program honk accepts but the proven checker rejects would be a
+hole in `check/own.hk` (or a gap in the model). On 6000 programs (a third
+of them rejected, 424 of those real use-after-frees on the machine) the two
+agreed on every one. The local CI's linux job runs 1000.
+
 ## Next
 
 1. Nested boxes; `let` mut borrows; merging fragments 2 and 3.
 2. Closures (borrowing and own), partial moves.
 3. Concurrency: channels and threads (invariant 7).
-4. An executable checker from the model, compared with `own.hk` on
-   generated programs.
+4. Grow the generator with each fragment (loops and branches with
+   borrows, closures), so the comparison covers what the proofs cover.
