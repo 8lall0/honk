@@ -6,3 +6,4 @@ import HonkProof.Full
 import HonkProof.Conc
 import HonkProof.Rc
 import HonkProof.RcCount
+import HonkProof.Partial

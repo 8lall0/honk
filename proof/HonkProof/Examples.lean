@@ -3,6 +3,7 @@ import HonkProof.Control
 import HonkProof.Borrows
 import HonkProof.Conc
 import HonkProof.RcCount
+import HonkProof.Partial
 /-! Programs of fragment 1 that the checker rejects, and what the machine
 does with them: the faults the theorem rules out for accepted programs. -/
 namespace Honk
@@ -201,3 +202,36 @@ def shared : Tid → List Instr
 #eval (checked shared 2, outcome (run (world shared) [0, 0, 0, 1, 0, 0, 1, 1]))
 
 end Honk.RcCount
+
+namespace Honk.Partial
+
+def empty : St := ⟨fun _ => none, fun _ => none, 0⟩
+
+def outcome : Except Fault St → String
+  | .ok _ => "ok"
+  | .error .uaf => "use after free"
+  | .error .dfree => "double free"
+  | .error .stuck => "stuck"
+
+def run (s : Stmt) : Bool × String := ((check (fun _ => none) s).isSome, outcome (exec empty s))
+
+/-- `let p = Pair{...}; let a = p.a; let q = p`: the whole pair after a
+field moved out. -/
+def wholeAfterField : Stmt :=
+  .letIn "p" .mkPair (.letIn "a" (.field "p" false) (.letIn "q" (.var "p") .skip))
+
+/-- `let a = p.a; use(p.b); p.a = new; let q = p`: the other field is usable,
+and the pair again once the field is assigned. -/
+def fieldThenRestore : Stmt :=
+  .letIn "p" .mkPair (.letIn "a" (.field "p" false)
+    (.seq (.useField "p" true) (.seq (.setField "p" false (.new 5)) (.letIn "q" (.var "p") .skip))))
+
+/-- A field moved out, then p's scope ends: only the other field is dropped. -/
+def partialDrop : Stmt :=
+  .letIn "p" .mkPair (.letIn "a" (.field "p" false) (.use "a"))
+
+#eval run wholeAfterField
+#eval run fieldThenRestore
+#eval run partialDrop
+
+end Honk.Partial

@@ -152,6 +152,17 @@ hold integers, no shadowing, borrows only as a read through a box.
 - The examples: dropping one of two handles leaves the block alive for the
   other; dropping both frees it.
 
+## Fragment 8: partial moves (`HonkProof/Partial.lean`)
+
+- A variable holds a box or a pair of boxes (a struct of two owned
+  fields). `let a = p.a` moves one field out: the other stays usable, the
+  pair as a whole is unusable until `p.a = e` assigns the field again,
+  and at the end of its scope only the fields still present are dropped.
+  As Honk's backend does, a moved-out field is zeroed.
+- **`check_sound`**: an accepted statement never uses freed memory and
+  never frees twice; the invariant gives every owned location one owner
+  (a box variable or one field of one pair).
+
 ## The link to the compiler: `scripts/modeldiff.py`
 
 `lake exe honkdiff N SEED SIZE` generates random fragment-4 programs (branches, loops, borrows, reallocating slices)
@@ -180,7 +191,7 @@ assignment does: the model leaks it, honk drops it; both safe.) The local CI's l
 
 ## Next
 
-1. Partial moves (struct fields), `let mut` borrows, nested boxes.
+1. `let mut` borrows, nested boxes (boxes in boxes, slices of slices).
 2. rc programs in the comparison (Honk's rc lends are closures, always
    bracketed, and a conflicting access is a run-time panic, so the checker
    side has little to compare).
