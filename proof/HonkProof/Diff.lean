@@ -35,7 +35,7 @@ scope (ints, slices, borrows). -/
 def gen : Nat → List String → List String → List String → List String → Gen Honk.Full.Stmt
   | 0, _, _, _, _ => pure .skip
   | fuel + 1, ints, slices, refs, fns => do
-    let k ← rand 18
+    let k ← rand 20
     let rest := gen fuel ints slices refs fns
     match k with
     | 0 => do
@@ -100,6 +100,11 @@ def gen : Nat → List String → List String → List String → List String �
     | 16 =>
       if fns.isEmpty then rest else do
         pure (.seq (.callFn (← pickFrom fns)) (← rest))
+    | 17 | 18 =>
+      if slices.isEmpty then rest else do
+        let cap ← pickFrom slices
+        let f ← fresh "_f"
+        pure (.letOwnFn f cap (← gen fuel ints slices refs (f :: fns)))
     | _ =>
       if fns.isEmpty || refs.isEmpty then rest else do
         let f ← pickFrom fns
@@ -129,6 +134,8 @@ def src : Honk.Full.Stmt → Nat → List String
     let call := if m then s!"append(mut {cap}, \"0\")" else s!"use({cap}[0])"
     [ind d ++ "{", ind (d + 1) ++ s!"let {f} = func() \{ {call} }"] ++ src body (d + 1) ++ [ind d ++ "}"]
   | .callFn f, d => [ind d ++ s!"{f}()"]
+  | .letOwnFn f cap body, d =>
+    [ind d ++ "{", ind (d + 1) ++ s!"let {f} = own func() \{ use({cap}[0]) }"] ++ src body (d + 1) ++ [ind d ++ "}"]
   | .callWith f r, d => [ind d ++ s!"callWith({r}, {f})"]
 
 def program (s : Honk.Full.Stmt) : String :=

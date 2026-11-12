@@ -75,6 +75,12 @@ hold integers, no shadowing, borrows only as a read through a box.
   reading r (the audit's `g(xs[0], func() { truncate(mut xs, 0) })`); it is
   refused when f changes the storage r borrows. Proven with the rest of
   `check_sound` (`pushOp_sound`, `retarget`, `agree_transfer`).
+- **Own closures**: `letOwnFn f cap body` moves cap's buffer into the
+  closure's environment, modeled as Honk compiles it: a hidden variable
+  `f!` (no program can name it) that the closure reads, dropped when f's
+  scope ends. cap becomes unusable and its borrows invalid; the buffer is
+  freed exactly once. An own closure capturing a borrow (the audit's double
+  free) is never accepted: only an owned slice can move in.
 
 ## Fragment 4: borrows with branches and loops (`HonkProof/Full.lean`)
 
@@ -108,8 +114,7 @@ buffer); honk is stricter there, not unsound. The local CI's linux job runs 1000
 
 ## Next
 
-1. Nested boxes; `let` mut borrows.
-2. Own closures (moving captures in), partial moves.
+2. Partial moves (struct fields), `let mut` borrows, nested boxes.
 3. Concurrency: channels and threads (invariant 7).
-4. Grow the generator with each fragment (own closures, channels), so the
+4. Grow the generator with each fragment (channels next), so the
    comparison keeps covering what the proofs cover.

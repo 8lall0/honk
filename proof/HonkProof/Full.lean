@@ -34,6 +34,7 @@ inductive Stmt where
   | letFn (f : Var) (cap : Var) (m : Bool) (body : Stmt)
   | callFn (f : Var)
   | callWith (f : Var) (r : Var)
+  | letOwnFn (f : Var) (cap : Var) (body : Stmt)
 
 def exec : Nat → St → Stmt → Except Fault St
   | 0, _, _ => .error .fuel
@@ -94,6 +95,18 @@ def exec : Nat → St → Stmt → Except Fault St
       | _ => .error .stuck
     | .callFn f => Borrows.exec σ (.callFn f)
     | .callWith f r => Borrows.exec σ (.callWith f r)
+    | .letOwnFn f cap body =>
+      match σ.env cap with
+      | some (.slice l) =>
+        let env1 := upd (upd (upd σ.env cap (some .gone)) (envOf f) (some (.slice l))) f (some (.fn (envOf f) false))
+        match exec n { σ with env := env1 } body with
+        | .ok σ2 =>
+          match free { σ2 with env := upd σ2.env f none } (σ2.env (envOf f)) with
+          | .ok σ3 => .ok { σ3 with env := upd σ3.env (envOf f) none }
+          | .error e => .error e
+        | .error e => .error e
+      | some .gone => .error .uaf
+      | _ => .error .stuck
 
 /-- After both: usable only if usable after both. -/
 def join (Γa Γb : Cx) : Cx := fun y =>
@@ -164,6 +177,14 @@ def check (Γ : Cx) (dl : List Var) : Stmt → Option Cx
     | _, _ => none
   | .callFn f => Borrows.check Γ (.callFn f)
   | .callWith f r => Borrows.check Γ (.callWith f r)
+  | .letOwnFn f cap body =>
+    match Γ cap, Γ f, Γ (envOf f) with
+    | some (.slice, true), none, none =>
+      match check (upd (upd (upd (inval Γ cap) cap (some (.slice, false))) (envOf f) (some (.slice, true)))
+          f (some (.fn (envOf f) false, true))) (f :: envOf f :: dl) body with
+      | some Γ2 => some (upd (inval (upd (inval Γ2 f) f none) (envOf f)) (envOf f) none)
+      | none => none
+    | _, _, _ => none
 
 /-! ## Shape: checking never changes a variable's type or declaredness -/
 
@@ -205,9 +226,11 @@ theorem tyOf_same {Γ Γ' : Cx} {e : Expr} {τ : Ty} (h : tyOf Γ e = some (τ, 
 
 theorem bcheck_same {Γ Γ' : Cx} {s : Borrows.Stmt} (h : Borrows.check Γ s = some Γ')
     (hs : ∀ a b, s ≠ .seq a b) (hl : ∀ x e b, s ≠ .letIn x e b) (hr : ∀ r xs i b, s ≠ .letRef r xs i b)
-    (hf : ∀ f c m b, s ≠ .letFn f c m b) (y : Var) : Same (Γ y) (Γ' y) := by
+    (hf : ∀ f c m b, s ≠ .letFn f c m b) (ho : ∀ f c b, s ≠ .letOwnFn f c b) (y : Var) :
+    Same (Γ y) (Γ' y) := by
   match s with
   | .letFn f c m b => exact absurd rfl (hf f c m b)
+  | .letOwnFn f c b => exact absurd rfl (ho f c b)
   | .callFn f =>
     unfold Borrows.check at h
     split at h
@@ -309,10 +332,10 @@ theorem check_same : ∀ (s : Stmt) (Γ Γ' : Cx) (dl : List Var), check Γ dl s
             exact same_trans (tyOf_same hte y) (same_trans h2 (inval_same Γ2 x y))
         · simp at h
     · simp at h
-  | .set x e, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
-  | .push xs k, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
-  | .useRef r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
-  | .pushVia xs r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .set x e, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .push xs k, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .useRef r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .pushVia xs r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
   | .letRef r xs i body, Γ, Γ', dl, h, y => by
     unfold check at h
     split at h
@@ -328,8 +351,31 @@ theorem check_same : ∀ (s : Stmt) (Γ Γ' : Cx) (dl : List Var), check Γ dl s
           exact same_trans h2 (inval_same Γ2 r y)
       · simp at h
     · simp at h
-  | .callFn f, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
-  | .callWith f r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .callFn f, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .callWith f r, Γ, Γ', dl, h, y => bcheck_same h (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) (by intros; simp) y
+  | .letOwnFn f cap body, Γ, Γ', dl, h, y => by
+    unfold check at h
+    split at h
+    · rename_i hgc hgf hgh
+      split at h
+      · rename_i Γ2 hb
+        simp at h; subst h
+        have h2 := check_same body _ Γ2 _ hb y
+        have hhf : envOf f ≠ f := envOf_ne f
+        by_cases hyh : y = envOf f
+        · subst hyh; simp [Same, hgh]
+        · simp only [upd_other _ _ hyh]
+          refine same_trans ?_ (inval_same _ (envOf f) y)
+          by_cases hyf : y = f
+          · subst hyf; simp [Same, hgf]
+          · simp only [upd_other _ _ hyf]
+            simp only [upd_other _ _ hyf, upd_other _ _ hyh] at h2
+            refine same_trans ?_ (same_trans h2 (inval_same Γ2 f y))
+            by_cases hyc : y = cap
+            · subst hyc; simp [Same, hgc]
+            · simp only [upd_other _ _ hyc]; exact inval_same Γ cap y
+      · simp at h
+    · simp at h
   | .letFn f cap m body, Γ, Γ', dl, h, y => by
     unfold check at h
     split at h
@@ -477,6 +523,57 @@ theorem check_sound : ∀ (n : Nat) (s : Stmt) (Γ Γ' : Cx) (dl : List Var) (σ
     rcases Borrows.check_sound (.callWith f r) Γ Γ' σ h hi with ⟨σ', he, hi'⟩ | he
     · exact Or.inl ⟨σ', he, hi'⟩
     · exact Or.inr (Or.inl he)
+  | n + 1, .letOwnFn f cap body, Γ, Γ', dl, σ, h, hi, hd => by
+    unfold check at h
+    split at h
+    · rename_i hgc hgf hgh
+      split at h
+      · rename_i Γ2 hb
+        simp at h; subst h
+        have a := hi.agree cap
+        rw [hgc] at a
+        have henvf : σ.env f = none := by
+          have af := hi.agree f; rw [hgf] at af
+          generalize σ.env f = v at af; cases v <;> simp_all [Agree]
+        have henvh : σ.env (envOf f) = none := by
+          have ah := hi.agree (envOf f); rw [hgh] at ah
+          generalize σ.env (envOf f) = v at ah; cases v <;> simp_all [Agree]
+        have hcf : cap ≠ f := by intro e; subst e; rw [hgc] at hgf; simp at hgf
+        have hch : cap ≠ envOf f := by intro e; rw [e] at hgc; rw [hgc] at hgh; simp at hgh
+        have hhf : envOf f ≠ f := envOf_ne f
+        generalize hv : σ.env cap = v at a
+        rcases v with _ | (n' | l | ⟨l, j⟩ | ⟨c, cm⟩ | _) <;> simp only [Agree] at a
+        have hA := rebind (o := some (.slice, false)) (w := some .gone) (x := cap) (inv_inval cap hi)
+          (inval_norefs Γ cap) (by simp [Agree]) (fun _ h => by simp at h)
+        have hB := rebind (o := some (.slice, true)) (w := some (.slice l)) (x := envOf f) hA
+          (norefs_undeclared hA (by simp [upd_other _ _ (Ne.symm hch), henvh]))
+          (by simp [Agree]; exact a)
+          (fun l' hw y hy hyl => by
+            simp at hw; rw [← hw] at hyl
+            by_cases hyc : y = cap
+            · subst hyc; simp at hyl
+            · simp only [upd_other _ _ hyc] at hyl; exact hyc (hi.uniq y cap l hyl hv))
+        have hC := rebind (o := some (.fn (envOf f) false, true)) (w := some (.fn (envOf f) false)) (x := f) hB
+          (norefs_undeclared hB (by simp [upd_other _ _ hhf.symm, upd_other _ _ hcf.symm, henvf]))
+          ⟨rfl, rfl, l, by simp [upd_other _ _ hhf], by simpa using a.1⟩ (fun _ h => by simp at h)
+        have hd1 : DeclIn (upd (upd (upd (inval Γ cap) cap (some (.slice, false))) (envOf f)
+            (some (.slice, true))) f (some (.fn (envOf f) false, true))) (f :: envOf f :: dl) :=
+          declIn_upd (declIn_upd (declIn_same hd (fun y => by
+          by_cases hyc : y = cap
+          · subst hyc; simp [Same, hgc]
+          · simp only [upd_other _ _ hyc]; exact inval_same Γ cap y)))
+        rcases check_sound n body _ Γ2 _ _ hb hC hd1 with ⟨σ2, he2, hi2⟩ | he2 | he2
+        · have hD := rebind (o := none) (w := none) (x := f) (inv_inval f hi2)
+            (inval_norefs Γ2 f) (by simp [Agree]) (fun _ h => by simp at h)
+          obtain ⟨σ3, hf, hi3, _, _, _⟩ := drop_sound (envOf f) (inv_inval (envOf f) hD)
+            (inval_norefs _ (envOf f))
+          have hfree : free { σ2 with env := upd σ2.env f none } (σ2.env (envOf f)) = .ok σ3 := by
+            simpa [upd_other _ _ hhf] using hf
+          exact Or.inl ⟨_, by simp [exec, hv, he2, hfree], hi3⟩
+        · exact Or.inr (Or.inl (by simp [exec, hv, he2]))
+        · exact Or.inr (Or.inr (by simp [exec, hv, he2]))
+      · simp at h
+    · simp at h
   | n + 1, .letFn f cap m body, Γ, Γ', dl, σ, h, hi, hd => by
     unfold check at h
     split at h

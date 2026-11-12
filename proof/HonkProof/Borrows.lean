@@ -80,6 +80,10 @@ inductive Stmt where
   /-- `g(r, f)`: one call taking read borrow r and closure f; it calls f,
   then reads through r -/
   | callWith (f : Var) (r : Var)
+  /-- `let f = own func() { use(cap[0]) }`: an own closure; cap's buffer
+  moves into its environment (the hidden variable `f!`, which no program
+  names), freed when f's scope ends -/
+  | letOwnFn (f : Var) (cap : Var) (body : Stmt)
 
 structure St where
   env  : Var → Option Val
@@ -113,6 +117,12 @@ def free (σ : St) : Option Val → Except Fault St
     | some _ => .ok { σ with heap := upd σ.heap l none }
     | none => .error .dfree
   | _ => .ok σ
+
+/-- The hidden variable holding an own closure's environment. -/
+def envOf (f : Var) : Var := f ++ "!"
+
+theorem envOf_ne (f : Var) : envOf f ≠ f := by
+  intro h; have := congrArg String.length h; simp [envOf] at this
 
 /-- `append(mut xs, n)`: a new buffer, the old one freed. -/
 def pushOp (σ : St) (xs : Var) (n : Int) : Except Fault St :=
@@ -218,6 +228,18 @@ def exec (σ : St) : Stmt → Except Fault St
     match σ.env f with
     | some (.fn cap m) => runFn σ cap m
     | _ => .error .stuck
+  | .letOwnFn f cap body =>
+    match σ.env cap with
+    | some (.slice l) =>
+      let env1 := upd (upd (upd σ.env cap (some .gone)) (envOf f) (some (.slice l))) f (some (.fn (envOf f) false))
+      match exec { σ with env := env1 } body with
+      | .ok σ2 =>
+        match free { σ2 with env := upd σ2.env f none } (σ2.env (envOf f)) with
+        | .ok σ3 => .ok { σ3 with env := upd σ3.env (envOf f) none }
+        | .error e => .error e
+      | .error e => .error e
+    | some .gone => .error .uaf
+    | _ => .error .stuck
   | .callWith f r =>
     -- the arguments: r's pointer, f; then the callee calls f and reads r
     match σ.env r, σ.env f with
@@ -322,6 +344,15 @@ def check (Γ : Cx) : Stmt → Option Cx
     match Γ f with
     | some (.fn t m, true) => some (if m then invalRefs Γ t else Γ)
     | _ => none
+  | .letOwnFn f cap body =>
+    -- cap moves into the closure's environment
+    match Γ cap, Γ f, Γ (envOf f) with
+    | some (.slice, true), none, none =>
+      match check (upd (upd (upd (inval Γ cap) cap (some (.slice, false))) (envOf f) (some (.slice, true)))
+          f (some (.fn (envOf f) false, true))) body with
+      | some Γ2 => some (upd (inval (upd (inval Γ2 f) f none) (envOf f)) (envOf f) none)
+      | none => none
+    | _, _, _ => none
   | .callWith f r =>
     -- rule 6: a closure changing t and a borrow of t in one call
     match Γ f, Γ r with
@@ -872,6 +903,54 @@ theorem check_sound : ∀ (s : Stmt) (Γ Γ' : Cx) (σ : St),
           · exact Or.inr (by simp [exec, hf, runFn, ht, hh, h0])
       · obtain ⟨σ', hp, hi', _⟩ := pushOp_sound 0 hi ht
         exact Or.inl ⟨σ', by simp [exec, hf, runFn, hp], by simpa using hi'⟩
+    · simp at h
+  | .letOwnFn f cap body, Γ, Γ', σ, h, hi => by
+    unfold check at h
+    split at h
+    · rename_i hgc hgf hgh
+      split at h
+      · rename_i Γ2 hb
+        simp at h; subst h
+        have a := hi.agree cap
+        rw [hgc] at a
+        have henvf : σ.env f = none := by
+          have af := hi.agree f; rw [hgf] at af
+          generalize σ.env f = v at af; cases v <;> simp_all [Agree]
+        have henvh : σ.env (envOf f) = none := by
+          have ah := hi.agree (envOf f); rw [hgh] at ah
+          generalize σ.env (envOf f) = v at ah; cases v <;> simp_all [Agree]
+        have hcf : cap ≠ f := by intro e; subst e; rw [hgc] at hgf; simp at hgf
+        have hch : cap ≠ envOf f := by intro e; rw [e] at hgc; rw [hgc] at hgh; simp at hgh
+        have hhf : envOf f ≠ f := envOf_ne f
+        generalize hv : σ.env cap = v at a
+        rcases v with _ | (n' | l | ⟨l, j⟩ | ⟨c, cm⟩ | _) <;> simp only [Agree] at a
+        -- cap moves out
+        have hA := rebind (o := some (.slice, false)) (w := some .gone) (x := cap) (inv_inval cap hi)
+          (inval_norefs Γ cap) (by simp [Agree]) (fun _ h => by simp at h)
+        -- into the environment variable
+        have hB := rebind (o := some (.slice, true)) (w := some (.slice l)) (x := envOf f) hA
+          (norefs_undeclared hA (by simp [upd_other _ _ (Ne.symm hch), henvh]))
+          (by simp [Agree]; exact a)
+          (fun l' hw y hy hyl => by
+            simp at hw; rw [← hw] at hyl
+            by_cases hyc : y = cap
+            · subst hyc; simp at hyl
+            · simp only [upd_other _ _ hyc] at hyl; exact hyc (hi.uniq y cap l hyl hv))
+        -- the closure reads it
+        have hC := rebind (o := some (.fn (envOf f) false, true)) (w := some (.fn (envOf f) false)) (x := f) hB
+          (norefs_undeclared hB (by simp [upd_other _ _ hhf.symm, upd_other _ _ hcf.symm, henvf]))
+          ⟨rfl, rfl, l, by simp [upd_other _ _ hhf], by simpa using a.1⟩ (fun _ h => by simp at h)
+        rcases check_sound body _ Γ2 _ hb hC with ⟨σ2, he2, hi2⟩ | he2
+        · -- the closure goes, then its environment is freed
+          have hD := rebind (o := none) (w := none) (x := f) (inv_inval f hi2)
+            (inval_norefs Γ2 f) (by simp [Agree]) (fun _ h => by simp at h)
+          obtain ⟨σ3, hf, hi3, _, _, _⟩ := drop_sound (envOf f) (inv_inval (envOf f) hD)
+            (inval_norefs _ (envOf f))
+          have hfree : free { σ2 with env := upd σ2.env f none } (σ2.env (envOf f)) = .ok σ3 := by
+            simpa [upd_other _ _ hhf] using hf
+          exact Or.inl ⟨_, by simp [exec, hv, he2, hfree], hi3⟩
+        · exact Or.inr (by simp [exec, hv, he2])
+      · simp at h
     · simp at h
   | .callWith f r, Γ, Γ', σ, h, hi => by
     unfold check at h
