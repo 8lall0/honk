@@ -1028,7 +1028,7 @@ borrows; most others are real conflicts with `g mut` methods).
   `Gen.netUsed`): thin natives (`sock_*`, `lookup` into 17-byte
   records, `error_text`) returning errno/WSA codes; blocking calls run
   between enter/leave_native, so each blocked Accept/Read holds a
-  thread (no poller yet); sockets close-on-exec (SOCK_CLOEXEC/accept4,
+  thread (on macOS/Windows; Linux has the poller, below); sockets close-on-exec (SOCK_CLOEXEC/accept4,
   macOS fcntl + SO_NOSIGPIPE, Windows WSA_FLAG_NO_HANDLE_INHERIT),
   sends never raise SIGPIPE (MSG_NOSIGNAL). Windows links ws2_32 always
   (after the objects; it adds nothing unused). `fillsOnly` (stmt.hk):
@@ -1044,7 +1044,7 @@ borrows; most others are real conflicts with `g mut` methods).
   SO_ERROR, -1 meaning timed out. A write's chunk can still block past
   the deadline once poll says writable (documented). arm64 CI links
   statically, so its cc wrapper passes -Wl,--no-warnings (static glibc
-  warns about getaddrinfo). Not yet: UDP, Unix sockets, a poller,
+  warns about getaddrinfo). Not yet: Unix sockets,
   net/http.
 - **net/url** (2026-11-04, `std/net/url`, a port of Go 1.27's): Parse,
   ParseRequestURI, URL (Scheme, Opaque, User, Host, Path, RawPath,
@@ -1603,4 +1603,22 @@ borrows; most others are real conflicts with `g mut` methods).
   -timeout=30: a slow input is a finding. embed.Dir now skips . and _
   names and testdata dirs (std/'s fuzz inputs are bytes; seed
   regenerated: the old compiler embedded them).
+- **Network poller** (2026-11-13, phase 2; Linux): sockets are
+  SOCK_NONBLOCK; recv/send/accept/recvfrom/sendto return code -1 for
+  EAGAIN (no enter/leave_native: they never block) and std/net waits
+  (`readyWait`: sock_wait with ms -1 when no deadline) and retries.
+  `honk_net_wait` (gnet.hk netPollIR, emitted with a scheduler) sends a
+  pool goroutine to `honk_npoll_wait`: epoll (lazy epoll_create1 + a
+  poller thread via honk_thread_go), EPOLLONESHOT|EPOLLRDHUP, data = fd |
+  gen << 32, a per-fd table {g, gen, result} (realloc'ed: looked up again
+  after each park), state 4 and, with a deadline, a sleeper the monitor
+  wakes; the poller marks result and enqueues only if still parked;
+  stale events (gen mismatch) are ignored; waiting goroutines are not
+  counted as blocked (no false deadlock); shutdown wakes them (state 4).
+  Main, threads and programs without goroutines use poll()
+  (`honk_net_wait_poll`, netPlainWaitIR). connect (netLinuxIR): EINPROGRESS
+  then honk_net_wait for writability + SO_ERROR. epoll_event is packed
+  on x86-64 (12 bytes, data at 4), 16/8 on arm64. bench/conns: 2000 idle
+  connections on a 4-thread pool: 2006 → 8 OS threads, 166 → 12.7 MB;
+  HTTP 46k → 58k req/s. macOS (kqueue) and Windows stay blocking.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

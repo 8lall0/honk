@@ -1,5 +1,5 @@
 #!/bin/sh
-# bench.sh [save]: run the benchmarks (bench/*: crypto, runtime, web; the
+# bench.sh [save]: run the benchmarks (bench/*: crypto, runtime, web, conns; the
 # compiler's build and check times; executable sizes), each BENCH_RUNS
 # times (default 3, the best kept), and compare with bench/baseline.txt:
 # a result worse by more than BENCH_TOLERANCE percent (default 5; three
@@ -19,11 +19,11 @@ raw=$T/raw
 : > "$raw"
 now() { date +%s.%N; }
 elapsed() { echo "$2 - $1" | bc; }
-for b in crypto runtime web; do
+for b in crypto runtime web conns; do
     "$HONK" build -o "$T/$b" "bench/$b"
 done
 for i in $(seq "$RUNS"); do
-    for b in crypto runtime web; do
+    for b in crypto runtime web conns; do
         "$T/$b" >> "$raw"
     done
     s=$(now); "$HONK" build -o "$T/honk_self" . ; e=$(now)

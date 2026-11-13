@@ -714,11 +714,23 @@ func (l mut Listener) Accept() (Conn, error) {
     if late {
         return Conn{}, opError("accept", l.net, "", l.addr, os.ErrDeadlineExceeded)
     }
-    let fd, code = sock_accept(l.fd)
-    if code != 0 {
-        return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", code))
+    for {
+        let fd, code = sock_accept(l.fd)
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(l.fd, 0, l.dl)
+            if wc2 != 0 {
+                return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", wc2))
+            }
+            if late2 {
+                return Conn{}, opError("accept", l.net, "", l.addr, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
+        if code != 0 {
+            return Conn{}, opError("accept", l.net, "", l.addr, sysError("accept", code))
+        }
+        return newConn(fd, l.net), error.No
     }
-    return newConn(fd, l.net), error.No
 }
 
 // SetDeadline makes Accept fail with os.ErrDeadlineExceeded once t has
@@ -729,6 +741,21 @@ func (l mut Listener) SetDeadline(t time.Time) error {
     }
     l.dl = t
     return error.No
+}
+
+// wouldBlock is the code of a call that would block: Linux's sockets are
+// non-blocking (a goroutine then parks in the runtime's poller, its thread
+// free for others: readyWait), the others block in the call.
+let wouldBlock = -1
+
+// readyWait is wait after a call that would block: until fd is ready,
+// with no limit when dl is zero.
+func readyWait(fd int, write int, dl time.Time) (bool, int) {
+    if dl.IsZero() {
+        let _ready, code = sock_wait(fd, write, -1)
+        return false, code
+    }
+    return wait(fd, write, dl)
 }
 
 // wait waits until fd is ready (write 0: to read or accept), unless
@@ -907,14 +934,26 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
     if late {
         return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
     }
-    let n, code = sock_recv(c.fd, mut buf)
-    if code != 0 {
-        return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
+    for {
+        let n, code = sock_recv(c.fd, mut buf)
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 0, c.rdl)
+            if wc2 != 0 {
+                return 0, opError("read", c.net, c.local, c.remote, sysError("read", wc2))
+            }
+            if late2 {
+                return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
+        if code != 0 {
+            return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
+        }
+        if n == 0 {
+            return 0, io.EOF
+        }
+        return n, error.No
     }
-    if n == 0 {
-        return 0, io.EOF
-    }
-    return n, error.No
 }
 
 // Write sends all of data (or fails, with the count sent).
@@ -932,6 +971,16 @@ func (c mut Conn) Write(data []u8) (int, error) {
             return done, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
         }
         let n, code = sock_send(c.fd, data[done:])
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 1, c.wdl)
+            if wc2 != 0 {
+                return done, opError("write", c.net, c.local, c.remote, sysError("write", wc2))
+            }
+            if late2 {
+                return done, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
         if code != 0 {
             return done, opError("write", c.net, c.local, c.remote, sysError("write", code))
         }
@@ -1182,6 +1231,16 @@ func (c mut UDPConn) ReadFrom(buf mut []u8) (int, string, error) {
         }
         let mut from [19]u8
         let n, code = sock_recvfrom(c.fd, mut buf, mut from[:])
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 0, c.rdl)
+            if wc2 != 0 {
+                return 0, "", opError("read", c.net, "", c.local, sysError("read", wc2))
+            }
+            if late2 {
+                return 0, "", opError("read", c.net, "", c.local, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
         if code == 10054 && os.GOOS() == "windows" {
             // WSAECONNRESET: an earlier datagram's port was unreachable
             continue
@@ -1216,11 +1275,23 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
     if late {
         return 0, opError("write", c.net, c.local, addr, os.ErrDeadlineExceeded)
     }
-    let n, code = sock_sendto(c.fd, data, b, pn)
-    if code != 0 {
-        return 0, opError("write", c.net, c.local, addr, sysError("write", code))
+    for {
+        let n, code = sock_sendto(c.fd, data, b, pn)
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 1, c.wdl)
+            if wc2 != 0 {
+                return 0, opError("write", c.net, c.local, addr, sysError("write", wc2))
+            }
+            if late2 {
+                return 0, opError("write", c.net, c.local, addr, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
+        if code != 0 {
+            return 0, opError("write", c.net, c.local, addr, sysError("write", code))
+        }
+        return n, error.No
     }
-    return n, error.No
 }
 
 // Read receives a datagram into buf (its length; 0 for an empty one).
@@ -1235,11 +1306,23 @@ func (c mut UDPConn) Read(buf mut []u8) (int, error) {
     if late {
         return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
     }
-    let n, code = sock_recv(c.fd, mut buf)
-    if code != 0 {
-        return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
+    for {
+        let n, code = sock_recv(c.fd, mut buf)
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 0, c.rdl)
+            if wc2 != 0 {
+                return 0, opError("read", c.net, c.local, c.remote, sysError("read", wc2))
+            }
+            if late2 {
+                return 0, opError("read", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
+        if code != 0 {
+            return 0, opError("read", c.net, c.local, c.remote, sysError("read", code))
+        }
+        return n, error.No
     }
-    return n, error.No
 }
 
 // Write sends data as one datagram.
@@ -1254,11 +1337,23 @@ func (c mut UDPConn) Write(data []u8) (int, error) {
     if late {
         return 0, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
     }
-    let n, code = sock_send(c.fd, data)
-    if code != 0 {
-        return 0, opError("write", c.net, c.local, c.remote, sysError("write", code))
+    for {
+        let n, code = sock_send(c.fd, data)
+        if code == wouldBlock {
+            let late2, wc2 = readyWait(c.fd, 1, c.wdl)
+            if wc2 != 0 {
+                return 0, opError("write", c.net, c.local, c.remote, sysError("write", wc2))
+            }
+            if late2 {
+                return 0, opError("write", c.net, c.local, c.remote, os.ErrDeadlineExceeded)
+            }
+            continue
+        }
+        if code != 0 {
+            return 0, opError("write", c.net, c.local, c.remote, sysError("write", code))
+        }
+        return n, error.No
     }
-    return n, error.No
 }
 
 func (c mut UDPConn) Close() error {

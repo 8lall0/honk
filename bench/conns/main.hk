@@ -1,0 +1,99 @@
+// Many idle connections: a server on a 4-thread pool holds N connections
+// that wait before sending; the process's OS threads and memory are
+// measured while they are all open (the poller parks the waiting
+// goroutines instead of giving each a thread). Lines "name value unit
+// better".
+module main
+
+import "fmt"
+import "net"
+import "os"
+import "strconv"
+import "strings"
+import "thread"
+import "time"
+
+func handle(c own net.Conn) {
+    let mut conn = c
+    let mut buf [64]u8
+    let n, _ = conn.Read(mut buf[:])
+    let _, _ = conn.Write(buf[0:n])
+}
+
+func serve(l own net.Listener, p thread.Pool) {
+    let mut ln = l
+    for {
+        let c, err = ln.Accept()
+        if err != error.No {
+            return
+        }
+        p.Go(handle(own c))
+    }
+}
+
+// status reads a field of /proc/self/status (Linux).
+func status(field string) int {
+    let data, err = os.ReadFile("/proc/self/status")
+    if err != error.No {
+        return -1
+    }
+    let text, _ = string(data)
+    for line in strings.Split(text, "\n") {
+        if strings.HasPrefix(line, field + ":") {
+            let f = strings.Fields(line)
+            let v, _ = strconv.Atoi(f[1])
+            return v
+        }
+    }
+    return -1
+}
+
+func clients(addr own string, n int, done chan int) {
+    let mut conns []net.Conn
+    for _ in 0..n {
+        let c, err = net.Dial("tcp", addr)
+        if err != error.No {
+            send(done, -1)
+            return
+        }
+        append(mut conns, own c)
+    }
+    send(done, 0)
+    // wait for the measure, then talk on every connection
+    let _go, _ = recv(done)
+    let mut ok = 0
+    for i in 0..len(conns) {
+        let _, _ = conns[i].Write([]u8("ping"))
+        let mut buf [8]u8
+        let m, _ = conns[i].Read(mut buf[:])
+        if m == 4 {
+            ok++
+        }
+    }
+    send(done, ok)
+}
+
+func main() error {
+    let n = 2000
+    let p = thread.NewPool(4)
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let addr = l.Addr()
+    p.Go(serve(own l, p))
+    let done = make(chan int, 1)
+    thread.Spawn(clients(clone(addr), n, done))
+    let r, _ = recv(done)
+    if r != 0 {
+        return error("dial failed")
+    }
+    time.Sleep(300 * time.Millisecond)
+    let threads = status("Threads")
+    let rss = status("VmRSS")
+    send(done, 1)
+    let ok, _ = recv(done)
+    fmt.Println("conns_threads", threads, "threads", "lower")
+    fmt.Println("conns_rss_kb", rss, "KB", "lower")
+    if ok != n {
+        return error(fmt.Sprintf("{} of {} connections answered", ok, n))
+    }
+    return error.No
+}
