@@ -87,7 +87,8 @@ func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
 
 // LoadTest loads the module in dir with its _test.hk files and adds a
 // generated file whose honkTestMain runs every func TestXxx(t mut
-// testing.T) (or one returning error) of those files, in file order, with
+// testing.T) (or one returning error) and FuzzXxx(f mut testing.F) of
+// those files, in file order, with
 // the standard library's testing.M (honk test). It returns the number of
 // tests too.
 func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
@@ -105,6 +106,15 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
         }
         for let mut j = 0; j < len(p.Modules[m].Files[i].Funcs); j++ {
             let fd = p.Modules[m].Files[i].Funcs[j]
+            if !fd.HasRecv && isPrefixName(fd.Name, "Fuzz") {
+                if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 0 || len(fd.TypeParams) > 0 {
+                    append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("fuzz test {} must be func {}(f mut testing.F)", fd.Name, fd.Name) })
+                    continue
+                }
+                append(mut src, fmt.Sprintf("    m.Fuzz(\"{}\", {})\n", fd.Name, fd.Name))
+                n++
+                continue
+            }
             if fd.HasRecv || !isTestName(fd.Name) {
                 continue
             }
@@ -143,13 +153,19 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
 // isTestName reports whether name is Test, or Test followed by a
 // character that is not a lowercase letter (as Go's TestXxx).
 func isTestName(name string) bool {
-    if !strings.HasPrefix(name, "Test") {
+    return isPrefixName(name, "Test")
+}
+
+// isPrefixName reports whether name is prefix, or prefix followed by a
+// character that is not a lowercase letter (TestXxx, FuzzXxx).
+func isPrefixName(name string, prefix string) bool {
+    if !strings.HasPrefix(name, prefix) {
         return false
     }
-    if len(name) == 4 {
+    if len(name) == len(prefix) {
         return true
     }
-    let c = name[4]
+    let c = name[len(prefix)]
     return c < 'a' || c > 'z'
 }
 

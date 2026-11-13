@@ -13,7 +13,8 @@ import "strconv"
 import "strings"
 import "time"
 
-let helpTest = `Usage: honk test [-run text] [-v] [-cc clang] [dir... | dir/...]
+let helpTest = `Usage: honk test [-run text] [-v] [-sanitize address] [-cc clang] [dir... | dir/...]
+       honk test -fuzz FuzzXxx [-fuzztime d] [dir]
 
 Test builds the module in each dir (default: the current directory) with
 its _test.hk files, runs every test in them, and reports each module:
@@ -33,13 +34,38 @@ or func TestX(t mut testing.T) error, failing when it returns an error.
 t.Error, t.Errorf and t.Fail fail the test and let it go on; t.Log and
 t.Logf record lines shown when it fails (or with -v); t.Skip marks it
 skipped. A panic ends the module's run (the test that was running is
-named). Other commands leave _test.hk files out, except check.
+named). Tests run in their module's directory. Other commands leave
+_test.hk files out, except check.
+
+A fuzz test is func FuzzXxx(f mut testing.F):
+
+    func FuzzParse(f mut testing.F) {
+        f.Add([]u8("1.5"))
+        f.Fuzz(own func(t mut testing.T, data []u8) {
+            let s, ok = string(data)
+            if ok {
+                let _x, _ = strconv.ParseFloat(s, 64)
+            }
+        })
+    }
+
+honk test runs its target on the seeds and on each file of
+testdata/fuzz/FuzzXxx (raw bytes). honk test -fuzz FuzzXxx builds the
+module with AddressSanitizer and libFuzzer's coverage and runs the target
+on generated inputs, for -fuzztime (default: until stopped) or until an
+input makes it fail, panic, leak or touch memory it must not: libFuzzer
+then saves the input in testdata/fuzz/FuzzXxx, where honk test finds it
+from then on. Its corpus is kept in $XDG_CACHE_HOME/honk/fuzz (or
+~/.cache/honk/fuzz). Linux only.
 
 Flags:
 
-    -run text  run only the tests whose names contain text
-    -v         report every test, and what passing tests logged
-    -cc clang  the clang to use (default: $HONK_CC, else clang on PATH)
+    -run text      run only the tests whose names contain text
+    -v             report every test, and what passing tests logged
+    -sanitize m    address: build with AddressSanitizer (Linux)
+    -fuzz name     fuzz the fuzz test named name (one directory)
+    -fuzztime d    how long to fuzz (a duration: 30s, 5m; default: until stopped)
+    -cc clang      the clang to use (default: $HONK_CC, else clang on PATH)
 
 Exit codes: 0 every test passed; 1 a test failed or a module did not
 build.
@@ -51,6 +77,9 @@ func testCmd(args []string) int {
     fs.String("run", "", "run only the tests whose names contain this text")
     fs.Bool("v", false, "report every test")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
+    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux)")
+    fs.String("fuzz", "", "fuzz this fuzz test (one directory)")
+    fs.Duration("fuzztime", time.Duration(0), "how long to fuzz (default: until stopped)")
     let pe = parseFlags("test", mut fs, args)
     if pe >= 0 {
         return pe
@@ -76,13 +105,84 @@ func testCmd(args []string) int {
             append(mut dirs, own a)
         }
     }
+    let fuzz = fs.GetString("fuzz")
+    if fuzz != "" {
+        if len(dirs) != 1 {
+            eprintln("honk test: -fuzz takes one directory")
+            return 2
+        }
+        return fuzzDir(dirs[0], fuzz, fs.GetDuration("fuzztime"), fs.GetString("cc"))
+    }
     let mut code = 0
     for i in 0..len(dirs) {
-        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc")) {
+        if !testDir(dirs[i], fs.GetString("run"), fs.GetBool("v"), fs.GetString("cc"), fs.GetString("sanitize")) {
             code = 1
         }
     }
     return code
+}
+
+// fuzzDir runs fuzz test name of the module in dir under libFuzzer.
+func fuzzDir(dir string, name string, d time.Duration, cc string) int {
+    let exe, ok = buildTest(dir, cc, "fuzzer", "fuzz")
+    if !ok {
+        return 1
+    }
+    let abs, aerr = absDir(dir)
+    if aerr != error.No {
+        eprintErr(aerr)
+        return 1
+    }
+    let mut cacheRoot = os.Getenv("XDG_CACHE_HOME")
+    if cacheRoot == "" {
+        cacheRoot = path.Join(os.Getenv("HOME"), ".cache")
+    }
+    let cache = path.Join(cacheRoot, "honk", "fuzz", strings.ReplaceAll(strings.TrimPrefix(abs, "/"), "/", "_"), name)
+    let saved = path.Join(abs, "testdata", "fuzz", name)
+    let mut err = os.MkdirAll(cache)
+    if err == error.No {
+        err = os.MkdirAll(saved)
+    }
+    if err != error.No {
+        eprintErr(err)
+        let _ = os.Remove(exe)
+        return 1
+    }
+    let mut targs []string
+    append(mut targs, "-test.fuzz=" + name)
+    append(mut targs, "-test.fuzzcache=" + cache)
+    append(mut targs, "-artifact_prefix=" + saved + "/")
+    if d > time.Duration(0) {
+        append(mut targs, "-max_total_time=" + str(int(d.Seconds()) + 1))
+    }
+    append(mut targs, clone(cache))
+    append(mut targs, clone(saved))
+    let mut cmd = programCommand(exe, targs, dir)
+    // tests run in their module's directory (testdata/ is there), as Go's
+    cmd.Dir = clone(dir)
+    cmd.Stdin = os.Stdin()
+    cmd.Stdout = os.Stdout()
+    cmd.Stderr = os.Stderr()
+    let rerr = cmd.Run()
+    let _ = os.Remove(exe)
+    if rerr != error.No {
+        fmt.Println(fmt.Sprintf("FAIL\t{} {}: the failing input is in {}", dir, name, saved))
+        return 1
+    }
+    fmt.Println(fmt.Sprintf("ok  \t{} {}", dir, name))
+    return 0
+}
+
+// absDir is dir as an absolute path.
+func absDir(dir string) (string, error) {
+    if strings.HasPrefix(dir, "/") {
+        return path.Clean(dir), error.No
+    }
+    let wd, err = os.Getwd()
+    if err != error.No {
+        return "", err
+    }
+    return path.Join(wd, dir), error.No
 }
 
 // testDirs appends dir and the directories below it that hold a
@@ -110,8 +210,20 @@ func testDirs(dir string, out mut []string) {
 
 // testDir builds and runs the tests of the module in dir, printing its
 // report; false if it failed.
-func testDir(dir string, run string, verbose bool, cc string) bool {
+func testDir(dir string, run string, verbose bool, cc string, san string) bool {
     let start = time.Now()
+    let exe, ok = buildTest(dir, cc, san, "test")
+    if !ok {
+        // "none": no test files, reported
+        return exe == "none"
+    }
+    return runTest(dir, exe, run, verbose, start)
+}
+
+// buildTest builds the module in dir with its tests (a sanitizer build if
+// san is set) to a temporary executable. It reports a failure, or a
+// module without tests (the executable "none", false).
+func buildTest(dir string, cc string, san string, kind string) (string, bool) {
     let arch = hostArch()
     let p, errs, n = load.LoadTest(dir, arch)
     if len(errs) > 0 {
@@ -119,11 +231,11 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
         fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
-        return false
+        return "", false
     }
     if n == 0 {
         fmt.Println(fmt.Sprintf("?   \t{}\t[no test files]", dir))
-        return true
+        return "none", false
     }
     let c = check.Check(p)
     let cerrs = c.Errors()
@@ -133,7 +245,7 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
         fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
-        return false
+        return "", false
     }
     let goos = targetOS()
     let ir, unsupported = check.Generate(p, own c, goos, true, false)
@@ -142,16 +254,21 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
             eprintln(unsupported[i])
         }
         fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
-        return false
+        return "", false
     }
-    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-test-{}-{}", dirName(dir), time.Now().UnixNano()))
+    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-{}-{}-{}", kind, dirName(dir), time.Now().UnixNano()))
     if goos == "windows" {
         append(mut exe, ".exe")
     }
-    if clang(ir, exe, goos, arch, cc, load.Links(dir), "-O2", "", 0) != 0 {
+    if clang(ir, exe, goos, arch, cc, load.Links(dir), "-O2", "", 0, san) != 0 {
         fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
-        return false
+        return "", false
     }
+    return exe, true
+}
+
+// runTest runs the test executable exe of dir and reports it.
+func runTest(dir string, exe string, run string, verbose bool, start time.Time) bool {
     let mut targs []string
     if run != "" {
         append(mut targs, "-test.run")
@@ -161,6 +278,8 @@ func testDir(dir string, run string, verbose bool, cc string) bool {
         append(mut targs, "-test.v")
     }
     let mut cmd = programCommand(exe, targs, dir)
+    // tests run in their module's directory (testdata/ is there), as Go's
+    cmd.Dir = clone(dir)
     cmd.Stdin = os.Stdin()
     cmd.Stderr = os.Stderr()
     let out, err = cmd.Output()

@@ -117,6 +117,7 @@ struct Gen {
     sawGo         bool // a go was compiled with usesGo off (see generate)
     schedUsed     bool
     netUsed       bool           // a std/net native was compiled (netRuntime)
+    fuzzUsed      bool           // a std/testing fuzz native was compiled (fuzzRuntime)
     constArrays   map[int]string // array constant → its global
     exitVars      []cvar         // the function's flagged variables, in declaration order
     retSlot       string         // the result's storage on the way to ret.exit ("" unused)
@@ -264,6 +265,10 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut setup, "  call void @honk_signals_init()\n")
     let sig, _ = g.c.info.Sigs.get(mainFn)
     let name = g.fnName(p, mainFn)
+    // a leak check in sanitizer builds (check.SanitizeIR), when main ends
+    // normally (os.Exit and panics run no drops, by design)
+    append(mut end, "  call void @honk_san_main_end()\n")
+    append(mut out, "define private void @honk_san_main_end() alwaysinline {\n  ret void\n}\n")
     if len(g.c.ts.list[sig].Results) == 0 {
         append(mut out, sp("define i32 @main(i32 %%argc, ptr %%argv) {\n%s  call void %s()\n%s  ret i32 0\n}\n", setup, name, end))
     } else {

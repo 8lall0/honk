@@ -1,0 +1,170 @@
+// Sanitizer builds and the fuzzing driver.
+//
+// honk build/run/test -sanitize address compiles with AddressSanitizer:
+// SanitizeIR marks every function sanitize_address (clang instruments
+// only marked functions of an IR input) and gives the scheduler's stack
+// switch hooks (honk_san_*, empty otherwise) bodies that tell ASan the
+// stack changes (__sanitizer_start/finish_switch_fiber), so goroutines'
+// own stacks do not confuse it. -sanitize fuzzer adds libFuzzer's
+// coverage (honk test -fuzz).
+//
+// std/testing's F.Fuzz drives a target through two natives:
+// testing.fuzz_drive(own f func()) runs libFuzzer's driver
+// (LLVMFuzzerRunDriver, linked only in fuzzer builds: a weak reference,
+// -1 without it) from the program's own main, calling f for each input;
+// testing.fuzz_input() []u8 is a copy of the current input. Emitted only
+// when the program uses them (Gen.fuzzUsed).
+module check
+
+import "strings"
+
+// fuzzNative is the body of std/testing native key, or "".
+func (g mut Gen) fuzzNative(key string) string {
+    g.fuzzUsed = true
+    if key == "std/testing.fuzz_drive" {
+        return "\n  %r = call i64 @honk_fuzz_drive(%fn %p0)\n  ret i64 %r"
+    }
+    return "\n  %r = call %slice @honk_fuzz_input()\n  ret %slice %r"
+}
+
+// fuzzRuntime is the driver's IR ("" if the program does not fuzz).
+func (g Gen) fuzzRuntime() string {
+    if !g.fuzzUsed {
+        return ""
+    }
+    return `
+@honk_fuzz_fn = internal global %fn zeroinitializer
+@honk_fuzz_data = internal global ptr null
+@honk_fuzz_size = internal global i64 0
+declare extern_weak i32 @LLVMFuzzerRunDriver(ptr, ptr, ptr)
+
+; fuzz_cb is libFuzzer's callback: one input
+define internal i32 @honk_fuzz_cb(ptr %d, i64 %n) {
+  store ptr %d, ptr @honk_fuzz_data
+  store i64 %n, ptr @honk_fuzz_size
+  %f = load %fn, ptr @honk_fuzz_fn
+  %code = extractvalue %fn %f, 0
+  %env = extractvalue %fn %f, 1
+  call void %code(ptr %env)
+  ret i32 0
+}
+
+define private i64 @honk_fuzz_drive(%fn %f) {
+entry:
+  store %fn %f, ptr @honk_fuzz_fn
+  %has = icmp ne ptr @LLVMFuzzerRunDriver, null
+  br i1 %has, label %run, label %none
+run:
+  %r = call i32 @LLVMFuzzerRunDriver(ptr @honk_argc, ptr @honk_argv, ptr @honk_fuzz_cb)
+  %r64 = sext i32 %r to i64
+  ret i64 %r64
+none:
+  ret i64 -1
+}
+
+define private %slice @honk_fuzz_input() {
+  %d = load ptr, ptr @honk_fuzz_data
+  %n = load i64, ptr @honk_fuzz_size
+  %buf = call ptr @honk_alloc(i64 %n)
+  call void @llvm.memcpy.p0.p0.i64(ptr %buf, ptr %d, i64 %n, i1 false)
+  %r1 = insertvalue %slice undef, ptr %buf, 0
+  %r2 = insertvalue %slice %r1, i64 %n, 1
+  %r3 = insertvalue %slice %r2, i64 %n, 2
+  ret %slice %r3
+}
+`
+}
+
+// sanHooks are the scheduler's stack switch hooks with ASan's calls: a
+// worker switching to goroutine g names g's stack (its base and size);
+// a goroutine resumed records its worker's stack (thread-local, read by
+// noinline functions: a goroutine moves between threads), which it names
+// when it switches back. No fake stacks (use-after-return detection off).
+let sanHooks = `
+@honk_san_wbot = internal thread_local global ptr null
+@honk_san_wsize = internal thread_local global i64 0
+declare void @__sanitizer_start_switch_fiber(ptr, ptr, i64)
+declare void @__sanitizer_finish_switch_fiber(ptr, ptr, ptr)
+
+define private void @honk_san_enter_g(ptr %g) noinline {
+  %bp = getelementptr %gr, ptr %g, i32 0, i32 8
+  %b = load ptr, ptr %bp
+  %zp = getelementptr %gr, ptr %g, i32 0, i32 9
+  %z = load i64, ptr %zp
+  call void @__sanitizer_start_switch_fiber(ptr null, ptr %b, i64 %z)
+  ret void
+}
+
+define private void @honk_san_back() noinline {
+  call void @__sanitizer_finish_switch_fiber(ptr null, ptr null, ptr null)
+  ret void
+}
+
+define private void @honk_san_leave_g() noinline {
+  %b = load ptr, ptr @honk_san_wbot
+  %z = load i64, ptr @honk_san_wsize
+  call void @__sanitizer_start_switch_fiber(ptr null, ptr %b, i64 %z)
+  ret void
+}
+
+define private void @honk_san_resume_g() noinline {
+  call void @__sanitizer_finish_switch_fiber(ptr null, ptr @honk_san_wbot, ptr @honk_san_wsize)
+  ret void
+}
+
+; ASan's defaults for Honk programs (ASAN_OPTIONS still overrides them):
+; leaks are checked when main ends normally, not at every exit (os.Exit
+; and panics run no drops, by design)
+@.san.opts = private unnamed_addr constant [53 x i8] c"detect_stack_use_after_return=0:leak_check_at_exit=0\00"
+declare void @__lsan_do_leak_check()
+define private void @honk_san_main_end() noinline {
+  call void @__lsan_do_leak_check()
+  ret void
+}
+define ptr @__asan_default_options() {
+  ret ptr @.san.opts
+}
+`
+
+// SanitizeIR prepares a module for a sanitizer build: every function is
+// marked sanitize_address, and the hooks (honk_san_*, empty) get their
+// bodies.
+func SanitizeIR(ir string) string {
+    let mut out = ""
+    let mut skipping = false
+    let mut hooked = false
+    let lines = strings.Split(ir, "\n")
+    for line in lines {
+        if skipping {
+            if line == "}" {
+                skipping = false
+            }
+            continue
+        }
+        if strings.HasPrefix(line, "define private void @honk_san_") {
+            // an empty hook: replaced below
+            skipping = true
+            if !strings.HasPrefix(line, "define private void @honk_san_main_end") {
+                hooked = true
+            }
+            continue
+        }
+        if strings.HasPrefix(line, "define ") && strings.HasSuffix(line, " {") {
+            let head = line[0:len(line) - 2]
+            let at = strings.Index(head, " !dbg ")
+            if at >= 0 {
+                out += head[0:at] + " sanitize_address" + head[at:len(head)] + " {\n"
+            } else {
+                out += head + " sanitize_address {\n"
+            }
+        } else {
+            out += line + "\n"
+        }
+    }
+    if hooked {
+        out += sanHooks
+    } else {
+        out += sanHooks[strings.Index(sanHooks, "; ASan's defaults"):len(sanHooks)]
+    }
+    return out
+}

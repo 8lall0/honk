@@ -1,0 +1,20 @@
+module fuzzing
+
+import "testing"
+
+func FuzzCount(f mut testing.F) {
+    f.Add([]u8("3:aba"))
+    f.Add([]u8("0:"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let c = Count(data)
+        if c > 9 {
+            t.Error("more a's than characters:", c)
+        }
+    })
+}
+
+func TestCount(t mut testing.T) {
+    if Count([]u8("3:aba")) != 2 {
+        t.Error("want 2")
+    }
+}

@@ -12,6 +12,8 @@ LLVM IR and clang.
 ./honk run mytool in.txt out.txt  # arguments after the directory go to the program
 ./honk check examples/modules     # type-check and ownership-check only
 ./honk test ./...                 # run the tests (_test.hk files) of every module below .
+./honk test -fuzz FuzzX -fuzztime 1m dir  # fuzz a fuzz test (libFuzzer + ASan; Linux)
+./honk build -sanitize address -o app dir # an AddressSanitizer build (also run and test; Linux)
 ./honk check -arch arm64 examples/asm  # target: amd64 or arm64 (default: the host's)
 ./honk build -o app.exe examples/native   # native executable
 ./honk build -emit-llvm examples/native   # the LLVM IR (.ll) instead

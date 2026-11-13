@@ -54,6 +54,7 @@ func main() error {
     fs.Int("j", routine.NumCPU(), "how many tests run at once")
     fs.Bool("bootstrap", false, "also check that the compiler reproduces itself")
     fs.Bool("seed", false, "also check that the seed (seed/honk-<os>.ll, compiled by clang) builds this compiler")
+    fs.String("sanitize", "", "build the examples with this sanitizer (address): their output must not change")
     fs.Bool("update-seed", false, "regenerate seed/ from this compiler (when the seed can no longer build it)")
     let mut args []string
     let all = os.Args()
@@ -101,7 +102,7 @@ func main() error {
     close(todo)
     let workers = fs.GetInt("j")
     for _ in 0..workers {
-        gp.Go(worker(todo, results, clone(honk), update))
+        gp.Go(worker(todo, results, clone(honk), update, fs.GetString("sanitize")))
     }
     let mut out []Result
     for _ in 0..n {
@@ -155,7 +156,7 @@ func main() error {
     return error.No
 }
 
-func worker(todo chan Job, results chan Result, honk own string, update bool) {
+func worker(todo chan Job, results chan Result, honk own string, update bool, san own string) {
     for {
         let job, more = recv(todo)
         if !more {
@@ -164,7 +165,7 @@ func worker(todo chan Job, results chan Result, honk own string, update bool) {
         let mut r = Result{ name: clone(job.name) }
         match job.kind {
             0 {
-                r.msg = runExample(job.dir, honk, update)
+                r.msg = runExample(job.dir, honk, update, san)
             }
             1 {
                 r.msg = runFailing(job.dir, job.name, honk)
@@ -266,13 +267,23 @@ func honkRunIn(honk string, args []string, stdin string, root string) (string, s
 
 // runExample runs an example and compares with its expected.out; "" if
 // they match.
-func runExample(dir string, honk string, update bool) string {
+func runExample(dir string, honk string, update bool, san string) string {
+    if san != "" && exists(dir + "/nosanitize") {
+        // a nosanitize file: why the example cannot run sanitized
+        return "SKIP " + dir + ": " + strings.TrimSpace(readText(dir + "/nosanitize"))
+    }
     let mut args []string
     let tests = exists(dir + "/test")
     if tests {
         append(mut args, "test")
     } else {
         append(mut args, "run")
+    }
+    if san != "" {
+        append(mut args, "-sanitize")
+        append(mut args, clone(san))
+    }
+    if !tests {
         // a flags file: honk run's flags (one per line), like -g
         let flags = strings.Split(readText(dir + "/flags"), "\n")
         for let mut i = 0; i < len(flags); i++ {

@@ -225,6 +225,7 @@ func build(args []string) int {
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
+    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux; for testing, not for shipping)")
     let pe = parseFlags("build", mut fs, args)
     if pe >= 0 {
         return pe
@@ -266,7 +267,7 @@ func build(args []string) int {
         return 0
     }
     return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-        fs.GetInt("units"))
+        fs.GetInt("units"), fs.GetString("sanitize"))
 }
 
 // clang compiles ir to the executable out.
@@ -282,13 +283,24 @@ func optLevel(debug bool, noopt bool) string {
     return "-O2"
 }
 
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units int) int {
+// san is a sanitizer build: "address" (AddressSanitizer) or "fuzzer"
+// (ASan and libFuzzer's coverage, for honk test -fuzz), on Linux; one
+// module (no parallel units: build speed is not the point).
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units int, san string) int {
     let mut cc = clone(explicit)
     if cc == "" {
         cc = os.Getenv("HONK_CC")
     }
     if cc == "" {
         cc = defaultClang()
+    }
+    if san != "" && san != "address" && san != "fuzzer" {
+        eprintln(fmt.Sprintf("honk build: unknown -sanitize {} (address)", san))
+        return 2
+    }
+    if san != "" && goos != "linux" {
+        eprintln("honk build: -sanitize builds are for linux")
+        return 2
     }
     // the target's flags, for compiling and for linking
     let mut target []string
@@ -323,7 +335,27 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         append(mut libs, "-lbcrypt")
         append(mut libs, "-lcrypt32")
     }
-    if units != 1 && goos != "darwin" {
+    let mut sanIR = ""
+    if san != "" {
+        sanIR = check.SanitizeIR(ir)
+        let mut fl = "-fsanitize=address"
+        if san == "fuzzer" {
+            fl = "-fsanitize=fuzzer-no-link,address"
+            let rt, rerr = exec.Command(cc, "-print-runtime-dir").Output()
+            let rdir, _ = string(rt)
+            if rerr != error.No {
+                eprintErr(error(fmt.Sprintf("honk build: {} -print-runtime-dir: {}", cc, rerr)))
+                return 1
+            }
+            // libFuzzer without its main: std/testing calls its driver
+            // (named first: a weak reference alone takes nothing from it)
+            append(mut libs, "-Wl,--undefined=LLVMFuzzerRunDriver")
+            append(mut libs, strings.TrimSpace(rdir) + "/libclang_rt.fuzzer_no_main.a")
+            append(mut libs, "-lstdc++")
+        }
+        append(mut target, clone(fl))
+    }
+    if units != 1 && goos != "darwin" && san == "" {
         let _, lerr = exec.LookPath("ld.lld")
         if lerr == error.No {
             let parts = check.SplitIR(ir)
@@ -333,7 +365,12 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
         }
     }
     let llPath = out + ".honk.ll"
-    let werr = os.WriteFile(llPath, []u8(ir))
+    let mut werr error = error.No
+    if san != "" {
+        werr = os.WriteFile(llPath, []u8(sanIR))
+    } else {
+        werr = os.WriteFile(llPath, []u8(ir))
+    }
     if werr != error.No {
         eprintErr(werr)
         return 1
@@ -470,6 +507,7 @@ func run(args []string) int {
     fs.String("cpu", "", "the processor to compile for (clang's -march: x86-64-v3, armv8.2-a, native...; default: the architecture's baseline)")
     fs.Bool("g", false, "debug info: source lines for gdb and lldb (DWARF)")
     fs.Bool("noopt", false, "no optimization (with -g: every variable stays readable)")
+    fs.String("sanitize", "", "address: build with AddressSanitizer (Linux; for testing, not for shipping)")
     fs.Duration("max-run", 10 * time.Second, "warn about goroutines running longer than this without blocking (0: off)")
     let pe = parseFlags("run", mut fs, args)
     if pe >= 0 {
@@ -490,7 +528,7 @@ func run(args []string) int {
         append(mut exe, ".exe")
     }
     let code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-        fs.GetInt("units"))
+        fs.GetInt("units"), fs.GetString("sanitize"))
     if code != 0 {
         return code
     }

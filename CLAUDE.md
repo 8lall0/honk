@@ -20,6 +20,9 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
 ./honk check examples/modules  # type-check + ownership-check only (with the module's _test.hk files)
 ./honk test [-run x] [-v] examples/testing   # a module's tests (dir/... for every module below with tests)
+./honk test -fuzz FuzzX [-fuzztime 30s] dir   # libFuzzer + ASan; a failing input lands in dir/testdata/fuzz/FuzzX
+./honk build -sanitize address -o app dir     # AddressSanitizer (also run/test; Linux); leaks checked when main returns
+ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples under ASan + LSan (a nosanitize file skips one)
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
@@ -1530,4 +1533,33 @@ borrows; most others are real conflicts with `g mut` methods).
   moving small std callees into the caller's unit and a higher
   -import-instr-limit were tried, no gain), the compiler +2.5%; sort and
   the data loops at parity (measured idle, 2026-11-12).
+- **Sanitizers and fuzzing** (2026-11-13, reliability plan phase 0/1):
+  `-sanitize address` on build/run/test (Linux; one unit):
+  `check.SanitizeIR` (gsan.hk) marks every define `sanitize_address`
+  (clang instruments only marked functions of an IR input) and replaces
+  the empty `@honk_san_*` hooks: the scheduler's stack switches
+  (enter_g/back in the worker loop, leave_g/resume_g in to_sched and
+  g_start) call `__sanitizer_start/finish_switch_fiber` (a worker's stack
+  bounds in thread-locals, captured on resume), and `honk_san_main_end`
+  (before main's `ret`) runs `__lsan_do_leak_check`: defaults
+  `leak_check_at_exit=0` (os.Exit and panics run no drops, by design) and
+  no use-after-return fake stacks. Normal builds keep empty alwaysinline
+  hooks (no cost). Found: the watchdog's message strings leaked (freed
+  now); thread signal stacks are held in `@honk_sigstack_tl` so LSan sees
+  them. The whole suite passes under ASan + LSan (`nosanitize` files skip
+  timing tests: watchdog). Fuzzing: `FuzzXxx(f mut testing.F)`
+  (`load.LoadTest`, `M.Fuzz`; `F.Add`, `F.Fuzz(own func(mut T, []u8))`);
+  plain runs replay seeds + `testdata/fuzz/FuzzXxx/*` (raw bytes); `honk
+  test -fuzz` builds `-sanitize fuzzer` (`-fsanitize=fuzzer-no-link,
+  address`, libclang_rt.fuzzer_no_main.a forced by
+  `-Wl,--undefined=LLVMFuzzerRunDriver`, -lstdc++) and the binary runs
+  libFuzzer's driver from our own main through natives
+  `testing.fuzz_drive` (a weak reference: -1 when not linked; callback
+  `honk_fuzz_cb` calls the target's own closure) and `fuzz_input`
+  (Gen.fuzzUsed, gsan.hk); args `-test.fuzz=X -test.fuzzcache=dir`
+  (libFuzzer warns on them and ignores them), `-artifact_prefix=` the
+  testdata dir, corpus `~/.cache/honk/fuzz/<abs path>/X`. A panic exits
+  through libFuzzer's exit hook, which saves the input. Tests now run in
+  their module's directory (Go's rule; testdata). ~600k exec/s on a
+  small target.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

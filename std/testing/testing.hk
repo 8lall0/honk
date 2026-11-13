@@ -4,10 +4,19 @@
 // may also return error: any but error.No fails it, so ?err works in tests.
 // There is no t.Fatal (nothing can stop a function from outside it):
 // return after an error the rest cannot survive.
+//
+// A fuzz test is func FuzzXxx(f mut testing.F): it adds seed inputs with
+// f.Add and gives f.Fuzz a target, func(t mut testing.T, data []u8), that
+// must not fail or panic on any input. honk test runs the target on each
+// seed and on each file of testdata/fuzz/FuzzXxx (inputs that failed
+// before: raw bytes, one per file); honk test -fuzz FuzzXxx runs it on
+// inputs libFuzzer makes, under AddressSanitizer, and saves one that
+// fails there.
 module testing
 
 import "fmt"
 import "os"
+import "sort"
 import "strconv"
 import "strings"
 import "time"
@@ -80,13 +89,16 @@ func (t mut T) log(msg string) {
 // options from the program's arguments: -test.run s runs only the tests
 // whose names contain s, -test.v reports every test.
 struct M {
-    run     string
-    verbose bool
-    failed  int
-    ran     int
+    run       string
+    verbose   bool
+    failed    int
+    ran       int
+    fuzz      string // -test.fuzz=FuzzXxx: fuzz that test only
+    fuzzCache string // -test.fuzzcache=dir: where libFuzzer's corpus is
 }
 
-// NewM reads the options.
+// NewM reads the options. When fuzzing, libFuzzer reads the same
+// arguments: options it does not know are single -name=value words.
 func NewM() M {
     let mut m M
     let args = os.Args()
@@ -96,6 +108,10 @@ func NewM() M {
         } else if args[i] == "-test.run" && i + 1 < len(args) {
             m.run = clone(args[i + 1])
             i++
+        } else if strings.HasPrefix(args[i], "-test.fuzz=") {
+            m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
+        } else if strings.HasPrefix(args[i], "-test.fuzzcache=") {
+            m.fuzzCache = strings.TrimPrefix(args[i], "-test.fuzzcache=")
         }
     }
     return m
@@ -103,7 +119,7 @@ func NewM() M {
 
 // Run runs test f.
 func (m mut M) Run(name string, f func(mut T)) {
-    if !strings.Contains(name, m.run) {
+    if m.fuzz != "" || !strings.Contains(name, m.run) {
         return
     }
     let mut t = m.start(name)
@@ -114,7 +130,7 @@ func (m mut M) Run(name string, f func(mut T)) {
 
 // RunErr runs test f, which fails if it returns an error.
 func (m mut M) RunErr(name string, f func(mut T) error) {
-    if !strings.Contains(name, m.run) {
+    if m.fuzz != "" || !strings.Contains(name, m.run) {
         return
     }
     let mut t = m.start(name)
@@ -125,6 +141,19 @@ func (m mut M) RunErr(name string, f func(mut T) error) {
         t.log(fmt.Sprint(err))
     }
     m.finish(mut t, time.Since(begin))
+}
+
+// Fuzz runs fuzz test f: its seeds and saved inputs, or libFuzzer's
+// inputs when it is the test -test.fuzz names.
+func (m mut M) Fuzz(name string, f func(mut F)) {
+    if m.fuzz != "" && m.fuzz != name || m.fuzz == "" && !strings.Contains(name, m.run) {
+        return
+    }
+    let t = m.start(name)
+    let mut fz = F{ t: t, fuzzing: m.fuzz == name, cache: clone(m.fuzzCache) }
+    let begin = time.Now()
+    f(mut fz)
+    m.finish(mut fz.t, time.Since(begin))
 }
 
 func (m mut M) start(name string) T {
@@ -164,3 +193,108 @@ func (m M) Exit() {
     }
     fmt.Println("PASS")
 }
+
+// F is a running fuzz test.
+struct F {
+    t       T
+    seeds   [][]u8
+    fuzzing bool
+    cache   string
+}
+
+// Name is the test's name.
+func (f F) Name() string {
+    return clone(f.t.name)
+}
+
+// Add adds a seed input.
+func (f mut F) Add(data []u8) {
+    append(mut f.seeds, clone(data))
+}
+
+// Log records its arguments, shown if the test fails (or with -v).
+func (f mut F) Log(args ...any) {
+    f.t.log(fmt.Sprintln(args...))
+}
+
+// Fuzz runs target on the seeds, then on each file of
+// testdata/fuzz/<test name>; when fuzzing, on libFuzzer's inputs (the
+// seeds first). A failure (t.Error...) or a panic on an input fails the
+// test; when fuzzing, libFuzzer saves the input in testdata/fuzz/<test
+// name>, so honk test runs it again from then on.
+func (f mut F) Fuzz(target own func(mut T, []u8)) {
+    if f.fuzzing {
+        for i in 0..len(f.seeds) {
+            let err = os.WriteFile(f.cache + "/seed-" + str(i), f.seeds[i])
+            if err != error.No {
+                f.t.Error("writing a seed:", err)
+                return
+            }
+        }
+        let name = clone(f.t.name)
+        let code = fuzz_drive(own func() {
+            let data = fuzz_input()
+            let mut t = T{ name: clone(name) }
+            target(mut t, data)
+            if t.failed {
+                let mut w = os.Stderr()
+                for i in 0..len(t.lines) {
+                    let _, _ = fmt.Fprintln(mut w, "    " + t.lines[i])
+                }
+                panic(name + " failed on this input")
+            }
+        })
+        if code < 0 {
+            f.t.Error("not built for fuzzing: use honk test -fuzz " + f.t.name)
+        } else if code != 0 {
+            f.t.Error("libFuzzer stopped with status", code)
+        }
+        return
+    }
+    for i in 0..len(f.seeds) {
+        runInput(mut f.t, target, f.seeds[i], "seed#" + str(i))
+    }
+    let dir = "testdata/fuzz/" + f.t.name
+    let entries, err = os.ReadDir(dir)
+    if err != error.No {
+        return
+    }
+    let mut names []string
+    for e in entries {
+        if !e.IsDir() {
+            append(mut names, e.Name())
+        }
+    }
+    sort.Strings(mut names)
+    for n in names {
+        let data, rerr = os.ReadFile(dir + "/" + n)
+        if rerr != error.No {
+            f.t.Error("reading", n + ":", rerr)
+            continue
+        }
+        runInput(mut f.t, target, data, n)
+    }
+}
+
+// runInput runs target on one input, reporting a failure in outer under
+// the input's label.
+func runInput(outer mut T, target func(mut T, []u8), data []u8, label string) {
+    let mut t = T{ name: outer.name + "/" + label }
+    target(mut t, data)
+    if t.failed {
+        outer.failed = true
+        outer.log("input " + label + " failed:")
+        for i in 0..len(t.lines) {
+            outer.log("    " + t.lines[i])
+        }
+    } else if t.skipped {
+        outer.log("input " + label + " skipped")
+    }
+}
+
+// fuzz_drive runs libFuzzer's driver, calling f for each input: its exit
+// status, or -1 if the program was not built for fuzzing.
+func fuzz_drive(f own func()) int
+
+// fuzz_input is the input libFuzzer is running.
+func fuzz_input() []u8

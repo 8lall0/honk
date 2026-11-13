@@ -1456,7 +1456,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `encoding/hex`, `encoding/base64`, `encoding/pem` | `EncodeToString`, `DecodeString`, `ErrLength`; constants `StdEncoding`, `URLEncoding`, `RawStdEncoding`, `RawURLEncoding` (`EncodeToString`, `DecodeString`, `Strict`); `Decode`, `EncodeToMemory`, `Block` |
 | `mime`, `mime/multipart` | `ParseMediaType`, `FormatMediaType`; `NewReader(body, boundary)` (`NextPart`, `NextRawPart`, `ReadForm` → `Form{Value, File}`), `Part` (`Header`, `Body`, `FormName`, `FileName`), `FileHeader`, `NewWriter()` (`WriteField`, `WriteFile`, `WritePart`, `SetBoundary`, `FormDataContentType`, `Close`, `Bytes`) |
 | `embed` | `File`, `Dir`, `Entry` (see Embedding files) |
-| `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) for `honk test` (see Testing) |
+| `testing` | `T` (`Error`, `Errorf`, `Fail`, `Failed`, `Log`, `Logf`, `Skip`, `Skipped`, `Name`) and `F` (`Add`, `Fuzz`, `Log`, `Name`) for `honk test` (see Testing) |
 
 Where it differs from Go, the language is the reason:
 
@@ -1482,7 +1482,7 @@ The data is part of the executable as static strings, so it costs nothing at run
 
 ### Testing
 
-`honk test [-run text] [-v] [dir... | dir/...]` runs a module's tests, as `go test` does. Tests live in `_test.hk` files of the module itself, so they can use its private names; every other command except `honk check` leaves those files out.
+`honk test [-run text] [-v] [-sanitize address] [dir... | dir/...]` runs a module's tests, as `go test` does, in the module's directory. Tests live in `_test.hk` files of the module itself, so they can use its private names; every other command except `honk check` leaves those files out.
 
 ```
 // wordcount_test.hk
@@ -1508,6 +1508,8 @@ func TestParse(t mut testing.T) error {   // fails if it returns an error
 - `t.Error`, `t.Errorf` (a `fmt.Sprintf` template) and `t.Fail` fail the test and let it go on; there is no `t.Fatal`, since nothing can stop a function from outside it: return instead. `t.Log` and `t.Logf` record lines shown when the test fails (or with `-v`); `t.Skip` marks it skipped.
 - Each module reports `ok`, `FAIL` (with each failing test and what it logged) or `[no test files]`; `dir/...` tests every module below `dir` that has tests. The exit status is 1 if anything failed.
 - A panic ends the module's run, naming the test that was running.
+- **Fuzz tests** (as Go's): `func FuzzXxx(f mut testing.F)` adds seed inputs with `f.Add(data []u8)` and gives `f.Fuzz` a target, `own func(t mut testing.T, data []u8)`, that must not fail or panic on any input. `honk test` runs the target on the seeds and on each file of `testdata/fuzz/FuzzXxx` (raw bytes, one input per file: Go's files have a header, Honk's do not). `honk test -fuzz FuzzXxx [-fuzztime 30s] dir` (Linux) builds the module with AddressSanitizer and libFuzzer's coverage and runs the target on generated inputs (its corpus in `~/.cache/honk/fuzz`) until the time is up or an input makes it fail, panic, leak, or touch memory it must not; libFuzzer then saves that input in `testdata/fuzz/FuzzXxx`, so `honk test` runs it from then on.
+- `-sanitize address` (also on `build` and `run`; Linux) builds with AddressSanitizer, which reports a use after free, an overflow or a double free in trusted code (natives, FFI, `asm`, the runtime), and leaks when `main` returns normally (`os.Exit` and panics run no drops, by design). Safe Honk code cannot cause these: the sanitizer checks the parts the compiler trusts. It costs nothing in normal builds.
 
 ## Grammar sketch
 

@@ -58,6 +58,9 @@ func isDynamicNative(key string) bool {
     if key == "std/time.zone_offset" || key == "std/time.zone_name" {
         return true
     }
+    if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
+        return true
+    }
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
         return true
     }
@@ -119,6 +122,9 @@ func (g mut Gen) sentinelBits(path string, name string) u64 {
 func (g mut Gen) nativeBody(key string) string {
     if strings.HasPrefix(key, "std/net.") {
         return g.netNative(key)
+    }
+    if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
+        return g.fuzzNative(key)
     }
     if key == "std/crypto/rand.fill" {
         return g.randNative()
@@ -274,6 +280,7 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.schedRuntime())
     append(mut sb, g.execRuntime())
     append(mut sb, g.netRuntime())
+    append(mut sb, g.fuzzRuntime())
     append(mut sb, g.panicRuntime())
     return dedupeDecls(sb)
 }
@@ -545,10 +552,15 @@ done:
   ret void
 }
 
+; the thread's signal stack, held where leak checkers look (a thread
+; alive at the end keeps it)
+@honk_sigstack_tl = internal thread_local global ptr null
+
 ; thread_stack gives the thread a signal stack (256 KB: the handler
 ; prints the trace), returned for thread_unstack
 define private ptr @honk_thread_stack() {
   %mem = call ptr @honk_alloc(i64 262144)
+  store ptr %mem, ptr @honk_sigstack_tl
   %st = alloca [24 x i8], align 8
   store [24 x i8] zeroinitializer, ptr %st
   store ptr %mem, ptr %st
