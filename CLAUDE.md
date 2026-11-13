@@ -23,6 +23,11 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk test -fuzz FuzzX [-fuzztime 30s] dir   # libFuzzer + ASan; a failing input lands in dir/testdata/fuzz/FuzzX
 ./honk build -sanitize address -o app dir     # AddressSanitizer (also run/test; Linux); leaks checked when main returns
 ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples under ASan + LSan (a nosanitize file skips one)
+scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures saved in fuzz/*/testdata/fuzz)
+python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
+scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways
+scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
+scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
@@ -1562,4 +1567,18 @@ borrows; most others are real conflicts with `g mut` methods).
   through libFuzzer's exit hook, which saves the input. Tests now run in
   their module's directory (Go's rule; testdata). ~600k exec/s on a
   small target.
+  **First findings** (same day): fuzz/stdlib and fuzz/compiler (19
+  targets, black-box, round trips; `honk run tests` replays them, job kind
+  3) found string views cut inside a character (a panic) in url's escape
+  errors (Go's text kept: `quoteCut`), json's bad-escape message (the
+  whole character), time.Parse (`cut`: "\u{FFFD}" when a fixed-width slice
+  splits one), multipart's quote (strconv.Quote, as Go's %q) and
+  escapeQuotes (non-ASCII form names panicked); the formatter's prefix
+  rule read an operator ending a line (or followed by a comment) as a
+  prefix, so its output was not a fixed point (aes.hk/cipher.hk
+  reformatted). The benchmark found TCP without TCP_NODELAY (Nagle +
+  delayed ACK: 194 req/s → 23k on loopback; set in honk_net_open/accept
+  as Go does); interop found quic.Dial using only the first address of
+  a name (localhost → ::1 first): it now tries each with a share of the
+  time. diffexec: 6 builds of generated programs agree.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

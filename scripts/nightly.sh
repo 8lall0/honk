@@ -1,0 +1,50 @@
+#!/bin/sh
+# nightly.sh: the long checks, for an idle machine (a systemd user timer:
+# scripts/nightly/README). Each step's log and a summary go to
+# $NIGHTLY_DIR/<date> (default ~/.cache/honk/nightly); exit status 1 if a
+# step failed. Steps (NIGHTLY_SKIP="fuzz bench" leaves some out):
+#   suite     honk run tests -bootstrap -seed
+#   asan      the examples under AddressSanitizer + LeakSanitizer
+#   model     the Lean proof, modeldiff (NIGHTLY_MODELS programs per mode,
+#             default 10000) and the ownership matrix
+#   fuzz      every fuzz target for NIGHTLY_FUZZ seconds (default 600)
+#   bench     the benchmarks against bench/baseline.txt
+# A fuzz finding stays in fuzz/*/testdata/fuzz (not committed).
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+DAY=$(date +%Y-%m-%d)
+OUT=${NIGHTLY_DIR:-$HOME/.cache/honk/nightly}/$DAY
+mkdir -p "$OUT"
+SKIP=${NIGHTLY_SKIP:-}
+MODELS=${NIGHTLY_MODELS:-10000}
+FUZZ=${NIGHTLY_FUZZ:-600}
+ulimit -s 8192
+failed=0
+step() {
+    name=$1; shift
+    case " $SKIP " in *" $name "*) echo "skip  $name" >> "$OUT/summary"; return ;; esac
+    start=$(date +%s)
+    if "$@" > "$OUT/$name.log" 2>&1; then r=ok; else r=FAIL; failed=1; fi
+    echo "$r $(printf '%-6s' "$name") $(( $(date +%s) - start ))s  $OUT/$name.log" >> "$OUT/summary"
+}
+: > "$OUT/summary"
+echo "honk nightly $DAY at $(git rev-parse --short HEAD)" >> "$OUT/summary"
+step build sh -c './honk build -o honk.nightly . && mv honk.nightly honk'
+step suite ./honk run tests -bootstrap -seed
+step asan env ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address
+model() {
+    if command -v lake > /dev/null; then
+        (cd proof && lake build) || return 1
+        python3 scripts/modeldiff.py ./honk "$MODELS" "$(date +%j)" 10 || return 1
+        python3 scripts/modeldiff.py ./honk "$MODELS" "$(date +%j)" 10 conc || return 1
+        python3 scripts/modeldiff.py ./honk "$MODELS" "$(date +%j)" 10 nested || return 1
+        python3 scripts/modeldiff.py ./honk "$MODELS" "$(date +%j)" 5 views || return 1
+    fi
+    HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)"
+}
+step model model
+step fuzz env FUZZLOGS="$OUT/fuzz" scripts/fuzz.sh "$FUZZ"
+step bench scripts/bench.sh
+cat "$OUT/summary"
+exit $failed

@@ -1708,19 +1708,53 @@ func (c mut Conn) Close(code int, reason string) error {
 // TLS unless config.ServerName does) and completes the handshake within
 // timeout (0: 10s). config.NextProtos must hold the application's ALPN
 // ("h3").
+//
+// A host with several addresses (localhost: ::1 and 127.0.0.1) is tried
+// address by address, each with an equal share of the time left (as Go
+// dials TCP); the first error is reported if none answers.
 func Dial(address string, config tls.Config, timeout time.Duration) (Conn, error) {
     let mut cfg = clone(config)
-    if cfg.ServerName == "" {
-        let host, _, herr = net.SplitHostPort(address)
-        if herr == error.No {
-            cfg.ServerName = host
-        }
+    let host, port, herr = net.SplitHostPort(address)
+    if cfg.ServerName == "" && herr == error.No {
+        cfg.ServerName = clone(host)
     }
     let mut t = timeout
     if t <= 0 {
         t = 10 * time.Second
     }
-    let udp, ?uerr = net.DialUDP("udp", address)
+    let deadline = time.Now().Add(t)
+    let mut addrs []string
+    let _ip, literal = net.ParseIP(host)
+    if herr == error.No && host != "" && !literal {
+        let found, lerr = net.LookupHost(host)
+        if lerr == error.No {
+            for a in found {
+                append(mut addrs, net.JoinHostPort(a, port))
+            }
+        }
+    }
+    if len(addrs) == 0 {
+        append(mut addrs, clone(address))
+    }
+    let mut first error = error.No
+    for i in 0..len(addrs) {
+        let left = time.Until(deadline)
+        let share = left / time.Duration(len(addrs) - i)
+        let c, err = dialOne(addrs[i], address, cfg, share)
+        if err == error.No {
+            return c, error.No
+        }
+        if first == error.No {
+            first = err
+        }
+    }
+    return Conn{}, first
+}
+
+// dialOne is Dial at one address (name: what the caller dialed).
+func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, error) {
+    let address = clone(name)
+    let udp, ?uerr = net.DialUDP("udp", addr)
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)
     let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}))

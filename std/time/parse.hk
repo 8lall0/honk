@@ -34,11 +34,23 @@ func match(s1 string, s2 string) bool {
     return true
 }
 
+// cut is value[a:b], or "\u{FFFD}" if either end falls inside a character:
+// an element that parses consumes ASCII, so such a cut only happens on a
+// way to an error (Go's byte slice would fail to parse there too).
+func cut(value string, a int, b int) string {
+    let bad = a > 0 && a < len(value) && value[a] & 0xC0 == 0x80 || b > 0 && b < len(value) && value[b] & 0xC0 == 0x80
+    if bad {
+        return "\u{FFFD}"
+    }
+    return clone(value[a:b])
+}
+
 // lookup finds which of tab starts val: (index, rest, ok).
 func lookup(tab []string, val string) (int, string, bool) {
     for i in 0..len(tab) {
         let v = tab[i]
-        if len(val) >= len(v) && match(clone(val[0:len(v)]), v) {
+        // (the names are ASCII: a prefix ending inside a character cannot match)
+        if len(val) >= len(v) && (len(val) == len(v) || val[len(v)] & 0xC0 != 0x80) && match(clone(val[0:len(v)]), v) {
             return i, clone(val[len(v):len(val)]), true
         }
     }
@@ -98,7 +110,7 @@ func skip(value0 string, prefix0 string) (string, bool) {
             return value, false
         }
         prefix = clone(prefix[1:len(prefix)])
-        value = clone(value[1:len(value)])
+        value = cut(value, 1, len(value))
     }
     return value, true
 }
@@ -150,7 +162,7 @@ func parseNanoseconds(value string, nbytes0 int) (int, string, bool) {
     if nbytes > 10 {
         nbytes = 10
     }
-    let ns, ok = atoi(clone(value[1:nbytes]))
+    let ns, ok = atoi(cut(value, 1, nbytes))
     if !ok {
         return 0, "", false
     }
@@ -170,11 +182,11 @@ func parseSignedOffset(value string) int {
     if len(value) == 0 || (value[0] != '-' && value[0] != '+') {
         return 0
     }
-    let n = leadingDigits(clone(value[1:len(value)]))
+    let n = leadingDigits(cut(value, 1, len(value)))
     if n == 0 || n > 18 {
         return 0
     }
-    let x, _ = atoi(clone(value[1:1 + n]))
+    let x, _ = atoi(cut(value, 1, 1 + n))
     if x > 23 {
         return 0
     }
@@ -182,7 +194,7 @@ func parseSignedOffset(value string) int {
 }
 
 func parseGMT(value string) int {
-    let rest = clone(value[3:len(value)])
+    let rest = cut(value, 3, len(value))
     if len(rest) == 0 {
         return 3
     }
@@ -195,10 +207,10 @@ func parseTimeZone(value string) (int, bool) {
     if len(value) < 3 {
         return 0, false
     }
-    if len(value) >= 4 && (clone(value[0:4]) == "ChST" || clone(value[0:4]) == "MeST") {
+    if len(value) >= 4 && (cut(value, 0, 4) == "ChST" || cut(value, 0, 4) == "MeST") {
         return 4, true
     }
-    if clone(value[0:3]) == "GMT" {
+    if cut(value, 0, 3) == "GMT" {
         return parseGMT(value), true
     }
     if value[0] == '+' || value[0] == '-' {
@@ -212,7 +224,7 @@ func parseTimeZone(value string) (int, bool) {
     if upper == 5 && value[4] == 'T' {
         return 5, true
     }
-    if upper == 4 && (value[3] == 'T' || clone(value[0:4]) == "WITA") {
+    if upper == 4 && (value[3] == 'T' || cut(value, 0, 4) == "WITA") {
         return 4, true
     }
     if upper == 3 {
@@ -315,8 +327,8 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             if len(value) < 2 {
                 ok = false
             } else {
-                let y, yok = atoi(clone(value[0:2]))
-                value = clone(value[2:len(value)])
+                let y, yok = atoi(cut(value, 0, 2))
+                value = cut(value, 2, len(value))
                 ok = yok
                 year = y
                 if year >= 69 {
@@ -329,8 +341,8 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             if len(value) < 4 || !isDigitAt(value, 0) {
                 ok = false
             } else {
-                let y, yok = atoi(clone(value[0:4]))
-                value = clone(value[4:len(value)])
+                let y, yok = atoi(cut(value, 0, 4))
+                value = cut(value, 4, len(value))
                 ok = yok
                 year = y
             }
@@ -354,7 +366,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             ok = wok
         } else if k == stdDay || k == stdUnderDay || k == stdZeroDay {
             if k == stdUnderDay && len(value) > 0 && value[0] == ' ' {
-                value = clone(value[1:len(value)])
+                value = cut(value, 1, len(value))
             }
             let d, rest, dok = getnum(value, k == stdZeroDay)
             day = d
@@ -363,7 +375,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         } else if k == stdUnderYearDay || k == stdZeroYearDay {
             for _ in 0..2 {
                 if k == stdUnderYearDay && len(value) > 0 && value[0] == ' ' {
-                    value = clone(value[1:len(value)])
+                    value = cut(value, 1, len(value))
                 }
             }
             let d, rest, dok = getnum3(value, k == stdZeroYearDay)
@@ -414,15 +426,15 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                     nsec = ns
                     rangeErr = re
                     ok = nok
-                    value = clone(value[n:len(value)])
+                    value = cut(value, n, len(value))
                 }
             }
         } else if k == stdPM || k == stdpm {
             if len(value) < 2 {
                 ok = false
             } else {
-                let p = clone(value[0:2])
-                value = clone(value[2:len(value)])
+                let p = cut(value, 0, 2)
+                value = cut(value, 2, len(value))
                 if (k == stdPM && p == "PM") || (k == stdpm && p == "pm") {
                     pmSet = true
                 } else if (k == stdPM && p == "AM") || (k == stdpm && p == "am") {
@@ -434,7 +446,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         } else if k >= stdISO8601TZ && k <= stdNumColonSecondsTZ {
             let iso = k <= stdISO8601ColonSecondsTZ
             if iso && len(value) >= 1 && value[0] == 'Z' {
-                value = clone(value[1:len(value)])
+                value = cut(value, 1, len(value))
                 isUTC = true
             } else {
                 let mut sign = ""
@@ -445,47 +457,47 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                     if len(value) < 6 || value[3] != ':' {
                         ok = false
                     } else {
-                        sign = clone(value[0:1])
-                        hh = clone(value[1:3])
-                        mm = clone(value[4:6])
-                        value = clone(value[6:len(value)])
+                        sign = cut(value, 0, 1)
+                        hh = cut(value, 1, 3)
+                        mm = cut(value, 4, 6)
+                        value = cut(value, 6, len(value))
                     }
                 } else if k == stdNumShortTZ || k == stdISO8601ShortTZ {
                     if len(value) < 3 {
                         ok = false
                     } else {
-                        sign = clone(value[0:1])
-                        hh = clone(value[1:3])
-                        value = clone(value[3:len(value)])
+                        sign = cut(value, 0, 1)
+                        hh = cut(value, 1, 3)
+                        value = cut(value, 3, len(value))
                     }
                 } else if k == stdISO8601ColonSecondsTZ || k == stdNumColonSecondsTZ {
                     if len(value) < 9 || value[3] != ':' || value[6] != ':' {
                         ok = false
                     } else {
-                        sign = clone(value[0:1])
-                        hh = clone(value[1:3])
-                        mm = clone(value[4:6])
-                        ss = clone(value[7:9])
-                        value = clone(value[9:len(value)])
+                        sign = cut(value, 0, 1)
+                        hh = cut(value, 1, 3)
+                        mm = cut(value, 4, 6)
+                        ss = cut(value, 7, 9)
+                        value = cut(value, 9, len(value))
                     }
                 } else if k == stdISO8601SecondsTZ || k == stdNumSecondsTz {
                     if len(value) < 7 {
                         ok = false
                     } else {
-                        sign = clone(value[0:1])
-                        hh = clone(value[1:3])
-                        mm = clone(value[3:5])
-                        ss = clone(value[5:7])
-                        value = clone(value[7:len(value)])
+                        sign = cut(value, 0, 1)
+                        hh = cut(value, 1, 3)
+                        mm = cut(value, 3, 5)
+                        ss = cut(value, 5, 7)
+                        value = cut(value, 7, len(value))
                     }
                 } else {
                     if len(value) < 5 {
                         ok = false
                     } else {
-                        sign = clone(value[0:1])
-                        hh = clone(value[1:3])
-                        mm = clone(value[3:5])
-                        value = clone(value[5:len(value)])
+                        sign = cut(value, 0, 1)
+                        hh = cut(value, 1, 3)
+                        mm = cut(value, 3, 5)
+                        value = cut(value, 5, len(value))
                     }
                 }
                 if ok {
@@ -511,16 +523,16 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 }
             }
         } else if k == stdTZ {
-            if len(value) >= 3 && clone(value[0:3]) == "UTC" {
+            if len(value) >= 3 && cut(value, 0, 3) == "UTC" {
                 isUTC = true
-                value = clone(value[3:len(value)])
+                value = cut(value, 3, len(value))
             } else {
                 let n, zok = parseTimeZone(value)
                 if !zok {
                     ok = false
                 } else {
-                    zoneName = clone(value[0:n])
-                    value = clone(value[n:len(value)])
+                    zoneName = cut(value, 0, n)
+                    value = cut(value, n, len(value))
                 }
             }
         } else if k == stdFracSecond0 {
@@ -532,7 +544,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 nsec = ns
                 rangeErr = re
                 ok = nok
-                value = clone(value[ndigit:len(value)])
+                value = cut(value, ndigit, len(value))
             }
         } else if k == stdFracSecond9 {
             if len(value) >= 2 && commaOrPeriod(value[0]) && value[1] >= '0' && value[1] <= '9' {
@@ -544,7 +556,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
                 nsec = ns
                 rangeErr = re
                 ok = nok
-                value = clone(value[1 + i:len(value)])
+                value = cut(value, 1 + i, len(value))
             }
         }
         if rangeErr != "" {

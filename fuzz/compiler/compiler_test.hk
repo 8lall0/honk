@@ -1,0 +1,78 @@
+module compiler
+
+import "check"
+import "load"
+import "os"
+import "syntax"
+import "testing"
+import "time"
+
+func addExamples(f mut testing.F) {
+    let srcs = exampleSources()
+    for s in srcs {
+        f.Add([]u8(s))
+    }
+}
+
+func FuzzParse(f mut testing.F) {
+    addExamples(mut f)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let src, err = string(data)
+        if err != error.No {
+            return
+        }
+        let _toks, _d1, _ok1 = syntax.Lex(1, src)
+        let _ctoks, _d2, _ok2 = syntax.LexComments(1, src)
+        let _file, _next, _d3, _ok3 = syntax.Parse(1, "x.hk", src, 1)
+    })
+}
+
+func FuzzFormat(f mut testing.F) {
+    addExamples(mut f)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let src, err = string(data)
+        if err != error.No {
+            return
+        }
+        let out, _d, ok = syntax.Format(src)
+        if !ok {
+            return
+        }
+        let out2, d2, ok2 = syntax.Format(out)
+        if !ok2 {
+            t.Error("formatted output does not format:", d2.Msg)
+            return
+        }
+        if out2 != out {
+            t.Error("Format is not idempotent")
+        }
+    })
+}
+
+func FuzzCheck(f mut testing.F) {
+    addExamples(mut f)
+    // one scratch module: honk.mod, and main.hk rewritten per input
+    let dir = os.TempDir() + "/honk-fuzzcheck-" + str(time.Now().UnixNano())
+    let merr = os.MkdirAll(dir)
+    let werr = os.WriteFile(dir + "/honk.mod", []u8("module m\n"))
+    if merr != error.No || werr != error.No {
+        f.Log("no scratch directory")
+        return
+    }
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let ferr = os.WriteFile(dir + "/main.hk", data)
+        if ferr != error.No {
+            t.Error(ferr)
+            return
+        }
+        let p, errs = load.Load(dir, "amd64")
+        if len(errs) > 0 {
+            return
+        }
+        let c = check.Check(p)
+        if len(c.Errors()) > 0 {
+            return
+        }
+        let _ir, _unsupported = check.Generate(p, own c, "linux", true, false)
+    })
+}

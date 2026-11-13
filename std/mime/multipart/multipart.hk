@@ -13,6 +13,7 @@ import "errors"
 import "io"
 import "mime"
 import "path"
+import "strconv"
 import "strings"
 
 let ErrMessageTooLarge = error("multipart: message too large")
@@ -355,28 +356,9 @@ func (r mut Reader) next(raw bool) (Part, error) {
     }
 }
 
+// quote is Go's %q of a line.
 func quote(s string) string {
-    let mut out = "\""
-    for i in 0..len(s) {
-        let c = s[i]
-        match c {
-            '\n' {
-                append(mut out, "\\n")
-            }
-            '\r' {
-                append(mut out, "\\r")
-            }
-            '"', '\\' {
-                append(mut out, "\\")
-                append(mut out, clone(s[i:i + 1]))
-            }
-            else {
-                append(mut out, clone(s[i:i + 1]))
-            }
-        }
-    }
-    append(mut out, "\"")
-    return out
+    return strconv.Quote(s)
 }
 
 // decodeQP decodes quoted-printable data (RFC 2045 §6.7): =XX escapes,
@@ -592,28 +574,36 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
 }
 
 func escapeQuotes(s string) string {
-    let mut out = ""
+    // bytes: a name may hold any character
+    let mut out []u8
     for i in 0..len(s) {
         let c = s[i]
         match c {
             '\\' {
-                append(mut out, "\\\\")
+                append(mut out, '\\')
+                append(mut out, '\\')
             }
             '"' {
-                append(mut out, "\\\"")
+                append(mut out, '\\')
+                append(mut out, '"')
             }
             '\r' {
-                append(mut out, "%0D")
+                append(mut out, '%')
+                append(mut out, '0')
+                append(mut out, 'D')
             }
             '\n' {
-                append(mut out, "%0A")
+                append(mut out, '%')
+                append(mut out, '0')
+                append(mut out, 'A')
             }
             else {
-                append(mut out, clone(s[i:i + 1]))
+                append(mut out, c)
             }
         }
     }
-    return out
+    let text, _ = string(out)
+    return text
 }
 
 // FileContentDisposition is the Content-Disposition of a form file.

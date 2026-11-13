@@ -1,0 +1,25 @@
+// Fuzz tests for the standard library's parsers and encoders, black-box:
+// each target must not panic on any input, and what parses must print back
+// to something that parses the same (round trips). honk test fuzz/stdlib
+// runs them on their seeds and saved inputs; honk test -fuzz FuzzJSON
+// fuzz/stdlib generates inputs (see scripts/fuzz.sh).
+module stdlib
+
+// text is data as a string, if it is valid UTF-8 (Honk strings are).
+func text(data []u8) (string, bool) {
+    let s, err = string(data)
+    return s, err == error.No
+}
+
+// same reports whether a and b hold the same bytes.
+func same(a []u8, b []u8) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}

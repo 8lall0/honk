@@ -1,0 +1,363 @@
+module stdlib
+
+import "crypto/tls"
+import "crypto/x509"
+import "encoding/base64"
+import "encoding/hex"
+import "encoding/json"
+import "encoding/pem"
+import "math/big"
+import "mime"
+import "mime/multipart"
+import "net/http"
+import "net/http/hpack"
+import "net/http/qpack"
+import "net/quic"
+import "net/url"
+import "path"
+import "strconv"
+import "strings"
+import "testing"
+import "time"
+
+func FuzzJSON(f mut testing.F) {
+    f.Add([]u8(`{"a": [1, 2.5e3, "xé", true, null], "b": {}}`))
+    f.Add([]u8(`[[[]]]`))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let v, err = json.Parse(s)
+        if json.Valid(s) != (err == error.No) {
+            t.Error("Valid and Parse disagree:", err)
+        }
+        if err != error.No {
+            return
+        }
+        let m1, err1 = json.Marshal(v)
+        if err1 != error.No {
+            t.Error("Marshal:", err1)
+            return
+        }
+        let v2, err2 = json.Parse(m1)
+        if err2 != error.No {
+            t.Error("Marshal's output does not parse:", err2, m1)
+            return
+        }
+        let m2, _ = json.Marshal(v2)
+        if m1 != m2 {
+            t.Error("not a fixed point:", m1, "then", m2)
+        }
+    })
+}
+
+func FuzzURL(f mut testing.F) {
+    f.Add([]u8("https://user:pw@example.com:8080/a/b%20c?q=1&r=%2F#frag"))
+    f.Add([]u8("mailto:x@y.z"))
+    f.Add([]u8("//[::1]:80/p"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let _r, _ = url.ParseRequestURI(s)
+        let u, err = url.Parse(s)
+        if err != error.No {
+            return
+        }
+        let s1 = u.String()
+        // as Go's: a host with a zone (%) or other characters escaped does
+        // not always parse back ("[::1%25]t%CC%B70]"), in Go too
+        if strings.ContainsAny(u.Host, "%") || !isASCII(u.Host) {
+            return
+        }
+        let u2, err2 = url.Parse(s1)
+        if err2 != error.No {
+            t.Error("String's output does not parse:", s1, err2)
+            return
+        }
+        let s2 = u2.String()
+        if s1 != s2 {
+            t.Error("not a fixed point:", s1, "then", s2)
+        }
+        let _q = u.Query()
+        let _h = u.Hostname()
+        let _p = u.Port()
+    })
+}
+
+func isASCII(s string) bool {
+    for i in 0..len(s) {
+        if s[i] >= 128 {
+            return false
+        }
+    }
+    return true
+}
+
+func FuzzQuery(f mut testing.F) {
+    f.Add([]u8("a=1&b=%20x&a=2&c"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let v, err = url.ParseQuery(s)
+        if err != error.No {
+            return
+        }
+        let e1 = v.Encode()
+        let v2, err2 = url.ParseQuery(e1)
+        if err2 != error.No {
+            t.Error("Encode's output does not parse:", e1, err2)
+            return
+        }
+        let e2 = v2.Encode()
+        if e1 != e2 {
+            t.Error("not a fixed point:", e1, "then", e2)
+        }
+    })
+}
+
+func FuzzBase64Hex(f mut testing.F) {
+    f.Add([]u8("aGVsbG8="))
+    f.Add([]u8("68656c6c6f"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if ok {
+            let _b, _ = base64.StdEncoding.DecodeString(s)
+            let _u, _ = base64.URLEncoding.DecodeString(s)
+            let _r, _ = base64.RawStdEncoding.DecodeString(s)
+            let _h, _ = hex.DecodeString(s)
+        }
+        let enc = base64.StdEncoding.EncodeToString(data)
+        let dec, err = base64.StdEncoding.DecodeString(enc)
+        if err != error.No || !same(dec, data) {
+            t.Error("base64 round trip:", err)
+        }
+        let henc = hex.EncodeToString(data)
+        let hdec, herr = hex.DecodeString(henc)
+        if herr != error.No || !same(hdec, data) {
+            t.Error("hex round trip:", herr)
+        }
+    })
+}
+
+func FuzzPEM(f mut testing.F) {
+    f.Add([]u8("-----BEGIN X-----\nK: v\n\naGVsbG8=\n-----END X-----\n"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let b, _rest, ok = pem.Decode(data)
+        if !ok {
+            return
+        }
+        let enc = pem.EncodeToMemory(b)
+        let b2, _rest2, ok2 = pem.Decode(enc)
+        if !ok2 {
+            t.Error("EncodeToMemory's output does not decode")
+            return
+        }
+        if b2.Type != b.Type || !same(b2.Bytes, b.Bytes) {
+            t.Error("round trip changed the block")
+        }
+    })
+}
+
+func FuzzStrconv(f mut testing.F) {
+    f.Add([]u8("-0x1_F"))
+    f.Add([]u8("1e308"))
+    f.Add([]u8(`"a\tbé"`))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let _a, _ = strconv.Atoi(s)
+        let _f, _ = strconv.ParseFloat(s)
+        let n, err = strconv.ParseInt(s, 0)
+        if err == error.No {
+            let back, berr = strconv.ParseInt(strconv.FormatInt(n, 10), 10)
+            if berr != error.No || back != n {
+                t.Error("FormatInt round trip:", n)
+            }
+        }
+        let _u, _ = strconv.Unquote(s)
+        let q = strconv.Quote(s)
+        let uq, qerr = strconv.Unquote(q)
+        if qerr != error.No || uq != s {
+            t.Error("Quote round trip:", q, qerr)
+        }
+    })
+}
+
+func FuzzTime(f mut testing.F) {
+    f.Add([]u8("2026-11-13T10:20:30.123+01:00"))
+    f.Add([]u8("1h2m3.5s"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let tm, err = time.Parse(time.RFC3339Nano, s)
+        if err == error.No {
+            let out = tm.Format(time.RFC3339Nano)
+            let tm2, err2 = time.Parse(time.RFC3339Nano, out)
+            if err2 != error.No || !tm2.Equal(tm) {
+                t.Error("Format round trip:", out, err2)
+            }
+        }
+        let _a, _ = time.Parse(time.RFC1123Z, s)
+        let _b, _ = time.Parse(time.Kitchen, s)
+        let d, derr = time.ParseDuration(s)
+        if derr == error.No {
+            let d2, err3 = time.ParseDuration(d.String())
+            if err3 != error.No || d2 != d {
+                t.Error("Duration round trip:", d.String(), err3)
+            }
+        }
+    })
+}
+
+func FuzzMime(f mut testing.F) {
+    f.Add([]u8(`text/html; charset="utf-8"; title*=UTF-8''%e2%82%ac`))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let mt, params, err = mime.ParseMediaType(s)
+        if err != error.No {
+            return
+        }
+        let out = mime.FormatMediaType(mt, params)
+        if out == "" {
+            return
+        }
+        let mt2, _p2, err2 = mime.ParseMediaType(out)
+        if err2 != error.No || mt2 != mt {
+            t.Error("FormatMediaType round trip:", out, err2)
+        }
+    })
+}
+
+func FuzzMultipart(f mut testing.F) {
+    f.Add([]u8("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut r = multipart.NewReader(data, "B")
+        for _ in 0..100 {
+            let p, err = r.NextPart()
+            if err != error.No {
+                return
+            }
+            let _n = p.FormName()
+            let _f = p.FileName()
+        }
+    })
+}
+
+func FuzzHeaders(f mut testing.F) {
+    f.Add([]u8{0x82, 0x86, 0x84, 0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff})
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut d = hpack.NewDecoder(4096)
+        let _a, _ = d.Decode(data)
+        let _b, _ = d.Decode(data)
+        let _c, _ = hpack.HuffmanDecode(data)
+        let _q, _ = qpack.Decode(data)
+        let _v, _, _ = quic.ReadVarint(data, 0)
+    })
+}
+
+func FuzzCookie(f mut testing.F) {
+    f.Add([]u8("id=a3fWa; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Secure; HttpOnly; SameSite=Lax"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let _a, _ = http.ParseCookie(s)
+        let c, err = http.ParseSetCookie(s)
+        if err == error.No && c.Valid() == error.No {
+            let s1 = c.String()
+            let c2, err2 = http.ParseSetCookie(s1)
+            if err2 != error.No || c2.String() != s1 {
+                t.Error("Set-Cookie round trip:", s1, err2)
+            }
+        }
+    })
+}
+
+func FuzzX509(f mut testing.F) {
+    f.Add([]u8{0x30, 0x82, 0x01, 0x0a, 0x02, 0x01, 0x00})
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let _c, _ = x509.ParseCertificate(data)
+        let _k, _ = x509.ParsePKCS8PrivateKey(data)
+        let _e, _ = x509.ParseECPrivateKey(data)
+        let _r, _ = x509.ParsePKCS1PrivateKey(data)
+    })
+}
+
+func FuzzBig(f mut testing.F) {
+    f.Add([]u8("-0x_1234_5678_9abc_def0_1234"))
+    f.Add([]u8("123456789012345678901234567890"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let x, pok = big.Parse(s, 0)
+        if !pok {
+            return
+        }
+        let out = x.String()
+        let y, ok2 = big.Parse(out, 10)
+        if !ok2 || y.Cmp(x) != 0 {
+            t.Error("String round trip:", out)
+        }
+        let _h = x.Text(16)
+        let _m = x.Mul(x)
+    })
+}
+
+func FuzzPathStrings(f mut testing.F) {
+    f.Add([]u8("/a/./b/../../c//d/"))
+    f.Add([]u8("ǅungla ΣΑΣ İ ß"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let c = path.Clean(s)
+        if path.Clean(c) != c {
+            t.Error("Clean is not idempotent:", s, c)
+        }
+        let _u = strings.ToUpper(s)
+        let _l = strings.ToLower(s)
+        let _e = strings.EqualFold(s, _u)
+        let _f = strings.Fields(s)
+    })
+}
+
+func FuzzTLSServerHello(f mut testing.F) {
+    // a client's handshake fed arbitrary server messages
+    f.Add([]u8{2, 0, 0, 70, 3, 3})
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut q, err = tls.NewQUICClient(tls.Config{ ServerName: "example.com", NextProtos: []string{"h3"} }, []u8{})
+        if err != error.No {
+            t.Error(err)
+            return
+        }
+        let _out = q.Out(tls.QUICInitial)
+        let _e1 = q.Feed(tls.QUICInitial, data)
+        let _e2 = q.Feed(tls.QUICHandshake, data)
+    })
+}
+
+func FuzzTLSClientHello(f mut testing.F) {
+    // a server's handshake fed arbitrary client messages
+    f.Add([]u8{1, 0, 0, 40, 3, 3})
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut q = tls.NewQUICServer(tls.Config{ NextProtos: []string{"h3"} }, []u8{})
+        let _e1 = q.Feed(tls.QUICInitial, data)
+        let _out = q.Out(tls.QUICInitial)
+    })
+}

@@ -171,6 +171,24 @@ func escape(s string, mode int) string {
     return text
 }
 
+// quoteCut is Go's strconv.Quote of the bytes s[i:end], which may end
+// inside a character: those bytes are \xNN, as Go writes invalid UTF-8.
+func quoteCut(s string, i int, end int) string {
+    let mut b = end
+    for b > i && b < len(s) && s[b] & 0xC0 == 0x80 {
+        b--
+    }
+    let q = strconv.Quote(clone(s[i:b]))
+    let mut out = clone(q[0:len(q) - 1])
+    let hexd = "0123456789abcdef"
+    for k in b..end {
+        let hi = int(s[k] >> 4)
+        let lo = int(s[k] & 15)
+        out += "\\x" + hexd[hi:hi + 1] + hexd[lo:lo + 1]
+    }
+    return out + "\""
+}
+
 func escapeError(s string) error {
     return error(format("invalid URL escape {}", strconv.Quote(s)))
 }
@@ -190,7 +208,7 @@ func unescape(s string, mode int) (string, error) {
                     if end - i > 3 {
                         end = i + 3
                     }
-                    return "", escapeError(clone(s[i:end]))
+                    return "", error("invalid URL escape " + quoteCut(s, i, end))
                 }
                 if mode == encodeHost && unhex(s[i + 1]) < 8 && clone(s[i:i + 3]) != "%25" {
                     return "", escapeError(clone(s[i:i + 3]))

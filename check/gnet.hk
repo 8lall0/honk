@@ -273,6 +273,8 @@ entry:
   %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %fail, label %made
 made:
+  %tcp = xor i1 %isudp, true
+  call void @honk_net_nodelay(i32 %fd, i1 %tcp)
 {{SETUP}}  br i1 %is6, label %v6, label %done
 v6:
   %only = icmp eq i64 %mode, 2
@@ -439,6 +441,21 @@ fail:
   ret { i64, i64 } %f
 }
 
+; net_nodelay turns Nagle's algorithm off on a TCP socket (as Go does):
+; a reply written in two parts would otherwise wait for the peer's
+; delayed ACK (40 ms)
+define private void @honk_net_nodelay(i32 %fd, i1 %tcp) {
+entry:
+  %one = alloca i32
+  br i1 %tcp, label %set, label %done
+set:
+  store i32 1, ptr %one
+  %r = call i32 @setsockopt(i32 %fd, i32 6, i32 1, ptr %one, i32 4)
+  br label %done
+done:
+  ret void
+}
+
 define private { i64, i64 } @honk_net_accept(i64 %l) {
 entry:
   %l32 = trunc i64 %l to i32
@@ -448,6 +465,7 @@ entry:
   %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %fail, label %made
 made:
+  call void @honk_net_nodelay(i32 %fd, i1 true)
 {{SETUP}}  %fd64 = sext i32 %fd to i64
   %r = insertvalue { i64, i64 } zeroinitializer, i64 %fd64, 0
   ret { i64, i64 } %r
@@ -741,6 +759,8 @@ entry:
   %bad = icmp eq i64 %fd, -1
   br i1 %bad, label %fail, label %made
 made:
+  %tcp = xor i1 %isudp, true
+  call void @honk_net_nodelay(i64 %fd, i1 %tcp)
   br i1 %is6, label %v6, label %done
 v6:
   %only = icmp eq i64 %mode, 2
@@ -905,6 +925,18 @@ fail:
   ret { i64, i64 } %f
 }
 
+define private void @honk_net_nodelay(i64 %fd, i1 %tcp) {
+entry:
+  %one = alloca i32
+  br i1 %tcp, label %set, label %done
+set:
+  store i32 1, ptr %one
+  %r = call i32 @setsockopt(i64 %fd, i32 6, i32 1, ptr %one, i32 4)
+  br label %done
+done:
+  ret void
+}
+
 define private { i64, i64 } @honk_net_accept(i64 %l) {
 entry:
   call void @honk_enter_native()
@@ -916,6 +948,7 @@ entry:
 made:
   %h = inttoptr i64 %fd to ptr
   %hi = call i32 @SetHandleInformation(ptr %h, i32 1, i32 0)
+  call void @honk_net_nodelay(i64 %fd, i1 true)
   %r = insertvalue { i64, i64 } zeroinitializer, i64 %fd, 0
   ret { i64, i64 } %r
 fail:

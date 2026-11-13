@@ -1,0 +1,31 @@
+// Fuzz tests for the compiler itself: the lexer, the parser and the
+// formatter must not crash on any input, the formatter must be idempotent,
+// and a program that loads must check (and, if it checks, generate IR)
+// without crashing, whatever it holds. Seeds: the examples' programs.
+module compiler
+
+import "os"
+import "strings"
+
+// exampleSources are the main.hk files of the examples, as seeds.
+func exampleSources() []string {
+    let mut out []string
+    let entries, err = os.ReadDir("../../examples")
+    if err != error.No {
+        return out
+    }
+    for e in entries {
+        if !e.IsDir() || e.Name() == "errors" {
+            continue
+        }
+        let data, rerr = os.ReadFile("../../examples/" + e.Name() + "/main.hk")
+        if rerr != error.No {
+            continue
+        }
+        let s, serr = string(data)
+        if serr == error.No && !strings.Contains(s, "\nasm") {
+            append(mut out, own s)
+        }
+    }
+    return out
+}

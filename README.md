@@ -212,12 +212,31 @@ channels, conflicting `rc` access, deadlock).
   one-file project; a directory is a project of its own. The first line of
   the (main) file is `// expect: <message>`; a second line `// skip: <why>`
   skips it, or `// arch: amd64` checks it for that target.
+- `fuzz/<module>/`: fuzz tests of the standard library and the compiler
+  (`honk test` on their seeds and on the inputs that once failed,
+  `testdata/fuzz/FuzzXxx`).
 - a check that every source file is formatted (`honk fmt -l`).
 
 `-run text` filters by name, `-j n` sets the parallelism, `-bootstrap`
 also checks that the compiler built by honk emits the same IR for itself,
 `-seed` that the seed still builds the compiler, and `-update-seed`
-regenerates the seed.
+regenerates the seed. `-sanitize address` builds the examples with
+AddressSanitizer (with `ASAN_OPTIONS=detect_leaks=1`, LeakSanitizer too).
+
+The longer checks (Linux; `scripts/nightly.sh` runs them all, see
+`scripts/nightly/README` for a systemd timer):
+
+- `scripts/fuzz.sh [seconds] [jobs]`: every fuzz test under `fuzz/` with
+  libFuzzer; a failing input lands in its `testdata/fuzz`.
+- `scripts/diffexec.py ./honk [n]`: random programs (`scripts/progen.py`)
+  built six ways (-O2, one unit, -O0, -g, ASan, arm64 under qemu) must
+  print the same and end the same way.
+- `scripts/interop.sh`: the TLS and HTTP stacks against curl (HTTP/1.1,
+  2, 3), OpenSSL and Go, both directions, ECDSA and RSA keys.
+- `scripts/bench.sh [save]`: benchmarks (crypto, runtime, HTTP, build
+  times, sizes) against `bench/baseline.txt`.
+- `scripts/modeldiff.py`, `scripts/ownmatrix.py`: the ownership checker
+  against the proven model and every borrow/change combination.
 
 ## Not yet
 

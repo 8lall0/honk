@@ -1,0 +1,14 @@
+The nightly checks as a systemd user timer (02:00, or at the next boot if
+the machine was off):
+
+    cp scripts/nightly/honk-nightly.* ~/.config/systemd/user/
+    # edit WorkingDirectory and ExecStart in the .service if the checkout
+    # is not ~/Workspace/honk
+    systemctl --user daemon-reload
+    systemctl --user enable --now honk-nightly.timer
+
+Results: ~/.cache/honk/nightly/<date>/summary (and a log per step).
+Run once by hand: scripts/nightly.sh (NIGHTLY_SKIP="fuzz bench" for a
+shorter run). It takes about an hour with the defaults: the suite and its
+bootstrap, the examples under ASan, 40000 model programs, 19 fuzz targets
+for 10 minutes each (half the CPUs at once), the benchmarks.

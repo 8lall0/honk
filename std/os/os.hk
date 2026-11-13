@@ -48,6 +48,27 @@ func Args() []string {
     return args()
 }
 
+// TempDir is the directory for temporary files, as Go's: $TMPDIR on Unix
+// (else /tmp); %TMP%, %TEMP% or %USERPROFILE% on Windows (else the
+// Windows directory's Temp).
+func TempDir() string {
+    if GOOS() == "windows" {
+        let names = []string{"TMP", "TEMP", "USERPROFILE"}
+        for n in names {
+            let d = Getenv(n)
+            if d != "" {
+                return d
+            }
+        }
+        return "C:\\Windows\\Temp"
+    }
+    let d = Getenv("TMPDIR")
+    if d != "" {
+        return d
+    }
+    return "/tmp"
+}
+
 // Getenv returns the value of an environment variable, or "" if unset.
 func Getenv(key string) string {
     let v, _ = lookup_env(key)

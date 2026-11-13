@@ -29,7 +29,7 @@ import "thread"
 import "time"
 
 struct Job {
-    kind int // 0 example, 1 must-fail program, 2 check-only example
+    kind int // 0 example, 1 must-fail program, 2 check-only example, 3 fuzz module
     name string
     dir  string
 }
@@ -170,8 +170,11 @@ func worker(todo chan Job, results chan Result, honk own string, update bool, sa
             1 {
                 r.msg = runFailing(job.dir, job.name, honk)
             }
-            else {
+            2 {
                 r.msg = checkOnly(job.dir, honk)
+            }
+            else {
+                r.msg = fuzzReplay(job.dir, honk)
             }
         }
         r.ok = r.msg == "" || strings.HasPrefix(r.msg, "SKIP ")
@@ -197,6 +200,16 @@ func listJobs(filter string) ([]Job, error) {
             kind = 2
         }
         append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
+    }
+    // the fuzz tests' seeds and saved inputs (failures found before)
+    let fuzzMods, ferr = os.ReadDir("fuzz")
+    if ferr == error.No {
+        for e in fuzzMods {
+            let dir = "fuzz/" + e.Name()
+            if e.IsDir() && strings.Contains(dir, filter) {
+                append(mut jobs, Job{ kind: 3, name: clone(dir), dir: dir })
+            }
+        }
     }
     let errs, ?err = os.ReadDir("examples/errors")
     for i in 0..len(errs) {
@@ -447,6 +460,17 @@ func runFailing(path string, name string, honk string) string {
 
 // checkOnly type-checks an example for each target, and checks that an
 // unknown target is rejected.
+// fuzzReplay runs a fuzz module's tests (honk test): its targets on
+// their seeds and on the inputs saved in testdata/fuzz.
+func fuzzReplay(dir string, honk string) string {
+    let args = []string{"test", clone(dir)}
+    let out, eout, code = honkRun(honk, args, "")
+    if code != 0 {
+        return fmt.Sprintf("  honk test {}: exit {}\n{}{}", dir, code, out, eout)
+    }
+    return ""
+}
+
 func checkOnly(dir string, honk string) string {
     let archs = []string{"amd64", "arm64"}
     for i in 0..len(archs) {

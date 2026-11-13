@@ -1,0 +1,44 @@
+// The interop client (scripts/interop.sh): one GET with net/http's client
+// trusting the test CA. Usage: client url ca-file h1|h2|h3|tls12|tls13;
+// prints the protocol, the status and the body's first line.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "fmt"
+import "net/http"
+import "os"
+import "strings"
+import "time"
+
+func main() error {
+    let args = os.Args()
+    if len(args) != 4 {
+        return error("usage: client url ca-file h1|h2|h3|tls12|tls13")
+    }
+    let ca, ?err = os.ReadFile(args[2])
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM(ca)
+    let mut c = http.NewClient()
+    c.Timeout = 10 * time.Second
+    c.TLSClientConfig.RootCAs = clone(roots)
+    match args[3] {
+        "h1" {
+            c.DisableHTTP2 = true
+        }
+        "h3" {
+            c.HTTP3 = true
+        }
+        "tls12" {
+            c.TLSClientConfig.MaxVersion = tls.VersionTLS12
+        }
+        "tls13" {
+            c.TLSClientConfig.MinVersion = tls.VersionTLS13
+        }
+    }
+    let r, ?err = c.Get(args[1])
+    let body, _ = string(r.Body)
+    let lines = strings.Split(body, "\n")
+    fmt.Println(r.Proto, r.StatusCode, lines[0])
+    return error.No
+}

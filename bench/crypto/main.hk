@@ -1,0 +1,75 @@
+// Crypto throughput: lines "name value unit better", better being
+// "higher" or "lower" (scripts/bench.sh compares them with a baseline).
+module main
+
+import "crypto/aes"
+import "crypto/chacha20poly1305"
+import "crypto/cipher"
+import "crypto/ecdh"
+import "crypto/ecdsa"
+import "crypto/sha256"
+import "crypto/sha512"
+import "fmt"
+import "strconv"
+import "time"
+
+func report(name string, v f64, unit string, better string) {
+    fmt.Println(name, strconv.FormatFloat(v, 'f', 1), unit, better)
+}
+
+func mbps(n int, d time.Duration) f64 {
+    return f64(n) / 1e6 / d.Seconds()
+}
+
+func main() error {
+    let size = 64 << 20
+    let mut data []u8
+    for i in 0..size {
+        append(mut data, u8(i & 255))
+    }
+    let mut t = time.Now()
+    let _h = sha256.Sum256(data)
+    report("sha256", mbps(size, time.Since(t)), "MB/s", "higher")
+    t = time.Now()
+    let _h5 = sha512.Sum512(data)
+    report("sha512", mbps(size, time.Since(t)), "MB/s", "higher")
+
+    let blk, ?err = aes.NewCipher(data[0:16])
+    let g, ?err = cipher.NewGCM(own blk)
+    let nonce = data[0:12]
+    t = time.Now()
+    let _ct = g.Seal([]u8{}, nonce, data, []u8{})
+    report("aes128gcm", mbps(size, time.Since(t)), "MB/s", "higher")
+    let c, ?err = chacha20poly1305.New(data[0:32])
+    t = time.Now()
+    let _ct2 = c.Seal([]u8{}, nonce, data, []u8{})
+    report("chacha20poly1305", mbps(size, time.Since(t)), "MB/s", "higher")
+
+    let k, ?err = ecdsa.GenerateKey("P-256")
+    let digest = sha256.Sum256(data[0:100])
+    let n = 300
+    t = time.Now()
+    let mut sig []u8
+    for _ in 0..n {
+        let s, ?err = ecdsa.SignASN1(k, digest[:])
+        sig = s
+    }
+    report("p256sign", f64(time.Since(t).Microseconds()) / f64(n), "us", "lower")
+    t = time.Now()
+    for _ in 0..n {
+        if !ecdsa.VerifyASN1(k.Public(), digest[:], sig) {
+            return error("verify failed")
+        }
+    }
+    report("p256verify", f64(time.Since(t).Microseconds()) / f64(n), "us", "lower")
+    let x = ecdh.X25519()
+    let a, ?err = x.GenerateKey()
+    let b, ?err = x.GenerateKey()
+    let bp = b.PublicKey()
+    t = time.Now()
+    for _ in 0..n {
+        let _s, ?err = a.ECDH(bp)
+    }
+    report("x25519", f64(time.Since(t).Microseconds()) / f64(n), "us", "lower")
+    return error.No
+}

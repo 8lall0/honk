@@ -1,0 +1,59 @@
+// The interop server (scripts/interop.sh): HTTPS (HTTP/1.1 and HTTP/2 by
+// ALPN, TLS 1.2 and 1.3) on a TCP port and HTTP/3 on a UDP port, with
+// the ECDSA or RSA test certificate. /hello answers with what the request
+// came over. Usage: server tcp-port udp-port ecdsa|rsa testdata-dir
+module main
+
+import "crypto/tls"
+import "fmt"
+import "net"
+import "net/http"
+import "net/quic"
+import "os"
+import "routine"
+import "thread"
+
+func serveTCP(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
+    return s.ServeTLSWith(own l, cert)
+}
+
+func serveUDP(s own http.Server, l own quic.Listener) error {
+    return s.ServeHTTP3(own l)
+}
+
+func version(v int) string {
+    match v {
+        tls.VersionTLS12 {
+            return "tls1.2"
+        }
+        tls.VersionTLS13 {
+            return "tls1.3"
+        }
+    }
+    return "tls?"
+}
+
+func main() error {
+    let args = os.Args()
+    if len(args) != 5 {
+        return error("usage: server tcp-port udp-port ecdsa|rsa testdata-dir")
+    }
+    let dir = args[4]
+    let certPEM, ?err = os.ReadFile(dir + "/" + args[3] + ".pem")
+    let keyPEM, ?err = os.ReadFile(dir + "/" + args[3] + ".key")
+    let cert, ?err = tls.X509KeyPair(certPEM, keyPEM)
+    let gp = thread.NewPool(routine.NumCPU())
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/hello", own func(w mut http.ResponseWriter, r http.Request) {
+        let _, _ = fmt.Fprint(mut w, "hello ", r.Proto, " ", version(r.TLS.Version), " ", len(r.Body))
+    })
+    let l, ?err = net.Listen("tcp", "127.0.0.1:" + args[1])
+    let ql, ?err = quic.Listen("127.0.0.1:" + args[2], tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
+    let tcp = gp.Go(serveTCP(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own l, own cert))
+    let udp = gp.Go(serveUDP(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own ql))
+    fmt.Println("ready")
+    let e1, _ = recv(tcp)
+    let e2, _ = recv(udp)
+    fmt.Println("stopped:", e1, e2)
+    return error.No
+}
