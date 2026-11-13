@@ -1,6 +1,8 @@
 module http
 
+import "crypto/tls"
 import "testing"
+import "thread"
 import "time"
 
 // memConn is a transport over bytes: reads return data, writes vanish.
@@ -70,5 +72,51 @@ func FuzzReadRequest(f mut testing.F) {
             let _q = req.FormValue("b")
             let _c = req.Cookies()
         }
+    })
+}
+
+// FuzzClientResponse answers a client's GET with arbitrary bytes, as a
+// hostile server could: status line, headers, chunked or sized bodies,
+// 1xx responses, trailers.
+func FuzzClientResponse(f mut testing.F) {
+    f.Add([]u8("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=b\r\n\r\nhello"))
+    f.Add([]u8("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX: y\r\n\r\n"))
+    f.Add([]u8("HTTP/1.0 302 Found\r\nLocation: /x\r\n\r\n"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let req, err = NewRequest("GET", "http://example.com/path?q=1", []u8{})
+        if err != error.No {
+            t.Error(err)
+            return
+        }
+        let tr transport = memConn{ data: clone(data) }
+        let rd reader
+        let resp, _err, _early, _c, _r, _again = exchange(own tr, own rd, req)
+        let _s = resp.StatusCode
+        let _cs = resp.Cookies()
+    })
+}
+
+// FuzzH2Server gives the HTTP/2 server the client preface, then arbitrary
+// frames: SETTINGS, HEADERS with HPACK, CONTINUATION, DATA, padding,
+// WINDOW_UPDATE, RST_STREAM, GOAWAY... Handlers run on a pool.
+func FuzzH2Server(f mut testing.F) {
+    // SETTINGS (empty), then HEADERS on stream 1: :method GET, :scheme
+    // https, :path /, :authority x (static indexes and a literal)
+    f.Add([]u8{0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 7, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x84, 0x41, 0x01, 'x', 0x00})
+    f.Add([]u8{0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8})
+    let gp = thread.NewPool(2)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut all = []u8(h2Preface)
+        for b in data {
+            append(mut all, b)
+        }
+        let mut mux = NewServeMux()
+        mux.HandleFunc("/", own func(w mut ResponseWriter, r Request) {
+            let _, _ = w.Write([]u8("ok"))
+        })
+        let tr transport = memConn{ data: all }
+        let rd reader
+        let lim = limits{ maxHeader: 16384, maxBody: 1 << 16, pool: gp, idle: 50 * time.Millisecond, read: 50 * time.Millisecond }
+        serveH2(own tr, own rd, own mux, lim, tls.ConnectionState{})
     })
 }
