@@ -30,6 +30,15 @@ func (g mut Gen) netNative(key string) string {
         "sock_connect" {
             return "\n  %r = call i64 @honk_net_connect(i64 %p0, ptr %p1, i64 %p2, i64 %p3)\n  ret i64 %r"
         }
+        "sock_open_unix" {
+            return "\n  %r = call { i64, i64 } @honk_net_open_unix()\n  ret { i64, i64 } %r"
+        }
+        "sock_bind_unix" {
+            return "\n  %r = call i64 @honk_net_bind_unix(i64 %p0, ptr %p1)\n  ret i64 %r"
+        }
+        "sock_connect_unix" {
+            return "\n  %r = call i64 @honk_net_connect_unix(i64 %p0, ptr %p1)\n  ret i64 %r"
+        }
         "sock_wait" {
             return "\n  %r = call { i64, i64 } @honk_net_wait(i64 %p0, i64 %p1, i64 %p2)\n  ret { i64, i64 } %r"
         }
@@ -73,7 +82,8 @@ func (g mut Gen) netNative(key string) string {
 // isNetNative reports whether key is a std/net native the backend has.
 func isNetNative(key string) bool {
     let names = []string{"sock_open", "sock_open_udp", "sock_bind", "sock_listen", "sock_connect", "sock_accept", "sock_name", "sock_recv", "sock_send",
-        "sock_recvfrom", "sock_sendto", "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text"}
+        "sock_recvfrom", "sock_sendto", "sock_close", "sock_shutdown", "sock_wait", "lookup", "error_text", "lookup_error_text",
+        "sock_open_unix", "sock_bind_unix", "sock_connect_unix"}
     for i in 0..len(names) {
         if key == "std/net." + names[i] {
             return true
@@ -125,6 +135,10 @@ func (g Gen) netRuntime() string {
         s = strings.ReplaceAll(s, "{{NATIN}}", "  call void @honk_enter_native()\n")
         s = strings.ReplaceAll(s, "{{NATOUT}}", "  call void @honk_leave_native()\n")
         s = strings.ReplaceAll(s, "{{EAGAIN}}", "35")
+        s = strings.ReplaceAll(s, "{{UNPATH}}", "104")
+        s = strings.ReplaceAll(s, "{{NAMETOOLONG}}", "63")
+        // sun_len, then sun_family
+        s = strings.ReplaceAll(s, "{{UNFAM}}", "  %ul = trunc i64 %n to i8\n  %ul2 = add i8 %ul, 3\n  store i8 %ul2, ptr %sa\n  %fp = getelementptr i8, ptr %sa, i64 1\n  store i8 1, ptr %fp\n")
         s = strings.ReplaceAll(s, "{{NONBLOCK}}", "4")
         s = strings.ReplaceAll(s, "{{INPROGRESS}}", "36")
         s = strings.ReplaceAll(s, "{{SOERROR}}", "4103")
@@ -142,6 +156,9 @@ func (g Gen) netRuntime() string {
         s = strings.ReplaceAll(s, "{{NATIN}}", "")
         s = strings.ReplaceAll(s, "{{NATOUT}}", "")
         s = strings.ReplaceAll(s, "{{EAGAIN}}", "11")
+        s = strings.ReplaceAll(s, "{{UNPATH}}", "108")
+        s = strings.ReplaceAll(s, "{{NAMETOOLONG}}", "36")
+        s = strings.ReplaceAll(s, "{{UNFAM}}", "  store i16 1, ptr %sa\n")
         s = strings.ReplaceAll(s, "{{NOSIGNAL}}", "16384")
         s = strings.ReplaceAll(s, "{{SOL}}", "1")
         s = strings.ReplaceAll(s, "{{REUSE}}", "2")
@@ -1030,6 +1047,86 @@ entry:
   %s = call %str @honk_from_cstr(ptr %p)
   ret %str %s
 }
+
+; Unix domain sockets (stream): honk_net_un fills a sockaddr_un from the
+; path at sp, giving its length (-1: the path is too long)
+define private i32 @honk_net_un(ptr %sa, ptr %sp) {
+entry:
+  %s = load %str, ptr %sp
+  %p = extractvalue %str %s, 0
+  %n = extractvalue %str %s, 1
+  %long = icmp sge i64 %n, {{UNPATH}}
+  br i1 %long, label %bad, label %ok
+bad:
+  ret i32 -1
+ok:
+  call void @llvm.memset.p0.i64(ptr %sa, i8 0, i64 112, i1 false)
+{{UNFAM}}  %dst = getelementptr i8, ptr %sa, i64 2
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %p, i64 %n, i1 false)
+  %len = add i64 %n, 3
+  %l32 = trunc i64 %len to i32
+  ret i32 %l32
+}
+
+define private { i64, i64 } @honk_net_open_unix() {
+entry:
+  %fd = call i32 @socket(i32 1, i32 {{STREAM}}, i32 0)
+  %bad = icmp slt i32 %fd, 0
+  br i1 %bad, label %fail, label %made
+made:
+{{SETUP}}  %fd64 = sext i32 %fd to i64
+  %r = insertvalue { i64, i64 } zeroinitializer, i64 %fd64, 0
+  ret { i64, i64 } %r
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  %f0 = insertvalue { i64, i64 } { i64 -1, i64 0 }, i64 %en64, 1
+  ret { i64, i64 } %f0
+}
+
+define private i64 @honk_net_bind_unix(i64 %fd, ptr %sp) {
+entry:
+  %sa = alloca [112 x i8], align 8
+  %len = call i32 @honk_net_un(ptr %sa, ptr %sp)
+  %long = icmp slt i32 %len, 0
+  br i1 %long, label %toolong, label %bind
+toolong:
+  ret i64 {{NAMETOOLONG}}
+bind:
+  %fd32 = trunc i64 %fd to i32
+  %r = call i32 @bind(i32 %fd32, ptr %sa, i32 %len)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %done, label %fail
+done:
+  ret i64 0
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  ret i64 %en64
+}
+
+; connect on a Unix socket completes at once (or fails: a full backlog
+; is EAGAIN)
+define private i64 @honk_net_connect_unix(i64 %fd, ptr %sp) {
+entry:
+  %sa = alloca [112 x i8], align 8
+  %len = call i32 @honk_net_un(ptr %sa, ptr %sp)
+  %long = icmp slt i32 %len, 0
+  br i1 %long, label %toolong, label %conn
+toolong:
+  ret i64 {{NAMETOOLONG}}
+conn:
+  %fd32 = trunc i64 %fd to i32
+  %r = call i32 @connect(i32 %fd32, ptr %sa, i32 %len)
+  %ok = icmp eq i32 %r, 0
+  br i1 %ok, label %done, label %fail
+done:
+  ret i64 0
+fail:
+  %en = call i32 @honk_errno()
+  %en64 = sext i32 %en to i64
+  ret i64 %en64
+}
 `
 
 // netWindowsIR is the socket runtime over Winsock: WSAStartup on first
@@ -1517,5 +1614,18 @@ define private %str @honk_net_lookup_error_text(i64 %code) {
 entry:
   %s = call %str @honk_net_error_text(i64 %code)
   ret %str %s
+}
+
+; Unix domain sockets: not on Windows here (WSAEAFNOSUPPORT)
+define private { i64, i64 } @honk_net_open_unix() {
+  ret { i64, i64 } { i64 -1, i64 10047 }
+}
+
+define private i64 @honk_net_bind_unix(i64 %fd, ptr %sp) {
+  ret i64 10047
+}
+
+define private i64 @honk_net_connect_unix(i64 %fd, ptr %sp) {
+  ret i64 10047
 }
 `

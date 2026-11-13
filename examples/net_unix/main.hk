@@ -1,0 +1,56 @@
+// Unix domain sockets: net.Listen("unix", path) and net.Dial("unix",
+// path) give the same Listener and Conn as TCP (deadlines included); the
+// listener removes its file when closed. (Linux and macOS.)
+module main
+
+import "errors"
+import "fmt"
+import "io"
+import "net"
+import "os"
+import "strings"
+import "thread"
+import "time"
+
+func echo(l own net.Listener, done chan bool) {
+    let mut ln = l
+    for _ in 0..2 {
+        let mut c, err = ln.Accept()
+        if err != error.No {
+            fmt.Println("accept:", err)
+            break
+        }
+        let mut buf [64]u8
+        let n, _ = c.Read(mut buf[:])
+        let text, _ = string(buf[0:n])
+        let _, _ = c.Write([]u8(strings.ToUpper(text)))
+    }
+    let _ = ln.Close()
+    send(done, true)
+}
+
+func main() error {
+    let path = os.TempDir() + "/honk-net-unix-" + str(time.Now().UnixNano()) + ".sock"
+    let p = thread.NewPool(2)
+    let l, ?err = net.Listen("unix", path)
+    fmt.Println("listening on a socket file:", l.Addr() == path)
+    let done = make(chan bool, 1)
+    p.Go(echo(own l, done))
+    for word in []string{"hello", "unix sockets"} {
+        let mut c, ?err = net.Dial("unix", path)
+        let _, ?err = c.Write([]u8(word))
+        let mut buf [64]u8
+        let n, rerr = c.Read(mut buf[:])
+        if rerr != error.No && !errors.Is(rerr, io.EOF) {
+            return rerr
+        }
+        let text, _ = string(buf[0:n])
+        fmt.Println(text)
+    }
+    let _ok, _ = recv(done)
+    let _st, serr = os.Stat(path)
+    fmt.Println("file removed:", serr != error.No)
+    let _c, derr = net.Dial("unix", path)
+    fmt.Println(strings.Replace(str(derr), path, "PATH", 1))
+    return error.No
+}

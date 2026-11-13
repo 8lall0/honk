@@ -1045,7 +1045,7 @@ borrows; most others are real conflicts with `g mut` methods).
   SO_ERROR, -1 meaning timed out. A write's chunk can still block past
   the deadline once poll says writable (documented). arm64 CI links
   statically, so its cc wrapper passes -Wl,--no-warnings (static glibc
-  warns about getaddrinfo). Not yet: Unix sockets,
+  warns about getaddrinfo). Unix sockets (2026-11-13): Listen/Dial "unix" (natives sock_open_unix/bind_unix/connect_unix, sockaddr_un per OS, Listener.path removed by Close/drop; Windows: WSAEAFNOSUPPORT); examples/net_unix. Not yet:
   net/http.
 - **net/url** (2026-11-04, `std/net/url`, a port of Go 1.27's): Parse,
   ParseRequestURI, URL (Scheme, Opaque, User, Host, Path, RawPath,

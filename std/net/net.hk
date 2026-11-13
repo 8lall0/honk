@@ -42,6 +42,9 @@ func sock_listen(fd int) int
 func sock_connect(fd int, ip []u8, port int, ms int) int // ms < 0: no limit; -1 on timeout
 func sock_wait(fd int, write int, ms int) (int, int)     // 1 ready, 0 timed out
 func sock_accept(fd int) (int, int)
+func sock_open_unix() (int, int) // a Unix domain stream socket
+func sock_bind_unix(fd int, path string) int
+func sock_connect_unix(fd int, path string) int
 func sock_name(fd int, peer int, ip mut []u8) (int, int) // the ip's length, port
 func sock_recv(fd int, buf mut []u8) (int, int)
 func sock_send(fd int, data []u8) (int, int)
@@ -611,11 +614,15 @@ struct Listener {
     net  string
     addr string
     dl   time.Time // Accept's deadline (zero: none)
+    path string    // a Unix socket's file, removed by Close (as Go's)
 }
 
 // Listen listens on network ("tcp", "tcp4", "tcp6") at address
 // ("host:port"; an empty host or port 0: every address, any free port).
 func Listen(network string, address string) (Listener, error) {
+    if network == "unix" {
+        return listenUnix(address)
+    }
     if !tcpNetwork(network) {
         return Listener{}, error(format("listen {}: unknown network {}", network, network))
     }
@@ -783,6 +790,41 @@ func wait(fd int, write int, dl time.Time) (bool, int) {
     }
 }
 
+// listenUnix listens on a Unix domain socket at path (Linux, macOS): the
+// file is made by the listen and removed by Close or the drop.
+func listenUnix(path string) (Listener, error) {
+    let fd, code = sock_open_unix()
+    if code != 0 {
+        return Listener{}, opError("listen", "unix", "", path, sysError("socket", code))
+    }
+    let bc = sock_bind_unix(fd, path)
+    if bc != 0 {
+        let _ = sock_close(fd)
+        return Listener{}, opError("listen", "unix", "", path, sysError("bind", bc))
+    }
+    let lc = sock_listen(fd)
+    if lc != 0 {
+        let _ = sock_close(fd)
+        let _ = os.Remove(path)
+        return Listener{}, opError("listen", "unix", "", path, sysError("listen", lc))
+    }
+    return Listener{ fd: fd, open: true, net: "unix", addr: clone(path), path: clone(path) }, error.No
+}
+
+// dialUnix connects to the Unix domain socket at path.
+func dialUnix(path string) (Conn, error) {
+    let fd, code = sock_open_unix()
+    if code != 0 {
+        return Conn{}, opError("dial", "unix", "", path, sysError("socket", code))
+    }
+    let cc = sock_connect_unix(fd, path)
+    if cc != 0 {
+        let _ = sock_close(fd)
+        return Conn{}, opError("dial", "unix", "", path, sysError("connect", cc))
+    }
+    return Conn{ fd: fd, open: true, net: "unix", remote: clone(path) }, error.No
+}
+
 // Addr is the address l listens on ("127.0.0.1:8080", "[::]:41234").
 func (l Listener) Addr() string {
     return clone(l.addr)
@@ -795,6 +837,9 @@ func (l mut Listener) Close() error {
     }
     l.open = false
     let code = sock_close(l.fd)
+    if l.path != "" {
+        let _ = os.Remove(l.path)
+    }
     if code != 0 {
         return opError("close", l.net, "", l.addr, sysError("close", code))
     }
@@ -804,6 +849,9 @@ func (l mut Listener) Close() error {
 func (l mut Listener) drop() {
     if l.open {
         let _ = sock_close(l.fd)
+        if l.path != "" {
+            let _ = os.Remove(l.path)
+        }
     }
 }
 
@@ -841,6 +889,9 @@ func DialTimeout(network string, address string, timeout time.Duration) (Conn, e
 }
 
 func dial(network string, address string, dl time.Time) (Conn, error) {
+    if network == "unix" {
+        return dialUnix(address)
+    }
     if !tcpNetwork(network) {
         return Conn{}, error(format("dial {}: unknown network {}", network, network))
     }
