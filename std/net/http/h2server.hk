@@ -601,7 +601,25 @@ func (sv mut h2Server) dispatch(i int, mux ServeMux) {
 }
 
 // h2Handle runs a request's handler and sends back its response.
+// h2guard answers for a handler that panics: the goroutine unwinds (only
+// it stops), and the drop sends the stream a 500 in place of the result.
+struct h2guard {
+    results chan h2result
+    conn    int
+    id      int
+    done    bool
+}
+
+func (g mut h2guard) drop() {
+    if !g.done {
+        let mut h Header
+        h.Set("Content-Type", "text/plain; charset=utf-8")
+        send(g.results, h2result{ conn: g.conn, id: g.id, status: 500, header: h, body: []u8("Internal Server Error\n"), size: 22 })
+    }
+}
+
 func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result) {
+    let mut guard = h2guard{ results: results, conn: conn, id: id }
     let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id }
     let head = req.Method == "HEAD"
     mux.serve(mut w, own req)
@@ -610,5 +628,6 @@ func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan 
     if status == 0 {
         status = 200
     }
+    guard.done = true
     send(results, h2result{ conn: conn, id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head, size: w.written })
 }

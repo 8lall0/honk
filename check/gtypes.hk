@@ -415,6 +415,13 @@ func eachEnd(h mut Helper, i string, i1 string, loop string, done string) {
 
 // emitDrop drops the value stored at addr.
 func (g mut Gen) emitDrop(addr string, t int) {
+    if t == -1 {
+        // a raw buffer (variadic arguments being collected): freed
+        let b = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", b, addr))
+        g.emit(sp("call void @free(ptr %s)", b))
+        return
+    }
     if !g.needsDrop(t) {
         return
     }

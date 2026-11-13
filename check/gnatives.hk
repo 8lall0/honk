@@ -388,6 +388,10 @@ go:
   call void @honk_read_self(ptr %exe)
   %anchor = ptrtoint ptr @main to i64
   call void ` + g.tracePrint + `(ptr %slp, i64 %anchor, ptr %exe)
+  ; the copy of the executable (a goroutine's panic: the program goes on)
+  %exed = load %slice, ptr %exe
+  %exep = extractvalue %slice %exed, 0
+  call void @free(ptr %exep)
   ; a goroutine's panic leaves the program running: the next one prints
   store atomic i32 0, ptr @honk_tracing seq_cst, align 4
   br label %done
@@ -718,6 +722,18 @@ define private void @honk_panic_arith_g(i128 %a, %str %op, i128 %b, i128 %r, i1 
   %s8 = call %str @honk_str_concat(%str %s7, %str %fit)
   %s9 = call %str @honk_str_concat(%str %s8, %str %kind)
   call void @honk_panic_g(%str %s9, %str %pos)
+  call void @honk_str_free_val(%str %as)
+  call void @honk_str_free_val(%str %s1)
+  call void @honk_str_free_val(%str %s2)
+  call void @honk_str_free_val(%str %s3)
+  call void @honk_str_free_val(%str %s4)
+  call void @honk_str_free_val(%str %bs)
+  call void @honk_str_free_val(%str %s5)
+  call void @honk_str_free_val(%str %s6)
+  call void @honk_str_free_val(%str %rs)
+  call void @honk_str_free_val(%str %s7)
+  call void @honk_str_free_val(%str %s8)
+  call void @honk_str_free_val(%str %s9)
   ret void
 }
 
@@ -749,6 +765,12 @@ define private void @honk_panic_neg_g(i128 %x, %str %kind, %str %pos) cold {
   %s4 = call %str @honk_str_concat(%str %s3, %str %fit)
   %s5 = call %str @honk_str_concat(%str %s4, %str %kind)
   call void @honk_panic_g(%str %s5, %str %pos)
+  call void @honk_str_free_val(%str %s1)
+  call void @honk_str_free_val(%str %xs)
+  call void @honk_str_free_val(%str %s2)
+  call void @honk_str_free_val(%str %s3)
+  call void @honk_str_free_val(%str %s4)
+  call void @honk_str_free_val(%str %s5)
   ret void
 }
 
@@ -780,6 +802,12 @@ define private void @honk_panic_conv_g(i128 %x, %str %kind, %str %pos) cold {
   %fit = call %str @honk_static(ptr @.ov.fit0, i64 13)
   %s5 = call %str @honk_str_concat(%str %s4, %str %fit)
   call void @honk_panic_g(%str %s5, %str %pos)
+  call void @honk_str_free_val(%str %s1)
+  call void @honk_str_free_val(%str %s2)
+  call void @honk_str_free_val(%str %xs)
+  call void @honk_str_free_val(%str %s3)
+  call void @honk_str_free_val(%str %s4)
+  call void @honk_str_free_val(%str %s5)
   ret void
 }
 

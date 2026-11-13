@@ -11,6 +11,14 @@ import "syntax"
 // channel operations and at the end of each loop iteration, only in
 // programs that start goroutines.
 func (g mut Gen) stopCheck() {
+    let none []int
+    g.stopCheckResult("", "", none)
+}
+
+// stopCheckResult is stopCheck after a call whose result v (LLVM type rt,
+// of the types results) the stop path drops: the callee finished and
+// gave it, but nothing will take it.
+func (g mut Gen) stopCheckResult(v string, rt string, results []int) {
     if !g.usesGo {
         return
     }
@@ -30,6 +38,27 @@ func (g mut Gen) stopCheck() {
     g.startBlock(stop)
     // the drops run normally: what they call does not stop again
     g.emit("call void @honk_unwind(i64 1)")
+    if v != "" {
+        let mut owned = false
+        for t in results {
+            owned = owned || g.needsDrop(t)
+        }
+        if owned {
+            let addr = g.alloca(rt)
+            g.emit(sp("store %s %s, ptr %s", rt, v, addr))
+            if len(results) == 1 {
+                g.emit(sp("call void %s(ptr %s)", g.dropFn(results[0]), addr))
+            } else {
+                for i in 0..len(results) {
+                    if g.needsDrop(results[i]) {
+                        let fp = g.newTmp()
+                        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, rt, addr, str(i)))
+                        g.emit(sp("call void %s(ptr %s)", g.dropFn(results[i]), fp))
+                    }
+                }
+            }
+        }
+    }
     g.dropTemps(0)
     // the variables at the shared stop.exit (emitExits)
     g.stopExit = true

@@ -1640,5 +1640,12 @@ borrows; most others are real conflicts with `g mut` methods).
   runs with the unwinding depth raised (it is Honk code with stop checks)
   and honk_trace re-arms @honk_tracing. A function calling a `_g` helper
   is not a leaf (its callers need stop checks): ~2% on goroutine-heavy
-  CPU benchmarks. examples/goroutine_panic.
+  CPU benchmarks. examples/goroutine_panic. HTTP: an HTTP/1 handler's
+  panic closes its connection (Go's behavior); HTTP/2 and /3 handlers
+  hold an `h2guard` whose drop sends the stream a 500 (examples/
+  http_panic). Leaks fixed with it (LSan): the trace's copy of the
+  executable (8 MB a panic) and the panic strings are freed; a call's
+  owned result is dropped on its stop check's path (`stopCheckResult`;
+  shutdown used to lose it); variadic argument buffers are flagged
+  temporaries (t -1: freed) until filled.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

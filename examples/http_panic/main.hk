@@ -1,0 +1,55 @@
+// A handler that panics (it has a bug) costs one request, not the server:
+// over HTTP/1.1 its connection closes (as Go's server does), over HTTP/2
+// the stream gets a 500; the server goes on serving.
+module main
+
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "fmt"
+import "net"
+import "net/http"
+import "routine"
+import "strconv"
+import "strings"
+import "thread"
+
+func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) error {
+    return s.ServeTLSWith(own l, cert)
+}
+
+func pick(xs []string, i int) string {
+    return clone(xs[i])
+}
+
+func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
+    let mut mux = http.NewServeMux()
+    mux.HandleFunc("/item/{n}", own func(w mut http.ResponseWriter, r http.Request) {
+        let items = []string{"zero", "one"}
+        let n, _ = strconv.Atoi(r.PathValue("n"))
+        let _, _ = fmt.Fprintln(mut w, "item", pick(items, n))
+    })
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
+    let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
+    let _, port, _ = net.SplitHostPort(l.Addr())
+    let base = fmt.Sprintf("https://localhost:{}", port)
+    let _ = gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own l, own cert))
+    let mut pool = x509.NewCertPool()
+    let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
+    for proto in []string{"HTTP/1.1", "HTTP/2"} {
+        let mut c = http.NewClient()
+        c.TLSClientConfig.RootCAs = clone(pool)
+        c.DisableHTTP2 = proto == "HTTP/1.1"
+        for path in []string{"/item/1", "/item/123", "/item/0"} {
+            let r, err = c.Get(base + path)
+            if err != error.No {
+                fmt.Println(proto, path, "failed:", strings.Replace(str(err), port, "PORT", 1))
+                continue
+            }
+            let body, _ = string(r.Body)
+            fmt.Print(proto, " ", path, " ", r.StatusCode, " ", body)
+        }
+    }
+    return error.No
+}

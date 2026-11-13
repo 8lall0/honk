@@ -1583,6 +1583,11 @@ define private void @honk_panic_index_g(i64 %i, i64 %n, %str %pos) cold {
   %ns = call %str @honk_int_str(i64 %n, i1 false)
   %d = call %str @honk_str_concat(%str %c, %str %ns)
   call void @honk_panic_g(%str %d, %str %pos)
+  call void @honk_str_free_val(%str %is)
+  call void @honk_str_free_val(%str %b)
+  call void @honk_str_free_val(%str %c)
+  call void @honk_str_free_val(%str %ns)
+  call void @honk_str_free_val(%str %d)
   ret void
 }
 
@@ -2864,6 +2869,7 @@ define private void @honk_write_label(ptr %g) {
   call void @honk_write(i32 2, ptr @.s.gr2, i64 2)
   call void @honk_write(i32 2, ptr %nb, i64 %nn)
   call void @honk_write(i32 2, ptr @.s.gr3, i64 1)
+  call void @honk_str_free_val(%str %ids)
   ret void
 }
 
@@ -3325,6 +3331,10 @@ define private void @honk_busy(ptr %g, i1 %on) {
 
 ; free_g frees a finished goroutine (from its worker, off its stack)
 define private void @honk_free_g(ptr %g) {
+  ; a panic's message, kept for the error result (field 27; empty if none)
+  %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
+  %msg = load %str, ptr %msgp
+  call void @honk_str_free_val(%str %msg)
   call void @honk_coro_free(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)

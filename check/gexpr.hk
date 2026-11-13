@@ -1721,7 +1721,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     }
     // a leaf cannot block: nothing to look at after it
     if !g.knownLeafs.has(callee) && !bitsCall {
-        g.stopCheck()
+        g.stopCheckResult(v, rt, results)
     }
     if v == "" {
         let mut none []int
@@ -1751,6 +1751,17 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
+    // an argument's call may unwind (a stop, a goroutine's panic): the
+    // buffer is a temporary until all are in (t -1: freed, not dropped)
+    let mut bufFlag = ""
+    if g.usesGo {
+        let slot = g.alloca("ptr")
+        bufFlag = g.alloca("i1")
+        append(mut g.allocas, sp("  store i1 false, ptr %s\n", bufFlag))
+        g.emit(sp("store ptr %s, ptr %s", buf, slot))
+        g.emit(sp("store i1 true, ptr %s", bufFlag))
+        append(mut g.temps, cvar{ addr: slot, t: -1, flag: clone(bufFlag) })
+    }
     for i in 0..n {
         let pt = ci.Params[start + i].T
         let mut v = ""
@@ -1767,6 +1778,9 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
         let ep = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
         g.emit(sp("store %s %s, ptr %s", et, v, ep))
+    }
+    if bufFlag != "" {
+        g.emit(sp("store i1 false, ptr %s", bufFlag))
     }
     let ns = str(n)
     let s = g.sliceValue(buf, ns, ns)
