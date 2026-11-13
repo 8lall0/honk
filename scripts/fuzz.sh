@@ -27,7 +27,7 @@ for d in fuzz/*/ $(find std -name '*_test.hk' -exec dirname {} \; | sort -u); do
 done > "$LOGS/targets"
 echo "fuzzing $(wc -l < "$LOGS/targets") targets for ${T}s each, $J at once (logs: $LOGS)"
 # libFuzzer's memory limit stays its default 2 GB per target
-xargs -P "$J" -L 1 sh -c '
+xargs -r -P "$J" -L 1 sh -c '
     d=$0; n=$1
     if "$HONK" test -fuzz "$n" -fuzztime "${T}s" "$d" > "$LOGS/$n.log" 2>&1; then
         echo "ok    $d $n"

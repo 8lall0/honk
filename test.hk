@@ -156,8 +156,11 @@ func fuzzDir(dir string, name string, d time.Duration, cc string) int {
     append(mut targs, "-test.fuzz=" + name)
     append(mut targs, "-test.fuzzcache=" + cache)
     append(mut targs, "-artifact_prefix=" + saved + "/")
-    // slow inputs are not failures: no slow-unit files in testdata
+    // slow inputs are not failures: no slow-unit files in testdata; an
+    // input taking over 30 s is (a denial of service: an ACK frame
+    // claiming 2^30 ranges once looped for 20 s)
     append(mut targs, "-report_slow_units=1000000")
+    append(mut targs, "-timeout=30")
     if d > time.Duration(0) {
         append(mut targs, "-max_total_time=" + str(int(d.Seconds()) + 1))
     }

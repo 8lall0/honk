@@ -1591,4 +1591,16 @@ borrows; most others are real conflicts with `g mut` methods).
   FuzzReadRequest (a memConn transport, 7-byte reads, several requests):
   1.8M inputs clean. bench/baseline.txt recorded idle (CPU benchmarks
   within 1% run to run; http/build/goroutine ones get 3x the tolerance).
+  **QUIC denial of service** (same day, std/net/quic FuzzFrames +
+  FuzzRoute, connections shared through rc: a handshake engine per input
+  was 15 exec/s under ASan): an ACK frame's range count was trusted (10
+  bytes claiming 2^30 ranges looped 20 s): now FRAME_ENCODING_ERROR when a
+  field is cut, the count exceeds (bytes left)/2 or a number goes
+  negative; STREAM data past inOffset + streamWindow is FLOW_CONTROL_ERROR
+  and held out-of-order data is deduplicated and capped (2 windows): it
+  was unbounded; out-of-order CRYPTO data is capped at 64 KB
+  (CRYPTO_BUFFER_EXCEEDED, RFC 9000 7.5). honk test -fuzz passes
+  -timeout=30: a slow input is a finding. embed.Dir now skips . and _
+  names and testdata dirs (std/'s fuzz inputs are bytes; seed
+  regenerated: the old compiler embedded them).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

@@ -1,0 +1,63 @@
+module quic
+
+import "crypto/rand"
+import "crypto/tls"
+import "embed"
+import "testing"
+
+// FuzzFrames parses arbitrary bytes as the frames of a packet in each
+// space of a client connection (ACK ranges, CRYPTO, STREAM, flow control,
+// connection IDs, PATH_CHALLENGE, CONNECTION_CLOSE...). The connections
+// are made once (a handshake engine is slow under the sanitizer) and keep
+// their state from input to input.
+func FuzzFrames(f mut testing.F) {
+    f.Add([]u8{0x02, 0x05, 0x00, 0x01, 0x00})
+    f.Add([]u8{0x08, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o', 0x01})
+    f.Add([]u8{0x0e, 0x00, 0x00, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o'})
+    f.Add([]u8{0x1c, 0x00, 0x00, 0x00})
+    let mut conns []Conn
+    for _ in 0..3 {
+        let scid = rand.Bytes(8)
+        let dcid = rand.Bytes(8)
+        let q, err = tls.NewQUICClient(tls.Config{ ServerName: "x", NextProtos: []string{"h3"} },
+            transportParams(scid, []u8{}, false, []u8{}, []u8{}))
+        if err != error.No {
+            f.Log(err)
+            return
+        }
+        append(mut conns, newConn(false, own q, dcid, scid, dcid))
+    }
+    let cr = rc(own conns)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        cr.update(func(cs mut []Conn) {
+            for sp in 0..3 {
+                let _ok = cs[sp].frames(sp, data)
+            }
+        })
+    })
+}
+
+// FuzzRoute hands a server's listener arbitrary datagrams from one
+// address (long and short headers, Initials that open connections,
+// Retry tokens, stateless resets).
+func FuzzRoute(f mut testing.F) {
+    f.Add([]u8{0xc0, 0, 0, 0, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0x44, 0xd0})
+    f.Add([]u8{0x40, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0})
+    let cert, cerr = tls.X509KeyPair([]u8(embed.File("interop/testdata/ecdsa.pem")), []u8(embed.File("interop/testdata/ecdsa.key")))
+    if cerr != error.No {
+        f.Log("no certificate:", cerr)
+        return
+    }
+    let ln, err = Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"} })
+    if err != error.No {
+        f.Log("no listener:", err)
+        return
+    }
+    // shared with the target (a listener cannot be cloned)
+    let lr = rc(own ln)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        lr.update(func(l mut Listener) {
+            l.route(data, "127.0.0.1:9")
+        })
+    })
+}

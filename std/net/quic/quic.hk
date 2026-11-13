@@ -226,6 +226,7 @@ struct Conn {
 
 let ourWindow = 16777216
 let streamWindow = 8388608
+let cryptoBuffer = 65536 // out-of-order CRYPTO data we keep
 let ourStreams = 100
 let maxDatagram = 1200
 
@@ -766,17 +767,30 @@ func (c mut Conn) frames(sp int, b []u8) bool {
         if typ == 0 || typ == 1 {
             continue
         } else if typ == 2 || typ == 3 {
-            let largest, a2, _ = readVarint(b, at)
-            let _, a3, _ = readVarint(b, a2)
-            let count, a4, _ = readVarint(b, a3)
-            let first, a5, _ = readVarint(b, a4)
+            // a malformed ACK is a FRAME_ENCODING_ERROR (RFC 9000 19.3):
+            // a field cut short, more ranges than the bytes left can hold
+            // (two each at least: a count of 2^30 cost seconds of
+            // looping), a packet number below 0
+            let bad = error("quic: malformed ACK frame (FRAME_ENCODING_ERROR)")
+            let largest, a2, ok2 = readVarint(b, at)
+            let _, a3, ok3 = readVarint(b, a2)
+            let count, a4, ok4 = readVarint(b, a3)
+            let first, a5, ok5 = readVarint(b, a4)
+            if !ok2 || !ok3 || !ok4 || !ok5 || count > (len(b) - a5) / 2 || first > largest {
+                c.fail(own bad)
+                return eliciting
+            }
             at = a5
             let mut hi = largest
             let mut lo = largest - first
             c.acked(sp, lo, hi, largest)
             for _ in 0..count {
-                let gap, g1, _ = readVarint(b, at)
-                let rng, g2, _ = readVarint(b, g1)
+                let gap, g1, okg = readVarint(b, at)
+                let rng, g2, okr = readVarint(b, g1)
+                if !okg || !okr || gap + 2 > lo || rng > lo - gap - 2 {
+                    c.fail(own bad)
+                    return eliciting
+                }
                 at = g2
                 hi = lo - gap - 2
                 lo = hi - rng
@@ -784,7 +798,11 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             }
             if typ == 3 {
                 for _ in 0..3 {
-                    let _, e1, _ = readVarint(b, at)
+                    let _, e1, oke = readVarint(b, at)
+                    if !oke {
+                        c.fail(own bad)
+                        return eliciting
+                    }
                     at = e1
                 }
             }
@@ -1043,6 +1061,22 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
 func (c mut Conn) cryptoData(sp int, off int, data []u8) {
     let have = len(c.spaces[sp].cryptoIn)
     if off > have {
+        // out of order: buffered up to 64 KB past what we have (RFC 9000
+        // 7.5: at least 4096; beyond our limit, CRYPTO_BUFFER_EXCEEDED);
+        // a repeat of a held frame is dropped
+        let mut heldBytes = 0
+        for h in c.spaces[sp].cryptoHeld {
+            let o, a, _ = readVarint(h, 0)
+            if o == off && len(h) - a == len(data) {
+                return
+            }
+            heldBytes += len(h)
+        }
+        if off + len(data) - have > cryptoBuffer || heldBytes + len(data) > cryptoBuffer {
+            c.closeWith(0x0d, "crypto buffer exceeded")
+            c.fail(error("quic: out-of-order handshake data past 64 KB (CRYPTO_BUFFER_EXCEEDED)"))
+            return
+        }
         let mut held []u8
         putVarint(mut held, off)
         putBytes(mut held, data)
@@ -1176,11 +1210,30 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
     if si < 0 {
         return
     }
+    // flow control (RFC 9000 4.5): we never let the peer send past
+    // inOffset + streamWindow (what our MAX_STREAM_DATA allowed, inOffset
+    // only growing); held out-of-order data stays within it
+    if off + len(data) > c.streams[si].inOffset + streamWindow {
+        c.fail(error("quic: stream data beyond the flow control limit (FLOW_CONTROL_ERROR)"))
+        return
+    }
     if fin {
         c.streams[si].finAt = off + len(data)
     }
     let have = c.streams[si].inOffset
     if off > have {
+        let mut heldBytes = 0
+        for h in c.streams[si].held {
+            let o, a, _ = readVarint(h, 0)
+            if o == off && len(h) - a == len(data) {
+                return // a retransmission of what is held
+            }
+            heldBytes += len(h)
+        }
+        if heldBytes + len(data) > 2 * streamWindow {
+            c.fail(error("quic: too much out-of-order stream data (FLOW_CONTROL_ERROR)"))
+            return
+        }
         let mut held []u8
         putVarint(mut held, off)
         putBytes(mut held, data)

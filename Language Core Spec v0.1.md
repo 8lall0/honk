@@ -1476,6 +1476,7 @@ import "embed"
 
 let usage = embed.File("usage.txt")   // a constant: the file's contents
 let pages = embed.Dir("docs")         // []embed.Entry{Path, Data}, every file below docs/, sorted by path
+                                      // (but names starting with . or _, and testdata directories)
 ```
 
 The data is part of the executable as static strings, so it costs nothing at run time. The compiler embeds its own standard library this way.
