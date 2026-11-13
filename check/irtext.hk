@@ -2835,6 +2835,8 @@ func schedIR() string {
 @honk_pools = internal global %slice zeroinitializer
 @honk_wks = internal global %slice zeroinitializer
 @honk_sleepers = internal global %slice zeroinitializer
+@honk_slice_ns = internal global i64 10000000 ; a goroutine's time slice
+@.stressenv = private unnamed_addr constant [12 x i8] c"HONK_STRESS\00"
 @honk_mon = internal global [8 x i64] zeroinitializer
 @honk_mon_on = internal global i64 0
 ; -max-run: warn about a goroutine running longer than this (ns) without
@@ -3355,6 +3357,11 @@ define private void @honk_sched_init() {
   %ev = call ptr @getenv(ptr @.s.maxrunenv)
   %lim = call i64 @honk_parse_ns(ptr %ev)
   store i64 %lim, ptr @honk_max_run
+  ; HONK_STRESS set: preempt after 100 us, not 10 ms (more interleavings)
+  %sv = call ptr @getenv(ptr @.stressenv)
+  %stress = icmp ne ptr %sv, null
+  %sl = select i1 %stress, i64 100000, i64 10000000
+  store i64 %sl, ptr @honk_slice_ns
   %watch = icmp sgt i64 %lim, 0
   br i1 %watch, label %mon, label %done
 mon:
@@ -3979,7 +3986,8 @@ busy:
   %sincep = getelementptr %wk, ptr %w, i32 0, i32 3
   %since = load i64, ptr %sincep
   %ran = sub i64 %now, %since
-  %long = icmp sgt i64 %ran, 10000000
+  %slice = load i64, ptr @honk_slice_ns
+  %long = icmp sgt i64 %ran, %slice
   br i1 %long, label %preempt, label %wloop
 preempt:
   %pp = getelementptr %gr, ptr %cur, i32 0, i32 11
@@ -3995,7 +4003,11 @@ rest:
   call void @honk_nat_soon(i1 %mfirst, ptr %waitp)
   call void @honk_watchdog(i64 %now)
   %wait = load i64, ptr %waitp
-  %wait1 = call i64 @llvm.smax.i64(i64 %wait, i64 1)
+  ; a tick at least every time slice (as before: 10 ms; 100 us under
+  ; HONK_STRESS)
+  %slice2 = load i64, ptr @honk_slice_ns
+  %wait0 = call i64 @llvm.smin.i64(i64 %wait, i64 %slice2)
+  %wait1 = call i64 @llvm.smax.i64(i64 %wait0, i64 1)
   call void @honk_cond_wait_ns(ptr @honk_mon, i64 %wait1)
   br label %tick
 }

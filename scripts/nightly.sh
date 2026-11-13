@@ -5,6 +5,8 @@
 # step failed. Steps (NIGHTLY_SKIP="fuzz bench" leaves some out):
 #   suite     honk run tests -bootstrap -seed
 #   asan      the examples under AddressSanitizer + LeakSanitizer
+#   stress    the examples with HONK_STRESS (100 us time slices: many more
+#             interleavings), plain and under ASan
 #   model     the Lean proof, modeldiff (NIGHTLY_MODELS programs per mode,
 #             default 10000) and the ownership matrix
 #   diff      differential execution: NIGHTLY_DIFF generated programs
@@ -37,6 +39,7 @@ echo "honk nightly $DAY at $(git rev-parse --short HEAD)" >> "$OUT/summary"
 step build sh -c './honk build -o honk.nightly . && mv honk.nightly honk'
 step suite ./honk run tests -bootstrap -seed
 step asan env ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address
+step stress sh -c 'HONK_STRESS=1 ./honk run tests && HONK_STRESS=1 ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address'
 model() {
     if command -v lake > /dev/null; then
         (cd proof && lake build) || return 1

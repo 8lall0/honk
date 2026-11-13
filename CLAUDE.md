@@ -28,6 +28,7 @@ python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 build
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
+HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as often): many more interleavings
 ./honk check -arch arm64 examples/asm   # target for _arm64.hk files and asm registers (default: host)
 ./honk build -o native.exe examples/native   # native executable via LLVM IR + clang
 ./honk build -emit-llvm examples/native       # write the .ll instead
