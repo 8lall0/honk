@@ -1,0 +1,67 @@
+// A panic in a goroutine of a pool stops that goroutine only: it unwinds,
+// running the drops of what it owned, and the program goes on; a function
+// returning error reports "goroutine panicked: ..." on its channel (and a
+// wrong index, an overflow or panic() all count). A panic in main still
+// ends the program (exit 2).
+module main
+
+import "fmt"
+import "thread"
+
+struct Guard {
+    name string
+}
+
+func (g mut Guard) drop() {
+    fmt.Println("dropped", g.name)
+}
+
+func index(xs []int, i int) int {
+    return xs[i]
+}
+
+func sum(n int) error {
+    let _g = Guard{ name: "sum's guard" }
+    let xs = []int{1, 2, 3}
+    let mut total = 0
+    for i in 0..n {
+        let _inner = Guard{ name: "iteration " + str(i) }
+        total += index(xs, i)
+    }
+    fmt.Println("sum", total)
+    return error.No
+}
+
+func grow(n u8) u8 {
+    return n * 2
+}
+
+func double(x u8) error {
+    let _g = Guard{ name: "double's guard" }
+    fmt.Println("doubled", grow(x))
+    return error.No
+}
+
+func refuse(n int) error {
+    let _g = Guard{ name: "refuse's guard" }
+    if n > 0 {
+        panic("refused: " + str(n))
+    }
+    return error.No
+}
+
+func main() {
+    let p = thread.NewPool(2)
+    let e1, _ = recv(p.Go(sum(3)))
+    fmt.Println("sum(3):", e1)
+    let e2, _ = recv(p.Go(sum(5)))
+    fmt.Println("sum(5):", e2)
+    let e3, _ = recv(p.Go(double(100)))
+    fmt.Println("double(100):", e3)
+    let e4, _ = recv(p.Go(double(200)))
+    fmt.Println("double(200):", e4)
+    let e5, _ = recv(p.Go(refuse(7)))
+    fmt.Println("refuse(7):", e5)
+    let xs = []int{1}
+    fmt.Println(index(xs, 3))
+}

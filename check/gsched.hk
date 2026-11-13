@@ -274,7 +274,10 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         h.line(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", rp, envT, str(len(args) + 1)))
         h.line(sp("%s = load ptr, ptr %s", rc, rp))
         h.line(sp("%s = alloca %%err", slot))
-        h.line(sp("store %%err %s, ptr %s", r, slot))
+        // a goroutine stopped by a panic reports it
+        let r2 = h.t()
+        h.line(sp("%s = call %%err @honk_panic_err(%%err %s)", r2, r))
+        h.line(sp("store %%err %s, ptr %s", r2, slot))
         let ps = g.strConst(g.c.posText(pos))
         h.line(sp("call void @honk_chan_send(ptr %s, ptr %s, ptr @honk_str_free, %%str %s)", rc, slot, ps))
         h.line(sp("call void @honk_chan_close(ptr %s, %%str %s)", rc, ps))

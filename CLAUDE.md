@@ -419,7 +419,7 @@ changed) before committing.
   ids (main is 1), and a watchdog (`-max-run`) warns about any that runs too
   long without blocking. Channel handles are reference-counted: dropping the
   last one drops the values still buffered (the one hidden cost of a copy;
-  documented as such). When main ends (or any goroutine panics) the others
+  documented as such). When main ends (or panics) the others
   are stopped at their next loop iteration, call or channel wait and unwind,
   running their drops; `Run` returns after that. A goroutine blocked inside
   a native call (stdin read) is abandoned instead.
@@ -785,7 +785,8 @@ The compiler uses them (irtext.hk is raw strings; 15 clones became
 borrows; most others are real conflicts with `g mut` methods).
 ## Known gaps / next steps
 
-- A goroutine that panics drops nothing (the program aborts). (A stopped
+- A goroutine that panics in compiled code unwinds alone (panic isolation, below); one
+  panicking in the runtime (view checks, OOM, rc) still aborts. (A stopped
   goroutine now drops the owned arguments and struct-literal fields it had
   already evaluated: `pend`/`unpend` register them as flagged temporaries,
   only in programs with `go`; examples/stop_drops.)
@@ -1621,4 +1622,23 @@ borrows; most others are real conflicts with `g mut` methods).
   on x86-64 (12 bytes, data at 4), 16/8 on arm64. bench/conns: 2000 idle
   connections on a 4-thread pool: 2006 → 8 OS threads, 166 → 12.7 MB;
   HTTP 46k → 58k req/s. macOS (kqueue) and Windows stay blocking.
+- **Panic isolation** (2026-11-13, decision 1 of the 1.0 plan): a panic in
+  a pool goroutine's code prints (message, trace, `in goroutine N`, then
+  "honk: the goroutine unwinds; the other goroutines go on") and unwinds
+  that goroutine only, running its drops; p.Go of an error-returning
+  function delivers "goroutine panicked: msg" (`honk_panic_err` in the
+  trampoline). No recover. Main, threads, a panic while unwinding, a
+  second panic and runtime-internal panics stay fatal. Mechanism: in
+  programs with goroutines (usesGo) the generated panic sites call `_g`
+  helpers (`honk_panic_g`, `honk_panic_index_g`, `honk_panic_arith_g`,
+  `_neg_g`, `_conv_g`: cold, may return; `g.panicFn`, `g.panicCall`)
+  followed by the stop path (honk_unwind(1), temps, `br stop.exit`);
+  without goroutines the noreturn helpers stay (no cost: crypto at
+  baseline). `honk_panic_isolate` marks %gr field 26 (message in 27) and
+  bumps @honk_attention (given back in g_start when the goroutine ends);
+  should_stop is true for it (unless running drops); the trace printing
+  runs with the unwinding depth raised (it is Honk code with stop checks)
+  and honk_trace re-arms @honk_tracing. A function calling a `_g` helper
+  is not a leaf (its callers need stop checks): ~2% on goroutine-heavy
+  CPU benchmarks. examples/goroutine_panic.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

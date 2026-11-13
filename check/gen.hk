@@ -821,7 +821,8 @@ func isBitsNative(callee string) bool {
 
 // isLeaf reports whether body calls nothing but LLVM intrinsics, the
 // math/bits and std/simd natives, pure functions (pureFunc) and the
-// panic helpers.
+// panic helpers that end the program (after a _g one, which returns when
+// a goroutine stops alone, the callers' stop checks unwind them).
 func isLeaf(body string, pure map[string]bool) bool {
     let mut at = 0
     for {
@@ -836,7 +837,9 @@ func isLeaf(body string, pure map[string]bool) bool {
         }
         let callee = clone(rest[0:end])
         let at0 = strings.LastIndex(callee, "@")
-        let ok = strings.Contains(callee, "@llvm.") || strings.Contains(callee, "@honk_panic") || isBitsNative(callee) ||
+        // the _g helpers return (a goroutine stops alone): not a leaf
+        let panics = strings.Contains(callee, "@honk_panic") && !strings.HasSuffix(callee, "_g")
+        let ok = strings.Contains(callee, "@llvm.") || panics || isBitsNative(callee) ||
             (at0 >= 0 && pure.has(clone(callee[at0:len(callee)])))
         if !ok {
             return false

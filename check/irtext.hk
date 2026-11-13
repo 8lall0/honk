@@ -68,6 +68,40 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
   unreachable
 }
 
+@.gopanic = private unnamed_addr constant [20 x i8] c"goroutine panicked: "
+@.goon = private unnamed_addr constant [56 x i8] c"honk: the goroutine unwinds; the other goroutines go on\0A"
+
+; panic_g is a panic in compiled code: in a goroutine of a pool it
+; prints, then returns, and the goroutine unwinds running its drops
+; (the code after the call goes to its function's stop exit); else as
+; honk_panic, the end of the program
+define private void @honk_panic_g(%str %msg, %str %pos) cold {
+entry:
+  %iso = call i1 @honk_panic_isolate(%str %msg)
+  br i1 %iso, label %log, label %fatal
+fatal:
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+log:
+  %mp = extractvalue %str %msg, 0
+  %mn = extractvalue %str %msg, 1
+  %pp = extractvalue %str %pos, 0
+  %pn = extractvalue %str %pos, 1
+  call void @honk_write(i32 2, ptr @.panic, i64 7)
+  call void @honk_write(i32 2, ptr %mp, i64 %mn)
+  call void @honk_write(i32 2, ptr @.at, i64 8)
+  call void @honk_write(i32 2, ptr %pp, i64 %pn)
+  call void @honk_write(i32 2, ptr @.nl, i64 1)
+  ; the printing (Honk code: std/internal/trace) runs to the end, as
+  ; drops do while unwinding
+  call void @honk_unwind(i64 1)
+  call void @honk_trace()
+  call void @honk_panic_more()
+  call void @honk_unwind(i64 -1)
+  call void @honk_write(i32 2, ptr @.goon, i64 56)
+  ret void
+}
+
 define private ptr @honk_alloc(i64 %n) {
   %m = call i64 @llvm.umax.i64(i64 %n, i64 1)
   %p = call ptr @calloc(i64 1, i64 %m)
@@ -1540,6 +1574,18 @@ out:
   ret %str %r
 }
 
+define private void @honk_panic_index_g(i64 %i, i64 %n, %str %pos) cold {
+  %a = call %str @honk_static(ptr @.oob, i64 20)
+  %is = call %str @honk_int_str(i64 %i, i1 false)
+  %b = call %str @honk_str_concat(%str %a, %str %is)
+  %w = call %str @honk_static(ptr @.withlen, i64 13)
+  %c = call %str @honk_str_concat(%str %b, %str %w)
+  %ns = call %str @honk_int_str(i64 %n, i1 false)
+  %d = call %str @honk_str_concat(%str %c, %str %ns)
+  call void @honk_panic_g(%str %d, %str %pos)
+  ret void
+}
+
 define private void @honk_panic_index(i64 %i, i64 %n, %str %pos) noreturn {
   %a = call %str @honk_static(ptr @.oob, i64 20)
   %is = call %str @honk_int_str(i64 %i, i1 false)
@@ -2747,7 +2793,7 @@ func schedIR() string {
 ; frames for stack traces, function, environment, sleep deadline, running
 ; without blocking since (0: blocked), started at, warned by the watchdog,
 ; and where it waits (for a deadlock report): the operation, the position
-%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64] }
+%gr = type { i64, %str, i64, i64, i64, i64, [8 x i64], ptr, ptr, i64, i64, i64, %fst, ptr, ptr, i64, i64, i64, i64, ptr, %str, i64, i64, i64, i64, [8 x i64], i64, %str }
 ; a pool: limit, worker threads, condition variable, run queue, idle
 ; threads, threads in a native call
 %pool = type { i64, i64, [8 x i64], %slice, i64, i64 }
@@ -2909,7 +2955,12 @@ entry:
   %th = call i1 @honk_is_thread(ptr %g)
   br i1 %th, label %no, label %look
 look:
-  %d = call i1 @honk_is_dead()
+  ; a goroutine that panicked unwinds (field 26), as all do at the end
+  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
+  %pn = load i64, ptr %pnp
+  %panicking = icmp ne i64 %pn, 0
+  %d0 = call i1 @honk_is_dead()
+  %d = or i1 %d0, %panicking
   br i1 %d, label %dead, label %live
 dead:
   %up = getelementptr %gr, ptr %g, i32 0, i32 5
@@ -3358,6 +3409,67 @@ define private i1 @honk_none_outside() {
   ret i1 %r
 }
 
+; panic_isolate decides whether a panic stops only its goroutine (a
+; goroutine of a pool, not while the program ends or while it runs drops
+; after a first panic): it marks the goroutine (field 26, the message in
+; 27) and asks every stop check to look; false: the program ends
+define private i1 @honk_panic_isolate(%str %msg) {
+entry:
+  %m = load ptr, ptr @honk_main_g
+  %nosched = icmp eq ptr %m, null
+  br i1 %nosched, label %no, label %some
+some:
+  %g = call ptr @honk_cur_g()
+  %none = icmp eq ptr %g, null
+  br i1 %none, label %no, label %have
+have:
+  %bound = call i1 @honk_bound(ptr %g)
+  %dead = call i1 @honk_is_dead()
+  %up = getelementptr %gr, ptr %g, i32 0, i32 5
+  %u = load i64, ptr %up
+  %unwinding = icmp ne i64 %u, 0
+  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
+  %pn = load i64, ptr %pnp
+  %again = icmp ne i64 %pn, 0
+  %a = or i1 %bound, %dead
+  %b = or i1 %unwinding, %again
+  %fatal = or i1 %a, %b
+  br i1 %fatal, label %no, label %yes
+yes:
+  store i64 1, ptr %pnp
+  %mp = extractvalue %str %msg, 0
+  %mn = extractvalue %str %msg, 1
+  %kept = call %str @honk_str_new(ptr %mp, i64 %mn)
+  %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
+  store %str %kept, ptr %msgp
+  %at = atomicrmw add ptr @honk_attention, i64 1 monotonic, align 8
+  ret i1 true
+no:
+  ret i1 false
+}
+
+; panic_err is a goroutine's error result: "goroutine panicked: msg" if
+; it was stopped by a panic (e, the zero error of its unwinding, dropped)
+define private %err @honk_panic_err(%err %e) {
+entry:
+  %g = call ptr @honk_cur_g()
+  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
+  %pn = load i64, ptr %pnp
+  %panicked = icmp ne i64 %pn, 0
+  br i1 %panicked, label %swap, label %keep
+keep:
+  ret %err %e
+swap:
+  %old = extractvalue %err %e, 0
+  call void @honk_str_free_val(%str %old)
+  %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
+  %msg = load %str, ptr %msgp
+  %pre = call %str @honk_static(ptr @.gopanic, i64 20)
+  %full = call %str @honk_str_concat(%str %pre, %str %msg)
+  %r = insertvalue %err zeroinitializer, %str %full, 0
+  ret %err %r
+}
+
 ; is_thread reports whether g is a thread.Spawn thread (field 24)
 define private i1 @honk_is_thread(ptr %g) {
   %kp = getelementptr %gr, ptr %g, i32 0, i32 24
@@ -3595,6 +3707,14 @@ entry:
   %ep = getelementptr %gr, ptr %g, i32 0, i32 14
   %env = load ptr, ptr %ep
   call void %fn(ptr %env)
+  %pnp = getelementptr %gr, ptr %g, i32 0, i32 26
+  %pn = load i64, ptr %pnp
+  %panicked = icmp ne i64 %pn, 0
+  br i1 %panicked, label %calm, label %ended
+calm:
+  %at = atomicrmw sub ptr @honk_attention, i64 1 monotonic, align 8
+  br label %ended
+ended:
   call void @honk_lock()
   %l = load i64, ptr @honk_live
   %l1 = sub i64 %l, 1

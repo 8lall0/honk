@@ -79,7 +79,7 @@ still buffered in the channel are dropped as well.
 instead: no scheduler is involved (a program with threads only has none),
 blocking blocks the thread, and the thread ends with the process.
 
-When `main` returns (or any goroutine panics), the other goroutines are
+When `main` returns (or panics), the other goroutines are
 stopped at their next loop iteration, call or channel wait. Each unwinds and
 drops what it owns, including a value it was blocked sending, before the
 program exits.
@@ -242,6 +242,8 @@ The longer checks (Linux; `scripts/nightly.sh` runs them all, see
 
 - macOS builds are only assembled in CI, never run (Linux x86-64 and
   arm64, and Windows, run every test).
-- A goroutine that panics drops nothing.
+- A panic inside the runtime (a slice view out of range, out of memory,
+  an `rc` conflict) still ends the program; one in a goroutine's code
+  stops only that goroutine, running its drops.
 - Borrow-conflict checks treat `xs[i]` and `xs[j]` with non-constant
   indices as the same element (conservative); `xs[0]` and `xs[1]` are distinct.

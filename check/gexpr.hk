@@ -623,7 +623,7 @@ func (g mut Gen) boundsCheck(bad string, idx string, n string, pos syntax.Pos) {
     let ok = g.newLabel("inbounds")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, fail, ok))
     g.startBlock(fail)
-    g.terminate(sp("call void @honk_panic_index(i64 %s, i64 %s, %%str %s)\n  unreachable", idx, n, g.strConst(g.c.posText(pos))))
+    g.panicCall(sp("call void @%s(i64 %s, i64 %s, %%str %s)", g.panicFn("honk_panic_index"), idx, n, g.strConst(g.c.posText(pos))))
     g.startBlock(ok)
 }
 
@@ -1312,7 +1312,7 @@ func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, int) {
         g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, bl, ok))
         g.startBlock(bl)
         let wide = g.widen(x, lt, g.signed(t))
-        g.terminate(sp("call void @honk_panic_neg(i128 %s, %%str %s, %%str %s)\n  unreachable", wide, g.strConst(g.basicName(t)),
+        g.panicCall(sp("call void @%s(i128 %s, %%str %s, %%str %s)", g.panicFn("honk_panic_neg"), wide, g.strConst(g.basicName(t)),
             g.strConst(g.c.posText(e.Pos))))
         g.startBlock(ok)
         g.emit(sp("%s = sub %s 0, %s", v, lt, x))
@@ -1348,7 +1348,7 @@ func (g mut Gen) arithPanicIf(cond string, l string, op string, r string, lt str
     g.emit(sp("%s = %s i128 %s, %s", res, name, a, b))
     // an unsigned product can need all 128 bits
     let runs = boolStr(!signed && op == "*")
-    g.terminate(sp("call void @honk_panic_arith(i128 %s, %%str %s, i128 %s, i128 %s, i1 %s, %%str %s, %%str %s)\n  unreachable", a,
+    g.panicCall(sp("call void @%s(i128 %s, %%str %s, i128 %s, i128 %s, i1 %s, %%str %s, %%str %s)", g.panicFn("honk_panic_arith"), a,
         g.strConst(op), b, res, runs, g.strConst(kind), g.strConst(g.c.posText(pos))))
     g.startBlock(ok)
 }
@@ -1370,8 +1370,34 @@ func (g mut Gen) panicIf(cond string, msg string, pos syntax.Pos) {
     let ok = g.newLabel("ok")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", cond, bad, ok))
     g.startBlock(bad)
-    g.terminate(sp("call void @honk_panic(%%str %s, %%str %s)\n  unreachable", g.strConst(msg), g.strConst(g.c.posText(pos))))
+    g.panicCall(sp("call void @%s(%%str %s, %%str %s)", g.panicFn("honk_panic"), g.strConst(msg), g.strConst(g.c.posText(pos))))
     g.startBlock(ok)
+}
+
+// panicCall ends a panic site with call, a panic helper that returns when
+// the panic stops only its goroutine (honk_panic_g and the ones over it).
+// In a program with goroutines the unwinding path follows, as a stop
+// check's: the function runs its drops and returns, and its callers'
+// stop checks unwind them in turn; otherwise the program ends in call.
+// panicFn is the panic helper name for a program: the variant that can
+// return (name_g) where goroutines may stop alone, else the noreturn one.
+func (g Gen) panicFn(name string) string {
+    if g.usesGo {
+        return name + "_g"
+    }
+    return clone(name)
+}
+
+func (g mut Gen) panicCall(call string) {
+    if !g.usesGo {
+        g.terminate(call + "\n  unreachable")
+        return
+    }
+    g.emit(call)
+    g.emit("call void @honk_unwind(i64 1)")
+    g.dropTemps(0)
+    g.stopExit = true
+    g.terminate("br label %stop.exit")
 }
 
 // ---------- calls ----------
@@ -2213,7 +2239,7 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
     let ok = g.newLabel("ok")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s, !prof !0", bad, bl, ok))
     g.startBlock(bl)
-    g.terminate(sp("call void @honk_panic_conv(i128 %s, %%str %s, %%str %s)\n  unreachable", wide, g.strConst(kname), g.strConst(g.c.posText(call.Pos))))
+    g.panicCall(sp("call void @%s(i128 %s, %%str %s, %%str %s)", g.panicFn("honk_panic_conv"), wide, g.strConst(kname), g.strConst(g.c.posText(call.Pos))))
     g.startBlock(ok)
     let r = g.newTmp()
     g.emit(sp("%s = trunc i128 %s to %s", r, wide, tlt))

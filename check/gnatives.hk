@@ -388,6 +388,8 @@ go:
   call void @honk_read_self(ptr %exe)
   %anchor = ptrtoint ptr @main to i64
   call void ` + g.tracePrint + `(ptr %slp, i64 %anchor, ptr %exe)
+  ; a goroutine's panic leaves the program running: the next one prints
+  store atomic i32 0, ptr @honk_tracing seq_cst, align 4
   br label %done
 done:
   ret void
@@ -698,6 +700,27 @@ define private void @honk_panic_arith(i128 %a, %str %op, i128 %b, i128 %r, i1 %r
   unreachable
 }
 
+define private void @honk_panic_arith_g(i128 %a, %str %op, i128 %b, i128 %r, i1 %runs, %str %kind, %str %pos) cold {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %as = call %str @honk_i128_str(i128 %a, i1 false)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %as)
+  %sp = call %str @honk_static(ptr @.ov.sp, i64 1)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %sp)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %op)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %sp)
+  %bs = call %str @honk_i128_str(i128 %b, i1 false)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %bs)
+  %eq = call %str @honk_static(ptr @.ov.eq, i64 3)
+  %s6 = call %str @honk_str_concat(%str %s5, %str %eq)
+  %rs = call %str @honk_i128_str(i128 %r, i1 %runs)
+  %s7 = call %str @honk_str_concat(%str %s6, %str %rs)
+  %fit = call %str @honk_static(ptr @.ov.fit, i64 17)
+  %s8 = call %str @honk_str_concat(%str %s7, %str %fit)
+  %s9 = call %str @honk_str_concat(%str %s8, %str %kind)
+  call void @honk_panic_g(%str %s9, %str %pos)
+  ret void
+}
+
 ; integer overflow: -(x) does not fit in kind
 define private void @honk_panic_neg(i128 %x, %str %kind, %str %pos) noreturn {
   %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
@@ -714,6 +737,21 @@ define private void @honk_panic_neg(i128 %x, %str %kind, %str %pos) noreturn {
   unreachable
 }
 
+define private void @honk_panic_neg_g(i128 %x, %str %kind, %str %pos) cold {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %ng = call %str @honk_static(ptr @.ov.neg, i64 2)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %ng)
+  %xs = call %str @honk_i128_str(i128 %x, i1 false)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %xs)
+  %cl = call %str @honk_static(ptr @.ov.close, i64 1)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %cl)
+  %fit = call %str @honk_static(ptr @.ov.fit, i64 17)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %fit)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %kind)
+  call void @honk_panic_g(%str %s5, %str %pos)
+  ret void
+}
+
 ; integer overflow: kind(x) does not fit
 define private void @honk_panic_conv(i128 %x, %str %kind, %str %pos) noreturn {
   %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
@@ -728,6 +766,21 @@ define private void @honk_panic_conv(i128 %x, %str %kind, %str %pos) noreturn {
   %s5 = call %str @honk_str_concat(%str %s4, %str %fit)
   call void @honk_panic(%str %s5, %str %pos)
   unreachable
+}
+
+define private void @honk_panic_conv_g(i128 %x, %str %kind, %str %pos) cold {
+  %s0 = call %str @honk_static(ptr @.ov.int, i64 18)
+  %s1 = call %str @honk_str_concat(%str %s0, %str %kind)
+  %op = call %str @honk_static(ptr @.ov.open, i64 1)
+  %s2 = call %str @honk_str_concat(%str %s1, %str %op)
+  %xs = call %str @honk_i128_str(i128 %x, i1 false)
+  %s3 = call %str @honk_str_concat(%str %s2, %str %xs)
+  %cl = call %str @honk_static(ptr @.ov.close, i64 1)
+  %s4 = call %str @honk_str_concat(%str %s3, %str %cl)
+  %fit = call %str @honk_static(ptr @.ov.fit0, i64 13)
+  %s5 = call %str @honk_str_concat(%str %s4, %str %fit)
+  call void @honk_panic_g(%str %s5, %str %pos)
+  ret void
 }
 
 `
