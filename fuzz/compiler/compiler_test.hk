@@ -35,7 +35,10 @@ func FuzzFormat(f mut testing.F) {
             return
         }
         let out, _d, ok = syntax.Format(src)
-        if !ok {
+        // idempotence matters for code that parses; anything else must
+        // only not crash (unbalanced brackets have no meaningful layout)
+        let _file, _next, _pd, parses = syntax.Parse(1, "x.hk", src, 1)
+        if !ok || !parses {
             return
         }
         let out2, d2, ok2 = syntax.Format(out)

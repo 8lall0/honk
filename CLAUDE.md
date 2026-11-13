@@ -1581,4 +1581,14 @@ borrows; most others are real conflicts with `g mut` methods).
   as Go does); interop found quic.Dial using only the first address of
   a name (localhost → ::1 first): it now tries each with a share of the
   time. diffexec: 6 builds of generated programs agree.
+  **std tests** (same day): `honk test std/net/http` (a dir under the
+  project's std/ with honk.mod at a root holding std/fmt/fmt.hk, i.e. the
+  compiler's tree) loads that std module as std (`loader.stdTest`, import
+  path std/x, its _test.hk kept, std sources from that tree) so tests see
+  its internals; the backend compiles the entry even in std (gen.hk
+  references p.Entry before draining stdQueue). The runner replays every
+  std module with tests (job kind 3). First: net/http's
+  FuzzReadRequest (a memConn transport, 7-byte reads, several requests):
+  1.8M inputs clean. bench/baseline.txt recorded idle (CPU benchmarks
+  within 1% run to run; http/build/goroutine ones get 3x the tolerance).
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

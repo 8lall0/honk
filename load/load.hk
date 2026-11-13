@@ -50,7 +50,8 @@ func isArch(a string) bool {
 struct loader {
     root      string
     arch      string
-    tests     bool // keep the main module's _test.hk files
+    tests     bool   // keep the main module's _test.hk files
+    stdTest   string // honk test of a std module (std/x): its import path
     trusted   map[string]bool
     byPath    map[string]int // import path → index in mods
     state     map[string]int // 1 loading, 2 done
@@ -190,11 +191,20 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture {} (amd64 or arm64)", strconv.Quote(arch)))
         return l.failed()
     }
-    l.root = root
+    l.root = clone(root)
     if !l.readTrusted() {
         return l.failed()
     }
-    let std, why = stdSources()
+    // honk test of a directory under the project's std/ (the compiler's
+    // tree): that standard library module itself, with its tests, and
+    // the standard library of that tree (its sources, as compiled)
+    let rel = relSlash(root, abs)
+    let mut stdRoot = os.Getenv("HONKROOT")
+    if tests && strings.HasPrefix(rel, "std/") && isFile(path.Join(root, "std", "fmt", "fmt.hk")) {
+        l.stdTest = clone(rel)
+        stdRoot = clone(root)
+    }
+    let std, why = stdSourcesIn(stdRoot)
     if why != "" {
         l.errorf(syntax.Pos{}, own why)
         return l.failed()
@@ -204,7 +214,13 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     // panics' stack traces (read from the executable's DWARF) are in
     // every program; the backend compiles them unless -notrace
     l.load("std/internal/trace", "std/internal/trace", syntax.Pos{ File: mainFile })
-    let main = l.load("", abs, syntax.Pos{ File: mainFile })
+    let mut main = 0
+    if l.stdTest != "" {
+        let sp = clone(l.stdTest)
+        main = l.load(sp, sp, syntax.Pos{ File: mainFile })
+    } else {
+        main = l.load("", abs, syntax.Pos{ File: mainFile })
+    }
     if len(l.errs) > 0 {
         return l.failed()
     }
@@ -275,6 +291,12 @@ func parent(p string) string {
 }
 
 // relSlash is p relative to root ("." for root itself); p is under root.
+// isFile reports whether p is a file.
+func isFile(p string) bool {
+    let st, err = os.Stat(p)
+    return err == error.No && !st.IsDir()
+}
+
 func relSlash(root string, p string) string {
     if p == root {
         return "."
@@ -433,7 +455,11 @@ func displayPath(p string) string {
 // or, with $HONKROOT set (to work on std), the files of $HONKROOT/std.
 // The paths are std/<module>/<file>.
 func stdSources() ([]embed.Entry, string) {
-    let root = os.Getenv("HONKROOT")
+    return stdSourcesIn(os.Getenv("HONKROOT"))
+}
+
+// stdSourcesIn is stdSources with root as $HONKROOT ("": the embedded copy).
+func stdSourcesIn(root string) ([]embed.Entry, string) {
     if root == "" {
         return embed.Dir("std"), ""
     }
@@ -597,8 +623,10 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     let mut kept []string
     for let mut i = 0; i < len(names); i++ {
         let a = archOf(names[i])
-        if strings.HasSuffix(names[i], "_test.hk") && (std || importPath != "" || !l.tests) {
-            continue // tests belong to honk test (and check) of their own module
+        // tests belong to honk test (and check) of their own module
+        let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
+        if strings.HasSuffix(names[i], "_test.hk") && (!mine || !l.tests) {
+            continue
         }
         if a == "" || a == l.arch {
             append(mut kept, clone(names[i]))

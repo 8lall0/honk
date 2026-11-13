@@ -1,0 +1,74 @@
+module http
+
+import "testing"
+import "time"
+
+// memConn is a transport over bytes: reads return data, writes vanish.
+struct memConn {
+    data []u8
+    at   int
+}
+
+func (c mut memConn) Read(buf mut []u8) (int, error) {
+    if c.at >= len(c.data) {
+        return 0, error("EOF")
+    }
+    let mut n = 0
+    for n < len(buf) && c.at < len(c.data) && n < 7 {
+        buf[n] = c.data[c.at]
+        n++
+        c.at++
+    }
+    return n, error.No
+}
+
+func (c mut memConn) Write(data []u8) (int, error) {
+    return len(data), error.No
+}
+
+func (c mut memConn) Close() error {
+    return error.No
+}
+
+func (c mut memConn) CloseWrite() error {
+    return error.No
+}
+
+func (c mut memConn) SetDeadline(t time.Time) error {
+    return error.No
+}
+
+func (c mut memConn) SetReadDeadline(t time.Time) error {
+    return error.No
+}
+
+func (c mut memConn) SetWriteDeadline(t time.Time) error {
+    return error.No
+}
+
+func (c memConn) RemoteAddr() string {
+    return "127.0.0.1:1"
+}
+
+// FuzzReadRequest feeds the server's request reader arbitrary bytes, in
+// 7-byte reads (requests split anywhere): start line, headers, chunked
+// bodies and trailers, several requests on one connection.
+func FuzzReadRequest(f mut testing.F) {
+    f.Add([]u8("GET /a?b=c HTTP/1.1\r\nHost: x\r\nCookie: a=1\r\n\r\n"))
+    f.Add([]u8("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: y\r\n\r\nGET / HTTP/1.0\r\n\r\n"))
+    f.Add([]u8("PUT /u HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\nabc"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut tr transport = memConn{ data: clone(data) }
+        let mut rd reader
+        let lim = limits{ maxHeader: 4096, maxBody: 1 << 16 }
+        for _ in 0..4 {
+            let req, status, _text = readRequest(mut rd, mut tr, lim)
+            if status != 0 {
+                return
+            }
+            let _p = req.URL.Path
+            let _q = req.FormValue("b")
+            let _c = req.Cookies()
+        }
+    })
+}

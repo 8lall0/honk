@@ -1,6 +1,6 @@
 #!/bin/sh
-# fuzz.sh [seconds] [jobs] [filter]: run every fuzz test under fuzz/ (func
-# FuzzXxx(f mut testing.F) in fuzz/<module>/*_test.hk) with honk test
+# fuzz.sh [seconds] [jobs] [filter]: run every fuzz test under fuzz/ and
+# std/ (func FuzzXxx(f mut testing.F) in a module's _test.hk files) with honk test
 # -fuzz for that long (default 60 s), several at once (default: half the
 # CPUs), only the names containing filter if given. A failing input is
 # saved in fuzz/<module>/testdata/fuzz/FuzzXxx (plain honk test replays it
@@ -17,8 +17,8 @@ LOGS=${FUZZLOGS:-$(mktemp -d /tmp/honk-fuzz.XXXXXX)}
 mkdir -p "$LOGS"
 cd "$ROOT"
 export HONKROOT="$ROOT" HONK T LOGS
-# each line: dir name
-for d in fuzz/*/; do
+# each line: dir name (fuzz/* and white-box tests in std modules)
+for d in fuzz/*/ $(find std -name '*_test.hk' -exec dirname {} \; | sort -u); do
     d=${d%/}
     grep -ho '^func Fuzz[A-Za-z0-9_]*(f mut testing.F)' "$d"/*_test.hk 2>/dev/null |
         sed 's/^func \(Fuzz[A-Za-z0-9_]*\).*/\1/' | while read -r n; do

@@ -201,7 +201,8 @@ func listJobs(filter string) ([]Job, error) {
         }
         append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
     }
-    // the fuzz tests' seeds and saved inputs (failures found before)
+    // the fuzz tests' seeds and saved inputs (failures found before), and
+    // the standard library's own tests
     let fuzzMods, ferr = os.ReadDir("fuzz")
     if ferr == error.No {
         for e in fuzzMods {
@@ -209,6 +210,13 @@ func listJobs(filter string) ([]Job, error) {
             if e.IsDir() && strings.Contains(dir, filter) {
                 append(mut jobs, Job{ kind: 3, name: clone(dir), dir: dir })
             }
+        }
+    }
+    let mut stdTests []string
+    testedDirs("std", mut stdTests)
+    for dir in stdTests {
+        if strings.Contains(dir, filter) {
+            append(mut jobs, Job{ kind: 3, name: clone(dir), dir: clone(dir) })
         }
     }
     let errs, ?err = os.ReadDir("examples/errors")
@@ -460,6 +468,26 @@ func runFailing(path string, name string, honk string) string {
 
 // checkOnly type-checks an example for each target, and checks that an
 // unknown target is rejected.
+// testedDirs appends dir and the directories below it holding a
+// _test.hk file.
+func testedDirs(dir string, out mut []string) {
+    let entries, err = os.ReadDir(dir)
+    if err != error.No {
+        return
+    }
+    let mut has = false
+    for e in entries {
+        if e.IsDir() {
+            testedDirs(dir + "/" + e.Name(), mut out)
+        } else if strings.HasSuffix(e.Name(), "_test.hk") {
+            has = true
+        }
+    }
+    if has {
+        append(mut out, clone(dir))
+    }
+}
+
 // fuzzReplay runs a fuzz module's tests (honk test): its targets on
 // their seeds and on the inputs saved in testdata/fuzz.
 func fuzzReplay(dir string, honk string) string {

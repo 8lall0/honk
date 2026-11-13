@@ -32,14 +32,15 @@ class Gen:
         constant expression (whose overflow would be a compile error, not
         the run-time panic this compares)"""
         r = self.r
+        extreme = r.random() < 0.1
         if t == "u8":
-            v = r.choice([0, 1, 7, 100, 200, 255])
+            v = r.choice([200, 255] if extreme else [0, 1, 7, 30])
         elif t == "u32":
-            v = r.choice([0, 1, 9, 65535, 4000000000])
+            v = r.choice([65535, 4000000000] if extreme else [0, 1, 9, 300])
         elif t == "i32":
-            v = r.choice([0, 1, -1, 3, 1000, -70000, 2147483647])
+            v = r.choice([-70000, 2147483647] if extreme else [0, 1, -1, 3, 1000])
         else:
-            v = r.choice([0, 1, -1, 2, 7, 13, 100, -100, 12345, 1 << 40, 9223372036854775807])
+            v = r.choice([1 << 40, 9223372036854775807] if extreme else [0, 1, -1, 2, 7, 13, 100, -100, 12345])
         return f"(z{t} + {v})"
 
     def int_expr(self, sc, t, d=0):
@@ -52,6 +53,9 @@ class Gen:
             return r.choice(vs)
         if k <= 5:
             op = r.choice(["+", "-", "*", "&", "|", "^"])
+            wrap = {"+": "wrapAdd", "-": "wrapSub", "*": "wrapMul"}
+            if op in wrap and r.random() < 0.7:
+                return f"{wrap[op]}({t}({self.int_expr(sc, t, d + 1)}), {self.int_expr(sc, t, d + 1)})"
             return f"({self.int_expr(sc, t, d + 1)} {op} {self.int_expr(sc, t, d + 1)})"
         if k == 6:
             op = r.choice(["/", "%"])
@@ -62,13 +66,16 @@ class Gen:
         if k == 8:
             # a conversion from another width (may panic out of range)
             u = r.choice([x for x in INTS if x != t])
+            if r.random() < 0.7:
+                # masked into every type's range: no panic
+                return f"{t}({self.int_expr(sc, u, d + 1)} & 127)"
             return f"{t}({self.int_expr(sc, u, d + 1)})"
         if k == 9 and t == "int":
             choices = []
             for v, vt in sc:
                 if vt == "[]int":
                     choices.append(f"len({v})")
-                    choices.append(f"{v}[{self.int_expr(sc, 'int', d + 1)} % (len({v}) | 1)]")
+                    choices.append(f"{v}[({self.int_expr(sc, 'int', d + 1)} & 1023) % (len({v}) | 1)]")
                 if vt == "string":
                     choices.append(f"len({v})")
                 if vt == "map[int]int":
@@ -127,7 +134,7 @@ class Gen:
 
     def stmt(self, sc, declared, depth, loop_ok):
         r = self.r
-        k = r.randrange(16)
+        k = r.randrange(21)
         if k <= 2:
             t = r.choice(INTS + ["bool", "string"])
             v = self.name("v")
@@ -139,7 +146,7 @@ class Gen:
             if muts:
                 v, t = r.choice(muts)
                 e = self.int_expr(sc, t) if t in INTS else (self.bool_expr(sc) if t == "bool" else self.str_expr(sc))
-                op = r.choice(["=", "+="]) if t in INTS + ["string"] else "="
+                op = r.choice(["=", "=", "+="]) if t in INTS + ["string"] else "="
                 self.emit(depth, f"{v} {op} {e}")
         elif k == 4:
             self.emit(depth, f"if {self.bool_expr(sc)} {{")
@@ -165,7 +172,7 @@ class Gen:
             if sl:
                 xs = r.choice(sl)
                 self.emit(depth, f"if len({xs}) > 0 {{")
-                self.emit(depth + 1, f"{xs}[{self.int_expr(sc, 'int')} % len({xs})] = {self.int_expr(sc, 'int')}")
+                self.emit(depth + 1, f"{xs}[({self.int_expr(sc, 'int')} & 1023) % len({xs})] = {self.int_expr(sc, 'int')}")
                 self.emit(depth, "}")
                 self.emit(depth, f"for x in {xs} {{")
                 self.emit(depth + 1, f"fmt.Println(\"elem\", x)")
@@ -224,6 +231,46 @@ class Gen:
             self.block(sc, depth + 1, 1, False)
             self.emit(depth, "}")
             sc.append((c, "int")); declared.append((c, "int"))
+        elif k == 16:
+            # a generic function, instantiated at a type
+            t = r.choice(INTS + ["string"])
+            a = self.int_expr(sc, t) if t in INTS else self.str_expr(sc)
+            b = self.int_expr(sc, t) if t in INTS else self.str_expr(sc)
+            self.emit(depth, f"fmt.Println(\"pick\", pick({a}, {b}, {self.bool_expr(sc)}), larger({a}, {b}))")
+        elif k == 17:
+            # interface values: dynamic dispatch
+            ms = self.name("ms")
+            self.emit(depth, f"let mut {ms} []Measure")
+            for _ in range(r.randrange(1, 4)):
+                if r.random() < 0.5:
+                    self.emit(depth, f"append(mut {ms}, P{{ x: {self.int_expr(sc, 'int')}, y: {self.int_expr(sc, 'int')} }})")
+                else:
+                    self.emit(depth, f"append(mut {ms}, Sq{{ n: {self.int_expr(sc, 'int')} }})")
+            self.emit(depth, f"for m in {ms} {{")
+            self.emit(depth + 1, "fmt.Println(\"size\", m.Size(), m)")
+            self.emit(depth, "}")
+            sc.append((ms, "[]Measure")); declared.append((ms, "[]Measure"))
+        elif k == 18:
+            # characters of a string
+            j, ru = self.name("j"), self.name("ru")
+            self.emit(depth, f"for {j}, {ru} in {self.str_expr(sc)} {{")
+            self.emit(depth + 1, f"fmt.Println(\"rune\", {j}, {ru}, str({ru}))")
+            self.emit(depth, "}")
+        elif k == 19:
+            # an own closure, moved into a variable, called twice
+            oc, x = self.name("oc"), self.name("x")
+            # captures move in: only copy values (integers)
+            body = self.int_expr([(v, t) for v, t in sc if t in INTS] + [(x, "int")], "int")
+            self.emit(depth, f"let {oc} = own func({x} int) int {{")
+            self.emit(depth + 1, f"return {body}")
+            self.emit(depth, "}")
+            self.emit(depth, f"fmt.Println(\"own\", {oc}({self.int_expr(sc, 'int')}), {oc}({self.int_expr(sc, 'int')}))")
+        elif k == 20:
+            sl = [v for v, t in sc if t == "[]int"]
+            if sl:
+                xs = r.choice(sl)
+                self.emit(depth, f"sort.Ints(mut {xs})")
+                self.emit(depth, f"fmt.Println(\"sorted\", {xs})")
         else:
             vs = [v for v, t in sc]
             if vs:
@@ -236,8 +283,14 @@ class Gen:
         self.emit(depth, "fmt.Println(\"z\", " + ", ".join(f"z{t}" for t in INTS) + ")")
 
     def program(self):
-        self.lines += ["module main", "", "import \"fmt\"", "",
+        self.lines += ["module main", "", "import \"fmt\"", "import \"sort\"", "",
                        "struct P {", "    x int", "    y int", "}", "",
+                       "struct Sq {", "    n int", "}", "",
+                       "interface Measure {", "    Size() int", "}", "",
+                       "func (p P) Size() int {", "    return p.x / 2 + p.y / 2", "}", "",
+                       "func (s Sq) Size() int {", "    return s.n / 4", "}", "",
+                       "func pick[T clonable](a T, b T, first bool) T {", "    if first {", "        return clone(a)", "    }", "    return clone(b)", "}", "",
+                       "func larger[T ordered](a T, b T) T {", "    if a < b {", "        return clone(b)", "    }", "    return clone(a)", "}", "",
                        "enum Sh {", "    Circle(int)", "    Rect(int, int)", "    Empty", "}", ""]
         for _ in range(self.r.randrange(0, 4)):
             f = self.name("h")
@@ -252,6 +305,10 @@ class Gen:
             self.funcs.append((f, ar))
         self.emit(0, "func main() {")
         self.zeros(1)
+        # sort is always used
+        self.emit(1, "let mut sorted = []int{3, 1, 2}")
+        self.emit(1, "sort.Ints(mut sorted)")
+        self.emit(1, "fmt.Println(sorted)")
         self.block([], 1, self.size)
         self.emit(0, "}")
         return "\n".join(self.lines) + "\n"
