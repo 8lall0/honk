@@ -153,6 +153,7 @@ struct stream {
     reset     bool
     resetCode int
     gone      bool // forgotten by its owner: frames for it are ignored
+    resetSent bool // we abandoned our sending side (RESET_STREAM)
 }
 
 // handshake is the TLS side: tls.QUICClient or tls.QUICServer.
@@ -1050,7 +1051,7 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
         }
         if !p.crypto && p.stream >= 0 {
             let si = c.findStream(p.stream)
-            if si >= 0 && c.streams[si].reset {
+            if si >= 0 && (c.streams[si].reset || c.streams[si].resetSent) {
                 continue
             }
         }
@@ -1566,7 +1567,7 @@ func (c mut Conn) releaseHeld() {
 func (c mut Conn) streamFrames(frames mut []u8, pend mut []pending) {
     for let mut i = 0; i < len(c.streams) && len(frames) < maxPayload - 30; i++ {
         let s = mut c.streams[i]
-        if s.reset || (s.gone && s.finSent) {
+        if s.reset || s.resetSent || (s.gone && s.finSent) {
             continue
         }
         let mut n = len(s.out) - s.outSent
@@ -1767,6 +1768,33 @@ func (c mut Conn) Forget(id int) {
         c.streams[si].in = []u8{}
         c.streams[si].held = [][]u8{}
     }
+}
+
+// Unsent is how much of what was written on stream id is not sent yet.
+func (c Conn) Unsent(id int) int {
+    let si = c.findStream(id)
+    if si < 0 {
+        return 0
+    }
+    return len(c.streams[si].out) - c.streams[si].outSent
+}
+
+// ResetStream abandons our sending side of stream id (RESET_STREAM with
+// code): what was not sent is dropped, and lost data is not sent again.
+func (c mut Conn) ResetStream(id int, code int) {
+    let si = c.findStream(id)
+    if si < 0 || c.streams[si].finSent || c.streams[si].resetSent {
+        return
+    }
+    c.streams[si].resetSent = true
+    c.streams[si].out = []u8{}
+    c.streams[si].outSent = 0
+    let mut f []u8
+    putVarint(mut f, 0x04)
+    putVarint(mut f, id)
+    putVarint(mut f, code)
+    putVarint(mut f, c.streams[si].sendOff)
+    c.queueRaw(2, f)
 }
 
 // StopSending asks the peer to stop sending on stream id (STOP_SENDING

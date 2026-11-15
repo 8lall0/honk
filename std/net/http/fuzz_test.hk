@@ -97,14 +97,14 @@ func FuzzClientResponse(f mut testing.F) {
     f.Add([]u8("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX: y\r\n\r\n"))
     f.Add([]u8("HTTP/1.0 302 Found\r\nLocation: /x\r\n\r\n"))
     f.Fuzz(own func(t mut testing.T, data []u8) {
-        let req, err = NewRequest("GET", "http://example.com/path?q=1", []u8{})
+        let mut req, err = NewRequest("GET", "http://example.com/path?q=1", []u8{})
         if err != error.No {
             t.Error(err)
             return
         }
         let tr transport = memConn{ data: clone(data) }
         let rd reader
-        let mut resp, _err, _early, c, r, fr, _again = exchange(own tr, own rd, req)
+        let mut resp, _err, _early, c, r, fr, _again = exchange(own tr, own rd, mut req)
         // the body, read in small pieces
         let mut buf = make([]u8, 5)
         for {

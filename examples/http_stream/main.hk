@@ -7,7 +7,10 @@
 // Response bodies too: read before the handler finished, the connection
 // reused after a body read to its end and not after one closed early,
 // downloads past the windows, and dropped bodies that do not hold their
-// connection.
+// connection. Request bodies streamed by the client: from any reader
+// (chunked or with a length, checked), not resent by a 307, forwarded by
+// a proxy handler, and full duplex over HTTP/2 and HTTP/3 (each piece
+// answered before the next is sent).
 module main
 
 import "crypto/sha256"
@@ -78,6 +81,85 @@ func firstLine(s string) string {
         return clone(s)
     }
     return clone(s[:i])
+}
+
+// slowReader gives its data a few bytes at a time.
+struct slowReader {
+    data []u8
+    at   int
+    step int
+}
+
+func (r mut slowReader) Read(buf mut []u8) (int, error) {
+    if r.at >= len(r.data) {
+        return 0, io.EOF
+    }
+    let mut end = r.at + r.step
+    if end > len(r.data) {
+        end = len(r.data)
+    }
+    let n = copy(mut buf, r.data[r.at:end])
+    r.at += n
+    return n, error.No
+}
+
+// chanReader gives what comes on its channel, until it is closed.
+struct chanReader {
+    ch chan string
+}
+
+func (r mut chanReader) Read(buf mut []u8) (int, error) {
+    let piece, ok = recv(r.ch)
+    if !ok {
+        return 0, io.EOF
+    }
+    return copy(mut buf, piece), error.No
+}
+
+// upload posts data through a reader (length: the declared length, 0
+// for none).
+func upload(c mut http.Client, target string, data []u8, length int) string {
+    let mut req, _ = http.NewRequest("POST", target, []u8{})
+    req.Body = http.NewBodyReader(slowReader{ data: clone(data), step: 7000 })
+    req.ContentLength = length
+    let mut r, err = c.Do(req)
+    if err != error.No {
+        return str(err)
+    }
+    let b, _ = io.ReadAll(mut r.Body)
+    let text, _ = string(b)
+    return fmt.Sprintf("{} {}", r.StatusCode, text)
+}
+
+// duplex sends pieces one at a time, each after the server's answer to
+// the one before came back on the same exchange.
+func duplex(c mut http.Client, target string) string {
+    let ch = make(chan string, 4)
+    let mut req, _ = http.NewRequest("POST", target, []u8{})
+    req.Body = http.NewBodyReader(chanReader{ ch: ch })
+    send(ch, "ping1")
+    let mut r, err = c.Do(req)
+    if err != error.No {
+        return str(err)
+    }
+    let mut got = ""
+    let mut buf = make([]u8, 64)
+    for p in []string{"ping2", "ping3", ""} {
+        let n, rerr = r.Body.Read(mut buf)
+        let text, _ = string(clone(buf[:n]))
+        got += strings.TrimSpace(text) + "; "
+        if rerr != error.No {
+            break
+        }
+        if p == "" {
+            close(ch)
+        } else {
+            send(ch, clone(p))
+        }
+    }
+    let rest, _ = io.ReadAll(mut r.Body)
+    let tail, _ = string(rest)
+    return got + strings.TrimSpace(tail)
 }
 
 // pattern is n bytes the server sends and the client checks.
@@ -172,6 +254,22 @@ func main() error {
                 return
             }
         }
+    })
+    // a proxy: the request's body goes on to /count as it comes
+    mux.HandleFunc("POST /proxy", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut out, _ = http.NewRequest("POST", fmt.Sprintf("http://{}/count", r.Host), []u8{})
+        out.Body = take(mut r.Body)
+        out.ContentLength = r.ContentLength
+        let mut resp, err = http.Client{}.Do(out)
+        if err != error.No {
+            let _, _ = fmt.Fprint(mut w, "proxy: ", err)
+            return
+        }
+        let b, _ = io.ReadAll(mut resp.Body)
+        let _, _ = w.Write(b)
+    })
+    mux.HandleFunc("POST /r307", own func(w mut http.ResponseWriter, r mut http.Request) {
+        http.Redirect(mut w, r, "/count", 307)
     })
     mux.HandleFunc("/addr", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, r.RemoteAddr)
@@ -287,6 +385,19 @@ func main() error {
     let a4 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
     fmt.Println("reused after the end:", a1 == a2, "after Close:", a2 != a3, "after a drop:", a3 != a4)
 
+    // request bodies from a reader: chunked, with a length, a wrong length
+    let up = pattern(100000)
+    fmt.Println("upload expected:", len(up), digest(up))
+    fmt.Println("upload, chunked:", upload(mut h, fmt.Sprintf("http://{}/count", addr), up, 0))
+    fmt.Println("upload, length:", upload(mut h, fmt.Sprintf("http://{}/count", addr), up, len(up)))
+    let wrong = upload(mut h, fmt.Sprintf("http://{}/count", addr), up, 99999)
+    // past the URL (its port changes)
+    fmt.Println("upload, wrong length:", clone(wrong[strings.Index(wrong, "\": ") + 3:]))
+    // a 307 would send the body again: the redirect is the response
+    let r307 = upload(mut h, fmt.Sprintf("http://{}/r307", addr), up, 0)
+    fmt.Println("upload, 307:", strings.Contains(r307, "307 "))
+    fmt.Println("proxied:", upload(mut h, fmt.Sprintf("http://{}/proxy", addr), up, 0))
+
     // trailers of a chunked body
     let mut t = dial(addr)
     t.send("POST /trailer HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Sum: 42\r\n\r\n")
@@ -318,6 +429,10 @@ func main() error {
     // a body dropped unread (past the window) holds nothing up
     partly(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20))
     fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", taddr)))
+    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", taddr)))
+    let up3 = pattern(3 << 20)
+    fmt.Println("upload expected:", len(up3), digest(up3))
+    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", taddr), up3, 0))
     c.HTTP3 = true
     let data3 = []u8(strings.Repeat("0123456789abcdef", 10 << 16))
     fmt.Println("sent:", len(data3), digest(data3))
@@ -329,5 +444,7 @@ func main() error {
     fmt.Println("download:", download(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20)))
     partly(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20))
     fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", qaddr)))
+    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", qaddr)))
+    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", qaddr), up3, len(up3)))
     return error.No
 }

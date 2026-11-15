@@ -110,7 +110,11 @@ func h3Request(req Request) []u8 {
             append(mut fields, qpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
-    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+    if req.Body.streamed() {
+        if req.ContentLength > 0 {
+            append(mut fields, qpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(req.ContentLength) })
+        }
+    } else if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
         append(mut fields, qpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body.data)) })
     }
     let mut out = h3Frame(1, qpack.Encode(fields))
@@ -132,7 +136,11 @@ struct h3stream {
     body     pipeEnd   // where the body goes
     alive    weak bool // gone: every Body was dropped
     trailer  Header
+    up       upEnd // a streamed request body, fed by a thread
 }
+
+// how much of a streamed request body QUIC may hold unsent
+let h3UploadAhead = 256 << 10
 
 // h3Client is a connection loop's state.
 struct h3Client {
@@ -183,15 +191,21 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
             }
             // new streams, as many as the server allows
             for len(lp.queue) > 0 && lp.q.CanOpenStream() {
-                let call = lp.pop()
+                let mut call = lp.pop()
                 let id = lp.q.OpenStream()
-                let werr = lp.q.Write(id, h3Request(call.req), true)
-                append(mut lp.streams, h3stream{ id: id, call: call })
+                let streamed = call.req.Body.streamed()
+                let werr = lp.q.Write(id, h3Request(call.req), !streamed)
+                let mut up upEnd
+                if streamed {
+                    up = startFeed(mut call)
+                }
+                append(mut lp.streams, h3stream{ id: id, call: call, up: up })
                 lp.started++
                 if werr != error.No {
                     break
                 }
             }
+            lp.uploads()
             let perr = lp.q.Poll(time.Now().Add(h2Poll))
             if perr != error.No || lp.q.Closed() {
                 let mut err = lp.q.Err()
@@ -219,7 +233,7 @@ func (lp mut h3Client) pop() h2call {
 }
 
 func (lp h3Client) answer(call h2call, resp own Response, err own error, unprocessed bool) {
-    send(call.reply, h2reply{ resp: resp, err: err, unprocessed: unprocessed })
+    send(call.reply, h2reply{ resp: resp, err: err, unprocessed: unprocessed && !call.fed })
     lp.h.done()
 }
 
@@ -238,6 +252,40 @@ func (lp mut h3Client) failAll(err error) {
     }
     lp.streams = []h3stream{}
     lp.queue = []h2call{}
+}
+
+// uploads sends what the feeders of streamed request bodies read, as
+// QUIC takes it.
+func (lp mut h3Client) uploads() {
+    let mut i = 0
+    for i < len(lp.streams) {
+        let id = lp.streams[i].id
+        let mut failed error
+        for lp.streams[i].up.on && lp.q.Unsent(id) < h3UploadAhead {
+            let data, fin, err = lp.streams[i].up.p.tryTake(65536)
+            if err != error.No {
+                failed = err
+                break
+            }
+            if len(data) == 0 && !fin {
+                break
+            }
+            let mut out []u8
+            if len(data) > 0 {
+                out = h3Frame(0, data)
+            }
+            let _ = lp.q.Write(id, out, fin)
+            if fin {
+                lp.streams[i].up.on = false
+            }
+        }
+        if failed != error.No {
+            lp.q.StopSending(id, 0x10c)
+            lp.finish(i, own failed)
+            continue
+        }
+        i++
+    }
 }
 
 // collect reads what came on the streams: responses, and the server's
@@ -390,6 +438,10 @@ func (lp mut h3Client) finish(i int, err own error) {
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
+            if list[j].up.on {
+                // the request's body is still going: H3_REQUEST_CANCELLED
+                lp.q.ResetStream(list[j].id, 0x10c)
+            }
             lp.q.Forget(list[j].id)
             if list[j].replied {
                 if list[j].body.on {

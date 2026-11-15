@@ -20,6 +20,7 @@ let bodyBytes = 1  // data, in memory
 let bodyConn = 2   // a server's HTTP/1 connection, shared with the ResponseWriter
 let bodyPipe = 3   // an HTTP/2 or HTTP/3 stream: what its loop received
 let bodyClient = 4 // a client's HTTP/1 connection (the response's body)
+let bodyReader = 5 // any io.Reader (NewBodyReader)
 
 // Body is a message's body: Read it until io.EOF (io.ReadAll(mut
 // r.Body) reads it whole). A request's body is read as the client sends
@@ -36,6 +37,7 @@ struct Body {
     at      int
     sh      chan conn1
     cl      chan client1
+    src     chan io.Reader
     pipe    pipe
     alive   rc bool // a client's stream: the loop sees when every Body is gone
     trailer Header
@@ -47,6 +49,23 @@ struct Body {
 // NewBody is a body that reads data.
 func NewBody(data []u8) Body {
     return Body{ kind: bodyBytes, data: clone(data) }
+}
+
+// NewBodyReader is a body that reads r, for a request sent as it is read
+// (with Content-Length if the request's ContentLength is above 0, else
+// chunked or as HTTP/2 and HTTP/3 frame it). Such a request is sent
+// once: not again after a 307 or 308 redirect (Do returns that
+// response), nor on a new connection when a kept-alive one failed. Any
+// Body can be sent the same way, a handler's request body included.
+func NewBodyReader(r own io.Reader) Body {
+    let src = make(chan io.Reader, 1)
+    send(src, own r)
+    return Body{ kind: bodyReader, src: src }
+}
+
+// streamed: the body is read as it is sent (not bytes in memory).
+func (b Body) streamed() bool {
+    return b.kind != bodyNone && b.kind != bodyBytes
 }
 
 // Read reads up to len(buf) bytes of the body; 0 and io.EOF at its end.
@@ -117,6 +136,28 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
             b.err = clone(err)
             return n, err
         }
+        bodyReader {
+            let mut r, ok = recv(b.src)
+            if !ok {
+                return 0, ErrBodyReadAfterClose
+            }
+            let n, err = r.Read(mut buf)
+            if err == error.No {
+                send(b.src, own r)
+                return n, error.No
+            }
+            // the end (r, dropped, is closed if it closes on drop)
+            close(b.src)
+            if errors.Is(err, io.EOF) {
+                b.eof = true
+                if n > 0 {
+                    return n, error.No
+                }
+                return 0, io.EOF
+            }
+            b.err = clone(err)
+            return n, err
+        }
         bodyPipe {
             let n, err = b.pipe.read(mut buf, mut b.trailer)
             if errors.Is(err, io.EOF) {
@@ -139,6 +180,16 @@ func (b mut Body) Close() error {
     b.closed = true
     if b.kind == bodyPipe {
         b.pipe.close()
+    }
+    if b.kind == bodyReader && !b.eof && b.err == error.No {
+        select {
+            let _r, ok = recv(b.src) {
+                if ok {
+                    close(b.src)
+                }
+            }
+            else {}
+        }
     }
     if b.kind == bodyClient && !b.eof && b.err == error.No {
         // the rest is not read: the connection is closed with it
@@ -517,6 +568,80 @@ func (p pipe) close() {
     truncate(mut s.data, 0)
     s.at = 0
     send(p.m, own s)
+    p.signal()
+}
+
+// tryTake takes up to max bytes without waiting (an upload's pipe, read
+// by a connection's loop): the bytes, whether the body ended with them
+// (nothing left), and its error if it failed. It wakes the feeder.
+func (p pipe) tryTake(max int) ([]u8, bool, error) {
+    let mut s, _ = recv(p.m)
+    let mut k = len(s.data) - s.at
+    if k > max {
+        k = max
+    }
+    let data = clone(s.data[s.at:s.at + k])
+    s.at += k
+    let fin = s.ended && s.at == len(s.data)
+    let mut err error
+    if fin {
+        err = clone(s.err)
+    }
+    send(p.m, own s)
+    p.signal()
+    return data, fin, err
+}
+
+// feed reads body into p, for a connection's loop to send, at most
+// h2StreamWindow ahead of it; limit is the declared length (-1: none),
+// which the body must match. It ends when the body does, or when the
+// loop closes p (the stream is over).
+func feed(body own Body, p pipe, limit int) {
+    let mut b = body
+    let mut buf = make([]u8, 32768)
+    let mut total = 0
+    for {
+        for p.held() >= h2StreamWindow && !p.done() {
+            let _, ok = recv(p.wake)
+            if !ok {
+                return
+            }
+        }
+        if p.done() {
+            return
+        }
+        let n, err = b.Read(mut buf)
+        total += n
+        if limit >= 0 && total > limit {
+            p.end(error(format("http: ContentLength={} with Body length {}", limit, total)), Header{})
+            return
+        }
+        if n > 0 {
+            p.push(buf[:n])
+        }
+        if err != error.No {
+            if !errors.Is(err, io.EOF) {
+                p.end(err, Header{})
+            } else if limit >= 0 && total != limit {
+                p.end(error(format("http: ContentLength={} with Body length {}", limit, total)), Header{})
+            } else {
+                p.end(error.No, b.Trailer())
+            }
+            return
+        }
+    }
+}
+
+// upEnd closes an upload's pipe when dropped: its feeder stops.
+struct upEnd {
+    p  pipe
+    on bool
+}
+
+func (u mut upEnd) drop() {
+    if u.on {
+        u.p.close()
+    }
 }
 
 // read waits for data or the end.

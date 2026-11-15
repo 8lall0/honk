@@ -10,6 +10,7 @@ import "net/http/hpack"
 import "strconv"
 import "strings"
 import "sync"
+import "thread"
 import "time"
 
 // how many requests a connection carries at once before the pool opens
@@ -27,6 +28,7 @@ struct h2call {
     dl    time.Time
     reply chan h2reply
     close bool
+    fed   bool // its streamed body went to a feeder: it cannot be sent again
 }
 
 // h2reply is a request's outcome; unprocessed: the server did not act on
@@ -145,6 +147,7 @@ struct h2stream {
     body       pipeEnd   // where the body goes
     alive      weak bool // gone: every Body was dropped
     trailer    Header
+    up         upEnd // a streamed request body, fed by a thread
 }
 
 // requestBlock is the HPACK block of req's header.
@@ -175,7 +178,11 @@ func requestBlock(req Request) []u8 {
             append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
-    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+    if req.Body.streamed() {
+        if req.ContentLength > 0 {
+            append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(req.ContentLength) })
+        }
+    } else if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
         append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body.data)) })
     }
     return hpack.EncodeAll(fields)
@@ -274,12 +281,17 @@ func (lp mut h2Client) startQueued() error {
         for let mut i = 1; i < len(lp.queue); i++ {
             append(mut rest, take(mut lp.queue[i]))
         }
-        let call = take(mut lp.queue[0])
+        let mut call = take(mut lp.queue[0])
         lp.queue = rest
         let sid = lp.st.nextStream
         lp.st.nextStream = lp.st.nextStream + 2
-        let ?err = writeHeaderBlock(mut lp.conn, sid, requestBlock(call.req), lp.st.maxFrame, len(call.req.Body.data) == 0)
-        append(mut lp.streams, h2stream{ id: sid, call: call, window: lp.st.initWindow })
+        let streamed = call.req.Body.streamed()
+        let ?err = writeHeaderBlock(mut lp.conn, sid, requestBlock(call.req), lp.st.maxFrame, !streamed && len(call.req.Body.data) == 0)
+        let mut up upEnd
+        if streamed {
+            up = startFeed(mut call)
+        }
+        append(mut lp.streams, h2stream{ id: sid, call: call, window: lp.st.initWindow, up: up })
         lp.started++
     }
     if lp.st.goaway {
@@ -294,7 +306,53 @@ func (lp mut h2Client) startQueued() error {
 
 // pumpBodies sends request bodies as far as the windows allow.
 func (lp mut h2Client) pumpBodies() error {
-    for let mut i = 0; i < len(lp.streams); i++ {
+    let mut i = 0
+    for i < len(lp.streams) {
+        if lp.streams[i].up.on {
+            // a streamed body: what its feeder has read, within the windows
+            let mut failed error
+            for {
+                let mut n = lp.st.maxFrame
+                if n > lp.st.sendWindow {
+                    n = lp.st.sendWindow
+                }
+                if n > lp.streams[i].window {
+                    n = lp.streams[i].window
+                }
+                if n < 0 {
+                    n = 0
+                }
+                let data, fin, err = lp.streams[i].up.p.tryTake(n)
+                if err != error.No {
+                    failed = err
+                    break
+                }
+                if len(data) == 0 && !fin {
+                    break
+                }
+                let mut flags = 0
+                if fin {
+                    flags = flagEndStream
+                }
+                let ?werr = writeFrame(mut lp.conn, frameData, flags, lp.streams[i].id, data)
+                lp.st.sendWindow -= len(data)
+                lp.streams[i].window -= len(data)
+                if fin {
+                    lp.streams[i].up.on = false
+                    break
+                }
+                if n == 0 {
+                    break
+                }
+            }
+            if failed != error.No {
+                // finish resets the stream (its body is still on)
+                lp.finish(i, own failed, false)
+                continue
+            }
+            i++
+            continue
+        }
         let body = lp.streams[i].call.req.Body.data
         for lp.streams[i].sent < len(body) && lp.st.sendWindow > 0 && lp.streams[i].window > 0 {
             let sent = lp.streams[i].sent
@@ -317,8 +375,22 @@ func (lp mut h2Client) pumpBodies() error {
             lp.st.sendWindow -= n
             lp.streams[i].window -= n
         }
+        i++
     }
     return error.No
+}
+
+// startFeed starts a thread reading call's streamed body into a pipe
+// the loop sends from.
+func startFeed(call mut h2call) upEnd {
+    let p = newPipe()
+    let mut limit = -1
+    if call.req.ContentLength > 0 {
+        limit = call.req.ContentLength
+    }
+    call.fed = true
+    thread.Spawn(feed(take(mut call.req.Body), p, limit))
+    return upEnd{ p: p, on: true }
 }
 
 // expire ends the streams whose request ran out of time (Client.Timeout
@@ -370,7 +442,7 @@ func (lp mut h2Client) credit() error {
 
 // answer replies to call and counts it done.
 func (lp h2Client) answer(call h2call, resp own Response, err own error, unprocessed bool) {
-    send(call.reply, h2reply{ resp: resp, err: err, unprocessed: unprocessed })
+    send(call.reply, h2reply{ resp: resp, err: err, unprocessed: unprocessed && !call.fed })
     lp.h.done()
 }
 
@@ -425,6 +497,10 @@ func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
+            if list[j].up.on {
+                // the request's body is still going: the stream ends here
+                let _ = writeFrame(mut lp.conn, frameRSTStream, 0, list[j].id, u32be(8))
+            }
             if list[j].replied {
                 if list[j].body.on {
                     list[j].body.p.end(clone(err), take(mut list[j].trailer))

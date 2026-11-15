@@ -167,7 +167,10 @@ func idempotent(method string) bool {
 // Do sends req and returns the response, following up to 10 redirects:
 // 303 turns any request but HEAD into a GET without body; 301 and 302 do
 // so for a POST or another method (as Go's) but not a QUERY, which keeps
-// its body; 307 and 308 keep the method and body.
+// its body; 307 and 308 keep the method and body (a streamed body, sent
+// once, cannot go again: Do returns such a redirect as the response). It returns
+// once the response's header came: read its Body to the end (or Close
+// it), so that its connection serves another request.
 func (c Client) Do(req Request) (Response, error) {
     let mut cur = clone(req)
     let mut dl time.Time
@@ -183,7 +186,8 @@ func (c Client) Do(req Request) (Response, error) {
         for ck in fromJar {
             sent.AddCookie(ck)
         }
-        let mut resp, err = c.roundTrip(sent, dl)
+        let once = sent.Body.streamed()
+        let mut resp, err = c.roundTrip(mut sent, dl)
         if err != error.No {
             return Response{}, wrap(own err, ctx)
         }
@@ -192,6 +196,12 @@ func (c Client) Do(req Request) (Response, error) {
         }
         let loc = resp.Header.Get("Location")
         if !isRedirect(resp.StatusCode) || loc == "" {
+            return resp, error.No
+        }
+        let toGet = (resp.StatusCode == 303 && cur.Method != "HEAD") ||
+            ((resp.StatusCode == 301 || resp.StatusCode == 302) && cur.Method != "GET" && cur.Method != "HEAD" && cur.Method != "QUERY")
+        if once && !toGet {
+            // the next hop would send the body again: it is gone
             return resp, error.No
         }
         // a small body is read past, so that its connection serves the
@@ -206,8 +216,6 @@ func (c Client) Do(req Request) (Response, error) {
             return Response{}, error(format("{}: failed to parse Location header {}: {}", ctx, strconv.Quote(loc), perr))
         }
         let target = cur.URL.ResolveReference(next)
-        let toGet = (resp.StatusCode == 303 && cur.Method != "HEAD") ||
-            ((resp.StatusCode == 301 || resp.StatusCode == 302) && cur.Method != "GET" && cur.Method != "HEAD" && cur.Method != "QUERY")
         if toGet {
             cur.Method = "GET"
             cur.Body = Body{}
@@ -228,7 +236,7 @@ func (c Client) Do(req Request) (Response, error) {
 // roundTrip makes one exchange: on an idle connection to the host if the
 // pool has one (and once more on a new one if that fails before any
 // answer and the request may be repeated), else on a new connection.
-func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
+func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     let secure = req.URL.Scheme == "https"
     if req.URL.Scheme != "http" && !secure {
         return Response{}, error(format("unsupported protocol scheme {}", strconv.Quote(req.URL.Scheme)))
@@ -269,12 +277,14 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
             }
-            let mut resp, err, early, back, brd, fr, reuse = exchange(own conn, own rd, req)
+            let once = req.Body.streamed()
+            let mut resp, err, early, back, brd, fr, reuse = exchange(own conn, own rd, mut req)
             if err == error.No {
                 c.attach(mut resp, key, own back, own brd, own fr, reuse)
                 return resp, error.No
             }
-            if !(early && idempotent(req.Method)) {
+            // a streamed body is not sent twice
+            if !(early && idempotent(req.Method)) || once {
                 return Response{}, err
             }
         }
@@ -328,7 +338,7 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     if !dl.IsZero() {
         let ?serr = conn.SetDeadline(dl)
     }
-    let mut resp, err, _, back, brd, fr, reuse = exchange(own conn, own rd, req)
+    let mut resp, err, _, back, brd, fr, reuse = exchange(own conn, own rd, mut req)
     if err != error.No {
         return Response{}, err
     }
@@ -453,11 +463,52 @@ func releaseTo(pool sync.Mutex[idlePool], pooled bool, max int, key string, conn
     })
 }
 
+// sendBody writes a streamed request body to c as it reads it: chunked
+// (with the body's trailers), or exactly length bytes.
+func sendBody(c mut transport, b mut Body, chunked bool, length int) error {
+    let mut buf = make([]u8, 32768)
+    let mut total = 0
+    for {
+        let n, err = b.Read(mut buf)
+        total += n
+        if !chunked && total > length {
+            return error(format("http: ContentLength={} with Body length {}", length, total))
+        }
+        if n > 0 {
+            if chunked {
+                let mut out = []u8(format("{}\r\n", strconv.FormatInt(n, 16)))
+                append(mut out, buf[:n]...)
+                append(mut out, []u8("\r\n")...)
+                let _, ?werr = c.Write(out)
+            } else {
+                let _, ?werr = c.Write(buf[:n])
+            }
+        }
+        if err != error.No {
+            if !errors.Is(err, io.EOF) {
+                return err
+            }
+            break
+        }
+    }
+    if !chunked {
+        if total != length {
+            return error(format("http: ContentLength={} with Body length {}", length, total))
+        }
+        return error.No
+    }
+    let mut end = "0\r\n"
+    append(mut end, b.Trailer().text([]string{}))
+    append(mut end, "\r\n")
+    let _, ?eerr = c.Write([]u8(end))
+    return error.No
+}
+
 // exchange sends req on conn and reads the response's header. It gives
 // back whether a failure came before any byte of an answer, conn, its
 // reader and how the body is framed (to read it from them), and whether
 // conn can carry another request after the body.
-func exchange(conn own transport, rd own reader, req Request) (Response, error, bool, transport, reader, framing, bool) {
+func exchange(conn own transport, rd own reader, req mut Request) (Response, error, bool, transport, reader, framing, bool) {
     let mut cn = conn
     let mut r = rd
     let mut host = clone(req.Host)
@@ -470,7 +521,15 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
         ua = "Honk-http-client/1.1"
     }
     append(mut head, format("User-Agent: {}\r\n", ua))
-    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+    let streamed = req.Body.streamed()
+    let chunked = streamed && req.ContentLength <= 0
+    if streamed {
+        if chunked {
+            append(mut head, "Transfer-Encoding: chunked\r\n")
+        } else {
+            append(mut head, format("Content-Length: {}\r\n", req.ContentLength))
+        }
+    } else if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
         append(mut head, format("Content-Length: {}\r\n", len(req.Body.data)))
     }
     if req.Close {
@@ -482,7 +541,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     if werr != error.No {
         return Response{}, werr, true, cn, r, framing{}, false
     }
-    if len(req.Body.data) > 0 {
+    if streamed {
+        let berr = sendBody(mut cn, mut req.Body, chunked, req.ContentLength)
+        if berr != error.No {
+            return Response{}, berr, false, cn, r, framing{}, false
+        }
+    } else if len(req.Body.data) > 0 {
         let _, berr = cn.Write(req.Body.data)
         if berr != error.No {
             return Response{}, berr, true, cn, r, framing{}, false
@@ -545,13 +609,13 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
         }
         return resp, error.No, false, cn, r, framing{ done: true }, reuse
     }
-    let chunked = resp.Header.Has("Transfer-Encoding")
+    let respChunked = resp.Header.Has("Transfer-Encoding")
     let fr, ferr = newFraming(mut resp.Header, true, 0)
     if ferr != error.No {
         return Response{}, ferr, false, cn, r, framing{}, false
     }
     resp.ContentLength = -1
-    if chunked {
+    if respChunked {
         resp.TransferEncoding = []string{"chunked"}
     } else if fr.mode == frameLength {
         resp.ContentLength = fr.left

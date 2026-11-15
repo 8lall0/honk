@@ -1693,7 +1693,22 @@ borrows; most others are real conflicts with `g mut` methods).
   `quic.Conn.StopSending`). HTTP/2 advertises 1 MB stream windows,
   credited as read; HTTP/3 does not Take past 1 MB held. Client.Timeout
   covers the body ("while reading body"). Trailers are the Body's.
-  Request bodies are still sent from `Body.data` (in memory). Found
+  Request bodies stream too (same day): any non-bytes Body is sent as
+  it is read (`streamed()`), `NewBodyReader(own io.Reader)` (kind
+  `bodyReader`: the reader in a one-slot `chan io.Reader`, so Body stays
+  clonable); a handler's `r.Body` can be forwarded. HTTP/1: Content-Length
+  if `req.ContentLength > 0` (checked: "http: ContentLength=N with Body
+  length M"), else chunked with the body's trailers (`sendBody`), written
+  before the response is read. HTTP/2/3: `startFeed` spawns a thread
+  (`feed`) reading the body into a pipe at most 1 MB ahead; the loop
+  takes from it without waiting (`pipe.tryTake`, which wakes the
+  feeder) within the windows (h2) or while QUIC holds < 256 KB unsent
+  (`quic.Conn.Unsent`; h3), so it is full duplex; a stream finished
+  while its upload runs is reset (RST_STREAM CANCEL / new
+  `quic.Conn.ResetStream`), and `upEnd`'s drop closes the pipe (the
+  feeder stops). A streamed request is sent once (Go without GetBody):
+  no retry on a new connection (`h2call.fed`), and a redirect that would
+  resend the body (307/308, or 301/302 of a QUERY) is returned as the response. Found
   with it: QUIC never resent lost control frames (MAX_DATA,
   MAX_STREAM_DATA...): a lost one stalled a transfer for good (seen
   under ASan); `pending.raw` now keeps them with their packet,
