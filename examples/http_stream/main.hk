@@ -10,7 +10,9 @@
 // connection. Request bodies streamed by the client: from any reader
 // (chunked or with a length, checked), not resent by a 307, forwarded by
 // a proxy handler, and full duplex over HTTP/2 and HTTP/3 (each piece
-// answered before the next is sent).
+// answered before the next is sent). A handler writing to a client
+// that stops reading is held back (HTTP/2 and HTTP/3), and its writes
+// fail once the client drops the body.
 module main
 
 import "crypto/sha256"
@@ -225,6 +227,37 @@ func download(c mut http.Client, target string) string {
     return fmt.Sprintf("{} {} {} {}", r.Proto, len(data), digest(data), rerr)
 }
 
+// stalled reads a byte of a 64 MB response and stops reading: the
+// handler must come to a stop (its progress is in written) within bound,
+// then fail with http.ErrStreamClosed (sent on outcome) once the body is
+// dropped.
+func stalled(c mut http.Client, target string, written rc int, outcome chan string, bound int) string {
+    written.set(0)
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let mut buf = make([]u8, 1)
+    let _, _ = r.Body.Read(mut buf)
+    // settled: no progress for 200 ms (the windows filled), within 20 s
+    let mut last = -1
+    let mut still = 0
+    for let mut k = 0; k < 400 && still < 4; k++ {
+        time.Sleep(50 * time.Millisecond)
+        let w = written.get()
+        if w == last {
+            still++
+        } else {
+            still = 0
+            last = w
+        }
+    }
+    let proto = clone(r.Proto)
+    let _ = take(mut r)
+    let o, _ = recv(outcome)
+    return fmt.Sprintf("{} held back: {}, then: {}", proto, still == 4 && last < bound, o)
+}
+
 func digest(data []u8) string {
     let sum = sha256.Sum256(data)
     return hex.EncodeToString(sum[:4])
@@ -234,6 +267,8 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let late = make(chan http.Body, 1)
     let gate = make(chan bool, 1)
+    let written = rc(0)
+    let outcome = make(chan string, 4)
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/gate", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "first ")
@@ -254,6 +289,21 @@ func main() error {
                 return
             }
         }
+    })
+    // a response bigger than any window, for a client that stops reading
+    mux.HandleFunc("/flood", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let data = pattern(65536)
+        let mut total = 0
+        for total < 64 << 20 {
+            let _, err = w.Write(data)
+            if err != error.No {
+                send(outcome, str(err))
+                return
+            }
+            total += len(data)
+            written.set(total)
+        }
+        send(outcome, "the end")
     })
     // a proxy: the request's body goes on to /count as it comes
     mux.HandleFunc("POST /proxy", own func(w mut http.ResponseWriter, r mut http.Request) {
@@ -430,6 +480,8 @@ func main() error {
     partly(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20))
     fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", taddr)))
     fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", taddr)))
+    // the client's 1 MB window, the loop's 1 MB, a write in progress
+    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", taddr), written, outcome, 4 << 20))
     let up3 = pattern(3 << 20)
     fmt.Println("upload expected:", len(up3), digest(up3))
     fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", taddr), up3, 0))
@@ -445,6 +497,8 @@ func main() error {
     partly(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20))
     fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", qaddr)))
     fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", qaddr)))
+    // QUIC's 8 MB stream window, the client's 1 MB, QUIC's queue 1 MB
+    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", qaddr), written, outcome, 12 << 20))
     fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", qaddr), up3, len(up3)))
     return error.No
 }

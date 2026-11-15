@@ -686,3 +686,89 @@ func (e mut pipeEnd) drop() {
         e.p.end(error("http: connection closed before the body ended"), h)
     }
 }
+
+// ---------- gates: HTTP/2 and HTTP/3 responses ----------
+
+// how far a handler's response may run ahead of what its connection's
+// loop sent (HTTP/2: framed into DATA; HTTP/3: sent by QUIC)
+let h2SendAhead = 1 << 20
+
+struct gateState {
+    out    int // handed to the loop, not sent yet
+    closed bool
+}
+
+// sendGate holds a handler's writes back while its stream's client reads
+// slowly: the ResponseWriter acquires what it hands the loop, the loop
+// releases what it sends. Closed (the stream reset, the connection gone),
+// writes fail.
+struct sendGate {
+    m    chan gateState
+    wake chan bool
+}
+
+func newGate() sendGate {
+    let m = make(chan gateState, 1)
+    send(m, gateState{})
+    return sendGate{ m: m, wake: make(chan bool, 1) }
+}
+
+func (g sendGate) signal() {
+    select {
+        send(g.wake, true) {}
+        else {}
+    }
+}
+
+// acquire waits until less than h2SendAhead is outstanding, then counts
+// n more; false if the gate is closed.
+func (g sendGate) acquire(n int) bool {
+    for {
+        let mut s, _ = recv(g.m)
+        if s.closed {
+            send(g.m, own s)
+            return false
+        }
+        if s.out < h2SendAhead {
+            s.out += n
+            send(g.m, own s)
+            return true
+        }
+        send(g.m, own s)
+        let _, ok = recv(g.wake)
+        if !ok {
+            return false
+        }
+    }
+}
+
+// release counts n bytes as sent.
+func (g sendGate) release(n int) {
+    let mut s, _ = recv(g.m)
+    s.out -= n
+    if s.out < 0 {
+        s.out = 0
+    }
+    send(g.m, own s)
+    g.signal()
+}
+
+func (g sendGate) close() {
+    let mut s, _ = recv(g.m)
+    s.closed = true
+    send(g.m, own s)
+    g.signal()
+}
+
+// gateEnd closes its gate when dropped: the loop forgot the stream, or
+// the connection ended, and a waiting handler goes on (its writes fail).
+struct gateEnd {
+    g  sendGate
+    on bool
+}
+
+func (e mut gateEnd) drop() {
+    if e.on {
+        e.g.close()
+    }
+}

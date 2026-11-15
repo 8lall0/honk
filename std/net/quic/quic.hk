@@ -822,14 +822,12 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             }
         } else if typ == 5 {
             // STOP_SENDING: the peer reads no more of the stream
+            // (RFC 9000 3.5: answered by a RESET_STREAM)
             let id, a2, _ = readVarint(b, at)
-            let _, a3, _ = readVarint(b, a2)
+            let code, a3, _ = readVarint(b, a2)
             at = a3
-            let si = c.streamIndex(id)
-            if si >= 0 {
-                c.streams[si].out = []u8{}
-                c.streams[si].outSent = 0
-                c.streams[si].finQueued = true
+            if c.streamIndex(id) >= 0 {
+                c.resetStream(id, code)
             }
         } else if typ == 6 {
             let off, a2, _ = readVarint(b, at)
@@ -1712,6 +1710,9 @@ func (c mut Conn) Write(id int, data []u8, fin bool) error {
     if si < 0 {
         return error(format("quic: stream {} is closed", id))
     }
+    if c.streams[si].resetSent {
+        return error(format("quic: stream {} was reset", id))
+    }
     putBytes(mut c.streams[si].out, data)
     if fin {
         c.streams[si].finQueued = true
@@ -1782,6 +1783,11 @@ func (c Conn) Unsent(id int) int {
 // ResetStream abandons our sending side of stream id (RESET_STREAM with
 // code): what was not sent is dropped, and lost data is not sent again.
 func (c mut Conn) ResetStream(id int, code int) {
+    c.resetStream(id, code)
+    let _ = c.flush()
+}
+
+func (c mut Conn) resetStream(id int, code int) {
     let si = c.findStream(id)
     if si < 0 || c.streams[si].finSent || c.streams[si].resetSent {
         return
@@ -1809,6 +1815,8 @@ func (c mut Conn) StopSending(id int, code int) {
         c.queueRaw(2, f)
     }
     c.Forget(id)
+    // now: a client's loop may stop polling once its streams are gone
+    let _ = c.flush()
 }
 
 // Read waits for data on stream id (until deadline): (bytes, whether the

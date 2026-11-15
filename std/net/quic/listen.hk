@@ -411,6 +411,16 @@ func (l mut Listener) OpenUniStream(h int) int {
     return l.conns[i].OpenUniStream()
 }
 
+// Unsent is what is queued on stream id of connection h, not sent yet
+// (as Conn.Unsent).
+func (l Listener) Unsent(h int, id int) int {
+    let i = l.index(h)
+    if i < 0 {
+        return 0
+    }
+    return l.conns[i].Unsent(id)
+}
+
 // Forget drops stream id of connection h (as Conn.Forget).
 func (l mut Listener) Forget(h int, id int) {
     let i = l.index(h)

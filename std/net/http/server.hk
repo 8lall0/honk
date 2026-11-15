@@ -23,6 +23,9 @@ import "time"
 // ErrBodyNotAllowed is the error of writing a body that the request
 // method or the response status does not allow (HEAD, 204, 304).
 let ErrBodyNotAllowed = error("http: request method or response status code does not allow body")
+// ErrStreamClosed: an HTTP/2 or HTTP/3 response's stream is gone (the
+// client reset it, or the connection ended), so its writes fail.
+let ErrStreamClosed = error("http: stream closed")
 
 // ErrContentLength is the error of writing more than the Content-Length
 // the handler declared.
@@ -225,6 +228,8 @@ struct ResponseWriter {
     h2ch       chan h2result
     h2conn     int
     h2id       int
+    gate       sendGate // HTTP/2 and HTTP/3: holds writes back for a slow client
+    gated      bool
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -269,6 +274,9 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
         // past 16 KB, what is buffered goes out (the rest streams)
         if len(w.buf) >= 16384 && w.method != "HEAD" {
             w.h2Flush()
+            if w.err != error.No {
+                return 0, clone(w.err)
+            }
         }
         return len(data), error.No
     }
@@ -312,8 +320,18 @@ func (w mut ResponseWriter) Flush() {
 }
 
 // h2Flush sends the header (the first time) and what is buffered to the
-// connection's loop, the response going on.
+// connection's loop, the response going on. It waits while the loop
+// holds h2SendAhead of the response unsent (a slow client); a stream
+// gone fails the response's writes.
 func (w mut ResponseWriter) h2Flush() {
+    if w.err != error.No {
+        return
+    }
+    if w.gated && len(w.buf) > 0 && w.method != "HEAD" && !w.gate.acquire(len(w.buf)) {
+        w.err = ErrStreamClosed
+        truncate(mut w.buf, 0)
+        return
+    }
     let mut h Header
     if !w.sent {
         h = clone(w.Header)

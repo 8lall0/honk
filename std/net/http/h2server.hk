@@ -50,7 +50,8 @@ struct h2sstream {
     headersSent bool
     data        []u8
     at          int
-    final       bool // the handler is done: the data ends the stream
+    final       bool    // the handler is done: the data ends the stream
+    gate        gateEnd // credited as the response's data goes out
 }
 
 struct h2Server {
@@ -376,6 +377,9 @@ func (sv mut h2Server) pump() error {
             sv.streams[i].at = at + k
             sv.sendWindow -= k
             sv.streams[i].window -= k
+            if sv.streams[i].gate.on {
+                sv.streams[i].gate.g.release(k)
+            }
         }
         if sv.streams[i].at >= n && final {
             if n == 0 {
@@ -689,7 +693,9 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
 func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
     sv.streams[i].dispatched = true
     sv.running++
-    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results))
+    let g = newGate()
+    sv.streams[i].gate = gateEnd{ g: g, on: true }
+    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results, g))
 }
 
 // h2Handle runs a request's handler and sends back its response.
@@ -710,9 +716,10 @@ func (g mut h2guard) drop() {
     }
 }
 
-func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result) {
+func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result, gate sendGate) {
     let mut guard = h2guard{ results: results, conn: conn, id: id }
-    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id }
+    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id, gate: gate,
+        gated: true }
     let head = req.Method == "HEAD"
     mux.serve(mut w, own req)
     w.finish()

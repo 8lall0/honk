@@ -536,7 +536,17 @@ struct h3Server {
     running int
     results chan h2result
     lim     limits
-    started map[string]bool // streams whose HEADERS went out (streamed responses)
+    outs    []h3out // the responses of running handlers
+}
+
+// h3out is a handler's response on its way: its gate is credited as QUIC
+// sends what the loop handed it.
+struct h3out {
+    conn    int
+    id      int
+    started bool // its HEADERS went out (a streamed response)
+    pending int  // handed to QUIC, not yet credited
+    gate    gateEnd
 }
 
 // ListenAndServeHTTP3 serves HTTP/3 on Addr (UDP; ":https" if empty)
@@ -618,7 +628,40 @@ func (s Server) ServeHTTP3(l own quic.Listener) error {
             append(mut sv.conns, h)
         }
         sv.read(s.Handler)
+        sv.credit()
     }
+}
+
+// credit releases what QUIC sent of each response to its handler.
+func (sv mut h3Server) credit() {
+    for i in 0..len(sv.outs) {
+        let u = sv.ln.Unsent(sv.outs[i].conn, sv.outs[i].id)
+        if sv.outs[i].pending > u {
+            sv.outs[i].gate.g.release(sv.outs[i].pending - u)
+            sv.outs[i].pending = u
+        }
+    }
+}
+
+func (sv h3Server) outIndex(h int, id int) int {
+    for j in 0..len(sv.outs) {
+        if sv.outs[j].conn == h && sv.outs[j].id == id {
+            return j
+        }
+    }
+    return -1
+}
+
+// forgetOut drops response i (its gate closes).
+func (sv mut h3Server) forgetOut(i int) {
+    let mut keep []h3out
+    let mut list = take(mut sv.outs)
+    for let mut j = 0; j < len(list); j++ {
+        if j != i {
+            append(mut keep, take(mut list[j]))
+        }
+    }
+    sv.outs = keep
 }
 
 // read takes what came on every connection's streams: a request's
@@ -729,7 +772,9 @@ func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
                 req.TLS = tls.ConnectionState{ Version: tls.VersionTLS13, HandshakeComplete: true, NegotiatedProtocol: "h3" }
                 sv.reqs[i].dispatched = true
                 sv.running++
-                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results))
+                let g = newGate()
+                append(mut sv.outs, h3out{ conn: h, id: id, gate: gateEnd{ g: g, on: true } })
+                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results, g))
             }
             0 {
                 if !sv.reqs[i].dispatched {
@@ -802,7 +847,8 @@ func (sv mut h3Server) forget(i int) {
     sv.reqs = keep
 }
 
-// forgetConn drops the requests of connection h (gone: their bodies fail).
+// forgetConn drops the requests of connection h (gone: their bodies
+// fail, their handlers' writes too).
 func (sv mut h3Server) forgetConn(h int) {
     let mut keep []h3req
     let mut list = take(mut sv.reqs)
@@ -812,6 +858,14 @@ func (sv mut h3Server) forgetConn(h int) {
         }
     }
     sv.reqs = keep
+    let mut kept []h3out
+    let mut outs = take(mut sv.outs)
+    for let mut j = 0; j < len(outs); j++ {
+        if outs[j].conn != h {
+            append(mut kept, take(mut outs[j]))
+        }
+    }
+    sv.outs = kept
 }
 
 // plain answers stream id of connection h without a handler.
@@ -827,20 +881,27 @@ func (sv mut h3Server) plain(h int, id int, code int, text string) {
 // respond writes a response (or, part, the start of one: a Flush) on its
 // stream, ending it with the last.
 func (sv mut h3Server) respond(r own h2result) {
-    let key = format("{}:{}", r.conn, r.id)
+    let oi = sv.outIndex(r.conn, r.id)
     let mut out []u8
-    if !sv.started.has(key) {
+    if oi < 0 || !sv.outs[oi].started {
         out = h3Frame(1, qpack.Encode(toQpack(responseFields(r))))
-        if r.part {
-            sv.started.set(clone(key), true)
+        if r.part && oi >= 0 {
+            sv.outs[oi].started = true
         }
     }
     if !r.head && bodyAllowedForStatus(r.status) && len(r.body) > 0 {
         putBytes(mut out, h3Frame(0, r.body))
     }
-    let _ = sv.ln.Write(r.conn, r.id, out, !r.part)
+    let werr = sv.ln.Write(r.conn, r.id, out, !r.part)
+    if oi >= 0 {
+        if werr != error.No || !r.part {
+            // the stream is gone (STOP_SENDING), or the handler is done
+            sv.forgetOut(oi)
+        } else {
+            sv.outs[oi].pending += len(out)
+        }
+    }
     if !r.part {
-        sv.started.del(key)
         sv.ln.Forget(r.conn, r.id)
         // a body still coming is not read any more
         let i = sv.reqIndex(r.conn, r.id)

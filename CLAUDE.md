@@ -1717,6 +1717,19 @@ borrows; most others are real conflicts with `g mut` methods).
   with a slow reader): compacted past half now. The HTTP/1 server
   writes its header with the first body bytes (`w.head`): one segment
   for a small response (bench http1rps 46k → 60k req/s).
+  Response backpressure (2026-11-16): an HTTP/2 or HTTP/3 handler's
+  Flush (every 16 KB written) waits on a `sendGate` (body.hk: a one-slot
+  chan of {out, closed} + a wake chan) while `h2SendAhead` (1 MB) is
+  handed to the loop and not sent: h2's pump releases what it frames
+  into DATA, h3's loop what leaves QUIC's queue (`h3out.pending` vs
+  `quic.Listener.Unsent`, each turn). The stream's `gateEnd` closes it
+  when the loop forgets the stream (RST_STREAM, the connection gone; h3:
+  a Write refused after STOP_SENDING, which now answers with
+  RESET_STREAM as RFC 9000 3.5 says): writes then fail with
+  `ErrStreamClosed`. A stalled client holds a handler at 2 MB (h2) / 9 MB
+  (h3: QUIC's 8 MB stream window). `StopSending`/`ResetStream` flush at
+  once (a client loop with no stream left stops polling: its
+  STOP_SENDING never left).
   `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
   ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
   trailers, 5 MB over h2, 10 MB over h3.
