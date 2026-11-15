@@ -107,6 +107,7 @@ struct pending {
     offset int
     data   []u8
     fin    bool
+    raw    []u8 // a control frame (MAX_DATA, STOP_SENDING...): stream -1
 }
 
 struct sentPacket {
@@ -1039,6 +1040,14 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
     let mut pend []pending
     for j in 0..len(frames) {
         let p = frames[j]
+        if len(p.raw) > 0 {
+            let f = c.refreshed(p.raw)
+            if len(f) > 0 {
+                putBytes(mut out, f)
+                append(mut pend, pending{ stream: -1, raw: f })
+            }
+            continue
+        }
         if !p.crypto && p.stream >= 0 {
             let si = c.findStream(p.stream)
             if si >= 0 && c.streams[si].reset {
@@ -1056,6 +1065,46 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
         return error.No
     }
     return c.sendPacket(sp, own out, own pend, true)
+}
+
+// refreshed is a lost control frame to send again: flow-control limits
+// with their current values (none if no longer needed), others as they
+// were.
+func (c Conn) refreshed(f []u8) []u8 {
+    let typ, a, _ = readVarint(f, 0)
+    let mut out []u8
+    match typ {
+        0x10 {
+            putVarint(mut out, 0x10)
+            putVarint(mut out, c.recvLimit)
+        }
+        0x11 {
+            let id, _, _ = readVarint(f, a)
+            let si = c.findStream(id)
+            if si < 0 || c.streams[si].gone || c.streams[si].fin || c.streams[si].reset {
+                return out
+            }
+            putVarint(mut out, 0x11)
+            putVarint(mut out, id)
+            putVarint(mut out, c.streams[si].maxIn)
+        }
+        0x12 {
+            putVarint(mut out, 0x12)
+            putVarint(mut out, c.grantedBidi)
+        }
+        0x13 {
+            putVarint(mut out, 0x13)
+            putVarint(mut out, c.grantedUni)
+        }
+        0x1b, 0x1c, 0x1d {
+            // PATH_RESPONSE is never sent again (RFC 9000 13.3), nor a close
+            return out
+        }
+        else {
+            out = clone(f)
+        }
+    }
+    return out
 }
 
 // cryptoData reassembles CRYPTO data and feeds TLS what is in order.
@@ -1270,7 +1319,7 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
 
 // ---------- sending ----------
 
-// queued frames that are not retransmitted (ACKs are rebuilt)
+// queued control frames (kept with their packet, to resend if lost)
 struct rawFrame {
     sp   int
     data []u8
@@ -1394,9 +1443,11 @@ func (c mut Conn) flush() error {
         let mut raw = take(mut c.rawOut)
         let mut rest []rawFrame
         let mut mine []u8
+        let mut rawMine [][]u8
         for let mut i = 0; i < len(raw); i++ {
             if raw[i].sp == sp {
                 putBytes(mut mine, raw[i].data)
+                append(mut rawMine, take(mut raw[i].data))
             } else {
                 append(mut rest, take(mut raw[i]))
             }
@@ -1415,6 +1466,11 @@ func (c mut Conn) flush() error {
                 mine = []u8{}
                 eliciting = true
             }
+            // control frames are resent if lost (with current values)
+            for let mut i = 0; i < len(rawMine); i++ {
+                append(mut pend, pending{ stream: -1, raw: take(mut rawMine[i]) })
+            }
+            rawMine = [][]u8{}
             let queued = len(c.spaces[sp].cryptoQueue)
             if queued > 0 && len(frames) < maxPayload - 100 {
                 let mut n = maxPayload - 20 - len(frames)
@@ -1711,6 +1767,20 @@ func (c mut Conn) Forget(id int) {
         c.streams[si].in = []u8{}
         c.streams[si].held = [][]u8{}
     }
+}
+
+// StopSending asks the peer to stop sending on stream id (STOP_SENDING
+// with code) and forgets its receiving side.
+func (c mut Conn) StopSending(id int, code int) {
+    let si = c.findStream(id)
+    if si >= 0 && !c.streams[si].fin && !c.streams[si].reset {
+        let mut f []u8
+        putVarint(mut f, 0x05)
+        putVarint(mut f, id)
+        putVarint(mut f, code)
+        c.queueRaw(2, f)
+    }
+    c.Forget(id)
 }
 
 // Read waits for data on stream id (until deadline): (bytes, whether the

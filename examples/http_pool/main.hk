@@ -14,12 +14,14 @@ import "time"
 func fetch(c own http.Client, base own string, k int, out chan int) {
     let mut sum = 0
     for i in 0..10 {
-        let resp, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let mut resp, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
         if err != error.No {
             fmt.Println("worker", k, err)
             send(out, -1)
             return
         }
+        // read to the end, a body lets its connection serve again
+        let _, _ = io.ReadAll(mut resp.Body)
         sum += resp.StatusCode
     }
     send(out, sum)
@@ -60,7 +62,8 @@ func main() error {
     let mut c = http.NewClient()
     c.MaxIdleConnsPerHost = 8
     for i in 0..20 {
-        let _, ?gerr = c.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let mut gr, ?gerr = c.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let _, _ = io.ReadAll(mut gr.Body)
     }
     fmt.Println("sequential, connections:", seen.Len())
 
@@ -73,7 +76,8 @@ func main() error {
 
     // the zero Client: a connection per request
     for i in 0..3 {
-        let _, ?zerr = http.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let mut zr, ?zerr = http.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let _, _ = io.ReadAll(mut zr.Body)
     }
     fmt.Println("zero client, connections:", seen.Len())
 

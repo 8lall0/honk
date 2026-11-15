@@ -218,6 +218,7 @@ struct ResponseWriter {
     clen       int // the declared Content-Length, or -1
     written    int
     buf        []u8
+    head       []u8 // the header, not written yet
     err        error
     done       bool
     h2         bool // HTTP/2 and HTTP/3: the response goes to the connection's loop
@@ -279,6 +280,7 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
             let p = clone(data[at:])
             w.writeHeader(p)
             w.send(p)
+            w.flushHead()
             at = len(data)
             break
         }
@@ -325,6 +327,14 @@ func (w mut ResponseWriter) flushBuf() {
     let p = take(mut w.buf)
     w.writeHeader(p)
     w.send(p)
+    w.flushHead()
+}
+
+// flushHead writes the header if no body bytes took it along.
+func (w mut ResponseWriter) flushHead() {
+    if len(w.head) > 0 {
+        w.raw([]u8{})
+    }
 }
 
 // send writes body bytes (chunk-framed when chunking).
@@ -357,7 +367,16 @@ func (w mut ResponseWriter) raw(p []u8) {
         return
     }
     s.wrote = true
-    let _, err = s.c.Write(p)
+    let mut err error
+    if len(w.head) > 0 {
+        let mut out = take(mut w.head)
+        append(mut out, p...)
+        let _, e = s.c.Write(out)
+        err = e
+    } else {
+        let _, e = s.c.Write(p)
+        err = e
+    }
     send(w.sh, own s)
     if err != error.No {
         w.err = err
@@ -494,7 +513,9 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
         append(mut out, format("Transfer-Encoding: {}\r\n", te))
     }
     append(mut out, "\r\n")
-    w.raw([]u8(out))
+    // written with the first body bytes: one write (and one segment) for
+    // a small response
+    w.head = []u8(out)
 }
 
 // finish ends the response after the handler returned.

@@ -104,7 +104,15 @@ func FuzzClientResponse(f mut testing.F) {
         }
         let tr transport = memConn{ data: clone(data) }
         let rd reader
-        let resp, _err, _early, _c, _r, _again = exchange(own tr, own rd, req)
+        let mut resp, _err, _early, c, r, fr, _again = exchange(own tr, own rd, req)
+        // the body, read in small pieces
+        let mut buf = make([]u8, 5)
+        for {
+            let _n, berr = fr.read(mut r, mut c, mut buf)
+            if berr != error.No {
+                break
+            }
+        }
         let _s = resp.StatusCode
         let _cs = resp.Cookies()
     })

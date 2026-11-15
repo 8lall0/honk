@@ -4,6 +4,10 @@
 // connection, MaxBodyBytes, a body read after its handler returned, and
 // uploads bigger than the flow-control windows over HTTP/2 (1 MB per
 // stream) and HTTP/3 (8 MB), credited as the handler reads them.
+// Response bodies too: read before the handler finished, the connection
+// reused after a body read to its end and not after one closed early,
+// downloads past the windows, and dropped bodies that do not hold their
+// connection.
 module main
 
 import "crypto/sha256"
@@ -17,6 +21,7 @@ import "net"
 import "net/http"
 import "net/quic"
 import "routine"
+import "strconv"
 import "strings"
 import "thread"
 import "time"
@@ -75,6 +80,69 @@ func firstLine(s string) string {
     return clone(s[:i])
 }
 
+// pattern is n bytes the server sends and the client checks.
+func pattern(n int) []u8 {
+    let mut out = make([]u8, n)
+    for i in 0..n {
+        out[i] = u8(i % 251)
+    }
+    return out
+}
+
+// gated reads a response's first piece, lets the handler write the rest
+// (it waits for gate), then reads that: the client sees the start of a
+// body before its end exists.
+func gated(c mut http.Client, target string, gate chan bool) string {
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let mut buf = make([]u8, 6)
+    let mut at = 0
+    for at < 6 {
+        let n, rerr = r.Body.Read(mut buf[at:])
+        at += n
+        if rerr != error.No {
+            break
+        }
+    }
+    send(gate, true)
+    let rest, rerr = io.ReadAll(mut r.Body)
+    let a, _ = string(clone(buf[:at]))
+    let b, _ = string(rest)
+    return fmt.Sprintf("{} {}|{} {}", r.Proto, a, b, rerr)
+}
+
+// fetchText is a GET's body as text.
+func fetchText(c mut http.Client, target string) string {
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let data, _ = io.ReadAll(mut r.Body)
+    let text, _ = string(data)
+    return text
+}
+
+// partly reads 10 bytes of a response and drops it.
+func partly(c mut http.Client, target string) {
+    let mut r, err = c.Get(target)
+    if err == error.No {
+        let mut buf = make([]u8, 10)
+        let _, _ = r.Body.Read(mut buf)
+    }
+}
+
+// download reads a whole response: its length and digest.
+func download(c mut http.Client, target string) string {
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let data, rerr = io.ReadAll(mut r.Body)
+    return fmt.Sprintf("{} {} {} {}", r.Proto, len(data), digest(data), rerr)
+}
+
 func digest(data []u8) string {
     let sum = sha256.Sum256(data)
     return hex.EncodeToString(sum[:4])
@@ -83,7 +151,31 @@ func digest(data []u8) string {
 func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let late = make(chan http.Body, 1)
+    let gate = make(chan bool, 1)
     let mut mux = http.NewServeMux()
+    mux.HandleFunc("/gate", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, "first ")
+        w.Flush()
+        let _, _ = recv(gate)
+        let _, _ = fmt.Fprint(mut w, "second")
+    })
+    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let n, _ = strconv.Atoi(r.URL.Query().Get("n"))
+        let data = pattern(n)
+        for let mut at = 0; at < n; at += 65536 {
+            let mut end = at + 65536
+            if end > n {
+                end = n
+            }
+            let _, err = w.Write(data[at:end])
+            if err != error.No {
+                return
+            }
+        }
+    })
+    mux.HandleFunc("/addr", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, r.RemoteAddr)
+    })
     // each piece of the body answered as it comes
     mux.HandleFunc("POST /duplex", own func(w mut http.ResponseWriter, r mut http.Request) {
         let mut buf = make([]u8, 64)
@@ -177,6 +269,24 @@ func main() error {
     let kt, _ = string(kept)
     fmt.Println("after the handler:", kt, lerr)
 
+    // response bodies: the first piece before the handler wrote the rest
+    h.Timeout = 10 * time.Second
+    fmt.Println("gated:", gated(mut h, fmt.Sprintf("http://{}/gate", addr), gate))
+    // read to the end, a body leaves its connection to the next request;
+    // closed early, it takes it along
+    let a1 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
+    let dl1 = download(mut h, fmt.Sprintf("http://{}/big?n=300000", addr))
+    fmt.Println("download:", dl1)
+    let a2 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
+    let mut rb, ?rberr = h.Get(fmt.Sprintf("http://{}/big?n=300000", addr))
+    let mut piece = make([]u8, 10)
+    let _, _ = rb.Body.Read(mut piece)
+    let _ = rb.Body.Close()
+    let a3 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
+    partly(mut h, fmt.Sprintf("http://{}/big?n=300000", addr))
+    let a4 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
+    fmt.Println("reused after the end:", a1 == a2, "after Close:", a2 != a3, "after a drop:", a3 != a4)
+
     // trailers of a chunked body
     let mut t = dial(addr)
     t.send("POST /trailer HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Sum: 42\r\n\r\n")
@@ -202,6 +312,12 @@ func main() error {
     let b2, _ = io.ReadAll(mut r2.Body)
     let t2, _ = string(b2)
     fmt.Println(t2)
+    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://{}/gate", taddr), gate))
+    fmt.Println("expected:", 5 << 20, digest(pattern(5 << 20)))
+    fmt.Println("download:", download(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20)))
+    // a body dropped unread (past the window) holds nothing up
+    partly(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20))
+    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", taddr)))
     c.HTTP3 = true
     let data3 = []u8(strings.Repeat("0123456789abcdef", 10 << 16))
     fmt.Println("sent:", len(data3), digest(data3))
@@ -209,5 +325,9 @@ func main() error {
     let b3, _ = io.ReadAll(mut r3.Body)
     let t3, _ = string(b3)
     fmt.Println(t3)
+    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://{}/gate", qaddr), gate))
+    fmt.Println("download:", download(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20)))
+    partly(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20))
+    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", qaddr)))
     return error.No
 }

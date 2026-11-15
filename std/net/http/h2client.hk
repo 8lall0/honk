@@ -134,14 +134,17 @@ struct h2stream {
     id         int
     call       h2call
     resp       Response
-    body       []u8
     gotHeaders bool
     hblock     []u8
     hEnd       bool
-    window     int // our send window on the stream
-    sent       int // body bytes sent
-    recvd      int // body bytes received since the last WINDOW_UPDATE
-    answered   bool
+    window     int       // our send window on the stream
+    sent       int       // body bytes sent
+    unacked    int       // body bytes read by the caller and not credited yet
+    answered   bool      // something came for it
+    replied    bool      // the caller has the response; its body follows
+    body       pipeEnd   // where the body goes
+    alive      weak bool // gone: every Body was dropped
+    trailer    Header
 }
 
 // requestBlock is the HPACK block of req's header.
@@ -238,6 +241,11 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
             break
         }
         lp.expire()
+        let cerr = lp.credit()
+        if cerr != error.No {
+            lp.failAll(cerr)
+            break
+        }
         if len(lp.streams) == 0 && len(lp.queue) == 0 {
             continue
         }
@@ -313,21 +321,51 @@ func (lp mut h2Client) pumpBodies() error {
     return error.No
 }
 
-// expire ends the streams whose request ran out of time.
+// expire ends the streams whose request ran out of time (Client.Timeout
+// covers reading the body too).
 func (lp mut h2Client) expire() {
     let now = time.Now()
-    let mut keep []h2stream
-    let mut list = take(mut lp.streams)
-    for let mut i = 0; i < len(list); i++ {
-        let dl = list[i].call.dl
+    let mut i = 0
+    for i < len(lp.streams) {
+        let dl = lp.streams[i].call.dl
         if !dl.IsZero() && now.After(dl) {
-            let _ = writeFrame(mut lp.conn, frameRSTStream, 0, list[i].id, u32be(8))
-            lp.answer(list[i].call, Response{}, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)"), false)
+            let _ = writeFrame(mut lp.conn, frameRSTStream, 0, lp.streams[i].id, u32be(8))
+            let mut what = "awaiting headers"
+            if lp.streams[i].replied {
+                what = "reading body"
+            }
+            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while {})", what)), false)
         } else {
-            append(mut keep, take(mut list[i]))
+            i++
         }
     }
-    lp.streams = keep
+}
+
+// credit gives the server room again on the streams whose bodies were
+// read, and cancels those nobody reads any more.
+func (lp mut h2Client) credit() error {
+    let mut i = 0
+    for i < len(lp.streams) {
+        if !lp.streams[i].replied || !lp.streams[i].body.on {
+            i++
+            continue
+        }
+        let _a, alive = lp.streams[i].alive.upgrade()
+        let taken, _ = lp.streams[i].body.p.credit()
+        if !alive || lp.streams[i].body.p.done() {
+            // closed or dropped before its end
+            let ?err = writeFrame(mut lp.conn, frameRSTStream, 0, lp.streams[i].id, u32be(8))
+            lp.finish(i, error("http2: response body closed"), false)
+            continue
+        }
+        lp.streams[i].unacked += taken
+        if lp.streams[i].unacked >= h2StreamWindow / 4 {
+            let ?werr = writeFrame(mut lp.conn, frameWindowUpdate, 0, lp.streams[i].id, u32be(lp.streams[i].unacked))
+            lp.streams[i].unacked = 0
+        }
+        i++
+    }
+    return error.No
 }
 
 // answer replies to call and counts it done.
@@ -336,10 +374,31 @@ func (lp h2Client) answer(call h2call, resp own Response, err own error, unproce
     lp.h.done()
 }
 
+// reply hands stream i's response to the caller, its body to follow
+// through a pipe (none for a HEAD).
+func (lp mut h2Client) reply(i int) {
+    let mut resp = take(mut lp.streams[i].resp)
+    if lp.streams[i].call.req.Method != "HEAD" {
+        let p = newPipe()
+        let a = rc(true)
+        lp.streams[i].body = pipeEnd{ p: p, on: true }
+        lp.streams[i].alive = a.weak()
+        resp.Body = Body{ kind: bodyPipe, pipe: p, alive: a }
+    }
+    lp.streams[i].replied = true
+    send(lp.streams[i].call.reply, h2reply{ resp: resp })
+}
+
 // failAll ends every request: the connection failed (unprocessed if
 // nothing of theirs came).
 func (lp mut h2Client) failAll(err error) {
     for let mut i = 0; i < len(lp.streams); i++ {
+        if lp.streams[i].replied {
+            lp.streams[i].body.p.end(clone(err), Header{})
+            lp.streams[i].body.on = false
+            lp.h.done()
+            continue
+        }
         lp.answer(lp.streams[i].call, Response{}, clone(err), !lp.streams[i].answered)
     }
     for let mut i = 0; i < len(lp.queue); i++ {
@@ -359,20 +418,23 @@ func (lp h2Client) streamIndex(id int) int {
     return -1
 }
 
-// finish answers stream i (err error.No: its response) and drops it.
+// finish ends stream i and drops it: err error.No, its response (or its
+// body, if the caller has the response) ends well; else that fails.
 func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
     let mut keep []h2stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
-            let mut resp = take(mut list[j].resp)
-            if err != error.No {
+            if list[j].replied {
+                if list[j].body.on {
+                    list[j].body.p.end(clone(err), take(mut list[j].trailer))
+                    list[j].body.on = false
+                }
+                lp.h.done()
+            } else if err != error.No {
                 lp.answer(list[j].call, Response{}, clone(err), unprocessed)
             } else {
-                if list[j].call.req.Method != "HEAD" {
-                    resp.Body = Body{ kind: bodyBytes, data: take(mut list[j].body) }
-                }
-                lp.answer(list[j].call, own resp, error.No, false)
+                lp.answer(list[j].call, take(mut list[j].resp), error.No, false)
             }
         } else {
             append(mut keep, take(mut list[j]))
@@ -527,11 +589,14 @@ func (lp mut h2Client) frame(f h2Frame) bool {
                 resp.ContentLength = v
             }
             lp.streams[i].resp = resp
+            if !lp.streams[i].hEnd {
+                lp.reply(i)
+            }
         } else {
-            // trailers
+            // trailers: the body's
             for k in 0..len(hs) {
                 if !strings.HasPrefix(hs[k].Name, ":") {
-                    lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
+                    lp.streams[i].trailer.Add(hs[k].Name, hs[k].Value)
                 }
             }
         }
@@ -550,15 +615,20 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             lp.failAll(error("http2: invalid DATA frame"))
             return false
         }
-        append(mut lp.streams[i].body, data...)
-        lp.streams[i].recvd += len(f.payload)
+        // padding (and data nobody reads) is credited at once, the body
+        // as it is read
+        let mut now = len(f.payload) - len(data)
+        if lp.streams[i].body.on {
+            lp.streams[i].body.p.push(data)
+        } else {
+            now = len(f.payload)
+        }
         if f.flags & flagEndStream != 0 {
             lp.finish(i, error.No, false)
             return true
         }
-        if lp.streams[i].recvd > h2Window / 2 {
-            let _ = writeFrame(mut lp.conn, frameWindowUpdate, 0, f.stream, u32be(lp.streams[i].recvd))
-            lp.streams[i].recvd = 0
+        if now > 0 {
+            let _ = writeFrame(mut lp.conn, frameWindowUpdate, 0, f.stream, u32be(now))
         }
     }
     return true

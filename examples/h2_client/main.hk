@@ -180,7 +180,9 @@ func main() error {
     let b2, _ = string(clone(b2Data))
     fmt.Println(r2.Status, len(r2.Header.Get("X-Long")), r2.Header.Get("X-After"), b2)
     let mut r3, ?e3 = c.Get(base + "/big")
-    fmt.Println(r3.Status, size(mut r3.Body), r3.Header.Get("X-Trailer"), r3.Header.Has("Link"))
+    let n3 = size(mut r3.Body)
+    // trailers are the body's, once it is read
+    fmt.Println(r3.Status, n3, r3.Body.Trailer().Get("X-Trailer"), r3.Header.Has("Link"))
     let _, e4 = c.Get(base + "/reset")
     fmt.Println(strings.Replace(str(e4), port, "PORT", 1))
     // GOAWAY below the request's stream: unprocessed, so sent again on a

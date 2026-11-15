@@ -1,5 +1,6 @@
 // Bodies: a message's body is read as it arrives (Body is an io.Reader),
-// from an HTTP/1 connection (Content-Length, chunked, or up to the end),
+// from an HTTP/1 connection (Content-Length, chunked, or up to the end;
+// a client's connection goes back to its pool at the end of the body),
 // from an HTTP/2 or HTTP/3 stream (a pipe the connection's loop fills),
 // or from bytes in memory.
 module http
@@ -14,23 +15,31 @@ import "sync"
 let ErrBodyReadAfterClose = error("http: invalid Read on closed Body")
 
 // what a Body reads from
-let bodyNone = 0  // nothing: io.EOF at once
-let bodyBytes = 1 // data, in memory
-let bodyConn = 2  // a server's HTTP/1 connection, shared with the ResponseWriter
-let bodyPipe = 3  // an HTTP/2 or HTTP/3 stream: what its loop received
+let bodyNone = 0   // nothing: io.EOF at once
+let bodyBytes = 1  // data, in memory
+let bodyConn = 2   // a server's HTTP/1 connection, shared with the ResponseWriter
+let bodyPipe = 3   // an HTTP/2 or HTTP/3 stream: what its loop received
+let bodyClient = 4 // a client's HTTP/1 connection (the response's body)
 
 // Body is a message's body: Read it until io.EOF (io.ReadAll(mut
 // r.Body) reads it whole). A request's body is read as the client sends
 // it, and is only readable while its handler runs; HTTP/1 sends
-// "100 Continue" to a client that expects one at the first Read. After
-// io.EOF, Trailer holds the trailer fields that followed the body.
+// "100 Continue" to a client that expects one at the first Read. A
+// response's body is read as the server sends it: read to the end, its
+// connection serves the client's next request; closed (or dropped)
+// before, the connection is closed (HTTP/1) or the stream canceled
+// (HTTP/2, HTTP/3). After io.EOF, Trailer holds the trailer fields that
+// followed the body.
 struct Body {
     kind    int
     data    []u8
     at      int
     sh      chan conn1
+    cl      chan client1
     pipe    pipe
+    alive   rc bool // a client's stream: the loop sees when every Body is gone
     trailer Header
+    err     error // a failure, returned again
     closed  bool
     eof     bool
 }
@@ -47,6 +56,9 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
     }
     if b.eof {
         return 0, io.EOF
+    }
+    if b.err != error.No {
+        return 0, clone(b.err)
     }
     if len(buf) == 0 {
         return 0, error.No
@@ -79,6 +91,32 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
             send(b.sh, own s)
             return n, err
         }
+        bodyClient {
+            let mut s, ok = recv(b.cl)
+            if !ok {
+                return 0, ErrBodyReadAfterClose
+            }
+            let n, err = s.fr.read(mut s.rd, mut s.c, mut buf)
+            if err == error.No && !s.fr.done {
+                send(b.cl, own s)
+                return n, error.No
+            }
+            close(b.cl)
+            if err == error.No || errors.Is(err, io.EOF) {
+                // the end: the connection may serve another request
+                b.trailer = clone(s.fr.trailer)
+                b.eof = true
+                let reuse = s.reuse && s.fr.mode != frameClose && s.rd.buffered() == 0
+                releaseTo(s.pool, s.pooled, s.max, s.key, own s.c, own s.rd, reuse)
+                if n > 0 {
+                    return n, error.No
+                }
+                return 0, io.EOF
+            }
+            // s, dropped, closes the connection
+            b.err = clone(err)
+            return n, err
+        }
         bodyPipe {
             let n, err = b.pipe.read(mut buf, mut b.trailer)
             if errors.Is(err, io.EOF) {
@@ -95,11 +133,41 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
 
 // Close ends reading: later Reads fail (ErrBodyReadAfterClose).
 func (b mut Body) Close() error {
+    if b.closed {
+        return error.No
+    }
     b.closed = true
     if b.kind == bodyPipe {
         b.pipe.close()
     }
+    if b.kind == bodyClient && !b.eof && b.err == error.No {
+        // the rest is not read: the connection is closed with it
+        select {
+            let _s, ok = recv(b.cl) {
+                if ok {
+                    close(b.cl)
+                }
+            }
+            else {}
+        }
+    }
     return error.No
+}
+
+// drain reads what is left of a client's response body if that is at
+// most max bytes, so that its connection serves again (a redirect's
+// body); else closes it.
+func (b mut Body) drain(max int) {
+    let mut buf = make([]u8, 1024)
+    let mut seen = 0
+    for seen <= max {
+        let n, err = b.Read(mut buf)
+        seen += n
+        if err != error.No {
+            break
+        }
+    }
+    let _ = b.Close()
 }
 
 // Trailer is the trailer fields that followed the body, once Read
@@ -341,6 +409,21 @@ struct conn1 {
     wrote     bool // the response started
 }
 
+// ---------- the client's HTTP/1 connection ----------
+
+// client1 is a client's HTTP/1 connection while its response's body is
+// read, and where it goes back at the end.
+struct client1 {
+    c      transport
+    rd     reader
+    fr     framing
+    reuse  bool // the connection may carry another request
+    pool   sync.Mutex[idlePool]
+    pooled bool
+    max    int // the pool's idle connections per host
+    key    string
+}
+
 // ---------- pipes: HTTP/2 and HTTP/3 bodies ----------
 
 struct pipeState {
@@ -354,15 +437,17 @@ struct pipeState {
 }
 
 // pipe carries a stream's body from its connection's loop (push, end) to
-// the handler reading it; the loop never waits for the reader.
+// the reader; the loop never waits for the reader. The state lives in a
+// one-slot channel, taken by each side in turn (a lock).
 struct pipe {
-    m    sync.Mutex[pipeState]
+    m    chan pipeState
     wake chan bool
 }
 
 func newPipe() pipe {
-    let s pipeState
-    return pipe{ m: sync.NewMutex(own s), wake: make(chan bool, 1) }
+    let m = make(chan pipeState, 1)
+    send(m, pipeState{})
+    return pipe{ m: m, wake: make(chan bool, 1) }
 }
 
 func (p pipe) signal() {
@@ -374,98 +459,87 @@ func (p pipe) signal() {
 
 // push adds data (dropped if the reader is done).
 func (p pipe) push(data []u8) {
-    p.m.Lock(func(s mut pipeState) {
-        if s.closed || s.ended {
-            return
-        }
+    let mut s, _ = recv(p.m)
+    if !s.closed && !s.ended {
         if s.at > 0 && s.at == len(s.data) {
             truncate(mut s.data, 0)
             s.at = 0
         }
         append(mut s.data, data...)
-    })
+    }
+    send(p.m, own s)
     p.signal()
 }
 
 // end ends the body: io.EOF once read (err error.No), else err. Only the
 // first end counts.
 func (p pipe) end(err error, trailer Header) {
-    p.m.Lock(func(s mut pipeState) {
-        if s.ended {
-            return
-        }
+    let mut s, _ = recv(p.m)
+    if !s.ended {
         s.ended = true
         s.err = clone(err)
         s.trailer = clone(trailer)
-    })
+    }
+    send(p.m, own s)
     p.signal()
 }
 
 // credit is what the reader took since the last call, and what is
 // buffered unread.
 func (p pipe) credit() (int, int) {
-    let mut taken = 0
-    let mut held = 0
-    p.m.Lock(func(s mut pipeState) {
-        taken = s.taken
-        s.taken = 0
-        held = len(s.data) - s.at
-    })
+    let mut s, _ = recv(p.m)
+    let taken = s.taken
+    s.taken = 0
+    let held = len(s.data) - s.at
+    send(p.m, own s)
     return taken, held
 }
 
 // held is what is buffered unread.
 func (p pipe) held() int {
-    let mut n = 0
-    p.m.Lock(func(s mut pipeState) {
-        n = len(s.data) - s.at
-    })
+    let s, _ = recv(p.m)
+    let n = len(s.data) - s.at
+    send(p.m, own s)
     return n
 }
 
 // done: the body ended, or its reader is gone.
 func (p pipe) done() bool {
-    let mut d = false
-    p.m.Lock(func(s mut pipeState) {
-        d = s.ended || s.closed
-    })
+    let s, _ = recv(p.m)
+    let d = s.ended || s.closed
+    send(p.m, own s)
     return d
 }
 
 func (p pipe) close() {
-    p.m.Lock(func(s mut pipeState) {
-        s.closed = true
-        truncate(mut s.data, 0)
-        s.at = 0
-    })
+    let mut s, _ = recv(p.m)
+    s.closed = true
+    truncate(mut s.data, 0)
+    s.at = 0
+    send(p.m, own s)
 }
 
 // read waits for data or the end.
 func (p pipe) read(buf mut []u8, trailer mut Header) (int, error) {
     for {
-        let mut n = 0
-        let mut fin = false
-        let mut err error
-        p.m.Lock(func(s mut pipeState) {
-            if s.at < len(s.data) {
-                n = copy(mut buf, s.data[s.at:])
-                s.at += n
-                s.taken += n
-            } else if s.ended {
-                fin = true
-                err = clone(s.err)
-                trailer = take(mut s.trailer)
-            }
-        })
-        if n > 0 {
+        let mut s, _ = recv(p.m)
+        if s.at < len(s.data) {
+            let n = copy(mut buf, s.data[s.at:])
+            s.at += n
+            s.taken += n
+            send(p.m, own s)
             return n, error.No
         }
-        if fin {
+        if s.ended {
+            let err = clone(s.err)
+            trailer = take(mut s.trailer)
+            send(p.m, own s)
             if err != error.No {
                 return 0, err
             }
             return 0, io.EOF
         }
+        send(p.m, own s)
         let _, ok = recv(p.wake)
         if !ok {
             return 0, ErrBodyReadAfterClose

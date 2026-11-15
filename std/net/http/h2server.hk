@@ -324,8 +324,9 @@ func (sv mut h2Server) ready(r own h2result) {
         sv.streams[i].ready = true
     }
     if !r.head && bodyAllowedForStatus(r.status) {
-        // what was sent need not stay
-        if sv.streams[i].at > 0 {
+        // what was sent need not stay (once it is most of the buffer: a
+        // copy per part would be quadratic while the client is slow)
+        if sv.streams[i].at > 0 && sv.streams[i].at * 2 >= len(sv.streams[i].data) {
             sv.streams[i].data = clone(sv.streams[i].data[sv.streams[i].at:])
             sv.streams[i].at = 0
         }

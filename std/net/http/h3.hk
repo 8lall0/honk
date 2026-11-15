@@ -126,9 +126,12 @@ struct h3stream {
     call     h2call
     buf      []u8
     resp     Response
-    body     []u8
     got      bool
-    answered bool
+    answered bool      // something came for it
+    replied  bool      // the caller has the response; its body follows
+    body     pipeEnd   // where the body goes
+    alive    weak bool // gone: every Body was dropped
+    trailer  Header
 }
 
 // h3Client is a connection loop's state.
@@ -222,6 +225,12 @@ func (lp h3Client) answer(call h2call, resp own Response, err own error, unproce
 
 func (lp mut h3Client) failAll(err error) {
     for let mut i = 0; i < len(lp.streams); i++ {
+        if lp.streams[i].replied {
+            lp.streams[i].body.p.end(clone(err), Header{})
+            lp.streams[i].body.on = false
+            lp.h.done()
+            continue
+        }
         lp.answer(lp.streams[i].call, Response{}, clone(err), !lp.streams[i].answered)
     }
     for let mut i = 0; i < len(lp.queue); i++ {
@@ -234,10 +243,23 @@ func (lp mut h3Client) failAll(err error) {
 // collect reads what came on the streams: responses, and the server's
 // own streams (control, QPACK), whose bytes are dropped.
 func (lp mut h3Client) collect() {
+    // bodies nobody reads any more: the server is asked to stop
+    let mut a = 0
+    for a < len(lp.streams) {
+        if lp.streams[a].replied && lp.streams[a].body.on {
+            let _x, alive = lp.streams[a].alive.upgrade()
+            if !alive || lp.streams[a].body.p.done() {
+                // H3_REQUEST_CANCELLED
+                lp.q.StopSending(lp.streams[a].id, 0x10c)
+                lp.finish(a, error("http3: response body closed"))
+                continue
+            }
+        }
+        a++
+    }
     let ids = lp.q.Streams()
     for k in 0..len(ids) {
         let id = ids[k]
-        let data, fin, reset = lp.q.Take(id)
         let mut i = -1
         for j in 0..len(lp.streams) {
             if lp.streams[j].id == id {
@@ -245,8 +267,14 @@ func (lp mut h3Client) collect() {
             }
         }
         if i < 0 {
+            let _, _, _ = lp.q.Take(id)
             continue
         }
+        if lp.streams[i].body.on && lp.streams[i].body.p.held() > h2StreamWindow {
+            // the reader is behind: QUIC's window holds the server back
+            continue
+        }
+        let data, fin, reset = lp.q.Take(id)
         lp.streams[i].answered = true
         if reset {
             lp.finish(i, error(format("http3: stream {} reset by the server", id)))
@@ -272,7 +300,12 @@ func (lp mut h3Client) collect() {
     for i < len(lp.streams) {
         let dl = lp.streams[i].call.dl
         if !dl.IsZero() && now.After(dl) {
-            lp.finish(i, error("context deadline exceeded (Client.Timeout exceeded while awaiting headers)"))
+            let mut what = "awaiting headers"
+            if lp.streams[i].replied {
+                what = "reading body"
+            }
+            lp.q.StopSending(lp.streams[i].id, 0x10c)
+            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while {})", what)))
         } else {
             i++
         }
@@ -314,9 +347,11 @@ func (lp mut h3Client) parse(i int) error {
                         resp.ContentLength = v
                     }
                     lp.streams[i].resp = resp
+                    lp.reply(i)
                 } else {
+                    // trailers: the body's
                     for k in 0..len(hs) {
-                        lp.streams[i].resp.Header.Add(hs[k].Name, hs[k].Value)
+                        lp.streams[i].trailer.Add(hs[k].Name, hs[k].Value)
                     }
                 }
             }
@@ -324,28 +359,48 @@ func (lp mut h3Client) parse(i int) error {
                 if !lp.streams[i].got {
                     return error("http3: DATA before HEADERS")
                 }
-                putBytes(mut lp.streams[i].body, payload)
+                if lp.streams[i].body.on {
+                    lp.streams[i].body.p.push(payload)
+                }
             }
         }
         // other frame types (reserved, PUSH_PROMISE...) are skipped
     }
 }
 
-// finish answers stream i (err error.No: its response) and drops it.
+// reply hands stream i's response to the caller, its body to follow
+// through a pipe (none for a HEAD).
+func (lp mut h3Client) reply(i int) {
+    let mut resp = take(mut lp.streams[i].resp)
+    if lp.streams[i].call.req.Method != "HEAD" {
+        let p = newPipe()
+        let a = rc(true)
+        lp.streams[i].body = pipeEnd{ p: p, on: true }
+        lp.streams[i].alive = a.weak()
+        resp.Body = Body{ kind: bodyPipe, pipe: p, alive: a }
+    }
+    lp.streams[i].replied = true
+    send(lp.streams[i].call.reply, h2reply{ resp: resp })
+}
+
+// finish ends stream i and drops it: err error.No, its body ends well;
+// else the request (or its body, if the caller has the response) fails.
 func (lp mut h3Client) finish(i int, err own error) {
     let mut keep []h3stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
         if j == i {
             lp.q.Forget(list[j].id)
-            if err != error.No {
+            if list[j].replied {
+                if list[j].body.on {
+                    list[j].body.p.end(clone(err), take(mut list[j].trailer))
+                    list[j].body.on = false
+                }
+                lp.h.done()
+            } else if err != error.No {
                 lp.answer(list[j].call, Response{}, clone(err), false)
             } else {
-                let mut resp = take(mut list[j].resp)
-                if list[j].call.req.Method != "HEAD" {
-                    resp.Body = Body{ kind: bodyBytes, data: take(mut list[j].body) }
-                }
-                lp.answer(list[j].call, own resp, error.No, false)
+                lp.answer(list[j].call, Response{}, error("http3: the stream ended without a response"), false)
             }
         } else {
             append(mut keep, take(mut list[j]))

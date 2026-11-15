@@ -1254,7 +1254,7 @@ borrows; most others are real conflicts with `g mut` methods).
   clang -O2 (6 MB of IR, TLS + x509 + http). **HTTP/2 client**
   (2026-11-04, h2.hk): https dials with ALPN h2, http/1.1
   (Client.DisableHTTP2 for 1.1 only); "h2" → preface, SETTINGS (no
-  push, 16 MB initial window, 10 MB header list) + connection
+  push, 1 MB stream windows since 2026-11-15, 10 MB header list) + connection
   WINDOW_UPDATE; multiplexed (2026-11-05, h2client.hk): a goroutine
   per connection (`h2Loop`) owns it and takes `h2call`s from a channel;
   the pool keeps `h2entry{key, h2handle}` (the channel + a
@@ -1271,8 +1271,8 @@ borrows; most others are real conflicts with `g mut` methods).
   its first request. HEADERS (+ CONTINUATION past MAX_FRAME_SIZE), body as
   DATA within the send windows; reads SETTINGS (acked; INITIAL_WINDOW_SIZE,
   MAX_FRAME_SIZE), PING (acked), WINDOW_UPDATE, GOAWAY, RST_STREAM (Go's
-  error texts), padded/priority HEADERS, 1xx skipped, trailers merged,
-  window top-ups past half; a failure is retried on a new connection
+  error texts), padded/priority HEADERS, 1xx skipped, trailers (the Body's since 2026-11-15),
+  window top-ups (streams: as the body is read); a failure is retried on a new connection
   only if unprocessed (nothing came for the stream, GOAWAY below it,
   REFUSED_STREAM), as Go. Response.Proto "HTTP/2.0". **HTTP/2
   server** (2026-11-05, h2server.hk): ServeTLS offers "h2" before
@@ -1678,9 +1678,30 @@ borrows; most others are real conflicts with `g mut` methods).
   back (it was raised as data arrived). MaxBodyBytes 0 = no limit;
   set: 413 for a larger declared length, else a Read error.
   FormValue/PostFormValue/MultipartReader/MultipartForm/FormFile are
-  mut and read the body once (up to 10 MB, `loadForm`). Client: still
-  whole bodies inside (Response.Body is a bytes Body, request bodies
-  are sent from `Body.data`): streaming the client is next.
+  mut and read the body once (up to 10 MB, `loadForm`). Client
+  (2026-11-15): Do returns at the response's header. HTTP/1: the
+  connection, reader and framing go into a one-slot `chan client1` the
+  Body holds (`bodyClient`); read to the end, the connection goes back
+  to the pool (`releaseTo`); Close or dropping the last Body drops it,
+  closed (the chan's buffered value). A Content-Length body already
+  buffered with the header is read at once (bytes Body, connection
+  released). Redirects drain up to 2 KB (`drain`, Go's
+  maxBodySlurpSize). HTTP/2 and HTTP/3: `reply` at the final HEADERS
+  with a pipe Body; the stream stays until END_STREAM; an `rc bool` in
+  the Body and a `weak` in the stream tell the loop when every Body is
+  gone (or Closed): RST_STREAM CANCEL / STOP_SENDING (new
+  `quic.Conn.StopSending`). HTTP/2 advertises 1 MB stream windows,
+  credited as read; HTTP/3 does not Take past 1 MB held. Client.Timeout
+  covers the body ("while reading body"). Trailers are the Body's.
+  Request bodies are still sent from `Body.data` (in memory). Found
+  with it: QUIC never resent lost control frames (MAX_DATA,
+  MAX_STREAM_DATA...): a lost one stalled a transfer for good (seen
+  under ASan); `pending.raw` now keeps them with their packet,
+  `refreshed` resends flow-control limits at current values. The h2
+  server's pending response data was copied per 16 KB part (quadratic
+  with a slow reader): compacted past half now. The HTTP/1 server
+  writes its header with the first body bytes (`w.head`): one segment
+  for a small response (bench http1rps 46k → 60k req/s).
   `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
   ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
   trailers, 5 MB over h2, 10 MB over h3.

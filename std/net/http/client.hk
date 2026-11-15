@@ -183,7 +183,7 @@ func (c Client) Do(req Request) (Response, error) {
         for ck in fromJar {
             sent.AddCookie(ck)
         }
-        let resp, err = c.roundTrip(sent, dl)
+        let mut resp, err = c.roundTrip(sent, dl)
         if err != error.No {
             return Response{}, wrap(own err, ctx)
         }
@@ -194,6 +194,9 @@ func (c Client) Do(req Request) (Response, error) {
         if !isRedirect(resp.StatusCode) || loc == "" {
             return resp, error.No
         }
+        // a small body is read past, so that its connection serves the
+        // next hop (Go's maxBodySlurpSize)
+        resp.Body.drain(2048)
         redirects++
         if redirects > 10 {
             return Response{}, error(format("{}: stopped after 10 redirects", ctx))
@@ -266,9 +269,9 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
             if !dl.IsZero() {
                 let _ = conn.SetDeadline(dl)
             }
-            let resp, err, early, back, brd, reuse = exchange(own conn, own rd, req)
+            let mut resp, err, early, back, brd, fr, reuse = exchange(own conn, own rd, req)
             if err == error.No {
-                c.release(key, own back, own brd, reuse)
+                c.attach(mut resp, key, own back, own brd, own fr, reuse)
                 return resp, error.No
             }
             if !(early && idempotent(req.Method)) {
@@ -325,11 +328,11 @@ func (c Client) roundTrip(req Request, dl time.Time) (Response, error) {
     if !dl.IsZero() {
         let ?serr = conn.SetDeadline(dl)
     }
-    let resp, err, _, back, brd, reuse = exchange(own conn, own rd, req)
+    let mut resp, err, _, back, brd, fr, reuse = exchange(own conn, own rd, req)
     if err != error.No {
         return Response{}, err
     }
-    c.release(key, own back, own brd, reuse)
+    c.attach(mut resp, key, own back, own brd, own fr, reuse)
     return resp, error.No
 }
 
@@ -394,21 +397,50 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
     return conn, rd, found
 }
 
-// release puts a connection whose exchange is over back in the pool, if
-// it can serve another request and the host has room; else drops it
-// (closing it).
-func (c Client) release(key string, conn own transport, rd own reader, reuse bool) {
-    if !reuse || !c.pooled {
-        return
-    }
-    let mut cn = conn
-    let _ = cn.SetDeadline(time.Time{})
+// attach gives resp its body: read from the connection, which goes back
+// to the pool at its end; with no body, the connection goes back now.
+func (c Client) attach(resp mut Response, key string, conn own transport, rd own reader, fr own framing, reuse bool) {
     let mut max = c.MaxIdleConnsPerHost
     if max <= 0 {
         max = 2
     }
+    let mut cn = conn
+    let mut r = rd
+    let mut f = fr
+    if f.mode == frameLength && !f.done && r.buffered() >= f.left {
+        // the whole body came with the header: kept, the connection
+        // goes back now
+        let mut data = make([]u8, f.left)
+        let mut at = 0
+        for !f.done {
+            let n, err = f.read(mut r, mut cn, mut data[at:])
+            if err != error.No {
+                break
+            }
+            at += n
+        }
+        resp.Body = Body{ kind: bodyBytes, data: data }
+    }
+    if f.done {
+        releaseTo(c.pool, c.pooled, max, key, own cn, own r, reuse)
+        return
+    }
+    let cl = make(chan client1, 1)
+    send(cl, client1{ c: cn, rd: r, fr: f, reuse: reuse, pool: c.pool, pooled: c.pooled, max: max, key: clone(key) })
+    resp.Body = Body{ kind: bodyClient, cl: cl }
+}
+
+// releaseTo puts a connection whose exchange is over back in pool, if it
+// can serve another request and the host has room; else drops it
+// (closing it).
+func releaseTo(pool sync.Mutex[idlePool], pooled bool, max int, key string, conn own transport, rd own reader, reuse bool) {
+    if !reuse || !pooled {
+        return
+    }
+    let mut cn = conn
+    let _ = cn.SetDeadline(time.Time{})
     let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
-    c.pool.Lock(func(p mut idlePool) {
+    pool.Lock(func(p mut idlePool) {
         let mut n = 0
         for i in 0..len(p.conns) {
             if p.conns[i].key == key {
@@ -421,10 +453,11 @@ func (c Client) release(key string, conn own transport, rd own reader, reuse boo
     })
 }
 
-// exchange sends req on conn and reads the response. It gives conn and
-// its reader back, whether a failure came before any byte of an answer,
-// and whether conn can carry another request.
-func exchange(conn own transport, rd own reader, req Request) (Response, error, bool, transport, reader, bool) {
+// exchange sends req on conn and reads the response's header. It gives
+// back whether a failure came before any byte of an answer, conn, its
+// reader and how the body is framed (to read it from them), and whether
+// conn can carry another request after the body.
+func exchange(conn own transport, rd own reader, req Request) (Response, error, bool, transport, reader, framing, bool) {
     let mut cn = conn
     let mut r = rd
     let mut host = clone(req.Host)
@@ -447,12 +480,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     append(mut head, "\r\n")
     let _, werr = cn.Write([]u8(head))
     if werr != error.No {
-        return Response{}, werr, true, cn, r, false
+        return Response{}, werr, true, cn, r, framing{}, false
     }
     if len(req.Body.data) > 0 {
         let _, berr = cn.Write(req.Body.data)
         if berr != error.No {
-            return Response{}, berr, true, cn, r, false
+            return Response{}, berr, true, cn, r, framing{}, false
         }
     }
     let mut resp Response
@@ -464,12 +497,12 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
             // had closed a kept-alive connection, so another may serve the
             // request; not if the time ran out
             let early = first && !errors.Is(lerr, io.ErrUnexpectedEOF) && !errors.Is(lerr, os.ErrDeadlineExceeded)
-            return Response{}, lerr, early, cn, r, false
+            return Response{}, lerr, early, cn, r, framing{}, false
         }
         first = false
         let sp = strings.Index(line, " ")
         if sp < 0 {
-            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line))), false, cn, r, false
+            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line))), false, cn, r, framing{}, false
         }
         resp = Response{}
         resp.Proto = clone(line[0:sp])
@@ -481,19 +514,19 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
         }
         let n, cerr = strconv.Atoi(code)
         if len(code) != 3 || cerr != error.No || n < 0 {
-            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code))), false, cn, r, false
+            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code))), false, cn, r, framing{}, false
         }
         resp.StatusCode = n
         let major, minor, vok = parseVersion(resp.Proto)
         if !vok {
-            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto))), false, cn, r, false
+            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto))), false, cn, r, framing{}, false
         }
         resp.ProtoMajor = major
         resp.ProtoMinor = minor
         let mut budget = 1 << 20
         let herr = r.header(mut cn, mut resp.Header, mut budget)
         if herr != error.No {
-            return Response{}, herr, false, cn, r, false
+            return Response{}, herr, false, cn, r, framing{}, false
         }
         if n >= 100 && n <= 199 && n != 101 {
             // an interim response (100 Continue): the real one follows
@@ -510,26 +543,20 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
             let v, _ = contentLength(resp.Header.Values("Content-Length"))
             resp.ContentLength = v
         }
-        return resp, error.No, false, cn, r, reuse
+        return resp, error.No, false, cn, r, framing{ done: true }, reuse
     }
     let chunked = resp.Header.Has("Transfer-Encoding")
-    let framed = chunked || resp.Header.Has("Content-Length")
-    let mut data []u8
-    let berr = r.body(mut cn, mut resp.Header, mut data, 1 << 30, true)
-    if berr != error.No {
-        return Response{}, berr, false, cn, r, false
+    let fr, ferr = newFraming(mut resp.Header, true, 0)
+    if ferr != error.No {
+        return Response{}, ferr, false, cn, r, framing{}, false
     }
-    let n = len(data)
-    resp.Body = Body{ kind: bodyBytes, data: data }
+    resp.ContentLength = -1
     if chunked {
-        resp.ContentLength = -1
         resp.TransferEncoding = []string{"chunked"}
-    } else if resp.Header.Has("Content-Length") {
-        resp.ContentLength = n
-    } else {
-        resp.ContentLength = -1
+    } else if fr.mode == frameLength {
+        resp.ContentLength = fr.left
+    } else if fr.done {
+        resp.ContentLength = 0
     }
-    // a body read up to the end ends the connection with it
-    reuse = reuse && framed && r.buffered() == 0
-    return resp, error.No, false, cn, r, reuse
+    return resp, error.No, false, cn, r, fr, reuse
 }
