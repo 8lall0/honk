@@ -3,6 +3,7 @@
 // the stream gets a 500; the server goes on serving.
 module main
 
+import "io"
 import "crypto/tls"
 import "crypto/x509"
 import "embed"
@@ -25,7 +26,7 @@ func pick(xs []string, i int) string {
 func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/item/{n}", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/item/{n}", own func(w mut http.ResponseWriter, r mut http.Request) {
         let items = []string{"zero", "one"}
         let n, _ = strconv.Atoi(r.PathValue("n"))
         let _, _ = fmt.Fprintln(mut w, "item", pick(items, n))
@@ -42,12 +43,13 @@ func main() error {
         c.TLSClientConfig.RootCAs = clone(pool)
         c.DisableHTTP2 = proto == "HTTP/1.1"
         for path in []string{"/item/1", "/item/123", "/item/0"} {
-            let r, err = c.Get(base + path)
+            let mut r, err = c.Get(base + path)
             if err != error.No {
                 fmt.Println(proto, path, "failed:", strings.Replace(str(err), port, "PORT", 1))
                 continue
             }
-            let body, _ = string(r.Body)
+            let bodyData, _ = io.ReadAll(mut r.Body)
+            let body, _ = string(clone(bodyData))
             fmt.Print(proto, " ", path, " ", r.StatusCode, " ", body)
         }
     }

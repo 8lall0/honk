@@ -3,6 +3,7 @@
 // prints the protocol, the status and the body's first line.
 module main
 
+import "io"
 import "crypto/tls"
 import "crypto/x509"
 import "fmt"
@@ -36,8 +37,9 @@ func main() error {
             c.TLSClientConfig.MinVersion = tls.VersionTLS13
         }
     }
-    let r, ?err = c.Get(args[1])
-    let body, _ = string(r.Body)
+    let mut r, ?err = c.Get(args[1])
+    let bodyData, _ = io.ReadAll(mut r.Body)
+    let body, _ = string(clone(bodyData))
     let lines = strings.Split(body, "\n")
     fmt.Println(r.Proto, r.StatusCode, lines[0])
     return error.No

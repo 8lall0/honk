@@ -23,7 +23,7 @@ struct Response {
     ProtoMajor       int
     ProtoMinor       int
     Header           Header
-    Body             []u8 // the whole body
+    Body             Body // the body (an io.Reader)
     ContentLength    int  // the declared length; -1 unknown (chunked, or up to the end)
     TransferEncoding []string
     Close            bool
@@ -95,7 +95,7 @@ func NewRequest(method string, target string, body []u8) (Request, error) {
         return Request{}, error(format("net/http: invalid method {}", strconv.Quote(m)))
     }
     let u, ?err = url.Parse(target)
-    let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: clone(body), ContentLength: len(body) }
+    let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: NewBody(body), ContentLength: len(body) }
     req.Host = clone(u.Host)
     req.URL = u
     return req, error.No
@@ -207,7 +207,7 @@ func (c Client) Do(req Request) (Response, error) {
             ((resp.StatusCode == 301 || resp.StatusCode == 302) && cur.Method != "GET" && cur.Method != "HEAD" && cur.Method != "QUERY")
         if toGet {
             cur.Method = "GET"
-            cur.Body = []u8{}
+            cur.Body = Body{}
             cur.ContentLength = 0
             cur.Header.Del("Content-Type")
         }
@@ -437,8 +437,8 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
         ua = "Honk-http-client/1.1"
     }
     append(mut head, format("User-Agent: {}\r\n", ua))
-    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
-        append(mut head, format("Content-Length: {}\r\n", len(req.Body)))
+    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+        append(mut head, format("Content-Length: {}\r\n", len(req.Body.data)))
     }
     if req.Close {
         append(mut head, "Connection: close\r\n")
@@ -449,8 +449,8 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     if werr != error.No {
         return Response{}, werr, true, cn, r, false
     }
-    if len(req.Body) > 0 {
-        let _, berr = cn.Write(req.Body)
+    if len(req.Body.data) > 0 {
+        let _, berr = cn.Write(req.Body.data)
         if berr != error.No {
             return Response{}, berr, true, cn, r, false
         }
@@ -514,15 +514,18 @@ func exchange(conn own transport, rd own reader, req Request) (Response, error, 
     }
     let chunked = resp.Header.Has("Transfer-Encoding")
     let framed = chunked || resp.Header.Has("Content-Length")
-    let berr = r.body(mut cn, mut resp.Header, mut resp.Body, 1 << 30, true)
+    let mut data []u8
+    let berr = r.body(mut cn, mut resp.Header, mut data, 1 << 30, true)
     if berr != error.No {
         return Response{}, berr, false, cn, r, false
     }
+    let n = len(data)
+    resp.Body = Body{ kind: bodyBytes, data: data }
     if chunked {
         resp.ContentLength = -1
         resp.TransferEncoding = []string{"chunked"}
     } else if resp.Header.Has("Content-Length") {
-        resp.ContentLength = len(resp.Body)
+        resp.ContentLength = n
     } else {
         resp.ContentLength = -1
     }

@@ -5,6 +5,7 @@
 // content-length that lies (RST_STREAM), an even stream id (GOAWAY).
 module main
 
+import "io"
 import "crypto/tls"
 import "crypto/x509"
 import "embed"
@@ -151,12 +152,13 @@ func serve(s own http.Server, l own net.Listener, cert own tls.Certificate) erro
 }
 
 func fetch(c own http.Client, url own string, done chan string) {
-    let resp, err = c.Get(url)
+    let mut resp, err = c.Get(url)
     if err != error.No {
         send(done, str(err))
         return
     }
-    let text, _ = string(resp.Body)
+    let textData, _ = io.ReadAll(mut resp.Body)
+    let text, _ = string(clone(textData))
     send(done, own text)
 }
 
@@ -164,22 +166,24 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(clone(r.RemoteAddr), true)
         time.Sleep(200 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, r.Proto)
     })
-    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = w.Write([]u8(strings.Repeat("b", 5000)))
     })
-    mux.HandleFunc("/stream", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/stream", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "first ")
         w.Flush()
         time.Sleep(300 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "second")
     })
-    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, len(r.Body), " ", r.Header.Get("X-Long") == strings.Repeat("l", 400), " ", r.Header.Get("X-Trailer"))
+    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+        // the trailers are the body's, once it is read
+        let n = size(mut r.Body)
+        let _, _ = fmt.Fprint(mut w, n, " ", r.Header.Get("X-Long") == strings.Repeat("l", 400), " ", r.Body.Trailer().Get("X-Trailer"))
     })
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
@@ -295,4 +299,10 @@ func main() error {
     r.send(frame(1, 5, 10, request("GET", "/big", []hpack.HeaderField{})))
     fmt.Println("even stream:", r.response(10, true))
     return error.No
+}
+
+// size reads a body to its end and is its length.
+func size(b mut http.Body) int {
+    let data, _ = io.ReadAll(mut b)
+    return len(data)
 }

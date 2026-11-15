@@ -171,14 +171,16 @@ func main() error {
     c.TLSClientConfig.RootCAs = clone(pool)
     c.Timeout = 20 * time.Second
     let base = fmt.Sprintf("https://localhost:{}", port)
-    let r1, ?e1 = c.Get(base + "/plain")
-    let b1, _ = string(r1.Body)
+    let mut r1, ?e1 = c.Get(base + "/plain")
+    let b1Data, _ = io.ReadAll(mut r1.Body)
+    let b1, _ = string(clone(b1Data))
     fmt.Println(r1.Proto, r1.Status, r1.Header.Get("Content-Type"), r1.ContentLength, b1)
-    let r2, ?e2 = c.Post(base + "/split", "text/plain", []u8(strings.Repeat("p", 70000)))
-    let b2, _ = string(r2.Body)
+    let mut r2, ?e2 = c.Post(base + "/split", "text/plain", []u8(strings.Repeat("p", 70000)))
+    let b2Data, _ = io.ReadAll(mut r2.Body)
+    let b2, _ = string(clone(b2Data))
     fmt.Println(r2.Status, len(r2.Header.Get("X-Long")), r2.Header.Get("X-After"), b2)
-    let r3, ?e3 = c.Get(base + "/big")
-    fmt.Println(r3.Status, len(r3.Body), r3.Header.Get("X-Trailer"), r3.Header.Has("Link"))
+    let mut r3, ?e3 = c.Get(base + "/big")
+    fmt.Println(r3.Status, size(mut r3.Body), r3.Header.Get("X-Trailer"), r3.Header.Has("Link"))
     let _, e4 = c.Get(base + "/reset")
     fmt.Println(strings.Replace(str(e4), port, "PORT", 1))
     // GOAWAY below the request's stream: unprocessed, so sent again on a
@@ -187,4 +189,10 @@ func main() error {
     fmt.Println(strings.HasPrefix(str(e5), fmt.Sprintf("Post \"{}/goaway\": dial tcp ", base)))
     let _ = io.EOF
     return error.No
+}
+
+// size reads a body to its end and is its length.
+func size(b mut http.Body) int {
+    let data, _ = io.ReadAll(mut b)
+    return len(data)
 }

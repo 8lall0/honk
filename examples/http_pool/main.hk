@@ -1,9 +1,11 @@
 // The client's connection pool, and the QUERY method.
 module main
 
+import "io"
 import "fmt"
 import "net"
 import "net/http"
+import "net/url"
 import "routine"
 import "sync"
 import "thread"
@@ -32,18 +34,21 @@ func main() error {
     // the server remembers the connections it saw (by remote address)
     let seen = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
         seen.Set(clone(r.RemoteAddr), true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
-    mux.HandleFunc("QUERY /search", own func(w mut http.ResponseWriter, r http.Request) {
-        let body, _ = string(clone(r.Body))
-        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {} {} q={}", r.Method, r.Header.Get("Content-Type"), body, r.FormValue("q")))
+    mux.HandleFunc("QUERY /search", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let bodyData, _ = io.ReadAll(mut r.Body)
+        let body, _ = string(clone(bodyData))
+        // the body is read once: FormValue after ReadAll would find it empty
+        let form, _ = url.ParseQuery(body)
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {} {} q={}", r.Method, r.Header.Get("Content-Type"), body, form.Get("q")))
     })
-    mux.HandleFunc("QUERY /moved", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("QUERY /moved", own func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/search", http.StatusFound)
     })
-    mux.HandleFunc("QUERY /other", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("QUERY /other", own func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/n/7", http.StatusSeeOther)
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
@@ -61,8 +66,9 @@ func main() error {
 
     // the server drops the idle connection; the next GET retries on a new one
     time.Sleep(400 * time.Millisecond)
-    let r1, ?e1 = c.Get(base + "/n/1")
-    let b1, _ = string(r1.Body)
+    let mut r1, ?e1 = c.Get(base + "/n/1")
+    let b1Data, _ = io.ReadAll(mut r1.Body)
+    let b1, _ = string(clone(b1Data))
     fmt.Println("after the server closed it:", r1.StatusCode, b1, seen.Len())
 
     // the zero Client: a connection per request
@@ -87,14 +93,17 @@ func main() error {
     fmt.Println("shared:", total, opened <= 8)
 
     // QUERY: a body, routed by method, kept through 301/302 redirects
-    let q1, ?qe1 = c.Query(base + "/search", "application/x-www-form-urlencoded", []u8("q=honk&lang=en"))
-    let qb1, _ = string(q1.Body)
+    let mut q1, ?qe1 = c.Query(base + "/search", "application/x-www-form-urlencoded", []u8("q=honk&lang=en"))
+    let qb1Data, _ = io.ReadAll(mut q1.Body)
+    let qb1, _ = string(clone(qb1Data))
     fmt.Println(q1.StatusCode, qb1)
-    let q2, ?qe2 = c.Query(base + "/moved", "text/plain", []u8("select *"))
-    let qb2, _ = string(q2.Body)
+    let mut q2, ?qe2 = c.Query(base + "/moved", "text/plain", []u8("select *"))
+    let qb2Data, _ = io.ReadAll(mut q2.Body)
+    let qb2, _ = string(clone(qb2Data))
     fmt.Println("302:", q2.StatusCode, qb2)
-    let q3, ?qe3 = c.Query(base + "/other", "text/plain", []u8("select *"))
-    let qb3, _ = string(q3.Body)
+    let mut q3, ?qe3 = c.Query(base + "/other", "text/plain", []u8("select *"))
+    let qb3Data, _ = io.ReadAll(mut q3.Body)
+    let qb3, _ = string(clone(qb3Data))
     fmt.Println("303:", q3.StatusCode, qb3)
     let q4, ?qe4 = c.Get(base + "/search")
     fmt.Println("GET on a QUERY route:", q4.StatusCode, q4.Header.Get("Allow"))

@@ -2,6 +2,7 @@
 // redirects, forms, HEAD, timeouts and errors.
 module main
 
+import "io"
 import "errors"
 import "fmt"
 import "net"
@@ -18,24 +19,25 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let hits = sync.NewMutex(0)
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r mut http.Request) {
         hits.Lock(func(n mut int) { n = n + 1 })
         let _, _ = fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
     })
-    mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r mut http.Request) {
         w.Header.Set("Content-Type", "application/octet-stream")
-        let _, _ = w.Write(r.Body)
+        let data, _ = io.ReadAll(mut r.Body)
+        let _, _ = w.Write(data)
     })
-    mux.HandleFunc("POST /form", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("POST /form", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {} {}", r.FormValue("a"), r.FormValue("b"), r.FormValue("q")))
     })
-    mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path)
     })
-    mux.HandleFunc("GET /big", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("GET /big", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
     })
-    mux.HandleFunc("GET /hop/{n}", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("GET /hop/{n}", own func(w mut http.ResponseWriter, r mut http.Request) {
         if r.PathValue("n") == "0" {
             let _, _ = fmt.Fprint(mut w, "landed")
             return
@@ -43,16 +45,16 @@ func main() error {
         let n = r.PathValue("n")
         http.Redirect(mut w, r, fmt.Sprintf("/hop/{}", clone("0123456789"[0:len(n) - 1])), http.StatusFound)
     })
-    mux.HandleFunc("GET /loop", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("GET /loop", own func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/loop", http.StatusFound)
     })
-    mux.HandleFunc("POST /see-other", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("POST /see-other", own func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/method", http.StatusSeeOther)
     })
-    mux.HandleFunc("/method", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {}", r.Method, len(r.Body)))
+    mux.HandleFunc("/method", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, fmt.Sprintf("{} {}", r.Method, size(mut r.Body)))
     })
-    mux.HandleFunc("GET /slow", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("GET /slow", own func(w mut http.ResponseWriter, r mut http.Request) {
         time.Sleep(500 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
@@ -60,39 +62,46 @@ func main() error {
     let base = fmt.Sprintf("http://{}", l.Addr())
     let _ = gp.Go(http.Serve(own l, own mux))
 
-    let r1, ?e1 = http.Get(base + "/hello/honk")
-    let b1, _ = string(r1.Body)
+    let mut r1, ?e1 = http.Get(base + "/hello/honk")
+    let b1Data, _ = io.ReadAll(mut r1.Body)
+    let b1, _ = string(clone(b1Data))
     fmt.Print(r1.Status, " ", r1.Header.Get("Content-Type"), " ", b1)
-    let r2, ?e2 = http.Post(base + "/echo", "text/plain", []u8("ping"))
-    let b2, _ = string(r2.Body)
+    let mut r2, ?e2 = http.Post(base + "/echo", "text/plain", []u8("ping"))
+    let b2Data, _ = io.ReadAll(mut r2.Body)
+    let b2, _ = string(clone(b2Data))
     fmt.Println(r2.StatusCode, r2.Header.Get("Content-Length"), b2)
-    let r3, ?e3 = http.Get(base + "/files")
-    let b3, _ = string(r3.Body)
+    let mut r3, ?e3 = http.Get(base + "/files")
+    let b3Data, _ = io.ReadAll(mut r3.Body)
+    let b3, _ = string(clone(b3Data))
     fmt.Print("redirected: ", r3.StatusCode, " ", b3)
-    let r4, ?e4 = http.Get(base + "/nope")
-    let b4, _ = string(r4.Body)
+    let mut r4, ?e4 = http.Get(base + "/nope")
+    let b4Data, _ = io.ReadAll(mut r4.Body)
+    let b4, _ = string(clone(b4Data))
     fmt.Print(r4.StatusCode, " ", b4)
     let r5, ?e5 = http.Post(base + "/hello/x", "text/plain", []u8(""))
     fmt.Println(r5.StatusCode, r5.Header.Get("Allow"))
-    let r6, ?e6 = http.Get(base + "/big")
-    fmt.Println(r6.StatusCode, len(r6.Body), r6.Header.Values("Transfer-Encoding"), r6.ContentLength)
-    let r7, ?e7 = http.Head(base + "/big")
-    fmt.Println("HEAD", r7.StatusCode, len(r7.Body))
+    let mut r6, ?e6 = http.Get(base + "/big")
+    fmt.Println(r6.StatusCode, size(mut r6.Body), r6.Header.Values("Transfer-Encoding"), r6.ContentLength)
+    let mut r7, ?e7 = http.Head(base + "/big")
+    fmt.Println("HEAD", r7.StatusCode, size(mut r7.Body))
 
     let mut form url.Values
     form.Set("a", "1 2")
     form.Add("b", "x&y")
-    let r8, ?e8 = http.PostForm(base + "/form?q=query", form)
-    let b8, _ = string(r8.Body)
+    let mut r8, ?e8 = http.PostForm(base + "/form?q=query", form)
+    let b8Data, _ = io.ReadAll(mut r8.Body)
+    let b8, _ = string(clone(b8Data))
     fmt.Println("form:", b8)
 
-    let r9, ?e9 = http.Get(base + "/hop/123")
-    let b9, _ = string(r9.Body)
+    let mut r9, ?e9 = http.Get(base + "/hop/123")
+    let b9Data, _ = io.ReadAll(mut r9.Body)
+    let b9, _ = string(clone(b9Data))
     fmt.Println("hops:", b9)
     let _, loop = http.Get(base + "/loop")
     fmt.Println(strings.Replace(str(loop), base, "BASE", 1))
-    let r10, ?e10 = http.Post(base + "/see-other", "text/plain", []u8("data"))
-    let b10, _ = string(r10.Body)
+    let mut r10, ?e10 = http.Post(base + "/see-other", "text/plain", []u8("data"))
+    let b10Data, _ = io.ReadAll(mut r10.Body)
+    let b10, _ = string(clone(b10Data))
     fmt.Println("303:", b10)
 
     let c = http.Client{ Timeout: 100 * time.Millisecond }
@@ -111,4 +120,10 @@ func main() error {
 
     hits.Lock(func(n mut int) { fmt.Println("hits", n) })
     return error.No
+}
+
+// size reads a body to its end and is its length.
+func size(b mut http.Body) int {
+    let data, _ = io.ReadAll(mut b)
+    return len(data)
 }

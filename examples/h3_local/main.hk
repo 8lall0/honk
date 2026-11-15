@@ -4,6 +4,7 @@
 // 2 MB bodies both ways, and a UDP path that loses every 7th datagram.
 module main
 
+import "io"
 import "crypto/tls"
 import "crypto/x509"
 import "embed"
@@ -62,12 +63,13 @@ func proxy(front own net.UDPConn, target own string) {
 }
 
 func fetch(c own http.Client, url own string, done chan string) {
-    let resp, err = c.Get(url)
+    let mut resp, err = c.Get(url)
     if err != error.No {
         send(done, str(err))
         return
     }
-    let text, _ = string(resp.Body)
+    let textData, _ = io.ReadAll(mut resp.Body)
+    let text, _ = string(clone(textData))
     send(done, fmt.Sprintf("{} {}", resp.Proto, text))
 }
 
@@ -75,20 +77,20 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(clone(r.RemoteAddr), true)
         time.Sleep(200 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
-    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(clone(r.RemoteAddr), true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
-    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = w.Write([]u8(strings.Repeat("b", 2 << 20)))
     })
-    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, r.Method, " ", len(r.Body), " ", r.Header.Get("X-Test"), " ", r.TLS.NegotiatedProtocol)
+    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, r.Method, " ", size(mut r.Body), " ", r.Header.Get("X-Test"), " ", r.TLS.NegotiatedProtocol)
     })
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let ln, ?lerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h3"} })
@@ -102,8 +104,9 @@ func main() error {
     c.TLSClientConfig.RootCAs = clone(roots)
     let base = fmt.Sprintf("https://{}", addr)
 
-    let r0, ?e0 = c.Get(base + "/n/0")
-    let b0, _ = string(r0.Body)
+    let mut r0, ?e0 = c.Get(base + "/n/0")
+    let b0Data, _ = io.ReadAll(mut r0.Body)
+    let b0, _ = string(clone(b0Data))
     fmt.Println(r0.Proto, r0.StatusCode, b0, r0.Header.Get("Content-Type"))
 
     // 20 at once: one connection, handled side by side
@@ -122,8 +125,9 @@ func main() error {
     // 150 more in turn: past the first 100 streams the server allows
     let mut ok = 0
     for let mut i = 1; i <= 150; i++ {
-        let r, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
-        let text, _ = string(r.Body)
+        let mut r, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let textData, _ = io.ReadAll(mut r.Body)
+        let text, _ = string(clone(textData))
         if err == error.No && text == str(i) {
             ok++
         }
@@ -132,14 +136,15 @@ func main() error {
 
     let mut req, ?qerr = http.NewRequest("POST", base + "/echo", []u8(strings.Repeat("p", 2 << 20)))
     req.Header.Set("X-Test", "yes")
-    let r1, ?e1 = c.Do(req)
-    let b1, _ = string(r1.Body)
+    let mut r1, ?e1 = c.Do(req)
+    let b1Data, _ = io.ReadAll(mut r1.Body)
+    let b1, _ = string(clone(b1Data))
     fmt.Println("post:", b1)
-    let r2, ?e2 = c.Get(base + "/big")
-    fmt.Println("big:", len(r2.Body), r2.ContentLength)
+    let mut r2, ?e2 = c.Get(base + "/big")
+    fmt.Println("big:", size(mut r2.Body), r2.ContentLength)
     let hreq, ?herr = http.NewRequest("HEAD", base + "/big", []u8{})
-    let r3, ?e3 = c.Do(hreq)
-    fmt.Println("head:", r3.StatusCode, len(r3.Body), r3.ContentLength)
+    let mut r3, ?e3 = c.Do(hreq)
+    fmt.Println("head:", r3.StatusCode, size(mut r3.Body), r3.ContentLength)
 
     // through a path losing every 7th datagram
     let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
@@ -150,9 +155,16 @@ func main() error {
     lossy.Timeout = 60 * time.Second
     lossy.TLSClientConfig.RootCAs = clone(roots)
     lossy.TLSClientConfig.ServerName = "127.0.0.1"
-    let r4, ?e4 = lossy.Get(fmt.Sprintf("https://{}/big", paddr))
-    let r5, ?e5 = lossy.Post(fmt.Sprintf("https://{}/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
-    let b5, _ = string(r5.Body)
-    fmt.Println("lossy:", r4.Proto, len(r4.Body), b5)
+    let mut r4, ?e4 = lossy.Get(fmt.Sprintf("https://{}/big", paddr))
+    let mut r5, ?e5 = lossy.Post(fmt.Sprintf("https://{}/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
+    let b5Data, _ = io.ReadAll(mut r5.Body)
+    let b5, _ = string(clone(b5Data))
+    fmt.Println("lossy:", r4.Proto, size(mut r4.Body), b5)
     return error.No
+}
+
+// size reads a body to its end and is its length.
+func size(b mut http.Body) int {
+    let data, _ = io.ReadAll(mut b)
+    return len(data)
 }

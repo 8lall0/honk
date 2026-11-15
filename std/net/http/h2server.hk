@@ -1,8 +1,9 @@
 // The HTTP/2 server: a connection whose client chose "h2" by ALPN. The
-// connection's goroutine reads frames and assembles requests; each runs
-// in a goroutine of its own (with a clone of the ServeMux), whose
-// response comes back whole on a channel and is framed within the
-// client's flow-control windows. While handlers run the loop reads with a
+// connection's goroutine reads frames; a request's handler starts in a
+// goroutine of its own (with a clone of the ServeMux) once its header is
+// whole, its body following through a pipe (the stream's window credited
+// as the handler reads it). The response comes back on a channel and is
+// framed within the client's flow-control windows. While handlers run the loop reads with a
 // short timeout, to send their responses between frames.
 module http
 
@@ -14,6 +15,9 @@ import "time"
 
 // how many streams a client may open at once (SETTINGS_MAX_CONCURRENT_STREAMS)
 let h2ServerStreams = 250
+
+// a stream's receive window: what a request body may have unread
+let h2StreamWindow = 1 << 20
 
 // a handler's finished response
 struct h2result {
@@ -33,8 +37,12 @@ struct h2sstream {
     id          int
     hblock      []u8
     gotHeaders  bool
-    req         Request
     declared    int // the request's content-length, or -1
+    received    int // the body's bytes so far
+    inWindow    int // what the client may still send on the stream
+    unacked     int // read by the handler, not yet credited
+    body        pipeEnd
+    reqEnded    bool // the request's END_STREAM came
     dispatched  bool
     window      int // our send window on the stream
     ready       bool
@@ -84,7 +92,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
     if maxHeader <= 0 {
         maxHeader = 1 << 20
     }
-    let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]int{3, h2ServerStreams, 4, h2Window, 6, maxHeader}))
+    let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]int{3, h2ServerStreams, 4, h2StreamWindow, 6, maxHeader}))
     let werr = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
     if serr != error.No || werr != error.No {
         return
@@ -111,6 +119,10 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
         if oerr != error.No {
             return
         }
+        let cerr = sv.credit()
+        if cerr != error.No {
+            return
+        }
         if sv.goaway && sv.running == 0 && len(sv.streams) == 0 {
             return
         }
@@ -133,7 +145,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
                 wait = 0
             }
         }
-        let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, sv.lim.maxBody + 16384, wait)
+        let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, 16384, wait)
         if ferr != error.No {
             return
         }
@@ -338,7 +350,7 @@ func (sv mut h2Server) pump() error {
             let ?herr = writeHeaderBlock(mut sv.conn, id, block, sv.maxFrame, final && len(sv.streams[i].data) == 0)
             sv.streams[i].headersSent = true
             if final && len(sv.streams[i].data) == 0 {
-                sv.forget(i)
+                let ?rerr = sv.done(i)
                 continue
             }
         }
@@ -369,9 +381,38 @@ func (sv mut h2Server) pump() error {
                 // the end after flushed data: an empty DATA frame
                 let ?eerr = writeFrame(mut sv.conn, frameData, flagEndStream, id, []u8{})
             }
-            sv.forget(i)
+            let ?rerr = sv.done(i)
         } else {
             i++
+        }
+    }
+    return error.No
+}
+
+// done forgets stream i, its response sent; a request body still coming
+// is refused (RST_STREAM NO_ERROR, as Go).
+func (sv mut h2Server) done(i int) error {
+    let id = sv.streams[i].id
+    let open = !sv.streams[i].reqEnded
+    sv.forget(i)
+    if open {
+        return writeFrame(mut sv.conn, frameRSTStream, 0, id, u32be(0))
+    }
+    return error.No
+}
+
+// credit gives streams back the window their handlers read.
+func (sv mut h2Server) credit() error {
+    for let mut i = 0; i < len(sv.streams); i++ {
+        if !sv.streams[i].body.on || sv.streams[i].reqEnded {
+            continue
+        }
+        let taken, _ = sv.streams[i].body.p.credit()
+        sv.streams[i].unacked += taken
+        if sv.streams[i].unacked >= h2StreamWindow / 4 {
+            let ?err = writeFrame(mut sv.conn, frameWindowUpdate, 0, sv.streams[i].id, u32be(sv.streams[i].unacked))
+            sv.streams[i].inWindow += sv.streams[i].unacked
+            sv.streams[i].unacked = 0
         }
     }
     return error.No
@@ -451,40 +492,71 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
         return sv.headers(f, mux)
     }
     if f.typ == frameData {
-        // the credit back at once: bodies are bounded by MaxBodyBytes
+        // the connection's credit back at once (each stream's window
+        // bounds what is buffered)
         sv.recvd += len(f.payload)
         if sv.recvd > h2Window / 2 {
             let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(sv.recvd))
             sv.recvd = 0
         }
+        if f.stream == 0 || f.stream > sv.lastStream {
+            return sv.fail(1)
+        }
         let i = sv.index(f.stream)
-        if i < 0 || sv.streams[i].dispatched {
-            if f.stream == 0 || f.stream > sv.lastStream {
-                return sv.fail(1)
-            }
-            let _ = writeFrame(mut sv.conn, frameRSTStream, 0, f.stream, u32be(5))
+        if i < 0 {
+            // a stream we ended: what was in flight
+            return true
+        }
+        if sv.streams[i].reqEnded || !sv.streams[i].gotHeaders {
+            let _ = sv.reset(f.stream, 5)
             return true
         }
         let data, ok = unpad(f, false)
         if !ok {
             return sv.fail(1)
         }
-        let mut maxBody = sv.lim.maxBody
-        if maxBody <= 0 {
-            maxBody = 10 << 20
-        }
-        if len(sv.streams[i].req.Body) + len(data) > maxBody {
-            sv.respondNow(i, 413, "http: request body too large")
+        sv.streams[i].inWindow -= len(f.payload)
+        if sv.streams[i].inWindow < 0 {
+            // past the window we gave
+            let _ = sv.reset(f.stream, 3)
             return true
         }
-        for k in 0..len(data) {
-            append(mut sv.streams[i].req.Body, data[k])
+        sv.streams[i].received += len(data)
+        let got = sv.streams[i].received
+        let declared = sv.streams[i].declared
+        let end = f.flags & flagEndStream != 0
+        let piped = sv.streams[i].body.on
+        if declared >= 0 && (got > declared || (end && got != declared)) {
+            if piped {
+                sv.streams[i].body.p.end(error("http2: request body length differs from the declared content-length"), Header{})
+            }
+            let _ = sv.reset(f.stream, 1)
+            return true
         }
-        if f.flags & flagEndStream == 0 && len(f.payload) > 0 {
-            let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, f.stream, u32be(len(f.payload)))
+        if !piped {
+            // answered without a handler (413): the data is dropped
+        } else if sv.lim.maxBody > 0 && got > sv.lim.maxBody {
+            sv.streams[i].body.p.end(errBodyTooLarge, Header{})
+        } else if len(data) > 0 {
+            sv.streams[i].body.p.push(data)
         }
-        if f.flags & flagEndStream != 0 {
-            sv.dispatch(i, mux)
+        // padding is credited at once
+        if piped && len(f.payload) > len(data) && !end {
+            sv.streams[i].inWindow += len(f.payload) - len(data)
+            let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, f.stream, u32be(len(f.payload) - len(data)))
+        }
+        if end {
+            sv.streams[i].reqEnded = true
+            if piped {
+                sv.streams[i].body.p.end(error.No, Header{})
+            }
+        }
+        if !piped {
+            // keep the client's window open for what it still sends
+            sv.streams[i].inWindow += len(f.payload)
+            if !end {
+                let _ = writeFrame(mut sv.conn, frameWindowUpdate, 0, f.stream, u32be(len(f.payload)))
+            }
         }
         return true
     }
@@ -519,7 +591,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
             if sv.goaway {
                 return true
             }
-            append(mut sv.streams, h2sstream{ id: f.stream, window: sv.initWindow, declared: -1 })
+            append(mut sv.streams, h2sstream{ id: f.stream, window: sv.initWindow, declared: -1, inWindow: h2StreamWindow })
             i = len(sv.streams) - 1
         }
         let part, ok = unpad(f, true)
@@ -552,15 +624,26 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     }
     if sv.streams[i].gotHeaders {
         // trailers: they end the request
-        for k in 0..len(hs) {
-            if !strings.HasPrefix(hs[k].Name, ":") {
-                sv.streams[i].req.Header.Add(hs[k].Name, hs[k].Value)
-            }
-        }
-        if !end {
+        if !end || sv.streams[i].reqEnded {
             return sv.fail(1)
         }
-        sv.dispatch(i, mux)
+        let mut tr Header
+        for k in 0..len(hs) {
+            if !strings.HasPrefix(hs[k].Name, ":") {
+                tr.Add(hs[k].Name, hs[k].Value)
+            }
+        }
+        sv.streams[i].reqEnded = true
+        if !sv.streams[i].body.on {
+            return true
+        }
+        let declared = sv.streams[i].declared
+        if declared >= 0 && declared != sv.streams[i].received {
+            sv.streams[i].body.p.end(error("http2: request body length differs from the declared content-length"), tr)
+            let _ = sv.reset(f.stream, 1)
+            return true
+        }
+        sv.streams[i].body.p.end(error.No, tr)
         return true
     }
     sv.streams[i].gotHeaders = true
@@ -576,26 +659,34 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     req.RemoteAddr = clone(sv.remote)
     req.TLS = clone(sv.tlsState)
     if req.Header.Has("Content-Length") {
-        let n, _ = contentLength(req.Header.Values("Content-Length"))
+        let n, cerr = contentLength(req.Header.Values("Content-Length"))
+        if cerr != error.No || (end && n != 0) {
+            let _ = sv.reset(f.stream, 1)
+            return true
+        }
         sv.streams[i].declared = n
+        req.ContentLength = n
+    } else if end {
+        req.ContentLength = 0
+    } else {
+        req.ContentLength = -1
     }
-    sv.streams[i].req = req
-    if end {
-        sv.dispatch(i, mux)
+    sv.streams[i].reqEnded = end
+    if sv.lim.maxBody > 0 && req.ContentLength > sv.lim.maxBody {
+        sv.respondNow(i, 413, "http: request body too large")
+        return true
     }
+    if !end {
+        sv.streams[i].body = pipeEnd{ p: newPipe(), on: true }
+        req.Body = Body{ kind: bodyPipe, pipe: sv.streams[i].body.p }
+    }
+    sv.dispatch(i, own req, mux)
     return true
 }
 
-// dispatch runs the handler of stream i's request, now whole.
-func (sv mut h2Server) dispatch(i int, mux ServeMux) {
-    let declared = sv.streams[i].declared
-    if declared >= 0 && declared != len(sv.streams[i].req.Body) {
-        let _ = sv.reset(sv.streams[i].id, 1)
-        return
-    }
+// dispatch runs the handler of stream i's request (its body follows).
+func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
     sv.streams[i].dispatched = true
-    let mut req = take(mut sv.streams[i].req)
-    req.ContentLength = len(req.Body)
     sv.running++
     sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results))
 }

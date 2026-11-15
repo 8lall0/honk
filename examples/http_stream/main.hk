@@ -1,0 +1,213 @@
+// Request bodies read as they arrive: an HTTP/1 handler answering each
+// piece of a chunked upload before the next is sent, "100 Continue" sent
+// only when the handler reads, an unread body skipped on a kept-alive
+// connection, MaxBodyBytes, a body read after its handler returned, and
+// uploads bigger than the flow-control windows over HTTP/2 (1 MB per
+// stream) and HTTP/3 (8 MB), credited as the handler reads them.
+module main
+
+import "crypto/sha256"
+import "crypto/tls"
+import "crypto/x509"
+import "embed"
+import "encoding/hex"
+import "fmt"
+import "io"
+import "net"
+import "net/http"
+import "net/quic"
+import "routine"
+import "strings"
+import "thread"
+import "time"
+
+func serveTLS(s own http.Server, l own net.Listener, cert own tls.Certificate) {
+    let _ = s.ServeTLSWith(own l, cert)
+}
+
+func serveH3(s own http.Server, l own quic.Listener) {
+    let _ = s.ServeHTTP3(own l)
+}
+
+func serve(s own http.Server, l own net.Listener) {
+    let _ = s.Serve(own l)
+}
+
+// conn is a raw HTTP/1 client connection.
+struct conn {
+    c   net.Conn
+    got string
+}
+
+func (c mut conn) send(s string) {
+    let _, _ = c.c.Write([]u8(s))
+}
+
+// until reads until what came holds want (or the connection ends) and
+// returns it all, clearing it.
+func (c mut conn) until(want string) string {
+    let mut buf = make([]u8, 4096)
+    let _ = c.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+    for !strings.Contains(c.got, want) {
+        let n, err = c.c.Read(mut buf)
+        if n > 0 {
+            let text, _ = string(clone(buf[:n]))
+            c.got += text
+        }
+        if err != error.No {
+            break
+        }
+    }
+    return take(mut c.got)
+}
+
+func dial(addr string) conn {
+    let c, _ = net.Dial("tcp", addr)
+    return conn{ c: c }
+}
+
+// firstLine is s's first line.
+func firstLine(s string) string {
+    let i = strings.Index(s, "\r\n")
+    if i < 0 {
+        return clone(s)
+    }
+    return clone(s[:i])
+}
+
+func digest(data []u8) string {
+    let sum = sha256.Sum256(data)
+    return hex.EncodeToString(sum[:4])
+}
+
+func main() error {
+    let gp = thread.NewPool(routine.NumCPU())
+    let late = make(chan http.Body, 1)
+    let mut mux = http.NewServeMux()
+    // each piece of the body answered as it comes
+    mux.HandleFunc("POST /duplex", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut buf = make([]u8, 64)
+        for {
+            let n, err = r.Body.Read(mut buf)
+            if n > 0 {
+                let piece, _ = string(clone(buf[:n]))
+                let _, _ = fmt.Fprintln(mut w, "got", piece)
+                w.Flush()
+            }
+            if err != error.No {
+                let _, _ = fmt.Fprintln(mut w, "end:", err)
+                return
+            }
+        }
+    })
+    mux.HandleFunc("POST /ignore", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, "ignored ", r.ContentLength)
+    })
+    mux.HandleFunc("/count", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let data, err = io.ReadAll(mut r.Body)
+        let _, _ = fmt.Fprint(mut w, r.Proto, " ", len(data), " ", digest(data), " ", err)
+    })
+    // the body kept past the handler: reading it later fails
+    mux.HandleFunc("POST /keep", own func(w mut http.ResponseWriter, r mut http.Request) {
+        send(late, take(mut r.Body))
+        let _, _ = fmt.Fprint(mut w, "kept")
+    })
+    mux.HandleFunc("POST /trailer", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let data, _ = io.ReadAll(mut r.Body)
+        let _, _ = fmt.Fprint(mut w, len(data), " ", r.Body.Trailer().Get("X-Sum"))
+    })
+
+    let l, ?err = net.Listen("tcp", "127.0.0.1:0")
+    let addr = l.Addr()
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), MaxBodyBytes: 100000 }, own l))
+
+    // a chunked upload, each chunk answered before the next goes
+    let mut d = dial(addr)
+    d.send("POST /duplex HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+    for p in []string{"ping1", "ping2", "ping3"} {
+        d.send(fmt.Sprintf("{}\r\n{}\r\n", len(p), p))
+        let text = d.until("got " + p)
+        fmt.Println("duplex:", strings.Contains(text, "got " + p))
+    }
+    d.send("0\r\n\r\n")
+    let tail = d.until("end:")
+    fmt.Println("duplex:", strings.Contains(tail, "end: EOF"))
+
+    // Expect: 100-continue: a handler that does not read gets no body
+    let mut e1 = dial(addr)
+    e1.send("POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    let ans = e1.until("ignored 5")
+    fmt.Println("expect, unread:", firstLine(ans), strings.Contains(ans, "100 Continue"), strings.Contains(ans, "Connection: close"))
+    // ... one that reads asks for it
+    let mut e2 = dial(addr)
+    e2.send("POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+    fmt.Println("expect, read:", firstLine(e2.until("100 Continue\r\n\r\n")))
+    e2.send("hello")
+    fmt.Println("expect, read:", firstLine(e2.until("error.No")))
+
+    // an unread body is skipped: the connection serves the next request
+    let mut k = dial(addr)
+    let big = strings.Repeat("x", 20000)
+    k.send(fmt.Sprintf("POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}", len(big), big))
+    k.send("POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
+    let both = k.until("HTTP/1.1 3 ")
+    fmt.Println("kept alive:", strings.Contains(both, "ignored 20000"), strings.Contains(both, "HTTP/1.1 3 "))
+
+    // MaxBodyBytes: a declared length over it is refused, a chunked body
+    // fails when it passes it
+    let mut m1 = dial(addr)
+    m1.send("POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: 200000\r\n\r\n")
+    fmt.Println("too large:", firstLine(m1.until("too large")))
+    let mut m2 = dial(addr)
+    m2.send("POST /count HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+    for _ in 0..30 {
+        m2.send(fmt.Sprintf("1000\r\n{}\r\n", strings.Repeat("y", 4096)))
+    }
+    m2.send("0\r\n\r\n")
+    let m2text = m2.until("large")
+    fmt.Println("too large, chunked:", firstLine(m2text), strings.Contains(m2text, "http: request body too large"))
+
+    // the body read after its handler returned
+    let mut h = http.NewClient()
+    let mut kr, ?kerr = h.Post(fmt.Sprintf("http://{}/keep", addr), "text/plain", []u8("later"))
+    let kept, _ = io.ReadAll(mut kr.Body)
+    let mut body, _ = recv(late)
+    let mut buf = make([]u8, 8)
+    let _, lerr = body.Read(mut buf)
+    let kt, _ = string(kept)
+    fmt.Println("after the handler:", kt, lerr)
+
+    // trailers of a chunked body
+    let mut t = dial(addr)
+    t.send("POST /trailer HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Sum: 42\r\n\r\n")
+    let ttext = t.until("3 42")
+    fmt.Println("trailer:", strings.Contains(ttext, "3 42"))
+
+    // over HTTP/2 and HTTP/3: uploads past the windows
+    let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
+    let tl, ?tlerr = net.Listen("tcp", "127.0.0.1:0")
+    let taddr = tl.Addr()
+    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own tl, clone(cert)))
+    let ql, ?qerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
+    let qaddr = ql.Addr()
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own ql))
+    let mut roots = x509.NewCertPool()
+    let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
+    let mut c = http.NewClient()
+    c.Timeout = 60 * time.Second
+    c.TLSClientConfig.RootCAs = clone(roots)
+    let data = []u8(strings.Repeat("0123456789abcdef", 5 << 16))
+    fmt.Println("sent:", len(data), digest(data))
+    let mut r2, ?e2 = c.Post(fmt.Sprintf("https://{}/count", taddr), "application/octet-stream", data)
+    let b2, _ = io.ReadAll(mut r2.Body)
+    let t2, _ = string(b2)
+    fmt.Println(t2)
+    c.HTTP3 = true
+    let data3 = []u8(strings.Repeat("0123456789abcdef", 10 << 16))
+    fmt.Println("sent:", len(data3), digest(data3))
+    let mut r3, ?e3 = c.Post(fmt.Sprintf("https://{}/count", qaddr), "application/octet-stream", data3)
+    let b3, _ = io.ReadAll(mut r3.Body)
+    let t3, _ = string(b3)
+    fmt.Println(t3)
+    return error.No
+}

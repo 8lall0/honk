@@ -134,6 +134,7 @@ struct h2stream {
     id         int
     call       h2call
     resp       Response
+    body       []u8
     gotHeaders bool
     hblock     []u8
     hEnd       bool
@@ -171,8 +172,8 @@ func requestBlock(req Request) []u8 {
             append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
-    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
-        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body)) })
+    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+        append(mut fields, hpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body.data)) })
     }
     return hpack.EncodeAll(fields)
 }
@@ -269,7 +270,7 @@ func (lp mut h2Client) startQueued() error {
         lp.queue = rest
         let sid = lp.st.nextStream
         lp.st.nextStream = lp.st.nextStream + 2
-        let ?err = writeHeaderBlock(mut lp.conn, sid, requestBlock(call.req), lp.st.maxFrame, len(call.req.Body) == 0)
+        let ?err = writeHeaderBlock(mut lp.conn, sid, requestBlock(call.req), lp.st.maxFrame, len(call.req.Body.data) == 0)
         append(mut lp.streams, h2stream{ id: sid, call: call, window: lp.st.initWindow })
         lp.started++
     }
@@ -286,7 +287,7 @@ func (lp mut h2Client) startQueued() error {
 // pumpBodies sends request bodies as far as the windows allow.
 func (lp mut h2Client) pumpBodies() error {
     for let mut i = 0; i < len(lp.streams); i++ {
-        let body = lp.streams[i].call.req.Body
+        let body = lp.streams[i].call.req.Body.data
         for lp.streams[i].sent < len(body) && lp.st.sendWindow > 0 && lp.streams[i].window > 0 {
             let sent = lp.streams[i].sent
             let mut n = len(body) - sent
@@ -368,8 +369,8 @@ func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
             if err != error.No {
                 lp.answer(list[j].call, Response{}, clone(err), unprocessed)
             } else {
-                if list[j].call.req.Method == "HEAD" {
-                    resp.Body = []u8{}
+                if list[j].call.req.Method != "HEAD" {
+                    resp.Body = Body{ kind: bodyBytes, data: take(mut list[j].body) }
                 }
                 lp.answer(list[j].call, own resp, error.No, false)
             }
@@ -549,9 +550,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
             lp.failAll(error("http2: invalid DATA frame"))
             return false
         }
-        for k in 0..len(data) {
-            append(mut lp.streams[i].resp.Body, data[k])
-        }
+        append(mut lp.streams[i].body, data...)
         lp.streams[i].recvd += len(f.payload)
         if f.flags & flagEndStream != 0 {
             lp.finish(i, error.No, false)

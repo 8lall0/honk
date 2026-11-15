@@ -190,7 +190,7 @@ func main() {
 
     // HTTPS: a client certificate the handler sees in r.TLS, resumed
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/", own func(w mut http.ResponseWriter, r http.Request) {
+    mux.HandleFunc("/", own func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = w.Write([]u8(describe(r.TLS)))
     })
     let ln, _ = net.Listen("tcp", "127.0.0.1:0")
@@ -201,11 +201,12 @@ func main() {
     hc.TLSClientConfig = clone(cachedCert)
     hc.TLSClientConfig.ServerName = ""
     for _ in 0..2 {
-        let resp, herr = hc.Get(fmt.Sprintf("https://{}/", haddr))
+        let mut resp, herr = hc.Get(fmt.Sprintf("https://{}/", haddr))
         if herr != error.No {
             fmt.Println("https:", herr)
         } else {
-            let text, _ = string(resp.Body)
+            let textData, _ = io.ReadAll(mut resp.Body)
+            let text, _ = string(clone(textData))
             fmt.Println("https:", resp.StatusCode, text)
         }
     }

@@ -1,0 +1,489 @@
+// Bodies: a message's body is read as it arrives (Body is an io.Reader),
+// from an HTTP/1 connection (Content-Length, chunked, or up to the end),
+// from an HTTP/2 or HTTP/3 stream (a pipe the connection's loop fills),
+// or from bytes in memory.
+module http
+
+import "errors"
+import "io"
+import "strings"
+import "sync"
+
+// ErrBodyReadAfterClose is the error of reading a request's body after
+// its handler returned (or after Close).
+let ErrBodyReadAfterClose = error("http: invalid Read on closed Body")
+
+// what a Body reads from
+let bodyNone = 0  // nothing: io.EOF at once
+let bodyBytes = 1 // data, in memory
+let bodyConn = 2  // a server's HTTP/1 connection, shared with the ResponseWriter
+let bodyPipe = 3  // an HTTP/2 or HTTP/3 stream: what its loop received
+
+// Body is a message's body: Read it until io.EOF (io.ReadAll(mut
+// r.Body) reads it whole). A request's body is read as the client sends
+// it, and is only readable while its handler runs; HTTP/1 sends
+// "100 Continue" to a client that expects one at the first Read. After
+// io.EOF, Trailer holds the trailer fields that followed the body.
+struct Body {
+    kind    int
+    data    []u8
+    at      int
+    sh      chan conn1
+    pipe    pipe
+    trailer Header
+    closed  bool
+    eof     bool
+}
+
+// NewBody is a body that reads data.
+func NewBody(data []u8) Body {
+    return Body{ kind: bodyBytes, data: clone(data) }
+}
+
+// Read reads up to len(buf) bytes of the body; 0 and io.EOF at its end.
+func (b mut Body) Read(buf mut []u8) (int, error) {
+    if b.closed {
+        return 0, ErrBodyReadAfterClose
+    }
+    if b.eof {
+        return 0, io.EOF
+    }
+    if len(buf) == 0 {
+        return 0, error.No
+    }
+    match b.kind {
+        bodyBytes {
+            if b.at >= len(b.data) {
+                b.eof = true
+                return 0, io.EOF
+            }
+            let n = copy(mut buf, b.data[b.at:])
+            b.at += n
+            return n, error.No
+        }
+        bodyConn {
+            let mut s, ok = recv(b.sh)
+            if !ok {
+                return 0, ErrBodyReadAfterClose
+            }
+            if s.expect100 && !s.wrote {
+                // the client waits for this before it sends the body
+                let _, _ = s.c.Write([]u8("HTTP/1.1 100 Continue\r\n\r\n"))
+            }
+            s.expect100 = false
+            let n, err = s.fr.read(mut s.rd, mut s.c, mut buf)
+            if errors.Is(err, io.EOF) {
+                b.trailer = clone(s.fr.trailer)
+                b.eof = true
+            }
+            send(b.sh, own s)
+            return n, err
+        }
+        bodyPipe {
+            let n, err = b.pipe.read(mut buf, mut b.trailer)
+            if errors.Is(err, io.EOF) {
+                b.eof = true
+            }
+            return n, err
+        }
+        else {
+            b.eof = true
+            return 0, io.EOF
+        }
+    }
+}
+
+// Close ends reading: later Reads fail (ErrBodyReadAfterClose).
+func (b mut Body) Close() error {
+    b.closed = true
+    if b.kind == bodyPipe {
+        b.pipe.close()
+    }
+    return error.No
+}
+
+// Trailer is the trailer fields that followed the body, once Read
+// returned io.EOF.
+func (b Body) Trailer() Header {
+    return clone(b.trailer)
+}
+
+// size is the length of a body in memory (0 for none), -1 if unknown.
+func (b Body) size() int {
+    if b.kind == bodyNone {
+        return 0
+    }
+    if b.kind == bodyBytes {
+        return len(b.data) - b.at
+    }
+    return -1
+}
+
+// readUpTo reads the rest of the body, up to limit bytes (more:
+// errBodyTooLarge).
+func (b mut Body) readUpTo(limit int) ([]u8, error) {
+    let mut out []u8
+    let mut buf = make([]u8, 16384)
+    for {
+        let n, err = b.Read(mut buf)
+        if len(out) + n > limit {
+            return out, errBodyTooLarge
+        }
+        append(mut out, buf[:n]...)
+        if err != error.No {
+            if errors.Is(err, io.EOF) {
+                return out, error.No
+            }
+            return out, err
+        }
+    }
+}
+
+// ---------- HTTP/1 framing ----------
+
+// how an HTTP/1 body is framed
+let frameNone = 0    // no body
+let frameLength = 1  // Content-Length bytes
+let frameChunked = 2 // chunked
+let frameClose = 3   // up to the end of the connection
+
+// framing reads an HTTP/1 body from a connection, as it comes.
+struct framing {
+    mode    int
+    left    int  // frameLength: bytes left; frameChunked: left in the chunk
+    sized   bool // frameChunked: the chunk's size line was read
+    total   int
+    limit   int // 0: none (more: errBodyTooLarge)
+    done    bool
+    err     error
+    trailer Header
+}
+
+// newFraming is how h frames a message's body (untilClose: a response
+// without a length ends with the connection). A chunked body's
+// Content-Length is dropped from h.
+func newFraming(h mut Header, untilClose bool, limit int) (framing, error) {
+    let te = h.Values("Transfer-Encoding")
+    if len(te) > 0 {
+        if len(te) != 1 || !strings.EqualFold(strings.TrimSpace(te[0]), "chunked") {
+            return framing{}, errUnsupportedTE
+        }
+        h.Del("Content-Length")
+        return framing{ mode: frameChunked, limit: limit }, error.No
+    }
+    let cls = h.Values("Content-Length")
+    if len(cls) > 0 {
+        let n, ?err = contentLength(cls)
+        if limit > 0 && n > limit {
+            return framing{}, errBodyTooLarge
+        }
+        if n == 0 {
+            return framing{ done: true }, error.No
+        }
+        return framing{ mode: frameLength, left: n, limit: limit }, error.No
+    }
+    if untilClose {
+        return framing{ mode: frameClose, limit: limit }, error.No
+    }
+    return framing{ done: true }, error.No
+}
+
+// read reads the next bytes of the body into buf (io.EOF at its end).
+// An error stays: later reads return it again.
+func (f mut framing) read(r mut reader, c mut transport, buf mut []u8) (int, error) {
+    if f.err != error.No {
+        return 0, clone(f.err)
+    }
+    if f.done || f.mode == frameNone {
+        f.done = true
+        return 0, io.EOF
+    }
+    let n, err = f.next(mut r, mut c, mut buf)
+    if err != error.No && !errors.Is(err, io.EOF) {
+        f.err = clone(err)
+        return 0, err
+    }
+    if err != error.No {
+        f.done = true
+    }
+    f.total += n
+    if f.limit > 0 && f.total > f.limit {
+        f.err = errBodyTooLarge
+        return 0, errBodyTooLarge
+    }
+    return n, err
+}
+
+func (f mut framing) next(r mut reader, c mut transport, buf mut []u8) (int, error) {
+    match f.mode {
+        frameLength {
+            let n, err = r.some(mut c, mut buf, f.left)
+            if err != error.No {
+                if errors.Is(err, io.EOF) {
+                    return 0, io.ErrUnexpectedEOF
+                }
+                return 0, err
+            }
+            f.left -= n
+            if f.left == 0 {
+                f.done = true
+            }
+            return n, error.No
+        }
+        frameClose {
+            return r.some(mut c, mut buf, len(buf))
+        }
+        else {
+            // chunked: hex size lines (extensions after ';' ignored), the
+            // data and its CRLF, then trailer lines up to an empty line
+            if f.left == 0 {
+                if f.sized {
+                    let end, ?eerr = r.line(mut c, 2)
+                    if end != "" {
+                        return 0, error("malformed chunked encoding")
+                    }
+                }
+                let line, ?err = r.line(mut c, 4096)
+                let mut size = strings.TrimSpace(line)
+                let semi = strings.IndexByte(size, ';')
+                if semi >= 0 {
+                    size = strings.TrimSpace(clone(size[0:semi]))
+                }
+                if size == "" || len(size) > 15 {
+                    return 0, error("invalid byte in chunk length")
+                }
+                let mut n = 0
+                for i in 0..len(size) {
+                    let d = hexVal(size[i])
+                    if d < 0 {
+                        return 0, error("invalid byte in chunk length")
+                    }
+                    n = n * 16 + d
+                }
+                if n == 0 {
+                    let mut budget = 65536
+                    let ?herr = r.header(mut c, mut f.trailer, mut budget)
+                    return 0, io.EOF
+                }
+                f.left = n
+                f.sized = true
+            }
+            let n, err = r.some(mut c, mut buf, f.left)
+            if err != error.No {
+                if errors.Is(err, io.EOF) {
+                    return 0, io.ErrUnexpectedEOF
+                }
+                return 0, err
+            }
+            f.left -= n
+            return n, error.No
+        }
+    }
+}
+
+// discard reads and drops the rest of the body, up to max bytes; false
+// if it did not end there (or failed).
+func (f mut framing) discard(r mut reader, c mut transport, max int) bool {
+    let mut buf = make([]u8, 16384)
+    let mut seen = 0
+    for !f.done {
+        let n, err = f.read(mut r, mut c, mut buf)
+        if err != error.No {
+            return errors.Is(err, io.EOF)
+        }
+        seen += n
+        if seen > max {
+            return false
+        }
+    }
+    return f.err == error.No
+}
+
+// some reads up to max bytes (at least one) into buf: what is buffered,
+// else straight from c; io.EOF at the end of c.
+func (r mut reader) some(c mut transport, buf mut []u8, max int) (int, error) {
+    let mut k = max
+    if k > len(buf) {
+        k = len(buf)
+    }
+    if r.buffered() == 0 {
+        if k >= 4096 {
+            // a big read goes to buf without a copy
+            let n, err = c.Read(mut buf[:k])
+            if n > 0 {
+                return n, error.No
+            }
+            if err == error.No {
+                return 0, error("http: connection read nothing")
+            }
+            return 0, err
+        }
+        let ?err = r.fill(mut c)
+    }
+    if k > r.buffered() {
+        k = r.buffered()
+    }
+    let n = copy(mut buf, r.buf[r.start:r.start + k])
+    r.start += n
+    return n, error.No
+}
+
+// ---------- the server's HTTP/1 connection ----------
+
+// conn1 is a server's HTTP/1 connection while a handler runs: its
+// request's Body reads from it and its ResponseWriter writes to it, one
+// at a time (a one-slot channel holds it between them).
+struct conn1 {
+    c         transport
+    rd        reader
+    fr        framing
+    expect100 bool // "Expect: 100-continue" not answered yet
+    wrote     bool // the response started
+}
+
+// ---------- pipes: HTTP/2 and HTTP/3 bodies ----------
+
+struct pipeState {
+    data    []u8
+    at      int
+    ended   bool
+    err     error
+    taken   int  // read since the loop last asked (its flow-control credit)
+    closed  bool // the reader is done
+    trailer Header
+}
+
+// pipe carries a stream's body from its connection's loop (push, end) to
+// the handler reading it; the loop never waits for the reader.
+struct pipe {
+    m    sync.Mutex[pipeState]
+    wake chan bool
+}
+
+func newPipe() pipe {
+    let s pipeState
+    return pipe{ m: sync.NewMutex(own s), wake: make(chan bool, 1) }
+}
+
+func (p pipe) signal() {
+    select {
+        send(p.wake, true) {}
+        else {}
+    }
+}
+
+// push adds data (dropped if the reader is done).
+func (p pipe) push(data []u8) {
+    p.m.Lock(func(s mut pipeState) {
+        if s.closed || s.ended {
+            return
+        }
+        if s.at > 0 && s.at == len(s.data) {
+            truncate(mut s.data, 0)
+            s.at = 0
+        }
+        append(mut s.data, data...)
+    })
+    p.signal()
+}
+
+// end ends the body: io.EOF once read (err error.No), else err. Only the
+// first end counts.
+func (p pipe) end(err error, trailer Header) {
+    p.m.Lock(func(s mut pipeState) {
+        if s.ended {
+            return
+        }
+        s.ended = true
+        s.err = clone(err)
+        s.trailer = clone(trailer)
+    })
+    p.signal()
+}
+
+// credit is what the reader took since the last call, and what is
+// buffered unread.
+func (p pipe) credit() (int, int) {
+    let mut taken = 0
+    let mut held = 0
+    p.m.Lock(func(s mut pipeState) {
+        taken = s.taken
+        s.taken = 0
+        held = len(s.data) - s.at
+    })
+    return taken, held
+}
+
+// held is what is buffered unread.
+func (p pipe) held() int {
+    let mut n = 0
+    p.m.Lock(func(s mut pipeState) {
+        n = len(s.data) - s.at
+    })
+    return n
+}
+
+// done: the body ended, or its reader is gone.
+func (p pipe) done() bool {
+    let mut d = false
+    p.m.Lock(func(s mut pipeState) {
+        d = s.ended || s.closed
+    })
+    return d
+}
+
+func (p pipe) close() {
+    p.m.Lock(func(s mut pipeState) {
+        s.closed = true
+        truncate(mut s.data, 0)
+        s.at = 0
+    })
+}
+
+// read waits for data or the end.
+func (p pipe) read(buf mut []u8, trailer mut Header) (int, error) {
+    for {
+        let mut n = 0
+        let mut fin = false
+        let mut err error
+        p.m.Lock(func(s mut pipeState) {
+            if s.at < len(s.data) {
+                n = copy(mut buf, s.data[s.at:])
+                s.at += n
+                s.taken += n
+            } else if s.ended {
+                fin = true
+                err = clone(s.err)
+                trailer = take(mut s.trailer)
+            }
+        })
+        if n > 0 {
+            return n, error.No
+        }
+        if fin {
+            if err != error.No {
+                return 0, err
+            }
+            return 0, io.EOF
+        }
+        let _, ok = recv(p.wake)
+        if !ok {
+            return 0, ErrBodyReadAfterClose
+        }
+    }
+}
+
+// pipeEnd ends its pipe when dropped (with an error unless ended): a
+// stream the loop forgets, or a connection that ends, leaves no reader
+// waiting.
+struct pipeEnd {
+    p  pipe
+    on bool
+}
+
+func (e mut pipeEnd) drop() {
+    if e.on {
+        let h Header
+        e.p.end(error("http: connection closed before the body ended"), h)
+    }
+}

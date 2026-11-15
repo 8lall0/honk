@@ -4,6 +4,7 @@
 // came over. Usage: server tcp-port udp-port ecdsa|rsa testdata-dir
 module main
 
+import "io"
 import "crypto/tls"
 import "fmt"
 import "net"
@@ -44,8 +45,8 @@ func main() error {
     let cert, ?err = tls.X509KeyPair(certPEM, keyPEM)
     let gp = thread.NewPool(routine.NumCPU())
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/hello", own func(w mut http.ResponseWriter, r http.Request) {
-        let _, _ = fmt.Fprint(mut w, "hello ", r.Proto, " ", version(r.TLS.Version), " ", len(r.Body))
+    mux.HandleFunc("/hello", own func(w mut http.ResponseWriter, r mut http.Request) {
+        let _, _ = fmt.Fprint(mut w, "hello ", r.Proto, " ", version(r.TLS.Version), " ", size(mut r.Body))
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:" + args[1])
     let ql, ?err = quic.Listen("127.0.0.1:" + args[2], tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
@@ -56,4 +57,10 @@ func main() error {
     let e2, _ = recv(udp)
     fmt.Println("stopped:", e1, e2)
     return error.No
+}
+
+// size reads a body to its end and is its length.
+func size(b mut http.Body) int {
+    let data, _ = io.ReadAll(mut b)
+    return len(data)
 }

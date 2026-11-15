@@ -24,7 +24,7 @@ struct route {
     method string
     host   string
     segs   []segment
-    h      func(mut ResponseWriter, Request)
+    h      func(mut ResponseWriter, mut Request)
 }
 
 // ServeMux routes requests to the handler of the most specific pattern
@@ -45,7 +45,7 @@ func NewServeMux() ServeMux {
 
 // HandleFunc registers handler for pattern; a malformed pattern, or one
 // registered already, panics (as Go's).
-func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWriter, Request)) {
+func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWriter, mut Request)) {
     let mut r = parsePattern(pattern)
     for i in 0..len(m.routes) {
         if samePattern(m.routes[i], r) {
@@ -335,5 +335,5 @@ func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
     }
     req.Pattern = clone(m.routes[best].text)
     let h = m.routes[best].h
-    h(mut w, req)
+    h(mut w, mut req)
 }

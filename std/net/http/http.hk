@@ -1,15 +1,16 @@
-// Package http is an HTTP/1.1 and HTTP/2 server and client (HTTP/2 by
-// ALPN over TLS; an HTTP/3 client over QUIC), after Go's net/http:
+// Package http is an HTTP/1.1, HTTP/2 and HTTP/3 server and client
+// (HTTP/2 by ALPN over TLS, HTTP/3 over QUIC), after Go's net/http:
 //
 //     let mut mux = http.NewServeMux()
-//     mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r http.Request) {
-//         fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
+//     mux.HandleFunc("POST /hello/{name}", own func(w mut http.ResponseWriter, r mut http.Request) {
+//         let body, _ = io.ReadAll(mut r.Body) // read as it arrives
+//         fmt.Fprintln(mut w, "hello,", r.PathValue("name"), len(body))
 //     })
 //     let ?err = http.ListenAndServe(":8080", own mux)
 //
-//     let resp, ?err = http.Get("http://localhost:8080/hello/you")
-//     resp.StatusCode           // 200
-//     string(resp.Body)         // "hello, you\n"
+//     let mut resp, ?err = http.Get("http://localhost:8080/hello/you")
+//     resp.StatusCode                    // 200
+//     let text, ?rerr = io.ReadAll(mut resp.Body)
 //
 // The server runs each connection in its own goroutine with its own copy
 // of the ServeMux (a clone: a handler's captures must be clonable; state
@@ -18,11 +19,13 @@
 // Content-Length, larger ones are streamed chunked; Content-Type is
 // sniffed when unset (DetectContentType); headers go out sorted, then
 // Date, Content-Length, Content-Type, Connection, Transfer-Encoding.
-// Deviations from Go: a request's and a response's Body is the whole body
-// as []u8, read before the handler runs (Server.MaxBodyBytes, default 10
-// MB, answers 413 beyond); handlers are functions (no Handler interface);
-// a Context field instead of Server.Shutdown. Under HTTP/2 and
-// HTTP/3, a response streams once 16 KB is buffered or on Flush.
+// Bodies are Body values, io.Readers: a request's arrives while its
+// handler reads it (HTTP/2 and HTTP/3 windows credited as it is read;
+// Server.MaxBodyBytes, if set, bounds it). Deviations from Go: handlers
+// are functions taking the request mut (no Handler interface); trailers
+// are the Body's (Trailer, after io.EOF); a Context field instead of
+// Server.Shutdown. Under HTTP/2 and HTTP/3, a response streams once 16
+// KB is buffered or on Flush.
 module http
 
 import "strings"

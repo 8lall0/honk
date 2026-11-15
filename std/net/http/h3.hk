@@ -110,12 +110,12 @@ func h3Request(req Request) []u8 {
             append(mut fields, qpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
         }
     }
-    if len(req.Body) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
-        append(mut fields, qpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body)) })
+    if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
+        append(mut fields, qpack.HeaderField{ Name: "content-length", Value: strconv.Itoa(len(req.Body.data)) })
     }
     let mut out = h3Frame(1, qpack.Encode(fields))
-    if len(req.Body) > 0 {
-        putBytes(mut out, h3Frame(0, req.Body))
+    if len(req.Body.data) > 0 {
+        putBytes(mut out, h3Frame(0, req.Body.data))
     }
     return out
 }
@@ -126,6 +126,7 @@ struct h3stream {
     call     h2call
     buf      []u8
     resp     Response
+    body     []u8
     got      bool
     answered bool
 }
@@ -323,7 +324,7 @@ func (lp mut h3Client) parse(i int) error {
                 if !lp.streams[i].got {
                     return error("http3: DATA before HEADERS")
                 }
-                putBytes(mut lp.streams[i].resp.Body, payload)
+                putBytes(mut lp.streams[i].body, payload)
             }
         }
         // other frame types (reserved, PUSH_PROMISE...) are skipped
@@ -341,8 +342,8 @@ func (lp mut h3Client) finish(i int, err own error) {
                 lp.answer(list[j].call, Response{}, clone(err), false)
             } else {
                 let mut resp = take(mut list[j].resp)
-                if list[j].call.req.Method == "HEAD" {
-                    resp.Body = []u8{}
+                if list[j].call.req.Method != "HEAD" {
+                    resp.Body = Body{ kind: bodyBytes, data: take(mut list[j].body) }
                 }
                 lp.answer(list[j].call, own resp, error.No, false)
             }
@@ -410,9 +411,14 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
 
 // h3req is a request stream the server is reading.
 struct h3req {
-    conn int
-    id   int
-    buf  []u8
+    conn       int
+    id         int
+    buf        []u8
+    dispatched bool
+    body       pipeEnd
+    declared   int // the content-length, or -1
+    received   int
+    trailer    Header
 }
 
 // h3Server is the server loop's state.
@@ -508,32 +514,37 @@ func (s Server) ServeHTTP3(l own quic.Listener) error {
     }
 }
 
-// read takes what came on every connection's streams, starting the
-// handlers of the requests now whole.
+// read takes what came on every connection's streams: a request's
+// handler starts once its HEADERS frame is whole, its body following
+// through a pipe (not taken from QUIC while 1 MB of it is unread, so its
+// flow control holds the client back).
 func (sv mut h3Server) read(mux ServeMux) {
     let mut alive []int
     for let mut ci = 0; ci < len(sv.conns); ci++ {
         let h = sv.conns[ci]
         if !sv.ln.Alive(h) {
+            sv.forgetConn(h)
             continue
         }
         append(mut alive, h)
         let ids = sv.ln.Streams(h)
         for k in 0..len(ids) {
             let id = ids[k]
-            let data, fin, reset = sv.ln.Take(h, id)
             if id % 4 != 0 {
                 // the client's control and QPACK streams: nothing we need
+                let _, _, _ = sv.ln.Take(h, id)
                 continue
             }
-            let mut i = -1
-            for j in 0..len(sv.reqs) {
-                if sv.reqs[j].conn == h && sv.reqs[j].id == id {
-                    i = j
+            let mut i = sv.reqIndex(h, id)
+            if i >= 0 && sv.reqs[i].body.on {
+                let held = sv.reqs[i].body.p.held()
+                if held > 1 << 20 {
+                    continue
                 }
             }
+            let data, fin, reset = sv.ln.Take(h, id)
             if i < 0 {
-                append(mut sv.reqs, h3req{ conn: h, id: id })
+                append(mut sv.reqs, h3req{ conn: h, id: id, declared: -1 })
                 i = len(sv.reqs) - 1
             }
             if reset {
@@ -542,23 +553,135 @@ func (sv mut h3Server) read(mux ServeMux) {
                 continue
             }
             putBytes(mut sv.reqs[i].buf, data)
-            let mut maxBody = sv.lim.maxBody
-            if maxBody <= 0 {
-                maxBody = 10 << 20
-            }
-            if len(sv.reqs[i].buf) > maxBody + (1 << 20) {
-                sv.forget(i)
-                sv.plain(h, id, 413, "http: request body too large")
-                continue
-            }
-            if fin {
-                let buf = take(mut sv.reqs[i].buf)
-                sv.forget(i)
-                sv.dispatch(h, id, own buf, mux)
-            }
+            sv.frames(i, fin, mux)
         }
     }
     sv.conns = alive
+}
+
+func (sv h3Server) reqIndex(h int, id int) int {
+    for j in 0..len(sv.reqs) {
+        if sv.reqs[j].conn == h && sv.reqs[j].id == id {
+            return j
+        }
+    }
+    return -1
+}
+
+// frames handles the whole frames of request i (fin: the stream ended).
+func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
+    let h = sv.reqs[i].conn
+    let id = sv.reqs[i].id
+    for {
+        let typ, payload, ok = nextH3Frame(mut sv.reqs[i].buf)
+        if !ok {
+            break
+        }
+        match typ {
+            1 {
+                let hs, derr = qpack.Decode(payload)
+                if derr != error.No {
+                    sv.abort(i, 400, "http3: invalid QPACK block")
+                    return
+                }
+                if sv.reqs[i].dispatched {
+                    // trailers
+                    for k in 0..len(hs) {
+                        sv.reqs[i].trailer.Add(hs[k].Name, hs[k].Value)
+                    }
+                    continue
+                }
+                let mut req, rok = pseudoRequest(toHpack(hs), 3)
+                if !rok {
+                    sv.abort(i, 400, "malformed request")
+                    return
+                }
+                let last = fin && len(sv.reqs[i].buf) == 0
+                if req.Header.Has("Content-Length") {
+                    let n, cerr = contentLength(req.Header.Values("Content-Length"))
+                    if cerr != error.No {
+                        sv.abort(i, 400, "bad content-length")
+                        return
+                    }
+                    sv.reqs[i].declared = n
+                    req.ContentLength = n
+                } else if last {
+                    req.ContentLength = 0
+                } else {
+                    req.ContentLength = -1
+                }
+                if sv.lim.maxBody > 0 && req.ContentLength > sv.lim.maxBody {
+                    sv.abort(i, 413, "http: request body too large")
+                    return
+                }
+                if !last {
+                    sv.reqs[i].body = pipeEnd{ p: newPipe(), on: true }
+                    req.Body = Body{ kind: bodyPipe, pipe: sv.reqs[i].body.p }
+                }
+                req.RemoteAddr = sv.ln.RemoteAddr(h)
+                req.TLS = tls.ConnectionState{ Version: tls.VersionTLS13, HandshakeComplete: true, NegotiatedProtocol: "h3" }
+                sv.reqs[i].dispatched = true
+                sv.running++
+                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results))
+            }
+            0 {
+                if !sv.reqs[i].dispatched {
+                    sv.abort(i, 400, "DATA before HEADERS")
+                    return
+                }
+                sv.reqs[i].received += len(payload)
+                let got = sv.reqs[i].received
+                let declared = sv.reqs[i].declared
+                if declared >= 0 && got > declared {
+                    sv.abort(i, 400, "content-length mismatch")
+                    return
+                }
+                if sv.lim.maxBody > 0 && got > sv.lim.maxBody {
+                    sv.abort(i, 413, "http: request body too large")
+                    return
+                }
+                if sv.reqs[i].body.on {
+                    sv.reqs[i].body.p.push(payload)
+                }
+            }
+        }
+        // other frame types are skipped
+    }
+    if !fin {
+        if !sv.reqs[i].dispatched && len(sv.reqs[i].buf) > 1 << 20 {
+            sv.abort(i, 431, "request header too large")
+        }
+        return
+    }
+    if !sv.reqs[i].dispatched || len(sv.reqs[i].buf) > 0 {
+        sv.abort(i, 400, "incomplete request")
+        return
+    }
+    let declared = sv.reqs[i].declared
+    if declared >= 0 && declared != sv.reqs[i].received {
+        sv.abort(i, 400, "content-length mismatch")
+        return
+    }
+    if sv.reqs[i].body.on {
+        sv.reqs[i].body.p.end(error.No, take(mut sv.reqs[i].trailer))
+    }
+    sv.forget(i)
+}
+
+// abort ends request i: before its handler, with a plain answer; after,
+// its body fails (the handler answers).
+func (sv mut h3Server) abort(i int, code int, text string) {
+    let h = sv.reqs[i].conn
+    let id = sv.reqs[i].id
+    let started = sv.reqs[i].dispatched
+    if sv.reqs[i].body.on {
+        let tr Header
+        sv.reqs[i].body.p.end(error(format("http3: {}", text)), tr)
+    }
+    sv.forget(i)
+    if !started {
+        sv.plain(h, id, code, text)
+    }
 }
 
 func (sv mut h3Server) forget(i int) {
@@ -572,70 +695,16 @@ func (sv mut h3Server) forget(i int) {
     sv.reqs = keep
 }
 
-// dispatch parses a whole request stream and runs its handler.
-func (sv mut h3Server) dispatch(h int, id int, data own []u8, mux ServeMux) {
-    let mut buf = data
-    let mut req Request
-    let mut got = false
-    for {
-        let typ, payload, ok = nextH3Frame(mut buf)
-        if !ok {
-            break
-        }
-        match typ {
-            1 {
-                let hs, derr = qpack.Decode(payload)
-                if derr != error.No {
-                    sv.plain(h, id, 400, "http3: invalid QPACK block")
-                    return
-                }
-                if !got {
-                    let r, rok = pseudoRequest(toHpack(hs), 3)
-                    if !rok {
-                        sv.plain(h, id, 400, "malformed request")
-                        return
-                    }
-                    req = r
-                    got = true
-                } else {
-                    for k in 0..len(hs) {
-                        req.Header.Add(hs[k].Name, hs[k].Value)
-                    }
-                }
-            }
-            0 {
-                if !got {
-                    sv.plain(h, id, 400, "DATA before HEADERS")
-                    return
-                }
-                putBytes(mut req.Body, payload)
-            }
+// forgetConn drops the requests of connection h (gone: their bodies fail).
+func (sv mut h3Server) forgetConn(h int) {
+    let mut keep []h3req
+    let mut list = take(mut sv.reqs)
+    for let mut j = 0; j < len(list); j++ {
+        if list[j].conn != h {
+            append(mut keep, take(mut list[j]))
         }
     }
-    if !got || len(buf) > 0 {
-        sv.plain(h, id, 400, "incomplete request")
-        return
-    }
-    if req.Header.Has("Content-Length") {
-        let n, _ = contentLength(req.Header.Values("Content-Length"))
-        if n != len(req.Body) {
-            sv.plain(h, id, 400, "content-length mismatch")
-            return
-        }
-    }
-    let mut maxBody = sv.lim.maxBody
-    if maxBody <= 0 {
-        maxBody = 10 << 20
-    }
-    if len(req.Body) > maxBody {
-        sv.plain(h, id, 413, "http: request body too large")
-        return
-    }
-    req.ContentLength = len(req.Body)
-    req.RemoteAddr = sv.ln.RemoteAddr(h)
-    req.TLS = tls.ConnectionState{ Version: tls.VersionTLS13, HandshakeComplete: true, NegotiatedProtocol: "h3" }
-    sv.running++
-    sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results))
+    sv.reqs = keep
 }
 
 // plain answers stream id of connection h without a handler.
@@ -666,6 +735,11 @@ func (sv mut h3Server) respond(r own h2result) {
     if !r.part {
         sv.started.del(key)
         sv.ln.Forget(r.conn, r.id)
+        // a body still coming is not read any more
+        let i = sv.reqIndex(r.conn, r.id)
+        if i >= 0 {
+            sv.forget(i)
+        }
     }
 }
 

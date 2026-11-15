@@ -1,6 +1,8 @@
 module http
 
 import "crypto/tls"
+import "errors"
+import "io"
 import "testing"
 import "thread"
 import "time"
@@ -63,14 +65,26 @@ func FuzzReadRequest(f mut testing.F) {
         let mut tr transport = memConn{ data: clone(data) }
         let mut rd reader
         let lim = limits{ maxHeader: 4096, maxBody: 1 << 16 }
+        let mut buf = make([]u8, 5)
         for _ in 0..4 {
-            let req, status, _text = readRequest(mut rd, mut tr, lim)
+            let mut req, fr, _expect, status, _text = readRequest(mut rd, mut tr, lim)
             if status != 0 {
                 return
             }
             let _p = req.URL.Path
             let _q = req.FormValue("b")
             let _c = req.Cookies()
+            // the body, in small reads
+            let mut f = fr
+            for {
+                let _n, err = f.read(mut rd, mut tr, mut buf)
+                if errors.Is(err, io.EOF) {
+                    break
+                }
+                if err != error.No {
+                    return
+                }
+            }
         }
     })
 }
@@ -111,8 +125,10 @@ func FuzzH2Server(f mut testing.F) {
             append(mut all, b)
         }
         let mut mux = NewServeMux()
-        mux.HandleFunc("/", own func(w mut ResponseWriter, r Request) {
-            let _, _ = w.Write([]u8("ok"))
+        mux.HandleFunc("/", own func(w mut ResponseWriter, r mut Request) {
+            // the body through its pipe (ended when the connection goes)
+            let data, _ = io.ReadAll(mut r.Body)
+            let _, _ = w.Write(data)
         })
         let tr transport = memConn{ data: all }
         let rd reader

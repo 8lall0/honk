@@ -1060,7 +1060,7 @@ borrows; most others are real conflicts with `g mut` methods).
   lines identical to Go's (main.go.txt beside it).
 - **net/http** (2026-11-04, `std/net/http`; decided: handlers are own
   funcs, server + client over HTTP/1.1, no TLS yet): `ServeMux` with
-  `HandleFunc(pattern, own func(w mut ResponseWriter, r Request))`,
+  `HandleFunc(pattern, own func(w mut ResponseWriter, r mut Request))`,
   Go 1.22 patterns ("[METHOD ][HOST]/path", {name}, {name...}, {$},
   trailing / = subtree; precedence host, then segment by segment
   literal > {x} > {x...}, then method; GET takes HEAD; identical
@@ -1068,9 +1068,9 @@ borrows; most others are real conflicts with `g mut` methods).
   as Go 1.27; 404, 405 + Allow). The server clones the ServeMux per
   connection (`go serveConn(own c, clone(handler), limits)`: captures
   must be clonable; shared state via sync/rc). Server{Addr, Handler,
-  Read/Write/IdleTimeout, MaxHeaderBytes 1 MB, MaxBodyBytes 10 MB},
-  ListenAndServe, Serve. Request/Response bodies are whole `[]u8`
-  (read before the handler; Request is read-only to handlers):
+  Read/Write/IdleTimeout, MaxHeaderBytes 1 MB, MaxBodyBytes (0: none)},
+  ListenAndServe, Serve. Bodies were whole `[]u8` until 2026-11-15
+  (now streamed: see Streaming bodies at the end):
   Request{Method, URL url.URL, Proto, Header, Body, ContentLength,
   TransferEncoding, Close, Host, RemoteAddr, RequestURI, Pattern;
   PathValue, FormValue, UserAgent}. ResponseWriter: `w.Header` field
@@ -1129,9 +1129,9 @@ borrows; most others are real conflicts with `g mut` methods).
   keeps what responses set. `examples/cookiejar_port` = Go's jar.
   Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
   Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
-  `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. Not yet:
-  cookies, multipart, Shutdown, streaming bodies (TLS, the pool and
-  HTTP/2 came later, below).
+  `time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. (Cookies,
+  multipart, shutdown, TLS, the pool, HTTP/2 and streaming bodies came
+  later, below.)
 - **crypto, first layer** (2026-11-04; decided: TLS 1.3 + 1.2 client
   in pure Honk, like Go's crypto/tls, for https, HTTP/2 and QUIC):
   `hash.Hash` (Go's, but `mut Sum`: HMAC computes with its inner hash),
@@ -1649,4 +1649,39 @@ borrows; most others are real conflicts with `g mut` methods).
   owned result is dropped on its stop check's path (`stopCheckResult`;
   shutdown used to lose it); variadic argument buffers are flagged
   temporaries (t -1: freed) until filled.
+- **Streaming bodies** (2026-11-15, reliability plan decision 3,
+  option A; breaking): handlers take `r mut Request`
+  (`func(mut ResponseWriter, mut Request)`); Request.Body and
+  Response.Body are `http.Body` (body.hk), an io.Reader (Read, Close,
+  `Trailer()` after io.EOF: trailers are the body's now; `NewBody(b)`).
+  Kinds: none, bytes, `bodyConn` (server HTTP/1: the connection and its
+  reader live in a `conn1` in a one-slot `chan conn1` shared by the Body
+  and the ResponseWriter, each taking it per Read/write; after the
+  handler `respond` takes it back and closes the chan, so a Body kept
+  past its handler reads ErrBodyReadAfterClose), `bodyPipe` (HTTP/2/3:
+  `pipe` = sync.Mutex[pipeState] + a wake chan; the loop pushes and
+  never waits; `pipeEnd`'s drop ends it with an error when the loop
+  forgets the stream or the connection ends). HTTP/1 framing is
+  incremental (`framing`: length/chunked/until close, `reader.some`
+  reads big pieces straight into the caller's buffer); "100 Continue"
+  is sent at the first Read (none if the response started); as the
+  header goes out (`settle`) a body the client still waits to send, or
+  over 256 KB left by a finished handler, means Connection: close, less
+  is read past (Go's maxPostHandlerReadBytes). HTTP/2 server: the
+  handler starts at the end of HEADERS; streams' receive window is 1 MB
+  (`h2StreamWindow`), credited by WINDOW_UPDATE as the handler reads
+  (`credit`, every loop turn, past 1/4); a response finished before the
+  request body gets RST_STREAM NO_ERROR. HTTP/3 server: the handler
+  starts at the HEADERS frame; a stream is not Taken from QUIC while
+  its pipe holds > 1 MB. net/quic: MAX_STREAM_DATA is now raised in
+  Take (readTotal + window, past half), so untaken data holds the peer
+  back (it was raised as data arrived). MaxBodyBytes 0 = no limit;
+  set: 413 for a larger declared length, else a Read error.
+  FormValue/PostFormValue/MultipartReader/MultipartForm/FormFile are
+  mut and read the body once (up to 10 MB, `loadForm`). Client: still
+  whole bodies inside (Response.Body is a bytes Body, request bodies
+  are sent from `Body.data`): streaming the client is next.
+  `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
+  ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
+  trailers, 5 MB over h2, 10 MB over h3.
 - Keep `Language Core Spec v0.1.md` in sync when a decision above changes.

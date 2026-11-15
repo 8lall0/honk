@@ -1464,7 +1464,7 @@ Where it differs from Go, the language is the reason:
 - **Errors cannot be ignored**, so methods that cannot fail return nothing (`strings.Builder.WriteString`).
 - **Drops**: a dropped `File` closes itself and a dropped `bufio.Writer` flushes itself; `os.Exit` ends the program at once and runs no drops, so unflushed output is lost, as in Go.
 - File errors read the same on every system: `open x.txt: no such file or directory`.
-- **HTTP handlers** are functions, not a `Handler` interface, and each connection's goroutine gets its own clone of the `ServeMux`: a handler's captures must be clonable, and state shared between requests goes through `sync` or `rc` captures (no shared mutable values). A handler's `Request` is read-only, so bodies come whole, as `Body []u8` (read before the handler runs, up to `Server.MaxBodyBytes`), and the response header is the field `w.Header`, not a method.
+- **HTTP handlers** are functions, not a `Handler` interface, and each connection's goroutine gets its own clone of the `ServeMux`: a handler's captures must be clonable, and state shared between requests goes through `sync` or `rc` captures (no shared mutable values). A handler takes its `Request` mut: `Body` is an `http.Body`, an `io.Reader` read as the client sends it (and only while the handler runs; trailers come from `Body.Trailer()` after `io.EOF`), and the response header is the field `w.Header`, not a method.
 - **Network addresses** are strings (`"127.0.0.1:8080"`), not `net.Addr` values.
 
 ### Embedding files

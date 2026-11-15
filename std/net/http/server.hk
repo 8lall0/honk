@@ -37,8 +37,8 @@ struct Request {
     ProtoMajor       int
     ProtoMinor       int
     Header           Header
-    Body             []u8 // the whole body
-    ContentLength    int  // the declared length; -1 if chunked
+    Body             Body // read as it arrives (an io.Reader)
+    ContentLength    int  // the declared length; -1 if unknown (chunked)
     TransferEncoding []string
     Close            bool                // the connection ends after this exchange
     Host             string              // the Host header, or the URL's host
@@ -48,6 +48,22 @@ struct Request {
     TLS              tls.ConnectionState // over TLS: the handshake's state (Version 0: not TLS)
     names            []string
     values           []string
+    form             []u8 // the body, read for FormValue and MultipartForm
+    formRead         bool
+    formErr          error
+}
+
+// maxFormBytes bounds a body read whole as a form (Go's 10 MB).
+let maxFormBytes = 10 << 20
+
+// loadForm reads the body once, for the form methods.
+func (r mut Request) loadForm() {
+    if !r.formRead {
+        r.formRead = true
+        let data, err = r.Body.readUpTo(maxFormBytes)
+        r.form = data
+        r.formErr = err
+    }
 }
 
 // PathValue is the value of wildcard name of the pattern that matched
@@ -90,7 +106,8 @@ func (r Request) Referer() string {
 
 // FormValue is key's first value in the body (a urlencoded or multipart
 // POST, PUT, PATCH or QUERY), else in the URL's query (Go's order), or "".
-func (r Request) FormValue(key string) string {
+// The body is read (up to 10 MB) the first time.
+func (r mut Request) FormValue(key string) string {
     let v, found = r.postValue(key)
     if found {
         return v
@@ -99,12 +116,12 @@ func (r Request) FormValue(key string) string {
 }
 
 // PostFormValue is key's first value in the body only, or "".
-func (r Request) PostFormValue(key string) string {
+func (r mut Request) PostFormValue(key string) string {
     let v, _ = r.postValue(key)
     return v
 }
 
-func (r Request) postValue(key string) (string, bool) {
+func (r mut Request) postValue(key string) (string, bool) {
     if r.Method != "POST" && r.Method != "PUT" && r.Method != "PATCH" && r.Method != "QUERY" {
         return "", false
     }
@@ -114,7 +131,8 @@ func (r Request) postValue(key string) (string, bool) {
     }
     match ct {
         "application/x-www-form-urlencoded" {
-            let text, _ = string(clone(r.Body))
+            r.loadForm()
+            let text, _ = string(clone(r.form))
             let form, _ = url.ParseQuery(text)
             if form.Has(key) {
                 return form.Get(key), true
@@ -138,8 +156,8 @@ let ErrMissingBoundary = error("no multipart boundary param in Content-Type")
 let ErrMissingFile = error("http: no such file")
 
 // MultipartReader is a reader of the body's parts (a multipart/form-data
-// or multipart/mixed body).
-func (r Request) MultipartReader() (multipart.Reader, error) {
+// or multipart/mixed body), read whole first (up to 10 MB).
+func (r mut Request) MultipartReader() (multipart.Reader, error) {
     let ct, params, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
     if err != error.No || (ct != "multipart/form-data" && ct != "multipart/mixed") {
         return multipart.Reader{}, ErrNotMultipart
@@ -148,13 +166,16 @@ func (r Request) MultipartReader() (multipart.Reader, error) {
         return multipart.Reader{}, ErrMissingBoundary
     }
     let b, _ = params.get("boundary")
-    return multipart.NewReader(r.Body, b), error.No
+    r.loadForm()
+    if r.formErr != error.No {
+        return multipart.Reader{}, clone(r.formErr)
+    }
+    return multipart.NewReader(r.form, b), error.No
 }
 
 // MultipartForm is the body as a multipart form (Go's ParseMultipartForm
-// and MultipartForm: the request is read-only, so it is parsed on each
-// call).
-func (r Request) MultipartForm() (multipart.Form, error) {
+// and MultipartForm; parsed on each call).
+func (r mut Request) MultipartForm() (multipart.Form, error) {
     let ct, _, cerr = mime.ParseMediaType(r.Header.Get("Content-Type"))
     if cerr != error.No || ct != "multipart/form-data" {
         return multipart.Form{}, ErrNotMultipart
@@ -164,7 +185,7 @@ func (r Request) MultipartForm() (multipart.Form, error) {
 }
 
 // FormFile is the first file of the form named key.
-func (r Request) FormFile(key string) (multipart.FileHeader, error) {
+func (r mut Request) FormFile(key string) (multipart.FileHeader, error) {
     let form, ?err = r.MultipartForm()
     if !form.File.has(key) {
         return multipart.FileHeader{}, ErrMissingFile
@@ -184,7 +205,8 @@ func (r Request) FormFile(key string) (multipart.FileHeader, error) {
 // handler set Content-Length). A ResponseWriter is an io.Writer.
 struct ResponseWriter {
     Header     Header
-    conn       transport
+    sh         chan conn1 // HTTP/1: the connection (shared with the request's Body)
+    live       bool       // sh holds a connection
     method     string
     is11       bool
     keep10     bool // an HTTP/1.0 client asked for keep-alive
@@ -311,9 +333,11 @@ func (w mut ResponseWriter) send(p []u8) {
         return
     }
     if w.chunking {
-        w.raw([]u8(format("{}\r\n", strconv.FormatInt(len(p), 16))))
-        w.raw(p)
-        w.raw([]u8("\r\n"))
+        // one write: the size line, the data and its CRLF
+        let mut out = []u8(format("{}\r\n", strconv.FormatInt(len(p), 16)))
+        append(mut out, p...)
+        append(mut out, []u8("\r\n")...)
+        w.raw(out)
     } else {
         w.raw(p)
     }
@@ -323,11 +347,46 @@ func (w mut ResponseWriter) raw(p []u8) {
     if w.err != error.No {
         return
     }
-    let _, err = w.conn.Write(p)
+    if !w.live {
+        w.err = net.ErrClosed
+        return
+    }
+    let mut s, ok = recv(w.sh)
+    if !ok {
+        w.err = net.ErrClosed
+        return
+    }
+    s.wrote = true
+    let _, err = s.c.Write(p)
+    send(w.sh, own s)
     if err != error.No {
         w.err = err
         w.closeAfter = true
     }
+}
+
+// settle deals with what is left of the request's body as the header
+// goes out: false (close after the response) if the client still waits
+// for "100 Continue", or, once the handler is done, if the rest is more
+// than 256 KB (Go's maxPostHandlerReadBytes; less is read past).
+func (w mut ResponseWriter) settle() bool {
+    let mut s, ok = recv(w.sh)
+    if !ok {
+        return false
+    }
+    let mut keep = true
+    if !s.fr.done {
+        if s.expect100 {
+            keep = false
+        } else if w.done {
+            keep = s.fr.discard(mut s.rd, mut s.c, 256 << 10)
+        }
+    }
+    if s.fr.err != error.No {
+        keep = false
+    }
+    send(w.sh, own s)
+    return keep
 }
 
 // writeHeader sends the status line and header, p being the start of the
@@ -363,6 +422,9 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
         w.closeAfter = true
     }
     if w.Header.Get("Connection") == "close" {
+        w.closeAfter = true
+    }
+    if w.live && !w.closeAfter && !w.settle() {
         w.closeAfter = true
     }
     if bodyAllowedForStatus(w.status) {
@@ -540,7 +602,7 @@ struct Server {
     WriteTimeout   time.Duration
     IdleTimeout    time.Duration
     MaxHeaderBytes int        // 0: 1 MB
-    MaxBodyBytes   int        // 0: 10 MB (bodies are read whole)
+    MaxBodyBytes   int        // a request body's limit (0: none): 413 if declared longer, else a Read error
     TLSConfig      tls.Config // for ServeTLS: client certificates, versions, tickets...
     // When Context is done, the server shuts down gracefully (Go's
     // Shutdown): it stops accepting, lets each connection finish the
@@ -584,8 +646,8 @@ func (s Server) limits() limits {
     if l.maxHeader <= 0 {
         l.maxHeader = 1 << 20
     }
-    if l.maxBody <= 0 {
-        l.maxBody = 10 << 20
+    if l.maxBody < 0 {
+        l.maxBody = 0
     }
     if l.idle == 0 {
         l.idle = l.read
@@ -838,7 +900,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
         } else {
             let _ = conn.SetReadDeadline(time.Time{})
         }
-        let mut req, code, text = readRequest(mut rd, mut conn, lim)
+        let mut req, fr, expect, code, text = readRequest(mut rd, mut conn, lim)
         if code != 0 {
             if code > 0 {
                 let _, _ = conn.Write([]u8(errorResponse(code, text)))
@@ -856,27 +918,47 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
         if lim.write > 0 {
             let _ = conn.SetWriteDeadline(time.Now().Add(lim.write))
         }
-        let back, closeIt = respond(own conn, own req, mux)
+        let back, brd, closeIt = respond(own conn, own rd, own fr, expect, own req, mux)
         conn = back
+        rd = brd
         if closeIt || lim.stopping() {
             return
         }
     }
 }
 
-// respond runs the handler for req on conn and finishes the response; it
-// gives conn back, and whether to close it.
-func respond(c own transport, req own Request, mux ServeMux) (transport, bool) {
-    let mut w = ResponseWriter{ conn: c, method: clone(req.Method), is11: req.ProtoAtLeast(1, 1), clen: -1 }
-    w.wantsClose = req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "close")
-    w.keep10 = !req.ProtoAtLeast(1, 1) && hasToken(req.Header.Get("Connection"), "keep-alive")
-    if !req.ProtoAtLeast(1, 1) && !w.keep10 {
+// respond runs the handler for req on conn (its body framed by fr) and
+// finishes the response; it gives conn and its reader back, and whether
+// to close it.
+func respond(c own transport, rd own reader, fr own framing, expect bool, req own Request, mux ServeMux) (transport, reader, bool) {
+    let sh = make(chan conn1, 1)
+    send(sh, conn1{ c: c, rd: rd, fr: fr, expect100: expect })
+    let mut r = req
+    r.Body = Body{ kind: bodyConn, sh: sh }
+    let mut w = ResponseWriter{ sh: sh, live: true, method: clone(r.Method), is11: r.ProtoAtLeast(1, 1), clen: -1 }
+    w.wantsClose = r.ProtoAtLeast(1, 1) && hasToken(r.Header.Get("Connection"), "close")
+    w.keep10 = !r.ProtoAtLeast(1, 1) && hasToken(r.Header.Get("Connection"), "keep-alive")
+    if !r.ProtoAtLeast(1, 1) && !w.keep10 {
         w.closeAfter = true
     }
-    mux.serve(mut w, own req)
+    mux.serve(mut w, own r)
     w.finish()
-    let closeIt = w.closeAfter
-    return w.conn, closeIt
+    // the connection back from the body (a Read after this fails)
+    let mut s, _ = recv(sh)
+    close(sh)
+    let mut closeIt = w.closeAfter
+    if !s.fr.done {
+        // what the handler left unread: read past it (up to 256 KB, as
+        // Go), else close; a client still waiting for "100 Continue" may
+        // never send it
+        if s.expect100 || !s.fr.discard(mut s.rd, mut s.c, 256 << 10) {
+            closeIt = true
+        }
+    }
+    if s.fr.err != error.No {
+        closeIt = true
+    }
+    return take(mut s.c), take(mut s.rd), closeIt
 }
 
 // errorResponse is Go's reply to a request it could not read.
@@ -894,28 +976,29 @@ func errorResponse(code int, text string) string {
 
 // readRequest reads the next request; (request, 0, "") when it could, else
 // the status to answer with and its text (-1: close without answering).
-func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, string) {
+func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, bool, int, string) {
     let mut req Request
+    let mut fr framing
     let mut budget = lim.maxHeader + 4096
     let line, lerr = rd.line(mut c, budget)
     if lerr != error.No {
-        return req, readFailure(lerr), ""
+        return req, fr, false, readFailure(lerr), ""
     }
     budget = budget - len(line) - 2
     let sp1 = strings.Index(line, " ")
     let sp2 = strings.LastIndex(line, " ")
     if sp1 < 0 || sp2 == sp1 {
-        return req, 400, ""
+        return req, fr, false, 400, ""
     }
     req.Method = clone(line[0:sp1])
     req.RequestURI = clone(line[sp1 + 1:sp2])
     req.Proto = clone(line[sp2 + 1:len(line)])
     if strings.Contains(req.RequestURI, " ") {
-        return req, 400, ""
+        return req, fr, false, 400, ""
     }
     let major, minor, vok = parseVersion(req.Proto)
     if !vok || !validMethod(req.Method) {
-        return req, 400, ""
+        return req, fr, false, 400, ""
     }
     req.ProtoMajor = major
     req.ProtoMinor = minor
@@ -925,34 +1008,34 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     }
     let u, uerr = url.ParseRequestURI(raw)
     if uerr != error.No {
-        return req, 400, ""
+        return req, fr, false, 400, ""
     }
     req.URL = u
     let herr = rd.header(mut c, mut req.Header, mut budget)
     if herr != error.No {
         if errors.Is(herr, errTooLarge) {
-            return req, 431, ""
+            return req, fr, false, 431, ""
         }
-        return req, readFailure(herr), ""
+        return req, fr, false, readFailure(herr), ""
     }
     let keys = req.Header.Keys()
     for i in 0..len(keys) {
         if strings.Contains(keys[i], " ") {
-            return req, 400, "invalid header name"
+            return req, fr, false, 400, "invalid header name"
         }
     }
     if major != 1 {
-        return req, 505, "unsupported protocol version"
+        return req, fr, false, 505, "unsupported protocol version"
     }
     let hosts = req.Header.Values("Host")
     if req.ProtoAtLeast(1, 1) && len(hosts) == 0 && req.Method != "CONNECT" {
-        return req, 400, "missing required Host header"
+        return req, fr, false, 400, "missing required Host header"
     }
     if len(hosts) > 1 {
-        return req, 400, ""
+        return req, fr, false, 400, ""
     }
     if len(hosts) == 1 && !validHost(hosts[0]) {
-        return req, 400, "malformed Host header"
+        return req, fr, false, 400, "malformed Host header"
     }
     req.Host = clone(req.URL.Host)
     if req.Host == "" && len(hosts) == 1 {
@@ -962,30 +1045,29 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, int, stri
     let conn = req.Header.Get("Connection")
     req.Close = (major == 1 && minor == 0 && !hasToken(conn, "keep-alive")) || hasToken(conn, "close")
     let expect = req.Header.Get("Expect")
-    if expect != "" {
-        if !strings.EqualFold(expect, "100-continue") || !req.ProtoAtLeast(1, 1) {
-            return req, 417, "unsupported Expect"
-        }
-        let _, _ = c.Write([]u8("HTTP/1.1 100 Continue\r\n\r\n"))
+    if expect != "" && (!strings.EqualFold(expect, "100-continue") || !req.ProtoAtLeast(1, 1)) {
+        return req, fr, false, 417, "unsupported Expect"
     }
     let chunked = req.Header.Has("Transfer-Encoding")
-    let berr = rd.body(mut c, mut req.Header, mut req.Body, lim.maxBody, false)
+    let f, berr = newFraming(mut req.Header, false, lim.maxBody)
     if berr != error.No {
         if errors.Is(berr, errUnsupportedTE) {
-            return req, 501, ""
+            return req, fr, false, 501, ""
         }
         if errors.Is(berr, errBodyTooLarge) {
-            return req, 413, "http: request body too large"
+            return req, fr, false, 413, "http: request body too large"
         }
-        return req, readFailure(berr), ""
+        return req, fr, false, 400, ""
     }
     if chunked {
         req.ContentLength = -1
         req.TransferEncoding = []string{"chunked"}
     } else {
-        req.ContentLength = len(req.Body)
+        req.ContentLength = f.left
     }
-    return req, 0, ""
+    // a client expecting "100 Continue" gets it when the body is read
+    let wait100 = expect != "" && !f.done
+    return req, f, wait100, 0, ""
 }
 
 // readFailure is how the server answers a failed read: silence for the
