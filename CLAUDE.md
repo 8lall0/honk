@@ -28,6 +28,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples under ASan + LSan (a nosanitize file skips one)
 scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures saved in fuzz/*/testdata/fuzz)
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
+python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs the Lean reference interpreter (FLAGS=-noopt...)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
 scripts/tla.sh                           # TLC on proof/tla/Chan.tla (the channel protocol; java)
@@ -798,7 +799,7 @@ changed) before committing.
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`, `test`: honk test instead of run) |
 | `examples/errors/` | must-fail programs; first line `// expect: <message>`, optional `// skip: <why>` |
 | `seed/` | the compiler as LLVM IR per OS (`honk run tests -update-seed`): clang builds a first honk from it |
-| `proof/` | Lean 4 proof of the soundness argument (spec, Memory model): fragment 1 (`HonkProof/Moves.lean`: moves, copies, scoped drops; `check_sound`, no sorry); `lake build`; README lists the next fragments |
+| `proof/` | Lean 4 proof of the soundness argument (spec, Memory model): fragments 1-10 (`HonkProof/*.lean`; `check_sound`, no sorry); `lake build`; `Interp.lean`/`InterpGen.lean`: the reference interpreter for differential execution (`scripts/interpdiff.py`, nightly); `tla/`: the channel protocol in TLA+ (`scripts/tla.sh`) |
 
 The backend lives in the checker's module so it reads the checker's
 private state. The checker never holds the AST: every method takes

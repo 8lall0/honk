@@ -1,4 +1,5 @@
 import HonkProof.Diff
+import HonkProof.InterpGen
 open Honk.Diff Honk.Borrows
 
 /-- honkdiff N SEED SIZE: N random programs; each is a header line
@@ -49,7 +50,25 @@ def viewsMain (args : List String) : IO Unit := do
     IO.println s!"@@honkdiff {if accepts10 P main then 1 else 0} {outcome10 (Honk.Views.runMain P 200 Honk.Views.σ0 main)}"
     IO.println (program10 P main)
 
+/-- honkdiff interp N SEED SIZE: N random programs for the reference
+interpreter, each `@@interp <ending>`, the lines it prints, `@@src`, then
+its Honk source (scripts/interpdiff.py). -/
+def interpMain (args : List String) : IO Unit := do
+  let n := (args.getD 0 "100").toNat!
+  let seed := (args.getD 1 "1").toNat!
+  let size := (args.getD 2 "10").toNat!
+  let mut st := (seed, 0)
+  for _ in [0:n] do
+    let ((src, lines, ending), st') := (Honk.InterpGen.genProgram size).run st
+    st := (st'.1, 0)
+    IO.println s!"@@interp {ending}"
+    for l in lines do
+      IO.println l
+    IO.println "@@src"
+    IO.println src
+
 def main (args : List String) : IO Unit := do
+  if args.head? == some "interp" then interpMain args.tail else
   if args.head? == some "conc" then concMain args.tail else
   if args.head? == some "nested" then nestedMain args.tail else
   if args.head? == some "views" then viewsMain args.tail else

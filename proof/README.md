@@ -285,6 +285,30 @@ borrows there too). (The
 model accepts a receive into a variable still holding a buffer, as honk's
 assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
+## The reference interpreter (`HonkProof/Interp.lean`, `InterpGen.lean`)
+
+Phase 3, step 1: what programs *compute*, which the proofs above do not
+look at. `Interp.lean` is an executable semantics of a small part of Honk:
+i64 ints with Honk's checked arithmetic (overflow, a zero divisor and a
+negative shift count panic; division truncates; `MIN % -1` is 0; shifts
+wrap and give 0 or -1 from 64 bits on), bitwise operations, slices of ints
+(append, bounds-checked indexing and stores), `if` with comparisons and
+`&&`, counted loops, `fmt.Println`, and functions of ints and a lent slice
+with early returns. Its `example`s pin those rules to what the compiler
+was seen to do (`native_decide`: these are executable checks, not proofs,
+and the only use of that axiom here). `InterpGen.lean` generates random
+programs in that subset, printed as Honk with the lines the interpreter
+prints and how it ends; `lake exe honkdiff interp N SEED SIZE` writes them
+and `scripts/interpdiff.py HONK N SEED SIZE` builds and runs each with
+honk (`FLAGS=-noopt` and others for other builds) and compares.
+
+On 2900 programs, optimized, at -O0, with -g and under AddressSanitizer,
+honk and the interpreter agree on every one (about a third run to the end;
+the others panic, each kind of panic represented). The first run found one
+difference, in the interpreter: a store `xs[i] = v` checked the index
+before evaluating v, where the spec (and honk) evaluate the value first.
+The nightly runs 1300.
+
 ## Not covered
 
 - **The compiler itself.** The proofs are about models of the rules;
