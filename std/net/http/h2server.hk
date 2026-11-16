@@ -8,6 +8,7 @@
 module http
 
 import "crypto/tls"
+import "errors"
 import "net/http/hpack"
 import "net/url"
 import "strings"
@@ -53,6 +54,8 @@ struct h2sstream {
     at          int
     final       bool    // the handler is done: the data ends the stream
     gate        gateEnd // credited as the response's data goes out
+    hEnd        bool    // the HEADERS frame had END_STREAM (CONTINUATION follows)
+    selfDep     bool    // its priority named itself (a stream error once decoded)
 }
 
 struct h2Server {
@@ -72,6 +75,7 @@ struct h2Server {
     results    chan h2result
     goaway     bool
     lastActive time.Time
+    cont       int // the stream whose header block awaits CONTINUATION (0: none)
 }
 
 // serveH2 serves an HTTP/2 connection until the client closes it, it
@@ -149,6 +153,11 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
         }
         let f, got, ferr = readFrameWithin(mut sv.rd, mut sv.conn, 16384, wait)
         if ferr != error.No {
+            if errors.Is(ferr, errFrameTooLarge) {
+                // FRAME_SIZE_ERROR (we never raise SETTINGS_MAX_FRAME_SIZE)
+                let _ = sv.goAway(6)
+                sv.linger()
+            }
             return
         }
         if got {
@@ -167,6 +176,22 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
         }
         let ok = sv.frame(f, mux)
         if !ok {
+            sv.linger()
+            return
+        }
+    }
+}
+
+// linger closes after a GOAWAY for an error: our side first, then what
+// the client still sends is read for a while, so that the GOAWAY is not
+// lost to a reset (closing with unread data resets the connection).
+func (sv mut h2Server) linger() {
+    let _ = sv.conn.CloseWrite()
+    let _ = sv.conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+    let mut buf = make([]u8, 4096)
+    for {
+        let _, err = sv.conn.Read(mut buf)
+        if err != error.No {
             return
         }
     }
@@ -227,21 +252,31 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
     let mut path = ""
     let mut authority = ""
     let mut bad = false
+    // each pseudo-header once, all before the regular fields (RFC 9113
+    // 8.3, RFC 9114 4.3.1)
+    let mut seen = 0
+    let mut regular = false
     for let mut k = 0; k < len(hs); k++ {
         let name = hs[k].Name
+        let mut bit = 0
         match name {
             ":method" {
+                bit = 1
                 req.Method = clone(hs[k].Value)
             }
             ":path" {
+                bit = 2
                 path = clone(hs[k].Value)
             }
             ":authority" {
+                bit = 4
                 authority = clone(hs[k].Value)
             }
             ":scheme" {
+                bit = 8
             }
             else {
+                regular = true
                 if strings.HasPrefix(name, ":") || name != strings.ToLower(name) || name == "connection" || name == "transfer-encoding" ||
                     name == "keep-alive" || name == "upgrade" || name == "proxy-connection" || (name == "te" && hs[k].Value != "trailers") {
                     bad = true
@@ -250,6 +285,16 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
                 }
             }
         }
+        if bit != 0 {
+            if regular || seen & bit != 0 {
+                bad = true
+            }
+            seen = seen | bit
+        }
+    }
+    // :scheme and :path are required, except for CONNECT
+    if req.Method != "CONNECT" && seen & 10 != 10 {
+        bad = true
     }
     if bad || !validMethod(req.Method) || (path == "" && req.Method != "CONNECT") {
         return req, false
@@ -431,6 +476,14 @@ func (sv mut h2Server) credit() error {
 
 // frame handles a frame from the client; false: the connection is done.
 func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
+    // a header block is a run of frames: HEADERS, then CONTINUATION on the
+    // same stream until END_HEADERS, nothing in between (RFC 9113 6.10)
+    if sv.cont != 0 && (f.typ != frameContinuation || f.stream != sv.cont) {
+        return sv.fail(1)
+    }
+    if sv.cont == 0 && f.typ == frameContinuation {
+        return sv.fail(1)
+    }
     if f.typ == frameSettings {
         if f.stream != 0 || len(f.payload) % 6 != 0 {
             return sv.fail(1)
@@ -440,6 +493,11 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
                 let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
                 match id {
+                    2 {
+                        if v > 1 {
+                            return sv.fail(1)
+                        }
+                    }
                     4 {
                         if v > 0x7fffffff {
                             return sv.fail(3)
@@ -476,23 +534,65 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
         }
         let inc = be32(f.payload, 0) & 0x7fffffff
         if f.stream == 0 {
+            if inc == 0 {
+                return sv.fail(1)
+            }
+            if sv.sendWindow + inc > 0x7fffffff {
+                return sv.fail(3)
+            }
             sv.sendWindow += inc
-        } else {
-            let i = sv.index(f.stream)
-            if i >= 0 {
+            return true
+        }
+        if f.stream > sv.lastStream {
+            // an idle stream
+            return sv.fail(1)
+        }
+        let i = sv.index(f.stream)
+        if inc == 0 {
+            let _ = sv.reset(f.stream, 1)
+        } else if i >= 0 {
+            if sv.streams[i].window + inc > 0x7fffffff {
+                let _ = sv.reset(f.stream, 3)
+            } else {
                 sv.streams[i].window += inc
             }
         }
         return true
     }
     if f.typ == frameGoAway {
-        sv.goaway = true
+        if f.stream != 0 {
+            return sv.fail(1)
+        }
+        if len(f.payload) < 8 {
+            return sv.fail(6)
+        }
+        // the client opens no more streams: nothing to do (the
+        // connection ends when it closes it, or idles)
+        return true
+    }
+    if f.typ == framePriority {
+        if f.stream == 0 {
+            return sv.fail(1)
+        }
+        if len(f.payload) != 5 {
+            let _ = sv.reset(f.stream, 6)
+            return true
+        }
+        if be32(f.payload, 0) & 0x7fffffff == f.stream {
+            let _ = sv.reset(f.stream, 1)
+        }
         return true
     }
     if f.typ == framePushPromise {
         return sv.fail(1)
     }
     if f.typ == frameRSTStream {
+        if f.stream == 0 || f.stream > sv.lastStream {
+            return sv.fail(1)
+        }
+        if len(f.payload) != 4 {
+            return sv.fail(6)
+        }
         let i = sv.index(f.stream)
         if i >= 0 {
             sv.forget(i)
@@ -515,7 +615,9 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
         }
         let i = sv.index(f.stream)
         if i < 0 {
-            // a stream we ended: what was in flight
+            // a closed stream (STREAM_CLOSED; harmless for data that was
+            // in flight when we ended it)
+            let _ = sv.reset(f.stream, 5)
             return true
         }
         if sv.streams[i].reqEnded || !sv.streams[i].gotHeaders {
@@ -610,13 +712,23 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
             return sv.fail(1)
         }
         sv.streams[i].hblock = part
+        sv.streams[i].hEnd = f.flags & flagEndStream != 0
+        if f.flags & flagPriority != 0 {
+            let mut at = 0
+            if f.flags & flagPadded != 0 {
+                at = 1
+            }
+            sv.streams[i].selfDep = be32(f.payload, at) & 0x7fffffff == f.stream
+        }
     } else {
         if i < 0 {
             return sv.fail(1)
         }
-        for k in 0..len(f.payload) {
-            append(mut sv.streams[i].hblock, f.payload[k])
-        }
+        append(mut sv.streams[i].hblock, f.payload...)
+    }
+    sv.cont = f.stream
+    if f.flags & flagEndHeaders != 0 {
+        sv.cont = 0
     }
     let mut maxHeader = sv.lim.maxHeader
     if maxHeader <= 0 {
@@ -628,10 +740,16 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
     if f.flags & flagEndHeaders == 0 {
         return true
     }
-    let end = f.flags & flagEndStream != 0
+    // END_STREAM is the HEADERS frame's, whatever CONTINUATION followed
+    let end = sv.streams[i].hEnd
     let hs, herr = sv.dec.Decode(take(mut sv.streams[i].hblock))
     if herr != error.No {
         return sv.fail(9)
+    }
+    if sv.streams[i].selfDep {
+        // decoded first: the HPACK state stays in step
+        let _ = sv.reset(f.stream, 1)
+        return true
     }
     if sv.streams[i].gotHeaders {
         // trailers: they end the request

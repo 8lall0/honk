@@ -295,6 +295,16 @@ func main() error {
     }
     fmt.Println("streamed:", parts, "first part early:", early, "whole after the sleep:", time.Since(ts) >= 300 * time.Millisecond)
 
+    // END_STREAM on HEADERS, the block ending in a CONTINUATION: no body
+    let get = request("GET", "/big", []hpack.HeaderField{field("x-long", strings.Repeat("g", 300))})
+    r.send(frame(1, 1, 11, get[:40]))
+    r.send(frame(9, 4, 11, get[40:]))
+    fmt.Println("END_STREAM + CONTINUATION:", r.response(11, true))
+
+    // DATA on a closed stream: STREAM_CLOSED
+    r.send(frame(0, 1, 3, []u8("late")))
+    fmt.Println("closed stream:", r.response(3, true))
+
     // a request on an even stream: the connection ends
     r.send(frame(1, 5, 10, request("GET", "/big", []hpack.HeaderField{})))
     fmt.Println("even stream:", r.response(10, true))

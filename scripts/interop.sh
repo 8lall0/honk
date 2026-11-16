@@ -4,7 +4,8 @@
 # HTTP/3, TLS 1.2), openssl s_client (TLS 1.2 and 1.3) and Go's client;
 # Honk's client against Go's server and openssl s_server (TLS 1.2 and
 # 1.3); each with the ECDSA and the RSA test certificate (interop/testdata,
-# a test CA valid until 2036). A peer that is not installed is skipped.
+# a test CA valid until 2036), and h2spec against the HTTP/2 server. A
+# peer that is not installed is skipped.
 # Exit status 1 if a check failed. HONK: the compiler (default ./honk).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -73,6 +74,14 @@ for kind in ecdsa rsa; do
         skip "go -> honk ($kind)" go
     fi
     check "honk h3 -> honk ($kind)" "HTTP/3.0 200 hello HTTP/3.0" "$T/client" "https://localhost:$U/hello" "$CA" h3
+    # h2spec (decision 5: fetched once by tools.sh, pinned; skipped offline)
+    if [ "$kind" = ecdsa ]; then
+        if H2SPEC=$("$ROOT/scripts/tools.sh" h2spec 2> /dev/null); then
+            check "h2spec -> honk" " 0 failed" "$H2SPEC" -h 127.0.0.1 -p "$P" -t -k -P /hello -o 3
+        else
+            skip "h2spec -> honk" "h2spec (scripts/tools.sh h2spec)"
+        fi
+    fi
 
     if command -v go > /dev/null; then
         for max in 12 13; do

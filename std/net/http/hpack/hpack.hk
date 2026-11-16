@@ -179,6 +179,10 @@ func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
             continue
         }
         if b & 0xe0 == 0x20 {
+            // only at the start of a block (RFC 7541 4.2)
+            if len(out) > 0 {
+                return out, error("decoding error: dynamic table size update after a header field")
+            }
             let size, next, ok = readInt(block, i, 5)
             if !ok || size > d.allowed {
                 return out, error("decoding error: dynamic table size update too large")

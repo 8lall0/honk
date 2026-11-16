@@ -25,7 +25,8 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples under ASan + LSan (a nosanitize file skips one)
 scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures saved in fuzz/*/testdata/fuzz)
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
-scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways
+scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
+scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
 HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as often): many more interleavings
@@ -1305,8 +1306,20 @@ borrows; most others are real conflicts with `g mut` methods).
   lying content-length, HEAD, an even stream id). Checked by hand on
   google, github, wikipedia, cloudflare (1.3 MB), httpbin POST; the
   server with Go 1.27's client (50 parallel requests on one connection,
-  3 MB down, 4 MB up, HEAD) and curl --http2 (h2spec not run: it needs
-  an outside download). **HTTP/3 client** (2026-11-05):
+  3 MB down, 4 MB up, HEAD) and curl --http2. h2spec (2026-11-16,
+  decision 5: scripts/tools.sh fetches pinned tools; interop.sh runs it):
+  146/146 after fixes: END_STREAM is the HEADERS frame's even when
+  CONTINUATION ends the block (`hEnd`: such a GET hung waiting for a
+  body), a header block admits no other frame (`sv.cont`), RST_STREAM/
+  WINDOW_UPDATE/PRIORITY/GOAWAY checks (zero ids, idle streams, sizes,
+  zero increments, windows past 2^31-1, self-dependency after decoding),
+  ENABLE_PUSH > 1, DATA on a closed stream gets STREAM_CLOSED, a client
+  GOAWAY no longer closes at once, oversized frames get GOAWAY
+  FRAME_SIZE_ERROR, errors close by `linger` (CloseWrite, read 500 ms:
+  closing with unread data reset the GOAWAY away), pseudo-headers once
+  each and before regular fields with :scheme/:path required
+  (pseudoRequest, also HTTP/3's), HPACK size updates only at a block's
+  start. **HTTP/3 client** (2026-11-05):
   `net.DialUDP` → `UDPConn` (connected; Read/Write one datagram, deadlines
   by poll; native `sock_open_udp` = honk_net_open(mode, udp=1));
   `crypto/tls` quic.hk: `QUICClient` (TLS 1.3 handshake without records:

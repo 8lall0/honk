@@ -14,6 +14,7 @@ let h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 // frame types and flags
 let frameData = 0
 let frameHeaders = 1
+let framePriority = 2
 let frameRSTStream = 3
 let frameSettings = 4
 let framePushPromise = 5
@@ -111,7 +112,7 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait time.Dura
             let at = rd.start
             let n = (int(rd.buf[at]) << 16) | (int(rd.buf[at + 1]) << 8) | int(rd.buf[at + 2])
             if n > maxSize {
-                return h2Frame{}, false, error(format("http2: frame too large ({} bytes)", n))
+                return h2Frame{}, false, errFrameTooLarge
             }
             if have >= 9 + n {
                 let f, ?err = readFrame(mut rd, mut c, maxSize)
@@ -133,6 +134,9 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait time.Dura
         }
     }
 }
+
+// a frame past the size we allow (FRAME_SIZE_ERROR)
+let errFrameTooLarge = error("http2: frame too large")
 
 // settingsPayload is a SETTINGS frame's payload of (id, value) pairs.
 func settingsPayload(pairs []int) []u8 {
