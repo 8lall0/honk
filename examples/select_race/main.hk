@@ -1,0 +1,98 @@
+// Selects racing across channels whose locks differ (each channel has
+// its own): a select that waits queues a waiter on every channel, and
+// only one waker may claim it (proof/tla/Chan.tla). Two threads send on
+// a and b while main selects over both: every value arrives once (a
+// select claimed twice lost one, and the next select waited forever).
+// Then a select that waits to send on c or d, raced by a receiver on d
+// and a select receiving on c: a select whose arm looked ready through
+// a waiter claimed meanwhile looks again (it returned as if the channel
+// were closed).
+module main
+
+import "fmt"
+import "thread"
+
+func sender(c chan int, v int, start chan bool, n int) {
+    for _ in 0..n {
+        let _, _ = recv(start)
+        send(c, v)
+    }
+}
+
+// offer sends each value on c or d, whichever takes it first, then
+// closes d and tells fin
+func offer(c chan int, d chan int, fin chan bool, n int) {
+    for i in 0..n {
+        select {
+            send(c, i) {}
+            send(d, i) {}
+        }
+    }
+    close(d)
+    send(fin, true)
+}
+
+func drain(d chan int, out chan int) {
+    let mut k = 0
+    for {
+        let _, ok = recv(d)
+        if !ok {
+            break
+        }
+        k++
+    }
+    send(out, k)
+}
+
+func main() error {
+    let n = 30000
+    let a = make(chan int, 0)
+    let b = make(chan int, 0)
+    let ga = make(chan bool, 1)
+    let gb = make(chan bool, 1)
+    thread.Spawn(sender(a, 1, ga, n))
+    thread.Spawn(sender(b, 2, gb, n))
+    let mut sum = 0
+    for _ in 0..n {
+        send(ga, true)
+        send(gb, true)
+        for _ in 0..2 {
+            select {
+                let v, _ = recv(a) {
+                    sum += v
+                }
+                let v, _ = recv(b) {
+                    sum += v
+                }
+            }
+        }
+    }
+    fmt.Println("two senders, one select:", sum == 3 * n)
+
+    let c = make(chan int, 0)
+    let d = make(chan int, 0)
+    let fin = make(chan bool, 1)
+    let out = make(chan int, 1)
+    thread.Spawn(offer(c, d, fin, n))
+    thread.Spawn(drain(d, out))
+    let mut viaC = 0
+    let mut spurious = 0
+    let mut more = true
+    for more {
+        select {
+            let _, ok = recv(c) {
+                if ok {
+                    viaC++
+                } else {
+                    spurious++
+                }
+            }
+            let _, _ = recv(fin) {
+                more = false
+            }
+        }
+    }
+    let viaD, _ = recv(out)
+    fmt.Println("select against select: all delivered", viaC + viaD == n, "spurious closes", spurious)
+    return error.No
+}

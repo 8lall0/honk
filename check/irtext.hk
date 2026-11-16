@@ -4661,7 +4661,10 @@ define private ptr @honk_cmx(ptr %c) {
 }
 
 ; q_pop removes and returns the first waiter whose wait is not over yet
-; (a select's other arms stay queued until it removes them), or null
+; (a select's other arms stay queued until it removes them), or null. It
+; claims the waiter: a select's waiters share one st, queued on several
+; channels whose wakers hold different locks, so st.done goes 0 -> 1 by
+; compare-and-swap and only one waker wins (proof/tla/Chan.tla)
 define private ptr @honk_q_pop(ptr %q) {
 entry:
   br label %loop
@@ -4676,8 +4679,8 @@ take:
   call void @honk_ptrs_remove(ptr %q, ptr %w)
   %stp = getelementptr %waiter, ptr %w, i32 0, i32 2
   %st = load ptr, ptr %stp
-  %done = load i64, ptr %st
-  %live = icmp eq i64 %done, 0
+  %cx = cmpxchg ptr %st, i64 0, i64 1 acq_rel monotonic
+  %live = extractvalue { i64, i1 } %cx, 1
   br i1 %live, label %found, label %loop
 found:
   ret ptr %w
@@ -4702,7 +4705,7 @@ body:
   %w = load ptr, ptr %wp
   %stp = getelementptr %waiter, ptr %w, i32 0, i32 2
   %st = load ptr, ptr %stp
-  %done = load i64, ptr %st
+  %done = load atomic i64, ptr %st monotonic, align 8
   %live = icmp eq i64 %done, 0
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
@@ -4718,7 +4721,6 @@ no:
 define private void @honk_wake(ptr %w, i64 %ok, i64 %closed) {
   %stp = getelementptr %waiter, ptr %w, i32 0, i32 2
   %st = load ptr, ptr %stp
-  store i64 1, ptr %st
   %armp = getelementptr %waiter, ptr %w, i32 0, i32 3
   %arm = load i64, ptr %armp
   %sa = getelementptr %selst, ptr %st, i32 0, i32 1
@@ -5199,7 +5201,12 @@ pick:
   store i64 0, ptr %cnt
   br label %find
 find:
+  ; readiness can change meanwhile (a waiter claimed by another
+  ; channel's waker): past the last arm, the select looks again
   %fi = load i64, ptr %ip
+  %fin = icmp slt i64 %fi, %n
+  br i1 %fin, label %findone, label %again
+findone:
   %fap = getelementptr %selarm, ptr %arms, i64 %fi
   %frd = call i1 @honk_arm_ready(ptr %fap)
   %fi1 = add i64 %fi, 1
@@ -5228,11 +5235,22 @@ bad:
   call void @honk_send_closed(%str %pos)
   unreachable
 dosend:
+  ; the arm looked ready through a waiter another channel's waker may
+  ; have claimed since: then the select looks again
   %sent = call i1 @honk_try_send(ptr %ch, ptr %val)
+  br i1 %sent, label %sentok, label %again
+sentok:
   call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
   ret i64 %fi
+again:
+  store i64 0, ptr %ip
+  store i64 0, ptr %cnt
+  br label %count
 runrecv:
   %r = call i64 @honk_try_recv(ptr %ch, ptr %val)
+  %none0 = icmp eq i64 %r, 0
+  br i1 %none0, label %again, label %recvok
+recvok:
   %got = icmp eq i64 %r, 1
   %got64 = zext i1 %got to i64
   %okp = getelementptr %selarm, ptr %fap, i32 0, i32 3

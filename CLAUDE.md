@@ -27,6 +27,7 @@ scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures s
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
+scripts/tla.sh                           # TLC on proof/tla/Chan.tla (the channel protocol; java)
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
 HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as often): many more interleavings
@@ -716,6 +717,17 @@ changed) before committing.
   always channel, then scheduler/thread. select locks its distinct
   channels in address order (`honk_sel_locks`). A wait ended by
   shutdown re-locks and checks whether a waker completed it meanwhile.
+  **Claims** (2026-11-16, found by the TLA+ model proof/tla/Chan.tla,
+  scripts/tla.sh, nightly): a waiting select's waiters share one st,
+  queued on channels whose wakers hold different locks; honk_q_pop read
+  st.done and honk_wake wrote it later, so two wakers could both complete
+  one select (a value lost, its sender told it was delivered; the next
+  select hung). Now q_pop claims by cmpxchg 0 → 1 (`honk_q_has` loads
+  atomically). Also: a select whose ready-looking arm was claimed
+  meanwhile runs try_send/try_recv in vain; it returned as if sent, or
+  closed; it now looks again (`again`), and its find loop, unbounded
+  when readiness changed after counting, read past the arms (a
+  segfault). examples/select_race (hung within ~100 rounds before).
   8 independent thread ping-pong pairs: 6.4 s → 0.54 s (1 pair 0.52 →
   0.38). Spawned threads reserve 64 MB stacks; thread.Spawn calls
   honk_spawn directly (no honk_go: coroutine/worker code unreferenced,

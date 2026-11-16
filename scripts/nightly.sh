@@ -9,6 +9,8 @@
 #             interleavings), plain and under ASan
 #   model     the Lean proof, modeldiff (NIGHTLY_MODELS programs per mode,
 #             default 10000) and the ownership matrix
+#   tla       the runtime's channel protocol model-checked by TLC
+#             (scripts/tla.sh; java and a pinned tla2tools download)
 #   diff      differential execution: NIGHTLY_DIFF generated programs
 #             (default 300) built six ways (scripts/diffexec.py)
 #   interop   TLS/HTTP against curl, openssl and Go (scripts/interop.sh)
@@ -51,6 +53,7 @@ model() {
     HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)"
 }
 step model model
+step tla scripts/tla.sh
 step diff python3 scripts/diffexec.py ./honk "$DIFF" "$(date +%j)000" 14
 step interop scripts/interop.sh
 step fuzz env FUZZLOGS="$OUT/fuzz" scripts/fuzz.sh "$FUZZ"
