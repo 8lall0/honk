@@ -1247,9 +1247,10 @@ func main() {
 
 **Rules**
 
-- **Root:** `honk.mod` (`module <project name>`, then optional `link <lib>` lines for C libraries, see C functions) marks the root. Honk looks for it in the run directory and its parents.
+- **Root:** `honk.mod` (`module <project name>`, then optional `require <path> <version>` lines for modules from elsewhere and `link <lib>` lines for C libraries, see C functions) marks the root. Honk looks for it in the run directory and its parents.
 - **One directory, one module.** All `.hk` files in a directory form one module and must declare the same name; a file declaring a different name is an error. An imported module's name must match its directory's last segment.
 - **Imports** are paths relative to the root: `import "geometry"`, `import "util/text"`. A module is referred to by its last segment (`text.Banner`), or by an alias: `import t "util/text"`. Imports are per file.
+- **Modules from elsewhere** are git repositories at a path whose first segment is a host (`github.com/user/geo`), at a semantic version tag. `honk get github.com/user/geo@v1.2.0` adds them: `honk.mod` lists every module of the build (`require github.com/user/geo v1.2.0`; those only needed by others marked `// indirect`), each at the highest version anything requires (minimal version selection, as Go's), and `honk.sum` holds each module's tree hash. An import path starting with a host is a module's directory (`import "github.com/user/geo/shapes"`); inside such a module, plain paths are its own directories. Building never downloads: modules come from the module cache (where `honk get` and `honk mod download` put them, checked against `honk.sum`) or from `vendor/` (`honk mod vendor`). A module from elsewhere is trusted (asm, C functions) only if the project's `trusted` file names it, and only the project's `honk.mod` links C libraries.
 - Export by capitalization applies to functions, methods, types, struct fields and constants. Enum variants share their enum's visibility, so `is` chains work across modules: `if s is geometry.Circle(r)`.
 - Outside its module, a struct literal can set only exported fields; private ones start at zero. This is how a module guards its invariants.
 - Methods can be declared only in the module that defines the type.

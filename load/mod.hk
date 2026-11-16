@@ -1,0 +1,359 @@
+// Modules from elsewhere (decision 2, Go's way without a proxy): honk.mod's
+// require lines name every module of the build and its version (a git
+// tag), honk.sum holds their tree hashes, the module cache keeps them
+// (~/.cache/honk/mod/<path>@<version>), and a vendor directory, if the
+// project has one, replaces the cache. Building never downloads: honk get
+// and honk mod download do (honk's main module, mod.hk).
+module load
+
+import "crypto/sha256"
+import "errors"
+import "encoding/hex"
+import "fmt"
+import "os"
+import "path"
+import "sort"
+import "strconv"
+import "strings"
+
+// Require is a 'require <path> <version>' line of honk.mod.
+struct Require {
+    Path     string
+    Version  string
+    Indirect bool // '// indirect': needed by a dependency, not imported
+    Line     int
+}
+
+// ModFile is a parsed honk.mod.
+struct ModFile {
+    Name     string
+    Requires []Require
+    Links    []string
+    Lines    []string // the text, for rewriting it
+}
+
+// ParseMod reads honk.mod's text: 'module <name>' first, then 'require
+// <path> <version>' (optionally '// indirect'), 'link <library>', blank
+// lines and // comments. An error comes with its line (0: none).
+func ParseMod(src string) (ModFile, int, string) {
+    let mut m ModFile
+    let lines = strings.Split(src, "\n")
+    m.Lines = clone(lines)
+    for i in 0..len(lines) {
+        let mut text = strings.TrimSpace(lines[i])
+        let mut indirect = false
+        let c = strings.Index(text, "//")
+        if c >= 0 {
+            indirect = strings.TrimSpace(clone(text[c + 2:])) == "indirect"
+            text = strings.TrimSpace(clone(text[:c]))
+        }
+        if text == "" {
+            continue
+        }
+        let fields = strings.Fields(text)
+        if m.Name == "" {
+            if len(fields) != 2 || fields[0] != "module" {
+                return m, i + 1, "expected 'module <name>'"
+            }
+            m.Name = clone(fields[1])
+            continue
+        }
+        match fields[0] {
+            "require" {
+                if len(fields) != 3 {
+                    return m, i + 1, "expected 'require <path> <version>'"
+                }
+                if !IsDepPath(fields[1]) || strings.Contains(fields[1], "..") || strings.HasSuffix(fields[1], "/") {
+                    return m, i + 1, fmt.Sprintf("invalid module path {}: a host and a path, like github.com/user/repo",
+                        strconv.Quote(fields[1]))
+                }
+                if !ValidVersion(fields[2]) {
+                    return m, i + 1, fmt.Sprintf("invalid version {}: a semantic version tag, like v1.2.3", strconv.Quote(fields[2]))
+                }
+                for r in m.Requires {
+                    if r.Path == fields[1] {
+                        return m, i + 1, fmt.Sprintf("{} is required twice", fields[1])
+                    }
+                }
+                append(mut m.Requires, Require{ Path: clone(fields[1]), Version: clone(fields[2]), Indirect: indirect, Line: i + 1 })
+            }
+            "link" {
+                if len(fields) != 2 {
+                    return m, i + 1, "expected 'link <library>'"
+                }
+                append(mut m.Links, clone(fields[1]))
+            }
+            else {
+                return m, i + 1, fmt.Sprintf("unknown directive {} (module, require, link)", strconv.Quote(fields[0]))
+            }
+        }
+    }
+    if m.Name == "" {
+        return m, 1, "honk.mod must contain 'module <name>'"
+    }
+    return m, 0, ""
+}
+
+// FormatMod is m's text with requires set to reqs: the lines that are not
+// require lines kept in order, then the requires, direct ones first, each
+// group sorted by path.
+func FormatMod(m ModFile, reqs []Require) string {
+    let mut out = ""
+    let mut kept []string
+    for l in m.Lines {
+        let t = strings.TrimSpace(l)
+        if !strings.HasPrefix(t, "require ") && !strings.HasPrefix(t, "require\t") {
+            append(mut kept, clone(l))
+        }
+    }
+    for len(kept) > 0 && strings.TrimSpace(kept[len(kept) - 1]) == "" {
+        truncate(mut kept, len(kept) - 1)
+    }
+    for l in kept {
+        out += l + "\n"
+    }
+    for pass in 0..2 {
+        let mut group []string
+        for r in reqs {
+            if r.Indirect == (pass == 1) {
+                let mut line = "require " + r.Path + " " + r.Version
+                if r.Indirect {
+                    line += " // indirect"
+                }
+                append(mut group, own line)
+            }
+        }
+        sort.Strings(mut group)
+        if len(group) > 0 {
+            out += "\n"
+        }
+        for g in group {
+            out += g + "\n"
+        }
+    }
+    return out
+}
+
+// IsDepPath reports whether an import path names a module from elsewhere:
+// its first segment has a dot (a host), as Go's rule.
+func IsDepPath(p string) bool {
+    let i = strings.Index(p, "/")
+    if i >= 0 {
+        return strings.Contains(p[:i], ".")
+    }
+    return strings.Contains(p, ".")
+}
+
+// ValidVersion reports whether v is a semantic version tag: vMAJOR.MINOR.PATCH
+// with an optional -prerelease.
+func ValidVersion(v string) bool {
+    if !strings.HasPrefix(v, "v") {
+        return false
+    }
+    let mut core = clone(v[1:])
+    let dash = strings.Index(core, "-")
+    if dash >= 0 {
+        if dash == len(core) - 1 {
+            return false
+        }
+        core = clone(core[:dash])
+    }
+    let parts = strings.Split(core, ".")
+    if len(parts) != 3 {
+        return false
+    }
+    for p in parts {
+        if p == "" || (len(p) > 1 && p[0] == '0') {
+            return false
+        }
+        for k in 0..len(p) {
+            if p[k] < '0' || p[k] > '9' {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// CompareVersions orders two valid versions (-1, 0, 1): by number, a
+// prerelease before its release, prereleases by text.
+func CompareVersions(a string, b string) int {
+    let pa, ra = splitVersion(a)
+    let pb, rb = splitVersion(b)
+    for i in 0..3 {
+        if pa[i] != pb[i] {
+            if pa[i] < pb[i] {
+                return -1
+            }
+            return 1
+        }
+    }
+    if ra == rb {
+        return 0
+    }
+    if ra == "" {
+        return 1
+    }
+    if rb == "" {
+        return -1
+    }
+    if ra < rb {
+        return -1
+    }
+    return 1
+}
+
+func splitVersion(v string) ([3]int, string) {
+    let mut nums [3]int
+    let mut core = clone(v[1:])
+    let mut pre = ""
+    let dash = strings.Index(core, "-")
+    if dash >= 0 {
+        pre = clone(core[dash + 1:])
+        core = clone(core[:dash])
+    }
+    let parts = strings.Split(core, ".")
+    for i in 0..3 {
+        let n, _ = strconv.Atoi(parts[i])
+        nums[i] = n
+    }
+    return nums, pre
+}
+
+// ModCache is the module cache: $HONK_MODCACHE, else ~/.cache/honk/mod.
+func ModCache() string {
+    let c = os.Getenv("HONK_MODCACHE")
+    if c != "" {
+        return slashes(c)
+    }
+    let mut home = os.Getenv("HOME")
+    if home == "" {
+        home = os.Getenv("USERPROFILE")
+    }
+    return slashes(home) + "/.cache/honk/mod"
+}
+
+// ModDir is where the cache keeps a module's version.
+func ModDir(cache string, modPath string, version string) string {
+    return cache + "/" + modPath + "@" + version
+}
+
+// TreeHash is a directory tree's hash: "h1:" and the SHA-256 of one line
+// per file ("<sha256 of the file>  <path>", paths relative with '/',
+// sorted; .git skipped), as Go's dirhash.
+func TreeHash(dir string) (string, error) {
+    let mut files []string
+    let ?err = listTree(dir, "", mut files)
+    sort.Strings(mut files)
+    let mut summary = ""
+    for f in files {
+        let data, ?rerr = os.ReadFile(dir + "/" + f)
+        let sum = sha256.Sum256(data)
+        summary += hex.EncodeToString(sum[:]) + "  " + f + "\n"
+    }
+    let total = sha256.Sum256([]u8(summary))
+    return "h1:" + hex.EncodeToString(total[:]), error.No
+}
+
+// listTree adds the files under dir/rel (relative paths).
+func listTree(dir string, rel string, files mut []string) error {
+    let mut here = clone(dir)
+    if rel != "" {
+        here = dir + "/" + rel
+    }
+    let entries, ?err = os.ReadDir(here)
+    for e in entries {
+        let name = e.Name()
+        let mut p = clone(name)
+        if rel != "" {
+            p = rel + "/" + name
+        }
+        if e.IsDir() {
+            if name != ".git" {
+                let ?lerr = listTree(dir, p, mut files)
+            }
+        } else {
+            append(mut files, own p)
+        }
+    }
+    return error.No
+}
+
+// ReadSum reads the root's honk.sum: "path version hash" lines, keyed by
+// "path version". A missing file is empty.
+func ReadSum(root string) (map[string]string, error) {
+    let mut sums map[string]string
+    let data, err = os.ReadFile(root + "/honk.sum")
+    if err != error.No {
+        if errors.Is(err, os.ErrNotExist) {
+            return sums, error.No
+        }
+        return sums, err
+    }
+    let text, _ = string(data)
+    let lines = strings.Split(text, "\n")
+    for i in 0..len(lines) {
+        let f = strings.Fields(lines[i])
+        if len(f) == 0 {
+            continue
+        }
+        if len(f) != 3 {
+            return sums, error(fmt.Sprintf("honk.sum:{}: expected 'path version hash'", i + 1))
+        }
+        sums.set(f[0] + " " + f[1], clone(f[2]))
+    }
+    return sums, error.No
+}
+
+// WriteSum writes honk.sum (sorted).
+func WriteSum(root string, sums map[string]string) error {
+    let mut keys = sums.keys()
+    sort.Strings(mut keys)
+    let mut out = ""
+    for k in keys {
+        let v, _ = sums.get(k)
+        out += k + " " + v + "\n"
+    }
+    return os.WriteFile(root + "/honk.sum", []u8(out))
+}
+
+// ownerOf is the require whose module provides import path p (the
+// longest path that is p or a prefix of it at a '/'), or -1.
+func ownerOf(reqs []Require, p string) int {
+    let mut best = -1
+    for i in 0..len(reqs) {
+        let r = reqs[i].Path
+        if p == r || strings.HasPrefix(p, r + "/") {
+            if best < 0 || len(r) > len(reqs[best].Path) {
+                best = i
+            }
+        }
+    }
+    return best
+}
+
+// FindRoot is the directory of the honk.mod at or above dir.
+func FindRoot(dir string) (string, error) {
+    let mut d, ?aerr = absPath(dir)
+    for {
+        if isFile(path.Join(d, "honk.mod")) {
+            return d, error.No
+        }
+        let up = parent(d)
+        if up == d {
+            return "", error(fmt.Sprintf("no honk.mod found in {} or any parent directory", dir))
+        }
+        d = up
+    }
+}
+
+// ReadMod parses the honk.mod of root.
+func ReadMod(root string) (ModFile, error) {
+    let data, ?err = os.ReadFile(root + "/honk.mod")
+    let text, _ = string(data)
+    let m, line, msg = ParseMod(text)
+    if line != 0 {
+        return m, error(fmt.Sprintf("honk.mod:{}: {}", line, msg))
+    }
+    return m, error.No
+}

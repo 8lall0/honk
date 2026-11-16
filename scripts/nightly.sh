@@ -14,6 +14,8 @@
 #   diff      differential execution: NIGHTLY_DIFF generated programs
 #             (default 300) built six ways (scripts/diffexec.py)
 #   interop   TLS/HTTP against curl, openssl and Go (scripts/interop.sh)
+#   deps      modules from elsewhere end to end, local git repositories
+#             (scripts/deps-test.sh)
 #   fuzz      every fuzz target for NIGHTLY_FUZZ seconds (default 600)
 #   bench     the benchmarks against bench/baseline.txt
 # A fuzz finding stays in fuzz/*/testdata/fuzz (not committed).
@@ -56,6 +58,7 @@ step model model
 step tla scripts/tla.sh
 step diff python3 scripts/diffexec.py ./honk "$DIFF" "$(date +%j)000" 14
 step interop scripts/interop.sh
+step deps scripts/deps-test.sh
 step fuzz env FUZZLOGS="$OUT/fuzz" scripts/fuzz.sh "$FUZZ"
 step bench scripts/bench.sh
 cat "$OUT/summary"

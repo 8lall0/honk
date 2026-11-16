@@ -326,6 +326,25 @@ func MkdirAll(path string) error {
     return error.No
 }
 
+// RemoveAll removes path and everything under it (nothing to do if it
+// does not exist); the first error stops it.
+func RemoveAll(path string) error {
+    let info, serr = Stat(path)
+    if serr != error.No {
+        if errors.Is(serr, ErrNotExist) {
+            return error.No
+        }
+        return serr
+    }
+    if info.IsDir() {
+        let entries, ?rerr = ReadDir(path)
+        for e in entries {
+            let ?cerr = RemoveAll(path + "/" + e.Name())
+        }
+    }
+    return Remove(path)
+}
+
 // Getwd returns the current directory.
 func Getwd() (string, error)
 

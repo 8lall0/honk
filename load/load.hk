@@ -61,7 +61,11 @@ struct loader {
     errs      []syntax.Diag
     fileNames []string
     nextId    int
-    std       []embed.Entry // the standard library's files
+    std       []embed.Entry     // the standard library's files
+    mod       ModFile           // the root's honk.mod
+    depDirs   map[string]string // required module path → its directory
+    vendored  bool              // from vendor/, not the module cache
+    depSeen   map[string]bool   // modules whose own requirements were checked
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -192,7 +196,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         return l.failed()
     }
     l.root = clone(root)
-    if !l.readTrusted() {
+    if !l.readTrusted() || !l.readMod() {
         return l.failed()
     }
     // honk test of a directory under the project's std/ (the compiler's
@@ -292,6 +296,11 @@ func parent(p string) string {
 
 // relSlash is p relative to root ("." for root itself); p is under root.
 // isFile reports whether p is a file.
+func isDir(p string) bool {
+    let st, err = os.Stat(p)
+    return err == error.No && st.IsDir()
+}
+
 func isFile(p string) bool {
     let st, err = os.Stat(p)
     return err == error.No && !st.IsDir()
@@ -398,6 +407,113 @@ func (l mut loader) readTrusted() bool {
         l.trusted.set(strings.TrimSuffix(text, "/"), true)
     }
     return true
+}
+
+// readMod reads the root's honk.mod requirements: each required module
+// comes from vendor/<path> when vendor/modules.txt exists (and lists the
+// same versions), else from the module cache, where it must have been
+// downloaded with its hash in honk.sum (building never downloads).
+func (l mut loader) readMod() bool {
+    let modPath = path.Join(l.root, "honk.mod")
+    let data, err = os.ReadFile(modPath)
+    if err != error.No {
+        l.errorf(syntax.Pos{}, errorText(err))
+        return false
+    }
+    let src, _ = string(data)
+    let m, line, msg = ParseMod(src)
+    if line != 0 {
+        let f = l.fileIndex("honk.mod")
+        l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, clone(msg))
+        return false
+    }
+    l.mod = m
+    if len(l.mod.Requires) == 0 {
+        return true
+    }
+    let vendorList = path.Join(l.root, "vendor", "modules.txt")
+    if isFile(vendorList) {
+        l.vendored = true
+        let vdata, verr = os.ReadFile(vendorList)
+        if verr != error.No {
+            l.errorf(syntax.Pos{}, errorText(verr))
+            return false
+        }
+        let vtext, _ = string(vdata)
+        let mut listed map[string]string
+        for ln in strings.Split(vtext, "\n") {
+            let f = strings.Fields(ln)
+            if len(f) == 2 {
+                listed.set(clone(f[0]), clone(f[1]))
+            }
+        }
+        let reqs = clone(l.mod.Requires)
+        for r in reqs {
+            let v, ok = listed.get(r.Path)
+            if !ok || v != r.Version {
+                let f = l.fileIndex("honk.mod")
+                l.errorf(syntax.Pos{ File: f, Line: r.Line, Col: 1 },
+                    fmt.Sprintf("vendor/modules.txt does not have {} {}: run honk mod vendor", r.Path, r.Version))
+                return false
+            }
+            l.depDirs.set(clone(r.Path), path.Join(l.root, "vendor", r.Path))
+        }
+        return true
+    }
+    let sums, serr = ReadSum(l.root)
+    if serr != error.No {
+        l.errorf(syntax.Pos{}, errorText(serr))
+        return false
+    }
+    let cache = ModCache()
+    let reqs = clone(l.mod.Requires)
+    for r in reqs {
+        if !sums.has(r.Path + " " + r.Version) {
+            let f = l.fileIndex("honk.mod")
+            l.errorf(syntax.Pos{ File: f, Line: r.Line, Col: 1 },
+                fmt.Sprintf("missing honk.sum entry for {} {}: run honk mod download", r.Path, r.Version))
+            return false
+        }
+        l.depDirs.set(clone(r.Path), ModDir(cache, r.Path, r.Version))
+    }
+    return true
+}
+
+// depCheck checks, the first time a module of required module dep is
+// loaded, that its own honk.mod's requirements are met by the root's
+// (which lists every module of the build, as honk get writes it).
+func (l mut loader) depCheck(dep int, from syntax.Pos) {
+    let r = clone(l.mod.Requires[dep])
+    if l.depSeen.has(r.Path) {
+        return
+    }
+    l.depSeen.set(clone(r.Path), true)
+    let mut dir, _ = l.depDirs.get(r.Path)
+    let data, err = os.ReadFile(path.Join(dir, "honk.mod"))
+    if err != error.No {
+        return // a module without honk.mod requires nothing
+    }
+    let src, _ = string(data)
+    let m, line, msg = ParseMod(src)
+    if line != 0 {
+        l.errorf(from, fmt.Sprintf("{}@{}/honk.mod:{}: {}", r.Path, r.Version, line, msg))
+        return
+    }
+    for q in m.Requires {
+        let k = ownerOf(l.mod.Requires, q.Path)
+        if k < 0 || l.mod.Requires[k].Path != q.Path || CompareVersions(l.mod.Requires[k].Version, q.Version) < 0 {
+            l.errorf(from, fmt.Sprintf("{} {} requires {} {}, which honk.mod does not have: run honk get {}@{}", r.Path, r.Version, q.Path,
+                q.Version, q.Path, q.Version))
+        }
+    }
+}
+
+// depDisplay is how a file of a required module is shown: path@version/rel.
+func (l loader) depDisplay(importPath string, file string) string {
+    let k = ownerOf(l.mod.Requires, importPath)
+    let r = clone(l.mod.Requires[k])
+    let mut rest = clone(importPath[len(r.Path):])
+    return r.Path + "@" + r.Version + rest + "/" + file
 }
 
 // checkLinks requires a trusted project module in the program when
@@ -607,7 +723,17 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     } else {
         let entries, err = os.ReadDir(dir)
         if err != error.No {
-            if errors.Is(err, os.ErrNotExist) {
+            if errors.Is(err, os.ErrNotExist) && IsDepPath(importPath) {
+                let k = ownerOf(l.mod.Requires, importPath)
+                let r = clone(l.mod.Requires[k])
+                let mut mdir, _ = l.depDirs.get(r.Path)
+                if l.vendored || isDir(mdir) {
+                    l.errorf(from, fmt.Sprintf("cannot read module {}: {} {} has no directory {}", importPath, r.Path, r.Version,
+                        strings.TrimPrefix(clone(importPath[len(r.Path):]), "/")))
+                } else {
+                    l.errorf(from, fmt.Sprintf("{} {} is not in the module cache: run honk mod download", r.Path, r.Version))
+                }
+            } else if errors.Is(err, os.ErrNotExist) {
                 l.errorf(from, fmt.Sprintf("cannot read module {}: no such directory {}", displayPath(importPath), relSlash(l.root, dir)))
             } else {
                 l.errorf(from, fmt.Sprintf("cannot read module {}: {}", displayPath(importPath), errorText(err)))
@@ -635,7 +761,9 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     sort.Strings(mut kept)
     if len(kept) == 0 {
         let mut shown = clone(dir)
-        if !std {
+        if IsDepPath(importPath) {
+            shown = l.depDisplay(importPath, "")
+        } else if !std {
             shown = relSlash(l.root, dir)
         }
         l.errorf(from, fmt.Sprintf("no .hk files for {} in {}", l.arch, shown))
@@ -648,7 +776,11 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         if std {
             src = l.stdSource(full)
         } else {
-            display = relSlash(l.root, full)
+            if IsDepPath(importPath) {
+                display = l.depDisplay(importPath, kept[i])
+            } else {
+                display = relSlash(l.root, full)
+            }
             let data, err = os.ReadFile(full)
             if err != error.No {
                 l.errorf(from, errorText(err))
@@ -677,7 +809,9 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         }
     }
     if importPath != "" {
-        let want = path.Base(dir)
+        // the import path's last segment (a required module's root lives
+        // in a path@version directory)
+        let want = path.Base(importPath)
         if l.mods[idx].Name != want {
             l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module {} must be named {} (the last segment of its directory)", l.mods[idx].Name, want))
         }
@@ -686,7 +820,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j++ {
             let p = clone(l.mods[idx].Files[i].Imports[j].Path)
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
-            if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") {
+            if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") || strings.HasSuffix(p, "/") {
                 l.errorf(ipos, fmt.Sprintf("invalid import path {}: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
                 continue
             }
@@ -696,7 +830,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             }
             // the standard library is imported like Go's: import "strings"
             if l.stdHas(p) {
-                if !std && l.hasProjectModule(p) {
+                if !std && !IsDepPath(importPath) && l.hasProjectModule(p) {
                     l.errorf(ipos, fmt.Sprintf("import {} is ambiguous: the project has a {} directory and the standard library has a {} module; rename the directory", strconv.Quote(p), p, p))
                     continue
                 }
@@ -707,6 +841,29 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             }
             if std {
                 l.errorf(ipos, fmt.Sprintf("no standard library module {}", p))
+                continue
+            }
+            // a module from elsewhere: the required module providing it
+            if IsDepPath(p) {
+                let k = ownerOf(l.mod.Requires, p)
+                if k < 0 {
+                    l.errorf(ipos, fmt.Sprintf("no required module provides {}: add it with honk get {}@<version>", strconv.Quote(p), p))
+                    continue
+                }
+                l.depCheck(k, ipos)
+                let r = clone(l.mod.Requires[k])
+                let mut mdir, _ = l.depDirs.get(r.Path)
+                l.load(p, mdir + clone(p[len(r.Path):]), ipos)
+                continue
+            }
+            // within a required module, a plain path is that module's own
+            if IsDepPath(importPath) {
+                let k = ownerOf(l.mod.Requires, importPath)
+                let r = clone(l.mod.Requires[k])
+                let full = r.Path + "/" + p
+                let mut mdir, _ = l.depDirs.get(r.Path)
+                l.mods[idx].Files[i].Imports[j].Path = clone(full)
+                l.load(full, mdir + "/" + p, ipos)
                 continue
             }
             l.load(p, path.Join(l.root, p), ipos)

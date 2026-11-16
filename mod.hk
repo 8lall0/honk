@@ -1,0 +1,363 @@
+// honk get and honk mod: modules from elsewhere (load/mod.hk has the
+// formats). Modules are git repositories fetched over $HONK_GITBASE
+// (default https://) + their path, at a semantic version tag; honk.mod
+// lists every module of the build (minimal version selection, as Go's),
+// honk.sum their tree hashes. Only these commands use the network.
+module main
+
+import "fmt"
+import "load"
+import "os"
+import "os/exec"
+import "path"
+import "strconv"
+import "strings"
+
+// getCmd: honk get path[@version]... adds or changes requirements (no
+// version, or @latest: the highest release tag), then selects the
+// versions of the whole graph and writes honk.mod and honk.sum.
+func getCmd(args []string) int {
+    if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+        fmt.Print(helpGet)
+        if len(args) == 0 {
+            return 2
+        }
+        return 0
+    }
+    let root, rerr = load.FindRoot(".")
+    if rerr != error.No {
+        eprintErr(rerr)
+        return 1
+    }
+    let m, merr = load.ReadMod(root)
+    if merr != error.No {
+        eprintErr(merr)
+        return 1
+    }
+    let mut sums, serr = load.ReadSum(root)
+    if serr != error.No {
+        eprintErr(serr)
+        return 1
+    }
+    // the direct requirements, with the new ones
+    let mut direct []load.Require
+    for r in m.Requires {
+        if !r.Indirect {
+            append(mut direct, clone(r))
+        }
+    }
+    for a in args {
+        let mut p = clone(a)
+        let mut v = "latest"
+        let at = strings.Index(a, "@")
+        if at >= 0 {
+            p = clone(a[:at])
+            v = clone(a[at + 1:])
+        }
+        if !load.IsDepPath(p) {
+            eprintln(fmt.Sprintf("honk get: {} is not a module path (a host and a path, like github.com/user/repo)", strconv.Quote(p)))
+            return 1
+        }
+        if v == "latest" {
+            let lv, lerr = latest(p)
+            if lerr != error.No {
+                eprintErr(lerr)
+                return 1
+            }
+            v = lv
+        }
+        if !load.ValidVersion(v) {
+            eprintln(fmt.Sprintf("honk get: invalid version {}: a semantic version tag, like v1.2.3", strconv.Quote(v)))
+            return 1
+        }
+        let mut found = false
+        for let mut i = 0; i < len(direct); i++ {
+            if direct[i].Path == p {
+                direct[i].Version = clone(v)
+                found = true
+            }
+        }
+        if !found {
+            append(mut direct, load.Require{ Path: clone(p), Version: clone(v) })
+        }
+    }
+    let selected, gerr = selectVersions(direct, mut sums)
+    if gerr != error.No {
+        eprintErr(gerr)
+        return 1
+    }
+    let werr = writeModSum(root, m, direct, selected, sums)
+    if werr != error.No {
+        eprintErr(werr)
+        return 1
+    }
+    for r in selected {
+        fmt.Println(fmt.Sprintf("honk: {} {}", r.Path, r.Version))
+    }
+    return 0
+}
+
+// selectVersions is minimal version selection over the requirement graph
+// from direct: each module at the highest version anything requires.
+// Every module visited is fetched (and its hash checked or added).
+func selectVersions(direct []load.Require, sums mut map[string]string) ([]load.Require, error) {
+    let mut chosen map[string]string
+    let mut todo []load.Require
+    for r in direct {
+        append(mut todo, clone(r))
+    }
+    let mut visited map[string]bool
+    for len(todo) > 0 {
+        let r = take(mut todo[len(todo) - 1])
+        truncate(mut todo, len(todo) - 1)
+        let cur, have = chosen.get(r.Path)
+        if have && load.CompareVersions(cur, r.Version) >= 0 {
+            continue
+        }
+        chosen.set(clone(r.Path), clone(r.Version))
+        let key = r.Path + " " + r.Version
+        if visited.has(key) {
+            continue
+        }
+        visited.set(clone(key), true)
+        let dir, ?ferr = fetch(r.Path, r.Version, mut sums)
+        let data, merr = os.ReadFile(dir + "/honk.mod")
+        if merr != error.No {
+            continue // no honk.mod: no requirements
+        }
+        let text, _ = string(data)
+        let dm, line, msg = load.ParseMod(text)
+        if line != 0 {
+            return []load.Require{}, error(fmt.Sprintf("{}@{}/honk.mod:{}: {}", r.Path, r.Version, line, msg))
+        }
+        for q in dm.Requires {
+            append(mut todo, load.Require{ Path: clone(q.Path), Version: clone(q.Version) })
+        }
+    }
+    let mut out []load.Require
+    for p in chosen.keys() {
+        let v, _ = chosen.get(p)
+        append(mut out, load.Require{ Path: clone(p), Version: clone(v) })
+    }
+    return out, error.No
+}
+
+// writeModSum writes honk.mod (direct requirements, then the rest as
+// indirect) and honk.sum (the selected modules' hashes only).
+func writeModSum(root string, m load.ModFile, direct []load.Require, selected []load.Require, sums map[string]string) error {
+    let mut reqs []load.Require
+    let mut kept map[string]string
+    for r in selected {
+        let mut indirect = true
+        for d in direct {
+            if d.Path == r.Path {
+                indirect = false
+            }
+        }
+        append(mut reqs, load.Require{ Path: clone(r.Path), Version: clone(r.Version), Indirect: indirect })
+        let key = r.Path + " " + r.Version
+        let h, _ = sums.get(key)
+        kept.set(own key, clone(h))
+    }
+    let ?werr = os.WriteFile(root + "/honk.mod", []u8(load.FormatMod(m, reqs)))
+    return load.WriteSum(root, kept)
+}
+
+// fetch puts a module's version in the cache (unless there) and checks
+// its hash against honk.sum's, or records it: the directory.
+func fetch(modPath string, version string, sums mut map[string]string) (string, error) {
+    let cache = load.ModCache()
+    let dir = load.ModDir(cache, modPath, version)
+    let key = modPath + " " + version
+    if !isDirectory(dir) {
+        let parentDir = path.Dir(dir)
+        let ?merr = os.MkdirAll(parentDir)
+        let tmp = dir + ".tmp"
+        let _ = os.RemoveAll(tmp)
+        let url = gitBase() + modPath
+        eprintln(fmt.Sprintf("honk: downloading {} {}", modPath, version))
+        let mut cmd = exec.Command("git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", version, url, tmp)
+        let out, cerr = cmd.CombinedOutput()
+        if cerr != error.No {
+            let _ = os.RemoveAll(tmp)
+            let text, _ = string(out)
+            return "", error(fmt.Sprintf("honk: cannot fetch {} {} from {}: {} {}", modPath, version, url, cerr, strings.TrimSpace(text)))
+        }
+        let ?gerr = os.RemoveAll(tmp + "/.git")
+        let ?rerr = os.Rename(tmp, dir)
+    }
+    let h, ?herr = load.TreeHash(dir)
+    let want, known = sums.get(key)
+    if known && want != h {
+        return "", error(fmt.Sprintf("honk: {} {}: checksum mismatch\n\thonk.sum:   {}\n\tdownloaded: {}\n(the tag was moved, or the cache altered: remove {} to fetch it again)",
+            modPath, version, want, h, dir))
+    }
+    if !known {
+        sums.set(own key, own h)
+    }
+    return dir, error.No
+}
+
+// latest is the highest release tag of a module (prereleases only if it
+// has nothing else).
+func latest(modPath string) (string, error) {
+    let url = gitBase() + modPath
+    let mut cmd = exec.Command("git", "ls-remote", "--tags", "--refs", url)
+    let out, err = cmd.CombinedOutput()
+    let text, _ = string(out)
+    if err != error.No {
+        return "", error(fmt.Sprintf("honk: cannot list the tags of {} at {}: {} {}", modPath, url, err, strings.TrimSpace(text)))
+    }
+    let mut best = ""
+    let mut bestPre = ""
+    for line in strings.Split(text, "\n") {
+        let f = strings.Fields(line)
+        if len(f) != 2 || !strings.HasPrefix(f[1], "refs/tags/") {
+            continue
+        }
+        let tag = strings.TrimPrefix(f[1], "refs/tags/")
+        if !load.ValidVersion(tag) {
+            continue
+        }
+        if strings.Contains(tag, "-") {
+            if bestPre == "" || load.CompareVersions(tag, bestPre) > 0 {
+                bestPre = clone(tag)
+            }
+        } else if best == "" || load.CompareVersions(tag, best) > 0 {
+            best = clone(tag)
+        }
+    }
+    if best == "" {
+        best = bestPre
+    }
+    if best == "" {
+        return "", error(fmt.Sprintf("honk: {} has no version tags (like v1.0.0)", modPath))
+    }
+    return best, error.No
+}
+
+func gitBase() string {
+    let b = os.Getenv("HONK_GITBASE")
+    if b == "" {
+        return "https://"
+    }
+    if !strings.HasSuffix(b, "/") {
+        return b + "/"
+    }
+    return clone(b)
+}
+
+func isDirectory(p string) bool {
+    let st, err = os.Stat(p)
+    return err == error.No && st.IsDir()
+}
+
+// modCmd: honk mod download | verify | vendor.
+func modCmd(args []string) int {
+    if len(args) != 1 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+        fmt.Print(helpMod)
+        if len(args) == 1 {
+            return 0
+        }
+        return 2
+    }
+    let root, rerr = load.FindRoot(".")
+    if rerr != error.No {
+        eprintErr(rerr)
+        return 1
+    }
+    let m, merr = load.ReadMod(root)
+    if merr != error.No {
+        eprintErr(merr)
+        return 1
+    }
+    let mut sums, serr = load.ReadSum(root)
+    if serr != error.No {
+        eprintErr(serr)
+        return 1
+    }
+    match args[0] {
+        "download" {
+            for r in m.Requires {
+                let _, ferr = fetch(r.Path, r.Version, mut sums)
+                if ferr != error.No {
+                    eprintErr(ferr)
+                    return 1
+                }
+            }
+            let werr = load.WriteSum(root, sums)
+            if werr != error.No {
+                eprintErr(werr)
+                return 1
+            }
+            return 0
+        }
+        "verify" {
+            let mut bad = 0
+            for r in m.Requires {
+                let mut dir = load.ModDir(load.ModCache(), r.Path, r.Version)
+                if isDirectory(root + "/vendor/" + r.Path) {
+                    dir = root + "/vendor/" + r.Path
+                }
+                let h, herr = load.TreeHash(dir)
+                let want, known = sums.get(r.Path + " " + r.Version)
+                if herr != error.No {
+                    eprintln(fmt.Sprintf("{} {}: {}", r.Path, r.Version, herr))
+                    bad++
+                } else if !known {
+                    eprintln(fmt.Sprintf("{} {}: not in honk.sum", r.Path, r.Version))
+                    bad++
+                } else if h != want {
+                    eprintln(fmt.Sprintf("{} {}: {} has {}, honk.sum {}", r.Path, r.Version, dir, h, want))
+                    bad++
+                }
+            }
+            if bad > 0 {
+                return 1
+            }
+            fmt.Println("all modules verified")
+            return 0
+        }
+        "vendor" {
+            let verr = vendor(root, m, mut sums)
+            if verr != error.No {
+                eprintErr(verr)
+                return 1
+            }
+            return 0
+        }
+    }
+    eprintln(fmt.Sprintf("honk mod: unknown command {}", strconv.Quote(args[0])))
+    return 2
+}
+
+// vendor copies every required module into vendor/<path> and lists them
+// in vendor/modules.txt (builds then read vendor/ instead of the cache).
+func vendor(root string, m load.ModFile, sums mut map[string]string) error {
+    let vdir = root + "/vendor"
+    let ?rerr = os.RemoveAll(vdir)
+    let mut list = ""
+    for r in m.Requires {
+        let dir, ?ferr = fetch(r.Path, r.Version, mut sums)
+        let ?cerr = copyTree(dir, vdir + "/" + r.Path)
+        list += r.Path + " " + r.Version + "\n"
+    }
+    let ?merr = os.MkdirAll(vdir)
+    let ?werr = os.WriteFile(vdir + "/modules.txt", []u8(list))
+    return load.WriteSum(root, sums)
+}
+
+func copyTree(from string, to string) error {
+    let ?merr = os.MkdirAll(to)
+    let entries, ?err = os.ReadDir(from)
+    for e in entries {
+        let name = e.Name()
+        if e.IsDir() {
+            let ?cerr = copyTree(from + "/" + name, to + "/" + name)
+        } else {
+            let data, ?rerr = os.ReadFile(from + "/" + name)
+            let ?werr = os.WriteFile(to + "/" + name, data)
+        }
+    }
+    return error.No
+}

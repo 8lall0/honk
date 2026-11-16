@@ -16,6 +16,8 @@ decisions below disagree, the decisions below are newer.
 $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # clang (Windows: MinGW target)
 ./honk build -o honk_new.exe . ; mv -Force honk_new.exe honk.exe   # rebuild the compiler with itself
 ./honk init [-name n] [dir]    # start a project: honk.mod (+ main.hk if the dir has no .hk files)
+./honk get path[@version]      # require a module from elsewhere (git tag; minimal version selection; honk.mod + honk.sum)
+./honk mod download|verify|vendor   # the required modules: into the cache / check hashes / copy into vendor/
 ./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
 ./honk check examples/modules  # type-check + ownership-check only (with the module's _test.hk files)
@@ -413,6 +415,29 @@ changed) before committing.
   a directory must declare the same module name, matching the directory's last
   segment; imports are root-relative paths (`import "util/text"`, alias
   `import t "util/text"`); exports by capitalization. `honk run <dir>`.
+  **Modules from elsewhere** (2026-11-16, decision 2, user's call: git
+  require + honk.sum + cache + vendoring, no registry): load/mod.hk
+  (ParseMod/FormatMod, `require <path> <version> [// indirect]`,
+  semver tags, `IsDepPath`: first segment has a dot, `TreeHash` = Go's
+  dirhash h1 idea, honk.sum "path version hash", ModCache =
+  $HONK_MODCACHE or ~/.cache/honk/mod/<path>@<version>); the loader
+  (`readMod`) takes vendor/<path> when vendor/modules.txt lists the same
+  versions, else the cache, requiring a honk.sum entry (never
+  downloads); a dotted import resolves to the longest required prefix
+  (`ownerOf`), a plain import inside a required module to that module's
+  own directory (path rewritten to the full one), its name checked
+  against the import path's last segment, its files shown
+  path@version/...; the first use of a module checks its own honk.mod's
+  requirements against the root's (`depCheck`). The root honk.mod lists
+  the whole build (Go 1.17's pruned graph), so loading does no version
+  selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
+  --depth 1 --branch over $HONK_GITBASE, default https://; minimal
+  version selection over the graph; rewrites honk.mod, direct first,
+  then // indirect), `honk mod download|verify|vendor`. Trust: a module
+  from elsewhere only via the trusted file; only the root's link lines.
+  `os.RemoveAll` added. examples/deps (vendored), scripts/deps-test.sh
+  (local git repos: selection, @latest, vendor, verify, moved tags...;
+  nightly).
 - **Concurrency**: `p.Go(f(args))` on a `thread.Pool` the program made, or
   `thread.Spawn(f(args))` (an OS thread; args must be copy types or `own`); `chan T`
   (copy handle), `make(chan T, n)`, `send`, `recv` → `(T, bool)`, `close`,

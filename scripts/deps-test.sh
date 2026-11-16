@@ -1,0 +1,153 @@
+#!/bin/sh
+# deps-test.sh: modules from elsewhere, end to end, without the network:
+# git repositories made here and fetched through HONK_GITBASE=file://, a
+# module cache of its own. honk get (versions, minimal version selection,
+# indirect requirements, @latest), building from the cache, honk mod
+# verify/vendor, and the errors (missing sums, unrequired imports, a
+# dependency needing more than honk.mod selects, a moved tag). Exit status
+# 1 if a check failed.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+HONK=${HONK:-$ROOT/honk}
+export HONKROOT="$ROOT"
+T=$(mktemp -d /tmp/honk-deps.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+export HONK_GITBASE="file://$T/repos/"
+export HONK_MODCACHE="$T/cache"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+fails=0
+check() { # name expected command...
+    name=$1; want=$2; shift 2
+    out=$("$@" 2>&1)
+    if printf '%s' "$out" | grep -q -- "$want"; then
+        echo "ok    $name"
+    else
+        echo "FAIL  $name: want '$want', got: $(printf '%s' "$out" | head -5 | tr '\n' ' ' | cut -c1-300)"
+        fails=$((fails + 1))
+    fi
+}
+succeeds() { # name command...
+    name=$1; shift
+    if out=$("$@" 2>&1); then
+        echo "ok    $name"
+    else
+        echo "FAIL  $name: $(printf '%s' "$out" | head -5 | tr '\n' ' ' | cut -c1-300)"
+        fails=$((fails + 1))
+    fi
+}
+commit() { # dir tag
+    (cd "$1" && git add -A && git commit -q -m "$2" && git tag "$2")
+}
+
+# example.org/units: v1.0.0, v1.1.0, v1.2.0
+U=$T/repos/example.org/units
+mkdir -p "$U"
+(cd "$U" && git init -q)
+printf 'module units\n' > "$U/honk.mod"
+for v in 0 1 2; do
+    printf 'module units\n\n// Version is the release.\nfunc Version() string {\n    return "1.%s"\n}\n' "$v" > "$U/units.hk"
+    commit "$U" "v1.$v.0"
+done
+
+# example.org/geo v1.0.0: requires units v1.1.0; a subdirectory module
+# (shapes) and an internal one imported by a plain path
+G=$T/repos/example.org/geo
+mkdir -p "$G/shapes" "$G/internal/calc"
+(cd "$G" && git init -q)
+printf 'module geo\n\nrequire example.org/units v1.1.0\n' > "$G/honk.mod"
+cat > "$G/geo.hk" <<'EOF'
+module geo
+
+import "example.org/units"
+import "internal/calc"
+
+// Area is a w by h rectangle's area.
+func Area(w int, h int) int {
+    return calc.Mul(w, h)
+}
+
+// Units is the units module's release.
+func Units() string {
+    return units.Version()
+}
+EOF
+cat > "$G/internal/calc/calc.hk" <<'EOF'
+module calc
+
+func Mul(a int, b int) int {
+    return a * b
+}
+EOF
+cat > "$G/shapes/shapes.hk" <<'EOF'
+module shapes
+
+import "example.org/geo"
+
+// Square is a side by side square's area.
+func Square(side int) int {
+    return geo.Area(side, side)
+}
+EOF
+commit "$G" v1.0.0
+
+# the project
+A=$T/app
+mkdir -p "$A"
+printf 'module app\n' > "$A/honk.mod"
+cat > "$A/main.hk" <<'EOF'
+module main
+
+import "example.org/geo"
+import "example.org/geo/shapes"
+import "fmt"
+
+func main() {
+    fmt.Println("area", geo.Area(3, 4), "square", shapes.Square(5), "units", geo.Units())
+}
+EOF
+cd "$A"
+check "get: direct and indirect" "example.org/units v1.1.0" "$HONK" get example.org/geo@v1.0.0
+check "honk.mod: indirect marked" "require example.org/units v1.1.0 // indirect" cat honk.mod
+check "honk.sum: both modules" "example.org/units v1.1.0 h1:" cat honk.sum
+check "run from the cache" "area 12 square 25 units 1.1" "$HONK" run .
+check "get @latest" "example.org/units v1.2.0" "$HONK" get example.org/units
+check "upgraded by selection" "units 1.2" "$HONK" run .
+check "honk.mod: units direct now" "require example.org/units v1.2.0$" cat honk.mod
+check "verify" "all modules verified" "$HONK" mod verify
+
+# vendor: builds without the cache
+succeeds "vendor" "$HONK" mod vendor
+check "vendor/modules.txt" "example.org/geo v1.0.0" cat vendor/modules.txt
+check "run from vendor, no cache" "area 12 square 25 units 1.2" env HONK_MODCACHE="$T/nocache" "$HONK" run .
+rm -rf vendor
+
+# the cache altered: verify sees it
+chmod -R u+w "$HONK_MODCACHE"
+echo "// altered" >> "$HONK_MODCACHE/example.org/geo@v1.0.0/geo.hk"
+check "verify: altered cache" "honk.sum h1:" "$HONK" mod verify
+rm -rf "$HONK_MODCACHE/example.org/geo@v1.0.0"
+
+# errors
+cp honk.sum honk.sum.ok
+grep -v "^example.org/geo " honk.sum.ok > honk.sum
+check "missing sum" "missing honk.sum entry for example.org/geo v1.0.0: run honk mod download" "$HONK" run .
+cp honk.sum.ok honk.sum
+check "not downloaded" "example.org/geo v1.0.0 is not in the module cache: run honk mod download" "$HONK" run .
+succeeds "download" "$HONK" mod download
+check "run after download" "area 12" "$HONK" run .
+printf 'module main\n\nimport "example.org/other"\n\nfunc main() {\n    other.F()\n}\n' > "$T/app/bad.hk.txt"
+mkdir -p "$T/app2" && printf 'module app2\n' > "$T/app2/honk.mod" && cp "$T/app/bad.hk.txt" "$T/app2/main.hk"
+check "unrequired import" "no required module provides \"example.org/other\"" "$HONK" run "$T/app2"
+# a dependency needing more than honk.mod selects
+sed -i 's/require example.org\/units v1.2.0/require example.org\/units v1.0.0/' honk.mod
+printf 'example.org/units v1.0.0 %s\n' "$(grep '^example.org/units' honk.sum | cut -d' ' -f3)" >> honk.sum
+"$HONK" mod download > /dev/null 2>&1
+check "dependency needs more" "example.org/geo v1.0.0 requires example.org/units v1.1.0, which honk.mod does not have" "$HONK" run .
+cp honk.sum.ok honk.sum
+check "get repairs it" "example.org/units v1.1.0" "$HONK" get example.org/units@v1.1.0
+# a moved tag: the hash no longer matches
+(cd "$G" && echo "// moved" >> geo.hk && git commit -qam moved && git tag -f v1.0.0 > /dev/null)
+rm -rf "$HONK_MODCACHE/example.org/geo@v1.0.0"
+check "moved tag" "checksum mismatch" "$HONK" mod download
+echo "$fails failed"
+[ "$fails" -eq 0 ]
