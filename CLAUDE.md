@@ -16,6 +16,7 @@ decisions below disagree, the decisions below are newer.
 $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # clang (Windows: MinGW target)
 ./honk build -o honk_new.exe . ; mv -Force honk_new.exe honk.exe   # rebuild the compiler with itself
 ./honk init [-name n] [dir]    # start a project: honk.mod (+ main.hk if the dir has no .hk files)
+./honk doc [-all] [module] [Name[.Method]]   # documentation from doc comments (honk doc std: the std list)
 ./honk get path[@version]      # require a module from elsewhere (git tag; minimal version selection; honk.mod + honk.sum)
 ./honk mod download|verify|vendor   # the required modules: into the cache / check hashes / copy into vendor/
 ./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
@@ -762,6 +763,21 @@ changed) before committing.
   there is no default pool. A goroutine holds a pool slot
   while running and releases it while waiting (park, native call). Pools are
   detached handles. `routine`: ID, Name, Count, Yield, NumCPU.
+- **Stability and honk doc** (2026-11-16, decision 4): from 1.0 the
+  language and std change only compatibly, except what a doc comment
+  paragraph starting "Experimental" marks (on a declaration, or in the
+  module's doc comment for the module): net/quic, net/http/qpack, simd
+  (also in scripts/gen_simd.py's header), HTTP/3 in net/http
+  (ListenAndServeHTTP3, ServeHTTP3, Client.HTTP3's field comment), the
+  QUIC parts of crypto/tls. `honk doc` (doc.hk; `load.Sources` finds a
+  std/project/required module's files) prints a module's doc comment
+  (one starting "Package <name>" preferred, then the file named after
+  the module) and exported declarations from their source lines
+  (unexported fields hidden, methods under their type), or one
+  declaration; marks experimental ones; `honk doc std` lists std
+  (internal modules hidden). The suite checks every std module has a
+  "Package <name>" doc (tests/main.hk checkDocs); the format check now
+  covers fuzz/, interop/ and the root's .hk files.
 - **std imports have no prefix**: `import "strings"`, `import "math/big"`; `std/x` is an error; a
   project dir named like a std module makes the import ambiguous (error).
   Internally std modules keep the path `std/<name>` (natives, trust).

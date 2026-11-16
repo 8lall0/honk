@@ -11,11 +11,22 @@ import "crypto/rand"
 import "crypto/x509"
 import "strings"
 
+// QUIC's encryption levels (Initial, Handshake, 1-RTT).
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 let QUICInitial = 0
+
+// Experimental: as QUICInitial.
 let QUICHandshake = 2
+
+// Experimental: as QUICInitial.
 let QUICApplication = 3
 
 // QUICClient is a client's TLS handshake for a QUIC connection.
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 struct QUICClient {
     config     Config
     params     []u8
@@ -41,6 +52,9 @@ struct QUICClient {
 
 // NewQUICClient starts a handshake offering transport parameters params
 // (QUIC's encoding) and config.NextProtos (QUIC requires ALPN).
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func NewQUICClient(config Config, params []u8) (QUICClient, error) {
     let share, ?kerr = newKeyShare(X25519)
     let mut q = QUICClient{ config: clone(config), params: clone(params), random: rand.Bytes(32), share: share }
@@ -382,6 +396,9 @@ func (q mut QUICClient) verify(ders [][]u8) error {
 // QUICKeys are the packet protection key, IV and header protection key
 // of a traffic secret, for suite id (the Initial secrets use
 // TLS_AES_128_GCM_SHA256).
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func QUICKeys(id int, secret []u8) ([]u8, []u8, []u8) {
     let s, _ = suiteOf(id)
     return s.expandLabel(secret, "quic key", []u8{}, s.keyLen), s.expandLabel(secret, "quic iv", []u8{}, 12),
@@ -390,6 +407,9 @@ func QUICKeys(id int, secret []u8) ([]u8, []u8, []u8) {
 
 // QUICInitialSecrets are the client's and server's Initial secrets for
 // the client's first destination connection ID (QUIC v1).
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func QUICInitialSecrets(dcid []u8) ([]u8, []u8) {
     let s, _ = suiteOf(TLS_AES_128_GCM_SHA256)
     let salt = []u8{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
@@ -398,6 +418,9 @@ func QUICInitialSecrets(dcid []u8) ([]u8, []u8) {
 }
 
 // QUICAEAD is suite id's AEAD with key.
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func QUICAEAD(id int, key []u8) cipher.AEAD {
     let s, _ = suiteOf(id)
     return s.aead(key)
@@ -406,6 +429,9 @@ func QUICAEAD(id int, key []u8) cipher.AEAD {
 // QUICHeaderMask is the 5-byte header protection mask of a 16-byte
 // sample: AES-ECB of the sample, or ChaCha20 with the sample as counter
 // and nonce.
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
     let s, _ = suiteOf(id)
     if s.chacha {
@@ -425,6 +451,9 @@ func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
 }
 
 // QUICNextSecret is the next traffic secret of a key update ("quic ku").
+//
+// Experimental: for net/quic (QUIC's TLS without records), which may
+// still change in incompatible ways.
 func QUICNextSecret(id int, secret []u8) []u8 {
     let s, _ = suiteOf(id)
     return s.expandLabel(secret, "quic ku", []u8{}, s.hashLen())

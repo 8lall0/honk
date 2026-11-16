@@ -22,6 +22,7 @@ Commands:
     check    check a program for errors, without building it
     test     run the tests of modules (_test.hk files)
     fmt      format Honk source files
+    doc      show the documentation of a module or a declaration
     get      add or change the modules a project requires
     mod      download, verify or vendor the required modules
     help     show the help of a command
@@ -235,6 +236,33 @@ Examples:
     honk init -name app src
 `
 
+let helpDoc = `Usage: honk doc [-all] [module] [Name[.Method]]
+
+Doc shows documentation from the source, as go doc: a module's doc comment
+(the comments right above its 'module' line) and its exported
+declarations, or one declaration with its doc comment and, for a type, its
+methods. The module is a standard library module (net/http), a path from
+the project's root (util/text), a required module's path, or the module in
+the current directory (none given, or "."). "honk doc std" lists the
+standard library.
+
+A doc comment that starts with "Experimental" marks what it documents (the
+whole module when it is the module's doc comment): such an API may still
+change in incompatible ways. honk doc marks them.
+
+Flags:
+
+    -all    every exported declaration with its doc comment
+
+Examples:
+
+    honk doc std
+    honk doc net/http
+    honk doc net/http Client
+    honk doc net/http.Client.Do
+    honk doc -all strings
+`
+
 let helpGet = `Usage: honk get path[@version]...
 
 Get adds modules from elsewhere to the project, or changes their versions:
@@ -301,6 +329,9 @@ func helpOf(cmd string) string {
         }
         "get" {
             return helpGet
+        }
+        "doc" {
+            return helpDoc
         }
         "mod" {
             return helpMod

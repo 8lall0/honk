@@ -559,6 +559,9 @@ struct h3out {
 // with the PEM certificate chain and key of certFile and keyFile (none:
 // TLSConfig's). Clients find it through an Alt-Svc header (h3=":port")
 // the handlers of the TCP server may set.
+//
+// Experimental: HTTP/3 (over net/quic) may still change in incompatible
+// ways.
 func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
     let mut config = clone(s.TLSConfig)
     if certFile != "" || keyFile != "" {
@@ -581,6 +584,9 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
 // ServeHTTP3 serves HTTP/3 on a QUIC listener (its config's NextProtos
 // must hold "h3"). IdleTimeout, unless the listener has its own, is
 // QUIC's: a connection with no packet for that long ends.
+//
+// Experimental: HTTP/3 (over net/quic) may still change in incompatible
+// ways.
 func (s Server) ServeHTTP3(l own quic.Listener) error {
     if s.Pool.IsZero() {
         return ErrNoPool
@@ -939,6 +945,9 @@ func (sv mut h3Server) respond(r own h2result) {
 
 // ListenAndServeHTTP3 listens on addr (UDP) and serves handler over
 // HTTP/3.
+//
+// Experimental: HTTP/3 (over net/quic) may still change in incompatible
+// ways.
 func ListenAndServeHTTP3(addr string, certFile string, keyFile string, handler own ServeMux) error {
     return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServeHTTP3(certFile, keyFile)
 }

@@ -73,6 +73,12 @@ func main() error {
         failed++
     }
 
+    let undocumented = checkDocs(honk)
+    if undocumented != "" {
+        fmt.Println(fmt.Sprintf("FAIL doc: {}", undocumented))
+        failed++
+    }
+
     let mut jobs, ?err = listJobs(filter)
     let skip = fs.GetString("skip")
     if skip != "" {
@@ -535,9 +541,39 @@ func tempDir() string {
 // checkFormat lists the repository's .hk files that honk fmt would change
 // (files that do not lex, like some must-fail programs, are skipped).
 func checkFormat(honk string) string {
-    let args = []string{"fmt", "-l", "syntax", "load", "check", "std", "tests", "examples", "main.hk", "help.hk"}
+    let args = []string{"fmt", "-l", "syntax", "load", "check", "std", "tests", "examples", "fuzz", "interop", "main.hk", "help.hk", "mod.hk",
+        "doc.hk", "test.hk"}
     let out, _, _ = honkRun(honk, args, "")
     return strings.TrimSpace(out)
+}
+
+// checkDocs checks that honk doc std lists every standard library module
+// with a doc comment ("Package <name> ..."); "" if it does.
+func checkDocs(honk string) string {
+    let out, errs, code = honkRun(honk, []string{"doc", "std"}, "")
+    if code != 0 {
+        return fmt.Sprintf("honk doc std: exit {}\n{}", code, errs)
+    }
+    let mut bad []string
+    let mut n = 0
+    for line in strings.Split(out, "\n") {
+        let f = strings.Fields(line)
+        if len(f) == 0 {
+            continue
+        }
+        n++
+        let name = clone(f[0][strings.LastIndex(f[0], "/") + 1:])
+        if !strings.Contains(line, "Package " + name + " ") {
+            append(mut bad, clone(f[0]))
+        }
+    }
+    if n < 40 {
+        return fmt.Sprintf("honk doc std listed {} modules", n)
+    }
+    if len(bad) > 0 {
+        return "modules without a doc comment starting \"Package <name>\": " + strings.Join(bad, ", ")
+    }
+    return ""
 }
 
 // ---------- bootstrap ----------

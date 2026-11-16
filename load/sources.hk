@@ -1,0 +1,97 @@
+// Sources finds a module's files for honk doc, as the loader would:
+// the standard library, a directory of the project, or a required module.
+module load
+
+import "fmt"
+import "os"
+import "path"
+import "sort"
+import "strings"
+
+// Source is one file of a module.
+struct Source {
+    Name string // shown: std/net/http/client.hk, util/text/text.hk...
+    Text string
+}
+
+// Sources returns the module's import path as written and its .hk files
+// (not tests; other architectures' files left out) for spec: "" or "."
+// (the module in dir), a standard library module (net/http), a path from
+// the project's root (util/text), or a required module's path. The
+// standard library comes first, as for imports.
+func Sources(dir string, spec string, arch string) (string, []Source, error) {
+    let mut files []Source
+    if spec != "" && spec != "." && !strings.HasPrefix(spec, "./") && !IsDepPath(spec) {
+        let std, why = stdSourcesIn(os.Getenv("HONKROOT"))
+        if why == "" {
+            let prefix = "std/" + spec + "/"
+            for e in std {
+                let rest = strings.TrimPrefix(e.Path, prefix)
+                if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, arch) {
+                    append(mut files, Source{ Name: clone(e.Path), Text: clone(e.Data) })
+                }
+            }
+            if len(files) > 0 {
+                sort.SliceFunc(mut files, func(a Source, b Source) bool {
+                    return a.Name < b.Name
+                })
+                return clone(spec), files, error.No
+            }
+        }
+    }
+    let root, ?rerr = FindRoot(dir)
+    let mut target = ""
+    let mut shown = clone(spec)
+    if spec == "" || spec == "." {
+        let abs, ?aerr = absPath(dir)
+        target = abs
+        shown = relSlash(root, target)
+    } else if strings.HasPrefix(spec, "./") {
+        let abs, ?aerr = absPath(path.Join(dir, spec))
+        target = abs
+        shown = relSlash(root, target)
+    } else if IsDepPath(spec) {
+        let m, ?merr = ReadMod(root)
+        let k = ownerOf(m.Requires, spec)
+        if k < 0 {
+            return "", files, error(fmt.Sprintf("no required module provides {} (honk.mod)", spec))
+        }
+        let r = m.Requires[k]
+        let mut base = ModDir(ModCache(), r.Path, r.Version)
+        if isFile(path.Join(root, "vendor", "modules.txt")) {
+            base = path.Join(root, "vendor", r.Path)
+        }
+        target = base + clone(spec[len(r.Path):])
+    } else {
+        target = path.Join(root, spec)
+    }
+    let entries, eerr = os.ReadDir(target)
+    if eerr != error.No {
+        return "", files, error(fmt.Sprintf("no module {}: not in the standard library, the project or honk.mod's requirements", spec))
+    }
+    for e in entries {
+        let n = e.Name()
+        if !e.IsDir() && strings.HasSuffix(n, ".hk") && keepFile(n, arch) {
+            let data, ?ferr = os.ReadFile(path.Join(target, n))
+            let text, _ = string(data)
+            let mut name = relSlash(root, path.Join(target, n))
+            if IsDepPath(spec) {
+                name = spec + "/" + n
+            }
+            append(mut files, Source{ Name: name, Text: text })
+        }
+    }
+    if len(files) == 0 {
+        return "", files, error(fmt.Sprintf("no .hk files in {}", target))
+    }
+    sort.SliceFunc(mut files, func(a Source, b Source) bool {
+        return a.Name < b.Name
+    })
+    return shown, files, error.No
+}
+
+// keepFile: not a test, and for arch if it is an architecture's file.
+func keepFile(name string, arch string) bool {
+    let a = archOf(name)
+    return !strings.HasSuffix(name, "_test.hk") && (a == "" || a == arch)
+}

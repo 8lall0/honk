@@ -1412,6 +1412,8 @@ qsort(mut xs, 8, 4, byValue)
 
 The standard library ships with the compiler and is imported by name, as in Go: `import "strings"`, used as `strings.Split(s, ",")`. Its modules are trusted. A project directory with the same name as a standard library module makes that import ambiguous, which is a compile error. It follows Go's packages and names wherever Honk can express them.
 
+**Stability** (decision 4 of the 1.0 plan): from 1.0, the language and the standard library change only compatibly: a program that builds keeps building and means the same. The exception is what is marked **experimental**: a doc comment paragraph starting `Experimental` on a declaration, or in a module's doc comment for the whole module. Today: `net/quic`, `net/http/qpack`, `simd`, HTTP/3 in `net/http` (`Client.HTTP3`, `ListenAndServeHTTP3`, `ServeHTTP3`) and the QUIC parts of `crypto/tls`. Experimental APIs can be imported freely; `honk doc` marks them. `honk doc [module] [Name[.Method]]` shows any module's documentation from its doc comments (the comments right above a declaration, or above `module`), and `honk doc std` lists the standard library.
+
 | Module | Contents |
 | --- | --- |
 | `os` | `Args`, `Getenv`, `LookupEnv`, `Environ`, `Exit`, `GOOS`, `GOARCH`, `Executable`, `TempDir`; `ErrNotExist`, `ErrExist`, `ErrPermission`, `ErrClosed`, `ErrDeadlineExceeded`; `File` (`Stdin`, `Stdout`, `Stderr`, `Open`, `Create`, `OpenAppend`; methods `Read`, `Write`, `WriteString`, `Seek`, `Close`, `Name`); `ReadFile`, `WriteFile`, `Stat`, `ReadDir`, `Remove`, `Rename`, `Chmod`, `MkdirAll`, `Getwd` |
