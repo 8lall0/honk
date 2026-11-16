@@ -36,6 +36,7 @@ structure Scope where
   ts : List String := []  -- strings
   ps : List String := []  -- struct P values
   ms : List String := []  -- map[int]int values
+  ns : List String := []  -- enum E values
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
@@ -124,6 +125,13 @@ def owned : SExpr → SExpr
   | .svar t => .copy t
   | e => e
 
+def genN (sc : Scope) (d : Nat) : Gen NExpr := do
+  if !sc.ns.isEmpty && (← rand 3) == 0 then pure (.nvar (← pickFrom sc.ns))
+  else match ← rand 3 with
+    | 0 => pure (.ctor 0 [])
+    | 1 => do pure (.ctor 1 [← genE sc none d])
+    | _ => do pure (.ctor 2 [← genE sc none d, ← genE sc none d])
+
 def genP (sc : Scope) (d : Nat) : Gen PExpr := do
   if !sc.ps.isEmpty && (← rand 2) == 0 then pure (.pvar (← pickFrom sc.ps))
   else pure (.plit (← genE sc none d) (← genE sc none d))
@@ -138,6 +146,8 @@ def genC (sc : Scope) (d : Nat) : Gen Cond := do
     pure (.peq ((← rand 2) == 0) (.pvar (← pickFrom sc.ps)) (← genP sc d))
   else if which == 2 && !sc.ms.isEmpty then do
     pure (.mhas (← pickFrom sc.ms) (← genE sc none d))
+  else if which == 3 && !sc.ns.isEmpty then do
+    pure (.neq ((← rand 2) == 0) (.nvar (← pickFrom sc.ns)) (← genN sc d))
   else
   let c ← rand cmps.length
   let base := Cond.cmp (cmps.getD c .lt) (← genE sc none d) (← genE sc none d)
@@ -172,12 +182,17 @@ def readsP : PExpr → List String
   | .pvar p => [p]
   | .plit x y => readsE x ++ readsE y
 
+def readsN : NExpr → List String
+  | .nvar x => [x]
+  | .ctor _ args => args.flatMap readsE
+
 def readsC : Cond → List String
   | .cmp _ a b => readsE a ++ readsE b
   | .and a b => readsC a ++ readsC b
   | .scmp _ a b => readsS' a ++ readsS' b
   | .peq _ a b => readsP a ++ readsP b
   | .mhas m k => m :: readsE k
+  | .neq _ a b => readsN a ++ readsN b
 
 partial def readsS : Stmt → List String
   | .letE _ e | .set _ e | .print e | .ret e => readsE e
@@ -194,13 +209,16 @@ partial def readsS : Stmt → List String
   | .mdel m k | .mget _ m k => m :: readsE k
   | .printM m => [m]
   | .mloop _ _ m body => m :: body.flatMap readsS
+  | .letN _ e | .setN _ e => readsN e
+  | .printN x => [x]
+  | .matchN x c _ ab _ _ bb => x :: c.flatMap readsS ++ ab.flatMap readsS ++ bb.flatMap readsS
   | _ => []
 
 /-- a block; in a function (`inFn`), it may return -/
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 31
+    let k ← rand 36
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -302,6 +320,29 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         -- the body cannot change (or name) the map it ranges over
         let body ← genBlock { sc with rv := kv :: vv :: sc.rv, ms := sc.ms.filter (· != m) } inFn (depth - 1) (n / 2)
         pure (.mloop kv vv m body :: (← rest sc))
+    | 31 | 32 => do
+      let x ← fresh "n"
+      let e ← genN sc d
+      let more ← rest { sc with ns := x :: sc.ns }
+      pure (.letN x e :: more ++ useAll [x] more)
+    | 33 =>
+      if sc.ns.isEmpty then rest sc else do
+        pure (.setN (← pickFrom sc.ns) (← genN sc d) :: (← rest sc))
+    | 34 =>
+      if sc.ns.isEmpty then rest sc else do
+        pure (.printN (← pickFrom sc.ns) :: (← rest sc))
+    | 35 =>
+      if sc.ns.isEmpty || depth = 0 then rest sc else do
+        let x ← pickFrom sc.ns
+        -- an arm cannot change the subject (its bindings borrow it)
+        let inner := { sc with ns := sc.ns.filter (· != x) }
+        let a ← fresh "a"
+        let b1 ← fresh "b"
+        let b2 ← fresh "c"
+        let c ← genBlock inner inFn (depth - 1) (n / 3)
+        let ab ← genBlock { inner with rv := a :: inner.rv } inFn (depth - 1) (n / 3)
+        let bb ← genBlock { inner with rv := b1 :: b2 :: inner.rv } inFn (depth - 1) (n / 3)
+        pure (.matchN x c a ab b1 b2 bb :: (← rest sc))
     | _ => rest sc
 where
   /-- prints (in main) or folds into a return what a block declared and
@@ -314,6 +355,7 @@ where
       else if x.startsWith "t" then some (.printS (.svar x))
       else if x.startsWith "r" then some (.printP x)
       else if x.startsWith "m" then some (.printM x)
+      else if x.startsWith "n" then some (.printN x)
       else some (.print (.var x))
 
 /-- A function: params, maybe a read-only slice, a body ending in return -/
@@ -350,6 +392,12 @@ where
     | .ofInt e => s!"str({eSrc e})"
     | .sub t i j => s!"clone({t}[{eSrc i}:{eSrc j}])"
 
+def nSrc : NExpr → String
+  | .nvar x => x
+  | .ctor 0 _ => "C"
+  | .ctor 1 as => s!"A({eSrc (as.getD 0 default)})"
+  | .ctor _ as => s!"B({eSrc (as.getD 0 default)}, {eSrc (as.getD 1 default)})"
+
 def pSrc : PExpr → String
   | .pvar p => p
   | .plit x y => s!"P\{ x: {eSrc x}, y: {eSrc y} }"
@@ -360,6 +408,7 @@ def cSrc : Cond → String
   | .scmp c a b => s!"{eSrc.sSrcE a} {c.sym} {eSrc.sSrcE b}"
   | .peq eq a b => s!"{pSrc a} " ++ (if eq then "==" else "!=") ++ s!" {pSrc b}"
   | .mhas m k => s!"{m}.has({eSrc k})"
+  | .neq eq a b => s!"{nSrc a} " ++ (if eq then "==" else "!=") ++ s!" {nSrc b}"
 
 partial def sSrc (d : Nat) : Stmt → List String
   | .letI x n => [ind d ++ s!"let mut {x} = {n}"]
@@ -380,6 +429,15 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .printP p => [ind d ++ s!"fmt.Println({p})"]
   | .printL xs => [ind d ++ s!"fmt.Println({xs})"]
   | .letM m => [ind d ++ s!"let mut {m} map[int]int"]
+  | .letN x e => [ind d ++ s!"let mut {x} = {nSrc e}"]
+  | .setN x e => [ind d ++ s!"{x} = {nSrc e}"]
+  | .printN x => [ind d ++ s!"fmt.Println({x})"]
+  | .matchN x c a ab b1 b2 bb =>
+    let nm (v : String) (body : List Stmt) := if (body.flatMap readsS).contains v then v else "_"
+    [ind d ++ s!"match {x} \{", ind (d + 1) ++ "C {"] ++ c.flatMap (sSrc (d + 2)) ++
+    [ind (d + 1) ++ "}", ind (d + 1) ++ s!"A({nm a ab}) \{"] ++ ab.flatMap (sSrc (d + 2)) ++
+    [ind (d + 1) ++ "}", ind (d + 1) ++ s!"B({nm b1 bb}, {nm b2 bb}) \{"] ++ bb.flatMap (sSrc (d + 2)) ++
+    [ind (d + 1) ++ "}", ind d ++ "}"]
   | .mset m k v => [ind d ++ s!"{m}.set({eSrc k}, {eSrc v})"]
   | .mdel m k => [ind d ++ s!"{m}.del({eSrc k})"]
   | .mget x m k => [ind d ++ s!"let {x}, _ = {m}.get({eSrc k})"]
@@ -414,7 +472,7 @@ partial def genProgram (size : Nat) : Gen (String × List String × String) := d
   let main := [Stmt.letI "a" (← lit), .letI "b" (← lit)] ++ body ++ [.print (.var "a"), .print (.var "b")]
   let (lines, ending) := run (fns.map (·.2)) main
   let src := "\n".intercalate (["// generated by proof/HonkProof/InterpGen.lean", "module main", "", "import \"fmt\"", "",
-    "struct P {", "    x int", "    y int", "}", ""] ++
+    "struct P {", "    x int", "    y int", "}", "", "enum E {", "    C", "    A(int)", "    B(int, int)", "}", ""] ++
     fns.flatMap (fun (k, f) => fnSrc k f) ++ ["func main() {"] ++ main.flatMap (sSrc 1) ++ ["}", ""])
   pure (src, lines, ending)
 

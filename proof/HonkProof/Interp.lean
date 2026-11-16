@@ -107,6 +107,11 @@ mutual
     | copy (t : String)
 end
 
+/-- a value of `enum E { C; A(int); B(int, int) }`: variant 0 C, 1 A, 2 B -/
+inductive NExpr where
+  | nvar (x : String)
+  | ctor (tag : Nat) (args : List Expr)
+
 /-- a value of `struct P { x int; y int }` (a copy type) -/
 inductive PExpr where
   | pvar (p : String)
@@ -128,6 +133,8 @@ inductive Cond where
   | peq (eq : Bool) (a b : PExpr)
   /-- `m.has(k)` -/
   | mhas (m : String) (k : Expr)
+  /-- `a == b` (eq) or `a != b` on E values -/
+  | neq (eq : Bool) (a b : NExpr)
 
 inductive Stmt where
   | letI (x : String) (n : Int)        -- let mut x = n
@@ -156,6 +163,11 @@ inductive Stmt where
   | printM (m : String)                -- fmt.Println(m): map[1:2 3:4]
   /-- `for k, v in m { body }` (body does not change m) -/
   | mloop (k v : String) (m : String) (body : List Stmt)
+  | letN (x : String) (e : NExpr)       -- let mut x = e
+  | setN (x : String) (e : NExpr)       -- x = e
+  | printN (x : String)                 -- fmt.Println(x): A(3), B(1, 2), C
+  /-- `match x { C {..} A(a) {..} B(b, c) {..} }` -/
+  | matchN (x : String) (c : List Stmt) (a : String) (ab : List Stmt) (b1 b2 : String) (bb : List Stmt)
 
 structure Fn where
   params : List String
@@ -165,6 +177,7 @@ structure Fn where
 instance : Inhabited Expr := ⟨.var "_"⟩
 instance : Inhabited SExpr := ⟨.slit ""⟩
 instance : Inhabited PExpr := ⟨.pvar "_"⟩
+instance : Inhabited NExpr := ⟨.nvar "_"⟩
 instance : Inhabited Cond := ⟨.cmp .eq (.var "_") (.var "_")⟩
 instance : Inhabited Stmt := ⟨.print (.var "_")⟩
 instance : Inhabited Fn := ⟨⟨[], none, []⟩⟩
@@ -176,6 +189,7 @@ inductive Val where
   | pt (x y : Int)
   /-- entries in insertion order -/
   | map (es : List (Int × Int))
+  | enm (tag : Nat) (args : List Int)
 
 abbrev Env := List (String × Val)
 
@@ -242,6 +256,16 @@ def getMap (env : Env) (x : String) : M (List (Int × Int)) :=
 /-- set: an existing key keeps its place, a new one goes last -/
 def mapSet (es : List (Int × Int)) (k v : Int) : List (Int × Int) :=
   if es.any (·.1 == k) then es.map fun (a, b) => if a == k then (a, v) else (a, b) else es ++ [(k, v)]
+
+def getEnum (env : Env) (x : String) : M (Nat × List Int) :=
+  match lookup env x with
+  | some (.enm t a) => pure (t, a)
+  | _ => stop (.stuck s!"no enum {x}")
+
+def showEnum : Nat × List Int → String
+  | (0, _) => "C"
+  | (1, as) => s!"A({as.getD 0 0})"
+  | (_, as) => s!"B({as.getD 0 0}, {as.getD 1 0})"
 
 def showMap (es : List (Int × Int)) : String :=
   "map[" ++ " ".intercalate (es.map fun (k, v) => s!"{k}:{v}") ++ "]"
@@ -310,6 +334,10 @@ mutual
       if a < 0 || b < a || b > str.length then stop (.panic .bounds)
       else pure (String.ofList ((str.toList.drop a.toNat).take (b - a).toNat))
 
+  partial def evalN (fns : List Fn) (fuel : Nat) (env : Env) : NExpr → M (Nat × List Int)
+    | .nvar x => getEnum env x
+    | .ctor t args => do pure (t, ← evalArgs fns fuel env args)
+
   partial def evalP (fns : List Fn) (fuel : Nat) (env : Env) : PExpr → M (Int × Int)
     | .pvar p => getPt env p
     | .plit x y => do
@@ -344,6 +372,10 @@ mutual
       let es ← getMap env m
       let key ← evalE fns fuel env k
       pure (es.any (·.1 == key))
+    | .neq eq a b => do
+      let x ← evalN fns fuel env a
+      let y ← evalN fns fuel env b
+      pure (if eq then x == y else x != y)
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
     | .letI x n => pure (.normal (setVar env x (.int n)))
@@ -413,6 +445,19 @@ mutual
     | .mloop k v m body => do
       let es ← getMap env m
       mapLoop fns fuel env k v es body
+    | .letN x e | .setN x e => do
+      let (t, a) ← evalN fns fuel env e
+      pure (.normal (setVar env x (.enm t a)))
+    | .printN x => do
+      let v ← getEnum env x
+      modify fun o => { o with lines := showEnum v :: o.lines }
+      pure (.normal env)
+    | .matchN x c a ab b1 b2 bb => do
+      let (t, args) ← getEnum env x
+      match t with
+      | 0 => execB fns fuel env c
+      | 1 => execB fns fuel (setVar env a (.int (args.getD 0 0))) ab
+      | _ => execB fns fuel (setVar (setVar env b1 (.int (args.getD 0 0))) b2 (.int (args.getD 1 0))) bb
 
   partial def execB (fns : List Fn) (fuel : Nat) (env : Env) : List Stmt → M Flow
     | [] => pure (.normal env)
@@ -484,5 +529,10 @@ example : (run [] [.letM "m", .printM "m", .mset "m" (.lit 3) (.lit 30), .mset "
     .mset "m" (.lit 2) (.lit 20), .printM "m", .mdel "m" (.lit 3), .mset "m" (.lit 3) (.lit 33),
     .mset "m" (.lit 1) (.lit 11), .printM "m", .mget "v" "m" (.lit 9), .print (.var "v")]).1
   = ["map[]", "map[3:30 1:10 2:20]", "map[1:11 2:20 3:33]", "0"] := by native_decide
+
+example : (run [] [.letN "x" (.ctor 1 [.lit 3]), .printN "x", .letN "y" (.ctor 2 [.lit 1, .lit (-2)]),
+    .printN "y", .letN "z" (.ctor 0 []), .printN "z",
+    .matchN "y" [] "a" [] "b" "c" [.print (.bin .add (.var "b") (.var "c"))]]).1
+  = ["A(3)", "B(1, -2)", "C", "-1"] := by native_decide
 
 end Honk.Interp
