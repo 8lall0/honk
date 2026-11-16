@@ -1729,7 +1729,25 @@ borrows; most others are real conflicts with `g mut` methods).
   `ErrStreamClosed`. A stalled client holds a handler at 2 MB (h2) / 9 MB
   (h3: QUIC's 8 MB stream window). `StopSending`/`ResetStream` flush at
   once (a client loop with no stream left stops polling: its
-  STOP_SENDING never left).
+  STOP_SENDING never left). WriteTimeout covers h2/h3 too (same day):
+  a deadline from the handler's start (`w.deadline`); the gate's wait
+  wakes at it (`acquire(n, deadline)`, a time.AfterFunc signal), the
+  writes fail with os.ErrDeadlineExceeded and the final result's
+  `abort` resets the stream (RST_STREAM CANCEL / H3_REQUEST_CANCELLED,
+  new `quic.Listener.ResetStream`). QUIC idle: `quic.Listener.IdleTimeout`
+  (0: 30 s; ServeHTTP3 fills it from Server.IdleTimeout), the client
+  now enforces its idle timeout in Poll (a connection the server idled
+  out was reused, failing with a stateless reset), and the h3 client
+  loop PINGs (`quic.Conn.Ping`) when its streams have heard nothing for
+  a third of it (a reader pausing kept nothing alive).
+  Found under HONK_STRESS: quic's out-of-order stream data was a list
+  scanned per packet and re-fed whole (recursively) per in-order packet,
+  quadratic after a loss (a client thread at 100%, 1 ms per datagram,
+  ACKs late enough for the server's idle timeout): now `[]segment`
+  sorted by offset (binary search for retransmissions, the front drains
+  in order, `heldBytes`); Poll (Conn and Listener) reads what is queued
+  even when late (it judged idleness without reading: a connection
+  whose packets waited was closed); putBytes is one bulk append.
   `examples/http_stream`: duplex chunked HTTP/1, 100-continue both
   ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
   trailers, 5 MB over h2, 10 MB over h3.

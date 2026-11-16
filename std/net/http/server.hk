@@ -230,6 +230,8 @@ struct ResponseWriter {
     h2id       int
     gate       sendGate // HTTP/2 and HTTP/3: holds writes back for a slow client
     gated      bool
+    deadline   time.Time // HTTP/2 and HTTP/3: WriteTimeout's (zero: none)
+    abort      bool      // the stream is to be reset (the deadline passed)
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -327,10 +329,21 @@ func (w mut ResponseWriter) h2Flush() {
     if w.err != error.No {
         return
     }
-    if w.gated && len(w.buf) > 0 && w.method != "HEAD" && !w.gate.acquire(len(w.buf)) {
-        w.err = ErrStreamClosed
-        truncate(mut w.buf, 0)
+    if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+        w.late()
         return
+    }
+    if w.gated && len(w.buf) > 0 && w.method != "HEAD" {
+        let g = w.gate.acquire(len(w.buf), w.deadline)
+        if g == gateClosed {
+            w.err = ErrStreamClosed
+            truncate(mut w.buf, 0)
+            return
+        }
+        if g == gateLate {
+            w.late()
+            return
+        }
     }
     let mut h Header
     if !w.sent {
@@ -339,6 +352,14 @@ func (w mut ResponseWriter) h2Flush() {
     }
     send(w.h2ch, h2result{ conn: w.h2conn, id: w.h2id, status: w.status, header: h, body: take(mut w.buf), head: w.method == "HEAD",
         size: w.written, part: true })
+}
+
+// late fails an HTTP/2 or HTTP/3 response past its WriteTimeout: its
+// writes fail, and its stream is reset when the handler returns.
+func (w mut ResponseWriter) late() {
+    w.err = os.ErrDeadlineExceeded
+    w.abort = true
+    truncate(mut w.buf, 0)
 }
 
 func (w mut ResponseWriter) flushBuf() {
@@ -631,9 +652,11 @@ func Redirect(w mut ResponseWriter, r Request, target string, code int) {
 
 // Server serves HTTP on its Addr (":http" if empty) with Handler.
 // Timeouts (0: none): ReadTimeout for reading a request,
-// WriteTimeout from the end of the request to the end of the response,
-// IdleTimeout between requests on a kept-alive connection (ReadTimeout
-// if 0).
+// WriteTimeout from the end of the request to the end of the response
+// (HTTP/2 and HTTP/3: from the handler's start; past it, writes fail with
+// os.ErrDeadlineExceeded and the stream is reset), IdleTimeout between
+// requests on a kept-alive connection (ReadTimeout if 0; HTTP/3: QUIC's
+// idle timeout, no packet for that long).
 struct Server {
     Addr           string
     Handler        ServeMux
@@ -981,8 +1004,13 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
         w.closeAfter = true
     }
     mux.serve(mut w, own r)
+    // a Body kept past the handler reads no more (not even while the
+    // response's end is written below)
+    let mut s0, _ = recv(sh)
+    s0.over = true
+    send(sh, own s0)
     w.finish()
-    // the connection back from the body (a Read after this fails)
+    // the connection back from the body
     let mut s, _ = recv(sh)
     close(sh)
     let mut closeIt = w.closeAfter

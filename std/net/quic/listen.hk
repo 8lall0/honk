@@ -30,6 +30,7 @@ struct Listener {
     buf          []u8
     key          []u8 // tokens and stateless reset tokens derive from it
     RequireRetry bool
+    IdleTimeout  time.Duration // a connection silent this long ends (0: 30 s)
 }
 
 // Listen listens for QUIC connections on address ("host:port", UDP);
@@ -206,8 +207,9 @@ func (l mut Listener) route(d []u8, addr string) {
             if retried {
                 retrySCID = clone(scid)
             }
-            let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true, retrySCID, l.resetToken(scid)))
+            let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true, retrySCID, l.resetToken(scid), l.IdleTimeout))
             let mut c = newConn(true, own hs, clientID, scid, odcid)
+            c.ourIdle = l.IdleTimeout
             if retried {
                 // the address is proven; the Initial keys come from the Retry's ID
                 c.initBasis = clone(scid)
@@ -264,8 +266,13 @@ func (l mut Listener) Poll(wait time.Duration) error {
             deadline = idle
         }
     }
+    // late (past a timer already), what is queued is still read first: an
+    // idle check before it would close a connection whose packets wait
+    if !time.Now().Before(deadline) {
+        deadline = time.Now()
+    }
     let mut got = 0
-    if time.Now().Before(deadline) {
+    {
         let _ = l.udp.SetReadDeadline(deadline)
         for got < 64 {
             let n, from, err = l.udp.ReadFrom(mut l.buf)
@@ -419,6 +426,16 @@ func (l Listener) Unsent(h int, id int) int {
         return 0
     }
     return l.conns[i].Unsent(id)
+}
+
+// ResetStream abandons our side of stream id of connection h (as
+// Conn.ResetStream).
+func (l mut Listener) ResetStream(h int, id int, code int) {
+    let i = l.index(h)
+    if i >= 0 {
+        l.conns[i].ResetStream(id, code)
+        sendOut(mut l.udp, mut l.conns[i])
+    }
 }
 
 // Forget drops stream id of connection h (as Conn.Forget).

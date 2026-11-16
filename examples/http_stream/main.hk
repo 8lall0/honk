@@ -12,7 +12,9 @@
 // a proxy handler, and full duplex over HTTP/2 and HTTP/3 (each piece
 // answered before the next is sent). A handler writing to a client
 // that stops reading is held back (HTTP/2 and HTTP/3), and its writes
-// fail once the client drops the body.
+// fail once the client drops the body, or past WriteTimeout (the stream
+// reset). An HTTP/3 reader pausing past QUIC's idle timeout keeps its
+// connection (the client PINGs).
 module main
 
 import "crypto/sha256"
@@ -258,6 +260,36 @@ func stalled(c mut http.Client, target string, written rc int, outcome chan stri
     return fmt.Sprintf("{} held back: {}, then: {}", proto, still == 4 && last < bound, o)
 }
 
+// paused reads a byte of a response, pauses, then reads the rest.
+func paused(c mut http.Client, target string, pause time.Duration) string {
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let mut buf = make([]u8, 1)
+    let n, _ = r.Body.Read(mut buf)
+    time.Sleep(pause)
+    let rest, rerr = io.ReadAll(mut r.Body)
+    let mut data = clone(buf[:n])
+    append(mut data, rest...)
+    return fmt.Sprintf("{} {} {} {}", r.Proto, len(data), digest(data), rerr)
+}
+
+// timedOut reads a byte of a 64 MB response and stops reading: past the
+// server's WriteTimeout the handler's writes fail (outcome) and the
+// stream is reset, so the body ends in an error, not io.EOF.
+func timedOut(c mut http.Client, target string, outcome chan string) string {
+    let mut r, err = c.Get(target)
+    if err != error.No {
+        return str(err)
+    }
+    let mut buf = make([]u8, 1)
+    let _, _ = r.Body.Read(mut buf)
+    let o, _ = recv(outcome)
+    let _, rerr = io.ReadAll(mut r.Body)
+    return fmt.Sprintf("{} handler: {}, body: {}", r.Proto, o, rerr)
+}
+
 func digest(data []u8) string {
     let sum = sha256.Sum256(data)
     return hex.EncodeToString(sum[:4])
@@ -500,5 +532,29 @@ func main() error {
     // QUIC's 8 MB stream window, the client's 1 MB, QUIC's queue 1 MB
     fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", qaddr), written, outcome, 12 << 20))
     fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", qaddr), up3, len(up3)))
+
+    // QUIC's idle timeout 600 ms (the server's IdleTimeout): a reader
+    // pausing longer keeps its connection (the client PINGs), and so does
+    // the next request after the pause
+    let ql2, ?q2err = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
+    let q2addr = ql2.Addr()
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 600 * time.Millisecond }, own ql2))
+    fmt.Println("expected:", 12 << 20, digest(pattern(12 << 20)))
+    fmt.Println("paused:", paused(mut c, fmt.Sprintf("https://{}/big?n={}", q2addr, 12 << 20), 3000 * time.Millisecond))
+    fmt.Println("then:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", q2addr)))
+
+    // WriteTimeout 500 ms over HTTP/2 and HTTP/3: a stalled client's
+    // stream is reset, its handler's writes fail
+    let tl3, ?tl3err = net.Listen("tcp", "127.0.0.1:0")
+    let t3addr = tl3.Addr()
+    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, own tl3,
+        clone(cert)))
+    let ql3, ?q3err = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
+    let q3addr = ql3.Addr()
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, own ql3))
+    c.HTTP3 = false
+    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://{}/flood", t3addr), outcome))
+    c.HTTP3 = true
+    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://{}/flood", q3addr), outcome))
     return error.No
 }

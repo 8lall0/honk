@@ -29,6 +29,7 @@ struct h2result {
     head   bool // a HEAD request: no body
     size   int  // what the handler wrote (a HEAD's length)
     part   bool // more follows: a Flush (the header comes with the first)
+    abort  bool // the stream is reset instead (WriteTimeout passed)
 }
 
 // h2sstream is a stream of the server's connection: the request coming
@@ -318,6 +319,11 @@ func responseFields(r h2result) []hpack.HeaderField {
 func (sv mut h2Server) ready(r own h2result) {
     let i = sv.index(r.id)
     if i < 0 {
+        return
+    }
+    if r.abort {
+        // past WriteTimeout: CANCEL, so the client sees no end of body
+        let _ = sv.reset(r.id, 8)
         return
     }
     if !sv.streams[i].ready {
@@ -695,7 +701,7 @@ func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
     sv.running++
     let g = newGate()
     sv.streams[i].gate = gateEnd{ g: g, on: true }
-    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results, g))
+    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results, g, sv.lim.write))
 }
 
 // h2Handle runs a request's handler and sends back its response.
@@ -716,17 +722,24 @@ func (g mut h2guard) drop() {
     }
 }
 
-func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result, gate sendGate) {
+func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result, gate sendGate, write time.Duration) {
     let mut guard = h2guard{ results: results, conn: conn, id: id }
     let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id, gate: gate,
         gated: true }
+    if write > 0 {
+        w.deadline = time.Now().Add(write)
+    }
     let head = req.Method == "HEAD"
     mux.serve(mut w, own req)
     w.finish()
+    if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
+        w.abort = true
+    }
     let mut status = w.status
     if status == 0 {
         status = 200
     }
     guard.done = true
-    send(results, h2result{ conn: conn, id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head, size: w.written })
+    send(results, h2result{ conn: conn, id: id, status: status, header: take(mut w.Header), body: take(mut w.buf), head: head, size: w.written,
+        abort: w.abort })
 }

@@ -60,9 +60,7 @@ func readVarint(b []u8, at int) (int, int, bool) {
 }
 
 func putBytes(b mut []u8, data []u8) {
-    for i in 0..len(data) {
-        append(mut b, data[i])
-    }
+    append(mut b, data...)
 }
 
 // PutVarint and ReadVarint are QUIC's variable-length integers (HTTP/3
@@ -136,9 +134,10 @@ struct space {
 // stream is one stream's two halves.
 struct stream {
     id        int
-    in        []u8 // received, in order, not yet taken
-    inOffset  int  // the offset up to which data arrived in order
-    held      [][]u8
+    in        []u8      // received, in order, not yet taken
+    inOffset  int       // the offset up to which data arrived in order
+    held      []segment // out-of-order data, sorted by offset
+    heldBytes int
     fin       bool
     finAt     int
     finTaken  bool
@@ -220,11 +219,13 @@ struct Conn {
     ampHeld        [][]u8 // datagrams over the anti-amplification budget
     serial         int
     announced      bool
-    initBasis      []u8 // a server's: what its Initial keys derive from (odcid, or the Retry's ID)
-    retrySCID      []u8 // the connection ID a Retry gave (a client checks the server names it)
-    peerReset      []u8 // the server's stateless reset token (a client's)
-    decrypted      int  // packets opened (a datagram that opens none may be a reset)
-    challenge      []u8 // a PATH_CHALLENGE in flight (a server's, after the client moved)
+    initBasis      []u8          // a server's: what its Initial keys derive from (odcid, or the Retry's ID)
+    retrySCID      []u8          // the connection ID a Retry gave (a client checks the server names it)
+    peerReset      []u8          // the server's stateless reset token (a client's)
+    decrypted      int           // packets opened (a datagram that opens none may be a reset)
+    challenge      []u8          // a PATH_CHALLENGE in flight (a server's, after the client moved)
+    ourIdle        time.Duration // the idle timeout we offered (0: defaultIdle)
+    rbuf           []u8          // a client's datagram buffer (Poll's)
 }
 
 let ourWindow = 16777216
@@ -233,12 +234,27 @@ let cryptoBuffer = 65536 // out-of-order CRYPTO data we keep
 let ourStreams = 100
 let maxDatagram = 1200
 
+// the idle timeout we offer unless told otherwise
+let defaultIdle = 30 * time.Second
+
+// idleMs is an idle timeout in milliseconds (0: the default).
+func idleMs(d time.Duration) int {
+    if d <= 0 {
+        return int(defaultIdle.Milliseconds())
+    }
+    let ms = int(d.Milliseconds())
+    if ms < 1 {
+        return 1
+    }
+    return ms
+}
+
 // transportParams are what we offer (RFC 9000 §18.2); a server adds the
 // connection IDs of the client's first Initial (odcid) and of a Retry,
 // and its stateless reset token.
-func transportParams(scid []u8, odcid []u8, server bool, retrySCID []u8, reset []u8) []u8 {
+func transportParams(scid []u8, odcid []u8, server bool, retrySCID []u8, reset []u8, idle time.Duration) []u8 {
     let mut p []u8
-    let ids = []int{0x01, 30000, 0x04, ourWindow, 0x05, streamWindow, 0x06, streamWindow, 0x07, streamWindow, 0x08, ourStreams, 0x09, ourStreams}
+    let ids = []int{0x01, idleMs(idle), 0x04, ourWindow, 0x05, streamWindow, 0x06, streamWindow, 0x07, streamWindow, 0x08, ourStreams, 0x09, ourStreams}
     for let mut i = 0; i < len(ids); i += 2 {
         putVarint(mut p, ids[i])
         let mut v []u8
@@ -341,10 +357,20 @@ func (c Conn) IdleFor() time.Duration {
     return time.Since(c.lastRecv)
 }
 
+// Ping sends a PING: the peer's ACK keeps the connection from going
+// idle while its streams wait (a reader that pauses).
+func (c mut Conn) Ping() error {
+    if c.closed {
+        return clone(c.closeErr)
+    }
+    let ?err = c.sendPacket(2, []u8{1}, []pending{}, true)
+    return c.flush()
+}
+
 // IdleTimeout is the idle timeout in effect: the lower of the peer's and
 // ours.
 func (c Conn) IdleTimeout() time.Duration {
-    let mut t = 30 * time.Second
+    let mut t = time.Duration(idleMs(c.ourIdle)) * time.Millisecond
     let peer = time.Duration(c.peerIdle) * time.Millisecond
     if c.peerIdle > 0 && peer < t {
         t = peer
@@ -436,11 +462,16 @@ func (c mut Conn) Poll(deadline time.Time) error {
     if !pa.IsZero() && pa.Before(wake) {
         wake = pa
     }
-    if time.Now().Before(wake) {
+    // late, what is queued is still read (without waiting)
+    if !time.Now().Before(wake) {
+        wake = time.Now()
+    }
+    {
         let _ = c.udp.SetReadDeadline(wake)
-        let mut buf []u8
-        for _ in 0..65536 {
-            append(mut buf, 0)
+        // one buffer for the connection's life (Poll runs every few ms)
+        let mut buf = take(mut c.rbuf)
+        if len(buf) == 0 {
+            buf = make([]u8, 65536)
         }
         let n, err = c.udp.Read(mut buf)
         if err == error.No {
@@ -457,6 +488,13 @@ func (c mut Conn) Poll(deadline time.Time) error {
         } else if !errors.Is(err, os.ErrDeadlineExceeded) {
             return err
         }
+        c.rbuf = buf
+    }
+    // a client's idle timeout (a Listener applies its connections'),
+    // judged after reading what came
+    if !c.server && !c.closed && c.hs.Done() && c.IdleFor() > c.IdleTimeout() {
+        c.fail(error("quic: idle timeout"))
+        return error.No
     }
     let ?t2 = c.timers()
     return c.flush()
@@ -1133,8 +1171,8 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
         return
     }
     let mut fresh []u8
-    for i in have - off..len(data) {
-        append(mut fresh, data[i])
+    if have - off < len(data) {
+        fresh = clone(data[have - off:])
     }
     if len(fresh) == 0 {
         return
@@ -1272,35 +1310,61 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
     }
     let have = c.streams[si].inOffset
     if off > have {
-        let mut heldBytes = 0
-        for h in c.streams[si].held {
-            let o, a, _ = readVarint(h, 0)
-            if o == off && len(h) - a == len(data) {
-                return // a retransmission of what is held
+        // held until the gap fills: sorted by offset, so a retransmission
+        // is found by a binary search and the front drains in order (a
+        // list scanned per packet was quadratic after a loss)
+        let mut lo = 0
+        let mut hi = len(c.streams[si].held)
+        for lo < hi {
+            let mid = (lo + hi) / 2
+            if c.streams[si].held[mid].off < off {
+                lo = mid + 1
+            } else {
+                hi = mid
             }
-            heldBytes += len(h)
         }
-        if heldBytes + len(data) > 2 * streamWindow {
+        if lo < len(c.streams[si].held) && c.streams[si].held[lo].off == off && len(c.streams[si].held[lo].data) >= len(data) {
+            return // a retransmission of what is held
+        }
+        if c.streams[si].heldBytes + len(data) > 2 * streamWindow {
             c.fail(error("quic: too much out-of-order stream data (FLOW_CONTROL_ERROR)"))
             return
         }
-        let mut held []u8
-        putVarint(mut held, off)
-        putBytes(mut held, data)
-        append(mut c.streams[si].held, own held)
+        c.streams[si].heldBytes += len(data)
+        append(mut c.streams[si].held, segment{})
+        for let mut j = len(c.streams[si].held) - 1; j > lo; j-- {
+            c.streams[si].held[j] = take(mut c.streams[si].held[j - 1])
+        }
+        c.streams[si].held[lo] = segment{ off: off, data: clone(data) }
     } else {
-        for i in have - off..len(data) {
-            append(mut c.streams[si].in, data[i])
+        if have - off < len(data) {
+            append(mut c.streams[si].in, data[have - off:]...)
         }
         let added = off + len(data) - have
         if added > 0 {
             c.streams[si].inOffset = off + len(data)
             c.recvData += added
         }
-        let held = take(mut c.streams[si].held)
-        for i in 0..len(held) {
-            let o, a, _ = readVarint(held[i], 0)
-            c.streamData(id, o, held[i][a:], false)
+        // held data the stream reached
+        let mut k = 0
+        for k < len(c.streams[si].held) && c.streams[si].held[k].off <= c.streams[si].inOffset {
+            let at = c.streams[si].inOffset
+            let o = c.streams[si].held[k].off
+            let n = len(c.streams[si].held[k].data)
+            c.streams[si].heldBytes -= n
+            if o + n > at {
+                append(mut c.streams[si].in, c.streams[si].held[k].data[at - o:]...)
+                c.streams[si].inOffset = o + n
+                c.recvData += o + n - at
+            }
+            k++
+        }
+        if k > 0 {
+            let mut rest []segment
+            for j in k..len(c.streams[si].held) {
+                append(mut rest, take(mut c.streams[si].held[j]))
+            }
+            c.streams[si].held = rest
         }
     }
     if c.streams[si].finAt >= 0 && c.streams[si].inOffset >= c.streams[si].finAt {
@@ -1314,6 +1378,12 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
         putVarint(mut f, c.recvLimit)
         c.queueRaw(2, f)
     }
+}
+
+// segment is stream data that came ahead of a gap.
+struct segment {
+    off  int
+    data []u8
 }
 
 // ---------- sending ----------
@@ -1767,7 +1837,8 @@ func (c mut Conn) Forget(id int) {
     if si >= 0 {
         c.streams[si].gone = true
         c.streams[si].in = []u8{}
-        c.streams[si].held = [][]u8{}
+        c.streams[si].held = []segment{}
+        c.streams[si].heldBytes = 0
     }
 }
 
@@ -1920,7 +1991,7 @@ func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, e
     let udp, ?uerr = net.DialUDP("udp", addr)
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)
-    let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}))
+    let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}, 0))
     let mut c = newConn(false, own q, dcid, scid, dcid)
     c.udp = udp
     let deadline = time.Now().Add(t)

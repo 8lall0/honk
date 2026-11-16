@@ -28,9 +28,7 @@ func h3Frame(typ int, payload []u8) []u8 {
 }
 
 func putBytes(b mut []u8, data []u8) {
-    for i in 0..len(data) {
-        append(mut b, data[i])
-    }
+    append(mut b, data...)
 }
 
 // h3Control is a control stream's start: its type (0) and SETTINGS with
@@ -149,6 +147,7 @@ struct h3Client {
     streams []h3stream
     queue   []h2call
     started int
+    pinged  time.Time
 }
 
 // h3Loop serves the requests of QUIC connection q (as h2Loop serves an
@@ -206,6 +205,13 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
                 }
             }
             lp.uploads()
+            // streams open but nothing coming (a reader that pauses, a
+            // slow handler): a PING keeps either side from timing out
+            let quiet = lp.q.IdleTimeout() / 3
+            if len(lp.streams) > 0 && lp.q.IdleFor() > quiet && time.Since(lp.pinged) > quiet {
+                let _ = lp.q.Ping()
+                lp.pinged = time.Now()
+            }
             let perr = lp.q.Poll(time.Now().Add(h2Poll))
             if perr != error.No || lp.q.Closed() {
                 let mut err = lp.q.Err()
@@ -573,12 +579,18 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
 }
 
 // ServeHTTP3 serves HTTP/3 on a QUIC listener (its config's NextProtos
-// must hold "h3").
+// must hold "h3"). IdleTimeout, unless the listener has its own, is
+// QUIC's: a connection with no packet for that long ends.
 func (s Server) ServeHTTP3(l own quic.Listener) error {
     if s.Pool.IsZero() {
         return ErrNoPool
     }
-    let mut sv = h3Server{ ln: l, results: make(chan h2result, 1024), lim: s.limits() }
+    let mut ln = l
+    if ln.IdleTimeout == 0 {
+        // QUIC's idle timeout: no packet for this long ends a connection
+        ln.IdleTimeout = s.IdleTimeout
+    }
+    let mut sv = h3Server{ ln: ln, results: make(chan h2result, 1024), lim: s.limits() }
     let mut stopAt time.Time
     for {
         // a shutdown: the requests running finish, then the connections
@@ -774,7 +786,7 @@ func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
                 sv.running++
                 let g = newGate()
                 append(mut sv.outs, h3out{ conn: h, id: id, gate: gateEnd{ g: g, on: true } })
-                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results, g))
+                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results, g, sv.lim.write))
             }
             0 {
                 if !sv.reqs[i].dispatched {
@@ -882,6 +894,20 @@ func (sv mut h3Server) plain(h int, id int, code int, text string) {
 // stream, ending it with the last.
 func (sv mut h3Server) respond(r own h2result) {
     let oi = sv.outIndex(r.conn, r.id)
+    if r.abort {
+        // past WriteTimeout: H3_REQUEST_CANCELLED, so the client sees no
+        // end of body
+        sv.ln.ResetStream(r.conn, r.id, 0x10c)
+        if oi >= 0 {
+            sv.forgetOut(oi)
+        }
+        sv.ln.Forget(r.conn, r.id)
+        let i = sv.reqIndex(r.conn, r.id)
+        if i >= 0 {
+            sv.forget(i)
+        }
+        return
+    }
     let mut out []u8
     if oi < 0 || !sv.outs[oi].started {
         out = h3Frame(1, qpack.Encode(toQpack(responseFields(r))))
