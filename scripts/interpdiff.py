@@ -17,7 +17,7 @@ import os, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 PANICS = [("integer overflow", "overflow"), ("integer division by zero", "divzero"),
-          ("index out of range", "index"), ("negative shift count", "shift")]
+          ("index out of range", "index"), ("negative shift count", "shift"), ("slice bounds out of range", "bounds")]
 
 def ending_of(code, stderr):
     if code == 0:

@@ -292,9 +292,13 @@ look at. `Interp.lean` is an executable semantics of a small part of Honk:
 i64 ints with Honk's checked arithmetic (overflow, a zero divisor and a
 negative shift count panic; division truncates; `MIN % -1` is 0; shifts
 wrap and give 0 or -1 from 64 bits on), bitwise operations, slices of ints
-(append, bounds-checked indexing and stores), `if` with comparisons and
-`&&`, counted loops, `fmt.Println`, and functions of ints and a lent slice
-with early returns. Its `example`s pin those rules to what the compiler
+(append, bounds-checked indexing and stores), strings (`+`, `len`, `str`,
+bytes, `clone(t[i:j])` with its bounds check, comparisons), a struct of
+two ints (literals, fields, `==`), `map[int]int` (set, get, has, del,
+`len`, range loops; insertion order), `if` with comparisons and `&&`,
+counted loops, `fmt.Println` of each (`[1 2]`, `P{x: 1, y: 2}`,
+`map[1:2]`), and functions of ints and a lent slice with early
+returns. Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -302,9 +306,10 @@ prints and how it ends; `lake exe honkdiff interp N SEED SIZE` writes them
 and `scripts/interpdiff.py HONK N SEED SIZE` builds and runs each with
 honk (`FLAGS=-noopt` and others for other builds) and compares.
 
-On 2900 programs, optimized, at -O0, with -g and under AddressSanitizer,
-honk and the interpreter agree on every one (about a third run to the end;
-the others panic, each kind of panic represented). The first run found one
+On 2900 programs of ints and slices, then 3100 with strings, structs and
+maps (optimized, at -O0, with -g, under AddressSanitizer with leak
+checks), honk and the interpreter agree on every one (about half run to
+the end; the others panic, each kind of panic represented). The first run found one
 difference, in the interpreter: a store `xs[i] = v` checked the index
 before evaluating v, where the spec (and honk) evaluate the value first.
 The nightly runs 1300.

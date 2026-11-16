@@ -32,7 +32,7 @@ def wrap (n : Int) : Int := Int.emod (n + 9223372036854775808) 18446744073709551
 def u64 (n : Int) : Nat := (Int.emod n 18446744073709551616).toNat
 
 inductive Panic where
-  | overflow | divzero | index | shift
+  | overflow | divzero | index | shift | bounds
   deriving Repr, BEq, DecidableEq
 
 def Panic.name : Panic → String
@@ -40,6 +40,7 @@ def Panic.name : Panic → String
   | .divzero => "divzero"
   | .index => "index"
   | .shift => "shift"
+  | .bounds => "bounds"
 
 inductive Op where
   | add | sub | mul | div | mod | shl | shr | band | bor | bxor
@@ -71,16 +72,45 @@ def arith (o : Op) (a b : Int) : Except Panic Int :=
   | .bor => .ok (wrap (u64 a ||| u64 b))
   | .bxor => .ok (wrap (u64 a ^^^ u64 b))
 
-inductive Expr where
-  | var (x : String)
-  /-- a small literal: only next to a non-constant operand (the generator) -/
-  | lit (n : Int)
-  | bin (o : Op) (a b : Expr)
-  | neg (a : Expr)
-  | len (xs : String)
-  | idx (xs : String) (i : Expr)
-  /-- `f<k>(args...)`, with slice `xs` lent last if the function takes one -/
-  | call (k : Nat) (args : List Expr) (xs : Option String)
+mutual
+  /-- an int expression -/
+  inductive Expr where
+    | var (x : String)
+    /-- a small literal: only next to a non-constant operand (the generator) -/
+    | lit (n : Int)
+    | bin (o : Op) (a b : Expr)
+    | neg (a : Expr)
+    | len (xs : String)
+    | idx (xs : String) (i : Expr)
+    /-- `f<k>(args...)`, with slice `xs` lent last if the function takes one -/
+    | call (k : Nat) (args : List Expr) (xs : Option String)
+    /-- `len(s)` of a string (its bytes: the generator's strings are ASCII) -/
+    | slen (s : SExpr)
+    /-- `int(t[i])`: a byte of string variable t -/
+    | byte (t : String) (i : Expr)
+    /-- `p.x` (0) or `p.y` (1) of struct variable p -/
+    | field (p : String) (f : Nat)
+    /-- `len(m)` of a map -/
+    | mlen (m : String)
+
+  /-- a string expression -/
+  inductive SExpr where
+    | svar (t : String)
+    | slit (s : String)
+    /-- `a + b`: a new string (its operands are read, not moved) -/
+    | cat (a b : SExpr)
+    /-- `str(e)` -/
+    | ofInt (e : Expr)
+    /-- `clone(t[i:j])`: bounds-checked -/
+    | sub (t : String) (i j : Expr)
+    /-- `clone(t)`: a copy where a bare variable would move -/
+    | copy (t : String)
+end
+
+/-- a value of `struct P { x int; y int }` (a copy type) -/
+inductive PExpr where
+  | pvar (p : String)
+  | plit (x y : Expr)
 
 inductive Cmp where
   | lt | le | eq | ne
@@ -92,6 +122,12 @@ def Cmp.sym : Cmp → String
 inductive Cond where
   | cmp (c : Cmp) (a b : Expr)
   | and (a b : Cond)
+  /-- strings compare by bytes -/
+  | scmp (c : Cmp) (a b : SExpr)
+  /-- `p == q` (eq) or `p != q` -/
+  | peq (eq : Bool) (a b : PExpr)
+  /-- `m.has(k)` -/
+  | mhas (m : String) (k : Expr)
 
 inductive Stmt where
   | letI (x : String) (n : Int)        -- let mut x = n
@@ -105,6 +141,21 @@ inductive Stmt where
   | ite (c : Cond) (a b : List Stmt)
   | loop (i : String) (n : Nat) (body : List Stmt)   -- for i in 0..n
   | ret (e : Expr)
+  | letT (t : String) (e : SExpr)      -- let mut t = e
+  | setT (t : String) (e : SExpr)      -- t = e
+  | letP (p : String) (e : PExpr)      -- let mut p = e
+  | setP (p : String) (e : PExpr)      -- p = e
+  | setF (p : String) (f : Nat) (e : Expr)   -- p.x = e
+  | printS (e : SExpr)                 -- fmt.Println(e)
+  | printP (p : String)                -- fmt.Println(p): P{x: 1, y: 2}
+  | printL (xs : String)               -- fmt.Println(xs): [1 2]
+  | letM (m : String)                  -- let mut m map[int]int
+  | mset (m : String) (k v : Expr)     -- m.set(k, v)
+  | mdel (m : String) (k : Expr)       -- m.del(k)
+  | mget (x : String) (m : String) (k : Expr)   -- let x, _ = m.get(k) (0 if absent)
+  | printM (m : String)                -- fmt.Println(m): map[1:2 3:4]
+  /-- `for k, v in m { body }` (body does not change m) -/
+  | mloop (k v : String) (m : String) (body : List Stmt)
 
 structure Fn where
   params : List String
@@ -112,6 +163,8 @@ structure Fn where
   body : List Stmt
 
 instance : Inhabited Expr := ⟨.var "_"⟩
+instance : Inhabited SExpr := ⟨.slit ""⟩
+instance : Inhabited PExpr := ⟨.pvar "_"⟩
 instance : Inhabited Cond := ⟨.cmp .eq (.var "_") (.var "_")⟩
 instance : Inhabited Stmt := ⟨.print (.var "_")⟩
 instance : Inhabited Fn := ⟨⟨[], none, []⟩⟩
@@ -119,6 +172,10 @@ instance : Inhabited Fn := ⟨⟨[], none, []⟩⟩
 inductive Val where
   | int (n : Int)
   | slice (xs : Array Int)
+  | str (s : String)
+  | pt (x y : Int)
+  /-- entries in insertion order -/
+  | map (es : List (Int × Int))
 
 abbrev Env := List (String × Val)
 
@@ -167,6 +224,30 @@ def getSlice (env : Env) (x : String) : M (Array Int) :=
   | some (.slice a) => pure a
   | _ => stop (.stuck s!"no slice {x}")
 
+def getStr (env : Env) (x : String) : M String :=
+  match lookup env x with
+  | some (.str t) => pure t
+  | _ => stop (.stuck s!"no string {x}")
+
+def getPt (env : Env) (x : String) : M (Int × Int) :=
+  match lookup env x with
+  | some (.pt a b) => pure (a, b)
+  | _ => stop (.stuck s!"no struct {x}")
+
+def getMap (env : Env) (x : String) : M (List (Int × Int)) :=
+  match lookup env x with
+  | some (.map es) => pure es
+  | _ => stop (.stuck s!"no map {x}")
+
+/-- set: an existing key keeps its place, a new one goes last -/
+def mapSet (es : List (Int × Int)) (k v : Int) : List (Int × Int) :=
+  if es.any (·.1 == k) then es.map fun (a, b) => if a == k then (a, v) else (a, b) else es ++ [(k, v)]
+
+def showMap (es : List (Int × Int)) : String :=
+  "map[" ++ " ".intercalate (es.map fun (k, v) => s!"{k}:{v}") ++ "]"
+
+def showSlice (a : Array Int) : String := "[" ++ " ".intercalate (a.toList.map toString) ++ "]"
+
 def index (a : Array Int) (i : Int) : M Nat :=
   if i < 0 || i ≥ a.size then stop (.panic .index) else pure i.toNat
 
@@ -202,6 +283,39 @@ mutual
         | .returned v => pure v
         | .normal _ => stop (.stuck "no return")
       | _, none => stop (.stuck s!"no function {k}")
+    | .slen e => do pure (← evalS fns fuel env e).length
+    | .byte t i => do
+      let str ← getStr env t
+      let k ← evalE fns fuel env i
+      if k < 0 || k ≥ str.length then stop (.panic .index)
+      else pure (str.toList.getD k.toNat ' ').toNat
+    | .field p f => do
+      let (x, y) ← getPt env p
+      pure (if f = 0 then x else y)
+    | .mlen m => do pure (← getMap env m).length
+
+  partial def evalS (fns : List Fn) (fuel : Nat) (env : Env) : SExpr → M String
+    | .svar t => getStr env t
+    | .copy t => getStr env t
+    | .slit str => pure str
+    | .cat a b => do
+      let x ← evalS fns fuel env a
+      let y ← evalS fns fuel env b
+      pure (x ++ y)
+    | .ofInt e => do pure (toString (← evalE fns fuel env e))
+    | .sub t i j => do
+      let str ← getStr env t
+      let a ← evalE fns fuel env i
+      let b ← evalE fns fuel env j
+      if a < 0 || b < a || b > str.length then stop (.panic .bounds)
+      else pure (String.ofList ((str.toList.drop a.toNat).take (b - a).toNat))
+
+  partial def evalP (fns : List Fn) (fuel : Nat) (env : Env) : PExpr → M (Int × Int)
+    | .pvar p => getPt env p
+    | .plit x y => do
+      let a ← evalE fns fuel env x
+      let b ← evalE fns fuel env y
+      pure (a, b)
 
   partial def evalArgs (fns : List Fn) (fuel : Nat) (env : Env) : List Expr → M (List Int)
     | [] => pure []
@@ -218,6 +332,18 @@ mutual
     | .and a b => do
       -- && short-circuits
       if ← evalC fns fuel env a then evalC fns fuel env b else pure false
+    | .scmp c a b => do
+      let x ← evalS fns fuel env a
+      let y ← evalS fns fuel env b
+      pure (match c with | .lt => decide (x < y) | .le => decide (x ≤ y) | .eq => x == y | .ne => x != y)
+    | .peq eq a b => do
+      let x ← evalP fns fuel env a
+      let y ← evalP fns fuel env b
+      pure (if eq then x == y else x != y)
+    | .mhas m k => do
+      let es ← getMap env m
+      let key ← evalE fns fuel env k
+      pure (es.any (·.1 == key))
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
     | .letI x n => pure (.normal (setVar env x (.int n)))
@@ -244,6 +370,49 @@ mutual
       if ← evalC fns fuel env c then execB fns fuel env a else execB fns fuel env b
     | .loop i n body => loopN fns fuel env i 0 n body
     | .ret e => do pure (.returned (← evalE fns fuel env e))
+    | .letT t e | .setT t e => do pure (.normal (setVar env t (.str (← evalS fns fuel env e))))
+    | .letP p e | .setP p e => do
+      let (x, y) ← evalP fns fuel env e
+      pure (.normal (setVar env p (.pt x y)))
+    | .setF p f e => do
+      -- the value first, then the place
+      let v ← evalE fns fuel env e
+      let (x, y) ← getPt env p
+      pure (.normal (setVar env p (if f = 0 then .pt v y else .pt x v)))
+    | .printS e => do
+      let v ← evalS fns fuel env e
+      modify fun o => { o with lines := v :: o.lines }
+      pure (.normal env)
+    | .printP p => do
+      let (x, y) ← getPt env p
+      modify fun o => { o with lines := s!"P\{x: {x}, y: {y}}" :: o.lines }
+      pure (.normal env)
+    | .printL xs => do
+      let a ← getSlice env xs
+      modify fun o => { o with lines := showSlice a :: o.lines }
+      pure (.normal env)
+    | .letM m => pure (.normal (setVar env m (.map [])))
+    | .mset m k v => do
+      let es ← getMap env m
+      let key ← evalE fns fuel env k
+      let val ← evalE fns fuel env v
+      pure (.normal (setVar env m (.map (mapSet es key val))))
+    | .mdel m k => do
+      let es ← getMap env m
+      let key ← evalE fns fuel env k
+      pure (.normal (setVar env m (.map (es.filter (·.1 != key)))))
+    | .mget x m k => do
+      let es ← getMap env m
+      let key ← evalE fns fuel env k
+      let v := match es.find? (·.1 == key) with | some (_, v) => v | none => 0
+      pure (.normal (setVar env x (.int v)))
+    | .printM m => do
+      let es ← getMap env m
+      modify fun o => { o with lines := showMap es :: o.lines }
+      pure (.normal env)
+    | .mloop k v m body => do
+      let es ← getMap env m
+      mapLoop fns fuel env k v es body
 
   partial def execB (fns : List Fn) (fuel : Nat) (env : Env) : List Stmt → M Flow
     | [] => pure (.normal env)
@@ -251,6 +420,13 @@ mutual
       match ← exec fns fuel env s with
       | .normal env' => execB fns fuel env' rest
       | .returned v => pure (.returned v)
+
+  partial def mapLoop (fns : List Fn) (fuel : Nat) (env : Env) (k v : String) : List (Int × Int) → List Stmt → M Flow
+    | [], _ => pure (.normal env)
+    | (a, b) :: rest, body => do
+      match ← execB fns fuel (setVar (setVar env k (.int a)) v (.int b)) body with
+      | .normal env' => mapLoop fns fuel env' k v rest body
+      | .returned r => pure (.returned r)
 
   partial def loopN (fns : List Fn) (fuel : Nat) (env : Env) (i : String) (k : Nat) : Nat → List Stmt → M Flow
     | 0, _ => pure (.normal env)
@@ -293,5 +469,20 @@ example : panic? (arith .add maxI 1) = some .overflow := by native_decide
 -- `xs[i] = v` with xs empty and v overflowing: the value's panic comes
 -- first (found by interpdiff: the store checked the index first)
 example : (run [] [.letI "m" minI, .letS "s", .store "s" (.var "m") (.neg (.var "m"))]).2 = "panic overflow" := by native_decide
+
+-- strings, structs and slices as fmt.Println shows them (observed)
+example : (run [] [.letT "t" (.cat (.slit "hello!") (.ofInt (.neg (.var "n")))), .printS (.svar "t")]).2 = "stuck no int n" := by native_decide
+example : (run [] [.letI "n" 42, .letT "t" (.cat (.slit "hello!") (.ofInt (.neg (.var "n")))), .printS (.svar "t"),
+    .print (.slen (.svar "t")), .print (.byte "t" (.lit 1)), .letP "p" (.plit (.lit 1) (.lit (-2))), .printP "p",
+    .letS "s", .printL "s", .printS (.sub "t" (.lit 1) (.lit 3))]).1
+  = ["hello!-42", "9", "101", "P{x: 1, y: -2}", "[]", "el"] := by native_decide
+example : (run [] [.letT "t" (.slit "hello"), .printS (.sub "t" (.lit 4) (.lit 2))]).2 = "panic bounds" := by native_decide
+
+-- maps as observed: insertion order, a set keeps a key's place, a
+-- re-inserted key goes last
+example : (run [] [.letM "m", .printM "m", .mset "m" (.lit 3) (.lit 30), .mset "m" (.lit 1) (.lit 10),
+    .mset "m" (.lit 2) (.lit 20), .printM "m", .mdel "m" (.lit 3), .mset "m" (.lit 3) (.lit 33),
+    .mset "m" (.lit 1) (.lit 11), .printM "m", .mget "v" "m" (.lit 9), .print (.var "v")]).1
+  = ["map[]", "map[3:30 1:10 2:20]", "map[1:11 2:20 3:33]", "0"] := by native_decide
 
 end Honk.Interp
