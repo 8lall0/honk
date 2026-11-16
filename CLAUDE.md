@@ -1494,7 +1494,13 @@ borrows; most others are real conflicts with `g mut` methods).
   preallocated output (`withRoom`, `XORKeyStreamAt`, `CTR32`). asm
   labels are emitted local (`.L`/`L` + `${:uid}`: no symbols).
   `examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
-  SHA-256 against Go (x/crypto) and re-runs itself generic. Now
+  SHA-256 against Go (x/crypto) and re-runs itself generic. Wycheproof
+  (2026-11-16, interop/wycheproof, run by interop.sh with and without
+  HONK_CRYPTO=generic): 10758 vectors of AES-GCM, ChaCha20-Poly1305,
+  ECDSA P-256/P-384 (DER, P1363), ECDH P-256/P-384, X25519, RSA PKCS #1
+  v1.5 and PSS (2048-8192), HKDF, HMAC: none failed on first run
+  (skipped: SHA-3/SHAKE, MGF1 with another hash, GCM tags < 96 bits, PSS
+  salt length 0 = Go's PSSSaltLengthAuto). Now
   SHA-256 1966 MB/s (Go 1778), AES-128-GCM 2800 (Go 1884),
   ChaCha20-Poly1305 900 (Go 1414, AVX2). Arm64 is checked locally with
   the Android NDK's static bionic under qemu-aarch64 (a

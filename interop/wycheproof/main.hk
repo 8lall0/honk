@@ -1,0 +1,461 @@
+// Wycheproof (C2SP's test vectors for known crypto bugs) against Honk's
+// crypto: AES-GCM, ChaCha20-Poly1305, ECDSA P-256/P-384 (DER and P1363),
+// ECDH P-256/P-384 and X25519, RSA PKCS #1 v1.5 and PSS verification,
+// HKDF, HMAC. Usage: wycheproof <testvectors_v1 dir> (scripts/tools.sh
+// wycheproof fetches it). A "valid" vector must pass and an "invalid" one
+// fail; "acceptable" ones may do either (counted). Parameters Honk does not
+// offer (SHA-3, SHAKE, other MGF hashes, short GCM tags...) are skipped,
+// counted. Exit status 1 if any vector failed.
+module main
+
+import "crypto"
+import "crypto/aes"
+import "crypto/chacha20poly1305"
+import "crypto/cipher"
+import "crypto/ecdh"
+import "crypto/ecdsa"
+import "crypto/hkdf"
+import "crypto/hmac"
+import "crypto/rsa"
+import "crypto/sha256"
+import "crypto/sha512"
+import "encoding/hex"
+import "encoding/json"
+import "fmt"
+import "hash"
+import "os"
+import "strconv"
+import "strings"
+
+// tally counts one file's vectors.
+struct tally {
+    file       string
+    passed     int
+    failed     int
+    acceptable int // "acceptable" vectors (either outcome is fine)
+    accepted   int // of which Honk accepted
+    skipped    int // parameters Honk does not offer
+    notes      []string
+}
+
+func (t mut tally) check(id int, want string, ok bool, why string) {
+    if want == "acceptable" {
+        t.acceptable++
+        if ok {
+            t.accepted++
+        }
+        return
+    }
+    if ok == (want == "valid") {
+        t.passed++
+        return
+    }
+    t.failed++
+    if len(t.notes) < 20 {
+        append(mut t.notes, fmt.Sprintf("    tcId {}: want {}, got {} {}", id, want, ok, why))
+    }
+}
+
+func field(v json.Value, key string) string {
+    let f, ok = v.Get(key)
+    if !ok {
+        return ""
+    }
+    let s, isStr = f.AsString()
+    if isStr {
+        return s
+    }
+    if f is json.Number(n) {
+        return clone(n)
+    }
+    return ""
+}
+
+func num(v json.Value, key string) int {
+    let n, _ = strconv.Atoi(field(v, key))
+    return n
+}
+
+func bytes(v json.Value, key string) []u8 {
+    let b, _ = hex.DecodeString(field(v, key))
+    return b
+}
+
+// hashID is a Wycheproof hash name as a crypto id (-1: not offered).
+func hashID(name string) int {
+    match name {
+        "SHA-224" {
+            return crypto.SHA224
+        }
+        "SHA-256" {
+            return crypto.SHA256
+        }
+        "SHA-384" {
+            return crypto.SHA384
+        }
+        "SHA-512" {
+            return crypto.SHA512
+        }
+    }
+    return -1
+}
+
+func digest(h int, msg []u8) []u8 {
+    let mut d = crypto.NewHash(h)
+    let _, _ = d.Write(msg)
+    return d.Sum([]u8{})
+}
+
+// fixed is a big-endian integer as exactly n bytes (leading zeros dropped
+// or added; false if it does not fit).
+func fixed(b []u8, n int) ([]u8, bool) {
+    let mut at = 0
+    for at < len(b) && b[at] == 0 {
+        at++
+    }
+    if len(b) - at > n {
+        return []u8{}, false
+    }
+    let mut out = make([]u8, n - (len(b) - at))
+    append(mut out, b[at:]...)
+    return out, true
+}
+
+func load(dir string, name string) (json.Value, error) {
+    let data, ?err = os.ReadFile(dir + "/" + name)
+    let text, ?terr = string(data)
+    return json.Parse(text)
+}
+
+func groups(doc json.Value) []json.Value {
+    let mut out []json.Value
+    let gs, _ = doc.Get("testGroups")
+    for i in 0..gs.Len() {
+        let g, _ = gs.Index(i)
+        append(mut out, own g)
+    }
+    return out
+}
+
+func tests(g json.Value) []json.Value {
+    let mut out []json.Value
+    let ts, _ = g.Get("tests")
+    for i in 0..ts.Len() {
+        let t, _ = ts.Index(i)
+        append(mut out, own t)
+    }
+    return out
+}
+
+// ---------- AEADs ----------
+
+func aead(dir string, name string, gcm bool) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        let ivSize = num(g, "ivSize") / 8
+        let tagSize = num(g, "tagSize") / 8
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            let key = bytes(v, "key")
+            let iv = bytes(v, "iv")
+            let aad = bytes(v, "aad")
+            let msg = bytes(v, "msg")
+            let mut sealed = bytes(v, "ct")
+            append(mut sealed, bytes(v, "tag")...)
+            if gcm {
+                if tagSize < 12 || ivSize == 0 {
+                    t.skipped++
+                    continue
+                }
+                let b, berr = aes.NewCipher(key)
+                if berr != error.No {
+                    t.check(id, want, false, str(berr))
+                    continue
+                }
+                let c, cerr = cipher.NewGCMWithSize(own b, ivSize, tagSize)
+                if cerr != error.No {
+                    t.check(id, want, false, str(cerr))
+                    continue
+                }
+                let plain, oerr = c.Open([]u8{}, iv, sealed, aad)
+                aeadCheck(mut t, id, want, c.Seal([]u8{}, iv, msg, aad), sealed, plain, oerr, msg)
+            } else {
+                if ivSize != 12 || tagSize != 16 {
+                    t.skipped++
+                    continue
+                }
+                let c, cerr = chacha20poly1305.New(key)
+                if cerr != error.No {
+                    t.check(id, want, false, str(cerr))
+                    continue
+                }
+                let plain, oerr = c.Open([]u8{}, iv, sealed, aad)
+                aeadCheck(mut t, id, want, c.Seal([]u8{}, iv, msg, aad), sealed, plain, oerr, msg)
+            }
+        }
+    }
+    return t
+}
+
+// aeadCheck: a valid vector seals to ct||tag and opens back; an invalid
+// one must not open (sealing it is not checked: its ct or tag was altered).
+func aeadCheck(t mut tally, id int, want string, sealed []u8, expected []u8, plain []u8, oerr error, msg []u8) {
+    if want == "valid" {
+        let ok = oerr == error.No && hex.EncodeToString(plain) == hex.EncodeToString(msg) && hex.EncodeToString(sealed) == hex.EncodeToString(expected)
+        t.check(id, want, ok, str(oerr))
+        return
+    }
+    t.check(id, want, oerr == error.No, "opened")
+}
+
+// ---------- ECDSA ----------
+
+func ecdsaFile(dir string, name string, p1363 bool) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        let pk, _ = g.Get("publicKey")
+        let mut curve = "P-256"
+        let mut size = 32
+        if field(pk, "curve") == "secp384r1" {
+            curve = "P-384"
+            size = 48
+        }
+        let h = hashID(field(g, "sha"))
+        if h < 0 {
+            t.skipped += len(tests(g))
+            continue
+        }
+        let pub, perr = ecdsa.ParseUncompressedPublicKey(curve, bytes(pk, "uncompressed"))
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            if perr != error.No {
+                t.check(id, want, false, str(perr))
+                continue
+            }
+            let hashed = digest(h, bytes(v, "msg"))
+            let sig = bytes(v, "sig")
+            if p1363 {
+                if len(sig) != 2 * size {
+                    t.check(id, want, false, "length")
+                    continue
+                }
+                t.check(id, want, ecdsa.Verify(pub, hashed, sig[:size], sig[size:]), "")
+            } else {
+                t.check(id, want, ecdsa.VerifyASN1(pub, hashed, sig), "")
+            }
+        }
+    }
+    return t
+}
+
+// ---------- ECDH ----------
+
+func ecdhFile(dir string, name string) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        let cname = field(g, "curve")
+        let mut c = ecdh.X25519()
+        let mut size = 32
+        if cname == "secp256r1" {
+            c = ecdh.P256()
+        } else if cname == "secp384r1" {
+            c = ecdh.P384()
+            size = 48
+        }
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            let mut priv = bytes(v, "private")
+            if cname != "curve25519" {
+                let p, fits = fixed(priv, size)
+                if !fits {
+                    t.check(id, want, false, "private key size")
+                    continue
+                }
+                priv = p
+            }
+            let k, kerr = c.NewPrivateKey(priv)
+            if kerr != error.No {
+                t.check(id, want, false, str(kerr))
+                continue
+            }
+            let pub, perr = c.NewPublicKey(bytes(v, "public"))
+            if perr != error.No {
+                t.check(id, want, false, str(perr))
+                continue
+            }
+            let shared, serr = k.ECDH(pub)
+            let ok = serr == error.No && hex.EncodeToString(shared) == field(v, "shared")
+            t.check(id, want, ok, str(serr))
+        }
+    }
+    return t
+}
+
+// ---------- RSA ----------
+
+func rsaFile(dir string, name string, pss bool) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        let h = hashID(field(g, "sha"))
+        // a salt length of 0 is PSSSaltLengthAuto in Go's API (and Honk's):
+        // an exact empty salt cannot be asked for, so those groups are skipped
+        if h < 0 || (pss && (field(g, "mgf") != "MGF1" || field(g, "mgfSha") != field(g, "sha") || num(g, "sLen") == 0)) {
+            t.skipped += len(tests(g))
+            continue
+        }
+        let pk, _ = g.Get("publicKey")
+        let mut n = bytes(pk, "modulus")
+        let mut at = 0
+        for at < len(n) && n[at] == 0 {
+            at++
+        }
+        n = clone(n[at:])
+        let e = bytes(pk, "publicExponent")
+        let mut ev = 0
+        for b in e {
+            ev = (ev << 8) | int(b)
+        }
+        let pub = rsa.PublicKey{ N: n, E: ev }
+        let sLen = num(g, "sLen")
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            let hashed = digest(h, bytes(v, "msg"))
+            let mut verr error
+            if pss {
+                verr = rsa.VerifyPSS(pub, h, hashed, bytes(v, "sig"), sLen)
+            } else {
+                verr = rsa.VerifyPKCS1v15(pub, h, hashed, bytes(v, "sig"))
+            }
+            t.check(id, want, verr == error.No, str(verr))
+        }
+    }
+    return t
+}
+
+// ---------- HKDF, HMAC ----------
+
+func hkdfFile(dir string, name string, h func() hash.Hash) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            let okm, kerr = hkdf.Key(h, bytes(v, "ikm"), bytes(v, "salt"), bytes(v, "info"), num(v, "size"))
+            t.check(id, want, kerr == error.No && hex.EncodeToString(okm) == field(v, "okm"), str(kerr))
+        }
+    }
+    return t
+}
+
+func hmacFile(dir string, name string, h func() hash.Hash) tally {
+    let mut t = tally{ file: clone(name) }
+    let doc, err = load(dir, name)
+    if err != error.No {
+        append(mut t.notes, str(err))
+        t.failed++
+        return t
+    }
+    for g in groups(doc) {
+        let size = num(g, "tagSize") / 8
+        for v in tests(g) {
+            let id = num(v, "tcId")
+            let want = field(v, "result")
+            let mut m = hmac.New(h, bytes(v, "key"))
+            let _, _ = m.Write(bytes(v, "msg"))
+            let sum = m.Sum([]u8{})
+            let tag = bytes(v, "tag")
+            t.check(id, want, size <= len(sum) && len(tag) == size && hmac.Equal(sum[:size], tag), "")
+        }
+    }
+    return t
+}
+
+func main() error {
+    let args = os.Args()
+    if len(args) != 2 {
+        return error("usage: wycheproof <testvectors_v1 dir>")
+    }
+    let dir = args[1]
+    let mut all []tally
+    append(mut all, aead(dir, "aes_gcm_test.json", true))
+    append(mut all, aead(dir, "chacha20_poly1305_test.json", false))
+    for f in []string{"ecdsa_secp256r1_sha256_test.json", "ecdsa_secp384r1_sha384_test.json", "ecdsa_secp384r1_sha256_test.json",
+        "ecdsa_secp256r1_sha512_test.json", "ecdsa_secp384r1_sha512_test.json"} {
+        let _, serr = os.Stat(dir + "/" + f)
+        if serr == error.No {
+            append(mut all, ecdsaFile(dir, f, false))
+        }
+    }
+    append(mut all, ecdsaFile(dir, "ecdsa_secp256r1_sha256_p1363_test.json", true))
+    append(mut all, ecdsaFile(dir, "ecdsa_secp384r1_sha384_p1363_test.json", true))
+    for f in []string{"x25519_test.json", "ecdh_secp256r1_ecpoint_test.json", "ecdh_secp384r1_ecpoint_test.json"} {
+        append(mut all, ecdhFile(dir, f))
+    }
+    let entries, ?derr = os.ReadDir(dir)
+    for e in entries {
+        let n = e.Name()
+        if strings.HasPrefix(n, "rsa_signature_") {
+            append(mut all, rsaFile(dir, n, false))
+        } else if strings.HasPrefix(n, "rsa_pss_") && !strings.Contains(n, "params") {
+            append(mut all, rsaFile(dir, n, true))
+        }
+    }
+    append(mut all, hkdfFile(dir, "hkdf_sha256_test.json", sha256.New))
+    append(mut all, hkdfFile(dir, "hkdf_sha384_test.json", sha512.New384))
+    append(mut all, hkdfFile(dir, "hkdf_sha512_test.json", sha512.New))
+    append(mut all, hmacFile(dir, "hmac_sha224_test.json", sha256.New224))
+    append(mut all, hmacFile(dir, "hmac_sha256_test.json", sha256.New))
+    append(mut all, hmacFile(dir, "hmac_sha384_test.json", sha512.New384))
+    append(mut all, hmacFile(dir, "hmac_sha512_test.json", sha512.New))
+    append(mut all, hmacFile(dir, "hmac_sha512_224_test.json", sha512.New512_224))
+    append(mut all, hmacFile(dir, "hmac_sha512_256_test.json", sha512.New512_256))
+    let mut failed = 0
+    let mut total = 0
+    for t in all {
+        fmt.Println(fmt.Sprintf("{} passed {} failed {} acceptable {} ({} accepted) skipped {}", t.file, t.passed, t.failed, t.acceptable, t.accepted, t.skipped))
+        for n in t.notes {
+            fmt.Println(n)
+        }
+        failed += t.failed
+        total += t.passed + t.failed
+    }
+    fmt.Println(fmt.Sprintf("total: {} checked, {} failed", total, failed))
+    if failed > 0 {
+        os.Exit(1)
+    }
+    return error.No
+}

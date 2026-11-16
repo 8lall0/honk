@@ -4,7 +4,8 @@
 # HTTP/3, TLS 1.2), openssl s_client (TLS 1.2 and 1.3) and Go's client;
 # Honk's client against Go's server and openssl s_server (TLS 1.2 and
 # 1.3); each with the ECDSA and the RSA test certificate (interop/testdata,
-# a test CA valid until 2036), and h2spec against the HTTP/2 server. A
+# a test CA valid until 2036), h2spec against the HTTP/2 server, and the
+# Wycheproof vectors against the crypto packages (interop/wycheproof). A
 # peer that is not installed is skipped.
 # Exit status 1 if a check failed. HONK: the compiler (default ./honk).
 set -u
@@ -38,6 +39,15 @@ port() { echo $(( 20000 + $(od -An -N2 -tu2 /dev/urandom) % 20000 )); }
 
 "$HONK" build -o "$T/server" interop/server || exit 1
 "$HONK" build -o "$T/client" interop/client || exit 1
+
+# Wycheproof (decision 5: vectors fetched once by tools.sh, pinned)
+if WP=$("$ROOT/scripts/tools.sh" wycheproof 2> /dev/null); then
+    "$HONK" build -o "$T/wycheproof" interop/wycheproof || exit 1
+    check "wycheproof -> honk crypto" " 0 failed" "$T/wycheproof" "$WP"
+    check "wycheproof -> honk crypto (generic)" " 0 failed" env HONK_CRYPTO=generic "$T/wycheproof" "$WP"
+else
+    skip "wycheproof -> honk crypto" "Wycheproof vectors (scripts/tools.sh wycheproof)"
+fi
 
 for kind in ecdsa rsa; do
     P=$(port); U=$(port)
