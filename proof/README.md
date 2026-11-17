@@ -316,7 +316,13 @@ and to ints, truncated, panicking out of range; IEEE comparisons; and
 honk's shortest round-trip formatting, modeled exactly in
 `HonkProof/Floats.lean`: values decoded to rationals, glibc's `%e`/`%f`
 rounding, strtod/strtof's nearest value with subnormals, honk's loop
-over precisions and its exponent rule). Its `example`s pin those rules to what the compiler
+over precisions and its exponent rule), and closures of type
+`func(int) int`: borrowing ones that read and change the ints they
+capture, own ones working on persistent copies (`clone` copies them
+again), called anywhere an int goes (a change made by a call inside an
+expression is seen by what is evaluated after it) and passed to
+functions' `g func(int) int` parameters (mutable ints are cells in the
+model, so a borrowing closure shares them and an own one has its own). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -340,7 +346,8 @@ a `return`, `break` or `continue` inside an `if` dropped the condition's
 temporaries before the body's locals, the reverse of the normal path.
 The integer types (1000 optimized, 300 at -O0, 300 under AddressSanitizer)
 agree everywhere; nothing found. Floats: 1500 optimized, 400 at -O0 and
-300 under AddressSanitizer agree; nothing found.
+300 under AddressSanitizer agree; nothing found. Closures: 1500 optimized, 400 at -O0 and 300 under AddressSanitizer
+agree; nothing found.
 The nightly runs 1300.
 
 ## Not covered

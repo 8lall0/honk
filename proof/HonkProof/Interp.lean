@@ -31,6 +31,16 @@ and infinities, conversions from ints (rounded to nearest even), between
 the two, and to ints (truncated; out of range or NaN panics), IEEE
 comparisons, and honk's shortest round-trip formatting (Floats.lean).
 
+Closures of type `func(int) int`: a borrowing closure (`func(y int) int
+{..}`) reads and changes the variables it captures, an own closure (`own
+func`) works on copies of them that persist between its calls, `clone`
+copies those again; closures are called anywhere an int goes (a call that
+changes variables inside an expression is seen by what is evaluated after
+it) and passed to functions taking a `g func(int) int`. So mutable ints
+live in cells (`Out.heap`): an environment holds references to them, a
+borrowing closure keeps its defining environment, an own closure fresh
+cells.
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -225,6 +235,10 @@ mutual
     | ofK (t : IntTy) (k : KExpr)
     /-- `int(f)` of a float of type t: truncated -/
     | ofF (t : FTy) (f : FExpr)
+    /-- `c(arg)` of a closure -/
+    | callC (c : String) (arg : Expr)
+    /-- `f<k>(args..., xs, g)`: a function also taking a closure -/
+    | callG (k : Nat) (args : List Expr) (xs : Option String) (g : String)
 
   /-- a string expression -/
   inductive SExpr where
@@ -357,11 +371,19 @@ inductive Stmt where
   | letFl (t : FTy) (x : String) (f : FExpr)    -- let mut x T = f
   | setFl (t : FTy) (x : String) (f : FExpr)    -- x = f
   | printF (t : FTy) (f : FExpr)                -- fmt.Println(f)
+  /-- `let c = [own] func(p int) int { body }` -/
+  | letC (c : String) (own : Bool) (p : String) (body : List Stmt)
+  /-- `c = own func(p int) int { body }` -/
+  | setC (c : String) (p : String) (body : List Stmt)
+  /-- `let mut c = clone(src)` of an own closure -/
+  | cloneC (c src : String)
 
 structure Fn where
   params : List String
   slice : Option String
   body : List Stmt
+  /-- a `func(int) int` parameter, last -/
+  clo : Option String := none
 
 instance : Inhabited Expr := ⟨.var "_"⟩
 instance : Inhabited SExpr := ⟨.slit ""⟩
@@ -371,7 +393,7 @@ instance : Inhabited PExpr := ⟨.pvar "_"⟩
 instance : Inhabited NExpr := ⟨.nvar "_"⟩
 instance : Inhabited Cond := ⟨.cmp .eq (.var "_") (.var "_")⟩
 instance : Inhabited Stmt := ⟨.print (.var "_")⟩
-instance : Inhabited Fn := ⟨⟨[], none, []⟩⟩
+instance : Inhabited Fn := ⟨{ params := [], slice := none, body := [] }⟩
 
 inductive Val where
   | int (n : Int)
@@ -387,6 +409,11 @@ inductive Val where
   | kv (t : IntTy) (n : Int)
   /-- a float of type t, by its bits -/
   | fv (t : FTy) (bits : Nat)
+  /-- a mutable int: its cell in Out.heap -/
+  | ref (loc : Nat)
+  /-- a closure: its parameter, body and environment (a borrowing one
+  shares its definer's cells, an own one has its own) -/
+  | clo (own : Bool) (p : String) (body : List Stmt) (cenv : List (String × Val))
 
 abbrev Env := List (String × Val)
 
@@ -403,6 +430,8 @@ structure Out where
   lines : List String := []
   /-- the pending temporaries' ids, newest first -/
   temps : List Int := []
+  /-- mutable ints -/
+  heap : Array Int := #[]
 
 inductive Flow where
   | normal (env : Env)
@@ -432,7 +461,36 @@ def liftP {α} (r : Except Panic α) : M α :=
 def getInt (env : Env) (x : String) : M Int :=
   match lookup env x with
   | some (.int n) => pure n
+  | some (.ref l) => do pure ((← get).heap.getD l 0)
   | _ => stop (.stuck s!"no int {x}")
+
+/-- a new cell holding n -/
+def alloc (n : Int) : M Val := do
+  let o ← get
+  set { o with heap := o.heap.push n }
+  pure (.ref o.heap.size)
+
+/-- `x = n` of a mutable int -/
+def setInt (env : Env) (x : String) (n : Int) : M Env := do
+  match lookup env x with
+  | some (.ref l) => do
+    modify fun o => { o with heap := o.heap.set! l n }
+    pure env
+  | _ => stop (.stuck s!"{x} is not a mutable int")
+
+/-- an environment with fresh cells holding the current values (an own
+closure's captures, or a clone's) -/
+def copyCells : Env → M Env
+  | [] => pure []
+  | (x, .ref l) :: rest => do
+    let v ← alloc ((← get).heap.getD l 0)
+    pure ((x, v) :: (← copyCells rest))
+  | b :: rest => do pure (b :: (← copyCells rest))
+
+def getClo (env : Env) (c : String) : M (String × List Stmt × Env) :=
+  match lookup env c with
+  | some (.clo _ p body cenv) => pure (p, body, cenv)
+  | _ => stop (.stuck s!"no closure {c}")
 
 def getSlice (env : Env) (x : String) : M (Array Int) :=
   match lookup env x with
@@ -547,19 +605,17 @@ mutual
       let k ← evalE fns fuel env i
       let j ← index a k
       pure (a.getD j 0)
-    | .call k args xs => do
-      let vs ← evalArgs fns fuel env args
-      match fuel, fns[k]? with
-      | 0, _ => stop .fuel
-      | f + 1, some fn => do
-        let mut callee : Env := (fn.params.zip (vs.map Val.int))
-        match fn.slice, xs with
-        | some p, some s => callee := callee ++ [(p, .slice (← getSlice env s))]
-        | _, _ => pure ()
-        match ← execB fns f callee fn.body with
-        | .returned v _ => pure v
+    | .call k args xs => callFn fns fuel env k args xs none
+    | .callG k args xs g => callFn fns fuel env k args xs (some g)
+    | .callC c arg => do
+      let v ← evalE fns fuel env arg
+      let (p, body, cenv) ← getClo env c
+      match fuel with
+      | 0 => stop .fuel
+      | f + 1 =>
+        match ← execB fns f (setVar cenv p (.int v)) body with
+        | .returned r _ => pure r
         | _ => stop (.stuck "no return")
-      | _, none => stop (.stuck s!"no function {k}")
     | .slen e => do pure (← evalS fns fuel env e).length
     | .byte t i => do
       let str ← getStr env t
@@ -644,6 +700,26 @@ mutual
       let b ← evalE fns fuel env y
       pure (a, b)
 
+  partial def callFn (fns : List Fn) (fuel : Nat) (env : Env) (k : Nat) (args : List Expr) (xs : Option String)
+      (g : Option String) : M Int := do
+    let vs ← evalArgs fns fuel env args
+    match fuel, fns[k]? with
+    | 0, _ => stop .fuel
+    | f + 1, some fn => do
+      let mut callee : Env := (fn.params.zip (vs.map Val.int))
+      match fn.slice, xs with
+      | some p, some s => callee := callee ++ [(p, .slice (← getSlice env s))]
+      | _, _ => pure ()
+      match fn.clo, g with
+      | some p, some c => match lookup env c with
+        | some v@(.clo ..) => callee := callee ++ [(p, v)]
+        | _ => stop (.stuck s!"no closure {c}")
+      | _, _ => pure ()
+      match ← execB fns f callee fn.body with
+      | .returned v _ => pure v
+      | _ => stop (.stuck "no return")
+    | _, none => stop (.stuck s!"no function {k}")
+
   /-- a D value, and the environment after its source moved -/
   partial def evalD (fns : List Fn) (fuel : Nat) (env : Env) : DSrc → M (Int × Env)
     | .mk e | .lit e => do pure (← evalE fns fuel env e, env)
@@ -692,11 +768,15 @@ mutual
       pure (fcmp t (match c with | .lt => 0 | .le => 1 | .eq => 2 | .ne => 3) x y)
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
-    | .letI x n => pure (.normal (setVar env x (.int n)))
-    | .letE x e => do pure (.normal (setVar env x (.int (← evalE fns fuel env e))))
+    | .letI x n => do pure (.normal (setVar env x (← alloc n)))
+    | .letE x e => do
+      let v ← evalE fns fuel env e
+      pure (.normal (setVar env x (← alloc v)))
     | .letS xs => pure (.normal (setVar env xs (.slice #[])))
-    | .setI x n => pure (.normal (setVar env x (.int n)))
-    | .set x e => do pure (.normal (setVar env x (.int (← evalE fns fuel env e))))
+    | .setI x n => do pure (.normal (← setInt env x n))
+    | .set x e => do
+      let v ← evalE fns fuel env e
+      pure (.normal (← setInt env x v))
     | .push xs e => do
       let a ← getSlice env xs
       let v ← evalE fns fuel env e
@@ -793,6 +873,15 @@ mutual
       emit (toString (← evalK fns fuel env t k))
       pure (.normal env)
     | .letFl t x f | .setFl t x f => do pure (.normal (setVar env x (.fv t (← evalF fns fuel env t f))))
+    | .letC c own p body => do
+      let cenv ← if own then copyCells env else pure env
+      pure (.normal (setVar env c (.clo own p body cenv)))
+    | .setC c p body => do
+      let cenv ← copyCells env
+      pure (.normal (setVar env c (.clo true p body cenv)))
+    | .cloneC c src => do
+      let (p, body, cenv) ← getClo env src
+      pure (.normal (setVar env c (.clo true p body (← copyCells cenv))))
     | .printF t f => do
       emit (Floats.fmtVal t.fmt (← evalF fns fuel env t f))
       pure (.normal env)
@@ -919,12 +1008,30 @@ example : (run [] [.letFl .f64 "z" (.flit "0.0"), .printK .u8 (.kofF .f64 (.fbin
 example : (run [] [.letFl .f64 "z" (.flit "0.0"), .print (.ofF .f64 (.fbin .add (.fvar "z") (.flit "9223372036854775807.0")))]).2
   = "panic floatconv" := by native_decide
 
+-- closures as observed (2026-11-17): a borrowing closure changes the
+-- variable, an own one its copy (also through a function's read
+-- parameter), clone copies the copy; a call inside an expression is seen
+-- by what is evaluated after it
+def applyBody : List Stmt := [.ret (.bin .add (.callC "g" (.var "x")) (.callC "g" (.var "x")))]
+def applyFn : Fn := { params := ["x"], slice := none, body := applyBody, clo := some "g" }
+example : (run [applyFn] [.letI "n" 1,
+    .letC "inc" false "d" [.set "n" (.bin .add (.var "n") (.var "d")), .ret (.var "n")],
+    .print (.callC "inc" (.lit 2)), .print (.callC "inc" (.lit 3)), .print (.var "n"),
+    .print (.callG 0 [.lit 10] none "inc"), .print (.var "n"),
+    .letI "k" 100, .letC "ctr" true "d" [.set "k" (.bin .add (.var "k") (.var "d")), .ret (.var "k")],
+    .print (.callC "ctr" (.lit 1)), .print (.callC "ctr" (.lit 1)), .print (.var "k"),
+    .cloneC "c2" "ctr", .print (.callC "c2" (.lit 5)), .print (.callC "ctr" (.lit 0)),
+    .print (.callG 0 [.lit 1] none "ctr"), .print (.callC "ctr" (.lit 0)),
+    .letI "m" 1, .letC "i2" false "d" [.set "m" (.bin .add (.var "m") (.var "d")), .ret (.var "m")],
+    .print (.bin .add (.bin .add (.callC "i2" (.lit 1)) (.var "m")) (.callC "i2" (.lit 2)))]).1
+  = ["3", "6", "6", "42", "26", "101", "102", "100", "107", "102", "207", "104", "8"] := by native_decide
+
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals
 -- before the condition's temporary)
-example : (run [⟨["p"], none, [.letD "a" (.mk (.lit 1)),
+example : (run [{ params := ["p"], slice := none, body := [.letD "a" (.mk (.lit 1)),
       .ite (.cmp .lt (.var "p") (.tmp (.lit 2) false)) [.letD "b" (.mk (.lit 3)), .ret (.tmp (.lit 4) false)] [],
-      .ret (.lit 0)]⟩]
+      .ret (.lit 0)] }]
     [.letI "z" 0, .print (.call 0 [.var "z"] none)]).1
   = ["drop 4", "drop 3", "drop 2", "drop 1", "4"] := by native_decide
 -- an assignment evaluates, then drops the old value; a moved variable's

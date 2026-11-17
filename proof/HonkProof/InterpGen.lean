@@ -18,7 +18,10 @@ moved it; any D variable in scope can be assigned. break and continue end
 a branch inside a loop. Typed integers (i8..u64) mostly stay in range
 (conversions masked, divisors made odd, counts masked) so programs run on.
 Floats (f64, f32) take literals only standing alone (two constants would
-be folded by the compiler's constant arithmetic, not run).
+be folded by the compiler's constant arithmetic, not run). Closures work
+on ints; once a borrowing closure exists, the variables it captures are
+not assigned directly (that would invalidate it), and those it changes
+are not captured by a later borrowing closure.
 -/
 import HonkProof.Interp
 import HonkProof.Diff
@@ -53,6 +56,8 @@ structure Scope where
   inLoop : Bool := false
   ks : List (String × IntTy) := []  -- typed integer variables
   fs : List (String × FTy) := []    -- float variables
+  cs : List (String × Bool) := []   -- closures (name, own); a function's g is not own
+  locked : List String := []        -- ints a live borrowing closure changes
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
@@ -96,7 +101,7 @@ around it) -/
 partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
   | 0 => leaf sc
   | d + 1 => do
-    let k ← rand 12
+    let k ← rand 13
     match k with
     | 0 | 1 | 2 | 3 | 4 => do
       let o := ops.getD (← rand ops.length) .add
@@ -117,16 +122,13 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
     | 7 | 8 =>
       if sc.fns.isEmpty then leaf sc else do
         let i ← rand sc.fns.length
-        let (idx, fn) := sc.fns.getD i (0, ⟨[], none, []⟩)
+        let (idx, fn) := sc.fns.getD i (0, default)
         let lend := sc.slices.filter (some · != avoid)
-        match fn.slice with
-        | some _ =>
-          if lend.isEmpty then leaf sc else do
-            let args ← fn.params.mapM fun _ => genE sc avoid d
-            pure (.call idx args (some (← pickFrom lend)))
-        | none => do
+        if (fn.slice.isSome && lend.isEmpty) || (fn.clo.isSome && sc.cs.isEmpty) then leaf sc else do
           let args ← fn.params.mapM fun _ => genE sc avoid d
-          pure (.call idx args none)
+          let xs ← if fn.slice.isSome then do pure (some (← pickFrom lend)) else pure none
+          if fn.clo.isSome then do pure (.callG idx args xs (← pickFrom (sc.cs.map (·.1))))
+          else pure (.call idx args xs)
     | 9 => do pure (.tmp (← genE sc avoid d) ((← rand 2) == 0))
     | 10 => do
       let t ← pickTy
@@ -134,6 +136,9 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
     | 11 => if (← rand 2) == 0 then leaf sc else do
       let t ← pickFTy
       pure (.ofF t (← genF sc t avoid d))
+    | 12 => if sc.cs.isEmpty then leaf sc else do
+      let c ← pickFrom (sc.cs.map (·.1))
+      pure (.callC c (← genE sc avoid d))
     | _ => leaf sc
 
 partial def leaf (sc : Scope) : Gen Expr := do
@@ -304,6 +309,8 @@ mutual
     | .tmp e _ => readsE e
     | .ofK _ k => readsK k
     | .ofF _ f => readsF f
+    | .callC c a => c :: readsE a
+    | .callG _ args xs g => args.flatMap readsE ++ xs.toList ++ [g]
   partial def readsK : KExpr → List String
     | .kvar x => [x]
     | .klit _ => []
@@ -370,6 +377,16 @@ partial def readsS : Stmt → List String
   | .sinkD x => [x]
   | .letK _ _ k | .setK _ _ k | .printK _ k => readsK k
   | .letFl _ _ f | .setFl _ _ f | .printF _ f => readsF f
+  | .letC _ _ _ body | .setC _ _ body => body.flatMap readsS
+  | .cloneC _ src => [src]
+  | _ => []
+
+/-- the variables a statement assigns (in nested blocks too) -/
+partial def assignsS : Stmt → List String
+  | .set x _ | .setI x _ => [x]
+  | .ite _ a b => a.flatMap assignsS ++ b.flatMap assignsS
+  | .loop _ _ body | .mloop _ _ _ body => body.flatMap assignsS
+  | .matchN _ c _ ab _ _ bb => c.flatMap assignsS ++ ab.flatMap assignsS ++ bb.flatMap assignsS
   | _ => []
 
 /-- the D variables a statement may move -/
@@ -398,7 +415,7 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 53
+    let k ← rand 59
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -581,8 +598,51 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
     | 52 => do
       let t ← pickFTy
       pure (.printF t (← genF sc t none d) :: (← rest sc))
+    | 53 | 54 => do
+      let own := (← rand 2) == 0
+      let c ← fresh "z"
+      let (p, body) ← clo sc own n
+      let outer := sc.ints
+      let caps := (body.flatMap readsS).filter outer.contains
+      let ch := (body.flatMap assignsS).filter outer.contains
+      let sc' := if own then sc else
+        let gone := sc.mv.filter fun x => caps.contains x || ch.contains x
+        -- still readable, no longer assignable
+        { sc with mv := sc.mv.filter (!gone.contains ·), rv := gone ++ sc.rv, locked := ch ++ sc.locked }
+      let more ← rest { sc' with cs := (c, own) :: sc'.cs }
+      let use := if (more.flatMap readsS).contains c then [] else [Stmt.print (.callC c (.lit 0))]
+      pure (.letC c own p body :: more ++ use)
+    | 55 =>
+      let owns := (sc.cs.filter (·.2)).map (·.1)
+      if owns.isEmpty then rest sc else do
+        let c ← pickFrom owns
+        let (p, body) ← clo sc true n
+        pure (.setC c p body :: (← rest sc))
+    | 56 | 58 =>
+      let owns := (sc.cs.filter (·.2)).map (·.1)
+      if owns.isEmpty then rest sc else do
+        let src ← pickFrom owns
+        let c ← fresh "z"
+        let more ← rest { sc with cs := (c, true) :: sc.cs }
+        let use := if (more.flatMap readsS).contains c then [] else [Stmt.print (.callC c (.lit 0))]
+        pure (.cloneC c src :: more ++ use)
+    | 57 =>
+      if sc.cs.isEmpty then rest sc else do
+        let c ← pickFrom (sc.cs.map (·.1))
+        pure (.print (.callC c (← genE sc none d)) :: (← rest sc))
     | _ => rest sc
 where
+  /-- a closure literal's parameter and body, over ints only: a borrowing
+  one changes the outer ints it may, an own one its copies -/
+  clo (sc : Scope) (own : Bool) (n : Nat) : Gen (String × List Stmt) := do
+    let p ← fresh "y"
+    let rv := if own then sc.rv else sc.rv.filter (!sc.locked.contains ·)
+    let inner : Scope := { mv := sc.mv, rv := p :: rv, rw := [], ro := [], fns := sc.fns }
+    let body ← genBlock inner true 1 (n / 3)
+    -- half start by changing an outer int (the closure's own, if own)
+    let first ← if sc.mv.isEmpty || (← rand 2) == 0 then pure [] else do
+      pure [Stmt.set (← pickFrom sc.mv) (← genE inner none 2)]
+    pure (p, first ++ body ++ [.ret (← genE inner none 2)])
   /-- prints (in main) or folds into a return what a block declared and
   never read: Honk refuses unused locals -/
   useAll (xs : List String) (after : List Stmt) : List Stmt :=
@@ -602,9 +662,13 @@ partial def genFn (fns : List (Nat × Fn)) (size : Nat) : Gen Fn := do
   let np ← rand 3
   let params := (List.range (np + 1)).map (s!"p{·}")
   let slice := if (← rand 2) == 0 then some "q" else none
-  let sc : Scope := { mv := [], rv := params, rw := [], ro := slice.toList, fns := fns }
+  let clo := if (← rand 3) == 0 then some "g" else none
+  let cs := clo.toList.map fun g => (g, false)
+  let sc : Scope := { mv := [], rv := params, rw := [], ro := slice.toList, fns := fns, cs := cs }
   let body ← genBlock sc true 2 size
-  pure ⟨params, slice, body ++ [.ret (← genE sc none 2)]⟩
+  let r ← genE sc none 2
+  let full := body ++ [Stmt.ret r]
+  pure { params := params, slice := slice, body := full, clo := clo }
 
 -- ---------- printing as Honk ----------
 
@@ -627,6 +691,8 @@ partial def eSrc : Expr → String
   | .tmp e true => s!"D\{ id: {eSrc e} }.id"
   | .ofK t k => s!"int({kSrcE t k})"
   | .ofF t f => s!"int({fSrcE t f})"
+  | .callC c a => s!"{c}({eSrc a})"
+  | .callG k args xs g => s!"f{k}(" ++ ", ".intercalate (args.map eSrc ++ xs.toList ++ [g]) ++ ")"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -722,6 +788,11 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .letFl t x f => [ind d ++ s!"let mut {x} {t.name} = {eSrc.fSrcE t f}"]
   | .setFl t x f => [ind d ++ s!"{x} = {eSrc.fSrcE t f}"]
   | .printF t f => [ind d ++ s!"fmt.Println({eSrc.fSrcE t f})"]
+  | .letC c own p body =>
+    [ind d ++ (if own then s!"let mut {c} = own func(" else s!"let {c} = func(") ++ s!"{p} int) int \{"] ++
+      body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
+  | .setC c p body => [ind d ++ s!"{c} = own func({p} int) int \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
+  | .cloneC c src => [ind d ++ s!"let mut {c} = clone({src})"]
   | .mloop k v m body =>
     let used := body.flatMap readsS
     let head := if !used.contains v then (if used.contains k then k else "_")
@@ -736,7 +807,7 @@ partial def sSrc (d : Nat) : Stmt → List String
     [ind d ++ s!"for {v} in 0..{n} \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
 
 def fnSrc (k : Nat) (f : Fn) : List String :=
-  let ps := f.params.map (· ++ " int") ++ (f.slice.toList.map (· ++ " []int"))
+  let ps := f.params.map (· ++ " int") ++ (f.slice.toList.map (· ++ " []int")) ++ (f.clo.toList.map (· ++ " func(int) int"))
   [s!"func f{k}(" ++ ", ".intercalate ps ++ ") int {"] ++ f.body.flatMap (sSrc 1) ++ ["}", ""]
 
 /-- A program: some functions, then main; its source and the
