@@ -48,6 +48,12 @@ it (checked arithmetic inside), a borrowed `Sh` parameter, `is` tests
 binding the held value, `[]Sh` (elements dropped in index order), and
 printing (`Sq{s: 3}`, `[Sq{s: 1} D{id: 2}]`).
 
+Generics: functions `g<k>[T number](a T, b T) T` (locals, + - * /,
+comparisons, if, return), instantiated at every numeric type by
+inference or explicitly (`g0[u8](x, y)`), each instance with its type's
+arithmetic (overflow points, float rounding); and `Box[T number] { v T }`
+with `Sum(x T) T`, printed `Box[u8]{v: 3}`.
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -255,6 +261,10 @@ mutual
     | twiceI (x : String)
     /-- a field of an is binding: `j.s` (0), `j.w` (1), `j.h` (2), `j.id` (3) -/
     | qf (j : String) (i : Nat)
+    /-- `g<k>(a, b)` (or `g<k>[int](a, b)`, explicit) -/
+    | igen (g : Nat) (explicit : Bool) (a b : Expr)
+    /-- `Box[int]{ v: a }.Sum(b)` -/
+    | ibox (a b : Expr)
 
   /-- a string expression -/
   inductive SExpr where
@@ -286,6 +296,8 @@ mutual
     | kwrap (o : WOp) (a b : KExpr)
     /-- `T(f)` of a float of type t: truncated -/
     | kofF (t : FTy) (f : FExpr)
+    | kgen (g : Nat) (explicit : Bool) (a b : KExpr)
+    | kbox (a b : KExpr)
 
   /-- a float expression of one type, given by its context -/
   inductive FExpr where
@@ -298,6 +310,8 @@ mutual
     | fofInt (e : Expr)
     /-- `T(f)` of the other float type -/
     | fconv (t : FTy) (f : FExpr)
+    | fgen (g : Nat) (explicit : Bool) (a b : FExpr)
+    | fbox (a b : FExpr)
 end
 
 /-- a value of `enum E { C; A(int); B(int, int) }`: variant 0 C, 1 A, 2 B -/
@@ -351,6 +365,35 @@ inductive Cmp where
 
 def Cmp.sym : Cmp → String
   | .lt => "<" | .le => "<=" | .eq => "==" | .ne => "!="
+
+/-- a type a generic is instantiated at -/
+inductive Ty where
+  | int
+  | k (t : IntTy)
+  | f (t : FTy)
+  deriving BEq
+
+def Ty.name : Ty → String
+  | .int => "int" | .k t => t.name | .f t => t.name
+
+/-- a generic function's body: its parameters a (0) and b (1), locals -/
+inductive GExpr where
+  | gp (i : Nat)
+  | gl (x : String)
+  | gbin (o : FOp) (a b : GExpr)
+
+inductive GStmt where
+  | glet (x : String) (e : GExpr)
+  | gset (x : String) (e : GExpr)
+  | gif (c : Cmp) (a b : GExpr) (th el : List GStmt)
+  | gret (e : GExpr)
+
+instance : Inhabited GExpr := ⟨.gp 0⟩
+instance : Inhabited GStmt := ⟨.gret (.gp 0)⟩
+
+/-- `func g<k>[T number](a T, b T) T { body }` -/
+structure GFn where
+  body : List GStmt
 
 inductive Cond where
   | cmp (c : Cmp) (a b : Expr)
@@ -428,6 +471,10 @@ inductive Stmt where
   | storeI (xs : String) (i : Expr) (e : ISrc)    -- xs[i] = e
   | growS (xs : String) (i e : Expr)              -- xs[i].Grow(e)
   | printIs (xs : String)                         -- fmt.Println(xs)
+  /-- `fmt.Println(Box[T]{ v: e })` -/
+  | printBoxI (e : Expr)
+  | printBoxK (t : IntTy) (e : KExpr)
+  | printBoxF (t : FTy) (e : FExpr)
 
 structure Fn where
   params : List String
@@ -486,6 +533,8 @@ structure Out where
   temps : List Int := []
   /-- mutable ints -/
   heap : Array Int := #[]
+  /-- the program's generic functions -/
+  gens : List GFn := []
 
 inductive Flow where
   | normal (env : Env)
@@ -566,6 +615,60 @@ def heldGrow (h : Held) (n : Int) : M Held :=
   | .sq s => do pure (.sq (← checked (s + n)))
   | .rc w h => do pure (.rc (← checked (w + n)) h)
   | .d id => do pure (.d (← checked (id + n)))
+
+-- generics: a value of type ty is an Int (ints) or bits (floats)
+def tyArith (ty : Ty) (o : FOp) (a b : Int) : M Int :=
+  let io : Op := match o with | .add => .add | .sub => .sub | .mul => .mul | .div => .div
+  match ty with
+  | .int => liftP (arith io a b)
+  | .k t => liftP (karith t io a b)
+  | .f t => pure (farith t o a.toNat b.toNat)
+
+def tyCmp (ty : Ty) (c : Cmp) (a b : Int) : Bool :=
+  match ty with
+  | .f t => fcmp t (match c with | .lt => 0 | .le => 1 | .eq => 2 | .ne => 3) a.toNat b.toNat
+  | _ => match c with | .lt => a < b | .le => a ≤ b | .eq => a == b | .ne => a != b
+
+def tyShow (ty : Ty) (v : Int) : String :=
+  match ty with
+  | .f t => Floats.fmtVal t.fmt v.toNat
+  | _ => toString v
+
+partial def evalG (ty : Ty) (a b : Int) (env : List (String × Int)) : GExpr → M Int
+  | .gp i => pure (if i = 0 then a else b)
+  | .gl x => match env.find? (·.1 == x) with
+    | some (_, v) => pure v
+    | none => stop (.stuck s!"no generic local {x}")
+  | .gbin o x y => do
+    let u ← evalG ty a b env x
+    let w ← evalG ty a b env y
+    tyArith ty o u w
+
+/-- runs a generic body: the returned value, if it returned -/
+partial def execG (ty : Ty) (a b : Int) : List (String × Int) → List GStmt → M (Option Int × List (String × Int))
+  | env, [] => pure (none, env)
+  | env, s :: rest => do
+    match s with
+    | .glet x e | .gset x e => do
+      let v ← evalG ty a b env e
+      execG ty a b ((x, v) :: env.filter (·.1 != x)) rest
+    | .gif c x y th el => do
+      let u ← evalG ty a b env x
+      let w ← evalG ty a b env y
+      let (r, env') ← execG ty a b env (if tyCmp ty c u w then th else el)
+      match r with
+      | some v => pure (some v, env')
+      | none => execG ty a b env' rest
+    | .gret e => do pure (some (← evalG ty a b env e), env)
+
+/-- calls generic function g at ty -/
+def callGen (ty : Ty) (g : Nat) (a b : Int) : M Int := do
+  match (← get).gens[g]? with
+  | some fn => do
+    match (← execG ty a b [] fn.body).1 with
+    | some v => pure v
+    | none => stop (.stuck "generic: no return")
+  | none => stop (.stuck s!"no generic {g}")
 
 def getClo (env : Env) (c : String) : M (String × List Stmt × Env) :=
   match lookup env c with
@@ -710,6 +813,14 @@ mutual
       | some (.ifc (.rc w h) _) => pure (if i = 1 then w else h)
       | some (.ifc (.d id) _) => pure id
       | _ => stop (.stuck s!"no binding {j}")
+    | .igen g _ x y => do
+      let a ← evalE fns fuel env x
+      let b ← evalE fns fuel env y
+      callGen .int g a b
+    | .ibox x y => do
+      let a ← evalE fns fuel env x
+      let b ← evalE fns fuel env y
+      tyArith .int .add a b
     | .callC c arg => do
       let v ← evalE fns fuel env arg
       let (p, body, cenv) ← getClo env c
@@ -749,6 +860,14 @@ mutual
     | .fneg a => do pure (fneg t (← evalF fns fuel env t a))
     | .fofInt e => do pure (Floats.ofInt t.fmt (← evalE fns fuel env e))
     | .fconv t' f => do pure (fconv t t' (← evalF fns fuel env t' f))
+    | .fgen g _ x y => do
+      let a ← evalF fns fuel env t x
+      let b ← evalF fns fuel env t y
+      pure (← callGen (.f t) g a b).toNat
+    | .fbox x y => do
+      let a ← evalF fns fuel env t x
+      let b ← evalF fns fuel env t y
+      pure (← tyArith (.f t) .add a b).toNat
 
   partial def evalK (fns : List Fn) (fuel : Nat) (env : Env) (t : IntTy) : KExpr → M Int
     | .kvar x => getK env t x
@@ -775,6 +894,14 @@ mutual
       let y ← evalK fns fuel env t b
       pure (t.wrap (o.apply x y))
     | .kofF ft f => do truncTo ft (← evalF fns fuel env ft f) t.lo t.hi
+    | .kgen g _ x y => do
+      let a ← evalK fns fuel env t x
+      let b ← evalK fns fuel env t y
+      callGen (.k t) g a b
+    | .kbox x y => do
+      let a ← evalK fns fuel env t x
+      let b ← evalK fns fuel env t y
+      tyArith (.k t) .add a b
 
   partial def evalS (fns : List Fn) (fuel : Nat) (env : Env) : SExpr → M String
     | .svar t => getStr env t
@@ -1039,6 +1166,15 @@ mutual
       let n ← evalE fns fuel env e
       let h ← heldGrow (a.getD k.toNat .empty) n
       pure (.normal (setVar env xs (.ifcs (a.set! k.toNat h))))
+    | .printBoxI e => do
+      emit s!"Box[int]\{v: {← evalE fns fuel env e}}"
+      pure (.normal env)
+    | .printBoxK t e => do
+      emit s!"Box[{t.name}]\{v: {← evalK fns fuel env t e}}"
+      pure (.normal env)
+    | .printBoxF t e => do
+      emit s!"Box[{t.name}]\{v: {Floats.fmtVal t.fmt (← evalF fns fuel env t e)}}"
+      pure (.normal env)
     | .printIs xs => do
       let a ← getIfcs env xs
       emit ("[" ++ " ".intercalate (a.toList.map Held.show) ++ "]")
@@ -1083,8 +1219,8 @@ end
 
 /-- Runs main: the printed lines, then how it ended ("ok", "panic <kind>",
 or a model error: "stuck ...", "fuel"). -/
-def run (fns : List Fn) (main : List Stmt) : List String × String :=
-  let (r, o) := ((execB fns 64 [] main).run).run {}
+def run (fns : List Fn) (main : List Stmt) (gens : List GFn := []) : List String × String :=
+  let (r, o) := ((execB fns 64 [] main).run).run { gens := gens }
   let ending := match r with
     | .ok _ => "ok"
     | .error (.panic p) => s!"panic {p.name}"
@@ -1198,6 +1334,16 @@ example : (run [] [.letIf "s" (some (.sq (.lit 3))), .printI "s", .print (.areaI
   = ["Sq{s: 3}", "9", "18", "Sq{s: 5}", "D{id: 7}", "drop 8", "Rc{w: 2, h: 5}", "<empty>",
      "[Sq{s: 1} D{id: 30} Rc{w: 1, h: -2} D{id: 31}]", "35", "drop 31", "2", "0", "drop 35", "drop 20"] := by native_decide
 example : (run [] [.letIf "z" none, .growI "z" (.lit 1)]).2 = "panic nilcall" := by native_decide
+
+-- generics as observed (2026-11-17): g0 = { let mut r = a; if a < b { r = b - a }
+-- else { r = a * b }; return r + a / b }
+def g0 : GFn := ⟨[.glet "r" (.gp 0), .gif .lt (.gp 0) (.gp 1) [.gset "r" (.gbin .sub (.gp 1) (.gp 0))]
+  [.gset "r" (.gbin .mul (.gp 0) (.gp 1))], .gret (.gbin .add (.gl "r") (.gbin .div (.gp 0) (.gp 1)))]⟩
+example : (run [] [.letK .u8 "x" (.klit 200), .letK .u8 "y" (.klit 3), .letFl .f32 "f" (.flit "0.1"), .letI "n" 7,
+    .printK .u8 (.kgen 0 false (.kvar "y") (.kvar "x")), .print (.igen 0 false (.var "n") (.bin .mul (.var "n") (.lit 2))),
+    .printF .f32 (.fgen 0 false (.fvar "f") (.fvar "f")), .printBoxK .u8 (.kvar "x"),
+    .printK .u8 (.kbox (.kvar "x") (.kvar "y")), .printK .u8 (.kgen 0 false (.kvar "x") (.kvar "y"))] [g0])
+  = (["197", "7", "1.01", "Box[u8]{v: 200}", "203"], "panic overflow") := by native_decide
 
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals

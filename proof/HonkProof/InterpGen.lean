@@ -61,6 +61,7 @@ structure Scope where
   cs : List (String × Bool) := []   -- closures (name, own); a function's g is not own
   locked : List String := []        -- ints a live borrowing closure changes
   iss : List String := []           -- []Sh variables
+  ngen : Nat := 0                   -- generic functions g0..
   js : List (String × Nat) := []    -- is bindings and the kind tested
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
@@ -97,6 +98,44 @@ def flit (t : FTy) : Gen String := do
   let ls := flits t
   pure (ls.getD (← rand ls.length) "0.0")
 
+def fops : List FOp := [.add, .add, .sub, .sub, .mul, .mul, .div]
+
+/-- a generic body's expression over a, b and locals -/
+partial def genGE (locals : List String) : Nat → Gen GExpr
+  | 0 => do
+    if !locals.isEmpty && (← rand 3) == 0 then pure (.gl (← pickFrom locals)) else pure (.gp (← rand 2))
+  | d + 1 => do
+    if (← rand 4) == 0 then genGE locals 0 else
+    pure (.gbin (fops.getD (← rand fops.length) .add) (← genGE locals d) (← genGE locals d))
+
+partial def readsGE : GExpr → List String
+  | .gp _ => []
+  | .gl x => [x]
+  | .gbin _ a b => readsGE a ++ readsGE b
+
+partial def readsGS : GStmt → List String
+  | .glet _ e | .gset _ e | .gret e => readsGE e
+  | .gif _ a b th el => readsGE a ++ readsGE b ++ th.flatMap readsGS ++ el.flatMap readsGS
+
+/-- a generic function: a few locals, maybe an if, a return reading every
+local not read before (Honk refuses unused locals) -/
+def genGFn : Gen GFn := do
+  let mut locals : List String := []
+  let mut body : List GStmt := []
+  for _ in [0:(← rand 3)] do
+    let x ← fresh "gl"
+    body := body ++ [.glet x (← genGE locals 2)]
+    locals := locals ++ [x]
+  if (← rand 2) == 0 then
+    let c := [Cmp.lt, .le, .eq, .ne].getD (← rand 4) .lt
+    let set (_ : Unit) : Gen (List GStmt) := do
+      if locals.isEmpty || (← rand 3) == 0 then pure [] else pure [.gset (← pickFrom locals) (← genGE locals 2)]
+    body := body ++ [.gif c (← genGE locals 1) (← genGE locals 1) (← set ()) (← set ())]
+  let read := body.flatMap readsGS
+  let unread := locals.filter (!read.contains ·)
+  let r := unread.foldl (fun e x => GExpr.gbin .add e (.gl x)) (← genGE locals 2)
+  pure ⟨body ++ [.gret r]⟩
+
 def klit (t : IntTy) : Gen Int := do
   let ls := klits t
   pure (ls.getD (← rand ls.length) 0)
@@ -107,7 +146,7 @@ around it) -/
 partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
   | 0 => leaf sc
   | d + 1 => do
-    let k ← rand 13
+    let k ← rand 14
     match k with
     | 0 | 1 | 2 | 3 | 4 => do
       let o := ops.getD (← rand ops.length) .add
@@ -145,6 +184,9 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
     | 12 => if sc.cs.isEmpty then leaf sc else do
       let c ← pickFrom (sc.cs.map (·.1))
       pure (.callC c (← genE sc avoid d))
+    | 13 =>
+      if sc.ngen == 0 || (← rand 3) == 0 then do pure (.ibox (← genE sc avoid d) (← genE sc avoid d))
+      else do pure (.igen (← rand sc.ngen) ((← rand 3) == 0) (← genE sc avoid d) (← genE sc avoid d))
     | _ => leaf sc
 
 partial def leaf (sc : Scope) : Gen Expr := do
@@ -175,7 +217,7 @@ partial def genK (sc : Scope) (t : IntTy) (avoid : Option String) : Nat → Gen 
   | d + 1 => do
     let tame := (← rand 4) != 0
     let mask : Int := 2 * t.bits - 1
-    match ← rand 10 with
+    match ← rand 11 with
     | 0 | 1 | 2 => do
       let o := ops.getD (← rand ops.length) .add
       let a ← genK sc t avoid d
@@ -208,6 +250,9 @@ partial def genK (sc : Scope) (t : IntTy) (avoid : Option String) : Nat → Gen 
     | 8 => if (← rand 2) == 0 then kleaf sc t else do
       let ft ← pickFTy
       pure (.kofF ft (← genF sc ft avoid d))
+    | 9 =>
+      if sc.ngen == 0 || (← rand 3) == 0 then do pure (.kbox (← genK sc t avoid d) (← genK sc t avoid d))
+      else do pure (.kgen (← rand sc.ngen) ((← rand 3) == 0) (← genK sc t avoid d) (← genK sc t avoid d))
     | _ => kleaf sc t
 
 partial def kleaf (sc : Scope) (t : IntTy) : Gen KExpr := do
@@ -223,7 +268,7 @@ partial def kleaf (sc : Scope) (t : IntTy) : Gen KExpr := do
 partial def genF (sc : Scope) (t : FTy) (avoid : Option String) : Nat → Gen FExpr
   | 0 => fleaf sc t
   | d + 1 => do
-    match ← rand 8 with
+    match ← rand 9 with
     | 0 | 1 | 2 => do
       let o := [FOp.add, .sub, .mul, .div].getD (← rand 4) .add
       pure (.fbin o (← genF sc t avoid d) (← genF sc t avoid d))
@@ -232,6 +277,9 @@ partial def genF (sc : Scope) (t : FTy) (avoid : Option String) : Nat → Gen FE
     | 5 => do
       let u := if t == .f64 then FTy.f32 else .f64
       pure (.fconv u (← genF sc u avoid d))
+    | 6 =>
+      if sc.ngen == 0 || (← rand 3) == 0 then do pure (.fbox (← genF sc t avoid d) (← genF sc t avoid d))
+      else do pure (.fgen (← rand sc.ngen) ((← rand 3) == 0) (← genF sc t avoid d) (← genF sc t avoid d))
     | _ => fleaf sc t
 
 partial def fleaf (sc : Scope) (t : FTy) : Gen FExpr := do
@@ -327,6 +375,7 @@ mutual
     | .callC c a => c :: readsE a
     | .callG _ args xs g => args.flatMap readsE ++ xs.toList ++ [g]
     | .areaI x | .twiceI x => [x]
+    | .igen _ _ a b | .ibox a b => readsE a ++ readsE b
     | .areaS xs i => xs :: readsE i
     | .qf j _ => [j]
   partial def readsK : KExpr → List String
@@ -337,12 +386,14 @@ mutual
     | .kneg a | .kconvK _ a => readsK a
     | .kconv e => readsE e
     | .kofF _ f => readsF f
+    | .kgen _ _ a b | .kbox a b => readsK a ++ readsK b
   partial def readsF : FExpr → List String
     | .fvar x => [x]
     | .flit _ => []
     | .fbin _ a b => readsF a ++ readsF b
     | .fneg a | .fconv _ a => readsF a
     | .fofInt e => readsE e
+    | .fgen _ _ a b | .fbox a b => readsF a ++ readsF b
   partial def readsS' : SExpr → List String
     | .svar t | .copy t => [t]
     | .slit _ => []
@@ -411,6 +462,9 @@ partial def readsS : Stmt → List String
   | .storeI xs i e => xs :: readsE i ++ readsI e
   | .growS xs i e => xs :: readsE i ++ readsE e
   | .printIs xs => [xs]
+  | .printBoxI e => readsE e
+  | .printBoxK _ e => readsK e
+  | .printBoxF _ e => readsF e
   | _ => []
 
 /-- the variables a statement assigns (in nested blocks too) -/
@@ -459,7 +513,7 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 68
+    let k ← rand 70
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -719,6 +773,15 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
           pure (st :: (← rest (sc.after [st])))
         | 1 => pure (.growS xs i (← genE sc none d) :: (← rest sc))
         | _ => pure (.printIs xs :: (← rest sc))
+    | 68 | 69 => do
+      match ← rand 3 with
+      | 0 => pure (.printBoxI (← genE sc none d) :: (← rest sc))
+      | 1 => do
+        let t ← pickTy
+        pure (.printBoxK t (← genK sc t none d) :: (← rest sc))
+      | _ => do
+        let t ← pickFTy
+        pure (.printBoxF t (← genF sc t none d) :: (← rest sc))
     | 57 =>
       if sc.cs.isEmpty then rest sc else do
         let c ← pickFrom (sc.cs.map (·.1))
@@ -730,7 +793,7 @@ where
   clo (sc : Scope) (own : Bool) (n : Nat) : Gen (String × List Stmt) := do
     let p ← fresh "y"
     let rv := if own then sc.rv else sc.rv.filter (!sc.locked.contains ·)
-    let inner : Scope := { mv := sc.mv, rv := p :: rv, rw := [], ro := [], fns := sc.fns }
+    let inner : Scope := { mv := sc.mv, rv := p :: rv, rw := [], ro := [], fns := sc.fns, ngen := sc.ngen }
     let body ← genBlock inner true 1 (n / 3)
     -- half start by changing an outer int (the closure's own, if own)
     let first ← if sc.mv.isEmpty || (← rand 2) == 0 then pure [] else do
@@ -753,13 +816,13 @@ where
       else some (.print (.var x))
 
 /-- A function: params, maybe a read-only slice, a body ending in return -/
-partial def genFn (fns : List (Nat × Fn)) (size : Nat) : Gen Fn := do
+partial def genFn (fns : List (Nat × Fn)) (ngen : Nat) (size : Nat) : Gen Fn := do
   let np ← rand 3
   let params := (List.range (np + 1)).map (s!"p{·}")
   let slice := if (← rand 2) == 0 then some "q" else none
   let clo := if (← rand 3) == 0 then some "g" else none
   let cs := clo.toList.map fun g => (g, false)
-  let sc : Scope := { mv := [], rv := params, rw := [], ro := slice.toList, fns := fns, cs := cs }
+  let sc : Scope := { mv := [], rv := params, rw := [], ro := slice.toList, fns := fns, cs := cs, ngen := ngen }
   let body ← genBlock sc true 2 size
   let r ← genE sc none 2
   let full := body ++ [Stmt.ret r]
@@ -792,6 +855,8 @@ partial def eSrc : Expr → String
   | .areaS xs i => s!"{xs}[{eSrc i}].Area()"
   | .twiceI x => s!"twice({x})"
   | .qf j i => s!"{j}." ++ (match i with | 0 => "s" | 1 => "w" | 2 => "h" | _ => "id")
+  | .igen g ex a b => s!"g{g}" ++ (if ex then "[int]" else "") ++ s!"({eSrc a}, {eSrc b})"
+  | .ibox a b => s!"Box[int]\{ v: {eSrc a} }.Sum({eSrc b})"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -810,6 +875,8 @@ where
     | .kconvK u k => s!"{t.name}({kSrcE u k})"
     | .kwrap o a b => s!"{o.name}({kSrcE t a}, {kSrcE t b})"
     | .kofF u f => s!"{t.name}({fSrcE u f})"
+    | .kgen g ex a b => s!"g{g}" ++ (if ex then s!"[{t.name}]" else "") ++ s!"({kSrcE t a}, {kSrcE t b})"
+    | .kbox a b => s!"Box[{t.name}]\{ v: {kSrcE t a} }.Sum({kSrcE t b})"
   fSrcE (t : FTy) : FExpr → String
     | .fvar x => x
     | .flit str => str
@@ -817,6 +884,8 @@ where
     | .fneg a => s!"-({fSrcE t a})"
     | .fofInt e => s!"{t.name}({eSrc e})"
     | .fconv u f => s!"{t.name}({fSrcE u f})"
+    | .fgen g ex a b => s!"g{g}" ++ (if ex then s!"[{t.name}]" else "") ++ s!"({fSrcE t a}, {fSrcE t b})"
+    | .fbox a b => s!"Box[{t.name}]\{ v: {fSrcE t a} }.Sum({fSrcE t b})"
 
 def dSrc : DSrc → String
   | .mk e => s!"mk({eSrc e})"
@@ -915,6 +984,9 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .pushI xs e => [ind d ++ s!"append(mut {xs}, " ++ (match e with | .mv y => s!"own {y}" | _ => iSrc e) ++ ")"]
   | .storeI xs i e => [ind d ++ s!"{xs}[{eSrc i}] = {iSrc e}"]
   | .growS xs i e => [ind d ++ s!"{xs}[{eSrc i}].Grow({eSrc e})"]
+  | .printBoxI e => [ind d ++ s!"fmt.Println(Box[int]\{ v: {eSrc e} })"]
+  | .printBoxK t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.kSrcE t e} })"]
+  | .printBoxF t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.fSrcE t e} })"]
   | .mloop k v m body =>
     let used := body.flatMap readsS
     let head := if !used.contains v then (if used.contains k then k else "_")
@@ -928,6 +1000,22 @@ partial def sSrc (d : Nat) : Stmt → List String
     let v := if (body.flatMap readsS).contains i then i else "_"
     [ind d ++ s!"for {v} in 0..{n} \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
 
+partial def geSrc : GExpr → String
+  | .gp i => if i = 0 then "a" else "b"
+  | .gl x => x
+  | .gbin o a b => s!"({geSrc a} {o.sym} {geSrc b})"
+
+partial def gsSrc (d : Nat) : GStmt → List String
+  | .glet x e => [ind d ++ s!"let mut {x} = {geSrc e}"]
+  | .gset x e => [ind d ++ s!"{x} = {geSrc e}"]
+  | .gret e => [ind d ++ s!"return {geSrc e}"]
+  | .gif c a b th el =>
+    let h := [ind d ++ s!"if {geSrc a} {c.sym} {geSrc b} \{"] ++ th.flatMap (gsSrc (d + 1))
+    if el.isEmpty then h ++ [ind d ++ "}"] else h ++ [ind d ++ "} else {"] ++ el.flatMap (gsSrc (d + 1)) ++ [ind d ++ "}"]
+
+def gfnSrc (k : Nat) (f : GFn) : List String :=
+  [s!"func g{k}[T number](a T, b T) T \{"] ++ f.body.flatMap (gsSrc 1) ++ ["}", ""]
+
 def fnSrc (k : Nat) (f : Fn) : List String :=
   let ps := f.params.map (· ++ " int") ++ (f.slice.toList.map (· ++ " []int")) ++ (f.clo.toList.map (· ++ " func(int) int"))
   [s!"func f{k}(" ++ ", ".intercalate ps ++ ") int {"] ++ f.body.flatMap (sSrc 1) ++ ["}", ""]
@@ -935,15 +1023,19 @@ def fnSrc (k : Nat) (f : Fn) : List String :=
 /-- A program: some functions, then main; its source and the
 interpreter's output (lines, then the ending). -/
 partial def genProgram (size : Nat) : Gen (String × List String × String) := do
+  let ng ← rand 4
+  let mut gens : List GFn := []
+  for _ in [0:ng] do
+    gens := gens ++ [← genGFn]
   let nf ← rand 4
   let mut fns : List (Nat × Fn) := []
   for k in [0:nf] do
-    let f ← genFn fns (size / 2)
+    let f ← genFn fns ng (size / 2)
     fns := fns ++ [(k, f)]
-  let sc : Scope := { mv := ["a", "b"], rv := [], rw := [], ro := [], fns := fns }
+  let sc : Scope := { mv := ["a", "b"], rv := [], rw := [], ro := [], fns := fns, ngen := ng }
   let body ← genBlock sc false 3 size
   let main := [Stmt.letI "a" (← lit), .letI "b" (← lit)] ++ body ++ [.print (.var "a"), .print (.var "b")]
-  let (lines, ending) := run (fns.map (·.2)) main
+  let (lines, ending) := run (fns.map (·.2)) main gens
   let src := "\n".intercalate (["// generated by proof/HonkProof/InterpGen.lean", "module main", "", "import \"fmt\"", "",
     "struct P {", "    x int", "    y int", "}", "", "enum E {", "    C", "    A(int)", "    B(int, int)", "}", "",
     "struct D {", "    id int", "}", "", "func (d mut D) drop() {", "    fmt.Println(\"drop \" + str(d.id))", "}", "",
@@ -955,7 +1047,9 @@ partial def genProgram (size : Nat) : Gen (String × List String × String) := d
     "struct Rc {", "    w int", "    h int", "}", "", "func (r Rc) Area() int {", "    return r.w * r.h", "}", "",
     "func (r mut Rc) Grow(d int) {", "    r.w = r.w + d", "}", "",
     "func (d D) Area() int {", "    return d.id", "}", "", "func (d mut D) Grow(n int) {", "    d.id = d.id + n", "}", "",
-    "func twice(x Sh) int {", "    return x.Area() * 2", "}", ""] ++
+    "func twice(x Sh) int {", "    return x.Area() * 2", "}", "",
+    "struct Box[T number] {", "    v T", "}", "", "func (x Box[T]) Sum(y T) T {", "    return x.v + y", "}", ""] ++
+    (List.range gens.length).flatMap (fun k => gfnSrc k (gens.getD k ⟨[]⟩)) ++
     fns.flatMap (fun (k, f) => fnSrc k f) ++ ["func main() {"] ++ main.flatMap (sSrc 1) ++ ["}", ""])
   pure (src, lines, ending)
 

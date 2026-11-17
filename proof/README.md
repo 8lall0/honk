@@ -327,7 +327,12 @@ and an interface `Sh` implemented by two structs and `D`: variables (the
 zero one prints `<empty>`; a method call on it panics, before the
 arguments are evaluated), assignment and moves (a held D dropped), calls
 through it, a borrowed `Sh` parameter, `is` tests with else, and `[]Sh`
-(appends, stores, element calls, D elements dropped in index order). Its `example`s pin those rules to what the compiler
+(appends, stores, element calls, D elements dropped in index order), and
+generics: up to three random `g<k>[T number](a T, b T) T` templates
+(locals, + - * /, comparisons, if, return) called from every numeric
+context, inferred or with explicit type arguments, so each is compiled at
+several types with that type's arithmetic, and `Box[T number]` with a
+method and its printing (`Box[u8]{v: 3}`). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -356,7 +361,12 @@ agree; nothing found. Interfaces: 1500, 400 and 300 agree; one question
 settled in the spec (a zero receiver's panic comes before the arguments
 are evaluated, as honk does). One difference so far is LLVM's: clang
 23.1.5 folds `0.0 * (0.0 / sitofp(n))` to `copysign(0.0, ...)`, wrong for
-n = 0 (NaN), at -O1 and above, in C too.
+n = 0 (NaN), at -O1 and above, in C too. Generics found a parser gap: a
+generic struct literal in an if header (`if Box[int]{ v: n }.Sum(m) > 0 {`)
+was read as a block; fixed. Also found then: twelve examples had no
+honk.mod, so the suite had never run them (they all still passed); the
+runner now fails such a directory. Generics: 1500 optimized, 400 at -O0
+and 300 under AddressSanitizer agree.
 The nightly runs 1300.
 
 ## Not covered

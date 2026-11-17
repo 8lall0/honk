@@ -7,7 +7,8 @@ proof's honkdiff executable (mode interp) generates N random programs
 f64/f32 with their formatting, slices, strings, a struct, maps, an enum
 and match, branches, loops with break and continue, functions with early
 returns, closures (borrowing and own, passed to functions), an
-interface with three implementations (calls, is tests, []Sh), and a type
+interface with three implementations (calls, is tests, []Sh), generic
+functions and a generic struct instantiated at every numeric type, and a type
 whose drop method prints: moves, drop flags, temporaries), printed as Honk, with the lines the interpreter prints and
 how it ends (ok, or panic overflow/divzero/index/shift/bounds/floatconv/nilcall).
 Each is built with honk and run: its stdout must be those lines and its
