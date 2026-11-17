@@ -285,7 +285,7 @@ borrows there too). (The
 model accepts a receive into a variable still holding a buffer, as honk's
 assignment does: the model leaks it, honk drops it; both safe.) The local CI's linux job runs 1000.
 
-## The reference interpreter (`HonkProof/Interp.lean`, `InterpGen.lean`)
+## The reference interpreter (`HonkProof/Interp.lean`, `Floats.lean`, `InterpGen.lean`)
 
 Phase 3, step 1: what programs *compute*, which the proofs above do not
 look at. `Interp.lean` is an executable semantics of a small part of Honk:
@@ -309,7 +309,14 @@ int goes, dropped newest first when their statement ends, an `if`'s after
 its body's locals), and the other integer types (i8..i32, u8..u64:
 typed expressions with their own overflow points, shifts wrapping within
 the width with a count of any integer type, `MIN % -1`, conversions that
-panic out of range, `int(u)` of a u64 past i64, wrapAdd/wrapSub/wrapMul). Its `example`s pin those rules to what the compiler
+panic out of range, `int(u)` of a u64 past i64, wrapAdd/wrapSub/wrapMul),
+and f64/f32 (the hardware's arithmetic on the same bits, NaN, infinities
+and -0, conversions from ints rounded to nearest even, between the two,
+and to ints, truncated, panicking out of range; IEEE comparisons; and
+honk's shortest round-trip formatting, modeled exactly in
+`HonkProof/Floats.lean`: values decoded to rationals, glibc's `%e`/`%f`
+rounding, strtod/strtof's nearest value with subnormals, honk's loop
+over precisions and its exponent rule). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -332,7 +339,8 @@ method never ran (honk before the fix differs on 66 of 300 programs); and
 a `return`, `break` or `continue` inside an `if` dropped the condition's
 temporaries before the body's locals, the reverse of the normal path.
 The integer types (1000 optimized, 300 at -O0, 300 under AddressSanitizer)
-agree everywhere; nothing found.
+agree everywhere; nothing found. Floats: 1500 optimized, 400 at -O0 and
+300 under AddressSanitizer agree; nothing found.
 The nightly runs 1300.
 
 ## Not covered

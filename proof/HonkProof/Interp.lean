@@ -26,12 +26,19 @@ one type throughout) with their own overflow points, shifts that wrap
 within the width (count of any integer type), conversions that panic out
 of range (`u8(300)`, `int(u)` past i64), and wrapAdd/wrapSub/wrapMul.
 
+f64 and f32 (`FExpr`): the hardware's arithmetic on the same bits, NaN
+and infinities, conversions from ints (rounded to nearest even), between
+the two, and to ints (truncated; out of range or NaN panics), IEEE
+comparisons, and honk's shortest round-trip formatting (Floats.lean).
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
 is folded by honk's constant evaluator, which checks ranges at compile
 time, not the code under test.
 -/
+import HonkProof.Floats
+
 namespace Honk.Interp
 
 def minI : Int := -9223372036854775808
@@ -45,7 +52,7 @@ def wrap (n : Int) : Int := Int.emod (n + 9223372036854775808) 18446744073709551
 def u64 (n : Int) : Nat := (Int.emod n 18446744073709551616).toNat
 
 inductive Panic where
-  | overflow | divzero | index | shift | bounds
+  | overflow | divzero | index | shift | bounds | floatconv
   deriving Repr, BEq, DecidableEq
 
 def Panic.name : Panic → String
@@ -54,6 +61,7 @@ def Panic.name : Panic → String
   | .index => "index"
   | .shift => "shift"
   | .bounds => "bounds"
+  | .floatconv => "floatconv"
 
 inductive Op where
   | add | sub | mul | div | mod | shl | shr | band | bor | bxor
@@ -140,6 +148,55 @@ def WOp.name : WOp → String
 def WOp.apply : WOp → Int → Int → Int
   | .add, a, b => a + b | .sub, a, b => a - b | .mul, a, b => a * b
 
+inductive FTy where
+  | f64 | f32
+  deriving Repr, BEq, DecidableEq
+
+def FTy.name : FTy → String
+  | .f64 => "f64" | .f32 => "f32"
+
+def FTy.fmt : FTy → Floats.Fmt
+  | .f64 => Floats.f64 | .f32 => Floats.f32
+
+inductive FOp where
+  | add | sub | mul | div
+  deriving Repr, BEq
+
+def FOp.sym : FOp → String
+  | .add => "+" | .sub => "-" | .mul => "*" | .div => "/"
+
+/-- an operation on two values' bits, by the hardware -/
+def farith (t : FTy) (o : FOp) (a b : Nat) : Nat :=
+  match t with
+  | .f64 =>
+    let x := Float.ofBits a.toUInt64
+    let y := Float.ofBits b.toUInt64
+    (match o with | .add => x + y | .sub => x - y | .mul => x * y | .div => x / y).toBits.toNat
+  | .f32 =>
+    let x := Float32.ofBits a.toUInt32
+    let y := Float32.ofBits b.toUInt32
+    (match o with | .add => x + y | .sub => x - y | .mul => x * y | .div => x / y).toBits.toNat
+
+def fneg (t : FTy) (a : Nat) : Nat := (a + t.fmt.signBit) % (2 * t.fmt.signBit)
+
+/-- a value converted to t' from t -/
+def fconv (t' t : FTy) (a : Nat) : Nat :=
+  match t', t with
+  | .f32, .f64 => (Float.ofBits a.toUInt64).toFloat32.toBits.toNat
+  | .f64, .f32 => (Float32.ofBits a.toUInt32).toFloat.toBits.toNat
+  | _, _ => a
+
+def fcmp (t : FTy) (c : Nat) (a b : Nat) : Bool :=
+  match t with
+  | .f64 =>
+    let x := Float.ofBits a.toUInt64
+    let y := Float.ofBits b.toUInt64
+    match c with | 0 => x < y | 1 => x ≤ y | 2 => x == y | _ => !(x == y)
+  | .f32 =>
+    let x := Float32.ofBits a.toUInt32
+    let y := Float32.ofBits b.toUInt32
+    match c with | 0 => x < y | 1 => x ≤ y | 2 => x == y | _ => !(x == y)
+
 mutual
   /-- an int expression -/
   inductive Expr where
@@ -166,6 +223,8 @@ mutual
     | tmp (e : Expr) (lit : Bool)
     /-- `int(k)` of a typed expression of type t -/
     | ofK (t : IntTy) (k : KExpr)
+    /-- `int(f)` of a float of type t: truncated -/
+    | ofF (t : FTy) (f : FExpr)
 
   /-- a string expression -/
   inductive SExpr where
@@ -195,6 +254,20 @@ mutual
     /-- `T(k)` of an expression of type t -/
     | kconvK (t : IntTy) (k : KExpr)
     | kwrap (o : WOp) (a b : KExpr)
+    /-- `T(f)` of a float of type t: truncated -/
+    | kofF (t : FTy) (f : FExpr)
+
+  /-- a float expression of one type, given by its context -/
+  inductive FExpr where
+    | fvar (x : String)
+    /-- a decimal literal, standing alone -/
+    | flit (s : String)
+    | fbin (o : FOp) (a b : FExpr)
+    | fneg (a : FExpr)
+    /-- `T(e)` of an int -/
+    | fofInt (e : Expr)
+    /-- `T(f)` of the other float type -/
+    | fconv (t : FTy) (f : FExpr)
 end
 
 /-- a value of `enum E { C; A(int); B(int, int) }`: variant 0 C, 1 A, 2 B -/
@@ -238,6 +311,8 @@ inductive Cond where
   | neq (eq : Bool) (a b : NExpr)
   /-- a comparison of two expressions of type t -/
   | kcmp (c : Cmp) (t : IntTy) (a b : KExpr)
+  /-- of two floats of type t (IEEE: NaN is unordered) -/
+  | fcmp (c : Cmp) (t : FTy) (a b : FExpr)
 
 inductive Stmt where
   | letI (x : String) (n : Int)        -- let mut x = n
@@ -279,6 +354,9 @@ inductive Stmt where
   | letK (t : IntTy) (x : String) (k : KExpr)   -- let mut x T = k
   | setK (t : IntTy) (x : String) (k : KExpr)   -- x = k
   | printK (t : IntTy) (k : KExpr)              -- fmt.Println(k)
+  | letFl (t : FTy) (x : String) (f : FExpr)    -- let mut x T = f
+  | setFl (t : FTy) (x : String) (f : FExpr)    -- x = f
+  | printF (t : FTy) (f : FExpr)                -- fmt.Println(f)
 
 structure Fn where
   params : List String
@@ -288,6 +366,7 @@ structure Fn where
 instance : Inhabited Expr := ⟨.var "_"⟩
 instance : Inhabited SExpr := ⟨.slit ""⟩
 instance : Inhabited KExpr := ⟨.klit 0⟩
+instance : Inhabited FExpr := ⟨.flit "0.0"⟩
 instance : Inhabited PExpr := ⟨.pvar "_"⟩
 instance : Inhabited NExpr := ⟨.nvar "_"⟩
 instance : Inhabited Cond := ⟨.cmp .eq (.var "_") (.var "_")⟩
@@ -306,6 +385,8 @@ inductive Val where
   | dv (id : Int) (live : Bool)
   /-- a value of integer type t -/
   | kv (t : IntTy) (n : Int)
+  /-- a float of type t, by its bits -/
+  | fv (t : FTy) (bits : Nat)
 
 abbrev Env := List (String × Val)
 
@@ -397,6 +478,17 @@ def getK (env : Env) (t : IntTy) (x : String) : M Int :=
   | some (.kv t' n) => if t' == t then pure n else stop (.stuck s!"{x} is not {t.name}")
   | _ => stop (.stuck s!"no {t.name} {x}")
 
+def getF (env : Env) (t : FTy) (x : String) : M Nat :=
+  match lookup env x with
+  | some (.fv t' b) => if t' == t then pure b else stop (.stuck s!"{x} is not {t.name}")
+  | _ => stop (.stuck s!"no {t.name} {x}")
+
+/-- a float truncated to an integer in [lo, hi] -/
+def truncTo (t : FTy) (b : Nat) (lo hi : Int) : M Int :=
+  match Floats.trunc t.fmt b with
+  | some n => if lo ≤ n && n ≤ hi then pure n else stop (.panic .floatconv)
+  | none => stop (.panic .floatconv)
+
 def emit (line : String) : M Unit :=
   modify fun o => { o with lines := line :: o.lines }
 
@@ -486,6 +578,18 @@ mutual
     | .ofK t k => do
       let v ← evalK fns fuel env t k
       if inRange v then pure v else stop (.panic .overflow)
+    | .ofF t f => do truncTo t (← evalF fns fuel env t f) minI maxI
+
+  partial def evalF (fns : List Fn) (fuel : Nat) (env : Env) (t : FTy) : FExpr → M Nat
+    | .fvar x => getF env t x
+    | .flit str => pure (Floats.ofLit t.fmt str)
+    | .fbin o a b => do
+      let x ← evalF fns fuel env t a
+      let y ← evalF fns fuel env t b
+      pure (farith t o x y)
+    | .fneg a => do pure (fneg t (← evalF fns fuel env t a))
+    | .fofInt e => do pure (Floats.ofInt t.fmt (← evalE fns fuel env e))
+    | .fconv t' f => do pure (fconv t t' (← evalF fns fuel env t' f))
 
   partial def evalK (fns : List Fn) (fuel : Nat) (env : Env) (t : IntTy) : KExpr → M Int
     | .kvar x => getK env t x
@@ -511,6 +615,7 @@ mutual
       let x ← evalK fns fuel env t a
       let y ← evalK fns fuel env t b
       pure (t.wrap (o.apply x y))
+    | .kofF ft f => do truncTo ft (← evalF fns fuel env ft f) t.lo t.hi
 
   partial def evalS (fns : List Fn) (fuel : Nat) (env : Env) : SExpr → M String
     | .svar t => getStr env t
@@ -581,6 +686,10 @@ mutual
       let x ← evalK fns fuel env t a
       let y ← evalK fns fuel env t b
       pure (match c with | .lt => x < y | .le => x ≤ y | .eq => x == y | .ne => x != y)
+    | .fcmp c t a b => do
+      let x ← evalF fns fuel env t a
+      let y ← evalF fns fuel env t b
+      pure (fcmp t (match c with | .lt => 0 | .le => 1 | .eq => 2 | .ne => 3) x y)
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
     | .letI x n => pure (.normal (setVar env x (.int n)))
@@ -682,6 +791,10 @@ mutual
     | .letK t x k | .setK t x k => do pure (.normal (setVar env x (.kv t (← evalK fns fuel env t k))))
     | .printK t k => do
       emit (toString (← evalK fns fuel env t k))
+      pure (.normal env)
+    | .letFl t x f | .setFl t x f => do pure (.normal (setVar env x (.fv t (← evalF fns fuel env t f))))
+    | .printF t f => do
+      emit (Floats.fmtVal t.fmt (← evalF fns fuel env t f))
       pure (.normal env)
 
   partial def execB (fns : List Fn) (fuel : Nat) (env : Env) (ss : List Stmt) : M Flow :=
@@ -792,6 +905,19 @@ example : IntTy.wrap .i8 (-128 - 1) = 127 := by native_decide
 example : IntTy.wrap .u64 (18446744073709551615 + 1) = 0 := by native_decide
 example : (run [] [.letK .u64 "u" (.klit 18446744073709551615), .print (.ofK .u64 (.kvar "u"))]).2 = "panic overflow" := by native_decide
 example : (run [] [.letI "n" 9, .printK .u8 (.kconv (.bin .mul (.var "n") (.lit 30)))]).2 = "panic overflow" := by native_decide
+
+-- floats as observed (2026-11-17)
+example : (run [] [.letFl .f64 "z" (.flit "0.0"), .printF .f64 (.fneg (.fvar "z")),
+    .printF .f64 (.fbin .div (.fvar "z") (.fvar "z")), .letFl .f32 "h" (.flit "0.1"),
+    .printF .f64 (.fconv .f32 (.fvar "h")), .letI "n" 3,
+    .printF .f32 (.fconv .f64 (.fbin .div (.fofInt (.var "n")) (.flit "7.0"))),
+    .print (.ofF .f64 (.fbin .sub (.fvar "z") (.flit "2.9"))),
+    .printK .i8 (.kofF .f64 (.fbin .sub (.fvar "z") (.flit "128.9")))]).1
+  = ["-0.0", "NaN", "0.10000000149011612", "0.42857143", "-2", "-128"] := by native_decide
+example : (run [] [.letFl .f64 "z" (.flit "0.0"), .printK .u8 (.kofF .f64 (.fbin .sub (.fvar "z") (.flit "1.0")))]).2
+  = "panic floatconv" := by native_decide
+example : (run [] [.letFl .f64 "z" (.flit "0.0"), .print (.ofF .f64 (.fbin .add (.fvar "z") (.flit "9223372036854775807.0")))]).2
+  = "panic floatconv" := by native_decide
 
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals

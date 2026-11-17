@@ -17,6 +17,8 @@ refused), and after an if or match it counts as moved if any branch
 moved it; any D variable in scope can be assigned. break and continue end
 a branch inside a loop. Typed integers (i8..u64) mostly stay in range
 (conversions masked, divisors made odd, counts masked) so programs run on.
+Floats (f64, f32) take literals only standing alone (two constants would
+be folded by the compiler's constant arithmetic, not run).
 -/
 import HonkProof.Interp
 import HonkProof.Diff
@@ -50,6 +52,7 @@ structure Scope where
   dlvl : List String := []  -- D variables declared at this loop level (movable while live)
   inLoop : Bool := false
   ks : List (String × IntTy) := []  -- typed integer variables
+  fs : List (String × FTy) := []    -- float variables
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
@@ -69,6 +72,19 @@ def klits (t : IntTy) : List Int :=
   ([0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 100, 127, 128, 200, 255, 256, 32767, 32768, 65535, 2147483647,
     2147483648, 4294967295, 9223372036854775807, 18446744073709551615, -1, -2, -7, -100, -128, -129,
     -32768, -2147483648].filter t.fits) ++ [t.lo, t.hi, t.hi - 1]
+
+def pickFTy : Gen FTy := do pure (if (← rand 3) == 0 then .f32 else .f64)
+
+def flits : FTy → List String
+  | .f64 => ["0.0", "0.1", "0.2", "0.5", "1.5", "2.0", "3.0", "10.0", "1e10", "1e-10", "1e300", "1e-300",
+      "5e-324", "1.7976931348623157e308", "2.5", "0.3", "123.456", "1e21", "1e15", "9007199254740993.0",
+      "1e6", "123456.0", "1e-5", "0.0001", "4.9e-324", "2.2250738585072014e-308", "9.2e18"]
+  | .f32 => ["0.0", "0.1", "0.5", "1.5", "2.0", "3.0", "10.0", "1e10", "1e-10", "2.5", "0.3", "123.456",
+      "16777217.0", "3.4e38", "1e6", "1e-5", "0.0001", "1e-38"]
+
+def flit (t : FTy) : Gen String := do
+  let ls := flits t
+  pure (ls.getD (← rand ls.length) "0.0")
 
 def klit (t : IntTy) : Gen Int := do
   let ls := klits t
@@ -115,6 +131,9 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
     | 10 => do
       let t ← pickTy
       pure (.ofK t (← genK sc t avoid d))
+    | 11 => if (← rand 2) == 0 then leaf sc else do
+      let t ← pickFTy
+      pure (.ofF t (← genF sc t avoid d))
     | _ => leaf sc
 
 partial def leaf (sc : Scope) : Gen Expr := do
@@ -166,6 +185,9 @@ partial def genK (sc : Scope) (t : IntTy) (avoid : Option String) : Nat → Gen 
     | 7 => do
       let o := [WOp.add, .sub, .mul].getD (← rand 3) .add
       pure (.kwrap o (← genK sc t avoid d) (← genK sc t avoid d))
+    | 8 => if (← rand 2) == 0 then kleaf sc t else do
+      let ft ← pickFTy
+      pure (.kofF ft (← genF sc ft avoid d))
     | _ => kleaf sc t
 
 partial def kleaf (sc : Scope) (t : IntTy) : Gen KExpr := do
@@ -176,6 +198,26 @@ partial def kleaf (sc : Scope) (t : IntTy) : Gen KExpr := do
     let m : Int := if t == .u64 then 9223372036854775807 else 2 ^ t.bits - 1
     if t.signed then pure (.kconv (.bin .sub (.bin .band e (.lit m)) (.lit (2 ^ (t.bits - 1)))))
     else pure (.kconv (.bin .band e (.lit m)))
+
+/-- a float expression of type t -/
+partial def genF (sc : Scope) (t : FTy) (avoid : Option String) : Nat → Gen FExpr
+  | 0 => fleaf sc t
+  | d + 1 => do
+    match ← rand 8 with
+    | 0 | 1 | 2 => do
+      let o := [FOp.add, .sub, .mul, .div].getD (← rand 4) .add
+      pure (.fbin o (← genF sc t avoid d) (← genF sc t avoid d))
+    | 3 => do pure (.fneg (← genF sc t avoid d))
+    | 4 => do pure (.fofInt (← genE sc avoid d))
+    | 5 => do
+      let u := if t == .f64 then FTy.f32 else .f64
+      pure (.fconv u (← genF sc u avoid d))
+    | _ => fleaf sc t
+
+partial def fleaf (sc : Scope) (t : FTy) : Gen FExpr := do
+  let vs := (sc.fs.filter (·.2 == t)).map (·.1)
+  if !vs.isEmpty && (← rand 4) != 0 then pure (.fvar (← pickFrom vs))
+  else do pure (.fofInt (← leaf sc))
 end
 
 /-- a string expression (bare variables only where they are read) -/
@@ -233,6 +275,9 @@ def genC (sc : Scope) (d : Nat) : Gen Cond := do
   else if which == 4 then do
     let t ← pickTy
     pure (.kcmp (cmps.getD (← rand cmps.length) .lt) t (← genK sc t none d) (← genK sc t none d))
+  else if which == 5 && (← rand 2) == 0 then do
+    let t ← pickFTy
+    pure (.fcmp (cmps.getD (← rand cmps.length) .lt) t (← genF sc t none d) (← genF sc t none d))
   else
   let c ← rand cmps.length
   let base := Cond.cmp (cmps.getD c .lt) (← genE sc none d) (← genE sc none d)
@@ -258,6 +303,7 @@ mutual
     | .did d => [d]
     | .tmp e _ => readsE e
     | .ofK _ k => readsK k
+    | .ofF _ f => readsF f
   partial def readsK : KExpr → List String
     | .kvar x => [x]
     | .klit _ => []
@@ -265,6 +311,13 @@ mutual
     | .kshift _ a n => readsK a ++ readsE n
     | .kneg a | .kconvK _ a => readsK a
     | .kconv e => readsE e
+    | .kofF _ f => readsF f
+  partial def readsF : FExpr → List String
+    | .fvar x => [x]
+    | .flit _ => []
+    | .fbin _ a b => readsF a ++ readsF b
+    | .fneg a | .fconv _ a => readsF a
+    | .fofInt e => readsE e
   partial def readsS' : SExpr → List String
     | .svar t | .copy t => [t]
     | .slit _ => []
@@ -293,6 +346,7 @@ def readsC : Cond → List String
   | .mhas m k => m :: readsE k
   | .neq _ a b => readsN a ++ readsN b
   | .kcmp _ _ a b => readsK a ++ readsK b
+  | .fcmp _ _ a b => readsF a ++ readsF b
 
 partial def readsS : Stmt → List String
   | .letE _ e | .set _ e | .print e | .ret e => readsE e
@@ -315,6 +369,7 @@ partial def readsS : Stmt → List String
   | .letD _ e | .setD _ e => readsD e
   | .sinkD x => [x]
   | .letK _ _ k | .setK _ _ k | .printK _ k => readsK k
+  | .letFl _ _ f | .setFl _ _ f | .printF _ f => readsF f
   | _ => []
 
 /-- the D variables a statement may move -/
@@ -343,7 +398,7 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 48
+    let k ← rand 53
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -510,6 +565,22 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
     | 47 => do
       let t ← pickTy
       pure (.printK t (← genK sc t none d) :: (← rest sc))
+    | 48 | 49 => do
+      let t ← pickFTy
+      let x ← fresh "x"
+      let e ← if (← rand 2) == 0 then do pure (FExpr.flit (← flit t)) else genF sc t none d
+      let more ← rest { sc with fs := (x, t) :: sc.fs }
+      let use := if (more.flatMap readsS).contains x then [] else [Stmt.printF t (.fvar x)]
+      pure (.letFl t x e :: more ++ use)
+    | 50 | 51 =>
+      if sc.fs.isEmpty then rest sc else do
+        let i ← rand sc.fs.length
+        let (x, t) := sc.fs.getD i ("", .f64)
+        let e ← if (← rand 3) == 0 then do pure (FExpr.flit (← flit t)) else genF sc t none d
+        pure (.setFl t x e :: (← rest sc))
+    | 52 => do
+      let t ← pickFTy
+      pure (.printF t (← genF sc t none d) :: (← rest sc))
     | _ => rest sc
 where
   /-- prints (in main) or folds into a return what a block declared and
@@ -555,6 +626,7 @@ partial def eSrc : Expr → String
   | .tmp e false => s!"mk({eSrc e}).id"
   | .tmp e true => s!"D\{ id: {eSrc e} }.id"
   | .ofK t k => s!"int({kSrcE t k})"
+  | .ofF t f => s!"int({fSrcE t f})"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -572,6 +644,14 @@ where
     | .kconv e => s!"{t.name}({eSrc e})"
     | .kconvK u k => s!"{t.name}({kSrcE u k})"
     | .kwrap o a b => s!"{o.name}({kSrcE t a}, {kSrcE t b})"
+    | .kofF u f => s!"{t.name}({fSrcE u f})"
+  fSrcE (t : FTy) : FExpr → String
+    | .fvar x => x
+    | .flit str => str
+    | .fbin o a b => s!"({fSrcE t a} {o.sym} {fSrcE t b})"
+    | .fneg a => s!"-({fSrcE t a})"
+    | .fofInt e => s!"{t.name}({eSrc e})"
+    | .fconv u f => s!"{t.name}({fSrcE u f})"
 
 def dSrc : DSrc → String
   | .mk e => s!"mk({eSrc e})"
@@ -597,6 +677,7 @@ def cSrc : Cond → String
   | .mhas m k => s!"{m}.has({eSrc k})"
   | .neq eq a b => s!"{nSrc a} " ++ (if eq then "==" else "!=") ++ s!" {nSrc b}"
   | .kcmp c t a b => s!"{eSrc.kSrcE t a} {c.sym} {eSrc.kSrcE t b}"
+  | .fcmp c t a b => s!"{eSrc.fSrcE t a} {c.sym} {eSrc.fSrcE t b}"
 
 partial def sSrc (d : Nat) : Stmt → List String
   | .letI x n => [ind d ++ s!"let mut {x} = {n}"]
@@ -638,6 +719,9 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .letK t x k => [ind d ++ s!"let mut {x} {t.name} = {eSrc.kSrcE t k}"]
   | .setK t x k => [ind d ++ s!"{x} = {eSrc.kSrcE t k}"]
   | .printK t k => [ind d ++ s!"fmt.Println({eSrc.kSrcE t k})"]
+  | .letFl t x f => [ind d ++ s!"let mut {x} {t.name} = {eSrc.fSrcE t f}"]
+  | .setFl t x f => [ind d ++ s!"{x} = {eSrc.fSrcE t f}"]
+  | .printF t f => [ind d ++ s!"fmt.Println({eSrc.fSrcE t f})"]
   | .mloop k v m body =>
     let used := body.flatMap readsS
     let head := if !used.contains v then (if used.contains k then k else "_")
