@@ -1432,6 +1432,16 @@ func (ps parser) looksLikeStructLit(x Expr) bool {
                 return false
             }
         }
+        EIndex(ix) {
+            // a generic struct's type arguments: Box[int] { v: ... }
+            let mut named = ix.X is EIdent(_)
+            if ix.X is ESelector(v) {
+                named = v.X is EIdent(_)
+            }
+            if !named {
+                return false
+            }
+        }
         else {
             return false
         }

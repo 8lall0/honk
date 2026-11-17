@@ -497,7 +497,8 @@ changed) before committing.
 - Struct literals in `if`/`for`/`match` headers (2026-11-11: no more
   parentheses): `Name {` there is a literal when `{` is followed by
   `field:` (not a label's `for`) or by `} {` (`looksLikeStructLit`; match
-  patterns check the same in `isPatternShape`).
+  patterns check the same in `isPatternShape`). Generic `Name[T] {` too
+  (2026-11-17, found by the interpreter: it was parsed as a block).
 - **Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
   clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
   `x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed; the

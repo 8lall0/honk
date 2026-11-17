@@ -1587,7 +1587,7 @@ pattern    = [ IDENT "." ] IDENT [ "(" ( IDENT | "_" ) { "," ( IDENT | "_" ) } "
            | type "(" IDENT ")" ;                       // a type test on an interface: []int(xs)
 ```
 
-One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. Like Go, forbid struct literals directly in `if`, `for` and `select` arm headers unless parenthesized: `if p == (Point{ x: 1 }) {`. The compiler recognizes the mistake (`T{ name: ...` or `T{} {`) and asks for the parentheses. A second one: `x[a]` is an index, unless `x` names a generic function, struct or variant, or the brackets hold a type (`f[[]int]`) or several (`Pair[K, V]`): then they are type arguments.
+One parsing ambiguity to handle: `if x {` could start a struct literal `x{...}`. In `if`, `for` and `match` headers, `Name {` (also `mod.Name {` and a generic `Name[T] {`) starts a literal only when the `{` is followed by `field:` or by `} {`; otherwise it opens the block. So `if p == Point{ x: 1 } {` and `if Box[int]{ v: n }.v > 0 {` need no parentheses (a label inside the block, `outer: for`, is not a field). A second one: `x[a]` is an index, unless `x` names a generic function, struct or variant, or the brackets hold a type (`f[[]int]`) or several (`Pair[K, V]`): then they are type arguments.
 
 ## Example program
 

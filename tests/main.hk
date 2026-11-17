@@ -29,7 +29,7 @@ import "thread"
 import "time"
 
 struct Job {
-    kind int // 0 example, 1 must-fail program, 2 check-only example, 3 fuzz module
+    kind int // 0 example, 1 must-fail program, 2 check-only example, 3 fuzz module, 4 no honk.mod
     name string
     dir  string
 }
@@ -179,6 +179,9 @@ func worker(todo chan Job, results chan Result, honk own string, update bool, sa
             2 {
                 r.msg = checkOnly(job.dir, honk)
             }
+            4 {
+                r.msg = fmt.Sprintf("  {} has no honk.mod, so it would not run", job.dir)
+            }
             else {
                 r.msg = fuzzReplay(job.dir, honk)
             }
@@ -198,11 +201,11 @@ func listJobs(filter string) ([]Job, error) {
         if !entries[i].IsDir() || name == "errors" || !strings.Contains(dir, filter) {
             continue
         }
-        if !exists(dir + "/honk.mod") {
-            continue
-        }
         let mut kind = 0
-        if exists(dir + "/check-only") {
+        if !exists(dir + "/honk.mod") {
+            // an example that is never run would pass unseen: twelve did
+            kind = 4
+        } else if exists(dir + "/check-only") {
             kind = 2
         }
         append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
