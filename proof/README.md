@@ -332,7 +332,10 @@ generics: up to three random `g<k>[T number](a T, b T) T` templates
 (locals, + - * /, comparisons, if, return) called from every numeric
 context, inferred or with explicit type arguments, so each is compiled at
 several types with that type's arithmetic, and `Box[T number]` with a
-method and its printing (`Box[u8]{v: 3}`). Its `example`s pin those rules to what the compiler
+method and its printing (`Box[u8]{v: 3}`), labeled loops (`break l` and
+`continue l` across inner loops holding D locals), `match` on ints and
+strings (the subject's temporaries live through the arms), and a defined
+type `Meters` with a String method. Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -366,7 +369,12 @@ generic struct literal in an if header (`if Box[int]{ v: n }.Sum(m) > 0 {`)
 was read as a block; fixed. Also found then: twelve examples had no
 honk.mod, so the suite had never run them (they all still passed); the
 runner now fails such a directory. Generics: 1500 optimized, 400 at -O0
-and 300 under AddressSanitizer agree.
+and 300 under AddressSanitizer agree. Labels, match and defined types
+found two more: a match subject's temporaries were dropped before the
+arms (the expansion's `let .m` ended them; an if condition's live through
+the if), and `match -x {` did not parse (read as `match - x`); both fixed.
+Labels, match and defined types: 1500 optimized, 400 at -O0 and 300 under
+AddressSanitizer agree after the fixes.
 The nightly runs 1300.
 
 ## Not covered

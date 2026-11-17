@@ -54,6 +54,12 @@ inference or explicitly (`g0[u8](x, y)`), each instance with its type's
 arithmetic (overflow points, float rounding); and `Box[T number] { v T }`
 with `Sum(x T) T`, printed `Box[u8]{v: 3}`.
 
+Labeled loops (`l: for`, `break l`, `continue l` across inner loops,
+dropping what they leave), `match` on an int or a string (the subject
+evaluated once, its temporaries living through the arms), and a defined
+type `type Meters int` with a String method (`7m`; its arithmetic
+overflows as Meters).
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -261,6 +267,8 @@ mutual
     | twiceI (x : String)
     /-- a field of an is binding: `j.s` (0), `j.w` (1), `j.h` (2), `j.id` (3) -/
     | qf (j : String) (i : Nat)
+    /-- `int(x)` of a Meters variable -/
+    | ofDm (x : String)
     /-- `g<k>(a, b)` (or `g<k>[int](a, b)`, explicit) -/
     | igen (g : Nat) (explicit : Bool) (a b : Expr)
     /-- `Box[int]{ v: a }.Sum(b)` -/
@@ -278,6 +286,8 @@ mutual
     | sub (t : String) (i j : Expr)
     /-- `clone(t)`: a copy where a bare variable would move -/
     | copy (t : String)
+    /-- `str(x)` of a Meters variable: its String method -/
+    | strDm (x : String)
 
   /-- an expression of one integer type T, given by its context -/
   inductive KExpr where
@@ -471,6 +481,16 @@ inductive Stmt where
   | storeI (xs : String) (i : Expr) (e : ISrc)    -- xs[i] = e
   | growS (xs : String) (i e : Expr)              -- xs[i].Grow(e)
   | printIs (xs : String)                         -- fmt.Println(xs)
+  /-- `l: for i in 0..n { body }` -/
+  | loopL (l : String) (i : String) (n : Nat) (body : List Stmt)
+  | brkL (l : String)                            -- break l
+  | contL (l : String)                           -- continue l
+  /-- `match e { 1, 2 {..} 5 {..} else {..} }` -/
+  | matchI (e : Expr) (arms : List (List Int × List Stmt)) (els : List Stmt)
+  | matchS (e : SExpr) (arms : List (List String × List Stmt)) (els : List Stmt)
+  | letDm (x : String) (e : Expr)               -- let mut x Meters = Meters(e)
+  | setDm (x : String) (o : Op) (e : Expr)      -- x = x o Meters(e)
+  | printDm (x : String)                        -- fmt.Println(x): its String
   /-- `fmt.Println(Box[T]{ v: e })` -/
   | printBoxI (e : Expr)
   | printBoxK (t : IntTy) (e : KExpr)
@@ -512,6 +532,8 @@ inductive Val where
   /-- an Sh, and whether the variable still owns it -/
   | ifc (h : Held) (live : Bool)
   | ifcs (a : Array Held)
+  /-- a Meters -/
+  | dm (n : Int)
   /-- a closure: its parameter, body and environment (a borrowing one
   shares its definer's cells, an own one has its own) -/
   | clo (own : Bool) (p : String) (body : List Stmt) (cenv : List (String × Val))
@@ -541,6 +563,8 @@ inductive Flow where
   | returned (v : Int) (env : Env)
   | brk (env : Env)
   | cont (env : Env)
+  | brkL (l : String) (env : Env)
+  | contL (l : String) (env : Env)
 
 /-- An interpreter step's result: a panic or the stuck states the
 generator never makes (`stuck`), or running out of fuel. -/
@@ -670,6 +694,11 @@ def callGen (ty : Ty) (g : Nat) (a b : Int) : M Int := do
     | none => stop (.stuck "generic: no return")
   | none => stop (.stuck s!"no generic {g}")
 
+def getDm (env : Env) (x : String) : M Int :=
+  match lookup env x with
+  | some (.dm n) => pure n
+  | _ => stop (.stuck s!"no Meters {x}")
+
 def getClo (env : Env) (c : String) : M (String × List Stmt × Env) :=
   match lookup env c with
   | some (.clo _ p body cenv) => pure (p, body, cenv)
@@ -769,13 +798,15 @@ def dropTemps (n : Nat) : M Unit := do
   modify fun o => { o with temps := o.temps.drop k }
 
 def Flow.env : Flow → Env
-  | .normal e | .returned _ e | .brk e | .cont e => e
+  | .normal e | .returned _ e | .brk e | .cont e | .brkL _ e | .contL _ e => e
 
 def Flow.withEnv : Flow → Env → Flow
   | .normal _, e => .normal e
   | .returned v _, e => .returned v e
   | .brk _, e => .brk e
   | .cont _, e => .cont e
+  | .brkL l _, e => .brkL l e
+  | .contL l _, e => .contL l e
 
 def index (a : Array Int) (i : Int) : M Nat :=
   if i < 0 || i ≥ a.size then stop (.panic .index) else pure i.toNat
@@ -813,6 +844,7 @@ mutual
       | some (.ifc (.rc w h) _) => pure (if i = 1 then w else h)
       | some (.ifc (.d id) _) => pure id
       | _ => stop (.stuck s!"no binding {j}")
+    | .ofDm x => getDm env x
     | .igen g _ x y => do
       let a ← evalE fns fuel env x
       let b ← evalE fns fuel env y
@@ -907,6 +939,7 @@ mutual
     | .svar t => getStr env t
     | .copy t => getStr env t
     | .slit str => pure str
+    | .strDm x => do pure s!"{← getDm env x}m"
     | .cat a b => do
       let x ← evalS fns fuel env a
       let y ← evalS fns fuel env b
@@ -1036,7 +1069,28 @@ mutual
       pure (.normal env)
     | .ite c a b => do
       if ← evalC fns fuel env c then execB fns fuel env a else execB fns fuel env b
-    | .loop i n body => loopN fns fuel env i 0 n body
+    | .loop i n body => loopN fns fuel env none i 0 n body
+    | .loopL l i n body => loopN fns fuel env (some l) i 0 n body
+    | .brkL l => pure (.brkL l env)
+    | .contL l => pure (.contL l env)
+    | .matchI e arms els => do
+      let v ← evalE fns fuel env e
+      match arms.find? (·.1.contains v) with
+      | some (_, body) => execB fns fuel env body
+      | none => execB fns fuel env els
+    | .matchS e arms els => do
+      let v ← evalS fns fuel env e
+      match arms.find? (·.1.contains v) with
+      | some (_, body) => execB fns fuel env body
+      | none => execB fns fuel env els
+    | .letDm x e => do pure (.normal (setVar env x (.dm (← evalE fns fuel env e))))
+    | .setDm x o e => do
+      let v ← evalE fns fuel env e
+      let n ← getDm env x
+      pure (.normal (setVar env x (.dm (← liftP (arith o n v)))))
+    | .printDm x => do
+      emit s!"{← getDm env x}m"
+      pure (.normal env)
     | .ret e => do pure (.returned (← evalE fns fuel env e) env)
     | .letT t e | .setT t e => do pure (.normal (setVar env t (.str (← evalS fns fuel env e))))
     | .letP p e | .setP p e => do
@@ -1208,12 +1262,17 @@ mutual
       | .brk env' => pure (.normal env')
       | f => pure f
 
-  partial def loopN (fns : List Fn) (fuel : Nat) (env : Env) (i : String) (k : Nat) : Nat → List Stmt → M Flow
+  /-- a counted loop, labeled l if some: its own break and continue, and
+  those naming it, end here; others go on out -/
+  partial def loopN (fns : List Fn) (fuel : Nat) (env : Env) (l : Option String) (i : String) (k : Nat) :
+      Nat → List Stmt → M Flow
     | 0, _ => pure (.normal env)
     | m + 1, body => do
       match ← execB fns fuel (setVar env i (.int k)) body with
-      | .normal env' | .cont env' => loopN fns fuel env' i (k + 1) m body
+      | .normal env' | .cont env' => loopN fns fuel env' l i (k + 1) m body
       | .brk env' => pure (.normal env')
+      | .contL l' env' => if some l' == l then loopN fns fuel env' l i (k + 1) m body else pure (.contL l' env')
+      | .brkL l' env' => if some l' == l then pure (.normal env') else pure (.brkL l' env')
       | f => pure f
 end
 
@@ -1344,6 +1403,21 @@ example : (run [] [.letK .u8 "x" (.klit 200), .letK .u8 "y" (.klit 3), .letFl .f
     .printF .f32 (.fgen 0 false (.fvar "f") (.fvar "f")), .printBoxK .u8 (.kvar "x"),
     .printK .u8 (.kbox (.kvar "x") (.kvar "y")), .printK .u8 (.kgen 0 false (.kvar "x") (.kvar "y"))] [g0])
   = (["197", "7", "1.01", "Box[u8]{v: 200}", "203"], "panic overflow") := by native_decide
+
+-- labels, match, a defined type, as observed (2026-11-17)
+example : (run [] [.letI "n" 3,
+    .loopL "outer" "i" 3 [.letD "a" (.mk (.bin .add (.lit 10) (.var "i"))),
+      .loopL "inner" "j" 3 [.letD "b" (.mk (.bin .add (.lit 20) (.var "j"))),
+        .ite (.and (.cmp .eq (.var "j") (.lit 1)) (.cmp .eq (.var "i") (.lit 0))) [.contL "outer"] [],
+        .ite (.cmp .eq (.var "j") (.lit 1)) [.brkL "outer"] [],
+        .ite (.cmp .eq (.var "j") (.lit 2)) [.contL "inner"] []]],
+    .matchI (.bin .mul (.var "n") (.lit 2)) [([1, 6], [.printS (.slit "one or six")]), ([7], [.printS (.slit "seven")])]
+      [.printS (.slit "else")],
+    .matchI (.tmp (.lit 3) false) [([3], [.printS (.slit "three")])] [],
+    .letDm "m" (.var "n"), .setDm "m" .add (.lit 4), .printDm "m", .print (.bin .mul (.ofDm "m") (.lit 2)),
+    .printS (.strDm "m"), .setDm "m" .mul (.lit 9223372036854775807)]).1
+  = ["drop 20", "drop 21", "drop 10", "drop 20", "drop 21", "drop 11", "one or six", "three", "drop 3",
+     "7m", "14", "7m"] := by native_decide
 
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals
