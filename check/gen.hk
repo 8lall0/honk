@@ -1279,6 +1279,35 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
     }
 }
 
+// matchBlock emits a match's expansion { let .m = subject; if chain }:
+// the subject is one statement with the arms, so its temporaries live
+// through them (as an if condition's do), dropped after the arms, before
+// .m (the order a break or return out of an arm gives too).
+func (g mut Gen) matchBlock(p load.Program, b syntax.Block) {
+    let mut s []cvar
+    append(mut g.scopes, own s)
+    g.dbgMark(stmtPos(b.Stmts[0]))
+    let mark = len(g.temps)
+    g.stmt0(p, b.Stmts[0])
+    for i in 1..len(b.Stmts) {
+        g.stmt(p, b.Stmts[i])
+    }
+    if !g.term {
+        g.dropTemps(mark)
+        g.dropTop()
+    }
+    truncate(mut g.temps, mark)
+    truncate(mut g.scopes, len(g.scopes) - 1)
+}
+
+// isMatchLet reports whether s is a match expansion's let .m = subject.
+func isMatchLet(s syntax.Stmt) bool {
+    if s is syntax.SLet(l) {
+        return len(l.Names) == 1 && l.Names[0].Name == ".m"
+    }
+    return false
+}
+
 // dropTop drops the variables of the innermost scope, last first.
 func (g mut Gen) dropTop() {
     let top = len(g.scopes) - 1
@@ -1331,6 +1360,10 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SMatch(m) {
             let mut x, _ = g.c.info.Ranges.get(m.Id)
+            if x is syntax.SBlock(b) && len(b.Stmts) > 1 && isMatchLet(b.Stmts[0]) {
+                g.matchBlock(p, b)
+                return
+            }
             g.stmt(p, x)
         }
         syntax.SBreak(b) {

@@ -29,7 +29,7 @@ The language has 18 keywords (and `go`, reserved for one release), the literal w
 | Concurrency | `select` | wait on several channels (goroutines start with `p.Go`, threads with `thread.Spawn`: no keyword; `go` stays reserved for one release, an error naming them) |
 | Escape hatch | `asm` | inline assembly block (trusted modules only) |
 
-`in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{`; all four remain usable as names elsewhere.
+`in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{` (a subject may start with a prefix operator: `match -x {`); all four remain usable as names elsewhere.
 
 **Literals:** `true`, `false`, integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``). `error.No` is the `error` value that means no error (there is no `nil`).
 
@@ -630,7 +630,7 @@ match v {                          // an interface: the held type
 }
 ```
 
-The subject is evaluated once; the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
+The subject is evaluated once, and its temporaries live until the `match` ends, as an `if` condition's do (`match mk().name { ... }` keeps the value made by `mk()` through the arms; a field of a temporary whose type has a `drop` method is compared on a copy); the first arm with a matching pattern runs, else the `else` arm, if any. A pattern is an enum variant (with bindings, exactly like `is`, so the bindings are borrows of the subject), a type for an interface subject, or a value compared with `==` (literals, constants, any comparable expression, struct literals too). An arm with several patterns cannot bind names. On an enum subject without `else`, every variant needs an arm; the same constant in two arms is an error. A `match` always returns when every arm does and it has an `else` or covers every variant. `break` and `continue` inside an arm apply to the enclosing loop.
 
 ### for
 

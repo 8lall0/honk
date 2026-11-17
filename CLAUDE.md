@@ -464,6 +464,12 @@ changed) before committing.
   continue drop in nesting order (`dropJump`: each temporary records
   `cvar.depth`, the scopes nested in its statement go first), as the
   normal path does; they dropped all temporaries, then the scopes.
+  A match subject's temporaries live through the arms (gen `matchBlock`:
+  the expansion's `let .m` keeps them pending, dropped after the arms,
+  before .m; they were dropped before the arms); match.hk copies a
+  non-copy field of a temporary whose path has a drop method into .m
+  (`clone`). isMatchStart accepts a subject starting with - ! ^ * when a
+  `{` follows on the line (`match -x {` read as a subtraction).
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

@@ -28,7 +28,13 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     let mut outer []syntax.Stmt
     let mut subj = clone(m.Subject)
     if !isPath(m.Subject) {
-        append(mut outer, c.rLet(".m", false, clone(m.Subject), false, pos))
+        let mut value = clone(m.Subject)
+        if !c.isCopy(t) && c.tempFieldOf(m.Subject) && !c.noDropOnPath(m.Subject) {
+            // a field of a temporary whose type has a drop method cannot
+            // move out of it (the method sees the whole value): .m copies it
+            value = c.rCall("clone", c.rCopy(m.Subject), pos)
+        }
+        append(mut outer, c.rLet(".m", false, own value, false, pos))
         subj = c.rId(".m", pos)
     }
     let mut isIds []int
