@@ -64,6 +64,8 @@ structure Scope where
   ngen : Nat := 0                   -- generic functions g0..
   labels : List String := []        -- enclosing labeled loops
   dms : List String := []           -- Meters variables
+  rs : List String := []            -- runes (string range loops)
+  arrs : List String := []          -- [4]int variables
   js : List (String × Nat) := []    -- is bindings and the kind tested
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
@@ -73,7 +75,7 @@ def isD (x : String) : Bool := x.startsWith "d"
 def isO (x : String) : Bool := x.startsWith "o"
 
 /-- string literals: ASCII, no escapes -/
-def strings : List String := ["", "a", "hello", "Honk", "x y", "0", "-1", "zz", "abc"]
+def strings : List String := ["", "a", "hello", "Honk", "x y", "0", "-1", "zz", "abc", "héllo", "日本", "a€b", "😀x", "ß"]
 
 def ops : List Op := [.add, .add, .sub, .sub, .mul, .div, .mod, .shl, .shr, .band, .bor, .bxor, .bxor]
 
@@ -202,6 +204,9 @@ partial def leaf (sc : Scope) : Gen Expr := do
     else if k == 3 && !sc.ps.isEmpty then pure (.field (← pickFrom sc.ps) (← rand 2))
     else if k == 4 && !sc.ms.isEmpty then pure (.mlen (← pickFrom sc.ms))
     else if k == 9 && !sc.dms.isEmpty then pure (.ofDm (← pickFrom sc.dms))
+    else if k == 9 && !sc.rs.isEmpty then pure (.runeI (← pickFrom sc.rs))
+    else if k == 8 && !sc.arrs.isEmpty then do
+      pure (.aidx (← pickFrom sc.arrs) (.bin .band (.var (← pickFrom sc.ints)) (.lit 3)))
     else if k == 5 && sc.ds.any isD then pure (.did (← pickFrom (sc.ds.filter isD)))
     else if k == 6 && sc.ds.any isO then do
       let x ← pickFrom (sc.ds.filter isO)
@@ -310,7 +315,8 @@ partial def genS (sc : Scope) : Nat → Gen SExpr
     | _ => sleaf sc
 where
   sleaf (sc : Scope) : Gen SExpr := do
-    if !sc.dms.isEmpty && (← rand 5) == 0 then pure (.strDm (← pickFrom sc.dms))
+    if !sc.rs.isEmpty && (← rand 3) == 0 then pure (.runeS (← pickFrom sc.rs))
+    else if !sc.dms.isEmpty && (← rand 5) == 0 then pure (.strDm (← pickFrom sc.dms))
     else if !sc.ts.isEmpty && (← rand 2) == 0 then pure (.svar (← pickFrom sc.ts))
     else do
       let i ← rand strings.length
@@ -344,6 +350,8 @@ def genC (sc : Scope) (d : Nat) : Gen Cond := do
     pure (.mhas (← pickFrom sc.ms) (← genE sc none d))
   else if which == 3 && !sc.ns.isEmpty then do
     pure (.neq ((← rand 2) == 0) (.nvar (← pickFrom sc.ns)) (← genN sc d))
+  else if which == 4 && !sc.arrs.isEmpty && (← rand 3) == 0 then do
+    pure (.aeq ((← rand 2) == 0) (← pickFrom sc.arrs) (← pickFrom sc.arrs))
   else if which == 4 then do
     let t ← pickTy
     pure (.kcmp (cmps.getD (← rand cmps.length) .lt) t (← genK sc t none d) (← genK sc t none d))
@@ -383,6 +391,8 @@ mutual
     | .areaS xs i => xs :: readsE i
     | .qf j _ => [j]
     | .ofDm x => [x]
+    | .runeI r => [r]
+    | .aidx x i => x :: readsE i
   partial def readsK : KExpr → List String
     | .kvar x => [x]
     | .klit _ => []
@@ -400,7 +410,7 @@ mutual
     | .fofInt e => readsE e
     | .fgen _ _ a b | .fbox a b => readsF a ++ readsF b
   partial def readsS' : SExpr → List String
-    | .svar t | .copy t | .strDm t => [t]
+    | .svar t | .copy t | .strDm t | .runeS t => [t]
     | .slit _ => []
     | .cat a b => readsS' a ++ readsS' b
     | .ofInt e => readsE e
@@ -431,6 +441,7 @@ def readsC : Cond → List String
   | .peq _ a b => readsP a ++ readsP b
   | .mhas m k => m :: readsE k
   | .neq _ a b => readsN a ++ readsN b
+  | .aeq _ x y => [x, y]
   | .kcmp _ _ a b => readsK a ++ readsK b
   | .fcmp _ _ a b => readsF a ++ readsF b
 
@@ -474,6 +485,11 @@ partial def readsS : Stmt → List String
   | .matchI e arms els => readsE e ++ arms.flatMap (·.2.flatMap readsS) ++ els.flatMap readsS
   | .matchS e arms els => readsS' e ++ arms.flatMap (·.2.flatMap readsS) ++ els.flatMap readsS
   | .letDm _ e => readsE e
+  | .srange _ _ e body => readsS' e ++ body.flatMap readsS
+  | .letA _ vs => vs.flatMap readsE
+  | .storeA x i e => x :: readsE i ++ readsE e
+  | .copyA _ x | .printA x => [x]
+  | .setA _ y => [y]
   | .setDm x _ e => x :: readsE e
   | .printDm x => [x]
   | _ => []
@@ -482,7 +498,7 @@ partial def readsS : Stmt → List String
 partial def assignsS : Stmt → List String
   | .set x _ | .setI x _ => [x]
   | .ite _ a b => a.flatMap assignsS ++ b.flatMap assignsS
-  | .loop _ _ body | .mloop _ _ _ body | .loopL _ _ _ body => body.flatMap assignsS
+  | .loop _ _ body | .mloop _ _ _ body | .loopL _ _ _ body | .srange _ _ _ body => body.flatMap assignsS
   | .matchI _ arms els => arms.flatMap (·.2.flatMap assignsS) ++ els.flatMap assignsS
   | .matchS _ arms els => arms.flatMap (·.2.flatMap assignsS) ++ els.flatMap assignsS
   | .matchN _ c _ ab _ _ bb => c.flatMap assignsS ++ ab.flatMap assignsS ++ bb.flatMap assignsS
@@ -493,7 +509,7 @@ partial def movedS : Stmt → List String
   | .letD _ (.mv y) | .letD _ (.pass y) | .setD _ (.mv y) | .setD _ (.pass y) | .sinkD y => [y]
   | .letIf _ (some (.mv y)) | .setIf _ (.mv y) | .pushI _ (.mv y) | .storeI _ _ (.mv y) => [y]
   | .isI _ _ _ body els => body.flatMap movedS ++ els.flatMap movedS
-  | .loopL _ _ _ body => body.flatMap movedS
+  | .loopL _ _ _ body | .srange _ _ _ body => body.flatMap movedS
   | .matchI _ arms els => arms.flatMap (·.2.flatMap movedS) ++ els.flatMap movedS
   | .matchS _ arms els => arms.flatMap (·.2.flatMap movedS) ++ els.flatMap movedS
   | .ite _ a b => a.flatMap movedS ++ b.flatMap movedS
@@ -529,7 +545,7 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 76
+    let k ← rand 83
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -816,6 +832,41 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         let (arms, els) ← matchArms sc strings (n / 4)
         let st := Stmt.matchS (← genS sc d) arms els
         pure (st :: (← rest (sc.after [st])))
+    | 76 | 82 =>
+      if depth = 0 then rest sc else do
+        let e ← genS sc d
+        let i ← fresh "l"
+        let r ← fresh "ru"
+        -- the body leaves a string variable it ranges over alone
+        let ts := match e with | .svar t => sc.ts.filter (· != t) | _ => sc.ts
+        let body ← genBlock { sc with rv := i :: sc.rv, rs := r :: sc.rs, ts := ts, dlvl := [], inLoop := true } inFn
+          (depth - 1) (n / 2)
+        pure (.srange i r e body :: (← rest sc))
+    | 77 | 78 => do
+      let x ← fresh "ar"
+      let vs ← if (← rand 2) == 0 then pure [] else do
+        let k ← rand 5
+        (List.range k).mapM fun _ => genE sc none 1
+      let more ← rest { sc with arrs := x :: sc.arrs }
+      let use := if (more.flatMap readsS).contains x then [] else [Stmt.printA x]
+      pure (.letA x vs :: more ++ use)
+    | 79 =>
+      if sc.arrs.isEmpty then rest sc else do
+        let x ← pickFrom sc.arrs
+        let i ← genE sc none 1
+        pure (.storeA x (.bin .band i (.lit (if (← rand 4) == 0 then 7 else 3))) (← genE sc none d) :: (← rest sc))
+    | 80 =>
+      if sc.arrs.isEmpty then rest sc else do
+        let x ← pickFrom sc.arrs
+        if (← rand 2) == 0 then do
+          let y ← fresh "ar"
+          let more ← rest { sc with arrs := y :: sc.arrs }
+          let use := if (more.flatMap readsS).contains y then [] else [Stmt.printA y]
+          pure (.copyA y x :: more ++ use)
+        else pure (.setA x (← pickFrom sc.arrs) :: (← rest sc))
+    | 81 =>
+      if sc.arrs.isEmpty then rest sc else do
+        pure (.printA (← pickFrom sc.arrs) :: (← rest sc))
     | 72 | 73 => do
       let x ← fresh "mt"
       let e ← genE sc none d
@@ -927,6 +978,8 @@ partial def eSrc : Expr → String
   | .twiceI x => s!"twice({x})"
   | .qf j i => s!"{j}." ++ (match i with | 0 => "s" | 1 => "w" | 2 => "h" | _ => "id")
   | .ofDm x => s!"int({x})"
+  | .runeI r => s!"int({r})"
+  | .aidx x i => s!"{x}[{eSrc i}]"
   | .igen g ex a b => s!"g{g}" ++ (if ex then "[int]" else "") ++ s!"({eSrc a}, {eSrc b})"
   | .ibox a b => s!"Box[int]\{ v: {eSrc a} }.Sum({eSrc b})"
 where
@@ -938,6 +991,7 @@ where
     | .ofInt e => s!"str({eSrc e})"
     | .sub t i j => s!"clone({t}[{eSrc i}:{eSrc j}])"
     | .strDm x => s!"str({x})"
+    | .runeS r => s!"str({r})"
   kSrcE (t : IntTy) : KExpr → String
     | .kvar x => x
     | .klit n => toString n
@@ -993,6 +1047,7 @@ def cSrc : Cond → String
   | .mhas m k => s!"{m}.has({eSrc k})"
   | .neq eq a b => s!"{nSrc a} " ++ (if eq then "==" else "!=") ++ s!" {nSrc b}"
   | .kcmp c t a b => s!"{eSrc.kSrcE t a} {c.sym} {eSrc.kSrcE t b}"
+  | .aeq eq x y => s!"{x} " ++ (if eq then "==" else "!=") ++ s!" {y}"
   | .fcmp c t a b => s!"{eSrc.fSrcE t a} {c.sym} {eSrc.fSrcE t b}"
 
 partial def sSrc (d : Nat) : Stmt → List String
@@ -1071,6 +1126,18 @@ partial def sSrc (d : Nat) : Stmt → List String
       [ind (d + 1) ++ ", ".intercalate (vs.map fun v => "\"" ++ v ++ "\"") ++ " {"] ++ b.flatMap (sSrc (d + 2)) ++
         [ind (d + 1) ++ "}"]) ++
     [ind (d + 1) ++ "else {"] ++ els.flatMap (sSrc (d + 2)) ++ [ind (d + 1) ++ "}", ind d ++ "}"]
+  | .srange i r e body =>
+    let used := body.flatMap readsS
+    let iv := if used.contains i then i else "_"
+    let rv := if used.contains r then r else "_"
+    [ind d ++ s!"for {iv}, {rv} in {eSrc.sSrcE e} \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
+  | .letA x vs =>
+    if vs.isEmpty then [ind d ++ s!"let mut {x} [4]int"]
+    else [ind d ++ s!"let mut {x} = [4]int\{" ++ ", ".intercalate (vs.map eSrc) ++ "}"]
+  | .storeA x i e => [ind d ++ s!"{x}[{eSrc i}] = {eSrc e}"]
+  | .copyA y x => [ind d ++ s!"let mut {y} = {x}"]
+  | .setA x y => [ind d ++ s!"{x} = {y}"]
+  | .printA x => [ind d ++ s!"fmt.Println({x})"]
   | .letDm x e => [ind d ++ s!"let mut {x} Meters = Meters({eSrc e})"]
   | .setDm x o e => [ind d ++ s!"{x} = {x} {o.sym} Meters({eSrc e})"]
   | .printDm x => [ind d ++ s!"fmt.Println({x})"]

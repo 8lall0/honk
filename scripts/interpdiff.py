@@ -10,7 +10,7 @@ returns, closures (borrowing and own, passed to functions), an
 interface with three implementations (calls, is tests, []Sh), generic
 functions and a generic struct instantiated at every numeric type, and a type
 whose drop method prints: moves, drop flags, temporaries), printed as Honk, with the lines the interpreter prints and
-how it ends (ok, or panic overflow/divzero/index/shift/bounds/floatconv/nilcall).
+how it ends (ok, or panic overflow/divzero/index/shift/bounds/floatconv/nilcall/charbound).
 Each is built with honk and run: its stdout must be those lines and its
 ending the same.
   mismatch      -> a miscompilation, or the interpreter's semantics is off
@@ -23,7 +23,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 PANICS = [("integer overflow", "overflow"), ("integer division by zero", "divzero"),
           ("index out of range", "index"), ("negative shift count", "shift"), ("slice bounds out of range", "bounds"),
-          ("cannot convert float to", "floatconv"), ("call of method", "nilcall")]
+          ("cannot convert float to", "floatconv"), ("call of method", "nilcall"),
+          ("does not fall on character boundaries", "charbound")]
 
 def ending_of(code, stderr):
     if code == 0:

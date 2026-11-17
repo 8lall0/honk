@@ -327,7 +327,7 @@ and an interface `Sh` implemented by two structs and `D`: variables (the
 zero one prints `<empty>`; a method call on it panics, before the
 arguments are evaluated), assignment and moves (a held D dropped), calls
 through it, a borrowed `Sh` parameter, `is` tests with else, and `[]Sh`
-(appends, stores, element calls, D elements dropped in index order), and
+(appends, stores, element calls, D elements dropped last first), and
 generics: up to three random `g<k>[T number](a T, b T) T` templates
 (locals, + - * /, comparisons, if, return) called from every numeric
 context, inferred or with explicit type arguments, so each is compiled at
@@ -335,7 +335,14 @@ several types with that type's arithmetic, and `Box[T number]` with a
 method and its printing (`Box[u8]{v: 3}`), labeled loops (`break l` and
 `continue l` across inner loops holding D locals), `match` on ints and
 strings (the subject's temporaries live through the arms), and a defined
-type `Meters` with a String method. Its `example`s pin those rules to what the compiler
+type `Meters` with a String method, UTF-8 strings (non-ASCII literals;
+`len`, indexing and views in bytes, a view cut inside a character
+panics; `for i, r in s` over runes, its subject's temporaries ending
+before the loop), and fixed arrays `[4]int` (copied on assignment,
+bounds-checked stores, `==`, printing). Strings and arrays: 1500
+optimized, 400 at -O0 and 300 under AddressSanitizer agree, once the
+model dropped a slice's elements last first, as honk does (the earlier
+observation had never had two D elements left). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter

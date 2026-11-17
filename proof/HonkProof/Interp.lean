@@ -45,7 +45,7 @@ An interface `Sh { Area() int; mut Grow(d int) }` implemented by `Sq{s}`,
 `Rc{w, h}` and D: variables (zero: `<empty>`, a method call on it
 panics), assignment (the old value dropped), moves, method calls through
 it (checked arithmetic inside), a borrowed `Sh` parameter, `is` tests
-binding the held value, `[]Sh` (elements dropped in index order), and
+binding the held value, `[]Sh` (elements dropped last first), and
 printing (`Sq{s: 3}`, `[Sq{s: 1} D{id: 2}]`).
 
 Generics: functions `g<k>[T number](a T, b T) T` (locals, + - * /,
@@ -59,6 +59,13 @@ dropping what they leave), `match` on an int or a string (the subject
 evaluated once, its temporaries living through the arms), and a defined
 type `type Meters int` with a String method (`7m`; its arithmetic
 overflows as Meters).
+
+Strings are UTF-8 bytes: `len` counts bytes, `t[i]` is a byte, a view
+`t[i:j]` must fall on character boundaries (else it panics), `for i, r
+in t` gives byte offsets and runes (the subject evaluated once, before
+the loop: its temporaries end there). Fixed arrays `[4]int`: copied on
+assignment, stores bounds-checked, compared and printed element by
+element.
 
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
@@ -81,7 +88,7 @@ def wrap (n : Int) : Int := Int.emod (n + 9223372036854775808) 18446744073709551
 def u64 (n : Int) : Nat := (Int.emod n 18446744073709551616).toNat
 
 inductive Panic where
-  | overflow | divzero | index | shift | bounds | floatconv | nilcall
+  | overflow | divzero | index | shift | bounds | floatconv | nilcall | charbound
   deriving Repr, BEq, DecidableEq
 
 def Panic.name : Panic → String
@@ -92,6 +99,7 @@ def Panic.name : Panic → String
   | .bounds => "bounds"
   | .floatconv => "floatconv"
   | .nilcall => "nilcall"
+  | .charbound => "charbound"
 
 inductive Op where
   | add | sub | mul | div | mod | shl | shr | band | bor | bxor
@@ -267,6 +275,10 @@ mutual
     | twiceI (x : String)
     /-- a field of an is binding: `j.s` (0), `j.w` (1), `j.h` (2), `j.id` (3) -/
     | qf (j : String) (i : Nat)
+    /-- `int(r)` of a rune -/
+    | runeI (r : String)
+    /-- `x[i]` of a [4]int -/
+    | aidx (x : String) (i : Expr)
     /-- `int(x)` of a Meters variable -/
     | ofDm (x : String)
     /-- `g<k>(a, b)` (or `g<k>[int](a, b)`, explicit) -/
@@ -288,6 +300,8 @@ mutual
     | copy (t : String)
     /-- `str(x)` of a Meters variable: its String method -/
     | strDm (x : String)
+    /-- `str(r)` of a rune -/
+    | runeS (r : String)
 
   /-- an expression of one integer type T, given by its context -/
   inductive KExpr where
@@ -414,6 +428,8 @@ inductive Cond where
   | peq (eq : Bool) (a b : PExpr)
   /-- `m.has(k)` -/
   | mhas (m : String) (k : Expr)
+  /-- `x == y` (eq) or `x != y` on [4]int variables -/
+  | aeq (eq : Bool) (x y : String)
   /-- `a == b` (eq) or `a != b` on E values -/
   | neq (eq : Bool) (a b : NExpr)
   /-- a comparison of two expressions of type t -/
@@ -488,6 +504,14 @@ inductive Stmt where
   /-- `match e { 1, 2 {..} 5 {..} else {..} }` -/
   | matchI (e : Expr) (arms : List (List Int × List Stmt)) (els : List Stmt)
   | matchS (e : SExpr) (arms : List (List String × List Stmt)) (els : List Stmt)
+  /-- `for i, r in e { body }` over a string's runes -/
+  | srange (i r : String) (e : SExpr) (body : List Stmt)
+  /-- `let mut x [4]int` (no values) or `= [4]int{vs...}` -/
+  | letA (x : String) (vs : List Expr)
+  | storeA (x : String) (i e : Expr)            -- x[i] = e
+  | copyA (y x : String)                        -- let mut y = x
+  | setA (x y : String)                         -- x = y
+  | printA (x : String)
   | letDm (x : String) (e : Expr)               -- let mut x Meters = Meters(e)
   | setDm (x : String) (o : Op) (e : Expr)      -- x = x o Meters(e)
   | printDm (x : String)                        -- fmt.Println(x): its String
@@ -534,6 +558,7 @@ inductive Val where
   | ifcs (a : Array Held)
   /-- a Meters -/
   | dm (n : Int)
+  | arr (a : Array Int)
   /-- a closure: its parameter, body and environment (a borrowing one
   shares its definer's cells, an own one has its own) -/
   | clo (own : Bool) (p : String) (body : List Stmt) (cenv : List (String × Val))
@@ -694,6 +719,19 @@ def callGen (ty : Ty) (g : Nat) (a b : Int) : M Int := do
     | none => stop (.stuck "generic: no return")
   | none => stop (.stuck s!"no generic {g}")
 
+def getArr (env : Env) (x : String) : M (Array Int) :=
+  match lookup env x with
+  | some (.arr a) => pure a
+  | _ => stop (.stuck s!"no array {x}")
+
+/-- a view t[a:b] of a string's bytes: bounds, then character boundaries -/
+def viewS (t : String) (a b : Int) : M String :=
+  let bs := t.toUTF8
+  if a < 0 || b < a || b > bs.size then stop (.panic .bounds)
+  else match String.fromUTF8? (bs.extract a.toNat b.toNat) with
+    | some v => pure v
+    | none => stop (.panic .charbound)
+
 def getDm (env : Env) (x : String) : M Int :=
   match lookup env x with
   | some (.dm n) => pure n
@@ -773,7 +811,7 @@ def dropHeld : Held → M Unit
   | _ => pure ()
 
 /-- drops the live locals among decl (newest first): a D, a D held by an
-Sh, the D elements of a []Sh in index order -/
+Sh, the D elements of a []Sh last first (as honk drops a slice's) -/
 def dropDecl (env : Env) : List String → M Env
   | [] => pure env
   | x :: rest =>
@@ -785,7 +823,7 @@ def dropDecl (env : Env) : List String → M Env
       dropHeld h
       dropDecl (setVar env x (.ifc .empty false)) rest
     | some (.ifcs a) => do
-      for h in a do dropHeld h
+      for h in a.reverse do dropHeld h
       dropDecl (setVar env x (.ifcs #[])) rest
     | _ => dropDecl env rest
 
@@ -845,6 +883,12 @@ mutual
       | some (.ifc (.d id) _) => pure id
       | _ => stop (.stuck s!"no binding {j}")
     | .ofDm x => getDm env x
+    | .runeI r => getInt env r
+    | .aidx x i => do
+      let a ← getArr env x
+      let k ← evalE fns fuel env i
+      let j ← index a k
+      pure (a.getD j 0)
     | .igen g _ x y => do
       let a ← evalE fns fuel env x
       let b ← evalE fns fuel env y
@@ -862,12 +906,13 @@ mutual
         match ← execB fns f (setVar cenv p (.int v)) body with
         | .returned r _ => pure r
         | _ => stop (.stuck "no return")
-    | .slen e => do pure (← evalS fns fuel env e).length
+    | .slen e => do pure (← evalS fns fuel env e).utf8ByteSize
     | .byte t i => do
       let str ← getStr env t
       let k ← evalE fns fuel env i
-      if k < 0 || k ≥ str.length then stop (.panic .index)
-      else pure (str.toList.getD k.toNat ' ').toNat
+      let bs := str.toUTF8
+      if k < 0 || k ≥ bs.size then stop (.panic .index)
+      else pure (bs.get! k.toNat).toNat
     | .field p f => do
       let (x, y) ← getPt env p
       pure (if f = 0 then x else y)
@@ -940,6 +985,7 @@ mutual
     | .copy t => getStr env t
     | .slit str => pure str
     | .strDm x => do pure s!"{← getDm env x}m"
+    | .runeS r => do pure (String.singleton (Char.ofNat (← getInt env r).toNat))
     | .cat a b => do
       let x ← evalS fns fuel env a
       let y ← evalS fns fuel env b
@@ -949,8 +995,7 @@ mutual
       let str ← getStr env t
       let a ← evalE fns fuel env i
       let b ← evalE fns fuel env j
-      if a < 0 || b < a || b > str.length then stop (.panic .bounds)
-      else pure (String.ofList ((str.toList.drop a.toNat).take (b - a).toNat))
+      viewS str a b
 
   partial def evalN (fns : List Fn) (fuel : Nat) (env : Env) : NExpr → M (Nat × List Int)
     | .nvar x => getEnum env x
@@ -1033,6 +1078,10 @@ mutual
       let x ← evalN fns fuel env a
       let y ← evalN fns fuel env b
       pure (if eq then x == y else x != y)
+    | .aeq eq x y => do
+      let a ← getArr env x
+      let b ← getArr env y
+      pure (if eq then a == b else a != b)
     | .kcmp c t a b => do
       let x ← evalK fns fuel env t a
       let y ← evalK fns fuel env t b
@@ -1083,6 +1132,31 @@ mutual
       match arms.find? (·.1.contains v) with
       | some (_, body) => execB fns fuel env body
       | none => execB fns fuel env els
+    | .srange i r e body => do
+      -- the subject first, its temporaries ended before the loop
+      let n := (← get).temps.length
+      let str ← evalS fns fuel env e
+      dropTemps n
+      let mut items : List (Nat × Char) := []
+      let mut off := 0
+      for c in str.toList do
+        items := items ++ [(off, c)]
+        off := off + c.utf8Size
+      runeLoop fns fuel env i r items body
+    | .letA x vs => do
+      let v ← evalArgs fns fuel env vs
+      pure (.normal (setVar env x (.arr ((v ++ List.replicate (4 - v.length) 0).toArray))))
+    | .storeA x i e => do
+      let v ← evalE fns fuel env e
+      let a ← getArr env x
+      let k ← evalE fns fuel env i
+      let j ← index a k
+      pure (.normal (setVar env x (.arr (a.set! j v))))
+    | .copyA y x => do pure (.normal (setVar env y (.arr (← getArr env x))))
+    | .setA x y => do pure (.normal (setVar env x (.arr (← getArr env y))))
+    | .printA x => do
+      emit (showSlice (← getArr env x))
+      pure (.normal env)
     | .letDm x e => do pure (.normal (setVar env x (.dm (← evalE fns fuel env e))))
     | .setDm x o e => do
       let v ← evalE fns fuel env e
@@ -1262,6 +1336,15 @@ mutual
       | .brk env' => pure (.normal env')
       | f => pure f
 
+  partial def runeLoop (fns : List Fn) (fuel : Nat) (env : Env) (i r : String) :
+      List (Nat × Char) → List Stmt → M Flow
+    | [], _ => pure (.normal env)
+    | (off, c) :: rest, body => do
+      match ← execB fns fuel (setVar (setVar env i (.int off)) r (.int c.toNat)) body with
+      | .normal env' | .cont env' => runeLoop fns fuel env' i r rest body
+      | .brk env' => pure (.normal env')
+      | f => pure f
+
   /-- a counted loop, labeled l if some: its own break and continue, and
   those naming it, end here; others go on out -/
   partial def loopN (fns : List Fn) (fuel : Nat) (env : Env) (l : Option String) (i : String) (k : Nat) :
@@ -1392,6 +1475,9 @@ example : (run [] [.letIf "s" (some (.sq (.lit 3))), .printI "s", .print (.areaI
     .isI "s" 1 "r" [.print (.qf "r" 1)] [], .print (.lit 0)]).1
   = ["Sq{s: 3}", "9", "18", "Sq{s: 5}", "D{id: 7}", "drop 8", "Rc{w: 2, h: 5}", "<empty>",
      "[Sq{s: 1} D{id: 30} Rc{w: 1, h: -2} D{id: 31}]", "35", "drop 31", "2", "0", "drop 35", "drop 20"] := by native_decide
+-- a slice's elements are dropped last first (2026-11-18: [D 1, D 2, D 3] drops 3, 2, 1)
+example : (run [] [.letIfs "xs", .pushI "xs" (.d (.lit 1)), .pushI "xs" (.d (.lit 2)), .pushI "xs" (.d (.lit 3))]).1
+  = ["drop 3", "drop 2", "drop 1"] := by native_decide
 example : (run [] [.letIf "z" none, .growI "z" (.lit 1)]).2 = "panic nilcall" := by native_decide
 
 -- generics as observed (2026-11-17): g0 = { let mut r = a; if a < b { r = b - a }
@@ -1403,6 +1489,16 @@ example : (run [] [.letK .u8 "x" (.klit 200), .letK .u8 "y" (.klit 3), .letFl .f
     .printF .f32 (.fgen 0 false (.fvar "f") (.fvar "f")), .printBoxK .u8 (.kvar "x"),
     .printK .u8 (.kbox (.kvar "x") (.kvar "y")), .printK .u8 (.kgen 0 false (.kvar "x") (.kvar "y"))] [g0])
   = (["197", "7", "1.01", "Box[u8]{v: 200}", "203"], "panic overflow") := by native_decide
+
+-- strings as bytes, runes, arrays, as observed (2026-11-18)
+example : (run [] [.letT "t" (.slit "aé€😀"), .print (.slen (.svar "t")), .print (.byte "t" (.lit 1)),
+    .srange "i" "r" (.svar "t") [.print (.var "i"), .printS (.runeS "r"), .print (.runeI "r")],
+    .letA "a" [], .storeA "a" (.lit 1) (.lit 5), .copyA "b" "a", .storeA "b" (.lit 2) (.lit 7),
+    .printA "a", .printA "b", .ite (.aeq true "a" "b") [.print (.lit 1)] [.print (.lit 0)],
+    .letA "c" [.lit 1, .lit 2], .printA "c", .printS (.sub "t" (.lit 1) (.lit 3)), .printS (.sub "t" (.lit 0) (.lit 2))]).1
+  = ["10", "195", "0", "a", "97", "1", "é", "233", "3", "€", "8364", "6", "😀", "128512",
+     "[0 5 0 0]", "[0 5 7 0]", "0", "[1 2 0 0]", "é"] := by native_decide
+example : (run [] [.letT "t" (.slit "aé"), .printS (.sub "t" (.lit 0) (.lit 2))]).2 = "panic charbound" := by native_decide
 
 -- labels, match, a defined type, as observed (2026-11-17)
 example : (run [] [.letI "n" 3,
