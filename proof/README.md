@@ -322,7 +322,12 @@ capture, own ones working on persistent copies (`clone` copies them
 again), called anywhere an int goes (a change made by a call inside an
 expression is seen by what is evaluated after it) and passed to
 functions' `g func(int) int` parameters (mutable ints are cells in the
-model, so a borrowing closure shares them and an own one has its own). Its `example`s pin those rules to what the compiler
+model, so a borrowing closure shares them and an own one has its own),
+and an interface `Sh` implemented by two structs and `D`: variables (the
+zero one prints `<empty>`; a method call on it panics, before the
+arguments are evaluated), assignment and moves (a held D dropped), calls
+through it, a borrowed `Sh` parameter, `is` tests with else, and `[]Sh`
+(appends, stores, element calls, D elements dropped in index order). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -347,7 +352,11 @@ temporaries before the body's locals, the reverse of the normal path.
 The integer types (1000 optimized, 300 at -O0, 300 under AddressSanitizer)
 agree everywhere; nothing found. Floats: 1500 optimized, 400 at -O0 and
 300 under AddressSanitizer agree; nothing found. Closures: 1500 optimized, 400 at -O0 and 300 under AddressSanitizer
-agree; nothing found.
+agree; nothing found. Interfaces: 1500, 400 and 300 agree; one question
+settled in the spec (a zero receiver's panic comes before the arguments
+are evaluated, as honk does). One difference so far is LLVM's: clang
+23.1.5 folds `0.0 * (0.0 / sitofp(n))` to `copysign(0.0, ...)`, wrong for
+n = 0 (NaN), at -O1 and above, in C too.
 The nightly runs 1300.
 
 ## Not covered

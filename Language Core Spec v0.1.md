@@ -667,7 +667,7 @@ for x in xs { ... }                            // over a collection
 
 ### Evaluation order
 
-Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place.
+Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place. A method call evaluates its receiver first, with its checks (an index's bounds, an interface's zero value: `z.M(f())` panics before calling `f`), then the arguments.
 
 This makes moves predictable: in `f(own a, g(a))`, `a` is moved before `g(a)` runs, so the call is rejected as a use after move.
 

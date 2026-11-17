@@ -41,6 +41,13 @@ live in cells (`Out.heap`): an environment holds references to them, a
 borrowing closure keeps its defining environment, an own closure fresh
 cells.
 
+An interface `Sh { Area() int; mut Grow(d int) }` implemented by `Sq{s}`,
+`Rc{w, h}` and D: variables (zero: `<empty>`, a method call on it
+panics), assignment (the old value dropped), moves, method calls through
+it (checked arithmetic inside), a borrowed `Sh` parameter, `is` tests
+binding the held value, `[]Sh` (elements dropped in index order), and
+printing (`Sq{s: 3}`, `[Sq{s: 1} D{id: 2}]`).
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -62,7 +69,7 @@ def wrap (n : Int) : Int := Int.emod (n + 9223372036854775808) 18446744073709551
 def u64 (n : Int) : Nat := (Int.emod n 18446744073709551616).toNat
 
 inductive Panic where
-  | overflow | divzero | index | shift | bounds | floatconv
+  | overflow | divzero | index | shift | bounds | floatconv | nilcall
   deriving Repr, BEq, DecidableEq
 
 def Panic.name : Panic → String
@@ -72,6 +79,7 @@ def Panic.name : Panic → String
   | .shift => "shift"
   | .bounds => "bounds"
   | .floatconv => "floatconv"
+  | .nilcall => "nilcall"
 
 inductive Op where
   | add | sub | mul | div | mod | shl | shr | band | bor | bxor
@@ -239,6 +247,14 @@ mutual
     | callC (c : String) (arg : Expr)
     /-- `f<k>(args..., xs, g)`: a function also taking a closure -/
     | callG (k : Nat) (args : List Expr) (xs : Option String) (g : String)
+    /-- `x.Area()` of an Sh variable -/
+    | areaI (x : String)
+    /-- `xs[i].Area()` -/
+    | areaS (xs : String) (i : Expr)
+    /-- `twice(x)`: x lent to a function taking an Sh -/
+    | twiceI (x : String)
+    /-- a field of an is binding: `j.s` (0), `j.w` (1), `j.h` (2), `j.id` (3) -/
+    | qf (j : String) (i : Nat)
 
   /-- a string expression -/
   inductive SExpr where
@@ -299,6 +315,30 @@ inductive DSrc where
   | mv (y : String)
   /-- `pass(own y)`: moved through a function -/
   | pass (y : String)
+
+/-- an Sh value: from a literal, mk, or moved from a variable -/
+inductive ISrc where
+  | sq (e : Expr)
+  | rc (w h : Expr)
+  | d (e : Expr)
+  | mv (y : String)
+
+/-- what an Sh holds -/
+inductive Held where
+  | empty
+  | sq (s : Int)
+  | rc (w h : Int)
+  | d (id : Int)
+  deriving BEq, Inhabited
+
+def Held.kind : Held → Nat
+  | .sq _ => 0 | .rc .. => 1 | .d _ => 2 | .empty => 3
+
+def Held.show : Held → String
+  | .empty => "<empty>"
+  | .sq s => s!"Sq\{s: {s}}"
+  | .rc w h => s!"Rc\{w: {w}, h: {h}}"
+  | .d id => s!"D\{id: {id}}"
 
 /-- a value of `struct P { x int; y int }` (a copy type) -/
 inductive PExpr where
@@ -377,6 +417,17 @@ inductive Stmt where
   | setC (c : String) (p : String) (body : List Stmt)
   /-- `let mut c = clone(src)` of an own closure -/
   | cloneC (c src : String)
+  | letIf (x : String) (e : Option ISrc)          -- let mut x Sh [= e]
+  | setIf (x : String) (e : ISrc)                 -- x = e (the old value dropped)
+  | growI (x : String) (e : Expr)                 -- x.Grow(e)
+  | printI (x : String)                           -- fmt.Println(x)
+  /-- `if x is K(j) { body } else { els }`: K is Sq (0), Rc (1) or D (2) -/
+  | isI (x : String) (k : Nat) (j : String) (body els : List Stmt)
+  | letIfs (xs : String)                          -- let mut xs []Sh
+  | pushI (xs : String) (e : ISrc)                -- append(mut xs, e)
+  | storeI (xs : String) (i : Expr) (e : ISrc)    -- xs[i] = e
+  | growS (xs : String) (i e : Expr)              -- xs[i].Grow(e)
+  | printIs (xs : String)                         -- fmt.Println(xs)
 
 structure Fn where
   params : List String
@@ -411,6 +462,9 @@ inductive Val where
   | fv (t : FTy) (bits : Nat)
   /-- a mutable int: its cell in Out.heap -/
   | ref (loc : Nat)
+  /-- an Sh, and whether the variable still owns it -/
+  | ifc (h : Held) (live : Bool)
+  | ifcs (a : Array Held)
   /-- a closure: its parameter, body and environment (a borrowing one
   shares its definer's cells, an own one has its own) -/
   | clo (own : Bool) (p : String) (body : List Stmt) (cenv : List (String × Val))
@@ -487,6 +541,32 @@ def copyCells : Env → M Env
     pure ((x, v) :: (← copyCells rest))
   | b :: rest => do pure (b :: (← copyCells rest))
 
+def getIfc (env : Env) (x : String) : M Held :=
+  match lookup env x with
+  | some (.ifc h true) => pure h
+  | some (.ifc _ false) => stop (.stuck s!"{x} was moved")
+  | _ => stop (.stuck s!"no Sh {x}")
+
+def getIfcs (env : Env) (x : String) : M (Array Held) :=
+  match lookup env x with
+  | some (.ifcs a) => pure a
+  | _ => stop (.stuck s!"no []Sh {x}")
+
+def checked (n : Int) : M Int := if inRange n then pure n else stop (.panic .overflow)
+
+def heldArea : Held → M Int
+  | .empty => stop (.panic .nilcall)
+  | .sq s => checked (s * s)
+  | .rc w h => checked (w * h)
+  | .d id => pure id
+
+def heldGrow (h : Held) (n : Int) : M Held :=
+  match h with
+  | .empty => stop (.panic .nilcall)
+  | .sq s => do pure (.sq (← checked (s + n)))
+  | .rc w h => do pure (.rc (← checked (w + n)) h)
+  | .d id => do pure (.d (← checked (id + n)))
+
 def getClo (env : Env) (c : String) : M (String × List Stmt × Env) :=
   match lookup env c with
   | some (.clo _ p body cenv) => pure (p, body, cenv)
@@ -556,7 +636,12 @@ def getD (env : Env) (x : String) : M Int :=
   | some (.dv _ false) => stop (.stuck s!"{x} was moved")
   | _ => stop (.stuck s!"no D {x}")
 
-/-- drops the live D locals among decl (newest first) -/
+def dropHeld : Held → M Unit
+  | .d id => emit s!"drop {id}"
+  | _ => pure ()
+
+/-- drops the live locals among decl (newest first): a D, a D held by an
+Sh, the D elements of a []Sh in index order -/
 def dropDecl (env : Env) : List String → M Env
   | [] => pure env
   | x :: rest =>
@@ -564,6 +649,12 @@ def dropDecl (env : Env) : List String → M Env
     | some (.dv id true) => do
       emit s!"drop {id}"
       dropDecl (setVar env x (.dv id false)) rest
+    | some (.ifc h true) => do
+      dropHeld h
+      dropDecl (setVar env x (.ifc .empty false)) rest
+    | some (.ifcs a) => do
+      for h in a do dropHeld h
+      dropDecl (setVar env x (.ifcs #[])) rest
     | _ => dropDecl env rest
 
 /-- drops the temporaries made since there were n -/
@@ -607,6 +698,18 @@ mutual
       pure (a.getD j 0)
     | .call k args xs => callFn fns fuel env k args xs none
     | .callG k args xs g => callFn fns fuel env k args xs (some g)
+    | .areaI x => do heldArea (← getIfc env x)
+    | .areaS xs i => do
+      let a ← getIfcs env xs
+      let k ← evalE fns fuel env i
+      if k < 0 || k ≥ a.size then stop (.panic .index) else heldArea (a.getD k.toNat .empty)
+    | .twiceI x => do checked (2 * (← heldArea (← getIfc env x)))
+    | .qf j i => do
+      match lookup env j with
+      | some (.ifc (.sq s) _) => pure s
+      | some (.ifc (.rc w h) _) => pure (if i = 1 then w else h)
+      | some (.ifc (.d id) _) => pure id
+      | _ => stop (.stuck s!"no binding {j}")
     | .callC c arg => do
       let v ← evalE fns fuel env arg
       let (p, body, cenv) ← getClo env c
@@ -719,6 +822,18 @@ mutual
       | .returned v _ => pure v
       | _ => stop (.stuck "no return")
     | _, none => stop (.stuck s!"no function {k}")
+
+  /-- an Sh value, and the environment after its source moved -/
+  partial def evalI (fns : List Fn) (fuel : Nat) (env : Env) : ISrc → M (Held × Env)
+    | .sq e => do pure (.sq (← evalE fns fuel env e), env)
+    | .rc w h => do
+      let a ← evalE fns fuel env w
+      let b ← evalE fns fuel env h
+      pure (.rc a b, env)
+    | .d e => do pure (.d (← evalE fns fuel env e), env)
+    | .mv y => do
+      let h ← getIfc env y
+      pure (h, setVar env y (.ifc .empty false))
 
   /-- a D value, and the environment after its source moved -/
   partial def evalD (fns : List Fn) (fuel : Nat) (env : Env) : DSrc → M (Int × Env)
@@ -882,6 +997,52 @@ mutual
     | .cloneC c src => do
       let (p, body, cenv) ← getClo env src
       pure (.normal (setVar env c (.clo true p body (← copyCells cenv))))
+    | .letIf x none => pure (.normal (setVar env x (.ifc .empty true)))
+    | .letIf x (some e) => do
+      let (h, env') ← evalI fns fuel env e
+      pure (.normal (setVar env' x (.ifc h true)))
+    | .setIf x e => do
+      let (h, env') ← evalI fns fuel env e
+      match lookup env' x with
+      | some (.ifc old true) => dropHeld old
+      | _ => pure ()
+      pure (.normal (setVar env' x (.ifc h true)))
+    | .growI x e => do
+      -- the receiver first, its zero check included, then the argument
+      let h ← getIfc env x
+      if h == .empty then stop (.panic .nilcall) else
+      let n ← evalE fns fuel env e
+      pure (.normal (setVar env x (.ifc (← heldGrow h n) true)))
+    | .printI x => do
+      emit (← getIfc env x).show
+      pure (.normal env)
+    | .isI x k j body els => do
+      let h ← getIfc env x
+      if h.kind == k then execB fns fuel (setVar env j (.ifc h true)) body else execB fns fuel env els
+    | .letIfs xs => pure (.normal (setVar env xs (.ifcs #[])))
+    | .pushI xs e => do
+      let a ← getIfcs env xs
+      let (h, env') ← evalI fns fuel env e
+      pure (.normal (setVar env' xs (.ifcs (a.push h))))
+    | .storeI xs i e => do
+      -- the value first, then the place; the old element dropped
+      let (h, env') ← evalI fns fuel env e
+      let a ← getIfcs env' xs
+      let k ← evalE fns fuel env' i
+      if k < 0 || k ≥ a.size then stop (.panic .index) else
+      dropHeld (a.getD k.toNat .empty)
+      pure (.normal (setVar env' xs (.ifcs (a.set! k.toNat h))))
+    | .growS xs i e => do
+      let a ← getIfcs env xs
+      let k ← evalE fns fuel env i
+      if k < 0 || k ≥ a.size then stop (.panic .index) else
+      let n ← evalE fns fuel env e
+      let h ← heldGrow (a.getD k.toNat .empty) n
+      pure (.normal (setVar env xs (.ifcs (a.set! k.toNat h))))
+    | .printIs xs => do
+      let a ← getIfcs env xs
+      emit ("[" ++ " ".intercalate (a.toList.map Held.show) ++ "]")
+      pure (.normal env)
     | .printF t f => do
       emit (Floats.fmtVal t.fmt (← evalF fns fuel env t f))
       pure (.normal env)
@@ -898,7 +1059,7 @@ mutual
       let n := (← get).temps.length
       let f ← exec fns fuel env s
       dropTemps n
-      let decl' := match s with | .letD x _ => x :: decl | _ => decl
+      let decl' := match s with | .letD x _ | .letIf x _ | .letIfs x => x :: decl | _ => decl
       match f with
       | .normal env' => execBlk fns fuel env' decl' rest
       | f => do pure (f.withEnv (← dropDecl f.env decl'))
@@ -1025,6 +1186,18 @@ example : (run [applyFn] [.letI "n" 1,
     .letI "m" 1, .letC "i2" false "d" [.set "m" (.bin .add (.var "m") (.var "d")), .ret (.var "m")],
     .print (.bin .add (.bin .add (.callC "i2" (.lit 1)) (.var "m")) (.callC "i2" (.lit 2)))]).1
   = ["3", "6", "6", "42", "26", "101", "102", "100", "107", "102", "207", "104", "8"] := by native_decide
+
+-- interfaces as observed (2026-11-17)
+example : (run [] [.letIf "s" (some (.sq (.lit 3))), .printI "s", .print (.areaI "s"), .print (.twiceI "s"),
+    .growI "s" (.lit 2), .printI "s", .setIf "s" (.d (.lit 7)), .printI "s", .growI "s" (.lit 1),
+    .setIf "s" (.rc (.lit 2) (.lit 5)), .printI "s", .letIf "z" none, .printI "z", .setIf "z" (.d (.lit 20)),
+    .letIfs "xs", .pushI "xs" (.sq (.lit 1)), .pushI "xs" (.d (.lit 30)), .pushI "xs" (.rc (.lit 1) (.lit (-2))),
+    .pushI "xs" (.d (.lit 31)), .printIs "xs", .growS "xs" (.lit 1) (.lit 5), .print (.areaS "xs" (.lit 1)),
+    .storeI "xs" (.lit 3) (.sq (.lit 4)),
+    .isI "s" 1 "r" [.print (.qf "r" 1)] [], .print (.lit 0)]).1
+  = ["Sq{s: 3}", "9", "18", "Sq{s: 5}", "D{id: 7}", "drop 8", "Rc{w: 2, h: 5}", "<empty>",
+     "[Sq{s: 1} D{id: 30} Rc{w: 1, h: -2} D{id: 31}]", "35", "drop 31", "2", "0", "drop 35", "drop 20"] := by native_decide
+example : (run [] [.letIf "z" none, .growI "z" (.lit 1)]).2 = "panic nilcall" := by native_decide
 
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals
