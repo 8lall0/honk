@@ -204,9 +204,11 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
         }
     }
     if e is syntax.ESelector(sel) {
-        if !g.c.info.Sels.has(sel.Id) && g.rootIsTemp(sel.X) {
+        if !g.c.info.Sels.has(sel.Id) && g.rootIsTemp(sel.X) && !(kt >= 0 && g.c.isCopy(kt)) {
             // a field moved out of a temporary: the rest of it is dropped at
-            // the end of the statement, the field is not
+            // the end of the statement, the field is not (a copy field
+            // moves nothing: the temporary is dropped whole, by its drop
+            // method if it has one)
             let addr, t = g.tempField(p, sel)
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, sel.Pos), addr))

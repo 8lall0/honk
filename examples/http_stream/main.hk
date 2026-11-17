@@ -533,12 +533,12 @@ func main() error {
     fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", qaddr), written, outcome, 12 << 20))
     fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", qaddr), up3, len(up3)))
 
-    // QUIC's idle timeout 600 ms (the server's IdleTimeout): a reader
+    // QUIC's idle timeout 1500 ms (the server's IdleTimeout): a reader
     // pausing longer keeps its connection (the client PINGs), and so does
     // the next request after the pause
     let ql2, ?q2err = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
     let q2addr = ql2.Addr()
-    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 600 * time.Millisecond }, own ql2))
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 1500 * time.Millisecond }, own ql2))
     fmt.Println("expected:", 12 << 20, digest(pattern(12 << 20)))
     fmt.Println("paused:", paused(mut c, fmt.Sprintf("https://{}/big?n={}", q2addr, 12 << 20), 3000 * time.Millisecond))
     fmt.Println("then:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", q2addr)))

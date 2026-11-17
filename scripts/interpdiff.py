@@ -2,11 +2,12 @@
 """interpdiff.py HONK [N] [SEED] [SIZE]: differential execution against
 the reference interpreter (proof/HonkProof/Interp.lean, phase 3 step 1).
 
-proof's honkdiff executable (mode interp) generates N random programs over
-i64 ints and slices (checked arithmetic, shifts, bitwise operations,
-bounds checks, branches, loops, functions with early returns and a lent
-slice), printed as Honk, with the lines the interpreter prints and how it
-ends (ok, or panic overflow/divzero/index/shift). Each is built with honk
+proof's honkdiff executable (mode interp) generates N random programs
+(ints with checked arithmetic, slices, strings, a struct, maps, an enum
+and match, branches, loops with break and continue, functions with early
+returns, and a type whose drop method prints: moves, drop flags,
+temporaries), printed as Honk, with the lines the interpreter prints and
+how it ends (ok, or panic overflow/divzero/index/shift/bounds). Each is built with honk
 and run: its stdout must be those lines and its ending the same.
   mismatch      -> a miscompilation, or the interpreter's semantics is off
   compile error -> the generator wrote something honk refuses (or a

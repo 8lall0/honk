@@ -25,6 +25,36 @@ func pair() Pair {
     return Pair{ a: res("a"), b: res("b") }
 }
 
+// Num has a drop method: a copy field read out of a temporary Num leaves
+// the temporary whole, dropped by its method (it was skipped once)
+struct Num {
+    n int
+}
+
+func (x mut Num) drop() {
+    fmt.Println(fmt.Sprintf("drop num {}", x.n))
+}
+
+func num(n int) Num {
+    return Num{ n: n }
+}
+
+func numField(n int) int {
+    return num(n).n
+}
+
+// a return (or break, continue) inside an if drops what it leaves in
+// order, innermost first: the body's locals, then the condition's
+// temporary, then the function's locals
+func early() int {
+    let _outer = res("outer local")
+    if res("early condition").name != "" {
+        let _inner = res("inner local")
+        return num(3).n
+    }
+    return 0
+}
+
 func show(r Res) {
     fmt.Println(fmt.Sprintf("show {}", r.name))
 }
@@ -54,5 +84,15 @@ func main() {
         }
     }
     fmt.Println(true || res("never").name == "")
+    let n = num(1).n
+    fmt.Println(fmt.Sprintf("n {}", n))
+    fmt.Println(fmt.Sprintf("returned {}", numField(2)))
+    fmt.Println(fmt.Sprintf("early {}", early()))
+    for k in 0..2 {
+        if res("break condition").name != "" && k == 1 {
+            let _body = res("break body")
+            break
+        }
+    }
     fmt.Println("end of main")
 }

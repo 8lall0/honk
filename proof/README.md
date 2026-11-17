@@ -298,8 +298,15 @@ two ints (literals, fields, `==`), `map[int]int` (set, get, has, del,
 `len`, range loops; insertion order), an enum with payloads (`C`,
 `A(int)`, `B(int, int)`: construction, `==`, a full `match` binding the
 payloads), `if` with comparisons and `&&`, counted loops, `fmt.Println`
-of each (`[1 2]`, `P{x: 1, y: 2}`, `map[1:2]`, `B(1, -2)`), and
-functions of ints and a lent slice with early returns. Its `example`s pin those rules to what the compiler
+of each (`[1 2]`, `P{x: 1, y: 2}`, `map[1:2]`, `B(1, -2)`),
+functions of ints and a lent slice with early returns, and ownership: a
+struct `D` whose `drop` method prints, made (`mk(e)`, `D{ id: e }`),
+moved (`let e = d`, `sink(own d)`, `pass(own d)`, also in one branch
+only: drop flags), assigned (the old value dropped after the new one is
+evaluated), dropped at block ends, `break`, `continue` and early
+returns (last declared first), and temporaries (`mk(e).id` anywhere an
+int goes, dropped newest first when their statement ends, an `if`'s after
+its body's locals). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -314,6 +321,13 @@ every one (about half run to
 the end; the others panic, each kind of panic represented). The first run found one
 difference, in the interpreter: a store `xs[i] = v` checked the index
 before evaluating v, where the spec (and honk) evaluate the value first.
+Drops (1000 optimized, 300 at -O0, 300 under AddressSanitizer with leak
+checks, all agreeing) found two in honk, both fixed: a copy field read
+out of a temporary as a whole value (`let n = mk().id`, `return
+mk().id`) was taken for a field moved out, so the temporary's `drop`
+method never ran (honk before the fix differs on 66 of 300 programs); and
+a `return`, `break` or `continue` inside an `if` dropped the condition's
+temporaries before the body's locals, the reverse of the normal path.
 The nightly runs 1300.
 
 ## Not covered

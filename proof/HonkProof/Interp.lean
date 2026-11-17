@@ -13,6 +13,14 @@ int, and functions of ints and an optional read-borrowed slice that
 return an int (early returns too), calling only earlier functions, so
 every program ends. Evaluation is left to right.
 
+Ownership and drops: `struct D { id int }` has a drop method printing
+`drop <id>`. A D local is dropped when its block ends (normally, or left
+by return, break or continue), last declared first, unless it was moved
+(`sink(own d)`, `let e = d`, `pass(own d)`); `d = v` drops the old value
+after evaluating v; a temporary (`mk(e).id`) is dropped when its
+statement ends, newest first, so an if's condition's temporary goes after
+the body's locals. A panic runs no drops.
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -92,6 +100,10 @@ mutual
     | field (p : String) (f : Nat)
     /-- `len(m)` of a map -/
     | mlen (m : String)
+    /-- `d.id` of a live D -/
+    | did (d : String)
+    /-- `mk(e).id` (or `D{ id: e }.id`, lit): a temporary D -/
+    | tmp (e : Expr) (lit : Bool)
 
   /-- a string expression -/
   inductive SExpr where
@@ -111,6 +123,17 @@ end
 inductive NExpr where
   | nvar (x : String)
   | ctor (tag : Nat) (args : List Expr)
+
+/-- where a D value comes from -/
+inductive DSrc where
+  /-- `mk(e)` -/
+  | mk (e : Expr)
+  /-- `D{ id: e }` -/
+  | lit (e : Expr)
+  /-- `y`: moved -/
+  | mv (y : String)
+  /-- `pass(own y)`: moved through a function -/
+  | pass (y : String)
 
 /-- a value of `struct P { x int; y int }` (a copy type) -/
 inductive PExpr where
@@ -168,6 +191,11 @@ inductive Stmt where
   | printN (x : String)                 -- fmt.Println(x): A(3), B(1, 2), C
   /-- `match x { C {..} A(a) {..} B(b, c) {..} }` -/
   | matchN (x : String) (c : List Stmt) (a : String) (ab : List Stmt) (b1 b2 : String) (bb : List Stmt)
+  | letD (x : String) (e : DSrc)        -- let mut x = e
+  | setD (x : String) (e : DSrc)        -- x = e (the old value dropped if live)
+  | sinkD (x : String)                  -- sink(own x)
+  | brk                                 -- break
+  | cont                                -- continue
 
 structure Fn where
   params : List String
@@ -190,6 +218,8 @@ inductive Val where
   /-- entries in insertion order -/
   | map (es : List (Int × Int))
   | enm (tag : Nat) (args : List Int)
+  /-- a D: its id, and whether the variable still owns it (its drop flag) -/
+  | dv (id : Int) (live : Bool)
 
 abbrev Env := List (String × Val)
 
@@ -204,10 +234,14 @@ def setVar (env : Env) (x : String) (v : Val) : Env :=
 /-- What running produces: printed lines (reversed) and how it ended. -/
 structure Out where
   lines : List String := []
+  /-- the pending temporaries' ids, newest first -/
+  temps : List Int := []
 
 inductive Flow where
   | normal (env : Env)
-  | returned (v : Int)
+  | returned (v : Int) (env : Env)
+  | brk (env : Env)
+  | cont (env : Env)
 
 /-- An interpreter step's result: a panic or the stuck states the
 generator never makes (`stuck`), or running out of fuel. -/
@@ -272,6 +306,42 @@ def showMap (es : List (Int × Int)) : String :=
 
 def showSlice (a : Array Int) : String := "[" ++ " ".intercalate (a.toList.map toString) ++ "]"
 
+def emit (line : String) : M Unit :=
+  modify fun o => { o with lines := line :: o.lines }
+
+def getD (env : Env) (x : String) : M Int :=
+  match lookup env x with
+  | some (.dv id true) => pure id
+  | some (.dv _ false) => stop (.stuck s!"{x} was moved")
+  | _ => stop (.stuck s!"no D {x}")
+
+/-- drops the live D locals among decl (newest first) -/
+def dropDecl (env : Env) : List String → M Env
+  | [] => pure env
+  | x :: rest =>
+    match lookup env x with
+    | some (.dv id true) => do
+      emit s!"drop {id}"
+      dropDecl (setVar env x (.dv id false)) rest
+    | _ => dropDecl env rest
+
+/-- drops the temporaries made since there were n -/
+def dropTemps (n : Nat) : M Unit := do
+  let o ← get
+  let k := o.temps.length - n
+  for id in o.temps.take k do
+    emit s!"drop {id}"
+  modify fun o => { o with temps := o.temps.drop k }
+
+def Flow.env : Flow → Env
+  | .normal e | .returned _ e | .brk e | .cont e => e
+
+def Flow.withEnv : Flow → Env → Flow
+  | .normal _, e => .normal e
+  | .returned v _, e => .returned v e
+  | .brk _, e => .brk e
+  | .cont _, e => .cont e
+
 def index (a : Array Int) (i : Int) : M Nat :=
   if i < 0 || i ≥ a.size then stop (.panic .index) else pure i.toNat
 
@@ -304,8 +374,8 @@ mutual
         | some p, some s => callee := callee ++ [(p, .slice (← getSlice env s))]
         | _, _ => pure ()
         match ← execB fns f callee fn.body with
-        | .returned v => pure v
-        | .normal _ => stop (.stuck "no return")
+        | .returned v _ => pure v
+        | _ => stop (.stuck "no return")
       | _, none => stop (.stuck s!"no function {k}")
     | .slen e => do pure (← evalS fns fuel env e).length
     | .byte t i => do
@@ -317,6 +387,11 @@ mutual
       let (x, y) ← getPt env p
       pure (if f = 0 then x else y)
     | .mlen m => do pure (← getMap env m).length
+    | .did d => getD env d
+    | .tmp e _ => do
+      let v ← evalE fns fuel env e
+      modify fun o => { o with temps := v :: o.temps }
+      pure v
 
   partial def evalS (fns : List Fn) (fuel : Nat) (env : Env) : SExpr → M String
     | .svar t => getStr env t
@@ -344,6 +419,13 @@ mutual
       let a ← evalE fns fuel env x
       let b ← evalE fns fuel env y
       pure (a, b)
+
+  /-- a D value, and the environment after its source moved -/
+  partial def evalD (fns : List Fn) (fuel : Nat) (env : Env) : DSrc → M (Int × Env)
+    | .mk e | .lit e => do pure (← evalE fns fuel env e, env)
+    | .mv y | .pass y => do
+      let id ← getD env y
+      pure (id, setVar env y (.dv id false))
 
   partial def evalArgs (fns : List Fn) (fuel : Nat) (env : Env) : List Expr → M (List Int)
     | [] => pure []
@@ -401,7 +483,7 @@ mutual
     | .ite c a b => do
       if ← evalC fns fuel env c then execB fns fuel env a else execB fns fuel env b
     | .loop i n body => loopN fns fuel env i 0 n body
-    | .ret e => do pure (.returned (← evalE fns fuel env e))
+    | .ret e => do pure (.returned (← evalE fns fuel env e) env)
     | .letT t e | .setT t e => do pure (.normal (setVar env t (.str (← evalS fns fuel env e))))
     | .letP p e | .setP p e => do
       let (x, y) ← evalP fns fuel env e
@@ -458,27 +540,55 @@ mutual
       | 0 => execB fns fuel env c
       | 1 => execB fns fuel (setVar env a (.int (args.getD 0 0))) ab
       | _ => execB fns fuel (setVar (setVar env b1 (.int (args.getD 0 0))) b2 (.int (args.getD 1 0))) bb
+    | .letD x e => do
+      let (id, env') ← evalD fns fuel env e
+      pure (.normal (setVar env' x (.dv id true)))
+    | .setD x e => do
+      -- the value first, then the old one is dropped (if still owned)
+      let (id, env') ← evalD fns fuel env e
+      match lookup env' x with
+      | some (.dv old true) => emit s!"drop {old}"
+      | _ => pure ()
+      pure (.normal (setVar env' x (.dv id true)))
+    | .sinkD x => do
+      let id ← getD env x
+      emit s!"drop {id}"
+      pure (.normal (setVar env x (.dv id false)))
+    | .brk => pure (.brk env)
+    | .cont => pure (.cont env)
 
-  partial def execB (fns : List Fn) (fuel : Nat) (env : Env) : List Stmt → M Flow
-    | [] => pure (.normal env)
+  partial def execB (fns : List Fn) (fuel : Nat) (env : Env) (ss : List Stmt) : M Flow :=
+    execBlk fns fuel env [] ss
+
+  /-- a block: decl are its D locals so far (newest first), dropped
+  however it ends; each statement's temporaries are dropped when it ends,
+  however it ends (an if's after its body's block) -/
+  partial def execBlk (fns : List Fn) (fuel : Nat) (env : Env) (decl : List String) : List Stmt → M Flow
+    | [] => do pure (.normal (← dropDecl env decl))
     | s :: rest => do
-      match ← exec fns fuel env s with
-      | .normal env' => execB fns fuel env' rest
-      | .returned v => pure (.returned v)
+      let n := (← get).temps.length
+      let f ← exec fns fuel env s
+      dropTemps n
+      let decl' := match s with | .letD x _ => x :: decl | _ => decl
+      match f with
+      | .normal env' => execBlk fns fuel env' decl' rest
+      | f => do pure (f.withEnv (← dropDecl f.env decl'))
 
   partial def mapLoop (fns : List Fn) (fuel : Nat) (env : Env) (k v : String) : List (Int × Int) → List Stmt → M Flow
     | [], _ => pure (.normal env)
     | (a, b) :: rest, body => do
       match ← execB fns fuel (setVar (setVar env k (.int a)) v (.int b)) body with
-      | .normal env' => mapLoop fns fuel env' k v rest body
-      | .returned r => pure (.returned r)
+      | .normal env' | .cont env' => mapLoop fns fuel env' k v rest body
+      | .brk env' => pure (.normal env')
+      | f => pure f
 
   partial def loopN (fns : List Fn) (fuel : Nat) (env : Env) (i : String) (k : Nat) : Nat → List Stmt → M Flow
     | 0, _ => pure (.normal env)
     | m + 1, body => do
       match ← execB fns fuel (setVar env i (.int k)) body with
-      | .normal env' => loopN fns fuel env' i (k + 1) m body
-      | .returned v => pure (.returned v)
+      | .normal env' | .cont env' => loopN fns fuel env' i (k + 1) m body
+      | .brk env' => pure (.normal env')
+      | f => pure f
 end
 
 /-- Runs main: the printed lines, then how it ended ("ok", "panic <kind>",
@@ -534,5 +644,22 @@ example : (run [] [.letN "x" (.ctor 1 [.lit 3]), .printN "x", .letN "y" (.ctor 2
     .printN "y", .letN "z" (.ctor 0 []), .printN "z",
     .matchN "y" [] "a" [] "b" "c" [.print (.bin .add (.var "b") (.var "c"))]]).1
   = ["A(3)", "B(1, -2)", "C", "-1"] := by native_decide
+
+-- drops as observed (2026-11-17, after the fixes that made a copy field of
+-- a temporary drop it, and a return inside an if drop the body's locals
+-- before the condition's temporary)
+example : (run [⟨["p"], none, [.letD "a" (.mk (.lit 1)),
+      .ite (.cmp .lt (.var "p") (.tmp (.lit 2) false)) [.letD "b" (.mk (.lit 3)), .ret (.tmp (.lit 4) false)] [],
+      .ret (.lit 0)]⟩]
+    [.letI "z" 0, .print (.call 0 [.var "z"] none)]).1
+  = ["drop 4", "drop 3", "drop 2", "drop 1", "4"] := by native_decide
+-- an assignment evaluates, then drops the old value; a moved variable's
+-- drop flag keeps it from being dropped again; locals last declared first
+example : (run [] [.letD "a" (.mk (.lit 1)), .setD "a" (.mk (.lit 2)), .letD "b" (.lit (.lit 3)),
+    .ite (.cmp .lt (.lit 0) (.did "a")) [.sinkD "b"] [], .setD "b" (.mk (.lit 4)), .letD "c" (.mv "a"),
+    .setD "a" (.pass "c"), .loop "i" 3 [.letD "e" (.mk (.var "i")),
+      .ite (.cmp .eq (.var "i") (.lit 1)) [.cont] [], .ite (.cmp .eq (.var "i") (.lit 2)) [.brk] [],
+      .print (.lit 9)]]).1
+  = ["drop 1", "drop 3", "9", "drop 0", "drop 1", "drop 2", "drop 4", "drop 2"] := by native_decide
 
 end Honk.Interp

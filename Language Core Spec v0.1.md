@@ -795,7 +795,7 @@ You cannot move an element out of an array, or a field out of a borrowed value, 
 let name = take(mut person.name)   // person.name is now ""
 ```
 
-The one exception is a **temporary**: a field of a value that has no name can be moved out, since nothing can observe the hole. `let b = pair().b` keeps `b` and drops the rest of the pair.
+The one exception is a **temporary**: a field of a value that has no name can be moved out, since nothing can observe the hole. `let b = pair().b` keeps `b` and drops the rest of the pair. As for partial moves of locals, no type on the way may have a `drop` method: that method must see the whole value, so `mk().name` of a type with a `drop` method is an error (`clone(mk().name)` copies it). A copy field moves nothing: `let n = mk().id` drops the whole temporary at the end of the statement, by its `drop` method if it has one.
 
 ### Local borrows
 
@@ -819,7 +819,7 @@ Reading the place, and changing places that do not overlap it (`p.a` while `p.b`
 
 ### Temporaries
 
-A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`str(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration.
+A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`str(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration. A `return`, `break` or `continue` ends every statement it leaves, innermost first, and each in the usual order: a block's variables, then the temporaries of the statement holding that block. `if mk().ok { let v = ...; return 1 }` drops `v`, then the condition's temporary, then the function's variables.
 
 ### Cleanup: drop methods
 

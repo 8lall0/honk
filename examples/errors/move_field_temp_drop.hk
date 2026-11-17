@@ -1,0 +1,10 @@
+// expect: cannot move mk(...).name out of a temporary whose type has a drop method; clone(mk(...).name) copies it
+module main
+import "fmt"
+struct D { name string }
+func (d mut D) drop() { fmt.Println("drop", d.name) }
+func mk() D { return D{ name: "x" } }
+func main() {
+    let s = mk().name
+    fmt.Println(s)
+}

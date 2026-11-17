@@ -9,6 +9,13 @@ parameters and loop variables are never assigned, a read-only slice
 parameter is only read, a slice is not lent to a call inside an
 `append(mut xs, ...)` or `xs[i] = ...` of the same slice, functions call
 only earlier ones and end with a return, and literals stand alone.
+
+D values (a drop method that prints) follow the checker's move rules: a
+variable is read only while surely live (`ds`), moved only if declared
+at the current loop level (`dlvl`: moving an outer one in a loop is
+refused), and after an if or match it counts as moved if any branch
+moved it; any D variable in scope can be assigned. break and continue end
+a branch inside a loop.
 -/
 import HonkProof.Interp
 import HonkProof.Diff
@@ -37,9 +44,14 @@ structure Scope where
   ps : List String := []  -- struct P values
   ms : List String := []  -- map[int]int values
   ns : List String := []  -- enum E values
+  ds : List String := []    -- D values surely live
+  dall : List String := []  -- D variables (assignable)
+  dlvl : List String := []  -- D variables declared at this loop level (movable while live)
+  inLoop : Bool := false
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
+def Scope.movable (s : Scope) : List String := s.ds.filter s.dlvl.contains
 
 /-- string literals: ASCII, no escapes -/
 def strings : List String := ["", "a", "hello", "Honk", "x y", "0", "-1", "zz", "abc"]
@@ -82,6 +94,7 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
         | none => do
           let args ← fn.params.mapM fun _ => genE sc avoid d
           pure (.call idx args none)
+    | 9 => do pure (.tmp (← genE sc avoid d) ((← rand 2) == 0))
     | _ => leaf sc
 where
   leaf (sc : Scope) : Gen Expr := do
@@ -94,6 +107,7 @@ where
       pure (.byte t (if (← rand 3) != 0 then .bin .band i (.lit 1) else i))
     else if k == 3 && !sc.ps.isEmpty then pure (.field (← pickFrom sc.ps) (← rand 2))
     else if k == 4 && !sc.ms.isEmpty then pure (.mlen (← pickFrom sc.ms))
+    else if k == 5 && !sc.ds.isEmpty then pure (.did (← pickFrom sc.ds))
     else pure (.var (← pickFrom sc.ints))
 
 /-- a string expression (bare variables only where they are read) -/
@@ -170,6 +184,8 @@ mutual
     | .byte t i => t :: readsE i
     | .field p _ => [p]
     | .mlen m => [m]
+    | .did d => [d]
+    | .tmp e _ => readsE e
   partial def readsS' : SExpr → List String
     | .svar t | .copy t => [t]
     | .slit _ => []
@@ -177,6 +193,10 @@ mutual
     | .ofInt e => readsE e
     | .sub t i j => t :: readsE i ++ readsE j
 end
+
+def readsD : DSrc → List String
+  | .mk e | .lit e => readsE e
+  | .mv y | .pass y => [y]
 
 def readsP : PExpr → List String
   | .pvar p => [p]
@@ -212,13 +232,37 @@ partial def readsS : Stmt → List String
   | .letN _ e | .setN _ e => readsN e
   | .printN x => [x]
   | .matchN x c _ ab _ _ bb => x :: c.flatMap readsS ++ ab.flatMap readsS ++ bb.flatMap readsS
+  | .letD _ e | .setD _ e => readsD e
+  | .sinkD x => [x]
   | _ => []
+
+/-- the D variables a statement may move -/
+partial def movedS : Stmt → List String
+  | .letD _ (.mv y) | .letD _ (.pass y) | .setD _ (.mv y) | .setD _ (.pass y) | .sinkD y => [y]
+  | .ite _ a b => a.flatMap movedS ++ b.flatMap movedS
+  | .loop _ _ body | .mloop _ _ _ body => body.flatMap movedS
+  | .matchN _ c _ ab _ _ bb => c.flatMap movedS ++ ab.flatMap movedS ++ bb.flatMap movedS
+  | _ => []
+
+/-- after statements that may have moved some D variables -/
+def Scope.after (sc : Scope) (ss : List Stmt) : Scope :=
+  let m := ss.flatMap movedS
+  { sc with ds := sc.ds.filter (!m.contains ·) }
+
+/-- a D value: made, or moved from a movable variable other than x -/
+def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
+  let mv := sc.movable.filter (· != x)
+  match ← rand 4 with
+  | 0 => do pure (.lit (← genE sc none 2))
+  | 1 => if mv.isEmpty then do pure (.mk (← genE sc none 2)) else do pure (.mv (← pickFrom mv))
+  | 2 => if mv.isEmpty then do pure (.mk (← genE sc none 2)) else do pure (.pass (← pickFrom mv))
+  | _ => do pure (.mk (← genE sc none 2))
 
 /-- a block; in a function (`inFn`), it may return -/
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 36
+    let k ← rand 43
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -251,12 +295,12 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         let c ← genC sc 1
         let a ← genBlock sc inFn (depth - 1) (n / 2)
         let b ← genBlock sc inFn (depth - 1) (n / 2)
-        pure (.ite c a b :: (← rest sc))
+        pure (.ite c a b :: (← rest (sc.after (a ++ b))))
     | 12 | 13 =>
       if depth = 0 then rest sc else do
         let i ← fresh "i"
         let cnt ← rand 4
-        let body ← genBlock { sc with rv := i :: sc.rv } inFn (depth - 1) (n / 2)
+        let body ← genBlock { sc with rv := i :: sc.rv, dlvl := [], inLoop := true } inFn (depth - 1) (n / 2)
         pure (.loop i (cnt + 1) body :: (← rest sc))
     | 14 =>
       if !inFn || depth = 0 then rest sc else do
@@ -318,7 +362,7 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         let kv ← fresh "k"
         let vv ← fresh "w"
         -- the body cannot change (or name) the map it ranges over
-        let body ← genBlock { sc with rv := kv :: vv :: sc.rv, ms := sc.ms.filter (· != m) } inFn (depth - 1) (n / 2)
+        let body ← genBlock { sc with rv := kv :: vv :: sc.rv, ms := sc.ms.filter (· != m), dlvl := [], inLoop := true } inFn (depth - 1) (n / 2)
         pure (.mloop kv vv m body :: (← rest sc))
     | 31 | 32 => do
       let x ← fresh "n"
@@ -342,7 +386,33 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         let c ← genBlock inner inFn (depth - 1) (n / 3)
         let ab ← genBlock { inner with rv := a :: inner.rv } inFn (depth - 1) (n / 3)
         let bb ← genBlock { inner with rv := b1 :: b2 :: inner.rv } inFn (depth - 1) (n / 3)
-        pure (.matchN x c a ab b1 b2 bb :: (← rest sc))
+        pure (.matchN x c a ab b1 b2 bb :: (← rest (sc.after (c ++ ab ++ bb))))
+    | 36 | 37 => do
+      let x ← fresh "d"
+      let e ← genDSrc sc x
+      let sc' := sc.after [.letD x e]
+      let more ← rest { sc' with ds := x :: sc'.ds, dall := x :: sc'.dall, dlvl := x :: sc'.dlvl }
+      pure (.letD x e :: more ++ useAll [x] more)
+    | 38 | 39 =>
+      if sc.dall.isEmpty then rest sc else do
+        let x ← pickFrom sc.dall
+        let e ← genDSrc sc x
+        let sc' := sc.after [.setD x e]
+        pure (.setD x e :: (← rest { sc' with ds := x :: sc'.ds.filter (· != x) }))
+    | 40 =>
+      if sc.movable.isEmpty then rest sc else do
+        let x ← pickFrom sc.movable
+        pure (.sinkD x :: (← rest (sc.after [.sinkD x])))
+    | 15 | 41 =>
+      if !sc.inLoop || depth = 0 then rest sc else do
+        let c ← genC sc 1
+        let body ← genBlock sc inFn (depth - 1) (n / 3)
+        let j := if (← rand 2) == 0 then Stmt.brk else .cont
+        let a := body ++ [j]
+        pure (.ite c a [] :: (← rest (sc.after a)))
+    | 42 =>
+      if sc.ds.isEmpty then rest sc else do
+        pure (.print (.did (← pickFrom sc.ds)) :: (← rest sc))
     | _ => rest sc
 where
   /-- prints (in main) or folds into a return what a block declared and
@@ -356,6 +426,7 @@ where
       else if x.startsWith "r" then some (.printP x)
       else if x.startsWith "m" then some (.printM x)
       else if x.startsWith "n" then some (.printN x)
+      else if x.startsWith "d" then some (.print (.did x))
       else some (.print (.var x))
 
 /-- A function: params, maybe a read-only slice, a body ending in return -/
@@ -383,6 +454,9 @@ partial def eSrc : Expr → String
   | .byte t i => s!"int({t}[{eSrc i}])"
   | .field p f => s!"{p}." ++ (if f = 0 then "x" else "y")
   | .mlen m => s!"len({m})"
+  | .did d => s!"{d}.id"
+  | .tmp e false => s!"mk({eSrc e}).id"
+  | .tmp e true => s!"D\{ id: {eSrc e} }.id"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -391,6 +465,12 @@ where
     | .cat a b => s!"({sSrcE a} + {sSrcE b})"
     | .ofInt e => s!"str({eSrc e})"
     | .sub t i j => s!"clone({t}[{eSrc i}:{eSrc j}])"
+
+def dSrc : DSrc → String
+  | .mk e => s!"mk({eSrc e})"
+  | .lit e => s!"D\{ id: {eSrc e} }"
+  | .mv y => y
+  | .pass y => s!"pass(own {y})"
 
 def nSrc : NExpr → String
   | .nvar x => x
@@ -442,6 +522,11 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .mdel m k => [ind d ++ s!"{m}.del({eSrc k})"]
   | .mget x m k => [ind d ++ s!"let {x}, _ = {m}.get({eSrc k})"]
   | .printM m => [ind d ++ s!"fmt.Println({m})"]
+  | .letD x e => [ind d ++ s!"let mut {x} = {dSrc e}"]
+  | .setD x e => [ind d ++ s!"{x} = {dSrc e}"]
+  | .sinkD x => [ind d ++ s!"sink(own {x})"]
+  | .brk => [ind d ++ "break"]
+  | .cont => [ind d ++ "continue"]
   | .mloop k v m body =>
     let used := body.flatMap readsS
     let head := if !used.contains v then (if used.contains k then k else "_")
@@ -472,7 +557,10 @@ partial def genProgram (size : Nat) : Gen (String × List String × String) := d
   let main := [Stmt.letI "a" (← lit), .letI "b" (← lit)] ++ body ++ [.print (.var "a"), .print (.var "b")]
   let (lines, ending) := run (fns.map (·.2)) main
   let src := "\n".intercalate (["// generated by proof/HonkProof/InterpGen.lean", "module main", "", "import \"fmt\"", "",
-    "struct P {", "    x int", "    y int", "}", "", "enum E {", "    C", "    A(int)", "    B(int, int)", "}", ""] ++
+    "struct P {", "    x int", "    y int", "}", "", "enum E {", "    C", "    A(int)", "    B(int, int)", "}", "",
+    "struct D {", "    id int", "}", "", "func (d mut D) drop() {", "    fmt.Println(\"drop \" + str(d.id))", "}", "",
+    "func mk(n int) D {", "    return D{ id: n }", "}", "", "func sink(d own D) {", "}", "",
+    "func pass(d own D) D {", "    return d", "}", ""] ++
     fns.flatMap (fun (k, f) => fnSrc k f) ++ ["func main() {"] ++ main.flatMap (sSrc 1) ++ ["}", ""])
   pure (src, lines, ending)
 

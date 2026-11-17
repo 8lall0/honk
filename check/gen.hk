@@ -54,9 +54,10 @@ struct genLoop {
 
 // cvar is a variable: where it lives, and (if it owns memory) its drop flag.
 struct cvar {
-    addr string
-    t    int
-    flag string
+    addr  string
+    t     int
+    flag  string
+    depth int // a temporary: len(g.scopes) when it was made (dropJump)
 }
 
 struct Gen {
@@ -1009,26 +1010,48 @@ func (g mut Gen) dropVar(c cvar) {
     g.startBlock(no)
 }
 
-// dropScopes drops the variables of the scopes from depth on (innermost
-// first) and every pending temporary, without leaving them: for return,
-// break and continue, which jump out.
-func (g mut Gen) dropScopes(depth int) {
-    for let mut i = len(g.scopes) - 1; i >= depth; i-- {
-        for let mut j = len(g.scopes[i]) - 1; j >= 0; j-- {
-            let c = clone(g.scopes[i][j])
-            g.dropVar(c)
+func (g mut Gen) dropTemps(mark int) {
+    for let mut i = len(g.temps) - 1; i >= mark; i-- {
+        g.dropTemp(i)
+    }
+}
+
+func (g mut Gen) dropTemp(i int) {
+    let c = clone(g.temps[i])
+    if c.flag != "" {
+        g.dropVar(c) // only if it was created; clears the flag
+        return
+    }
+    g.emitDrop(c.addr, c.t)
+}
+
+// dropJump drops, for a return, break or continue, the pending
+// temporaries from mark and the scopes from depth, innermost first, as if
+// each statement left ended normally: a temporary of an enclosing
+// statement (an if's condition) goes after the scopes nested in that
+// statement. A return (ret) leaves the scopes no temporary encloses to
+// the shared exit, which drops them last declared first.
+func (g mut Gen) dropJump(mark int, depth int, ret bool) {
+    let mut open = len(g.scopes)
+    for let mut i = len(g.temps) - 1; i >= mark; i-- {
+        for open > g.temps[i].depth && open > depth {
+            open--
+            g.dropScope(open)
+        }
+        g.dropTemp(i)
+    }
+    if !ret {
+        for open > depth {
+            open--
+            g.dropScope(open)
         }
     }
 }
 
-func (g mut Gen) dropTemps(mark int) {
-    for let mut i = len(g.temps) - 1; i >= mark; i-- {
-        let c = clone(g.temps[i])
-        if c.flag != "" {
-            g.dropVar(c) // only if it was created; clears the flag
-            continue
-        }
-        g.emitDrop(c.addr, c.t)
+func (g mut Gen) dropScope(i int) {
+    for let mut j = len(g.scopes[i]) - 1; j >= 0; j-- {
+        let c = clone(g.scopes[i][j])
+        g.dropVar(c)
     }
 }
 
@@ -1046,7 +1069,7 @@ func (g mut Gen) spill(v string, t int, owned bool, pos syntax.Pos) string {
 
 // addTemp makes the value at addr a temporary of the current statement.
 func (g mut Gen) addTemp(addr string, t int) {
-    let mut c = cvar{ addr: clone(addr), t: t }
+    let mut c = cvar{ addr: clone(addr), t: t, depth: len(g.scopes) }
     if g.condDepth > 0 {
         // created only if the right operand of && or || runs: a flag,
         // false from the function's entry and after each drop, says so
@@ -1312,14 +1335,12 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SBreak(b) {
             let n = g.loopOf(b.Label)
-            g.dropTemps(g.loops[n].tempMark)
-            g.dropScopes(g.loops[n].scopeDepth)
+            g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
             g.terminate(sp("br label %%%s", g.loops[n].brk))
         }
         syntax.SContinue(b) {
             let n = g.loopOf(b.Label)
-            g.dropTemps(g.loops[n].tempMark)
-            g.dropScopes(g.loops[n].scopeDepth)
+            g.dropJump(g.loops[n].tempMark, g.loops[n].scopeDepth, false)
             g.terminate(sp("br label %%%s", g.loops[n].cont))
         }
         syntax.SReturn(r) {
@@ -1586,7 +1607,7 @@ func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h int) bool {
 
 // returnErr returns zero values and err from the current function.
 func (g mut Gen) returnErr(err string) {
-    g.dropTemps(0)
+    g.dropJump(0, 0, true)
     if len(g.results) == 1 {
         g.exitReturn(err)
         return
@@ -2046,6 +2067,6 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         }
         v = agg
     }
-    g.dropTemps(0)
+    g.dropJump(0, 0, true)
     g.exitReturn(v)
 }

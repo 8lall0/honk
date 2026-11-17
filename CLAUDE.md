@@ -456,7 +456,14 @@ changed) before committing.
 - **Temporaries** (unnamed values: call results used as read arguments,
   `f().x` subjects, `==` operands) are dropped when their statement ends; a
   `for` condition's at the end of each iteration. A field moved out of a
-  temporary (`let b = pair().b`) is not dropped with it.
+  temporary (`let b = pair().b`) is not dropped with it. (2026-11-17,
+  found by the interpreter's drops) A copy field moves nothing (gexpr
+  `move`: the temporary is dropped whole, by its drop method: it was
+  skipped), and moving a field out of a temporary whose path has a drop
+  method is an error (own.hk `tempFieldOf` + noDropOnPath). return/break/
+  continue drop in nesting order (`dropJump`: each temporary records
+  `cvar.depth`, the scopes nested in its statement go first), as the
+  normal path does; they dropped all temporaries, then the scopes.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

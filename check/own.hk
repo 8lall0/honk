@@ -711,6 +711,11 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         let name = exprString(e)
         c.errorf(exprPos(e), fmt.Sprintf("{} is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
     }
+    if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
+        // a temporary with a drop method is dropped whole, by its method:
+        // no field of it moves out (as for a local's partial moves)
+        c.errorf(exprPos(e), fmt.Sprintf("cannot move {} out of a temporary whose type has a drop method; clone({}) copies it", exprString(e), exprString(e)))
+    }
     if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) {
         c.oread(p, e, mut st)
         return
@@ -1175,6 +1180,28 @@ func (c Checker) noDropOnPath(e syntax.Expr) bool {
         return !c.userDrop(c.typeOf(s.X)) && c.noDropOnPath(s.X)
     }
     return true
+}
+
+// tempFieldOf reports whether e is a field (of fields) of a temporary, a
+// call's result or a struct literal, through struct fields only.
+func (c Checker) tempFieldOf(e syntax.Expr) bool {
+    if e is syntax.ESelector(s) {
+        if c.info.Sels.has(s.Id) || c.ts.kind(c.typeOf(s.X)) == KPointer {
+            return false
+        }
+        match s.X {
+            syntax.ECall(_) {
+                return true
+            }
+            syntax.EStructLit(_) {
+                return true
+            }
+            else {
+                return c.tempFieldOf(s.X)
+            }
+        }
+    }
+    return false
 }
 
 func (c Checker) userDrop(t int) bool {
