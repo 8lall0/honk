@@ -21,6 +21,11 @@ after evaluating v; a temporary (`mk(e).id`) is dropped when its
 statement ends, newest first, so an if's condition's temporary goes after
 the body's locals. A panic runs no drops.
 
+The other integer types (i8..i32, u8..u64): typed expressions (`KExpr`,
+one type throughout) with their own overflow points, shifts that wrap
+within the width (count of any integer type), conversions that panic out
+of range (`u8(300)`, `int(u)` past i64), and wrapAdd/wrapSub/wrapMul.
+
 The generator (`genProgram`) writes a program as Honk source with what
 this interpreter prints; scripts/interpdiff.py compiles and runs each.
 Literals only ever stand alone (`x = 5`): an operation of two constants
@@ -80,6 +85,61 @@ def arith (o : Op) (a b : Int) : Except Panic Int :=
   | .bor => .ok (wrap (u64 a ||| u64 b))
   | .bxor => .ok (wrap (u64 a ^^^ u64 b))
 
+inductive IntTy where
+  | i8 | i16 | i32 | u8 | u16 | u32 | u64
+  deriving Repr, BEq, DecidableEq
+
+def IntTy.bits : IntTy → Nat
+  | .i8 | .u8 => 8 | .i16 | .u16 => 16 | .i32 | .u32 => 32 | .u64 => 64
+
+def IntTy.signed : IntTy → Bool
+  | .i8 | .i16 | .i32 => true | _ => false
+
+def IntTy.name : IntTy → String
+  | .i8 => "i8" | .i16 => "i16" | .i32 => "i32" | .u8 => "u8" | .u16 => "u16" | .u32 => "u32" | .u64 => "u64"
+
+def IntTy.lo (t : IntTy) : Int := if t.signed then -(2 ^ (t.bits - 1) : Int) else 0
+def IntTy.hi (t : IntTy) : Int := if t.signed then 2 ^ (t.bits - 1) - 1 else 2 ^ t.bits - 1
+def IntTy.fits (t : IntTy) (n : Int) : Bool := t.lo ≤ n && n ≤ t.hi
+
+/-- n wrapped to t's width -/
+def IntTy.wrap (t : IntTy) (n : Int) : Int :=
+  let m : Int := 2 ^ t.bits
+  if t.signed then Int.emod (n - t.lo) m + t.lo else Int.emod n m
+
+/-- an operation on two values of type t -/
+def karith (t : IntTy) (o : Op) (a b : Int) : Except Panic Int :=
+  let fit (n : Int) : Except Panic Int := if t.fits n then .ok n else .error .overflow
+  let bits (n : Int) : Nat := (Int.emod n (2 ^ t.bits)).toNat
+  match o with
+  | .add => fit (a + b)
+  | .sub => fit (a - b)
+  | .mul => fit (a * b)
+  | .div => if b = 0 then .error .divzero else fit (Int.tdiv a b)
+  | .mod => if b = 0 then .error .divzero else .ok (Int.tmod a b)
+  | .shl =>
+    if b < 0 then .error .shift
+    else if b ≥ t.bits then .ok 0
+    else .ok (t.wrap (a * 2 ^ b.toNat))
+  | .shr =>
+    if b < 0 then .error .shift
+    else if b ≥ t.bits then .ok (if a < 0 then -1 else 0)
+    else .ok (Int.ediv a (2 ^ b.toNat))
+  | .band => .ok (t.wrap (bits a &&& bits b))
+  | .bor => .ok (t.wrap (bits a ||| bits b))
+  | .bxor => .ok (t.wrap (bits a ^^^ bits b))
+
+/-- wrapAdd (add), wrapSub (sub), wrapMul (mul) -/
+inductive WOp where
+  | add | sub | mul
+  deriving Repr, BEq
+
+def WOp.name : WOp → String
+  | .add => "wrapAdd" | .sub => "wrapSub" | .mul => "wrapMul"
+
+def WOp.apply : WOp → Int → Int → Int
+  | .add, a, b => a + b | .sub, a, b => a - b | .mul, a, b => a * b
+
 mutual
   /-- an int expression -/
   inductive Expr where
@@ -104,6 +164,8 @@ mutual
     | did (d : String)
     /-- `mk(e).id` (or `D{ id: e }.id`, lit): a temporary D -/
     | tmp (e : Expr) (lit : Bool)
+    /-- `int(k)` of a typed expression of type t -/
+    | ofK (t : IntTy) (k : KExpr)
 
   /-- a string expression -/
   inductive SExpr where
@@ -117,6 +179,22 @@ mutual
     | sub (t : String) (i j : Expr)
     /-- `clone(t)`: a copy where a bare variable would move -/
     | copy (t : String)
+
+  /-- an expression of one integer type T, given by its context -/
+  inductive KExpr where
+    | kvar (x : String)
+    /-- a literal of T: only standing alone, or as a mask -/
+    | klit (n : Int)
+    | kbin (o : Op) (a b : KExpr)
+    /-- `a << n` / `a >> n` with an int count -/
+    | kshift (o : Op) (a : KExpr) (n : Expr)
+    /-- signed T only -/
+    | kneg (a : KExpr)
+    /-- `T(e)` of an int -/
+    | kconv (e : Expr)
+    /-- `T(k)` of an expression of type t -/
+    | kconvK (t : IntTy) (k : KExpr)
+    | kwrap (o : WOp) (a b : KExpr)
 end
 
 /-- a value of `enum E { C; A(int); B(int, int) }`: variant 0 C, 1 A, 2 B -/
@@ -158,6 +236,8 @@ inductive Cond where
   | mhas (m : String) (k : Expr)
   /-- `a == b` (eq) or `a != b` on E values -/
   | neq (eq : Bool) (a b : NExpr)
+  /-- a comparison of two expressions of type t -/
+  | kcmp (c : Cmp) (t : IntTy) (a b : KExpr)
 
 inductive Stmt where
   | letI (x : String) (n : Int)        -- let mut x = n
@@ -196,6 +276,9 @@ inductive Stmt where
   | sinkD (x : String)                  -- sink(own x)
   | brk                                 -- break
   | cont                                -- continue
+  | letK (t : IntTy) (x : String) (k : KExpr)   -- let mut x T = k
+  | setK (t : IntTy) (x : String) (k : KExpr)   -- x = k
+  | printK (t : IntTy) (k : KExpr)              -- fmt.Println(k)
 
 structure Fn where
   params : List String
@@ -204,6 +287,7 @@ structure Fn where
 
 instance : Inhabited Expr := ⟨.var "_"⟩
 instance : Inhabited SExpr := ⟨.slit ""⟩
+instance : Inhabited KExpr := ⟨.klit 0⟩
 instance : Inhabited PExpr := ⟨.pvar "_"⟩
 instance : Inhabited NExpr := ⟨.nvar "_"⟩
 instance : Inhabited Cond := ⟨.cmp .eq (.var "_") (.var "_")⟩
@@ -220,6 +304,8 @@ inductive Val where
   | enm (tag : Nat) (args : List Int)
   /-- a D: its id, and whether the variable still owns it (its drop flag) -/
   | dv (id : Int) (live : Bool)
+  /-- a value of integer type t -/
+  | kv (t : IntTy) (n : Int)
 
 abbrev Env := List (String × Val)
 
@@ -305,6 +391,11 @@ def showMap (es : List (Int × Int)) : String :=
   "map[" ++ " ".intercalate (es.map fun (k, v) => s!"{k}:{v}") ++ "]"
 
 def showSlice (a : Array Int) : String := "[" ++ " ".intercalate (a.toList.map toString) ++ "]"
+
+def getK (env : Env) (t : IntTy) (x : String) : M Int :=
+  match lookup env x with
+  | some (.kv t' n) => if t' == t then pure n else stop (.stuck s!"{x} is not {t.name}")
+  | _ => stop (.stuck s!"no {t.name} {x}")
 
 def emit (line : String) : M Unit :=
   modify fun o => { o with lines := line :: o.lines }
@@ -392,6 +483,34 @@ mutual
       let v ← evalE fns fuel env e
       modify fun o => { o with temps := v :: o.temps }
       pure v
+    | .ofK t k => do
+      let v ← evalK fns fuel env t k
+      if inRange v then pure v else stop (.panic .overflow)
+
+  partial def evalK (fns : List Fn) (fuel : Nat) (env : Env) (t : IntTy) : KExpr → M Int
+    | .kvar x => getK env t x
+    | .klit n => pure n
+    | .kbin o a b => do
+      let x ← evalK fns fuel env t a
+      let y ← evalK fns fuel env t b
+      liftP (karith t o x y)
+    | .kshift o a n => do
+      let x ← evalK fns fuel env t a
+      let y ← evalE fns fuel env n
+      liftP (karith t o x y)
+    | .kneg a => do
+      let x ← evalK fns fuel env t a
+      if t.fits (-x) then pure (-x) else stop (.panic .overflow)
+    | .kconv e => do
+      let v ← evalE fns fuel env e
+      if t.fits v then pure v else stop (.panic .overflow)
+    | .kconvK t' k => do
+      let v ← evalK fns fuel env t' k
+      if t.fits v then pure v else stop (.panic .overflow)
+    | .kwrap o a b => do
+      let x ← evalK fns fuel env t a
+      let y ← evalK fns fuel env t b
+      pure (t.wrap (o.apply x y))
 
   partial def evalS (fns : List Fn) (fuel : Nat) (env : Env) : SExpr → M String
     | .svar t => getStr env t
@@ -458,6 +577,10 @@ mutual
       let x ← evalN fns fuel env a
       let y ← evalN fns fuel env b
       pure (if eq then x == y else x != y)
+    | .kcmp c t a b => do
+      let x ← evalK fns fuel env t a
+      let y ← evalK fns fuel env t b
+      pure (match c with | .lt => x < y | .le => x ≤ y | .eq => x == y | .ne => x != y)
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
     | .letI x n => pure (.normal (setVar env x (.int n)))
@@ -556,6 +679,10 @@ mutual
       pure (.normal (setVar env x (.dv id false)))
     | .brk => pure (.brk env)
     | .cont => pure (.cont env)
+    | .letK t x k | .setK t x k => do pure (.normal (setVar env x (.kv t (← evalK fns fuel env t k))))
+    | .printK t k => do
+      emit (toString (← evalK fns fuel env t k))
+      pure (.normal env)
 
   partial def execB (fns : List Fn) (fuel : Nat) (env : Env) (ss : List Stmt) : M Flow :=
     execBlk fns fuel env [] ss
@@ -644,6 +771,27 @@ example : (run [] [.letN "x" (.ctor 1 [.lit 3]), .printN "x", .letN "y" (.ctor 2
     .printN "y", .letN "z" (.ctor 0 []), .printN "z",
     .matchN "y" [] "a" [] "b" "c" [.print (.bin .add (.var "b") (.var "c"))]]).1
   = ["A(3)", "B(1, -2)", "C", "-1"] := by native_decide
+
+-- the other integer types, as observed (2026-11-17)
+def kok? (t : IntTy) (o : Op) (a b : Int) : Option Int := ok? (karith t o a b)
+example : kok? .u8 .div 200 7 = some 28 := by native_decide
+example : kok? .u8 .shl 200 7 = some 0 := by native_decide
+example : kok? .u8 .shr 200 8 = some 0 := by native_decide
+example : kok? .i8 .mod (-128) (-1) = some 0 := by native_decide
+example : panic? (karith .i8 .div (-128) (-1)) = some .overflow := by native_decide
+example : kok? .i8 .shr (-128) 3 = some (-16) := by native_decide
+example : kok? .i8 .shl (-128) 3 = some 0 := by native_decide
+example : kok? .i8 .shr (-1) 9 = some (-1) := by native_decide
+example : kok? .u8 .bor 200 7 = some 207 := by native_decide
+example : kok? .i8 .bxor (-128) 1 = some (-127) := by native_decide
+example : panic? (karith .u32 .sub 9 10) = some .overflow := by native_decide
+example : IntTy.wrap .u8 (7 - 200) = 63 := by native_decide
+example : IntTy.wrap .u8 (200 * 200) = 64 := by native_decide
+example : IntTy.wrap .i8 (-128 * -1) = -128 := by native_decide
+example : IntTy.wrap .i8 (-128 - 1) = 127 := by native_decide
+example : IntTy.wrap .u64 (18446744073709551615 + 1) = 0 := by native_decide
+example : (run [] [.letK .u64 "u" (.klit 18446744073709551615), .print (.ofK .u64 (.kvar "u"))]).2 = "panic overflow" := by native_decide
+example : (run [] [.letI "n" 9, .printK .u8 (.kconv (.bin .mul (.var "n") (.lit 30)))]).2 = "panic overflow" := by native_decide
 
 -- drops as observed (2026-11-17, after the fixes that made a copy field of
 -- a temporary drop it, and a return inside an if drop the body's locals

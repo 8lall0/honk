@@ -306,7 +306,10 @@ only: drop flags), assigned (the old value dropped after the new one is
 evaluated), dropped at block ends, `break`, `continue` and early
 returns (last declared first), and temporaries (`mk(e).id` anywhere an
 int goes, dropped newest first when their statement ends, an `if`'s after
-its body's locals). Its `example`s pin those rules to what the compiler
+its body's locals), and the other integer types (i8..i32, u8..u64:
+typed expressions with their own overflow points, shifts wrapping within
+the width with a count of any integer type, `MIN % -1`, conversions that
+panic out of range, `int(u)` of a u64 past i64, wrapAdd/wrapSub/wrapMul). Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter
@@ -328,6 +331,8 @@ mk().id`) was taken for a field moved out, so the temporary's `drop`
 method never ran (honk before the fix differs on 66 of 300 programs); and
 a `return`, `break` or `continue` inside an `if` dropped the condition's
 temporaries before the body's locals, the reverse of the normal path.
+The integer types (1000 optimized, 300 at -O0, 300 under AddressSanitizer)
+agree everywhere; nothing found.
 The nightly runs 1300.
 
 ## Not covered

@@ -15,7 +15,8 @@ variable is read only while surely live (`ds`), moved only if declared
 at the current loop level (`dlvl`: moving an outer one in a loop is
 refused), and after an if or match it counts as moved if any branch
 moved it; any D variable in scope can be assigned. break and continue end
-a branch inside a loop.
+a branch inside a loop. Typed integers (i8..u64) mostly stay in range
+(conversions masked, divisors made odd, counts masked) so programs run on.
 -/
 import HonkProof.Interp
 import HonkProof.Diff
@@ -48,6 +49,7 @@ structure Scope where
   dall : List String := []  -- D variables (assignable)
   dlvl : List String := []  -- D variables declared at this loop level (movable while live)
   inLoop : Bool := false
+  ks : List (String × IntTy) := []  -- typed integer variables
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
@@ -58,6 +60,21 @@ def strings : List String := ["", "a", "hello", "Honk", "x y", "0", "-1", "zz", 
 
 def ops : List Op := [.add, .add, .sub, .sub, .mul, .div, .mod, .shl, .shr, .band, .bor, .bxor, .bxor]
 
+def intTys : List IntTy := [.i8, .i16, .i32, .u8, .u16, .u32, .u64]
+
+def pickTy : Gen IntTy := do pure (intTys.getD (← rand intTys.length) .u8)
+
+/-- literals of type t: its edges and small numbers -/
+def klits (t : IntTy) : List Int :=
+  ([0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 100, 127, 128, 200, 255, 256, 32767, 32768, 65535, 2147483647,
+    2147483648, 4294967295, 9223372036854775807, 18446744073709551615, -1, -2, -7, -100, -128, -129,
+    -32768, -2147483648].filter t.fits) ++ [t.lo, t.hi, t.hi - 1]
+
+def klit (t : IntTy) : Gen Int := do
+  let ls := klits t
+  pure (ls.getD (← rand ls.length) 0)
+
+mutual
 /-- an int expression; `avoid` is a slice no call may borrow (being changed
 around it) -/
 partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
@@ -95,9 +112,12 @@ partial def genE (sc : Scope) (avoid : Option String) : Nat → Gen Expr
           let args ← fn.params.mapM fun _ => genE sc avoid d
           pure (.call idx args none)
     | 9 => do pure (.tmp (← genE sc avoid d) ((← rand 2) == 0))
+    | 10 => do
+      let t ← pickTy
+      pure (.ofK t (← genK sc t avoid d))
     | _ => leaf sc
-where
-  leaf (sc : Scope) : Gen Expr := do
+
+partial def leaf (sc : Scope) : Gen Expr := do
     let k ← rand 8
     if k == 0 && !sc.slices.isEmpty then pure (.len (← pickFrom sc.slices))
     else if k == 1 && !sc.ts.isEmpty then pure (.slen (.svar (← pickFrom sc.ts)))
@@ -109,6 +129,54 @@ where
     else if k == 4 && !sc.ms.isEmpty then pure (.mlen (← pickFrom sc.ms))
     else if k == 5 && !sc.ds.isEmpty then pure (.did (← pickFrom sc.ds))
     else pure (.var (← pickFrom sc.ints))
+
+/-- an expression of type t -/
+partial def genK (sc : Scope) (t : IntTy) (avoid : Option String) : Nat → Gen KExpr
+  | 0 => kleaf sc t
+  | d + 1 => do
+    let tame := (← rand 4) != 0
+    let mask : Int := 2 * t.bits - 1
+    match ← rand 10 with
+    | 0 | 1 | 2 => do
+      let o := ops.getD (← rand ops.length) .add
+      let a ← genK sc t avoid d
+      let b ← genK sc t avoid d
+      match o with
+      | .div | .mod => pure (.kbin o a (if tame then .kbin .bor b (.klit 1) else b))
+      | .shl | .shr => pure (.kbin o a (if tame then .kbin .band b (.klit mask) else b))
+      | _ => pure (.kbin o a b)
+    | 3 => do
+      let o := if (← rand 2) == 0 then Op.shl else .shr
+      let n ← genE sc avoid d
+      pure (.kshift o (← genK sc t avoid d) (if tame then .bin .band n (.lit mask) else n))
+    | 4 => if t.signed then do pure (.kneg (← genK sc t avoid d)) else do
+        pure (.kwrap .sub (← genK sc t avoid d) (← genK sc t avoid d))
+    | 5 => do
+      -- into range: the low bits (minus half for a signed type)
+      let e ← genE sc avoid d
+      let m : Int := 2 ^ t.bits - 1
+      if !tame || t == .u64 then pure (.kconv (if t == .u64 && tame then .bin .band e (.lit 9223372036854775807) else e))
+      else if t.signed then pure (.kconv (.bin .sub (.bin .band e (.lit m)) (.lit (2 ^ (t.bits - 1)))))
+      else pure (.kconv (.bin .band e (.lit m)))
+    | 6 => do
+      let fits := intTys.filter fun u => t.fits u.lo && t.fits u.hi
+      let pool := if tame && !fits.isEmpty then fits else intTys
+      let u := pool.getD (← rand pool.length) .u8
+      pure (.kconvK u (← genK sc u avoid d))
+    | 7 => do
+      let o := [WOp.add, .sub, .mul].getD (← rand 3) .add
+      pure (.kwrap o (← genK sc t avoid d) (← genK sc t avoid d))
+    | _ => kleaf sc t
+
+partial def kleaf (sc : Scope) (t : IntTy) : Gen KExpr := do
+  let vs := (sc.ks.filter (·.2 == t)).map (·.1)
+  if !vs.isEmpty && (← rand 4) != 0 then pure (.kvar (← pickFrom vs))
+  else do
+    let e ← leaf sc
+    let m : Int := if t == .u64 then 9223372036854775807 else 2 ^ t.bits - 1
+    if t.signed then pure (.kconv (.bin .sub (.bin .band e (.lit m)) (.lit (2 ^ (t.bits - 1)))))
+    else pure (.kconv (.bin .band e (.lit m)))
+end
 
 /-- a string expression (bare variables only where they are read) -/
 partial def genS (sc : Scope) : Nat → Gen SExpr
@@ -162,6 +230,9 @@ def genC (sc : Scope) (d : Nat) : Gen Cond := do
     pure (.mhas (← pickFrom sc.ms) (← genE sc none d))
   else if which == 3 && !sc.ns.isEmpty then do
     pure (.neq ((← rand 2) == 0) (.nvar (← pickFrom sc.ns)) (← genN sc d))
+  else if which == 4 then do
+    let t ← pickTy
+    pure (.kcmp (cmps.getD (← rand cmps.length) .lt) t (← genK sc t none d) (← genK sc t none d))
   else
   let c ← rand cmps.length
   let base := Cond.cmp (cmps.getD c .lt) (← genE sc none d) (← genE sc none d)
@@ -186,6 +257,14 @@ mutual
     | .mlen m => [m]
     | .did d => [d]
     | .tmp e _ => readsE e
+    | .ofK _ k => readsK k
+  partial def readsK : KExpr → List String
+    | .kvar x => [x]
+    | .klit _ => []
+    | .kbin _ a b | .kwrap _ a b => readsK a ++ readsK b
+    | .kshift _ a n => readsK a ++ readsE n
+    | .kneg a | .kconvK _ a => readsK a
+    | .kconv e => readsE e
   partial def readsS' : SExpr → List String
     | .svar t | .copy t => [t]
     | .slit _ => []
@@ -213,6 +292,7 @@ def readsC : Cond → List String
   | .peq _ a b => readsP a ++ readsP b
   | .mhas m k => m :: readsE k
   | .neq _ a b => readsN a ++ readsN b
+  | .kcmp _ _ a b => readsK a ++ readsK b
 
 partial def readsS : Stmt → List String
   | .letE _ e | .set _ e | .print e | .ret e => readsE e
@@ -234,6 +314,7 @@ partial def readsS : Stmt → List String
   | .matchN x c _ ab _ _ bb => x :: c.flatMap readsS ++ ab.flatMap readsS ++ bb.flatMap readsS
   | .letD _ e | .setD _ e => readsD e
   | .sinkD x => [x]
+  | .letK _ _ k | .setK _ _ k | .printK _ k => readsK k
   | _ => []
 
 /-- the D variables a statement may move -/
@@ -262,7 +343,7 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 43
+    let k ← rand 48
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -298,7 +379,7 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
         pure (.ite c a b :: (← rest (sc.after (a ++ b))))
     | 12 | 13 =>
       if depth = 0 then rest sc else do
-        let i ← fresh "i"
+        let i ← fresh "l"
         let cnt ← rand 4
         let body ← genBlock { sc with rv := i :: sc.rv, dlvl := [], inLoop := true } inFn (depth - 1) (n / 2)
         pure (.loop i (cnt + 1) body :: (← rest sc))
@@ -413,6 +494,22 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
     | 42 =>
       if sc.ds.isEmpty then rest sc else do
         pure (.print (.did (← pickFrom sc.ds)) :: (← rest sc))
+    | 43 | 44 => do
+      let t ← pickTy
+      let x ← fresh "h"
+      let e ← if (← rand 3) == 0 then do pure (KExpr.klit (← klit t)) else genK sc t none d
+      let more ← rest { sc with ks := (x, t) :: sc.ks }
+      let use := if (more.flatMap readsS).contains x then [] else [Stmt.printK t (.kvar x)]
+      pure (.letK t x e :: more ++ use)
+    | 45 | 46 =>
+      if sc.ks.isEmpty then rest sc else do
+        let i ← rand sc.ks.length
+        let (x, t) := sc.ks.getD i ("", .u8)
+        let e ← if (← rand 4) == 0 then do pure (KExpr.klit (← klit t)) else genK sc t none d
+        pure (.setK t x e :: (← rest sc))
+    | 47 => do
+      let t ← pickTy
+      pure (.printK t (← genK sc t none d) :: (← rest sc))
     | _ => rest sc
 where
   /-- prints (in main) or folds into a return what a block declared and
@@ -457,6 +554,7 @@ partial def eSrc : Expr → String
   | .did d => s!"{d}.id"
   | .tmp e false => s!"mk({eSrc e}).id"
   | .tmp e true => s!"D\{ id: {eSrc e} }.id"
+  | .ofK t k => s!"int({kSrcE t k})"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -465,6 +563,15 @@ where
     | .cat a b => s!"({sSrcE a} + {sSrcE b})"
     | .ofInt e => s!"str({eSrc e})"
     | .sub t i j => s!"clone({t}[{eSrc i}:{eSrc j}])"
+  kSrcE (t : IntTy) : KExpr → String
+    | .kvar x => x
+    | .klit n => toString n
+    | .kbin o a b => s!"({kSrcE t a} {o.sym} {kSrcE t b})"
+    | .kshift o a n => s!"({kSrcE t a} {o.sym} {eSrc n})"
+    | .kneg a => s!"-({kSrcE t a})"
+    | .kconv e => s!"{t.name}({eSrc e})"
+    | .kconvK u k => s!"{t.name}({kSrcE u k})"
+    | .kwrap o a b => s!"{o.name}({kSrcE t a}, {kSrcE t b})"
 
 def dSrc : DSrc → String
   | .mk e => s!"mk({eSrc e})"
@@ -489,6 +596,7 @@ def cSrc : Cond → String
   | .peq eq a b => s!"{pSrc a} " ++ (if eq then "==" else "!=") ++ s!" {pSrc b}"
   | .mhas m k => s!"{m}.has({eSrc k})"
   | .neq eq a b => s!"{nSrc a} " ++ (if eq then "==" else "!=") ++ s!" {nSrc b}"
+  | .kcmp c t a b => s!"{eSrc.kSrcE t a} {c.sym} {eSrc.kSrcE t b}"
 
 partial def sSrc (d : Nat) : Stmt → List String
   | .letI x n => [ind d ++ s!"let mut {x} = {n}"]
@@ -527,6 +635,9 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .sinkD x => [ind d ++ s!"sink(own {x})"]
   | .brk => [ind d ++ "break"]
   | .cont => [ind d ++ "continue"]
+  | .letK t x k => [ind d ++ s!"let mut {x} {t.name} = {eSrc.kSrcE t k}"]
+  | .setK t x k => [ind d ++ s!"{x} = {eSrc.kSrcE t k}"]
+  | .printK t k => [ind d ++ s!"fmt.Println({eSrc.kSrcE t k})"]
   | .mloop k v m body =>
     let used := body.flatMap readsS
     let head := if !used.contains v then (if used.contains k then k else "_")

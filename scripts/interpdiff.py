@@ -3,7 +3,7 @@
 the reference interpreter (proof/HonkProof/Interp.lean, phase 3 step 1).
 
 proof's honkdiff executable (mode interp) generates N random programs
-(ints with checked arithmetic, slices, strings, a struct, maps, an enum
+(ints of every width with checked arithmetic, conversions and wrapping, slices, strings, a struct, maps, an enum
 and match, branches, loops with break and continue, functions with early
 returns, and a type whose drop method prints: moves, drop flags,
 temporaries), printed as Honk, with the lines the interpreter prints and
