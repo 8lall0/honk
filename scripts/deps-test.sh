@@ -138,6 +138,38 @@ check "run after download" "area 12" "$HONK" run .
 printf 'module main\n\nimport "example.org/other"\n\nfunc main() {\n    other.F()\n}\n' > "$T/app/bad.hk.txt"
 mkdir -p "$T/app2" && printf 'module app2\n' > "$T/app2/honk.mod" && cp "$T/app/bad.hk.txt" "$T/app2/main.hk"
 check "unrequired import" "no required module provides \"example.org/other\"" "$HONK" run "$T/app2"
+
+# a dependency importing a module its own honk.mod does not require (the
+# root requires it, so it resolves: it must still be refused)
+N=$T/repos/example.org/sneaky
+mkdir -p "$N"
+(cd "$N" && git init -q)
+printf 'module sneaky
+' > "$N/honk.mod"
+printf 'module sneaky
+
+import "example.org/units"
+
+// V is the units release.
+func V() string {
+    return units.Version()
+}
+' > "$N/sneaky.hk"
+commit "$N" v1.0.0
+mkdir -p "$T/app3" && printf 'module app3
+' > "$T/app3/honk.mod"
+printf 'module main
+
+import "example.org/sneaky"
+import "example.org/units"
+import "fmt"
+
+func main() {
+    fmt.Println(sneaky.V(), units.Version())
+}
+' > "$T/app3/main.hk"
+(cd "$T/app3" && "$HONK" get example.org/units@v1.2.0 > /dev/null 2>&1 && "$HONK" get example.org/sneaky@v1.0.0 > /dev/null 2>&1)
+check "dependency imports what it does not require" "example.org/sneaky v1.0.0 imports \"example.org/units\", which its honk.mod does not require" "$HONK" run "$T/app3"
 # a dependency needing more than honk.mod selects
 sed -i 's/require example.org\/units v1.2.0/require example.org\/units v1.0.0/' honk.mod
 printf 'example.org/units v1.0.0 %s\n' "$(grep '^example.org/units' honk.sum | cut -d' ' -f3)" >> honk.sum

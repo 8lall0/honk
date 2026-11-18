@@ -435,7 +435,9 @@ changed) before committing.
   own directory (path rewritten to the full one), its name checked
   against the import path's last segment, its files shown
   path@version/...; the first use of a module checks its own honk.mod's
-  requirements against the root's (`depCheck`). The root honk.mod lists
+  requirements against the root's (`depCheck`), and a required module
+  importing another must require it in its own honk.mod (2026-11-18,
+  `depReqs`: the root's selection alone let it use what it never declared). The root honk.mod lists
   the whole build (Go 1.17's pruned graph), so loading does no version
   selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
   --depth 1 --branch over $HONK_GITBASE, default https://; minimal

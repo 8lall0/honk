@@ -66,6 +66,7 @@ struct loader {
     depDirs   map[string]string // required module path → its directory
     vendored  bool              // from vendor/, not the module cache
     depSeen   map[string]bool   // modules whose own requirements were checked
+    depReqs   map[string][]Require // ... and those requirements (by module path)
 }
 
 func (l mut loader) errorf(pos syntax.Pos, msg own string) {
@@ -488,6 +489,8 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
         return
     }
     l.depSeen.set(clone(r.Path), true)
+    let mut none []Require
+    l.depReqs.set(clone(r.Path), own none)
     let mut dir, _ = l.depDirs.get(r.Path)
     let data, err = os.ReadFile(path.Join(dir, "honk.mod"))
     if err != error.No {
@@ -499,6 +502,7 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
         l.errorf(from, fmt.Sprintf("{}@{}/honk.mod:{}: {}", r.Path, r.Version, line, msg))
         return
     }
+    l.depReqs.set(clone(r.Path), clone(m.Requires))
     for q in m.Requires {
         let k = ownerOf(l.mod.Requires, q.Path)
         if k < 0 || l.mod.Requires[k].Path != q.Path || CompareVersions(l.mod.Requires[k].Version, q.Version) < 0 {
@@ -852,6 +856,22 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 }
                 l.depCheck(k, ipos)
                 let r = clone(l.mod.Requires[k])
+                if IsDepPath(importPath) {
+                    // a module from elsewhere imports another: its own
+                    // honk.mod must require it (the root's selection
+                    // alone would let it use what it never declared)
+                    let mine = ownerOf(l.mod.Requires, importPath)
+                    let ownReq = clone(l.mod.Requires[mine])
+                    if ownReq.Path != r.Path {
+                        l.depCheck(mine, ipos)
+                        let mut theirs, _ = l.depReqs.get(ownReq.Path)
+                        if ownerOf(theirs, p) < 0 {
+                            l.errorf(ipos, fmt.Sprintf("{} {} imports {}, which its honk.mod does not require", ownReq.Path, ownReq.Version,
+                                strconv.Quote(p)))
+                            continue
+                        }
+                    }
+                }
                 let mut mdir, _ = l.depDirs.get(r.Path)
                 l.load(p, mdir + clone(p[len(r.Path):]), ipos)
                 continue
