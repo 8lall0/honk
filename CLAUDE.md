@@ -507,6 +507,11 @@ changed) before committing.
   step 3's proof. Constant indexes are written by value in placeOf
   (strconv.ParseInt base 0): by spelling, a borrow of xs[1] survived
   xs[0x1] = v (a use after free; errors/index_spelling).
+  Step 3 milestone 1 (2026-11-18): proof/HonkProof/VerifySound.lean,
+  `checkFn_sound` against Verify.lean's own functions: moves, blocks,
+  branches, loops with unlabeled jumps never fault on a big-step machine
+  of owned/moved variables (Approx invariant, loopFix's final pass a
+  fixed point). Next: labels, partial moves, borrows, calls, closures.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

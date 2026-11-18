@@ -9,6 +9,7 @@ import HonkProof.RcCount
 import HonkProof.Partial
 import HonkProof.Nested
 import HonkProof.Verify
+import HonkProof.VerifySound
 import HonkProof.Views
 import HonkProof.Floats
 import HonkProof.Interp
