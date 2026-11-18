@@ -468,7 +468,16 @@ terminate and proofs can go by induction; only the IR's parser stays
 `partial`. Writing indexes by value found a third hole in own.hk, fixed:
 constant indexes compared by their spelling, so a borrow of `xs[1]`
 survived `xs[0x1] = v`, and a view into the old element read freed
-memory (examples/errors/index_spelling.hk). Next: one Core machine
+memory (examples/errors/index_spelling.hk). `scripts/verifydiff.py`
+generates random ownership programs (moves whole and partial, through
+nested structs and fields named as prefixes of others, borrows of fields,
+elements with indexes spelled several ways, views and map entries,
+writes through mut borrows, changes, calls borrowing several arguments,
+closures, is and match bindings, loops with break and continue, helper
+functions with read, mut and own parameters), about half safe; both
+checkers judge each, and some both accept run under ASan. 4000 programs
+agree and 600 accepted ones run clean; against a compiler with the three
+fixes undone it reports holes within 2000 programs. Next: one Core machine
 running these events, and the checker proven sound against it (fragments
 4, 8, 9 and 10 joined).
 

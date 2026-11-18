@@ -30,7 +30,8 @@ scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures s
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
 python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs the Lean reference interpreter (FLAGS=-noopt...)
 ./honk check -verify dir       # own.hk's verdicts judged again by proof/HonkProof/Verify.lean (lake build honkverify; -verify-ir f writes the IR)
-scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/ and ownmatrix
+scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/, ownmatrix, verifydiff
+python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
 scripts/tla.sh                           # TLC on proof/tla/Chan.tla (the channel protocol; java)
