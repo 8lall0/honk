@@ -331,8 +331,8 @@ def upd (m : Own) (x : Int) (b : Bool) : Own := fun y => if y = x then b else m 
 
 inductive Out where
   | normal (m : Own)
-  | brk (m : Own)
-  | cont (m : Own)
+  | brk (l : String) (m : Own)
+  | cont (l : String) (m : Own)
   | ret
   | fault
 
@@ -355,8 +355,8 @@ mutual
     | ite (a b pos) : SimpleL a → SimpleL b → SimpleE (.ite a b pos)
     | loop (lab hc cond body post pos) : LeafL cond → SimpleL body → LeafL post →
         SimpleE (.loop lab hc cond body post pos)
-    | brk (pos) : SimpleE (.brk "-" pos)
-    | cont (pos) : SimpleE (.cont "-" pos)
+    | brk (l pos) : SimpleE (.brk l pos)
+    | cont (l pos) : SimpleE (.cont l pos)
     | ret (pos) : SimpleE (.ret pos)
   inductive SimpleL : List Ev → Prop
     | nil : SimpleL []
@@ -386,30 +386,34 @@ mutual
     | block (m body o) : RunL m body o → RunE m (.block body) o
     | iteL (m a b pos o) : RunL m a o → RunE m (.ite a b pos) o
     | iteR (m a b pos o) : RunL m b o → RunE m (.ite a b pos) o
-    | brk (m pos) : RunE m (.brk "-" pos) (.brk m)
-    | cont (m pos) : RunE m (.cont "-" pos) (.cont m)
+    | brk (m l pos) : RunE m (.brk l pos) (.brk l m)
+    | cont (m l pos) : RunE m (.cont l pos) (.cont l m)
     | ret (m pos) : RunE m (.ret pos) .ret
-    | loop (m lab hc cond body post pos o) : RunLoop m hc cond body post o →
+    | loop (m lab hc cond body post pos o) : RunLoop m lab hc cond body post o →
         RunE m (.loop lab hc cond body post pos) o
   inductive RunL : Own → List Ev → Out → Prop
     | nil (m) : RunL m [] (.normal m)
     | next (m e es m1 o) : RunE m e (.normal m1) → RunL m1 es o → RunL m (e :: es) o
     | stop (m e es o) : RunE m e o → (∀ m1, o ≠ .normal m1) → RunL m (e :: es) o
-  /-- a loop from its head: the condition, then out (if there is one), or
-  the body; after a normal or continued body, the post statement and the
-  loop again -/
-  inductive RunLoop : Own → Bool → List Ev → List Ev → List Ev → Out → Prop
-    | condStop (m hc cond body post o) : RunL m cond o → (∀ m1, o ≠ .normal m1) → RunLoop m hc cond body post o
-    | exit (m cond body post m1) : RunL m cond (.normal m1) → RunLoop m true cond body post (.normal m1)
-    | brk (m hc cond body post m1 m2) : RunL m cond (.normal m1) → RunL m1 body (.brk m2) →
-        RunLoop m hc cond body post (.normal m2)
-    | stop (m hc cond body post m1 o) : RunL m cond (.normal m1) → RunL m1 body o → (o = .ret ∨ o = .fault) →
-        RunLoop m hc cond body post o
-    | postStop (m hc cond body post m1 m2 o2 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
-        (o2 = .normal m2 ∨ o2 = .cont m2) → RunL m2 post o → (∀ m3, o ≠ .normal m3) → RunLoop m hc cond body post o
-    | again (m hc cond body post m1 m2 o2 m3 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
-        (o2 = .normal m2 ∨ o2 = .cont m2) → RunL m2 post (.normal m3) → RunLoop m3 hc cond body post o →
-        RunLoop m hc cond body post o
+  /-- a loop labeled lab from its head: the condition, then out (if there
+  is one), or the body; after a normal body or a continue it catches (its
+  own label, or none), the post statement and the loop again; a break it
+  catches ends it, other jumps (to an enclosing loop) and returns leave it -/
+  inductive RunLoop : Own → String → Bool → List Ev → List Ev → List Ev → Out → Prop
+    | condStop (m lab hc cond body post o) : RunL m cond o → (∀ m1, o ≠ .normal m1) →
+        RunLoop m lab hc cond body post o
+    | exit (m lab cond body post m1) : RunL m cond (.normal m1) → RunLoop m lab true cond body post (.normal m1)
+    | brk (m lab hc cond body post m1 l m2) : RunL m cond (.normal m1) → RunL m1 body (.brk l m2) →
+        (l = "-" ∨ l = lab) → RunLoop m lab hc cond body post (.normal m2)
+    | out (m lab hc cond body post m1 o) : RunL m cond (.normal m1) → RunL m1 body o →
+        (o = .ret ∨ o = .fault ∨ ∃ l m2, (o = .brk l m2 ∨ o = .cont l m2) ∧ l ≠ "-" ∧ l ≠ lab) →
+        RunLoop m lab hc cond body post o
+    | postStop (m lab hc cond body post m1 m2 o2 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
+        (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) → RunL m2 post o →
+        (∀ m3, o ≠ .normal m3) → RunLoop m lab hc cond body post o
+    | again (m lab hc cond body post m1 m2 o2 m3 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
+        (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) → RunL m2 post (.normal m3) →
+        RunLoop m3 lab hc cond body post o → RunLoop m lab hc cond body post o
 end
 
 /-- the checker's state is sound for the machine's: alive, and what it
@@ -1022,6 +1026,77 @@ theorem loopFix_final (k : Nat) : ∀ (n : Nat) (ks : List Sym) (c : Ctx) (lab :
         · exact (merge_owned head fin' x hd hf hm).1
         · rw [merge_dead_right head fin' hd hf] at hm; exact hm
 
+
+/-! ## Frames by index (labeled jumps) -/
+
+def frameAt : List Frame3 → Nat → Frame3
+  | [], _ => ("", [], [])
+  | f :: _, 0 => f
+  | _ :: t, i + 1 => frameAt t i
+
+theorem fwd_frameAt {l l' : List Frame3} (h : Fwd l l') (i : Nat) : FrameGrows (frameAt l i) (frameAt l' i) := by
+  induction h generalizing i with
+  | nil => exact FrameGrows.refl _
+  | cons hf _ ih =>
+    cases i with
+    | zero => exact hf
+    | succ i => exact ih i
+
+theorem fwd_findIdx {l l' : List Frame3} (h : Fwd l l') (lab : String) :
+    l.findIdx? (·.1 == lab) = l'.findIdx? (·.1 == lab) := by
+  induction h with
+  | nil => rfl
+  | cons hf _ ih => rw [List.findIdx?_cons, List.findIdx?_cons, hf.1, ih]
+
+theorem fwd_findLoop {l l' : List Frame3} (h : Fwd l l') (lab : String) : findLoop l lab = findLoop l' lab := by
+  unfold findLoop
+  have he : l.isEmpty = l'.isEmpty := by cases h <;> rfl
+  rw [he, fwd_findIdx h]
+
+theorem findLoop_lt {l : List Frame3} {lab : String} {i : Nat} (h : findLoop l lab = some i) : i < l.length := by
+  unfold findLoop at h
+  split at h
+  · split at h
+    · cases h
+    · cases h; rename_i hne; cases l with
+      | nil => simp at hne
+      | cons => simp
+  · exact List.findIdx?_eq_some_iff_getElem.mp h |>.1
+
+theorem frameAt_modify (l : List Frame3) (i : Nat) (g : Frame3 → Frame3) (hi : i < l.length) :
+    frameAt (l.modify i g) i = g (frameAt l i) := by
+  induction l generalizing i with
+  | nil => simp at hi
+  | cons a t ih =>
+    cases i with
+    | zero => simp [List.modify, List.modifyTailIdx, List.modifyTailIdx.go, List.modifyHead, frameAt]
+    | succ i =>
+      have : (a :: t).modify (i + 1) g = a :: t.modify i g := by simp [List.modify, List.modifyTailIdx, List.modifyTailIdx.go]
+      rw [this]; exact ih i (by simpa using hi)
+
+theorem findLoop_caught {f : Frame3} {t : List Frame3} {l : String} (hc : l = "-" ∨ f.1 = l) :
+    findLoop (f :: t) l = some 0 := by
+  unfold findLoop
+  rcases hc with e | e
+  · subst e; simp
+  · by_cases hl : l = "-"
+    · subst hl; simp
+    · have : (l == "-") = false := by simpa using hl
+      rw [this]; simp [List.findIdx?_cons, e]
+
+theorem findLoop_pass {f : Frame3} {t : List Frame3} {l : String} (h1 : l ≠ "-") (h2 : f.1 ≠ l) :
+    findLoop (f :: t) l = (findLoop t l).map (· + 1) := by
+  unfold findLoop
+  have : (l == "-") = false := by simpa using h1
+  rw [this]
+  simp [List.findIdx?_cons, h2]
+
+theorem brks0_frameAt (c : Ctx) : brks0 c = (frameAt c.loops 0).2.1 := by
+  unfold brks0; cases c.loops <;> rfl
+
+theorem conts0_frameAt (c : Ctx) : conts0 c = (frameAt c.loops 0).2.2 := by
+  unfold conts0; cases c.loops <;> rfl
+
 /-! ## Soundness -/
 
 /-- what the checker's result says about the machine's outcome: no
@@ -1032,15 +1107,19 @@ def R (o : Out) (r : Ctx × VS) : Prop :=
   match o with
   | .fault => False
   | .normal m' => Approx r.2 m'
-  | .brk m' => ∃ b ∈ brks0 r.1, Approx b m'
-  | .cont m' => ∃ b ∈ conts0 r.1, Approx b m'
+  | .brk l m' => ∃ i, findLoop r.1.loops l = some i ∧ ∃ b ∈ (frameAt r.1.loops i).2.1, Approx b m'
+  | .cont l m' => ∃ i, findLoop r.1.loops l = some i ∧ ∃ b ∈ (frameAt r.1.loops i).2.2, Approx b m'
   | .ret => True
 
 theorem R_grows {o : Out} {r r' : Ctx × VS} (h : R o r) (hg : Grows r.1 r'.1) (hn : ∀ m, o ≠ .normal m) : R o r' := by
   cases o with
   | normal m => exact absurd rfl (hn m)
-  | brk m => obtain ⟨b, hb, ha⟩ := h; exact ⟨b, hg.brks0.subset hb, ha⟩
-  | cont m => obtain ⟨b, hb, ha⟩ := h; exact ⟨b, hg.conts0.subset hb, ha⟩
+  | brk l m =>
+    obtain ⟨i, hi, b, hb, ha⟩ := h
+    exact ⟨i, (fwd_findLoop hg l) ▸ hi, b, (fwd_frameAt hg i).2.1.subset hb, ha⟩
+  | cont l m =>
+    obtain ⟨i, hi, b, hb, ha⟩ := h
+    exact ⟨i, (fwd_findLoop hg l) ▸ hi, b, (fwd_frameAt hg i).2.2.subset hb, ha⟩
   | ret => trivial
   | fault => exact h
 
@@ -1145,6 +1224,60 @@ theorem R_scope_succ {o : Out} {j : Nat} {ks : List Sym} {c : Ctx} {v : VS} {es 
     (h : R o (evs j ks c v es)) : R o (scope (j + 1) ks c v es) := by
   rw [scope_succ]; exact R_locks _ h
 
+
+theorem grows_push_shape {c1 c2 : Ctx} {f : Frame3} (h : Grows { c1 with loops := f :: c1.loops } c2) :
+    ∃ f' rest, c2.loops = f' :: rest ∧ f'.1 = f.1 ∧ Fwd c1.loops rest := by
+  unfold Grows at h
+  dsimp only at h
+  generalize c2.loops = l at h ⊢
+  cases h with
+  | cons hf ht => exact ⟨_, _, rfl, hf.1, ht⟩
+
+/-- the loop's result context comes from the popped one: grown -/
+theorem pass_post_grows {j : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond body post : List Ev} {h : VS}
+    {c1 : Ctx} {cs : VS} {c2 : Ctx} {b : VS} {c3 : Ctx} {fin' : VS}
+    (pass : Pass j ks c0 lab cond body post h c1 cs c2 b c3 fin') : Grows { c2 with loops := c2.loops.drop 1 } c3 := by
+  have hp := pass.hpost
+  split at hp
+  · have g := (grows_all j).2.1 ks { c2 with loops := c2.loops.drop 1 } (List.foldl merge b (conts0 c2)) post
+    rw [hp] at g; exact g
+  · cases hp; exact Grows.refl _
+
+/-- a jump the loop does not catch, seen from its result context -/
+theorem pass_jump {j : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond body post : List Ev} {h : VS}
+    {c1 : Ctx} {cs : VS} {c2 : Ctx} {b : VS} {c3 : Ctx} {fin' : VS}
+    (pass : Pass j ks c0 lab cond body post h c1 cs c2 b c3 fin') {l : String} (h1 : l ≠ "-") (h2 : l ≠ lab)
+    {i : Nat} (hi : findLoop c2.loops l = some i) (sel : Frame3 → List VS) (hsel : ∀ f f', FrameGrows f f' → sel f <+: sel f')
+    {x : VS} (hx : x ∈ sel (frameAt c2.loops i)) :
+    ∃ i', findLoop c3.loops l = some i' ∧ x ∈ sel (frameAt c3.loops i') := by
+  have g2 := (grows_all j).2.1 ks { c1 with loops := (lab, [], []) :: c1.loops } cs body
+  rw [pass.hbody] at g2
+  obtain ⟨f', rest, hl, hf, _⟩ := grows_push_shape g2
+  rw [hl] at hi hx
+  rw [findLoop_pass h1 (by rw [hf]; exact Ne.symm h2)] at hi
+  cases hj : findLoop rest l with
+  | none => rw [hj] at hi; cases hi
+  | some i0 =>
+    rw [hj] at hi; cases hi
+    simp only [frameAt] at hx
+    have g3 := pass_post_grows pass
+    have hpop : ({ c2 with loops := c2.loops.drop 1 } : Ctx).loops = rest := by
+      show c2.loops.drop 1 = rest; rw [hl]; rfl
+    unfold Grows at g3
+    rw [hpop] at g3
+    exact ⟨i0, (fwd_findLoop g3 l) ▸ hj, hsel _ _ (fwd_frameAt g3 i0) |>.subset hx⟩
+
+/-- a jump the loop catches lands in its own frame -/
+theorem pass_caught {j : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond body post : List Ev} {h : VS}
+    {c1 : Ctx} {cs : VS} {c2 : Ctx} {b : VS} {c3 : Ctx} {fin' : VS}
+    (pass : Pass j ks c0 lab cond body post h c1 cs c2 b c3 fin') {l : String} (hc : l = "-" ∨ l = lab)
+    {i : Nat} (hi : findLoop c2.loops l = some i) : i = 0 ∧ frameAt c2.loops i = frameAt c2.loops 0 := by
+  have g2 := (grows_all j).2.1 ks { c1 with loops := (lab, [], []) :: c1.loops } cs body
+  rw [pass.hbody] at g2
+  obtain ⟨f', rest, hl, hf, _⟩ := grows_push_shape g2
+  rw [hl, findLoop_caught (by rcases hc with e | e; exact .inl e; exact .inr (by rw [hf, e]))] at hi
+  cases hi; exact ⟨rfl, rfl⟩
+
 mutual
   theorem soundE {m : Own} {e : Ev} {o : Out} (d : RunE m e o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
       (hs : SimpleE e) (hap : Approx v m) (hok : (ev n ks c v e).1.errs = []) : R o (ev n ks c v e) :=
@@ -1189,8 +1322,8 @@ mutual
           dsimp only at ga ⊢
           cases o with
           | normal m' => exact approx_merge_left ra
-          | brk m' => obtain ⟨x, hx, hax⟩ := ra; exact ⟨x, ga.brks0.subset hx, hax⟩
-          | cont m' => obtain ⟨x, hx, hax⟩ := ra; exact ⟨x, ga.conts0.subset hx, hax⟩
+          | brk l m' => exact R_grows (r' := (c2, merge va vb)) ra ga (fun _ h => by cases h)
+          | cont l m' => exact R_grows (r' := (c2, merge va vb)) ra ga (fun _ h => by cases h)
           | ret => trivial
           | fault => exact ra
     | .iteR _ a b pos _ db => by
@@ -1211,11 +1344,11 @@ mutual
           obtain ⟨c2, vb⟩ := r2
           cases o with
           | normal m' => exact approx_merge_right rb
-          | brk m' => exact rb
-          | cont m' => exact rb
+          | brk l m' => exact rb
+          | cont l m' => exact rb
           | ret => trivial
           | fault => exact rb
-    | .brk _ pos => by
+    | .brk _ l pos => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
@@ -1223,16 +1356,12 @@ mutual
         simp only [evLeaf] at hok ⊢
         split at hok
         · rename_i i hi
-          have : i = 0 := by
-            unfold findLoop at hi; split at hi <;> simp_all
-          subst this
-          refine ⟨v, ?_, hap⟩
-          unfold brks0
-          cases hl : c.loops with
-          | nil => unfold findLoop at hi; simp [hl] at hi
-          | cons f t => simp [hl, List.modify, List.modifyTailIdx, List.modifyTailIdx.go, List.modifyHead]
+          have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst ++ [v], x.2.snd)) (fun f => ⟨rfl, List.prefix_append _ _, List.prefix_refl _⟩)
+          refine ⟨i, (fwd_findLoop hfw l) ▸ hi, v, ?_, hap⟩
+          rw [frameAt_modify _ _ _ (findLoop_lt hi)]
+          simp
         · exact (errs_err_ne hok).elim
-    | .cont _ pos => by
+    | .cont _ l pos => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
@@ -1240,14 +1369,10 @@ mutual
         simp only [evLeaf] at hok ⊢
         split at hok
         · rename_i i hi
-          have : i = 0 := by
-            unfold findLoop at hi; split at hi <;> simp_all
-          subst this
-          refine ⟨v, ?_, hap⟩
-          unfold conts0
-          cases hl : c.loops with
-          | nil => unfold findLoop at hi; simp [hl] at hi
-          | cons f t => simp [hl, List.modify, List.modifyTailIdx, List.modifyTailIdx.go, List.modifyHead]
+          have hfw := fwd_modify c.loops i (fun x => (x.fst, x.2.fst, x.2.snd ++ [v])) (fun f => ⟨rfl, List.prefix_refl _, List.prefix_append _ _⟩)
+          refine ⟨i, (fwd_findLoop hfw l) ▸ hi, v, ?_, hap⟩
+          rw [frameAt_modify _ _ _ (findLoop_lt hi)]
+          simp
         · exact (errs_err_ne hok).elim
     | .ret _ _ => trivial
     | .loop _ lab hc cond body post pos _ dl => by
@@ -1263,7 +1388,7 @@ mutual
         cases n' with
         | zero => exact (scope_zero_bad (pass_clean pass hok).1).elim
         | succ j =>
-          exact soundLoop dl j ks c0 lab h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok
+          exact soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok
             ⟨hdh, fun x hx => hap.2 x (hle x hx)⟩
 
   theorem soundL {m : Own} {es : List Ev} {o : Out} (d : RunL m es o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
@@ -1294,50 +1419,69 @@ mutual
         have r1 := soundE de k ks c v he hap hc1
         exact R_grows r1 ((grows_all k).1 _ _ _ _) hn
 
-  theorem soundLoop {m : Own} {hc : Bool} {cond body post : List Ev} {o : Out} (d : RunLoop m hc cond body post o)
-      (j : Nat) (ks : List Sym) (c0 : Ctx) (lab : String) (h : VS) (c1 : Ctx) (cs : VS) (c2 : Ctx) (b : VS)
+  theorem soundLoop {m : Own} {lab : String} {hc : Bool} {cond body post : List Ev} {o : Out}
+      (d : RunLoop m lab hc cond body post o)
+      (j : Nat) (ks : List Sym) (c0 : Ctx) (h : VS) (c1 : Ctx) (cs : VS) (c2 : Ctx) (b : VS)
       (c3 : Ctx) (fin' : VS) (hcd : LeafL cond) (hb : SimpleL body) (hp : LeafL post)
       (pass : Pass (j + 1) ks c0 lab cond body post h c1 cs c2 b c3 fin') (hdh : h.dead = false)
       (hsame : same (merge h fin') h = true) (hok : c3.errs = []) (hap : Approx h m) :
       R o (c3, List.foldl merge (if hc then cs else { dead := true }) (brks0 c2)) :=
     match d with
-    | .condStop _ _ _ _ _ _ dc hn => by
+    | .condStop _ _ _ _ _ _ _ dc hn => by
       have ⟨hcl1, _⟩ := pass_clean pass hok
       have r := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rcases leafL_out hcd dc with ⟨m', e⟩ | e
       · exact absurd e (hn m')
       · subst e; exact r.elim
-    | .exit _ _ _ _ m1 dc => by
-      have ⟨hcl1, hcl2⟩ := pass_clean pass hok
+    | .exit _ _ _ _ _ m1 dc => by
+      have ⟨hcl1, _⟩ := pass_clean pass hok
       have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rw [pass.hcond] at r1
       exact approx_foldl_init r1
-    | .brk _ _ _ _ _ m1 m2 dc db => by
+    | .brk _ _ _ _ _ _ m1 l m2 dc db hcatch => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
       have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rw [pass.hcond] at r1
       have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
       rw [pass.hbody] at r2
-      obtain ⟨x, hx, hax⟩ := r2
+      obtain ⟨i, hi, x, hx, hax⟩ := r2
+      obtain ⟨e, _⟩ := pass_caught pass hcatch hi
+      subst e
+      rw [← brks0_frameAt] at hx
       exact approx_foldl_mem hx hax
-    | .stop _ _ _ _ _ m1 _ dc db hor => by
+    | .out _ _ _ _ _ _ m1 _ dc db hor => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
       have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rw [pass.hcond] at r1
       have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
-      rcases hor with e | e
+      rw [pass.hbody] at r2
+      rcases hor with e | e | ⟨l, m2, ej, h1, h2⟩
       · subst e; trivial
       · subst e; exact r2.elim
-    | .postStop _ _ _ _ _ m1 m2 o2 _ dc db ho2 dp hn => by
+      · rcases ej with e | e
+        · subst e
+          obtain ⟨i, hi, x, hx, hax⟩ := r2
+          obtain ⟨i', hi', hx'⟩ := pass_jump pass h1 h2 hi (·.2.1) (fun _ _ g => g.2.1) hx
+          exact ⟨i', hi', x, hx', hax⟩
+        · subst e
+          obtain ⟨i, hi, x, hx, hax⟩ := r2
+          obtain ⟨i', hi', hx'⟩ := pass_jump pass h1 h2 hi (·.2.2) (fun _ _ g => g.2.2) hx
+          exact ⟨i', hi', x, hx', hax⟩
+    | .postStop _ _ _ _ _ _ m1 m2 o2 _ dc db ho2 dp hn => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
       have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rw [pass.hcond] at r1
       have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
       rw [pass.hbody] at r2
       have hfin : Approx (List.foldl merge b (conts0 c2)) m2 := by
-        rcases ho2 with e | e
+        rcases ho2 with e | ⟨l, e, hcatch⟩
         · subst e; exact approx_foldl_init r2
-        · subst e; obtain ⟨x, hx, hax⟩ := r2; exact approx_foldl_mem hx hax
+        · subst e
+          obtain ⟨i, hi, x, hx, hax⟩ := r2
+          obtain ⟨e, _⟩ := pass_caught pass hcatch hi
+          subst e
+          rw [← conts0_frameAt] at hx
+          exact approx_foldl_mem hx hax
       have r3f := fun hc3 => soundL dp j ks { c2 with loops := c2.loops.drop 1 } _ (LeafL.simple hp) hfin hc3
       rcases post_cases pass.hpost hfin.1 with ⟨e, _⟩ | ⟨_, hs3⟩
       · subst e; cases dp with
@@ -1348,30 +1492,37 @@ mutual
           have r3 := R_scope_succ (r3f (scope_clean (by rw [hs3]; exact hok)))
           rw [hs3] at r3
           exact r3
-    | .again _ _ _ _ _ m1 m2 o2 m3 _ dc db ho2 dp dl => by
+    | .again _ _ _ _ _ _ m1 m2 o2 m3 _ dc db ho2 dp dl => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
       have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
       rw [pass.hcond] at r1
       have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
       rw [pass.hbody] at r2
+      have r3f := fun hfin hc3 => soundL dp j ks { c2 with loops := c2.loops.drop 1 } (List.foldl merge b (conts0 c2))
+        (LeafL.simple hp) hfin hc3
+      have rest := fun hap3 => soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok hap3
       have hfin : Approx (List.foldl merge b (conts0 c2)) m2 := by
-        rcases ho2 with e | e
+        rcases ho2 with e | ⟨l, e, hcatch⟩
         · subst e; exact approx_foldl_init r2
-        · subst e; obtain ⟨x, hx, hax⟩ := r2; exact approx_foldl_mem hx hax
+        · subst e
+          obtain ⟨i, hi, x, hx, hax⟩ := r2
+          obtain ⟨e, _⟩ := pass_caught pass hcatch hi
+          subst e
+          rw [← conts0_frameAt] at hx
+          exact approx_foldl_mem hx hax
       have hfin' : Approx fin' m3 := by
         rcases post_cases pass.hpost hfin.1 with ⟨e, ef⟩ | ⟨_, hs3⟩
         · subst e; subst ef
           cases dp with
           | nil => exact hfin
-        · have r3 := R_scope_succ (soundL dp j ks { c2 with loops := c2.loops.drop 1 } _ (LeafL.simple hp) hfin (scope_clean (by rw [hs3]; exact hok)))
+        · have r3 := R_scope_succ (r3f hfin (scope_clean (by rw [hs3]; exact hok)))
           rw [hs3] at r3
           exact r3
       have hap3 : Approx h m3 := by
         refine ⟨hdh, fun x hx => ?_⟩
         have hm : (merge h fin').get x = .owned := by rw [same_get _ _ hsame x]; exact hx
         exact hfin'.2 x (merge_owned h fin' x hdh hfin'.1 hm).2
-      exact soundLoop dl j ks c0 lab h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok hap3
-
+      exact rest hap3
 end
 
 /-- **Milestone 1.** A function made of uses, moves, changes,

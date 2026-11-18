@@ -487,7 +487,8 @@ the fault), with branches taking either side and loops running any
 number of times (a big-step relation, `RunE`/`RunL`/`RunLoop`), and
 **`checkFn_sound`**: a function made of uses, moves of whole variables,
 changes, assignments, declarations, blocks, branches, loops (with
-unlabeled `break`/`continue`) and returns that `checkFn` accepts never
+`break` and `continue`, labeled or not: a jump leaves the loops up to
+the one it names) and returns that `checkFn` accepts never
 faults, on any run. The invariant: what the checker calls owned is owned
 (`Approx`), alive; errors only accumulate (`keeps_all`), loop frames only
 grow (`grows_all`), and the checker's loop iteration ends on a pass whose
@@ -495,6 +496,6 @@ head is a fixed point no more generous than the loop's entry
 (`loopFix_final`), so every machine iteration stays approximated. Borrow
 invalidations and partial moves only weaken the checker's claims, so the
 theorem needs no restriction on them. Lean's standard axioms only. Next:
-labeled jumps, partial moves, borrows (the lock rule against a heap of
+partial moves, borrows (the lock rule against a heap of
 reallocating buffers), calls and closures, views.
 
