@@ -33,7 +33,7 @@ inductive Seg where
   | ix (n : Nat)
   | star
   | deref
-  deriving BEq, DecidableEq, Repr, Inhabited
+  deriving DecidableEq, Repr, Inhabited
 
 abbrev Path := List Seg
 

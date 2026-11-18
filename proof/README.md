@@ -481,21 +481,24 @@ fixes undone it reports holes within 2000 programs.
 
 `HonkProof/VerifySound.lean` is step 3's first milestone, proven
 against `Verify.lean`'s own functions (not a copy): a machine where each
-variable owns its value or not (a move gives it away, `let` and an
-assignment give it a new one; using or moving one that owns nothing is
-the fault), with branches taking either side and loops running any
+variable owns its value or not and has fields moved out of it or not (a
+move gives the value away, a field moving out is recorded, `let` and an
+assignment give a new value, assigning a field gives back the fields
+below it; using a place of a variable that owns nothing, or overlapping
+a field moved out, and moving it whole while a field is out, are the
+faults), with branches taking either side and loops running any
 number of times (a big-step relation, `RunE`/`RunL`/`RunLoop`), and
-**`checkFn_sound`**: a function made of uses, moves of whole variables,
-changes, assignments, declarations, blocks, branches, loops (with
+**`checkFn_sound`**: a function made of uses, moves (whole, or a field
+out), changes, assignments, declarations, blocks, branches, loops (with
 `break` and `continue`, labeled or not: a jump leaves the loops up to
 the one it names) and returns that `checkFn` accepts never
 faults, on any run. The invariant: what the checker calls owned is owned
+and every field the machine has moved out the checker knows of
 (`Approx`), alive; errors only accumulate (`keeps_all`), loop frames only
 grow (`grows_all`), and the checker's loop iteration ends on a pass whose
 head is a fixed point no more generous than the loop's entry
 (`loopFix_final`), so every machine iteration stays approximated. Borrow
-invalidations and partial moves only weaken the checker's claims, so the
-theorem needs no restriction on them. Lean's standard axioms only. Next:
-partial moves, borrows (the lock rule against a heap of
+invalidations only weaken the checker's claims, so the theorem needs no
+restriction on them. Lean's standard axioms only. Next: borrows (the lock rule against a heap of
 reallocating buffers), calls and closures, views.
 

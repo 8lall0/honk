@@ -90,6 +90,21 @@ theorem same_get (a b : VS) (h : same a b = true) (x : Int) : a.get x = b.get x 
   · simp only [List.mem_append, not_or] at hm
     rw [VS.get_absent _ _ hm.1, VS.get_absent _ _ hm.2]
 
+theorem same_pm {a b : VS} (h : same a b = true) {k : Int × Path} {st : St} (hk : (k, st) ∈ a.pm) :
+    ∃ st', (k, st') ∈ b.pm := by
+  unfold same at h
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨_, hall⟩ := h
+  have := List.all_eq_true.mp hall (k, st) hk
+  dsimp only at this
+  split at this
+  · rename_i k' y hf
+    have hm := List.mem_of_find?_eq_some hf
+    have he : ((k', y).1 == k) = true := List.find?_some (p := fun (x : (Int × Path) × St) => x.fst == k) hf
+    have : k' = k := by simpa using he
+    exact ⟨y, by rw [← this]; exact hm⟩
+  · cases this
+
 theorem same_dead (a b : VS) (h : same a b = true) : a.dead = b.dead := by
   unfold same at h
   simp only [Bool.and_eq_true] at h
@@ -325,9 +340,17 @@ assignment give it a new one). Reading or moving a variable that owns
 nothing is the fault: a use after a move. Conditions are not modeled:
 a branch takes either side, a loop runs any number of times. -/
 
-abbrev Own := Int → Bool
+/-- the machine's state: which variables own their value, and the fields
+moved out of each -/
+structure Own where
+  own : Int → Bool
+  fm : Int → List Path
 
-def upd (m : Own) (x : Int) (b : Bool) : Own := fun y => if y = x then b else m y
+def Own.set (m : Own) (x : Int) (b : Bool) : Own := { m with own := fun y => if y = x then b else m.own y }
+def Own.setF (m : Own) (x : Int) (l : List Path) : Own := { m with fm := fun y => if y = x then l else m.fm y }
+
+/-- every variable owning its value, no field moved out: a function's start -/
+def Own.start : Own := ⟨fun _ => true, fun _ => []⟩
 
 inductive Out where
   | normal (m : Own)
@@ -339,7 +362,7 @@ inductive Out where
 /-- the events of milestone 1 -/
 inductive Leaf : Ev → Prop
   | use (s p pos) : Leaf (.use s p pos)
-  | move (s df pos) : Leaf (.move s [] df pos)
+  | move (s p df pos) : Leaf (.move s p df pos)
   | change (s p pos) : Leaf (.change s p pos)
   | assign (s p pos) : Leaf (.assign s p pos)
   | let_ (s pos) : Leaf (.let_ s pos)
@@ -363,20 +386,31 @@ mutual
     | cons (e es) : SimpleE e → SimpleL es → SimpleL (e :: es)
 end
 
-/-- a leaf event on the machine -/
+/-- a leaf event on the machine. Reading a place of a variable that owns
+nothing, or overlapping a field moved out of it, is the fault; so is
+moving it whole while a field is out. A field moves out of an owned
+local through fields only (no box, element or drop method on the way:
+the checker's rule, which the machine takes as given). -/
 def leafStep (m : Own) : Ev → Out
-  | .use s p _ => if s.kind = 'o' && !p.isEmpty && !m s.id then .fault
-                  else if s.kind = 'o' && p.isEmpty && !m s.id then .fault else .normal m
-  | .move s _ _ _ =>
+  | .use s p _ =>
+    if s.kind = 'o' && (!m.own s.id || (m.fm s.id).any (overlap · p)) then .fault else .normal m
+  | .move s p df _ =>
     if s.kind = 'r' then .fault
-    else if s.kind = 'o' then (if m s.id then .normal (upd m s.id false) else .fault)
-    else .normal m
+    else if s.kind = 'o' then
+      if p.isEmpty then
+        (if m.own s.id && (m.fm s.id).isEmpty then .normal (m.set s.id false) else .fault)
+      else if p.contains .deref || p.any Seg.isIndex || !df then .fault
+      else if m.own s.id && !(m.fm s.id).any (overlap · p) then .normal (m.setF s.id (p :: m.fm s.id))
+      else .fault
+    else if p.isEmpty then .normal m else .fault
   | .change _ _ _ => .normal m
   | .assign s p _ =>
     if s.kind = 'o' then
-      (if p.isEmpty then .normal (upd m s.id true) else if m s.id then .normal m else .fault)
+      (if p.isEmpty then .normal ((m.set s.id true).setF s.id [])
+       else if m.own s.id then .normal (m.setF s.id ((m.fm s.id).filter (fun q => !below q p)))
+       else .fault)
     else .normal m
-  | .let_ s _ => if s.kind = 'o' then .normal (upd m s.id true) else .normal m
+  | .let_ s _ => if s.kind = 'o' then .normal ((m.set s.id true).setF s.id []) else .normal m
   | .bad _ _ => .fault
   | _ => .normal m
 
@@ -416,25 +450,34 @@ mutual
         RunLoop m3 lab hc cond body post o → RunLoop m lab hc cond body post o
 end
 
-/-- the checker's state is sound for the machine's: alive, and what it
-calls owned is owned -/
-def Approx (v : VS) (m : Own) : Prop := v.dead = false ∧ ∀ x, v.get x = .owned → m x = true
+/-- the checker's state is sound for the machine's: alive, what it calls
+owned is owned, and every field the machine has moved out the checker
+knows of (moved or maybe moved) -/
+def Approx (v : VS) (m : Own) : Prop :=
+  v.dead = false ∧ (∀ x, v.get x = .owned → m.own x = true) ∧ (∀ x q, q ∈ m.fm x → ∃ st, ((x, q), st) ∈ v.pm)
 
-theorem Approx.set_owned {v : VS} {m : Own} (h : Approx v m) (x : Int) : Approx (v.set x .owned) (upd m x true) := by
-  refine ⟨h.1, fun y hy => ?_⟩
-  unfold upd
-  rw [VS.get_set] at hy
-  by_cases e : y = x
-  · simp [e]
-  · simp [e] at hy ⊢; exact h.2 y hy
+theorem Approx.owned {v : VS} {m : Own} (h : Approx v m) {x : Int} (hx : v.get x = .owned) : m.own x = true := h.2.1 x hx
 
-theorem Approx.set_moved {v : VS} {m : Own} (h : Approx v m) (x : Int) : Approx (v.set x .moved) (upd m x false) := by
-  refine ⟨h.1, fun y hy => ?_⟩
-  unfold upd
+theorem Approx.set_owned {v : VS} {m : Own} (h : Approx v m) (x : Int) :
+    Approx (v.set x .owned) ((m.set x true).setF x []) := by
+  refine ⟨h.1, fun y hy => ?_, fun y q hq => ?_⟩
+  · simp only [Own.setF, Own.set]
+    rw [VS.get_set] at hy
+    by_cases e : y = x
+    · simp [e]
+    · simp [e] at hy ⊢; exact h.2.1 y hy
+  · simp only [Own.setF, Own.set] at hq
+    by_cases e : y = x
+    · simp [e] at hq
+    · simp [e] at hq; exact h.2.2 y q hq
+
+theorem Approx.set_moved {v : VS} {m : Own} (h : Approx v m) (x : Int) : Approx (v.set x .moved) (m.set x false) := by
+  refine ⟨h.1, fun y hy => ?_, fun y q hq => h.2.2 y q hq⟩
+  simp only [Own.set]
   rw [VS.get_set] at hy
   by_cases e : y = x
   · simp [e] at hy
-  · simp [e] at hy ⊢; exact h.2 y hy
+  · simp [e] at hy ⊢; exact h.2.1 y hy
 
 theorem changePlace_nil (r : Int) (p : Path) (v : VS) : changePlace [] r p v = v := by
   simp [changePlace]
@@ -453,11 +496,11 @@ theorem clean_of_keeps {c c' : Ctx} (h : Keeps c c') (h' : c'.errs = []) : c.err
 
 theorem Approx.set_any {v : VS} {m : Own} (h : Approx v m) (x : Int) (st : St) (hst : st ≠ .owned) :
     Approx (v.set x st) m := by
-  refine ⟨h.1, fun y hy => ?_⟩
+  refine ⟨h.1, fun y hy => ?_, fun y q hq => h.2.2 y q hq⟩
   rw [VS.get_set] at hy
   by_cases e : y = x
   · simp [e] at hy; exact absurd hy hst
-  · simp [e] at hy; exact h.2 y hy
+  · simp [e] at hy; exact h.2.1 y hy
 
 theorem approx_foldl_step {α} {m : Own} (l : List α) (f : VS → α → VS)
     (hf : ∀ v a, Approx v m → Approx (f v a) m) (w : VS) (h : Approx w m) : Approx (l.foldl f w) m := by
@@ -476,8 +519,44 @@ theorem approx_changePlace {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) 
   · exact hw.set_any _ _ (by decide)
   · exact hw
 
-theorem approx_restore {v : VS} {m : Own} (h : Approx v m) (x : Int) (p : Path) : Approx (restore x p v) m := by
-  cases v; exact h
+theorem restore_get (x : Int) (p : Path) (v : VS) (y : Int) : (restore x p v).get y = v.get y := by
+  cases v; rfl
+
+/-- assigning a field gives back the fields below it, on both sides -/
+theorem approx_restore {v : VS} {m : Own} (h : Approx v m) (x : Int) (p : Path) :
+    Approx (restore x p v) (m.setF x ((m.fm x).filter (fun q => !below q p))) := by
+  refine ⟨by cases v; exact h.1, fun y hy => ?_, fun y q hq => ?_⟩
+  · rw [restore_get] at hy; exact h.2.1 y hy
+  · simp only [Own.setF] at hq
+    by_cases e : y = x
+    · subst e
+      simp only [ite_true, List.mem_filter] at hq
+      obtain ⟨st, hst⟩ := h.2.2 y q hq.1
+      refine ⟨st, ?_⟩
+      unfold restore
+      simp only [List.mem_filter]
+      refine ⟨hst, ?_⟩
+      simp at hq ⊢; exact hq.2
+    · simp only [e, ite_false] at hq
+      obtain ⟨st, hst⟩ := h.2.2 y q hq
+      refine ⟨st, ?_⟩
+      unfold restore
+      simp only [List.mem_filter]
+      refine ⟨hst, ?_⟩
+      simp [e]
+
+/-- with no field of x out, giving them back changes nothing the machine needs -/
+theorem approx_restore_none {v : VS} {m : Own} (h : Approx v m) (x : Int) (p : Path) (hx : m.fm x = []) :
+    Approx (restore x p v) m := by
+  refine ⟨by cases v; exact h.1, fun y hy => ?_, fun y q hq => ?_⟩
+  · rw [restore_get] at hy; exact h.2.1 y hy
+  · by_cases e : y = x
+    · subst e; rw [hx] at hq; cases hq
+    · obtain ⟨st, hst⟩ := h.2.2 y q hq
+      refine ⟨st, ?_⟩
+      unfold restore
+      simp only [List.mem_filter]
+      exact ⟨hst, by simp [e]⟩
 
 theorem errs_err_ne {c : Ctx} {pos msg : String} (h : (err c pos msg).errs = []) : False := err_ne _ _ _ h
 
@@ -561,6 +640,95 @@ theorem VS.set_pm (v : VS) (x : Int) (st : St) : (v.set x st).pm = v.pm := rfl
 theorem changePlace_of (ls : List Lock) (h : ls = []) (r : Int) (p : Path) (v : VS) : changePlace ls r p v = v := by
   subst h; exact changePlace_nil r p v
 
+
+theorem partUse_clean {c : Ctx} {x : Int} {p : Path} {pos : String} {v : VS}
+    (h : (partUse c x p pos v).errs = []) : ∀ y q st, ((y, q), st) ∈ v.pm → y = x → overlap q p = false := by
+  unfold partUse at h
+  generalize v.pm = l at h ⊢
+  induction l generalizing c with
+  | nil => intro _ _ _ hm; cases hm
+  | cons a t ih =>
+    simp only [List.foldl] at h
+    intro y q st hm hy
+    rcases List.mem_cons.mp hm with e | e
+    · subst e; subst hy
+      cases ho : overlap q p
+      · rfl
+      · exfalso
+        have hne : (if (y == y && overlap q p) = true then
+            err c pos s!"{y}{showPath q} is used after it was {if st == .moved then "" else "maybe "}moved out" else c).errs ≠ [] := by
+          simp only [beq_self_eq_true, Bool.true_and, ho, ite_true]; exact err_ne _ _ _
+        have hk := partUse_keeps (if (y == y && overlap q p) = true then
+            err c pos s!"{y}{showPath q} is used after it was {if st == .moved then "" else "maybe "}moved out" else c)
+            y p pos ({ pm := t } : VS)
+        exact hk hne h
+    · exact ih h y q st e hy
+
+theorem ouse_o_clean2 {c : Ctx} {s : Sym} {pos : String} {v : VS} (hk : s.kind = 'o')
+    (h : (ouse c s pos v).errs = []) : v.get s.id = .owned ∧ ∀ q st, ((s.id, q), st) ∈ v.pm → False := by
+  unfold ouse at h
+  rw [hk] at h
+  simp only at h
+  cases hg : v.get s.id with
+  | owned =>
+    rw [hg] at h
+    refine ⟨rfl, fun q st hm => ?_⟩
+    have := partUse_clean h s.id q st hm rfl
+    simp [overlap] at this
+  | moved => rw [hg] at h; exact (errs_err_ne h).elim
+  | maybe => rw [hg] at h; exact (errs_err_ne h).elim
+
+theorem use_o_clean2 {c : Ctx} {s : Sym} {p : Path} {pos : String} {v : VS} (hk : s.kind = 'o')
+    (h : (use c s p pos v).errs = []) : v.get s.id = .owned ∧ ∀ q st, ((s.id, q), st) ∈ v.pm → overlap q p = false := by
+  unfold use at h
+  split at h
+  · split at h
+    · have := (ouse_o_clean2 hk h).1
+      rename_i hne; rw [this] at hne; exact absurd hne (by decide)
+    · rename_i hne
+      have hg : v.get s.id = .owned := St.eq_of_beq (by simpa [bne] using hne)
+      exact ⟨hg, fun q st hm => partUse_clean h s.id q st hm rfl⟩
+  · have ⟨hg, hn⟩ := ouse_o_clean2 hk h
+    exact ⟨hg, fun q st hm => (hn q st hm).elim⟩
+
+/-- no machine field of x overlaps p, when the checker knows of none -/
+theorem no_field_overlap {v : VS} {m : Own} (h : Approx v m) {x : Int} {p : Path}
+    (hn : ∀ q st, ((x, q), st) ∈ v.pm → overlap q p = false) : (m.fm x).any (overlap · p) = false := by
+  rw [List.any_eq_false]
+  intro q hq
+  obtain ⟨st, hst⟩ := h.2.2 x q hq
+  simp [hn q st hst]
+
+theorem foldl_vs_field {α β} (sel : VS → β) (l : List α) (f : VS → α → VS) (hf : ∀ v a, sel (f v a) = sel v) (w : VS) :
+    sel (l.foldl f w) = sel w := by
+  induction l generalizing w with
+  | nil => rfl
+  | cons a t ih => simp only [List.foldl]; rw [ih, hf]
+
+theorem changePlace_pm (ls : List Lock) (r : Int) (p : Path) (v : VS) : (changePlace ls r p v).pm = v.pm := by
+  unfold changePlace
+  dsimp only
+  apply foldl_vs_field (·.pm)
+  intro w l; split <;> rfl
+
+theorem changePlace_dead (ls : List Lock) (r : Int) (p : Path) (v : VS) : (changePlace ls r p v).dead = v.dead := by
+  unfold changePlace
+  dsimp only
+  apply foldl_vs_field (·.dead)
+  intro w l; split <;> rfl
+
+theorem overlap_self (q : Path) : overlap q q = true := by
+  induction q with
+  | nil => rfl
+  | cons a t ih => simp [overlap, segMatch, ih]
+
+/-- the error branches of a step clean means none was taken -/
+theorem ite_err_clean {b : Bool} {c c' : Ctx} {pos msg : String} (hk : Keeps (if b then err c pos msg else c) c')
+    (h : c'.errs = []) : b = false := by
+  cases b
+  · rfl
+  · exact absurd h (hk (by simp only [ite_true]; exact err_ne _ _ _))
+
 /-- a leaf the checker accepts runs on the machine without a fault, and
 the checker's state stays sound for the machine's -/
 theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : Leaf e)
@@ -571,31 +739,115 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
     simp only [evLeaf] at hok ⊢
     refine ⟨m, ?_, hap, use_errOnly _ _ _ _ _⟩
     by_cases hk : s.kind = 'o'
-    · have hm := hap.2 _ (use_o_clean hk hok)
-      simp [leafStep, hk, hm]
+    · have ⟨hg, hn⟩ := use_o_clean2 hk hok
+      have hm := hap.owned hg
+      have hf := no_field_overlap hap hn
+      simp [leafStep, hk, hm, hf]
     · simp [leafStep, hk]
-  | move s df pos =>
+  | move s p df pos =>
     simp only [evLeaf] at hok ⊢
     by_cases hr : s.kind = 'r'
     · simp [hr] at hok; exact (errs_err_ne hok).elim
-    · simp only [hr, beq_iff_eq, List.isEmpty_nil, Bool.not_true, Bool.false_eq_true, ite_false] at hok ⊢
-      have h1 : ErrOnly c (if captured c s.id = true then
-          err c pos (toString s.id ++ toString " is moved out of the closure capturing it (it may run again)") else c) := by
-        split
-        · exact ErrOnly.err _ _ _
-        · exact ErrOnly.refl _
-      generalize (if captured c s.id = true then
-          err c pos (toString s.id ++ toString " is moved out of the closure capturing it (it may run again)") else c) = c1 at h1 hok ⊢
-      have h2 := ErrOnly.trans h1 (ouse_errOnly c1 s pos v)
-      have hcp := approx_changePlace hap (ouse c1 s pos v).locks s.id []
-      by_cases hk : s.kind = 'o'
-      · have hm := hap.2 _ (ouse_o_clean hk hok)
-        refine ⟨upd m s.id false, ?_, ?_, h2⟩
-        · simp [leafStep, hk, hm]
-        · simp only [hk, ite_true]; exact hcp.set_moved _
-      · refine ⟨m, ?_, ?_, h2⟩
-        · simp [leafStep, hk, hr]
-        · simp only [hk, ite_false]; exact hcp
+    · have hr' : (s.kind == 'r') = false := by simpa using hr
+      simp only [hr', Bool.false_eq_true, ite_false] at hok ⊢
+      by_cases hp : p.isEmpty = true
+      · -- the whole variable
+        simp only [hp, Bool.not_true, Bool.false_eq_true, ite_false] at hok ⊢
+        have h1 : ErrOnly c (if captured c s.id = true then
+            err c pos (toString s.id ++ toString " is moved out of the closure capturing it (it may run again)") else c) := by
+          split
+          · exact ErrOnly.err _ _ _
+          · exact ErrOnly.refl _
+        generalize (if captured c s.id = true then
+            err c pos (toString s.id ++ toString " is moved out of the closure capturing it (it may run again)") else c) = c1 at h1 hok ⊢
+        have h2 := ErrOnly.trans h1 (ouse_errOnly c1 s pos v)
+        have hcp := approx_changePlace hap (ouse c1 s pos v).locks s.id []
+        by_cases hk : s.kind = 'o'
+        · have ⟨hg, hn⟩ := ouse_o_clean2 hk hok
+          have hm := hap.owned hg
+          have hf : (m.fm s.id).isEmpty = true := by
+            cases hfm : m.fm s.id with
+            | nil => rfl
+            | cons q t =>
+              obtain ⟨st, hst⟩ := hap.2.2 s.id q (by rw [hfm]; exact List.mem_cons_self)
+              exact (hn q st hst).elim
+          refine ⟨m.set s.id false, ?_, ?_, h2⟩
+          · simp [leafStep, hk, hp, hm, hf]
+          · simp only [hk, beq_self_eq_true, ite_true]; exact hcp.set_moved _
+        · have hk' : (s.kind == 'o') = false := by simpa using hk
+          refine ⟨m, ?_, ?_, h2⟩
+          · simp [leafStep, hk, hr, hp]
+          · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
+      · -- a field moved out
+        have hp' : (!p.isEmpty) = true := by simpa using hp
+        simp only [hp', ite_true] at hok ⊢
+        generalize hc1 : (if p.contains .deref = true then err c pos s!"{s.id}{showPath p} is moved out through a box"
+          else if p.any Seg.isIndex = true then err c pos s!"{s.id}{showPath p} is moved out of an element"
+          else if (!df) = true then err c pos s!"{s.id}{showPath p} is moved out of a value whose type has a drop method"
+          else if (s.kind != 'o') = true then err c pos s!"{s.id}{showPath p} is moved out of a value whose moves are not tracked"
+          else if captured c s.id = true then err c pos s!"{s.id}{showPath p} is moved out of a capture (the closure may run again)"
+          else c) = c1 at hok ⊢
+        have hk1 := use_keeps c1 s p pos v
+        have hc1c := clean_of_keeps hk1 hok
+        -- none of the refusals
+        have e1 : p.contains .deref = false := by
+          cases h' : p.contains .deref
+          · rfl
+          · rw [h'] at hc1; simp only [ite_true] at hc1; rw [← hc1] at hc1c; exact (errs_err_ne hc1c).elim
+        rw [e1] at hc1
+        have e2 : p.any Seg.isIndex = false := by
+          cases h' : p.any Seg.isIndex
+          · rfl
+          · rw [h'] at hc1; simp only [Bool.false_eq_true, ite_false, ite_true] at hc1
+            rw [← hc1] at hc1c; exact (errs_err_ne hc1c).elim
+        rw [e2] at hc1
+        have e3 : df = true := by
+          cases df
+          · simp only [Bool.false_eq_true, ite_false, Bool.not_false, ite_true] at hc1
+            rw [← hc1] at hc1c; exact (errs_err_ne hc1c).elim
+          · rfl
+        subst e3
+        have hk : s.kind = 'o' := by
+          by_cases h' : s.kind = 'o'
+          · exact h'
+          · have : (s.kind != 'o') = true := by simpa using h'
+            rw [this] at hc1; simp only [Bool.false_eq_true, ite_false, Bool.not_true, ite_true] at hc1
+            rw [← hc1] at hc1c; exact (errs_err_ne hc1c).elim
+        have h1 : ErrOnly c c1 := by
+          rw [← hc1]
+          repeat' split
+          all_goals first | exact ErrOnly.err _ _ _ | exact ErrOnly.refl _
+        have h2 := ErrOnly.trans h1 (use_errOnly c1 s p pos v)
+        have ⟨hg, hn⟩ := use_o_clean2 hk hok
+        have hm := hap.owned hg
+        have hf := no_field_overlap hap hn
+        refine ⟨m.setF s.id (p :: m.fm s.id), ?_, ?_, h2⟩
+        · have hnd : ¬ Seg.deref ∈ p := by simpa using e1
+          simp [leafStep, hk, hp, hnd, e2, hm, hf]
+        · have hcp := approx_changePlace hap (use c1 s p pos v).locks s.id p
+          refine ⟨by rw [changePlace_dead]; exact hap.1, fun y hy => hcp.2.1 y hy, fun y q hq => ?_⟩
+          simp only [Own.setF] at hq
+          by_cases ey : y = s.id
+          · rw [ey] at hq ⊢
+            simp only [ite_true, List.mem_cons] at hq
+            rcases hq with eq | hq
+            · subst eq; exact ⟨.moved, List.mem_cons_self⟩
+            · obtain ⟨st, hst⟩ := hap.2.2 s.id q hq
+              refine ⟨st, List.mem_cons_of_mem _ ?_⟩
+              rw [changePlace_pm]
+              simp only [List.mem_filter]
+              refine ⟨hst, ?_⟩
+              have hno := hn q st hst
+              have hqp : q ≠ p := by
+                intro e; subst e
+                rw [overlap_self] at hno; cases hno
+              simp [hqp]
+          · simp only [ey, ite_false] at hq
+            obtain ⟨st, hst⟩ := hap.2.2 y q hq
+            refine ⟨st, List.mem_cons_of_mem _ ?_⟩
+            rw [changePlace_pm]
+            simp only [List.mem_filter]
+            exact ⟨hst, by simp [ey]⟩
   | change s p pos =>
     simp only [evLeaf]
     exact ⟨m, rfl, approx_changePlace hap _ _ _, ErrOnly.refl _⟩
@@ -610,10 +862,10 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
       generalize (if (s.kind == 'r') = true then borrowUse c s pos v else c) = c1 at h1 hok ⊢
       have hcp := approx_changePlace hap c1.locks s.id []
       by_cases hk : s.kind = 'o'
-      · refine ⟨upd m s.id true, ?_, ?_, h1⟩
+      · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, h1⟩
         · simp [leafStep, hk, hp]
         · simp only [hk, beq_self_eq_true, ite_true]
-          exact approx_restore (hcp.set_owned _) _ _
+          exact approx_restore_none (hcp.set_owned _) _ _ (by simp [Own.setF])
       · have hk' : (s.kind == 'o') = false := by simpa using hk
         refine ⟨m, ?_, ?_, h1⟩
         · simp [leafStep, hk]
@@ -630,16 +882,16 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             have : (v1.get s.id != St.owned) = true := by rw [hg]; decide
             rw [this] at hok
             simp only [ite_true] at hok
-            have := ouse_o_clean hk hok
+            have := (ouse_o_clean2 hk hok).1
             rw [hg] at this; cases this
           | maybe =>
             have : (v1.get s.id != St.owned) = true := by rw [hg]; decide
             rw [this] at hok
             simp only [ite_true] at hok
-            have := ouse_o_clean hk hok
+            have := (ouse_o_clean2 hk hok).1
             rw [hg] at this; cases this
-        have hm := hcp.2 _ hown
-        refine ⟨m, ?_, approx_restore hcp _ _, ?_⟩
+        have hm := hcp.owned hown
+        refine ⟨m.setF s.id ((m.fm s.id).filter (fun q => !below q p)), ?_, approx_restore hcp _ _, ?_⟩
         · simp [leafStep, hk, hp, hm]
         · split
           · exact ouse_errOnly _ _ _ _
@@ -654,7 +906,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
   | let_ s pos =>
     simp only [evLeaf]
     by_cases hk : s.kind = 'o'
-    · refine ⟨upd m s.id true, ?_, ?_, ErrOnly.refl _⟩
+    · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, ErrOnly.refl _⟩
       · simp [leafStep, hk]
       · simp only [hk, beq_self_eq_true, ite_true]; exact hap.set_owned _
     · have hk' : (s.kind == 'o') = false := by simpa using hk
@@ -723,18 +975,36 @@ theorem Grows.conts0 {c c' : Ctx} (h : Grows c c') : conts0 c <+: conts0 c' := b
 
 /-! ## Approximation under joins -/
 
+theorem merge_pm_key {a b : VS} (ha : a.dead = false) (hb : b.dead = false) {k : Int × Path}
+    (hk : k ∈ a.pm.map (·.1) ∨ k ∈ b.pm.map (·.1)) : ∃ st, (k, st) ∈ (merge a b).pm := by
+  unfold merge
+  simp only [ha, hb, Bool.false_eq_true, ite_false]
+  have hm : k ∈ (a.pm.map (·.1) ++ b.pm.map (·.1)).eraseDups := by
+    rw [List.mem_eraseDups]; exact List.mem_append.mpr hk
+  generalize (a.pm.map (·.1) ++ b.pm.map (·.1)).eraseDups = ks at hm ⊢
+  induction ks with
+  | nil => cases hm
+  | cons k0 t ih =>
+    rcases List.mem_cons.mp hm with e | e
+    · subst e; rw [List.map_cons]; split <;> exact ⟨_, List.mem_cons_self⟩
+    · obtain ⟨st, hst⟩ := ih e; rw [List.map_cons]; exact ⟨st, List.mem_cons_of_mem _ hst⟩
+
 theorem approx_merge_left {a b : VS} {m : Own} (h : Approx a m) : Approx (merge a b) m := by
   cases hb : b.dead
-  · refine ⟨?_, fun x hx => ?_⟩
+  · refine ⟨?_, fun x hx => ?_, fun x q hq => ?_⟩
     · rw [merge_dead, h.1, hb]; rfl
-    · exact h.2 x (merge_owned a b x h.1 hb hx).1
+    · exact h.2.1 x (merge_owned a b x h.1 hb hx).1
+    · obtain ⟨st, hst⟩ := h.2.2 x q hq
+      exact merge_pm_key h.1 hb (.inl (List.mem_map.mpr ⟨_, hst, rfl⟩))
   · rw [merge_dead_right a b h.1 hb]; exact h
 
 theorem approx_merge_right {a b : VS} {m : Own} (h : Approx b m) : Approx (merge a b) m := by
   cases ha : a.dead
-  · refine ⟨?_, fun x hx => ?_⟩
+  · refine ⟨?_, fun x hx => ?_, fun x q hq => ?_⟩
     · rw [merge_dead, ha]; rfl
-    · exact h.2 x (merge_owned a b x ha h.1 hx).2
+    · exact h.2.1 x (merge_owned a b x ha h.1 hx).2
+    · obtain ⟨st, hst⟩ := h.2.2 x q hq
+      exact merge_pm_key ha h.1 (.inr (List.mem_map.mpr ⟨_, hst, rfl⟩))
   · rw [merge_dead_left a b ha]; exact h
 
 theorem approx_foldl_init {init : VS} {l : List VS} {m : Own} (h : Approx init m) : Approx (l.foldl merge init) m := by
@@ -972,7 +1242,8 @@ theorem loopFix_final (k : Nat) : ∀ (n : Nat) (ks : List Sym) (c : Ctx) (lab :
     (cond body post : List Ev) (pos : String) (head : VS),
     head.dead = false → (loopFix n ks c lab hc cond body post pos head k).1.errs = [] →
     ∃ n' c0 h c1 cs c2 b c3 fin', Pass n' ks c0 lab cond body post h c1 cs c2 b c3 fin' ∧
-      (∀ x, h.get x = .owned → head.get x = .owned) ∧ h.dead = false ∧
+      (∀ x, h.get x = .owned → head.get x = .owned) ∧
+      (∀ k st, (k, st) ∈ head.pm → ∃ st', (k, st') ∈ h.pm) ∧ h.dead = false ∧
       same (merge h fin') h = true ∧ Grows c c0 ∧
       loopFix n ks c lab hc cond body post pos head k =
         (c3, List.foldl merge (if hc then cs else { dead := true }) (brks0 c2)) := by
@@ -1014,17 +1285,21 @@ theorem loopFix_final (k : Nat) : ∀ (n : Nat) (ks : List Sym) (c : Ctx) (lab :
       have pass : Pass n ks c lab cond body post head c1 cs c2 b c3 fin' := ⟨hr1, hr2, hr3⟩
       split
       · rename_i hsame
-        exact ⟨n, c, head, c1, cs, c2, b, c3, fin', pass, fun _ h => h, hd, hsame, Grows.refl _, rfl⟩
+        exact ⟨n, c, head, c1, cs, c2, b, c3, fin', pass, fun _ h => h, fun _ st h => ⟨st, h⟩, hd, hsame, Grows.refl _, rfl⟩
       · rename_i hsame
         simp only [hsame, Bool.false_eq_true, ite_false] at hok
         have hd' : (merge head fin').dead = false := by rw [merge_dead, hd]; rfl
-        obtain ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', hle, hdh, hs, hg, heq⟩ :=
+        obtain ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', hle, hkeys, hdh, hs, hg, heq⟩ :=
           ih n ks c3 lab hc cond body post pos (merge head fin') hd' hok
-        refine ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', fun x hx => ?_, hdh, hs, g3.trans hg, heq⟩
-        have hm := hle x hx
-        cases hf : fin'.dead
-        · exact (merge_owned head fin' x hd hf hm).1
-        · rw [merge_dead_right head fin' hd hf] at hm; exact hm
+        refine ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', fun x hx => ?_, fun k st hk => ?_, hdh, hs, g3.trans hg, heq⟩
+        · have hm := hle x hx
+          cases hf : fin'.dead
+          · exact (merge_owned head fin' x hd hf hm).1
+          · rw [merge_dead_right head fin' hd hf] at hm; exact hm
+        · cases hf : fin'.dead
+          · obtain ⟨st1, h1⟩ := merge_pm_key hd hf (.inl (List.mem_map.mpr ⟨_, hk, rfl⟩))
+            exact hkeys _ _ h1
+          · rw [merge_dead_right head fin' hd hf] at hkeys; exact hkeys _ _ hk
 
 
 /-! ## Frames by index (labeled jumps) -/
@@ -1382,14 +1657,16 @@ mutual
         have ⟨hcd, hb, hp⟩ : LeafL cond ∧ SimpleL body ∧ LeafL post := by
           cases hs with | leaf _ hl => cases hl | loop _ _ _ _ _ _ a b c => exact ⟨a, b, c⟩
         simp only [ev] at hok ⊢
-        obtain ⟨n', c0, h, c1, cs, c2, b, c3, fin', pass, hle, hdh, hsame, _, heq⟩ :=
+        obtain ⟨n', c0, h, c1, cs, c2, b, c3, fin', pass, hle, hkeys, hdh, hsame, _, heq⟩ :=
           loopFix_final 64 k ks c lab hc cond body post pos v hap.1 hok
         rw [heq] at hok ⊢
         cases n' with
         | zero => exact (scope_zero_bad (pass_clean pass hok).1).elim
         | succ j =>
           exact soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok
-            ⟨hdh, fun x hx => hap.2 x (hle x hx)⟩
+            ⟨hdh, fun x hx => hap.2.1 x (hle x hx), fun x q hq => by
+              obtain ⟨st, hst⟩ := hap.2.2 x q hq
+              exact hkeys _ _ hst⟩
 
   theorem soundL {m : Own} {es : List Ev} {o : Out} (d : RunL m es o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
       (hs : SimpleL es) (hap : Approx v m) (hok : (evs n ks c v es).1.errs = []) : R o (evs n ks c v es) :=
@@ -1519,9 +1796,12 @@ mutual
           rw [hs3] at r3
           exact r3
       have hap3 : Approx h m3 := by
-        refine ⟨hdh, fun x hx => ?_⟩
-        have hm : (merge h fin').get x = .owned := by rw [same_get _ _ hsame x]; exact hx
-        exact hfin'.2 x (merge_owned h fin' x hdh hfin'.1 hm).2
+        refine ⟨hdh, fun x hx => ?_, fun x q hq => ?_⟩
+        · have hm : (merge h fin').get x = .owned := by rw [same_get _ _ hsame x]; exact hx
+          exact hfin'.2.1 x (merge_owned h fin' x hdh hfin'.1 hm).2
+        · obtain ⟨st, hst⟩ := hfin'.2.2 x q hq
+          obtain ⟨st1, h1⟩ := merge_pm_key hdh hfin'.1 (.inr (List.mem_map.mpr ⟨_, hst, rfl⟩))
+          exact same_pm hsame h1
       exact rest hap3
 end
 
@@ -1532,11 +1812,11 @@ and continue) and returns, which `checkFn` (what `honkverify` runs on
 away, on any run: whatever the branches take and however many times the
 loops go round. -/
 theorem checkFn_sound (f : Fn) (hs : SimpleL f.body) (hok : checkFn f = []) (o : Out)
-    (d : RunL (fun _ => true) f.body o) : o ≠ .fault := by
+    (d : RunL Own.start f.body o) : o ≠ .fault := by
   intro e
   subst e
   unfold checkFn at hok
-  have hap : Approx ({} : VS) (fun _ => true) := ⟨rfl, fun _ _ => rfl⟩
+  have hap : Approx ({} : VS) Own.start := ⟨rfl, fun _ _ => rfl, fun _ _ hq => by cases hq⟩
   exact R_scope_of (fun j hj => soundL d j _ {} {} hs hap hj) hok
 
 end Honk.Verify
