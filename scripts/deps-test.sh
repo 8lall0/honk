@@ -110,6 +110,7 @@ check "get: direct and indirect" "example.org/units v1.1.0" "$HONK" get example.
 check "honk.mod: indirect marked" "require example.org/units v1.1.0 // indirect" cat honk.mod
 check "honk.sum: both modules" "example.org/units v1.1.0 h1:" cat honk.sum
 check "run from the cache" "area 12 square 25 units 1.1" "$HONK" run .
+check "symbols: dependency directories" "depmod	example.org/geo/shapes	example.org/geo@v1.0.0" "$HONK" symbols .
 check "get @latest" "example.org/units v1.2.0" "$HONK" get example.org/units
 check "upgraded by selection" "units 1.2" "$HONK" run .
 check "honk.mod: units direct now" "require example.org/units v1.2.0$" cat honk.mod

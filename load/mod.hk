@@ -363,6 +363,52 @@ func WriteSum(root string, sums map[string]string) error {
     return os.WriteFile(root + "/honk.sum", []u8(out))
 }
 
+// DepModules lists the import paths of the required modules' directories
+// (each module's root and its subdirectories holding .hk files; not
+// testdata, vendor, ./_ ones), with "path@version" of their module, from
+// vendor/, a replacement directory or the module cache: for editors.
+func DepModules(root string) [][]string {
+    let mut out [][]string
+    let m, err = ReadMod(root)
+    if err != error.No {
+        return out
+    }
+    let vendored = isFile(path.Join(root, "vendor", "modules.txt"))
+    for r in m.Requires {
+        let mut base = ModDir(ModCache(), r.Path, r.Version)
+        let rdir, replaced = ReplaceDir(m, root, r.Path)
+        if vendored {
+            base = path.Join(root, "vendor", r.Path)
+        } else if replaced {
+            base = rdir
+        }
+        depDirsUnder(base, r.Path, r.Path + "@" + r.Version, mut out)
+    }
+    return out
+}
+
+func depDirsUnder(dir string, imp string, owner string, out mut [][]string) {
+    let entries, err = os.ReadDir(dir)
+    if err != error.No {
+        return
+    }
+    let mut hasHk = false
+    for e in entries {
+        if !e.IsDir() && strings.HasSuffix(e.Name(), ".hk") && !strings.HasSuffix(e.Name(), "_test.hk") {
+            hasHk = true
+        }
+    }
+    if hasHk {
+        append(mut out, []string{clone(imp), clone(owner)})
+    }
+    for e in entries {
+        let n = e.Name()
+        if e.IsDir() && n != "testdata" && n != "vendor" && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "_") {
+            depDirsUnder(dir + "/" + n, imp + "/" + n, owner, mut out)
+        }
+    }
+}
+
 // OwnerOf is ownerOf for honk's commands.
 func OwnerOf(reqs []Require, p string) int {
     return ownerOf(reqs, p)

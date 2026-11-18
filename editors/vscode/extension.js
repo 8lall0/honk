@@ -161,7 +161,7 @@ function format(doc) {
 
 // parseSymbols reads `honk symbols` output (see check/symbols.hk).
 function parseSymbols(text) {
-    const s = { mods: new Map(), members: new Map(), fields: new Map(), methods: new Map(), imports: new Map(), locals: [], std: [] };
+    const s = { mods: new Map(), members: new Map(), fields: new Map(), methods: new Map(), imports: new Map(), locals: [], std: [], deps: [] };
     const list = (map, key) => {
         if (!map.has(key)) {
             map.set(key, []);
@@ -179,6 +179,7 @@ function parseSymbols(text) {
             case 'import': list(s.imports, f[1]).push({ name: f[2], path: f[3] }); break;
             case 'local': s.locals.push({ file: f[1], name: f[2], type: f[3], key: f[4], line: Number(f[5]), end: Number(f[6]) }); break;
             case 'stdmod': s.std.push(f[1]); break;
+            case 'depmod': s.deps.push({ path: f[1], owner: f[2] }); break;
         }
     }
     return s;
@@ -261,6 +262,9 @@ function provideCompletion(doc, pos) {
         const items = [];
         for (const m of (s && s.std) || []) {
             items.push(item(m, K().Module, 'standard library'));
+        }
+        for (const d of (s && s.deps) || []) {
+            items.push(item(d.path, K().Module, d.owner));
         }
         if (root) {
             for (const d of projectDirs(root)) {
