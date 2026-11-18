@@ -213,7 +213,11 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
       · split <;> first | exact ouse_keeps _ _ _ _ | exact Keeps.refl _
       · split <;> first | exact borrowUse_keeps _ _ _ _ | exact Keeps.refl _
   | let_ s pos => exact Keeps.refl _
-  | borrow b s p pos => intro h; simp only [evLeaf]; exact h
+  | borrow b s p pos =>
+    simp only [evLeaf]
+    generalize resolve (use c s p pos v).locks s.id p = t
+    obtain ⟨_, _, _⟩ := t
+    exact use_keeps c s p pos v
   | bad why pos => exact Keeps.err _ _ _
   | capmove s pos =>
     simp only [evLeaf]
@@ -333,24 +337,50 @@ theorem keeps_all (n : Nat) :
           · intro h
             exact hloop _ { c2 with loops := c2.loops.drop 1 } _ _ _ _ _ _ _ _ (h12 h)
 
-/-! ## The machine (milestone 1: moves, blocks, branches, loops)
+/-! ## The machine (moves, borrows, blocks, branches, loops)
 
 Each variable owns its value or not (a move gives it away, `let` and an
 assignment give it a new one). Reading or moving a variable that owns
-nothing is the fault: a use after a move. Conditions are not modeled:
-a branch takes either side, a loop runs any number of times. -/
+nothing is the fault: a use after a move. A borrow binding points at a
+place (a root variable and a path, found through the borrows it was
+taken from) and is valid until that place's storage goes: a change,
+move or assignment of a place strictly above it (an index `[*]`
+matching any index) frees or replaces what it points into. Reading
+through an invalid borrow is the fault: a use after free. Borrows end
+with their block. Conditions are not modeled: a branch takes either
+side, a loop runs any number of times. -/
 
-/-- the machine's state: which variables own their value, and the fields
-moved out of each -/
+/-- the machine's state: which variables own their value (for a borrow
+binding: whether what it points at is still there), the fields moved out
+of each, and the borrows in scope -/
 structure Own where
   own : Int → Bool
   fm : Int → List Path
+  locks : List Lock
 
 def Own.set (m : Own) (x : Int) (b : Bool) : Own := { m with own := fun y => if y = x then b else m.own y }
 def Own.setF (m : Own) (x : Int) (l : List Path) : Own := { m with fm := fun y => if y = x then l else m.fm y }
+def Own.withLocks (m : Own) (ls : List Lock) : Own := { m with locks := ls }
 
-/-- every variable owning its value, no field moved out: a function's start -/
-def Own.start : Own := ⟨fun _ => true, fun _ => []⟩
+/-- every variable owning its value, no field moved out, no borrow: a
+function's start (its parameters' borrows are valid throughout) -/
+def Own.start : Own := ⟨fun _ => true, fun _ => [], []⟩
+
+/-- q is strictly above p: a change at q replaces or frees the storage p
+lies in -/
+def above (q p : Path) : Bool := decide (q.length < p.length) && overlap p q
+
+/-- the place root.path changes: every borrow pointing strictly below it
+is left dangling (the borrows the change goes through are above it) -/
+def kill (ls : List Lock) (r : Int) (p : Path) (m : Own) : Own :=
+  let t := resolve ls r p
+  ls.foldl (fun m l => if !t.2.2.contains l.sym && l.root == t.1 && above t.2.1 l.path then m.set l.sym false else m) m
+
+/-- reading s's place p faults: a variable that owns nothing or a field
+moved out of it, or a borrow left dangling -/
+def readFault (m : Own) (s : Sym) (p : Path) : Bool :=
+  (decide (s.kind = 'o') && (!m.own s.id || (m.fm s.id).any (overlap · p))) ||
+  (decide (s.kind = 'r') && (lockOf m.locks s.id).isSome && !m.own s.id)
 
 inductive Out where
   | normal (m : Own)
@@ -366,6 +396,7 @@ inductive Leaf : Ev → Prop
   | change (s p pos) : Leaf (.change s p pos)
   | assign (s p pos) : Leaf (.assign s p pos)
   | let_ (s pos) : Leaf (.let_ s pos)
+  | borrow (b s p pos) : Leaf (.borrow b s p pos)
   | bad (w pos) : Leaf (.bad w pos)
 
 /-- a list of leaf events (a loop's condition or post statement) -/
@@ -392,34 +423,46 @@ moving it whole while a field is out. A field moves out of an owned
 local through fields only (no box, element or drop method on the way:
 the checker's rule, which the machine takes as given). -/
 def leafStep (m : Own) : Ev → Out
-  | .use s p _ =>
-    if s.kind = 'o' && (!m.own s.id || (m.fm s.id).any (overlap · p)) then .fault else .normal m
+  | .use s p _ => if readFault m s p then .fault else .normal m
   | .move s p df _ =>
     if s.kind = 'r' then .fault
     else if s.kind = 'o' then
       if p.isEmpty then
-        (if m.own s.id && (m.fm s.id).isEmpty then .normal (m.set s.id false) else .fault)
+        (if m.own s.id && (m.fm s.id).isEmpty then .normal ((kill m.locks s.id [] m).set s.id false) else .fault)
       else if p.contains .deref || p.any Seg.isIndex || !df then .fault
-      else if m.own s.id && !(m.fm s.id).any (overlap · p) then .normal (m.setF s.id (p :: m.fm s.id))
+      else if m.own s.id && !(m.fm s.id).any (overlap · p) then
+        .normal ((kill m.locks s.id p m).setF s.id (p :: m.fm s.id))
       else .fault
-    else if p.isEmpty then .normal m else .fault
-  | .change _ _ _ => .normal m
+    else if p.isEmpty then .normal (kill m.locks s.id [] m) else .fault
+  | .change s p _ => .normal (kill m.locks s.id p m)
   | .assign s p _ =>
     if s.kind = 'o' then
-      (if p.isEmpty then .normal ((m.set s.id true).setF s.id [])
-       else if m.own s.id then .normal (m.setF s.id ((m.fm s.id).filter (fun q => !below q p)))
+      (if p.isEmpty then .normal (((kill m.locks s.id [] m).set s.id true).setF s.id [])
+       else if m.own s.id then .normal ((kill m.locks s.id p m).setF s.id ((m.fm s.id).filter (fun q => !below q p)))
        else .fault)
-    else .normal m
+    else if readFault m s p then .fault
+    else .normal (kill m.locks s.id p m)
   | .let_ s _ => if s.kind = 'o' then .normal ((m.set s.id true).setF s.id []) else .normal m
+  | .borrow b s p _ =>
+    if readFault m s p then .fault
+    else .normal { m.set b.id true with
+      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] }
   | .bad _ _ => .fault
   | _ => .normal m
+
+/-- a block's end: the borrows taken in it end too -/
+def Out.scoped (ls : List Lock) : Out → Out
+  | .normal m => .normal (m.withLocks ls)
+  | .brk l m => .brk l (m.withLocks ls)
+  | .cont l m => .cont l (m.withLocks ls)
+  | o => o
 
 mutual
   inductive RunE : Own → Ev → Out → Prop
     | leaf (m e) : Leaf e → RunE m e (leafStep m e)
-    | block (m body o) : RunL m body o → RunE m (.block body) o
-    | iteL (m a b pos o) : RunL m a o → RunE m (.ite a b pos) o
-    | iteR (m a b pos o) : RunL m b o → RunE m (.ite a b pos) o
+    | block (m body o) : RunL m body o → RunE m (.block body) (o.scoped m.locks)
+    | iteL (m a b pos o) : RunL m a o → RunE m (.ite a b pos) (o.scoped m.locks)
+    | iteR (m a b pos o) : RunL m b o → RunE m (.ite a b pos) (o.scoped m.locks)
     | brk (m l pos) : RunE m (.brk l pos) (.brk l m)
     | cont (m l pos) : RunE m (.cont l pos) (.cont l m)
     | ret (m pos) : RunE m (.ret pos) .ret
@@ -432,22 +475,24 @@ mutual
   /-- a loop labeled lab from its head: the condition, then out (if there
   is one), or the body; after a normal body or a continue it catches (its
   own label, or none), the post statement and the loop again; a break it
-  catches ends it, other jumps (to an enclosing loop) and returns leave it -/
+  catches ends it, other jumps (to an enclosing loop) and returns leave it.
+  The condition, the body and the post statement are blocks each. -/
   inductive RunLoop : Own → String → Bool → List Ev → List Ev → List Ev → Out → Prop
-    | condStop (m lab hc cond body post o) : RunL m cond o → (∀ m1, o ≠ .normal m1) →
+    | condStop (m lab hc cond body post o) : RunE m (.block cond) o → (∀ m1, o ≠ .normal m1) →
         RunLoop m lab hc cond body post o
-    | exit (m lab cond body post m1) : RunL m cond (.normal m1) → RunLoop m lab true cond body post (.normal m1)
-    | brk (m lab hc cond body post m1 l m2) : RunL m cond (.normal m1) → RunL m1 body (.brk l m2) →
-        (l = "-" ∨ l = lab) → RunLoop m lab hc cond body post (.normal m2)
-    | out (m lab hc cond body post m1 o) : RunL m cond (.normal m1) → RunL m1 body o →
+    | exit (m lab cond body post m1) : RunE m (.block cond) (.normal m1) →
+        RunLoop m lab true cond body post (.normal m1)
+    | brk (m lab hc cond body post m1 l m2) : RunE m (.block cond) (.normal m1) →
+        RunE m1 (.block body) (.brk l m2) → (l = "-" ∨ l = lab) → RunLoop m lab hc cond body post (.normal m2)
+    | out (m lab hc cond body post m1 o) : RunE m (.block cond) (.normal m1) → RunE m1 (.block body) o →
         (o = .ret ∨ o = .fault ∨ ∃ l m2, (o = .brk l m2 ∨ o = .cont l m2) ∧ l ≠ "-" ∧ l ≠ lab) →
         RunLoop m lab hc cond body post o
-    | postStop (m lab hc cond body post m1 m2 o2 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
-        (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) → RunL m2 post o →
-        (∀ m3, o ≠ .normal m3) → RunLoop m lab hc cond body post o
-    | again (m lab hc cond body post m1 m2 o2 m3 o) : RunL m cond (.normal m1) → RunL m1 body o2 →
-        (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) → RunL m2 post (.normal m3) →
-        RunLoop m3 lab hc cond body post o → RunLoop m lab hc cond body post o
+    | postStop (m lab hc cond body post m1 m2 o2 o) : RunE m (.block cond) (.normal m1) →
+        RunE m1 (.block body) o2 → (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) →
+        RunE m2 (.block post) o → (∀ m3, o ≠ .normal m3) → RunLoop m lab hc cond body post o
+    | again (m lab hc cond body post m1 m2 o2 m3 o) : RunE m (.block cond) (.normal m1) →
+        RunE m1 (.block body) o2 → (o2 = .normal m2 ∨ ∃ l, o2 = .cont l m2 ∧ (l = "-" ∨ l = lab)) →
+        RunE m2 (.block post) (.normal m3) → RunLoop m3 lab hc cond body post o → RunLoop m lab hc cond body post o
 end
 
 /-- the checker's state is sound for the machine's: alive, what it calls
@@ -519,6 +564,67 @@ theorem approx_changePlace {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) 
   · exact hw.set_any _ _ (by decide)
   · exact hw
 
+/-! ### Borrows: the machine's kills are among the checker's -/
+
+theorem Own.set_locks (m : Own) (x : Int) (b : Bool) : (m.set x b).locks = m.locks := rfl
+theorem Own.setF_locks (m : Own) (x : Int) (l : List Path) : (m.setF x l).locks = m.locks := rfl
+theorem Own.set_fm (m : Own) (x : Int) (b : Bool) : (m.set x b).fm = m.fm := rfl
+
+theorem foldl_own_field {α β} (sel : Own → β) (l : List α) (f : Own → α → Own) (hf : ∀ m a, sel (f m a) = sel m) (w : Own) :
+    sel (l.foldl f w) = sel w := by
+  induction l generalizing w with
+  | nil => rfl
+  | cons a t ih => simp only [List.foldl]; rw [ih, hf]
+
+theorem kill_locks (ls : List Lock) (r : Int) (p : Path) (m : Own) : (kill ls r p m).locks = m.locks := by
+  unfold kill
+  exact foldl_own_field (·.locks) _ _ (fun m l => by split <;> rfl) m
+
+theorem kill_fm (ls : List Lock) (r : Int) (p : Path) (m : Own) : (kill ls r p m).fm = m.fm := by
+  unfold kill
+  exact foldl_own_field (·.fm) _ _ (fun m l => by split <;> rfl) m
+
+/-- a dangling borrow the machine makes, the checker invalidates too:
+strictly above is overlapping -/
+theorem approx_kill {v : VS} {m : Own} (h : Approx v m) (ls : List Lock) (r : Int) (p : Path) :
+    Approx (changePlace ls r p v) (kill ls r p m) := by
+  unfold changePlace kill
+  generalize resolve ls r p = t
+  obtain ⟨r', q, ch⟩ := t
+  dsimp only
+  induction ls generalizing v m with
+  | nil => exact h
+  | cons l t ih =>
+    simp only [List.foldl]
+    apply ih
+    by_cases hm : (!ch.contains l.sym && l.root == r' && above q l.path) = true
+    · have hc : (!ch.contains l.sym && l.root == r' && overlap l.path q) = true := by
+        simp only [above, Bool.and_eq_true] at hm ⊢; exact ⟨hm.1, hm.2.2⟩
+      simp only [hc, hm, ↓reduceIte]; exact h.set_moved _
+    · simp only [hm, Bool.false_eq_true, ↓reduceIte]
+      split
+      · exact h.set_any _ _ (by decide)
+      · exact h
+
+/-- what the checker still calls owned after a change, it did before -/
+theorem changePlace_owned {ls : List Lock} {r : Int} {p : Path} {v : VS} {x : Int}
+    (h : (changePlace ls r p v).get x = .owned) : v.get x = .owned := by
+  unfold changePlace at h
+  generalize resolve ls r p = t at h
+  obtain ⟨r', q, ch⟩ := t
+  dsimp only at h
+  induction ls generalizing v with
+  | nil => exact h
+  | cons l t ih =>
+    simp only [List.foldl] at h
+    have h1 := ih h
+    split at h1
+    · rw [VS.get_set] at h1
+      by_cases e : x = l.sym
+      · simp [e] at h1
+      · simpa [e] using h1
+    · exact h1
+
 theorem restore_get (x : Int) (p : Path) (v : VS) (y : Int) : (restore x p v).get y = v.get y := by
   cases v; rfl
 
@@ -559,6 +665,45 @@ theorem approx_restore_none {v : VS} {m : Own} (h : Approx v m) (x : Int) (p : P
       exact ⟨hst, by simp [e]⟩
 
 theorem errs_err_ne {c : Ctx} {pos msg : String} (h : (err c pos msg).errs = []) : False := err_ne _ _ _ h
+
+/-- a borrow the checker lets be used is valid on the machine -/
+theorem borrowUse_clean {c : Ctx} {s : Sym} {pos : String} {v : VS}
+    (h : (borrowUse c s pos v).errs = []) (hl : (lockOf c.locks s.id).isSome = true) : v.get s.id = .owned := by
+  unfold borrowUse at h
+  split at h
+  · cases hg : v.get s.id with
+    | owned => rfl
+    | moved => rw [hg] at h; exact (errs_err_ne h).elim
+    | maybe => rw [hg] at h; exact (errs_err_ne h).elim
+  · rename_i hc
+    simp only [hl, Bool.true_and] at hc
+    apply VS.get_absent
+    intro hm
+    apply hc
+    simp only [VS.has, List.any_eq_true]
+    obtain ⟨y, hy, e⟩ := List.mem_map.mp hm
+    exact ⟨y, hy, by simp [e]⟩
+
+theorem Approx.set_true {v : VS} {m : Own} (h : Approx v m) (x : Int) : Approx (v.set x .owned) (m.set x true) := by
+  refine ⟨h.1, fun y hy => ?_, fun y q hq => h.2.2 y q hq⟩
+  simp only [Own.set]
+  rw [VS.get_set] at hy
+  by_cases e : y = x
+  · simp [e]
+  · simp [e] at hy ⊢; exact h.2.1 y hy
+
+/-- a borrow read: no fault when the binding is valid wherever it has a lock -/
+theorem readFault_r {m : Own} {s : Sym} {p : Path} (hr : s.kind = 'r')
+    (h : (lockOf m.locks s.id).isSome = true → m.own s.id = true) : readFault m s p = false := by
+  unfold readFault
+  simp only [hr, decide_true, Bool.true_and]
+  cases hs : (lockOf m.locks s.id).isSome
+  · simp
+  · simp [h hs]
+
+theorem readFault_other {m : Own} {s : Sym} {p : Path} (hk : s.kind ≠ 'o') (hr : s.kind ≠ 'r') : readFault m s p = false := by
+  simp [readFault, hk, hr]
+
 
 theorem ouse_o_clean {c : Ctx} {s : Sym} {pos : String} {v : VS} (hk : s.kind = 'o')
     (h : (ouse c s pos v).errs = []) : v.get s.id = .owned := by
@@ -699,6 +844,23 @@ theorem no_field_overlap {v : VS} {m : Own} (h : Approx v m) {x : Int} {p : Path
   obtain ⟨st, hst⟩ := h.2.2 x q hq
   simp [hn q st hst]
 
+/-- a read the checker accepts does not fault -/
+theorem use_sound {c : Ctx} {s : Sym} {p : Path} {pos : String} {v : VS} {m : Own} (hap : Approx v m)
+    (hlk : m.locks = c.locks) (h : (use c s p pos v).errs = []) : readFault m s p = false := by
+  by_cases hk : s.kind = 'o'
+  · have ⟨hg, hn⟩ := use_o_clean2 hk h
+    have hm := hap.owned hg
+    have hf := no_field_overlap hap hn
+    simp [readFault, hk, hm, hf]
+  · by_cases hr : s.kind = 'r'
+    · have hu : use c s p pos v = borrowUse c s pos v := by simp [use, ouse, hr]
+      rw [hu] at h
+      exact readFault_r hr (fun hs => hap.owned (borrowUse_clean h (hlk ▸ hs)))
+    · exact readFault_other hk hr
+
+theorem lk {m m' : Own} {c c' : Ctx} (h : ErrOnly c c') (hlk : m.locks = c.locks) (hm : m'.locks = m.locks) :
+    m'.locks = c'.locks := by rw [hm, hlk, h.1]
+
 theorem foldl_vs_field {α β} (sel : VS → β) (l : List α) (f : VS → α → VS) (hf : ∀ v a, sel (f v a) = sel v) (w : VS) :
     sel (l.foldl f w) = sel w := by
   induction l generalizing w with
@@ -732,18 +894,13 @@ theorem ite_err_clean {b : Bool} {c c' : Ctx} {pos msg : String} (hk : Keeps (if
 /-- a leaf the checker accepts runs on the machine without a fault, and
 the checker's state stays sound for the machine's -/
 theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : Leaf e)
-    (hap : Approx v m) (hok : (evLeaf ks c v e).1.errs = []) :
-    ∃ m', leafStep m e = .normal m' ∧ Approx (evLeaf ks c v e).2 m' ∧ ErrOnly c (evLeaf ks c v e).1 := by
+    (hap : Approx v m) (hlk : m.locks = c.locks) (hok : (evLeaf ks c v e).1.errs = []) :
+    ∃ m', leafStep m e = .normal m' ∧ Approx (evLeaf ks c v e).2 m' ∧ m'.locks = (evLeaf ks c v e).1.locks := by
   cases hl with
   | use s p pos =>
     simp only [evLeaf] at hok ⊢
-    refine ⟨m, ?_, hap, use_errOnly _ _ _ _ _⟩
-    by_cases hk : s.kind = 'o'
-    · have ⟨hg, hn⟩ := use_o_clean2 hk hok
-      have hm := hap.owned hg
-      have hf := no_field_overlap hap hn
-      simp [leafStep, hk, hm, hf]
-    · simp [leafStep, hk]
+    refine ⟨m, ?_, hap, lk (use_errOnly _ _ _ _ _) hlk rfl⟩
+    simp [leafStep, use_sound hap hlk hok]
   | move s p df pos =>
     simp only [evLeaf] at hok ⊢
     by_cases hr : s.kind = 'r'
@@ -761,7 +918,9 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         generalize (if captured c s.id = true then
             err c pos (toString s.id ++ toString " is moved out of the closure capturing it (it may run again)") else c) = c1 at h1 hok ⊢
         have h2 := ErrOnly.trans h1 (ouse_errOnly c1 s pos v)
-        have hcp := approx_changePlace hap (ouse c1 s pos v).locks s.id []
+        have hL : (ouse c1 s pos v).locks = m.locks := by rw [h2.1, hlk]
+        rw [hL]
+        have hcp := approx_kill hap m.locks s.id []
         by_cases hk : s.kind = 'o'
         · have ⟨hg, hn⟩ := ouse_o_clean2 hk hok
           have hm := hap.owned hg
@@ -771,11 +930,11 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             | cons q t =>
               obtain ⟨st, hst⟩ := hap.2.2 s.id q (by rw [hfm]; exact List.mem_cons_self)
               exact (hn q st hst).elim
-          refine ⟨m.set s.id false, ?_, ?_, h2⟩
+          refine ⟨(kill m.locks s.id [] m).set s.id false, ?_, ?_, by simp only [Own.set_locks, kill_locks]⟩
           · simp [leafStep, hk, hp, hm, hf]
           · simp only [hk, beq_self_eq_true, ite_true]; exact hcp.set_moved _
         · have hk' : (s.kind == 'o') = false := by simpa using hk
-          refine ⟨m, ?_, ?_, h2⟩
+          refine ⟨kill m.locks s.id [] m, ?_, ?_, kill_locks _ _ _ _⟩
           · simp [leafStep, hk, hr, hp]
           · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
       · -- a field moved out
@@ -821,10 +980,13 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         have ⟨hg, hn⟩ := use_o_clean2 hk hok
         have hm := hap.owned hg
         have hf := no_field_overlap hap hn
-        refine ⟨m.setF s.id (p :: m.fm s.id), ?_, ?_, h2⟩
+        have hL : (use c1 s p pos v).locks = m.locks := by rw [h2.1, hlk]
+        rw [hL]
+        refine ⟨(kill m.locks s.id p m).setF s.id (p :: m.fm s.id), ?_, ?_,
+          by simp only [Own.setF_locks, kill_locks]⟩
         · have hnd : ¬ Seg.deref ∈ p := by simpa using e1
           simp [leafStep, hk, hp, hnd, e2, hm, hf]
-        · have hcp := approx_changePlace hap (use c1 s p pos v).locks s.id p
+        · have hcp := approx_kill hap m.locks s.id p
           refine ⟨by rw [changePlace_dead]; exact hap.1, fun y hy => hcp.2.1 y hy, fun y q hq => ?_⟩
           simp only [Own.setF] at hq
           by_cases ey : y = s.id
@@ -843,6 +1005,7 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
                 rw [overlap_self] at hno; cases hno
               simp [hqp]
           · simp only [ey, ite_false] at hq
+            rw [kill_fm] at hq
             obtain ⟨st, hst⟩ := hap.2.2 y q hq
             refine ⟨st, List.mem_cons_of_mem _ ?_⟩
             rw [changePlace_pm]
@@ -850,7 +1013,8 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             exact ⟨hst, by simp [ey]⟩
   | change s p pos =>
     simp only [evLeaf]
-    exact ⟨m, rfl, approx_changePlace hap _ _ _, ErrOnly.refl _⟩
+    rw [← hlk]
+    exact ⟨kill m.locks s.id p m, rfl, approx_kill hap _ _ _, by rw [kill_locks, hlk]⟩
   | assign s p pos =>
     simp only [evLeaf] at hok ⊢
     by_cases hp : p.isEmpty = true
@@ -859,20 +1023,35 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
         split
         · exact borrowUse_errOnly _ _ _ _
         · exact ErrOnly.refl _
+      have hrf : s.kind ≠ 'o' → readFault m s p = false := by
+        intro hk
+        by_cases hr : s.kind = 'r'
+        · have hr' : (s.kind == 'r') = true := by simp [hr]
+          simp only [hr', ite_true] at hok
+          exact readFault_r hr (fun hs => hap.owned (borrowUse_clean hok (hlk ▸ hs)))
+        · exact readFault_other hk hr
+      have hpe : p = [] := by simpa using hp
+      subst hpe
       generalize (if (s.kind == 'r') = true then borrowUse c s pos v else c) = c1 at h1 hok ⊢
-      have hcp := approx_changePlace hap c1.locks s.id []
+      have hL : c1.locks = m.locks := by rw [h1.1, hlk]
+      rw [hL]
+      have hcp := approx_kill hap m.locks s.id []
       by_cases hk : s.kind = 'o'
-      · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, h1⟩
-        · simp [leafStep, hk, hp]
+      · refine ⟨((kill m.locks s.id [] m).set s.id true).setF s.id [], ?_, ?_,
+          by simp only [Own.setF_locks, Own.set_locks, kill_locks]⟩
+        · simp [leafStep, hk]
         · simp only [hk, beq_self_eq_true, ite_true]
           exact approx_restore_none (hcp.set_owned _) _ _ (by simp [Own.setF])
       · have hk' : (s.kind == 'o') = false := by simpa using hk
-        refine ⟨m, ?_, ?_, h1⟩
-        · simp [leafStep, hk]
+        refine ⟨kill m.locks s.id [] m, ?_, ?_, kill_locks _ _ _ _⟩
+        · simp [leafStep, hk, hrf hk]
         · simp only [hk', Bool.false_eq_true, ite_false]; exact hcp
     · simp only [hp, Bool.false_eq_true, ite_false] at hok ⊢
-      have hcp := approx_changePlace hap c.locks s.id p
-      generalize changePlace c.locks s.id p v = v1 at hok hcp ⊢
+      rw [← hlk] at hok ⊢
+      have hcp := approx_kill hap m.locks s.id p
+      have hmono : ∀ x, (changePlace m.locks s.id p v).get x = .owned → v.get x = .owned :=
+        fun x h => changePlace_owned h
+      generalize changePlace m.locks s.id p v = v1 at hok hcp hmono ⊢
       by_cases hk : s.kind = 'o'
       · simp only [hk, beq_self_eq_true, ite_true] at hok ⊢
         have hown : v1.get s.id = .owned := by
@@ -890,29 +1069,54 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
             simp only [ite_true] at hok
             have := (ouse_o_clean2 hk hok).1
             rw [hg] at this; cases this
-        have hm := hcp.owned hown
-        refine ⟨m.setF s.id ((m.fm s.id).filter (fun q => !below q p)), ?_, approx_restore hcp _ _, ?_⟩
+        have hm := hap.owned (hmono _ hown)
+        have hr := approx_restore hcp s.id p
+        rw [kill_fm] at hr
+        refine ⟨(kill m.locks s.id p m).setF s.id ((m.fm s.id).filter (fun q => !below q p)), ?_, hr, ?_⟩
         · simp [leafStep, hk, hp, hm]
-        · split
+        · refine lk (c := c) ?_ hlk (by simp only [Own.setF_locks, kill_locks])
+          split
           · exact ouse_errOnly _ _ _ _
           · exact ErrOnly.refl _
       · have hk' : (s.kind == 'o') = false := by simpa using hk
         simp only [hk', Bool.false_eq_true, ite_false] at hok ⊢
-        refine ⟨m, ?_, hcp, ?_⟩
-        · simp [leafStep, hk]
-        · split
+        have hrf : readFault m s p = false := by
+          by_cases hr : s.kind = 'r'
+          · have hr' : (s.kind == 'r') = true := by simp [hr]
+            simp only [hr', ite_true] at hok
+            exact readFault_r hr (fun hs => hap.owned (hmono _ (borrowUse_clean hok (hlk ▸ hs))))
+          · exact readFault_other hk hr
+        refine ⟨kill m.locks s.id p m, ?_, hcp, ?_⟩
+        · simp [leafStep, hk, hrf]
+        · refine lk (c := c) ?_ hlk (kill_locks _ _ _ _)
+          split
           · exact borrowUse_errOnly _ _ _ _
           · exact ErrOnly.refl _
   | let_ s pos =>
     simp only [evLeaf]
     by_cases hk : s.kind = 'o'
-    · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, ErrOnly.refl _⟩
+    · refine ⟨(m.set s.id true).setF s.id [], ?_, ?_, hlk⟩
       · simp [leafStep, hk]
       · simp only [hk, beq_self_eq_true, ite_true]; exact hap.set_owned _
     · have hk' : (s.kind == 'o') = false := by simpa using hk
-      refine ⟨m, ?_, ?_, ErrOnly.refl _⟩
+      refine ⟨m, ?_, ?_, hlk⟩
       · simp [leafStep, hk]
       · simp only [hk', Bool.false_eq_true, ite_false]; exact hap
+  | borrow b s p pos =>
+    simp only [evLeaf] at hok ⊢
+    have hL : (use c s p pos v).locks = m.locks := by rw [(use_errOnly c s p pos v).1, hlk]
+    rw [hL]
+    have hu : (use c s p pos v).errs = [] := hok
+    have hrf := use_sound hap hlk hu
+    refine ⟨{ m.set b.id true with
+      locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] },
+      by simp only [leafStep, hrf, Bool.false_eq_true, ite_false], ?_, ?_⟩
+    · generalize resolve m.locks s.id p = t
+      obtain ⟨_, _, _⟩ := t
+      exact hap.set_true _
+    · generalize resolve m.locks s.id p = t
+      obtain ⟨_, _, _⟩ := t
+      rfl
   | bad w pos =>
     simp only [evLeaf] at hok; exact (errs_err_ne hok).elim
 
@@ -1093,7 +1297,11 @@ theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLe
       · split <;> first | exact Grows.of_errOnly (ouse_errOnly _ _ _ _) | exact Grows.refl _
       · split <;> first | exact Grows.of_errOnly (borrowUse_errOnly _ _ _ _) | exact Grows.refl _
   | let_ s pos => exact Grows.refl _
-  | borrow b s p pos => exact Grows.of_loops rfl
+  | borrow b s p pos =>
+    simp only [evLeaf]
+    generalize resolve (use c s p pos v).locks s.id p = t
+    obtain ⟨_, _, _⟩ := t
+    exact Grows.of_loops (use_errOnly c s p pos v).2.1
   | bad why pos => exact Grows.of_errOnly (ErrOnly.err _ _ _)
   | capmove s pos =>
     simp only [evLeaf]
@@ -1238,13 +1446,36 @@ structure Pass (n : Nat) (ks : List Sym) (c0 : Ctx) (lab : String) (cond body po
             scope n ks { c2 with loops := c2.loops.drop 1 } (List.foldl merge b (conts0 c2)) post
           else ({ c2 with loops := c2.loops.drop 1 }, List.foldl merge b (conts0 c2))) = (c3, fin')
 
+theorem scope_locks (n : Nat) (ks : List Sym) (c : Ctx) (v : VS) (es : List Ev) : (scope n ks c v es).1.locks = c.locks := by
+  cases n with
+  | zero => simp only [scope]; exact (ErrOnly.err c _ _).1
+  | succ n => simp [scope]
+
+/-- the pass's contexts keep the head's borrows -/
+theorem pass_locks {n : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond body post : List Ev} {h : VS}
+    {c1 : Ctx} {cs : VS} {c2 : Ctx} {b : VS} {c3 : Ctx} {fin' : VS}
+    (pass : Pass n ks c0 lab cond body post h c1 cs c2 b c3 fin') :
+    c1.locks = c0.locks ∧ c2.locks = c0.locks ∧ c3.locks = c0.locks := by
+  have h1 : c1.locks = c0.locks := by
+    have := scope_locks n ks c0 h cond; rw [pass.hcond] at this; exact this
+  have h2 : c2.locks = c0.locks := by
+    have := scope_locks n ks { c1 with loops := (lab, [], []) :: c1.loops } cs body
+    rw [pass.hbody] at this; exact this.trans h1
+  refine ⟨h1, h2, ?_⟩
+  have hp := pass.hpost
+  split at hp
+  · have := scope_locks n ks { c2 with loops := c2.loops.drop 1 } (List.foldl merge b (conts0 c2)) post
+    rw [hp] at this; exact this.trans h2
+  · cases hp; exact h2
+
+
 theorem loopFix_final (k : Nat) : ∀ (n : Nat) (ks : List Sym) (c : Ctx) (lab : String) (hc : Bool)
     (cond body post : List Ev) (pos : String) (head : VS),
     head.dead = false → (loopFix n ks c lab hc cond body post pos head k).1.errs = [] →
     ∃ n' c0 h c1 cs c2 b c3 fin', Pass n' ks c0 lab cond body post h c1 cs c2 b c3 fin' ∧
       (∀ x, h.get x = .owned → head.get x = .owned) ∧
       (∀ k st, (k, st) ∈ head.pm → ∃ st', (k, st') ∈ h.pm) ∧ h.dead = false ∧
-      same (merge h fin') h = true ∧ Grows c c0 ∧
+      same (merge h fin') h = true ∧ Grows c c0 ∧ c0.locks = c.locks ∧
       loopFix n ks c lab hc cond body post pos head k =
         (c3, List.foldl merge (if hc then cs else { dead := true }) (brks0 c2)) := by
   induction k with
@@ -1285,13 +1516,14 @@ theorem loopFix_final (k : Nat) : ∀ (n : Nat) (ks : List Sym) (c : Ctx) (lab :
       have pass : Pass n ks c lab cond body post head c1 cs c2 b c3 fin' := ⟨hr1, hr2, hr3⟩
       split
       · rename_i hsame
-        exact ⟨n, c, head, c1, cs, c2, b, c3, fin', pass, fun _ h => h, fun _ st h => ⟨st, h⟩, hd, hsame, Grows.refl _, rfl⟩
+        exact ⟨n, c, head, c1, cs, c2, b, c3, fin', pass, fun _ h => h, fun _ st h => ⟨st, h⟩, hd, hsame, Grows.refl _, rfl, rfl⟩
       · rename_i hsame
         simp only [hsame, Bool.false_eq_true, ite_false] at hok
         have hd' : (merge head fin').dead = false := by rw [merge_dead, hd]; rfl
-        obtain ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', hle, hkeys, hdh, hs, hg, heq⟩ :=
+        obtain ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', hle, hkeys, hdh, hs, hg, hl0, heq⟩ :=
           ih n ks c3 lab hc cond body post pos (merge head fin') hd' hok
-        refine ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', fun x hx => ?_, fun k st hk => ?_, hdh, hs, g3.trans hg, heq⟩
+        refine ⟨n', c0, h, c1', cs', c2', b', c3', fin'', pass', fun x hx => ?_, fun k st hk => ?_, hdh, hs, g3.trans hg,
+          hl0.trans (pass_locks pass).2.2, heq⟩
         · have hm := hle x hx
           cases hf : fin'.dead
           · exact (merge_owned head fin' x hd hf hm).1
@@ -1381,7 +1613,7 @@ approximates -/
 def R (o : Out) (r : Ctx × VS) : Prop :=
   match o with
   | .fault => False
-  | .normal m' => Approx r.2 m'
+  | .normal m' => Approx r.2 m' ∧ m'.locks = r.1.locks
   | .brk l m' => ∃ i, findLoop r.1.loops l = some i ∧ ∃ b ∈ (frameAt r.1.loops i).2.1, Approx b m'
   | .cont l m' => ∃ i, findLoop r.1.loops l = some i ∧ ∃ b ∈ (frameAt r.1.loops i).2.2, Approx b m'
   | .ret => True
@@ -1427,11 +1659,44 @@ theorem LeafL.simple : ∀ {es : List Ev}, LeafL es → SimpleL es
 
 theorem scope_succ (k : Nat) (ks : List Sym) (c : Ctx) (v : VS) (es : List Ev) :
     scope (k + 1) ks c v es =
-      ({ (evs k ks c v es).1 with locks := (evs k ks c v es).1.locks.take c.locks.length }, (evs k ks c v es).2) := by
+      ({ (evs k ks c v es).1 with locks := c.locks }, (evs k ks c v es).2) := by
   simp [scope]
 
-theorem R_locks {o : Out} {c : Ctx} {v : VS} (l : List Lock) (h : R o (c, v)) : R o ({ c with locks := l }, v) := by
-  cases o <;> exact h
+/-- a block's end on both sides: the borrows taken in it end -/
+theorem R_scoped {o : Out} {r : Ctx × VS} (ls : List Lock) (h : R o r) : R (o.scoped ls) ({ r.1 with locks := ls }, r.2) := by
+  cases o with
+  | normal m' => exact ⟨h.1, rfl⟩
+  | brk l m' => exact h
+  | cont l m' => exact h
+  | ret => trivial
+  | fault => exact h
+
+theorem ev_block (n : Nat) (ks : List Sym) (c : Ctx) (v : VS) (es : List Ev) :
+    ev (n + 1) ks c v (.block es) = scope n ks c v es := by simp [ev]
+
+theorem block_inv {m : Own} {es : List Ev} {o : Out} (d : RunE m (.block es) o) :
+    ∃ o', RunL m es o' ∧ o = o'.scoped m.locks := by
+  cases d with
+  | leaf _ _ hl => cases hl
+  | block _ _ o' d' => exact ⟨o', d', rfl⟩
+
+theorem scoped_normal {o : Out} {ls : List Lock} {m : Own} (h : o.scoped ls = .normal m) : m.locks = ls := by
+  cases o <;> simp [Out.scoped] at h; subst h; rfl
+
+theorem scoped_brk {o : Out} {ls : List Lock} {l : String} {m : Own} (h : o.scoped ls = .brk l m) : m.locks = ls := by
+  cases o <;> simp [Out.scoped] at h; rw [← h.2]; rfl
+
+theorem scoped_cont {o : Out} {ls : List Lock} {l : String} {m : Own} (h : o.scoped ls = .cont l m) : m.locks = ls := by
+  cases o <;> simp [Out.scoped] at h; rw [← h.2]; rfl
+
+/-- a block of leaves ends normally or faults -/
+theorem blockLeaf_out {m : Own} {es : List Ev} {o : Out} (hl : LeafL es) (d : RunE m (.block es) o) :
+    (∃ m', o = .normal m') ∨ o = .fault := by
+  obtain ⟨o', d', e⟩ := block_inv d
+  subst e
+  rcases leafL_out hl d' with ⟨m', e⟩ | e
+  · subst e; exact .inl ⟨_, rfl⟩
+  · subst e; exact .inr rfl
 
 theorem ev_leaf (k : Nat) (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (hl : Leaf e) :
     ev (k + 1) ks c v e = evLeaf ks c v e := by
@@ -1486,18 +1751,18 @@ theorem post_cases {n : Nat} {ks : List Sym} {c2 : Ctx} {fin : VS} {post : List 
     | cons x t => simp [hfd] at hc
 
 
-theorem R_scope_of {o : Out} {n : Nat} {ks : List Sym} {c : Ctx} {v : VS} {es : List Ev}
-    (f : ∀ j, (evs j ks c v es).1.errs = [] → R o (evs j ks c v es)) (hok : (scope n ks c v es).1.errs = []) :
-    R o (scope n ks c v es) := by
+theorem no_fault_scope {n : Nat} {ks : List Sym} {c : Ctx} {v : VS} {es : List Ev}
+    (f : ∀ j, (evs j ks c v es).1.errs = [] → R .fault (evs j ks c v es)) (hok : (scope n ks c v es).1.errs = []) :
+    False := by
   cases n with
-  | zero => exact (scope_zero_bad hok).elim
+  | zero => exact scope_zero_bad hok
   | succ k =>
-    rw [scope_succ] at hok ⊢
-    exact R_locks _ (f k hok)
+    rw [scope_succ] at hok
+    exact f k hok
 
 theorem R_scope_succ {o : Out} {j : Nat} {ks : List Sym} {c : Ctx} {v : VS} {es : List Ev}
-    (h : R o (evs j ks c v es)) : R o (scope (j + 1) ks c v es) := by
-  rw [scope_succ]; exact R_locks _ h
+    (h : R o (evs j ks c v es)) : R (o.scoped c.locks) (scope (j + 1) ks c v es) := by
+  rw [scope_succ]; exact R_scoped _ h
 
 
 theorem grows_push_shape {c1 c2 : Ctx} {f : Frame3} (h : Grows { c1 with loops := f :: c1.loops } c2) :
@@ -1555,27 +1820,28 @@ theorem pass_caught {j : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond bo
 
 mutual
   theorem soundE {m : Own} {e : Ev} {o : Out} (d : RunE m e o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
-      (hs : SimpleE e) (hap : Approx v m) (hok : (ev n ks c v e).1.errs = []) : R o (ev n ks c v e) :=
+      (hs : SimpleE e) (hap : Approx v m) (hlk : m.locks = c.locks) (hok : (ev n ks c v e).1.errs = []) :
+      R o (ev n ks c v e) :=
     match d with
     | .leaf _ _ hl => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         rw [ev_leaf k ks c v e hl] at hok ⊢
-        obtain ⟨m', hst, hap', _⟩ := leaf_sound ks c v e m hl hap hok
-        rw [hst]; exact hap'
+        obtain ⟨m', hst, hap', hl'⟩ := leaf_sound ks c v e m hl hap hlk hok
+        rw [hst]; exact ⟨hap', hl'⟩
     | .block _ body _ db => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
         have hb : SimpleL body := by cases hs with | leaf _ hl => cases hl | block _ hb => exact hb
-        simp only [ev] at hok ⊢
+        rw [ev_block] at hok ⊢
         cases k with
         | zero => exact (scope_zero_bad hok).elim
         | succ j =>
-          rw [scope_succ] at hok ⊢
-          exact R_locks _ (soundL db j ks c v hb hap hok)
-    | .iteL _ a b pos _ da => by
+          rw [hlk]
+          exact R_scope_succ (soundL db j ks c v hb hap hlk (scope_clean hok))
+    | .iteL _ a b pos o' da => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
@@ -1588,20 +1854,24 @@ mutual
           have ga := (grows_all (j + 1)).2.1 ks (scope (j + 1) ks c v a).1 v b
           have kb := (keeps_all (j + 1)).2.1 ks (scope (j + 1) ks c v a).1 v b
           have hca := clean_of_keeps kb hok
-          have ra := R_scope_succ (soundL da j ks c v ha hap (scope_clean hca))
-          generalize scope (j + 1) ks c v a = r1 at ra ga kb hok hca ⊢
+          have ra := R_scope_succ (soundL da j ks c v ha hap hlk (scope_clean hca))
+          have l1 := scope_locks (j + 1) ks c v a
+          rw [hlk]
+          generalize scope (j + 1) ks c v a = r1 at ra ga kb hok hca l1 ⊢
           obtain ⟨c1, va⟩ := r1
-          dsimp only at ra ga hok ⊢
-          generalize scope (j + 1) ks c1 v b = r2 at ga hok ⊢
+          dsimp only at ra ga hok l1 ⊢
+          have l2 := scope_locks (j + 1) ks c1 v b
+          generalize scope (j + 1) ks c1 v b = r2 at ga hok l2 ⊢
           obtain ⟨c2, vb⟩ := r2
-          dsimp only at ga ⊢
-          cases o with
-          | normal m' => exact approx_merge_left ra
+          dsimp only at ga l2 ⊢
+          generalize o'.scoped c.locks = o2 at ra ⊢
+          cases o2 with
+          | normal m' => exact ⟨approx_merge_left ra.1, ra.2.trans l2.symm⟩
           | brk l m' => exact R_grows (r' := (c2, merge va vb)) ra ga (fun _ h => by cases h)
           | cont l m' => exact R_grows (r' := (c2, merge va vb)) ra ga (fun _ h => by cases h)
           | ret => trivial
           | fault => exact ra
-    | .iteR _ a b pos _ db => by
+    | .iteR _ a b pos o' db => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
       | succ k =>
@@ -1611,14 +1881,18 @@ mutual
         cases k with
         | zero => exact (scope_zero_bad hok).elim
         | succ j =>
-          generalize scope (j + 1) ks c v a = r1 at hok ⊢
+          have l1 := scope_locks (j + 1) ks c v a
+          rw [hlk]
+          generalize scope (j + 1) ks c v a = r1 at hok l1 ⊢
           obtain ⟨c1, va⟩ := r1
-          dsimp only at hok ⊢
-          have rb := R_scope_succ (soundL db j ks c1 v hb hap (scope_clean hok))
+          dsimp only at hok l1 ⊢
+          have rb := R_scope_succ (soundL db j ks c1 v hb hap (hlk.trans l1.symm) (scope_clean hok))
+          rw [l1] at rb
           generalize scope (j + 1) ks c1 v b = r2 at rb hok ⊢
           obtain ⟨c2, vb⟩ := r2
-          cases o with
-          | normal m' => exact approx_merge_right rb
+          generalize o'.scoped c.locks = o2 at rb ⊢
+          cases o2 with
+          | normal m' => exact ⟨approx_merge_right rb.1, rb.2⟩
           | brk l m' => exact rb
           | cont l m' => exact rb
           | ret => trivial
@@ -1657,7 +1931,7 @@ mutual
         have ⟨hcd, hb, hp⟩ : LeafL cond ∧ SimpleL body ∧ LeafL post := by
           cases hs with | leaf _ hl => cases hl | loop _ _ _ _ _ _ a b c => exact ⟨a, b, c⟩
         simp only [ev] at hok ⊢
-        obtain ⟨n', c0, h, c1, cs, c2, b, c3, fin', pass, hle, hkeys, hdh, hsame, _, heq⟩ :=
+        obtain ⟨n', c0, h, c1, cs, c2, b, c3, fin', pass, hle, hkeys, hdh, hsame, _, hl0, heq⟩ :=
           loopFix_final 64 k ks c lab hc cond body post pos v hap.1 hok
         rw [heq] at hok ⊢
         cases n' with
@@ -1666,15 +1940,16 @@ mutual
           exact soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok
             ⟨hdh, fun x hx => hap.2.1 x (hle x hx), fun x q hq => by
               obtain ⟨st, hst⟩ := hap.2.2 x q hq
-              exact hkeys _ _ hst⟩
+              exact hkeys _ _ hst⟩ (hlk.trans hl0.symm)
 
   theorem soundL {m : Own} {es : List Ev} {o : Out} (d : RunL m es o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
-      (hs : SimpleL es) (hap : Approx v m) (hok : (evs n ks c v es).1.errs = []) : R o (evs n ks c v es) :=
+      (hs : SimpleL es) (hap : Approx v m) (hlk : m.locks = c.locks) (hok : (evs n ks c v es).1.errs = []) :
+      R o (evs n ks c v es) :=
     match d with
     | .nil _ => by
       cases n with
       | zero => exact (evs_zero_bad hok).elim
-      | succ k => simp only [evs]; exact hap
+      | succ k => simp only [evs]; exact ⟨hap, hlk⟩
     | .next _ e es' m1 _ de dl => by
       cases n with
       | zero => exact (evs_zero_bad hok).elim
@@ -1683,8 +1958,8 @@ mutual
         simp only [evs, hap.1, Bool.false_eq_true, ite_false] at hok ⊢
         have k1 := (keeps_all k).1 ks (ev k ks c v e).1 (ev k ks c v e).2 es'
         have hc1 := clean_of_keeps k1 hok
-        have r1 : R (.normal m1) (ev k ks c v e) := soundE de k ks c v he hap hc1
-        exact soundL dl k ks _ _ hes r1 hok
+        have r1 : R (.normal m1) (ev k ks c v e) := soundE de k ks c v he hap hlk hc1
+        exact soundL dl k ks _ _ hes r1.1 r1.2 hok
     | .stop _ e es' _ de hn => by
       cases n with
       | zero => exact (evs_zero_bad hok).elim
@@ -1693,7 +1968,7 @@ mutual
         simp only [evs, hap.1, Bool.false_eq_true, ite_false] at hok ⊢
         have k1 := (keeps_all k).1 ks (ev k ks c v e).1 (ev k ks c v e).2 es'
         have hc1 := clean_of_keeps k1 hok
-        have r1 := soundE de k ks c v he hap hc1
+        have r1 := soundE de k ks c v he hap hlk hc1
         exact R_grows r1 ((grows_all k).1 _ _ _ _) hn
 
   theorem soundLoop {m : Own} {lab : String} {hc : Bool} {cond body post : List Ev} {o : Out}
@@ -1701,37 +1976,41 @@ mutual
       (j : Nat) (ks : List Sym) (c0 : Ctx) (h : VS) (c1 : Ctx) (cs : VS) (c2 : Ctx) (b : VS)
       (c3 : Ctx) (fin' : VS) (hcd : LeafL cond) (hb : SimpleL body) (hp : LeafL post)
       (pass : Pass (j + 1) ks c0 lab cond body post h c1 cs c2 b c3 fin') (hdh : h.dead = false)
-      (hsame : same (merge h fin') h = true) (hok : c3.errs = []) (hap : Approx h m) :
+      (hsame : same (merge h fin') h = true) (hok : c3.errs = []) (hap : Approx h m) (hlk : m.locks = c0.locks) :
       R o (c3, List.foldl merge (if hc then cs else { dead := true }) (brks0 c2)) :=
     match d with
     | .condStop _ _ _ _ _ _ _ dc hn => by
       have ⟨hcl1, _⟩ := pass_clean pass hok
-      have r := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rcases leafL_out hcd dc with ⟨m', e⟩ | e
+      have r := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rcases blockLeaf_out hcd dc with ⟨m', e⟩ | e
       · exact absurd e (hn m')
       · subst e; exact r.elim
     | .exit _ _ _ _ _ m1 dc => by
       have ⟨hcl1, _⟩ := pass_clean pass hok
-      have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rw [pass.hcond] at r1
-      exact approx_foldl_init r1
+      have r1 := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rw [ev_block, pass.hcond] at r1
+      exact ⟨approx_foldl_init r1.1, r1.2.trans ((pass_locks pass).1.trans (pass_locks pass).2.2.symm)⟩
     | .brk _ _ _ _ _ _ m1 l m2 dc db hcatch => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
-      have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rw [pass.hcond] at r1
-      have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
-      rw [pass.hbody] at r2
+      have r1 := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rw [ev_block, pass.hcond] at r1
+      have r2 := soundE db (j + 2) ks { c1 with loops := (lab, [], []) :: c1.loops } cs (.block _ hb) r1.1 r1.2
+        (by rw [ev_block]; exact hcl2)
+      rw [ev_block, pass.hbody] at r2
       obtain ⟨i, hi, x, hx, hax⟩ := r2
       obtain ⟨e, _⟩ := pass_caught pass hcatch hi
       subst e
       rw [← brks0_frameAt] at hx
-      exact approx_foldl_mem hx hax
+      obtain ⟨_, _, eo⟩ := block_inv db
+      exact ⟨approx_foldl_mem hx hax,
+        (scoped_brk eo.symm).trans (r1.2.trans ((pass_locks pass).1.trans (pass_locks pass).2.2.symm))⟩
     | .out _ _ _ _ _ _ m1 _ dc db hor => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
-      have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rw [pass.hcond] at r1
-      have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
-      rw [pass.hbody] at r2
+      have r1 := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rw [ev_block, pass.hcond] at r1
+      have r2 := soundE db (j + 2) ks { c1 with loops := (lab, [], []) :: c1.loops } cs (.block _ hb) r1.1 r1.2
+        (by rw [ev_block]; exact hcl2)
+      rw [ev_block, pass.hbody] at r2
       rcases hor with e | e | ⟨l, m2, ej, h1, h2⟩
       · subst e; trivial
       · subst e; exact r2.elim
@@ -1746,55 +2025,77 @@ mutual
           exact ⟨i', hi', x, hx', hax⟩
     | .postStop _ _ _ _ _ _ m1 m2 o2 _ dc db ho2 dp hn => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
-      have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rw [pass.hcond] at r1
-      have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
-      rw [pass.hbody] at r2
+      have r1 := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rw [ev_block, pass.hcond] at r1
+      have r2 := soundE db (j + 2) ks { c1 with loops := (lab, [], []) :: c1.loops } cs (.block _ hb) r1.1 r1.2
+        (by rw [ev_block]; exact hcl2)
+      rw [ev_block, pass.hbody] at r2
+      have r3f := fun hfin hm2 hc3 => soundE dp (j + 2) ks { c2 with loops := c2.loops.drop 1 }
+        (List.foldl merge b (conts0 c2)) (.block _ (LeafL.simple hp)) hfin hm2 hc3
       have hfin : Approx (List.foldl merge b (conts0 c2)) m2 := by
         rcases ho2 with e | ⟨l, e, hcatch⟩
-        · subst e; exact approx_foldl_init r2
+        · subst e; exact approx_foldl_init r2.1
         · subst e
           obtain ⟨i, hi, x, hx, hax⟩ := r2
           obtain ⟨e, _⟩ := pass_caught pass hcatch hi
           subst e
           rw [← conts0_frameAt] at hx
           exact approx_foldl_mem hx hax
-      have r3f := fun hc3 => soundL dp j ks { c2 with loops := c2.loops.drop 1 } _ (LeafL.simple hp) hfin hc3
+      have hm2 : m2.locks = c2.locks := by
+        obtain ⟨_, _, eo⟩ := block_inv db
+        have hl := r1.2.trans ((pass_locks pass).1.trans (pass_locks pass).2.1.symm)
+        rcases ho2 with e | ⟨l, e, _⟩
+        · subst e; exact (scoped_normal eo.symm).trans hl
+        · subst e; exact (scoped_cont eo.symm).trans hl
       rcases post_cases pass.hpost hfin.1 with ⟨e, _⟩ | ⟨_, hs3⟩
-      · subst e; cases dp with
-        | nil => exact absurd rfl (hn m2)
-      · rcases leafL_out hp dp with ⟨m', e⟩ | e
+      · subst e
+        obtain ⟨_, d', eo⟩ := block_inv dp
+        cases d' with
+        | nil => subst eo; exact absurd rfl (hn _)
+      · rcases blockLeaf_out hp dp with ⟨m', e⟩ | e
         · exact absurd e (hn m')
         · subst e
-          have r3 := R_scope_succ (r3f (scope_clean (by rw [hs3]; exact hok)))
-          rw [hs3] at r3
+          have r3 := r3f hfin hm2 (by rw [ev_block, hs3]; exact hok)
+          rw [ev_block, hs3] at r3
           exact r3
     | .again _ _ _ _ _ _ m1 m2 o2 m3 _ dc db ho2 dp dl => by
       have ⟨hcl1, hcl2⟩ := pass_clean pass hok
-      have r1 := R_scope_succ (soundL dc j ks c0 h (LeafL.simple hcd) hap (scope_clean hcl1))
-      rw [pass.hcond] at r1
-      have r2 := R_scope_succ (soundL db j ks { c1 with loops := (lab, [], []) :: c1.loops } cs hb r1 (scope_clean hcl2))
-      rw [pass.hbody] at r2
-      have r3f := fun hfin hc3 => soundL dp j ks { c2 with loops := c2.loops.drop 1 } (List.foldl merge b (conts0 c2))
-        (LeafL.simple hp) hfin hc3
-      have rest := fun hap3 => soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok hap3
+      have r1 := soundE dc (j + 2) ks c0 h (.block _ (LeafL.simple hcd)) hap hlk (by rw [ev_block]; exact hcl1)
+      rw [ev_block, pass.hcond] at r1
+      have r2 := soundE db (j + 2) ks { c1 with loops := (lab, [], []) :: c1.loops } cs (.block _ hb) r1.1 r1.2
+        (by rw [ev_block]; exact hcl2)
+      rw [ev_block, pass.hbody] at r2
+      have r3f := fun hfin hm2 hc3 => soundE dp (j + 2) ks { c2 with loops := c2.loops.drop 1 }
+        (List.foldl merge b (conts0 c2)) (.block _ (LeafL.simple hp)) hfin hm2 hc3
+      have rest := fun hap3 hl3 => soundLoop dl j ks c0 h c1 cs c2 b c3 fin' hcd hb hp pass hdh hsame hok hap3 hl3
       have hfin : Approx (List.foldl merge b (conts0 c2)) m2 := by
         rcases ho2 with e | ⟨l, e, hcatch⟩
-        · subst e; exact approx_foldl_init r2
+        · subst e; exact approx_foldl_init r2.1
         · subst e
           obtain ⟨i, hi, x, hx, hax⟩ := r2
           obtain ⟨e, _⟩ := pass_caught pass hcatch hi
           subst e
           rw [← conts0_frameAt] at hx
           exact approx_foldl_mem hx hax
-      have hfin' : Approx fin' m3 := by
+      have hm2 : m2.locks = c2.locks := by
+        obtain ⟨_, _, eo⟩ := block_inv db
+        have hl := r1.2.trans ((pass_locks pass).1.trans (pass_locks pass).2.1.symm)
+        rcases ho2 with e | ⟨l, e, _⟩
+        · subst e; exact (scoped_normal eo.symm).trans hl
+        · subst e; exact (scoped_cont eo.symm).trans hl
+      have ⟨hfin', hm3⟩ : Approx fin' m3 ∧ m3.locks = c0.locks := by
         rcases post_cases pass.hpost hfin.1 with ⟨e, ef⟩ | ⟨_, hs3⟩
         · subst e; subst ef
-          cases dp with
-          | nil => exact hfin
-        · have r3 := R_scope_succ (r3f hfin (scope_clean (by rw [hs3]; exact hok)))
-          rw [hs3] at r3
-          exact r3
+          obtain ⟨_, d', eo⟩ := block_inv dp
+          cases d' with
+          | nil =>
+            simp only [Out.scoped] at eo
+            injection eo with e3
+            subst e3
+            exact ⟨hfin, hm2.trans (pass_locks pass).2.1⟩
+        · have r3 := r3f hfin hm2 (by rw [ev_block, hs3]; exact hok)
+          rw [ev_block, hs3] at r3
+          exact ⟨r3.1, r3.2.trans (pass_locks pass).2.2⟩
       have hap3 : Approx h m3 := by
         refine ⟨hdh, fun x hx => ?_, fun x q hq => ?_⟩
         · have hm : (merge h fin').get x = .owned := by rw [same_get _ _ hsame x]; exact hx
@@ -1802,21 +2103,23 @@ mutual
         · obtain ⟨st, hst⟩ := hfin'.2.2 x q hq
           obtain ⟨st1, h1⟩ := merge_pm_key hdh hfin'.1 (.inr (List.mem_map.mpr ⟨_, hst, rfl⟩))
           exact same_pm hsame h1
-      exact rest hap3
+      exact rest hap3 hm3
 end
 
-/-- **Milestone 1.** A function made of uses, moves, changes,
-assignments, declarations, blocks, branches, loops (with unlabeled break
-and continue) and returns, which `checkFn` (what `honkverify` runs on
-`honk check -verify`'s IR) accepts, never uses a value after it was moved
-away, on any run: whatever the branches take and however many times the
-loops go round. -/
+/-- **Milestones 1-3.** A function made of uses, moves (of variables and
+of fields), changes, assignments, declarations, borrows, blocks,
+branches, loops (with labeled or unlabeled break and continue) and
+returns, which `checkFn` (what `honkverify` runs on `honk check
+-verify`'s IR) accepts, never uses a value after it was moved away, nor
+reads through a borrow after the storage it points into was freed or
+replaced, on any run: whatever the branches take and however many times
+the loops go round. -/
 theorem checkFn_sound (f : Fn) (hs : SimpleL f.body) (hok : checkFn f = []) (o : Out)
     (d : RunL Own.start f.body o) : o ≠ .fault := by
   intro e
   subst e
   unfold checkFn at hok
   have hap : Approx ({} : VS) Own.start := ⟨rfl, fun _ _ => rfl, fun _ _ hq => by cases hq⟩
-  exact R_scope_of (fun j hj => soundL d j _ {} {} hs hap hj) hok
+  exact no_fault_scope (fun j hj => soundL d j _ {} {} hs hap rfl hj) hok
 
 end Honk.Verify

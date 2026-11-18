@@ -479,26 +479,37 @@ checkers judge each, and some both accept run under ASan. 4000 programs
 agree and 600 accepted ones run clean; against a compiler with the three
 fixes undone it reports holes within 2000 programs.
 
-`HonkProof/VerifySound.lean` is step 3's first milestone, proven
-against `Verify.lean`'s own functions (not a copy): a machine where each
+`HonkProof/VerifySound.lean` is step 3, proven against `Verify.lean`'s
+own functions (not a copy), milestones 1-3 so far: a machine where each
 variable owns its value or not and has fields moved out of it or not (a
 move gives the value away, a field moving out is recorded, `let` and an
 assignment give a new value, assigning a field gives back the fields
 below it; using a place of a variable that owns nothing, or overlapping
 a field moved out, and moving it whole while a field is out, are the
-faults), with branches taking either side and loops running any
-number of times (a big-step relation, `RunE`/`RunL`/`RunLoop`), and
+faults), and where a borrow binding points at a place (a root and a
+path, found through the borrows it was taken from) and stays valid until
+a change, move or assignment of a place strictly above it (an index
+`[*]` matching any index: the storage it points into was freed or
+replaced); reading through an invalid borrow is the fault (a use after
+free); borrows end with their block. Branches take either side and loops
+run any number of times (a big-step relation, `RunE`/`RunL`/`RunLoop`;
+a loop's condition, body and post statement are blocks).
 **`checkFn_sound`**: a function made of uses, moves (whole, or a field
-out), changes, assignments, declarations, blocks, branches, loops (with
-`break` and `continue`, labeled or not: a jump leaves the loops up to
-the one it names) and returns that `checkFn` accepts never
+out), changes, assignments, declarations, borrows, blocks, branches,
+loops (with `break` and `continue`, labeled or not: a jump leaves the
+loops up to the one it names) and returns that `checkFn` accepts never
 faults, on any run. The invariant: what the checker calls owned is owned
-and every field the machine has moved out the checker knows of
-(`Approx`), alive; errors only accumulate (`keeps_all`), loop frames only
-grow (`grows_all`), and the checker's loop iteration ends on a pass whose
-head is a fixed point no more generous than the loop's entry
-(`loopFix_final`), so every machine iteration stays approximated. Borrow
-invalidations only weaken the checker's claims, so the theorem needs no
-restriction on them. Lean's standard axioms only. Next: borrows (the lock rule against a heap of
-reallocating buffers), calls and closures, views.
+(for a borrow: valid), every field the machine has moved out the checker
+knows of (`Approx`), alive, and the machine's borrows in scope are the
+checker's locks; each borrow the machine leaves dangling the checker
+invalidates (strictly above implies overlapping, `approx_kill`); errors
+only accumulate (`keeps_all`), loop frames only grow (`grows_all`), and
+the checker's loop iteration ends on a pass whose head is a fixed point
+no more generous than the loop's entry (`loopFix_final`), so every
+machine iteration stays approximated. Two changes to `Verify.lean` made
+it provable without changing a verdict (`verify.sh` agrees): a `borrow`
+event reads its place itself (the IR writes that read as a `use` just
+before), and a block ends by restoring the locks it began with (it kept
+a prefix of the same length). Lean's standard axioms only. Next: calls
+(borrowed arguments, temporary locks) and closures, then views.
 

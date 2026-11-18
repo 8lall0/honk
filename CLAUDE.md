@@ -511,7 +511,15 @@ changed) before committing.
   `checkFn_sound` against Verify.lean's own functions: moves, blocks,
   branches, loops with unlabeled jumps never fault on a big-step machine
   of owned/moved variables (Approx invariant, loopFix's final pass a
-  fixed point). Next: labels, partial moves, borrows, calls, closures.
+  fixed point). Milestone 2: labeled jumps, partial moves. Milestone 3
+  (2026-11-19): borrows: the machine keeps the checker's locks (scoped:
+  blocks, and a loop's condition/body/post, end theirs) and a validity
+  bit per binding, cleared when a place strictly above its target
+  changes (`kill`; `[*]` matches any index); reading through a cleared
+  binding is the fault, and `approx_kill` shows the checker invalidates
+  it too. Verify.lean: `borrow` now reads its place itself, and `scope`
+  restores the entry locks (was take k: same result); verdicts
+  unchanged. Next: calls (temporary locks), closures, views.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

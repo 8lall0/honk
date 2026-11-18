@@ -443,7 +443,10 @@ def evLeaf (ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
         (c, restore s.id p v)
       else ((if s.kind == 'r' then borrowUse c s pos v else c), v)
   | .let_ s _ => (c, if s.kind == 'o' then v.set s.id .owned else v)
-  | .borrow b s p _ =>
+  | .borrow b s p pos =>
+    -- borrowing reads the place: it must be alive (the IR also writes
+    -- the read as a use; checking it here keeps the rule self-contained)
+    let c := use c s p pos v
     let (r, q, _) := resolve c.locks s.id p
     ({ c with locks := c.locks ++ [{ sym := b.id, root := r, path := q }] }, v.set b.id .owned)
   | .bad why pos => (err c pos s!"refused by rule: {why}", v)
@@ -512,9 +515,8 @@ mutual
   def scope : Nat → List Sym → Ctx → VS → List Ev → Ctx × VS
     | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
     | n + 1, ks, c, v, es =>
-      let k := c.locks.length
       let (c', v') := evs n ks c v es
-      ({ c' with locks := c'.locks.take k }, v')
+      ({ c' with locks := c.locks }, v')
 
   def choices : Nat → List Sym → Ctx → VS → List (List Ev) → Option VS → Ctx × VS
     | 0, _, c, v, _, _ => (err c "?" "the checker ran out of fuel", v)
