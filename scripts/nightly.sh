@@ -8,7 +8,8 @@
 #   stress    the examples with HONK_STRESS (100 us time slices: many more
 #             interleavings), plain and under ASan
 #   model     the Lean proof, modeldiff (NIGHTLY_MODELS programs per mode,
-#             default 10000), interpdiff (the reference interpreter) and
+#             default 10000), interpdiff (the reference interpreter),
+#             verify.sh (honk check -verify on the compiler, examples, std) and
 #             the ownership matrix
 #   tla       the runtime's channel protocol model-checked by TLC
 #             (scripts/tla.sh; java and a pinned tla2tools download)
@@ -56,6 +57,8 @@ model() {
         # (proof/HonkProof/Interp.lean), optimized and at -O0
         python3 scripts/interpdiff.py ./honk 1000 "$(date +%j)" 12 || return 1
         FLAGS=-noopt python3 scripts/interpdiff.py ./honk 300 "$(date +%j)" 12 || return 1
+        # honk check -verify on everything, and its agreement on refusals
+        scripts/verify.sh ./honk || return 1
     fi
     HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)"
 }

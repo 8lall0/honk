@@ -198,6 +198,8 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 func checkCmd(args []string) int {
     let mut fs = flag.NewFlagSet("check")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
+    fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
+    fs.String("verify-ir", "", "write the ownership IR -verify judges to this file")
     let pe = parseFlags("check", mut fs, args)
     if pe >= 0 {
         return pe
@@ -210,8 +212,76 @@ func checkCmd(args []string) int {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
+    if fs.GetBool("verify") || fs.GetString("verify-ir") != "" {
+        return verifyCheck(dir, fs.GetString("arch"), fs.GetString("verify-ir"))
+    }
     let _, ok = compile(dir, fs.GetString("arch"), targetOS(), false, false, false)
     if !ok {
+        return 1
+    }
+    return 0
+}
+
+// verifyCheck is honk check -verify: checked as usual, then each function's
+// ownership IR (check/verify.hk) is judged again by the checker written in
+// Lean (proof/HonkProof/Verify.lean: `lake build honkverify` in proof/,
+// found as $HONK_VERIFIER or honkverify on PATH). -verify-ir writes the IR
+// to a file instead.
+func verifyCheck(dir string, arch string, irOut string) int {
+    let p, errs = loadFor(dir, arch, false)
+    if len(errs) > 0 {
+        for e in errs {
+            eprintln(load.FormatDiag(p.FileNames, e))
+        }
+        return 1
+    }
+    let mut c = check.Check(p)
+    let cerrs = c.Errors()
+    if len(cerrs) > 0 {
+        let names = c.FileNames()
+        for e in cerrs {
+            eprintln(load.FormatDiag(names, e))
+        }
+        if irOut == "" || !c.Typed() {
+            return 1
+        }
+        // the IR of a program own.hk refused: for testing that the
+        // verifier refuses it too
+    }
+    let lines = c.VerifyIR(p)
+    let text = strings.Join(lines, "\n") + "\n"
+    if irOut != "" {
+        let werr = os.WriteFile(irOut, []u8(text))
+        if werr != error.No {
+            eprintln(fmt.Sprintf("honk check: {}", werr))
+            return 1
+        }
+        if len(cerrs) > 0 {
+            return 1
+        }
+        return 0
+    }
+    let mut verifier = os.Getenv("HONK_VERIFIER")
+    if verifier == "" {
+        let found, lerr = exec.LookPath("honkverify")
+        if lerr != error.No {
+            eprintln("honk check -verify: no verifier: build it with `lake build honkverify` in the repository's proof/ (Lean 4), then put proof/.lake/build/bin on PATH or set HONK_VERIFIER")
+            return 1
+        }
+        verifier = found
+    }
+    let file = path.Join(tempDir(), fmt.Sprintf("honk-verify-{}.ir", time.Now().UnixNano()))
+    let werr = os.WriteFile(file, []u8(text))
+    if werr != error.No {
+        eprintln(fmt.Sprintf("honk check: {}", werr))
+        return 1
+    }
+    let mut cmd = exec.Command(verifier, file)
+    cmd.Stdout = os.Stdout()
+    cmd.Stderr = os.Stderr()
+    let rerr = cmd.Run()
+    let _ = os.Remove(file)
+    if rerr != error.No {
         return 1
     }
     return 0

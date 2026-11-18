@@ -1,0 +1,57 @@
+#!/bin/bash
+# honk check -verify everywhere (phase 3 step 2): builds the Lean checker
+# (proof/HonkProof/Verify.lean), then
+#   - every function of the compiler, every example and every std module
+#     with tests must be accepted by it (own.hk accepted them all);
+#   - every must-fail program own.hk refuses for ownership must be refused
+#     by it too (examples/errors; view errors excepted: views.hk's growth
+#     analysis is not in the IR yet);
+#   - scripts/ownmatrix.py's programs: both checkers give the expected
+#     verdict.
+# Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
+set -u
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+HONK=$(realpath "${1:-./honk}")
+(cd proof && lake build honkverify > /dev/null) || { echo "verify: lake build honkverify failed"; exit 1; }
+V=$ROOT/proof/.lake/build/bin/honkverify
+W=$(mktemp -d /tmp/honk-verify.XXXXXX)
+fail=0
+judge() { # name dir
+    if ! HONKROOT=$ROOT "$HONK" check -verify-ir "$W/$1.ir" "$2" > "$W/$1.err" 2>&1; then
+        echo "CHECK FAILED $2"; return 1
+    fi
+    "$V" "$W/$1.ir" > "$W/$1.out" 2>&1 || { echo "REFUSED $2"; cat "$W/$1.out"; return 1; }
+}
+judge self . || fail=1
+for d in examples/*/; do
+    n=$(basename "$d")
+    [ "$n" = errors ] && continue
+    [ -f "$d/honk.mod" ] || continue
+    judge "ex_$n" "$d" || fail=1
+done
+for d in $(find std -name '*_test.hk' -printf '%h\n' | sort -u); do
+    judge "std_$(echo "$d" | tr / _)" "$d" || fail=1
+done
+n=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $2} END {print f}')
+echo "verify: $n functions judged (std counted once per program)"
+agree=0
+for f in examples/errors/*.hk; do
+    d=$W/neg/$(basename "$f" .hk)
+    mkdir -p "$d"
+    cp "$f" "$d/main.hk"
+    echo "module test" > "$d/honk.mod"
+    HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && continue
+    [ -s "$d/ir" ] || continue # a type error: no ownership pass
+    grep -q "cannot take the view" "$d/err" && continue
+    if "$V" "$d/ir" > "$d/out"; then
+        echo "MISSED $f: $(head -1 "$d/err")"; fail=1
+    else
+        agree=$((agree + 1))
+    fi
+done
+echo "verify: $agree ownership errors refused by both"
+HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
+tail -2 "$W/matrix.out"
+[ $fail = 0 ] && rm -rf "$W"
+exit $fail

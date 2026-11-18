@@ -1,0 +1,809 @@
+// honk check -verify: the ownership IR. Each function the ownership
+// checker accepted is written as the events that matter to ownership
+// (uses, moves, changes, assignments, borrows, call arguments, branches,
+// loops, closures), one per line, for a checker outside the compiler
+// (proof/HonkProof/Verify.lean) to judge again. This walk is written apart
+// from own.hk on purpose: it classifies (a read, a move, a borrow) from the
+// type checker's Info, and leaves every judgement (moved or not, which
+// borrows a change invalidates, joins, loops) to the other side.
+//
+// A symbol is written as its id and a kind letter: o (an owned local of
+// a move type, whose moves are tracked), r (a borrow: a read or mut
+// parameter, a let borrow, an is binding), c (anything else). A path is
+// the place's path below its root ("-" when empty), as placeOf writes it.
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// Typed reports whether the program type-checked, so that the ownership
+// pass ran (its errors, if any, are ownership errors).
+func (c Checker) Typed() bool {
+    return c.ownRan
+}
+
+// VerifyIR writes the IR of every function own.hk checked.
+func (c mut Checker) VerifyIR(p load.Program) []string {
+    truncate(mut c.vlines, 0)
+    for let mut m = 0; m < len(p.Modules); m++ {
+        for let mut f = 0; f < len(p.Modules[m].Files); f++ {
+            for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
+                if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
+                    c.fn = p.Modules[m].Files[f].Funcs[i].Id
+                    c.vfunc(p, p.Modules[m].Files[f].Funcs[i])
+                }
+            }
+        }
+    }
+    for let mut k = 0; k < len(c.insts); k++ {
+        let fd = clone(c.insts[k])
+        c.fn = fd.Id
+        c.vfunc(p, fd)
+    }
+    return take(mut c.vlines)
+}
+
+func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
+    if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
+        return
+    }
+    let mut none map[int]int
+    c.vclos = none
+    truncate(mut c.vlitBodies, 0)
+    c.vemit(fmt.Sprintf("fn {}:{} {}", c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
+    let mut ps, _ = c.info.Params.get(fd.Id)
+    for s in ps {
+        if s >= 0 {
+            c.vemit("param " + c.vsym(s))
+        }
+    }
+    for s in fd.Body.Stmts {
+        c.vstmt(p, s)
+    }
+    c.vemit("end")
+}
+
+func (c mut Checker) vemit(line string) {
+    append(mut c.vlines, clone(line))
+}
+
+func vpos(pos syntax.Pos) string {
+    return fmt.Sprintf("@{}:{}", pos.Line, pos.Col)
+}
+
+func vpath(path string) string {
+    if path == "" {
+        return "-"
+    }
+    return clone(path)
+}
+
+// vsym writes a symbol with its kind letter.
+func (c mut Checker) vsym(s int) string {
+    if c.tracked(s) {
+        return fmt.Sprintf("{}o", s)
+    }
+    if c.syms[s].Kind == SymVar && c.syms[s].Borrow {
+        return fmt.Sprintf("{}r", s)
+    }
+    return fmt.Sprintf("{}c", s)
+}
+
+func (c Checker) visVar(s int) bool {
+    return s >= 0 && c.syms[s].Kind == SymVar
+}
+
+func (c mut Checker) vopen(head string) {
+    c.vemit(head)
+    c.vemit("{")
+}
+
+func (c mut Checker) vclose() {
+    c.vemit("}")
+}
+
+// ---------- statements ----------
+
+func (c mut Checker) vblock(p load.Program, b syntax.Block) {
+    c.vopen("block")
+    for s in b.Stmts {
+        c.vstmt(p, s)
+    }
+    c.vclose()
+}
+
+func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
+    match s {
+        syntax.SBlock(b) {
+            c.vblock(p, b)
+        }
+        syntax.SLet(l) {
+            c.vlet(p, l)
+        }
+        syntax.SAssign(a) {
+            if c.info.Ranges.has(a.Id) {
+                let mut x, _ = c.info.Ranges.get(a.Id)
+                c.vstmt(p, x)
+                return
+            }
+            c.vmove(p, a.Value)
+            c.vassignTo(p, a.Target, a.Pos)
+        }
+        syntax.SMultiAssign(m) {
+            for v in m.Values {
+                c.vmove(p, v)
+            }
+            for t in m.Targets {
+                if !isBlank(t) {
+                    c.vassignTo(p, t, m.Pos)
+                }
+            }
+        }
+        syntax.SIf(x) {
+            c.vif(p, x)
+        }
+        syntax.SFor(f) {
+            if f.IsRange {
+                if c.info.Ranges.has(f.Id) {
+                    let mut x, _ = c.info.Ranges.get(f.Id)
+                    c.vstmt(p, x)
+                }
+                return
+            }
+            c.vfor(p, f)
+        }
+        syntax.SMatch(m) {
+            if c.info.Ranges.has(m.Id) {
+                let mut x, _ = c.info.Ranges.get(m.Id)
+                c.vstmt(p, x)
+            }
+        }
+        syntax.SBreak(b) {
+            c.vemit(fmt.Sprintf("break {} {}", vlabel(b.Label), vpos(b.Pos)))
+        }
+        syntax.SContinue(b) {
+            c.vemit(fmt.Sprintf("continue {} {}", vlabel(b.Label), vpos(b.Pos)))
+        }
+        syntax.SReturn(r) {
+            for v in r.Values {
+                c.vmove(p, v)
+            }
+            c.vemit("return " + vpos(r.Pos))
+        }
+        syntax.SExpr(x) {
+            c.vread(p, x.X)
+        }
+        syntax.SAsm(a) {
+            for o in a.Operands {
+                if o.HasVar && (o.Kind == "in" || o.Kind == "mut") {
+                    c.vread(p, syntax.EIdent(clone(o.Var)))
+                }
+            }
+            for o in a.Operands {
+                if o.HasVar && (o.Kind == "out" || o.Kind == "mut") {
+                    let pl = c.placeOf(syntax.EIdent(clone(o.Var)))
+                    if pl.isPlace && pl.root >= 0 && !pl.constant {
+                        c.vemit(fmt.Sprintf("change {} - {}", c.vsym(pl.root), vpos(o.Pos)))
+                    }
+                }
+            }
+        }
+        syntax.SSelect(x) {
+            let mut n = len(x.Arms)
+            if x.HasElse {
+                n++
+            }
+            if n == 0 {
+                return
+            }
+            c.vopen(fmt.Sprintf("choice {} {}", n, vpos(x.Pos)))
+            for i in 0..len(x.Arms) {
+                if i > 0 {
+                    c.vclose()
+                    c.vemit("{")
+                }
+                if x.Arms[i].IsRecv {
+                    c.vlet(p, x.Arms[i].Recv)
+                } else {
+                    c.vcall(p, x.Arms[i].Send)
+                }
+                c.vblock(p, x.Arms[i].Body)
+            }
+            if x.HasElse {
+                if len(x.Arms) > 0 {
+                    c.vclose()
+                    c.vemit("{")
+                }
+                c.vblock(p, x.Else)
+            }
+            c.vclose()
+        }
+        else {
+            // a handler runs where each ?err uses it (vlet)
+        }
+    }
+}
+
+func vlabel(l string) string {
+    if l == "" {
+        return "-"
+    }
+    return clone(l)
+}
+
+func (c mut Checker) vif(p load.Program, s syntax.IfStmt) {
+    // the condition's borrows (is bindings) end with the if
+    c.vopen("block")
+    c.vread(p, s.Cond)
+    c.vopen("if " + vpos(s.Pos))
+    if s.Cond is syntax.EIs(x) {
+        if c.info.IsOwn.has(x.Id) {
+            // the then block takes the payload: the subject is consumed
+            c.vmove(p, x.X)
+            for b in x.Bindings {
+                let sym = c.defOf(b.Id)
+                if b.Own && c.visVar(sym) {
+                    c.vemit(fmt.Sprintf("let {} {}", c.vsym(sym), vpos(b.Pos)))
+                }
+            }
+        }
+    }
+    c.vblock(p, s.Then)
+    c.vclose()
+    c.vemit("{")
+    match s.Else {
+        syntax.SIf(e) {
+            c.vif(p, e)
+        }
+        syntax.SBlock(b) {
+            c.vblock(p, b)
+        }
+        else {
+        }
+    }
+    c.vclose()
+    c.vclose()
+}
+
+func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
+    let borrow = c.info.LetBorrows.has(s.Id)
+    if !isNone(s.Value) {
+        if len(s.Names) > 1 || borrow {
+            c.vread(p, s.Value)
+        } else {
+            c.vmove(p, s.Value)
+        }
+    }
+    if c.info.GetBorrows.has(s.Id) {
+        // the binding borrows an entry of the map
+        if s.Value is syntax.ECall(call) {
+            if call.Fun is syntax.ESelector(sel) {
+                c.vlockPlace(c.defOf(s.Names[0].Id), sel.X, "[*]", s.Pos)
+            }
+        }
+        return
+    }
+    if borrow {
+        let f = c.defOf(s.Names[0].Id)
+        if f < 0 {
+            return
+        }
+        if s.Value is syntax.EFunc(fl) {
+            let mut caps, _ = c.info.Captures.get(fl.Id)
+            for cap in caps {
+                c.vemit(fmt.Sprintf("borrow {} {} - {}", c.vsym(f), c.vsym(cap), vpos(s.Pos)))
+            }
+            c.vclos.set(f, fl.Id)
+        } else {
+            c.vlockPlace(f, s.Value, "", s.Pos)
+        }
+        return
+    }
+    for n in s.Names {
+        if n.Check {
+            let h, found = c.info.CheckHandlers.get(n.Id)
+            if found && h >= 0 {
+                let hb, ok = c.vfindHandlerAll(p, h)
+                if ok {
+                    // the error path runs the handler and never comes back
+                    c.vopen("if " + vpos(n.Pos))
+                    c.vblock(p, hb)
+                    c.vclose()
+                    c.vemit("{")
+                    c.vclose()
+                }
+            }
+            continue
+        }
+        let sym = c.defOf(n.Id)
+        if c.visVar(sym) {
+            c.vemit(fmt.Sprintf("let {} {}", c.vsym(sym), vpos(n.Pos)))
+        }
+    }
+}
+
+// vlockPlace: sym borrows the place e (plus sub, a payload or an entry).
+func (c mut Checker) vlockPlace(sym int, e syntax.Expr, sub string, pos syntax.Pos) {
+    let pl = c.placeOf(e)
+    if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    c.vemit(fmt.Sprintf("borrow {} {} {} {}", c.vsym(sym), c.vsym(pl.root), vpath(pl.path + sub), vpos(pos)))
+}
+
+// vfindHandlerAll finds handler h's body: in the closure being walked,
+// else in the function.
+func (c mut Checker) vfindHandlerAll(p load.Program, h int) (syntax.Block, bool) {
+    let n = len(c.vlitBodies)
+    if n > 0 {
+        let b = clone(c.vlitBodies[n - 1])
+        let hb, ok = vfindHandler(b, h)
+        if ok {
+            return hb, true
+        }
+    }
+    let fd = c.declOf(p, c.fn)
+    return vfindHandler(fd.Body, h)
+}
+
+func vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
+    for s in b.Stmts {
+        let hb, ok = vhandlerIn(s, h)
+        if ok {
+            return hb, true
+        }
+    }
+    return syntax.Block{}, false
+}
+
+func vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
+    match s {
+        syntax.SHandler(x) {
+            if x.Id == h {
+                return clone(x.Body), true
+            }
+            return vfindHandler(x.Body, h)
+        }
+        syntax.SBlock(b) {
+            return vfindHandler(b, h)
+        }
+        syntax.SIf(x) {
+            return vhandlerInIf(x, h)
+        }
+        syntax.SFor(f) {
+            return vfindHandler(f.Body, h)
+        }
+        syntax.SSelect(x) {
+            for arm in x.Arms {
+                let hb, ok = vfindHandler(arm.Body, h)
+                if ok {
+                    return hb, true
+                }
+            }
+            if x.HasElse {
+                return vfindHandler(x.Else, h)
+            }
+        }
+        syntax.SMatch(x) {
+            for arm in x.Arms {
+                let hb, ok = vfindHandler(arm.Body, h)
+                if ok {
+                    return hb, true
+                }
+            }
+            if x.HasElse {
+                return vfindHandler(x.Else, h)
+            }
+        }
+        else {
+        }
+    }
+    return syntax.Block{}, false
+}
+
+func vhandlerInIf(s syntax.IfStmt, h int) (syntax.Block, bool) {
+    let hb, ok = vfindHandler(s.Then, h)
+    if ok {
+        return hb, true
+    }
+    match s.Else {
+        syntax.SIf(e) {
+            return vhandlerInIf(e, h)
+        }
+        syntax.SBlock(b) {
+            return vfindHandler(b, h)
+        }
+        else {
+        }
+    }
+    return syntax.Block{}, false
+}
+
+func (c mut Checker) vfor(p load.Program, s syntax.ForStmt) {
+    c.vopen("block")
+    if s.HasInit {
+        c.vlet(p, s.Init)
+    }
+    let mut hasCond = 0
+    if !isNone(s.Cond) {
+        hasCond = 1
+    }
+    c.vopen(fmt.Sprintf("loop {} {} {}", vlabel(s.Label), hasCond, vpos(s.Pos)))
+    if !isNone(s.Cond) {
+        c.vread(p, s.Cond)
+    }
+    c.vclose()
+    c.vemit("{")
+    for x in s.Body.Stmts {
+        c.vstmt(p, x)
+    }
+    c.vclose()
+    c.vemit("{")
+    if !isNoStmt(s.Post) {
+        c.vstmt(p, s.Post)
+    }
+    c.vclose()
+    c.vclose()
+}
+
+// ---------- expressions ----------
+
+// vread: e is evaluated for its value; what it names must be usable.
+func (c mut Checker) vread(p load.Program, e syntax.Expr) {
+    match e {
+        syntax.EIdent(id) {
+            let s = c.useOf(id.Id)
+            if c.visVar(s) {
+                c.vemit(fmt.Sprintf("use {} - {}", c.vsym(s), vpos(id.Pos)))
+            }
+        }
+        syntax.ESelector(s) {
+            if c.vplaceRead(p, e) {
+                return
+            }
+            if !c.info.Sels.has(s.Id) {
+                c.vread(p, s.X)
+            }
+        }
+        syntax.EIndex(x) {
+            if c.vplaceRead(p, e) {
+                return
+            }
+            c.vread(p, x.X)
+            c.vread(p, x.Index)
+            c.vread(p, x.Hi)
+        }
+        syntax.EBinary(b) {
+            c.vread(p, b.L)
+            c.vread(p, b.R)
+        }
+        syntax.EUnary(u) {
+            c.vread(p, u.X)
+        }
+        syntax.ECall(call) {
+            c.vcall(p, call)
+        }
+        syntax.EStructLit(s) {
+            for f in s.Fields {
+                c.vmove(p, f.Value)
+            }
+        }
+        syntax.EArrayLit(a) {
+            for x in a.Elems {
+                c.vmove(p, x)
+            }
+        }
+        syntax.EIs(x) {
+            c.vread(p, x.X)
+            if c.info.IsOwn.has(x.Id) {
+                return // vif moves the subject
+            }
+            let mut sub = ""
+            if c.info.IsVariants.has(x.Id) {
+                let v, _ = c.info.IsVariants.get(x.Id)
+                sub = "." + c.ts.named[v.Named].VariantNames[v.Index]
+            }
+            for i in 0..len(x.Bindings) {
+                let mut bsub = clone(sub)
+                if sub != "" {
+                    append(mut bsub, fmt.Sprintf(".{}", i))
+                }
+                c.vlockPlace(c.defOf(x.Bindings[i].Id), x.X, bsub, x.Pos)
+            }
+        }
+        syntax.EGo(g) {
+            c.vcall(p, g.Call)
+        }
+        syntax.EFunc(fl) {
+            c.vfuncLit(p, fl)
+        }
+        else {
+        }
+    }
+}
+
+// vplaceRead: a field or element chain of a tracked root is read at its
+// path (false if e is not one).
+func (c mut Checker) vplaceRead(p load.Program, e syntax.Expr) bool {
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.root < 0 || pl.constant || !c.tracked(pl.root) {
+        return false
+    }
+    c.vemit(fmt.Sprintf("use {} {} {}", c.vsym(pl.root), vpath(pl.path), vpos(exprPos(e))))
+    c.vindexes(p, e)
+    return true
+}
+
+func (c mut Checker) vindexes(p load.Program, e syntax.Expr) {
+    match e {
+        syntax.ESelector(s) {
+            c.vindexes(p, s.X)
+        }
+        syntax.EIndex(x) {
+            c.vindexes(p, x.X)
+            c.vread(p, x.Index)
+            c.vread(p, x.Hi)
+        }
+        else {
+        }
+    }
+}
+
+// vfuncLit: an own closure moves its tracked captures in; then the body
+// is a function of its own, where the captures cannot be moved.
+func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
+    let mut caps, _ = c.info.Captures.get(fl.Id)
+    let mut list = ""
+    for s in caps {
+        c.vemit(fmt.Sprintf("use {} - {}", c.vsym(s), vpos(fl.Pos)))
+        if fl.Own && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
+            c.vemit("bad own-func-moves-a-borrow " + vpos(fl.Pos))
+        } else if fl.Own && c.tracked(s) {
+            c.vemit(fmt.Sprintf("capmove {} {}", c.vsym(s), vpos(fl.Pos)))
+        }
+        append(mut list, " " + c.vsym(s))
+    }
+    append(mut c.vlitBodies, clone(fl.Body))
+    c.vopen("fnlit" + list)
+    for s in fl.Body.Stmts {
+        c.vstmt(p, s)
+    }
+    c.vclose()
+    truncate(mut c.vlitBodies, len(c.vlitBodies) - 1)
+}
+
+// vmove: e is evaluated in a consuming position.
+func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
+    let id = exprId(e)
+    let known = c.info.Types.has(id)
+    let t = c.typeOf(e)
+    let pl = c.placeOf(e)
+    let pos = exprPos(e)
+    if isView(e) {
+        c.vread(p, e)
+        if known && t != TInvalid {
+            c.vemit("bad view-moved " + vpos(pos))
+        }
+        return
+    }
+    if e is syntax.EFunc(fl) {
+        let mut caps, _ = c.info.Captures.get(fl.Id)
+        if !fl.Own && len(caps) > 0 {
+            c.vemit("bad borrowing-closure-stored " + vpos(pos))
+        }
+    } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && c.visVar(pl.root) && c.syms[pl.root].Borrow {
+        c.vemit("bad borrowed-func-stored " + vpos(pos))
+    }
+    if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
+        c.vemit("bad field-of-dropped-temporary " + vpos(pos))
+    }
+    if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant {
+        c.vread(p, e)
+        return
+    }
+    c.vindexes(p, e)
+    let mut df = 0
+    if c.noDropOnPath(e) {
+        df = 1
+    }
+    c.vemit(fmt.Sprintf("move {} {} {} {}", c.vsym(pl.root), vpath(pl.path), df, vpos(pos)))
+}
+
+// vassignTo: a new value is stored into target.
+func (c mut Checker) vassignTo(p load.Program, target syntax.Expr, pos syntax.Pos) {
+    let pl = c.placeOf(target)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        c.vread(p, target)
+        return
+    }
+    c.vindexes(p, target)
+    c.vemit(fmt.Sprintf("assign {} {} {}", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+}
+
+func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
+    if !c.info.Calls.has(call.Id) {
+        return
+    }
+    let mut ci, _ = c.info.Calls.get(call.Id)
+    c.vopen("call " + vpos(call.Pos))
+    if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
+        c.vcloneFunc(call.Args[0].X)
+    }
+    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
+        if call.Fun is syntax.ESelector(sel) {
+            c.varg(p, sel.X, ci.Recv.Mode)
+        }
+    } else if ci.Kind == CallValue {
+        c.vread(p, call.Fun)
+        c.vclosureArg(call.Fun, call.Pos)
+    }
+    for i in 0..len(call.Args) {
+        let mut mode = call.Args[i].Mode
+        if i < len(ci.Params) {
+            mode = ci.Params[i].Mode
+        }
+        if isTypeArg(call.Args[i].X) {
+            continue
+        }
+        c.varg(p, call.Args[i].X, mode)
+    }
+    c.vclose()
+    if ci.Kind == CallValue {
+        c.vclosureCall(call.Fun, call.Pos)
+    }
+    for a in call.Args {
+        c.vclosureCall(a.X, call.Pos)
+    }
+}
+
+func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int) {
+    let pl = c.placeOf(x)
+    let known = c.info.Types.has(exprId(x))
+    let t = c.typeOf(x)
+    let pos = exprPos(x)
+    if mode == syntax.ModeOwn {
+        if x is syntax.EFunc(fl) {
+            let mut caps, _ = c.info.Captures.get(fl.Id)
+            let mut list = ""
+            for s in caps {
+                if !c.isCopy(c.syms[s].Type) {
+                    append(mut list, " " + c.vsym(s))
+                }
+            }
+            if list != "" {
+                c.vemit("argownlit" + list + " " + vpos(pos))
+            }
+        }
+        if pl.isPlace && pl.root >= 0 && known && !c.isCopy(t) && !pl.constant {
+            c.vemit(fmt.Sprintf("argown {} {} {}", c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+        }
+        c.vmove(p, x)
+        return
+    }
+    c.vread(p, x)
+    if c.vclosureLit(x) >= 0 {
+        c.vclosureArg(x, pos)
+        return
+    }
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    if mode == syntax.ModeRead && known && c.isCopy(t) {
+        return // a copy passed to read is a copy, not a borrow
+    }
+    let mut word = "read"
+    if mode == syntax.ModeMut {
+        word = "mut"
+    }
+    c.vemit(fmt.Sprintf("arg {} {} {} {}", word, c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+}
+
+// vclosureLit: the literal of a closure that borrows (a literal, or a
+// let-bound one), or -1.
+func (c Checker) vclosureLit(e syntax.Expr) int {
+    match e {
+        syntax.EFunc(fl) {
+            if !fl.Own {
+                return fl.Id
+            }
+        }
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            if c.vclos.has(f) {
+                let lit, _ = c.vclos.get(f)
+                return lit
+            }
+        }
+        else {
+        }
+    }
+    return -1
+}
+
+// vclosureArg: a closure passed to a call (or called) borrows what it
+// captures, and what the closures it calls change, for the call: mut what
+// it changes, read the rest (copies read are copies).
+func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
+    let lit = c.vclosureLit(x)
+    if lit < 0 {
+        return
+    }
+    let mut changed, _ = c.info.MutCaptures.get(lit)
+    c.vopen("argclo " + vpos(pos))
+    for s in c.closureCaps(lit) {
+        let mut isMut = false
+        for k in changed {
+            if k == s {
+                isMut = true
+            }
+        }
+        if !isMut && c.isCopy(c.syms[s].Type) {
+            continue
+        }
+        let mut word = "read"
+        if isMut {
+            word = "mut"
+        }
+        c.vemit(fmt.Sprintf("cap {} {}", word, c.vsym(s)))
+    }
+    c.vclose()
+}
+
+// vclosureCall: calling (or passing) a closure that changes its captures
+// changes them.
+func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
+    let mut lit = -1
+    let mut self = "-"
+    match e {
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            if c.vclos.has(f) {
+                let l, _ = c.vclos.get(f)
+                lit = l
+                self = c.vsym(f)
+            }
+        }
+        syntax.EFunc(fl) {
+            if !fl.Own {
+                lit = fl.Id
+            }
+        }
+        else {
+        }
+    }
+    if lit < 0 || !c.info.MutCaptures.has(lit) {
+        return
+    }
+    let mut changed, _ = c.info.MutCaptures.get(lit)
+    let mut list = ""
+    for s in changed {
+        append(mut list, " " + c.vsym(s))
+    }
+    if list != "" {
+        c.vemit("capchange " + self + list + " " + vpos(pos))
+    }
+}
+
+// vcloneFunc: cloning a function value that may borrow is refused.
+func (c mut Checker) vcloneFunc(e syntax.Expr) {
+    if c.ts.kind(c.typeOf(e)) != KFunc {
+        return
+    }
+    let mut bad = false
+    match e {
+        syntax.EFunc(fl) {
+            let caps, _ = c.info.Captures.get(fl.Id)
+            bad = !fl.Own && len(caps) > 0
+        }
+        syntax.EIdent(id) {
+            let f = c.useOf(id.Id)
+            bad = c.vclos.has(f) || c.visVar(f) && c.syms[f].Borrow
+        }
+        else {
+        }
+    }
+    if bad {
+        c.vemit("bad clone-of-borrowing-func " + vpos(exprPos(e)))
+    }
+}

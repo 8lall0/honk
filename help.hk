@@ -133,7 +133,7 @@ Examples:
     honk build -o . -emit-llvm         just the IR
 `
 
-let helpCheck = `Usage: honk check [-arch amd64|arm64] [dir]
+let helpCheck = `Usage: honk check [-arch amd64|arm64] [-verify | -verify-ir file] [dir]
 
 Check loads the module in dir (default: the current directory) and the
 modules it imports, and runs the type checker and the ownership checker on
@@ -146,6 +146,12 @@ Flags:
 
     -arch a     the target architecture: amd64 or arm64 (default: the host's);
                 it picks the _amd64.hk or _arm64.hk files of each module
+    -verify     then judge every function's ownership again with the checker
+                written in Lean (honkverify: built by lake build honkverify in
+                the repository's proof/, found as $HONK_VERIFIER or on PATH);
+                a function it refuses is reported, exit code 1
+    -verify-ir f  write the ownership IR -verify judges to file f (also
+                for a program the ownership checker refused)
 `
 
 let helpFmt = `Usage: honk fmt [-l] [-w] [path...]

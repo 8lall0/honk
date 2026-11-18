@@ -1,0 +1,26 @@
+import HonkProof.Verify
+open Honk.Verify
+
+/-- honkverify FILE: judges each function of an ownership IR file (written
+by `honk check -verify`); prints the refused ones, exits 1 if any. -/
+def main (args : List String) : IO UInt32 := do
+  let file := args.getD 0 ""
+  if file == "" then
+    IO.eprintln "usage: honkverify FILE (the IR honk check -verify-ir writes)"
+    return 2
+  let text ← IO.FS.readFile file
+  let lines := (text.splitOn "\n").filter (· != "") |>.map (·.splitOn " ")
+  match parseFns lines [] with
+  | .error e =>
+    IO.eprintln s!"honkverify: {file}: {e}"
+    return 2
+  | .ok fns =>
+    let mut bad := 0
+    for f in fns do
+      let errs := checkFn f
+      if !errs.isEmpty then
+        bad := bad + 1
+        IO.println s!"{f.header}: refused"
+        for e in errs do IO.println s!"    {e}"
+    IO.println s!"honkverify: {fns.length} functions, {bad} refused"
+    return (if bad == 0 then 0 else 1)

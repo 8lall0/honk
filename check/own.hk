@@ -738,6 +738,9 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         st.pm.set(clone(key), sMoved)
         st.pat.set(own key, pos)
         c.info.PartialMoves.set(id, true)
+    } else if !pl.direct && c.capturedHere(pl.root) {
+        c.oread(p, e, mut st)
+        c.errorf(pos, fmt.Sprintf("cannot move {} out of the closure that captures {} (it may be called again); clone it", name, c.syms[pl.root].Name))
     } else if !pl.direct {
         c.oread(p, e, mut st)
         c.errorf(pos, fmt.Sprintf("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
@@ -1172,6 +1175,9 @@ func (c mut Checker) canMoveField(e syntax.Expr, pl PlaceInfo) bool {
     if pl.root < 0 || !c.tracked(pl.root) || c.syms[pl.root].Borrow || pl.derefed || strings.Contains(pl.path, "[") {
         return false
     }
+    if c.capturedHere(pl.root) {
+        return false // the closure may run again (found by honk check -verify)
+    }
     return c.noDropOnPath(e)
 }
 
@@ -1238,11 +1244,14 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
 }
 
 // orestore marks sym's fields at or below path as owned again (assigned).
+// Below by segments: assigning p.a restores p.a.x, not p.ab (found by
+// honk check -verify).
 func (c mut Checker) orestore(sym int, path string, st mut OState) {
     let prefix = fmt.Sprintf("{}|{}", sym, path)
     let keys = st.pm.keys()
     for i in 0..len(keys) {
-        if strings.HasPrefix(keys[i], prefix) {
+        let k = keys[i]
+        if strings.HasPrefix(k, prefix) && (len(k) == len(prefix) || k[len(prefix)] == '.' || k[len(prefix)] == '[') {
             let _, _ = st.pm.del(keys[i])
             let _, _ = st.pat.del(keys[i])
         }

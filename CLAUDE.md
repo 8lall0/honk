@@ -29,6 +29,8 @@ ASAN_OPTIONS=detect_leaks=1 ./honk run tests -sanitize address   # the examples 
 scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures saved in fuzz/*/testdata/fuzz)
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
 python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs the Lean reference interpreter (FLAGS=-noopt...)
+./honk check -verify dir       # own.hk's verdicts judged again by proof/HonkProof/Verify.lean (lake build honkverify; -verify-ir f writes the IR)
+scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/ and ownmatrix
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
 scripts/tla.sh                           # TLC on proof/tla/Chan.tla (the channel protocol; java)
@@ -474,6 +476,16 @@ changed) before committing.
   one rule): arrays (dropFn's KArray loop counts down) and maps
   (`eachEntryBack`: last inserted first), like slices, fields, payloads
   and locals; arrays and maps went first first.
+- **honk check -verify** (2026-11-18, phase 3 step 2): check/verify.hk
+  writes each function as ownership events (use/move/change/assign/let/
+  borrow, a call's args, closures, block/if/loop/choice/fnlit, jumps;
+  symbols `<id>o|r|c`, paths as placeOf's), a walk apart from own.hk
+  that judges nothing; proof/HonkProof/Verify.lean (exe honkverify,
+  VerifyMain.lean) judges them with the fragments' rules (not yet
+  proven: step 3). It found two own.hk holes, fixed: orestore matched
+  moved fields by string prefix (p.a restored p.ab), and canMoveField
+  let a closure body move a field out of a capture. Views (views.hk)
+  are not in the IR yet.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled
@@ -811,7 +823,7 @@ changed) before committing.
 | `editors/vscode/` | VS Code extension (plain JS, no build; `npx @vscode/vsce package`): TextMate grammar, diagnostics from `honk check` on open/save, completion from `honk symbols` (member chains, modules, imports) plus a scan of unsaved text, formatting via `honk fmt` on stdin, Run (title button, lens on func main, Ctrl+F5; `& "path"` in PowerShell terminals), tasks + `` problem matcher |
 | `syntax/` | lexer.hk, ast.hk, parser.hk, dump.hk (AST dump for debugging) |
 | `load/` | honk.mod discovery, module loading (paths with '/'; modules by index, main last), imports, cycles, `_arch` files |
-| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk; gnet.hk: sockets; gdebug.hk: DWARF) |
+| `check/` | types.hk (interned type table; ids compare for identity), check.hk (state, `Info` keyed by node ids, declarations), stmt/expr/call/builtins/place.hk, range.hk, generics.hk, own.hk (ownership), views.hk (mutable views), verify.hk (-verify's ownership IR), asm.hk (asm text), ffi.hk (C functions), natives.hk (accepted native keys), and the backend (g*.hk, consts.hk, irtext.hk; gnet.hk: sockets; gdebug.hk: DWARF) |
 | `std/<pkg>/` | the standard library, in Honk |
 | `tests/` | the test runner (`honk run tests`) |
 | `examples/<name>/` | runnable projects + `expected.out` (+ optional `args`, `stdin`, `check-only`, `test`: honk test instead of run) |

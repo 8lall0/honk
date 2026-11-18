@@ -1,0 +1,22 @@
+// expect: use of moved value p.ab (moved at 19:16)
+module main
+
+import "fmt"
+
+struct P {
+    a  string
+    ab string
+}
+
+func sink(s own string) {
+    fmt.Println(s)
+}
+
+// found by honk check -verify: assigning p.a restored p.ab too (a string
+// prefix, not a field prefix)
+func main() {
+    let mut p = P{ a: "x" + "1", ab: "y" + "2" }
+    sink(own p.ab)
+    p.a = "z" + "3"
+    fmt.Println(p.ab)
+}

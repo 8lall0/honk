@@ -2,11 +2,15 @@
 """Ownership matrix: every borrow form x every change of its base x use
 before / after the change. A use after an overlapping change must be
 rejected; a use before it, or after a change of something else, must
-compile. Usage: scripts/ownmatrix.py <honk> <workdir> (exit 1 on a mismatch)"""
+compile. Usage: scripts/ownmatrix.py <honk> <workdir> (exit 1 on a mismatch).
+With HONK_VERIFIER set (proof/.lake/build/bin/honkverify), each program's
+ownership IR (honk check -verify-ir) is also judged by the checker written
+in Lean, which must agree."""
 import os, subprocess, sys, shutil
 from concurrent.futures import ThreadPoolExecutor
 
 HONK, WORK = sys.argv[1], sys.argv[2]
+VERIFIER = os.environ.get("HONK_VERIFIER", "")
 
 PRELUDE = '''module main
 import "fmt"
@@ -157,7 +161,14 @@ def run(case):
     r = subprocess.run([HONK, "check", d], capture_output=True, text=True)
     rejected = r.returncode != 0
     msg = (r.stdout + r.stderr).strip().splitlines()[:1]
-    return name, bad, rejected, msg[0] if msg else ""
+    vrej = None
+    if VERIFIER:
+        ir = os.path.join(d, "ir")
+        subprocess.run([HONK, "check", "-verify-ir", ir, d], capture_output=True, text=True)
+        if os.path.exists(ir) and os.path.getsize(ir) > 0:
+            v = subprocess.run([VERIFIER, ir], capture_output=True, text=True)
+            vrej = v.returncode != 0
+    return name, bad, rejected, msg[0] if msg else "", vrej
 
 
 if __name__ == "__main__":
@@ -168,9 +179,16 @@ if __name__ == "__main__":
         res = list(ex.map(run, cases()))
     holes = [r for r in res if r[1] and not r[2]]
     false = [r for r in res if not r[1] and r[2]]
-    for n, _, _, m in holes:
+    for n, _, _, m, _ in holes:
         print("HOLE ", n)
-    for n, _, _, m in false:
+    for n, _, _, m, _ in false:
         print("FALSE", n, "|", m[:150])
     print(f"{len(res)} programs: {len(holes)} accepted wrongly, {len(false)} rejected wrongly")
-    sys.exit(1 if holes or false else 0)
+    vbad = []
+    if VERIFIER:
+        vbad = [r for r in res if r[4] is None or r[4] != r[1]]
+        for n, b, _, _, v in vbad:
+            print("VERIFIER", n, "expected", "rejected" if b else "accepted", "got",
+                  "no IR" if v is None else ("rejected" if v else "accepted"))
+        print(f"verifier: {len(res) - len(vbad)} agree, {len(vbad)} differ")
+    sys.exit(1 if holes or false or vbad else 0)

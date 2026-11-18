@@ -406,3 +406,48 @@ The nightly runs 1300.
 - Trusted code: natives, `asm` blocks and C functions (FFI), allowed only
   in trusted modules (the `trusted` file); the proofs assume they keep
   the invariants.
+
+## `honk check -verify` (`HonkProof/Verify.lean`, phase 3 step 2)
+
+The proofs above cover model calculi, and modeldiff compares their
+verdicts with `honk check` on random programs; `-verify` judges the code
+people write. `check/verify.hk` writes each function own.hk accepted as
+ownership events, one per line: `use`, `move` (with whether a drop method
+is on the path), `change`, `assign`, `let`, `borrow` (a binding of a
+place), a call's arguments (`arg read|mut`, `argown`, a closure's captures
+`argclo`, `argownlit`), `capmove`/`capchange` for closures, and the
+structure (`block`, `if`, `loop` with its condition, body and post,
+`choice` for select, `fnlit` for a closure's body, `break`, `continue`,
+`return`). Symbols carry their kind: o (an owned local of a move type),
+r (a borrow), c (the rest); places their path (`.f`, `[i]`, `[*]`, `.*`).
+The walk is written apart from own.hk: it classifies from the type
+checker's Info and makes no judgement. `Verify.lean` reads the IR and
+judges each function with the fragments' rules: moves and maybe-moves
+joined at merges (1, 2), the lock rule with flow-sensitive invalidation
+through chains of borrows and loops iterated to a fixed point (3, 4),
+partial moves restored by field (8), element places with constant and
+`[*]` indexes (9), a call's borrows against each other and against later
+arguments (rule 6), closures' captures. `lake build honkverify`; `honk
+check -verify dir` runs it (`$HONK_VERIFIER` or `honkverify` on PATH),
+`-verify-ir file` writes the IR (also for a program own.hk refused, to
+test that the verifier refuses it too).
+
+`scripts/verify.sh` (nightly): every function of the compiler, of every
+example and of every std module with tests is accepted (63000 functions,
+std counted once per program); every must-fail program own.hk refuses
+for ownership is refused by the verifier too (55), and on ownmatrix's
+1262 programs both give the expected verdict. The first runs found two
+holes in own.hk, both fixed: assigning `p.a` restored a moved-out
+`p.ab` (moved fields were matched by string prefix, not by field), and a
+closure's body could move a field out of a capture (a closure may run
+again; whole captures were refused, fields were not). Both were
+memory-safe only because the backend zeroes a moved-out field: a later
+use read an empty value, and a field of a type with a drop method would
+have been dropped as a zero value.
+
+Not in the IR yet: views.hk's growth analysis (fragment 10: a view
+passed to a function that may grow its parameter), calls the type
+checker records no CallInfo for, and asm beyond its operands. Step 3
+proves `Verify.lean`'s checker sound against one Core machine joining
+fragments 4, 8, 9 and 10.
+

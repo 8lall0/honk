@@ -184,6 +184,10 @@ struct Checker {
     ownLitBodies []syntax.Block    // ... and their bodies (for ?err handlers)
     closureSyms  map[int]int       // a let-bound closure that borrows → its FuncLit id
     lockWhy      map[int]string    // an invalidated borrow → what changed
+    ownRan       bool              // the ownership pass ran (no type errors)
+    vlines       []string          // honk check -verify: the ownership IR being written (verify.hk)
+    vclos        map[int]int       // ... a let-bound closure that borrows → its FuncLit id
+    vlitBodies   []syntax.Block    // ... the bodies of the closures being walked
     generics     map[int]bool      // generic templates (FuncDecl ids)
     insts        []syntax.FuncDecl // instances of generic functions (renumbered copies)
     instInfo     []InstInfo
@@ -298,6 +302,7 @@ func Check(p load.Program) Checker {
     c.checkCVarArgs()
     c.reportUnused()
     if len(c.errs) == 0 {
+        c.ownRan = true
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {
                 for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
