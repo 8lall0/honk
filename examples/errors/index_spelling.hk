@@ -1,0 +1,14 @@
+// expect: t borrows xs[1][0:2], which was changed at 12:5 (the change may have dropped what t points to)
+module main
+
+import "fmt"
+
+// constant indexes compare by value: a borrow of xs[1] is invalidated by a
+// write to xs[0x1] (compared by spelling, it survived, and t read the freed
+// string; found while writing honk check -verify's paths)
+func main() {
+    let mut xs = []string{"a" + "b", "c" + "d"}
+    let t = xs[1][0:2]
+    xs[0x1] = "e" + "f"
+    fmt.Println(t)
+}

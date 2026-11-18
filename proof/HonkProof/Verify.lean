@@ -25,22 +25,34 @@ structure Sym where
   kind : Char
   deriving BEq, Inhabited, Repr
 
+/-- a place's path below its root: fields (an enum payload's are its
+variant, then the field's index), constant indexes by value, any index,
+and the step through a box -/
+inductive Seg where
+  | fld (name : String)
+  | ix (n : Nat)
+  | star
+  | deref
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+abbrev Path := List Seg
+
 inductive Ev where
-  | use (s : Sym) (p : String) (pos : String)
-  | move (s : Sym) (p : String) (df : Bool) (pos : String)
-  | change (s : Sym) (p : String) (pos : String)
-  | assign (s : Sym) (p : String) (pos : String)
+  | use (s : Sym) (p : Path) (pos : String)
+  | move (s : Sym) (p : Path) (df : Bool) (pos : String)
+  | change (s : Sym) (p : Path) (pos : String)
+  | assign (s : Sym) (p : Path) (pos : String)
   | let_ (s : Sym) (pos : String)
-  | borrow (b s : Sym) (p : String) (pos : String)
+  | borrow (b s : Sym) (p : Path) (pos : String)
   | bad (why : String) (pos : String)
   | capmove (s : Sym) (pos : String)
   | capchange (self : Option Sym) (ss : List Sym) (pos : String)
   /-- an argument borrowed by the call: its index (r: the receiver), and
   whether it is a view -/
-  | arg (isMut : Bool) (s : Sym) (p : String) (idx : String) (view : Bool) (pos : String)
+  | arg (isMut : Bool) (s : Sym) (p : Path) (idx : String) (view : Bool) (pos : String)
   /-- `let t = mut s`: what t does to s is not followed (s may grow) -/
   | mutborrow (s : Sym) (pos : String)
-  | argown (s : Sym) (p : String) (pos : String)
+  | argown (s : Sym) (p : Path) (pos : String)
   | argownlit (ss : List Sym) (pos : String)
   | argclo (caps : List (Bool × Sym)) (pos : String)
   /-- a call: its callee (a function's id, i<k> an interface method, b:name
@@ -76,7 +88,25 @@ def parseSym (t : String) : Sym :=
   let cs := t.toList
   { id := (String.ofList (cs.take (cs.length - 1))).toInt!, kind := cs.getLast?.getD 'c' }
 
-def parsePath (t : String) : String := if t == "-" then "" else t
+/-- a path as the compiler writes it: `.f`, `[3]`, `[*]`, `.*` -/
+def parsePath (t : String) : Path := Id.run do
+  if t == "-" then return []
+  let mut toks : List String := []
+  let mut cur := ""
+  for c in t.toList do
+    if (c == '.' || c == '[') && cur != "" then
+      toks := toks ++ [cur]
+      cur := ""
+    cur := cur.push c
+  if cur != "" then toks := toks ++ [cur]
+  toks.map fun tk =>
+    if tk == ".*" then .deref
+    else if tk == "[*]" then .star
+    else if tk.startsWith "[" then
+      match ((tk.drop 1).toString.takeWhile (· != ']')).toString.toNat? with
+      | some n => .ix n
+      | none => .star
+    else .fld (tk.drop 1).toString
 
 /-- the position token (the last, starting with @), without the @ -/
 def posOf (ts : List String) : String :=
@@ -194,48 +224,50 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
 
 /-! ## Places -/
 
-/-- a path's segments: `.name`, `[i]`, `[*]`, `.*` (through a box) -/
-def segs (p : String) : List String := Id.run do
-  let mut out : List String := []
-  let mut cur := ""
-  for c in p.toList do
-    if (c == '.' || c == '[') && cur != "" then
-      out := out ++ [cur]
-      cur := ""
-    cur := cur.push c
-  if cur != "" then out := out ++ [cur]
-  out
+def Seg.isIndex : Seg → Bool
+  | .ix _ | .star => true
+  | _ => false
 
-def segMatch (a b : String) : Bool :=
-  a == b || (a.startsWith "[" && b.startsWith "[" && (a == "[*]" || b == "[*]"))
+def Seg.show : Seg → String
+  | .fld n => "." ++ n
+  | .ix n => s!"[{n}]"
+  | .star => "[*]"
+  | .deref => ".*"
+
+def showPath (p : Path) : String := String.join (p.map Seg.show)
+
+def segMatch (a b : Seg) : Bool := a == b || (a.isIndex && b.isIndex && (a == .star || b == .star))
 
 /-- two places overlap when one's path is a prefix of the other's, an
 index [*] matching any index -/
-def overlap (a b : String) : Bool :=
-  (List.zip (segs a) (segs b)).all fun (x, y) => segMatch x y
+def overlap : Path → Path → Bool
+  | a :: as, b :: bs => segMatch a b && overlap as bs
+  | _, _ => true
 
-/-- p is q or below it (segment-wise) -/
-def below (p q : String) : Bool :=
-  let sp := segs p
-  let sq := segs q
-  sq.length ≤ sp.length && (List.zip sp sq).all fun (x, y) => x == y
+/-- p is q or below it -/
+def below : Path → Path → Bool
+  | _, [] => true
+  | a :: as, b :: bs => a == b && below as bs
+  | [], _ :: _ => false
 
 /-- the storage of a place stays where it is while its variable lives:
-struct fields only (no element, box, map entry or payload) -/
-def stable (p : String) : Bool :=
-  (segs p).all fun s => s.startsWith "." && s != ".*" && !(s.length > 1 && (s.get ⟨1⟩).isDigit)
+struct fields only (no element, box, map entry or payload field) -/
+def stable (p : Path) : Bool :=
+  p.all fun
+    | .fld n => !(n.toList.headD 'x').isDigit
+    | _ => false
 
 /-! ## States -/
 
 inductive St where
   | owned | moved | maybe
-  deriving BEq, Inhabited, Repr
+  deriving BEq, DecidableEq, Inhabited, Repr
 
 /-- the flow-sensitive state: what is moved (variables, borrows made
 invalid, fields moved out), joined at merges -/
 structure VS where
   st : List (Int × St) := []
-  pm : List ((Int × String) × St) := []
+  pm : List ((Int × Path) × St) := []
   dead : Bool := false
   deriving Inhabited
 
@@ -266,294 +298,293 @@ through other borrows) -/
 structure Lock where
   sym : Int
   root : Int
-  path : String
+  path : Path
 
-structure CallFrame where
-  /-- root, path, mut, and the temporary lock standing for it -/
-  borrows : List (Int × String × Bool × Int) := []
+/-- a call's borrows: root, path, mut, and the temporary lock standing
+for each while the later arguments are evaluated -/
+abbrev Frame := List (Int × Path × Bool × Int)
 
+/-- what the walk carries besides the joined state: borrows in scope,
+enclosing loops (their break and continue states), closures being
+walked (their captures), calls being evaluated, errors -/
 structure Ctx where
   locks : List Lock := []
   loops : List (String × List VS × List VS) := []
   caps : List (List Int) := []
-  calls : List CallFrame := []
+  calls : List Frame := []
   temp : Int := -1
   errs : List String := []
 
-abbrev M := StateM Ctx
+def err (c : Ctx) (pos msg : String) : Ctx :=
+  let m := s!"{pos}: {msg}"
+  if c.errs.contains m then c else { c with errs := c.errs ++ [m] }
 
-def err (pos msg : String) : M Unit :=
-  modify fun c => if c.errs.contains s!"{pos}: {msg}" then c else { c with errs := c.errs ++ [s!"{pos}: {msg}"] }
-
-def lockOf (c : Ctx) (x : Int) : Option Lock := c.locks.reverse.find? (·.sym == x)
+def lockOf (ls : List Lock) (x : Int) : Option Lock := ls.reverse.find? (·.sym == x)
 
 /-- the storage a place names, through borrows; and the borrows passed -/
-partial def resolve (c : Ctx) (root : Int) (path : String) (chain : List Int := []) : Int × String × List Int :=
-  match lockOf c root with
-  | some l => resolve c l.root (l.path ++ path) (root :: chain)
-  | none => (root, path, chain)
+def resolveF : Nat → List Lock → Int → Path → List Int → Int × Path × List Int
+  | 0, _, r, p, ch => (r, p, ch)
+  | n + 1, ls, r, p, ch =>
+    match lockOf ls r with
+    | some l => resolveF n ls l.root (l.path ++ p) (r :: ch)
+    | none => (r, p, ch)
+
+def resolve (ls : List Lock) (r : Int) (p : Path) : Int × Path × List Int :=
+  resolveF (ls.length + 1) ls r p []
 
 /-- the place changes: every other borrow of an overlapping place is
 invalid from here on -/
-def changePlace (root : Int) (path : String) (pos : String) (v : VS) : M VS := do
-  let c ← get
-  let (r, p, chain) := resolve c root path
-  let _ := pos
-  pure (c.locks.foldl (fun v l => if !chain.contains l.sym && l.root == r && overlap l.path p then v.set l.sym .moved else v) v)
+def changePlace (ls : List Lock) (root : Int) (path : Path) (v : VS) : VS :=
+  let (r, p, chain) := resolve ls root path
+  ls.foldl (fun v l => if !chain.contains l.sym && l.root == r && overlap l.path p then v.set l.sym .moved else v) v
 
 /-- a whole variable changes (a capture), except the borrow by `except` -/
-def changeSym (target : Int) (except : Int) (v : VS) : M VS := do
-  let c ← get
-  let (r, p, _) := resolve c target ""
-  pure (c.locks.foldl (fun v l => if l.sym != except && l.sym != target && l.root == r && overlap l.path p then v.set l.sym .moved else v) v)
+def changeSym (ls : List Lock) (target except : Int) (v : VS) : VS :=
+  let (r, p, _) := resolve ls target []
+  ls.foldl (fun v l => if l.sym != except && l.sym != target && l.root == r && overlap l.path p then v.set l.sym .moved else v) v
 
-def borrowUse (s : Sym) (pos : String) (v : VS) : M Unit := do
-  let c ← get
-  if (lockOf c s.id).isSome && v.has s.id then
+def borrowUse (c : Ctx) (s : Sym) (pos : String) (v : VS) : Ctx :=
+  if (lockOf c.locks s.id).isSome && v.has s.id then
     match v.get s.id with
-    | .moved => err pos s!"borrow {s.id} is used after what it borrows changed"
-    | .maybe => err pos s!"borrow {s.id} is used after what it borrows may have changed"
-    | .owned => pure ()
+    | .moved => err c pos s!"borrow {s.id} is used after what it borrows changed"
+    | .maybe => err c pos s!"borrow {s.id} is used after what it borrows may have changed"
+    | .owned => c
+  else c
 
 /-- a use of fields of x overlapping path, after one was moved out -/
-def partUse (x : Int) (path : String) (pos : String) (v : VS) : M Unit := do
-  for ((y, q), st) in v.pm do
+def partUse (c : Ctx) (x : Int) (path : Path) (pos : String) (v : VS) : Ctx :=
+  v.pm.foldl (fun c ((y, q), st) =>
     if y == x && overlap q path then
-      err pos s!"{x}{q} is used after it was {if st == .moved then "" else "maybe "}moved out"
+      err c pos s!"{x}{showPath q} is used after it was {if st == .moved then "" else "maybe "}moved out"
+    else c) c
 
-def ouse (s : Sym) (pos : String) (v : VS) : M Unit := do
+def ouse (c : Ctx) (s : Sym) (pos : String) (v : VS) : Ctx :=
   match s.kind with
-  | 'r' => borrowUse s pos v
-  | 'o' => do
-    partUse s.id "" pos v
+  | 'r' => borrowUse c s pos v
+  | 'o' =>
+    let c := partUse c s.id [] pos v
     match v.get s.id with
-    | .moved => err pos s!"{s.id} is used after a move"
-    | .maybe => err pos s!"{s.id} is used where it may have been moved"
-    | .owned => pure ()
-  | _ => pure ()
+    | .moved => err c pos s!"{s.id} is used after a move"
+    | .maybe => err c pos s!"{s.id} is used where it may have been moved"
+    | .owned => c
+  | _ => c
 
-def use (s : Sym) (p : String) (pos : String) (v : VS) : M Unit := do
-  if s.kind == 'o' && p != "" then
-    if v.get s.id != .owned then ouse s pos v else partUse s.id p pos v
-  else ouse s pos v
+def use (c : Ctx) (s : Sym) (p : Path) (pos : String) (v : VS) : Ctx :=
+  if s.kind == 'o' && !p.isEmpty then
+    if v.get s.id != .owned then ouse c s pos v else partUse c s.id p pos v
+  else ouse c s pos v
 
-def captured (x : Int) : M Bool := do pure ((← get).caps.any (·.contains x))
+def captured (c : Ctx) (x : Int) : Bool := c.caps.any (·.contains x)
 
-def restore (x : Int) (p : String) (v : VS) : VS :=
+def restore (x : Int) (p : Path) (v : VS) : VS :=
   { v with pm := v.pm.filter fun ((y, q), _) => !(y == x && below q p) }
 
-def newTemp (root : Int) (path : String) (v : VS) : M (Int × VS) := do
-  let c ← get
+/-- a temporary lock for a call's borrow of root's path -/
+def newTemp (c : Ctx) (root : Int) (path : Path) (m : Bool) (v : VS) : Ctx × VS :=
   let t := c.temp - 1
-  set { c with temp := t, locks := c.locks ++ [({ sym := t, root, path } : Lock)] }
-  pure (t, v.set t .owned)
+  let calls := match c.calls with
+    | f :: rest => (f ++ [(root, path, m, t)]) :: rest
+    | [] => []
+  ({ c with temp := t, locks := c.locks ++ [{ sym := t, root, path }], calls }, v.set t .owned)
 
-def movedOut (x : Int) (path : String) (v : VS) (kinds : List Sym) : Bool :=
+def movedOut (x : Int) (path : Path) (v : VS) (kinds : List Sym) : Bool :=
   (kinds.any fun s => s.id == x && s.kind == 'o') &&
   (v.get x != .owned || v.pm.any fun ((y, q), _) => y == x && overlap q path)
-
 
 /-- the loop a break or continue leaves: the innermost, or the labeled one -/
 def findLoop (loops : List (String × List VS × List VS)) (lab : String) : Option Nat :=
   if lab == "-" then (if loops.isEmpty then none else some 0)
   else loops.findIdx? (·.1 == lab)
 
-/-! ## The checker -/
+def frame (c : Ctx) : Frame := c.calls.headD []
+
+/-- conflicts of a borrow of r's q with the frame's (mut: any overlap;
+read: an overlapping mut one) -/
+def conflicts (fr : Frame) (r : Int) (q : Path) (isMut : Bool) : Bool :=
+  fr.any fun (r', q', m', _) => r' == r && overlap q' q && (isMut || m')
+
+/-! ## The checker
+
+Total: every function takes fuel, one less at each call, so Lean sees
+each terminate (the driver gives plenty; running out is an error, never
+an acceptance). -/
+
+/-- the step of one event that has no sub-blocks -/
+def evLeaf (ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
+  | .use s p pos => (use c s p pos v, v)
+  | .move s p df pos =>
+    if s.kind == 'r' then (err c pos s!"{s.id}{showPath p} is moved out of a borrow", v)
+    else if !p.isEmpty then
+      let c :=
+        if p.contains .deref then err c pos s!"{s.id}{showPath p} is moved out through a box"
+        else if p.any Seg.isIndex then err c pos s!"{s.id}{showPath p} is moved out of an element"
+        else if !df then err c pos s!"{s.id}{showPath p} is moved out of a value whose type has a drop method"
+        else if s.kind != 'o' then err c pos s!"{s.id}{showPath p} is moved out of a value whose moves are not tracked"
+        else if captured c s.id then err c pos s!"{s.id}{showPath p} is moved out of a capture (the closure may run again)"
+        else c
+      let c := use c s p pos v
+      let v := changePlace c.locks s.id p v
+      (c, { v with pm := ((s.id, p), .moved) :: v.pm.filter (·.1 != (s.id, p)) })
+    else
+      let c := if captured c s.id then err c pos s!"{s.id} is moved out of the closure capturing it (it may run again)" else c
+      let c := ouse c s pos v
+      let v := changePlace c.locks s.id [] v
+      (c, if s.kind == 'o' then v.set s.id .moved else v)
+  | .change s p _ => (c, changePlace c.locks s.id p v)
+  | .assign s p pos =>
+    if p.isEmpty then
+      let c := if s.kind == 'r' then borrowUse c s pos v else c
+      let v := changePlace c.locks s.id [] v
+      (c, if s.kind == 'o' then restore s.id [] (v.set s.id .owned) else v)
+    else
+      let v := changePlace c.locks s.id p v
+      if s.kind == 'o' then
+        let c := if v.get s.id != .owned then ouse c s pos v else c
+        (c, restore s.id p v)
+      else ((if s.kind == 'r' then borrowUse c s pos v else c), v)
+  | .let_ s _ => (c, if s.kind == 'o' then v.set s.id .owned else v)
+  | .borrow b s p _ =>
+    let (r, q, _) := resolve c.locks s.id p
+    ({ c with locks := c.locks ++ [{ sym := b.id, root := r, path := q }] }, v.set b.id .owned)
+  | .bad why pos => (err c pos s!"refused by rule: {why}", v)
+  | .capmove s pos =>
+    let c := if captured c s.id then err c pos s!"{s.id} is moved into an own closure out of a closure capturing it" else c
+    let c := ouse c s pos v
+    let v := changeSym c.locks s.id (-1) v
+    (c, if s.kind == 'o' then v.set s.id .moved else v)
+  | .capchange self ss _ =>
+    let ex := (self.map (·.id)).getD (-1)
+    (c, ss.foldl (fun v s => changeSym c.locks s.id ex v) v)
+  | .mutborrow _ _ => (c, v)
+  | .arg isMut s p _ _ pos =>
+    let v := if isMut then changePlace c.locks s.id p v else v
+    let (r, q, _) := resolve c.locks s.id p
+    let c := if conflicts (frame c) r q isMut then
+      err c pos s!"{s.id}{showPath p} is borrowed {if isMut then "mut" else "read"} while the same call borrows it" else c
+    newTemp c r q isMut v
+  | .argown s p pos =>
+    let (r, q, _) := resolve c.locks s.id p
+    ((if (frame c).any (fun (r', q', _, _) => r' == r && overlap q' q) then
+      err c pos s!"{s.id}{showPath p} is moved while the same call borrows it" else c), v)
+  | .argownlit ss pos =>
+    (ss.foldl (fun c s =>
+      let (r, q, _) := resolve c.locks s.id []
+      if (frame c).any (fun (r', q', _, _) => r' == r && overlap q' q) then
+        err c pos s!"an own closure moves {s.id} in while the same call borrows it" else c) c, v)
+  | .argclo caps pos =>
+    let before := frame c
+    let mine := caps.map fun (m, s) => let (r, q, _) := resolve c.locks s.id []; (r, q, m)
+    let c := mine.foldl (fun c (r, q, m) =>
+      if conflicts before r q m then err c pos s!"a closure's capture {r} is borrowed while the same call borrows it" else c) c
+    mine.foldl (fun (c, v) (r, q, m) => newTemp c r q m v) (c, v)
+  | .brk lab pos =>
+    match findLoop c.loops lab with
+    | some i => ({ c with loops := c.loops.modify i fun (l, b, k) => (l, b ++ [v], k) }, { v with dead := true })
+    | none => (err c pos "break outside a loop", { v with dead := true })
+  | .cont lab pos =>
+    match findLoop c.loops lab with
+    | some i => ({ c with loops := c.loops.modify i fun (l, b, k) => (l, b, k ++ [v]) }, { v with dead := true })
+    | none => (err c pos "continue outside a loop", { v with dead := true })
+  | .ret _ => (c, { v with dead := true })
+  | _ => (c, v)
+
+/-- the end of a call: what it borrowed must have survived its later
+arguments; its temporary locks go -/
+def endCall (ks : List Sym) (c : Ctx) (v : VS) (pos : String) : Ctx × VS :=
+  let fr := frame c
+  let (c, v) := fr.foldl (fun (c, v) (r, q, _, t) =>
+    let c := if v.get t != .owned && (!stable q || movedOut r q v ks) then
+      err c pos s!"a later argument changes {r}{showPath q}, which an earlier argument of the same call borrows" else c
+    (c, v.del t)) (c, v)
+  let ts := fr.map (·.2.2.2)
+  ({ c with calls := c.calls.drop 1, locks := c.locks.filter (!ts.contains ·.sym) }, v)
 
 mutual
-  partial def evs (kinds : List Sym) (es : List Ev) (v : VS) : M VS := do
-    let mut v := v
-    for e in es do
-      if v.dead then break
-      v ← ev kinds e v
-    pure v
+  def evs : Nat → List Sym → Ctx → VS → List Ev → Ctx × VS
+    | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
+    | _ + 1, _, c, v, [] => (c, v)
+    | n + 1, ks, c, v, e :: es =>
+      if v.dead then (c, v) else
+      let (c, v) := ev n ks c v e
+      evs n ks c v es
 
   /-- a block: its borrows end with it -/
-  partial def scope (kinds : List Sym) (es : List Ev) (v : VS) : M VS := do
-    let n := (← get).locks.length
-    let v' ← evs kinds es v
-    modify fun c => { c with locks := c.locks.take n }
-    pure v'
+  def scope : Nat → List Sym → Ctx → VS → List Ev → Ctx × VS
+    | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
+    | n + 1, ks, c, v, es =>
+      let k := c.locks.length
+      let (c', v') := evs n ks c v es
+      ({ c' with locks := c'.locks.take k }, v')
 
-  partial def ev (kinds : List Sym) (e : Ev) (v : VS) : M VS := do
-    match e with
-    | .use s p pos => do use s p pos v; pure v
-    | .move s p df pos =>
-      if s.kind == 'r' then do err pos s!"{s.id}{p} is moved out of a borrow"; pure v
-      else if p != "" then do
-        if (segs p).contains ".*" then err pos s!"{s.id}{p} is moved out through a box"
-        else if p.contains '[' then err pos s!"{s.id}{p} is moved out of an element"
-        else if !df then err pos s!"{s.id}{p} is moved out of a value whose type has a drop method"
-        else if s.kind != 'o' then err pos s!"{s.id}{p} is moved out of a value whose moves are not tracked"
-        else if ← captured s.id then err pos s!"{s.id}{p} is moved out of a capture (the closure may run again)"
-        use s p pos v
-        let v ← changePlace s.id p pos v
-        pure { v with pm := ((s.id, p), .moved) :: v.pm.filter (·.1 != (s.id, p)) }
-      else do
-        if ← captured s.id then err pos s!"{s.id} is moved out of the closure capturing it (it may run again)"
-        ouse s pos v
-        let v ← changePlace s.id "" pos v
-        pure (if s.kind == 'o' then v.set s.id .moved else v)
-    | .change s p pos => changePlace s.id p pos v
-    | .assign s p pos => do
-      if p == "" then do
-        if s.kind == 'r' then borrowUse s pos v
-        let v ← changePlace s.id "" pos v
-        pure (if s.kind == 'o' then restore s.id "" (v.set s.id .owned) else v)
-      else do
-        let v ← changePlace s.id p pos v
-        if s.kind == 'o' then do
-          if v.get s.id != .owned then ouse s pos v
-          pure (restore s.id p v)
-        else do
-          if s.kind == 'r' then borrowUse s pos v
-          pure v
-    | .let_ s _ => pure (if s.kind == 'o' then v.set s.id .owned else v)
-    | .borrow b s p _ => do
-      let c ← get
-      let (r, q, _) := resolve c s.id p
-      set { c with locks := c.locks ++ [({ sym := b.id, root := r, path := q } : Lock)] }
-      pure (v.set b.id .owned)
-    | .bad why pos => do err pos s!"refused by rule: {why}"; pure v
-    | .capmove s pos => do
-      if ← captured s.id then err pos s!"{s.id} is moved into an own closure out of a closure capturing it"
-      ouse s pos v
-      let v ← changeSym s.id (-1) v
-      pure (if s.kind == 'o' then v.set s.id .moved else v)
-    | .capchange self ss _ => do
-      let ex := (self.map (·.id)).getD (-1)
-      let mut v := v
-      for s in ss do v ← changeSym s.id ex v
-      pure v
-    | .mutborrow _ _ => pure v
-    | .arg isMut s p _ _ pos => do
-      let v ← if isMut then changePlace s.id p pos v else pure v
-      let c ← get
-      let (r, q, _) := resolve c s.id p
-      let fr := c.calls.headD {}
-      for (r', q', m', _) in fr.borrows do
-        if r' == r && overlap q' q && (isMut || m') then
-          err pos s!"{s.id}{p} is borrowed {if isMut then "mut" else "read"} while the same call borrows it {if m' then "mut" else "read"}"
-      let (t, v) ← newTemp r q v
-      modify fun c => { c with calls := match c.calls with
-        | f :: rest => { borrows := f.borrows ++ [(r, q, isMut, t)] } :: rest
-        | [] => [] }
-      pure v
-    | .argown s p pos => do
-      let c ← get
-      let (r, q, _) := resolve c s.id p
-      for (r', q', _, _) in (c.calls.headD {}).borrows do
-        if r' == r && overlap q' q then err pos s!"{s.id}{p} is moved while the same call borrows it"
-      pure v
-    | .argownlit ss pos => do
-      let c ← get
-      for s in ss do
-        let (r, q, _) := resolve c s.id ""
-        for (r', q', _, _) in (c.calls.headD {}).borrows do
-          if r' == r && overlap q' q then err pos s!"an own closure moves {s.id} in while the same call borrows it"
-      pure v
-    | .argclo caps pos => do
-      let c ← get
-      let before := (c.calls.headD {}).borrows
-      let mut mine : List (Int × String × Bool) := []
-      for (isMut, s) in caps do
-        let (r, q, _) := resolve c s.id ""
-        for (r', q', m', _) in before do
-          if r' == r && overlap q' q && (isMut || m') then
-            err pos s!"a closure's capture {s.id} is borrowed while the same call borrows it"
-        mine := mine ++ [(r, q, isMut)]
-      let mut v := v
-      for (r, q, m) in mine do
-        let (t, v') ← newTemp r q v
-        v := v'
-        modify fun c => { c with calls := match c.calls with
-          | f :: rest => { borrows := f.borrows ++ [(r, q, m, t)] } :: rest
-          | [] => [] }
-      pure v
-    | .call _ body pos => do
-      modify fun c => { c with calls := {} :: c.calls }
-      let mut v ← evs kinds body v
-      let c ← get
-      let fr := c.calls.headD {}
-      for (r, q, _, t) in fr.borrows do
-        -- what the call borrows must survive its later arguments
-        if v.get t != .owned && (!stable q || movedOut r q v kinds) then
-          err pos s!"a later argument changes {r}{q}, which an earlier argument of the same call borrows"
-        v := v.del t
-      let ts := fr.borrows.map (·.2.2.2)
-      -- (modify, not set: the errors just reported stay)
-      modify fun c => { c with calls := c.calls.drop 1, locks := c.locks.filter (!ts.contains ·.sym) }
-      pure v
-    | .block body => scope kinds body v
-    | .ite a b _ => do
-      let va ← scope kinds a v
-      let vb ← scope kinds b v
-      pure (merge va vb)
-    | .choice arms _ => do
-      let mut out : Option VS := none
-      for a in arms do
-        let va ← scope kinds a v
-        out := some (match out with | some o => merge o va | none => va)
-      pure (out.getD v)
-    | .fnlit caps _ body => do
-      let c ← get
-      set { c with caps := caps.map (fun (s : Sym) => s.id) :: c.caps, loops := [] }
-      let _ ← scope (kinds ++ caps) body ({} : VS)
-      modify fun c' => { c' with caps := c.caps, loops := c.loops }
-      pure v
-    | .brk lab pos => do
-      let c ← get
-      match findLoop c.loops lab with
-      | some i => set { c with loops := c.loops.modify i fun (l, b, k) => (l, b ++ [v], k) }
-      | none => err pos "break outside a loop"
-      pure { v with dead := true }
-    | .cont lab pos => do
-      let c ← get
-      match findLoop c.loops lab with
-      | some i => set { c with loops := c.loops.modify i fun (l, b, k) => (l, b, k ++ [v]) }
-      | none => err pos "continue outside a loop"
-      pure { v with dead := true }
-    | .ret _ => pure { v with dead := true }
-    | .loop lab hasCond cond body post pos => loopFix kinds lab hasCond cond body post pos v v 64
+  def choices : Nat → List Sym → Ctx → VS → List (List Ev) → Option VS → Ctx × VS
+    | 0, _, c, v, _, _ => (err c "?" "the checker ran out of fuel", v)
+    | _ + 1, _, c, v, [], out => (c, out.getD v)
+    | n + 1, ks, c, v, a :: as, out =>
+      let (c, va) := scope n ks c v a
+      choices n ks c v as (some (match out with | some o => merge o va | none => va))
+
+  def ev : Nat → List Sym → Ctx → VS → Ev → Ctx × VS
+    | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
+    | n + 1, ks, c, v, e =>
+      match e with
+      | .call _ body pos =>
+        let c := { c with calls := [] :: c.calls }
+        let (c, v) := evs n ks c v body
+        endCall ks c v pos
+      | .block body => scope n ks c v body
+      | .ite a b _ =>
+        let (c, va) := scope n ks c v a
+        let (c, vb) := scope n ks c v b
+        (c, merge va vb)
+      | .choice arms _ => choices n ks c v arms none
+      | .fnlit caps _ body =>
+        let saved := c
+        let c := { c with caps := caps.map (fun (s : Sym) => s.id) :: c.caps, loops := [] }
+        let (c, _) := scope n (ks ++ caps) c ({} : VS) body
+        ({ c with caps := saved.caps, loops := saved.loops }, v)
+      | .loop lab hasCond cond body post pos => loopFix n ks c lab hasCond cond body post pos v 64
+      | e => evLeaf ks c v e
 
   /-- a loop: from the head's state, one pass; the head becomes the join
   of itself and the pass's end, until it is a fixed point -/
-  partial def loopFix (kinds : List Sym) (lab : String) (hasCond : Bool) (cond body post : List Ev) (pos : String)
-      (head : VS) (_v0 : VS) : Nat → M VS
-    | 0 => do err pos "the loop's state did not reach a fixed point"; pure head
-    | n + 1 => do
-      let cs ← scope kinds cond head
-      modify fun c => { c with loops := (lab, [], []) :: c.loops }
-      let b ← scope kinds body cs
-      let c ← get
+  def loopFix : Nat → List Sym → Ctx → String → Bool → List Ev → List Ev → List Ev → String → VS → Nat → Ctx × VS
+    | 0, _, c, _, _, _, _, _, _, head, _ => (err c "?" "the checker ran out of fuel", head)
+    | _ + 1, _, c, _, _, _, _, _, pos, head, 0 => (err c pos "the loop's state did not reach a fixed point", head)
+    | n + 1, ks, c, lab, hasCond, cond, body, post, pos, head, k + 1 =>
+      let (c, cs) := scope n ks c head cond
+      let c := { c with loops := (lab, [], []) :: c.loops }
+      let (c, b) := scope n ks c cs body
       let (_, brks, conts) := c.loops.headD ("", [], [])
-      set { c with loops := c.loops.drop 1 }
-      let mut fin := conts.foldl merge b
-      if !post.isEmpty && !fin.dead then fin ← scope kinds post fin
+      let c := { c with loops := c.loops.drop 1 }
+      let fin := conts.foldl merge b
+      let (c, fin) := if !post.isEmpty && !fin.dead then scope n ks c fin post else (c, fin)
       let exit := brks.foldl merge (if hasCond then cs else { dead := true })
       let next := merge head fin
-      if same next head then pure exit
-      else loopFix kinds lab hasCond cond body post pos next _v0 n
+      if same next head then (c, exit)
+      else loopFix n ks c lab hasCond cond body post pos next k
 end
 
 /-- every symbol an event list names, with its kind (for movedOut) -/
-partial def symsOf : List Ev → List Sym
-  | [] => []
-  | e :: es => (match e with
+def symsOf : Nat → List Ev → List Sym
+  | 0, _ => []
+  | _ + 1, [] => []
+  | n + 1, e :: es => (match e with
     | .use s .. | .move s .. | .change s .. | .assign s .. | .let_ s _ | .capmove s _
     | .arg _ s .. | .argown s .. | .mutborrow s _ => [s]
     | .borrow b s .. => [b, s]
-    | .call _ b _ | .block b | .fnlit _ _ b => symsOf b
-    | .ite a b _ => symsOf a ++ symsOf b
-    | .loop _ _ c b p _ => symsOf c ++ symsOf b ++ symsOf p
-    | .choice arms _ => arms.flatMap symsOf
-    | _ => []) ++ symsOf es
+    | .call _ b _ | .block b | .fnlit _ _ b => symsOf n b
+    | .ite a b _ => symsOf n a ++ symsOf n b
+    | .loop _ _ c b p _ => symsOf n c ++ symsOf n b ++ symsOf n p
+    | .choice arms _ => arms.flatMap (symsOf n)
+    | _ => []) ++ symsOf n es
+
+/-- the fuel the driver gives: far more than any function needs -/
+def bigFuel : Nat := 1000000000
 
 /-- a function's verdict: the errors found (none: accepted) -/
 def checkFn (f : Fn) : List String :=
-  let kinds := (f.params.map (·.1) ++ symsOf f.body).eraseDups
-  let ((), c) := (do let _ ← scope kinds f.body ({} : VS); pure () : M Unit).run {}
-  c.errs
+  let kinds := (f.params.map (·.1) ++ symsOf bigFuel f.body).eraseDups
+  (scope bigFuel kinds {} {} f.body).1.errs
 
 /-! ## Views: which parameters may grow (fragment 10)
 
@@ -572,68 +603,65 @@ structure Growth where
   /-- callee, index, where, the function -/
   views : List (String × String × String × String) := []
 
+/-- what a call's direct arguments say -/
+def callGrowth (f : Fn) (sp : List (Int × String)) (callee : String) (g : Growth) (a : Ev) : Growth :=
+  let idxOf (s : Sym) := (sp.find? (·.1 == s.id)).map (·.2)
+  match a with
+  | .arg true s [] idx false _ =>
+    match idxOf s with
+    | some i =>
+      if callee.startsWith "b:" then
+        (if callee == "b:copy" || callee == "b:swap" then g else { g with grows := (f.id, i) :: g.grows })
+      else if callee == "v" then { g with grows := (f.id, i) :: g.grows }
+      else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
+    | none => g
+  | .arg true _ _ idx true pos => { g with views := (callee, idx, pos, f.header) :: g.views }
+  | _ => g
+
 /-- what a function's events say about its slice parameters -/
-partial def growthOf (f : Fn) (sp : List (Int × String)) (g : Growth) : List Ev → Growth
-  | [] => g
-  | e :: es =>
+def growthOf (f : Fn) (sp : List (Int × String)) : Nat → Growth → List Ev → Growth
+  | 0, g, _ => g
+  | _ + 1, g, [] => g
+  | n + 1, g, e :: es =>
     let idxOf (s : Sym) := (sp.find? (·.1 == s.id)).map (·.2)
+    let grow (g : Growth) (s : Sym) := match idxOf s with
+      | some i => { g with grows := (f.id, i) :: g.grows }
+      | none => g
     let g := match e with
-      | .assign s "" _ | .mutborrow s _ =>
-        match idxOf s with | some i => { g with grows := (f.id, i) :: g.grows } | none => g
-      | .fnlit _ muts body =>
-        let g := muts.foldl (fun g s => match idxOf s with
-          | some i => { g with grows := (f.id, i) :: g.grows } | none => g) g
-        growthOf f sp g body
-      | .call callee body _ =>
-        let g := body.foldl (fun g a => match a with
-          | .arg true s "" idx false _ =>
-            match idxOf s with
-            | some i =>
-              if callee.startsWith "b:" then
-                (if callee == "b:copy" || callee == "b:swap" then g else { g with grows := (f.id, i) :: g.grows })
-              else if callee == "v" then { g with grows := (f.id, i) :: g.grows }
-              else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
-            | none => g
-          | .arg true _ _ idx true pos => { g with views := (callee, idx, pos, f.header) :: g.views }
-          | _ => g) g
-        growthOf f sp g body
-      | .block b => growthOf f sp g b
-      | .ite a b _ => growthOf f sp (growthOf f sp g a) b
-      | .loop _ _ c b p _ => growthOf f sp (growthOf f sp (growthOf f sp g c) b) p
-      | .choice arms _ => arms.foldl (growthOf f sp) g
+      | .assign s [] _ | .mutborrow s _ => grow g s
+      | .fnlit _ muts body => growthOf f sp n (muts.foldl grow g) body
+      | .call callee body _ => growthOf f sp n (body.foldl (callGrowth f sp callee) g) body
+      | .block b => growthOf f sp n g b
+      | .ite a b _ => growthOf f sp n (growthOf f sp n g a) b
+      | .loop _ _ c b p _ => growthOf f sp n (growthOf f sp n (growthOf f sp n g c) b) p
+      | .choice arms _ => arms.foldl (growthOf f sp n) g
       | _ => g
-    growthOf f sp g es
+    growthOf f sp n g es
+
+/-- one round of the fixed point: edges and implementations -/
+def growStep (g : Growth) (impls : List (String × String)) (grows : List (String × String)) : List (String × String) :=
+  let a := g.edges.foldl (fun gs (x, y) => if gs.contains y && !gs.contains x then x :: gs else gs) grows
+  impls.foldl (fun gs (ik, fid) =>
+    gs.foldl (fun gs (f, i) => if f == fid && !gs.contains (ik, i) then (ik, i) :: gs else gs) gs) a
+
+def growFix (g : Growth) (impls : List (String × String)) : Nat → List (String × String) → List (String × String)
+  | 0, gs => gs
+  | n + 1, gs =>
+    let gs' := growStep g impls gs
+    if gs'.length == gs.length then gs else growFix g impls n gs'
 
 /-- the views passed as mut to a parameter that may grow -/
-def checkViews (fns : List Fn) (facts : Facts) : List (String × String) := Id.run do
-  let mut g : Growth := {}
-  for f in fns do
+def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
+  let g := fns.foldl (fun g f =>
     let sp := (f.params.filter fun (_, i, sl) => sl && i != "r").map fun (s, i, _) => (s.id, i)
-    g := growthOf f sp g f.body
-  let mut grows := g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·)
-  -- the least fixed point: edges and implementations
-  let mut changed := true
-  let mut fuel := 100000
-  while changed && fuel > 0 do
-    changed := false
-    fuel := fuel - 1
-    for (a, b) in g.edges do
-      if grows.contains b && !grows.contains a then
-        grows := a :: grows
-        changed := true
-    for (ik, fid) in facts.impls do
-      for (f, i) in grows do
-        if f == fid && !grows.contains (ik, i) then
-          grows := (ik, i) :: grows
-          changed := true
-  let mut errs : List (String × String) := []
-  for (callee, idx, pos, hdr) in g.views do
-    if callee == "v" then errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut to a function value")]
+    growthOf f sp bigFuel g f.body) {}
+  let grows := growFix g facts.impls bigFuel (g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·))
+  g.views.filterMap fun (callee, idx, pos, hdr) =>
+    if callee == "v" then some (hdr, s!"{pos}: a view is passed as mut to a function value")
     else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then
-      errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")]
+      some (hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")
     else if grows.contains (callee, idx) then
-      errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")]
-  errs
+      some (hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")
+    else none
 
 end Honk.Verify
-

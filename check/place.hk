@@ -79,7 +79,15 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
                 append(mut base.path, ".*")
             }
             if x.Index is syntax.EInt(lit) {
-                append(mut base.path, fmt.Sprintf("[{}]", lit.Text))
+                // by value: xs[1] and xs[0x1] are one element (by text,
+                // a borrow of one survived a write to the other; found
+                // while writing honk check -verify's paths)
+                let n, err = strconv.ParseInt(lit.Text, 0)
+                if err == error.No {
+                    append(mut base.path, fmt.Sprintf("[{}]", n))
+                } else {
+                    append(mut base.path, "[*]")
+                }
             } else {
                 append(mut base.path, "[*]")
             }

@@ -460,6 +460,15 @@ verifier with honk on the fragments' generated programs (1000 each of
 the borrows, nested, views and conc modes: all agree). Calls without
 call information (which own.hk skips) occur only in programs with type
 errors, where the ownership pass does not run: none in the compiler or
-the examples. Step 3 proves `Verify.lean`'s checker sound against one
-Core machine joining fragments 4, 8, 9 and 10.
+the examples. The checker is total (step 3's first part): paths are lists of segments
+(`.f`, `[n]` by value, `[*]`, `.*`), every function takes fuel and gives
+one less to each call (running out is an error, never an acceptance),
+and the state is passed explicitly, so Lean sees each definition
+terminate and proofs can go by induction; only the IR's parser stays
+`partial`. Writing indexes by value found a third hole in own.hk, fixed:
+constant indexes compared by their spelling, so a borrow of `xs[1]`
+survived `xs[0x1] = v`, and a view into the old element read freed
+memory (examples/errors/index_spelling.hk). Next: one Core machine
+running these events, and the checker proven sound against it (fragments
+4, 8, 9 and 10 joined).
 

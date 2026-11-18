@@ -489,6 +489,10 @@ changed) before committing.
   facts; Verify.lean finds the growing []T parameters as a fixed point
   from the events (not from views.hk's records). modeldiff.py and
   ownmatrix.py compare it too when HONK_VERIFIER is set.
+  Verify.lean's checker is total (fuel, paths as segment lists) for
+  step 3's proof. Constant indexes are written by value in placeOf
+  (strconv.ParseInt base 0): by spelling, a borrow of xs[1] survived
+  xs[0x1] = v (a use after free; errors/index_spelling).
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled
