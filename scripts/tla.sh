@@ -1,17 +1,21 @@
 #!/bin/sh
-# tla.sh: model-check the runtime's channel protocol (proof/tla/Chan.tla)
-# with TLC (scripts/tools.sh tla2tools: fetched once, pinned; needs java).
-# The fix (AtomicClaim TRUE) must hold for capacities 0 and 1, and the
-# protocol as it was (AtomicClaim FALSE) must still be caught (so that the
-# model keeps seeing the race it was made for). Exit status 1 otherwise.
+# tla.sh: model-check the runtime's channel protocol with TLC
+# (scripts/tools.sh tla2tools: fetched once, pinned; needs java).
+# proof/tla/Chan.tla: the fix (AtomicClaim TRUE) must hold for capacities 0
+# and 1, and the protocol as it was (AtomicClaim FALSE) must still be
+# caught. proof/tla/ChanFull.tla (close, select send arms, shutdown,
+# threads' own locks): the runtime as it is must hold in every scenario for
+# capacities 0 and 1, and each planted bug must be caught (so that the
+# model keeps seeing what it was made for). Exit status 1 otherwise.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 J=$("$ROOT/scripts/tools.sh" tla2tools) || exit 1
 T=$(mktemp -d /tmp/honk-tla.XXXXXX)
 trap 'rm -rf "$T"' EXIT
-cp "$ROOT/proof/tla/Chan.tla" "$T/"
+cp "$ROOT/proof/tla/Chan.tla" "$ROOT/proof/tla/ChanFull.tla" "$T/"
 cd "$T"
 java -cp "$J" pcal.trans -nocfg Chan.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
+java -cp "$J" pcal.trans -nocfg ChanFull.tla > pcal.log 2>&1 || { cat pcal.log; exit 1; }
 fails=0
 run() { # cap claim expect(pass|fail)
     printf 'SPECIFICATION Spec\nCONSTANTS\n    Cap = %s\n    AtomicClaim = %s\nINVARIANTS\n    SingleWake\n    Delivered\n' "$1" "$2" > m.cfg
@@ -27,5 +31,25 @@ run() { # cap claim expect(pass|fail)
 run 0 TRUE pass
 run 1 TRUE pass
 run 0 FALSE fail
+full() { # cap scenario bug expect(pass|fail)
+    printf 'SPECIFICATION Spec\nCONSTANTS\n    Cap = %s\n    Scenario = %s\n    Bug = "%s"\n    defaultInitValue = 0\nINVARIANTS\n    SingleWake\n    NoDup\n    Conserved\n    NoBadStuck\nCHECK_DEADLOCK FALSE\n' "$1" "$2" "$3" > f.cfg
+    if java -XX:+UseParallelGC -cp "$J" tlc2.TLC -workers auto -config f.cfg ChanFull.tla > tlc.log 2>&1; then got=pass; else got=fail; fi
+    if [ "$got" = "$4" ]; then
+        why=$(grep -o 'Invariant [A-Za-z]* is violated' tlc.log | head -1)
+        echo "ok    ChanFull Cap=$1 Scenario=$2 Bug=$3: $got (${why:+$why, }$(grep 'distinct states found' tlc.log | tail -1 | grep -o '[0-9,]* distinct states'))"
+    else
+        echo "FAIL  ChanFull Cap=$1 Scenario=$2 Bug=$3: $got, want $4"
+        grep -E "Error|violated" tlc.log | head -5
+        fails=$((fails + 1))
+    fi
+}
+for cap in 0 1; do
+    for sc in 1 2 3 4 5; do
+        full $cap $sc none pass
+    done
+done
+full 0 4 noagain fail
+full 0 1 unlockfirst fail
+full 0 3 abandon fail
 echo "$fails failed"
 [ "$fails" -eq 0 ]

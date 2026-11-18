@@ -34,7 +34,7 @@ scripts/verify.sh                 # -verify on the compiler, examples, std; refu
 python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
-scripts/tla.sh                           # TLC on proof/tla/Chan.tla (the channel protocol; java)
+scripts/tla.sh                           # TLC on proof/tla/Chan.tla + ChanFull.tla (the channel protocol: close, select send arms, shutdown, threads; planted bugs must fail; java)
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
 HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as often): many more interleavings
@@ -793,6 +793,11 @@ changed) before committing.
   closed; it now looks again (`again`), and its find loop, unbounded
   when readiness changed after counting, read past the arms (a
   segfault). examples/select_race (hung within ~100 rounds before).
+  proof/tla/ChanFull.tla (2026-11-18) models what Chan.tla left out:
+  close, select send arms and their "again", the shutdown's abandon
+  paths, threads' own wait locks; five scenarios x capacities 0/1, and
+  three planted bugs (the old as-if-sent, unlock before the wait lock,
+  dropping a taken value) must be caught. Nothing new found.
   8 independent thread ping-pong pairs: 6.4 s → 0.54 s (1 pair 0.52 →
   0.38). Spawned threads reserve 64 MB stacks; thread.Spawn calls
   honk_spawn directly (no honk_go: coroutine/worker code unreferenced,

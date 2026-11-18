@@ -22,10 +22,8 @@
    Cap is the channels' capacity (0 or 1). scripts/tla.sh checks the fix
    for both and that the old protocol is still caught.
 
-   Not modeled yet: close, select send arms (a select whose ready-looking
-   arm was claimed meanwhile looks again: found by examples/select_race,
-   not by this model), the shutdown path (a wait abandoned at exit), and
-   threads' own wait locks (abstracted as the scheduler's). *)
+   Close, select send arms (and select's "again"), the shutdown path and
+   threads' own wait locks are in ChanFull.tla. *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS Cap, AtomicClaim
