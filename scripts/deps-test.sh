@@ -139,6 +139,21 @@ printf 'module main\n\nimport "example.org/other"\n\nfunc main() {\n    other.F(
 mkdir -p "$T/app2" && printf 'module app2\n' > "$T/app2/honk.mod" && cp "$T/app/bad.hk.txt" "$T/app2/main.hk"
 check "unrequired import" "no required module provides \"example.org/other\"" "$HONK" run "$T/app2"
 
+# tidy: a module nothing imports leaves; units, needed by geo only, is
+# marked indirect again, at the version honk.mod had (no downgrade)
+X=$T/repos/example.org/extra
+mkdir -p "$X"
+(cd "$X" && git init -q)
+printf 'module extra\n' > "$X/honk.mod"
+printf 'module extra\n\n// F is nothing.\nfunc F() int {\n    return 1\n}\n' > "$X/extra.hk"
+commit "$X" v1.0.0
+(cd "$A" && "$HONK" get example.org/extra@v1.0.0 > /dev/null 2>&1)
+check "tidy: before" "example.org/extra v1.0.0" cat "$A/honk.mod"
+check "tidy: removes" "example.org/extra v1.0.0 removed" sh -c "cd '$A' && '$HONK' mod tidy"
+check "tidy: indirect again, not downgraded" "require example.org/units v1.2.0 // indirect" cat "$A/honk.mod"
+check "tidy: sum pruned" "^0$" sh -c "grep -c extra '$A/honk.sum'"
+check "tidy: still runs" "area 12 square 25 units 1.2" "$HONK" run "$A"
+
 # replace: a required module read from a local directory (no sum, not
 # fetched, vendored from there)
 R=$T/app4

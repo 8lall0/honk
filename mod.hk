@@ -10,8 +10,10 @@ import "load"
 import "os"
 import "os/exec"
 import "path"
+import "sort"
 import "strconv"
 import "strings"
+import "syntax"
 
 // getCmd: honk get path[@version]... adds or changes requirements (no
 // version, or @latest: the highest release tag), then selects the
@@ -335,6 +337,14 @@ func modCmd(args []string) int {
             fmt.Println("all modules verified")
             return 0
         }
+        "tidy" {
+            let terr = tidy(root, m, mut sums)
+            if terr != error.No {
+                eprintErr(terr)
+                return 1
+            }
+            return 0
+        }
         "vendor" {
             let verr = vendor(root, m, mut sums)
             if verr != error.No {
@@ -346,6 +356,85 @@ func modCmd(args []string) int {
     }
     eprintln(fmt.Sprintf("honk mod: unknown command {}", strconv.Quote(args[0])))
     return 2
+}
+
+// tidy keeps the requirements the project's imports need: the modules
+// providing an import of a module from elsewhere (in any .hk file under
+// the root, tests too; not vendor/, testdata or ./_ directories) are the
+// direct ones, at their current versions, then selection adds what they
+// need; the rest goes from honk.mod and honk.sum.
+func tidy(root string, m load.ModFile, sums mut map[string]string) error {
+    let mut imports map[string]bool
+    let ?werr = importsUnder(root, mut imports)
+    let mut direct []load.Require
+    let mut seen map[string]bool
+    let mut paths = imports.keys()
+    sort.Strings(mut paths)
+    for p in paths {
+        let k = load.OwnerOf(m.Requires, p)
+        if k < 0 {
+            return error(fmt.Sprintf("honk mod tidy: no required module provides {}: add it with honk get {}@<version>", strconv.Quote(p), p))
+        }
+        if !seen.has(m.Requires[k].Path) {
+            seen.set(clone(m.Requires[k].Path), true)
+            append(mut direct, load.Require{ Path: clone(m.Requires[k].Path), Version: clone(m.Requires[k].Version) })
+        }
+    }
+    let first, ?serr = selectVersions(root, m, direct, mut sums)
+    // no downgrades: a module still needed keeps at least the version
+    // honk.mod has (Go's tidy)
+    let mut roots = clone(direct)
+    for r in m.Requires {
+        for f in first {
+            if f.Path == r.Path {
+                append(mut roots, load.Require{ Path: clone(r.Path), Version: clone(r.Version) })
+            }
+        }
+    }
+    let selected, ?s2err = selectVersions(root, m, roots, mut sums)
+    for r in m.Requires {
+        let mut kept = false
+        for s in selected {
+            if s.Path == r.Path {
+                kept = true
+            }
+        }
+        if !kept {
+            fmt.Println(fmt.Sprintf("honk: {} {} removed (nothing imports it)", r.Path, r.Version))
+        }
+    }
+    return writeModSum(root, m, direct, selected, sums)
+}
+
+// importsUnder adds the module-from-elsewhere import paths of the .hk
+// files under dir.
+func importsUnder(dir string, imports mut map[string]bool) error {
+    let entries, ?err = os.ReadDir(dir)
+    for e in entries {
+        let name = e.Name()
+        if e.IsDir() {
+            if name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+                continue
+            }
+            let ?serr = importsUnder(dir + "/" + name, mut imports)
+            continue
+        }
+        if !strings.HasSuffix(name, ".hk") {
+            continue
+        }
+        let data, ?rerr = os.ReadFile(dir + "/" + name)
+        let src, _ = string(data)
+        let f, _, _, ok = syntax.Parse(0, name, src, 1)
+        if !ok {
+            continue // honk check reports it
+        }
+        for imp in f.Imports {
+            if load.IsDepPath(imp.Path) {
+                imports.set(clone(imp.Path), true)
+            }
+        }
+    }
+    return error.No
 }
 
 // vendor copies every required module into vendor/<path> and lists them

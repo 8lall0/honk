@@ -18,7 +18,7 @@ $env:HONK_CC = "C:\Users\sliguori\scoop\apps\llvm\current\bin\clang.exe"   # cla
 ./honk init [-name n] [dir]    # start a project: honk.mod (+ main.hk if the dir has no .hk files)
 ./honk doc [-all] [module] [Name[.Method]]   # documentation from doc comments (honk doc std: the std list)
 ./honk get path[@version]      # require a module from elsewhere (git tag; minimal version selection; honk.mod + honk.sum)
-./honk mod download|verify|vendor   # the required modules: into the cache / check hashes / copy into vendor/
+./honk mod download|verify|tidy|vendor   # the required modules: into the cache / check hashes / keep what imports need / copy into vendor/
 ./honk run examples/eval       # build to a temp exe and run (needs honk.mod above the dir)
 ./honk run dir a b             # a and b are the program's arguments (os.Args() = ["dir", "a", "b"])
 ./honk check examples/modules  # type-check + ownership-check only (with the module's _test.hk files)
@@ -443,7 +443,10 @@ changed) before committing.
   required module read from a local directory with its own honk.mod, no
   honk.sum entry; get's selection reads its requirements there, download/
   verify skip it, vendor copies it (vendor/ then wins); files shown at
-  their directory. A dependency's replace lines are ignored. The root honk.mod lists
+  their directory. A dependency's replace lines are ignored.
+  `honk mod tidy`: the modules providing the project's imports (every
+  .hk under the root, tests too) are direct, selection adds the rest at no
+  lower version than honk.mod had; others leave honk.mod and honk.sum. The root honk.mod lists
   the whole build (Go 1.17's pruned graph), so loading does no version
   selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
   --depth 1 --branch over $HONK_GITBASE, default https://; minimal
