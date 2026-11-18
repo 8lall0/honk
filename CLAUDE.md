@@ -470,6 +470,10 @@ changed) before committing.
   non-copy field of a temporary whose path has a drop method into .m
   (`clone`). isMatchStart accepts a subject starting with - ! ^ * when a
   `{` follows on the line (`match -x {` read as a subtraction).
+  Containers drop their elements last first (2026-11-18, user's call:
+  one rule): arrays (dropFn's KArray loop counts down) and maps
+  (`eachEntryBack`: last inserted first), like slices, fields, payloads
+  and locals; arrays and maps went first first.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

@@ -406,6 +406,36 @@ func (g mut Gen) eachEntry(h mut Helper, mt int, m string) (string, string, stri
     return e, i, i1, loop, done
 }
 
+// eachEntryBack is eachEntry from the last entry to the first (closed by
+// eachEnd too).
+func (g mut Gen) eachEntryBack(h mut Helper, mt int, m string) (string, string, string, string, string) {
+    let es, _ = g.mapArgs(mt)
+    let n = h.t()
+    h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
+    let pre = h.label("pre")
+    let loop = h.label("loop")
+    let more = h.label("each")
+    let done = h.label("done")
+    h.line(sp("br label %%%s", pre))
+    h.put(sp("%s:\n", pre))
+    h.line(sp("br label %%%s", loop))
+    h.put(sp("%s:\n", loop))
+    let i = h.t()
+    let i1 = h.t()
+    let ok = h.t()
+    let j = h.t()
+    let e = h.t()
+    h.line(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, pre, i1, more))
+    h.line(sp("%s = icmp slt i64 %s, %s", ok, i, n))
+    h.line(sp("br i1 %s, label %%%s, label %%%s", ok, more, done))
+    h.put(sp("%s:\n", more))
+    h.line(sp("%s = sub i64 %s, %s", j, n, i))
+    let j1 = h.t()
+    h.line(sp("%s = sub i64 %s, 1", j1, j))
+    h.line(sp("%s = call ptr @honk_map_entry(ptr %s, i64 %s, i64 %s)", e, m, j1, es))
+    return e, i, i1, loop, done
+}
+
 // eachEnd closes a loop opened by eachEntry.
 func eachEnd(h mut Helper, i string, i1 string, loop string, done string) {
     h.line(sp("%s = add i64 %s, 1", i1, i))
@@ -501,7 +531,8 @@ func (g mut Gen) dropFn(t int) string {
         let val = g.c.ts.list[t].Val
         let enc = g.encodedKey(t)
         if g.c.ts.u(key) == TString || enc || g.needsDrop(val) {
-            let e, i, i1, loop, done = g.eachEntry(mut h, t, m)
+            // last inserted first, like slices, fields and locals
+            let e, i, i1, loop, done = g.eachEntryBack(mut h, t, m)
             if g.c.ts.u(key) == TString || enc {
                 h.line(sp("call void @honk_str_free(ptr %s)", e))
             }
@@ -552,9 +583,13 @@ func (g mut Gen) dropFn(t int) string {
         h.line(sp("call void @honk_fn_release(ptr %s)", env))
     } else if k == KArray {
         let elem = g.c.ts.elem(t)
-        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        // last element first, like slices, fields and locals
+        let n = g.c.ts.list[t].Len
+        let i, i1, loop, step, done = arrayLoop(mut h, n)
+        let j = h.t()
         let ep = h.t()
-        h.line(sp("%s = getelementptr %s, ptr %%p, i64 %s", ep, g.llType(elem), i))
+        h.line(sp("%s = sub i64 %d, %s", j, str(n - 1), i))
+        h.line(sp("%s = getelementptr %s, ptr %%p, i64 %s", ep, g.llType(elem), j))
         h.line(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
         arrayEnd(mut h, i, i1, loop, step, done)
     } else if k == KNamed {

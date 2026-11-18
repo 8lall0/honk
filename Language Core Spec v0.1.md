@@ -849,7 +849,7 @@ func (f mut File) Close() error {
 ```
 
 - **Signature** is exactly `func (x mut T) drop()`: no arguments, no results. `drop` can never be called by hand.
-- **Order:** the `drop` method runs first, then the fields are dropped in reverse declaration order.
+- **Order:** the `drop` method runs first, then the fields are dropped in reverse declaration order. Containers drop their elements in reverse too: a slice or array from the last element to the first, a map from the last inserted entry to the first, an enum's payload from its last field to its first.
 - **Moved-from values are not dropped**, so `drop` runs exactly once per value.
 - A type with a `drop` method is never a copy type.
 - **Drop on zero values.** Zero values are real values and get dropped too, so design the zero value to mean "nothing to clean up" (above: `open: false`).

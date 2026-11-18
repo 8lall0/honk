@@ -1,0 +1,54 @@
+module main
+
+import "fmt"
+
+struct D {
+    n int
+}
+
+func (d mut D) drop() {
+    fmt.Println("drop", d.n)
+}
+
+struct Pair {
+    a D
+    b D
+}
+
+enum E {
+    None
+    Two(D, D)
+}
+
+func main() {
+    // every container drops its elements last first, like locals
+    {
+        let _a = [3]D{D{ n: 1 }, D{ n: 2 }, D{ n: 3 }}
+        fmt.Println("array")
+    }
+    {
+        let mut xs []D
+        append(mut xs, D{ n: 4 })
+        append(mut xs, D{ n: 5 })
+        append(mut xs, D{ n: 6 })
+        fmt.Println("slice")
+    }
+    {
+        let mut m map[string]D
+        m.set("x", D{ n: 7 })
+        m.set("a", D{ n: 8 })
+        m.set("m", D{ n: 9 })
+        fmt.Println("map")
+    }
+    {
+        let _p = Pair{ a: D{ n: 10 }, b: D{ n: 11 } }
+        fmt.Println("struct")
+    }
+    {
+        let _e = E.Two(D{ n: 12 }, D{ n: 13 })
+        fmt.Println("enum")
+    }
+    let _l1 = D{ n: 14 }
+    let _l2 = D{ n: 15 }
+    fmt.Println("locals")
+}
