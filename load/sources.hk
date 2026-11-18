@@ -58,8 +58,11 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
         }
         let r = m.Requires[k]
         let mut base = ModDir(ModCache(), r.Path, r.Version)
+        let rdir, replaced = ReplaceDir(m, root, r.Path)
         if isFile(path.Join(root, "vendor", "modules.txt")) {
             base = path.Join(root, "vendor", r.Path)
+        } else if replaced {
+            base = rdir
         }
         target = base + clone(spec[len(r.Path):])
     } else {

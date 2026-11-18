@@ -450,6 +450,7 @@ func (l mut loader) readMod() bool {
         }
         let reqs = clone(l.mod.Requires)
         for r in reqs {
+            // honk mod vendor copied replaced modules too: vendor/ wins
             let v, ok = listed.get(r.Path)
             if !ok || v != r.Version {
                 let f = l.fileIndex("honk.mod")
@@ -469,6 +470,25 @@ func (l mut loader) readMod() bool {
     let cache = ModCache()
     let reqs = clone(l.mod.Requires)
     for r in reqs {
+        let rdir, replaced = ReplaceDir(l.mod, l.root, r.Path)
+        if replaced {
+            // a local directory: no sum, but a module (its own honk.mod)
+            if !isFile(path.Join(rdir, "honk.mod")) {
+                let f = l.fileIndex("honk.mod")
+                let mut line = r.Line
+                let mut written = ""
+                for rp in l.mod.Replaces {
+                    if rp.Path == r.Path {
+                        line = rp.Line
+                        written = clone(rp.Dir)
+                    }
+                }
+                l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, fmt.Sprintf("replace {}: {} has no honk.mod", r.Path, written))
+                return false
+            }
+            l.depDirs.set(clone(r.Path), clone(rdir))
+            continue
+        }
         if !sums.has(r.Path + " " + r.Version) {
             let f = l.fileIndex("honk.mod")
             l.errorf(syntax.Pos{ File: f, Line: r.Line, Col: 1 },
@@ -517,6 +537,11 @@ func (l loader) depDisplay(importPath string, file string) string {
     let k = ownerOf(l.mod.Requires, importPath)
     let r = clone(l.mod.Requires[k])
     let mut rest = clone(importPath[len(r.Path):])
+    let rdir, replaced = ReplaceDir(l.mod, l.root, r.Path)
+    if replaced && !l.vendored {
+        // a replaced module's files are shown where they are
+        return relSlash(l.root, rdir) + rest + "/" + file
+    }
     return r.Path + "@" + r.Version + rest + "/" + file
 }
 

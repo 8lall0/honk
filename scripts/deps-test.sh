@@ -139,6 +139,28 @@ printf 'module main\n\nimport "example.org/other"\n\nfunc main() {\n    other.F(
 mkdir -p "$T/app2" && printf 'module app2\n' > "$T/app2/honk.mod" && cp "$T/app/bad.hk.txt" "$T/app2/main.hk"
 check "unrequired import" "no required module provides \"example.org/other\"" "$HONK" run "$T/app2"
 
+# replace: a required module read from a local directory (no sum, not
+# fetched, vendored from there)
+R=$T/app4
+cp -r "$T/app" "$R"
+rm -f "$R/honk.sum.ok" "$R/bad.hk.txt"
+mkdir -p "$T/units-local"
+printf 'module units\n' > "$T/units-local/honk.mod"
+printf 'module units\n\n// Version is the release.\nfunc Version() string {\n    return "local"\n}\n' > "$T/units-local/units.hk"
+printf '\nreplace example.org/units => ../units-local\n' >> "$R/honk.mod"
+check "replace: built from the directory" "units local" "$HONK" run "$R"
+check "replace: verify skips it" "replaced by a local directory" sh -c "cd '$R' && '$HONK' mod verify"
+check "replace: get keeps the line" "replace example.org/units => ../units-local" sh -c "cd '$R' && '$HONK' get example.org/geo@v1.0.0 >/dev/null 2>&1; cat honk.mod"
+check "replace: still built from it" "units local" "$HONK" run "$R"
+succeeds "replace: vendor" sh -c "cd '$R' && '$HONK' mod vendor"
+mv "$T/units-local" "$T/units-gone"
+check "replace: vendored copy" "units local" "$HONK" run "$R"
+rm -rf "$R/vendor"
+check "replace: missing directory" "replace example.org/units: ../units-local has no honk.mod" "$HONK" run "$R"
+mv "$T/units-gone" "$T/units-local"
+printf 'replace example.org/units ../units-local\n' >> "$R/honk.mod"
+check "replace: syntax" "expected 'replace <path> => <directory>'" "$HONK" run "$R"
+
 # a dependency importing a module its own honk.mod does not require (the
 # root requires it, so it resolves: it must still be refused)
 N=$T/repos/example.org/sneaky

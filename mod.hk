@@ -81,7 +81,7 @@ func getCmd(args []string) int {
             append(mut direct, load.Require{ Path: clone(p), Version: clone(v) })
         }
     }
-    let selected, gerr = selectVersions(direct, mut sums)
+    let selected, gerr = selectVersions(root, m, direct, mut sums)
     if gerr != error.No {
         eprintErr(gerr)
         return 1
@@ -100,7 +100,7 @@ func getCmd(args []string) int {
 // selectVersions is minimal version selection over the requirement graph
 // from direct: each module at the highest version anything requires.
 // Every module visited is fetched (and its hash checked or added).
-func selectVersions(direct []load.Require, sums mut map[string]string) ([]load.Require, error) {
+func selectVersions(root string, m load.ModFile, direct []load.Require, sums mut map[string]string) ([]load.Require, error) {
     let mut chosen map[string]string
     let mut todo []load.Require
     for r in direct {
@@ -120,7 +120,12 @@ func selectVersions(direct []load.Require, sums mut map[string]string) ([]load.R
             continue
         }
         visited.set(clone(key), true)
-        let dir, ?ferr = fetch(r.Path, r.Version, mut sums)
+        let mut dir, replaced = load.ReplaceDir(m, root, r.Path)
+        if !replaced {
+            // (a replaced module is read where it is: not fetched)
+            let fdir, ?ferr = fetch(r.Path, r.Version, mut sums)
+            dir = fdir
+        }
         let data, merr = os.ReadFile(dir + "/honk.mod")
         if merr != error.No {
             continue // no honk.mod: no requirements
@@ -148,6 +153,7 @@ func writeModSum(root string, m load.ModFile, direct []load.Require, selected []
     let mut reqs []load.Require
     let mut kept map[string]string
     for r in selected {
+        let _, replaced = load.ReplaceDir(m, root, r.Path)
         let mut indirect = true
         for d in direct {
             if d.Path == r.Path {
@@ -156,8 +162,10 @@ func writeModSum(root string, m load.ModFile, direct []load.Require, selected []
         }
         append(mut reqs, load.Require{ Path: clone(r.Path), Version: clone(r.Version), Indirect: indirect })
         let key = r.Path + " " + r.Version
-        let h, _ = sums.get(key)
-        kept.set(own key, clone(h))
+        let h, have = sums.get(key)
+        if !replaced || have {
+            kept.set(own key, clone(h))
+        }
     }
     let ?werr = os.WriteFile(root + "/honk.mod", []u8(load.FormatMod(m, reqs)))
     return load.WriteSum(root, kept)
@@ -279,6 +287,10 @@ func modCmd(args []string) int {
     match args[0] {
         "download" {
             for r in m.Requires {
+                let _, replaced = load.ReplaceDir(m, root, r.Path)
+                if replaced {
+                    continue // a local directory
+                }
                 let _, ferr = fetch(r.Path, r.Version, mut sums)
                 if ferr != error.No {
                     eprintErr(ferr)
@@ -295,6 +307,11 @@ func modCmd(args []string) int {
         "verify" {
             let mut bad = 0
             for r in m.Requires {
+                let _, replaced = load.ReplaceDir(m, root, r.Path)
+                if replaced && !isDirectory(root + "/vendor/" + r.Path) {
+                    fmt.Println(fmt.Sprintf("{}: replaced by a local directory, not verified", r.Path))
+                    continue
+                }
                 let mut dir = load.ModDir(load.ModCache(), r.Path, r.Version)
                 if isDirectory(root + "/vendor/" + r.Path) {
                     dir = root + "/vendor/" + r.Path
@@ -338,7 +355,11 @@ func vendor(root string, m load.ModFile, sums mut map[string]string) error {
     let ?rerr = os.RemoveAll(vdir)
     let mut list = ""
     for r in m.Requires {
-        let dir, ?ferr = fetch(r.Path, r.Version, mut sums)
+        let mut dir, replaced = load.ReplaceDir(m, root, r.Path)
+        if !replaced {
+            let fdir, ?ferr = fetch(r.Path, r.Version, mut sums)
+            dir = fdir
+        }
         let ?cerr = copyTree(dir, vdir + "/" + r.Path)
         list += r.Path + " " + r.Version + "\n"
     }

@@ -437,7 +437,13 @@ changed) before committing.
   path@version/...; the first use of a module checks its own honk.mod's
   requirements against the root's (`depCheck`), and a required module
   importing another must require it in its own honk.mod (2026-11-18,
-  `depReqs`: the root's selection alone let it use what it never declared). The root honk.mod lists
+  `depReqs`: the root's selection alone let it use what it never declared).
+  **replace** (2026-11-18, user's call, Go's form): `replace <path> =>
+  <dir>` in the root's honk.mod (`ModFile.Replaces`, `ReplaceDir`): a
+  required module read from a local directory with its own honk.mod, no
+  honk.sum entry; get's selection reads its requirements there, download/
+  verify skip it, vendor copies it (vendor/ then wins); files shown at
+  their directory. A dependency's replace lines are ignored. The root honk.mod lists
   the whole build (Go 1.17's pruned graph), so loading does no version
   selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
   --depth 1 --branch over $HONK_GITBASE, default https://; minimal

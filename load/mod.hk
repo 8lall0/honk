@@ -24,17 +24,43 @@ struct Require {
     Line     int
 }
 
+// Replace is a 'replace <path> => <dir>' line of honk.mod: the required
+// module is read from a local directory (relative to the project root, or
+// absolute) instead of the module cache, with no honk.sum entry. Only the
+// root's honk.mod replaces (Go's rule); a dependency's are ignored.
+struct Replace {
+    Path string
+    Dir  string
+    Line int
+}
+
 // ModFile is a parsed honk.mod.
 struct ModFile {
     Name     string
     Requires []Require
+    Replaces []Replace
     Links    []string
     Lines    []string // the text, for rewriting it
 }
 
+// ReplaceDir is the directory replacing module modPath (absolute, from
+// the project root), if honk.mod replaces it.
+func ReplaceDir(m ModFile, root string, modPath string) (string, bool) {
+    for r in m.Replaces {
+        if r.Path == modPath {
+            if path.IsAbs(r.Dir) {
+                return path.Clean(r.Dir), true
+            }
+            return path.Join(root, r.Dir), true
+        }
+    }
+    return "", false
+}
+
 // ParseMod reads honk.mod's text: 'module <name>' first, then 'require
-// <path> <version>' (optionally '// indirect'), 'link <library>', blank
-// lines and // comments. An error comes with its line (0: none).
+// <path> <version>' (optionally '// indirect'), 'replace <path> => <dir>',
+// 'link <library>', blank lines and // comments. An error comes with its
+// line (0: none).
 func ParseMod(src string) (ModFile, int, string) {
     let mut m ModFile
     let lines = strings.Split(src, "\n")
@@ -77,6 +103,26 @@ func ParseMod(src string) (ModFile, int, string) {
                 }
                 append(mut m.Requires, Require{ Path: clone(fields[1]), Version: clone(fields[2]), Indirect: indirect, Line: i + 1 })
             }
+            "replace" {
+                if len(fields) != 4 || fields[2] != "=>" {
+                    return m, i + 1, "expected 'replace <path> => <directory>'"
+                }
+                if !IsDepPath(fields[1]) {
+                    return m, i + 1, fmt.Sprintf("invalid module path {}: a host and a path, like github.com/user/repo",
+                        strconv.Quote(fields[1]))
+                }
+                let d = fields[3]
+                if !path.IsAbs(d) && !strings.HasPrefix(d, "./") && !strings.HasPrefix(d, "../") && d != "." && d != ".." {
+                    return m, i + 1, fmt.Sprintf("replace {}: the replacement is a local directory, written ./dir, ../dir or absolute",
+                        fields[1])
+                }
+                for r in m.Replaces {
+                    if r.Path == fields[1] {
+                        return m, i + 1, fmt.Sprintf("{} is replaced twice", fields[1])
+                    }
+                }
+                append(mut m.Replaces, Replace{ Path: clone(fields[1]), Dir: clone(d), Line: i + 1 })
+            }
             "link" {
                 if len(fields) != 2 {
                     return m, i + 1, "expected 'link <library>'"
@@ -84,7 +130,7 @@ func ParseMod(src string) (ModFile, int, string) {
                 append(mut m.Links, clone(fields[1]))
             }
             else {
-                return m, i + 1, fmt.Sprintf("unknown directive {} (module, require, link)", strconv.Quote(fields[0]))
+                return m, i + 1, fmt.Sprintf("unknown directive {} (module, require, replace, link)", strconv.Quote(fields[0]))
             }
         }
     }
