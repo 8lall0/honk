@@ -342,7 +342,16 @@ before the loop), and fixed arrays `[4]int` (copied on assignment,
 bounds-checked stores, `==`, printing). Strings and arrays: 1500
 optimized, 400 at -O0 and 300 under AddressSanitizer agree, once the
 model dropped a slice's elements last first, as honk does (the earlier
-observation had never had two D elements left). Its `example`s pin those rules to what the compiler
+observation had never had two D elements left). Then maps with struct
+keys (`map[P]int`: set, del, get, has, printing) and with D values
+(`map[int]D`: a replaced value dropped after the new one is made, a
+deleted one at the statement's end, a zero D for an absent key, the map
+dropped last inserted first, as arrays and maps now are), and `rc D` /
+`weak D` (handles copied and assigned, retained before the old one is
+released, the last one dropping the D; `count`, `read`, `==` identity,
+`upgrade` before and after the last handle goes, zero weak handles):
+1500 optimized, 400 at -O0 and 300 under AddressSanitizer with leak
+checks agree, nothing found. Its `example`s pin those rules to what the compiler
 was seen to do (`native_decide`: these are executable checks, not proofs,
 and the only use of that axiom here). `InterpGen.lean` generates random
 programs in that subset, printed as Honk with the lines the interpreter

@@ -436,6 +436,10 @@ inductive Cond where
   | kcmp (c : Cmp) (t : IntTy) (a b : KExpr)
   /-- of two floats of type t (IEEE: NaN is unordered) -/
   | fcmp (c : Cmp) (t : FTy) (a b : FExpr)
+  /-- `m.has(k)` on a map[P]int -/
+  | mhasP (m : String) (k : PExpr)
+  /-- `x == y` (eq) or `x != y` on rc D handles: identity -/
+  | req (eq : Bool) (x y : String)
 
 inductive Stmt where
   | letI (x : String) (n : Int)        -- let mut x = n
@@ -519,6 +523,28 @@ inductive Stmt where
   | printBoxI (e : Expr)
   | printBoxK (t : IntTy) (e : KExpr)
   | printBoxF (t : FTy) (e : FExpr)
+  | letMP (m : String)                          -- let mut m map[P]int
+  | msetP (m : String) (k : PExpr) (v : Expr)   -- m.set(k, v)
+  | mdelP (m : String) (k : PExpr)              -- m.del(k)
+  | mgetP (x : String) (m : String) (k : PExpr) -- let x, _ = m.get(k)
+  | printMP (m : String)
+  | letMD (m : String)                          -- let mut m map[int]D
+  /-- `m.set(k, v)`: the old value (if any) dropped after v is made -/
+  | msetD (m : String) (k : Expr) (v : DSrc)
+  /-- `m.del(k)`: the value moved out (a zero D if absent) is a temporary -/
+  | mdelD (m : String) (k : Expr)
+  | printMD (m : String)                        -- fmt.Println(m): map[1:D{id: 2}]
+  | letR (x : String) (e : DSrc)                -- let mut x = rc(e)
+  | setR (x : String) (e : DSrc)                -- x = rc(e)
+  | copyR (y x : String)                        -- let mut y = x
+  | assignR (x y : String)                      -- x = y
+  | printCnt (x : String)                       -- fmt.Println(x.count())
+  | readR (x : String)                          -- x.read(func(d D) { fmt.Println(d.id) })
+  /-- `let mut w = x.weak()`, or `let mut w weak D` -/
+  | letW (w : String) (x : Option String)
+  | setW (w x : String)                         -- w = x.weak()
+  /-- `{ let u, ok = w.upgrade(); fmt.Println(ok); if ok { fmt.Println(u.count()) } }` -/
+  | upW (w : String)
 
 structure Fn where
   params : List String
@@ -559,6 +585,14 @@ inductive Val where
   /-- a Meters -/
   | dm (n : Int)
   | arr (a : Array Int)
+  /-- a map[P]int, entries in insertion order -/
+  | mapP (es : List ((Int × Int) × Int))
+  /-- a map[int]D: keys and the ids of the D values it owns -/
+  | mapD (es : List (Int × Int))
+  /-- an rc D handle: its block in Out.rcs (none: the zero rc) -/
+  | rch (b : Option Nat)
+  /-- a weak D handle -/
+  | wk (b : Option Nat)
   /-- a closure: its parameter, body and environment (a borrowing one
   shares its definer's cells, an own one has its own) -/
   | clo (own : Bool) (p : String) (body : List Stmt) (cenv : List (String × Val))
@@ -582,6 +616,8 @@ structure Out where
   heap : Array Int := #[]
   /-- the program's generic functions -/
   gens : List GFn := []
+  /-- rc blocks: the D's id and the count of rc handles -/
+  rcs : Array (Int × Nat) := #[]
 
 inductive Flow where
   | normal (env : Env)
@@ -806,6 +842,49 @@ def getD (env : Env) (x : String) : M Int :=
   | some (.dv _ false) => stop (.stuck s!"{x} was moved")
   | _ => stop (.stuck s!"no D {x}")
 
+def getMapP (env : Env) (x : String) : M (List ((Int × Int) × Int)) :=
+  match lookup env x with
+  | some (.mapP es) => pure es
+  | _ => stop (.stuck s!"no map[P]int {x}")
+
+def getMapD (env : Env) (x : String) : M (List (Int × Int)) :=
+  match lookup env x with
+  | some (.mapD es) => pure es
+  | _ => stop (.stuck s!"no map[int]D {x}")
+
+def getRc (env : Env) (x : String) : M Nat :=
+  match lookup env x with
+  | some (.rch (some b)) => pure b
+  | _ => stop (.stuck s!"no rc {x}")
+
+def getWk (env : Env) (x : String) : M (Option Nat) :=
+  match lookup env x with
+  | some (.wk b) => pure b
+  | _ => stop (.stuck s!"no weak {x}")
+
+def showP (p : Int × Int) : String := s!"P\{x: {p.1}, y: {p.2}}"
+
+def showMapP (es : List ((Int × Int) × Int)) : String :=
+  "map[" ++ " ".intercalate (es.map fun (k, v) => s!"{showP k}:{v}") ++ "]"
+
+def showMapD (es : List (Int × Int)) : String :=
+  "map[" ++ " ".intercalate (es.map fun (k, v) => s!"{k}:D\{id: {v}}") ++ "]"
+
+/-- a new rc handle to the block of a D -/
+def newRc (id : Int) : M Nat := do
+  let o ← get
+  set { o with rcs := o.rcs.push (id, 1) }
+  pure o.rcs.size
+
+def retain (b : Nat) : M Unit :=
+  modify fun o => { o with rcs := o.rcs.modify b fun (id, n) => (id, n + 1) }
+
+/-- drops a handle: the last one drops the D -/
+def release (b : Nat) : M Unit := do
+  let (id, n) := (← get).rcs.getD b (0, 0)
+  modify fun o => { o with rcs := o.rcs.set! b (id, n - 1) }
+  if n == 1 then emit s!"drop {id}"
+
 def dropHeld : Held → M Unit
   | .d id => emit s!"drop {id}"
   | _ => pure ()
@@ -825,6 +904,13 @@ def dropDecl (env : Env) : List String → M Env
     | some (.ifcs a) => do
       for h in a.reverse do dropHeld h
       dropDecl (setVar env x (.ifcs #[])) rest
+    | some (.mapD es) => do
+      -- last inserted first
+      for (_, id) in es.reverse do emit s!"drop {id}"
+      dropDecl (setVar env x (.mapD [])) rest
+    | some (.rch (some b)) => do
+      release b
+      dropDecl (setVar env x (.rch none)) rest
     | _ => dropDecl env rest
 
 /-- drops the temporaries made since there were n -/
@@ -1090,6 +1176,14 @@ mutual
       let x ← evalF fns fuel env t a
       let y ← evalF fns fuel env t b
       pure (fcmp t (match c with | .lt => 0 | .le => 1 | .eq => 2 | .ne => 3) x y)
+    | .mhasP m k => do
+      let es ← getMapP env m
+      let key ← evalP fns fuel env k
+      pure (es.any (·.1 == key))
+    | .req eq x y => do
+      let a ← getRc env x
+      let b ← getRc env y
+      pure (if eq then a == b else a != b)
 
   partial def exec (fns : List Fn) (fuel : Nat) (env : Env) : Stmt → M Flow
     | .letI x n => do pure (.normal (setVar env x (← alloc n)))
@@ -1294,6 +1388,87 @@ mutual
       let n ← evalE fns fuel env e
       let h ← heldGrow (a.getD k.toNat .empty) n
       pure (.normal (setVar env xs (.ifcs (a.set! k.toNat h))))
+    | .letMP m => pure (.normal (setVar env m (.mapP [])))
+    | .msetP m k v => do
+      let es ← getMapP env m
+      let key ← evalP fns fuel env k
+      let val ← evalE fns fuel env v
+      let es' := if es.any (·.1 == key) then es.map (fun (a, b) => if a == key then (a, val) else (a, b))
+        else es ++ [(key, val)]
+      pure (.normal (setVar env m (.mapP es')))
+    | .mdelP m k => do
+      let es ← getMapP env m
+      let key ← evalP fns fuel env k
+      pure (.normal (setVar env m (.mapP (es.filter (·.1 != key)))))
+    | .mgetP x m k => do
+      let es ← getMapP env m
+      let key ← evalP fns fuel env k
+      let v := match es.find? (·.1 == key) with | some (_, v) => v | none => 0
+      pure (.normal (setVar env x (.int v)))
+    | .printMP m => do
+      emit (showMapP (← getMapP env m))
+      pure (.normal env)
+    | .letMD m => pure (.normal (setVar env m (.mapD [])))
+    | .msetD m k v => do
+      let es ← getMapD env m
+      let key ← evalE fns fuel env k
+      let (id, env') ← evalD fns fuel env v
+      match es.find? (·.1 == key) with
+      | some (_, old) => do
+        emit s!"drop {old}"
+        pure (.normal (setVar env' m (.mapD (es.map fun (a, b) => if a == key then (a, id) else (a, b)))))
+      | none => pure (.normal (setVar env' m (.mapD (es ++ [(key, id)]))))
+    | .mdelD m k => do
+      let es ← getMapD env m
+      let key ← evalE fns fuel env k
+      let id := match es.find? (·.1 == key) with | some (_, v) => v | none => 0
+      modify fun o => { o with temps := id :: o.temps }
+      pure (.normal (setVar env m (.mapD (es.filter (·.1 != key)))))
+    | .printMD m => do
+      emit (showMapD (← getMapD env m))
+      pure (.normal env)
+    | .letR x e => do
+      let (id, env') ← evalD fns fuel env e
+      pure (.normal (setVar env' x (.rch (some (← newRc id)))))
+    | .setR x e => do
+      -- the new value first, then the old handle goes
+      let (id, env') ← evalD fns fuel env e
+      let b ← newRc id
+      release (← getRc env' x)
+      pure (.normal (setVar env' x (.rch (some b))))
+    | .copyR y x => do
+      let b ← getRc env x
+      retain b
+      pure (.normal (setVar env y (.rch (some b))))
+    | .assignR x y => do
+      let b ← getRc env y
+      retain b
+      release (← getRc env x)
+      pure (.normal (setVar env x (.rch (some b))))
+    | .printCnt x => do
+      let b ← getRc env x
+      emit s!"{((← get).rcs.getD b (0, 0)).2}"
+      pure (.normal env)
+    | .readR x => do
+      let b ← getRc env x
+      emit s!"{((← get).rcs.getD b (0, 0)).1}"
+      pure (.normal env)
+    | .letW w x => do
+      let b ← match x with | some x => do pure (some (← getRc env x)) | none => pure none
+      pure (.normal (setVar env w (.wk b)))
+    | .setW w x => do
+      let b ← getRc env x
+      pure (.normal (setVar env w (.wk (some b))))
+    | .upW w => do
+      let o ← get
+      let n := match ← getWk env w with
+        | some b => (o.rcs.getD b (0, 0)).2
+        | none => 0
+      if n > 0 then do
+        emit "true"
+        emit s!"{n + 1}"
+      else emit "false"
+      pure (.normal env)
     | .printBoxI e => do
       emit s!"Box[int]\{v: {← evalE fns fuel env e}}"
       pure (.normal env)
@@ -1323,7 +1498,9 @@ mutual
       let n := (← get).temps.length
       let f ← exec fns fuel env s
       dropTemps n
-      let decl' := match s with | .letD x _ | .letIf x _ | .letIfs x => x :: decl | _ => decl
+      let decl' := match s with
+        | .letD x _ | .letIf x _ | .letIfs x | .letMD x | .letR x _ | .copyR x _ => x :: decl
+        | _ => decl
       match f with
       | .normal env' => execBlk fns fuel env' decl' rest
       | f => do pure (f.withEnv (← dropDecl f.env decl'))
@@ -1531,5 +1708,22 @@ example : (run [] [.letD "a" (.mk (.lit 1)), .setD "a" (.mk (.lit 2)), .letD "b"
       .ite (.cmp .eq (.var "i") (.lit 1)) [.cont] [], .ite (.cmp .eq (.var "i") (.lit 2)) [.brk] [],
       .print (.lit 9)]]).1
   = ["drop 1", "drop 3", "9", "drop 0", "drop 1", "drop 2", "drop 4", "drop 2"] := by native_decide
+
+-- maps with struct keys and D values, rc and weak, as observed
+-- (2026-11-18): a replaced or deleted value is dropped (a zero D when
+-- the key is absent), the map drops last inserted first; the last rc
+-- handle drops the D, retained before the old one is released
+example : (run [] [.letMP "m", .msetP "m" (.plit (.lit 1) (.lit (-2))) (.lit 3), .msetP "m" (.plit (.lit 0) (.lit 0)) (.lit 4),
+    .msetP "m" (.plit (.lit 1) (.lit (-2))) (.lit 5), .printMP "m", .mdelP "m" (.plit (.lit 1) (.lit (-2))), .printMP "m",
+    .ite (.mhasP "m" (.plit (.lit 0) (.lit 0))) [.print (.lit 1)] [],
+    .loop "i" 1 [.letMD "q", .msetD "q" (.lit 1) (.mk (.lit 10)), .msetD "q" (.lit 2) (.mk (.lit 20)),
+      .msetD "q" (.lit 1) (.mk (.lit 11)), .printMD "q", .mdelD "q" (.lit 2), .mdelD "q" (.lit 5),
+      .msetD "q" (.lit 3) (.lit (.lit 30))],
+    .letR "r" (.mk (.lit 100)), .printCnt "r", .copyR "r2" "r", .printCnt "r", .letW "w" (some "r"), .readR "r",
+    .setR "r" (.mk (.lit 200)), .printCnt "r2", .upW "w", .assignR "r2" "r", .print (.lit 7), .upW "w",
+    .printCnt "r", .letW "z" none, .upW "z"]).1
+  = ["map[P{x: 1, y: -2}:5 P{x: 0, y: 0}:4]", "map[P{x: 0, y: 0}:4]", "1",
+     "drop 10", "map[1:D{id: 11} 2:D{id: 20}]", "drop 20", "drop 0", "drop 30", "drop 11",
+     "1", "2", "100", "1", "true", "2", "drop 100", "7", "false", "2", "false", "drop 200"] := by native_decide
 
 end Honk.Interp

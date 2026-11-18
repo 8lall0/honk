@@ -67,6 +67,10 @@ structure Scope where
   rs : List String := []            -- runes (string range loops)
   arrs : List String := []          -- [4]int variables
   js : List (String × Nat) := []    -- is bindings and the kind tested
+  mps : List String := []           -- map[P]int variables
+  mds : List String := []           -- map[int]D variables
+  rcs : List String := []           -- rc D variables (never zero)
+  wks : List String := []           -- weak D variables
 
 def Scope.ints (s : Scope) : List String := s.mv ++ s.rv
 def Scope.slices (s : Scope) : List String := s.rw ++ s.ro
@@ -340,6 +344,14 @@ def genP (sc : Scope) (d : Nat) : Gen PExpr := do
 
 def cmps : List Cmp := [.lt, .le, .eq, .ne]
 
+/-- a P key from few values, so that keys meet: a variable or a literal of
+small fields -/
+def smallP (sc : Scope) : Gen PExpr := do
+  if !sc.ps.isEmpty && (← rand 4) == 0 then pure (.pvar (← pickFrom sc.ps)) else do
+  let x ← genE sc none 1
+  let y ← genE sc none 1
+  pure (.plit (.bin .band x (.lit 1)) (.bin .band y (.lit 1)))
+
 def genC (sc : Scope) (d : Nat) : Gen Cond := do
   let which ← rand 6
   if which == 0 then do
@@ -355,6 +367,10 @@ def genC (sc : Scope) (d : Nat) : Gen Cond := do
   else if which == 4 then do
     let t ← pickTy
     pure (.kcmp (cmps.getD (← rand cmps.length) .lt) t (← genK sc t none d) (← genK sc t none d))
+  else if which == 5 && !sc.mps.isEmpty && (← rand 2) == 0 then do
+    pure (.mhasP (← pickFrom sc.mps) (← smallP sc))
+  else if which == 5 && !sc.rcs.isEmpty && (← rand 2) == 0 then do
+    pure (.req ((← rand 2) == 0) (← pickFrom sc.rcs) (← pickFrom sc.rcs))
   else if which == 5 && (← rand 2) == 0 then do
     let t ← pickFTy
     pure (.fcmp (cmps.getD (← rand cmps.length) .lt) t (← genF sc t none d) (← genF sc t none d))
@@ -444,6 +460,8 @@ def readsC : Cond → List String
   | .aeq _ x y => [x, y]
   | .kcmp _ _ a b => readsK a ++ readsK b
   | .fcmp _ _ a b => readsF a ++ readsF b
+  | .mhasP m k => m :: readsP k
+  | .req _ x y => [x, y]
 
 partial def readsS : Stmt → List String
   | .letE _ e | .set _ e | .print e | .ret e => readsE e
@@ -492,6 +510,15 @@ partial def readsS : Stmt → List String
   | .setA _ y => [y]
   | .setDm x _ e => x :: readsE e
   | .printDm x => [x]
+  | .msetP m k v => m :: readsP k ++ readsE v
+  | .mdelP m k | .mgetP _ m k => m :: readsP k
+  | .printMP m | .printMD m => [m]
+  | .msetD m k v => m :: readsE k ++ readsD v
+  | .mdelD m k => m :: readsE k
+  | .letR _ e | .setR _ e => readsD e
+  | .copyR _ x | .printCnt x | .readR x | .setW _ x | .upW x => [x]
+  | .assignR x y => [x, y]
+  | .letW _ x => x.toList
   | _ => []
 
 /-- the variables a statement assigns (in nested blocks too) -/
@@ -508,6 +535,8 @@ partial def assignsS : Stmt → List String
 partial def movedS : Stmt → List String
   | .letD _ (.mv y) | .letD _ (.pass y) | .setD _ (.mv y) | .setD _ (.pass y) | .sinkD y => [y]
   | .letIf _ (some (.mv y)) | .setIf _ (.mv y) | .pushI _ (.mv y) | .storeI _ _ (.mv y) => [y]
+  | .msetD _ _ (.mv y) | .msetD _ _ (.pass y) | .letR _ (.mv y) | .letR _ (.pass y) | .setR _ (.mv y)
+  | .setR _ (.pass y) => [y]
   | .isI _ _ _ body els => body.flatMap movedS ++ els.flatMap movedS
   | .loopL _ _ _ body | .srange _ _ _ body => body.flatMap movedS
   | .matchI _ arms els => arms.flatMap (·.2.flatMap movedS) ++ els.flatMap movedS
@@ -545,7 +574,9 @@ def genDSrc (sc : Scope) (x : String) : Gen DSrc := do
 partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (List Stmt)
   | 0 => pure []
   | n + 1 => do
-    let k ← rand 83
+    let k0 ← rand 103
+    -- the batch 3 statements on maps, rc and weak, weighted up
+    let k := if k0 ≥ 95 then [84, 87, 88, 91, 92, 94, 94, 89].getD (k0 - 95) 0 else k0
     let rest (sc' : Scope) := genBlock sc' inFn depth n
     let d := 2
     match k with
@@ -893,6 +924,105 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
       if sc.cs.isEmpty then rest sc else do
         let c ← pickFrom (sc.cs.map (·.1))
         pure (.print (.callC c (← genE sc none d)) :: (← rest sc))
+    | 83 => do
+      let m ← fresh "qp"
+      let sc' := { sc with mps := m :: sc.mps }
+      let mut ops : List Stmt := []
+      for _ in [0:(← rand 4)] do
+        ops := ops ++ [← match ← rand 4 with
+          | 0 => do pure (Stmt.mdelP m (← smallP sc'))
+          | 1 => do pure (Stmt.printMP m)
+          | _ => do pure (Stmt.msetP m (← smallP sc') (← genE sc' none d))]
+      let more ← rest sc'
+      pure (.letMP m :: ops ++ more ++ useAll [m] (ops ++ more))
+    | 84 =>
+      if sc.mps.isEmpty then rest sc else do
+        let m ← pickFrom sc.mps
+        match ← rand 4 with
+        | 0 | 1 => pure (.msetP m (← smallP sc) (← genE sc none d) :: (← rest sc))
+        | 2 => pure (.mdelP m (← smallP sc) :: (← rest sc))
+        | _ => pure (.printMP m :: (← rest sc))
+    | 85 =>
+      if sc.mps.isEmpty then rest sc else do
+        let g ← fresh "g"
+        let m ← pickFrom sc.mps
+        let k ← smallP sc
+        let more ← rest { sc with rv := g :: sc.rv }
+        pure (.mgetP g m k :: more ++ useAll [g] more)
+    | 86 => do
+      let m ← fresh "qd"
+      let mut sc' := { sc with mds := m :: sc.mds }
+      let mut ops : List Stmt := []
+      for _ in [0:(← rand 4)] do
+        let key := Expr.bin .band (← genE sc' none 1) (.lit 3)
+        let st ← match ← rand 5 with
+          | 0 => pure (Stmt.mdelD m key)
+          | 1 => pure (Stmt.printMD m)
+          | _ => do pure (Stmt.msetD m key (← genDSrc sc' ""))
+        ops := ops ++ [st]
+        sc' := sc'.after [st]
+      let more ← rest sc'
+      pure (.letMD m :: ops ++ more ++ useAll [m] (ops ++ more))
+    | 87 | 88 =>
+      if sc.mds.isEmpty then rest sc else do
+        let m ← pickFrom sc.mds
+        let key := Expr.bin .band (← genE sc none 1) (.lit 3)
+        match ← rand 5 with
+        | 0 => pure (.mdelD m key :: (← rest sc))
+        | 1 => pure (.printMD m :: (← rest sc))
+        | _ => do
+          let e ← genDSrc sc ""
+          let st := Stmt.msetD m key e
+          pure (st :: (← rest (sc.after [st])))
+    | 89 | 90 => do
+      let x ← fresh "hr"
+      if !sc.rcs.isEmpty && (← rand 3) == 0 then do
+        let more ← rest { sc with rcs := x :: sc.rcs }
+        pure (.copyR x (← pickFrom sc.rcs) :: more ++ useAll [x] more)
+      else do
+        let e ← genDSrc sc ""
+        let st := Stmt.letR x e
+        let mut sc' := { (sc.after [st]) with rcs := x :: sc.rcs }
+        -- half watch it through a weak handle while handles come and go
+        let mut ops : List Stmt := []
+        let mut ws : List String := []
+        if (← rand 2) == 0 then
+          let w ← fresh "wk"
+          ops := [Stmt.letW w (some x)]
+          ws := [w]
+        for _ in [0:(← rand 4)] do
+          let st ← match ← rand 5 with
+            | 0 => do pure (Stmt.assignR (← pickFrom sc'.rcs) (← pickFrom sc'.rcs))
+            | 1 => do pure (Stmt.setR (← pickFrom sc'.rcs) (← genDSrc sc' ""))
+            | 2 => do pure (Stmt.readR (← pickFrom sc'.rcs))
+            | 3 => do pure (Stmt.printCnt (← pickFrom sc'.rcs))
+            | _ => if ws.isEmpty then pure (Stmt.printCnt x) else pure (Stmt.upW (ws.getD 0 ""))
+          ops := ops ++ [st]
+          sc' := sc'.after [st]
+        let more ← rest { sc' with wks := ws ++ sc'.wks }
+        pure (st :: ops ++ more ++ useAll (x :: ws) (ops ++ more))
+    | 91 =>
+      if sc.rcs.isEmpty then rest sc else do
+        let x ← pickFrom sc.rcs
+        if (← rand 2) == 0 then pure (.assignR x (← pickFrom sc.rcs) :: (← rest sc)) else do
+          let e ← genDSrc sc ""
+          let st := Stmt.setR x e
+          pure (st :: (← rest (sc.after [st])))
+    | 92 =>
+      if sc.rcs.isEmpty then rest sc else do
+        let x ← pickFrom sc.rcs
+        if (← rand 2) == 0 then pure (.printCnt x :: (← rest sc)) else pure (.readR x :: (← rest sc))
+    | 93 =>
+      if sc.rcs.isEmpty && (← rand 4) != 0 then rest sc else do
+      let w ← fresh "wk"
+      let src ← if sc.rcs.isEmpty || (← rand 6) == 0 then pure none else do pure (some (← pickFrom sc.rcs))
+      let more ← rest { sc with wks := w :: sc.wks }
+      pure (.letW w src :: more ++ useAll [w] more)
+    | 94 =>
+      if sc.wks.isEmpty then rest sc else do
+        let w ← pickFrom sc.wks
+        if !sc.rcs.isEmpty && (← rand 3) == 0 then pure (.setW w (← pickFrom sc.rcs) :: (← rest sc))
+        else pure (.upW w :: (← rest sc))
     | _ => rest sc
 where
   /-- 1-3 arms of distinct values from pool (1-2 each), and an else -/
@@ -927,6 +1057,10 @@ where
     let read := after.flatMap readsS
     xs.filterMap fun x =>
       if read.contains x then none
+      else if x.startsWith "qp" then some (.printMP x)
+      else if x.startsWith "qd" then some (.printMD x)
+      else if x.startsWith "hr" then some (.printCnt x)
+      else if x.startsWith "wk" then some (.upW x)
       else if x.startsWith "s" then some (.print (.len x))
       else if x.startsWith "t" then some (.printS (.svar x))
       else if x.startsWith "r" then some (.printP x)
@@ -1026,6 +1160,11 @@ def iSrc : ISrc → String
   | .d e => s!"mk({eSrc e})"
   | .mv y => y
 
+/-- a D source as an own argument -/
+def dArg : DSrc → String
+  | .mv y => s!"own {y}"
+  | e => dSrc e
+
 def kindName : Nat → String
   | 0 => "Sq" | 1 => "Rc" | _ => "D"
 
@@ -1049,6 +1188,8 @@ def cSrc : Cond → String
   | .kcmp c t a b => s!"{eSrc.kSrcE t a} {c.sym} {eSrc.kSrcE t b}"
   | .aeq eq x y => s!"{x} " ++ (if eq then "==" else "!=") ++ s!" {y}"
   | .fcmp c t a b => s!"{eSrc.fSrcE t a} {c.sym} {eSrc.fSrcE t b}"
+  | .mhasP m k => s!"{m}.has({pSrc k})"
+  | .req eq x y => s!"{x} " ++ (if eq then "==" else "!=") ++ s!" {y}"
 
 partial def sSrc (d : Nat) : Stmt → List String
   | .letI x n => [ind d ++ s!"let mut {x} = {n}"]
@@ -1141,6 +1282,25 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .letDm x e => [ind d ++ s!"let mut {x} Meters = Meters({eSrc e})"]
   | .setDm x o e => [ind d ++ s!"{x} = {x} {o.sym} Meters({eSrc e})"]
   | .printDm x => [ind d ++ s!"fmt.Println({x})"]
+  | .letMP m => [ind d ++ s!"let mut {m} map[P]int"]
+  | .msetP m k v => [ind d ++ s!"{m}.set({pSrc k}, {eSrc v})"]
+  | .mdelP m k => [ind d ++ s!"{m}.del({pSrc k})"]
+  | .mgetP x m k => [ind d ++ s!"let {x}, _ = {m}.get({pSrc k})"]
+  | .printMP m | .printMD m => [ind d ++ s!"fmt.Println({m})"]
+  | .letMD m => [ind d ++ s!"let mut {m} map[int]D"]
+  | .msetD m k v => [ind d ++ s!"{m}.set({eSrc k}, {dArg v})"]
+  | .mdelD m k => [ind d ++ s!"{m}.del({eSrc k})"]
+  | .letR x e => [ind d ++ s!"let mut {x} = rc({dArg e})"]
+  | .setR x e => [ind d ++ s!"{x} = rc({dArg e})"]
+  | .copyR y x => [ind d ++ s!"let mut {y} = {x}"]
+  | .assignR x y => [ind d ++ s!"{x} = {y}"]
+  | .printCnt x => [ind d ++ s!"fmt.Println({x}.count())"]
+  | .readR x => [ind d ++ s!"{x}.read(func(d D) \{", ind (d + 1) ++ "fmt.Println(d.id)", ind d ++ "})"]
+  | .letW w none => [ind d ++ s!"let mut {w} weak D"]
+  | .letW w (some x) => [ind d ++ s!"let mut {w} = {x}.weak()"]
+  | .setW w x => [ind d ++ s!"{w} = {x}.weak()"]
+  | .upW w => [ind d ++ "{", ind (d + 1) ++ s!"let u, ok = {w}.upgrade()", ind (d + 1) ++ "fmt.Println(ok)",
+      ind (d + 1) ++ "if ok {", ind (d + 2) ++ "fmt.Println(u.count())", ind (d + 1) ++ "}", ind d ++ "}"]
   | .printBoxI e => [ind d ++ s!"fmt.Println(Box[int]\{ v: {eSrc e} })"]
   | .printBoxK t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.kSrcE t e} })"]
   | .printBoxF t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.fSrcE t e} })"]

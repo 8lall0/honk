@@ -4,7 +4,8 @@ the reference interpreter (proof/HonkProof/Interp.lean, phase 3 step 1).
 
 proof's honkdiff executable (mode interp) generates N random programs
 (ints of every width with checked arithmetic, conversions and wrapping,
-f64/f32 with their formatting, slices, strings, a struct, maps, an enum
+f64/f32 with their formatting, slices, strings, a struct, maps (int, struct
+keys, D values), rc and weak handles to D values, an enum
 and match, branches, loops with break and continue, functions with early
 returns, closures (borrowing and own, passed to functions), an
 interface with three implementations (calls, is tests, []Sh), generic
