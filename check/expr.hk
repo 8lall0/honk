@@ -631,7 +631,28 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         return TBool
     }
     let mut vsym = -1
-    if e.Mod != "" {
+    if e.Enum != "" {
+        // x is mod.Enum.Variant(...)
+        let imp = c.lookup(e.Mod, false)
+        if imp < 0 || c.syms[imp].Kind != SymModule {
+            c.errorf(e.Pos, fmt.Sprintf("unknown module {}", e.Mod))
+            return TBool
+        }
+        c.usedImps.set(imp, true)
+        let tsym = c.member(c.syms[imp].Import, e.Mod, e.Enum, e.Pos)
+        if tsym < 0 {
+            return TBool
+        }
+        if c.syms[tsym].Kind != SymType {
+            c.errorf(e.Pos, fmt.Sprintf("{}.{} is not an enum type", e.Mod, e.Enum))
+            return TBool
+        }
+        vsym = c.typeVariant(tsym, e.Variant)
+        if vsym < 0 {
+            c.errorf(e.Pos, fmt.Sprintf("{}.{} has no variant {}", e.Mod, e.Enum, e.Variant))
+            return TBool
+        }
+    } else if e.Mod != "" {
         let imp = c.lookup(e.Mod, false)
         if imp >= 0 && c.syms[imp].Kind == SymModule {
             c.usedImps.set(imp, true)

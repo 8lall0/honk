@@ -811,6 +811,12 @@ func (ps mut parser) matchPattern() Expr {
             let sel, _ = ps.expectIdent()
             ie.Mod = take(mut ie.Variant)
             ie.Variant = sel
+            if ps.isOp(".") {
+                ps.advance()
+                let v, _ = ps.expectIdent()
+                ie.Enum = take(mut ie.Variant)
+                ie.Variant = v
+            }
         }
     }
     if ps.isOp("(") {
@@ -840,6 +846,9 @@ func (ps parser) isPatternShape() bool {
     let mut k = 1
     if ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent {
         k = 3
+        if ps.isOpAt(3, ".") && ps.kindAt(4) == TokIdent {
+            k = 5 // mod.Enum.Variant
+        }
     }
     if ps.isOpAt(k, "(") {
         k++
@@ -1173,6 +1182,13 @@ func (ps mut parser) cmpExpr() Expr {
             let sel, _ = ps.expectIdent()
             ie.Mod = take(mut ie.Variant)
             ie.Variant = sel
+            if ps.isOp(".") {
+                // mod.Enum.Variant
+                ps.advance()
+                let v, _ = ps.expectIdent()
+                ie.Enum = take(mut ie.Variant)
+                ie.Variant = v
+            }
         }
         if ps.isOp("(") {
             ps.advance()

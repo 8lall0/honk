@@ -56,7 +56,11 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
                 } else {
                     // a name (or mod.name) on a value subject: a constant
                     let mut v = syntax.EIdent(syntax.Ident{ Id: ie.Id, Pos: ie.Pos, Name: clone(ie.Variant) })
-                    if ie.Mod != "" {
+                    if ie.Enum != "" {
+                        let m = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: clone(ie.Mod) })
+                        let en = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: ie.Pos, X: new(own m), Name: clone(ie.Enum) })
+                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(own en), Name: clone(ie.Variant) })
+                    } else if ie.Mod != "" {
                         let base = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: clone(ie.Mod) })
                         v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(own base), Name: clone(ie.Variant) })
                     }

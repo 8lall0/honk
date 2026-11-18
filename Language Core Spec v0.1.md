@@ -218,7 +218,7 @@ let s = Circle(2.0)
 
 Variant names are in scope wherever the enum is. Fields are reached only through `is` (see Control flow).
 
-Several enums of a module may have a variant of the same name (`Empty`, `None`, `Off`). A use of such a name is resolved by its context: the type an `is` tests (`if s is Empty`), or the type expected where it appears (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`). Where nothing tells, it is an error that asks for the enum: `Shape.Empty`, `Shape.Circle(1.5)`, `geometry.Shape.Circle(2.0)`. That qualified form works for every variant. A variant name cannot also name a function, type or constant of the module.
+Several enums of a module may have a variant of the same name (`Empty`, `None`, `Off`). A use of such a name is resolved by its context: the type an `is` tests (`if s is Empty`), or the type expected where it appears (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`). Where nothing tells, it is an error that asks for the enum: `Shape.Empty`, `Shape.Circle(1.5)`, `geometry.Shape.Circle(2.0)`. That qualified form works for every variant, in `is` tests and `match` patterns too (`if s is geometry.Shape.Circle(r)`). A variant name cannot also name a function, type or constant of the module.
 
 ### Function types
 

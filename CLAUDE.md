@@ -194,7 +194,9 @@ changed) before committing.
   subject's type) and recorded as the real variant in Uses/Sels, so later
   passes see no difference; `Shape.Circle`, `mod.Shape.Circle`,
   `Maybe.None[T]` and `x is Shape.Circle(r)` name one through its enum
-  (`enumVariants`, `qualifiedVariant`).
+  (`enumVariants`, `qualifiedVariant`); in is tests and match patterns
+  too, `x is mod.Enum.Variant(..)` (2026-11-18: `IsExpr.Enum`; it did
+  not parse).
 - **Defined types** (2026-11-12, user's call, for time.Duration): `type
   Duration int` (contextual word at top level; `syntax.TypeDecl`,
   `File.Types`), over any basic type but error. Rules about strings,
