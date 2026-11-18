@@ -14,10 +14,11 @@ def main (args : List String) : IO UInt32 := do
   | .error e =>
     IO.eprintln s!"honkverify: {file}: {e}"
     return 2
-  | .ok fns =>
+  | .ok (fns, facts) =>
     let mut bad := 0
+    let verrs := checkViews fns facts
     for f in fns do
-      let errs := checkFn f
+      let errs := checkFn f ++ (verrs.filter (·.1 == f.header)).map (·.2)
       if !errs.isEmpty then
         bad := bad + 1
         IO.println s!"{f.header}: refused"

@@ -41,7 +41,47 @@ func (c mut Checker) VerifyIR(p load.Program) []string {
         c.fn = fd.Id
         c.vfunc(p, fd)
     }
+    c.vfacts(p)
     return take(mut c.vlines)
+}
+
+// vfacts writes what views need that no body shows: the std natives,
+// which may do anything with a []T parameter (`native fn idx...`), and the
+// methods implementing each interface method called (`impl i<k> fn`).
+func (c mut Checker) vfacts(p load.Program) {
+    for m in 0..len(p.Modules) {
+        for f in 0..len(p.Modules[m].Files) {
+            for fd in p.Modules[m].Files[f].Funcs {
+                if fd.HasBody || !isStdPath(c.modPaths[m]) || fillsOnly(fmt.Sprintf("{}.{}", c.modPaths[m], fd.Name)) {
+                    continue
+                }
+                let mut ps, _ = c.info.Params.get(fd.Id)
+                let mut list = ""
+                for s in ps {
+                    if s >= 0 && c.paramOf.has(s) && c.ts.kind(c.syms[s].Type) == KSlice {
+                        let r, _ = c.paramOf.get(s)
+                        append(mut list, fmt.Sprintf(" {}", r.Idx))
+                    }
+                }
+                if list != "" {
+                    c.vemit(fmt.Sprintf("native {}{}", fd.Id, list))
+                }
+            }
+        }
+    }
+    for k in 0..len(c.ifaceCallees) {
+        let ic = clone(c.ifaceCallees[k])
+        for n in 0..len(c.ts.named) {
+            if c.ts.named[n].Kind == NIface || !c.ts.named[n].Methods.has(ic.Method) {
+                continue
+            }
+            if c.ts.implements(c.ts.named[n].T, ic.Iface) != "" {
+                continue
+            }
+            let d, _ = c.ts.named[n].Methods.get(ic.Method)
+            c.vemit(fmt.Sprintf("impl i{} {}", k, d))
+        }
+    }
 }
 
 func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
@@ -51,12 +91,25 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     let mut none map[int]int
     c.vclos = none
     truncate(mut c.vlitBodies, 0)
-    c.vemit(fmt.Sprintf("fn {}:{} {}", c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
+    c.vemit(fmt.Sprintf("fn {} {}:{} {}", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
     let mut ps, _ = c.info.Params.get(fd.Id)
-    for s in ps {
-        if s >= 0 {
-            c.vemit("param " + c.vsym(s))
+    for k in 0..len(ps) {
+        let s = ps[k]
+        if s < 0 {
+            continue
         }
+        // the index views.hk counts (receivers apart), and whether it is a
+        // slice (only those can grow under a view)
+        let mut idx = "r"
+        if c.paramOf.has(s) {
+            let r, _ = c.paramOf.get(s)
+            idx = fmt.Sprintf("{}", r.Idx)
+        }
+        let mut sl = "-"
+        if c.ts.kind(c.syms[s].Type) == KSlice {
+            sl = "s"
+        }
+        c.vemit(fmt.Sprintf("param {} {} {}", c.vsym(s), idx, sl))
     }
     for s in fd.Body.Stmts {
         c.vstmt(p, s)
@@ -297,6 +350,13 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             c.vclos.set(f, fl.Id)
         } else {
             c.vlockPlace(f, s.Value, "", s.Pos)
+            if s.MutBorrow {
+                let pl = c.placeOf(s.Value)
+                if pl.isPlace && pl.direct && pl.root >= 0 {
+                    // what the borrow does is not followed: as if it grew
+                    c.vemit(fmt.Sprintf("mutborrow {} {}", c.vsym(pl.root), vpos(s.Pos)))
+                }
+            }
         }
         return
     }
@@ -564,6 +624,13 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
         }
         append(mut list, " " + c.vsym(s))
     }
+    if c.info.MutCaptures.has(fl.Id) {
+        let mut changed, _ = c.info.MutCaptures.get(fl.Id)
+        append(mut list, " |")
+        for s in changed {
+            append(mut list, " " + c.vsym(s))
+        }
+    }
     append(mut c.vlitBodies, clone(fl.Body))
     c.vopen("fnlit" + list)
     for s in fl.Body.Stmts {
@@ -626,13 +693,24 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.get(call.Id)
-    c.vopen("call " + vpos(call.Pos))
+    let mut callee = "v" // a function value: not seen
+    if ci.Kind == CallBuiltin {
+        callee = "b:" + ci.Name
+    } else {
+        let k = c.viewCallee(ci)
+        if k >= 0 {
+            callee = fmt.Sprintf("{}", k)
+        } else if k <= ifaceBase {
+            callee = fmt.Sprintf("i{}", ifaceBase - k)
+        }
+    }
+    c.vopen(fmt.Sprintf("call {} {}", callee, vpos(call.Pos)))
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.vcloneFunc(call.Args[0].X)
     }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         if call.Fun is syntax.ESelector(sel) {
-            c.varg(p, sel.X, ci.Recv.Mode)
+            c.varg(p, sel.X, ci.Recv.Mode, "r")
         }
     } else if ci.Kind == CallValue {
         c.vread(p, call.Fun)
@@ -646,7 +724,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
-        c.varg(p, call.Args[i].X, mode)
+        c.varg(p, call.Args[i].X, mode, fmt.Sprintf("{}", i))
     }
     c.vclose()
     if ci.Kind == CallValue {
@@ -657,7 +735,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     }
 }
 
-func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int) {
+func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
@@ -696,7 +774,11 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int) {
     if mode == syntax.ModeMut {
         word = "mut"
     }
-    c.vemit(fmt.Sprintf("arg {} {} {} {}", word, c.vsym(pl.root), vpath(pl.path), vpos(pos)))
+    let mut view = "-"
+    if pl.view {
+        view = "view"
+    }
+    c.vemit(fmt.Sprintf("arg {} {} {} {} {} {}", word, c.vsym(pl.root), vpath(pl.path), idx, view, vpos(pos)))
 }
 
 // vclosureLit: the literal of a closure that borrows (a literal, or a

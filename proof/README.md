@@ -435,7 +435,7 @@ test that the verifier refuses it too).
 `scripts/verify.sh` (nightly): every function of the compiler, of every
 example and of every std module with tests is accepted (63000 functions,
 std counted once per program); every must-fail program own.hk refuses
-for ownership is refused by the verifier too (55), and on ownmatrix's
+or views.hk is refused by the verifier too (57), and on ownmatrix's
 1262 programs both give the expected verdict. The first runs found two
 holes in own.hk, both fixed: assigning `p.a` restored a moved-out
 `p.ab` (moved fields were matched by string prefix, not by field), and a
@@ -445,9 +445,21 @@ memory-safe only because the backend zeroes a moved-out field: a later
 use read an empty value, and a field of a type with a drop method would
 have been dropped as a zero value.
 
-Not in the IR yet: views.hk's growth analysis (fragment 10: a view
-passed to a function that may grow its parameter), calls the type
-checker records no CallInfo for, and asm beyond its operands. Step 3
-proves `Verify.lean`'s checker sound against one Core machine joining
-fragments 4, 8, 9 and 10.
+Views (fragment 10) are judged too, from the events rather than from
+views.hk's records: each call names its callee (a function, an interface
+method, a built-in, a function value), each argument its index and
+whether it is a view; a []T parameter grows when its function assigns
+it whole, borrows it whole as mut, changes it in a closure, or passes
+it whole as mut to a built-in that grows, a function value or a
+parameter that grows; std natives' []T parameters grow, and an
+interface method's when an implementing method's does (`native` and
+`impl` lines). The least such set is found as a fixed point over the
+whole program, and every view passed as mut must reach a parameter
+outside it. `modeldiff.py` with HONK_VERIFIER set also compares the
+verifier with honk on the fragments' generated programs (1000 each of
+the borrows, nested, views and conc modes: all agree). Calls without
+call information (which own.hk skips) occur only in programs with type
+errors, where the ownership pass does not run: none in the compiler or
+the examples. Step 3 proves `Verify.lean`'s checker sound against one
+Core machine joining fragments 4, 8, 9 and 10.
 

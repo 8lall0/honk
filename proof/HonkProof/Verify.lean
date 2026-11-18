@@ -35,25 +35,40 @@ inductive Ev where
   | bad (why : String) (pos : String)
   | capmove (s : Sym) (pos : String)
   | capchange (self : Option Sym) (ss : List Sym) (pos : String)
-  | arg (isMut : Bool) (s : Sym) (p : String) (pos : String)
+  /-- an argument borrowed by the call: its index (r: the receiver), and
+  whether it is a view -/
+  | arg (isMut : Bool) (s : Sym) (p : String) (idx : String) (view : Bool) (pos : String)
+  /-- `let t = mut s`: what t does to s is not followed (s may grow) -/
+  | mutborrow (s : Sym) (pos : String)
   | argown (s : Sym) (p : String) (pos : String)
   | argownlit (ss : List Sym) (pos : String)
   | argclo (caps : List (Bool × Sym)) (pos : String)
-  | call (body : List Ev) (pos : String)
+  /-- a call: its callee (a function's id, i<k> an interface method, b:name
+  a built-in, v a function value), its arguments' events -/
+  | call (callee : String) (body : List Ev) (pos : String)
   | block (body : List Ev)
   | ite (a b : List Ev) (pos : String)
   | loop (label : String) (hasCond : Bool) (cond body post : List Ev) (pos : String)
   | choice (arms : List (List Ev)) (pos : String)
-  | fnlit (caps : List Sym) (body : List Ev)
+  /-- a closure's body: what it captures, and what of that it changes -/
+  | fnlit (caps : List Sym) (muts : List Sym) (body : List Ev)
   | brk (label : String) (pos : String)
   | cont (label : String) (pos : String)
   | ret (pos : String)
   deriving Inhabited
 
 structure Fn where
+  id : String
   header : String
-  params : List Sym
+  /-- a parameter, its index (r: the receiver), whether it is a slice -/
+  params : List (Sym × String × Bool)
   body : List Ev
+
+/-- what no body shows: std natives' []T parameters (they may grow), and
+the methods implementing an interface method -/
+structure Facts where
+  natives : List (String × List String) := []
+  impls : List (String × String) := []
 
 /-! ## Reading the IR -/
 
@@ -113,15 +128,16 @@ mutual
     | ["capmove", s] => .ok (.capmove (parseSym s) pos, rest)
     | "capchange" :: self :: ss =>
       .ok (.capchange (if self == "-" then none else some (parseSym self)) (ss.map parseSym) pos, rest)
-    | ["arg", m, s, p] => .ok (.arg (m == "mut") (parseSym s) (parsePath p) pos, rest)
+    | ["arg", m, s, p, i, v] => .ok (.arg (m == "mut") (parseSym s) (parsePath p) i (v == "view") pos, rest)
+    | ["mutborrow", s] => .ok (.mutborrow (parseSym s) pos, rest)
     | ["argown", s, p] => .ok (.argown (parseSym s) (parsePath p) pos, rest)
     | "argownlit" :: ss => .ok (.argownlit (ss.map parseSym) pos, rest)
     | ["argclo"] => do
       let (cs, rest') ← parseCaps rest
       .ok (.argclo cs pos, rest')
-    | ["call"] => do
+    | ["call", callee] => do
       let (b, rest') ← parseBlock rest
-      .ok (.call b pos, rest')
+      .ok (.call callee b pos, rest')
     | ["block"] => do
       let (b, rest') ← parseBlock rest
       .ok (.block b, rest')
@@ -142,9 +158,11 @@ mutual
         arms := arms ++ [a]
         r := r'
       .ok (.choice arms pos, r)
-    | "fnlit" :: caps => do
+    | "fnlit" :: ws => do
       let (b, r1) ← parseBlock rest
-      .ok (.fnlit (caps.map parseSym) b, r1)
+      let caps := ws.takeWhile (· != "|")
+      let muts := (ws.dropWhile (· != "|")).drop 1
+      .ok (.fnlit (caps.map parseSym) (muts.map parseSym) b, r1)
     | ["break", lab] => .ok (.brk lab pos, rest)
     | ["continue", lab] => .ok (.cont lab pos, rest)
     | ["return"] => .ok (.ret pos, rest)
@@ -152,11 +170,13 @@ mutual
 end
 
 
-/-- the functions of an IR file -/
-partial def parseFns (ls : List (List String)) (acc : List Fn) : Except String (List Fn) :=
+/-- the functions of an IR file, and its facts -/
+partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts := {}) : Except String (List Fn × Facts) :=
   match ls with
-  | [] => .ok acc.reverse
-  | ("fn" :: h) :: rest => do
+  | [] => .ok (acc.reverse, facts)
+  | ("native" :: f :: idxs) :: rest => parseFns rest acc { facts with natives := (f, idxs) :: facts.natives }
+  | ["impl", ik, f] :: rest => parseFns rest acc { facts with impls := (ik, f) :: facts.impls }
+  | ("fn" :: fid :: h) :: rest => do
     let ps := rest.takeWhile (fun l => l.head? == some "param")
     let rest1 := rest.drop ps.length
     let rec body (ls : List (List String)) (acc : List Ev) : Except String (List Ev × List (List String)) :=
@@ -167,8 +187,9 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) : Except String (
         let (e, r') ← parseEv l r
         body r' (e :: acc)
     let (b, rest2) ← body rest1 []
-    parseFns rest2 ({ header := " ".intercalate h, params := ps.map (fun l => parseSym (l.getD 1 "0c")), body := b } :: acc)
-  | [] :: rest => parseFns rest acc
+    let params := ps.map fun l => (parseSym (l.getD 1 "0c"), l.getD 2 "r", l.getD 3 "-" == "s")
+    parseFns rest2 ({ id := fid, header := " ".intercalate h, params, body := b } :: acc) facts
+  | [] :: rest => parseFns rest acc facts
   | l :: _ => .error s!"expected fn, got {" ".intercalate l}"
 
 /-! ## Places -/
@@ -404,7 +425,8 @@ mutual
       let mut v := v
       for s in ss do v ← changeSym s.id ex v
       pure v
-    | .arg isMut s p pos => do
+    | .mutborrow _ _ => pure v
+    | .arg isMut s p _ _ pos => do
       let v ← if isMut then changePlace s.id p pos v else pure v
       let c ← get
       let (r, q, _) := resolve c s.id p
@@ -448,7 +470,7 @@ mutual
           | f :: rest => { borrows := f.borrows ++ [(r, q, m, t)] } :: rest
           | [] => [] }
       pure v
-    | .call body pos => do
+    | .call _ body pos => do
       modify fun c => { c with calls := {} :: c.calls }
       let mut v ← evs kinds body v
       let c ← get
@@ -473,7 +495,7 @@ mutual
         let va ← scope kinds a v
         out := some (match out with | some o => merge o va | none => va)
       pure (out.getD v)
-    | .fnlit caps body => do
+    | .fnlit caps _ body => do
       let c ← get
       set { c with caps := caps.map (fun (s : Sym) => s.id) :: c.caps, loops := [] }
       let _ ← scope (kinds ++ caps) body ({} : VS)
@@ -519,9 +541,9 @@ partial def symsOf : List Ev → List Sym
   | [] => []
   | e :: es => (match e with
     | .use s .. | .move s .. | .change s .. | .assign s .. | .let_ s _ | .capmove s _
-    | .arg _ s .. | .argown s .. => [s]
+    | .arg _ s .. | .argown s .. | .mutborrow s _ => [s]
     | .borrow b s .. => [b, s]
-    | .call b _ | .block b | .fnlit _ b => symsOf b
+    | .call _ b _ | .block b | .fnlit _ _ b => symsOf b
     | .ite a b _ => symsOf a ++ symsOf b
     | .loop _ _ c b p _ => symsOf c ++ symsOf b ++ symsOf p
     | .choice arms _ => arms.flatMap symsOf
@@ -529,9 +551,89 @@ partial def symsOf : List Ev → List Sym
 
 /-- a function's verdict: the errors found (none: accepted) -/
 def checkFn (f : Fn) : List String :=
-  let kinds := (f.params ++ symsOf f.body).eraseDups
+  let kinds := (f.params.map (·.1) ++ symsOf f.body).eraseDups
   let ((), c) := (do let _ ← scope kinds f.body ({} : VS); pure () : M Unit).run {}
   c.errs
+
+/-! ## Views: which parameters may grow (fragment 10)
+
+A view `x[a:b]` passed as `mut` must go to a parameter that never grows
+or replaces its slice. A []T parameter grows if its function assigns it
+whole, borrows it whole as mut, has a closure changing it, passes it
+whole as mut to a built-in that grows (all but copy and swap), to a
+function value, or to a parameter that grows; a std native's []T
+parameters grow; an interface method's parameter grows if it does in an
+implementing method. The least such set, found here as a fixed point
+from the functions' events; fragment 10 proves any closed set sound. -/
+
+structure Growth where
+  grows : List (String × String) := []
+  edges : List ((String × String) × (String × String)) := []
+  /-- callee, index, where, the function -/
+  views : List (String × String × String × String) := []
+
+/-- what a function's events say about its slice parameters -/
+partial def growthOf (f : Fn) (sp : List (Int × String)) (g : Growth) : List Ev → Growth
+  | [] => g
+  | e :: es =>
+    let idxOf (s : Sym) := (sp.find? (·.1 == s.id)).map (·.2)
+    let g := match e with
+      | .assign s "" _ | .mutborrow s _ =>
+        match idxOf s with | some i => { g with grows := (f.id, i) :: g.grows } | none => g
+      | .fnlit _ muts body =>
+        let g := muts.foldl (fun g s => match idxOf s with
+          | some i => { g with grows := (f.id, i) :: g.grows } | none => g) g
+        growthOf f sp g body
+      | .call callee body _ =>
+        let g := body.foldl (fun g a => match a with
+          | .arg true s "" idx false _ =>
+            match idxOf s with
+            | some i =>
+              if callee.startsWith "b:" then
+                (if callee == "b:copy" || callee == "b:swap" then g else { g with grows := (f.id, i) :: g.grows })
+              else if callee == "v" then { g with grows := (f.id, i) :: g.grows }
+              else { g with edges := ((f.id, i), (callee, idx)) :: g.edges }
+            | none => g
+          | .arg true _ _ idx true pos => { g with views := (callee, idx, pos, f.header) :: g.views }
+          | _ => g) g
+        growthOf f sp g body
+      | .block b => growthOf f sp g b
+      | .ite a b _ => growthOf f sp (growthOf f sp g a) b
+      | .loop _ _ c b p _ => growthOf f sp (growthOf f sp (growthOf f sp g c) b) p
+      | .choice arms _ => arms.foldl (growthOf f sp) g
+      | _ => g
+    growthOf f sp g es
+
+/-- the views passed as mut to a parameter that may grow -/
+def checkViews (fns : List Fn) (facts : Facts) : List (String × String) := Id.run do
+  let mut g : Growth := {}
+  for f in fns do
+    let sp := (f.params.filter fun (_, i, sl) => sl && i != "r").map fun (s, i, _) => (s.id, i)
+    g := growthOf f sp g f.body
+  let mut grows := g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·)
+  -- the least fixed point: edges and implementations
+  let mut changed := true
+  let mut fuel := 100000
+  while changed && fuel > 0 do
+    changed := false
+    fuel := fuel - 1
+    for (a, b) in g.edges do
+      if grows.contains b && !grows.contains a then
+        grows := a :: grows
+        changed := true
+    for (ik, fid) in facts.impls do
+      for (f, i) in grows do
+        if f == fid && !grows.contains (ik, i) then
+          grows := (ik, i) :: grows
+          changed := true
+  let mut errs : List (String × String) := []
+  for (callee, idx, pos, hdr) in g.views do
+    if callee == "v" then errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut to a function value")]
+    else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then
+      errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")]
+    else if grows.contains (callee, idx) then
+      errs := errs ++ [(hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")]
+  errs
 
 end Honk.Verify
 

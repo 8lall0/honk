@@ -484,8 +484,11 @@ changed) before committing.
   VerifyMain.lean) judges them with the fragments' rules (not yet
   proven: step 3). It found two own.hk holes, fixed: orestore matched
   moved fields by string prefix (p.a restored p.ab), and canMoveField
-  let a closure body move a field out of a capture. Views (views.hk)
-  are not in the IR yet.
+  let a closure body move a field out of a capture. Views too: calls
+  name their callee, args their index and view-ness, `native`/`impl`
+  facts; Verify.lean finds the growing []T parameters as a fixed point
+  from the events (not from views.hk's records). modeldiff.py and
+  ownmatrix.py compare it too when HONK_VERIFIER is set.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

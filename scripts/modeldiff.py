@@ -10,7 +10,9 @@ model's machine does. Each goes through `honk check`:
   honk accepts, model rejects -> a candidate hole in own.hk (the machine's
                                  outcome says whether it really faults)
   honk rejects, model accepts -> honk is stricter than the model
-Exit status 1 if any candidate hole was found."""
+Exit status 1 if any candidate hole was found. With HONK_VERIFIER set
+(proof/.lake/build/bin/honkverify), the checker of honk check -verify
+judges each program's IR too, and must agree with honk."""
 import os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,6 +29,7 @@ def main():
         verdict, outcome = head.split()
         progs.append((verdict == "1", outcome, src))
     work = tempfile.mkdtemp(prefix="modeldiff-")
+    verifier = os.environ.get("HONK_VERIFIER", "")
 
     def run(i):
         d = os.path.join(work, f"p{i}")
@@ -36,12 +39,19 @@ def main():
         with open(os.path.join(d, "main.hk"), "w") as f:
             f.write(progs[i][2])
         r = subprocess.run([honk, "check", d], capture_output=True, text=True)
-        return r.returncode == 0, (r.stdout + r.stderr).strip()
+        v = None
+        if verifier:
+            ir = os.path.join(d, "ir")
+            subprocess.run([honk, "check", "-verify-ir", ir, d], capture_output=True, text=True)
+            if os.path.exists(ir) and os.path.getsize(ir) > 0:
+                v = subprocess.run([verifier, ir], capture_output=True, text=True).returncode == 0
+        return r.returncode == 0, (r.stdout + r.stderr).strip(), v
 
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         results = list(ex.map(run, range(len(progs))))
     holes, stricter = [], []
-    for i, ((model, outcome, src), (honk_ok, msg)) in enumerate(zip(progs, results)):
+    vdiff = [i for i, r in enumerate(results) if verifier and r[2] is not None and r[2] != r[0]]
+    for i, ((model, outcome, src), (honk_ok, msg, _)) in enumerate(zip(progs, results)):
         if honk_ok and not model:
             holes.append((i, outcome, src))
         elif model and not honk_ok:
@@ -53,7 +63,11 @@ def main():
         print(f"\n--- p{i}: honk accepts, the model rejects; the model's machine: {outcome}\n{src}")
     for i, msg in stricter[:5]:
         print(f"\n--- p{i}: honk rejects, the model accepts:\n{msg}")
-    sys.exit(1 if holes else 0)
+    if verifier:
+        print(f"verifier: {len(progs) - len(vdiff)} agree with honk, {len(vdiff)} differ")
+        for i in vdiff[:5]:
+            print(f"\n--- p{i}: honk {'accepts' if results[i][0] else 'rejects'}, the verifier does not\n{progs[i][2]}")
+    sys.exit(1 if holes or vdiff else 0)
 
 if __name__ == "__main__":
     main()

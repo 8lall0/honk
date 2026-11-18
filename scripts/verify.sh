@@ -3,9 +3,8 @@
 # (proof/HonkProof/Verify.lean), then
 #   - every function of the compiler, every example and every std module
 #     with tests must be accepted by it (own.hk accepted them all);
-#   - every must-fail program own.hk refuses for ownership must be refused
-#     by it too (examples/errors; view errors excepted: views.hk's growth
-#     analysis is not in the IR yet);
+#   - every must-fail program own.hk or views.hk refuses must be refused
+#     by it too (examples/errors);
 #   - scripts/ownmatrix.py's programs: both checkers give the expected
 #     verdict.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
@@ -43,7 +42,6 @@ for f in examples/errors/*.hk; do
     echo "module test" > "$d/honk.mod"
     HONKROOT=$ROOT "$HONK" check -verify-ir "$d/ir" "$d" > /dev/null 2> "$d/err" && continue
     [ -s "$d/ir" ] || continue # a type error: no ownership pass
-    grep -q "cannot take the view" "$d/err" && continue
     if "$V" "$d/ir" > "$d/out"; then
         echo "MISSED $f: $(head -1 "$d/err")"; fail=1
     else
