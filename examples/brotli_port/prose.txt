@@ -1,0 +1,400 @@
+# Honk Core Spec v0.1
+
+Oct 29, 2026 · @Blallo
+
+## Goals
+
+Honk is a small, C-like, Turing-complete language with Rust-level memory safety and no garbage collector, built from a minimal core so that everything else lives in the standard library.
+
+- **Few keywords.** 18 in total. If a feature can be a library function, it is not syntax.
+- **Small primitives.** The compiler provides only what cannot be written in the language itself.
+- **Simple memory management.** Single ownership and deterministic drops. No GC, no lifetime annotations, and no reference counting except in handles: channels (and the `sync` types built on them), and the shared values `rc T` asks for by name.
+- **Memory safety.** No use-after-free, no double free, no data races through aliasing, no uninitialized memory, no null pointers outside `error`.
+- **Little syntactic sugar.** No ternary, no operator overloading, no exceptions.
+
+The key trick: **borrows are second-class.** They exist only as function parameters and local bindings (`let t = xs[i]`, `is` bindings), never stored in a struct, returned, or sent to a goroutine. A borrow therefore can never outlive its owner, so no lifetime analysis is needed; the checker only makes sure the owner does not change underneath a local borrow while it is used.
+
+## Lexical structure
+
+The language has 18 keywords (and `go`, reserved), the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement) and `type` (a top-level declaration) are words only where they apply. `nil` is reserved: there is none.
+
+| Group | Words | Purpose |
+| --- | --- | --- |
+| Modules | `module` `import` | declare a file's module, use another module |
+| Declarations | `func` `struct` `enum` `interface` | functions, record types, tagged unions, method sets |
+| Bindings | `let` `mut` | name a value; `mut` allows reassignment and mutation |
+| Control flow | `if` `else` `for` `break` `continue` `return` | branching and the single loop form |
+| Patterns | `is` | test an enum variant and bind its fields |
+| Ownership | `own` | parameter/argument that transfers ownership |
+| Concurrency | `select` | wait on several channels (goroutines start with `p.Go`, threads with `thread.Spawn`: no keyword; `go` stays reserved, an error naming them) |
+| Escape hatch | `asm` | inline assembly block (trusted modules only) |
+
+`in`, `out`, `clobber` and `match` are contextual: `in` has meaning in a range loop (`for x in xs`) and an `asm(...)` operand list, `out` and `clobber` only in the latter, `match` at the start of a statement followed by a subject and `{` (a subject may start with a prefix operator: `match -x {`); all four remain usable as names elsewhere.
+
+**Literals:** `true`, `false`, integers (`42`, `0xFF`), floats (`3.14`, `1e9`, `2.5E-3`; an exponent makes a float; untyped constants, see Floats), runes (`'a'`, `'é'`, `'\n'`, `'\u{1F600}'`), strings (`"hi"`, UTF-8), raw strings (`` `C:\dir` ``). `error.No` is the `error` value that means no error (there is no `nil`).
+
+**Operators**, by precedence (Go's table, which avoids C's `a & b == c` trap):
+
+| Level | Operators |
+| --- | --- |
+| 5 (tightest) | `* / % << >> &` |
+| 4 | `+ - \| ^` |
+| 3 | `== != < <= > >=` |
+| 2 | `&&` |
+| 1 | `\|\|` |
+
+Unary: `-x`, `!b` (bool not), `^x` (bitwise not). Also `=`, `.`, `[ ]`, `:` (views, `xs[1:3]`), and `...` (variadic parameters and spread arguments). Compound assignment (`+=`...) and `x++`/`x--` are statements (see Compound assignment).
+
+Integer literals: `42`, `0xFF`, `0b1010`, `0o755`, with optional `_` separators (`1_000_000`).
+
+**Comments:** `// line` and `/* block */`.
+
+**Statements** end at a newline; no semicolons. Blocks use `{ }`, and braces are always required after `if`, `else` and `for`.
+
+## Types
+
+The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `rc T`, `weak T`, `chan T` and function types; functions, structs and enums can take type parameters of their own (see Generics).
+
+### Built-in types
+
+| Type | Meaning | Zero value | Copy or move |
+| --- | --- | --- | --- |
+| `int` | 64-bit signed integer (same as `i64`) | `0` | copy |
+| `i8` `i16` `i32` `i64` | signed integers | `0` | copy |
+| `u8` `u16` `u32` `u64` | unsigned integers (`byte` = `u8`) | `0` | copy |
+| `f64` | 64-bit IEEE float | `0.0` | copy |
+| `f32` | 32-bit IEEE float (a C `float`) | `0.0` | copy |
+| `rune` | Unicode code point, 32-bit | `'\0'` | copy |
+| `bool` | `true` / `false` | `false` | copy |
+| `string` | owned UTF-8 bytes | `""` | move |
+| `error` | `error.No` or an owned message | `error.No` | move |
+| `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
+| `[]T` | owned growable array | empty | move |
+| `[N]T` | `N` values of `T` stored in place (no heap) | `N` zero values | copy if `T` is, else move |
+| `map[K]V` | owned hash map | empty | move |
+| `rc T` | shared handle to a counted `T` | holds nothing: using it panics; `rc(v)` makes one | copy (shared handle) |
+| `weak T` | handle to an `rc T`'s value that does not keep it | never upgrades; `r.weak()` makes one | copy (shared handle) |
+| `chan T` | handle to a channel of `T` | the zero channel: `send` and `recv` block forever, `close` panics (Go's nil channel); `make` creates a real one | copy (shared handle) |
+| `func(A) R` | a function: top-level, a method, or a closure | a function that panics | move |
+
+`*T` is the only way to build recursive types, since a struct cannot contain itself directly. Because `*T` is never null, every cycle of `*T` must pass through an enum whose first variant does not contain it (e.g. `enum List { Nil, Cons(int, *List) }`). Otherwise the zero value would be infinite; the compiler rejects such types.
+
+### Integers and bitwise operations
+
+- **No implicit conversions.** `a + b` requires both sides to have the same type; convert with `u32(x)`, `i64(x)`, etc. Untyped literals take the type their context needs.
+- **Bitwise operators** `& | ^ << >>` and unary `^` work on any integer type. `>>` is arithmetic on signed types and logical on unsigned ones.
+- **Shifts** take an unsigned or non-negative count; shifting by the type's width or more gives `0` (or `-1` for a negative signed value under `>>`), never undefined behavior.
+- **Division** truncates toward zero: `-7 / 2 == -3` and `-7 % 2 == -1`. Division by zero panics.
+
+**Overflow** in v0.1: any arithmetic result that does not fit its type **panics**: `+`, `-`, `*`, `/` and `%` (including `MIN / -1`), unary `-`, and conversions such as `u8(300)` or a float that is out of range, NaN or infinite converted to an integer. Overflow in a constant expression is a compile error. Bitwise operators and shifts never overflow. The panic shows the operands and the exact result: `integer overflow: 200 + 100 = 300 does not fit in u8`. Recursion that exhausts the stack panics with `stack overflow in f`.
+
+**Floats.** `f64` is 64 bits and `f32` 32. Float literals and constant expressions are **untyped**, like integer ones: `let x f32 = 0.1` and `v.x * 0.5` with an `f32` field are `f32` arithmetic, and a float constant with no context is a `f64`. Each `f32` operation rounds to 32 bits (also when a constant expression is folded). Mixing `f32` and `f64` needs a conversion: `f32(d)` rounds to the nearest `f32` (an infinity when too big), `f64(x)` is exact. Converting either to an integer truncates and panics when out of range, as for `f64`.
+
+**Wrapping arithmetic** is explicit: `wrapAdd(a, b)`, `wrapSub(a, b)` and `wrapMul(a, b)` compute modulo 2^n for an n-bit integer type and never panic (`wrapAdd(u8(250), 10) == 4`, `wrapAdd(i8(127), 1) == -128`). Both operands have the same integer type; an untyped constant takes the other operand's type (`wrapMul(h, 1099511628211)` with `h u64`). Use them for hashes, checksums and PRNGs.
+
+### Runes and strings
+
+A `string` is a sequence of UTF-8 bytes (always valid UTF-8); a `rune` is one decoded character. Indexing a string gives a **byte** (`s[i]` is O(1)); walking characters is a range loop, `for i, r in s` (`i` the byte offset); `unicode/utf8` has Go's functions for the rest.
+
+```
+let s = "héllo"
+for i, r in s {
+    fmt.Println(i, r)
+}
+let r, size = utf8.DecodeRuneInString(s[1:])    // 'é', 2
+
+let mut out = ""
+out += str('é')               // encodes to 2 bytes
+```
+
+ Conversions: `rune(b)` from a byte, `int(r)` for the code point, `rune(n)` from an int (panics if not a valid code point).
+
+**Raw strings** are written between backticks, as in Go: `` `C:\dir\file` `` has no escapes and may span lines (carriage returns are dropped). A raw string cannot contain a backtick.
+
+### String operations
+
+| Operation | Result |
+| --- | --- |
+| `a == b`, `!=`, `<`, `<=`, `>`, `>=` | byte-wise comparison |
+| `a + b + c` | a new owned string (a chain is one allocation) |
+| `s += t`, `append(mut s, t)` | appends `t` to `s` in place |
+| `s[i:j]` | a view of bytes `[i, j)` (a borrow; panics if out of range or not on a character boundary); `clone(s[i:j])` is a string of its own |
+| `[]u8(s)` | a copy of the bytes |
+| `string(bs) (string, error)` | from `[]u8`; error if not valid UTF-8 |
+
+Searching, splitting and the like are in `strings` (`strings.Index`, `strings.Split`...).
+
+A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
+
+**Equality** (`==`, `!=`) is defined for integers, floats, `bool`, `rune`, `string`, function values (same function), `error` against `error.No`, `rc T` and `weak T` handles (the same shared value), and structs, enums and arrays whose fields or elements are all comparable. Structs compare field by field; enums compare the variant, then its payload; arrays element by element. Floats follow IEEE 754: `NaN != NaN` and `0.0 == -0.0`. Since an `error` compares only with `error.No`, a struct or enum holding an `error` (or a `[]T`, `*T`, map, channel or interface) has no `==`.
+
+**Ordering** (`<`, `<=`, `>`, `>=`) is defined for numbers, runes and strings, and for structs, enums and arrays made of integers, runes and strings (no floats, whose NaN has no place in an order, and no bools, which have no `<` either). Structs compare field by field in declaration order, the first difference deciding; enums compare the variant's position in the declaration, then its payload. Such types satisfy the `ordered` constraint, so `slices.Sort` sorts them.
+
+```
+enum Level {
+    Low
+    Mid(int)
+    High(string)
+}
+
+Level.Low < Level.Mid(-5)          // true: Low is declared first
+Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
+```
+
+### Formatting and output
+
+**Every value formats, and the same way everywhere**: `str(x)`, `fmt.Sprintf("%v", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
+
+- **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
+- **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
+- Inside a struct, enum, slice or map, strings and runes are quoted (`Label{text: "a, b", mark: 'x'}`, `["a" "b"]`); at the top level they print as they are.
+- **Slices** print as `[1 2 3]`, **maps** as `map["a":1]` (insertion order), **arrays** like slices, a `*T` as `&` and its value, an `rc T` as `rc(` its value `)`, an interface as the value it holds (`<empty>` if none), and `weak T` handles, channels and function values as `weak`, `chan` and `func`. `String()` is used for the value itself, not for its fields or elements.
+
+| Built-in | Result |
+| --- | --- |
+| `str(x) string` | text of any value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`, `"[1 2]"`) |
+| `fmt.Sprintf(tmpl, args...) string` | Go's verbs: `%v` (the value, as Println prints it), `%d`, `%s`, `%q`, `%x`, `%X`, `%o`, `%b`, `%c`, `%U`, `%e`, `%f`, `%g` (and upper-case forms), `%t`; flags `+ - # 0` and space, width and precision (`%8.2f`, `%-10s`, `%*d`); `%%` is a percent sign |
+| `strconv.FormatInt(n, base)` | an integer in base 2 to 36: `strconv.FormatInt(255, 16) == "ff"` (`FormatUint` for a `u64`) |
+
+**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("%d items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr), and implements `fmt`, `strings`, `strconv`, `errors` and `unicode/utf8` over a few more (`format`, `index`, `str_base`, `wrap`, `decode_rune`, `append_rune`); they are a compile error outside it, which names the function to use instead.
+
+```
+let line = 12
+let msg = fmt.Sprintf("%s: found %d items, %t", path, n, ok)
+fmt.Println(msg)
+
+?err {
+    return errors.Wrap(own err, fmt.Sprintf("line %d", line))
+}
+```
+
+- When the template of `fmt.Printf`, `Sprintf`, `Errorf`, `Fprintf` (or any function whose name ends in `f` and whose last parameters are `string, ...any`, as `go vet` reads them) is a **string literal**, the compiler checks it: each verb must fit its argument (`%d` an integer or rune, `%s` a string, `[]u8`, error or Stringer, `%f` a float, `%t` a bool; a defined type such as `time.Duration` takes `%v` or `%s`, or a conversion) and the count must match. `%T`, `%p`, `%w` and `%[n]` indexes are not supported. A template of bare `%v` verbs is built inline; others, and templates that are not literals, are formatted at run time, where a wrong verb prints `%!d(value)`, a missing argument `%!d(MISSING)` and extra ones `%!(EXTRA value, ...)`. (Until 2026-11-19 templates used `{}`; a literal template with `{}`, arguments and no verb is an error for now.)
+- `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message; `error.No` prints `error.No`.
+
+### Defined types
+
+`type Name T` declares a type of its own over a basic type `T` (an integer type, `f32`, `f64`, `bool`, `rune` or `string`), as Go's defined types:
+
+```
+type Duration int
+
+let Second = Duration(1000000000)
+
+func (d Duration) String() string { ... }
+
+let d = 2 * Second        // Duration: arithmetic stays within the type
+let n = int(d)            // conversions are explicit both ways
+```
+
+- It behaves as its base type (arithmetic and overflow, comparison, ordering, map keys, `+` and indexing for strings; a copy type unless it is a string), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not. A defined bool works in conditions and with `&&`, `||`, `!`; built-ins such as `len` take a defined string as a string.
+- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)` (`Celsius(x)` like `f64(x)`, `On(b)` like `bool(b)`), also in constants. A string converts as is, moved: `Name(own s)` (`Name("ada")` for a literal), and back with `string(n)` (a copy).
+- It may have methods (not `drop` or `clone`: it is a copy type), and satisfies interfaces through them; a `String()` method is how it formats.
+
+### Structs
+
+```
+struct Point {
+    x int,
+    y int,
+}
+
+let p = Point{ x: 1 }     // y is zero-initialized
+let px = p.x
+```
+
+A struct is copied if every field is a copy type, otherwise moved.
+
+### Enums (tagged unions)
+
+```
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+let s = Circle(2.0)
+```
+
+Variant names are in scope wherever the enum is. Fields are reached only through `is` (see Control flow).
+
+Several enums of a module may have a variant of the same name (`Empty`, `None`, `Off`). A use of such a name is resolved by its context: the type an `is` tests (`if s is Empty`), or the type expected where it appears (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`). Where nothing tells, it is an error that asks for the enum: `Shape.Empty`, `Shape.Circle(1.5)`, `geometry.Shape.Circle(2.0)`. That qualified form works for every variant, in `is` tests and `match` patterns too (`if s is geometry.Shape.Circle(r)`). A variant name cannot also name a function, type or constant of the module.
+
+### Function types
+
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `p.Go` or `thread.Spawn` (`p.Go(own func() { ... }())`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
+
+```
+func less(a int, b int) bool {
+    return a < b
+}
+
+func sort(xs mut []int, before func(int, int) bool) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && before(xs[j], xs[j - 1]); j = j - 1 {
+            swap(mut xs, j, j - 1)
+        }
+    }
+}
+
+sort(mut nums, less)
+```
+
+- Parameter modes are part of the type: `func(mut []int, own string) error`.
+- A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
+- Two function values compare equal with `==` if they are the same function with the same captures: the same named function, or the same closure value (a clone is a different closure).
+
+### Closures
+
+A **function literal** is a function written as an expression: `func(params) results { body }`. It can use the variables around it, its **captures**. Ownership decides how:
+
+- A plain literal **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class: it can be called, passed to a parameter, or bound with `let`, but not stored in a struct or slice, returned, sent, or passed `own`. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
+- An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `p.Go`. It may change its own captures (when they were `let mut`); the state persists between calls.
+- A closure body cannot move a captured variable out, since the closure may be called again (clone it).
+- A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy.
+- An `own func` cannot capture a borrow (a read parameter, a local borrow, an `is` binding, a closure that borrows): it would own what it only borrows. Clone the value into a variable first.
+- A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `p.Go` and `thread.Spawn` need their function and function arguments `own`.
+
+```
+func counter() func() int {
+    let mut n = 0
+    return own func() int {      // owns n
+        n = n + 1
+        return n
+    }
+}
+
+let mut total = 0
+each(names, func(s string) {     // borrows total, mutably
+    total = total + len(s)
+})
+```
+
+### Generics
+
+Functions, structs and enums can take **type parameters**, written in brackets after the name, each with a **constraint**:
+
+```
+func Max[T ordered](a own T, b own T) T {
+    if a < b {
+        return b
+    }
+    return a
+}
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s mut Stack[T]) Push(v own T) {
+    append(mut s.items, own v)
+}
+
+let m = Max(3, 7)              // T inferred: int
+let b = Max[u8](200, 100)      // explicit type arguments
+let mut s = Stack[string]{}    // a generic struct's instance
+
+enum Option[T any] {
+    None
+    Some(T)
+}
+
+let o = Some(42)               // Option[int], inferred from the payload
+let n Option[string] = None    // from the expected type
+let z = None[f64]            // explicit
+if o is Some(v) { ... }
+```
+
+- Constraints: `any`; `copy` (copy types); `comparable` (`==`); `ordered` (`<` and `==`: integers, floats, runes, strings, and the ordered structs, enums and arrays); `number` (arithmetic: integers and floats); `clonable` (`clone`); or an **interface**, whose methods the type must have. Names in a list share the next constraint: `[K, V any]`.
+- A generic body may only do what its constraints promise, and it obeys ownership for every possible type: under `any`, `T` is not a copy type, so a read parameter of type `T` can be read or passed on but not returned or stored (take it `own`, or require `copy`). The body is checked once, at its definition.
+- Type arguments are inferred from the arguments' types, or written explicitly: `f[int](x)`, `Pair[string, int]{...}`. A generic function used as a value needs them: `let f = Max[int]`.
+- A method of a generic struct or enum names the type parameters in its receiver: `func (p Pair[K, V]) Key() K`. Methods take no type parameters of their own.
+- A generic enum's variant finds its instance from explicit type arguments (`None[int]`, `Some[u8](7)`), else from the expected type (a typed `let`, an assignment, an argument, a return value, a struct field, the right side of `==`/`!=` such as `o == None`, `new(None)` where a `*Option[int]` is expected), else by inference from its payload (`Some(42)`). A variant that none of these settles is an error (`let x = None`). In `x is Some(v)`, the instance is `x`'s type.
+- Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
+- **Constant parameters:** `[N int]` takes an integer constant instead of a type: `func sum[N int](a [N]u64) u64`, `struct Elem[N int] { l [N]u64 }`. `N` is inferred from an array's length (`sum([4]u64{...})`) or written (`zeros[4]()`, `Elem[6]`), and in each instance it is that constant: array lengths, loop bounds and indexes are constants, so the compiler unrolls and checks them as such. A declaration in the body may not reuse the name `N`. A template with constant parameters is checked per instance (no single value stands for every `N`), so its errors show where it is used.
+
+### Interfaces
+
+An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.
+
+```
+interface Writer {
+    mut Write(data []u8) (int, error)      // a mut receiver
+}
+
+interface Shape {
+    Area() int                             // a read receiver
+    Name() string
+}
+
+interface ReadWriter {
+    Reader                                 // embedding: all of Reader's methods
+    Writer
+}
+```
+
+- **Receiver modes** are part of a method: `mut Write` needs a type whose `Write` takes `mut` or read; `own Close` needs `own`. Parameters and results must match exactly.
+- **Borrowed interfaces.** A parameter of interface type borrows a value of any type that implements it, with no allocation: `func copy(dst mut io.Writer, src mut io.Reader)` is called as `copy(mut out, mut file)`. Because such a parameter may hold a value of another type, it can be used through its methods but never assigned a whole new value.
+- **Owned interfaces.** A variable, field, slice element, map value or channel element of interface type owns its value, moved in (and allocated on the heap by a compiled backend): `let mut shapes []Shape`, `append(mut shapes, Rect{ w: 2, h: 5 })`. Dropping it drops the value it holds.
+- **Type tests** reuse `is`: `if w is os.File(f) { ... }` tests the concrete type and binds `f` as a borrow of the value (mutable if `w` is). The target may be another interface (`if v is Stringer(s)`), a built-in type (`if v is int(n)`), or any composite type (`if v is []int(xs)`, `v is [2]string(p)`, `v is map[string]int(m)`, `v is func(int) int(f)`). An `is` chain over an interface needs no `else`.
+- **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
+- `any` is the predeclared empty interface: every value implements it.
+- Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
+
+### Fixed arrays: `[N]T`
+
+`[N]T` holds exactly `N` values of `T` in place: inside a struct, on the stack, in a slice's buffer. There is no allocation of its own, and it is a **copy type when `T` is one** (`[16]u8`, `[3]f64`, `[4]Point`); otherwise it moves like a struct. `N` is an integer constant expression: a literal, a constant (`let N = 16`), or both combined with `+ - * / % << >>`.
+
+```
+let Size = 3
+struct Board {
+    cells [Size][Size]u8
+}
+
+let mut b Board                   // all zero
+b.cells[1][1] = 9
+let row = [3]int{1, 2}            // [1 2 0]: missing elements are zero
+let mut copy = row                // a copy: row is unchanged by what follows
+copy[0] = 7
+for i, x in b.cells { ... }       // range, as over a slice
+```
+
+- `a[i]` panics when `i` is out of range; a constant index out of range is a compile error. `len(a)` is the constant `N`.
+- A literal gives at most `N` elements; the rest are zero.
+- `==` compares element by element (when `T` has `==`), `<` orders them lexicographically (when `T` is ordered), and an array of key types can be a map key. `clone` clones each element; formatting prints `[1 2 0]`.
+- Elements are places like a slice's: assignable through a mutable array, borrowable, but not moved out (use `take` or `swap`). A struct containing itself through an array is infinite and rejected.
+- `a[:]` views an array as a `[]T` (see Views); `clone(a[:])` copies it into a new `[]T`.
+
+### Views: `x[lo:hi]`
+
+A **view** borrows part of a `[]T`, a `[N]T` (both give a `[]T`) or a `string` (a `string`), without copying: `xs[1:3]`, `xs[:2]`, `s[4:]`, `a[:]`. It is a borrow, so it follows the borrow rules: second-class and **read only**.
+
+```
+func total(xs []int) int { ... }
+
+total(xs[1:3])                 // a read argument: no copy
+let head = line[:5]            // a local borrow of line's bytes
+for x in xs[2:] { ... }        // range over part of a slice
+let mine = clone(xs[1:3])      // a []int of its own
+```
+
+- A view can be used where a read borrow can: a read argument, `let v = x[lo:hi]` (a local borrow), a range subject, an operand, `len`, `str`, `fmt.Sprintf`. It cannot be moved, stored, returned, sent, passed `mut` or `own`, or assigned to; `clone` makes an owned copy.
+- Like any borrow, it is invalidated when its base changes (`append(mut xs, ...)`, assigning `xs`, ...), and using it afterwards is an error.
+- Missing bounds are `0` and `len(x)`. It panics unless `0 <= lo <= hi <= len(x)` (`slice bounds out of range [1:3] with length 2`); a string view must also cut between characters. Constant bounds are checked at compile time where they can be.
+- **Mutable views**: `f(mut xs[2:5])` passes a view to a `mut []T` parameter **that never grows or replaces its slice**: it may change elements (`xs[i] = v`, `for x in mut xs`, `swap`), not `append`, `truncate`, `take` or assign the whole slice, nor pass it on as `mut` to a function that does (or to a function value, which the compiler cannot see). An interface method's parameter counts as growing if it grows in any method of the program that implements the interface, so `r.Read(mut buf[n:])` through an `io.Reader` works when no reader grows its buffer. The compiler works this out over every function, so `slices.Sort(mut xs[2:5])` and `f.Read(mut buf[n:])` work, and a function that may grow its argument is an error at the call with a view. Views of strings stay read only, and two views of one slice cannot be passed `mut` to the same call. (`clone(s[i:j])` makes an owned copy of part of a string.)
+
+### Shared values: `rc T`
+
+`rc T` shares one `T` between owners. `rc(own v)` moves `v` into a counted block; **copying an `rc` makes another handle to the same value** (the count goes up, like a `chan` handle), and the last handle to go drops the value. Handles can be stored in fields, slices and maps, and sent to goroutines (the count is atomic).
+
+```
+struct Node {
+    name string
+    kids []rc Node                 // children shared between parents
+}
+
+let leaf = rc(Node{name: "leaf"})
+let a = rc(Node{name: "a", kids: []rc Node{leaf}})
+let b = rc(Node{name: "b", kids: []rc Node{leaf}})   // leaf.count() == 3
+
+leaf.update(func(n mut Node) { n.name = "shared" })  // a and b see it

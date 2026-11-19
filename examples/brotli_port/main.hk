@@ -1,0 +1,48 @@
+// compress/brotli: streams the reference brotli made (quality 11: the
+// static dictionary and its transforms; quality 6 with a 16 MB window),
+// our own streams at every quality, a flushed stream, corrupt input.
+module main
+
+import "bytes"
+import "compress/brotli"
+import "embed"
+import "encoding/base64"
+import "fmt"
+import "strings"
+
+func check(name string, b64 string, text string) {
+    let c, _ = base64.StdEncoding.DecodeString(b64)
+    let d, err = brotli.Decompress(c)
+    fmt.Println(name, len(c), "->", len(d), err, bytes.Equal(d, []u8(text)))
+}
+
+func main() {
+    check("dictish q11", embed.File("dictish.q11.b64"), embed.File("dictish.txt"))
+    check("prose q11", embed.File("prose.q11.b64"), embed.File("prose.txt"))
+    check("prose q6 w24", embed.File("prose.w24.b64"), embed.File("prose.txt"))
+    let prose = []u8(embed.File("prose.txt"))
+    for q in 0..12 {
+        let c, _ = brotli.Compress(prose, q)
+        let d, err = brotli.Decompress(c)
+        if err != error.No || !bytes.Equal(d, prose) {
+            fmt.Println("round trip failed at quality", q)
+        }
+    }
+    let big = []u8(strings.Repeat("brotli ", 200000))
+    let c, _ = brotli.Compress(big, 5)
+    let d, _ = brotli.Decompress(c)
+    fmt.Println("round trips ok;", len(big), "repeated bytes ->", len(c), bytes.Equal(d, big))
+    let mut w = brotli.NewWriterLevel(bytes.NewBuffer(make([]u8, 0)), 4)
+    let _, _ = w.Write([]u8("flushed, "))
+    let _ = w.Flush()
+    let _, _ = w.Write([]u8("then closed"))
+    let out, _ = w.Finish()
+    if out is bytes.Buffer(b) {
+        let back, err = brotli.Decompress(b.Bytes())
+        let s, _ = string(back)
+        fmt.Println(s, err)
+    }
+    let _, e1 = brotli.Decompress([]u8{0x1b, 0x03, 0x00, 0xff, 0xff})
+    let _, e2 = brotli.Decompress([]u8{0x8b})
+    fmt.Println(e1, "|", e2)
+}

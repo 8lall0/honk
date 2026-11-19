@@ -742,6 +742,17 @@ changed) before committing.
   their io.Writer: Finish() gives it back; Compress/Decompress in
   memory. Go reads our streams and we read Go's (scratch checks), errors
   are Go's texts; examples/compress_port, fuzz FuzzFlate.
+  std/compress/brotli (2026-11-19, user's call; Go has none): decode.hk
+  = RFC 7932 whole (prefix codes simple/complex, block switches, context
+  maps with inverse MTF, NPOSTFIX/NDIRECT, the static dictionary and its
+  121 transforms: tables.hk generated from libbrotlicommon, the
+  dictionary base64-decoded on its first reference; window kept as
+  history), encode.hk = LZ77 (hash chains by quality, lazy from 5, the
+  last distance first) into one block type per category and one literal
+  tree, stored blocks when smaller; Writer/Reader as gzip's (Flush = an
+  empty metadata block). Every stream /usr/bin/brotli makes (q0-11,
+  windows 10-24) decodes; it reads every stream we make;
+  examples/brotli_port, fuzz FuzzBrotli.
 - **regexp** (2026-11-19, std gaps, user's call): std/regexp, Go's
   regexp rebuilt on RE2's design (not a line-by-line port): parse.hk
   (recursive descent, Go's error texts and limits: repeat counts,
@@ -818,7 +829,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib slices cmp bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
@@ -1039,6 +1050,10 @@ borrows; most others are real conflicts with `g mut` methods).
   - os: File.Stat is by name (a renamed open file); no Setenv, Getuid,
     Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
   - log: no Lshortfile/Llongfile (no caller positions at run time).
+  - compress/brotli: the encoder makes ~10% bigger output than the
+    reference at quality 5 and ~11% at 11 (no block splitting, context
+    modeling, static dictionary words or optimal parsing; quality only
+    changes the match search); windows 18/20 bits only (any decoded).
   - compress/flate: compression 3-6x slower than Go's (no deflatefast
     level 1, no matcher specialisation); no zlib preset dictionaries;
     gzip Header.Comment/Name only Latin-1 (as Go).

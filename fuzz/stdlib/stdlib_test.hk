@@ -1,6 +1,7 @@
 module stdlib
 
 import "bytes"
+import "compress/brotli"
 import "compress/flate"
 import "compress/gzip"
 import "compress/zlib"
@@ -121,6 +122,23 @@ func FuzzQuery(f mut testing.F) {
         let e2 = v2.Encode()
         if e1 != e2 {
             t.Error("not a fixed point:", e1, "then", e2)
+        }
+    })
+}
+
+// FuzzBrotli: any input decompresses or fails cleanly, and compressing
+// it round-trips.
+func FuzzBrotli(f mut testing.F) {
+    f.Add([]u8("\u{1b}\u{3}\u{0}\u{f8}\u{a5}hello"))
+    f.Add([]u8("\u{b}\u{2}\u{80}hello world\u{3}"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let _a, _ = brotli.Decompress(data)
+        for q in []int{0, 5, 11} {
+            let c, err = brotli.Compress(data, q)
+            let d, derr = brotli.Decompress(c)
+            if err != error.No || derr != error.No || !bytes.Equal(d, data) {
+                t.Error("round trip at quality", q, err, derr)
+            }
         }
     })
 }

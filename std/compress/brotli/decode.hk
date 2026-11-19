@@ -1,0 +1,941 @@
+// Package brotli is Brotli compression (RFC 7932), the HTTP
+// Content-Encoding "br": a Reader decompresses any valid stream (static
+// dictionary and transforms included); a Writer compresses (quality 0-11
+// trades speed for size; its encoder uses LZ77 over a large window with
+// one prefix code per category, without block splitting or the static
+// dictionary). Go's standard library has no brotli; the API follows the
+// common Go packages': NewReader, NewWriter, NewWriterLevel, Write,
+// Flush, Close, plus Finish, Compress and Decompress as in compress/flate.
+module brotli
+
+import "bytes"
+import "encoding/base64"
+import "errors"
+import "io"
+
+let ErrCorrupt = error("brotli: corrupt input")
+
+// the static dictionary's words of each length: bits of the index and
+// offset (RFC 7932 Appendix A)
+let ndBits = [25]int{0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5}
+let dOffset = [25]int{0, 0, 0, 0, 0, 4096, 9216, 21504, 35840, 44032, 53248, 63488, 74752, 87040, 93696, 100864, 104704, 106752, 108928, 113536, 115968, 118528, 119872, 121280, 122016}
+
+let insBase = [24]int{0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594}
+let insExtra = [24]int{0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24}
+let copyBase = [24]int{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118}
+let copyExtra = [24]int{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24}
+// the cells of insert-and-copy codes: insert code base, copy code base
+let cellIns = [11]int{0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16}
+let cellCopy = [11]int{0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16}
+let blenBase = [26]int{1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625}
+let blenExtra = [26]int{2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24}
+let clOrder = [18]int{1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+let clPrefLen = [16]int{2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4}
+let clPrefVal = [16]int{0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5}
+
+let fastBits = 8
+
+// dict is the static dictionary, decoded once (a dictionary reference
+// needs it).
+func dictionary() []u8 {
+    let d, _ = base64.StdEncoding.DecodeString(dictB64)
+    return d
+}
+
+// code is a canonical prefix code (puff's form with a fast table).
+struct code {
+    count [16]int
+    syms  []int
+    fast  []int // next fastBits bits → symbol << 4 | length; 0: longer
+    one   int   // the symbol of a one-symbol code (no bits), else -1
+}
+
+func buildCode(lens []int) code {
+    let mut h = code{ fast: make([]int, 1 << fastBits), one: -1 }
+    let mut nonzero = 0
+    let mut last = 0
+    for s in 0..len(lens) {
+        h.count[lens[s]]++
+        if lens[s] > 0 {
+            nonzero++
+            last = s
+        }
+    }
+    h.count[0] = 0
+    if nonzero == 1 && lens[last] == 0 {
+        h.one = last
+    }
+    let mut offs [16]int
+    for l in 1..15 {
+        offs[l + 1] = offs[l] + h.count[l]
+    }
+    h.syms = make([]int, len(lens))
+    for s in 0..len(lens) {
+        if lens[s] != 0 {
+            h.syms[offs[lens[s]]] = s
+            offs[lens[s]]++
+        }
+    }
+    let mut c = 0
+    let mut k = 0
+    for l in 1..16 {
+        for _ in 0..h.count[l] {
+            if l <= fastBits {
+                let rev = reverse(c, l)
+                let entry = h.syms[k] << 4 | l
+                let mut i = rev
+                for i < (1 << fastBits) {
+                    h.fast[i] = entry
+                    i += 1 << l
+                }
+            }
+            c++
+            k++
+        }
+        c = c << 1
+    }
+    return h
+}
+
+func reverse(c0 int, n int) int {
+    let mut r = 0
+    let mut c = c0
+    for _ in 0..n {
+        r = r << 1 | (c & 1)
+        c = c >> 1
+    }
+    return r
+}
+
+// Reader decompresses a Brotli stream from an io.Reader it owns.
+struct Reader {
+    r       io.Reader
+    in      []u8
+    inPos   int
+    bits    u64
+    nbits   int
+    eof     bool
+    err     error
+    started bool
+    window  int  // (1 << WBITS) - 16
+    win     []u8 // history (window bytes at least) and output not read
+    total   int  // bytes produced so far
+    rd      int
+    done    bool
+    dist    [4]int // the last distances, dist[3] the last
+    dict    []u8
+}
+
+// NewReader decompresses r.
+func NewReader(r own io.Reader) Reader {
+    return Reader{ r: r, dist: [4]int{16, 15, 11, 4} }
+}
+
+func (b mut Reader) more() bool {
+    if b.eof {
+        return false
+    }
+    let mut buf = make([]u8, 8192)
+    for _ in 0..100 {
+        let n, err = b.r.Read(mut buf)
+        if n > 0 {
+            truncate(mut b.in, 0)
+            append(mut b.in, buf[0:n]...)
+            b.inPos = 0
+            return true
+        }
+        if err != error.No {
+            b.eof = true
+            if !errors.Is(err, io.EOF) {
+                b.err = err
+            }
+            return false
+        }
+    }
+    b.eof = true
+    return false
+}
+
+func (b mut Reader) need(n int) bool {
+    for b.nbits < n {
+        if b.inPos >= len(b.in) && !b.more() {
+            if b.err == error.No {
+                b.err = io.ErrUnexpectedEOF
+            }
+            return false
+        }
+        b.bits |= u64(b.in[b.inPos]) << u64(b.nbits)
+        b.inPos++
+        b.nbits += 8
+    }
+    return true
+}
+
+func (b mut Reader) take(n int) int {
+    let v = int(b.bits & ((u64(1) << u64(n)) - 1))
+    b.bits = b.bits >> u64(n)
+    b.nbits -= n
+    return v
+}
+
+// get reads n bits (0 on an error, which stays set: callers check
+// b.err where it matters, and a 0 never makes a bad shift or index).
+func (b mut Reader) get(n int) int {
+    if n == 0 || b.err != error.No {
+        return 0
+    }
+    if !b.need(n) {
+        return 0
+    }
+    return b.take(n)
+}
+
+func (b mut Reader) corrupt() int {
+    if b.err == error.No {
+        b.err = ErrCorrupt
+    }
+    return -1
+}
+
+// sym reads a symbol of h (-1: error).
+func (b mut Reader) sym(h code) int {
+    if b.err != error.No {
+        return -1
+    }
+    if h.one >= 0 {
+        return h.one
+    }
+    let have = b.nbits >= fastBits || b.need(fastBits)
+    if have {
+        let e = h.fast[int(b.bits & u64((1 << fastBits) - 1))]
+        if e != 0 {
+            b.take(e & 15)
+            return e >> 4
+        }
+    } else if errors.Is(b.err, io.ErrUnexpectedEOF) {
+        b.err = error.No
+    }
+    let mut c = 0
+    let mut first = 0
+    let mut index = 0
+    for l in 1..16 {
+        let bit = b.get(1)
+        if b.err != error.No {
+            return -1
+        }
+        c |= bit
+        let count = h.count[l]
+        if c - count < first {
+            return h.syms[index + (c - first)]
+        }
+        index += count
+        first += count
+        first = first << 1
+        c = c << 1
+    }
+    return b.corrupt()
+}
+
+// varLen8 reads RFC 7932's VarLenUint8 (0-255).
+func (b mut Reader) varLen8() int {
+    if b.get(1) == 0 {
+        return 0
+    }
+    let n = b.get(3)
+    if n == 0 {
+        return 1
+    }
+    return (1 << n) + b.get(n)
+}
+
+// prefixCode reads a prefix code over an alphabet of size n.
+func (b mut Reader) prefixCode(n int) code {
+    let mut lens = make([]int, n)
+    let hskip = b.get(2)
+    if hskip < 0 {
+        return code{}
+    }
+    if hskip == 1 {
+        // simple: 1 to 4 symbols
+        let nsym = b.get(2) + 1
+        let mut abits = 0
+        for (1 << abits) < n {
+            abits++
+        }
+        let mut syms []int
+        for _ in 0..nsym {
+            let s = b.get(abits)
+            if s < 0 || s >= n {
+                b.corrupt()
+                return code{}
+            }
+            for t in syms {
+                if t == s {
+                    b.corrupt()
+                    return code{}
+                }
+            }
+            append(mut syms, s)
+        }
+        if nsym == 1 {
+            let mut h = buildCode(lens)
+            h.one = syms[0]
+            return h
+        }
+        if nsym == 2 {
+            lens[syms[0]] = 1
+            lens[syms[1]] = 1
+        } else if nsym == 3 {
+            lens[syms[0]] = 1
+            lens[syms[1]] = 2
+            lens[syms[2]] = 2
+        } else if b.get(1) == 1 {
+            lens[syms[0]] = 1
+            lens[syms[1]] = 2
+            lens[syms[2]] = 3
+            lens[syms[3]] = 3
+        } else {
+            for s in syms {
+                lens[s] = 2
+            }
+        }
+        return buildCode(lens)
+    }
+    // complex: the code length code's lengths, then the lengths
+    let mut cl = make([]int, 18)
+    let mut space = 32
+    let mut num = 0
+    for i in hskip..18 {
+        if b.err != error.No {
+            return code{}
+        }
+        if !b.need(4) {
+            if b.nbits == 0 {
+                return code{}
+            }
+            b.err = error.No // the last bits: what is missing reads as zeros
+        }
+        let peek = int(b.bits & 15)
+        let v = clPrefVal[peek]
+        if b.nbits < clPrefLen[peek] {
+            b.corrupt()
+            return code{}
+        }
+        b.take(clPrefLen[peek])
+        cl[clOrder[i]] = v
+        if v != 0 {
+            space -= 32 >> v
+            num++
+            if space <= 0 {
+                break
+            }
+        }
+    }
+    if num != 1 && space != 0 {
+        b.corrupt()
+        return code{}
+    }
+    let clc = buildCode(cl)
+    let mut prev = 8
+    let mut repeat = 0
+    let mut repeatLen = 0
+    let mut s = 0
+    let mut left = 32768
+    for s < n && left > 0 {
+        let c = b.sym(clc)
+        if c < 0 {
+            return code{}
+        }
+        if c < 16 {
+            repeat = 0
+            lens[s] = c
+            s++
+            if c != 0 {
+                prev = c
+                left -= 32768 >> c
+            }
+            continue
+        }
+        let extraBits = if16(c == 16, 2, 3)
+        let newLen = if16(c == 16, prev, 0)
+        if repeatLen != newLen {
+            repeat = 0
+            repeatLen = newLen
+        }
+        let old = repeat
+        if repeat > 0 {
+            repeat = (repeat - 2) << extraBits
+        }
+        let e = b.get(extraBits)
+        if e < 0 {
+            return code{}
+        }
+        repeat += e + 3
+        let delta = repeat - old
+        if s + delta > n {
+            b.corrupt()
+            return code{}
+        }
+        for _ in 0..delta {
+            lens[s] = newLen
+            s++
+        }
+        if newLen != 0 {
+            left -= delta * (32768 >> newLen)
+        }
+    }
+    if left != 0 {
+        b.corrupt()
+        return code{}
+    }
+    return buildCode(lens)
+}
+
+func if16(c bool, a int, d int) int {
+    if c {
+        return a
+    }
+    return d
+}
+
+// blockLen reads a block count with the count code.
+func (b mut Reader) blockLen(h code) int {
+    let s = b.sym(h)
+    if s < 0 || s >= 26 {
+        return b.corrupt()
+    }
+    let e = b.get(blenExtra[s])
+    if e < 0 {
+        return -1
+    }
+    return blenBase[s] + e
+}
+
+// contextMap reads a context map of size n over ntrees trees.
+func (b mut Reader) contextMap(n int, ntrees int) []int {
+    let mut m = make([]int, n)
+    if ntrees < 2 {
+        return m
+    }
+    let mut rlemax = 0
+    if b.get(1) == 1 {
+        rlemax = b.get(4) + 1
+    }
+    let h = b.prefixCode(ntrees + rlemax)
+    if b.err != error.No {
+        return m
+    }
+    let mut i = 0
+    for i < n {
+        let s = b.sym(h)
+        if s < 0 {
+            return m
+        }
+        if s == 0 {
+            m[i] = 0
+            i++
+        } else if s <= rlemax {
+            let run = (1 << s) + b.get(s)
+            if i + run > n {
+                b.corrupt()
+                return m
+            }
+            for _ in 0..run {
+                m[i] = 0
+                i++
+            }
+        } else {
+            m[i] = s - rlemax
+            i++
+        }
+    }
+    if b.get(1) == 1 {
+        // inverse move-to-front
+        let mut mtf = make([]int, 256)
+        for k in 0..256 {
+            mtf[k] = k
+        }
+        for k in 0..n {
+            let idx = m[k]
+            let v = mtf[idx]
+            m[k] = v
+            for j in 0..idx {
+                mtf[idx - j] = mtf[idx - j - 1]
+            }
+            mtf[0] = v
+        }
+    }
+    return m
+}
+
+// category is one of the three block-switched categories.
+struct category {
+    n      int // block types
+    types  code
+    counts code
+    left   int // of the current block
+    btype  int
+    rb0    int // second-to-last type
+    rb1    int // last type
+}
+
+func (b mut Reader) readCategory() category {
+    let mut c = category{ n: b.varLen8() + 1, left: 16777216, rb0: 1 }
+    if c.n >= 2 {
+        c.types = b.prefixCode(c.n + 2)
+        c.counts = b.prefixCode(26)
+        c.left = b.blockLen(c.counts)
+    }
+    return c
+}
+
+func (b mut Reader) switchBlock(c mut category) {
+    let s = b.sym(c.types)
+    if s < 0 {
+        return
+    }
+    let mut t = 0
+    if s == 0 {
+        t = c.rb0
+    } else if s == 1 {
+        t = c.rb1 + 1
+    } else {
+        t = s - 2
+    }
+    if t >= c.n {
+        t -= c.n
+    }
+    c.rb0 = c.rb1
+    c.rb1 = t
+    c.btype = t
+    c.left = b.blockLen(c.counts)
+}
+
+// header reads the stream header: the window size.
+func (b mut Reader) streamHeader() bool {
+    let mut wbits = 16
+    if b.get(1) == 1 {
+        let n = b.get(3)
+        if n != 0 {
+            wbits = 17 + n
+        } else {
+            let m = b.get(3)
+            if m == 1 {
+                b.corrupt()
+                return false
+            }
+            if m != 0 {
+                wbits = 8 + m
+            } else {
+                wbits = 17
+            }
+        }
+    }
+    if b.err != error.No {
+        return false
+    }
+    b.window = (1 << wbits) - 16
+    return true
+}
+
+// metaBlock decodes one meta-block (all of its output).
+func (b mut Reader) metaBlock() {
+    let last = b.get(1)
+    if last < 0 {
+        return
+    }
+    if last == 1 {
+        let empty = b.get(1)
+        if empty == 1 {
+            b.done = true
+            return
+        }
+    }
+    let mn = b.get(2)
+    if b.err != error.No {
+        return
+    }
+    if mn == 3 {
+        // metadata: skipped
+        if b.get(1) != 0 {
+            b.corrupt()
+            return
+        }
+        let skipBytes = b.get(2)
+        let mut skip = 0
+        for i in 0..skipBytes {
+            let v = b.get(8)
+            if v < 0 {
+                return
+            }
+            if i + 1 == skipBytes && skipBytes > 1 && v == 0 {
+                b.corrupt()
+                return
+            }
+            skip |= v << (8 * i)
+        }
+        if skipBytes > 0 {
+            skip++
+        }
+        if b.take(b.nbits % 8) != 0 {
+            b.corrupt()
+            return
+        }
+        for _ in 0..skip {
+            b.get(8)
+            if b.err != error.No {
+                return
+            }
+        }
+        if last == 1 {
+            b.done = true
+        }
+        return
+    }
+    let nib = mn + 4
+    let mut mlen = 0
+    for i in 0..nib {
+        let v = b.get(4)
+        if v < 0 {
+            return
+        }
+        if i + 1 == nib && nib > 4 && v == 0 {
+            b.corrupt()
+            return
+        }
+        mlen |= v << (4 * i)
+    }
+    mlen++
+    if last == 0 {
+        let unc = b.get(1)
+        if unc == 1 {
+            if b.take(b.nbits % 8) != 0 {
+                b.corrupt()
+                return
+            }
+            for _ in 0..mlen {
+                let v = b.get(8)
+                if b.err != error.No {
+                    return
+                }
+                append(mut b.win, u8(v))
+            }
+            b.total += mlen
+            return
+        }
+    }
+    b.compressed(mlen)
+    if last == 1 {
+        b.done = true
+    }
+}
+
+func (b mut Reader) compressed(mlen int) {
+    let mut cl = b.readCategory()
+    let mut ci = b.readCategory()
+    let mut cd = b.readCategory()
+    if b.err != error.No {
+        return
+    }
+    let npostfix = b.get(2)
+    let ndirect = b.get(4) << npostfix
+    if b.err != error.No {
+        return
+    }
+    let mut modes = make([]int, cl.n)
+    for i in 0..cl.n {
+        modes[i] = b.get(2)
+    }
+    let ntreesl = b.varLen8() + 1
+    let cmapl = b.contextMap(64 * cl.n, ntreesl)
+    let ntreesd = b.varLen8() + 1
+    let cmapd = b.contextMap(4 * cd.n, ntreesd)
+    if b.err != error.No {
+        return
+    }
+    let mut lit []code
+    for _ in 0..ntreesl {
+        append(mut lit, b.prefixCode(256))
+    }
+    let mut ic []code
+    for _ in 0..ci.n {
+        append(mut ic, b.prefixCode(704))
+    }
+    let dsize = 16 + ndirect + (48 << npostfix)
+    let mut dc []code
+    for _ in 0..ntreesd {
+        append(mut dc, b.prefixCode(dsize))
+    }
+    if b.err != error.No {
+        return
+    }
+    let pmask = (1 << npostfix) - 1
+    let mut produced = 0
+    for produced < mlen && b.err == error.No {
+        if ci.left == 0 {
+            b.switchBlock(mut ci)
+        }
+        ci.left--
+        let cmd = b.sym(ic[ci.btype])
+        if cmd < 0 {
+            return
+        }
+        let cell = cmd >> 6
+        let insCode = cellIns[cell] + ((cmd >> 3) & 7)
+        let copyCode = cellCopy[cell] + (cmd & 7)
+        let ie = b.get(insExtra[insCode])
+        let ce = b.get(copyExtra[copyCode])
+        if b.err != error.No {
+            return
+        }
+        let insLen = insBase[insCode] + ie
+        let copyLen = copyBase[copyCode] + ce
+        for _ in 0..insLen {
+            if cl.left == 0 {
+                b.switchBlock(mut cl)
+            }
+            cl.left--
+            let n = len(b.win)
+            let mut p1 = 0
+            let mut p2 = 0
+            if b.total + produced >= 1 {
+                p1 = int(b.win[n - 1])
+            }
+            if b.total + produced >= 2 {
+                p2 = int(b.win[n - 2])
+            }
+            let mode = modes[cl.btype]
+            let ctx = int(ctxLut[mode * 512 + p1] | ctxLut[mode * 512 + 256 + p2])
+            let tree = cmapl[cl.btype * 64 + ctx]
+            let v = b.sym(lit[tree])
+            if v < 0 {
+                return
+            }
+            append(mut b.win, u8(v))
+            produced++
+        }
+        if produced >= mlen {
+            if produced > mlen {
+                b.corrupt()
+            }
+            break
+        }
+        // the distance
+        let mut d = 0
+        let mut dcode = 0
+        if cmd < 128 {
+            d = b.dist[3]
+        } else {
+            if cd.left == 0 {
+                b.switchBlock(mut cd)
+            }
+            cd.left--
+            let mut dctx = 3
+            if copyLen <= 4 {
+                dctx = copyLen - 2
+            }
+            let tree = cmapd[cd.btype * 4 + dctx]
+            dcode = b.sym(dc[tree])
+            if dcode < 0 {
+                return
+            }
+            if dcode < 16 {
+                d = special(b.dist, dcode)
+                if d <= 0 {
+                    b.corrupt()
+                    return
+                }
+            } else if dcode < 16 + ndirect {
+                d = dcode - 15
+            } else {
+                let x = dcode - ndirect - 16
+                let ndbits = 1 + (x >> (npostfix + 1))
+                let hcode = x >> npostfix
+                let lcode = x & pmask
+                let offset = ((2 + (hcode & 1)) << ndbits) - 4
+                let e = b.get(ndbits)
+                if b.err != error.No {
+                    return
+                }
+                d = ((offset + e) << npostfix) + lcode + ndirect + 1
+            }
+        }
+        let mut maxd = b.total + produced
+        if maxd > b.window {
+            maxd = b.window
+        }
+        if d > maxd {
+            // a word of the static dictionary
+            if copyLen < 4 || copyLen > 24 {
+                b.corrupt()
+                return
+            }
+            let wordID = d - maxd - 1
+            let nb = ndBits[copyLen]
+            let index = wordID & ((1 << nb) - 1)
+            let tid = wordID >> nb
+            if tid >= 121 {
+                b.corrupt()
+                return
+            }
+            if len(b.dict) == 0 {
+                b.dict = dictionary()
+            }
+            let start = dOffset[copyLen] + copyLen * index
+            let w = transform(b.dict[start:start + copyLen], tid)
+            if produced + len(w) > mlen {
+                b.corrupt()
+                return
+            }
+            append(mut b.win, w...)
+            produced += len(w)
+            continue
+        }
+        if produced + copyLen > mlen {
+            b.corrupt()
+            return
+        }
+        if dcode != 0 {
+            b.dist[0] = b.dist[1]
+            b.dist[1] = b.dist[2]
+            b.dist[2] = b.dist[3]
+            b.dist[3] = d
+        }
+        let from = len(b.win) - d
+        for k in 0..copyLen {
+            append(mut b.win, b.win[from + k])
+        }
+        produced += copyLen
+    }
+    b.total += produced
+}
+
+// special: the 16 distance codes relative to the last distances.
+func special(dist [4]int, c int) int {
+    if c < 4 {
+        return dist[3 - c]
+    }
+    let base = if16(c < 10, dist[3], dist[2])
+    let k = (c - 4) % 6
+    let deltas = [6]int{-1, 1, -2, 2, -3, 3}
+    return base + deltas[k]
+}
+
+// transform applies transform tid to a dictionary word (RFC 7932
+// Appendix B).
+func transform(word []u8, tid int) []u8 {
+    let pre = tfTable[3 * tid]
+    let typ = tfTable[3 * tid + 1]
+    let suf = tfTable[3 * tid + 2]
+    let mut out []u8
+    let pl = int(tfBytes[pre])
+    for i in 0..pl {
+        append(mut out, tfBytes[pre + 1 + i])
+    }
+    let mut w = clone(word)
+    if typ >= 1 && typ <= 9 {
+        let k = typ
+        if k >= len(w) {
+            truncate(mut w, 0)
+        } else {
+            truncate(mut w, len(w) - k)
+        }
+    } else if typ >= 12 && typ <= 20 {
+        let k = typ - 11
+        if k >= len(w) {
+            truncate(mut w, 0)
+        } else {
+            let rest = clone(w[k:])
+            w = rest
+        }
+    }
+    if typ == 10 && len(w) > 0 {
+        upper(mut w, 0)
+    } else if typ == 11 {
+        let mut i = 0
+        for i < len(w) {
+            i += upper(mut w, i)
+        }
+    }
+    append(mut out, w...)
+    let sl = int(tfBytes[suf])
+    for i in 0..sl {
+        append(mut out, tfBytes[suf + 1 + i])
+    }
+    return out
+}
+
+// upper is RFC 7932's ToUpperCase of the character at i: the bytes it
+// took.
+func upper(w mut []u8, i int) int {
+    if w[i] < 0xc0 {
+        if w[i] >= 'a' && w[i] <= 'z' {
+            w[i] ^= 32
+        }
+        return 1
+    }
+    if w[i] < 0xe0 {
+        if i + 1 < len(w) {
+            w[i + 1] ^= 32
+        }
+        return 2
+    }
+    if i + 2 < len(w) {
+        w[i + 2] ^= 5
+    }
+    return 3
+}
+
+// fill decodes meta-blocks until want bytes wait (or the end, or an
+// error).
+func (b mut Reader) fill(want int) {
+    if !b.started {
+        b.started = true
+        if !b.streamHeader() {
+            return
+        }
+    }
+    for len(b.win) - b.rd < want && !b.done && b.err == error.No {
+        b.metaBlock()
+    }
+}
+
+// Read decompresses into p.
+func (b mut Reader) Read(p mut []u8) (int, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    b.fill(len(p))
+    let n = copy(mut p, b.win[b.rd:])
+    b.rd += n
+    // keep the window's worth of history once twice as much piles up
+    let keep = b.window + 16
+    if b.rd > 2 * keep && len(b.win) > 2 * keep {
+        let mut cut = len(b.win) - keep
+        if cut > b.rd {
+            cut = b.rd
+        }
+        let mut rest = make([]u8, 0)
+        append(mut rest, b.win[cut:]...)
+        b.win = rest
+        b.rd -= cut
+    }
+    if n > 0 {
+        return n, error.No
+    }
+    if b.err != error.No {
+        return 0, clone(b.err)
+    }
+    return 0, io.EOF
+}
+
+// Close ends the Reader.
+func (b mut Reader) Close() error {
+    return error.No
+}
+
+// Decompress is the data of a whole Brotli stream.
+func Decompress(data []u8) ([]u8, error) {
+    let mut r = NewReader(bytes.NewBuffer(clone(data)))
+    return io.ReadAll(mut r)
+}

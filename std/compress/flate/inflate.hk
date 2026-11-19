@@ -195,6 +195,9 @@ func (f mut Reader) getBits(n int) int {
 // decode reads one symbol of a code (0: literal/length, 1: distance,
 // 2: code lengths; -1: an error, set).
 func (f mut Reader) decode(which int) int {
+    if f.err != error.No {
+        return -1
+    }
     // fast: a short code in the next fastBits bits
     if f.nbits >= fastBits || f.need(fastBits) {
         let i = int(f.bits & u64((1 << fastBits) - 1))
