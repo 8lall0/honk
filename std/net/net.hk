@@ -1,27 +1,29 @@
 // Package net is TCP and UDP networking, a subset of Go's net:
 //
+//     let pool = thread.NewPool(routine.NumCPU())
 //     let mut l, ?err = net.Listen("tcp", "127.0.0.1:8080")
 //     for {
 //         let c, ?err = l.Accept()
-//         go serve(own c)              // a Conn is an io.Reader and io.Writer
+//         pool.Go(serve(own c))        // a Conn is an io.Reader and io.Writer
 //     }
 //
 //     let mut c, ?err = net.Dial("tcp", "example.com:80")
-//     let _, ?err = c.Write(bytes("HEAD / HTTP/1.0\r\n\r\n"))
+//     let _, ?err = c.Write([]u8("HEAD / HTTP/1.0\r\n\r\n"))
 //
 // Addresses are host:port strings (SplitHostPort, JoinHostPort); a host is
 // a name, an IPv4 or an IPv6 address ("[::1]:80"), a port a number or a
 // service name (http, https, ssh...). Errors read as Go's: "dial tcp
 // 127.0.0.1:1: connect: connection refused". Listen("tcp", ":8080")
-// listens on IPv6 and IPv4 at once, as Go does. A blocked Accept, Read or
-// Write holds its goroutine's thread (another one serves the pool
-// meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
+// listens on IPv6 and IPv4 at once, as Go does. On Linux a goroutine
+// blocked in Accept, Read or Write waits in the poller (epoll) and leaves
+// its thread to others; elsewhere it holds its thread (another one serves
+// the pool meanwhile), as a file read does. Deadlines (SetDeadline, DialTimeout)
 // fail with os.ErrDeadlineExceeded ("i/o timeout"); a Write waits for
 // room before each chunk the system takes, so one large write can pass
 // its deadline; unlike Go, a deadline already passed still lets a Read
 // take data that has arrived (deadline now: read without waiting). UDP: DialUDP (connected) and ListenUDP (ReadFrom,
-// WriteTo). Deviations from Go: addresses are strings (no net.Addr), no
-// Unix sockets.
+// WriteTo). Unix sockets: Listen and Dial with "unix" (not on Windows).
+// Deviation from Go: addresses are strings (no net.Addr).
 module net
 
 import "io"

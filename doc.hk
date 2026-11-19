@@ -253,7 +253,12 @@ func recvType(sig string) string {
     if open < 0 || close < open {
         return ""
     }
-    let fields = strings.Fields(clone(sig[open + 1:close]))
+    let mut inner = clone(sig[open + 1:close])
+    let lb = strings.Index(inner, "[")
+    if lb >= 0 {
+        inner = clone(inner[:lb]) // Map[K, V]: the type arguments hold spaces
+    }
+    let fields = strings.Fields(inner)
     if len(fields) == 0 {
         return ""
     }
