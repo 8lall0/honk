@@ -1,0 +1,231 @@
+// Package slices works on slices of any element type, like Go's slices:
+// sorting (Sort, SortFunc, SortStableFunc), searching (BinarySearch,
+// Contains, Index), comparing (Equal) and more. The natural order is <,
+// with NaN first, as in Go; the Func forms take cmp(a, b): negative when
+// a comes before b, zero when they are equal, positive after.
+//
+//     slices.Sort(mut names)
+//     slices.SortFunc(mut people, func(a Person, b Person) int { return a.age - b.age })
+//     let i, found = slices.BinarySearch(names, "honk")
+module slices
+
+// compare is the natural order as a cmp function.
+func compare[T ordered](a T, b T) int {
+    if a < b || (a != a && b == b) {
+        return -1
+    }
+    if b < a || (b != b && a == a) {
+        return 1
+    }
+    return 0
+}
+
+// Sort sorts xs in its natural order. It is a heapsort: O(n log n), in
+// place, not stable (equal elements of an ordered type cannot be told
+// apart anyway).
+func Sort[T ordered](xs mut []T) {
+    SortFunc(mut xs, compare[T])
+}
+
+// SortFunc sorts xs by cmp. Not stable.
+func SortFunc[T any](xs mut []T, cmp func(T, T) int) {
+    let n = len(xs)
+    for let mut i = n / 2 - 1; i >= 0; i-- {
+        sift(mut xs, i, n, cmp)
+    }
+    for let mut end = n - 1; end > 0; end-- {
+        swap(mut xs, 0, end)
+        sift(mut xs, 0, end, cmp)
+    }
+}
+
+func sift[T any](xs mut []T, root int, n int, cmp func(T, T) int) {
+    let mut r = root
+    for {
+        let mut child = 2 * r + 1
+        if child >= n {
+            return
+        }
+        if child + 1 < n && cmp(xs[child], xs[child + 1]) < 0 {
+            child++
+        }
+        if cmp(xs[r], xs[child]) >= 0 {
+            return
+        }
+        swap(mut xs, r, child)
+        r = child
+    }
+}
+
+// SortStableFunc sorts xs by cmp, keeping equal elements in their order.
+// It is a merge sort: O(n log n), with a buffer of len(xs).
+func SortStableFunc[T any](xs mut []T, cmp func(T, T) int) {
+    let n = len(xs)
+    let mut buf []T
+    for let mut width = 1; width < n; width *= 2 {
+        for let mut lo = 0; lo < n - width; lo += 2 * width {
+            let mid = lo + width
+            let mut hi = mid + width
+            if hi > n {
+                hi = n
+            }
+            merge(mut xs, mut buf, lo, mid, hi, cmp)
+        }
+    }
+}
+
+// merge merges the sorted runs xs[lo:mid] and xs[mid:hi].
+func merge[T any](xs mut []T, buf mut []T, lo int, mid int, hi int, cmp func(T, T) int) {
+    if cmp(xs[mid], xs[mid - 1]) >= 0 {
+        return // already in order
+    }
+    truncate(mut buf, 0)
+    let mut i = lo
+    let mut j = mid
+    for i < mid && j < hi {
+        if cmp(xs[j], xs[i]) < 0 {
+            append(mut buf, take(mut xs[j]))
+            j++
+        } else {
+            append(mut buf, take(mut xs[i]))
+            i++
+        }
+    }
+    for i < mid {
+        append(mut buf, take(mut xs[i]))
+        i++
+    }
+    for j < hi {
+        append(mut buf, take(mut xs[j]))
+        j++
+    }
+    for k in 0..len(buf) {
+        xs[lo + k] = take(mut buf[k])
+    }
+}
+
+// IsSorted reports whether xs is in its natural order.
+func IsSorted[T ordered](xs []T) bool {
+    return IsSortedFunc(xs, compare[T])
+}
+
+// IsSortedFunc reports whether xs is sorted by cmp.
+func IsSortedFunc[T any](xs []T, cmp func(T, T) int) bool {
+    for i in 1..len(xs) {
+        if cmp(xs[i], xs[i - 1]) < 0 {
+            return false
+        }
+    }
+    return true
+}
+
+// BinarySearch finds x in sorted xs: the index of the first element >= x
+// (len(xs) if there is none), and whether it is x.
+func BinarySearch[T ordered](xs []T, x T) (int, bool) {
+    return BinarySearchFunc(xs, x, compare[T])
+}
+
+// BinarySearchFunc is BinarySearch for xs sorted by cmp.
+func BinarySearchFunc[T any](xs []T, x T, cmp func(T, T) int) (int, bool) {
+    let mut lo = 0
+    let mut hi = len(xs)
+    for lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cmp(xs[mid], x) < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return lo, lo < len(xs) && cmp(xs[lo], x) == 0
+}
+
+// Index is the index of the first element equal to v, or -1.
+func Index[T comparable](xs []T, v T) int {
+    for i in 0..len(xs) {
+        if xs[i] == v {
+            return i
+        }
+    }
+    return -1
+}
+
+// IndexFunc is the index of the first element for which f is true, or -1.
+func IndexFunc[T any](xs []T, f func(T) bool) int {
+    for i in 0..len(xs) {
+        if f(xs[i]) {
+            return i
+        }
+    }
+    return -1
+}
+
+// Contains reports whether v is in xs.
+func Contains[T comparable](xs []T, v T) bool {
+    return Index(xs, v) >= 0
+}
+
+// ContainsFunc reports whether f is true for an element of xs.
+func ContainsFunc[T any](xs []T, f func(T) bool) bool {
+    return IndexFunc(xs, f) >= 0
+}
+
+// Equal reports whether a and b have the same length and equal elements.
+func Equal[T comparable](a []T, b []T) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    for i in 0..len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    return true
+}
+
+// Reverse reverses xs in place.
+func Reverse[T any](xs mut []T) {
+    let mut i = 0
+    let mut j = len(xs) - 1
+    for i < j {
+        swap(mut xs, i, j)
+        i++
+        j--
+    }
+}
+
+// Max is the largest element of xs in its natural order (a NaN if there
+// is one). It panics on an empty slice, as Go's does.
+func Max[T ordered](xs []T) T {
+    if len(xs) == 0 {
+        panic("slices.Max: empty list")
+    }
+    let mut k = 0
+    for i in 1..len(xs) {
+        if xs[i] != xs[i] {
+            return clone(xs[i])
+        }
+        if xs[k] < xs[i] {
+            k = i
+        }
+    }
+    return clone(xs[k])
+}
+
+// Min is the smallest element of xs in its natural order (a NaN if there
+// is one). It panics on an empty slice, as Go's does.
+func Min[T ordered](xs []T) T {
+    if len(xs) == 0 {
+        panic("slices.Min: empty list")
+    }
+    let mut k = 0
+    for i in 1..len(xs) {
+        if xs[i] != xs[i] {
+            return clone(xs[i])
+        }
+        if xs[i] < xs[k] {
+            k = i
+        }
+    }
+    return clone(xs[k])
+}

@@ -5,7 +5,7 @@ module load
 import "fmt"
 import "os"
 import "path"
-import "sort"
+import "slices"
 import "strings"
 
 // Source is one file of a module.
@@ -32,9 +32,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
                 }
             }
             if len(files) > 0 {
-                sort.SliceFunc(mut files, func(a Source, b Source) bool {
-                    return a.Name < b.Name
-                })
+                slices.SortFunc(mut files, byName)
                 return clone(spec), files, error.No
             }
         }
@@ -87,9 +85,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
     if len(files) == 0 {
         return "", files, error(fmt.Sprintf("no .hk files in %v", target))
     }
-    sort.SliceFunc(mut files, func(a Source, b Source) bool {
-        return a.Name < b.Name
-    })
+    slices.SortFunc(mut files, byName)
     return shown, files, error.No
 }
 
@@ -97,4 +93,14 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
 func keepFile(name string, arch string) bool {
     let a = archOf(name)
     return !strings.HasSuffix(name, "_test.hk") && (a == "" || a == arch)
+}
+
+func byName(a Source, b Source) int {
+    if a.Name < b.Name {
+        return -1
+    }
+    if a.Name > b.Name {
+        return 1
+    }
+    return 0
 }

@@ -470,7 +470,7 @@ func (t Time) Add(dd Duration) Time {
 func (t Time) AddDate(years int, months int, days int) Time {
     let y, m, d = t.Date()
     let h, mi, s = t.Clock()
-    return Date(y + years, m + months, d + days, h, mi, s, t.nsec, t.loc)
+    return Date(y + years, m + Month(months), d + days, h, mi, s, t.nsec, t.loc)
 }
 
 // IsZero reports whether t is the zero Time (no instant: the zero value).
@@ -565,9 +565,61 @@ func (t Time) abs() int {
     return t.sec + off
 }
 
-// Date is t's year, month (1-12) and day in its zone.
-func (t Time) Date() (int, int, int) {
-    return civil(floorDiv(t.abs(), 86400))
+// Date is t's year, month and day in its zone.
+func (t Time) Date() (int, Month, int) {
+    let y, m, d = civil(floorDiv(t.abs(), 86400))
+    return y, Month(m), d
+}
+
+// A Month is January (1) to December (12), as in Go.
+type Month int
+
+let (
+    January Month = iota + 1
+    February
+    March
+    April
+    May
+    June
+    July
+    August
+    September
+    October
+    November
+    December
+)
+
+// String is the month's English name ("January"), or %!Month(n).
+func (m Month) String() string {
+    let names = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
+    let n = int(m)
+    if n >= 1 && n <= 12 {
+        return clone(names[n - 1])
+    }
+    return "%!Month(" + str(n) + ")"
+}
+
+// A Weekday is Sunday (0) to Saturday (6), as in Go.
+type Weekday int
+
+let (
+    Sunday Weekday = iota
+    Monday
+    Tuesday
+    Wednesday
+    Thursday
+    Friday
+    Saturday
+)
+
+// String is the day's English name ("Sunday"), or %!Weekday(n).
+func (d Weekday) String() string {
+    let names = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
+    let n = int(d)
+    if n >= 0 && n <= 6 {
+        return clone(names[n])
+    }
+    return "%!Weekday(" + str(n) + ")"
 }
 
 func (t Time) Year() int {
@@ -575,8 +627,7 @@ func (t Time) Year() int {
     return y
 }
 
-// Month is 1 (January) to 12.
-func (t Time) Month() int {
+func (t Time) Month() Month {
     let _, m, _ = t.Date()
     return m
 }
@@ -586,10 +637,9 @@ func (t Time) Day() int {
     return d
 }
 
-// Weekday is 0 (Sunday) to 6.
-func (t Time) Weekday() int {
+func (t Time) Weekday() Weekday {
     let days = floorDiv(t.abs(), 86400)
-    return ((days % 7) + 11) % 7
+    return Weekday(((days % 7) + 11) % 7)
 }
 
 // YearDay is 1 to 365 (366 in leap years).
@@ -628,9 +678,9 @@ func (t Time) Nanosecond() int {
 // Date is the time year-month-day hour:min:sec + nsec in loc; values out
 // of range are normalized (month 13 is January of the next year, and so
 // on), as in Go.
-func Date(year int, month int, day int, hour int, min int, sec int, nsec int, loc Location) Time {
+func Date(year int, month Month, day int, hour int, min int, sec int, nsec int, loc Location) Time {
     let mut y = year
-    let mut m = month - 1
+    let mut m = int(month) - 1
     y += floorDiv(m, 12)
     m = m - floorDiv(m, 12) * 12 + 1
     let mut s = sec + floorDiv(nsec, nsPerSec)

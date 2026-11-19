@@ -1,10 +1,10 @@
-// The generic sort functions: natural order (NaN first), by a less
-// function, stable, sortedness and binary search.
+// The slices module: natural order (NaN first), by a cmp function,
+// stable, sortedness, binary search, and searching and comparing.
 module main
 
 import "fmt"
 import "math"
-import "sort"
+import "slices"
 
 struct Person {
     name string
@@ -14,30 +14,30 @@ struct Person {
 
 func main() {
     let mut xs = []int{5, 2, 9, 1, 5, 6}
-    sort.Slice(mut xs)
-    fmt.Println(xs, sort.SliceIsSorted(xs))
+    slices.Sort(mut xs)
+    fmt.Println(xs, slices.IsSorted(xs))
     let targets = []int{5, 7, 10, 0}
     for i in 0..len(targets) {
-        let at, found = sort.BinarySearch(xs, targets[i])
+        let at, found = slices.BinarySearch(xs, targets[i])
         fmt.Println(targets[i], at, found)
     }
 
     let mut fs = []f64{2.5, math.NaN(), -1.0, math.Inf(1), 0.0}
-    sort.Slice(mut fs)
+    slices.Sort(mut fs)
     fmt.Println(fs)
 
     let mut ws = []string{"pear", "fig", "apple", "kiwi", "banana"}
-    sort.SliceFunc(mut ws, func(a string, b string) bool {
-        return len(a) < len(b)
+    slices.SortFunc(mut ws, func(a string, b string) int {
+        return len(a) - len(b)
     })
-    fmt.Println(sort.SliceIsSortedFunc(ws, func(a string, b string) bool {
-        return len(a) < len(b)
+    fmt.Println(slices.IsSortedFunc(ws, func(a string, b string) int {
+        return len(a) - len(b)
     }))
-    sort.SliceStable(mut ws)
+    slices.Sort(mut ws)
     fmt.Println(ws)
 
     let mut bs = []u8{200, 3, 77}
-    sort.Slice(mut bs)
+    slices.Sort(mut bs)
     fmt.Println(bs)
 
     // stable: equal ages keep their order
@@ -49,8 +49,8 @@ func main() {
         Person{ name: "eve", age: 41 },
         Person{ name: "fay", age: 30 },
     }
-    sort.SliceStableFunc(mut ps, func(a Person, b Person) bool {
-        return a.age < b.age
+    slices.SortStableFunc(mut ps, func(a Person, b Person) int {
+        return a.age - b.age
     })
     for i in 0..len(ps) {
         fmt.Println(ps[i].name, ps[i].age)
@@ -61,8 +61,8 @@ func main() {
     for i in 0..1000 {
         append(mut ks, Person{ name: str(i), age: (i * 7919) % 13, seq: i })
     }
-    sort.SliceStableFunc(mut ks, func(a Person, b Person) bool {
-        return a.age < b.age
+    slices.SortStableFunc(mut ks, func(a Person, b Person) int {
+        return a.age - b.age
     })
     let mut ok = true
     for i in 1..len(ks) {
@@ -72,8 +72,24 @@ func main() {
     }
     fmt.Println(ok)
     let mut empty []int
-    sort.Slice(mut empty)
-    sort.SliceStable(mut empty)
-    let at, found = sort.BinarySearch(empty, 1)
+    slices.Sort(mut empty)
+    let at, found = slices.BinarySearch(empty, 1)
     fmt.Println(empty, at, found)
+
+    // searching and comparing
+    let names = []string{"ann", "bob", "cy"}
+    fmt.Println(slices.Contains(names, "bob"), slices.Index(names, "cy"), slices.Index(names, "zed"))
+    fmt.Println(slices.IndexFunc(names, func(s string) bool {
+        return len(s) == 2
+    }), slices.ContainsFunc(names, func(s string) bool {
+            return s == "dee"
+    }))
+    fmt.Println(slices.Equal(names, []string{"ann", "bob", "cy"}), slices.Equal(xs, empty))
+    let mut rs = []int{1, 2, 3, 4}
+    slices.Reverse(mut rs)
+    fmt.Println(rs, slices.Max(rs), slices.Min(rs), slices.Max(names), slices.Min(fs))
+    let at2, found2 = slices.BinarySearchFunc(ps, Person{ age: 41 }, func(a Person, b Person) int {
+        return a.age - b.age
+    })
+    fmt.Println(at2, found2)
 }

@@ -71,8 +71,10 @@ changed) before committing.
   colon (params, fields, `let n int = 0`); only struct literals use `x: 1`.
 - **18 keywords**: module import func struct enum interface let mut if else for
   break continue return is own select asm. `in/out/clobber` are contextual.
-  `go` was removed (2026-11-12, threads/pools design): still reserved for
-  one release, a parse error naming p.Go / thread.Spawn (then a name).
+  `go` was removed (2026-11-12, threads/pools design): reserved, a parse
+  error naming p.Go / thread.Spawn; kept reserved at 1.0 (2026-11-19,
+  user's call: freeing a word later is compatible, reserving one is not),
+  as is `nil`.
 - `let` / `let mut`; top-level `let` is a compile-time constant (copy type,
   string, or a sentinel `error("literal")`; `embed.File("path")` allowed). No
   global mutable state. **Array constants** (2026-11-04: crypto and
@@ -704,11 +706,15 @@ changed) before committing.
   Not yet: nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
-- **sort is generic** (2026-10-31): `Slice[T ordered]`, `SliceFunc[T any](mut xs,
-  less)` (heapsort), `SliceStable`/`SliceStableFunc` (bottom-up merge sort
-  moving elements with `take`), `SliceIsSorted(Func)`, `BinarySearch (int,
-  bool)`; natural order is `<` with NaN first. Ints/Strings/Floats/*Func/
-  SearchInts/SearchStrings stay as wrappers (the compiler uses them).
+- **slices** (2026-11-19, freeze review, user's call: Go's names; it
+  replaced sort's generic Slice/SliceFunc/SliceStable*/SliceIsSorted*/
+  BinarySearch of 2026-10-31): `Sort[T ordered]`, `SortFunc(mut xs, cmp)`
+  (heapsort; cmp(a, b) int as Go's), `SortStableFunc` (bottom-up merge
+  sort moving elements with `take`), `IsSorted(Func)`, `BinarySearch(Func)
+  (int, bool)`, `Contains(Func)`, `Index(Func)`, `Equal`, `Reverse`,
+  `Max`/`Min` (panic on empty); natural order is `<` with NaN first. sort
+  keeps Ints/Strings/Floats/*Func (less)/*AreSorted/Search* (the compiler
+  uses them).
 - **std in Honk instead of natives** (exact ports of Go; `examples/std_ports`,
   `flag_port`, `big_port` hold Go's output as expected.out): path.*, strings.ToUpper/ToLower/
   EqualFold (over unicode natives; `unicode.SimpleFold` added),
@@ -790,7 +796,8 @@ changed) before committing.
   constants `time.UTC`/`time.Local` (functions until 2026-11-12),
   `FixedZone`, `Date` (normalizing, Local via zone_offset twice), `In`,
   `Location`, `Zone`, `Year/Month/Day/Hour/Minute/Second/Nanosecond/
-  Weekday/YearDay/Date/Clock` (months and weekdays as ints), `AddDate`,
+  Weekday/YearDay/Date/Clock` (`Month` and `Weekday` defined types with
+  Go's constants and String, 2026-11-19; Date takes a Month), `AddDate`,
   `UnixMilli`; `Parse`/`ParseInLocation` (parse.hk) = Go's format.go
   parse: every layout element, fractional seconds the layout omits,
   zone offsets matching the local (or given) zone → it, else a fixed
@@ -798,9 +805,9 @@ changed) before committing.
   hours); Go's ParseError texts. `examples/time_port` = Go 1.27's output
   for 39 parses + Date/AddDate/In/Sub (also under TZ=Asia/Kolkata).
 - **flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):
-  `NewFlagSet(name)`, define with `fs.String/Bool/Int/Float/Duration(name,
+  `NewFlagSet(name)`, define with `fs.String/Bool/Int/Float64/Duration(name,
   default, usage)`, `fs.Parse(args)` (args without the program name),
-  read with `fs.GetString/GetBool/GetInt/GetFloat/GetDuration(name)` (zero
+  read with `fs.GetString/GetBool/GetInt/GetFloat64/GetDuration(name)` (zero
   for an unknown name), `Args/NArg/Arg/NFlag/IsSet/Set/Parsed/Name`,
   `PrintDefaults(mut w)`, `Usage(mut w)`, `ErrHelp`. Go's syntax and error
   texts; Parse returns the error instead of printing (no global
@@ -887,7 +894,7 @@ changed) before committing.
   0.38). Spawned threads reserve 64 MB stacks; thread.Spawn calls
   honk_spawn directly (no honk_go: coroutine/worker code unreferenced,
   though park/sleep still reference some).
-- **Thread pools**: `thread.NewPool(n)`/`thread.New()` (1 thread);
+- **Thread pools**: `thread.NewPool(n)` (thread.New() removed 2026-11-19);
   `p.Go(f(args))` starts a goroutine on that pool (CallPoolGo, PoolGos);
   there is no default pool. A goroutine holds a pool slot
   while running and releases it while waiting (park, native call). Pools are
@@ -895,7 +902,8 @@ changed) before committing.
 - **Stability and honk doc** (2026-11-16, decision 4): from 1.0 the
   language and std change only compatibly, except what a doc comment
   paragraph starting "Experimental" marks (on a declaration, or in the
-  module's doc comment for the module): net/quic, net/http/qpack, simd
+  module's doc comment for the module), and the asm statement (2026-11-19,
+  spec only: a language feature): net/quic, net/http/qpack, simd
   (also in scripts/gen_simd.py's header), HTTP/3 in net/http
   (ListenAndServeHTTP3, ServeHTTP3, Client.HTTP3's field comment), the
   QUIC parts of crypto/tls. `honk doc` (doc.hk; `load.Sources` finds a

@@ -613,10 +613,10 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         return Time{}, parseError(alayout, avalue, "", value, ": day out of range")
     }
     if isUTC {
-        return Date(year, month, day, hour, min, sec, nsec, UTC), error.No
+        return Date(year, Month(month), day, hour, min, sec, nsec, UTC), error.No
     }
     if zoneOffset != -1 {
-        let t = Date(year, month, day, hour, min, sec, nsec, UTC).Add(Duration(-zoneOffset) * Second)
+        let t = Date(year, Month(month), day, hour, min, sec, nsec, UTC).Add(Duration(-zoneOffset) * Second)
         // the local zone, if it had that offset (and name) then
         let name, off = zoneAt(local, t.Unix())
         if off == zoneOffset && (zoneName == "" || name == zoneName) {
@@ -625,7 +625,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         return t.In(FixedZone(zoneName, zoneOffset)), error.No
     }
     if zoneName != "" {
-        let t = Date(year, month, day, hour, min, sec, nsec, UTC)
+        let t = Date(year, Month(month), day, hour, min, sec, nsec, UTC)
         // a name the local zone uses then: its offset
         let unix = t.Unix()
         let _, guess = zoneAt(local, unix)
@@ -640,5 +640,5 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         }
         return t.In(FixedZone(zoneName, offset)), error.No
     }
-    return Date(year, month, day, hour, min, sec, nsec, defaultLoc), error.No
+    return Date(year, Month(month), day, hour, min, sec, nsec, defaultLoc), error.No
 }
