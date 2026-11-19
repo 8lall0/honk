@@ -57,7 +57,7 @@ func getCmd(args []string) int {
             v = clone(a[at + 1:])
         }
         if !load.IsDepPath(p) {
-            eprintln(fmt.Sprintf("honk get: {} is not a module path (a host and a path, like github.com/user/repo)", strconv.Quote(p)))
+            eprintln(fmt.Sprintf("honk get: %v is not a module path (a host and a path, like github.com/user/repo)", strconv.Quote(p)))
             return 1
         }
         if v == "latest" {
@@ -69,7 +69,7 @@ func getCmd(args []string) int {
             v = lv
         }
         if !load.ValidVersion(v) {
-            eprintln(fmt.Sprintf("honk get: invalid version {}: a semantic version tag, like v1.2.3", strconv.Quote(v)))
+            eprintln(fmt.Sprintf("honk get: invalid version %v: a semantic version tag, like v1.2.3", strconv.Quote(v)))
             return 1
         }
         let mut found = false
@@ -94,7 +94,7 @@ func getCmd(args []string) int {
         return 1
     }
     for r in selected {
-        fmt.Println(fmt.Sprintf("honk: {} {}", r.Path, r.Version))
+        fmt.Println(fmt.Sprintf("honk: %v %v", r.Path, r.Version))
     }
     return 0
 }
@@ -135,7 +135,7 @@ func selectVersions(root string, m load.ModFile, direct []load.Require, sums mut
         let text, _ = string(data)
         let dm, line, msg = load.ParseMod(text)
         if line != 0 {
-            return []load.Require{}, error(fmt.Sprintf("{}@{}/honk.mod:{}: {}", r.Path, r.Version, line, msg))
+            return []load.Require{}, error(fmt.Sprintf("%v@%v/honk.mod:%v: %v", r.Path, r.Version, line, msg))
         }
         for q in dm.Requires {
             append(mut todo, load.Require{ Path: clone(q.Path), Version: clone(q.Version) })
@@ -185,13 +185,13 @@ func fetch(modPath string, version string, sums mut map[string]string) (string, 
         let tmp = dir + ".tmp"
         let _ = os.RemoveAll(tmp)
         let url = gitBase() + modPath
-        eprintln(fmt.Sprintf("honk: downloading {} {}", modPath, version))
+        eprintln(fmt.Sprintf("honk: downloading %v %v", modPath, version))
         let mut cmd = exec.Command("git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", version, url, tmp)
         let out, cerr = cmd.CombinedOutput()
         if cerr != error.No {
             let _ = os.RemoveAll(tmp)
             let text, _ = string(out)
-            return "", error(fmt.Sprintf("honk: cannot fetch {} {} from {}: {} {}", modPath, version, url, cerr, strings.TrimSpace(text)))
+            return "", error(fmt.Sprintf("honk: cannot fetch %v %v from %v: %v %v", modPath, version, url, cerr, strings.TrimSpace(text)))
         }
         let ?gerr = os.RemoveAll(tmp + "/.git")
         let ?rerr = os.Rename(tmp, dir)
@@ -199,7 +199,7 @@ func fetch(modPath string, version string, sums mut map[string]string) (string, 
     let h, ?herr = load.TreeHash(dir)
     let want, known = sums.get(key)
     if known && want != h {
-        return "", error(fmt.Sprintf("honk: {} {}: checksum mismatch\n\thonk.sum:   {}\n\tdownloaded: {}\n(the tag was moved, or the cache altered: remove {} to fetch it again)",
+        return "", error(fmt.Sprintf("honk: %v %v: checksum mismatch\n\thonk.sum:   %v\n\tdownloaded: %v\n(the tag was moved, or the cache altered: remove %v to fetch it again)",
             modPath, version, want, h, dir))
     }
     if !known {
@@ -216,7 +216,7 @@ func latest(modPath string) (string, error) {
     let out, err = cmd.CombinedOutput()
     let text, _ = string(out)
     if err != error.No {
-        return "", error(fmt.Sprintf("honk: cannot list the tags of {} at {}: {} {}", modPath, url, err, strings.TrimSpace(text)))
+        return "", error(fmt.Sprintf("honk: cannot list the tags of %v at %v: %v %v", modPath, url, err, strings.TrimSpace(text)))
     }
     let mut best = ""
     let mut bestPre = ""
@@ -241,7 +241,7 @@ func latest(modPath string) (string, error) {
         best = bestPre
     }
     if best == "" {
-        return "", error(fmt.Sprintf("honk: {} has no version tags (like v1.0.0)", modPath))
+        return "", error(fmt.Sprintf("honk: %v has no version tags (like v1.0.0)", modPath))
     }
     return best, error.No
 }
@@ -311,7 +311,7 @@ func modCmd(args []string) int {
             for r in m.Requires {
                 let _, replaced = load.ReplaceDir(m, root, r.Path)
                 if replaced && !isDirectory(root + "/vendor/" + r.Path) {
-                    fmt.Println(fmt.Sprintf("{}: replaced by a local directory, not verified", r.Path))
+                    fmt.Println(fmt.Sprintf("%v: replaced by a local directory, not verified", r.Path))
                     continue
                 }
                 let mut dir = load.ModDir(load.ModCache(), r.Path, r.Version)
@@ -321,13 +321,13 @@ func modCmd(args []string) int {
                 let h, herr = load.TreeHash(dir)
                 let want, known = sums.get(r.Path + " " + r.Version)
                 if herr != error.No {
-                    eprintln(fmt.Sprintf("{} {}: {}", r.Path, r.Version, herr))
+                    eprintln(fmt.Sprintf("%v %v: %v", r.Path, r.Version, herr))
                     bad++
                 } else if !known {
-                    eprintln(fmt.Sprintf("{} {}: not in honk.sum", r.Path, r.Version))
+                    eprintln(fmt.Sprintf("%v %v: not in honk.sum", r.Path, r.Version))
                     bad++
                 } else if h != want {
-                    eprintln(fmt.Sprintf("{} {}: {} has {}, honk.sum {}", r.Path, r.Version, dir, h, want))
+                    eprintln(fmt.Sprintf("%v %v: %v has %v, honk.sum %v", r.Path, r.Version, dir, h, want))
                     bad++
                 }
             }
@@ -354,7 +354,7 @@ func modCmd(args []string) int {
             return 0
         }
     }
-    eprintln(fmt.Sprintf("honk mod: unknown command {}", strconv.Quote(args[0])))
+    eprintln(fmt.Sprintf("honk mod: unknown command %v", strconv.Quote(args[0])))
     return 2
 }
 
@@ -373,7 +373,7 @@ func tidy(root string, m load.ModFile, sums mut map[string]string) error {
     for p in paths {
         let k = load.OwnerOf(m.Requires, p)
         if k < 0 {
-            return error(fmt.Sprintf("honk mod tidy: no required module provides {}: add it with honk get {}@<version>", strconv.Quote(p), p))
+            return error(fmt.Sprintf("honk mod tidy: no required module provides %v: add it with honk get %v@<version>", strconv.Quote(p), p))
         }
         if !seen.has(m.Requires[k].Path) {
             seen.set(clone(m.Requires[k].Path), true)
@@ -400,7 +400,7 @@ func tidy(root string, m load.ModFile, sums mut map[string]string) error {
             }
         }
         if !kept {
-            fmt.Println(fmt.Sprintf("honk: {} {} removed (nothing imports it)", r.Path, r.Version))
+            fmt.Println(fmt.Sprintf("honk: %v %v removed (nothing imports it)", r.Path, r.Version))
         }
     }
     return writeModSum(root, m, direct, selected, sums)

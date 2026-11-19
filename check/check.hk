@@ -214,7 +214,7 @@ struct Checker {
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
-    let key = fmt.Sprintf("{}:{}:{}|{}", pos.File, pos.Line, pos.Col, msg)
+    let key = fmt.Sprintf("%v:%v:%v|%v", pos.File, pos.Line, pos.Col, msg)
     if c.errSeen.has(key) {
         return
     }
@@ -225,9 +225,9 @@ func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
 // posText writes a position as Go's Pos.String does.
 func (c Checker) posText(p syntax.Pos) string {
     if p.File <= 0 || p.File >= len(c.fileNames) || c.fileNames[p.File] == "" {
-        return fmt.Sprintf("{}:{}", p.Line, p.Col)
+        return fmt.Sprintf("%v:%v", p.Line, p.Col)
     }
-    return fmt.Sprintf("{}:{}:{}", c.fileNames[p.File], p.Line, p.Col)
+    return fmt.Sprintf("%v:%v:%v", c.fileNames[p.File], p.Line, p.Col)
 }
 
 func (c mut Checker) newSym(s own Symbol) int {
@@ -349,7 +349,7 @@ func (c mut Checker) reportUnused() {
             continue
         }
         seen.set(clone(at), true)
-        c.errorf(c.syms[s].Pos, fmt.Sprintf("declared and not used: {} (use it, write _ to drop it, or _{} to keep it alive unused)", c.syms[s].Name, c.syms[s].Name))
+        c.errorf(c.syms[s].Pos, fmt.Sprintf("declared and not used: %v (use it, write _ to drop it, or _%v to keep it alive unused)", c.syms[s].Name, c.syms[s].Name))
     }
     for m in 0..len(c.fileImports) {
         for f in 0..len(c.fileImports[m]) {
@@ -359,7 +359,7 @@ func (c mut Checker) reportUnused() {
                     continue
                 }
                 let path = strings.TrimPrefix(c.modPaths[c.syms[s].Import], "std/")
-                c.errorf(c.syms[s].Pos, fmt.Sprintf("{} imported and not used", strconv.Quote(path)))
+                c.errorf(c.syms[s].Pos, fmt.Sprintf("%v imported and not used", strconv.Quote(path)))
             }
         }
     }
@@ -409,12 +409,12 @@ func isBuiltinType(name string) bool {
 
 func (c mut Checker) addDecl(m int, s own Symbol) {
     if isBuiltinType(s.Name) {
-        c.errorf(s.Pos, fmt.Sprintf("{} shadows a built-in type", s.Name))
+        c.errorf(s.Pos, fmt.Sprintf("%v shadows a built-in type", s.Name))
         return
     }
     if c.modScopes[m].has(s.Name) {
         let prev, _ = c.modScopes[m].get(s.Name)
-        c.errorf(s.Pos, fmt.Sprintf("{} redeclared in module {} (previous declaration at {})", s.Name, c.modNames[m], c.posText(c.syms[prev].Pos)))
+        c.errorf(s.Pos, fmt.Sprintf("%v redeclared in module %v (previous declaration at %v)", s.Name, c.modNames[m], c.posText(c.syms[prev].Pos)))
         return
     }
     let name = clone(s.Name)
@@ -473,12 +473,12 @@ func (c mut Checker) declare(p load.Program, m int) {
             }
             let ipos = p.Modules[m].Files[f].Imports[i].Pos
             if imps.has(alias) {
-                c.errorf(ipos, fmt.Sprintf("{} imported twice in this file", alias))
+                c.errorf(ipos, fmt.Sprintf("%v imported twice in this file", alias))
                 continue
             }
             if c.modScopes[m].has(alias) {
                 let s, _ = c.modScopes[m].get(alias)
-                c.errorf(ipos, fmt.Sprintf("import {} conflicts with {} declared at {}", alias, alias, c.posText(c.syms[s].Pos)))
+                c.errorf(ipos, fmt.Sprintf("import %v conflicts with %v declared at %v", alias, alias, c.posText(c.syms[s].Pos)))
                 continue
             }
             let mut sym = emptySym(SymModule, clone(alias), ipos, -1)
@@ -524,7 +524,7 @@ func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
         }
     }
     if base == TInvalid {
-        c.errorf(d.Pos, fmt.Sprintf("type {} must be over a basic type (an integer, f32, f64, bool, rune or string): type {} int", d.Name, d.Name))
+        c.errorf(d.Pos, fmt.Sprintf("type %v must be over a basic type (an integer, f32, f64, bool, rune or string): type %v int", d.Name, d.Name))
         base = TInt
     }
     let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
@@ -554,7 +554,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         let sym = c.newSym(own s)
         let name = clone(c.syms[sym].Name)
         if c.modScopes[m].has(name) {
-            c.errorf(c.syms[sym].Pos, fmt.Sprintf("{} redeclared in this module", name))
+            c.errorf(c.syms[sym].Pos, fmt.Sprintf("%v redeclared in this module", name))
         } else {
             c.modScopes[m].set(own name, sym)
         }
@@ -657,7 +657,7 @@ func (c mut Checker) addVariant(m int, s own Symbol) int {
         c.modScopes[m].set(own name, phid)
         return id
     }
-    c.errorf(pos, fmt.Sprintf("{} redeclared in module {} (previous declaration at {})", name, c.modNames[m], c.posText(c.syms[prev].Pos)))
+    c.errorf(pos, fmt.Sprintf("%v redeclared in module %v (previous declaration at %v)", name, c.modNames[m], c.posText(c.syms[prev].Pos)))
     return id
 }
 
@@ -691,7 +691,7 @@ func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
         }
     }
     let name = clone(c.syms[sym].Name)
-    c.errorf(pos, fmt.Sprintf("{} is a variant of several enums ({}): write {}.{}, or use it where its type is known", name, strings.Join(names, ", "), names[0], name))
+    c.errorf(pos, fmt.Sprintf("%v is a variant of several enums (%v): write %v.%v, or use it where its type is known", name, strings.Join(names, ", "), names[0], name))
     return -1
 }
 
@@ -755,7 +755,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
             for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j++ {
                 let name = clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name)
                 if seen.has(name) {
-                    c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, fmt.Sprintf("duplicate field {} in struct {}", name, p.Modules[m].Files[f].Structs[i].Name))
+                    c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, fmt.Sprintf("duplicate field %v in struct %v", name, p.Modules[m].Files[f].Structs[i].Name))
                 }
                 seen.set(own name, true)
                 let ft = c.resolveType(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f)
@@ -790,7 +790,7 @@ func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f 
         let mut t = c.resolveType(p, params[i].Type, m, f)
         if params[i].Variadic {
             if i != len(params) - 1 {
-                c.errorf(params[i].Pos, fmt.Sprintf("only the last parameter can be variadic (...{})", typeString(params[i].Type)))
+                c.errorf(params[i].Pos, fmt.Sprintf("only the last parameter can be variadic (...%v)", typeString(params[i].Type)))
             } else if params[i].Mode == syntax.ModeMut {
                 c.errorf(params[i].Pos, "a variadic parameter cannot be mut: take the values as read borrows (...T) or own (own ...T)")
             }
@@ -811,7 +811,7 @@ func (c mut Checker) ifaceMethods(p load.Program, n int, visiting mut map[int]bo
     }
     let loc = c.declLoc(p, n)
     if visiting.has(n) {
-        c.errorf(c.ts.named[n].Pos, fmt.Sprintf("interface {} embeds itself", c.ts.named[n].Name))
+        c.errorf(c.ts.named[n].Pos, fmt.Sprintf("interface %v embeds itself", c.ts.named[n].Name))
         c.ts.named[n].IMDone = true
         return
     }
@@ -835,7 +835,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         }
         let sig = c.ts.function(own ps, own rs, variadic)
         if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
-            c.errorf(id.Methods[i].Pos, fmt.Sprintf("an interface cannot require {}", id.Methods[i].Name))
+            c.errorf(id.Methods[i].Pos, fmt.Sprintf("an interface cannot require %v", id.Methods[i].Name))
         }
         c.addMethod(n, mut set, id.Methods[i].Name, sig, id.Methods[i].Pos)
     }
@@ -843,7 +843,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         let et = c.resolveNamedType(p, id.Embeds[i], m, f)
         if !c.ts.isIface(et) {
             if c.ts.namedOf(et) >= 0 {
-                c.errorf(id.Embeds[i].Pos, fmt.Sprintf("{} is not an interface, so it cannot be embedded", c.ts.str(et)))
+                c.errorf(id.Embeds[i].Pos, fmt.Sprintf("%v is not an interface, so it cannot be embedded", c.ts.str(et)))
             }
             continue
         }
@@ -870,7 +870,7 @@ func (c mut Checker) addMethod(n int, set mut map[string]int, name string, sig i
     if set.has(name) {
         let prev, _ = set.get(name)
         if !c.ts.sameMethod(prev, sig) {
-            c.errorf(pos, fmt.Sprintf("interface {} has two different methods {}", c.ts.named[n].Name, name))
+            c.errorf(pos, fmt.Sprintf("interface %v has two different methods %v", c.ts.named[n].Name, name))
             return
         }
     }
@@ -986,7 +986,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
     }
     if t.Mod != "" {
         if !c.fileImports[m][f].has(t.Mod) {
-            c.errorf(t.Pos, fmt.Sprintf("unknown module {} (missing import?)", t.Mod))
+            c.errorf(t.Pos, fmt.Sprintf("unknown module %v (missing import?)", t.Mod))
             return TInvalid
         }
         let imp, _ = c.fileImports[m][f].get(t.Mod)
@@ -997,11 +997,11 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
             return c.genericType(p, s, t, m, f)
         }
         if s < 0 || c.syms[s].Kind != SymType {
-            c.errorf(t.Pos, fmt.Sprintf("module {} has no type {}", t.Mod, t.Name))
+            c.errorf(t.Pos, fmt.Sprintf("module %v has no type %v", t.Mod, t.Name))
             return TInvalid
         }
         if !exported(t.Name) {
-            c.errorf(t.Pos, fmt.Sprintf("{}.{} is not exported (names starting with a capital letter are)", t.Mod, t.Name))
+            c.errorf(t.Pos, fmt.Sprintf("%v.%v is not exported (names starting with a capital letter are)", t.Mod, t.Name))
         }
         return c.syms[s].Type
     }
@@ -1014,7 +1014,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
         // a constant type argument: Elem[4]
         let v, ok = constArgValue(t.Name)
         if !ok {
-            c.errorf(t.Pos, fmt.Sprintf("{} is not a valid constant argument (a decimal integer, 0 to 2^32)", t.Name))
+            c.errorf(t.Pos, fmt.Sprintf("%v is not a valid constant argument (a decimal integer, 0 to 2^32)", t.Name))
             return TInvalid
         }
         return c.ts.constArg(v)
@@ -1032,11 +1032,11 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
     }
     if s >= 0 && c.syms[s].Kind == SymType {
         if len(t.Args) > 0 {
-            c.errorf(t.Pos, fmt.Sprintf("{} is not generic: it takes no type arguments", t.Name))
+            c.errorf(t.Pos, fmt.Sprintf("%v is not generic: it takes no type arguments", t.Name))
         }
         return c.syms[s].Type
     }
-    c.errorf(t.Pos, fmt.Sprintf("unknown type {}", t.Name))
+    c.errorf(t.Pos, fmt.Sprintf("unknown type %v", t.Name))
     return TInvalid
 }
 
@@ -1080,9 +1080,9 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
             let mut seen map[int]bool
             let mut seen2 map[int]bool
             if c.directlyContains(n, n, mut seen) {
-                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("{} contains itself without indirection; use *{}", c.ts.named[n].Name, c.ts.named[n].Name))
+                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             } else if c.zeroCycle(n, n, mut seen2) {
-                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
             }
         }
     }
@@ -1098,7 +1098,7 @@ struct MapKeyUse {
 func (c mut Checker) checkMapKeys() {
     for let mut i = 0; i < len(c.mapKeys); i++ {
         if !c.ts.mapKeyOK(c.mapKeys[i].T) {
-            c.errorf(c.mapKeys[i].Pos, fmt.Sprintf("{} cannot be a map key (integers, bool, rune, string, and structs and enums made of those)", c.ts.str(c.mapKeys[i].T)))
+            c.errorf(c.mapKeys[i].Pos, fmt.Sprintf("%v cannot be a map key (integers, bool, rune, string, and structs and enums made of those)", c.ts.str(c.mapKeys[i].T)))
         }
     }
 }
@@ -1118,10 +1118,10 @@ func (c mut Checker) checkInstRecursion() {
         let mut seen map[int]bool
         let mut seen2 map[int]bool
         if c.directlyContains(n, n, mut seen) {
-            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("{} contains itself without indirection; use *{}", c.ts.named[n].Name, c.ts.named[n].Name))
+            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             reported.set(sym, true)
         } else if c.zeroCycle(n, n, mut seen2) {
-            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of {} is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
+            c.errorf(c.ts.named[n].Pos, fmt.Sprintf("the zero value of %v is infinite: every *T cycle must pass through an enum whose first variant breaks it", c.ts.named[n].Name))
             reported.set(sym, true)
         }
     }
@@ -1197,11 +1197,11 @@ func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
 func (c mut Checker) arrayLen(p load.Program, e syntax.Expr, m int, f int) int {
     let v, ok = c.lenValue(p, e, m, f, 0)
     if !ok {
-        c.errorf(exprPos(e), fmt.Sprintf("an array length must be an integer constant, not {}", exprString(e)))
+        c.errorf(exprPos(e), fmt.Sprintf("an array length must be an integer constant, not %v", exprString(e)))
         return 0
     }
     if v.Sign() < 0 || v.Cmp(big.NewInt(1 << 32)) > 0 {
-        c.errorf(exprPos(e), fmt.Sprintf("array length {} out of range (0 to 2^32)", v.String()))
+        c.errorf(exprPos(e), fmt.Sprintf("array length %v out of range (0 to 2^32)", v.String()))
         return 0
     }
     return v.Int64()
@@ -1307,25 +1307,25 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
             return
         }
         if c.ts.named[n].Methods.has(fd.Name) {
-            c.errorf(fd.Pos, fmt.Sprintf("method {}.{} redeclared", c.ts.named[n].Name, fd.Name))
+            c.errorf(fd.Pos, fmt.Sprintf("method %v.%v redeclared", c.ts.named[n].Name, fd.Name))
         }
         if c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, fd.Name) >= 0 {
-            c.errorf(fd.Pos, fmt.Sprintf("{} has both a field and a method named {}", c.ts.named[n].Name, fd.Name))
+            c.errorf(fd.Pos, fmt.Sprintf("%v has both a field and a method named %v", c.ts.named[n].Name, fd.Name))
         }
         if c.ts.named[n].Kind == NDefined && (fd.Name == "drop" || fd.Name == "clone") {
-            c.errorf(fd.Pos, fmt.Sprintf("{} is a copy type: it cannot have a {} method", c.ts.named[n].Name, fd.Name))
+            c.errorf(fd.Pos, fmt.Sprintf("%v is a copy type: it cannot have a %v method", c.ts.named[n].Name, fd.Name))
         }
         c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
         append(mut ps, PType{ Mode: fd.Recv.Mode, T: rt })
         match fd.Name {
             "drop" {
                 if fd.Recv.Mode != syntax.ModeMut || len(fd.Params) != 0 || len(fd.Results) != 0 {
-                    c.errorf(fd.Pos, fmt.Sprintf("a drop method must be exactly: func (x mut {}) drop()", c.ts.named[n].Name))
+                    c.errorf(fd.Pos, fmt.Sprintf("a drop method must be exactly: func (x mut %v) drop()", c.ts.named[n].Name))
                 }
             }
             "clone" {
                 if fd.Recv.Mode != syntax.ModeRead || len(fd.Params) != 0 || len(fd.Results) != 1 || isNoType(fd.Results[0]) {
-                    c.errorf(fd.Pos, fmt.Sprintf("a clone method must be exactly: func (x {}) clone() {}", c.ts.named[n].Name, c.ts.named[n].Name))
+                    c.errorf(fd.Pos, fmt.Sprintf("a clone method must be exactly: func (x %v) clone() %v", c.ts.named[n].Name, c.ts.named[n].Name))
                 }
             }
         }
@@ -1340,7 +1340,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
     if fd.HasRecv && n >= 0 {
         c.ts.named[n].MSigs.set(clone(fd.Name), sig)
         if cloneBad {
-            c.errorf(fd.Pos, fmt.Sprintf("a clone method must return {}", c.ts.named[n].Name))
+            c.errorf(fd.Pos, fmt.Sprintf("a clone method must return %v", c.ts.named[n].Name))
         }
     }
     c.info.Sigs.set(fd.Id, sig)
@@ -1392,7 +1392,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
         return t
     }
     if c.constBusy.has(k.Id) {
-        c.errorf(k.Pos, fmt.Sprintf("constant {} refers to itself", k.Name))
+        c.errorf(k.Pos, fmt.Sprintf("constant %v refers to itself", k.Name))
         return TInvalid
     }
     c.constBusy.set(k.Id, true)
@@ -1414,7 +1414,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
     }
     let t = c.valueOf(p, k.Value, want, "constant")
     if t != TInvalid && !c.constData(t) && t != TError {
-        c.errorf(k.Pos, fmt.Sprintf("constant {} must be made of copy types and strings (or be a sentinel error), not {}", k.Name, c.ts.str(t)))
+        c.errorf(k.Pos, fmt.Sprintf("constant %v must be made of copy types and strings (or be a sentinel error), not %v", k.Name, c.ts.str(t)))
     }
     c.scopes = savedScopes
     c.mod = savedMod
@@ -1569,11 +1569,11 @@ func (c Checker) lookup(name string, locals bool) int {
 func (c mut Checker) member(imp int, alias string, name string, pos syntax.Pos) int {
     let s = c.scopeSym(imp, name)
     if s < 0 {
-        c.errorf(pos, fmt.Sprintf("module {} has no {}", alias, name))
+        c.errorf(pos, fmt.Sprintf("module %v has no %v", alias, name))
         return -1
     }
     if !exported(name) {
-        c.errorf(pos, fmt.Sprintf("{}.{} is not exported (names starting with a capital letter are)", alias, name))
+        c.errorf(pos, fmt.Sprintf("%v.%v is not exported (names starting with a capital letter are)", alias, name))
         return -1
     }
     return s
@@ -1584,7 +1584,7 @@ func (c mut Checker) declareVar(s own Symbol) int {
     let top = len(c.scopes) - 1
     if c.scopes[top].has(s.Name) {
         let prev, _ = c.scopes[top].get(s.Name)
-        c.errorf(s.Pos, fmt.Sprintf("{} redeclared in this block (previous declaration at {})", s.Name, c.posText(c.syms[prev].Pos)))
+        c.errorf(s.Pos, fmt.Sprintf("%v redeclared in this block (previous declaration at %v)", s.Name, c.posText(c.syms[prev].Pos)))
         return c.newSym(own s)
     }
     let name = clone(s.Name)

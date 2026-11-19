@@ -38,9 +38,9 @@ struct Program {
 func FormatDiag(fileNames []string, d syntax.Diag) string {
     let f = d.Pos.File
     if f <= 0 || f >= len(fileNames) || fileNames[f] == "" {
-        return fmt.Sprintf("{}:{}: {}", d.Pos.Line, d.Pos.Col, d.Msg)
+        return fmt.Sprintf("%v:%v: %v", d.Pos.Line, d.Pos.Col, d.Msg)
     }
-    return fmt.Sprintf("{}:{}:{}: {}", fileNames[f], d.Pos.Line, d.Pos.Col, d.Msg)
+    return fmt.Sprintf("%v:%v:%v: %v", fileNames[f], d.Pos.Line, d.Pos.Col, d.Msg)
 }
 
 func isArch(a string) bool {
@@ -104,7 +104,7 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
     }
     let mut diags []syntax.Diag
     let m = p.Main
-    let mut src = fmt.Sprintf("module {}\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {{\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
+    let mut src = fmt.Sprintf("module %v\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
     let mut n = 0
     for let mut i = 0; i < len(p.Modules[m].Files); i++ {
         if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
@@ -114,10 +114,10 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
             let fd = p.Modules[m].Files[i].Funcs[j]
             if !fd.HasRecv && isPrefixName(fd.Name, "Fuzz") {
                 if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 0 || len(fd.TypeParams) > 0 {
-                    append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("fuzz test {} must be func {}(f mut testing.F)", fd.Name, fd.Name) })
+                    append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("fuzz test %v must be func %v(f mut testing.F)", fd.Name, fd.Name) })
                     continue
                 }
-                append(mut src, fmt.Sprintf("    m.Fuzz(\"{}\", {})\n", fd.Name, fd.Name))
+                append(mut src, fmt.Sprintf("    m.Fuzz(\"%v\", %v)\n", fd.Name, fd.Name))
                 n++
                 continue
             }
@@ -125,13 +125,13 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
                 continue
             }
             if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 1 || len(fd.TypeParams) > 0 {
-                append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("test {} must be func {}(t mut testing.T), or return error", fd.Name, fd.Name) })
+                append(mut diags, syntax.Diag{ Pos: fd.Pos, Msg: fmt.Sprintf("test %v must be func %v(t mut testing.T), or return error", fd.Name, fd.Name) })
                 continue
             }
             if len(fd.Results) == 1 {
-                append(mut src, fmt.Sprintf("    m.RunErr(\"{}\", {})\n", fd.Name, fd.Name))
+                append(mut src, fmt.Sprintf("    m.RunErr(\"%v\", %v)\n", fd.Name, fd.Name))
             } else {
-                append(mut src, fmt.Sprintf("    m.Run(\"{}\", {})\n", fd.Name, fd.Name))
+                append(mut src, fmt.Sprintf("    m.Run(\"%v\", %v)\n", fd.Name, fd.Name))
             }
             n++
         }
@@ -185,7 +185,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     }
     let st, serr = os.Stat(abs)
     if serr != error.No || !st.IsDir() {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("{} is not a directory (honk run takes a module directory, like go run .)", dir))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("%v is not a directory (honk run takes a module directory, like go run .)", dir))
         return l.failed()
     }
     let root, name, ok = l.findRoot(abs)
@@ -193,7 +193,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         return l.failed()
     }
     if !isArch(arch) {
-        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture {} (amd64 or arm64)", strconv.Quote(arch)))
+        l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64 or arm64)", strconv.Quote(arch)))
         return l.failed()
     }
     l.root = clone(root)
@@ -230,7 +230,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         return l.failed()
     }
     if needMain && l.mods[main].Name != "main" {
-        l.errorf(l.mods[main].Files[0].ModulePos, fmt.Sprintf("the module you run must be 'module main' (found module {})", l.mods[main].Name))
+        l.errorf(l.mods[main].Files[0].ModulePos, fmt.Sprintf("the module you run must be 'module main' (found module %v)", l.mods[main].Name))
         return l.failed()
     }
     if !l.checkLinks() {
@@ -373,7 +373,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
         }
         let up = parent(d)
         if up == d {
-            l.errorf(syntax.Pos{}, fmt.Sprintf("no honk.mod found in {} or any parent directory", dir))
+            l.errorf(syntax.Pos{}, fmt.Sprintf("no honk.mod found in %v or any parent directory", dir))
             return "", "", false
         }
         d = up
@@ -402,7 +402,7 @@ func (l mut loader) readTrusted() bool {
         if strings.ContainsAny(text, " \t\\") || strings.HasPrefix(text, "/") || strings.Contains(text, "..") {
             let f = l.fileIndex("trusted")
             l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
-                fmt.Sprintf("invalid module path {}: one path per line, relative to the root, like cpu or util/text", strconv.Quote(text)))
+                fmt.Sprintf("invalid module path %v: one path per line, relative to the root, like cpu or util/text", strconv.Quote(text)))
             return false
         }
         l.trusted.set(strings.TrimSuffix(text, "/"), true)
@@ -455,7 +455,7 @@ func (l mut loader) readMod() bool {
             if !ok || v != r.Version {
                 let f = l.fileIndex("honk.mod")
                 l.errorf(syntax.Pos{ File: f, Line: r.Line, Col: 1 },
-                    fmt.Sprintf("vendor/modules.txt does not have {} {}: run honk mod vendor", r.Path, r.Version))
+                    fmt.Sprintf("vendor/modules.txt does not have %v %v: run honk mod vendor", r.Path, r.Version))
                 return false
             }
             l.depDirs.set(clone(r.Path), path.Join(l.root, "vendor", r.Path))
@@ -483,7 +483,7 @@ func (l mut loader) readMod() bool {
                         written = clone(rp.Dir)
                     }
                 }
-                l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, fmt.Sprintf("replace {}: {} has no honk.mod", r.Path, written))
+                l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, fmt.Sprintf("replace %v: %v has no honk.mod", r.Path, written))
                 return false
             }
             l.depDirs.set(clone(r.Path), clone(rdir))
@@ -492,7 +492,7 @@ func (l mut loader) readMod() bool {
         if !sums.has(r.Path + " " + r.Version) {
             let f = l.fileIndex("honk.mod")
             l.errorf(syntax.Pos{ File: f, Line: r.Line, Col: 1 },
-                fmt.Sprintf("missing honk.sum entry for {} {}: run honk mod download", r.Path, r.Version))
+                fmt.Sprintf("missing honk.sum entry for %v %v: run honk mod download", r.Path, r.Version))
             return false
         }
         l.depDirs.set(clone(r.Path), ModDir(cache, r.Path, r.Version))
@@ -519,14 +519,14 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
     let src, _ = string(data)
     let m, line, msg = ParseMod(src)
     if line != 0 {
-        l.errorf(from, fmt.Sprintf("{}@{}/honk.mod:{}: {}", r.Path, r.Version, line, msg))
+        l.errorf(from, fmt.Sprintf("%v@%v/honk.mod:%v: %v", r.Path, r.Version, line, msg))
         return
     }
     l.depReqs.set(clone(r.Path), clone(m.Requires))
     for q in m.Requires {
         let k = ownerOf(l.mod.Requires, q.Path)
         if k < 0 || l.mod.Requires[k].Path != q.Path || CompareVersions(l.mod.Requires[k].Version, q.Version) < 0 {
-            l.errorf(from, fmt.Sprintf("{} {} requires {} {}, which honk.mod does not have: run honk get {}@{}", r.Path, r.Version, q.Path,
+            l.errorf(from, fmt.Sprintf("%v %v requires %v %v, which honk.mod does not have: run honk get %v@%v", r.Path, r.Version, q.Path,
                 q.Version, q.Path, q.Version))
         }
     }
@@ -566,7 +566,7 @@ func (l mut loader) checkLinks() bool {
         if len(fields) == 2 && fields[0] == "link" {
             let f = l.fileIndex("honk.mod")
             l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 },
-                fmt.Sprintf("link {}: linking a C library needs a trusted module in the program (list the module that declares its C functions in the trusted file at the project root)", fields[1]))
+                fmt.Sprintf("link %v: linking a C library needs a trusted module in the program (list the module that declares its C functions in the trusted file at the project root)", fields[1]))
             return false
         }
     }
@@ -612,7 +612,7 @@ func stdSourcesIn(root string) ([]embed.Entry, string) {
     let dir = path.Join(strings.ReplaceAll(root, "\\", "/"), "std")
     let why = readStd(dir, "std", mut files)
     if why != "" {
-        return files, fmt.Sprintf("cannot read the standard library in {} (HONKROOT): {}", dir, why)
+        return files, fmt.Sprintf("cannot read the standard library in %v (HONKROOT): %v", dir, why)
     }
     return files, ""
 }
@@ -745,7 +745,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         dir = clone(importPath)
         let list, found = l.stdFiles(dir)
         if !found {
-            l.errorf(from, fmt.Sprintf("no standard library module {}", importPath))
+            l.errorf(from, fmt.Sprintf("no standard library module %v", importPath))
             return
         }
         names = list
@@ -757,15 +757,15 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 let r = clone(l.mod.Requires[k])
                 let mut mdir, _ = l.depDirs.get(r.Path)
                 if l.vendored || isDir(mdir) {
-                    l.errorf(from, fmt.Sprintf("cannot read module {}: {} {} has no directory {}", importPath, r.Path, r.Version,
+                    l.errorf(from, fmt.Sprintf("cannot read module %v: %v %v has no directory %v", importPath, r.Path, r.Version,
                         strings.TrimPrefix(clone(importPath[len(r.Path):]), "/")))
                 } else {
-                    l.errorf(from, fmt.Sprintf("{} {} is not in the module cache: run honk mod download", r.Path, r.Version))
+                    l.errorf(from, fmt.Sprintf("%v %v is not in the module cache: run honk mod download", r.Path, r.Version))
                 }
             } else if errors.Is(err, os.ErrNotExist) {
-                l.errorf(from, fmt.Sprintf("cannot read module {}: no such directory {}", displayPath(importPath), relSlash(l.root, dir)))
+                l.errorf(from, fmt.Sprintf("cannot read module %v: no such directory %v", displayPath(importPath), relSlash(l.root, dir)))
             } else {
-                l.errorf(from, fmt.Sprintf("cannot read module {}: {}", displayPath(importPath), errorText(err)))
+                l.errorf(from, fmt.Sprintf("cannot read module %v: %v", displayPath(importPath), errorText(err)))
             }
             return
         }
@@ -795,7 +795,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         } else if !std {
             shown = relSlash(l.root, dir)
         }
-        l.errorf(from, fmt.Sprintf("no .hk files for {} in {}", l.arch, shown))
+        l.errorf(from, fmt.Sprintf("no .hk files for %v in %v", l.arch, shown))
         return
     }
     for i in 0..len(kept) {
@@ -834,7 +834,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     l.mods[idx].Name = clone(l.mods[idx].Files[0].Module)
     for let mut i = 1; i < len(l.mods[idx].Files); i++ {
         if l.mods[idx].Files[i].Module != l.mods[idx].Name {
-            l.errorf(l.mods[idx].Files[i].ModulePos, fmt.Sprintf("module {} conflicts with module {} in {}: all files in one directory must declare the same module", l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
+            l.errorf(l.mods[idx].Files[i].ModulePos, fmt.Sprintf("module %v conflicts with module %v in %v: all files in one directory must declare the same module", l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
         }
     }
     if importPath != "" {
@@ -842,7 +842,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         // in a path@version directory)
         let want = path.Base(importPath)
         if l.mods[idx].Name != want {
-            l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module {} must be named {} (the last segment of its directory)", l.mods[idx].Name, want))
+            l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module %v must be named %v (the last segment of its directory)", l.mods[idx].Name, want))
         }
     }
     for let mut i = 0; i < len(l.mods[idx].Files); i++ {
@@ -850,17 +850,17 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             let p = clone(l.mods[idx].Files[i].Imports[j].Path)
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
             if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") || strings.HasSuffix(p, "/") {
-                l.errorf(ipos, fmt.Sprintf("invalid import path {}: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
+                l.errorf(ipos, fmt.Sprintf("invalid import path %v: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
                 continue
             }
             if isStd(p) {
-                l.errorf(ipos, fmt.Sprintf("standard library modules are imported without std/: import {}", strconv.Quote(strings.TrimPrefix(p, "std/"))))
+                l.errorf(ipos, fmt.Sprintf("standard library modules are imported without std/: import %v", strconv.Quote(strings.TrimPrefix(p, "std/"))))
                 continue
             }
             // the standard library is imported like Go's: import "strings"
             if l.stdHas(p) {
                 if !std && !IsDepPath(importPath) && l.hasProjectModule(p) {
-                    l.errorf(ipos, fmt.Sprintf("import {} is ambiguous: the project has a {} directory and the standard library has a {} module; rename the directory", strconv.Quote(p), p, p))
+                    l.errorf(ipos, fmt.Sprintf("import %v is ambiguous: the project has a %v directory and the standard library has a %v module; rename the directory", strconv.Quote(p), p, p))
                     continue
                 }
                 let full = "std/" + p
@@ -869,14 +869,14 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 continue
             }
             if std {
-                l.errorf(ipos, fmt.Sprintf("no standard library module {}", p))
+                l.errorf(ipos, fmt.Sprintf("no standard library module %v", p))
                 continue
             }
             // a module from elsewhere: the required module providing it
             if IsDepPath(p) {
                 let k = ownerOf(l.mod.Requires, p)
                 if k < 0 {
-                    l.errorf(ipos, fmt.Sprintf("no required module provides {}: add it with honk get {}@<version>", strconv.Quote(p), p))
+                    l.errorf(ipos, fmt.Sprintf("no required module provides %v: add it with honk get %v@<version>", strconv.Quote(p), p))
                     continue
                 }
                 l.depCheck(k, ipos)
@@ -891,7 +891,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                         l.depCheck(mine, ipos)
                         let mut theirs, _ = l.depReqs.get(ownReq.Path)
                         if ownerOf(theirs, p) < 0 {
-                            l.errorf(ipos, fmt.Sprintf("{} {} imports {}, which its honk.mod does not require", ownReq.Path, ownReq.Version,
+                            l.errorf(ipos, fmt.Sprintf("%v %v imports %v, which its honk.mod does not require", ownReq.Path, ownReq.Version,
                                 strconv.Quote(p)))
                             continue
                         }

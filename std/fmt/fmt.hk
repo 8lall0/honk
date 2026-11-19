@@ -1,13 +1,21 @@
-// Package fmt formats values, like Go's fmt. Templates use Honk's {}
-// placeholders instead of %v: fmt.Printf("{} has {} items\n", name, n).
-// A value whose type has a String() string method (a Stringer) is printed
-// with it. Unlike Go, Print, Println and Printf return nothing: writing to
+// Package fmt formats values, like Go's fmt, with Go's verbs:
+// fmt.Printf("%s has %d items (%.1f%%)\n", name, n, pct). A literal
+// template is checked when compiling: each verb must fit its argument
+// (%d an integer, %s a string, an error or a Stringer, %f a float...), and
+// the count must match. A value whose type has a String() string method (a
+// Stringer) is printed with it by %v and %s. Deviations from Go: %v of a
+// float prints as Println does (2.0, not 2); no %T, %p, %w or %[n]
+// argument indexes; a wrong or extra argument shows its value without its
+// type (%!d(x), %!(EXTRA 1, 2)). Unlike Go, Print, Println and Printf return nothing: writing to
 // stdout cannot be handled meaningfully, and Honk does not let errors go
 // unused. Fprint* write to any io.Writer and do return (int, error).
 module fmt
 
 import "io"
 import "os"
+import "strconv"
+import "strings"
+import "unicode/utf8"
 
 // Stringer is implemented by types that know how to print themselves.
 interface Stringer {
@@ -51,43 +59,438 @@ func Sprintln(args ...any) string {
     return out
 }
 
-// Sprintf replaces each {} in tmpl with the next argument; {{ and }} are
-// literal braces. A missing argument shows as {MISSING}, extra ones are
-// appended as {EXTRA value}.
+// Sprintf formats like Go's fmt.Sprintf: each verb (%v, %d, %s, %q, %x,
+// %X, %o, %b, %c, %U, %e, %E, %f, %F, %g, %G, %t; %% is a percent sign)
+// formats the next argument, with Go's flags (+ - # 0 space), width and
+// precision (a number or *, taken from an int argument). %v prints a
+// value as Println does (a Stringer by its String method). A wrong verb
+// shows as %!z(value), a missing argument as %!d(MISSING), extra ones as
+// %!(EXTRA value, ...). A literal template is checked when compiling:
+// the verbs must fit the arguments' types.
 func Sprintf(tmpl string, args ...any) string {
     let mut out = ""
     let mut next = 0
     let mut start = 0
-    for let mut i = 0; i < len(tmpl); {
-        let c = tmpl[i]
-        if (c == '{' || c == '}') && i + 1 < len(tmpl) && tmpl[i + 1] == c {
-            append(mut out, clone(tmpl[start:i + 1]))
-            i += 2
-            start = i
-        } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
-            append(mut out, clone(tmpl[start:i]))
-            if next < len(args) {
-                append(mut out, formatted(args[next]))
+    let mut i = 0
+    for i < len(tmpl) {
+        if tmpl[i] != '%' {
+            i++
+            continue
+        }
+        out += tmpl[start:i]
+        i++
+        let mut sp = spec{ width: -1, prec: -1 }
+        for i < len(tmpl) {
+            let c = tmpl[i]
+            if c == '-' {
+                sp.minus = true
+            } else if c == '+' {
+                sp.plus = true
+            } else if c == '#' {
+                sp.sharp = true
+            } else if c == '0' {
+                sp.zero = true
+            } else if c == ' ' {
+                sp.space = true
             } else {
-                append(mut out, "{MISSING}")
+                break
             }
-            next++
-            i += 2
-            start = i
-        } else {
             i++
         }
-    }
-    append(mut out, clone(tmpl[start:len(tmpl)]))
-    for next < len(args) {
-        append(mut out, format("{{EXTRA {}}}", formatted(args[next])))
+        if i < len(tmpl) && tmpl[i] == '*' {
+            i++
+            sp.width = starArg(args, next)
+            next++
+            if sp.width < 0 {
+                sp.minus = true
+                sp.width = -sp.width
+            }
+        } else {
+            sp.width, i = digits(tmpl, i)
+        }
+        if i < len(tmpl) && tmpl[i] == '.' {
+            i++
+            if i < len(tmpl) && tmpl[i] == '*' {
+                i++
+                sp.prec = starArg(args, next)
+                next++
+            } else {
+                sp.prec, i = digits(tmpl, i)
+                if sp.prec < 0 {
+                    sp.prec = 0
+                }
+            }
+        }
+        if i >= len(tmpl) {
+            out += "%!(NOVERB)"
+            start = i
+            break
+        }
+        let r, size = utf8.DecodeRuneInString(tmpl[i:len(tmpl)])
+        i += size
+        start = i
+        if r == '%' {
+            out += "%"
+            continue
+        }
+        if next >= len(args) {
+            out += "%!" + str(r) + "(MISSING)"
+            continue
+        }
+        out += formatArg(args[next], r, sp)
         next++
+    }
+    out += tmpl[start:len(tmpl)]
+    if next < len(args) {
+        out += "%!(EXTRA "
+        for k in next..len(args) {
+            if k > next {
+                out += ", "
+            }
+            out += formatted(args[k])
+        }
+        out += ")"
     }
     return out
 }
 
+// spec: a verb's flags, width and precision (-1: none).
+struct spec {
+    minus bool
+    plus  bool
+    sharp bool
+    zero  bool
+    space bool
+    width int
+    prec  int
+}
+
+func digits(s string, at int) (int, int) {
+    let mut i = at
+    let mut n = -1
+    for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+        if n < 0 {
+            n = 0
+        }
+        if n < 1000000 {
+            n = n * 10 + int(s[i] - '0')
+        }
+        i++
+    }
+    return n, i
+}
+
+// starArg is the int argument a * takes (0 if it is not an int).
+func starArg(args []any, k int) int {
+    if k < len(args) {
+        if args[k] is int(n) {
+            return n
+        }
+    }
+    return 0
+}
+
+// formatArg formats one argument for verb r.
+func formatArg(v any, r rune, sp spec) string {
+    let neg, mag, isInt = intOf(v)
+    match r {
+        'v' {
+            if isInt && (sp.zero || sp.space || sp.prec >= 0) {
+                let mut q = sp
+                q.plus = false // %+v: field names in Go, not a sign
+                return fmtInteger(neg, mag, 'd', q)
+            }
+            return pad(formatted(v), sp, false)
+        }
+        'd', 'b', 'o', 'x', 'X', 'c', 'q', 'U' {
+            if isInt {
+                return fmtInteger(neg, mag, r, sp)
+            }
+            if r == 'x' || r == 'X' || r == 'q' {
+                if v is string(s) {
+                    return fmtText(s, r, sp)
+                }
+                if v is []u8(b) {
+                    return fmtText(bytesText(b), r, sp)
+                }
+            }
+            if r == 'x' || r == 'X' || r == 'b' {
+                let f, isFloat = floatOf(v)
+                if isFloat {
+                    return fmtFloat(f, r, sp)
+                }
+            }
+        }
+        's' {
+            if v is string(s) {
+                return fmtText(s, 's', sp)
+            }
+            if v is []u8(b) {
+                return fmtText(bytesText(b), 's', sp)
+            }
+            if !isInt {
+                let _, isFloat = floatOf(v)
+                if !isFloat && !(v is bool) {
+                    return fmtText(formatted(v), 's', sp)
+                }
+            }
+        }
+        'e', 'E', 'f', 'F', 'g', 'G' {
+            let f, isFloat = floatOf(v)
+            if isFloat {
+                return fmtFloat(f, r, sp)
+            }
+        }
+        't' {
+            if v is bool(b) {
+                return pad(boolText(b), sp, false)
+            }
+        }
+        else {
+        }
+    }
+    return "%!" + str(r) + "(" + formatted(v) + ")"
+}
+
+// bytesText: a []u8 as text (bytes that are not UTF-8 as U+FFFD).
+func bytesText(b []u8) string {
+    let s, err = string(clone(b))
+    if err == error.No {
+        return s
+    }
+    let mut t = ""
+    for c in b {
+        if c < 0x80 {
+            t += str(rune(c))
+        } else {
+            t += "\u{FFFD}"
+        }
+    }
+    return t
+}
+
+func boolText(b bool) string {
+    if b {
+        return "true"
+    }
+    return "false"
+}
+
+// intOf: v as a sign and magnitude, if it holds an integer (or a rune).
+func intOf(v any) (bool, u64, bool) {
+    if v is int(n) {
+        return signed(n)
+    }
+    if v is i32(n) {
+        return signed(int(n))
+    }
+    if v is i16(n) {
+        return signed(int(n))
+    }
+    if v is i8(n) {
+        return signed(int(n))
+    }
+    if v is rune(n) {
+        return signed(int(n))
+    }
+    if v is u64(n) {
+        return false, n, true
+    }
+    if v is u32(n) {
+        return false, u64(n), true
+    }
+    if v is u16(n) {
+        return false, u64(n), true
+    }
+    if v is u8(n) {
+        return false, u64(n), true
+    }
+    return false, u64(0), false
+}
+
+func signed(n int) (bool, u64, bool) {
+    if n >= 0 {
+        return false, u64(n), true
+    }
+    // -(n+1)+1 without overflow at the minimum
+    return true, u64(-(n + 1)) + 1, true
+}
+
+func floatOf(v any) (f64, bool) {
+    if v is f64(f) {
+        return f, true
+    }
+    if v is f32(f) {
+        return f64(f), true
+    }
+    return 0.0, false
+}
+
+// fmtInteger is Go's fmtInteger, with %c, %q and %U.
+func fmtInteger(neg bool, mag u64, r rune, sp spec) string {
+    if r == 'c' {
+        return pad(str(rune(mag)), sp, false)
+    }
+    if r == 'q' {
+        return pad(strconv.QuoteRune(rune(mag)), sp, false)
+    }
+    if r == 'U' {
+        let mut h = strings.ToUpper(strconv.FormatUint(mag, 16))
+        let mut prec = 4
+        if sp.prec > 4 {
+            prec = sp.prec
+        }
+        for len(h) < prec {
+            h = "0" + h
+        }
+        let mut s = "U+" + h
+        if sp.sharp && mag <= 0x10FFFF {
+            s += " '" + str(rune(mag)) + "'"
+        }
+        return pad(s, sp, false)
+    }
+    let mut base = 10
+    if r == 'b' {
+        base = 2
+    } else if r == 'o' {
+        base = 8
+    } else if r == 'x' || r == 'X' {
+        base = 16
+    }
+    let mut ds = strconv.FormatUint(mag, base)
+    if r == 'X' {
+        ds = strings.ToUpper(ds)
+    }
+    if sp.prec == 0 && mag == 0 {
+        ds = ""
+    }
+    for sp.prec > 0 && len(ds) < sp.prec {
+        ds = "0" + ds
+    }
+    let mut prefix = ""
+    if neg {
+        prefix = "-"
+    } else if sp.plus {
+        prefix = "+"
+    } else if sp.space {
+        prefix = " "
+    }
+    if sp.sharp {
+        if r == 'b' {
+            prefix += "0b"
+        } else if r == 'o' && (len(ds) == 0 || ds[0] != '0') {
+            prefix += "0"
+        } else if r == 'x' {
+            prefix += "0x"
+        } else if r == 'X' {
+            prefix += "0X"
+        }
+    }
+    if sp.zero && !sp.minus && sp.prec < 0 && sp.width > len(prefix) + len(ds) {
+        for len(prefix) + len(ds) < sp.width {
+            ds = "0" + ds
+        }
+    }
+    return pad(prefix + ds, sp, false)
+}
+
+// fmtFloat: %e %E %f %F %g %G (%b %x %X: Go's), sign flags and zero padding.
+func fmtFloat(f f64, r rune, sp spec) string {
+    let mut verb = r
+    if verb == 'F' {
+        verb = 'f'
+    }
+    let mut prec = sp.prec
+    if prec < 0 && (verb == 'e' || verb == 'E' || verb == 'f') {
+        prec = 6
+    }
+    let mut s = strconv.FormatFloat(f, verb, prec)
+    if sp.sharp && (verb == 'g' || verb == 'G') && !strings.ContainsAny(s, ".eEnN") {
+        s += "."
+    }
+    let mut sign = ""
+    let mut body = clone(s)
+    if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
+        sign = clone(s[0:1])
+        body = clone(s[1:len(s)])
+    } else if sp.plus {
+        sign = "+"
+    } else if sp.space {
+        sign = " "
+    }
+    if sign == "+" && !sp.plus && body == "Inf" {
+        sign = "+" // Go writes +Inf
+    }
+    let finite = body != "Inf" && body != "NaN"
+    if sp.zero && !sp.minus && finite {
+        for len(sign) + len(body) < sp.width {
+            body = "0" + body
+        }
+    }
+    return pad(sign + body, sp, false)
+}
+
+// fmtText: %s (precision: at most that many runes), %q, %x and %X.
+func fmtText(s string, r rune, sp spec) string {
+    let mut t = clone(s)
+    if sp.prec >= 0 && utf8.RuneCountInString(t) > sp.prec {
+        let mut n = 0
+        let mut cut = len(t)
+        for i, _ in t {
+            if n == sp.prec {
+                cut = i
+                break
+            }
+            n++
+        }
+        t = clone(t[0:cut])
+    }
+    if r == 'q' {
+        return pad(strconv.Quote(t), sp, false)
+    }
+    if r == 'x' || r == 'X' {
+        let mut h = ""
+        let hexd = "0123456789abcdef"
+        for i in 0..len(t) {
+            if i > 0 && sp.space {
+                h += " "
+            }
+            if sp.sharp && (i == 0 || sp.space) {
+                if r == 'X' {
+                    h += "0X"
+                } else {
+                    h += "0x"
+                }
+            }
+            let hi = int(t[i] >> 4)
+            let lo = int(t[i] & 15)
+            if r == 'X' {
+                h += strings.ToUpper(hexd[hi:hi + 1]) + strings.ToUpper(hexd[lo:lo + 1])
+            } else {
+                h += hexd[hi:hi + 1] + hexd[lo:lo + 1]
+            }
+        }
+        return pad(h, sp, false)
+    }
+    return pad(t, sp, false)
+}
+
+// pad widens s to sp.width runes: spaces on the left, or on the right
+// with -.
+func pad(s string, sp spec, zero bool) string {
+    let n = utf8.RuneCountInString(s)
+    if sp.width <= n {
+        return clone(s)
+    }
+    let fill = strings.Repeat(" ", sp.width - n)
+    if sp.minus {
+        return s + fill
+    }
+    return fill + s
+}
+
 // Errorf formats an error. It keeps the sentinels of the errors among its
-// arguments: errors.Is(fmt.Errorf("load {}: {}", path, err), os.ErrNotExist).
+// arguments: errors.Is(fmt.Errorf("load %s: %v", path, err), os.ErrNotExist).
 func Errorf(tmpl string, args ...any) error {
     return error_from(Sprintf(tmpl, args...), args)
 }

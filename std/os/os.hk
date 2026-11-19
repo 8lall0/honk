@@ -136,7 +136,7 @@ func (f File) Fd() int {
 // (io.SeekEnd). It returns the new offset from the start.
 func (f mut File) Seek(offset int, whence int) (int, error) {
     if !f.open {
-        return 0, wrap(ErrClosed, format("seek {}", f.name))
+        return 0, wrap(ErrClosed, format("seek %v", f.name))
     }
     return seek_fd(f.fd, offset, whence, f.name)
 }
@@ -145,7 +145,7 @@ func (f mut File) Seek(offset int, whence int) (int, error) {
 // At the end of the file it returns 0 and io.EOF.
 func (f mut File) Read(buf mut []u8) (int, error) {
     if !f.open {
-        return 0, wrap(ErrClosed, format("read {}", f.name))
+        return 0, wrap(ErrClosed, format("read %v", f.name))
     }
     let n, ?err = read_fd(f.fd, mut buf)
     return n, error.No
@@ -154,7 +154,7 @@ func (f mut File) Read(buf mut []u8) (int, error) {
 // Write writes data and returns how many bytes it wrote.
 func (f mut File) Write(data []u8) (int, error) {
     if !f.open {
-        return 0, wrap(ErrClosed, format("write {}", f.name))
+        return 0, wrap(ErrClosed, format("write %v", f.name))
     }
     let n, ?err = write_fd(f.fd, data)
     return n, error.No
@@ -163,7 +163,7 @@ func (f mut File) Write(data []u8) (int, error) {
 // WriteString writes s and returns how many bytes it wrote.
 func (f mut File) WriteString(s string) (int, error) {
     if !f.open {
-        return 0, wrap(ErrClosed, format("write {}", f.name))
+        return 0, wrap(ErrClosed, format("write %v", f.name))
     }
     let n, ?err = write_str(f.fd, s)
     return n, error.No
@@ -172,7 +172,7 @@ func (f mut File) WriteString(s string) (int, error) {
 // Close closes the file; using it afterwards is an error.
 func (f mut File) Close() error {
     if !f.open {
-        return wrap(ErrClosed, format("close {}", f.name))
+        return wrap(ErrClosed, format("close %v", f.name))
     }
     f.open = false
     return close_fd(f.fd)
@@ -279,7 +279,7 @@ func Remove(name string) error
 // file. Errors read "rename old new: reason". (On Windows the replacing
 // is not atomic: an existing newpath is removed first.)
 func Rename(oldpath string, newpath string) error {
-    return rename(oldpath, newpath, format("{} {}", oldpath, newpath))
+    return rename(oldpath, newpath, format("%v %v", oldpath, newpath))
 }
 
 func rename(oldpath string, newpath string, both string) error

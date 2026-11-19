@@ -30,7 +30,7 @@ func main() error {
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let _, port, _ = net.SplitHostPort(l.Addr())
-    let base = fmt.Sprintf("https://localhost:{}", port)
+    let base = fmt.Sprintf("https://localhost:%v", port)
     let _ = gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own l, own cert))
 
     let mut pool = x509.NewCertPool()
@@ -38,7 +38,7 @@ func main() error {
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(pool)
     for i in 0..3 {
-        let mut r, ?err = c.Get(fmt.Sprintf("{}/hello/{}", base, i))
+        let mut r, ?err = c.Get(fmt.Sprintf("%v/hello/%v", base, i))
         let bodyData, _ = io.ReadAll(mut r.Body)
         let body, _ = string(clone(bodyData))
         fmt.Print(r.Proto, " ", r.StatusCode, " ", body)

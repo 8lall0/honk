@@ -44,7 +44,7 @@ func (k PublicKey) Bytes() []u8 {
 func ParseUncompressedPublicKey(curve string, data []u8) (PublicKey, error) {
     let c, ok = curveOf(curve)
     if !ok {
-        return PublicKey{}, error(format("ecdsa: unsupported curve {}", curve))
+        return PublicKey{}, error(format("ecdsa: unsupported curve %v", curve))
     }
     let _, valid = c.PointFromBytes(data)
     if !valid {
@@ -58,7 +58,7 @@ func ParseUncompressedPublicKey(curve string, data []u8) (PublicKey, error) {
 func ParseRawPrivateKey(curve string, data []u8) (PrivateKey, error) {
     let c, ok = curveOf(curve)
     if !ok {
-        return PrivateKey{}, error(format("ecdsa: unsupported curve {}", curve))
+        return PrivateKey{}, error(format("ecdsa: unsupported curve %v", curve))
     }
     let d, valid = c.Order().FromBytes(data)
     if !valid || c.Order().IsZero(d) == 1 {
@@ -72,7 +72,7 @@ func ParseRawPrivateKey(curve string, data []u8) (PrivateKey, error) {
 func GenerateKey(curve string) (PrivateKey, error) {
     let c, ok = curveOf(curve)
     if !ok {
-        return PrivateKey{}, error(format("ecdsa: unsupported curve {}", curve))
+        return PrivateKey{}, error(format("ecdsa: unsupported curve %v", curve))
     }
     for {
         let key, err = ParseRawPrivateKey(curve, rand.Bytes(c.ElemSize()))

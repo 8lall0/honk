@@ -165,7 +165,7 @@ struct Reader {
 
 // NewReader reads the parts of body, separated by boundary.
 func NewReader(body []u8, boundary string) Reader {
-    return Reader{ data: clone(body), nl: "\r\n", dashBoundary: format("--{}", boundary) }
+    return Reader{ data: clone(body), nl: "\r\n", dashBoundary: format("--%v", boundary) }
 }
 
 // line is the next line (its '\n' included), and whether the data ended
@@ -192,7 +192,7 @@ func skipLWSP(s string) string {
 }
 
 func (r Reader) isFinalBoundary(line string) bool {
-    let dd = format("{}--", r.dashBoundary)
+    let dd = format("%v--", r.dashBoundary)
     if !strings.HasPrefix(line, dd) {
         return false
     }
@@ -252,7 +252,7 @@ func (r mut Reader) body() ([]u8, error) {
     if hasPrefixAt(r.data, start, r.dashBoundary) && matchAfterPrefix(r.data, start, len(r.dashBoundary)) == 1 {
         return []u8{}, error.No
     }
-    let nlb = format("{}{}", r.nl, r.dashBoundary)
+    let nlb = format("%v%v", r.nl, r.dashBoundary)
     for let mut i = start; i + len(nlb) <= len(r.data); i++ {
         if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
             r.at = i
@@ -284,7 +284,7 @@ func (r mut Reader) header() (Header, error) {
         }
         let colon = strings.IndexByte(line, ':')
         if colon <= 0 {
-            return h, error(format("malformed MIME header line: {}", line))
+            return h, error(format("malformed MIME header line: %v", line))
         }
         count++
         if count > maxHeaders {
@@ -319,7 +319,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
             return Part{}, io.EOF
         }
         if eof {
-            return Part{}, error(format("multipart: NextPart: {}", io.EOF))
+            return Part{}, error(format("multipart: NextPart: %v", io.EOF))
         }
         if r.isBoundaryDelimiterLine(line) {
             r.partsRead++
@@ -342,7 +342,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
             return Part{}, io.EOF
         }
         if expectNewPart {
-            return Part{}, error(format("multipart: expecting a new Part; got line {}", quote(line)))
+            return Part{}, error(format("multipart: expecting a new Part; got line %v", quote(line)))
         }
         if r.partsRead == 0 {
             // a preamble
@@ -352,7 +352,7 @@ func (r mut Reader) next(raw bool) (Part, error) {
             expectNewPart = true
             continue
         }
-        return Part{}, error(format("multipart: unexpected line in Next(): {}", quote(line)))
+        return Part{}, error(format("multipart: unexpected line in Next(): %v", quote(line)))
     }
 }
 
@@ -530,9 +530,9 @@ func (w mut Writer) SetBoundary(boundary string) error {
 func (w Writer) FormDataContentType() string {
     let mut b = clone(w.boundary)
     if strings.ContainsAny(b, "()<>@,;:\\\"/[]?= ") {
-        b = format("\"{}\"", b)
+        b = format("\"%v\"", b)
     }
-    return format("multipart/form-data; boundary={}", b)
+    return format("multipart/form-data; boundary=%v", b)
 }
 
 // WritePart writes a part with header (keys in sorted order) and data.
@@ -542,9 +542,9 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
     }
     let mut b = ""
     if w.parts > 0 {
-        append(mut b, format("\r\n--{}\r\n", w.boundary))
+        append(mut b, format("\r\n--%v\r\n", w.boundary))
     } else {
-        append(mut b, format("--{}\r\n", w.boundary))
+        append(mut b, format("--%v\r\n", w.boundary))
     }
     let mut keys = header.Keys()
     for let mut i = 1; i < len(keys); i++ {
@@ -559,7 +559,7 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
     for k in keys {
         let vs = header.Values(k)
         for v in vs {
-            append(mut b, format("{}: {}\r\n", k, v))
+            append(mut b, format("%v: %v\r\n", k, v))
         }
     }
     append(mut b, "\r\n")
@@ -608,13 +608,13 @@ func escapeQuotes(s string) string {
 
 // FileContentDisposition is the Content-Disposition of a form file.
 func FileContentDisposition(fieldname string, filename string) string {
-    return format("form-data; name=\"{}\"; filename=\"{}\"", escapeQuotes(fieldname), escapeQuotes(filename))
+    return format("form-data; name=\"%v\"; filename=\"%v\"", escapeQuotes(fieldname), escapeQuotes(filename))
 }
 
 // WriteField writes a form field.
 func (w mut Writer) WriteField(fieldname string, value string) error {
     let mut h Header
-    h.Set("Content-Disposition", format("form-data; name=\"{}\"", escapeQuotes(fieldname)))
+    h.Set("Content-Disposition", format("form-data; name=\"%v\"", escapeQuotes(fieldname)))
     return w.WritePart(h, []u8(value))
 }
 
@@ -632,7 +632,7 @@ func (w mut Writer) Close() error {
         return error.No
     }
     w.closed = true
-    let end = format("\r\n--{}--\r\n", w.boundary)
+    let end = format("\r\n--%v--\r\n", w.boundary)
     for i in 0..len(end) {
         append(mut w.out, end[i])
     }

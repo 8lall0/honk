@@ -69,7 +69,7 @@ func parseEC(der []u8, curve string) (ecdsa.PrivateKey, error) {
         return ecdsa.PrivateKey{}, error("x509: failed to parse EC private key")
     }
     if ver.end - ver.start != 1 || der[ver.start] != 1 {
-        return ecdsa.PrivateKey{}, error(format("x509: unknown EC private key version {}", int(der[ver.start])))
+        return ecdsa.PrivateKey{}, error(format("x509: unknown EC private key version %v", int(der[ver.start])))
     }
     let mut name = clone(curve)
     let params = read(der, priv.next, seq.end)
@@ -145,5 +145,5 @@ func ParsePKCS8PrivateKey(der []u8) (any, error) {
         }
     }
     let none any
-    return none, error(format("x509: PKCS#8 wrapping contained private key with unknown algorithm: {}", o))
+    return none, error(format("x509: PKCS#8 wrapping contained private key with unknown algorithm: %v", o))
 }

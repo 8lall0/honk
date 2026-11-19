@@ -33,7 +33,7 @@ func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
             continue // reported by asmStmt
         }
         if asmReserved(arch, r) {
-            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot use {}: the stack and frame registers belong to the compiler", s.Operands[i].Reg))
+            c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot use %v: the stack and frame registers belong to the compiler", s.Operands[i].Reg))
         }
         let mut kind = clone(s.Operands[i].Kind)
         if kind == "mut" {
@@ -90,7 +90,7 @@ func (c mut Checker) asmLines(s syntax.AsmStmt) ([]asmLine, map[string]bool) {
                 continue
             }
             if strings.HasPrefix(st, ".") {
-                c.errorf(pos, fmt.Sprintf("asm: directives ({}) are not allowed: the checker cannot see what they emit", strings.Fields(st)[0]))
+                c.errorf(pos, fmt.Sprintf("asm: directives (%v) are not allowed: the checker cannot see what they emit", strings.Fields(st)[0]))
                 continue
             }
             let fields = strings.Fields(st)
@@ -209,7 +209,7 @@ func asmCanon(arch string, r string) string {
             if strings.HasSuffix(r, suffixes[i]) {
                 let n = asmNum(clone(r[0:len(r) - len(suffixes[i])]), "r", 8, 15)
                 if n >= 0 {
-                    return fmt.Sprintf("r{}", n)
+                    return fmt.Sprintf("r%v", n)
                 }
             }
         }
@@ -217,7 +217,7 @@ func asmCanon(arch string, r string) string {
         for i in 0..len(vecs) {
             let n = asmNum(r, vecs[i], 0, 31)
             if n >= 0 {
-                return fmt.Sprintf("xmm{}", n)
+                return fmt.Sprintf("xmm%v", n)
             }
         }
         return ""
@@ -238,14 +238,14 @@ func asmCanon(arch string, r string) string {
     for i in 0..len(gp) {
         let n = asmNum(r, gp[i], 0, 30)
         if n >= 0 {
-            return fmt.Sprintf("x{}", n)
+            return fmt.Sprintf("x%v", n)
         }
     }
     let vec = []string{"v", "q", "d", "s", "h", "b"}
     for i in 0..len(vec) {
         let n = asmNum(r, vec[i], 0, 31)
         if n >= 0 {
-            return fmt.Sprintf("v{}", n)
+            return fmt.Sprintf("v%v", n)
         }
     }
     return ""
@@ -277,20 +277,20 @@ func (c mut Checker) asmUse(l asmLine, arch string, name string, write bool, dec
         return
     }
     if asmReserved(arch, r) {
-        c.errorf(l.pos, fmt.Sprintf("asm cannot use {}: the stack and frame registers belong to the compiler", name))
+        c.errorf(l.pos, fmt.Sprintf("asm cannot use %v: the stack and frame registers belong to the compiler", name))
         return
     }
     if !declared.has(r) {
         if name == r {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} uses {}, which is not declared (name it in an in, out or clobber operand)", l.mn, name))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v uses %v, which is not declared (name it in an in, out or clobber operand)", l.mn, name))
         } else {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} uses {} (part of {}), which is not declared (name {} in an in, out or clobber operand)", l.mn, name, r, r))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v uses %v (part of %v), which is not declared (name %v in an in, out or clobber operand)", l.mn, name, r, r))
         }
         return
     }
     let kind, _ = declared.get(r)
     if write && kind == "in" {
-        c.errorf(l.pos, fmt.Sprintf("asm: {} writes {}, which is declared only as in: declare it out or clobber too", l.mn, name))
+        c.errorf(l.pos, fmt.Sprintf("asm: %v writes %v, which is declared only as in: declare it out or clobber too", l.mn, name))
     }
 }
 
@@ -313,7 +313,7 @@ func (c mut Checker) asmOperand(l asmLine, a string, written bool, declared map[
         if asmCanon(arch, w) != "" {
             c.asmUse(l, arch, w, written, declared)
         } else if !labels.has(words[i]) {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} is neither a register nor a label of this block (asm may only use registers)", words[i]))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v is neither a register nor a label of this block (asm may only use registers)", words[i]))
         }
     }
 }
@@ -328,7 +328,7 @@ func (c mut Checker) asmJump(l asmLine, target string, labels map[string]bool) {
     if len(t) >= 2 && (strings.HasSuffix(t, "b") || strings.HasSuffix(t, "f")) && labels.has(clone(t[0:len(t) - 1])) {
         return
     }
-    c.errorf(l.pos, fmt.Sprintf("asm: jumps may only go to a label of this block, not {}", t))
+    c.errorf(l.pos, fmt.Sprintf("asm: jumps may only go to a label of this block, not %v", t))
 }
 
 // asmImplicit checks the registers an amd64 instruction uses without
@@ -352,13 +352,13 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
         "rdmsr", "wrmsr", "cli", "sti", "lgdt", "lidt", "sgdt", "sidt", "invlpg", "wbinvd", "invd", "xsave", "xrstor", "fxsave", "fxrstor",
         "maskmovdqu", "vmaskmovdqu", "maskmovq", "movdir64b", "enqcmd", "enqcmds"}
     if asmIn(banned, mn) || ((mn == "movsd" || mn == "cmpsd") && n == 0) {
-        c.errorf(l.pos, fmt.Sprintf("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
+        c.errorf(l.pos, fmt.Sprintf("asm cannot use %v: it uses the stack or memory, or leaves the block", mn))
         return
     }
     let sizes = []string{"byte", "word", "dword", "qword", "xmmword", "ymmword", "zmmword", "tbyte", "ptr", "offset", "short", "near"}
     if strings.HasPrefix(mn, "j") || strings.HasPrefix(mn, "loop") {
         if n != 1 {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} needs a label", mn))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v needs a label", mn))
             return
         }
         c.asmJump(l, l.args[0], labels)
@@ -461,11 +461,11 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
             }
         }
         if m < 0 {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} needs a memory operand [xN, ...] based on an in or mut operand (no literal or label loads)", mn))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v needs a memory operand [xN, ...] based on an in or mut operand (no literal or label loads)", mn))
             return
         }
         if m != n - 1 || strings.HasSuffix(l.args[m], "!") {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} cannot write its base register back (pre- or post-index): use an offset or an index register", mn))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v cannot write its base register back (pre- or post-index): use an offset or an index register", mn))
             return
         }
         if !c.asmMemory(l, l.args[m], !isLoad, ptrs) {
@@ -473,7 +473,7 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
         }
         for i in 0..m {
             if strings.Contains(l.args[i], "-") {
-                c.errorf(l.pos, fmt.Sprintf("asm: list the registers of {} one by one ({})", mn, l.args[i]))
+                c.errorf(l.pos, fmt.Sprintf("asm: list the registers of %v one by one (%v)", mn, l.args[i]))
                 return
             }
             c.asmOperand(l, l.args[i], isLoad, declared, labels, keywords)
@@ -482,18 +482,18 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
         return
     }
     if asmIn(banned, mn) || strings.HasPrefix(mn, "ld") || strings.HasPrefix(mn, "st") {
-        c.errorf(l.pos, fmt.Sprintf("asm cannot use {}: it uses the stack or memory, or leaves the block", mn))
+        c.errorf(l.pos, fmt.Sprintf("asm cannot use %v: it uses the stack or memory, or leaves the block", mn))
         return
     }
     for i in 0..n {
         if strings.HasPrefix(l.args[i], "[") || strings.HasPrefix(l.args[i], "=") {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} cannot access memory ({}): only the loads and stores can", mn, l.args[i]))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v cannot access memory (%v): only the loads and stores can", mn, l.args[i]))
             return
         }
     }
     if mn == "b" || strings.HasPrefix(mn, "b.") || strings.HasPrefix(mn, "bc.") || mn == "cbz" || mn == "cbnz" || mn == "tbz" || mn == "tbnz" {
         if n == 0 {
-            c.errorf(l.pos, fmt.Sprintf("asm: {} needs a label", mn))
+            c.errorf(l.pos, fmt.Sprintf("asm: %v needs a label", mn))
             return
         }
         c.asmJump(l, l.args[n - 1], labels)
@@ -519,7 +519,7 @@ func (c mut Checker) asmMemory(l asmLine, a string, store bool, ptrs map[string]
     let open = strings.Index(a, "[")
     let close = strings.LastIndex(a, "]")
     if strings.Contains(a, ":") || close < open || strings.Count(a, "[") != 1 {
-        c.errorf(l.pos, fmt.Sprintf("asm: memory operand {} must be [reg ...] based on an in or mut operand (no segments or absolute addresses)", a))
+        c.errorf(l.pos, fmt.Sprintf("asm: memory operand %v must be [reg ...] based on an in or mut operand (no segments or absolute addresses)", a))
         return false
     }
     let words = asmWords(clone(a[open + 1:close]))
@@ -538,12 +538,12 @@ func (c mut Checker) asmMemory(l asmLine, a string, store bool, ptrs map[string]
         }
     }
     if bases != 1 {
-        c.errorf(l.pos, fmt.Sprintf("asm: memory operand {} must be based on exactly one register of an in or mut operand (a slice, array or string: the register holds its address)", a))
+        c.errorf(l.pos, fmt.Sprintf("asm: memory operand %v must be based on exactly one register of an in or mut operand (a slice, array or string: the register holds its address)", a))
         return false
     }
     let writable, _ = ptrs.get(asmCanon(c.arch, base))
     if store && !writable {
-        c.errorf(l.pos, fmt.Sprintf("asm: {} writes memory through {}, whose operand is in: pass it as mut", l.mn, base))
+        c.errorf(l.pos, fmt.Sprintf("asm: %v writes memory through %v, whose operand is in: pass it as mut", l.mn, base))
         return false
     }
     return true

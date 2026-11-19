@@ -175,10 +175,10 @@ func fuzzDir(dir string, name string, d time.Duration, cc string) int {
     let rerr = cmd.Run()
     let _ = os.Remove(exe)
     if rerr != error.No {
-        fmt.Println(fmt.Sprintf("FAIL\t{} {}: the failing input is in {}", dir, name, saved))
+        fmt.Println(fmt.Sprintf("FAIL\t%v %v: the failing input is in %v", dir, name, saved))
         return 1
     }
-    fmt.Println(fmt.Sprintf("ok  \t{} {}", dir, name))
+    fmt.Println(fmt.Sprintf("ok  \t%v %v", dir, name))
     return 0
 }
 
@@ -239,11 +239,11 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))
         }
-        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
     }
     if n == 0 {
-        fmt.Println(fmt.Sprintf("?   \t{}\t[no test files]", dir))
+        fmt.Println(fmt.Sprintf("?   \t%v\t[no test files]", dir))
         return "none", false
     }
     let c = check.Check(p)
@@ -253,7 +253,7 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         for i in 0..len(cerrs) {
             eprintln(load.FormatDiag(names, cerrs[i]))
         }
-        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
     }
     let goos = targetOS()
@@ -262,15 +262,15 @@ func buildTest(dir string, cc string, san string, kind string) (string, bool) {
         for i in 0..len(unsupported) {
             eprintln(unsupported[i])
         }
-        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
     }
-    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-{}-{}-{}", kind, dirName(dir), time.Now().UnixNano()))
+    let mut exe = path.Join(tempDir(), fmt.Sprintf("honk-%v-%v-%v", kind, dirName(dir), time.Now().UnixNano()))
     if goos == "windows" {
         append(mut exe, ".exe")
     }
     if clang(ir, exe, goos, arch, cc, load.Links(dir), "-O2", "", 0, san) != 0 {
-        fmt.Println(fmt.Sprintf("FAIL\t{} [build failed]", dir))
+        fmt.Println(fmt.Sprintf("FAIL\t%v [build failed]", dir))
         return "", false
     }
     return exe, true
@@ -313,16 +313,16 @@ func runTest(dir string, exe string, run string, verbose bool, start time.Time) 
     let secs = strconv.FormatFloat(f64(time.Since(start)) / 1e9, 'f', 3)
     let code = cmd.ExitCode()
     if err == error.No && code == 0 {
-        fmt.Println(fmt.Sprintf("ok  \t{}\t{}s", dir, secs))
+        fmt.Println(fmt.Sprintf("ok  \t%v\t%vs", dir, secs))
         return true
     }
     if code != 1 {
         // a panic (2) or a signal: the test that was running did not finish
         if current != "" {
-            fmt.Println(fmt.Sprintf("--- FAIL: {} (panicked)", current))
+            fmt.Println(fmt.Sprintf("--- FAIL: %v (panicked)", current))
         }
         fmt.Println("FAIL")
     }
-    fmt.Println(fmt.Sprintf("FAIL\t{}\t{}s", dir, secs))
+    fmt.Println(fmt.Sprintf("FAIL\t%v\t%vs", dir, secs))
     return false
 }

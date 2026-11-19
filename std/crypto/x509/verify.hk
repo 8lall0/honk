@@ -200,7 +200,7 @@ func checkSignature(algo int, pssHash int, signed []u8, signature []u8, key Cert
     }
     let pub, perr = ecdsa.ParseUncompressedPublicKey(key.ECDSACurve, key.ECDSAPoint)
     if perr != error.No {
-        return error(format("x509: unsupported elliptic curve {}", key.ECDSACurve))
+        return error(format("x509: unsupported elliptic curve %v", key.ECDSACurve))
     }
     if !ecdsa.VerifyASN1(pub, d, signature) {
         return error("x509: ECDSA verification failure")
@@ -250,9 +250,9 @@ func (c Certificate) VerifyHostname(host string) error {
             }
         }
         if len(c.IPAddresses) == 0 {
-            return error(format("x509: cannot validate certificate for {} because it doesn't contain any IP SANs", host))
+            return error(format("x509: cannot validate certificate for %v because it doesn't contain any IP SANs", host))
         }
-        return error(format("x509: certificate is valid for {}, not {}", strings.Join(c.IPAddresses, ", "), host))
+        return error(format("x509: certificate is valid for %v, not %v", strings.Join(c.IPAddresses, ", "), host))
     }
     for i in 0..len(c.DNSNames) {
         if matchHostnames(c.DNSNames[i], candidate) {
@@ -260,9 +260,9 @@ func (c Certificate) VerifyHostname(host string) error {
         }
     }
     if len(c.DNSNames) == 0 {
-        return error(format("x509: certificate is not valid for any names, but wanted to match {}", host))
+        return error(format("x509: certificate is not valid for any names, but wanted to match %v", host))
     }
-    return error(format("x509: certificate is valid for {}, not {}", strings.Join(c.DNSNames, ", "), host))
+    return error(format("x509: certificate is valid for %v, not %v", strings.Join(c.DNSNames, ", "), host))
 }
 
 // ---------- chains ----------
@@ -278,10 +278,10 @@ func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error
         return error("x509: unhandled critical extension")
     }
     if now.Before(c.NotBefore) {
-        return error(format("x509: certificate has expired or is not yet valid: current time {} is before {}", rfc3339(now), rfc3339(c.NotBefore)))
+        return error(format("x509: certificate has expired or is not yet valid: current time %v is before %v", rfc3339(now), rfc3339(c.NotBefore)))
     }
     if now.After(c.NotAfter) {
-        return error(format("x509: certificate has expired or is not yet valid: current time {} is after {}", rfc3339(now), rfc3339(c.NotAfter)))
+        return error(format("x509: certificate has expired or is not yet valid: current time %v is after %v", rfc3339(now), rfc3339(c.NotAfter)))
     }
     if kind == 0 {
         return error.No
@@ -411,7 +411,7 @@ func (c Certificate) checkNames(cert Certificate) error {
         let name = cert.DNSNames[i]
         for j in 0..len(c.ExcludedDNSDomains) {
             if domainWithin(name, c.ExcludedDNSDomains[j]) {
-                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"{}\" is excluded by constraint \"{}\"", name, c.ExcludedDNSDomains[j]))
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"%v\" is excluded by constraint \"%v\"", name, c.ExcludedDNSDomains[j]))
             }
         }
         if len(c.PermittedDNSDomains) > 0 {
@@ -422,7 +422,7 @@ func (c Certificate) checkNames(cert Certificate) error {
                 }
             }
             if !ok {
-                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"{}\" is not permitted by any constraint", name))
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: DNS name \"%v\" is not permitted by any constraint", name))
             }
         }
     }
@@ -430,7 +430,7 @@ func (c Certificate) checkNames(cert Certificate) error {
         let ip = cert.IPAddresses[i]
         for j in 0..len(c.ExcludedIPRanges) {
             if ipWithin(ip, c.ExcludedIPRanges[j]) {
-                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"{}\" is excluded by constraint \"{}\"", ip, c.ExcludedIPRanges[j]))
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"%v\" is excluded by constraint \"%v\"", ip, c.ExcludedIPRanges[j]))
             }
         }
         if len(c.PermittedIPRanges) > 0 {
@@ -441,7 +441,7 @@ func (c Certificate) checkNames(cert Certificate) error {
                 }
             }
             if !ok {
-                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"{}\" is not permitted by any constraint", ip))
+                return error(format("x509: a root or intermediate certificate is not authorized to sign for this name: IP address \"%v\" is not permitted by any constraint", ip))
             }
         }
     }
@@ -569,7 +569,7 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
             let serr = cert.CheckSignatureFrom(parent)
             if serr != error.No {
                 if hint == error.No {
-                    hint = error(format("x509: certificate signed by unknown authority (possibly because of \"{}\" while trying to verify candidate authority certificate \"{}\")", serr, parent.Subject.CommonName))
+                    hint = error(format("x509: certificate signed by unknown authority (possibly because of \"%v\" while trying to verify candidate authority certificate \"%v\")", serr, parent.Subject.CommonName))
                 }
                 continue
             }

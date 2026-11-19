@@ -538,9 +538,9 @@ func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)
     if s == sMoved {
-        c.errorf(pos, fmt.Sprintf("use of moved value {} (moved at {}:{})", c.syms[sym].Name, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)", c.syms[sym].Name, at.Line, at.Col))
     } else if s == sMaybe {
-        c.errorf(pos, fmt.Sprintf("{} may have been moved (at {}:{}) on another path; it is only usable where it is known to be owned", c.syms[sym].Name, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned", c.syms[sym].Name, at.Line, at.Col))
     }
 }
 
@@ -591,7 +591,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
             let mut sub = ""
             if c.info.IsVariants.has(x.Id) {
                 let v, _ = c.info.IsVariants.get(x.Id)
-                sub = fmt.Sprintf(".{}", c.ts.named[v.Named].VariantNames[v.Index])
+                sub = fmt.Sprintf(".%v", c.ts.named[v.Named].VariantNames[v.Index])
             }
             for i in 0..len(x.Bindings) {
                 if c.info.IsOwn.has(x.Id) {
@@ -599,7 +599,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 }
                 let mut bsub = clone(sub)
                 if sub != "" {
-                    append(mut bsub, fmt.Sprintf(".{}", i))
+                    append(mut bsub, fmt.Sprintf(".%v", i))
                 }
                 c.olock(c.defOf(x.Bindings[i].Id), x.X, bsub, mut st)
             }
@@ -625,7 +625,7 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
         c.ouse(s, fl.Pos, mut st)
         if fl.Own && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
             // the env would own what s only borrows (and drop it)
-            c.errorf(fl.Pos, fmt.Sprintf("own func cannot move {} in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
+            c.errorf(fl.Pos, fmt.Sprintf("own func cannot move %v in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
             continue
         }
         if fl.Own && c.tracked(s) {
@@ -698,23 +698,23 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     if isView(e) {
         c.oread(p, e, mut st)
         if known && t != TInvalid {
-            c.errorf(exprPos(e), fmt.Sprintf("{} is a view: it borrows, so it can be read or passed as a read argument, not moved or stored; clone({}) makes a {} of its own", exprString(e), exprString(e), c.ts.str(t)))
+            c.errorf(exprPos(e), fmt.Sprintf("%v is a view: it borrows, so it can be read or passed as a read argument, not moved or stored; clone(%v) makes a %v of its own", exprString(e), exprString(e), c.ts.str(t)))
         }
         return
     }
     if e is syntax.EFunc(fl) {
         let mut caps, _ = c.info.Captures.get(fl.Id)
         if !fl.Own && len(caps) > 0 {
-            c.errorf(fl.Pos, fmt.Sprintf("this closure borrows {}: it can be called or passed to a function, not stored or returned; write own func(...) to move its captures in", c.names(caps)))
+            c.errorf(fl.Pos, fmt.Sprintf("this closure borrows %v: it can be called or passed to a function, not stored or returned; write own func(...) to move its captures in", c.names(caps)))
         }
     } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && pl.root >= 0 && c.syms[pl.root].Kind == SymVar && c.syms[pl.root].Borrow {
         let name = exprString(e)
-        c.errorf(exprPos(e), fmt.Sprintf("{} is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
+        c.errorf(exprPos(e), fmt.Sprintf("%v is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
     }
     if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
         // a temporary with a drop method is dropped whole, by its method:
         // no field of it moves out (as for a local's partial moves)
-        c.errorf(exprPos(e), fmt.Sprintf("cannot move {} out of a temporary whose type has a drop method; clone({}) copies it", exprString(e), exprString(e)))
+        c.errorf(exprPos(e), fmt.Sprintf("cannot move %v out of a temporary whose type has a drop method; clone(%v) copies it", exprString(e), exprString(e)))
     }
     if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) {
         c.oread(p, e, mut st)
@@ -729,27 +729,27 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         c.oread(p, e, mut st)
     } else if !pl.direct && pl.derefed {
         c.oread(p, e, mut st)
-        c.errorf(pos, fmt.Sprintf("cannot move {} out of a pointer; use take(mut {}) or clone({})", name, name, name))
+        c.errorf(pos, fmt.Sprintf("cannot move %v out of a pointer; use take(mut %v) or clone(%v)", name, name, name))
     } else if !pl.direct && c.canMoveField(e, pl) {
         // a field of an owned local: moved out, the rest stays usable
         c.oread(p, e, mut st)
         c.ochange(e, pos, mut st)
-        let key = fmt.Sprintf("{}|{}", pl.root, pl.path)
+        let key = fmt.Sprintf("%v|%v", pl.root, pl.path)
         st.pm.set(clone(key), sMoved)
         st.pat.set(own key, pos)
         c.info.PartialMoves.set(id, true)
     } else if !pl.direct && c.capturedHere(pl.root) {
         c.oread(p, e, mut st)
-        c.errorf(pos, fmt.Sprintf("cannot move {} out of the closure that captures {} (it may be called again); clone it", name, c.syms[pl.root].Name))
+        c.errorf(pos, fmt.Sprintf("cannot move %v out of the closure that captures %v (it may be called again); clone it", name, c.syms[pl.root].Name))
     } else if !pl.direct {
         c.oread(p, e, mut st)
-        c.errorf(pos, fmt.Sprintf("cannot move out of {} (a field or element); use take(mut {}) or clone({})", name, name, name))
+        c.errorf(pos, fmt.Sprintf("cannot move out of %v (a field or element); use take(mut %v) or clone(%v)", name, name, name))
     } else if c.syms[pl.root].Borrow {
         if c.ts.kind(t) != KFunc { // a borrowed function was reported above
-            c.errorf(pos, fmt.Sprintf("cannot move out of {}: it is borrowed, not owned (take it own, or clone it)", name))
+            c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (take it own, or clone it)", name))
         }
     } else if c.capturedHere(pl.root) {
-        c.errorf(pos, fmt.Sprintf("cannot move {} out of the closure that captures it (it may be called again); clone it", name))
+        c.errorf(pos, fmt.Sprintf("cannot move %v out of the closure that captures it (it may be called again); clone it", name))
     } else {
         c.ouse(pl.root, pos, mut st)
         c.ochange(e, pos, mut st)
@@ -811,7 +811,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         let dangles = !stablePath(borrows[k].path) || c.movedOut(borrows[k].root, borrows[k].path, st)
         if s != sOwned && dangles && len(c.errs) == errs0 {
             let at, _ = st.at.get(temps[k])
-            c.errorf(at, fmt.Sprintf("{}: {} is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
+            c.errorf(at, fmt.Sprintf("%v: %v is borrowed for the call by an earlier argument, and this argument changes it; compute it first (let v = ...)", name, borrows[k].desc))
         }
         let _, _ = st.st.del(temps[k])
         let _, _ = st.at.del(temps[k])
@@ -852,7 +852,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
             if known && !c.isCopy(t) {
                 for i in 0..len(borrows) {
                     if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
-                        c.errorf(exprPos(x), fmt.Sprintf("{}: cannot move {} while {} is borrowed in the same call", fname, exprString(x), borrows[i].desc))
+                        c.errorf(exprPos(x), fmt.Sprintf("%v: cannot move %v while %v is borrowed in the same call", fname, exprString(x), borrows[i].desc))
                     }
                 }
             }
@@ -899,7 +899,7 @@ func (c mut Checker) movedOut(root int, path string, st OState) bool {
     if s != sOwned {
         return true
     }
-    let prefix = fmt.Sprintf("{}|", root)
+    let prefix = fmt.Sprintf("%v|", root)
     for k in st.pm.keys() {
         if strings.HasPrefix(k, prefix) && pathsOverlap(k[len(prefix):len(k)], path) {
             return true
@@ -939,7 +939,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
             if b.var >= 0 && borrows[i].var == b.var && indexApart(borrows[i].own_, b.own_) {
                 hint = "; elements apart only by their indexes are checked at run time when the call's arguments run nothing (compute the indexes first: let k = ...)"
             }
-            c.errorf(pos, fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows){}", fname, b.desc, word, borrows[i].desc, hint))
+            c.errorf(pos, fmt.Sprintf("%v: cannot borrow %v as %v while %v is also borrowed in the same call (one mut borrow, or many read borrows)%v", fname, b.desc, word, borrows[i].desc, hint))
         }
     }
     append(mut borrows, own b)
@@ -1009,14 +1009,14 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string
         }
         let mut chain []int
         let root, path = c.resolve(s, "", mut chain)
-        let desc = fmt.Sprintf("{} (captured by {})", c.syms[s].Name, closureName(x))
+        let desc = fmt.Sprintf("%v (captured by %v)", c.syms[s].Name, closureName(x))
         let mut word = "read"
         if isMut {
             word = "mut"
         }
         for i in 0..n {
             if borrows[i].root == root && pathsOverlap(borrows[i].path, path) && (isMut || borrows[i].mut_) {
-                c.errorf(exprPos(x), fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, desc, word, borrows[i].desc))
+                c.errorf(exprPos(x), fmt.Sprintf("%v: cannot borrow %v as %v while %v is also borrowed in the same call (one mut borrow, or many read borrows)", fname, desc, word, borrows[i].desc))
             }
         }
         append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc, var: -1 })
@@ -1045,7 +1045,7 @@ func (c mut Checker) oownLitArg(fl syntax.FuncLit, borrows []BRec, fname string)
         let root, path = c.resolve(s, "", mut chain)
         for i in 0..len(borrows) {
             if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
-                c.errorf(fl.Pos, fmt.Sprintf("{}: the own func moves {} in while {} is borrowed in the same call", fname, c.syms[s].Name, borrows[i].desc))
+                c.errorf(fl.Pos, fmt.Sprintf("%v: the own func moves %v in while %v is borrowed in the same call", fname, c.syms[s].Name, borrows[i].desc))
             }
         }
     }
@@ -1167,11 +1167,11 @@ func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
     }
     if s == sMoved && strings.HasPrefix(name, ".c ") {
         // compoundAssign's borrow: x op= v where v changes x
-        c.errorf(pos, fmt.Sprintf("{}: the right side changes {} (at {}:{}), so x op= v would lose that change; compute the right side first (let v = ...)", clone(name[3:len(name)]), base, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("%v: the right side changes %v (at %v:%v), so x op= v would lose that change; compute the right side first (let v = ...)", clone(name[3:len(name)]), base, at.Line, at.Col))
     } else if s == sMoved {
-        c.errorf(pos, fmt.Sprintf("{} borrows {}, which was changed at {}:{} (the change may have dropped what {} points to)", name, base, at.Line, at.Col, name))
+        c.errorf(pos, fmt.Sprintf("%v borrows %v, which was changed at %v:%v (the change may have dropped what %v points to)", name, base, at.Line, at.Col, name))
     } else if s == sMaybe {
-        c.errorf(pos, fmt.Sprintf("{} borrows {}, which may have been changed at {}:{} on another path", name, base, at.Line, at.Col))
+        c.errorf(pos, fmt.Sprintf("%v borrows %v, which may have been changed at %v:%v on another path", name, base, at.Line, at.Col))
     }
 }
 // ---------- partial moves ----------
@@ -1228,7 +1228,7 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
     if len(st.pm) == 0 {
         return
     }
-    let prefix = fmt.Sprintf("{}|", sym)
+    let prefix = fmt.Sprintf("%v|", sym)
     let keys = st.pm.keys()
     for i in 0..len(keys) {
         if !strings.HasPrefix(keys[i], prefix) {
@@ -1242,9 +1242,9 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
         let at, _ = st.pat.get(keys[i])
         let field = c.syms[sym].Name + moved
         if s == sMoved {
-            c.errorf(pos, fmt.Sprintf("use of moved value {} (moved at {}:{})", field, at.Line, at.Col))
+            c.errorf(pos, fmt.Sprintf("use of moved value %v (moved at %v:%v)", field, at.Line, at.Col))
         } else {
-            c.errorf(pos, fmt.Sprintf("{} may have been moved (at {}:{}) on another path; it is only usable where it is known to be owned", field, at.Line, at.Col))
+            c.errorf(pos, fmt.Sprintf("%v may have been moved (at %v:%v) on another path; it is only usable where it is known to be owned", field, at.Line, at.Col))
         }
         return
     }
@@ -1254,7 +1254,7 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
 // Below by segments: assigning p.a restores p.a.x, not p.ab (found by
 // honk check -verify).
 func (c mut Checker) orestore(sym int, path string, st mut OState) {
-    let prefix = fmt.Sprintf("{}|{}", sym, path)
+    let prefix = fmt.Sprintf("%v|%v", sym, path)
     let keys = st.pm.keys()
     for i in 0..len(keys) {
         let k = keys[i]
@@ -1379,16 +1379,16 @@ func (c mut Checker) ocloneFunc(e syntax.Expr) {
         syntax.EIdent(id) {
             let f = c.useOf(id.Id)
             if c.closureSyms.has(f) {
-                why = fmt.Sprintf("{} is a closure that borrows its captures", id.Name)
+                why = fmt.Sprintf("%v is a closure that borrows its captures", id.Name)
             } else if f >= 0 && c.syms[f].Kind == SymVar && c.syms[f].Borrow {
-                why = fmt.Sprintf("{} is a read parameter, which may be a closure that borrows", id.Name)
+                why = fmt.Sprintf("%v is a read parameter, which may be a closure that borrows", id.Name)
             }
         }
         else {
         }
     }
     if why != "" {
-        c.errorf(exprPos(e), fmt.Sprintf("cannot clone {}: {}; take it own (an own closure can be cloned)", exprString(e), why))
+        c.errorf(exprPos(e), fmt.Sprintf("cannot clone %v: %v; take it own (an own closure can be cloned)", exprString(e), why))
     }
 }
 

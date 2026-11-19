@@ -331,7 +331,7 @@ func (lp mut h3Client) collect() {
         let data, fin, reset = lp.q.Take(id)
         lp.streams[i].answered = true
         if reset {
-            lp.finish(i, error(format("http3: stream {} reset by the server", id)))
+            lp.finish(i, error(format("http3: stream %v reset by the server", id)))
             continue
         }
         putBytes(mut lp.streams[i].buf, data)
@@ -359,7 +359,7 @@ func (lp mut h3Client) collect() {
                 what = "reading body"
             }
             lp.q.StopSending(lp.streams[i].id, 0x10c)
-            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while {})", what)))
+            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while %v)", what)))
         } else {
             i++
         }
@@ -394,7 +394,7 @@ func (lp mut h3Client) parse(i int) error {
                         return error("http3: response without :status")
                     }
                     lp.streams[i].got = true
-                    let mut resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/3.0", ProtoMajor: 3,
+                    let mut resp = Response{ Status: format("%v %v", status, StatusText(status)), StatusCode: status, Proto: "HTTP/3.0", ProtoMajor: 3,
                         Header: h, ContentLength: -1 }
                     if resp.Header.Has("Content-Length") {
                         let v, _ = contentLength(resp.Header.Values("Content-Length"))
@@ -472,7 +472,7 @@ func (lp mut h3Client) finish(i int, err own error) {
 // false if QUIC could not connect (no UDP path, no HTTP/3 there): the
 // caller uses TCP instead.
 func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, error, bool) {
-    let key = format("h3://{}", addr)
+    let key = format("h3://%v", addr)
     if c.pooled {
         let h, found = c.findH2(key)
         if found {
@@ -846,7 +846,7 @@ func (sv mut h3Server) abort(i int, code int, text string) {
     let started = sv.reqs[i].dispatched
     if sv.reqs[i].body.on {
         let tr Header
-        sv.reqs[i].body.p.end(error(format("http3: {}", text)), tr)
+        sv.reqs[i].body.p.end(error(format("http3: %v", text)), tr)
     }
     sv.forget(i)
     if !started {

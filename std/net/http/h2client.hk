@@ -406,7 +406,7 @@ func (lp mut h2Client) expire() {
             if lp.streams[i].replied {
                 what = "reading body"
             }
-            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while {})", what)), false)
+            lp.finish(i, error(format("context deadline exceeded (Client.Timeout exceeded while %v)", what)), false)
         } else {
             i++
         }
@@ -571,7 +571,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         lp.st.goaway = true
         let last = be32(f.payload, 0) & 0x7fffffff
         let debug, _ = string(clone(f.payload[8:]))
-        let err = error(format("http2: server sent GOAWAY and closed the connection; LastStreamID={}, ErrCode={}, debug={}", last,
+        let err = error(format("http2: server sent GOAWAY and closed the connection; LastStreamID=%v, ErrCode=%v, debug=%v", last,
             h2ErrorName(be32(f.payload, 4)), strconv.Quote(debug)))
         // the streams above last were not processed: elsewhere
         for {
@@ -606,7 +606,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
     lp.streams[i].answered = true
     if f.typ == frameRSTStream && len(f.payload) == 4 {
         let code = be32(f.payload, 0)
-        lp.finish(i, error(format("stream error: stream ID {}; {}; received from peer", f.stream, h2ErrorName(code))), code == 7)
+        lp.finish(i, error(format("stream error: stream ID %v; %v; received from peer", f.stream, h2ErrorName(code))), code == 7)
         return true
     }
     if f.typ == frameHeaders || f.typ == frameContinuation {
@@ -632,7 +632,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
         let hs, herr = lp.st.dec.Decode(lp.streams[i].hblock)
         if herr != error.No {
             // the decoder's state is lost with it: the connection too
-            lp.failAll(error(format("http2: {}", herr)))
+            lp.failAll(error(format("http2: %v", herr)))
             return false
         }
         if !lp.streams[i].gotHeaders {
@@ -658,7 +658,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
                 return true
             }
             lp.streams[i].gotHeaders = true
-            let mut resp = Response{ Status: format("{} {}", status, StatusText(status)), StatusCode: status, Proto: "HTTP/2.0", ProtoMajor: 2,
+            let mut resp = Response{ Status: format("%v %v", status, StatusText(status)), StatusCode: status, Proto: "HTTP/2.0", ProtoMajor: 2,
                 Header: h, ContentLength: -1 }
             if resp.Header.Has("Content-Length") {
                 let v, _ = contentLength(resp.Header.Values("Content-Length"))

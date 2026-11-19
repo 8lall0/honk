@@ -69,13 +69,13 @@ func main() error {
 
     let unformatted = checkFormat(honk)
     if unformatted != "" {
-        fmt.Println(fmt.Sprintf("FAIL fmt: not formatted (run honk fmt -w on them):\n{}", unformatted))
+        fmt.Println(fmt.Sprintf("FAIL fmt: not formatted (run honk fmt -w on them):\n%v", unformatted))
         failed++
     }
 
     let undocumented = checkDocs(honk)
     if undocumented != "" {
-        fmt.Println(fmt.Sprintf("FAIL doc: {}", undocumented))
+        fmt.Println(fmt.Sprintf("FAIL doc: %v", undocumented))
         failed++
     }
 
@@ -92,7 +92,7 @@ func main() error {
                 }
             }
             if skipped {
-                fmt.Println(fmt.Sprintf("SKIP {}: -skip", j.name))
+                fmt.Println(fmt.Sprintf("SKIP %v: -skip", j.name))
             } else {
                 append(mut kept, clone(j))
             }
@@ -118,10 +118,10 @@ func main() error {
     let mut names []string
     for i in 0..len(out) {
         if strings.HasPrefix(out[i].msg, "SKIP ") {
-            fmt.Println(fmt.Sprintf("SKIP {}: {}", out[i].name, strings.TrimPrefix(out[i].msg, "SKIP ")))
+            fmt.Println(fmt.Sprintf("SKIP %v: %v", out[i].name, strings.TrimPrefix(out[i].msg, "SKIP ")))
         }
         if !out[i].ok {
-            append(mut names, fmt.Sprintf("FAIL {}\n{}", out[i].name, out[i].msg))
+            append(mut names, fmt.Sprintf("FAIL %v\n%v", out[i].name, out[i].msg))
         }
     }
     sort.Strings(mut names)
@@ -130,35 +130,35 @@ func main() error {
         fmt.Println(names[i])
         if ci {
             // a GitHub annotation, readable from the run's summary
-            fmt.Println(fmt.Sprintf("::error::{}", strings.ReplaceAll(strings.ReplaceAll(names[i], "%", "%25"), "\n", "%0A")))
+            fmt.Println(fmt.Sprintf("::error::%v", strings.ReplaceAll(strings.ReplaceAll(names[i], "%", "%25"), "\n", "%0A")))
         }
     }
     failed += len(names)
     if fs.GetBool("bootstrap") {
         let msg = bootstrap(honk)
         if msg != "" {
-            fmt.Println(fmt.Sprintf("FAIL bootstrap\n{}", msg))
+            fmt.Println(fmt.Sprintf("FAIL bootstrap\n%v", msg))
             failed++
         }
     }
     if fs.GetBool("update-seed") {
         let msg = updateSeed(honk)
         if msg != "" {
-            fmt.Println(fmt.Sprintf("FAIL update-seed\n{}", msg))
+            fmt.Println(fmt.Sprintf("FAIL update-seed\n%v", msg))
             failed++
         }
     }
     if fs.GetBool("seed") {
         let msg = seedCheck(honk)
         if msg != "" {
-            fmt.Println(fmt.Sprintf("FAIL seed\n{}", msg))
+            fmt.Println(fmt.Sprintf("FAIL seed\n%v", msg))
             failed++
         }
     }
     if failed > 0 {
-        return error(fmt.Sprintf("{} of {} tests failed", failed, n + 2))
+        return error(fmt.Sprintf("%v of %v tests failed", failed, n + 2))
     }
-    fmt.Println(fmt.Sprintf("ok: {} tests", n + 2))
+    fmt.Println(fmt.Sprintf("ok: %v tests", n + 2))
     return error.No
 }
 
@@ -180,7 +180,7 @@ func worker(todo chan Job, results chan Result, honk own string, update bool, sa
                 r.msg = checkOnly(job.dir, honk)
             }
             4 {
-                r.msg = fmt.Sprintf("  {} has no honk.mod, so it would not run", job.dir)
+                r.msg = fmt.Sprintf("  %v has no honk.mod, so it would not run", job.dir)
             }
             else {
                 r.msg = fuzzReplay(job.dir, honk)
@@ -341,7 +341,7 @@ func runExample(dir string, honk string, update bool, san string) string {
     if tests {
         out = noTimes(out)
     }
-    let got = fmt.Sprintf("{}--- stderr\n{}--- exit {}\n", out, eout, code)
+    let got = fmt.Sprintf("%v--- stderr\n%v--- exit %v\n", out, eout, code)
     let golden = dir + "/expected.out"
     if update {
         let err = os.WriteFile(golden, []u8(got))
@@ -413,7 +413,7 @@ func diff(got string, want string) string {
             wl = clone(w[i])
         }
         if gl != wl {
-            sb.WriteString(fmt.Sprintf("  line {}:\n    got  {}\n    want {}\n", i + 1, gl, wl))
+            sb.WriteString(fmt.Sprintf("  line %v:\n    got  %v\n    want %v\n", i + 1, gl, wl))
             shown++
         }
     }
@@ -426,7 +426,7 @@ func runFailing(path string, name string, honk string) string {
     let mut mainFile = path + "/main.hk"
     let mut temp = ""
     if strings.HasSuffix(path, ".hk") {
-        temp = fmt.Sprintf("{}/honk-test-{}-{}", tempDir(), strings.TrimSuffix(lastElem(name), ".hk"), time.Now().UnixNano())
+        temp = fmt.Sprintf("%v/honk-test-%v-%v", tempDir(), strings.TrimSuffix(lastElem(name), ".hk"), time.Now().UnixNano())
         let merr = os.MkdirAll(temp)
         if merr != error.No {
             return fmt.Sprint(merr)
@@ -467,10 +467,10 @@ func runFailing(path string, name string, honk string) string {
         let _ = os.Remove(temp)
     }
     if code == 0 {
-        return fmt.Sprintf("  expected a failure containing {}, but it succeeded; stdout:\n{}", want, out)
+        return fmt.Sprintf("  expected a failure containing %v, but it succeeded; stdout:\n%v", want, out)
     }
     if !strings.Contains(eout, want) {
-        return fmt.Sprintf("  stderr does not contain {}:\n{}", want, eout)
+        return fmt.Sprintf("  stderr does not contain %v:\n%v", want, eout)
     }
     return ""
 }
@@ -503,7 +503,7 @@ func fuzzReplay(dir string, honk string) string {
     let args = []string{"test", clone(dir)}
     let out, eout, code = honkRun(honk, args, "")
     if code != 0 {
-        return fmt.Sprintf("  honk test {}: exit {}\n{}{}", dir, code, out, eout)
+        return fmt.Sprintf("  honk test %v: exit %v\n%v%v", dir, code, out, eout)
     }
     return ""
 }
@@ -514,13 +514,13 @@ func checkOnly(dir string, honk string) string {
         let args = []string{"check", "-arch", clone(archs[i]), clone(dir)}
         let _, eout, code = honkRun(honk, args, "")
         if code != 0 {
-            return fmt.Sprintf("  check -arch {}: exit {}\n{}", archs[i], code, eout)
+            return fmt.Sprintf("  check -arch %v: exit %v\n%v", archs[i], code, eout)
         }
     }
     let args = []string{"check", "-arch", "riscv64", clone(dir)}
     let _, eout, code = honkRun(honk, args, "")
     if code == 0 || !strings.Contains(eout, "unsupported target architecture \"riscv64\"") {
-        return fmt.Sprintf("  check -arch riscv64: exit {}\n{}", code, eout)
+        return fmt.Sprintf("  check -arch riscv64: exit %v\n%v", code, eout)
     }
     return ""
 }
@@ -555,7 +555,7 @@ func checkFormat(honk string) string {
 func checkDocs(honk string) string {
     let out, errs, code = honkRun(honk, []string{"doc", "std"}, "")
     if code != 0 {
-        return fmt.Sprintf("honk doc std: exit {}\n{}", code, errs)
+        return fmt.Sprintf("honk doc std: exit %v\n%v", code, errs)
     }
     let mut bad []string
     let mut n = 0
@@ -571,7 +571,7 @@ func checkDocs(honk string) string {
         }
     }
     if n < 40 {
-        return fmt.Sprintf("honk doc std listed {} modules", n)
+        return fmt.Sprintf("honk doc std listed %v modules", n)
     }
     if len(bad) > 0 {
         return "modules without a doc comment starting \"Package <name>\": " + strings.Join(bad, ", ")
@@ -586,16 +586,16 @@ func checkDocs(honk string) string {
 func bootstrap(honk string) string {
     let tmp = tempDir()
     let stamp = time.Now().UnixNano()
-    let mut stage2 = fmt.Sprintf("{}/honk-stage2-{}", tmp, stamp)
+    let mut stage2 = fmt.Sprintf("%v/honk-stage2-%v", tmp, stamp)
     if os.GOOS() == "windows" {
         append(mut stage2, ".exe")
     }
-    let a = fmt.Sprintf("{}/honk-a-{}.ll", tmp, stamp)
-    let b = fmt.Sprintf("{}/honk-b-{}.ll", tmp, stamp)
+    let a = fmt.Sprintf("%v/honk-a-%v.ll", tmp, stamp)
+    let b = fmt.Sprintf("%v/honk-b-%v.ll", tmp, stamp)
     let steps = []string{"build", "-o", clone(stage2), "."}
     let _, e1, c1 = honkRun(honk, steps, "")
     if c1 != 0 {
-        return fmt.Sprintf("  build stage2: exit {}\n{}", c1, e1)
+        return fmt.Sprintf("  build stage2: exit %v\n%v", c1, e1)
     }
     let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
     let _, e2, c2 = honkRun(honk, ea, "")
@@ -606,7 +606,7 @@ func bootstrap(honk string) string {
     let _ = os.Remove(b)
     let _ = os.Remove(stage2)
     if c2 != 0 || c3 != 0 {
-        return fmt.Sprintf("  emit-llvm: exit {} / {}\n{}{}", c2, c3, e2, e3)
+        return fmt.Sprintf("  emit-llvm: exit %v / %v\n%v%v", c2, c3, e2, e3)
     }
     if !same {
         return "  stage2 emits different IR for the compiler"
@@ -620,9 +620,9 @@ func bootstrap(honk string) string {
 func seedCheck(honk string) string {
     let tmp = tempDir()
     let stamp = time.Now().UnixNano()
-    let seed = exeName(fmt.Sprintf("{}/honk-seed-{}", tmp, stamp))
-    let a = fmt.Sprintf("{}/honk-seed-a-{}.ll", tmp, stamp)
-    let b = fmt.Sprintf("{}/honk-seed-b-{}.ll", tmp, stamp)
+    let seed = exeName(fmt.Sprintf("%v/honk-seed-%v", tmp, stamp))
+    let a = fmt.Sprintf("%v/honk-seed-a-%v.ll", tmp, stamp)
+    let b = fmt.Sprintf("%v/honk-seed-b-%v.ll", tmp, stamp)
     let mut cc = os.Getenv("HONK_CC")
     if cc == "" {
         cc = "clang"
@@ -636,23 +636,23 @@ func seedCheck(honk string) string {
     }
     append(mut args, "-O2")
     append(mut args, "-Wno-override-module")
-    append(mut args, fmt.Sprintf("seed/honk-{}.ll", os.GOOS()))
+    append(mut args, fmt.Sprintf("seed/honk-%v.ll", os.GOOS()))
     append(mut args, "-o")
     append(mut args, clone(seed))
     let mut cmd = exec.Command(cc, args...)
     let cout, cerr = cmd.CombinedOutput()
     if cerr != error.No {
         let s, _ = string(cout)
-        return fmt.Sprintf("  clang on the seed: {}\n{}", fmt.Sprint(cerr), s)
+        return fmt.Sprintf("  clang on the seed: %v\n%v", fmt.Sprint(cerr), s)
     }
     // the seed builds this compiler (stage1), which must emit the same IR
     // as honk: the fixed point
-    let stage1 = exeName(fmt.Sprintf("{}/honk-seed1-{}", tmp, stamp))
+    let stage1 = exeName(fmt.Sprintf("%v/honk-seed1-%v", tmp, stamp))
     let s1 = []string{"build", "-o", clone(stage1), "."}
     let _, e1, c1 = honkRun(seed, s1, "")
     let _ = os.Remove(seed)
     if c1 != 0 {
-        return fmt.Sprintf("  the seed cannot build this compiler (exit {}): regenerate it with -update-seed\n{}", c1, e1)
+        return fmt.Sprintf("  the seed cannot build this compiler (exit %v): regenerate it with -update-seed\n%v", c1, e1)
     }
     let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
     let _, e2, c2 = honkRun(stage1, ea, "")
@@ -663,7 +663,7 @@ func seedCheck(honk string) string {
     let _ = os.Remove(a)
     let _ = os.Remove(b)
     if c2 != 0 || c3 != 0 {
-        return fmt.Sprintf("  build -emit-llvm: exit {} / {}\n{}{}", c2, c3, e2, e3)
+        return fmt.Sprintf("  build -emit-llvm: exit %v / %v\n%v%v", c2, c3, e2, e3)
     }
     if !same {
         return "  the compiler built by the seed emits different IR than honk"
@@ -677,10 +677,10 @@ func seedCheck(honk string) string {
 func updateSeed(honk string) string {
     let systems = []string{"windows", "linux", "darwin"}
     for i in 0..len(systems) {
-        let args = []string{"build", "-notrace", "-os", clone(systems[i]), "-emit-llvm", "-o", fmt.Sprintf("seed/honk-{}.ll", systems[i]), "."}
+        let args = []string{"build", "-notrace", "-os", clone(systems[i]), "-emit-llvm", "-o", fmt.Sprintf("seed/honk-%v.ll", systems[i]), "."}
         let _, e, c = honkRun(honk, args, "")
         if c != 0 {
-            return fmt.Sprintf("  build -os {}: exit {}\n{}", systems[i], c, e)
+            return fmt.Sprintf("  build -os %v: exit %v\n%v", systems[i], c, e)
         }
     }
     return ""

@@ -132,7 +132,7 @@ func upload(c mut http.Client, target string, data []u8, length int) string {
     }
     let b, _ = io.ReadAll(mut r.Body)
     let text, _ = string(b)
-    return fmt.Sprintf("{} {}", r.StatusCode, text)
+    return fmt.Sprintf("%v %v", r.StatusCode, text)
 }
 
 // duplex sends pieces one at a time, each after the server's answer to
@@ -196,7 +196,7 @@ func gated(c mut http.Client, target string, gate chan bool) string {
     let rest, rerr = io.ReadAll(mut r.Body)
     let a, _ = string(clone(buf[:at]))
     let b, _ = string(rest)
-    return fmt.Sprintf("{} {}|{} {}", r.Proto, a, b, rerr)
+    return fmt.Sprintf("%v %v|%v %v", r.Proto, a, b, rerr)
 }
 
 // fetchText is a GET's body as text.
@@ -226,7 +226,7 @@ func download(c mut http.Client, target string) string {
         return str(err)
     }
     let data, rerr = io.ReadAll(mut r.Body)
-    return fmt.Sprintf("{} {} {} {}", r.Proto, len(data), digest(data), rerr)
+    return fmt.Sprintf("%v %v %v %v", r.Proto, len(data), digest(data), rerr)
 }
 
 // stalled reads a byte of a 64 MB response and stops reading: the
@@ -257,7 +257,7 @@ func stalled(c mut http.Client, target string, written rc int, outcome chan stri
     let proto = clone(r.Proto)
     let _ = take(mut r)
     let o, _ = recv(outcome)
-    return fmt.Sprintf("{} held back: {}, then: {}", proto, still == 4 && last < bound, o)
+    return fmt.Sprintf("%v held back: %v, then: %v", proto, still == 4 && last < bound, o)
 }
 
 // paused reads a byte of a response, pauses, then reads the rest.
@@ -272,7 +272,7 @@ func paused(c mut http.Client, target string, pause time.Duration) string {
     let rest, rerr = io.ReadAll(mut r.Body)
     let mut data = clone(buf[:n])
     append(mut data, rest...)
-    return fmt.Sprintf("{} {} {} {}", r.Proto, len(data), digest(data), rerr)
+    return fmt.Sprintf("%v %v %v %v", r.Proto, len(data), digest(data), rerr)
 }
 
 // timedOut reads a byte of a 64 MB response and stops reading: past the
@@ -287,7 +287,7 @@ func timedOut(c mut http.Client, target string, outcome chan string) string {
     let _, _ = r.Body.Read(mut buf)
     let o, _ = recv(outcome)
     let _, rerr = io.ReadAll(mut r.Body)
-    return fmt.Sprintf("{} handler: {}, body: {}", r.Proto, o, rerr)
+    return fmt.Sprintf("%v handler: %v, body: %v", r.Proto, o, rerr)
 }
 
 func digest(data []u8) string {
@@ -339,7 +339,7 @@ func main() error {
     })
     // a proxy: the request's body goes on to /count as it comes
     mux.HandleFunc("POST /proxy", own func(w mut http.ResponseWriter, r mut http.Request) {
-        let mut out, _ = http.NewRequest("POST", fmt.Sprintf("http://{}/count", r.Host), []u8{})
+        let mut out, _ = http.NewRequest("POST", fmt.Sprintf("http://%v/count", r.Host), []u8{})
         out.Body = take(mut r.Body)
         out.ContentLength = r.ContentLength
         let mut resp, err = http.Client{}.Do(out)
@@ -397,7 +397,7 @@ func main() error {
     let mut d = dial(addr)
     d.send("POST /duplex HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
     for p in []string{"ping1", "ping2", "ping3"} {
-        d.send(fmt.Sprintf("{}\r\n{}\r\n", len(p), p))
+        d.send(fmt.Sprintf("%v\r\n%v\r\n", len(p), p))
         let text = d.until("got " + p)
         fmt.Println("duplex:", strings.Contains(text, "got " + p))
     }
@@ -420,7 +420,7 @@ func main() error {
     // an unread body is skipped: the connection serves the next request
     let mut k = dial(addr)
     let big = strings.Repeat("x", 20000)
-    k.send(fmt.Sprintf("POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{}", len(big), big))
+    k.send(fmt.Sprintf("POST /ignore HTTP/1.1\r\nHost: x\r\nContent-Length: %v\r\n\r\n%v", len(big), big))
     k.send("POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc")
     let both = k.until("HTTP/1.1 3 ")
     fmt.Println("kept alive:", strings.Contains(both, "ignored 20000"), strings.Contains(both, "HTTP/1.1 3 "))
@@ -433,7 +433,7 @@ func main() error {
     let mut m2 = dial(addr)
     m2.send("POST /count HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
     for _ in 0..30 {
-        m2.send(fmt.Sprintf("1000\r\n{}\r\n", strings.Repeat("y", 4096)))
+        m2.send(fmt.Sprintf("1000\r\n%v\r\n", strings.Repeat("y", 4096)))
     }
     m2.send("0\r\n\r\n")
     let m2text = m2.until("large")
@@ -441,7 +441,7 @@ func main() error {
 
     // the body read after its handler returned
     let mut h = http.NewClient()
-    let mut kr, ?kerr = h.Post(fmt.Sprintf("http://{}/keep", addr), "text/plain", []u8("later"))
+    let mut kr, ?kerr = h.Post(fmt.Sprintf("http://%v/keep", addr), "text/plain", []u8("later"))
     let kept, _ = io.ReadAll(mut kr.Body)
     let mut body, _ = recv(late)
     let mut buf = make([]u8, 8)
@@ -451,34 +451,34 @@ func main() error {
 
     // response bodies: the first piece before the handler wrote the rest
     h.Timeout = 10 * time.Second
-    fmt.Println("gated:", gated(mut h, fmt.Sprintf("http://{}/gate", addr), gate))
+    fmt.Println("gated:", gated(mut h, fmt.Sprintf("http://%v/gate", addr), gate))
     // read to the end, a body leaves its connection to the next request;
     // closed early, it takes it along
-    let a1 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
-    let dl1 = download(mut h, fmt.Sprintf("http://{}/big?n=300000", addr))
+    let a1 = fetchText(mut h, fmt.Sprintf("http://%v/addr", addr))
+    let dl1 = download(mut h, fmt.Sprintf("http://%v/big?n=300000", addr))
     fmt.Println("download:", dl1)
-    let a2 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
-    let mut rb, ?rberr = h.Get(fmt.Sprintf("http://{}/big?n=300000", addr))
+    let a2 = fetchText(mut h, fmt.Sprintf("http://%v/addr", addr))
+    let mut rb, ?rberr = h.Get(fmt.Sprintf("http://%v/big?n=300000", addr))
     let mut piece = make([]u8, 10)
     let _, _ = rb.Body.Read(mut piece)
     let _ = rb.Body.Close()
-    let a3 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
-    partly(mut h, fmt.Sprintf("http://{}/big?n=300000", addr))
-    let a4 = fetchText(mut h, fmt.Sprintf("http://{}/addr", addr))
+    let a3 = fetchText(mut h, fmt.Sprintf("http://%v/addr", addr))
+    partly(mut h, fmt.Sprintf("http://%v/big?n=300000", addr))
+    let a4 = fetchText(mut h, fmt.Sprintf("http://%v/addr", addr))
     fmt.Println("reused after the end:", a1 == a2, "after Close:", a2 != a3, "after a drop:", a3 != a4)
 
     // request bodies from a reader: chunked, with a length, a wrong length
     let up = pattern(100000)
     fmt.Println("upload expected:", len(up), digest(up))
-    fmt.Println("upload, chunked:", upload(mut h, fmt.Sprintf("http://{}/count", addr), up, 0))
-    fmt.Println("upload, length:", upload(mut h, fmt.Sprintf("http://{}/count", addr), up, len(up)))
-    let wrong = upload(mut h, fmt.Sprintf("http://{}/count", addr), up, 99999)
+    fmt.Println("upload, chunked:", upload(mut h, fmt.Sprintf("http://%v/count", addr), up, 0))
+    fmt.Println("upload, length:", upload(mut h, fmt.Sprintf("http://%v/count", addr), up, len(up)))
+    let wrong = upload(mut h, fmt.Sprintf("http://%v/count", addr), up, 99999)
     // past the URL (its port changes)
     fmt.Println("upload, wrong length:", clone(wrong[strings.Index(wrong, "\": ") + 3:]))
     // a 307 would send the body again: the redirect is the response
-    let r307 = upload(mut h, fmt.Sprintf("http://{}/r307", addr), up, 0)
+    let r307 = upload(mut h, fmt.Sprintf("http://%v/r307", addr), up, 0)
     fmt.Println("upload, 307:", strings.Contains(r307, "307 "))
-    fmt.Println("proxied:", upload(mut h, fmt.Sprintf("http://{}/proxy", addr), up, 0))
+    fmt.Println("proxied:", upload(mut h, fmt.Sprintf("http://%v/proxy", addr), up, 0))
 
     // trailers of a chunked body
     let mut t = dial(addr)
@@ -501,37 +501,37 @@ func main() error {
     c.TLSClientConfig.RootCAs = clone(roots)
     let data = []u8(strings.Repeat("0123456789abcdef", 5 << 16))
     fmt.Println("sent:", len(data), digest(data))
-    let mut r2, ?e2 = c.Post(fmt.Sprintf("https://{}/count", taddr), "application/octet-stream", data)
+    let mut r2, ?e2 = c.Post(fmt.Sprintf("https://%v/count", taddr), "application/octet-stream", data)
     let b2, _ = io.ReadAll(mut r2.Body)
     let t2, _ = string(b2)
     fmt.Println(t2)
-    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://{}/gate", taddr), gate))
+    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://%v/gate", taddr), gate))
     fmt.Println("expected:", 5 << 20, digest(pattern(5 << 20)))
-    fmt.Println("download:", download(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20)))
+    fmt.Println("download:", download(mut c, fmt.Sprintf("https://%v/big?n=%v", taddr, 5 << 20)))
     // a body dropped unread (past the window) holds nothing up
-    partly(mut c, fmt.Sprintf("https://{}/big?n={}", taddr, 5 << 20))
-    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", taddr)))
-    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", taddr)))
+    partly(mut c, fmt.Sprintf("https://%v/big?n=%v", taddr, 5 << 20))
+    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://%v/big?n=1000", taddr)))
+    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://%v/duplex", taddr)))
     // the client's 1 MB window, the loop's 1 MB, a write in progress
-    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", taddr), written, outcome, 4 << 20))
+    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://%v/flood", taddr), written, outcome, 4 << 20))
     let up3 = pattern(3 << 20)
     fmt.Println("upload expected:", len(up3), digest(up3))
-    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", taddr), up3, 0))
+    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://%v/count", taddr), up3, 0))
     c.HTTP3 = true
     let data3 = []u8(strings.Repeat("0123456789abcdef", 10 << 16))
     fmt.Println("sent:", len(data3), digest(data3))
-    let mut r3, ?e3 = c.Post(fmt.Sprintf("https://{}/count", qaddr), "application/octet-stream", data3)
+    let mut r3, ?e3 = c.Post(fmt.Sprintf("https://%v/count", qaddr), "application/octet-stream", data3)
     let b3, _ = io.ReadAll(mut r3.Body)
     let t3, _ = string(b3)
     fmt.Println(t3)
-    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://{}/gate", qaddr), gate))
-    fmt.Println("download:", download(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20)))
-    partly(mut c, fmt.Sprintf("https://{}/big?n={}", qaddr, 5 << 20))
-    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", qaddr)))
-    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://{}/duplex", qaddr)))
+    fmt.Println("gated:", gated(mut c, fmt.Sprintf("https://%v/gate", qaddr), gate))
+    fmt.Println("download:", download(mut c, fmt.Sprintf("https://%v/big?n=%v", qaddr, 5 << 20)))
+    partly(mut c, fmt.Sprintf("https://%v/big?n=%v", qaddr, 5 << 20))
+    fmt.Println("after a drop:", download(mut c, fmt.Sprintf("https://%v/big?n=1000", qaddr)))
+    fmt.Println("duplex:", duplex(mut c, fmt.Sprintf("https://%v/duplex", qaddr)))
     // QUIC's 8 MB stream window, the client's 1 MB, QUIC's queue 1 MB
-    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://{}/flood", qaddr), written, outcome, 12 << 20))
-    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://{}/count", qaddr), up3, len(up3)))
+    fmt.Println("stalled:", stalled(mut c, fmt.Sprintf("https://%v/flood", qaddr), written, outcome, 12 << 20))
+    fmt.Println("upload:", upload(mut c, fmt.Sprintf("https://%v/count", qaddr), up3, len(up3)))
 
     // QUIC's idle timeout 1500 ms (the server's IdleTimeout): a reader
     // pausing longer keeps its connection (the client PINGs), and so does
@@ -540,8 +540,8 @@ func main() error {
     let q2addr = ql2.Addr()
     gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 1500 * time.Millisecond }, own ql2))
     fmt.Println("expected:", 12 << 20, digest(pattern(12 << 20)))
-    fmt.Println("paused:", paused(mut c, fmt.Sprintf("https://{}/big?n={}", q2addr, 12 << 20), 3000 * time.Millisecond))
-    fmt.Println("then:", download(mut c, fmt.Sprintf("https://{}/big?n=1000", q2addr)))
+    fmt.Println("paused:", paused(mut c, fmt.Sprintf("https://%v/big?n=%v", q2addr, 12 << 20), 3000 * time.Millisecond))
+    fmt.Println("then:", download(mut c, fmt.Sprintf("https://%v/big?n=1000", q2addr)))
 
     // WriteTimeout 500 ms over HTTP/2 and HTTP/3: a stalled client's
     // stream is reset, its handler's writes fail
@@ -553,8 +553,8 @@ func main() error {
     let q3addr = ql3.Addr()
     gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, own ql3))
     c.HTTP3 = false
-    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://{}/flood", t3addr), outcome))
+    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://%v/flood", t3addr), outcome))
     c.HTTP3 = true
-    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://{}/flood", q3addr), outcome))
+    fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://%v/flood", q3addr), outcome))
     return error.No
 }

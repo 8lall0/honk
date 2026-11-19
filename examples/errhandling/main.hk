@@ -13,14 +13,14 @@ struct Config {
 func parse_port(s string) (int, error) {
     let n, ?err = strconv.Atoi(s)
     if n < 1 || n > 65535 {
-        return 0, error(fmt.Sprintf("port {} out of range", n))
+        return 0, error(fmt.Sprintf("port %v out of range", n))
     }
     return n, error.No
 }
 
 func load(name string, port string) (Config, error) {
     ?err {
-        return errors.Wrap(own err, fmt.Sprintf("load {}", name))
+        return errors.Wrap(own err, fmt.Sprintf("load %v", name))
     }
     let p, ?err = parse_port(port)
     return Config{ name: clone(name), port: p }, error.No
@@ -29,7 +29,7 @@ func load(name string, port string) (Config, error) {
 func check_all(ports []string) error {
     for i in 0..len(ports) {
         ?err {
-            return errors.Wrap(own err, fmt.Sprintf("entry {}", i))
+            return errors.Wrap(own err, fmt.Sprintf("entry %v", i))
         }
         let _, ?err = parse_port(ports[i])
     }
@@ -38,7 +38,7 @@ func check_all(ports []string) error {
 
 func must_be_even(n int) error {
     if n % 2 != 0 {
-        return error(fmt.Sprintf("{} is odd", n))
+        return error(fmt.Sprintf("%v is odd", n))
     }
     return error.No
 }
@@ -54,10 +54,10 @@ func evens(xs []int) (int, error) {
 
 func report(label string, err error) {
     if err != error.No {
-        fmt.Println(fmt.Sprintf("{}: {}", label, str(false)))
+        fmt.Println(fmt.Sprintf("%v: %v", label, str(false)))
         fmt.Println(err)
     } else {
-        fmt.Println(fmt.Sprintf("{}: {}", label, str(true)))
+        fmt.Println(fmt.Sprintf("%v: %v", label, str(true)))
     }
 }
 

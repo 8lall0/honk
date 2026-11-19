@@ -34,7 +34,7 @@ func main() error {
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let _, port, _ = net.SplitHostPort(l.Addr())
-    let base = fmt.Sprintf("https://localhost:{}", port)
+    let base = fmt.Sprintf("https://localhost:%v", port)
     let _ = gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux }, own l, own cert))
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))

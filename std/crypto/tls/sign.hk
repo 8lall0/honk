@@ -206,11 +206,11 @@ func verifySignature(scheme int, cert x509.Certificate, signed []u8, sig []u8, t
 func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u8, tls13 bool, who string) error {
     if scheme == ECDSAWithP256AndSHA256 || scheme == ECDSAWithP384AndSHA384 {
         if cert.PublicKeyAlgorithm != x509.ECDSA {
-            return error(format("tls: invalid signature by the {} certificate: wrong key type", who))
+            return error(format("tls: invalid signature by the %v certificate: wrong key type", who))
         }
         let want = "P-256"
         if scheme == ECDSAWithP384AndSHA384 && tls13 && cert.ECDSACurve != "P-384" || scheme == ECDSAWithP256AndSHA256 && tls13 && cert.ECDSACurve != want {
-            return error(format("tls: invalid signature by the {} certificate: wrong curve", who))
+            return error(format("tls: invalid signature by the %v certificate: wrong curve", who))
         }
         let pub, ?perr = ecdsa.ParseUncompressedPublicKey(cert.ECDSACurve, cert.ECDSAPoint)
         let mut d []u8
@@ -222,7 +222,7 @@ func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u
             d = clone(h[:])
         }
         if !ecdsa.VerifyASN1(pub, d, sig) {
-            return error(format("tls: invalid signature by the {} certificate: ECDSA verification failure", who))
+            return error(format("tls: invalid signature by the %v certificate: ECDSA verification failure", who))
         }
         return error.No
     }
@@ -235,7 +235,7 @@ func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u
         return error("tls: unsupported signature algorithm")
     }
     if cert.PublicKeyAlgorithm != x509.RSA {
-        return error(format("tls: invalid signature by the {} certificate: wrong key type", who))
+        return error(format("tls: invalid signature by the %v certificate: wrong key type", who))
     }
     let mut digest []u8
     if h == crypto.SHA256 {
@@ -259,7 +259,7 @@ func verifyPeerSignature(scheme int, cert x509.Certificate, signed []u8, sig []u
         err = rsa.VerifyPKCS1v15(pub, h, digest, sig)
     }
     if err != error.No {
-        return error(format("tls: invalid signature by the {} certificate: {}", who, err))
+        return error(format("tls: invalid signature by the %v certificate: %v", who, err))
     }
     return error.No
 }

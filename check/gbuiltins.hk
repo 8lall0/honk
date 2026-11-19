@@ -599,7 +599,7 @@ func (g Gen) stringMethod(t int) int {
     return fd
 }
 
-// format builds format("...{}...", args) by appending the pieces.
+// format builds format("...%v...", args) by appending the pieces.
 func (g mut Gen) format(p load.Program, call syntax.CallExpr) string {
     let out = g.newStrBuf()
     let mut tmpl = ""
@@ -628,38 +628,33 @@ func (g mut Gen) appendText(p load.Program, out string, x syntax.Expr) {
     }
 }
 
-// appendTemplate appends tmpl with each {} replaced by the next argument
-// of call (after the template).
+// appendTemplate appends a template of bare %v verbs (plainV), each the
+// next argument's text (after the template); %% is a percent sign.
 func (g mut Gen) appendTemplate(p load.Program, out string, tmpl string, call syntax.CallExpr) {
     let mut piece = ""
     let mut next = 1
     let mut i = 0
+    let mut start = 0
     for i < len(tmpl) {
-        let c = tmpl[i]
-        if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '{' {
-            append(mut piece, "{")
+        if tmpl[i] != '%' || i + 1 >= len(tmpl) {
             i++
-        } else if c == '}' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
-            append(mut piece, "}")
-            i++
-        } else if c == '{' && i + 1 < len(tmpl) && tmpl[i + 1] == '}' {
+            continue
+        }
+        piece += tmpl[start:i]
+        if tmpl[i + 1] == '%' {
+            piece += "%"
+        } else {
             if piece != "" {
                 g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))
                 piece = ""
             }
             g.appendText(p, out, call.Args[next].X)
             next++
-            i++
-        } else {
-            let mut j = i + 1
-            for j < len(tmpl) && tmpl[j] != '{' && tmpl[j] != '}' {
-                j++
-            }
-            append(mut piece, clone(tmpl[i:j]))
-            i = j - 1
         }
-        i++
+        i += 2
+        start = i
     }
+    piece += tmpl[start:len(tmpl)]
     if piece != "" {
         g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", out, g.strConst(piece)))
     }

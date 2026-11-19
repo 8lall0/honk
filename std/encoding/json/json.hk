@@ -97,7 +97,7 @@ func (p mut parser) eof() {
 // bad reports the character at p.i, as Go's SyntaxError.
 func (p mut parser) bad(s string, ctx string) {
     if p.err == "" {
-        p.err = format("invalid character {} {}", quoteChar(s[p.i]), ctx)
+        p.err = format("invalid character %v %v", quoteChar(s[p.i]), ctx)
     }
 }
 
@@ -110,7 +110,7 @@ func quoteChar(c u8) string {
         return "'\"'"
     }
     let q = strconv.Quote(str(rune(c)))
-    return format("'{}'", clone(q[1:len(q) - 1]))
+    return format("'%v'", clone(q[1:len(q) - 1]))
 }
 
 func (p mut parser) value(s string) Value {
@@ -328,7 +328,7 @@ func (p mut parser) badEscape(s string, from int, to int) {
         end++
     }
     if p.err == "" {
-        p.err = format("invalid escape sequence `{}` in string", s[from:end])
+        p.err = format("invalid escape sequence `%v` in string", s[from:end])
     }
 }
 
@@ -462,7 +462,7 @@ func (p mut parser) lit(s string, word string) {
             return
         }
         if s[p.i] != word[k] {
-            p.bad(s, format("in literal {} (expecting {})", word, quoteChar(word[k])))
+            p.bad(s, format("in literal %v (expecting %v)", word, quoteChar(word[k])))
             return
         }
         p.i++

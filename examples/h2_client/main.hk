@@ -128,7 +128,7 @@ func serve(l own tls.Listener) error {
                 let _, ?w = c.Write(frame(1, 8, sid, first))
                 let _, ?w2 = c.Write(frame(9, 4, sid, block[100:]))
                 let mut data = []u8{2}
-                let msg = fmt.Sprintf("got {} bytes", n)
+                let msg = fmt.Sprintf("got %v bytes", n)
                 for i in 0..len(msg) {
                     append(mut data, msg[i])
                 }
@@ -170,7 +170,7 @@ func main() error {
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(pool)
     c.Timeout = 20 * time.Second
-    let base = fmt.Sprintf("https://localhost:{}", port)
+    let base = fmt.Sprintf("https://localhost:%v", port)
     let mut r1, ?e1 = c.Get(base + "/plain")
     let b1Data, _ = io.ReadAll(mut r1.Body)
     let b1, _ = string(clone(b1Data))
@@ -188,7 +188,7 @@ func main() error {
     // GOAWAY below the request's stream: unprocessed, so sent again on a
     // new connection, which this server (gone) refuses
     let _, e5 = c.Post(base + "/goaway", "text/plain", []u8("x"))
-    fmt.Println(strings.HasPrefix(str(e5), fmt.Sprintf("Post \"{}/goaway\": dial tcp ", base)))
+    fmt.Println(strings.HasPrefix(str(e5), fmt.Sprintf("Post \"%v/goaway\": dial tcp ", base)))
     let _ = io.EOF
     return error.No
 }

@@ -92,7 +92,7 @@ func NewRequest(method string, target string, body []u8) (Request, error) {
         m = "GET"
     }
     if !validMethod(m) {
-        return Request{}, error(format("net/http: invalid method {}", strconv.Quote(m)))
+        return Request{}, error(format("net/http: invalid method %v", strconv.Quote(m)))
     }
     let u, ?err = url.Parse(target)
     let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: NewBody(body), ContentLength: len(body) }
@@ -179,7 +179,7 @@ func (c Client) Do(req Request) (Response, error) {
     }
     let mut redirects = 0
     for {
-        let ctx = format("{} {}", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
+        let ctx = format("%v %v", urlErrorOp(cur.Method), strconv.Quote(cur.URL.String()))
         // the jar's cookies for this URL join the request's own
         let mut sent = clone(cur)
         let fromJar = c.Jar.Cookies(cur.URL)
@@ -209,11 +209,11 @@ func (c Client) Do(req Request) (Response, error) {
         resp.Body.drain(2048)
         redirects++
         if redirects > 10 {
-            return Response{}, error(format("{}: stopped after 10 redirects", ctx))
+            return Response{}, error(format("%v: stopped after 10 redirects", ctx))
         }
         let next, perr = url.Parse(loc)
         if perr != error.No {
-            return Response{}, error(format("{}: failed to parse Location header {}: {}", ctx, strconv.Quote(loc), perr))
+            return Response{}, error(format("%v: failed to parse Location header %v: %v", ctx, strconv.Quote(loc), perr))
         }
         let target = cur.URL.ResolveReference(next)
         if toGet {
@@ -239,7 +239,7 @@ func (c Client) Do(req Request) (Response, error) {
 func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     let secure = req.URL.Scheme == "https"
     if req.URL.Scheme != "http" && !secure {
-        return Response{}, error(format("unsupported protocol scheme {}", strconv.Quote(req.URL.Scheme)))
+        return Response{}, error(format("unsupported protocol scheme %v", strconv.Quote(req.URL.Scheme)))
     }
     if req.URL.Host == "" {
         return Response{}, error("http: no Host in request URL")
@@ -252,7 +252,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
         }
     }
     let addr = net.JoinHostPort(req.URL.Hostname(), port)
-    let key = format("{}://{}", req.URL.Scheme, addr)
+    let key = format("%v://%v", req.URL.Scheme, addr)
     if secure && c.HTTP3 {
         let resp, err, used = c.h3RoundTrip(req, addr, dl)
         if used {
@@ -472,11 +472,11 @@ func sendBody(c mut transport, b mut Body, chunked bool, length int) error {
         let n, err = b.Read(mut buf)
         total += n
         if !chunked && total > length {
-            return error(format("http: ContentLength={} with Body length {}", length, total))
+            return error(format("http: ContentLength=%v with Body length %v", length, total))
         }
         if n > 0 {
             if chunked {
-                let mut out = []u8(format("{}\r\n", strconv.FormatInt(n, 16)))
+                let mut out = []u8(format("%v\r\n", strconv.FormatInt(n, 16)))
                 append(mut out, buf[:n]...)
                 append(mut out, []u8("\r\n")...)
                 let _, ?werr = c.Write(out)
@@ -493,7 +493,7 @@ func sendBody(c mut transport, b mut Body, chunked bool, length int) error {
     }
     if !chunked {
         if total != length {
-            return error(format("http: ContentLength={} with Body length {}", length, total))
+            return error(format("http: ContentLength=%v with Body length %v", length, total))
         }
         return error.No
     }
@@ -515,22 +515,22 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
     if host == "" {
         host = clone(req.URL.Host)
     }
-    let mut head = format("{} {} HTTP/1.1\r\nHost: {}\r\n", req.Method, req.URL.RequestURI(), host)
+    let mut head = format("%v %v HTTP/1.1\r\nHost: %v\r\n", req.Method, req.URL.RequestURI(), host)
     let mut ua = req.Header.Get("User-Agent")
     if ua == "" {
         ua = "Honk-http-client/1.1"
     }
-    append(mut head, format("User-Agent: {}\r\n", ua))
+    append(mut head, format("User-Agent: %v\r\n", ua))
     let streamed = req.Body.streamed()
     let chunked = streamed && req.ContentLength <= 0
     if streamed {
         if chunked {
             append(mut head, "Transfer-Encoding: chunked\r\n")
         } else {
-            append(mut head, format("Content-Length: {}\r\n", req.ContentLength))
+            append(mut head, format("Content-Length: %v\r\n", req.ContentLength))
         }
     } else if len(req.Body.data) > 0 || req.Method == "POST" || req.Method == "PUT" || req.Method == "PATCH" || req.Method == "QUERY" {
-        append(mut head, format("Content-Length: {}\r\n", len(req.Body.data)))
+        append(mut head, format("Content-Length: %v\r\n", len(req.Body.data)))
     }
     if req.Close {
         append(mut head, "Connection: close\r\n")
@@ -566,7 +566,7 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
         first = false
         let sp = strings.Index(line, " ")
         if sp < 0 {
-            return Response{}, error(format("malformed HTTP response {}", strconv.Quote(line))), false, cn, r, framing{}, false
+            return Response{}, error(format("malformed HTTP response %v", strconv.Quote(line))), false, cn, r, framing{}, false
         }
         resp = Response{}
         resp.Proto = clone(line[0:sp])
@@ -578,12 +578,12 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
         }
         let n, cerr = strconv.Atoi(code)
         if len(code) != 3 || cerr != error.No || n < 0 {
-            return Response{}, error(format("malformed HTTP status code {}", strconv.Quote(code))), false, cn, r, framing{}, false
+            return Response{}, error(format("malformed HTTP status code %v", strconv.Quote(code))), false, cn, r, framing{}, false
         }
         resp.StatusCode = n
         let major, minor, vok = parseVersion(resp.Proto)
         if !vok {
-            return Response{}, error(format("malformed HTTP version {}", strconv.Quote(resp.Proto))), false, cn, r, framing{}, false
+            return Response{}, error(format("malformed HTTP version %v", strconv.Quote(resp.Proto))), false, cn, r, framing{}, false
         }
         resp.ProtoMajor = major
         resp.ProtoMinor = minor

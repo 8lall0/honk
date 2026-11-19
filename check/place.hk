@@ -93,14 +93,14 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             if c.info.IndexVals.has(exprId(x.Index)) {
                 // a constant index, by value (also a named constant)
                 let n, _ = c.info.IndexVals.get(exprId(x.Index))
-                append(mut base.path, fmt.Sprintf("[{}]", n))
+                append(mut base.path, fmt.Sprintf("[%v]", n))
             } else if x.Index is syntax.EInt(lit) {
                 // by value: xs[1] and xs[0x1] are one element (by text,
                 // a borrow of one survived a write to the other; found
                 // while writing honk check -verify's paths)
                 let n, err = strconv.ParseInt(lit.Text, 0)
                 if err == error.No {
-                    append(mut base.path, fmt.Sprintf("[{}]", n))
+                    append(mut base.path, fmt.Sprintf("[%v]", n))
                 } else {
                     append(mut base.path, "[*]")
                 }
@@ -203,7 +203,7 @@ func exprString(e syntax.Expr) string {
             return clone(id.Name)
         }
         syntax.ESelector(s) {
-            return fmt.Sprintf("{}.{}", exprString(s.X), s.Name)
+            return fmt.Sprintf("%v.%v", exprString(s.X), s.Name)
         }
         syntax.EIndex(x) {
             if x.Slice {
@@ -215,9 +215,9 @@ func exprString(e syntax.Expr) string {
                 if !(x.Hi is syntax.ENone) {
                     hi = exprString(x.Hi)
                 }
-                return fmt.Sprintf("{}[{}:{}]", exprString(x.X), lo, hi)
+                return fmt.Sprintf("%v[%v:%v]", exprString(x.X), lo, hi)
             }
-            return fmt.Sprintf("{}[{}]", exprString(x.X), exprString(x.Index))
+            return fmt.Sprintf("%v[%v]", exprString(x.X), exprString(x.Index))
         }
         syntax.EInt(l) {
             return clone(l.Text)
@@ -238,13 +238,13 @@ func exprString(e syntax.Expr) string {
             return u.Op + exprString(u.X)
         }
         syntax.EBinary(b) {
-            return fmt.Sprintf("{} {} {}", exprString(b.L), b.Op, exprString(b.R))
+            return fmt.Sprintf("%v %v %v", exprString(b.L), b.Op, exprString(b.R))
         }
         syntax.EStructLit(s) {
             return s.Type + "{...}"
         }
         syntax.EGo(g) {
-            return fmt.Sprintf("go {}(...)", exprString(g.Call.Fun))
+            return fmt.Sprintf("go %v(...)", exprString(g.Call.Fun))
         }
         else {
         }
@@ -256,7 +256,7 @@ func typeString(t syntax.TypeExpr) string {
     match t {
         syntax.TNamed(n) {
             if n.Mod != "" {
-                return fmt.Sprintf("{}.{}", n.Mod, n.Name)
+                return fmt.Sprintf("%v.%v", n.Mod, n.Name)
             }
             return clone(n.Name)
         }
@@ -267,10 +267,10 @@ func typeString(t syntax.TypeExpr) string {
             return "[]" + typeString(x.Elem)
         }
         syntax.TArray(x) {
-            return fmt.Sprintf("[{}]{}", exprString(x.Len), typeString(x.Elem))
+            return fmt.Sprintf("[%v]%v", exprString(x.Len), typeString(x.Elem))
         }
         syntax.TMap(x) {
-            return fmt.Sprintf("map[{}]{}", typeString(x.Key), typeString(x.Val))
+            return fmt.Sprintf("map[%v]%v", typeString(x.Key), typeString(x.Val))
         }
         syntax.TChan(x) {
             return "chan " + typeString(x.Elem)

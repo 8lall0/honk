@@ -54,7 +54,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
         let m, ?merr = ReadMod(root)
         let k = ownerOf(m.Requires, spec)
         if k < 0 {
-            return "", files, error(fmt.Sprintf("no required module provides {} (honk.mod)", spec))
+            return "", files, error(fmt.Sprintf("no required module provides %v (honk.mod)", spec))
         }
         let r = m.Requires[k]
         let mut base = ModDir(ModCache(), r.Path, r.Version)
@@ -70,7 +70,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
     }
     let entries, eerr = os.ReadDir(target)
     if eerr != error.No {
-        return "", files, error(fmt.Sprintf("no module {}: not in the standard library, the project or honk.mod's requirements", spec))
+        return "", files, error(fmt.Sprintf("no module %v: not in the standard library, the project or honk.mod's requirements", spec))
     }
     for e in entries {
         let n = e.Name()
@@ -85,7 +85,7 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
         }
     }
     if len(files) == 0 {
-        return "", files, error(fmt.Sprintf("no .hk files in {}", target))
+        return "", files, error(fmt.Sprintf("no .hk files in %v", target))
     }
     sort.SliceFunc(mut files, func(a Source, b Source) bool {
         return a.Name < b.Name

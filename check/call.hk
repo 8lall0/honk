@@ -61,7 +61,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                 if isBuiltinFunc(f.Name) {
                     return c.builtin(p, f.Name, call)
                 }
-                c.errorf(f.Pos, fmt.Sprintf("undefined: {}", f.Name))
+                c.errorf(f.Pos, fmt.Sprintf("undefined: %v", f.Name))
                 c.argsOnly(p, call)
                 return TInvalid
             }
@@ -97,17 +97,17 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                             return TInvalid
                         }
                         c.info.Sels.set(f.Id, v)
-                        if f.Name == "Sprintf" && c.modPaths[c.syms[sym].Import] == "std/fmt" && len(call.Args) > 0 && isStringLit(call.Args[0].X) {
+                        if f.Name == "Sprintf" && c.modPaths[c.syms[sym].Import] == "std/fmt" && len(call.Args) > 0 && isStringLit(call.Args[0].X) && inlineTemplate(call.Args[0].X) {
                             // a literal template: checked here and compiled
                             // inline, as format was
                             return c.builtin(p, ".format", call)
                         }
-                        return c.callSym(p, call, v, fmt.Sprintf("{}.{}", id.Name, f.Name))
+                        return c.callSym(p, call, v, fmt.Sprintf("%v.%v", id.Name, f.Name))
                     }
                     let qv = c.qualifiedVariant(f)
                     if qv >= 0 {
                         c.info.Sels.set(f.Id, qv)
-                        return c.callSym(p, call, qv, fmt.Sprintf("{}.{}", id.Name, f.Name))
+                        return c.callSym(p, call, qv, fmt.Sprintf("%v.%v", id.Name, f.Name))
                     }
                     let ft = c.selector(p, f)
                     if c.ts.kind(ft) != KFunc {
@@ -117,7 +117,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                     let fsym, _ = c.info.Sels.get(f.Id)
                     let mut ci = newCallInfo(CallTypeMethod)
                     ci.Func = c.syms[fsym].Func
-                    return c.callSig(p, call, ft, own ci, fmt.Sprintf("{}.{}", id.Name, f.Name))
+                    return c.callSig(p, call, ft, own ci, fmt.Sprintf("%v.%v", id.Name, f.Name))
                 }
             }
             // mod.Shape.Circle(...)
@@ -134,7 +134,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
     let t = c.expr(p, call.Fun)
     if c.ts.kind(t) != KFunc {
         if t != TInvalid {
-            c.errorf(call.Pos, fmt.Sprintf("cannot call a value of type {}", c.ts.str(t)))
+            c.errorf(call.Pos, fmt.Sprintf("cannot call a value of type %v", c.ts.str(t)))
         }
         c.argsOnly(p, call)
         return TInvalid
@@ -185,14 +185,14 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
             return c.callSig(p, call, t, newCallInfo(CallValue), name)
         }
         if t != TInvalid {
-            c.errorf(call.Pos, fmt.Sprintf("cannot call {} ({})", name, c.ts.str(t)))
+            c.errorf(call.Pos, fmt.Sprintf("cannot call %v (%v)", name, c.ts.str(t)))
         }
     } else if k == SymType && c.syms[sym].Type >= 0 && c.ts.list[c.syms[sym].Type].Defined {
         return c.definedConversion(p, call, c.syms[sym].Type)
     } else if k == SymType {
-        c.errorf(call.Pos, fmt.Sprintf("{} is a type; construct a struct with {}{{...}}", name, name))
+        c.errorf(call.Pos, fmt.Sprintf("%v is a type; construct a struct with %v{...}", name, name))
     } else if k == SymModule {
-        c.errorf(call.Pos, fmt.Sprintf("module {} is not a function", name))
+        c.errorf(call.Pos, fmt.Sprintf("module %v is not a function", name))
     }
     c.argsOnly(p, call)
     return TInvalid
@@ -236,11 +236,11 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
     }
     for i in 0..len(call.Args) {
         if call.Args[i].Spread {
-            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("{} is not variadic, so {}... cannot be spread into it", name, exprString(call.Args[i].X)))
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v is not variadic, so %v... cannot be spread into it", name, exprString(call.Args[i].X)))
         }
     }
     if len(call.Args) != len(params) {
-        c.errorf(call.Pos, fmt.Sprintf("{} takes {} argument(s), got {}", name, len(params), len(call.Args)))
+        c.errorf(call.Pos, fmt.Sprintf("%v takes %v argument(s), got %v", name, len(params), len(call.Args)))
         c.argsOnly(p, call)
     } else {
         let callee = c.viewCallee(ci)
@@ -266,7 +266,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     ci.Results = clone(c.ts.list[sig].Results)
     let result = c.ts.resultType(clone(c.ts.list[sig].Results))
     if len(call.Args) < fixed {
-        c.errorf(call.Pos, fmt.Sprintf("{} takes at least {} argument(s), got {}", name, fixed, len(call.Args)))
+        c.errorf(call.Pos, fmt.Sprintf("%v takes at least %v argument(s), got %v", name, fixed, len(call.Args)))
         c.argsOnly(p, call)
         c.info.Calls.set(call.Id, own ci)
         return result
@@ -295,7 +295,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     }
     for j in 0..rest {
         if call.Args[fixed + j].Spread {
-            c.errorf(exprPos(call.Args[fixed + j].X), fmt.Sprintf("{}... must be the only variadic argument", exprString(call.Args[fixed + j].X)))
+            c.errorf(exprPos(call.Args[fixed + j].X), fmt.Sprintf("%v... must be the only variadic argument", exprString(call.Args[fixed + j].X)))
         }
         let pt = PType{ Mode: vp.Mode, T: elem }
         c.checkArg(p, call.Args[fixed + j], pt, name, fixed + j)
@@ -304,6 +304,9 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
             append(mut c.cVarArgs, CVarArg{ Fn: ci.Func, Call: call.Id, Pos: exprPos(x), T: c.cVarType(x, c.argRaw) })
         }
         append(mut ci.Params, pt)
+    }
+    if c.printfLike(name, params) && !(ci.Kind == CallFunc && c.info.Externs.has(ci.Func)) { // C's printf has C's verbs
+        c.checkPrintf(name, call, fixed - 1)
     }
     c.info.Calls.set(call.Id, own ci)
     return result
@@ -317,13 +320,13 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     let builtin = clone(c.argBuiltin)
     c.argCallee = -1
     if a.Mode == syntax.ModeMut && pt.Mode != syntax.ModeMut {
-        c.errorf(pos, fmt.Sprintf("{}: argument {} is not mut; remove 'mut' at the call site", fname, i + 1))
+        c.errorf(pos, fmt.Sprintf("%v: argument %v is not mut; remove 'mut' at the call site", fname, i + 1))
     }
     if a.Mode == syntax.ModeOwn && pt.Mode != syntax.ModeOwn {
-        c.errorf(pos, fmt.Sprintf("{}: argument {} is not taken by ownership; remove 'own' at the call site", fname, i + 1))
+        c.errorf(pos, fmt.Sprintf("%v: argument %v is not taken by ownership; remove 'own' at the call site", fname, i + 1))
     }
     if pt.Mode == syntax.ModeMut && a.Mode != syntax.ModeMut {
-        c.errorf(pos, fmt.Sprintf("{}: argument {} is mut; write mut at the call site: {}(mut ...)", fname, i + 1, fname))
+        c.errorf(pos, fmt.Sprintf("%v: argument %v is mut; write mut at the call site: %v(mut ...)", fname, i + 1, fname))
     }
     if isTypeArg(a.X) {
         c.errorf(pos, "a type is not a value here")
@@ -339,23 +342,23 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             if c.ts.isIface(pt.T) {
                 let why = c.ts.implements(t, pt.T)
                 if why != "" {
-                    c.errorf(pos, fmt.Sprintf("{}: cannot pass {} as mut {}: {}", fname, exprString(a.X), c.ts.str(pt.T), why))
+                    c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut %v: %v", fname, exprString(a.X), c.ts.str(pt.T), why))
                 }
             } else {
-                c.errorf(pos, fmt.Sprintf("{}: cannot pass {} ({}) as mut {}", fname, exprString(a.X), c.ts.str(t), c.ts.str(pt.T)))
+                c.errorf(pos, fmt.Sprintf("%v: cannot pass %v (%v) as mut %v", fname, exprString(a.X), c.ts.str(t), c.ts.str(pt.T)))
             }
         }
         let pl = c.placeOf(a.X)
         if !pl.isPlace {
-            c.errorf(pos, fmt.Sprintf("{}: a mut argument must be a variable, field or element", fname))
+            c.errorf(pos, fmt.Sprintf("%v: a mut argument must be a variable, field or element", fname))
         } else if pl.stringByte {
-            c.errorf(pos, fmt.Sprintf("{}: string bytes cannot be passed as mut", fname))
+            c.errorf(pos, fmt.Sprintf("%v: string bytes cannot be passed as mut", fname))
         } else if pl.view && pl.mutable {
             c.viewArg(a.X, t, callee, builtin, fname, i, pos)
         } else if pl.constant {
-            c.errorf(pos, fmt.Sprintf("{}: cannot pass constant {} as mut", fname, exprString(a.X)))
+            c.errorf(pos, fmt.Sprintf("%v: cannot pass constant %v as mut", fname, exprString(a.X)))
         } else if !pl.mutable {
-            c.errorf(pos, fmt.Sprintf("{}: cannot pass {} as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
+            c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
         } else if pl.direct {
             c.paramPassed(pl.root, callee, builtin, i)
         }
@@ -372,13 +375,13 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if pt.Mode == syntax.ModeRead && c.derefArg(a.X, t0, pt.T) {
         return pt.T
     }
-    let t = c.valueOfType(a.X, t0, pt.T, fmt.Sprintf("argument {} to {}", i + 1, fname))
+    let t = c.valueOfType(a.X, t0, pt.T, fmt.Sprintf("argument %v to %v", i + 1, fname))
     if pt.Mode == syntax.ModeOwn && a.Mode != syntax.ModeOwn {
         let pl = c.placeOf(a.X)
         // a constant is never moved (see omove): no own needed
         // a view is reported by the ownership pass: it cannot be moved
         if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !pl.constant && !pl.view {
-            c.errorf(pos, fmt.Sprintf("{} takes argument {} by ownership: write own {}", fname, i + 1, exprString(a.X)))
+            c.errorf(pos, fmt.Sprintf("%v takes argument %v by ownership: write own %v", fname, i + 1, exprString(a.X)))
         }
     }
     return t
@@ -417,7 +420,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     }
     let n = c.ts.methodsOf(base)
     if n < 0 {
-        c.errorf(f.Pos, fmt.Sprintf("{} ({}) has no method {}", exprString(f.X), c.ts.str(xt), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("%v (%v) has no method %v", exprString(f.X), c.ts.str(xt), f.Name))
         c.argsOnly(p, call)
         return TInvalid
     }
@@ -436,13 +439,13 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
                 return c.callSig(p, call, ft, newCallInfo(CallValue), c.selString(f))
             }
         }
-        c.errorf(f.Pos, fmt.Sprintf("{} has no method {}", c.ts.str(base), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("%v has no method %v", c.ts.str(base), f.Name))
         c.argsOnly(p, call)
         return TInvalid
     }
     let fd, _ = c.ts.named[n].Methods.get(f.Name)
     if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
-        c.errorf(f.Pos, fmt.Sprintf("method {}.{} is not exported", c.ts.str(base), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("method %v.%v is not exported", c.ts.str(base), f.Name))
     }
     if f.Name == "drop" {
         c.errorf(call.Pos, "drop is called automatically and can never be called by hand")
@@ -452,14 +455,14 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     let pl = c.placeOf(f.X)
     if recv.Mode == syntax.ModeMut && pl.isPlace {
         if pl.constant || !pl.mutable {
-            c.errorf(f.Pos, fmt.Sprintf("cannot call mut method {}.{} on {}: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
+            c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
         }
     }
     let mut ci = newCallInfo(CallMethod)
     ci.Func = fd
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, fmt.Sprintf("{}.{}", c.ts.named[n].Name, f.Name))
+    return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
 }
 
 func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt int) int {
@@ -481,7 +484,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             } else {
                 let r = c.clonable(val)
                 if r != "" {
-                    c.errorf(f.Pos, fmt.Sprintf("m.get returns a clone of the value, but {}; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
+                    c.errorf(f.Pos, fmt.Sprintf("m.get returns a clone of the value, but %v; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
                 }
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
@@ -507,7 +510,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, c.ts.slice(key))
         }
         else {
-            c.errorf(f.Pos, fmt.Sprintf("map has no method {} (has, get, set, del, keys)", f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, set, del, keys)", f.Name))
             c.argsOnly(p, call)
             return TInvalid
         }
@@ -515,7 +518,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     if recvMode == syntax.ModeMut {
         let pl = c.placeOf(f.X)
         if pl.isPlace && (pl.constant || !pl.mutable) {
-            c.errorf(f.Pos, fmt.Sprintf("cannot call {}: {} is not mutable (declare it with let mut)", c.selString(f), exprString(f.X)))
+            c.errorf(f.Pos, fmt.Sprintf("cannot call %v: %v is not mutable (declare it with let mut)", c.selString(f), exprString(f.X)))
         }
     }
     ps[0] = PType{ Mode: recvMode, T: mt }
@@ -538,7 +541,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     append(mut ps, PType{ Mode: syntax.ModeRead, T: rt })
     if c.ts.kind(rt) == KWeak {
         if f.Name != "upgrade" {
-            c.errorf(f.Pos, fmt.Sprintf("weak has no method {} (upgrade)", f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("weak has no method %v (upgrade)", f.Name))
             c.argsOnly(p, call)
             return TInvalid
         }
@@ -558,7 +561,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     } else if f.Name == "get" {
         let r = c.clonable(elem)
         if r != "" {
-            c.errorf(f.Pos, fmt.Sprintf("r.get returns a clone of the value, but {}; use r.read", r))
+            c.errorf(f.Pos, fmt.Sprintf("r.get returns a clone of the value, but %v; use r.read", r))
         }
         append(mut rs, elem)
     } else if f.Name == "set" {
@@ -566,7 +569,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     } else if f.Name == "count" {
         append(mut rs, TInt)
     } else {
-        c.errorf(f.Pos, fmt.Sprintf("rc has no method {} (read, update, get, set, count, weak)", f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("rc has no method %v (read, update, get, set, count, weak)", f.Name))
         c.argsOnly(p, call)
         return TInvalid
     }
@@ -584,24 +587,24 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
 func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, it int) int {
     let n = c.ts.namedOf(it)
     if !c.ts.named[n].IMSigs.has(f.Name) {
-        c.errorf(f.Pos, fmt.Sprintf("interface {} has no method {}", c.ts.str(it), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("interface %v has no method %v", c.ts.str(it), f.Name))
         c.argsOnly(p, call)
         return TInvalid
     }
     let sig, _ = c.ts.named[n].IMSigs.get(f.Name)
     if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
-        c.errorf(f.Pos, fmt.Sprintf("method {}.{} is not exported", c.ts.str(it), f.Name))
+        c.errorf(f.Pos, fmt.Sprintf("method %v.%v is not exported", c.ts.str(it), f.Name))
     }
     let recv = c.ts.list[sig].Params[0]
     let pl = c.placeOf(f.X)
     if recv.Mode == syntax.ModeMut && pl.isPlace && (pl.constant || !pl.mutable) {
-        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method {}.{} on {}: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
+        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
     }
     let mut ci = newCallInfo(CallIface)
     ci.Name = clone(f.Name)
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, fmt.Sprintf("{}.{}", c.ts.named[n].Name, f.Name))
+    return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
 }
 
 func (c Checker) isThreadPool(n int) bool {
@@ -672,25 +675,25 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
     }
     let k = ci.Kind
     if !(k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue || k == CallIface) {
-        c.errorf(pos, fmt.Sprintf("{} needs a function or method call, not {}", form, name))
+        c.errorf(pos, fmt.Sprintf("%v needs a function or method call, not %v", form, name))
         return TInvalid
     }
     if k == CallMethod || k == CallIface {
         c.goParam(pos, form, runner, name, ci.Recv, "the receiver")
     }
     for i in 0..len(ci.Params) {
-        c.goParam(pos, form, runner, name, ci.Params[i], fmt.Sprintf("argument {}", i + 1))
+        c.goParam(pos, form, runner, name, ci.Params[i], fmt.Sprintf("argument %v", i + 1))
     }
     if k == CallValue {
         // the function value itself goes to the goroutine: it must not borrow
         let pl = c.placeOf(call.Fun)
         if pl.isPlace && pl.root >= 0 && c.syms[pl.root].Borrow {
-            c.errorf(pos, fmt.Sprintf("{}({}(...)): {} is a borrowed function (a read parameter, or a closure that borrows), but {} outlives it; take it own", form, name, exprString(call.Fun), runner))
+            c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is a borrowed function (a read parameter, or a closure that borrows), but %v outlives it; take it own", form, name, exprString(call.Fun), runner))
         }
         if call.Fun is syntax.EFunc(fl) {
             let caps, _ = c.info.Captures.get(fl.Id)
             if !fl.Own && len(caps) > 0 {
-                c.errorf(pos, fmt.Sprintf("{}(func() {{...}}()): the closure borrows its captures, but {} outlives them; write {}(own func() {{...}}())", form, runner, form))
+                c.errorf(pos, fmt.Sprintf("%v(func() {...}()): the closure borrows its captures, but %v outlives them; write %v(own func() {...}())", form, runner, form))
             }
         }
     }
@@ -700,7 +703,7 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
         t = c.ts.chanOf(TError)
     } else {
         let rt = c.ts.resultType(ci.Results)
-        c.errorf(pos, fmt.Sprintf("{} needs a function that returns nothing or only error; {} returns {}", form, name, c.ts.str(rt)))
+        c.errorf(pos, fmt.Sprintf("%v needs a function that returns nothing or only error; %v returns %v", form, name, c.ts.str(rt)))
     }
     c.info.Types.set(id, t)
     if !thread {
@@ -711,11 +714,11 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
 
 func (c mut Checker) goParam(pos syntax.Pos, form string, runner string, name string, pt PType, what string) {
     if pt.Mode == syntax.ModeMut {
-        c.errorf(pos, fmt.Sprintf("{}({}(...)): {} is a mut borrow, which cannot outlive the call", form, name, what))
+        c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is a mut borrow, which cannot outlive the call", form, name, what))
     } else if pt.Mode == syntax.ModeRead && !c.isCopy(pt.T) {
-        c.errorf(pos, fmt.Sprintf("{}({}(...)): {} is borrowed, but {} outlives the call; take it own (or use a copy type)", form, name, what, runner))
+        c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is borrowed, but %v outlives the call; take it own (or use a copy type)", form, name, what, runner))
     } else if pt.Mode == syntax.ModeRead && c.ts.kind(pt.T) == KFunc {
-        c.errorf(pos, fmt.Sprintf("{}({}(...)): {} is a function taken as a read parameter, which may borrow, but {} outlives the call; take it own", form, name, what, runner))
+        c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is a function taken as a read parameter, which may borrow, but %v outlives the call; take it own", form, name, what, runner))
     }
 }
 
@@ -728,19 +731,19 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
         }
     }
     if rel == "" {
-        c.errorf(call.Pos, fmt.Sprintf("embed.{} needs a string literal: the path is read when compiling", fname))
+        c.errorf(call.Pos, fmt.Sprintf("embed.%v needs a string literal: the path is read when compiling", fname))
         return
     }
     let clean = path.Clean(rel)
     if strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") || strings.Contains(rel, ":") || clean == ".." || strings.HasPrefix(clean, "../") {
-        c.errorf(call.Pos, fmt.Sprintf("embed.{}: {} must be a path inside the project, relative to its root, with /", fname, strconv.Quote(rel)))
+        c.errorf(call.Pos, fmt.Sprintf("embed.%v: %v must be a path inside the project, relative to its root, with /", fname, strconv.Quote(rel)))
         return
     }
     let full = path.Join(p.Root, clean)
     if fname == "File" {
         let text, why = readText(full)
         if why != "" {
-            c.errorf(call.Pos, fmt.Sprintf("embed.File: cannot read {}: {}", clean, why))
+            c.errorf(call.Pos, fmt.Sprintf("embed.File: cannot read %v: %v", clean, why))
             return
         }
         c.info.Embeds.set(call.Id, own text)
@@ -749,7 +752,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
     let mut files []EmbedFile
     let why = c.embedWalk(full, clean, mut files)
     if why != "" {
-        c.errorf(call.Pos, fmt.Sprintf("embed.Dir: cannot read {}: {}", clean, why))
+        c.errorf(call.Pos, fmt.Sprintf("embed.Dir: cannot read %v: %v", clean, why))
         return
     }
     c.info.EmbedDirs.set(call.Id, own files)

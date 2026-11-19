@@ -218,7 +218,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
     let names = cont.keys()
     for key in names {
         let pieces, _ = cont.get(key)
-        let single = format("{}*", key)
+        let single = format("%v*", key)
         if pieces.has(single) {
             let sv, _ = pieces.get(single)
             let dec, ok = decode2231Enc(sv)
@@ -230,14 +230,14 @@ func ParseMediaType(v string) (string, map[string]string, error) {
         let mut buf = ""
         let mut valid = false
         for n in 0..10000 {
-            let simple = format("{}*{}", key, n)
+            let simple = format("%v*%v", key, n)
             if pieces.has(simple) {
                 valid = true
                 let pv, _ = pieces.get(simple)
                 append(mut buf, pv)
                 continue
             }
-            let encoded = format("{}*", simple)
+            let encoded = format("%v*", simple)
             if !pieces.has(encoded) {
                 break
             }

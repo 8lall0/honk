@@ -115,7 +115,7 @@ func (ps parser) until(close string) bool {
 func (ps mut parser) expectOp(text string) Pos {
     let p = ps.pos()
     if !ps.isOp(text) {
-        ps.fail(p, fmt.Sprintf("expected '{}', found {}", text, ps.describe()))
+        ps.fail(p, fmt.Sprintf("expected '%v', found %v", text, ps.describe()))
     }
     ps.advance()
     return p
@@ -124,7 +124,7 @@ func (ps mut parser) expectOp(text string) Pos {
 func (ps mut parser) expectKw(text string) Pos {
     let p = ps.pos()
     if !ps.isKw(text) {
-        ps.fail(p, fmt.Sprintf("expected '{}', found {}", text, ps.describe()))
+        ps.fail(p, fmt.Sprintf("expected '%v', found %v", text, ps.describe()))
     }
     ps.advance()
     return p
@@ -406,7 +406,7 @@ func (ps mut parser) enumDecl() EnumDecl {
     }
     ps.advance()
     if len(ed.Variants) == 0 {
-        ps.fail(ed.Pos, fmt.Sprintf("enum {} needs at least one variant", ed.Name))
+        ps.fail(ed.Pos, fmt.Sprintf("enum %v needs at least one variant", ed.Name))
     }
     return ed
 }
@@ -420,7 +420,7 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
     ps.skipSemis()
     for ps.until("}") {
         if ps.kind() == TokEOF {
-            ps.fail(kw, fmt.Sprintf("unclosed interface {}", id.Name))
+            ps.fail(kw, fmt.Sprintf("unclosed interface %v", id.Name))
             break
         }
         let p = ps.pos()

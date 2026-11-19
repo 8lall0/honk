@@ -255,9 +255,9 @@ func daysBefore(m int) int {
 // parseError is Go's ParseError text.
 func parseError(layout string, value string, layoutElem string, valueElem string, message string) error {
     if message == "" {
-        return error(format("parsing time {} as {}: cannot parse {} as {}", quote(value), quote(layout), quote(valueElem), quote(layoutElem)))
+        return error(format("parsing time %v as %v: cannot parse %v as %v", quote(value), quote(layout), quote(valueElem), quote(layoutElem)))
     }
-    return error(format("parsing time {}{}", quote(value), message))
+    return error(format("parsing time %v%v", quote(value), message))
 }
 
 // Parse parses value as layout describes it (Go's time.Parse): without a
@@ -315,7 +315,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
         }
         if std == 0 {
             if len(value) != 0 {
-                return Time{}, parseError(alayout, avalue, "", value, format(": extra text: {}", quote(value)))
+                return Time{}, parseError(alayout, avalue, "", value, format(": extra text: %v", quote(value)))
             }
             break
         }
@@ -560,7 +560,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             }
         }
         if rangeErr != "" {
-            return Time{}, parseError(alayout, avalue, stdstr, value, format(": {} out of range", rangeErr))
+            return Time{}, parseError(alayout, avalue, stdstr, value, format(": %v out of range", rangeErr))
         }
         if !ok {
             return Time{}, parseError(alayout, avalue, stdstr, hold, "")

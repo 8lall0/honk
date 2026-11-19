@@ -190,7 +190,7 @@ func quoteCut(s string, i int, end int) string {
 }
 
 func escapeError(s string) error {
-    return error(format("invalid URL escape {}", strconv.Quote(s)))
+    return error(format("invalid URL escape %v", strconv.Quote(s)))
 }
 
 // unescape is Go's: %XX must be well formed; in a host only non-ASCII
@@ -227,7 +227,7 @@ func unescape(s string, mode int) (string, error) {
             }
             else {
                 if (mode == encodeHost || mode == encodeZone) && s[i] < 128 && shouldEscape(s[i], mode) {
-                    return "", error(format("invalid character {} in host name", strconv.Quote(clone(s[i:i + 1]))))
+                    return "", error(format("invalid character %v in host name", strconv.Quote(clone(s[i:i + 1]))))
                 }
                 i++
             }
@@ -250,7 +250,7 @@ func unescape(s string, mode int) (string, error) {
     let text, serr = string(out)
     if serr != error.No {
         // Honk strings are UTF-8: escapes making invalid UTF-8 are refused
-        return "", error(format("invalid UTF-8 in {}", strconv.Quote(s)))
+        return "", error(format("invalid UTF-8 in %v", strconv.Quote(s)))
     }
     return text, error.No
 }
@@ -259,7 +259,7 @@ func unescape(s string, mode int) (string, error) {
 
 // parseError is Go's url.Error text: op "url": err.
 func parseError(op string, u string, err own error) error {
-    return wrap(own err, format("{} {}", op, strconv.Quote(u)))
+    return wrap(own err, format("%v %v", op, strconv.Quote(u)))
 }
 
 // getScheme splits "scheme:rest" ([a-zA-Z][a-zA-Z0-9+.-]*), else ("", s).
@@ -440,7 +440,7 @@ func parseHost(scheme string, host string) (string, error) {
         }
         let colonPort = clone(host[close + 1:len(host)])
         if !validOptionalPort(colonPort) {
-            return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
+            return "", error(format("invalid port %v after host", strconv.Quote(colonPort)))
         }
         let port, ?perr = unescape(colonPort, encodeHost)
         let hostname = clone(host[1:close])
@@ -465,7 +465,7 @@ func parseHost(scheme string, host string) (string, error) {
             if ok {
                 return "", error("invalid IP-literal")
             }
-            return "", error(format("invalid host: ParseAddr({}): unable to parse IP", strconv.Quote(name)))
+            return "", error(format("invalid host: ParseAddr(%v): unable to parse IP", strconv.Quote(name)))
         }
         let mut v4 = ip.IsUnspecified() && false
         if !strings.Contains(ip.String(), ":") && !strings.HasPrefix(strings.ToLower(addr), "::ffff:") {
@@ -474,7 +474,7 @@ func parseHost(scheme string, host string) (string, error) {
         if v4 {
             return "", error("invalid IP-literal")
         }
-        return format("[{}]{}", name, port), error.No
+        return format("[%v]%v", name, port), error.No
     }
     let i0 = strings.Index(host, ":")
     if i0 >= 0 {
@@ -485,7 +485,7 @@ func parseHost(scheme string, host string) (string, error) {
         }
         let colonPort = clone(host[i:len(host)])
         if !validOptionalPort(colonPort) {
-            return "", error(format("invalid port {} after host", strconv.Quote(colonPort)))
+            return "", error(format("invalid port %v after host", strconv.Quote(colonPort)))
         }
     }
     return unescape(host, encodeHost)
@@ -645,7 +645,7 @@ func (u URL) RequestURI() string {
             result = "/"
         }
     } else if strings.HasPrefix(result, "//") {
-        result = format("{}:{}", u.Scheme, result)
+        result = format("%v:%v", u.Scheme, result)
     }
     if u.ForceQuery || u.RawQuery != "" {
         append(mut result, "?")

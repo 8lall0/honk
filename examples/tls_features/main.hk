@@ -21,7 +21,7 @@ func describe(st tls.ConnectionState) string {
     if len(st.PeerCertificates) > 0 {
         peer = clone(st.PeerCertificates[0].Subject.CommonName)
     }
-    return fmt.Sprintf("{} {} resumed={} peer={}", tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.DidResume, peer)
+    return fmt.Sprintf("%v %v resumed=%v peer=%v", tls.VersionName(st.Version), tls.CipherSuiteName(st.CipherSuite), st.DidResume, peer)
 }
 
 // serve answers each connection with "ok" and reports what it saw.
@@ -29,17 +29,17 @@ func serve(c own tls.Conn, done chan string) {
     let mut conn = c
     let err = conn.Handshake()
     if err != error.No {
-        send(done, fmt.Sprintf("server: {}", err))
+        send(done, fmt.Sprintf("server: %v", err))
         return
     }
     let _, rerr = io.ReadAll(mut conn)
     if rerr != error.No {
-        send(done, fmt.Sprintf("server: {}", rerr))
+        send(done, fmt.Sprintf("server: %v", rerr))
         return
     }
     let _, _ = conn.Write([]u8("ok"))
     let _ = conn.Close()
-    send(done, fmt.Sprintf("server: {}", describe(conn.ConnectionState())))
+    send(done, fmt.Sprintf("server: %v", describe(conn.ConnectionState())))
 }
 
 func accept(l own tls.Listener, done chan string) {
@@ -201,7 +201,7 @@ func main() {
     hc.TLSClientConfig = clone(cachedCert)
     hc.TLSClientConfig.ServerName = ""
     for _ in 0..2 {
-        let mut resp, herr = hc.Get(fmt.Sprintf("https://{}/", haddr))
+        let mut resp, herr = hc.Get(fmt.Sprintf("https://%v/", haddr))
         if herr != error.No {
             fmt.Println("https:", herr)
         } else {
@@ -210,7 +210,7 @@ func main() {
             fmt.Println("https:", resp.StatusCode, text)
         }
     }
-    let _, refused = http.Get(fmt.Sprintf("https://{}/", haddr))
+    let _, refused = http.Get(fmt.Sprintf("https://%v/", haddr))
     fmt.Println("https without a certificate:", refused != error.No)
 }
 

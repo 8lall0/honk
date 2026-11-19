@@ -248,7 +248,7 @@ func (ip IP) String() string {
         return "<nil>"
     }
     if ip.v4() {
-        return format("{}.{}.{}.{}", ip.b[12], ip.b[13], ip.b[14], ip.b[15])
+        return format("%v.%v.%v.%v", ip.b[12], ip.b[13], ip.b[14], ip.b[15])
     }
     // the longest run of two or more zero groups (the first of equals)
     let mut e0 = -1
@@ -341,7 +341,7 @@ func ipOf(b []u8, n int) IP {
 
 // addrError is Go's AddrError text: "address a: why".
 func addrError(addr string, why string) error {
-    return error(format("address {}: {}", addr, why))
+    return error(format("address %v: %v", addr, why))
 }
 
 // SplitHostPort splits "host:port", "[host]:port" or "[host%zone]:port"
@@ -388,9 +388,9 @@ func SplitHostPort(hostport string) (string, string, error) {
 // JoinHostPort is "host:port", or "[host]:port" if host has a colon.
 func JoinHostPort(host string, port string) string {
     if strings.IndexByte(host, ':') >= 0 {
-        return format("[{}]:{}", host, port)
+        return format("[%v]:%v", host, port)
     }
-    return format("{}:{}", host, port)
+    return format("%v:%v", host, port)
 }
 
 // LookupPort is the port number of service on network (a number, or one
@@ -407,7 +407,7 @@ func LookupPort(network string, service string) (int, error) {
                 return ports[i], error.No
             }
         }
-        return 0, error(format("lookup {}/{}: unknown port", network, service))
+        return 0, error(format("lookup %v/%v: unknown port", network, service))
     }
     if port < 0 || port > 65535 {
         return 0, addrError(service, "invalid port")
@@ -486,7 +486,7 @@ func resolveHost(host string) ([]IP, error) {
     let mut buf [272]u8 // 16 records
     let n, code = lookup(host, mut buf[:])
     if code != 0 {
-        return ips, error(format("lookup {}: {}", host, lookupErrorText(code)))
+        return ips, error(format("lookup %v: %v", host, lookupErrorText(code)))
     }
     for i in 0..n {
         let mut len_ = 16
@@ -505,7 +505,7 @@ func resolveHost(host string) ([]IP, error) {
         }
     }
     if len(ips) == 0 {
-        return ips, error(format("lookup {}: no such host", host))
+        return ips, error(format("lookup %v: no such host", host))
     }
     return ips, error.No
 }
@@ -529,7 +529,7 @@ func errorText(code int) string {
     if os.GOOS() == "windows" {
         let s = strings.TrimRight(t, " \r\n")
         if s == "" {
-            return format("winapi error #{}", code)
+            return format("winapi error #%v", code)
         }
         return s
     }
@@ -545,7 +545,7 @@ func lowerFirst(t string) string {
 
 // sysError is a failed system call's error: "call: text".
 func sysError(call string, code int) error {
-    return error(format("{}: {}", callName(call), errorText(code)))
+    return error(format("%v: %v", callName(call), errorText(code)))
 }
 
 // callName is the call as Go names it on Windows (ConnectEx, WSARecv...).
@@ -571,11 +571,11 @@ func callName(call string) string {
 
 // opError is Go's OpError text: "op net [source->]addr: err".
 func opError(op string, network string, source string, addr string, err own error) error {
-    let mut ctx = format("{} {}", op, network)
+    let mut ctx = format("%v %v", op, network)
     if source != "" {
-        ctx = format("{} {}->{}", ctx, source, addr)
+        ctx = format("%v %v->%v", ctx, source, addr)
     } else if addr != "" {
-        ctx = format("{} {}", ctx, addr)
+        ctx = format("%v %v", ctx, addr)
     }
     return wrap(own err, ctx)
 }
@@ -626,7 +626,7 @@ func Listen(network string, address string) (Listener, error) {
         return listenUnix(address)
     }
     if !tcpNetwork(network) {
-        return Listener{}, error(format("listen {}: unknown network {}", network, network))
+        return Listener{}, error(format("listen %v: unknown network %v", network, network))
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
@@ -895,7 +895,7 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
         return dialUnix(address)
     }
     if !tcpNetwork(network) {
-        return Conn{}, error(format("dial {}: unknown network {}", network, network))
+        return Conn{}, error(format("dial %v: unknown network %v", network, network))
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
@@ -1139,7 +1139,7 @@ func udpNetwork(network string) bool {
 // "udp6"), the first of the host's addresses that suits.
 func DialUDP(network string, address string) (UDPConn, error) {
     if !udpNetwork(network) {
-        return UDPConn{}, error(format("dial {}: unknown network {}", network, network))
+        return UDPConn{}, error(format("dial %v: unknown network %v", network, network))
     }
     let host, port, ?serr = SplitHostPort(address)
     let pn, perr = LookupPort("udp", port)
@@ -1189,7 +1189,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
 // port 0: any free port).
 func ListenUDP(network string, address string) (UDPConn, error) {
     if !udpNetwork(network) {
-        return UDPConn{}, error(format("listen {}: unknown network {}", network, network))
+        return UDPConn{}, error(format("listen %v: unknown network %v", network, network))
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
@@ -1315,7 +1315,7 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
     let ip, ok = ParseIP(host)
     let pn, perr = strconv.Atoi(port)
     if herr != error.No || !ok || perr != error.No {
-        return 0, opError("write", c.net, c.local, addr, error(format("invalid address {}", addr)))
+        return 0, opError("write", c.net, c.local, addr, error(format("invalid address %v", addr)))
     }
     let mut b = ip.sock()
     if c.six {

@@ -70,7 +70,7 @@ func fetch(c own http.Client, url own string, done chan string) {
     }
     let textData, _ = io.ReadAll(mut resp.Body)
     let text, _ = string(clone(textData))
-    send(done, fmt.Sprintf("{} {}", resp.Proto, text))
+    send(done, fmt.Sprintf("%v %v", resp.Proto, text))
 }
 
 func main() error {
@@ -102,7 +102,7 @@ func main() error {
     c.HTTP3 = true
     c.Timeout = 30 * time.Second
     c.TLSClientConfig.RootCAs = clone(roots)
-    let base = fmt.Sprintf("https://{}", addr)
+    let base = fmt.Sprintf("https://%v", addr)
 
     let mut r0, ?e0 = c.Get(base + "/n/0")
     let b0Data, _ = io.ReadAll(mut r0.Body)
@@ -125,7 +125,7 @@ func main() error {
     // 150 more in turn: past the first 100 streams the server allows
     let mut ok = 0
     for let mut i = 1; i <= 150; i++ {
-        let mut r, err = c.Get(fmt.Sprintf("{}/n/{}", base, i))
+        let mut r, err = c.Get(fmt.Sprintf("%v/n/%v", base, i))
         let textData, _ = io.ReadAll(mut r.Body)
         let text, _ = string(clone(textData))
         if err == error.No && text == str(i) {
@@ -155,8 +155,8 @@ func main() error {
     lossy.Timeout = 60 * time.Second
     lossy.TLSClientConfig.RootCAs = clone(roots)
     lossy.TLSClientConfig.ServerName = "127.0.0.1"
-    let mut r4, ?e4 = lossy.Get(fmt.Sprintf("https://{}/big", paddr))
-    let mut r5, ?e5 = lossy.Post(fmt.Sprintf("https://{}/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
+    let mut r4, ?e4 = lossy.Get(fmt.Sprintf("https://%v/big", paddr))
+    let mut r5, ?e5 = lossy.Post(fmt.Sprintf("https://%v/echo", paddr), "text/plain", []u8(strings.Repeat("l", 300000)))
     let b5Data, _ = io.ReadAll(mut r5.Body)
     let b5, _ = string(clone(b5Data))
     fmt.Println("lossy:", r4.Proto, size(mut r4.Body), b5)

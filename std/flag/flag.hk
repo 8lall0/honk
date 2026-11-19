@@ -215,7 +215,7 @@ func (f FlagSet) Arg(i int) string {
 func (f mut FlagSet) Set(name string, text string) error {
     let i = f.find(name)
     if i < 0 {
-        return error(format("no such flag -{}", name))
+        return error(format("no such flag -%v", name))
     }
     let v, ?err = parseAs(f.flags[i].val, text)
     f.flags[i].val = v
@@ -244,7 +244,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
         }
         let mut name = clone(s[minuses:len(s)])
         if len(name) == 0 || name[0] == u8('-') || name[0] == u8('=') {
-            return error(format("bad flag syntax: {}", s))
+            return error(format("bad flag syntax: %v", s))
         }
         i++
         let mut text = ""
@@ -260,7 +260,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
             if name == "help" || name == "h" {
                 return ErrHelp
             }
-            return error(format("flag provided but not defined: -{}", name))
+            return error(format("flag provided but not defined: -%v", name))
         }
         if isBool(f.flags[k].val) {
             if !hasValue {
@@ -268,7 +268,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
             }
             let b, err = strconv.ParseBool(text)
             if err != error.No {
-                return error(format("invalid boolean value {} for -{}: parse error", strconv.Quote(text), name))
+                return error(format("invalid boolean value %v for -%v: parse error", strconv.Quote(text), name))
             }
             f.flags[k].val = boolV(b)
         } else {
@@ -278,11 +278,11 @@ func (f mut FlagSet) Parse(arguments []string) error {
                 i++
             }
             if !hasValue {
-                return error(format("flag needs an argument: -{}", name))
+                return error(format("flag needs an argument: -%v", name))
             }
             let v, err = parseAs(f.flags[k].val, text)
             if err != error.No {
-                return wrap(own err, format("invalid value {} for flag -{}", strconv.Quote(text), name))
+                return wrap(own err, format("invalid value %v for flag -%v", strconv.Quote(text), name))
             }
             f.flags[k].val = v
         }
@@ -361,7 +361,7 @@ func (f FlagSet) Usage(w mut io.Writer) {
     if f.name == "" {
         let _, _ = io.WriteString(mut w, "Usage:\n")
     } else {
-        let _, _ = io.WriteString(mut w, format("Usage of {}:\n", f.name))
+        let _, _ = io.WriteString(mut w, format("Usage of %v:\n", f.name))
     }
     f.PrintDefaults(mut w)
 }
@@ -403,9 +403,9 @@ func describe(fl flagDef) string {
     append(mut s, strings.ReplaceAll(usage, "\n", "\n    \t"))
     if !isZero(fl.def) {
         if fl.def is stringV(d) {
-            append(mut s, format(" (default {})", strconv.Quote(d)))
+            append(mut s, format(" (default %v)", strconv.Quote(d)))
         } else {
-            append(mut s, format(" (default {})", text(fl.def)))
+            append(mut s, format(" (default %v)", text(fl.def)))
         }
     }
     append(mut s, "\n")

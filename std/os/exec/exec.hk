@@ -196,7 +196,7 @@ func (c mut Cmd) prepare(capture int) (job, error) {
             return job{}, wrap(own serr, "exec: Dir")
         }
         if !info.IsDir() {
-            return job{}, error(format("chdir {}: not a directory", c.Dir))
+            return job{}, error(format("chdir %v: not a directory", c.Dir))
         }
     }
     let mut fds = make([]int, 3)
@@ -243,10 +243,10 @@ func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
         }
     }
     if r.status < 0 {
-        return take(mut r.out), error(format("signal: {}", -r.status))
+        return take(mut r.out), error(format("signal: %v", -r.status))
     }
     if r.status != 0 {
-        return take(mut r.out), error(format("exit status {}", r.status))
+        return take(mut r.out), error(format("exit status %v", r.status))
     }
     return take(mut r.out), error.No
 }
@@ -279,7 +279,7 @@ func LookPath(file string) (string, error) {
         if ok {
             return p, error.No
         }
-        return "", wrap(ErrNotFound, format("exec: {}", strconv.Quote(file)))
+        return "", wrap(ErrNotFound, format("exec: %v", strconv.Quote(file)))
     }
     let mut sep = ":"
     if windows() {
@@ -296,7 +296,7 @@ func LookPath(file string) (string, error) {
             return p, error.No
         }
     }
-    return "", wrap(ErrNotFound, format("exec: {}", strconv.Quote(file)))
+    return "", wrap(ErrNotFound, format("exec: %v", strconv.Quote(file)))
 }
 
 // findExecutable checks a candidate path; on Windows a path without one

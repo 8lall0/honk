@@ -20,27 +20,27 @@ func main() {
     for c in lines(embed.File("urls.txt")) {
         let u, err = url.Parse(c)
         if err != error.No {
-            fmt.Println(fmt.Sprintf("{} error: {}", q(c), err))
+            fmt.Println(fmt.Sprintf("%v error: %v", q(c), err))
             continue
         }
         let pw, set = u.User.Password()
-        fmt.Println(fmt.Sprintf("{} scheme={} opaque={} user={}:{}:{} host={} path={} raw={} query={} frag={}", q(c), q(u.Scheme), q(u.Opaque), q(u.User.Username()), q(pw), set, q(u.Host), q(u.Path), q(u.RawPath), q(u.RawQuery), q(u.Fragment)))
-        fmt.Println(fmt.Sprintf("    string={} uri={} hostname={} port={} abs={} omit={} force={}", q(u.String()), q(u.RequestURI()), q(u.Hostname()), q(u.Port()), u.IsAbs(), u.OmitHost, u.ForceQuery))
+        fmt.Println(fmt.Sprintf("%v scheme=%v opaque=%v user=%v:%v:%v host=%v path=%v raw=%v query=%v frag=%v", q(c), q(u.Scheme), q(u.Opaque), q(u.User.Username()), q(pw), set, q(u.Host), q(u.Path), q(u.RawPath), q(u.RawQuery), q(u.Fragment)))
+        fmt.Println(fmt.Sprintf("    string=%v uri=%v hostname=%v port=%v abs=%v omit=%v force=%v", q(u.String()), q(u.RequestURI()), q(u.Hostname()), q(u.Port()), u.IsAbs(), u.OmitHost, u.ForceQuery))
     }
     for c in lines(embed.File("query.txt")) {
         let v, err = url.ParseQuery(c)
-        fmt.Println(fmt.Sprintf("{} {} a={} has(a)={} err={}", q(c), q(v.Encode()), q(v.Get("a")), v.Has("a"), err))
+        fmt.Println(fmt.Sprintf("%v %v a=%v has(a)=%v err=%v", q(c), q(v.Encode()), q(v.Get("a")), v.Has("a"), err))
     }
     for c in lines(embed.File("esc.txt")) {
         let uq, qe = url.QueryUnescape(c)
         let up, pe = url.PathUnescape(c)
-        fmt.Println(fmt.Sprintf("{} q={} p={} uq={}({}) up={}({})", q(c), q(url.QueryEscape(c)), q(url.PathEscape(c)), q(uq), qe, q(up), pe))
+        fmt.Println(fmt.Sprintf("%v q=%v p=%v uq=%v(%v) up=%v(%v)", q(c), q(url.QueryEscape(c)), q(url.PathEscape(c)), q(uq), qe, q(up), pe))
     }
     for c in lines(embed.File("ref.txt")) {
         let sp = strings.Index(c, " ")
         let b, _ = url.Parse(clone(c[0:sp]))
         let r, _ = url.Parse(clone(c[sp + 1:len(c)]))
-        fmt.Println(fmt.Sprintf("{} + {} = {}", q(clone(c[0:sp])), q(clone(c[sp + 1:len(c)])), q(b.ResolveReference(r).String())))
+        fmt.Println(fmt.Sprintf("%v + %v = %v", q(clone(c[0:sp])), q(clone(c[sp + 1:len(c)])), q(b.ResolveReference(r).String())))
     }
     let mut v url.Values
     v.Set("name", "Ava")

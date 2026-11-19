@@ -35,7 +35,7 @@ func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr)
     let instead = retiredBuiltin(name0)
     let inStd = strings.HasPrefix(c.modPaths[c.mod], "std/")
     if instead != "" && (!inStd || !stdPrimitive(name0)) {
-        c.errorf(call.Pos, fmt.Sprintf("{} is not a built-in: {}", name0, instead))
+        c.errorf(call.Pos, fmt.Sprintf("%v is not a built-in: %v", name0, instead))
         c.argsOnly(p, call)
         return TInvalid
     }
@@ -129,9 +129,9 @@ func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, mi
     let n = len(call.Args)
     if n < min || n > max {
         if min == max {
-            c.errorf(call.Pos, fmt.Sprintf("{} takes {} argument(s), got {}", name, min, n))
+            c.errorf(call.Pos, fmt.Sprintf("%v takes %v argument(s), got %v", name, min, n))
         } else {
-            c.errorf(call.Pos, fmt.Sprintf("{} takes {} to {} arguments, got {}", name, min, max, n))
+            c.errorf(call.Pos, fmt.Sprintf("%v takes %v to %v arguments, got %v", name, min, max, n))
         }
         c.argsOnly(p, call)
         return false
@@ -173,7 +173,7 @@ func two(a int, b int) []int {
 func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
     for i in 0..len(call.Args) {
         if call.Args[i].Spread && !(name == "append" && i == 1) {
-            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("{} is a built-in: {}... cannot be spread into it", name, exprString(call.Args[i].X)))
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v is a built-in: %v... cannot be spread into it", name, exprString(call.Args[i].X)))
         }
     }
     let none = TInvalid
@@ -225,7 +225,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     }
                 } else {
                     if t != TInvalid {
-                        c.errorf(call.Pos, fmt.Sprintf("cannot make {} (only []T, map[K]V and chan T)", c.ts.str(t)))
+                        c.errorf(call.Pos, fmt.Sprintf("cannot make %v (only []T, map[K]V and chan T)", c.ts.str(t)))
                     }
                     return TInvalid
                 }
@@ -278,7 +278,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let t = c.ts.derefAll(c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1))
                 let k = c.ts.kind(t)
                 if k != KSlice && k != KArray && k != KMap && k != KChan && c.ts.u(t) != TString && t != TInvalid {
-                    c.errorf(call.Pos, fmt.Sprintf("len needs a string, []T, [N]T, map or chan, not {}", c.ts.str(t)))
+                    c.errorf(call.Pos, fmt.Sprintf("len needs a string, []T, [N]T, map or chan, not %v", c.ts.str(t)))
                 }
                 return done(mut ci, mut c.ts, one(TInt))
             }
@@ -302,7 +302,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TString)
                 } else {
                     if t != TInvalid {
-                        c.errorf(call.Pos, fmt.Sprintf("append needs a []T or a string, not {}", c.ts.str(t)))
+                        c.errorf(call.Pos, fmt.Sprintf("append needs a []T or a string, not %v", c.ts.str(t)))
                     }
                     c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
                 }
@@ -349,7 +349,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
                 if c.ts.kind(t) != KPointer {
                     if t != TInvalid {
-                        c.errorf(call.Pos, fmt.Sprintf("unbox needs a *T, not {}", c.ts.str(t)))
+                        c.errorf(call.Pos, fmt.Sprintf("unbox needs a *T, not %v", c.ts.str(t)))
                     }
                     return done(mut ci, mut c.ts, one(TInvalid))
                 }
@@ -414,7 +414,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     return done(mut ci, mut c.ts, two(TString, TError))
                 }
                 if t != TInvalid {
-                    c.errorf(call.Pos, fmt.Sprintf("string needs a []u8, not {} (str(x) formats any value)", c.ts.str(t)))
+                    c.errorf(call.Pos, fmt.Sprintf("string needs a []u8, not %v (str(x) formats any value)", c.ts.str(t)))
                 }
                 return done(mut ci, mut c.ts, one(TString))
             }
@@ -445,7 +445,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 2, 2) {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
                 if !c.ts.isIntType(t) && t != TInvalid {
-                    c.errorf(call.Pos, fmt.Sprintf("str_base needs an integer, not {}", c.ts.str(t)))
+                    c.errorf(call.Pos, fmt.Sprintf("str_base needs an integer, not %v", c.ts.str(t)))
                 }
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 return done(mut ci, mut c.ts, one(TString))
@@ -481,7 +481,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         }
         "print", "eprint" {
             if !strings.HasPrefix(c.modPaths[c.mod], "std/") {
-                c.errorf(call.Pos, fmt.Sprintf("{} is internal to the standard library: use fmt.Println(x) (import \"fmt\"), or fmt.Fprintln(mut w, x) with w = os.Stderr()", name))
+                c.errorf(call.Pos, fmt.Sprintf("%v is internal to the standard library: use fmt.Println(x) (import \"fmt\"), or fmt.Fprintln(mut w, x) with w = os.Stderr()", name))
             }
             if c.arity(p, name, call, 1, 1) {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
@@ -505,7 +505,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
                 if c.ts.kind(t) != KChan {
                     if t != TInvalid {
-                        c.errorf(call.Pos, fmt.Sprintf("send needs a chan, not {}", c.ts.str(t)))
+                        c.errorf(call.Pos, fmt.Sprintf("send needs a chan, not %v", c.ts.str(t)))
                     }
                     c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, -1)
                     let mut empty []int
@@ -523,7 +523,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     return done(mut ci, mut c.ts, two(c.ts.elem(t), TBool))
                 }
                 if t != TInvalid {
-                    c.errorf(call.Pos, fmt.Sprintf("recv needs a chan, not {}", c.ts.str(t)))
+                    c.errorf(call.Pos, fmt.Sprintf("recv needs a chan, not %v", c.ts.str(t)))
                 }
                 return done(mut ci, mut c.ts, two(TInvalid, TBool))
             }
@@ -532,19 +532,19 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 1, 1) {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
                 if c.ts.kind(t) != KChan && t != TInvalid {
-                    c.errorf(call.Pos, fmt.Sprintf("close needs a chan, not {}", c.ts.str(t)))
+                    c.errorf(call.Pos, fmt.Sprintf("close needs a chan, not %v", c.ts.str(t)))
                 }
                 let mut empty []int
                 return done(mut ci, mut c.ts, own empty)
             }
         }
         "has", "get", "set", "del", "keys" {
-            c.errorf(call.Pos, fmt.Sprintf("{} is a map method now: m.{}(...)", name, name))
+            c.errorf(call.Pos, fmt.Sprintf("%v is a map method now: m.%v(...)", name, name))
             c.argsOnly(p, call)
             return TInvalid
         }
         else {
-            c.errorf(call.Pos, fmt.Sprintf("unknown built-in {}", name))
+            c.errorf(call.Pos, fmt.Sprintf("unknown built-in %v", name))
             c.argsOnly(p, call)
             return TInvalid
         }
@@ -554,18 +554,28 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
 
 func (c mut Checker) checkTemplate(call syntax.CallExpr, lit syntax.Expr) {
     if lit is syntax.EString(s) {
-        let n, msg = countPlaceholders(s.Val)
-        if msg != "" {
-            c.errorf(s.Pos, "format: " + msg)
-        } else if n != len(call.Args) - 1 {
-            c.errorf(call.Pos, fmt.Sprintf("{}: the template has {} {{}} but {} argument(s) were given", exprString(call.Fun), n, len(call.Args) - 1))
+        if oldLooking(s.Val, len(call.Args) - 1) {
+            c.errorf(s.Pos, fmt.Sprintf("%v: templates use Go's verbs: %%v (or %%d, %%s...) where {} was", exprString(call.Fun)))
+            return
+        }
+        {
+            // Go's verbs: inline only with bare %v (call.hk routes the others
+            // to fmt.Sprintf; format, in std, takes only those)
+            let vs, msg = parseVerbs(s.Val)
+            if msg != "" {
+                c.errorf(s.Pos, fmt.Sprintf("%v: %v", exprString(call.Fun), msg))
+            } else if !plainV(s.Val) {
+                c.errorf(s.Pos, fmt.Sprintf("%v: only bare %%v here (use fmt.Sprintf for other verbs)", exprString(call.Fun)))
+            } else if len(vs) != len(call.Args) - 1 {
+                c.errorf(call.Pos, fmt.Sprintf("%v: the template takes %v argument(s), %v given", exprString(call.Fun), len(vs), len(call.Args) - 1))
+            }
         }
     }
 }
 
 func (c mut Checker) wantSlice(call syntax.CallExpr, t int) {
     if c.ts.kind(t) != KSlice && t != TInvalid {
-        c.errorf(call.Pos, fmt.Sprintf("{} needs a []T, not {}", exprString(call.Fun), c.ts.str(t)))
+        c.errorf(call.Pos, fmt.Sprintf("%v needs a []T, not %v", exprString(call.Fun), c.ts.str(t)))
     }
 }
 
@@ -573,7 +583,7 @@ func (c mut Checker) wantSlice(call syntax.CallExpr, t int) {
 // formats, as fmt prints it.
 func (c mut Checker) wantFormattable(call syntax.CallExpr, t int) {
     if t == TVoid {
-        c.errorf(call.Pos, fmt.Sprintf("{} needs a value", exprString(call.Fun)))
+        c.errorf(call.Pos, fmt.Sprintf("%v needs a value", exprString(call.Fun)))
     }
 }
 
@@ -583,7 +593,7 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
     let mut ts []int
     for let mut i = 0; i < len(call.Args); i++ {
         if call.Args[i].Mode != syntax.ModeRead {
-            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("{}: remove '{}'", name, modeName(call.Args[i].Mode)))
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: remove '%v'", name, modeName(call.Args[i].Mode)))
         }
         append(mut ts, c.expr(p, call.Args[i].X))
     }
@@ -600,17 +610,17 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
         t = ts[1]
     }
     if !c.ts.isTypedInt(t) {
-        c.errorf(exprPos(call.Args[0].X), fmt.Sprintf("{} needs integers, not {}", name, c.ts.str(t)))
+        c.errorf(exprPos(call.Args[0].X), fmt.Sprintf("%v needs integers, not %v", name, c.ts.str(t)))
         return TInvalid
     }
     for i in 0..len(call.Args) {
         if c.ts.isUntyped(ts[i]) {
             if ts[i] != TUntypedInt {
-                c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("{} needs integers, not {}", name, c.ts.str(defaultType(ts[i]))))
+                c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v needs integers, not %v", name, c.ts.str(defaultType(ts[i]))))
             }
             c.convert(call.Args[i].X, t)
         } else if ts[i] != t {
-            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("{}: mismatched types {} and {} (convert one side, e.g. {}(x))", name, c.ts.str(ts[0]), c.ts.str(ts[1]), c.ts.str(t)))
+            c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: mismatched types %v and %v (convert one side, e.g. %v(x))", name, c.ts.str(ts[0]), c.ts.str(ts[1]), c.ts.str(t)))
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: t })
     }
@@ -620,7 +630,7 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
 // conversion checks T(x) for integer kinds, float and rune.
 func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut CallInfo) int {
     if a.Mode != syntax.ModeRead {
-        c.errorf(exprPos(a.X), fmt.Sprintf("{}: remove '{}'", c.ts.str(to), modeName(a.Mode)))
+        c.errorf(exprPos(a.X), fmt.Sprintf("%v: remove '%v'", c.ts.str(to), modeName(a.Mode)))
     }
     let mut t = c.expr(p, a.X)
     if t == TUntypedFloat && c.ts.u(to) != TFloat && c.ts.u(to) != TF32 {
@@ -640,7 +650,7 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
         } else if c.ts.u(to) == TRune && t != TUntypedFloat {
             c.convert(a.X, TRune)
         } else {
-            c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert {} to {}", c.ts.str(t), c.ts.str(to)))
+            c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert %v to %v", c.ts.str(t), c.ts.str(to)))
         }
         ci.Params[0].T = to
         return to
@@ -654,28 +664,9 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
         ok = c.ts.isIntType(t) || c.ts.u(t) == TRune
     }
     if !ok {
-        c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert {} to {}", c.ts.str(t), c.ts.str(to)))
+        c.errorf(exprPos(a.X), fmt.Sprintf("cannot convert %v to %v", c.ts.str(t), c.ts.str(to)))
     }
     return to
-}
-
-// countPlaceholders counts {} in a format template, honoring {{ and }}.
-func countPlaceholders(s string) (int, string) {
-    let mut n = 0
-    let mut i = 0
-    for i < len(s) {
-        let c = s[i]
-        if i + 1 < len(s) && ((c == '{' && s[i + 1] == '{') || (c == '}' && s[i + 1] == '}')) {
-            i++
-        } else if i + 1 < len(s) && c == '{' && s[i + 1] == '}' {
-            n++
-            i++
-        } else if c == '{' || c == '}' {
-            return 0, fmt.Sprintf("stray {} in template; write {{{{ or }}}} for a literal brace", str(rune(c)))
-        }
-        i++
-    }
-    return n, ""
 }
 
 // bulkCheck checks the slices of copy and append(xs, ys...): a []T
@@ -686,7 +677,7 @@ func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t int, st int)
         return
     }
     if c.ts.kind(t) != KSlice {
-        c.errorf(call.Pos, fmt.Sprintf("{} needs a []T to write to, not {}", name, c.ts.str(t)))
+        c.errorf(call.Pos, fmt.Sprintf("%v needs a []T to write to, not %v", name, c.ts.str(t)))
         return
     }
     let elem = c.ts.elem(t)
@@ -694,10 +685,10 @@ func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t int, st int)
         return
     }
     if c.ts.kind(st) != KSlice || c.ts.elem(st) != elem {
-        c.errorf(call.Pos, fmt.Sprintf("{}: cannot copy {} into {} (the same element type, or a string into a []u8)", name, c.ts.str(st), c.ts.str(t)))
+        c.errorf(call.Pos, fmt.Sprintf("%v: cannot copy %v into %v (the same element type, or a string into a []u8)", name, c.ts.str(st), c.ts.str(t)))
         return
     }
     if !c.isCopy(elem) {
-        c.errorf(call.Pos, fmt.Sprintf("{}: {} is not a copy type: copy its elements one by one (with clone, or moving them)", name, c.ts.str(elem)))
+        c.errorf(call.Pos, fmt.Sprintf("%v: %v is not a copy type: copy its elements one by one (with clone, or moving them)", name, c.ts.str(elem)))
     }
 }

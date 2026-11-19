@@ -15,7 +15,7 @@ struct Point {
 }
 
 func (p Point) String() string {
-    return fmt.Sprintf("({}, {})", p.x, p.y)
+    return fmt.Sprintf("(%v, %v)", p.x, p.y)
 }
 
 // an io.Writer of our own: counts what goes through it
@@ -42,11 +42,11 @@ func main() error {
     let p = Point{ x: 1, y: 2 }
     fmt.Println("point", p, 3, true)
     fmt.Println(fmt.Sprint(1, 2, "a", "b", 3))
-    fmt.Printf("{} + {} = {}\n", 1, 2, 3)
+    fmt.Printf("%v + %v = %v\n", 1, 2, 3)
     fmt.Println([]int{1, 2, 3}, []string{"x", "y"})
     // a literal template is checked when compiling; another one at run time
-    let two = "{} {}"
-    let one = "{}"
+    let two = "%v %v"
+    let one = "%v"
     fmt.Println(fmt.Sprintf(two, "only one"))
     fmt.Println(fmt.Sprintf(one, 1, 2))
 
@@ -73,12 +73,12 @@ func main() error {
 
     // a bufio.Writer over stdout
     let mut w = bufio.NewWriter(os.Stdout())
-    let _, ?err = fmt.Fprintf(mut w, "buffered {}\n", "output")
+    let _, ?err = fmt.Fprintf(mut w, "buffered %v\n", "output")
     let ?err = w.Flush()
 
     // Errorf keeps sentinels
     let _, e = os.Open("missing.txt")
-    let wrapped = fmt.Errorf("loading config: {}", e)
+    let wrapped = fmt.Errorf("loading config: %v", e)
     fmt.Println(wrapped)
     fmt.Println(errors.Is(wrapped, os.ErrNotExist))
     return error.No

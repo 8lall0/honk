@@ -619,7 +619,7 @@ func feed(body own Body, p pipe, limit int) {
         let n, err = b.Read(mut buf)
         total += n
         if limit >= 0 && total > limit {
-            p.end(error(format("http: ContentLength={} with Body length {}", limit, total)), Header{})
+            p.end(error(format("http: ContentLength=%v with Body length %v", limit, total)), Header{})
             return
         }
         if n > 0 {
@@ -629,7 +629,7 @@ func feed(body own Body, p pipe, limit int) {
             if !errors.Is(err, io.EOF) {
                 p.end(err, Header{})
             } else if limit >= 0 && total != limit {
-                p.end(error(format("http: ContentLength={} with Body length {}", limit, total)), Header{})
+                p.end(error(format("http: ContentLength=%v with Body length %v", limit, total)), Header{})
             } else {
                 p.end(error.No, b.Trailer())
             }

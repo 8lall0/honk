@@ -29,7 +29,7 @@ func main() error {
         let _, _ = fmt.Fprint(mut w, "hello, world")
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
-    let base = fmt.Sprintf("http://{}", l.Addr())
+    let base = fmt.Sprintf("http://%v", l.Addr())
     let _ = gp.Go(http.Serve(own l, own mux))
     let clients = 8
     let per = 2000
@@ -46,7 +46,7 @@ func main() error {
     let rps = f64(ok) / time.Since(t).Seconds()
     fmt.Println("http1rps", strconv.FormatFloat(rps, 'f', 0), "req/s", "higher")
     if ok != clients * per {
-        return error(fmt.Sprintf("{} of {} requests failed", clients * per - ok, clients * per))
+        return error(fmt.Sprintf("%v of %v requests failed", clients * per - ok, clients * per))
     }
     return error.No
 }

@@ -44,7 +44,7 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
         }
         s = c.rangeChan(f)
     } else {
-        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over {} ({}): only slices, strings, maps and channels", exprString(f.Range), c.ts.str(t)))
+        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v (%v): only slices, strings, maps and channels", exprString(f.Range), c.ts.str(t)))
         return
     }
     c.info.Ranges.set(f.Id, clone(s))
@@ -84,7 +84,7 @@ func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
     }
     if !c.ts.isIntType(t) || (!c.ts.isUntyped(lt) && lt != t) || (!c.ts.isUntyped(ht) && ht != t) ||
         (c.ts.isUntyped(lt) && !c.ts.assignable(lt, t)) || (c.ts.isUntyped(ht) && !c.ts.assignable(ht, t)) {
-        c.errorf(pos, fmt.Sprintf("for i in lo..hi needs integers of one type, not {} and {}", c.ts.str(lt), c.ts.str(ht)))
+        c.errorf(pos, fmt.Sprintf("for i in lo..hi needs integers of one type, not %v and %v", c.ts.str(lt), c.ts.str(ht)))
         return
     }
     let tname = c.ts.str(t)

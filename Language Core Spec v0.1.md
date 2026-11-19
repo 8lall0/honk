@@ -143,7 +143,7 @@ Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
 
 ### Formatting and output
 
-**Every value formats, and the same way everywhere**: `str(x)`, `fmt.Sprintf("{}", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
+**Every value formats, and the same way everywhere**: `str(x)`, `fmt.Sprintf("%v", x)` and `fmt.Println(x)` give the same text. A type with a `String() string` method (read receiver) formats through it; otherwise:
 
 - **Floats** print the shortest text that reads back as the same value, always with a `.` or an exponent so they never look like integers: `2.0`, `0.1`, `1e+21`, `NaN`, `+Inf`, `-Inf`.
 - **Structs** print like their literal, `Point{x: 1, y: -2}`, and **enums** like their constructor, `Circle(1.5)` or `Empty`. Outside module `main` the name is qualified: `geometry.Circle(2.0)`.
@@ -153,22 +153,22 @@ Level.Mid(3) < Level.Mid(4)        // true: same variant, payload decides
 | Built-in | Result |
 | --- | --- |
 | `str(x) string` | text of any value (`"42"`, `"é"`, `"true"`, `"2.5"`, `"Point{x: 1, y: 2}"`, `"[1 2]"`) |
-| `fmt.Sprintf(tmpl, args...) string` | replaces each `{}` in order; `{{` and `}}` are literal braces |
+| `fmt.Sprintf(tmpl, args...) string` | Go's verbs: `%v` (the value, as Println prints it), `%d`, `%s`, `%q`, `%x`, `%X`, `%o`, `%b`, `%c`, `%U`, `%e`, `%f`, `%g` (and upper-case forms), `%t`; flags `+ - # 0` and space, width and precision (`%8.2f`, `%-10s`, `%*d`); `%%` is a percent sign |
 | `strconv.FormatInt(n, base)` | an integer in base 2 to 36: `strconv.FormatInt(255, 16) == "ff"` (`FormatUint` for a `u64`) |
 
-**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("{} items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr), and implements `fmt`, `strings`, `strconv`, `errors` and `unicode/utf8` over a few more (`format`, `index`, `str_base`, `wrap`, `decode_rune`, `append_rune`); they are a compile error outside it, which names the function to use instead.
+**Output goes through the `fmt` module**, as in Go: `fmt.Println(a, b)`, `fmt.Print`, `fmt.Printf("%d items\n", n)`, and `fmt.Fprintln(mut w, x)` for any `io.Writer` (`os.Stderr()` for standard error). Parsing numbers is in `strconv`: `strconv.Atoi(s)`, or `strconv.ParseInt(s, 0)` to accept a `0x`, `0b` or `0o` prefix. The standard library itself writes with two internal built-ins, `print(x)` and `eprint(x)` (a value and a newline, to stdout or stderr), and implements `fmt`, `strings`, `strconv`, `errors` and `unicode/utf8` over a few more (`format`, `index`, `str_base`, `wrap`, `decode_rune`, `append_rune`); they are a compile error outside it, which names the function to use instead.
 
 ```
 let line = 12
-let msg = fmt.Sprintf("{}: found {} items, {}", path, n, ok)
+let msg = fmt.Sprintf("%s: found %d items, %t", path, n, ok)
 fmt.Println(msg)
 
 ?err {
-    return errors.Wrap(own err, fmt.Sprintf("line {}", line))
+    return errors.Wrap(own err, fmt.Sprintf("line %d", line))
 }
 ```
 
-- When `fmt.Sprintf`'s template is a **string literal**, the compiler checks that the number of `{}` matches the arguments (and formats it inline); another template is formatted at run time.
+- When the template of `fmt.Printf`, `Sprintf`, `Errorf`, `Fprintf` (or any function whose name ends in `f` and whose last parameters are `string, ...any`, as `go vet` reads them) is a **string literal**, the compiler checks it: each verb must fit its argument (`%d` an integer or rune, `%s` a string, `[]u8`, error or Stringer, `%f` a float, `%t` a bool; a defined type such as `time.Duration` takes `%v` or `%s`, or a conversion) and the count must match. `%T`, `%p`, `%w` and `%[n]` indexes are not supported. A template of bare `%v` verbs is built inline; others, and templates that are not literals, are formatted at run time, where a wrong verb prints `%!d(value)`, a missing argument `%!d(MISSING)` and extra ones `%!(EXTRA value, ...)`. (Until 2026-11-19 templates used `{}`; a literal template with `{}`, arguments and no verb is an error for now.)
 - `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message; `error.No` prints `error.No`.
 
 ### Defined types
@@ -929,7 +929,7 @@ let ErrNotFound = error("not found")
 
 func Get(key string) (string, error) {
     ...
-    return "", errors.Wrap(ErrNotFound, fmt.Sprintf("get {}", key))   // "get k: not found"
+    return "", errors.Wrap(ErrNotFound, fmt.Sprintf("get %s", key))   // "get k: not found"
 }
 
 // a caller
@@ -1428,7 +1428,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
 | `errors` | `New`, `Is` |
 | `io` | interfaces `Reader`, `Writer`, `Closer`, `StringWriter`, `ReadWriter`, `ReadCloser`, `WriteCloser`; `Copy`, `ReadAll`, `WriteString`; `EOF`, `ErrUnexpectedEOF`, `ErrShortWrite`; `SeekStart`, `SeekCurrent`, `SeekEnd` |
-| `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (templates use `{}`; `Errorf` keeps sentinels) |
+| `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (Go's verbs, checked when the template is a literal; `Errorf` keeps sentinels) |
 | `bytes` | `Buffer` (`NewBuffer`, `NewBufferString`; a Reader and a Writer), `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix` |
 | `thread` | `Pool` (`NewPool`, `New`, `Default`; methods `Go`, `Size`, `Resize`) |
 | `context` | cancellation, Go's `context` without values: `Background`, `WithCancel(parent) (Context, func())`, `WithTimeout(parent, d)`, `WithDeadline(parent, t)`; methods `Done() chan bool` (closed when done), `Err()` (`error.No`, `Canceled` or `DeadlineExceeded`), `Deadline() (time.Time, bool)`. A child is done with its parent; canceling it leaves the parent alone |
@@ -1498,7 +1498,7 @@ import "testing"
 func TestCount(t mut testing.T) {
     let order, _ = Count("the goose and the goose")
     if len(order) != 3 {
-        t.Errorf("got {} distinct words, want 3", len(order))
+        t.Errorf("got %d distinct words, want 3", len(order))
     }
 }
 

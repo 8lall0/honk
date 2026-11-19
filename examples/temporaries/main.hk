@@ -9,7 +9,7 @@ struct Res {
 }
 
 func (r mut Res) drop() {
-    fmt.Println(fmt.Sprintf("drop {}", r.name))
+    fmt.Println(fmt.Sprintf("drop %v", r.name))
 }
 
 struct Pair {
@@ -32,7 +32,7 @@ struct Num {
 }
 
 func (x mut Num) drop() {
-    fmt.Println(fmt.Sprintf("drop num {}", x.n))
+    fmt.Println(fmt.Sprintf("drop num %v", x.n))
 }
 
 func num(n int) Num {
@@ -56,21 +56,21 @@ func early() int {
 }
 
 func show(r Res) {
-    fmt.Println(fmt.Sprintf("show {}", r.name))
+    fmt.Println(fmt.Sprintf("show %v", r.name))
 }
 
 func main() {
     fmt.Println(res("field read").name)
     fmt.Println(len(pair().a.name))
     let kept = pair().b // b is moved out; the rest of the pair is dropped
-    fmt.Println(fmt.Sprintf("kept {}", kept.name))
+    fmt.Println(fmt.Sprintf("kept %v", kept.name))
     show(res("argument"))
     if res("condition").name == "condition" {
         fmt.Println("the condition's temporary lives through the if")
     }
     let mut i = 0
     for res("loop").name == "loop" && i < 2 {
-        fmt.Println(fmt.Sprintf("iteration {}", i))
+        fmt.Println(fmt.Sprintf("iteration %v", i))
         i++
     }
     // an element of a temporary moves out as a copy; the slice drops its own
@@ -85,9 +85,9 @@ func main() {
     }
     fmt.Println(true || res("never").name == "")
     let n = num(1).n
-    fmt.Println(fmt.Sprintf("n {}", n))
-    fmt.Println(fmt.Sprintf("returned {}", numField(2)))
-    fmt.Println(fmt.Sprintf("early {}", early()))
+    fmt.Println(fmt.Sprintf("n %v", n))
+    fmt.Println(fmt.Sprintf("returned %v", numField(2)))
+    fmt.Println(fmt.Sprintf("early %v", early()))
     for k in 0..2 {
         if res("break condition").name != "" && k == 1 {
             let _body = res("break body")

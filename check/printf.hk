@@ -1,0 +1,265 @@
+// Templates of fmt.Printf and friends, checked when they are literals:
+// Go's verbs, flags, width and precision, each verb fitting its argument.
+module check
+
+import "fmt"
+import "strings"
+import "syntax"
+
+// FVerb is one verb of a template (% excluded).
+struct FVerb {
+    verb   rune
+    flags  string
+    wstar  bool // width *: takes an int argument
+    pstar  bool // precision *
+    simple bool // no flags, width or precision
+}
+
+// parseVerbs reads a Go-style template: its verbs, or an error.
+func parseVerbs(t string) ([]FVerb, string) {
+    let mut vs []FVerb
+    let mut i = 0
+    for i < len(t) {
+        if t[i] != '%' {
+            i++
+            continue
+        }
+        i++
+        let mut v = FVerb{ simple: true }
+        for i < len(t) && (t[i] == '-' || t[i] == '+' || t[i] == '#' || t[i] == '0' || t[i] == ' ') {
+            append(mut v.flags, str(rune(t[i])))
+            v.simple = false
+            i++
+        }
+        if i < len(t) && t[i] == '*' {
+            v.wstar = true
+            v.simple = false
+            i++
+        } else {
+            for i < len(t) && t[i] >= '0' && t[i] <= '9' {
+                v.simple = false
+                i++
+            }
+        }
+        if i < len(t) && t[i] == '.' {
+            v.simple = false
+            i++
+            if i < len(t) && t[i] == '*' {
+                v.pstar = true
+                i++
+            } else {
+                for i < len(t) && t[i] >= '0' && t[i] <= '9' {
+                    i++
+                }
+            }
+        }
+        if i >= len(t) {
+            return vs, "the template ends inside a verb (a lone %: write %%)"
+        }
+        if t[i] == '[' {
+            return vs, "argument indexes (%[n]v) are not supported"
+        }
+        let c = t[i]
+        i++
+        if c == '%' {
+            continue
+        }
+        if c >= 0x80 {
+            return vs, "a verb is one ASCII letter after %"
+        }
+        let r = rune(c)
+        if r == 'T' || r == 'p' || r == 'w' {
+            return vs, fmt.Sprintf("%%%v is not supported", str(r))
+        }
+        if !isVerb(r) {
+            if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+                return vs, fmt.Sprintf("unknown verb %%%v", str(r))
+            }
+            return vs, "a lone % (write %% for a percent sign)"
+        }
+        v.verb = r
+        append(mut vs, own v)
+    }
+    return vs, ""
+}
+
+func isVerb(r rune) bool {
+    match r {
+        'v', 'd', 's', 'q', 'x', 'X', 'o', 'b', 'c', 'U', 'e', 'E', 'f', 'F', 'g', 'G', 't' {
+            return true
+        }
+        else {
+        }
+    }
+    return false
+}
+
+// oldLooking: a template written before Go's verbs (2026-11-19): {} and
+// arguments, no verb. An error for a while, so that such a template is
+// not printed as text unnoticed.
+func oldLooking(t string, nargs int) bool {
+    if nargs == 0 || !strings.Contains(t, "{}") {
+        return false
+    }
+    let vs, msg = parseVerbs(t)
+    return msg == "" && len(vs) == 0
+}
+
+// printfLike: a call of a function whose last parameters are a template
+// and ...any and whose name ends in f (Go vet's rule): fmt.Printf,
+// Sprintf, Errorf, Fprintf, testing's Errorf and Logf, your own.
+func (c Checker) printfLike(name string, params []PType) bool {
+    let n = len(params)
+    if n < 2 || !strings.HasSuffix(name, "f") {
+        return false
+    }
+    return c.ts.u(params[n - 2].T) == TString && c.ts.elem(params[n - 1].T) == TAny
+}
+
+// checkPrintf checks a literal template (argument ti of call) against the
+// arguments after it.
+func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
+    if ti >= len(call.Args) {
+        return
+    }
+    let lit = call.Args[ti].X
+    if !(lit is syntax.EString) {
+        return
+    }
+    let mut text = ""
+    if lit is syntax.EString(s) {
+        text = clone(s.Val)
+    }
+    if oldLooking(text, len(call.Args) - ti - 1) {
+        c.errorf(exprPos(lit), fmt.Sprintf("%v: templates use Go's verbs: %%v (or %%d, %%s...) where {} was", name))
+        return
+    }
+    if ti + 1 < len(call.Args) && call.Args[len(call.Args) - 1].Spread {
+        return // args...: unknown count
+    }
+    let vs, msg = parseVerbs(text)
+    if msg != "" {
+        c.errorf(exprPos(lit), fmt.Sprintf("%v: %v", name, msg))
+        return
+    }
+    let mut k = ti + 1
+    for v in vs {
+        if v.wstar {
+            if k < len(call.Args) && !c.ts.isIntType(c.typeOf(call.Args[k].X)) && !c.ts.isIface(c.typeOf(call.Args[k].X)) {
+                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * width takes an int, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
+            }
+            k++
+        }
+        if v.pstar {
+            if k < len(call.Args) && !c.ts.isIntType(c.typeOf(call.Args[k].X)) && !c.ts.isIface(c.typeOf(call.Args[k].X)) {
+                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * precision takes an int, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
+            }
+            k++
+        }
+        if k >= len(call.Args) {
+            k++
+            continue
+        }
+        let t = c.typeOf(call.Args[k].X)
+        let why = c.verbFits(v.verb, t)
+        if why != "" {
+            c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: %%%v %v, not %v (%v)", name, str(v.verb), why, c.ts.str(t), exprString(call.Args[k].X)))
+        }
+        k++
+    }
+    let given = len(call.Args) - ti - 1
+    let used = k - ti - 1
+    if used != given {
+        c.errorf(call.Pos, fmt.Sprintf("%v: the template takes %v argument(s), %v given", name, used, given))
+    }
+}
+
+// verbFits: "" when verb r can format a t, else what it needs.
+func (c mut Checker) verbFits(r rune, t int) string {
+    if t == TInvalid || c.ts.isIface(t) || r == 'v' {
+        return ""
+    }
+    let u = c.ts.u(t)
+    let defined = c.ts.list[t].Defined
+    let isInt = c.ts.isIntType(t) || u == TRune || t == TUntypedRune
+    let isStr = u == TString
+    let bytes = c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8
+    let stringer = c.hasStringMethod(t) || u == TError
+    if defined && r != 's' && r != 'q' {
+        return fmt.Sprintf("needs a value of a basic type (convert it: %v(x))", c.ts.str(u))
+    }
+    match r {
+        'd', 'o', 'c', 'U' {
+            if isInt {
+                return ""
+            }
+            return "needs an integer"
+        }
+        'b', 'x', 'X' {
+            if isInt || c.ts.isFloat(t) || (r != 'b' && (isStr || bytes)) {
+                return ""
+            }
+            if r == 'b' {
+                return "needs an integer or a float"
+            }
+            return "needs an integer, a float, a string or a []u8"
+        }
+        'q' {
+            if isInt || isStr || bytes {
+                return ""
+            }
+            return "needs a string, a []u8 or a rune"
+        }
+        's' {
+            if isStr || bytes || stringer {
+                return ""
+            }
+            return "needs a string, a []u8, an error or a type with a String method"
+        }
+        'e', 'E', 'f', 'F', 'g', 'G' {
+            if c.ts.isFloat(t) {
+                return ""
+            }
+            return "needs a float"
+        }
+        't' {
+            if u == TBool {
+                return ""
+            }
+            return "needs a bool"
+        }
+        else {
+        }
+    }
+    return ""
+}
+
+// hasStringMethod: t has a String() string method (fmt prints it so).
+func (c Checker) hasStringMethod(t int) bool {
+    let n = c.ts.methodsOf(t)
+    return n >= 0 && c.ts.named[n].Kind != NIface && c.ts.named[n].Methods.has("String")
+}
+
+// inlineTemplate: a literal Sprintf template the backend builds in place.
+func inlineTemplate(e syntax.Expr) bool {
+    if e is syntax.EString(s) {
+        return plainV(s.Val) && !oldLooking(s.Val, 1)
+    }
+    return false
+}
+
+// plainV: every verb of a Go-style template is a bare %v (%% aside): the
+// backend then builds the string in place (appendTemplate); any other
+// template is formatted by fmt.Sprintf at run time.
+func plainV(text string) bool {
+    let vs, msg = parseVerbs(text)
+    if msg != "" {
+        return false
+    }
+    for v in vs {
+        if v.verb != 'v' || !v.simple {
+            return false
+        }
+    }
+    return true
+}

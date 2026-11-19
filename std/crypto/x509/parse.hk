@@ -56,16 +56,16 @@ struct Name {
 func (n Name) String() string {
     let mut parts []string
     if n.CommonName != "" {
-        append(mut parts, format("CN={}", n.CommonName))
+        append(mut parts, format("CN=%v", n.CommonName))
     }
     for let mut i = len(n.OrganizationalUnit) - 1; i >= 0; i-- {
-        append(mut parts, format("OU={}", n.OrganizationalUnit[i]))
+        append(mut parts, format("OU=%v", n.OrganizationalUnit[i]))
     }
     for let mut i = len(n.Organization) - 1; i >= 0; i-- {
-        append(mut parts, format("O={}", n.Organization[i]))
+        append(mut parts, format("O=%v", n.Organization[i]))
     }
     for let mut i = len(n.Country) - 1; i >= 0; i-- {
-        append(mut parts, format("C={}", n.Country[i]))
+        append(mut parts, format("C=%v", n.Country[i]))
     }
     return strings.Join(parts, ",")
 }
@@ -197,7 +197,7 @@ func oid(b []u8, start int, end int) string {
 }
 
 func malformed(what string) error {
-    return error(format("x509: malformed {}", what))
+    return error(format("x509: malformed %v", what))
 }
 
 // text is a directory string's content as UTF-8 (UTF8String,
@@ -730,7 +730,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
                         }
                     } else if base.ok && base.tag == 0x87 {
                         let n = (base.end - base.start) / 2
-                        let cidr = format("{}/{}", ipText(b, base.start, base.start + n), maskBits(b, base.start + n, base.end))
+                        let cidr = format("%v/%v", ipText(b, base.start, base.start + n), maskBits(b, base.start + n, base.end))
                         if trees.tag == 0xa0 {
                             append(mut c.PermittedIPRanges, own cidr)
                         } else {

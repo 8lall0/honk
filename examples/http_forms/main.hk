@@ -57,7 +57,7 @@ func serve(s own http.Server, l own net.Listener, cert own tls.Certificate, secu
     } else {
         err = s.Serve(own l)
     }
-    send(done, fmt.Sprintf("serve returned: {}", err))
+    send(done, fmt.Sprintf("serve returned: %v", err))
 }
 
 func fetch(c own http.Client, url own string, out chan string) {
@@ -68,7 +68,7 @@ func fetch(c own http.Client, url own string, out chan string) {
     }
     let textData, _ = io.ReadAll(mut r.Body)
     let text, _ = string(clone(textData))
-    send(out, fmt.Sprintf("{} {}", r.Proto, text))
+    send(out, fmt.Sprintf("%v %v", r.Proto, text))
 }
 
 func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) error {
@@ -82,7 +82,7 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     if secure {
         scheme = "https"
     }
-    let base = fmt.Sprintf("{}://{}", scheme, addr)
+    let base = fmt.Sprintf("%v://%v", scheme, addr)
     let mut c = http.NewClient()
     c.TLSClientConfig.RootCAs = clone(roots)
 

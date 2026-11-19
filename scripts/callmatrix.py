@@ -30,7 +30,7 @@ func at(n int) int { return n }
 func mk() []S {
     let mut xs []S
     for n in 0..4 {
-        append(mut xs, S{ name: fmt.Sprintf("n{}", n), items: []string{fmt.Sprintf("a{}", n), fmt.Sprintf("b{}", n)} })
+        append(mut xs, S{ name: fmt.Sprintf("n%v", n), items: []string{fmt.Sprintf("a%v", n), fmt.Sprintf("b%v", n)} })
     }
     return xs
 }

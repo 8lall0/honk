@@ -49,7 +49,7 @@ func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWr
     let mut r = parsePattern(pattern)
     for i in 0..len(m.routes) {
         if samePattern(m.routes[i], r) {
-            panic(format("pattern {} conflicts with pattern {}: they match the same requests", strings.TrimSpace(pattern), m.routes[i].text))
+            panic(format("pattern %v conflicts with pattern %v: they match the same requests", strings.TrimSpace(pattern), m.routes[i].text))
         }
     }
     r.h = handler
@@ -65,13 +65,13 @@ func parsePattern(pattern string) route {
     if sp >= 0 && (slash < 0 || sp < slash) {
         r.method = clone(rest[0:sp])
         if !validMethod(r.method) {
-            panic(format("parsing {}: invalid method {}", r.text, r.method))
+            panic(format("parsing %v: invalid method %v", r.text, r.method))
         }
         rest = strings.TrimLeft(clone(rest[sp + 1:len(rest)]), " \t")
     }
     let start = strings.Index(rest, "/")
     if start < 0 {
-        panic(format("parsing {}: host/path missing /", r.text))
+        panic(format("parsing %v: host/path missing /", r.text))
     }
     r.host = clone(rest[0:start])
     let p = clone(rest[start + 1:len(rest)])
@@ -85,7 +85,7 @@ func parsePattern(pattern string) route {
         let last = i == len(parts) - 1
         if s == "" {
             if !last {
-                panic(format("parsing {}: empty segment", r.text))
+                panic(format("parsing %v: empty segment", r.text))
             }
             // a trailing slash: the subtree
             append(mut r.segs, segment{ kind: segMulti })
@@ -95,12 +95,12 @@ func parsePattern(pattern string) route {
             let name = clone(s[1:len(s) - 1])
             if name == "$" {
                 if !last {
-                    panic(format("parsing {}: {{$}} not at end", r.text))
+                    panic(format("parsing %v: {$} not at end", r.text))
                 }
                 append(mut r.segs, segment{ kind: segEnd })
             } else if strings.HasSuffix(name, "...") {
                 if !last {
-                    panic(format("parsing {}: {{...}} wildcard not at end", r.text))
+                    panic(format("parsing %v: {...} wildcard not at end", r.text))
                 }
                 append(mut r.segs, segment{ kind: segMulti, text: strings.TrimSuffix(name, "...") })
             } else {
@@ -109,11 +109,11 @@ func parsePattern(pattern string) route {
             continue
         }
         if strings.Contains(s, "{") || strings.Contains(s, "}") {
-            panic(format("parsing {}: bad wildcard segment (must be the whole segment)", r.text))
+            panic(format("parsing %v: bad wildcard segment (must be the whole segment)", r.text))
         }
         let lit, err = url.PathUnescape(s)
         if err != error.No {
-            panic(format("parsing {}: {}", r.text, err))
+            panic(format("parsing %v: %v", r.text, err))
         }
         append(mut r.segs, segment{ kind: segLit, text: lit })
     }

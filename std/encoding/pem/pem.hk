@@ -40,7 +40,7 @@ func Decode(data []u8) (Block, []u8, bool) {
             at = lineEnd
             continue
         }
-        let endMarker = format("-----END {}-----", typ)
+        let endMarker = format("-----END %v-----", typ)
         let end = indexFrom(text, endMarker, lineEnd)
         if end < 0 {
             return Block{}, []u8{}, false
@@ -94,11 +94,11 @@ func indexFrom(s string, sub string, from int) int {
 
 // EncodeToMemory is b as a PEM block (lines of 64 characters).
 func EncodeToMemory(b Block) []u8 {
-    let mut out = format("-----BEGIN {}-----\n", b.Type)
+    let mut out = format("-----BEGIN %v-----\n", b.Type)
     let keys = b.Headers.keys()
     for i in 0..len(keys) {
         let v, _ = b.Headers.get(keys[i])
-        append(mut out, format("{}: {}\n", keys[i], v))
+        append(mut out, format("%v: %v\n", keys[i], v))
     }
     if len(keys) > 0 {
         append(mut out, "\n")
@@ -112,6 +112,6 @@ func EncodeToMemory(b Block) []u8 {
         append(mut out, clone(enc[i:j]))
         append(mut out, "\n")
     }
-    append(mut out, format("-----END {}-----\n", b.Type))
+    append(mut out, format("-----END %v-----\n", b.Type))
     return []u8(out)
 }

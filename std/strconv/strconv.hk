@@ -20,14 +20,14 @@ let badBase = 3
 // numError is Go's NumError text for an outcome of parseUint:
 // strconv.Atoi: parsing "x": invalid syntax.
 func numError(fn string, s string, outcome int, base int) error {
-    let what = format("strconv.{}: parsing {}", fn, Quote(s))
+    let what = format("strconv.%v: parsing %v", fn, Quote(s))
     if outcome == badSyntax {
         return wrap(ErrSyntax, what)
     }
     if outcome == outOfRange {
         return wrap(ErrRange, what)
     }
-    return error(format("{}: invalid base {}", what, base))
+    return error(format("%v: invalid base %v", what, base))
 }
 
 func lower(c u8) u8 {
@@ -444,7 +444,7 @@ func ParseBool(s string) (bool, error) {
     if s == "0" || s == "f" || s == "F" || s == "FALSE" || s == "false" || s == "False" {
         return false, error.No
     }
-    return false, wrap(ErrSyntax, format("strconv.ParseBool: parsing {}", Quote(s)))
+    return false, wrap(ErrSyntax, format("strconv.ParseBool: parsing %v", Quote(s)))
 }
 
 let hexDigits = "0123456789abcdef"

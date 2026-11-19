@@ -14,7 +14,7 @@ import "thread"
 func client(base own string, k int, out chan int) {
     let mut sum = 0
     for i in 0..5 {
-        let mut resp, err = http.Get(fmt.Sprintf("{}/sq/{}?from={}", base, k * 5 + i, k))
+        let mut resp, err = http.Get(fmt.Sprintf("%v/sq/%v?from=%v", base, k * 5 + i, k))
         if err != error.No {
             fmt.Println("client", k, err)
             send(out, -1)
@@ -39,7 +39,7 @@ func main() error {
         let _, _ = fmt.Fprint(mut w, n * n)
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
-    let base = fmt.Sprintf("http://{}", l.Addr())
+    let base = fmt.Sprintf("http://%v", l.Addr())
     let _ = gp.Go(http.Serve(own l, own mux))
     let clients = 30
     let out = make(chan int, clients)

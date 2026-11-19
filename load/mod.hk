@@ -90,15 +90,15 @@ func ParseMod(src string) (ModFile, int, string) {
                     return m, i + 1, "expected 'require <path> <version>'"
                 }
                 if !IsDepPath(fields[1]) || strings.Contains(fields[1], "..") || strings.HasSuffix(fields[1], "/") {
-                    return m, i + 1, fmt.Sprintf("invalid module path {}: a host and a path, like github.com/user/repo",
+                    return m, i + 1, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo",
                         strconv.Quote(fields[1]))
                 }
                 if !ValidVersion(fields[2]) {
-                    return m, i + 1, fmt.Sprintf("invalid version {}: a semantic version tag, like v1.2.3", strconv.Quote(fields[2]))
+                    return m, i + 1, fmt.Sprintf("invalid version %v: a semantic version tag, like v1.2.3", strconv.Quote(fields[2]))
                 }
                 for r in m.Requires {
                     if r.Path == fields[1] {
-                        return m, i + 1, fmt.Sprintf("{} is required twice", fields[1])
+                        return m, i + 1, fmt.Sprintf("%v is required twice", fields[1])
                     }
                 }
                 append(mut m.Requires, Require{ Path: clone(fields[1]), Version: clone(fields[2]), Indirect: indirect, Line: i + 1 })
@@ -108,17 +108,17 @@ func ParseMod(src string) (ModFile, int, string) {
                     return m, i + 1, "expected 'replace <path> => <directory>'"
                 }
                 if !IsDepPath(fields[1]) {
-                    return m, i + 1, fmt.Sprintf("invalid module path {}: a host and a path, like github.com/user/repo",
+                    return m, i + 1, fmt.Sprintf("invalid module path %v: a host and a path, like github.com/user/repo",
                         strconv.Quote(fields[1]))
                 }
                 let d = fields[3]
                 if !path.IsAbs(d) && !strings.HasPrefix(d, "./") && !strings.HasPrefix(d, "../") && d != "." && d != ".." {
-                    return m, i + 1, fmt.Sprintf("replace {}: the replacement is a local directory, written ./dir, ../dir or absolute",
+                    return m, i + 1, fmt.Sprintf("replace %v: the replacement is a local directory, written ./dir, ../dir or absolute",
                         fields[1])
                 }
                 for r in m.Replaces {
                     if r.Path == fields[1] {
-                        return m, i + 1, fmt.Sprintf("{} is replaced twice", fields[1])
+                        return m, i + 1, fmt.Sprintf("%v is replaced twice", fields[1])
                     }
                 }
                 append(mut m.Replaces, Replace{ Path: clone(fields[1]), Dir: clone(d), Line: i + 1 })
@@ -130,7 +130,7 @@ func ParseMod(src string) (ModFile, int, string) {
                 append(mut m.Links, clone(fields[1]))
             }
             else {
-                return m, i + 1, fmt.Sprintf("unknown directive {} (module, require, replace, link)", strconv.Quote(fields[0]))
+                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link)", strconv.Quote(fields[0]))
             }
         }
     }
@@ -344,7 +344,7 @@ func ReadSum(root string) (map[string]string, error) {
             continue
         }
         if len(f) != 3 {
-            return sums, error(fmt.Sprintf("honk.sum:{}: expected 'path version hash'", i + 1))
+            return sums, error(fmt.Sprintf("honk.sum:%v: expected 'path version hash'", i + 1))
         }
         sums.set(f[0] + " " + f[1], clone(f[2]))
     }
@@ -438,7 +438,7 @@ func FindRoot(dir string) (string, error) {
         }
         let up = parent(d)
         if up == d {
-            return "", error(fmt.Sprintf("no honk.mod found in {} or any parent directory", dir))
+            return "", error(fmt.Sprintf("no honk.mod found in %v or any parent directory", dir))
         }
         d = up
     }
@@ -450,7 +450,7 @@ func ReadMod(root string) (ModFile, error) {
     let text, _ = string(data)
     let m, line, msg = ParseMod(text)
     if line != 0 {
-        return m, error(fmt.Sprintf("honk.mod:{}: {}", line, msg))
+        return m, error(fmt.Sprintf("honk.mod:%v: %v", line, msg))
     }
     return m, error.No
 }

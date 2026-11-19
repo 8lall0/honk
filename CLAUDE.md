@@ -423,8 +423,22 @@ changed) before committing.
   zero: the compiler imports math/big, so it waits for the next seed). `parse_int` is gone: `strconv.Atoi`,
   `strconv.ParseInt(s, 0)`. The backend compiles std functions only
   when referenced (`stdQueue`).
-- Formatting: `str`, `fmt.Sprintf("{}", ...)` (a literal
-  template; checked at compile time). Every value formats, the same way
+- Formatting: `str`, `fmt.Sprintf("%v", ...)`. **Go's verbs**
+  (2026-11-19, user's call: "golang style format, more explicit"; they
+  replaced `{}` templates): %v %d %s %q %x %X %o %b %c %U %e %E %f %F %g
+  %G %t, flags + - # 0 space, width/precision (numbers or *), %%.
+  std/fmt Sprintf formats at run time (`formatArg`, `fmtInteger`,
+  `fmtFloat` over strconv.FormatFloat, `fmtText`; %v = Println's text,
+  so 2.0 stays 2.0); no %T/%p/%w/%[n]; bad/missing/extra arguments show
+  values without type names. A literal template is checked
+  (check/printf.hk `checkPrintf`, from variadicCall, for callees whose
+  name ends in f with `string, ...any` last: go vet's rule; C functions
+  excluded): each verb fits its argument's type (defined types take %v/%s
+  only), counts match. Bare-%v literal Sprintf templates are built inline
+  (`plainV`, call.hk → .format → appendTemplate), the rest call
+  fmt.Sprintf. A literal template with {} + arguments + no verb is an
+  error for now (`oldLooking`). The 1031 templates of the repository were
+  converted by script (three-phase bootstrap; seed regenerated). Every value formats, the same way
   as `fmt.Println` (decided 2026-11-03): a top-level `String() string`
   method is called (`stringMethod` in gbuiltins.hk), else `textFn`
   (slices `[1 2]`, maps `map["a":1]`, `&v`, interfaces, `chan`, `func`).
@@ -753,7 +767,7 @@ changed) before committing.
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
   ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
-  (`sentinelBits`). Deviations forced by the language: fmt templates use `{}` and Print* return nothing,
+  (`sentinelBits`). Deviations forced by the language: Print* return nothing,
   `strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
 - **os/exec** (`std/os/exec`, Go's os/exec subset; `import "os/exec"`, used as `exec.`): `Command(name, args...)`
   (LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,

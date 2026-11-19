@@ -221,36 +221,36 @@ func (ts mut Types) add(key own string, t own TypeInfo) int {
 }
 
 func (ts mut Types) pointer(elem int) int {
-    return ts.add(fmt.Sprintf("p{}", elem), TypeInfo{ Kind: KPointer, Elem: elem })
+    return ts.add(fmt.Sprintf("p%v", elem), TypeInfo{ Kind: KPointer, Elem: elem })
 }
 
 func (ts mut Types) slice(elem int) int {
-    return ts.add(fmt.Sprintf("s{}", elem), TypeInfo{ Kind: KSlice, Elem: elem })
+    return ts.add(fmt.Sprintf("s%v", elem), TypeInfo{ Kind: KSlice, Elem: elem })
 }
 
 // constArg is the type standing for constant argument v of a generic.
 func (ts mut Types) constArg(v int) int {
-    return ts.add(fmt.Sprintf("k{}", v), TypeInfo{ Kind: KConst, Len: v })
+    return ts.add(fmt.Sprintf("k%v", v), TypeInfo{ Kind: KConst, Len: v })
 }
 
 func (ts mut Types) array(n int, elem int) int {
-    return ts.add(fmt.Sprintf("a{}x{}", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
+    return ts.add(fmt.Sprintf("a%vx%v", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
 }
 
 func (ts mut Types) mapOf(key int, val int) int {
-    return ts.add(fmt.Sprintf("m{},{}", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
+    return ts.add(fmt.Sprintf("m%v,%v", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
 }
 
 func (ts mut Types) rcOf(elem int) int {
-    return ts.add(fmt.Sprintf("r{}", elem), TypeInfo{ Kind: KRc, Elem: elem })
+    return ts.add(fmt.Sprintf("r%v", elem), TypeInfo{ Kind: KRc, Elem: elem })
 }
 
 func (ts mut Types) weakOf(elem int) int {
-    return ts.add(fmt.Sprintf("w{}", elem), TypeInfo{ Kind: KWeak, Elem: elem })
+    return ts.add(fmt.Sprintf("w%v", elem), TypeInfo{ Kind: KWeak, Elem: elem })
 }
 
 func (ts mut Types) chanOf(elem int) int {
-    return ts.add(fmt.Sprintf("c{}", elem), TypeInfo{ Kind: KChan, Elem: elem })
+    return ts.add(fmt.Sprintf("c%v", elem), TypeInfo{ Kind: KChan, Elem: elem })
 }
 
 func intsKey(xs []int) string {
@@ -267,9 +267,9 @@ func intsKey(xs []int) string {
 func (ts mut Types) function(params own []PType, results own []int, variadic bool) int {
     let mut key = "f"
     for i in 0..len(params) {
-        append(mut key, fmt.Sprintf("{}:{},", params[i].Mode, params[i].T))
+        append(mut key, fmt.Sprintf("%v:%v,", params[i].Mode, params[i].T))
     }
-    append(mut key, fmt.Sprintf(")({})", intsKey(results)))
+    append(mut key, fmt.Sprintf(")(%v)", intsKey(results)))
     if variadic {
         append(mut key, "v")
     }
@@ -420,7 +420,7 @@ func (ts Types) str(t int) string {
         let n = ts.list[t].Named
         let m = ts.named[n].Mod
         if m >= 0 && ts.modNames[m] != "main" {
-            return fmt.Sprintf("{}.{}", ts.modNames[m], ts.named[n].Name)
+            return fmt.Sprintf("%v.%v", ts.modNames[m], ts.named[n].Name)
         }
         return clone(ts.named[n].Name)
     } else if k == KPointer {
@@ -428,9 +428,9 @@ func (ts Types) str(t int) string {
     } else if k == KSlice {
         return "[]" + ts.str(ts.list[t].Elem)
     } else if k == KArray {
-        return fmt.Sprintf("[{}]{}", ts.list[t].Len, ts.str(ts.list[t].Elem))
+        return fmt.Sprintf("[%v]%v", ts.list[t].Len, ts.str(ts.list[t].Elem))
     } else if k == KMap {
-        return fmt.Sprintf("map[{}]{}", ts.str(ts.list[t].Elem), ts.str(ts.list[t].Val))
+        return fmt.Sprintf("map[%v]%v", ts.str(ts.list[t].Elem), ts.str(ts.list[t].Val))
     } else if k == KChan {
         return "chan " + ts.str(ts.list[t].Elem)
     } else if k == KRc {
@@ -443,7 +443,7 @@ func (ts Types) str(t int) string {
     if len(ts.list[t].Results) == 0 {
         return "no value"
     }
-    return fmt.Sprintf("({})", ts.typesString(ts.list[t].Results))
+    return fmt.Sprintf("(%v)", ts.typesString(ts.list[t].Results))
 }
 
 func modeName(m int) string {
@@ -468,11 +468,11 @@ func (ts Types) funcString(t int, skip int) string {
         }
         let m = ts.list[t].Params[i].Mode
         if m != 0 {
-            s = fmt.Sprintf("{} {}", modeName(m), s)
+            s = fmt.Sprintf("%v %v", modeName(m), s)
         }
         append(mut ps, own s)
     }
-    return fmt.Sprintf("func({}){}", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
+    return fmt.Sprintf("func(%v)%v", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
 }
 
 func (ts Types) typesString(xs []int) string {
@@ -490,7 +490,7 @@ func (ts Types) resultsString(rs []int) string {
     if len(rs) == 1 {
         return " " + ts.str(rs[0])
     }
-    return fmt.Sprintf(" ({})", ts.typesString(rs))
+    return fmt.Sprintf(" (%v)", ts.typesString(rs))
 }
 
 // methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (int, error)".
@@ -498,7 +498,7 @@ func (ts Types) methodString(f int) string {
     let s = strings.TrimPrefix(ts.funcString(f, 1), "func")
     let m = ts.list[f].Params[0].Mode
     if m != 0 {
-        return fmt.Sprintf("{} {}", modeName(m), s)
+        return fmt.Sprintf("%v %v", modeName(m), s)
     }
     return s
 }
@@ -557,10 +557,10 @@ func (ts Types) implements(t int, iface int) string {
             }
         }
         if have < 0 {
-            return fmt.Sprintf("{} has no method {}", ts.str(t), names[i])
+            return fmt.Sprintf("%v has no method %v", ts.str(t), names[i])
         }
         if !ts.sameMethod(have, want) {
-            return fmt.Sprintf("{}.{} is {}, but {} needs {}", ts.str(t), names[i], ts.methodString(have), ts.str(iface), ts.methodString(want))
+            return fmt.Sprintf("%v.%v is %v, but %v needs %v", ts.str(t), names[i], ts.methodString(have), ts.str(iface), ts.methodString(want))
         }
     }
     return ""
@@ -711,7 +711,7 @@ func (ts Types) clonable(t int, busy mut map[int]bool) string {
             return ""
         }
         if ts.named[n].Methods.has("drop") {
-            return fmt.Sprintf("{} has a drop method and no clone method, so it cannot be cloned", ts.str(t))
+            return fmt.Sprintf("%v has a drop method and no clone method, so it cannot be cloned", ts.str(t))
         }
         if busy.has(n) {
             return ""

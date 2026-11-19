@@ -383,7 +383,7 @@ func (w mut ResponseWriter) send(p []u8) {
     }
     if w.chunking {
         // one write: the size line, the data and its CRLF
-        let mut out = []u8(format("{}\r\n", strconv.FormatInt(len(p), 16)))
+        let mut out = []u8(format("%v\r\n", strconv.FormatInt(len(p), 16)))
         append(mut out, p...)
         append(mut out, []u8("\r\n")...)
         w.raw(out)
@@ -537,19 +537,19 @@ func (w mut ResponseWriter) writeHeader(p []u8) {
     append(mut out, "\r\n")
     append(mut out, w.Header.text(skip))
     if date != "" {
-        append(mut out, format("Date: {}\r\n", date))
+        append(mut out, format("Date: %v\r\n", date))
     }
     if clen != "" {
-        append(mut out, format("Content-Length: {}\r\n", clen))
+        append(mut out, format("Content-Length: %v\r\n", clen))
     }
     if ctype != "" {
-        append(mut out, format("Content-Type: {}\r\n", ctype))
+        append(mut out, format("Content-Type: %v\r\n", ctype))
     }
     if conn != "" {
-        append(mut out, format("Connection: {}\r\n", conn))
+        append(mut out, format("Connection: %v\r\n", conn))
     }
     if te != "" {
-        append(mut out, format("Transfer-Encoding: {}\r\n", te))
+        append(mut out, format("Transfer-Encoding: %v\r\n", te))
     }
     append(mut out, "\r\n")
     // written with the first body bytes: one write (and one segment) for
@@ -644,7 +644,7 @@ func Redirect(w mut ResponseWriter, r Request, target string, code int) {
     }
     w.WriteHeader(code)
     if !hadCT && r.Method == "GET" {
-        let _, _ = fmt.Fprintln(mut w, format("<a href=\"{}\">{}</a>.\n", htmlEscape(to), StatusText(code)))
+        let _, _ = fmt.Fprintln(mut w, format("<a href=\"%v\">%v</a>.\n", htmlEscape(to), StatusText(code)))
     }
 }
 
@@ -1032,13 +1032,13 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
 func errorResponse(code int, text string) string {
     let headers = "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
     if code == 431 {
-        return format("HTTP/1.1 431 Request Header Fields Too Large{}431 Request Header Fields Too Large", headers)
+        return format("HTTP/1.1 431 Request Header Fields Too Large%v431 Request Header Fields Too Large", headers)
     } else if code == 501 {
-        return format("HTTP/1.1 501 Not Implemented{}Unsupported transfer encoding", headers)
+        return format("HTTP/1.1 501 Not Implemented%vUnsupported transfer encoding", headers)
     } else if text == "" {
-        return format("HTTP/1.1 400 Bad Request{}400 Bad Request", headers)
+        return format("HTTP/1.1 400 Bad Request%v400 Bad Request", headers)
     }
-    return format("HTTP/1.1 {} {}: {}{}{} {}: {}", code, StatusText(code), text, headers, code, StatusText(code), text)
+    return format("HTTP/1.1 %v %v: %v%v%v %v: %v", code, StatusText(code), text, headers, code, StatusText(code), text)
 }
 
 // readRequest reads the next request; (request, 0, "") when it could, else

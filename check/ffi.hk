@@ -25,11 +25,11 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
     }
     let sig, _ = c.info.Sigs.get(fd.Id)
     if fd.Name == "main" || strings.HasPrefix(fd.Name, "honk_") || strings.HasPrefix(fd.Name, "llvm.") {
-        c.errorf(fd.Pos, fmt.Sprintf("{} cannot be a C function: the name is the runtime's", fd.Name))
+        c.errorf(fd.Pos, fmt.Sprintf("%v cannot be a C function: the name is the runtime's", fd.Name))
         return
     }
     if len(fd.TypeParams) > 0 {
-        c.errorf(fd.Pos, fmt.Sprintf("C function {} cannot be generic", fd.Name))
+        c.errorf(fd.Pos, fmt.Sprintf("C function %v cannot be generic", fd.Name))
         return
     }
     let ps = clone(c.ts.list[sig].Params)
@@ -40,7 +40,7 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
             // C's ...: each argument travels as its own type (checkCVarArgs)
             let e = c.ts.elem(t)
             if m != syntax.ModeRead || (e != TAny && !c.cVarOK(e)) {
-                c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function {}: the variadic parameter {} must be ...any or ...T of a scalar, string or []u8, not {}...{}", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(e)))
+                c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function %v: the variadic parameter %v must be ...any or ...T of a scalar, string or []u8, not %v...%v", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(e)))
             }
             continue
         }
@@ -62,11 +62,11 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
         if c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8 && m != syntax.ModeOwn {
             continue
         }
-        c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function {}: parameter {} cannot be {}{} (scalars, a read string, a []u8, structs and arrays of scalars; own: a struct of scalars by value)", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
+        c.errorf(fd.Params[i].Pos, fmt.Sprintf("C function %v: parameter %v cannot be %v%v (scalars, a read string, a []u8, structs and arrays of scalars; own: a struct of scalars by value)", fd.Name, fd.Params[i].Name, modePrefix(m), c.ts.str(t)))
     }
     let rs = clone(c.ts.list[sig].Results)
     if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0]) && !c.ffiByValue(rs[0])) {
-        c.errorf(fd.Pos, fmt.Sprintf("C function {} can return one integer, float, bool, rune or struct of those at most", fd.Name))
+        c.errorf(fd.Pos, fmt.Sprintf("C function %v can return one integer, float, bool, rune or struct of those at most", fd.Name))
         return
     }
     c.info.Externs.set(fd.Id, true)
@@ -183,7 +183,7 @@ func (c mut Checker) checkCVarArgs() {
             continue
         }
         if !c.cVarOK(a.T) {
-            c.errorf(a.Pos, fmt.Sprintf("{} cannot be passed to a C variadic function (integers, float, bool, rune, string or []u8)", c.ts.str(a.T)))
+            c.errorf(a.Pos, fmt.Sprintf("%v cannot be passed to a C variadic function (integers, float, bool, rune, string or []u8)", c.ts.str(a.T)))
             continue
         }
         let mut ts []int
@@ -652,13 +652,13 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         let vts, _ = g.c.info.CVarArgs.get(call.Id)
         for j in 0..len(vts) {
             append(mut ps, PType{ Mode: syntax.ModeRead, T: vts[j] })
-            key = fmt.Sprintf("{}.{}", key, vts[j])
+            key = fmt.Sprintf("%v.%v", key, vts[j])
         }
     }
     let results = clone(g.c.ts.list[sig].Results)
     if !g.cvarFns.has(key) {
         let base = g.fnNameById(ci.Func)
-        let name = fmt.Sprintf("{}.va{}\"", clone(base[0:len(base) - 1]), len(g.cvarFns))
+        let name = fmt.Sprintf("%v.va%v\"", clone(base[0:len(base) - 1]), len(g.cvarFns))
         g.cvarFns.set(clone(key), clone(name))
         let cname = clone(g.c.declOf(p, ci.Func).Name)
         let def = g.externBody(name, cname, ps, results, ci.VarStart, call.Pos)

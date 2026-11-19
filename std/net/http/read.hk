@@ -152,11 +152,11 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
             return error.No
         }
         if first && (line[0] == ' ' || line[0] == '\t') {
-            return error(format("malformed MIME header initial line: {}", strconv.Quote(line)))
+            return error(format("malformed MIME header initial line: %v", strconv.Quote(line)))
         }
         first = false
         if strings.IndexByte(line, ':') < 0 {
-            return error(format("malformed MIME header: missing colon: {}", strconv.Quote(line)))
+            return error(format("malformed MIME header: missing colon: %v", strconv.Quote(line)))
         }
         line = strings.Trim(line, " \t")
         // continuation lines
@@ -182,17 +182,17 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
         let colon = strings.IndexByte(line, ':')
         let key = clone(line[0:colon])
         if key == "" {
-            return error(format("malformed MIME header line: {}", strconv.Quote(line)))
+            return error(format("malformed MIME header line: %v", strconv.Quote(line)))
         }
         for let mut i = 0; i < len(key); i++ {
             if !validHeaderFieldByte(key[i]) && key[i] != ' ' {
-                return error(format("malformed MIME header line: {}", strconv.Quote(line)))
+                return error(format("malformed MIME header line: %v", strconv.Quote(line)))
             }
         }
         let value = strings.TrimLeft(clone(line[colon + 1:len(line)]), " \t")
         for let mut i = 0; i < len(value); i++ {
             if (value[i] < ' ' && value[i] != '\t') || value[i] == 127 {
-                return error(format("malformed MIME header line: {}", strconv.Quote(line)))
+                return error(format("malformed MIME header line: %v", strconv.Quote(line)))
             }
         }
         h.Add(key, value)
@@ -259,12 +259,12 @@ func contentLength(cls []string) (int, error) {
         }
     }
     if first == "" {
-        return 0, error(format("bad Content-Length {}", strconv.Quote(first)))
+        return 0, error(format("bad Content-Length %v", strconv.Quote(first)))
     }
     let mut n = 0
     for i in 0..len(first) {
         if first[i] < '0' || first[i] > '9' || n > 1000000000000000 {
-            return 0, error(format("bad Content-Length {}", strconv.Quote(first)))
+            return 0, error(format("bad Content-Length %v", strconv.Quote(first)))
         }
         n = n * 10 + int(first[i] - '0')
     }

@@ -971,9 +971,9 @@ func (c mut Conn) frames(sp int, b []u8) bool {
                 who = "client"
             }
             if code == 0 || code == 0x100 {
-                c.fail(error(format("quic: connection closed by the {}", who)))
+                c.fail(error(format("quic: connection closed by the %v", who)))
             } else {
-                c.fail(error(format("quic: connection closed by the {}: error 0x{} {}", who, strconv.FormatInt(code, 16), strconv.Quote(reason))))
+                c.fail(error(format("quic: connection closed by the %v: error 0x%v %v", who, strconv.FormatInt(code, 16), strconv.Quote(reason))))
             }
         } else if typ == 0x1e {
             if !c.server {
@@ -1195,7 +1195,7 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
         if alert != 0 {
             c.closeWith(0x100 + alert, str(ferr))
         }
-        c.fail(error(format("quic: {}", ferr)))
+        c.fail(error(format("quic: %v", ferr)))
         return
     }
     c.afterTLS()
@@ -1780,10 +1780,10 @@ func (c mut Conn) Write(id int, data []u8, fin bool) error {
     }
     let si = c.streamIndex(id)
     if si < 0 {
-        return error(format("quic: stream {} is closed", id))
+        return error(format("quic: stream %v is closed", id))
     }
     if c.streams[si].resetSent {
-        return error(format("quic: stream {} was reset", id))
+        return error(format("quic: stream %v was reset", id))
     }
     putBytes(mut c.streams[si].out, data)
     if fin {
@@ -1899,10 +1899,10 @@ func (c mut Conn) Read(id int, deadline time.Time) ([]u8, bool, error) {
     for {
         let si = c.findStream(id)
         if si < 0 {
-            return []u8{}, true, error(format("quic: stream {} is closed", id))
+            return []u8{}, true, error(format("quic: stream %v is closed", id))
         }
         if c.streams[si].reset {
-            return []u8{}, true, error(format("quic: stream {} reset by the peer (error 0x{})", id, strconv.FormatInt(c.streams[si].resetCode, 16)))
+            return []u8{}, true, error(format("quic: stream %v reset by the peer (error 0x%v)", id, strconv.FormatInt(c.streams[si].resetCode, 16)))
         }
         if len(c.streams[si].in) > 0 || c.streams[si].fin {
             let data, fin, _ = c.Take(id)
@@ -2004,7 +2004,7 @@ func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, e
             return c, err
         }
         if time.Now().After(deadline) {
-            return c, error(format("quic: handshake with {} timed out", address))
+            return c, error(format("quic: handshake with %v timed out", address))
         }
         let ?perr = c.Poll(deadline)
     }
