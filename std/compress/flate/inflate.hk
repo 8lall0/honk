@@ -1,0 +1,574 @@
+// Package flate is DEFLATE (RFC 1951), the compression of gzip, zlib and
+// zip, like Go's compress/flate: NewReader decompresses any valid
+// stream; NewWriter compresses at levels 0 (stored) to 9 (best), -1 being
+// the default (6) and -2 Huffman coding only.
+//
+// A Writer owns the io.Writer it writes to (Honk has no pointers to hand
+// out), so Finish closes the stream and gives the writer back;
+// Compress/Decompress do the whole job in memory (Honk additions).
+module flate
+
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+
+let (
+    NoCompression = 0
+    BestSpeed = 1
+    BestCompression = 9
+    DefaultCompression = -1
+    HuffmanOnly = -2
+)
+
+let ErrUnexpectedEOF = io.ErrUnexpectedEOF
+
+// corrupt is Go's CorruptInputError: "flate: corrupt input before offset N".
+func corrupt(off int) error {
+    return errors.New(fmt.Sprintf("flate: corrupt input before offset %d", off))
+}
+
+let lengthBase = [29]int{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
+let lengthExtra = [29]int{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
+let distBase = [30]int{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
+let distExtra = [30]int{0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13}
+let clOrder = [19]int{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+
+let fastBits = 9
+
+// huff is a canonical Huffman code: counts per length and the symbols in
+// code order (puff's form), plus a table for codes of up to fastBits bits
+// (indexed by the next fastBits input bits: symbol << 4 | length; 0: a
+// longer code).
+struct huff {
+    count [16]int
+    syms  []int
+    fast  []int
+}
+
+// build makes the code of the lengths; false if they oversubscribe it
+// (an incomplete code is allowed, as Go and zlib allow it for one
+// distance code).
+func build(lengths []int) (huff, bool) {
+    let mut h = huff{ fast: make([]int, 1 << fastBits) }
+    for l in lengths {
+        h.count[l]++
+    }
+    h.count[0] = 0
+    let mut left = 1
+    for len in 1..16 {
+        left = left * 2 - h.count[len]
+        if left < 0 {
+            return h, false
+        }
+    }
+    let mut offs [16]int
+    for len in 1..15 {
+        offs[len + 1] = offs[len] + h.count[len]
+    }
+    h.syms = make([]int, len(lengths))
+    for s in 0..len(lengths) {
+        if lengths[s] != 0 {
+            h.syms[offs[lengths[s]]] = s
+            offs[lengths[s]]++
+        }
+    }
+    // the fast table: canonical codes, bit-reversed
+    let mut code = 0
+    let mut k = 0
+    for len in 1..16 {
+        for _ in 0..h.count[len] {
+            if len <= fastBits {
+                let rev = reverse(code, len)
+                let entry = h.syms[k] << 4 | len
+                let mut i = rev
+                for i < (1 << fastBits) {
+                    h.fast[i] = entry
+                    i += 1 << len
+                }
+            }
+            code++
+            k++
+        }
+        code = code << 1
+    }
+    return h, true
+}
+
+func reverse(code int, n int) int {
+    let mut r = 0
+    let mut c = code
+    for _ in 0..n {
+        r = r << 1 | (c & 1)
+        c = c >> 1
+    }
+    return r
+}
+
+// Reader decompresses a DEFLATE stream from an io.Reader it owns.
+struct Reader {
+    r     io.Reader
+    in    []u8
+    inPos int
+    off   int // input bytes consumed (for errors)
+    bits  u64
+    nbits int
+    win   []u8 // history (the last 32 KB at least) and output not yet read
+    rd    int  // next byte of win to hand out
+    final bool // the last block has started
+    done  bool
+    kind  int // the current block: -1 none, 0 stored, 1 Huffman
+    left  int // a stored block's bytes left
+    lit   huff
+    dist  huff
+    cl    huff // a dynamic header's code-length code
+    err   error
+    eof   bool
+}
+
+// NewReader decompresses r.
+func NewReader(r own io.Reader) Reader {
+    return Reader{ r: r, in: make([]u8, 0), kind: -1 }
+}
+
+func (f mut Reader) moreInput() bool {
+    if f.eof {
+        return false
+    }
+    let mut buf = make([]u8, 4096)
+    for tries in 0..100 {
+        let n, err = f.r.Read(mut buf)
+        if n > 0 {
+            truncate(mut f.in, 0)
+            append(mut f.in, buf[0:n]...)
+            f.inPos = 0
+            return true
+        }
+        if err != error.No {
+            f.eof = true
+            if !errors.Is(err, io.EOF) {
+                f.err = err
+            }
+            return false
+        }
+        let _ = tries
+    }
+    f.eof = true
+    return false
+}
+
+// need makes sure n bits are buffered; false at an unexpected end.
+func (f mut Reader) need(n int) bool {
+    for f.nbits < n {
+        if f.inPos >= len(f.in) && !f.moreInput() {
+            if f.err == error.No {
+                f.err = io.ErrUnexpectedEOF
+            }
+            return false
+        }
+        f.bits |= u64(f.in[f.inPos]) << u64(f.nbits)
+        f.inPos++
+        f.off++
+        f.nbits += 8
+    }
+    return true
+}
+
+func (f mut Reader) take(n int) int {
+    let v = int(f.bits & ((u64(1) << u64(n)) - 1))
+    f.bits = f.bits >> u64(n)
+    f.nbits -= n
+    return v
+}
+
+// getBits reads n bits (-1 at an unexpected end).
+func (f mut Reader) getBits(n int) int {
+    if n == 0 {
+        return 0
+    }
+    if !f.need(n) {
+        return -1
+    }
+    return f.take(n)
+}
+
+// decode reads one symbol of a code (0: literal/length, 1: distance,
+// 2: code lengths; -1: an error, set).
+func (f mut Reader) decode(which int) int {
+    // fast: a short code in the next fastBits bits
+    if f.nbits >= fastBits || f.need(fastBits) {
+        let i = int(f.bits & u64((1 << fastBits) - 1))
+        let mut e = 0
+        if which == 0 {
+            e = f.lit.fast[i]
+        } else if which == 1 {
+            e = f.dist.fast[i]
+        } else {
+            e = f.cl.fast[i]
+        }
+        if e != 0 {
+            f.take(e & 15)
+            return e >> 4
+        }
+    } else if errors.Is(f.err, io.ErrUnexpectedEOF) {
+        f.err = error.No // fewer than fastBits bits may be left: decode slowly
+    }
+    // slow: bit by bit (puff)
+    let mut code = 0
+    let mut first = 0
+    let mut index = 0
+    for len in 1..16 {
+        let b = f.getBits(1)
+        if b < 0 {
+            return -1
+        }
+        code |= b
+        let mut count = 0
+        if which == 0 {
+            count = f.lit.count[len]
+        } else if which == 1 {
+            count = f.dist.count[len]
+        } else {
+            count = f.cl.count[len]
+        }
+        if code - count < first {
+            let k = index + (code - first)
+            if which == 0 {
+                return f.lit.syms[k]
+            } else if which == 1 {
+                return f.dist.syms[k]
+            }
+            return f.cl.syms[k]
+        }
+        index += count
+        first += count
+        first = first << 1
+        code = code << 1
+    }
+    f.err = corrupt(f.off)
+    return -1
+}
+
+// header reads a block header and prepares it.
+func (f mut Reader) header() bool {
+    let fin = f.getBits(1)
+    let typ = f.getBits(2)
+    if fin < 0 || typ < 0 {
+        return false
+    }
+    f.final = fin == 1
+    if typ == 0 {
+        // stored: to a byte boundary, then LEN and NLEN
+        f.take(f.nbits % 8)
+        let n = f.getBits(16)
+        let nn = f.getBits(16)
+        if n < 0 || nn < 0 {
+            return false
+        }
+        if n != (^nn & 0xFFFF) {
+            f.err = corrupt(f.off)
+            return false
+        }
+        f.kind = 0
+        f.left = n
+        return true
+    }
+    if typ == 1 {
+        let mut l = make([]int, 288)
+        for i in 0..288 {
+            if i < 144 {
+                l[i] = 8
+            } else if i < 256 {
+                l[i] = 9
+            } else if i < 280 {
+                l[i] = 7
+            } else {
+                l[i] = 8
+            }
+        }
+        let lh, _ = build(l)
+        let mut d = make([]int, 30)
+        for i in 0..30 {
+            d[i] = 5
+        }
+        let dh, _ = build(d)
+        f.lit = lh
+        f.dist = dh
+        f.kind = 1
+        return true
+    }
+    if typ == 2 {
+        return f.dynamic()
+    }
+    f.err = corrupt(f.off)
+    return false
+}
+
+func (f mut Reader) dynamic() bool {
+    let nlen = f.getBits(5)
+    let ndist = f.getBits(5)
+    let ncode = f.getBits(4)
+    if nlen < 0 || ndist < 0 || ncode < 0 {
+        return false
+    }
+    let hlit = nlen + 257
+    let hdist = ndist + 1
+    if hlit > 286 || hdist > 30 {
+        f.err = corrupt(f.off)
+        return false
+    }
+    let mut cl = make([]int, 19)
+    for i in 0..ncode + 4 {
+        let v = f.getBits(3)
+        if v < 0 {
+            return false
+        }
+        cl[clOrder[i]] = v
+    }
+    let ch, ok = build(cl)
+    if !ok {
+        f.err = corrupt(f.off)
+        return false
+    }
+    f.cl = ch
+    let mut lens = make([]int, hlit + hdist)
+    let mut i = 0
+    for i < hlit + hdist {
+        let sym = f.decode(2)
+        if sym < 0 {
+            if f.err == error.No {
+                f.err = corrupt(f.off)
+            }
+            return false
+        }
+        if sym < 16 {
+            lens[i] = sym
+            i++
+            continue
+        }
+        let mut rep = 0
+        let mut val = 0
+        if sym == 16 {
+            if i == 0 {
+                f.err = corrupt(f.off)
+                return false
+            }
+            val = lens[i - 1]
+            rep = 3 + f.getBits(2)
+        } else if sym == 17 {
+            rep = 3 + f.getBits(3)
+        } else {
+            rep = 11 + f.getBits(7)
+        }
+        if f.err != error.No {
+            return false
+        }
+        if i + rep > hlit + hdist {
+            f.err = corrupt(f.off)
+            return false
+        }
+        for _ in 0..rep {
+            lens[i] = val
+            i++
+        }
+    }
+    if lens[256] == 0 {
+        f.err = corrupt(f.off)
+        return false
+    }
+    let lh, ok1 = build(lens[0:hlit])
+    let dh, ok2 = build(lens[hlit:])
+    if !ok1 || !ok2 {
+        f.err = corrupt(f.off)
+        return false
+    }
+    f.lit = lh
+    f.dist = dh
+    f.kind = 1
+    return true
+}
+
+// fill decodes until at least want bytes wait in win (or the stream or
+// an error ends).
+func (f mut Reader) fill(want int) {
+    for len(f.win) - f.rd < want && !f.done && f.err == error.No {
+        if f.kind < 0 {
+            if f.final {
+                f.done = true
+                return
+            }
+            if !f.header() {
+                return
+            }
+            continue
+        }
+        if f.kind == 0 {
+            if f.left == 0 {
+                f.kind = -1
+                continue
+            }
+            // whole bytes: the bit buffer holds none partly (aligned)
+            for f.left > 0 && f.nbits >= 8 {
+                append(mut f.win, u8(f.take(8)))
+                f.left--
+            }
+            for f.left > 0 {
+                if f.inPos >= len(f.in) && !f.moreInput() {
+                    if f.err == error.No {
+                        f.err = io.ErrUnexpectedEOF
+                    }
+                    return
+                }
+                let n0 = len(f.in) - f.inPos
+                let mut n = n0
+                if n > f.left {
+                    n = f.left
+                }
+                append(mut f.win, f.in[f.inPos:f.inPos + n]...)
+                f.inPos += n
+                f.off += n
+                f.left -= n
+            }
+            continue
+        }
+        let sym = f.decode(0)
+        if sym < 0 {
+            if f.err == error.No {
+                f.err = corrupt(f.off)
+            }
+            return
+        }
+        if sym < 256 {
+            append(mut f.win, u8(sym))
+            continue
+        }
+        if sym == 256 {
+            f.kind = -1
+            continue
+        }
+        let li = sym - 257
+        if li >= 29 {
+            f.err = corrupt(f.off)
+            return
+        }
+        let extra = f.getBits(lengthExtra[li])
+        if extra < 0 {
+            return
+        }
+        let length = lengthBase[li] + extra
+        let ds = f.decode(1)
+        if ds < 0 || ds >= 30 {
+            if f.err == error.No {
+                f.err = corrupt(f.off)
+            }
+            return
+        }
+        let dx = f.getBits(distExtra[ds])
+        if dx < 0 {
+            return
+        }
+        let d = distBase[ds] + dx
+        if d > len(f.win) {
+            f.err = corrupt(f.off)
+            return
+        }
+        let start = len(f.win) - d
+        for k in 0..length {
+            append(mut f.win, f.win[start + k])
+        }
+    }
+}
+
+// Read decompresses into p.
+func (f mut Reader) Read(p mut []u8) (int, error) {
+    if len(p) == 0 {
+        return 0, error.No
+    }
+    f.fill(len(p))
+    let n = copy(mut p, f.win[f.rd:])
+    f.rd += n
+    // keep 32 KB of history once 64 KB pile up
+    if f.rd > 65536 && len(f.win) > 65536 {
+        let keep = len(f.win) - 32768
+        let mut cut = keep
+        if cut > f.rd {
+            cut = f.rd
+        }
+        let mut rest = make([]u8, 0)
+        append(mut rest, f.win[cut:]...)
+        f.win = rest
+        f.rd -= cut
+    }
+    if n > 0 {
+        return n, error.No
+    }
+    if f.err != error.No {
+        return 0, clone(f.err)
+    }
+    return 0, io.EOF
+}
+
+// Close ends the Reader (its io.Reader is dropped with it).
+func (f mut Reader) Close() error {
+    return error.No
+}
+
+// RawBytes reads n bytes of the input as they are, after the bits of
+// the stream read so far (to a byte boundary): gzip and zlib read their
+// headers and trailers so. Fewer at the end of the input.
+func (f mut Reader) RawBytes(n int) []u8 {
+    f.take(f.nbits % 8)
+    let mut out []u8
+    for len(out) < n {
+        if f.nbits >= 8 {
+            append(mut out, u8(f.take(8)))
+            continue
+        }
+        if f.inPos >= len(f.in) && !f.moreInput() {
+            break
+        }
+        append(mut out, f.in[f.inPos])
+        f.inPos++
+        f.off++
+    }
+    return out
+}
+
+// AtEOF reports whether the input has no byte left after the stream.
+func (f mut Reader) AtEOF() bool {
+    f.take(f.nbits % 8)
+    if f.nbits >= 8 {
+        return false
+    }
+    if f.inPos < len(f.in) {
+        return false
+    }
+    return !f.moreInput()
+}
+
+// Restart begins a new stream where the input is (gzip's next member).
+func (f mut Reader) Restart() {
+    f.take(f.nbits % 8)
+    f.final = false
+    f.done = false
+    f.kind = -1
+    truncate(mut f.win, 0)
+    f.rd = 0
+    f.err = error.No
+}
+
+// Err is the error that stopped the stream (error.No if none).
+func (f Reader) Err() error {
+    return clone(f.err)
+}
+
+// Done reports whether the stream's last block has been read.
+func (f Reader) Done() bool {
+    return f.done
+}
+
+// Decompress is the decompression of a whole stream (a Honk addition).
+func Decompress(data []u8) ([]u8, error) {
+    let mut r = NewReader(bytes.NewBuffer(clone(data)))
+    return io.ReadAll(mut r)
+}

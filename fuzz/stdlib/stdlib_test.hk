@@ -1,5 +1,9 @@
 module stdlib
 
+import "bytes"
+import "compress/flate"
+import "compress/gzip"
+import "compress/zlib"
 import "crypto/tls"
 import "crypto/x509"
 import "encoding/base64"
@@ -117,6 +121,25 @@ func FuzzQuery(f mut testing.F) {
         let e2 = v2.Encode()
         if e1 != e2 {
             t.Error("not a fixed point:", e1, "then", e2)
+        }
+    })
+}
+
+// FuzzFlate: any input decompresses or fails cleanly (flate, gzip,
+// zlib), and compressing it at each level round-trips.
+func FuzzFlate(f mut testing.F) {
+    f.Add([]u8("\u{1}\u{5}\u{0}\u{fa}\u{ff}hello"))
+    f.Add([]u8("KLJN\u{2}\u{0}"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let _a, _ = flate.Decompress(data)
+        let _b, _ = gzip.Decompress(data)
+        let _c, _ = zlib.Decompress(data)
+        for lv in []int{-2, 0, 1, 6, 9} {
+            let c, err = flate.Compress(data, lv)
+            let d, derr = flate.Decompress(c)
+            if err != error.No || derr != error.No || !bytes.Equal(d, data) {
+                t.Error("round trip at level", lv, err, derr)
+            }
         }
     })
 }

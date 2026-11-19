@@ -1,0 +1,173 @@
+// Package zlib reads and writes zlib streams (RFC 1950), like Go's
+// compress/zlib: a two-byte header, DEFLATE data and an Adler-32. Preset
+// dictionaries are not supported (ErrDictionary). A Writer owns its
+// io.Writer: Finish closes and gives it back; Compress/Decompress work in
+// memory (Honk additions).
+module zlib
+
+import "bytes"
+import "compress/flate"
+import "errors"
+import "hash/adler32"
+import "io"
+
+let ErrChecksum = error("zlib: invalid checksum")
+let ErrDictionary = error("zlib: invalid dictionary")
+let ErrHeader = error("zlib: invalid header")
+
+let (
+    NoCompression = 0
+    BestSpeed = 1
+    BestCompression = 9
+    DefaultCompression = -1
+    HuffmanOnly = -2
+)
+
+// Reader decompresses a zlib stream.
+struct Reader {
+    z   flate.Reader
+    sum adler32.Digest
+    eof bool
+    err error
+}
+
+// NewReader reads the stream's header from r.
+func NewReader(r own io.Reader) (Reader, error) {
+    let mut zr = Reader{ z: flate.NewReader(own r), sum: adler32.New() }
+    let h = zr.z.RawBytes(2)
+    if len(h) < 2 {
+        if len(h) == 0 {
+            return zr, io.EOF
+        }
+        return zr, io.ErrUnexpectedEOF
+    }
+    if h[0] & 0x0f != 8 || h[0] >> 4 > 7 || (int(h[0]) << 8 | int(h[1])) % 31 != 0 {
+        return zr, ErrHeader
+    }
+    if h[1] & 0x20 != 0 {
+        return zr, ErrDictionary
+    }
+    return zr, error.No
+}
+
+func (z mut Reader) Read(p mut []u8) (int, error) {
+    if z.err != error.No {
+        return 0, clone(z.err)
+    }
+    if z.eof {
+        return 0, io.EOF
+    }
+    let n, err = z.z.Read(mut p)
+    if n > 0 {
+        let _, _ = z.sum.Write(p[0:n])
+        return n, error.No
+    }
+    if !errors.Is(err, io.EOF) {
+        z.err = clone(err)
+        return 0, err
+    }
+    let t = z.z.RawBytes(4)
+    if len(t) < 4 {
+        z.err = io.ErrUnexpectedEOF
+        return 0, io.ErrUnexpectedEOF
+    }
+    let want = u32(t[0]) << 24 | u32(t[1]) << 16 | u32(t[2]) << 8 | u32(t[3])
+    if want != z.sum.Sum32() {
+        z.err = ErrChecksum
+        return 0, ErrChecksum
+    }
+    z.eof = true
+    return 0, io.EOF
+}
+
+func (z mut Reader) Close() error {
+    return error.No
+}
+
+// Writer compresses into a zlib stream.
+struct Writer {
+    z           flate.Writer
+    level       int
+    sum         adler32.Digest
+    wroteHeader bool
+    closed      bool
+}
+
+func NewWriter(w own io.Writer) Writer {
+    let z, _ = NewWriterLevel(own w, DefaultCompression)
+    return z
+}
+
+func NewWriterLevel(w own io.Writer, level int) (Writer, error) {
+    let z, ?err = flate.NewWriter(own w, level)
+    return Writer{ z: z, level: level, sum: adler32.New() }, error.No
+}
+
+func (z mut Writer) header() error {
+    z.wroteHeader = true
+    let mut lv = 2
+    if z.level == HuffmanOnly || z.level == 0 || z.level == 1 {
+        lv = 0
+    } else if z.level >= 2 && z.level <= 5 {
+        lv = 1
+    } else if z.level >= 7 {
+        lv = 3
+    }
+    let cmf = 0x78
+    let mut flg = lv << 6
+    flg += 31 - (cmf << 8 | flg) % 31
+    return z.z.WriteRaw([]u8{u8(cmf), u8(flg)})
+}
+
+func (z mut Writer) Write(p []u8) (int, error) {
+    if !z.wroteHeader {
+        let ?err = z.header()
+    }
+    let _, _ = z.sum.Write(p)
+    return z.z.Write(p)
+}
+
+func (z mut Writer) Flush() error {
+    if !z.wroteHeader {
+        let ?err = z.header()
+    }
+    return z.z.Flush()
+}
+
+func (z mut Writer) Close() error {
+    if z.closed {
+        return error.No
+    }
+    z.closed = true
+    if !z.wroteHeader {
+        let ?herr = z.header()
+    }
+    let ?err = z.z.Close()
+    let s = z.sum.Sum32()
+    return z.z.WriteRaw([]u8{u8(s >> 24), u8((s >> 16) & 255), u8((s >> 8) & 255), u8(s & 255)})
+}
+
+func (z own Writer) Finish() (io.Writer, error) {
+    let mut zz = z
+    let err = zz.Close()
+    let w, _ = take(mut zz.z).Finish()
+    return w, err
+}
+
+// Compress is data in a zlib stream at level (a Honk addition).
+func Compress(data []u8, level int) ([]u8, error) {
+    let mut z, ?err = NewWriterLevel(bytes.NewBuffer(make([]u8, 0)), level)
+    let _, ?werr = z.Write(data)
+    let w, ?ferr = z.Finish()
+    if w is bytes.Buffer(b) {
+        return b.Bytes(), error.No
+    }
+    let none []u8
+    return none, error.No
+}
+
+// Decompress is the data of a zlib stream (a Honk addition).
+func Decompress(data []u8) ([]u8, error) {
+    let mut z, ?err = NewReader(bytes.NewBuffer(clone(data)))
+    return io.ReadAll(mut z)
+}

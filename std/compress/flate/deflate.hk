@@ -1,0 +1,681 @@
+module flate
+
+import "bytes"
+import "errors"
+import "fmt"
+import "io"
+import "slices"
+
+let wsize = 32768
+let wmask = 32767
+let hashBits = 15
+let minMatch = 3
+let maxMatch = 258
+let lookahead = 262 // maxMatch + minMatch + 1: what a match search may read
+
+// zlib's level parameters: good, lazy, nice, chain.
+let levelGood = [10]int{0, 4, 4, 4, 4, 8, 8, 8, 32, 32}
+let levelLazy = [10]int{0, 0, 0, 0, 4, 16, 16, 32, 128, 258}
+let levelNice = [10]int{0, 8, 16, 32, 16, 32, 128, 128, 258, 258}
+let levelChain = [10]int{0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096}
+
+// Writer compresses what is written to it into the io.Writer it owns.
+struct Writer {
+    w          io.Writer
+    level      int
+    win        []u8 // history (32 KB at most before pos) and input not compressed yet
+    pos        int  // the next position to compress
+    blockStart int  // where the current block's input starts
+    head       []int
+    prev       []int
+    toks       []int // literal: the byte; match: 1 << 30 | length << 15 | distance
+    out        []u8
+    bits       u64
+    nbits      int
+    err        error
+    closed     bool
+}
+
+// NewWriter compresses at level (-2 to 9) into w.
+func NewWriter(w own io.Writer, level int) (Writer, error) {
+    let mut lv = level
+    if lv == DefaultCompression {
+        lv = 6
+    }
+    if lv < HuffmanOnly || lv > BestCompression {
+        return Writer{}, errors.New(fmt.Sprintf("flate: invalid compression level %d: want value in range [-2, 9]", level))
+    }
+    let mut z = Writer{ w: w, level: lv, head: make([]int, 1 << hashBits), prev: make([]int, wsize) }
+    for i in 0..len(z.head) {
+        z.head[i] = -1
+    }
+    return z, error.No
+}
+
+// Write adds p to the stream (compressed as enough piles up).
+func (z mut Writer) Write(p []u8) (int, error) {
+    if z.closed {
+        return 0, errors.New("flate: write after close")
+    }
+    if z.err != error.No {
+        return 0, clone(z.err)
+    }
+    append(mut z.win, p...)
+    z.compress(false)
+    return len(p), clone(z.err)
+}
+
+// Flush compresses what is pending and sends it on, ending with a sync
+// marker (an empty stored block), so a reader can decompress everything
+// written so far.
+func (z mut Writer) Flush() error {
+    if z.closed {
+        return clone(z.err)
+    }
+    z.compress(true)
+    z.block(false)
+    // the sync marker
+    z.putBits(0, 3)
+    z.align()
+    z.putBits(0, 16)
+    z.putBits(65535, 16)
+    z.send()
+    return clone(z.err)
+}
+
+// Close compresses the rest and ends the stream (the io.Writer stays
+// open; it is dropped with the Writer, or given back by Finish).
+func (z mut Writer) Close() error {
+    if z.closed {
+        return clone(z.err)
+    }
+    z.compress(true)
+    z.block(true)
+    z.align()
+    z.send()
+    z.closed = true
+    return clone(z.err)
+}
+
+// WriteRaw writes b to the io.Writer as it is, after the stream's
+// output so far (gzip and zlib write their headers and trailers so; call
+// it before the first Write or after Close).
+func (z mut Writer) WriteRaw(b []u8) error {
+    z.send()
+    if z.err != error.No {
+        return clone(z.err)
+    }
+    let _, err = z.w.Write(b)
+    if err != error.No {
+        z.err = clone(err)
+    }
+    return err
+}
+
+// Finish closes the stream and gives the io.Writer back.
+func (z own Writer) Finish() (io.Writer, error) {
+    let mut zz = z
+    let err = zz.Close()
+    return take(mut zz.w), err
+}
+
+func (z mut Writer) putBits(v int, n int) {
+    z.bits |= u64(v) << u64(z.nbits)
+    z.nbits += n
+    for z.nbits >= 8 {
+        append(mut z.out, u8(z.bits & 255))
+        z.bits = z.bits >> 8
+        z.nbits -= 8
+    }
+}
+
+func (z mut Writer) align() {
+    if z.nbits > 0 {
+        z.putBits(0, 8 - z.nbits)
+    }
+}
+
+// send writes the whole bytes made so far.
+func (z mut Writer) send() {
+    if len(z.out) == 0 || z.err != error.No {
+        truncate(mut z.out, 0)
+        return
+    }
+    let _, err = z.w.Write(z.out)
+    if err != error.No {
+        z.err = err
+    }
+    truncate(mut z.out, 0)
+}
+
+func hash3(b []u8, p int) int {
+    return ((int(b[p]) << 10) ^ (int(b[p + 1]) << 5) ^ int(b[p + 2])) & ((1 << hashBits) - 1)
+}
+
+func (z mut Writer) insert(p int) {
+    if p + minMatch <= len(z.win) {
+        let h = hash3(z.win, p)
+        z.prev[p & wmask] = z.head[h]
+        z.head[h] = p
+    }
+}
+
+// match is the longest match for pos among its hash chain: length (0 if
+// under minMatch) and distance.
+func (z Writer) match(pos int, chain0 int, nice int, good int, prevLen int) (int, int) {
+    let avail = len(z.win) - pos
+    if avail < minMatch {
+        return 0, 0
+    }
+    let mut max = avail
+    if max > maxMatch {
+        max = maxMatch
+    }
+    let mut chain = chain0
+    if prevLen >= good {
+        chain = chain >> 2
+    }
+    let mut best = minMatch - 1
+    let mut bestDist = 0
+    let mut c = z.head[hash3(z.win, pos)]
+    let limit = pos - wsize
+    for c >= 0 && c > limit && c < pos && chain > 0 {
+        if z.win[c + best] == z.win[pos + best] && z.win[c] == z.win[pos] {
+            let mut n = 0
+            for n < max && z.win[c + n] == z.win[pos + n] {
+                n++
+            }
+            if n > best {
+                best = n
+                bestDist = pos - c
+                if n >= nice || n == max {
+                    break
+                }
+            }
+        }
+        let nc = z.prev[c & wmask]
+        if nc >= c {
+            break
+        }
+        c = nc
+        chain--
+    }
+    if best < minMatch {
+        return 0, 0
+    }
+    return best, bestDist
+}
+
+// compress turns pending input into tokens (all of it if flush, else
+// what leaves room for a match search), emitting blocks as they fill.
+func (z mut Writer) compress(flush bool) {
+    let lv = z.level
+    for {
+        let avail = len(z.win) - z.pos
+        if avail == 0 || !flush && avail < lookahead {
+            break
+        }
+        if lv == 0 {
+            if !flush && z.pos - z.blockStart + avail < 65535 {
+                break
+            }
+            z.pos = len(z.win)
+            if z.pos - z.blockStart >= 65535 || flush {
+                z.block(false)
+            }
+            continue
+        }
+        if lv == HuffmanOnly {
+            append(mut z.toks, int(z.win[z.pos]))
+            z.pos++
+        } else {
+            let l, d = z.match(z.pos, levelChain[lv], levelNice[lv], levelGood[lv], 0)
+            if l >= minMatch && levelLazy[lv] > 0 && l < levelLazy[lv] && z.pos + 1 < len(z.win) {
+                // lazy: a longer match one byte on wins
+                z.insert(z.pos)
+                let l2, _ = z.match(z.pos + 1, levelChain[lv], levelNice[lv], levelGood[lv], l)
+                if l2 > l {
+                    append(mut z.toks, int(z.win[z.pos]))
+                    z.pos++
+                    z.slide()
+                    continue
+                }
+                append(mut z.toks, 1 << 30 | l << 15 | d)
+                for k in 1..l {
+                    z.insert(z.pos + k)
+                }
+                z.pos += l
+            } else if l >= minMatch {
+                append(mut z.toks, 1 << 30 | l << 15 | d)
+                for k in 0..l {
+                    z.insert(z.pos + k)
+                }
+                z.pos += l
+            } else {
+                z.insert(z.pos)
+                append(mut z.toks, int(z.win[z.pos]))
+                z.pos++
+            }
+        }
+        if len(z.toks) >= 16384 {
+            z.block(false)
+        }
+        z.slide()
+    }
+}
+
+// slide drops input more than 32 KB behind pos once 64 KB pile up (the
+// current block's input is emitted first).
+func (z mut Writer) slide() {
+    if z.pos < 2 * wsize + lookahead {
+        return
+    }
+    if z.blockStart < wsize {
+        z.block(false)
+    }
+    let mut rest = make([]u8, 0)
+    append(mut rest, z.win[wsize:]...)
+    z.win = rest
+    z.pos -= wsize
+    z.blockStart -= wsize
+    for i in 0..len(z.head) {
+        if z.head[i] >= wsize {
+            z.head[i] -= wsize
+        } else {
+            z.head[i] = -1
+        }
+    }
+    for i in 0..len(z.prev) {
+        if z.prev[i] >= wsize {
+            z.prev[i] -= wsize
+        } else {
+            z.prev[i] = -1
+        }
+    }
+}
+
+func lengthCode(l int) int {
+    let mut c = 28
+    for c > 0 && lengthBase[c] > l {
+        c--
+    }
+    return c
+}
+
+func distCode(d int) int {
+    let mut c = 29
+    for c > 0 && distBase[c] > d {
+        c--
+    }
+    return c
+}
+
+// huffLengths: code lengths for the frequencies, none over maxBits.
+func huffLengths(freq []int, maxBits int) []int {
+    let n = len(freq)
+    let mut f = clone(freq)
+    for {
+        let lens = treeLengths(f)
+        let mut over = false
+        for l in lens {
+            if l > maxBits {
+                over = true
+            }
+        }
+        if !over {
+            return lens
+        }
+        for i in 0..n {
+            if f[i] > 0 {
+                f[i] = f[i] / 2 + 1
+            }
+        }
+    }
+}
+
+// treeLengths: the depths of a Huffman tree of the frequencies (two
+// queues over the sorted leaves).
+func treeLengths(freq []int) []int {
+    let n = len(freq)
+    let mut lens = make([]int, n)
+    let mut leaves []int
+    for i in 0..n {
+        if freq[i] > 0 {
+            append(mut leaves, i)
+        }
+    }
+    if len(leaves) == 0 {
+        return lens
+    }
+    if len(leaves) == 1 {
+        lens[leaves[0]] = 1
+        return lens
+    }
+    slices.SortStableFunc(mut leaves, func(a int, b int) int {
+        return freq[a] - freq[b]
+    })
+    // nodes: leaves 0..m-1, then internal ones; parent of each
+    let m = len(leaves)
+    let mut w []int
+    for i in 0..m {
+        append(mut w, freq[leaves[i]])
+    }
+    let mut parent = make([]int, 2 * m - 1)
+    let mut li = 0
+    let mut ni = m
+    let mut next = m
+    for _ in 0..m - 1 {
+        let mut pick []int
+        for _ in 0..2 {
+            if li < m && (ni >= next || w[li] <= w[ni]) {
+                append(mut pick, li)
+                li++
+            } else {
+                append(mut pick, ni)
+                ni++
+            }
+        }
+        append(mut w, w[pick[0]] + w[pick[1]])
+        parent[pick[0]] = next
+        parent[pick[1]] = next
+        next++
+    }
+    // depths: the root is the last node
+    let mut depth = make([]int, 2 * m - 1)
+    for let mut i = 2 * m - 3; i >= 0; i-- {
+        depth[i] = depth[parent[i]] + 1
+    }
+    for i in 0..m {
+        lens[leaves[i]] = depth[i]
+    }
+    return lens
+}
+
+// codes: the canonical codes of the lengths, bit-reversed for writing.
+func codes(lens []int) []int {
+    let mut count [16]int
+    for l in lens {
+        count[l]++
+    }
+    count[0] = 0
+    let mut next [16]int
+    let mut code = 0
+    for b in 1..16 {
+        code = (code + count[b - 1]) << 1
+        next[b] = code
+    }
+    let mut out = make([]int, len(lens))
+    for s in 0..len(lens) {
+        let l = lens[s]
+        if l > 0 {
+            out[s] = reverse(next[l], l)
+            next[l]++
+        }
+    }
+    return out
+}
+
+func fixedLengths() ([]int, []int) {
+    let mut l = make([]int, 288)
+    for i in 0..288 {
+        if i < 144 {
+            l[i] = 8
+        } else if i < 256 {
+            l[i] = 9
+        } else if i < 280 {
+            l[i] = 7
+        } else {
+            l[i] = 8
+        }
+    }
+    let mut d = make([]int, 30)
+    for i in 0..30 {
+        d[i] = 5
+    }
+    return l, d
+}
+
+// block emits the tokens (or, at level 0, the raw input) since the last
+// block: fixed, dynamic or stored, whichever is smallest.
+func (z mut Writer) block(final bool) {
+    let raw = z.pos - z.blockStart
+    if len(z.toks) == 0 && raw == 0 && !final {
+        return
+    }
+    if z.level == 0 {
+        z.stored(final)
+        return
+    }
+    let mut lf = make([]int, 286)
+    let mut df = make([]int, 30)
+    for t in z.toks {
+        if t < 1 << 30 {
+            lf[t]++
+        } else {
+            lf[257 + lengthCode((t >> 15) & 511)]++
+            df[distCode(t & 32767)]++
+        }
+    }
+    lf[256]++
+    let fl, fd = fixedLengths()
+    let fixedBits = 3 + z.dataBits(lf, df, fl, fd)
+    // dynamic
+    let mut ll = huffLengths(lf, 15)
+    let mut dl = huffLengths(df, 15)
+    let mut hlit = 286
+    for hlit > 257 && ll[hlit - 1] == 0 {
+        hlit--
+    }
+    let mut hdist = 30
+    for hdist > 1 && dl[hdist - 1] == 0 {
+        hdist--
+    }
+    if dl[0] == 0 && hdist == 1 {
+        dl[0] = 1 // no distance used: one code of length 1
+    }
+    let mut seq []int
+    append(mut seq, ll[0:hlit]...)
+    append(mut seq, dl[0:hdist]...)
+    let rle = rleLengths(seq)
+    let mut cf = make([]int, 19)
+    for x in rle {
+        cf[x & 31]++
+    }
+    let cl = huffLengths(cf, 7)
+    let mut hclen = 19
+    for hclen > 4 && cl[clOrder[hclen - 1]] == 0 {
+        hclen--
+    }
+    let mut dynBits = 3 + 5 + 5 + 4 + 3 * hclen
+    for x in rle {
+        let sym = x & 31
+        dynBits += cl[sym]
+        if sym == 16 {
+            dynBits += 2
+        } else if sym == 17 {
+            dynBits += 3
+        } else if sym == 18 {
+            dynBits += 7
+        }
+    }
+    dynBits += z.dataBits(lf, df, ll, dl)
+    let storedBits = (raw + 5 * ((raw + 65534) / 65535 + 1)) * 8 + 8
+    if raw > 0 && storedBits < fixedBits && storedBits < dynBits {
+        z.stored(final)
+        return
+    }
+    let mut fin = 0
+    if final {
+        fin = 1
+    }
+    if fixedBits <= dynBits {
+        z.putBits(fin, 1)
+        z.putBits(1, 2)
+        z.data(fl, fd)
+    } else {
+        z.putBits(fin, 1)
+        z.putBits(2, 2)
+        z.putBits(hlit - 257, 5)
+        z.putBits(hdist - 1, 5)
+        z.putBits(hclen - 4, 4)
+        for i in 0..hclen {
+            z.putBits(cl[clOrder[i]], 3)
+        }
+        let cc = codes(cl)
+        for x in rle {
+            let sym = x & 31
+            z.putBits(cc[sym], cl[sym])
+            if sym == 16 {
+                z.putBits(x >> 5, 2)
+            } else if sym == 17 {
+                z.putBits(x >> 5, 3)
+            } else if sym == 18 {
+                z.putBits(x >> 5, 7)
+            }
+        }
+        z.data(ll, dl)
+    }
+    truncate(mut z.toks, 0)
+    z.blockStart = z.pos
+    if len(z.out) >= 16384 {
+        z.send()
+    }
+}
+
+// dataBits: the size of the tokens (and the end of block) in a code.
+func (z Writer) dataBits(lf []int, df []int, ll []int, dl []int) int {
+    let mut n = 0
+    for s in 0..286 {
+        if lf[s] > 0 {
+            n += lf[s] * ll[s]
+            if s >= 257 {
+                n += lf[s] * lengthExtra[s - 257]
+            }
+        }
+    }
+    for s in 0..30 {
+        if df[s] > 0 {
+            n += df[s] * (dl[s] + distExtra[s])
+        }
+    }
+    return n
+}
+
+// data writes the tokens and the end of block in a code.
+func (z mut Writer) data(ll []int, dl []int) {
+    let lc = codes(ll)
+    let dc = codes(dl)
+    let toks = take(mut z.toks)
+    for t in toks {
+        if t < 1 << 30 {
+            z.putBits(lc[t], ll[t])
+        } else {
+            let l = (t >> 15) & 511
+            let d = t & 32767
+            let c = lengthCode(l)
+            z.putBits(lc[257 + c], ll[257 + c])
+            z.putBits(l - lengthBase[c], lengthExtra[c])
+            let e = distCode(d)
+            z.putBits(dc[e], dl[e])
+            z.putBits(d - distBase[e], distExtra[e])
+        }
+    }
+    z.putBits(lc[256], ll[256])
+}
+
+// stored writes the block's input as stored blocks of up to 65535 bytes.
+func (z mut Writer) stored(final bool) {
+    let mut at = z.blockStart
+    let end = z.pos
+    for {
+        let mut n = end - at
+        if n > 65535 {
+            n = 65535
+        }
+        let last = at + n == end
+        let mut fin = 0
+        if final && last {
+            fin = 1
+        }
+        z.putBits(fin, 1)
+        z.putBits(0, 2)
+        z.align()
+        z.putBits(n, 16)
+        z.putBits(^n & 65535, 16)
+        append(mut z.out, z.win[at:at + n]...)
+        at += n
+        if last {
+            break
+        }
+    }
+    truncate(mut z.toks, 0)
+    z.blockStart = z.pos
+    if len(z.out) >= 16384 {
+        z.send()
+    }
+}
+
+// rleLengths: the code lengths as code-length symbols (16: repeat the
+// previous 3-6 times, 17: 3-10 zeros, 18: 11-138 zeros), each sym | extra
+// << 5.
+func rleLengths(lens []int) []int {
+    let mut out []int
+    let mut i = 0
+    for i < len(lens) {
+        let l = lens[i]
+        let mut run = 1
+        for i + run < len(lens) && lens[i + run] == l {
+            run++
+        }
+        if l == 0 && run >= 3 {
+            let mut r = run
+            for r >= 3 {
+                if r >= 11 {
+                    let k = min2(r, 138)
+                    append(mut out, 18 | (k - 11) << 5)
+                    r -= k
+                } else {
+                    let k = min2(r, 10)
+                    append(mut out, 17 | (k - 3) << 5)
+                    r -= k
+                }
+            }
+            for _ in 0..r {
+                append(mut out, 0)
+            }
+            i += run
+            continue
+        }
+        append(mut out, l)
+        let mut r = run - 1
+        for r >= 3 {
+            let k = min2(r, 6)
+            append(mut out, 16 | (k - 3) << 5)
+            r -= k
+        }
+        for _ in 0..r {
+            append(mut out, l)
+        }
+        i += run
+    }
+    return out
+}
+
+func min2(a int, b int) int {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+// Compress is the compression of data at level (a Honk addition).
+func Compress(data []u8, level int) ([]u8, error) {
+    let mut z, ?err = NewWriter(bytes.NewBuffer(make([]u8, 0)), level)
+    let _, ?werr = z.Write(data)
+    let w, ?ferr = z.Finish()
+    if w is bytes.Buffer(b) {
+        return b.Bytes(), error.No
+    }
+    let none []u8
+    return none, error.No
+}

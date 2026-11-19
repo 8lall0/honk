@@ -1,0 +1,78 @@
+// Package adler32 is the Adler-32 checksum of RFC 1950 (zlib's), Go's
+// hash/adler32.
+module adler32
+
+import "hash"
+
+let Size = 4
+let mod u32 = 65521
+
+// Digest is a running Adler-32 (a hash.Hash32).
+struct Digest {
+    s u32
+}
+
+func New() Digest {
+    return Digest{ s: 1 }
+}
+
+// update continues the checksum d over p.
+func update(d u32, p []u8) u32 {
+    let mut s1 = d & 65535
+    let mut s2 = d >> 16
+    let mut i = 0
+    for i < len(p) {
+        // 5552 bytes keep the sums in 32 bits before a reduction
+        let mut end = i + 5552
+        if end > len(p) {
+            end = len(p)
+        }
+        for i < end {
+            s1 += u32(p[i])
+            s2 += s1
+            i++
+        }
+        s1 %= mod
+        s2 %= mod
+    }
+    return s2 << 16 | s1
+}
+
+// Checksum is the Adler-32 of data.
+func Checksum(data []u8) u32 {
+    return update(1, data)
+}
+
+func (d mut Digest) Write(p []u8) (int, error) {
+    d.s = update(d.s, p)
+    return len(p), error.No
+}
+
+func (d Digest) Sum32() u32 {
+    return d.s
+}
+
+// Sum appends the checksum to b, big-endian.
+func (d Digest) Sum(b []u8) []u8 {
+    let mut out = clone(b)
+    for i in 0..4 {
+        append(mut out, u8((d.s >> u32(24 - 8 * i)) & 255))
+    }
+    return out
+}
+
+func (d mut Digest) Reset() {
+    d.s = 1
+}
+
+func (d Digest) Size() int {
+    return Size
+}
+
+func (d Digest) BlockSize() int {
+    return 4
+}
+
+func as32(d own Digest) hash.Hash32 {
+    return d
+}

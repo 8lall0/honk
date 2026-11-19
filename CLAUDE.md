@@ -733,6 +733,15 @@ changed) before committing.
   (Go's built-in table); net/http/httptest (NewRecorder, NewRequest,
   NewServer on 127.0.0.1:0, Close by its Context) — examples/
   httptest_demo. fmt: %q/%s go into []string and [][]string.
+- **compress** (2026-11-19, std gaps): std/compress/flate (inflate.hk:
+  RFC 1951 from scratch, 9-bit fast table + puff-style slow path,
+  RawBytes/AtEOF/Restart for containers; deflate.hk: hash chains with
+  zlib's level table, one-step lazy matching, blocks fixed/dynamic/
+  stored by size, length-limited codes by rescaling), compress/gzip
+  (header fields, multistream), compress/zlib, hash/adler32. Writers own
+  their io.Writer: Finish() gives it back; Compress/Decompress in
+  memory. Go reads our streams and we read Go's (scratch checks), errors
+  are Go's texts; examples/compress_port, fuzz FuzzFlate.
 - **regexp** (2026-11-19, std gaps, user's call): std/regexp, Go's
   regexp rebuilt on RE2's design (not a line-by-line port): parse.hk
   (recursive descent, Go's error texts and limits: repeat counts,
@@ -809,7 +818,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp slices cmp bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
@@ -1030,6 +1039,9 @@ borrows; most others are real conflicts with `g mut` methods).
   - os: File.Stat is by name (a renamed open file); no Setenv, Getuid,
     Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
   - log: no Lshortfile/Llongfile (no caller positions at run time).
+  - compress/flate: compression 3-6x slower than Go's (no deflatefast
+    level 1, no matcher specialisation); no zlib preset dictionaries;
+    gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
   - fmt: no %T, %p, %w, %[n]; Sscan/Sscanf missing.

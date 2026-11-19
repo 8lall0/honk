@@ -1,0 +1,73 @@
+// compress/flate, gzip, zlib and hash/adler32: round trips at every
+// level, streams Go made (go.gz.b64: a header and two members; go.zz.b64,
+// base64 since embed takes text),
+// damaged input and Go's error texts.
+module main
+
+import "bytes"
+import "encoding/base64"
+import "compress/flate"
+import "compress/gzip"
+import "compress/zlib"
+import "embed"
+import "fmt"
+import "hash/adler32"
+import "io"
+import "strings"
+
+func main() error {
+    let mut inputs [][]u8
+    append(mut inputs, []u8(""))
+    append(mut inputs, []u8("x"))
+    append(mut inputs, []u8(strings.Repeat("abcabcabd", 7000)))
+    let mut rnd = make([]u8, 70000)
+    let mut x = u64(88172645463325252)
+    for i in 0..len(rnd) {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        rnd[i] = u8(x & 255)
+    }
+    append(mut inputs, own rnd)
+    for k in 0..len(inputs) {
+        for lv in []int{-2, 0, 1, 4, 6, 9} {
+            let c, ?err = flate.Compress(inputs[k], lv)
+            let d, ?derr = flate.Decompress(c)
+            let g, ?gerr = gzip.Compress(inputs[k], lv)
+            let gd, ?gderr = gzip.Decompress(g)
+            let z, ?zerr = zlib.Compress(inputs[k], lv)
+            let zd, ?zderr = zlib.Decompress(z)
+            if !bytes.Equal(d, inputs[k]) || !bytes.Equal(gd, inputs[k]) || !bytes.Equal(zd, inputs[k]) {
+                fmt.Println("round trip failed", k, lv)
+            }
+        }
+        fmt.Println(len(inputs[k]), "round trips ok")
+    }
+    let gzb, ?b1 = base64.StdEncoding.DecodeString(embed.File("go.gz.b64"))
+    let mut r, ?rerr = gzip.NewReader(bytes.NewBuffer(own gzb))
+    let name = clone(r.Header.Name)
+    let comment = clone(r.Header.Comment)
+    let mt = r.Header.ModTime.Unix()
+    let data, ?derr = io.ReadAll(mut r)
+    fmt.Println(len(data), name, comment, mt, adler32.Checksum(data))
+    let zzb, ?b2 = base64.StdEncoding.DecodeString(embed.File("go.zz.b64"))
+    let zd, ?zerr = zlib.Decompress(zzb)
+    fmt.Println(len(zd), adler32.Checksum(zd))
+    // streaming with a Flush in the middle
+    let mut w, ?werr = flate.NewWriter(bytes.NewBuffer(make([]u8, 0)), 5)
+    let _, ?w1 = w.Write([]u8("first half, "))
+    let ?fl = w.Flush()
+    let _, ?w2 = w.Write([]u8("second half"))
+    let out, ?ferr = w.Finish()
+    if out is bytes.Buffer(b) {
+        let back, ?berr = flate.Decompress(b.Bytes())
+        let s, _ = string(back)
+        fmt.Println(s)
+    }
+    let _, e1 = flate.Decompress([]u8{0x07, 0x00, 0x01})
+    let _, e2 = flate.Decompress([]u8{0x4b, 0x4c})
+    let _, e3 = gzip.Decompress([]u8("not gzip"))
+    let _, e4 = zlib.Decompress([]u8{0x78, 0x00})
+    fmt.Println(e1, "|", e2, "|", e3, "|", e4)
+    return error.No
+}
