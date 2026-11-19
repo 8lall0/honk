@@ -56,7 +56,11 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
     }
     match call.Fun {
         syntax.EIdent(f) {
-            let sym = c.lookup(f.Name, true)
+            let mut sym = c.lookup(f.Name, true)
+            if c.directSyms.has(f.Id) {
+                let d, _ = c.directSyms.get(f.Id)
+                sym = d
+            }
             if sym < 0 {
                 if isBuiltinFunc(f.Name) {
                     return c.builtin(p, f.Name, call)

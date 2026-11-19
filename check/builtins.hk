@@ -7,7 +7,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+    let names = []string{".key", ".val", ".zero", "typeName", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -234,6 +234,29 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.errorf(call.Pos, "the first argument to make must be a type, like []int")
                 c.argsOnly(p, call)
                 return TInvalid
+            }
+        }
+        ".zero" {
+            // the zero value of the type expected here (fields.hk's expansions)
+            if c.arity(p, name, call, 0, 0) {
+                if c.want == TInvalid {
+                    c.errorf(call.Pos, ".zero needs an expected type")
+                    return TInvalid
+                }
+                return done(mut ci, mut c.ts, one(c.want))
+            }
+        }
+        "typeName" {
+            // typeName(T): T as text, a constant
+            if c.arity(p, name, call, 1, 1) {
+                let te, ok = typeArgOf(call.Args[0].X)
+                if !ok {
+                    c.errorf(call.Pos, "typeName takes a type: typeName(T)")
+                    return TInvalid
+                }
+                let t = c.resolveType(p, te, c.mod, c.file)
+                c.info.TypeNames.set(call.Id, c.ts.str(t))
+                return done(mut ci, mut c.ts, one(TString))
             }
         }
         ".key", ".val" {

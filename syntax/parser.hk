@@ -752,6 +752,28 @@ func (ps mut parser) matchStmt() MatchStmt {
     let kw = ps.pos()
     ps.advance() // match
     let mut ms = MatchStmt{ Id: ps.id(), Pos: kw }
+    if ps.kind() == TokIdent && ps.text() == "variant" && !ps.isOpAt(1, "{") {
+        // match variant v { name, payload { body } }
+        ps.advance()
+        ms.IsVariant = true
+        ps.noLit++
+        ms.Subject = ps.expr()
+        ps.noLit--
+        ps.expectOp("{")
+        ps.skipSemis()
+        let np = ps.pos()
+        let n1, _ = ps.expectIdent()
+        ms.VName = Binding{ Id: ps.id(), Pos: np, Name: n1 }
+        ps.expectOp(",")
+        let pp = ps.pos()
+        let n2, _ = ps.expectIdent()
+        ms.VPayload = Binding{ Id: ps.id(), Pos: pp, Name: n2 }
+        ms.VBody = ps.block()
+        ps.skipSemis()
+        ps.expectOp("}")
+        ps.tmatch++
+        return ms
+    }
     if ps.kind() == TokIdent && ps.text() == "type" && !ps.isOpAt(1, "{") {
         // match type T { pattern {..} ... }
         ps.advance()

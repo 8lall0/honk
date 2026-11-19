@@ -13,6 +13,12 @@ import "syntax"
 
 // rangeStmt checks a range loop through its expansion.
 func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
+    if f.Range is syntax.ECall(call) {
+        if c.isFieldsCall(call) {
+            c.fieldsRange(p, f, call)
+            return
+        }
+    }
     if f.Counted {
         c.rangeCount(p, f)
         return

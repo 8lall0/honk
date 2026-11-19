@@ -87,9 +87,17 @@ func funcName(fd syntax.FuncDecl) string {
 // ---------- statements ----------
 
 func (c mut Checker) block(p load.Program, b syntax.Block) {
+    let arm = c.payloadArms.has(b.Id)
+    if arm {
+        let mut pc, _ = c.payloadArms.get(b.Id)
+        append(mut c.payloads, own pc)
+    }
     c.push()
     c.blockIn(p, b)
     c.pop()
+    if arm {
+        truncate(mut c.payloads, len(c.payloads) - 1)
+    }
 }
 
 // blockIn checks b's statements in the current scope. A function body uses
@@ -834,8 +842,8 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
             return !x.HasElse || c.alwaysReturns(x.Else)
         }
         syntax.SMatch(x) {
-            if x.IsType {
-                // the arm the instance took
+            if x.IsType || x.IsVariant {
+                // the arm the instance took, or the chain of variants
                 if !c.info.Ranges.has(x.Id) {
                     return false
                 }
@@ -921,7 +929,7 @@ func stmtBreaks(s syntax.Stmt) bool {
                     return true
                 }
             }
-            return x.HasElse && hasBreak(x.Else)
+            return x.HasElse && hasBreak(x.Else) || x.IsVariant && hasBreak(x.VBody)
         }
         syntax.SFor(f) {
             return labeledBreak(f.Body, f.Label) // break outer leaves this loop too
@@ -971,7 +979,7 @@ func stmtLabeledBreak(s syntax.Stmt, mine string) bool {
                     return true
                 }
             }
-            return x.HasElse && labeledBreak(x.Else, mine)
+            return x.HasElse && labeledBreak(x.Else, mine) || x.IsVariant && labeledBreak(x.VBody, mine)
         }
         else {
         }

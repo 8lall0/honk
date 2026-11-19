@@ -77,6 +77,13 @@ func (g mut Gen) unboxValue(v string, t int, pos syntax.Pos) (string, int) {
 func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let pos = call.Pos
     let name = ci.Name
+    if name == ".zero" {
+        return "zeroinitializer", clone(ci.Results)
+    }
+    if name == "typeName" {
+        let mut text, _ = g.c.info.TypeNames.get(call.Id)
+        return g.strConst(text), oneT(TString)
+    }
     if name == ".key" || name == ".val" {
         // a copy of a range loop's map entry (a borrow takes its place)
         let addr, t, raw = g.entryPlace(p, call)

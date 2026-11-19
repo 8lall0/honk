@@ -404,6 +404,11 @@ func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own O
 }
 
 func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OState) bool {
+    let sid = stmtId(s)
+    if sid >= 0 && c.info.Ranges.has(sid) {
+        let mut x, _ = c.info.Ranges.get(sid)
+        return c.handlerIn(p, x, h, own st)
+    }
     match s {
         syntax.SHandler(x) {
             if x.Id == h {

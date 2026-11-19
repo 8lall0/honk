@@ -105,6 +105,7 @@ struct Info {
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
     Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
     Ranges        map[int]syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk)
+    TypeNames     map[int]string      // a typeName(T) call → T as text
     GenVariants   map[int]VRef        // a generic enum's variant used as a value (None, None[int]) → its instance's variant
     MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
     EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
@@ -195,22 +196,25 @@ struct Checker {
     generics     map[int]bool      // generic templates (FuncDecl ids)
     insts        []syntax.FuncDecl // instances of generic functions (renumbered copies)
     instInfo     []InstInfo
-    instKeys     map[string]int   // template and type arguments → instance id
-    instQueue    []int            // instances whose bodies are to be checked
-    binds        []map[string]int // type parameters bound while checking an instance
-    genTypes     map[int]GenType  // generic struct symbols
-    genMethods   map[int][]int    // generic struct symbol → its methods (templates)
-    genMethodOf  map[int]int      // a generic method's FuncDecl id → its struct symbol
-    typeInsts    map[string]int   // generic struct or enum and type arguments → the instance type
-    instOf       map[int]int      // an instance's named index → its generic type symbol
-    instArgs     map[int][]int    // ... and its type arguments
-    genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
-    variantSets  map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
-    enumVariants map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
-    mapKeys      []MapKeyUse      // map key types, checked at the end
-    hint         int              // the type valueOf expects of the next expression (TInvalid: none)
-    want         int              // the expected type of the expression being checked (TInvalid: none)
-    scopes       []map[string]int // local scopes, innermost last
+    instKeys     map[string]int     // template and type arguments → instance id
+    instQueue    []int              // instances whose bodies are to be checked
+    binds        []map[string]int   // type parameters bound while checking an instance
+    genTypes     map[int]GenType    // generic struct symbols
+    genMethods   map[int][]int      // generic struct symbol → its methods (templates)
+    genMethodOf  map[int]int        // a generic method's FuncDecl id → its struct symbol
+    typeInsts    map[string]int     // generic struct or enum and type arguments → the instance type
+    instOf       map[int]int        // an instance's named index → its generic type symbol
+    directSyms   map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
+    payloads     []payloadCtx       // the match variant arms being checked (fields.hk)
+    payloadArms  map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
+    instArgs     map[int][]int      // ... and its type arguments
+    genVariantOf map[int]int        // a generic enum's variant symbol → the enum's symbol
+    variantSets  map[int][]int      // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants map[int][]int      // an enum's type symbol (or generic enum's) → its variants, in order
+    mapKeys      []MapKeyUse        // map key types, checked at the end
+    hint         int                // the type valueOf expects of the next expression (TInvalid: none)
+    want         int                // the expected type of the expression being checked (TInvalid: none)
+    scopes       []map[string]int   // local scopes, innermost last
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {

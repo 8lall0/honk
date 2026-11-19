@@ -207,6 +207,29 @@ changed) before committing.
   phases: fields(v)/match variant/variantOf/typeName, field tags, the
   std/encoding data model + json Marshal/Unmarshal, binary/xml/asn1/
   Sscan/%T; templates and dyn views deferred (user's call).
+- **fields, match variant, variants, typeName** (2026-11-19, phase 2
+  of compile-time reflection): check/fields.hk expands `for name, f in
+  fields([mut] v)` (intercepted in rangeStmt by `isFieldsCall`: no
+  symbol named fields in scope) into a counted loop (`countedLoop`: for
+  .i < N, an if chain on .i) whose arms hold `let name = "x"; let f =
+  [mut] v.x; { body copy }`, each body copy renumbered
+  (`syntax.RenumberBlock`) and so checked with its field's type;
+  visible fields: all in the struct's module, exported elsewhere.
+  `match variant v { name, payload { body } }` (parser: `match` +
+  ident `variant`; MatchStmt.IsVariant/VName/VPayload/VBody) becomes an
+  is chain over the variants (the last one the else), each arm's block
+  registered in `c.payloadArms` so `c.block` pushes a payloadCtx;
+  `fields(payload)` (`payloadOf`) then expands per field into `if v is
+  V(_, f, _) { body }`. Variants are named through `c.directSyms`
+  (ident/is node id → symbol, consulted by expr, call and isExpr), as
+  the enum's module may not be imported where the walk runs.
+  `variants(T)` gives `let mut v T = V(.zero(), ...)` per variant
+  (`.zero()`: an internal built-in typed by c.want, `zeroinitializer` in
+  the backend). `typeName(T)`: Info.TypeNames, a static string; type
+  arguments may be composite (`typeArgOf` takes ETypeArg). Since copies
+  get fresh ids, own.hk's handlerIn and verify.hk's vhandlerIn (now a
+  method) look for ?err handlers in Info.Ranges expansions;
+  hasBreak/labeledBreak read VBody; stmtReturns reads the expansion.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1060,6 +1083,10 @@ borrows; most others are real conflicts with `g mut` methods).
     bound inside func(...)); N of [N]E is usable in the arm's types
     only, not as a value (len(v) is); a break in any arm (not only the
     one kept) counts for a forever loop's return check.
+  - fields/match variant: the subject must be a place (no temporaries);
+    payload fields are named "0", "1"...; each body is copied per field
+    or variant (code size grows with wide structs walked by big
+    bodies: keep them to a generic call).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

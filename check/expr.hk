@@ -375,7 +375,11 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
             return TUntypedNil
         }
         syntax.EIdent(id) {
-            let sym = c.lookup(id.Name, true)
+            let mut sym = c.lookup(id.Name, true)
+            if c.directSyms.has(id.Id) {
+                let d, _ = c.directSyms.get(id.Id)
+                sym = d
+            }
             if sym < 0 {
                 if isBuiltinFunc(id.Name) {
                     c.errorf(id.Pos, fmt.Sprintf("built-in %v must be called; it is not a function value", id.Name))
@@ -729,6 +733,9 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
         } else {
             c.errorf(e.Pos, fmt.Sprintf("unknown module %v", e.Mod))
         }
+    } else if c.directSyms.has(e.Id) {
+        let d, _ = c.directSyms.get(e.Id)
+        vsym = d
     } else {
         vsym = c.lookup(e.Variant, true)
     }

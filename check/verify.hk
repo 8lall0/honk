@@ -398,18 +398,18 @@ func (c mut Checker) vfindHandlerAll(p load.Program, h int) (syntax.Block, bool)
     let n = len(c.vlitBodies)
     if n > 0 {
         let b = clone(c.vlitBodies[n - 1])
-        let hb, ok = vfindHandler(b, h)
+        let hb, ok = c.vfindHandler(b, h)
         if ok {
             return hb, true
         }
     }
     let fd = c.declOf(p, c.fn)
-    return vfindHandler(fd.Body, h)
+    return c.vfindHandler(fd.Body, h)
 }
 
-func vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
+func (c Checker) vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
     for s in b.Stmts {
-        let hb, ok = vhandlerIn(s, h)
+        let hb, ok = c.vhandlerIn(s, h)
         if ok {
             return hb, true
         }
@@ -417,43 +417,49 @@ func vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
     return syntax.Block{}, false
 }
 
-func vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
+func (c Checker) vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
+    let sid = stmtId(s)
+    if sid >= 0 && c.info.Ranges.has(sid) {
+        // an expansion (range loop, match, fields): its statements
+        let x, _ = c.info.Ranges.get(sid)
+        return c.vhandlerIn(x, h)
+    }
     match s {
         syntax.SHandler(x) {
             if x.Id == h {
                 return clone(x.Body), true
             }
-            return vfindHandler(x.Body, h)
+            return c.vfindHandler(x.Body, h)
         }
         syntax.SBlock(b) {
-            return vfindHandler(b, h)
+            return c.vfindHandler(b, h)
         }
         syntax.SIf(x) {
-            return vhandlerInIf(x, h)
+            return c.vhandlerInIf(x, h)
         }
         syntax.SFor(f) {
-            return vfindHandler(f.Body, h)
+            return c.vfindHandler(f.Body, h)
         }
         syntax.SSelect(x) {
             for arm in x.Arms {
-                let hb, ok = vfindHandler(arm.Body, h)
+                let hb, ok = c.vfindHandler(arm.Body, h)
                 if ok {
                     return hb, true
                 }
             }
             if x.HasElse {
-                return vfindHandler(x.Else, h)
+                return c.vfindHandler(x.Else, h)
             }
         }
         syntax.SMatch(x) {
             for arm in x.Arms {
-                let hb, ok = vfindHandler(arm.Body, h)
+                let hb, ok = c.vfindHandler(arm.Body, h)
                 if ok {
                     return hb, true
                 }
             }
             if x.HasElse {
-                return vfindHandler(x.Else, h)
+                return c.vfindHandler(x.Else, h)
             }
         }
         else {
@@ -462,17 +468,17 @@ func vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
     return syntax.Block{}, false
 }
 
-func vhandlerInIf(s syntax.IfStmt, h int) (syntax.Block, bool) {
-    let hb, ok = vfindHandler(s.Then, h)
+func (c Checker) vhandlerInIf(s syntax.IfStmt, h int) (syntax.Block, bool) {
+    let hb, ok = c.vfindHandler(s.Then, h)
     if ok {
         return hb, true
     }
     match s.Else {
         syntax.SIf(e) {
-            return vhandlerInIf(e, h)
+            return c.vhandlerInIf(e, h)
         }
         syntax.SBlock(b) {
-            return vfindHandler(b, h)
+            return c.vfindHandler(b, h)
         }
         else {
         }

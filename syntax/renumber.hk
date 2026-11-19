@@ -28,6 +28,14 @@ func RenumberType(t mut TypeExpr, next mut int) {
     next = r.next
 }
 
+// RenumberBlock gives b and its statements fresh ids (a copy checked
+// again: each field's copy of a fields(v) loop body).
+func RenumberBlock(b mut Block, next mut int) {
+    let mut r = renum{ next: next }
+    rnBlock(mut b, mut r)
+    next = r.next
+}
+
 // renum is the next id, and the constant parameters to replace by their
 // values (an instance of func f[N int]: each use of N becomes the literal).
 struct renum {
@@ -248,6 +256,11 @@ func rnStmt(s mut Stmt, r mut renum) {
             x.Id = nid(mut r)
             rnExpr(mut x.Subject, mut r)
             rnType(mut x.Type, mut r)
+            if x.IsVariant {
+                x.VName.Id = nid(mut r)
+                x.VPayload.Id = nid(mut r)
+                rnBlock(mut x.VBody, mut r)
+            }
             for let mut i = 0; i < len(x.Arms); i++ {
                 x.Arms[i].Id = nid(mut r)
                 for let mut j = 0; j < len(x.Arms[i].Patterns); j++ {

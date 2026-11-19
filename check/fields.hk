@@ -1,0 +1,386 @@
+// fields loops: for name, f in fields(v) (or fields(mut v)) walks the
+// fields of a struct at compile time. The checker expands it into a loop
+// over a constant count whose body picks one field per iteration:
+//
+//     for let mut .i = 0; .i < N; .i = .i + 1 {
+//         if .i == 0 { let name = "x"; let f = [mut] v.x; { body } }
+//         else if .i == 1 { ... } }
+//
+// each field with its own copy of the body (fresh node ids), checked
+// with that field's type; so break and continue work as in any loop,
+// f is a let borrow of the field (a copy for copy types), and the
+// ownership checker and the backend see ordinary code. From another
+// module, only exported fields are walked.
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// isFieldsCall reports whether call is the fields built-in (no function
+// of that name is in scope).
+func (c Checker) isFieldsCall(call syntax.CallExpr) bool {
+    if call.Fun is syntax.EIdent(id) {
+        return (id.Name == "fields" || id.Name == "variants") && c.lookup(id.Name, true) < 0
+    }
+    return false
+}
+
+func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.CallExpr) {
+    let pos = f.Pos
+    if call.Fun is syntax.EIdent(id) {
+        if id.Name == "variants" {
+            c.variantsRange(p, f, call)
+            return
+        }
+    }
+    if len(call.Args) == 1 && !f.RangeMut && f.HasKey {
+        let k = c.payloadOf(call.Args[0].X)
+        if k >= 0 {
+            c.payloadRange(p, f, k)
+            return
+        }
+    }
+    if len(call.Args) != 1 || call.Args[0].Mode == syntax.ModeOwn || call.Args[0].Spread {
+        c.errorf(call.Pos, "fields takes one struct value: fields(v) or fields(mut v)")
+        return
+    }
+    if f.RangeMut {
+        c.errorf(pos, "write for name, f in fields(mut v), not in mut fields(v)")
+        return
+    }
+    if !f.HasKey {
+        c.errorf(pos, "fields gives a name and a field: for name, f in fields(v)")
+        return
+    }
+    let subj = call.Args[0].X
+    let isMut = call.Args[0].Mode == syntax.ModeMut
+    if !isPath(subj) {
+        c.errorf(exprPos(subj), "fields needs a variable or a field of one (a place), not a computed value")
+        return
+    }
+    let t = c.ts.derefAll(c.expr(p, subj))
+    if t == TInvalid {
+        return
+    }
+    let n = c.ts.namedOf(t)
+    if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Vector {
+        c.errorf(exprPos(subj), fmt.Sprintf("fields needs a struct, not %v (an enum: match variant)", c.ts.str(t)))
+        return
+    }
+    let own_ = c.ts.named[n].Mod == c.mod
+    let mut names []string
+    for name in c.ts.named[n].FieldNames {
+        if name != "" && (own_ || exported(name)) {
+            append(mut names, clone(name))
+        }
+    }
+    if len(names) == 0 {
+        // nothing to walk: the body never runs (and is not checked)
+        let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos })
+        c.info.Ranges.set(f.Id, clone(s))
+        c.stmt(p, s)
+        return
+    }
+    let mut tail = syntax.SNone
+    for let mut i = len(names) - 1; i >= 0; i-- {
+        let mut body []syntax.Stmt
+        if f.Key.Name != "_" {
+            let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: clone(names[i]) })
+            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+        }
+        if f.Val.Name != "_" {
+            let place = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj)), Name: clone(names[i]) })
+            append(mut body, c.rLetFresh(f.Val, own place, isMut, pos))
+        }
+        let mut b = clone(f.Body)
+        syntax.RenumberBlock(mut b, mut c.nextId)
+        append(mut body, syntax.SBlock(own b))
+        let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
+            Else: new(own tail) })
+    }
+    c.countedLoop(p, f, len(names), own tail)
+}
+
+// rLetFresh is rLetB with a fresh id for the binding (one per copy).
+func (c mut Checker) rLetFresh(b syntax.Binding, value own syntax.Expr, mutBorrow bool, pos syntax.Pos) syntax.Stmt {
+    let mut nb = clone(b)
+    nb.Id = c.freshId()
+    return c.rLetB(nb, false, own value, mutBorrow, pos)
+}
+
+// stmtId is the id of a statement that may have an expansion.
+func stmtId(s syntax.Stmt) int {
+    match s {
+        syntax.SFor(f) {
+            return f.Id
+        }
+        syntax.SMatch(m) {
+            return m.Id
+        }
+        syntax.SAssign(a) {
+            return a.Id
+        }
+        else {
+            return -1
+        }
+    }
+}
+
+// ---------- enums ----------
+
+// payloadCtx is a match variant arm's payload: fields(payload) walks
+// variant index of named n in subj.
+struct payloadCtx {
+    name  string
+    subj  syntax.Expr
+    named int
+    index int
+    sym   int // the variant's symbol
+}
+
+// enumSymOf is the type symbol of enum t (a generic one's for an
+// instance), or -1.
+func (c Checker) enumSymOf(t int) int {
+    let n = c.ts.namedOf(t)
+    if n < 0 {
+        return -1
+    }
+    if c.instOf.has(n) {
+        let s, _ = c.instOf.get(n)
+        return s
+    }
+    let syms = c.enumVariants.keys()
+    for s in syms {
+        if c.syms[s].Type == t {
+            return s
+        }
+    }
+    return -1
+}
+
+// variantMatch expands match variant v { name, payload { body } } into a
+// chain over the enum's variants, the body copied into each:
+//
+//     if v is A { let name = "A"; { body } }   (payload: A's fields)
+//     else if v is B { ... }
+//     else { let name = "Z"; { body } }        (the last variant)
+func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
+    let pos = m.Pos
+    if !isPath(m.Subject) {
+        c.errorf(exprPos(m.Subject), "match variant needs a variable or a field of one (a place), not a computed value")
+        return
+    }
+    let t = c.ts.derefAll(c.expr(p, m.Subject))
+    if t == TInvalid {
+        return
+    }
+    if !c.ts.isEnum(t) {
+        c.errorf(exprPos(m.Subject), fmt.Sprintf("match variant needs an enum, not %v (a struct: fields)", c.ts.str(t)))
+        return
+    }
+    let n = c.ts.namedOf(t)
+    let esym = c.enumSymOf(t)
+    let mut vs, _ = c.enumVariants.get(esym)
+    let nv = len(c.ts.named[n].VariantNames)
+    if esym < 0 || len(vs) != nv {
+        c.errorf(pos, "match variant: the enum's variants are not known here")
+        return
+    }
+    let mut tail = syntax.SNone
+    for let mut i = nv - 1; i >= 0; i-- {
+        let vname = clone(c.ts.named[n].VariantNames[i])
+        let mut body []syntax.Stmt
+        if m.VName.Name != "_" {
+            let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: clone(vname) })
+            append(mut body, c.rLetFresh(m.VName, own lit, false, pos))
+        }
+        let mut b = clone(m.VBody)
+        syntax.RenumberBlock(mut b, mut c.nextId)
+        append(mut body, syntax.SBlock(own b))
+        let then = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
+        c.payloadArms.set(then.Id, payloadCtx{ name: clone(m.VPayload.Name), subj: clone(m.Subject), named: n, index: i, sym: vs[i] })
+        if i == nv - 1 {
+            tail = syntax.SBlock(own then)
+            continue
+        }
+        let none []syntax.Binding
+        let cond = c.isVariantExpr(m.Subject, vname, vs[i], none, pos)
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: then, Else: new(own tail) })
+    }
+    c.info.Ranges.set(m.Id, clone(tail))
+    c.stmt(p, tail)
+}
+
+// isVariantExpr is subj is V(bindings...) naming the variant symbol
+// directly (the enum's module may not be imported here); no bindings
+// and no parentheses when binds is empty.
+func (c mut Checker) isVariantExpr(subj syntax.Expr, vname string, sym int, binds []syntax.Binding, pos syntax.Pos) syntax.Expr {
+    let id = c.freshId()
+    c.directSyms.set(id, sym)
+    return syntax.EIs(syntax.IsExpr{ Id: id, Pos: pos, X: new(c.rCopy(subj)), Variant: clone(vname), Bindings: clone(binds), HasParen: len(binds) > 0 })
+}
+
+// payloadOf finds the match variant payload a fields(...) argument names.
+func (c Checker) payloadOf(e syntax.Expr) int {
+    if e is syntax.EIdent(id) {
+        if c.lookup(id.Name, true) >= 0 {
+            return -1
+        }
+        for let mut i = len(c.payloads) - 1; i >= 0; i-- {
+            if c.payloads[i].name == id.Name {
+                return i
+            }
+        }
+    }
+    return -1
+}
+
+// payloadRange expands for k, f in fields(payload): the variant's fields,
+// each an is binding of the subject:
+//
+//     for let mut .i = 0; .i < N; .i = .i + 1 {
+//         if .i == 0 { let k = "0"; if v is V(f, _, _) { body } } ... }
+func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
+    let pos = f.Pos
+    let pc = clone(c.payloads[k])
+    let nf = len(c.ts.named[pc.named].VFields[pc.index])
+    let vname = clone(c.ts.named[pc.named].VariantNames[pc.index])
+    if nf == 0 {
+        let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos })
+        c.info.Ranges.set(f.Id, clone(s))
+        c.stmt(p, s)
+        return
+    }
+    let mut tail = syntax.SNone
+    for let mut i = nf - 1; i >= 0; i-- {
+        let mut body []syntax.Stmt
+        if f.Key.Name != "_" {
+            let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: str(i) })
+            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+        }
+        let mut binds []syntax.Binding
+        for j in 0..nf {
+            let mut bn = "_"
+            if j == i {
+                bn = clone(f.Val.Name)
+            }
+            append(mut binds, syntax.Binding{ Id: c.freshId(), Pos: f.Val.Pos, Name: bn })
+        }
+        let mut b = clone(f.Body)
+        syntax.RenumberBlock(mut b, mut c.nextId)
+        let test = c.isVariantExpr(pc.subj, vname, pc.sym, binds, pos)
+        append(mut body, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: b, Else: new(syntax.SNone) }))
+        let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
+            Else: new(own tail) })
+    }
+    c.countedLoop(p, f, nf, own tail)
+}
+
+// countedLoop wraps chain (an if chain on .i) in for .i in 0..n, as f's
+// expansion, and checks it.
+func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain own syntax.Stmt) {
+    let pos = f.Pos
+    let cond = c.rBin("<", c.rId(".i", pos), c.rInt(str(n), pos), pos)
+    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
+        Value: c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos) })
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
+    let mut stmts []syntax.Stmt
+    append(mut stmts, own chain)
+    let loop = syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: cond,
+        Post: new(own post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
+    let mut outer []syntax.Stmt
+    append(mut outer, own loop)
+    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+    c.info.Ranges.set(f.Id, clone(s))
+    c.stmt(p, s)
+}
+
+// variantsRange expands for name, v in variants(T): each variant of enum
+// T as a fresh value with a zero payload, in v (a mutable local):
+//
+//     for let mut .i = 0; .i < N; .i = .i + 1 {
+//         if .i == 0 { let name = "A"; let mut v T = A(.zero(), ...); { body } } ... }
+func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax.CallExpr) {
+    let pos = f.Pos
+    if len(call.Args) != 1 || call.Args[0].Mode != syntax.ModeRead {
+        c.errorf(call.Pos, "variants takes an enum type: variants(T)")
+        return
+    }
+    if !f.HasKey || f.RangeMut {
+        c.errorf(pos, "variants gives a name and a value: for name, v in variants(T)")
+        return
+    }
+    let te, ok = typeArgOf(call.Args[0].X)
+    if !ok {
+        c.errorf(call.Pos, "variants takes an enum type: variants(T)")
+        return
+    }
+    let t = c.resolveType(p, te, c.mod, c.file)
+    if t == TInvalid {
+        return
+    }
+    if !c.ts.isEnum(t) {
+        c.errorf(call.Pos, fmt.Sprintf("variants needs an enum type, not %v", c.ts.str(t)))
+        return
+    }
+    let n = c.ts.namedOf(t)
+    let esym = c.enumSymOf(t)
+    let mut vs, _ = c.enumVariants.get(esym)
+    let nv = len(c.ts.named[n].VariantNames)
+    if esym < 0 || len(vs) != nv {
+        c.errorf(pos, "variants: the enum's variants are not known here")
+        return
+    }
+    let mut tail = syntax.SNone
+    for let mut i = nv - 1; i >= 0; i-- {
+        let vname = clone(c.ts.named[n].VariantNames[i])
+        let mut body []syntax.Stmt
+        if f.Key.Name != "_" {
+            let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: clone(vname) })
+            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+        }
+        if f.Val.Name != "_" {
+            let fid = c.freshId()
+            c.directSyms.set(fid, vs[i])
+            let fun = syntax.EIdent(syntax.Ident{ Id: fid, Pos: pos, Name: clone(vname) })
+            let nf = len(c.ts.named[n].VFields[i])
+            let mut value = syntax.ENone
+            if nf == 0 {
+                value = fun
+            } else {
+                let mut args []syntax.Arg
+                for _ in 0..nf {
+                    let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(c.rId(".zero", pos)) })
+                    append(mut args, syntax.Arg{ X: z })
+                }
+                value = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(own fun), Args: args })
+            }
+            let mut nb = clone(f.Val)
+            nb.Id = c.freshId()
+            let mut names []syntax.Binding
+            append(mut names, own nb)
+            let mut tt = clone(te)
+            syntax.RenumberType(mut tt, mut c.nextId)
+            append(mut body, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: names, Type: tt, Value: value }))
+        }
+        let mut b = clone(f.Body)
+        syntax.RenumberBlock(mut b, mut c.nextId)
+        append(mut body, syntax.SBlock(own b))
+        let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
+            Else: new(own tail) })
+    }
+    c.countedLoop(p, f, nv, own tail)
+}
+
+// typeArgOf reads a call argument as a type: a name, mod.Name, Name[...]
+// or a composite type ([]T, map[K]V).
+func typeArgOf(e syntax.Expr) (syntax.TypeExpr, bool) {
+    if e is syntax.ETypeArg(ta) {
+        return clone(ta.Type), true
+    }
+    return syntax.ExprToType(e)
+}

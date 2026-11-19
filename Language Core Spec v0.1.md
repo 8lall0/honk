@@ -336,6 +336,24 @@ func describe[T any](v T) string {
 
 A pattern is a type, in which a plain name that is not a type binds the matching part for the arm (`_` matches anything without binding; a name bound twice must match the same type: `map[K]K`); `struct`, `enum` or `interface` (the kind of a named type); or `implements I`. Identity decides: `int` does not fit a defined type over int. With no fitting arm and no `else`, it is an error. A template (or a generic type whose methods) holding a `match type` is checked per instance, not against its constraints alone. `match` and `type` stay names elsewhere; `match type {` is a match on a variable named `type`.
 
+#### Walking structs and enums: `fields`, `match variant`, `variants`, `typeName`
+
+Generic code walks any struct or enum at compile time (each instance gets the walk unrolled for its type; nothing is looked up at run time):
+
+```
+for name, f in fields(v) { ... }          // each field of struct v: name a string, f the field (a borrow, or a copy)
+for name, f in fields(mut v) { ... }      // the same, writable
+match variant v {                         // enum v: the body runs for the variant v holds
+    name, payload {
+        for i, f in fields(payload) { ... }   // its payload fields ("0", "1", ...); fields(mut payload) to write
+    }
+}
+for name, v in variants(T) { ... }        // each variant of enum T, as a fresh mutable value with a zero payload
+typeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]int"
+```
+
+A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject of `fields` and `match variant` must be a variable or a field of one. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
+
 ### Interfaces
 
 An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.

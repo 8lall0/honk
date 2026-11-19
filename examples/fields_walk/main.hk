@@ -1,0 +1,134 @@
+// Compile-time walks: fields(v), match variant, variants(T), typeName(T).
+module main
+
+import "geo"
+import "fmt"
+import "strings"
+
+enum Shape {
+    Circle(f64)
+    Rect(f64, f64)
+    Empty
+}
+
+struct Pt {
+    x int
+    y int
+}
+
+func show[T any](v T) string {
+    match type T {
+        int {
+            return fmt.Sprintf("%d", v)
+        }
+        f64 {
+            return fmt.Sprintf("%v", v)
+        }
+        string {
+            return fmt.Sprintf("%q", v)
+        }
+        struct {
+            let mut parts []string
+            for name, f in fields(v) {
+                append(mut parts, name + ": " + show(f))
+            }
+            return typeName(T) + "{" + strings.Join(parts, ", ") + "}"
+        }
+        enum {
+            let mut out = ""
+            match variant v {
+                name, payload {
+                    let mut parts []string
+                    for _, f in fields(payload) {
+                        append(mut parts, show(f))
+                    }
+                    out = name + "(" + strings.Join(parts, ", ") + ")"
+                }
+            }
+            return out
+        }
+        else {
+            return "?"
+        }
+    }
+}
+
+// fromName builds a variant by name (zero payload), then scales it
+func fromName[T any](want string) (T, bool) {
+    for name, v in variants(T) {
+        if name == want {
+            match variant v {
+                _, payload {
+                    for _, f in fields(mut payload) {
+                        f = f + 2.0
+                    }
+                }
+            }
+            return v, true
+        }
+    }
+    let zero T
+    return zero, false
+}
+
+// scale doubles every number in place, down through nested structs
+func scale[T any](v mut T) {
+    match type T {
+        int {
+            v *= 2
+        }
+        f64 {
+            v *= 2.0
+        }
+        struct {
+            for _, f in fields(mut v) {
+                scale(mut f)
+            }
+        }
+        enum {
+            match variant v {
+                _, payload {
+                    for _, f in fields(mut payload) {
+                        scale(mut f)
+                    }
+                }
+            }
+        }
+        else {
+        }
+    }
+}
+
+struct Scene {
+    origin Pt
+    shape  Shape
+    label  string
+}
+
+func main() {
+    fmt.Println(show(Shape.Circle(1.5)))
+    fmt.Println(show(Shape.Rect(2.0, 3.0)))
+    fmt.Println(show(Shape.Empty))
+    fmt.Println(show(Pt{ x: 1, y: 2 }))
+    let r, ok = fromName[Shape]("Rect")
+    fmt.Println(show(r), ok)
+    let e, ok2 = fromName[Shape]("Nope")
+    fmt.Println(show(e), ok2, typeName([]map[string]Pt), typeName(geo.Point))
+    let mut sc = Scene{ origin: Pt{ x: 1, y: 2 }, shape: Shape.Rect(1.5, 2.5), label: "s" }
+    scale(mut sc)
+    fmt.Println(show(sc))
+    // break and continue, as in any loop
+    for name, _ in fields(sc) {
+        if name == "origin" {
+            continue
+        }
+        if name == "label" {
+            break
+        }
+        fmt.Println("field", name)
+    }
+    // visibility: this module sees geo.Point's exported fields only;
+    // geo itself sees them all
+    let gp = geo.New(3, 4)
+    fmt.Println(show(gp), "|", geo.Names(gp), "|", geo.Names(sc))
+}
