@@ -480,7 +480,7 @@ agree and 600 accepted ones run clean; against a compiler with the three
 fixes undone it reports holes within 2000 programs.
 
 `HonkProof/VerifySound.lean` is step 3, proven against `Verify.lean`'s
-own functions (not a copy), milestones 1-4 so far: a machine where each
+own functions (not a copy), milestones 1-6: a machine where each
 variable owns its value or not and has fields moved out of it or not (a
 move gives the value away, a field moving out is recorded, `let` and an
 assignment give a new value, assigning a field gives back the fields
@@ -501,13 +501,14 @@ owns it), if a mut argument lies strictly above another's place not
 stored in place, or if it owns (an argument moved in) what another
 borrows. A closure called changes its changed captures; a closure
 literal runs nothing, but one whose body can fault, run where it is
-written with its captures alive, is the fault. Branches take either side
-and loops run any number of times (a big-step relation,
+written with its captures alive, is the fault. Branches take either side,
+a select any one of its arms (none: no outcome, it waits forever), and
+loops run any number of times (a big-step relation,
 `RunE`/`RunL`/`RunLoop`; a loop's condition, body and post statement
 are blocks, free of jumps: `FlatL`).
 **`checkFn_sound`**: a function made of uses, moves (whole, or a field
 out), changes, assignments, declarations, borrows, blocks, branches,
-loops (with `break` and `continue`, labeled or not: a jump leaves the
+selects, loops (with `break` and `continue`, labeled or not: a jump leaves the
 loops up to the one it names), returns, calls (borrowed, moved and
 closure arguments) and closures (literals, captures moved in or changed)
 that `checkFn` accepts never faults, on any run. The invariant: what the checker calls owned is owned
@@ -544,6 +545,14 @@ where nothing grows (**`checkViews_closed`**); so a caller lending views
 only there, whatever else it does to its slice, never touches freed
 memory (**`checkViews_sound`**, from `main_sound_of`). The fixed point's
 closure comes from folds that only add (`fold_grower`, `growStep_closed`).
-Lean's standard axioms only. Left: `choice` events (select) in
-`SimpleE`.
+Lean's standard axioms only.
+
+Milestone 6: selects. The checker runs every arm from the select's state
+and merges them (`choices`); the machine runs one, and its outcome's
+relation to the checker's survives merging with the arms before and
+after it (`choices_arm`, `choices_rest`). With it every event kind
+`honk check -verify` writes is in `SimpleE`; what stays outside is only
+a jump, loop or select inside a loop's condition or post statement,
+which an expression or a simple statement cannot hold (a closure
+literal's body there is a full `SimpleL`).
 

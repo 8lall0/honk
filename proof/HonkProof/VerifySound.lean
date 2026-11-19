@@ -496,6 +496,7 @@ mutual
     | ret (pos) : SimpleE (.ret pos)
     | call (callee body pos) : SimpleL body → SimpleE (.call callee body pos)
     | fnlit (caps muts body) : SimpleL body → SimpleE (.fnlit caps muts body)
+    | choice (arms pos) : (∀ a ∈ arms, SimpleL a) → SimpleE (.choice arms pos)
   inductive SimpleL : List Ev → Prop
     | nil : SimpleL []
     | cons (e es) : SimpleE e → SimpleL es → SimpleL (e :: es)
@@ -599,6 +600,9 @@ mutual
     fault, from where it is written, is the fault -/
     | fnlit (m caps muts body) : RunE m (.fnlit caps muts body) (.normal m)
     | fnlitBody (m caps muts body) : RunL m.fresh body .fault → RunE m (.fnlit caps muts body) .fault
+    /-- a select: any one of its arms, a block each (none: it waits
+    forever, no outcome) -/
+    | choice (m arms pos a o) : a ∈ arms → RunL m a o → RunE m (.choice arms pos) (o.scoped m.sh)
   inductive RunL : Own → List Ev → Out → Prop
     | nil (m) : RunL m [] (.normal m)
     | next (m e es m1 o) : RunE m e (.normal m1) → RunL m1 es o → RunL m (e :: es) o
@@ -2197,6 +2201,7 @@ mutual
       · exact .inr e
     | .fnlit _ _ _ _ => .inl ⟨_, rfl⟩
     | .fnlitBody _ _ _ _ _ => .inr rfl
+    | .choice _ _ _ _ _ _ _ => by cases hf with | leaf _ hl => cases hl
 
   theorem flatL_out {m : Own} {es : List Ev} {o : Out} (hf : FlatL es) (d : RunL m es o) :
       (∃ m', o = .normal m') ∨ o = .fault :=
@@ -2381,6 +2386,65 @@ theorem pass_caught {j : Nat} {ks : List Sym} {c0 : Ctx} {lab : String} {cond bo
   rw [hl, findLoop_caught (by rcases hc with e | e; exact .inl e; exact .inr (by rw [hf, e]))] at hi
   cases hi; exact ⟨rfl, rfl⟩
 
+/-! ## Select: the checker merges every arm, the machine runs one -/
+
+theorem R_merge_left {o : Out} {c : Ctx} {x : VS} (y : VS) (h : R o (c, x)) : R o (c, merge x y) := by
+  cases o with
+  | normal m' => exact ⟨approx_merge_left h.1, h.2⟩
+  | _ => exact h
+
+theorem R_merge_right {o : Out} {c : Ctx} {y : VS} (x : VS) (h : R o (c, y)) : R o (c, merge x y) := by
+  cases o with
+  | normal m' => exact ⟨approx_merge_right h.1, h.2⟩
+  | _ => exact h
+
+theorem R_move {o : Out} {c c' : Ctx} {x : VS} (h : R o (c, x)) (hg : Grows c c') (hsh : c'.sh = c.sh) :
+    R o (c', x) := by
+  cases o with
+  | normal m' => exact ⟨h.1, h.2.trans hsh.symm⟩
+  | brk l m' => exact R_grows (r := (c, x)) (r' := (c', x)) h hg (fun _ h => by cases h)
+  | cont l m' => exact R_grows (r := (c, x)) (r' := (c', x)) h hg (fun _ h => by cases h)
+  | ret => trivial
+  | fault => exact h
+
+/-- the arms after the one the machine ran: merged in, they keep R -/
+theorem choices_rest {o : Out} (ks : List Sym) (v : VS) : ∀ (as : List (List Ev)) (n : Nat) (c : Ctx) (x : VS),
+    R o (c, x) → (choices n ks c v as (some x)).1.errs = [] → R o (choices n ks c v as (some x))
+  | _, 0, _, _, _, hok => by simp only [choices] at hok; exact (errs_err_ne hok).elim
+  | [], _ + 1, _, _, h, _ => by simp only [choices, Option.getD]; exact h
+  | a :: as, n + 1, c, x, h, hok => by
+    simp only [choices] at hok ⊢
+    have h1 := scope_sh n ks c v a
+    have g1 := (grows_all n).2.1 ks c v a
+    generalize scope n ks c v a = r at h1 g1 hok ⊢
+    obtain ⟨c1, va⟩ := r
+    dsimp only at h1 g1 hok ⊢
+    exact choices_rest ks v as n c1 (merge x va) (R_merge_left va (R_move h g1 h1)) hok
+
+/-- the arm the machine ran is among the checker's: its R survives the
+merge with the others -/
+theorem choices_arm {o : Out} {m : Own} (ks : List Sym) (v : VS) (a : List Ev)
+    (H : ∀ k c', c'.sh = m.sh → (scope k ks c' v a).1.errs = [] → R o (scope k ks c' v a)) :
+    ∀ (as : List (List Ev)) (n : Nat) (c : Ctx) (out : Option VS), a ∈ as → c.sh = m.sh →
+      (choices n ks c v as out).1.errs = [] → R o (choices n ks c v as out)
+  | _, 0, _, _, _, _, hok => by simp only [choices] at hok; exact (errs_err_ne hok).elim
+  | [], _ + 1, _, _, hm, _, _ => by cases hm
+  | a0 :: as, n + 1, c, out, hm, hsh, hok => by
+    simp only [choices] at hok ⊢
+    have h1 := scope_sh n ks c v a0
+    generalize hr : scope n ks c v a0 = r at h1 hok ⊢
+    obtain ⟨c1, va⟩ := r
+    dsimp only at h1 hok ⊢
+    rcases List.mem_cons.mp hm with e | hm'
+    · subst e
+      have hc1 : c1.errs = [] := clean_of_keeps ((keeps_all n).2.2.1 ks c1 v as _) hok
+      have ha := H n c hsh (by rw [hr]; exact hc1)
+      rw [hr] at ha
+      cases out with
+      | none => exact choices_rest ks v as n c1 va ha hok
+      | some x => exact choices_rest ks v as n c1 (merge x va) (R_merge_right x ha) hok
+    · exact choices_arm ks v a H as n c1 _ hm' (h1.trans hsh) hok
+
 mutual
   theorem soundE {m : Own} {e : Ev} {o : Out} (d : RunE m e o) (n : Nat) (ks : List Sym) (c : Ctx) (v : VS)
       (hs : SimpleE e) (hap : Approx v m) (hlk : m.sh = c.sh) (hok : (ev n ks c v e).1.errs = []) :
@@ -2544,6 +2608,21 @@ mutual
           at h1 hok ⊢
         obtain ⟨c1, v1⟩ := r
         exact ⟨hap, hlk.trans h1.symm⟩
+    | .choice _ arms pos a o' hm da => by
+      cases n with
+      | zero => exact (ev_zero_bad hok).elim
+      | succ k =>
+        have ha : SimpleL a := by
+          cases hs with | leaf _ hl => cases hl | choice _ _ h => exact h a hm
+        simp only [ev] at hok ⊢
+        refine choices_arm (o := o'.scoped m.sh) ks v a ?_ arms k c none hm hlk.symm hok
+        intro k' c' hsh hok'
+        cases k' with
+        | zero => exact (scope_zero_bad hok').elim
+        | succ j =>
+          have r := R_scope_succ (soundL da j ks c' v ha hap hsh.symm (scope_clean hok'))
+          rw [hsh] at r
+          exact r
     | .fnlitBody _ caps muts body db => by
       cases n with
       | zero => exact (ev_zero_bad hok).elim
@@ -2725,12 +2804,13 @@ mutual
       exact rest hap3 hm3
 end
 
-/-- **Milestones 1-4.** A function made of uses, moves (of variables and
-of fields), changes, assignments, declarations, borrows, blocks,
-branches, loops (with labeled or unlabeled break and continue, their
-conditions and post statements free of jumps), returns, calls (their
-arguments borrowed, moved, or closures whose captures are borrowed) and
-closures (literals, captures moved in or changed by a call), which
+/-- **Step 3.** A function made of uses, moves (of variables and of
+fields), changes, assignments, declarations, borrows, blocks, branches,
+selects (any one arm runs), loops (with labeled or unlabeled break and
+continue, their conditions and post statements free of jumps), returns,
+calls (their arguments borrowed, moved, or closures whose captures are
+borrowed) and closures (literals, captures moved in or changed by a
+call), which
 `checkFn` (what `honkverify` runs on `honk check -verify`'s IR) accepts,
 never uses a value after it was moved away, nor reads through a borrow
 after the storage it points into was freed or replaced, nor lets a

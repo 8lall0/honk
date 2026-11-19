@@ -535,7 +535,10 @@ changed) before committing.
   generalized: ProgOf N), is closed and views go where nothing grows,
   so main_sound_of applies (`checkViews_sound`); checkViews now refuses
   a non-closed fixed point (honkverify prints unattached errors).
-  Next: select (`choice`) in SimpleE.
+  Milestone 6 (2026-11-19): selects (the machine runs any one arm,
+  the checker merges all: `choices_arm`); every event kind the IR
+  writes is now in SimpleE (loop conditions/post statements stay
+  jump-free, as their syntax is).
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled
