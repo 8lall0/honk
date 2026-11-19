@@ -36,6 +36,10 @@ for d in $(find std -name '*_test.hk' -printf '%h\n' | sort -u); do
 done
 n=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $2} END {print f}')
 echo "verify: $n functions judged (std counted once per program)"
+# checkFn_sound speaks of every function judged (simpleL decides its premise)
+out=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $6} END {print f}')
+echo "verify: $out functions outside checkFn_sound"
+[ "$out" = 0 ] || { grep -h 'outside checkFn_sound$' "$W"/*.out | grep -v '^honkverify' | head; fail=1; }
 agree=0
 for f in examples/errors/*.hk; do
     d=$W/neg/$(basename "$f" .hk)

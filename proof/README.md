@@ -555,4 +555,9 @@ after it (`choices_arm`, `choices_rest`). With it every event kind
 a jump, loop or select inside a loop's condition or post statement,
 which an expression or a simple statement cannot hold (a closure
 literal's body there is a full `SimpleL`).
+`HonkProof/VerifySimple.lean` decides that premise (`simpleL`, proven to
+imply `SimpleL`: `simpleL_ok`, so `checkFn_sound'` takes the Bool);
+`honkverify` lists the functions it judges that fail it and counts them
+on its summary line, and `scripts/verify.sh` requires none: of the
+63323 functions of the compiler, the examples and std, none does.
 

@@ -12,6 +12,7 @@ import HonkProof.Verify
 import HonkProof.VerifySound
 import HonkProof.Views
 import HonkProof.VerifyViews
+import HonkProof.VerifySimple
 import HonkProof.Floats
 import HonkProof.Interp
 import HonkProof.InterpGen

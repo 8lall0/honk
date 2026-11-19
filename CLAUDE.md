@@ -539,6 +539,9 @@ changed) before committing.
   the checker merges all: `choices_arm`); every event kind the IR
   writes is now in SimpleE (loop conditions/post statements stay
   jump-free, as their syntax is).
+  VerifySimple.lean decides SimpleL (`simpleL_ok`); honkverify counts
+  the functions outside it ("N outside checkFn_sound") and verify.sh
+  requires 0: all 63323 are inside.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled

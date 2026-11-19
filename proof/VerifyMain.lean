@@ -1,8 +1,10 @@
-import HonkProof.Verify
+import HonkProof.VerifySimple
 open Honk.Verify
 
 /-- honkverify FILE: judges each function of an ownership IR file (written
-by `honk check -verify`); prints the refused ones, exits 1 if any. -/
+by `honk check -verify`); prints the refused ones, exits 1 if any. The
+summary also counts the functions `checkFn_sound` does not speak of
+(not `simpleL`), listing them. -/
 def main (args : List String) : IO UInt32 := do
   let file := args.getD 0 ""
   if file == "" then
@@ -26,5 +28,7 @@ def main (args : List String) : IO UInt32 := do
     for e in verrs.filter (fun e => !fns.any (·.header == e.1)) do
       bad := bad + 1
       IO.println s!"honkverify: {e.2}"
-    IO.println s!"honkverify: {fns.length} functions, {bad} refused"
+    let outside := fns.filter (fun f => !simpleL f.body)
+    for f in outside do IO.println s!"{f.header}: outside checkFn_sound"
+    IO.println s!"honkverify: {fns.length} functions, {bad} refused, {outside.length} outside checkFn_sound"
     return (if bad == 0 then 0 else 1)
