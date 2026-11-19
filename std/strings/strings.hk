@@ -104,6 +104,94 @@ func Index(s string, sub string) int {
     return index(s, sub)
 }
 
+// Cut slices s around the first sep: what comes before and after it, and
+// whether sep was found (if not: s, "" and false), as Go's Cut. The
+// results are new strings.
+func Cut(s string, sep string) (string, string, bool) {
+    let i = index(s, sep)
+    if i < 0 {
+        return clone(s), "", false
+    }
+    return clone(s[0:i]), clone(s[i + len(sep):len(s)]), true
+}
+
+// CutPrefix is s without prefix, and whether s began with it (if not: s
+// and false).
+func CutPrefix(s string, prefix string) (string, bool) {
+    if !HasPrefix(s, prefix) {
+        return clone(s), false
+    }
+    return clone(s[len(prefix):len(s)]), true
+}
+
+// CutSuffix is s without suffix, and whether s ended with it (if not: s
+// and false).
+func CutSuffix(s string, suffix string) (string, bool) {
+    if !HasSuffix(s, suffix) {
+        return clone(s), false
+    }
+    return clone(s[0:len(s) - len(suffix)]), true
+}
+
+// Compare is -1, 0 or 1 as a sorts before, equal to or after b (bytewise),
+// as Go's Compare; a cmp function for slices.SortFunc.
+func Compare(a string, b string) int {
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+// IndexFunc is the byte offset of the first rune of s for which f is
+// true, or -1.
+func IndexFunc(s string, f func(rune) bool) int {
+    for i, r in s {
+        if f(r) {
+            return i
+        }
+    }
+    return -1
+}
+
+// ContainsFunc reports whether f is true for a rune of s.
+func ContainsFunc(s string, f func(rune) bool) bool {
+    return IndexFunc(s, f) >= 0
+}
+
+// LastIndexByte is the byte offset of the last c in s, or -1.
+func LastIndexByte(s string, c u8) int {
+    for let mut i = len(s) - 1; i >= 0; i-- {
+        if s[i] == c {
+            return i
+        }
+    }
+    return -1
+}
+
+// FieldsFunc splits s around each run of runes for which f is true (no
+// empty fields).
+func FieldsFunc(s string, f func(rune) bool) []string {
+    let mut parts []string
+    let mut start = -1
+    for i, r in s {
+        if f(r) {
+            if start >= 0 {
+                append(mut parts, clone(s[start:i]))
+                start = -1
+            }
+        } else if start < 0 {
+            start = i
+        }
+    }
+    if start >= 0 {
+        append(mut parts, clone(s[start:len(s)]))
+    }
+    return parts
+}
+
 // LastIndex returns the byte offset of the last sub in s, or -1.
 func LastIndex(s string, sub string) int {
     for let mut i = len(s) - len(sub); i >= 0; i-- {

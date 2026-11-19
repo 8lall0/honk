@@ -196,6 +196,22 @@ func ParseInt(s string, base int) (int, error) {
     return parseInt("ParseInt", s, base)
 }
 
+// ParseUint parses a u64 in base 2 to 36, or base 0 for a prefix, like
+// ParseInt but with no sign.
+func ParseUint(s string, base int) (u64, error) {
+    if s == "" {
+        return u64(0), numError("ParseUint", s, badSyntax, base)
+    }
+    let un, outcome = parseUint(s, base)
+    if outcome == outOfRange {
+        return u64(18446744073709551615), numError("ParseUint", s, outOfRange, base)
+    }
+    if outcome != parsedOK {
+        return u64(0), numError("ParseUint", s, outcome, base)
+    }
+    return un, error.No
+}
+
 // ParseFloat parses a float like Go's ParseFloat(s, 64): decimal or 0x
 // hexadecimal (with a p exponent), _ between digits, and "Inf",
 // "+Infinity", "NaN" in any case. A value too large for a float is ±Inf

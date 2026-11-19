@@ -184,6 +184,7 @@ func (c mut Checker) verbFits(r rune, t int) string {
     let isInt = c.ts.isIntType(t) || u == TRune || t == TUntypedRune
     let isStr = u == TString
     let bytes = c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8
+    let strs = c.ts.kind(t) == KSlice && c.ts.u(c.ts.elem(t)) == TString // %q, %s: each element
     let stringer = c.hasStringMethod(t) || u == TError
     if defined && r != 's' && r != 'q' {
         return fmt.Sprintf("needs a value of a basic type (convert it: %v(x))", c.ts.str(u))
@@ -205,13 +206,13 @@ func (c mut Checker) verbFits(r rune, t int) string {
             return "needs an integer, a float, a string or a []u8"
         }
         'q' {
-            if isInt || isStr || bytes {
+            if isInt || isStr || bytes || strs {
                 return ""
             }
-            return "needs a string, a []u8 or a rune"
+            return "needs a string, a []u8, a []string or a rune"
         }
         's' {
-            if isStr || bytes || stringer {
+            if isStr || bytes || stringer || strs {
                 return ""
             }
             return "needs a string, a []u8, an error or a type with a String method"

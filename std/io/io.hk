@@ -16,6 +16,9 @@ let EOF = error("EOF")
 // ErrUnexpectedEOF means the input ended in the middle of a value.
 let ErrUnexpectedEOF = error("unexpected EOF")
 
+// ErrShortBuffer means a read needed a longer buffer than it was given.
+let ErrShortBuffer = error("short buffer")
+
 // ErrShortWrite means a Write wrote fewer bytes than asked, without an error.
 let ErrShortWrite = error("short write")
 
@@ -37,6 +40,17 @@ interface Closer {
 // StringWriter is a Writer that can write a string without converting it.
 interface StringWriter {
     mut WriteString(s string) (int, error)
+}
+
+// Seeker moves the offset of the next Read or Write (whence: SeekStart,
+// SeekCurrent or SeekEnd) and returns the new offset.
+interface Seeker {
+    mut Seek(offset int, whence int) (int, error)
+}
+
+interface ReadSeeker {
+    Reader
+    Seeker
 }
 
 interface ReadWriter {
@@ -61,11 +75,7 @@ func Copy(dst mut Writer, src mut Reader) (int, error) {
     for {
         let n, err = src.Read(mut buf)
         if n > 0 {
-            let mut chunk = make([]u8, 0)
-            for i in 0..n {
-                append(mut chunk, buf[i])
-            }
-            let w, werr = dst.Write(chunk)
+            let w, werr = dst.Write(buf[0:n])
             total += w
             if werr != error.No {
                 return total, werr
@@ -92,9 +102,7 @@ func ReadAll(r mut Reader) ([]u8, error) {
     let mut buf = make([]u8, 8192)
     for {
         let n, err = r.Read(mut buf)
-        for i in 0..n {
-            append(mut out, buf[i])
-        }
+        append(mut out, buf[0:n]...)
         if err != error.No {
             if errors.Is(err, EOF) {
                 return out, error.No
@@ -113,4 +121,70 @@ func WriteString(w mut Writer, s string) (int, error) {
         return sw.WriteString(s)
     }
     return w.Write([]u8(s))
+}
+
+// ReadAtLeast reads into buf until it holds at least min bytes: the count
+// read, and ErrUnexpectedEOF if the input ended after some bytes but
+// before min (EOF if none), as Go's.
+func ReadAtLeast(r mut Reader, buf mut []u8, min int) (int, error) {
+    if len(buf) < min {
+        return 0, ErrShortBuffer
+    }
+    let mut n = 0
+    let mut err error = error.No
+    for n < min && err == error.No {
+        let k, e = r.Read(mut buf[n:])
+        n += k
+        err = e
+    }
+    if n >= min {
+        return n, error.No
+    }
+    if n > 0 && errors.Is(err, EOF) {
+        return n, ErrUnexpectedEOF
+    }
+    return n, err
+}
+
+// ReadFull reads exactly len(buf) bytes into buf (ErrUnexpectedEOF if the
+// input ends partway, EOF if it was already at its end).
+func ReadFull(r mut Reader, buf mut []u8) (int, error) {
+    return ReadAtLeast(mut r, mut buf, len(buf))
+}
+
+// LimitedReader reads from R at most N more bytes, then EOF.
+struct LimitedReader {
+    R Reader
+    N int
+}
+
+// LimitReader is a Reader of r's first n bytes.
+func LimitReader(r own Reader, n int) LimitedReader {
+    return LimitedReader{ R: r, N: n }
+}
+
+func (l mut LimitedReader) Read(buf mut []u8) (int, error) {
+    if l.N <= 0 {
+        return 0, EOF
+    }
+    let mut want = len(buf)
+    if want > l.N {
+        want = l.N
+    }
+    let n, err = l.R.Read(mut buf[0:want])
+    l.N -= n
+    return n, err
+}
+
+// Discard is a Writer that takes everything and keeps nothing (Go's
+// io.Discard, as a type: let mut d = io.Discard{}).
+struct Discard {
+}
+
+func (d mut Discard) Write(data []u8) (int, error) {
+    return len(data), error.No
+}
+
+func (d mut Discard) WriteString(s string) (int, error) {
+    return len(s), error.No
 }

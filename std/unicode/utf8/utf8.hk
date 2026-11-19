@@ -1,5 +1,5 @@
 // Package utf8 is Go's unicode/utf8 for Honk strings (always valid UTF-8)
-// and []u8: decoding, encoding and counting runes.
+// and []u8 (any bytes): decoding, encoding, counting and validating runes.
 module utf8
 
 // RuneError is the replacement character, what decoding gives for bytes
@@ -72,4 +72,159 @@ func AppendRune(b mut []u8, r rune) {
 // (kept for Go's API).
 func ValidString(s string) bool {
     return len(s) >= 0
+}
+
+// DecodeRune is the first rune of b and its size in bytes: (RuneError, 1)
+// for bytes that are not UTF-8 (overlong, surrogate, past U+10FFFF, cut
+// short), (RuneError, 0) for an empty b, as in Go.
+func DecodeRune(b []u8) (rune, int) {
+    let n = len(b)
+    if n == 0 {
+        return RuneError, 0
+    }
+    let c0 = int(b[0])
+    if c0 < 0x80 {
+        return rune(c0), 1
+    }
+    let mut size = 0
+    let mut lo = 0x80
+    let mut hi = 0xBF
+    let mut r = 0
+    if c0 >= 0xC2 && c0 <= 0xDF {
+        size = 2
+        r = c0 & 0x1F
+    } else if c0 >= 0xE0 && c0 <= 0xEF {
+        size = 3
+        r = c0 & 0x0F
+        if c0 == 0xE0 {
+            lo = 0xA0
+        } else if c0 == 0xED {
+            hi = 0x9F
+        }
+    } else if c0 >= 0xF0 && c0 <= 0xF4 {
+        size = 4
+        r = c0 & 0x07
+        if c0 == 0xF0 {
+            lo = 0x90
+        } else if c0 == 0xF4 {
+            hi = 0x8F
+        }
+    } else {
+        return RuneError, 1
+    }
+    if n < size {
+        return RuneError, 1
+    }
+    for k in 1..size {
+        let c = int(b[k])
+        if k == 1 && (c < lo || c > hi) || k > 1 && (c < 0x80 || c > 0xBF) {
+            return RuneError, 1
+        }
+        r = r << 6 | (c & 0x3F)
+    }
+    return rune(r), size
+}
+
+// DecodeLastRune is the last rune of b and its size in bytes, as
+// DecodeRune decodes it.
+func DecodeLastRune(b []u8) (rune, int) {
+    let n = len(b)
+    if n == 0 {
+        return RuneError, 0
+    }
+    if b[n - 1] < 0x80 {
+        return rune(b[n - 1]), 1
+    }
+    let mut start = n - 1
+    let mut lim = n - UTFMax
+    if lim < 0 {
+        lim = 0
+    }
+    for start > lim && b[start] & 0xC0 == 0x80 {
+        start--
+    }
+    let r, size = DecodeRune(b[start:n])
+    if start + size != n {
+        return RuneError, 1
+    }
+    return r, size
+}
+
+// RuneCount is the number of runes in b (each byte that is not UTF-8
+// counts as one).
+func RuneCount(b []u8) int {
+    let mut n = 0
+    let mut i = 0
+    for i < len(b) {
+        let _, size = DecodeRune(b[i:len(b)])
+        i += size
+        n++
+    }
+    return n
+}
+
+// Valid reports whether b is entirely valid UTF-8.
+func Valid(b []u8) bool {
+    let mut i = 0
+    for i < len(b) {
+        let r, size = DecodeRune(b[i:len(b)])
+        if r == RuneError && size == 1 {
+            return false
+        }
+        i += size
+    }
+    return true
+}
+
+// ValidRune reports whether r can be encoded in UTF-8 (not a surrogate,
+// not past U+10FFFF).
+func ValidRune(r rune) bool {
+    return RuneLen(r) > 0
+}
+
+// FullRune reports whether b begins with a whole encoding of a rune (an
+// invalid one counts: it decodes as RuneError of size 1).
+func FullRune(b []u8) bool {
+    if len(b) == 0 {
+        return false
+    }
+    let r, size = DecodeRune(b)
+    if !(r == RuneError && size == 1) {
+        return true
+    }
+    // cut short, or invalid: cut short only if what is there could start one
+    let c0 = int(b[0])
+    let mut need = 1
+    if c0 >= 0xC2 && c0 <= 0xDF {
+        need = 2
+    } else if c0 >= 0xE0 && c0 <= 0xEF {
+        need = 3
+    } else if c0 >= 0xF0 && c0 <= 0xF4 {
+        need = 4
+    }
+    if len(b) >= need {
+        return true
+    }
+    for k in 1..len(b) {
+        if b[k] & 0xC0 != 0x80 {
+            return true
+        }
+    }
+    return false
+}
+
+// EncodeRune writes r's UTF-8 encoding at the start of b (which must have
+// room: up to UTFMax bytes) and returns its length; an invalid r writes
+// RuneError.
+func EncodeRune(b mut []u8, r rune) int {
+    let mut s = ""
+    if ValidRune(r) {
+        append_rune(mut s, r)
+    } else {
+        append_rune(mut s, RuneError)
+    }
+    for k in 0..len(s) {
+        b[k] = s[k]
+    }
+    return len(s)
 }

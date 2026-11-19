@@ -1,0 +1,91 @@
+// std additions of the freeze review, against Go's output (main.go.txt):
+// strings.Cut & co., utf8 on []u8, strconv.ParseUint, io.ReadFull,
+// LimitReader, Discard, bufio.Reader.
+module main
+
+import "bufio"
+import "fmt"
+import "io"
+import "strconv"
+import "strings"
+import "unicode"
+import "unicode/utf8"
+
+func main() {
+    let b, a, ok = strings.Cut("key=value=x", "=")
+    fmt.Printf("%q %q %v\n", b, a, ok)
+    let b2, a2, ok2 = strings.Cut("novalue", "=")
+    fmt.Printf("%q %q %v\n", b2, a2, ok2)
+    let r1, ok3 = strings.CutPrefix("prefix-body", "prefix-")
+    let r2, ok4 = strings.CutSuffix("body.go", ".hk")
+    fmt.Printf("%q %v %q %v\n", r1, ok3, r2, ok4)
+    fmt.Println(strings.Compare("a", "b"), strings.Compare("b", "b"), strings.Compare("c", "b"))
+    fmt.Println(strings.IndexFunc("abc1def", unicode.IsDigit), strings.ContainsFunc("abc", unicode.IsUpper), strings.LastIndexByte("a/b/c", '/'))
+    fmt.Printf("%q\n", strings.FieldsFunc("a1b22c333", unicode.IsDigit))
+
+    let bs = []u8{0xE2, 0x82, 0xAC, 0x41, 0xFF, 0xC3, 0xA9, 0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x98}
+    let mut i = 0
+    for i < len(bs) {
+        let r, n = utf8.DecodeRune(bs[i:])
+        fmt.Printf("%U/%d ", r, n)
+        i += n
+    }
+    fmt.Println()
+    let lr, ln = utf8.DecodeLastRune([]u8("héllo€"))
+    fmt.Printf("%c %d %d %v %v\n", lr, ln, utf8.RuneCount(bs), utf8.Valid(bs), utf8.Valid([]u8("ok é")))
+    fmt.Println(utf8.FullRune([]u8{0xE2, 0x82}), utf8.FullRune([]u8{0xE2, 0x82, 0xAC}), utf8.FullRune([]u8{0xFF}), utf8.ValidRune(rune(0xD800)), utf8.ValidRune('é'))
+    let mut enc = make([]u8, 4)
+    let en = utf8.EncodeRune(mut enc, '€')
+    fmt.Printf("%d % x\n", en, enc[0:en])
+
+    let u, err = strconv.ParseUint("18446744073709551615", 10)
+    fmt.Println(u, err)
+    let u2, err2 = strconv.ParseUint("18446744073709551616", 10)
+    fmt.Println(u2, err2)
+    let u3, err3 = strconv.ParseUint("-1", 10)
+    fmt.Println(u3, err3)
+    let u4, err4 = strconv.ParseUint("0xff", 0)
+    fmt.Println(u4, err4)
+
+    let mut src = strings.NewReader("hello, world")
+    let mut buf = make([]u8, 5)
+    let n, ferr = io.ReadFull(mut src, mut buf)
+    let s1, _ = string(clone(buf[0:n]))
+    fmt.Printf("%d %q %v\n", n, s1, ferr)
+    let mut big = make([]u8, 20)
+    let n2, ferr2 = io.ReadFull(mut src, mut big)
+    fmt.Printf("%d %v\n", n2, ferr2)
+    let n3, ferr3 = io.ReadFull(mut src, mut big)
+    fmt.Printf("%d %v\n", n3, ferr3)
+    let mut lim = io.LimitReader(strings.NewReader("0123456789"), 4)
+    let all, lerr = io.ReadAll(mut lim)
+    let s2, _ = string(all)
+    fmt.Printf("%q %v\n", s2, lerr)
+    let mut d = io.Discard{}
+    let mut xs = strings.NewReader(strings.Repeat("x", 10000))
+    let cn, cerr = io.Copy(mut d, mut xs)
+    fmt.Println(cn, cerr)
+
+    let text = "first line\nsecond é line\nno newline at end"
+    let mut br = bufio.NewReaderSize(strings.NewReader(text), 16)
+    let c, _ = br.ReadByte()
+    let _ = br.UnreadByte()
+    let r, size, _ = br.ReadRune()
+    fmt.Printf("%c %c %d %d\n", rune(c), r, size, br.Buffered())
+    let pk, _ = br.Peek(4)
+    let s3, _ = string(pk)
+    fmt.Printf("%q\n", s3)
+    for {
+        let line, lerr2 = br.ReadString('\n')
+        fmt.Printf("%q %v\n", line, lerr2)
+        if lerr2 != error.No {
+            break
+        }
+    }
+    let mut br2 = bufio.NewReader(strings.NewReader("abcdefgh"))
+    let dn, _ = br2.Discard(3)
+    let mut out = make([]u8, 10)
+    let rn, _ = br2.Read(mut out)
+    let s4, _ = string(clone(out[0:rn]))
+    fmt.Printf("%d %q\n", dn, s4)
+}

@@ -5,10 +5,14 @@ module bufio
 import "errors"
 import "io"
 import "strings"
+import "unicode/utf8"
 
 // split modes for Scanner.Split
 let ScanLines = 0
 let ScanWords = 1
+
+// ErrBufferFull: Peek asked for more than the buffer holds.
+let ErrBufferFull = error("bufio: buffer full")
 
 // Scanner reads an io.Reader line by line (or word by word). It owns the
 // reader, which is dropped with it (an os.File is closed; Stdin never is).
@@ -104,11 +108,7 @@ func (s mut Scanner) text(from int, to int) string {
     if end > from && s.buf[end - 1] == '\r' {
         end--
     }
-    let mut bs = make([]u8, 0)
-    for i in from..end {
-        append(mut bs, s.buf[i])
-    }
-    let t, err = string(bs)
+    let t, err = string(clone(s.buf[from:end]))
     if err != error.No {
         s.err = err
         return ""
@@ -129,13 +129,10 @@ func (s mut Scanner) fill() {
     }
     if s.end == len(s.buf) {
         let mut bigger = make([]u8, 2 * len(s.buf))
-        for i in 0..s.end {
-            bigger[i] = s.buf[i]
-        }
+        copy(mut bigger, s.buf[0:s.end])
         s.buf = bigger
     }
-    let mut chunk = make([]u8, len(s.buf) - s.end)
-    let n, err = s.r.Read(mut chunk)
+    let n, err = s.r.Read(mut s.buf[s.end:])
     if errors.Is(err, io.EOF) || (err == error.No && n == 0) {
         s.eof = true
         return
@@ -145,10 +142,207 @@ func (s mut Scanner) fill() {
         s.eof = true
         return
     }
-    for i in 0..n {
-        s.buf[s.end + i] = chunk[i]
-    }
     s.end += n
+}
+
+// Reader buffers an io.Reader, and is one itself: it reads in big pieces
+// and hands them out by byte, rune, line or delimiter. It owns the reader,
+// which is dropped with it.
+//
+//     let mut r = bufio.NewReader(os.Stdin())
+//     let line, ?err = r.ReadString('\n')
+struct Reader {
+    r     io.Reader
+    buf   []u8
+    start int // unread bytes are buf[start:end]
+    end   int
+    err   error
+}
+
+// NewReader buffers r with 4096 bytes.
+func NewReader(r own io.Reader) Reader {
+    return NewReaderSize(own r, 4096)
+}
+
+// NewReaderSize buffers r with size bytes (at least 16).
+func NewReaderSize(r own io.Reader, size int) Reader {
+    let mut n = size
+    if n < 16 {
+        n = 16
+    }
+    return Reader{ r: r, buf: make([]u8, n) }
+}
+
+// fill reads more input after the unread bytes (moved to the front).
+func (b mut Reader) fill() {
+    if b.start > 0 {
+        let n = b.end - b.start
+        for i in 0..n {
+            b.buf[i] = b.buf[b.start + i]
+        }
+        b.start = 0
+        b.end = n
+    }
+    for tries in 0..100 {
+        if b.end == len(b.buf) || b.err != error.No {
+            return
+        }
+        let n, err = b.r.Read(mut b.buf[b.end:])
+        b.end += n
+        if err != error.No {
+            b.err = err
+            return
+        }
+        if n > 0 {
+            return
+        }
+        if tries == 99 {
+            b.err = error("bufio: the reader returned no data and no error 100 times")
+        }
+    }
+}
+
+// readErr hands out the error that stopped the input, once.
+func (b mut Reader) readErr() error {
+    let err = take(mut b.err)
+    return err
+}
+
+// Buffered is the number of bytes read in and not yet handed out.
+func (b Reader) Buffered() int {
+    return b.end - b.start
+}
+
+// Read reads up to len(p) bytes into p: what is buffered, else straight
+// from the underlying reader when p is at least as big as the buffer.
+func (b mut Reader) Read(p mut []u8) (int, error) {
+    if len(p) == 0 {
+        if b.Buffered() > 0 {
+            return 0, error.No
+        }
+        return 0, b.readErr()
+    }
+    if b.start == b.end {
+        if b.err != error.No {
+            return 0, b.readErr()
+        }
+        if len(p) >= len(b.buf) {
+            return b.r.Read(mut p)
+        }
+        b.start = 0
+        b.end = 0
+        b.fill()
+        if b.start == b.end {
+            return 0, b.readErr()
+        }
+    }
+    let n = copy(mut p, b.buf[b.start:b.end])
+    b.start += n
+    return n, error.No
+}
+
+// ReadByte reads one byte.
+func (b mut Reader) ReadByte() (u8, error) {
+    for b.start == b.end {
+        if b.err != error.No {
+            return u8(0), b.readErr()
+        }
+        b.fill()
+    }
+    let c = b.buf[b.start]
+    b.start++
+    return c, error.No
+}
+
+// UnreadByte gives back the last byte read (only right after a read).
+func (b mut Reader) UnreadByte() error {
+    if b.start == 0 {
+        return error("bufio: invalid use of UnreadByte")
+    }
+    b.start--
+    return error.No
+}
+
+// ReadRune reads one UTF-8 rune: the rune and its size (RuneError and 1
+// for a byte that is not UTF-8).
+func (b mut Reader) ReadRune() (rune, int, error) {
+    for b.end - b.start < utf8.UTFMax && !utf8.FullRune(b.buf[b.start:b.end]) && b.err == error.No && b.end - b.start < len(b.buf) {
+        b.fill()
+    }
+    if b.start == b.end {
+        return '\u{0}', 0, b.readErr()
+    }
+    let r, size = utf8.DecodeRune(b.buf[b.start:b.end])
+    b.start += size
+    return r, size, error.No
+}
+
+// ReadBytes reads up to and including the first delim: the bytes, and an
+// error (io.EOF with what was left) if the input ended before delim.
+func (b mut Reader) ReadBytes(delim u8) ([]u8, error) {
+    let mut out []u8
+    for {
+        for i in b.start..b.end {
+            if b.buf[i] == delim {
+                append(mut out, b.buf[b.start:i + 1]...)
+                b.start = i + 1
+                return out, error.No
+            }
+        }
+        append(mut out, b.buf[b.start:b.end]...)
+        b.start = b.end
+        if b.err != error.No {
+            return out, b.readErr()
+        }
+        b.fill()
+    }
+}
+
+// ReadString is ReadBytes as a string (an error if it is not UTF-8).
+func (b mut Reader) ReadString(delim u8) (string, error) {
+    let bs, err = b.ReadBytes(delim)
+    let s, serr = string(bs)
+    if serr != error.No {
+        return "", serr
+    }
+    return s, err
+}
+
+// Peek is a copy of the next n bytes, without reading them (fewer, with
+// the error, if the input ends first; ErrBufferFull past the buffer).
+func (b mut Reader) Peek(n int) ([]u8, error) {
+    if n > len(b.buf) {
+        return clone(b.buf[b.start:b.end]), ErrBufferFull
+    }
+    for b.end - b.start < n && b.err == error.No {
+        b.fill()
+    }
+    if b.end - b.start < n {
+        return clone(b.buf[b.start:b.end]), clone(b.err)
+    }
+    return clone(b.buf[b.start:b.start + n]), error.No
+}
+
+// Discard skips the next n bytes: how many it skipped, and the error if
+// the input ended first.
+func (b mut Reader) Discard(n int) (int, error) {
+    let mut done = 0
+    for done < n {
+        if b.start == b.end {
+            if b.err != error.No {
+                return done, b.readErr()
+            }
+            b.fill()
+            continue
+        }
+        let mut k = b.end - b.start
+        if k > n - done {
+            k = n - done
+        }
+        b.start += k
+        done += k
+    }
+    return done, error.No
 }
 
 // Writer buffers writes to an io.Writer, and is one itself. Dropping it

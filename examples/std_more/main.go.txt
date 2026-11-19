@@ -1,0 +1,85 @@
+// Go's side of std_more: go run main.go > expected.out (then <nil> → error.No: Honk has no nil)
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func main() {
+	b, a, ok := strings.Cut("key=value=x", "=")
+	fmt.Printf("%q %q %v\n", b, a, ok)
+	b2, a2, ok2 := strings.Cut("novalue", "=")
+	fmt.Printf("%q %q %v\n", b2, a2, ok2)
+	r1, ok3 := strings.CutPrefix("prefix-body", "prefix-")
+	r2, ok4 := strings.CutSuffix("body.go", ".hk")
+	fmt.Printf("%q %v %q %v\n", r1, ok3, r2, ok4)
+	fmt.Println(strings.Compare("a", "b"), strings.Compare("b", "b"), strings.Compare("c", "b"))
+	fmt.Println(strings.IndexFunc("abc1def", unicode.IsDigit), strings.ContainsFunc("abc", unicode.IsUpper), strings.LastIndexByte("a/b/c", '/'))
+	fmt.Printf("%q\n", strings.FieldsFunc("a1b22c333", unicode.IsDigit))
+
+	bs := []byte{0xE2, 0x82, 0xAC, 0x41, 0xFF, 0xC3, 0xA9, 0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x98}
+	i := 0
+	for i < len(bs) {
+		r, n := utf8.DecodeRune(bs[i:])
+		fmt.Printf("%U/%d ", r, n)
+		i += n
+	}
+	fmt.Println()
+	lr, ln := utf8.DecodeLastRune([]byte("héllo€"))
+	fmt.Printf("%c %d %d %v %v\n", lr, ln, utf8.RuneCount(bs), utf8.Valid(bs), utf8.Valid([]byte("ok é")))
+	fmt.Println(utf8.FullRune([]byte{0xE2, 0x82}), utf8.FullRune([]byte{0xE2, 0x82, 0xAC}), utf8.FullRune([]byte{0xFF}), utf8.ValidRune(0xD800), utf8.ValidRune('é'))
+	enc := make([]byte, 4)
+	en := utf8.EncodeRune(enc, '€')
+	fmt.Printf("%d % x\n", en, enc[0:en])
+
+	u, err := strconv.ParseUint("18446744073709551615", 10, 64)
+	fmt.Println(u, err)
+	u2, err2 := strconv.ParseUint("18446744073709551616", 10, 64)
+	fmt.Println(u2, err2)
+	u3, err3 := strconv.ParseUint("-1", 10, 64)
+	fmt.Println(u3, err3)
+	u4, err4 := strconv.ParseUint("0xff", 0, 64)
+	fmt.Println(u4, err4)
+
+	src := strings.NewReader("hello, world")
+	buf := make([]byte, 5)
+	n, ferr := io.ReadFull(src, buf)
+	fmt.Printf("%d %q %v\n", n, string(buf[0:n]), ferr)
+	big := make([]byte, 20)
+	n2, ferr2 := io.ReadFull(src, big)
+	fmt.Printf("%d %v\n", n2, ferr2)
+	n3, ferr3 := io.ReadFull(src, big)
+	fmt.Printf("%d %v\n", n3, ferr3)
+	lim := io.LimitReader(strings.NewReader("0123456789"), 4)
+	all, lerr := io.ReadAll(lim)
+	fmt.Printf("%q %v\n", string(all), lerr)
+	cn, cerr := io.Copy(io.Discard, strings.NewReader(strings.Repeat("x", 10000)))
+	fmt.Println(cn, cerr)
+
+	text := "first line\nsecond é line\nno newline at end"
+	br := bufio.NewReaderSize(strings.NewReader(text), 16)
+	c, _ := br.ReadByte()
+	_ = br.UnreadByte()
+	r, size, _ := br.ReadRune()
+	fmt.Printf("%c %c %d %d\n", rune(c), r, size, br.Buffered())
+	pk, _ := br.Peek(4)
+	fmt.Printf("%q\n", string(pk))
+	for {
+		line, lerr2 := br.ReadString('\n')
+		fmt.Printf("%q %v\n", line, lerr2)
+		if lerr2 != nil {
+			break
+		}
+	}
+	br2 := bufio.NewReader(strings.NewReader("abcdefgh"))
+	dn, _ := br2.Discard(3)
+	out := make([]byte, 10)
+	rn, _ := br2.Read(out)
+	fmt.Printf("%d %q\n", dn, string(out[0:rn]))
+}

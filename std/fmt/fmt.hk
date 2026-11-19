@@ -206,6 +206,11 @@ func formatArg(v any, r rune, sp spec) string {
             if isInt {
                 return fmtInteger(neg, mag, r, sp)
             }
+            if r == 'q' {
+                if v is []string(xs) {
+                    return eachText(xs, 'q', sp)
+                }
+            }
             if r == 'x' || r == 'X' || r == 'q' {
                 if v is string(s) {
                     return fmtText(s, r, sp)
@@ -224,6 +229,9 @@ func formatArg(v any, r rune, sp spec) string {
         's' {
             if v is string(s) {
                 return fmtText(s, 's', sp)
+            }
+            if v is []string(xs) {
+                return eachText(xs, 's', sp)
             }
             if v is []u8(b) {
                 return fmtText(bytesText(b), 's', sp)
@@ -428,6 +436,18 @@ func fmtFloat(f f64, r rune, sp spec) string {
         }
     }
     return pad(sign + body, sp, false)
+}
+
+// eachText: a []string with %q or %s on each element, as Go: ["a" "b"].
+func eachText(xs []string, r rune, sp spec) string {
+    let mut out = "["
+    for i in 0..len(xs) {
+        if i > 0 {
+            out += " "
+        }
+        out += fmtText(xs[i], r, sp)
+    }
+    return out + "]"
 }
 
 // fmtText: %s (precision: at most that many runes), %q, %x and %X.
