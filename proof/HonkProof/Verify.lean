@@ -654,12 +654,23 @@ def growFix (g : Growth) (impls : List (String × String)) : Nat → List (Strin
     let gs' := growStep g impls gs
     if gs'.length == gs.length then gs else growFix g impls n gs'
 
-/-- the views passed as mut to a parameter that may grow -/
-def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
-  let g := fns.foldl (fun g f =>
+/-- every function's events read -/
+def growthAll (fns : List Fn) : Growth :=
+  fns.foldl (fun g f =>
     let sp := (f.params.filter fun (_, i, sl) => sl && i != "r").map fun (s, i, _) => (s.id, i)
     growthOf f sp bigFuel g f.body) {}
-  let grows := growFix g facts.impls bigFuel (g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·))
+
+/-- what grows before the fixed point: directly, and the natives' -/
+def startGrows (g : Growth) (facts : Facts) : List (String × String) :=
+  g.grows ++ facts.natives.flatMap fun (f, is) => is.map (f, ·)
+
+/-- the views passed as mut to a parameter that may grow -/
+def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
+  let g := growthAll fns
+  let grows := growFix g facts.impls bigFuel (startGrows g facts)
+  -- the summary must be closed (a fixed point), or nothing it says holds
+  (if (growStep g facts.impls grows).length == grows.length then []
+   else [("", "the growth summary did not reach a fixed point")]) ++
   g.views.filterMap fun (callee, idx, pos, hdr) =>
     if callee == "v" then some (hdr, s!"{pos}: a view is passed as mut to a function value")
     else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then

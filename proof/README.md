@@ -529,5 +529,21 @@ is ever marked moved). The callee's faults the checker rules out:
 `alias_ok` (a mut borrow strictly above another overlaps it),
 `endFold_sound` (a dangling temporary lock is an error unless stored in
 place and owned), `argclo_sound`, `approx_killSym`. Lean's standard
-axioms only. Next: views; `choice` events (not yet in `SimpleE`).
+axioms only.
+
+Milestone 5 (`HonkProof/VerifyViews.lean`): views. `checkViews` reads
+every function's events into a growth summary (`growthAll`) and closes
+it by a fixed point; it now also refuses when that point is not closed
+(never seen: fuel is plenty). Read as a program of fragment 10 (whose
+names were generalized to any type: `ProgOf`, `main_sound_of`; the Nat
+API is kept for the examples and the generator), one function per pair
+of a function and slice parameter (grows directly, calls the parameters
+it passes its slice to whole, an interface method's calls the
+implementations' one), an accepted summary is closed and every view goes
+where nothing grows (**`checkViews_closed`**); so a caller lending views
+only there, whatever else it does to its slice, never touches freed
+memory (**`checkViews_sound`**, from `main_sound_of`). The fixed point's
+closure comes from folds that only add (`fold_grower`, `growStep_closed`).
+Lean's standard axioms only. Left: `choice` events (select) in
+`SimpleE`.
 

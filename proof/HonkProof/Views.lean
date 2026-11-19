@@ -35,7 +35,7 @@ def upd {α β : Type} [DecidableEq α] (f : α → β) (a : α) (b : β) : α �
     (h : y ≠ a) : upd f a b y = f y := by simp [upd, h]
 
 /-- An operation on the parameter p. -/
-inductive Op where
+inductive OpOf (N : Type) where
   /-- `p[i] = n` -/
   | set (i : Nat) (n : Int)
   /-- `use(p[i])` -/
@@ -45,15 +45,14 @@ inductive Op where
   /-- `p = []int{n}` (the old value dropped) -/
   | assign (n : Int)
   /-- `g(mut p)` -/
-  | call (g : Name)
+  | call (g : N)
   /-- `g(mut p[a:b])` -/
-  | callSub (g : Name) (a b : Nat)
+  | callSub (g : N) (a b : Nat)
   deriving DecidableEq
 
-structure Prog where
-  fns : List (List Op)
-
-def Prog.body (P : Prog) (g : Name) : List Op := P.fns.getD g []
+/-- a program: each function's body (names of any type) -/
+structure ProgOf (N : Type) where
+  body : N → List (OpOf N)
 
 inductive Ref where
   | whole
@@ -95,7 +94,7 @@ def rebuild (σ : St) (r : Ref) (c : List Int) : Except Fault (St × Ref) :=
     | .view _ _ _ => .ok (⟨σ.xs, h, σ.next + 1⟩, .view σ.next 0 c.length)
 
 /-- Runs a function body; each step spends fuel. -/
-def execOps (P : Prog) : Nat → St → Ref → List Op → Except Fault (St × Ref)
+def execOpsOf {N : Type} (P : ProgOf N) : Nat → St → Ref → List (OpOf N) → Except Fault (St × Ref)
   | _, σ, r, [] => .ok (σ, r)
   | 0, _, _, _ :: _ => .error .fuel
   | k + 1, σ, r, op :: rest =>
@@ -103,42 +102,42 @@ def execOps (P : Prog) : Nat → St → Ref → List Op → Except Fault (St × 
     | .read i =>
       match σ.heap (bufOf σ r) with
       | none => .error .uaf
-      | some vs => if i < (win r vs).length then execOps P k σ r rest else .error .panic
+      | some vs => if i < (win r vs).length then execOpsOf P k σ r rest else .error .panic
     | .set i n =>
       match σ.heap (bufOf σ r) with
       | none => .error .uaf
       | some vs =>
         if i < (win r vs).length then
-          execOps P k { σ with heap := upd σ.heap (bufOf σ r) (some (vs.set (pos r i) n)) } r rest
+          execOpsOf P k { σ with heap := upd σ.heap (bufOf σ r) (some (vs.set (pos r i) n)) } r rest
         else .error .panic
     | .grow n =>
       match σ.heap (bufOf σ r) with
       | none => .error .uaf
       | some vs =>
         match rebuild σ r (win r vs ++ [n]) with
-        | .ok (σ', r') => execOps P k σ' r' rest
+        | .ok (σ', r') => execOpsOf P k σ' r' rest
         | .error f => .error f
     | .assign n =>
       match rebuild σ r [n] with
-      | .ok (σ', r') => execOps P k σ' r' rest
+      | .ok (σ', r') => execOpsOf P k σ' r' rest
       | .error f => .error f
     | .call g =>
-      match execOps P k σ r (P.body g) with
-      | .ok (σ', _) => execOps P k σ' r rest
+      match execOpsOf P k σ r (P.body g) with
+      | .ok (σ', _) => execOpsOf P k σ' r rest
       | .error f => .error f
     | .callSub g a b =>
       match σ.heap (bufOf σ r) with
       | none => .error .uaf
       | some vs =>
         if a ≤ b ∧ b ≤ (win r vs).length then
-          match execOps P k σ (.view (bufOf σ r) (pos r a) (b - a)) (P.body g) with
-          | .ok (σ', _) => execOps P k σ' r rest
+          match execOpsOf P k σ (.view (bufOf σ r) (pos r a) (b - a)) (P.body g) with
+          | .ok (σ', _) => execOpsOf P k σ' r rest
           | .error f => .error f
         else .error .panic
 
 /-- The caller's program: its body runs on xs itself, then xs is dropped. -/
-def runMain (P : Prog) (k : Nat) (σ : St) (main : List Op) : Except Fault St :=
-  match execOps P k σ .whole main with
+def runMainOf {N : Type} (P : ProgOf N) (k : Nat) (σ : St) (main : List (OpOf N)) : Except Fault St :=
+  match execOpsOf P k σ .whole main with
   | .ok (σ', _) =>
     match σ'.heap σ'.xs with
     | some _ => .ok { σ' with heap := upd σ'.heap σ'.xs none }
@@ -148,18 +147,18 @@ def runMain (P : Prog) (k : Nat) (σ : St) (main : List Op) : Except Fault St :=
 /-! ## The checker -/
 
 /-- An operation in a body that may grow its parameter (`mg`) or not. -/
-def opOk (G : Name → Bool) (mg : Bool) : Op → Bool
+def opOkOf {N : Type} (G : N → Bool) (mg : Bool) : OpOf N → Bool
   | .set _ _ | .read _ => true
   | .grow _ | .assign _ => mg
   | .call g => mg || !G g
   | .callSub g _ _ => !G g
 
 /-- G is a closed growth summary and the program respects it. -/
-def progOk (P : Prog) (G : Name → Bool) : Prop :=
-  ∀ g, ∀ op ∈ P.body g, opOk G (G g) op = true
+def progOkOf {N : Type} (P : ProgOf N) (G : N → Bool) : Prop :=
+  ∀ g, ∀ op ∈ P.body g, opOkOf G (G g) op = true
 
 /-- The caller's body may grow xs (it owns it). -/
-def mainOk (G : Name → Bool) (main : List Op) : Prop := ∀ op ∈ main, opOk G true op = true
+def mainOkOf {N : Type} (G : N → Bool) (main : List (OpOf N)) : Prop := ∀ op ∈ main, opOkOf G true op = true
 
 /-! ## Soundness -/
 
@@ -216,9 +215,9 @@ theorem set_wf {σ : St} {l : Loc} {vs : List Int} (hl : σ.heap l = some vs) (h
 /-- **Soundness of fragment 10**: a body that respects a closed growth
 summary never uses freed memory and never frees twice; one that may not
 grow frees nothing at all. -/
-theorem ops_sound {P : Prog} {G : Name → Bool} (hP : progOk P G) : ∀ (k : Nat) (σ : St) (r : Ref)
-    (ops : List Op) (mg : Bool), (∀ op ∈ ops, opOk G mg op = true) → (mg = true → r = .whole) →
-    Good σ → Wf σ → RefOk σ r → Post σ r mg (execOps P k σ r ops) := by
+theorem ops_sound_of {N : Type} {P : ProgOf N} {G : N → Bool} (hP : progOkOf P G) : ∀ (k : Nat) (σ : St) (r : Ref)
+    (ops : List (OpOf N)) (mg : Bool), (∀ op ∈ ops, opOkOf G mg op = true) → (mg = true → r = .whole) →
+    Good σ → Wf σ → RefOk σ r → Post σ r mg (execOpsOf P k σ r ops) := by
   intro k
   induction k with
   | zero =>
@@ -231,15 +230,15 @@ theorem ops_sound {P : Prog} {G : Name → Bool} (hP : progOk P G) : ∀ (k : Na
     cases ops with
     | nil => exact ⟨hg, hw, hr, fun _ => ⟨rfl, mono_refl σ⟩⟩
     | cons op rest =>
-      have hrest : ∀ op ∈ rest, opOk G mg op = true := fun o m => hops o (by simp [m])
+      have hrest : ∀ op ∈ rest, opOkOf G mg op = true := fun o m => hops o (by simp [m])
       have hop := hops op (by simp)
       -- continuing after a step that frees nothing
-      have cont : ∀ σ1, Mono σ σ1 → Wf σ1 → Post σ r mg (execOps P k σ1 r rest) := by
+      have cont : ∀ σ1, Mono σ σ1 → Wf σ1 → Post σ r mg (execOpsOf P k σ1 r rest) := by
         intro σ1 m1 w1
         have g1 : Good σ1 := by unfold Good; rw [m1.1]; exact m1.2 _ hg
         have p := ih σ1 r rest mg hrest hmg g1 w1 (refOk_mono m1 hr)
         revert p
-        cases execOps P k σ1 r rest with
+        cases execOpsOf P k σ1 r rest with
         | error f => exact id
         | ok res =>
           obtain ⟨σ2, r2⟩ := res
@@ -248,48 +247,48 @@ theorem ops_sound {P : Prog} {G : Name → Bool} (hP : progOk P G) : ∀ (k : Na
       obtain ⟨vs, hvs⟩ := Option.ne_none_iff_exists'.mp hr
       cases op with
       | read i =>
-        simp only [execOps, hvs]
+        simp only [execOpsOf, hvs]
         split
         · exact cont σ (mono_refl σ) hw
         · exact .inl rfl
       | set i n =>
-        simp only [execOps, hvs]
+        simp only [execOpsOf, hvs]
         split
         · exact cont _ (set_mono hvs _) (set_wf hvs hw _)
         · exact .inl rfl
       | grow n =>
-        simp [opOk] at hop
+        simp [opOkOf] at hop
         subst hop
         have hrw := hmg rfl; subst hrw
         obtain ⟨σ1, h1, g1, w1⟩ := rebuild_ok (c := win .whole vs ++ [n]) hg hw
-        simp only [execOps, hvs, h1]
+        simp only [execOpsOf, hvs, h1]
         have p := ih σ1 .whole rest true hrest (fun _ => rfl) g1 w1 g1
         revert p
-        cases execOps P k σ1 .whole rest with
+        cases execOpsOf P k σ1 .whole rest with
         | error f => exact id
         | ok res => obtain ⟨σ2, r2⟩ := res; intro ⟨a, b, c, _⟩; exact ⟨a, b, c, fun h => by simp at h⟩
       | assign n =>
-        simp [opOk] at hop
+        simp [opOkOf] at hop
         subst hop
         have hrw := hmg rfl; subst hrw
         obtain ⟨σ1, h1, g1, w1⟩ := rebuild_ok (c := [n]) hg hw
-        simp only [execOps, h1]
+        simp only [execOpsOf, h1]
         have p := ih σ1 .whole rest true hrest (fun _ => rfl) g1 w1 g1
         revert p
-        cases execOps P k σ1 .whole rest with
+        cases execOpsOf P k σ1 .whole rest with
         | error f => exact id
         | ok res => obtain ⟨σ2, r2⟩ := res; intro ⟨a, b, c, _⟩; exact ⟨a, b, c, fun h => by simp at h⟩
       | call g =>
-        simp only [execOps]
+        simp only [execOpsOf]
         have pg := ih σ r (P.body g) (G g) (hP g)
           (fun h => by
-            simp [opOk] at hop
+            simp [opOkOf] at hop
             rcases hop with h' | h'
             · exact hmg h'
             · rw [h] at h'; simp at h')
           hg hw hr
         revert pg
-        cases execOps P k σ r (P.body g) with
+        cases execOpsOf P k σ r (P.body g) with
         | error f => intro h; exact h
         | ok res =>
           obtain ⟨σ1, r1⟩ := res
@@ -300,25 +299,25 @@ theorem ops_sound {P : Prog} {G : Name → Bool} (hP : progOk P G) : ∀ (k : Na
             exact cont σ1 m1 w1
           | true =>
             -- a growing callee: only from a body that may grow, on xs itself
-            simp [opOk, hG] at hop
+            simp [opOkOf, hG] at hop
             subst hop
             have hrw := hmg rfl; subst hrw
-            show Post σ .whole true (execOps P k σ1 .whole rest)
+            show Post σ .whole true (execOpsOf P k σ1 .whole rest)
             have p := ih σ1 .whole rest true hrest (fun _ => rfl) g1 w1 g1
             revert p
-            cases execOps P k σ1 .whole rest with
+            cases execOpsOf P k σ1 .whole rest with
             | error f => intro h; exact h
             | ok res =>
               obtain ⟨σ2, r2⟩ := res; intro ⟨a, b, c, _⟩
               exact ⟨a, b, c, fun h => by simp at h⟩
       | callSub g a b =>
-        simp [opOk] at hop
-        simp only [execOps, hvs]
+        simp [opOkOf] at hop
+        simp only [execOpsOf, hvs]
         split
         · have pg := ih σ (.view (bufOf σ r) (pos r a) (b - a)) (P.body g) (G g) (hP g)
             (fun h => by rw [hop] at h; simp at h) hg hw hr
           revert pg
-          cases execOps P k σ (.view (bufOf σ r) (pos r a) (b - a)) (P.body g) with
+          cases execOpsOf P k σ (.view (bufOf σ r) (pos r a) (b - a)) (P.body g) with
           | error f => intro h; exact h
           | ok res =>
             obtain ⟨σ1, r1⟩ := res
@@ -328,13 +327,13 @@ theorem ops_sound {P : Prog} {G : Name → Bool} (hP : progOk P G) : ∀ (k : Na
 
 /-- A whole program: the caller's body, then the drop of xs, never faults
 but by a panic or running out of fuel. -/
-theorem main_sound {P : Prog} {G : Name → Bool} {main : List Op} {k : Nat} {σ : St}
-    (hP : progOk P G) (hm : mainOk G main) (hg : Good σ) (hw : Wf σ) :
-    ∀ f, runMain P k σ main = .error f → f = .panic ∨ f = .fuel := by
+theorem main_sound_of {N : Type} {P : ProgOf N} {G : N → Bool} {main : List (OpOf N)} {k : Nat} {σ : St}
+    (hP : progOkOf P G) (hm : mainOkOf G main) (hg : Good σ) (hw : Wf σ) :
+    ∀ f, runMainOf P k σ main = .error f → f = .panic ∨ f = .fuel := by
   intro f hf
-  have p := ops_sound hP k σ .whole main true hm (fun _ => rfl) hg hw hg
-  unfold runMain at hf
-  cases h : execOps P k σ .whole main with
+  have p := ops_sound_of hP k σ .whole main true hm (fun _ => rfl) hg hw hg
+  unfold runMainOf at hf
+  cases h : execOpsOf P k σ .whole main with
   | error f' =>
     rw [h] at p hf
     change Except.error f' = Except.error f at hf
@@ -345,6 +344,27 @@ theorem main_sound {P : Prog} {G : Name → Bool} {main : List Op} {k : Nat} {σ
     obtain ⟨g', _, _, _⟩ := p
     obtain ⟨v, hv⟩ := Option.ne_none_iff_exists'.mp g'
     simp [hv] at hf
+
+/-! ## Functions named by numbers (the examples, the differential generator) -/
+
+abbrev Op := OpOf Nat
+
+structure Prog where
+  fns : List (List Op)
+
+def Prog.body (P : Prog) (g : Name) : List Op := P.fns.getD g []
+def Prog.of (P : Prog) : ProgOf Nat := ⟨P.body⟩
+
+def execOps (P : Prog) : Nat → St → Ref → List Op → Except Fault (St × Ref) := execOpsOf P.of
+def runMain (P : Prog) (k : Nat) (σ : St) (main : List Op) : Except Fault St := runMainOf P.of k σ main
+def opOk (G : Name → Bool) (mg : Bool) (op : Op) : Bool := opOkOf G mg op
+def progOk (P : Prog) (G : Name → Bool) : Prop := ∀ g, ∀ op ∈ P.body g, opOk G (G g) op = true
+def mainOk (G : Name → Bool) (main : List Op) : Prop := ∀ op ∈ main, opOk G true op = true
+
+theorem main_sound {P : Prog} {G : Name → Bool} {main : List Op} {k : Nat} {σ : St}
+    (hP : progOk P G) (hm : mainOk G main) (hg : Good σ) (hw : Wf σ) :
+    ∀ f, runMain P k σ main = .error f → f = .panic ∨ f = .fuel :=
+  main_sound_of (P := P.of) hP hm hg hw
 
 /-! ## Examples -/
 
@@ -362,7 +382,7 @@ theorem good0 : Good σ0 := by simp [Good, σ0]
 theorem wf0 : Wf σ0 := by
   intro l h; simp [σ0] at h; simp [σ0, h]
 
-open Op in
+open OpOf in
 /-- `func f(p mut []int) { append(mut p, 5) }` and `f(mut xs[0:1]); use(xs[0])`. -/
 def growing : Prog := ⟨[[grow 5]]⟩
 def growMain : List Op := [.callSub 0 0 1, .read 0]
@@ -372,13 +392,13 @@ theorem growing_rejected : ¬ ∃ G, progOk growing G ∧ mainOk G growMain := b
   intro ⟨G, hP, hm⟩
   have h1 := hP 0 (.grow 5) (by simp [Prog.body, growing])
   have h2 := hm (.callSub 0 0 1) (by simp [growMain])
-  simp [opOk] at h1 h2
+  simp [opOk, opOkOf] at h1 h2
   rw [h1] at h2; simp at h2
 
 /-- Without the check, the callee frees xs's buffer. -/
 example : isUaf (faultOf (runMain growing 10 σ0 growMain)) = true := by decide
 
-open Op in
+open OpOf in
 /-- Growth through a call: `func g(p mut []int) { f(mut p) }`, then
 `g(mut xs[0:2])`. -/
 def transitive : Prog := ⟨[[grow 5], [call 0]]⟩
@@ -389,12 +409,12 @@ theorem transitive_rejected : ¬ ∃ G, progOk transitive G ∧ mainOk G transMa
   have h1 := hP 0 (.grow 5) (by simp [Prog.body, transitive])
   have h2 := hP 1 (.call 0) (by simp [Prog.body, transitive])
   have h3 := hm (.callSub 1 0 2) (by simp [transMain])
-  simp [opOk] at h1 h2 h3
+  simp [opOk, opOkOf] at h1 h2 h3
   rw [h3, h1] at h2; simp at h2
 
 example : isUaf (faultOf (runMain transitive 10 σ0 transMain)) = true := by decide
 
-open Op in
+open OpOf in
 /-- Writing in place through a view, growing xs itself: accepted. -/
 def inPlace : Prog := ⟨[[set 0 9, read 1], [grow 1, call 0]]⟩
 def inPlaceMain : List Op := [.callSub 0 1 3, .call 1, .read 3]
@@ -402,8 +422,8 @@ def inPlaceG : Name → Bool := fun g => g == 1
 
 theorem inPlace_accepted : progOk inPlace inPlaceG ∧ mainOk inPlaceG inPlaceMain := by
   refine ⟨fun g => ?_, fun op m => ?_⟩
-  · rcases g with _ | _ | g <;> simp [Prog.body, inPlace, opOk, inPlaceG, List.getD]
-  · simp [inPlaceMain] at m; rcases m with m | m | m <;> subst m <;> simp [opOk, inPlaceG]
+  · rcases g with _ | _ | g <;> simp [Prog.body, inPlace, opOk, opOkOf, inPlaceG, List.getD]
+  · simp [inPlaceMain] at m; rcases m with m | m | m <;> subst m <;> simp [opOk, opOkOf, inPlaceG]
 
 example : faultOf (runMain inPlace 10 σ0 inPlaceMain) = none := by decide
 

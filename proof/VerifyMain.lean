@@ -23,5 +23,8 @@ def main (args : List String) : IO UInt32 := do
         bad := bad + 1
         IO.println s!"{f.header}: refused"
         for e in errs do IO.println s!"    {e}"
+    for e in verrs.filter (fun e => !fns.any (·.header == e.1)) do
+      bad := bad + 1
+      IO.println s!"honkverify: {e.2}"
     IO.println s!"honkverify: {fns.length} functions, {bad} refused"
     return (if bad == 0 then 0 else 1)

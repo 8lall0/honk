@@ -529,8 +529,13 @@ changed) before committing.
   kill below the capture, a fnlit whose body can fault (run with its
   captures alive) is the fault. Loop conditions/post may hold calls
   (`FlatL`). Verify.lean: `scope` also restores temp and calls,
-  `movedOut` drops the kind test; verdicts unchanged. Next: views,
-  select (`choice`).
+  `movedOut` drops the kind test; verdicts unchanged. Milestone 5:
+  views (proof/HonkProof/VerifyViews.lean): an accepted summary, read
+  as a fragment 10 program over (function, param) pairs (Views.lean
+  generalized: ProgOf N), is closed and views go where nothing grows,
+  so main_sound_of applies (`checkViews_sound`); checkViews now refuses
+  a non-closed fixed point (honkverify prints unattached errors).
+  Next: select (`choice`) in SimpleE.
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled
