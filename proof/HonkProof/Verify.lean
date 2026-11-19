@@ -387,9 +387,10 @@ def newTemp (c : Ctx) (root : Int) (path : Path) (m : Bool) (v : VS) : Ctx × VS
     | [] => []
   ({ c with temp := t, locks := c.locks ++ [{ sym := t, root, path }], calls }, v.set t .owned)
 
-def movedOut (x : Int) (path : Path) (v : VS) (kinds : List Sym) : Bool :=
-  (kinds.any fun s => s.id == x && s.kind == 'o') &&
-  (v.get x != .owned || v.pm.any fun ((y, q), _) => y == x && overlap q path)
+/-- x's path was moved away: x itself, or a field overlapping it (only
+an owned variable is ever marked so) -/
+def movedOut (x : Int) (path : Path) (v : VS) : Bool :=
+  v.get x != .owned || v.pm.any fun ((y, q), _) => y == x && overlap q path
 
 /-- the loop a break or continue leaves: the innermost, or the labeled one -/
 def findLoop (loops : List (String × List VS × List VS)) (lab : String) : Option Nat :=
@@ -410,7 +411,7 @@ each terminate (the driver gives plenty; running out is an error, never
 an acceptance). -/
 
 /-- the step of one event that has no sub-blocks -/
-def evLeaf (ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
+def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
   | .use s p pos => (use c s p pos v, v)
   | .move s p df pos =>
     if s.kind == 'r' then (err c pos s!"{s.id}{showPath p} is moved out of a borrow", v)
@@ -493,10 +494,10 @@ def evLeaf (ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
 
 /-- the end of a call: what it borrowed must have survived its later
 arguments; its temporary locks go -/
-def endCall (ks : List Sym) (c : Ctx) (v : VS) (pos : String) : Ctx × VS :=
+def endCall (_ks : List Sym) (c : Ctx) (v : VS) (pos : String) : Ctx × VS :=
   let fr := frame c
   let (c, v) := fr.foldl (fun (c, v) (r, q, _, t) =>
-    let c := if v.get t != .owned && (!stable q || movedOut r q v ks) then
+    let c := if v.get t != .owned && (!stable q || movedOut r q v) then
       err c pos s!"a later argument changes {r}{showPath q}, which an earlier argument of the same call borrows" else c
     (c, v.del t)) (c, v)
   let ts := fr.map (·.2.2.2)
@@ -511,12 +512,13 @@ mutual
       let (c, v) := ev n ks c v e
       evs n ks c v es
 
-  /-- a block: its borrows end with it -/
+  /-- a block: its borrows end with it (and its calls, so their
+  temporary locks' numbers are free again) -/
   def scope : Nat → List Sym → Ctx → VS → List Ev → Ctx × VS
     | 0, _, c, v, _ => (err c "?" "the checker ran out of fuel", v)
     | n + 1, ks, c, v, es =>
       let (c', v') := evs n ks c v es
-      ({ c' with locks := c.locks }, v')
+      ({ c' with locks := c.locks, temp := c.temp, calls := c.calls }, v')
 
   def choices : Nat → List Sym → Ctx → VS → List (List Ev) → Option VS → Ctx × VS
     | 0, _, c, v, _, _ => (err c "?" "the checker ran out of fuel", v)

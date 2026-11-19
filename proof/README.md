@@ -480,7 +480,7 @@ agree and 600 accepted ones run clean; against a compiler with the three
 fixes undone it reports holes within 2000 programs.
 
 `HonkProof/VerifySound.lean` is step 3, proven against `Verify.lean`'s
-own functions (not a copy), milestones 1-3 so far: a machine where each
+own functions (not a copy), milestones 1-4 so far: a machine where each
 variable owns its value or not and has fields moved out of it or not (a
 move gives the value away, a field moving out is recorded, `let` and an
 assignment give a new value, assigning a field gives back the fields
@@ -491,17 +491,29 @@ path, found through the borrows it was taken from) and stays valid until
 a change, move or assignment of a place strictly above it (an index
 `[*]` matching any index: the storage it points into was freed or
 replaced); reading through an invalid borrow is the fault (a use after
-free); borrows end with their block. Branches take either side and loops
-run any number of times (a big-step relation, `RunE`/`RunL`/`RunLoop`;
-a loop's condition, body and post statement are blocks).
+free); borrows end with their block. A call evaluates its arguments in
+a frame of its own: each borrowed argument, and each capture of a
+closure passed, is a temporary lock (a `mut` one lets the callee change
+what lies below it: the borrows there dangle); then the callee runs, and
+faults if an argument's storage went meanwhile (a later argument left
+its lock dangling, unless it is stored in place in a variable that still
+owns it), if a mut argument lies strictly above another's place not
+stored in place, or if it owns (an argument moved in) what another
+borrows. A closure called changes its changed captures; a closure
+literal runs nothing, but one whose body can fault, run where it is
+written with its captures alive, is the fault. Branches take either side
+and loops run any number of times (a big-step relation,
+`RunE`/`RunL`/`RunLoop`; a loop's condition, body and post statement
+are blocks, free of jumps: `FlatL`).
 **`checkFn_sound`**: a function made of uses, moves (whole, or a field
 out), changes, assignments, declarations, borrows, blocks, branches,
 loops (with `break` and `continue`, labeled or not: a jump leaves the
-loops up to the one it names) and returns that `checkFn` accepts never
-faults, on any run. The invariant: what the checker calls owned is owned
+loops up to the one it names), returns, calls (borrowed, moved and
+closure arguments) and closures (literals, captures moved in or changed)
+that `checkFn` accepts never faults, on any run. The invariant: what the checker calls owned is owned
 (for a borrow: valid), every field the machine has moved out the checker
-knows of (`Approx`), alive, and the machine's borrows in scope are the
-checker's locks; each borrow the machine leaves dangling the checker
+knows of (`Approx`), alive, and the machine's borrows in scope, temporary
+count and call frames are the checker's (`Own.sh = Ctx.sh`); each borrow the machine leaves dangling the checker
 invalidates (strictly above implies overlapping, `approx_kill`); errors
 only accumulate (`keeps_all`), loop frames only grow (`grows_all`), and
 the checker's loop iteration ends on a pass whose head is a fixed point
@@ -510,6 +522,12 @@ machine iteration stays approximated. Two changes to `Verify.lean` made
 it provable without changing a verdict (`verify.sh` agrees): a `borrow`
 event reads its place itself (the IR writes that read as a `use` just
 before), and a block ends by restoring the locks it began with (it kept
-a prefix of the same length). Lean's standard axioms only. Next: calls
-(borrowed arguments, temporary locks) and closures, then views.
+a prefix of the same length); then (milestone 4) a block also restores
+the temporary count and the call frames (their numbers are free again),
+and `movedOut` no longer asks the symbol's kind (only an owned variable
+is ever marked moved). The callee's faults the checker rules out:
+`alias_ok` (a mut borrow strictly above another overlaps it),
+`endFold_sound` (a dangling temporary lock is an error unless stored in
+place and owned), `argclo_sound`, `approx_killSym`. Lean's standard
+axioms only. Next: views; `choice` events (not yet in `SimpleE`).
 

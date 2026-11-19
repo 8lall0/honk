@@ -519,7 +519,18 @@ changed) before committing.
   binding is the fault, and `approx_kill` shows the checker invalidates
   it too. Verify.lean: `borrow` now reads its place itself, and `scope`
   restores the entry locks (was take k: same result); verdicts
-  unchanged. Next: calls (temporary locks), closures, views.
+  unchanged. Milestone 4 (2026-11-19): calls and closures: the machine
+  mirrors the checker's temporary count and call frames too (`Own.sh =
+  Ctx.sh`); an argument's borrow is a temporary lock (mut: the callee's
+  change kills what lies below), the callee faults on a lock left
+  dangling over storage that went (not stored in place, or moved away),
+  on a mut argument strictly above another's place, or on owning what
+  another argument borrows; argclo locks captures, capchange/capmove
+  kill below the capture, a fnlit whose body can fault (run with its
+  captures alive) is the fault. Loop conditions/post may hold calls
+  (`FlatL`). Verify.lean: `scope` also restores temp and calls,
+  `movedOut` drops the kind test; verdicts unchanged. Next: views,
+  select (`choice`).
 - **asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
   text up to a line holding only `}`. Parsed and checked (trusted module,
   scalar locals, `out` needs `let mut`, registers per target). Compiled
