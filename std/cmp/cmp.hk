@@ -1,0 +1,44 @@
+// Package cmp compares ordered values, Go's cmp: Compare is a cmp function
+// for slices.SortFunc (slices.SortFunc(mut ps, func(a P, b P) int { return
+// cmp.Compare(a.age, b.age) })). NaN sorts first and equals itself, as in
+// Go.
+module cmp
+
+// Compare is -1, 0 or 1 as x is less than, equal to or greater than y.
+func Compare[T ordered](x T, y T) int {
+    let xnan = x != x
+    let ynan = y != y
+    if xnan {
+        if ynan {
+            return 0
+        }
+        return -1
+    }
+    if ynan {
+        return 1
+    }
+    if x < y {
+        return -1
+    }
+    if x > y {
+        return 1
+    }
+    return 0
+}
+
+// Less reports whether x is less than y (a NaN is less than any number).
+func Less[T ordered](x T, y T) bool {
+    return (x != x && y == y) || x < y
+}
+
+// Or is the first of vals that is not the zero value (the zero value if
+// all are).
+func Or[T comparable](vals ...T) T {
+    let mut zero T
+    for v in vals {
+        if v != zero {
+            return clone(v)
+        }
+    }
+    return zero
+}

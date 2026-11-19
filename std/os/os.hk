@@ -5,6 +5,7 @@ module os
 import "errors"
 import "io"
 import "sort"
+import "time"
 
 // Sentinel errors; test for them with errors.Is, since the errors returned
 // carry context: errors.Is(err, os.ErrNotExist).
@@ -213,8 +214,10 @@ func read_dir(name string) ([]string, error)
 
 // FileInfo describes a file (a subset of Go's fs.FileInfo).
 struct FileInfo {
-    name string
-    dir  bool
+    name  string
+    size  int
+    mode  FileMode
+    mtime time.Time
 }
 
 // Name returns the last element of the path the info was taken from.
@@ -222,15 +225,135 @@ func (fi FileInfo) Name() string {
     return clone(fi.name)
 }
 
-func (fi FileInfo) IsDir() bool {
-    return fi.dir
+// Size is the length in bytes of a regular file (system-dependent for
+// others).
+func (fi FileInfo) Size() int {
+    return fi.size
 }
 
-// Stat describes the named file; a missing one gives an error that is
-// ErrNotExist.
+// Mode is the file's type and permission bits.
+func (fi FileInfo) Mode() FileMode {
+    return fi.mode
+}
+
+// ModTime is when the file's contents last changed.
+func (fi FileInfo) ModTime() time.Time {
+    return fi.mtime
+}
+
+// IsDir reports whether the file is a directory.
+func (fi FileInfo) IsDir() bool {
+    return fi.mode.IsDir()
+}
+
+func stat_info(name string, follow bool) (int, int, int, int, error)
+
+// Stat describes the named file (following symbolic links). Errors wrap
+// ErrNotExist or ErrPermission.
 func Stat(name string) (FileInfo, error) {
-    let dir, ?err = stat(name)
-    return FileInfo{ name: baseName(name), dir: dir }, error.No
+    return statFile(name, true)
+}
+
+// Lstat is Stat, except that a symbolic link is described itself.
+func Lstat(name string) (FileInfo, error) {
+    return statFile(name, false)
+}
+
+func statFile(name string, follow bool) (FileInfo, error) {
+    let size, mode, sec, nsec, ?err = stat_info(name, follow)
+    return FileInfo{ name: baseName(name), size: size, mode: modeOf(mode), mtime: time.Unix(sec, nsec) }, error.No
+}
+
+// A FileMode is a file's type and permission bits, as Go's fs.FileMode.
+type FileMode u32
+
+let (
+    ModeDir FileMode = 2147483648      // d: a directory
+    ModeAppend FileMode = 1073741824   // a
+    ModeExclusive FileMode = 536870912 // l
+    ModeTemporary FileMode = 268435456 // T
+    ModeSymlink FileMode = 134217728   // L: a symbolic link
+    ModeDevice FileMode = 67108864     // D
+    ModeNamedPipe FileMode = 33554432  // p: a FIFO
+    ModeSocket FileMode = 16777216     // S
+    ModeSetuid FileMode = 8388608      // u
+    ModeSetgid FileMode = 4194304      // g
+    ModeCharDevice FileMode = 2097152  // c
+    ModeSticky FileMode = 1048576      // t
+    ModeIrregular FileMode = 524288    // ?
+    ModeType FileMode = 2401763328     // the type bits: Dir, Symlink, NamedPipe, Socket, Device, CharDevice, Irregular
+    ModePerm FileMode = 511            // the permission bits, 0o777
+)
+
+// modeOf turns a POSIX st_mode into a FileMode, as Go's fillFileStatFromSys.
+func modeOf(st int) FileMode {
+    let mut m = FileMode(u32(st & 511))
+    let kind = st & 61440 // S_IFMT
+    if kind == 16384 {
+        m |= ModeDir
+    } else if kind == 40960 {
+        m |= ModeSymlink
+    } else if kind == 4096 {
+        m |= ModeNamedPipe
+    } else if kind == 49152 {
+        m |= ModeSocket
+    } else if kind == 24576 {
+        m |= ModeDevice
+    } else if kind == 8192 {
+        m |= ModeDevice | ModeCharDevice
+    }
+    if st & 2048 != 0 {
+        m |= ModeSetuid
+    }
+    if st & 1024 != 0 {
+        m |= ModeSetgid
+    }
+    if st & 512 != 0 {
+        m |= ModeSticky
+    }
+    return m
+}
+
+func (m FileMode) IsDir() bool {
+    return m & ModeDir != 0
+}
+
+// IsRegular: no type bit is set.
+func (m FileMode) IsRegular() bool {
+    return m & ModeType == 0
+}
+
+// Perm is the permission bits.
+func (m FileMode) Perm() FileMode {
+    return m & ModePerm
+}
+
+// Type is the type bits.
+func (m FileMode) Type() FileMode {
+    return m & ModeType
+}
+
+// String is ls's form, as Go's: "drwxr-xr-x", "-rw-r--r--", "Lrwxrwxrwx".
+func (m FileMode) String() string {
+    let letters = "dalTLDpSugct?"
+    let mut out = ""
+    for i in 0..13 {
+        if m & FileMode(u32(1) << u32(31 - i)) != 0 {
+            out += letters[i:i + 1]
+        }
+    }
+    if out == "" {
+        out = "-"
+    }
+    let rwx = "rwxrwxrwx"
+    for i in 0..9 {
+        if m & FileMode(u32(1) << u32(8 - i)) != 0 {
+            out += rwx[i:i + 1]
+        } else {
+            out += "-"
+        }
+    }
+    return out
 }
 
 func baseName(p string) string {
@@ -245,10 +368,16 @@ func baseName(p string) string {
     return clone(p[start:end])
 }
 
+// Info describes the entry (as Lstat: a symbolic link itself).
+func (e DirEntry) Info() (FileInfo, error) {
+    return Lstat(e.path)
+}
+
 // DirEntry is one entry of a directory (a subset of Go's fs.DirEntry).
 struct DirEntry {
     name string
     dir  bool
+    path string
 }
 
 func (e DirEntry) Name() string {
@@ -266,8 +395,12 @@ func ReadDir(name string) ([]DirEntry, error) {
     let mut entries []DirEntry
     for i in 0..len(names) {
         let full = name + "/" + names[i]
-        let dir, _ = stat(full)
-        append(mut entries, DirEntry{ name: clone(names[i]), dir: dir })
+        let mut dir = false
+        let fi, err = statFile(full, true)
+        if err == error.No {
+            dir = fi.IsDir()
+        }
+        append(mut entries, DirEntry{ name: clone(names[i]), dir: dir, path: clone(full) })
     }
     return entries, error.No
 }
@@ -345,8 +478,97 @@ func RemoveAll(path string) error {
     return Remove(path)
 }
 
+// A Signal is a signal number (os/signal delivers them): os.Interrupt
+// (SIGINT, Ctrl+C), os.Kill (SIGKILL, which cannot be caught); os/signal
+// names the others (signal.SIGTERM...).
+type Signal int
+
+let (
+    Interrupt Signal = 2
+    Kill Signal = 9
+)
+
+// String is the signal's name as Go prints it ("interrupt", "terminated").
+func (s Signal) String() string {
+    match int(s) {
+        1 {
+            return "hangup"
+        }
+        2 {
+            return "interrupt"
+        }
+        3 {
+            return "quit"
+        }
+        9 {
+            return "killed"
+        }
+        13 {
+            return "broken pipe"
+        }
+        14 {
+            return "alarm clock"
+        }
+        15 {
+            return "terminated"
+        }
+        else {
+        }
+    }
+    return "signal " + str(int(s))
+}
+
 // Getwd returns the current directory.
 func Getwd() (string, error)
+
+func chdir(dir string) error
+func hostname() string
+func getpid() int
+
+// Chdir makes dir the current directory.
+func Chdir(dir string) error {
+    return chdir(dir)
+}
+
+// Mkdir creates one directory (mode 0777 before the umask), as Go's
+// Mkdir(name, 0o777); its parent must exist (MkdirAll makes them too).
+func Mkdir(name string) error {
+    return mkdir(name)
+}
+
+// Hostname is the name the system calls itself.
+func Hostname() (string, error) {
+    let h = hostname()
+    if h == "" {
+        return "", error("os: cannot get the host name")
+    }
+    return h, error.No
+}
+
+// Getpid is the process id.
+func Getpid() int {
+    return getpid()
+}
+
+// UserHomeDir is the current user's home directory: $HOME, or
+// %USERPROFILE% on Windows.
+func UserHomeDir() (string, error) {
+    let mut key = "HOME"
+    if GOOS() == "windows" {
+        key = "USERPROFILE"
+    }
+    let v = Getenv(key)
+    if v == "" {
+        return "", error("os: $" + key + " is not defined")
+    }
+    return v, error.No
+}
+
+// Stat describes the open file (by its name: a file renamed since it was
+// opened is looked up by its new name only if opened that way).
+func (f File) Stat() (FileInfo, error) {
+    return Stat(f.name)
+}
 
 func executable() string
 

@@ -100,7 +100,8 @@ EOF
     # native_exec runs go and gofmt, which need Go for Windows in wine;
     # wine raises a stack overflow only on the last page, with no room
     # left for the handler (real Windows keeps the guarantee)
-    skip=examples/stdin_args,examples/errors/stack_overflow.hk
+    # signals sends itself kill -TERM, which Windows has not
+    skip=examples/stdin_args,examples/errors/stack_overflow.hk,examples/signals
     if ! WINEDEBUG=-all wine cmd /c where go.exe >/dev/null 2>&1; then
         echo "no go.exe in wine: skipping examples/native_exec"
         skip=$skip,examples/native_exec

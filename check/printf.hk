@@ -184,7 +184,7 @@ func (c mut Checker) verbFits(r rune, t int) string {
     let isInt = c.ts.isIntType(t) || u == TRune || t == TUntypedRune
     let isStr = u == TString
     let bytes = c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8
-    let strs = c.ts.kind(t) == KSlice && c.ts.u(c.ts.elem(t)) == TString // %q, %s: each element
+    let strs = c.stringSlices(t) // %q, %s: each element ([]string, [][]string)
     let stringer = c.hasStringMethod(t) || u == TError
     if defined && r != 's' && r != 'q' {
         return fmt.Sprintf("needs a value of a basic type (convert it: %v(x))", c.ts.str(u))
@@ -233,6 +233,18 @@ func (c mut Checker) verbFits(r rune, t int) string {
         }
     }
     return ""
+}
+
+// stringSlices: t is []string or [][]string (fmt's %q and %s go into them).
+func (c Checker) stringSlices(t int) bool {
+    if c.ts.kind(t) != KSlice {
+        return false
+    }
+    let e = c.ts.elem(t)
+    if c.ts.u(e) == TString {
+        return true
+    }
+    return c.ts.kind(e) == KSlice && c.ts.u(c.ts.elem(e)) == TString
 }
 
 // hasStringMethod: t has a String() string method (fmt prints it so).

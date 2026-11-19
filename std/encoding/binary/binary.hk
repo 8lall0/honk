@@ -1,0 +1,222 @@
+// Package binary reads and writes numbers as bytes, Go's encoding/binary:
+// byte orders (BigEndian, LittleEndian) and varints.
+//
+//     let n = binary.BigEndian.Uint32(b[0:4])
+//     binary.LittleEndian.PutUint16(mut b[4:6], 0x1234)
+//     binary.BigEndian.AppendUint64(mut out, x)
+//
+// Deviations from Go: AppendX appends in place (mut) instead of returning
+// a slice; no Read/Write of whole structs (no reflection).
+module binary
+
+// ByteOrder reads and writes unsigned integers in some byte order.
+interface ByteOrder {
+    Uint16(b []u8) u16
+    Uint32(b []u8) u32
+    Uint64(b []u8) u64
+    PutUint16(b mut []u8, v u16)
+    PutUint32(b mut []u8, v u32)
+    PutUint64(b mut []u8, v u64)
+    String() string
+}
+
+struct bigEndian {
+}
+
+struct littleEndian {
+}
+
+// BigEndian: the most significant byte first (network order).
+let BigEndian = bigEndian{}
+
+// LittleEndian: the least significant byte first (x86, arm64).
+let LittleEndian = littleEndian{}
+
+// MaxVarintLen16/32/64 are the most bytes a varint of that size takes.
+let (
+    MaxVarintLen16 = 3
+    MaxVarintLen32 = 5
+    MaxVarintLen64 = 10
+)
+
+func (o bigEndian) Uint16(b []u8) u16 {
+    return u16(b[0]) << 8 | u16(b[1])
+}
+
+func (o bigEndian) Uint32(b []u8) u32 {
+    return u32(b[0]) << 24 | u32(b[1]) << 16 | u32(b[2]) << 8 | u32(b[3])
+}
+
+func (o bigEndian) Uint64(b []u8) u64 {
+    let mut v = u64(0)
+    for i in 0..8 {
+        v = v << 8 | u64(b[i])
+    }
+    return v
+}
+
+func (o bigEndian) PutUint16(b mut []u8, v u16) {
+    b[0] = u8(v >> 8)
+    b[1] = u8(v & 255)
+}
+
+func (o bigEndian) PutUint32(b mut []u8, v u32) {
+    for i in 0..4 {
+        b[i] = u8((v >> u32(24 - 8 * i)) & 255)
+    }
+}
+
+func (o bigEndian) PutUint64(b mut []u8, v u64) {
+    for i in 0..8 {
+        b[i] = u8((v >> u64(56 - 8 * i)) & 255)
+    }
+}
+
+func (o bigEndian) AppendUint16(b mut []u8, v u16) {
+    append(mut b, u8(v >> 8))
+    append(mut b, u8(v & 255))
+}
+
+func (o bigEndian) AppendUint32(b mut []u8, v u32) {
+    for i in 0..4 {
+        append(mut b, u8((v >> u32(24 - 8 * i)) & 255))
+    }
+}
+
+func (o bigEndian) AppendUint64(b mut []u8, v u64) {
+    for i in 0..8 {
+        append(mut b, u8((v >> u64(56 - 8 * i)) & 255))
+    }
+}
+
+func (o bigEndian) String() string {
+    return "BigEndian"
+}
+
+func (o littleEndian) Uint16(b []u8) u16 {
+    return u16(b[0]) | u16(b[1]) << 8
+}
+
+func (o littleEndian) Uint32(b []u8) u32 {
+    return u32(b[0]) | u32(b[1]) << 8 | u32(b[2]) << 16 | u32(b[3]) << 24
+}
+
+func (o littleEndian) Uint64(b []u8) u64 {
+    let mut v = u64(0)
+    for i in 0..8 {
+        v |= u64(b[i]) << u64(8 * i)
+    }
+    return v
+}
+
+func (o littleEndian) PutUint16(b mut []u8, v u16) {
+    b[0] = u8(v & 255)
+    b[1] = u8(v >> 8)
+}
+
+func (o littleEndian) PutUint32(b mut []u8, v u32) {
+    for i in 0..4 {
+        b[i] = u8((v >> u32(8 * i)) & 255)
+    }
+}
+
+func (o littleEndian) PutUint64(b mut []u8, v u64) {
+    for i in 0..8 {
+        b[i] = u8((v >> u64(8 * i)) & 255)
+    }
+}
+
+func (o littleEndian) AppendUint16(b mut []u8, v u16) {
+    append(mut b, u8(v & 255))
+    append(mut b, u8(v >> 8))
+}
+
+func (o littleEndian) AppendUint32(b mut []u8, v u32) {
+    for i in 0..4 {
+        append(mut b, u8((v >> u32(8 * i)) & 255))
+    }
+}
+
+func (o littleEndian) AppendUint64(b mut []u8, v u64) {
+    for i in 0..8 {
+        append(mut b, u8((v >> u64(8 * i)) & 255))
+    }
+}
+
+func (o littleEndian) String() string {
+    return "LittleEndian"
+}
+
+// PutUvarint writes x as a varint into b (room for MaxVarintLen64) and
+// returns how many bytes it took.
+func PutUvarint(b mut []u8, x u64) int {
+    let mut v = x
+    let mut i = 0
+    for v >= 0x80 {
+        b[i] = u8(v & 0x7f) | 0x80
+        v = v >> 7
+        i++
+    }
+    b[i] = u8(v)
+    return i + 1
+}
+
+// AppendUvarint appends x as a varint.
+func AppendUvarint(b mut []u8, x u64) {
+    let mut v = x
+    for v >= 0x80 {
+        append(mut b, u8(v & 0x7f) | 0x80)
+        v = v >> 7
+    }
+    append(mut b, u8(v))
+}
+
+// Uvarint reads a varint from b: the value and its length; 0 if b is too
+// short, -n if the value overflows 64 bits (after n bytes), as Go's.
+func Uvarint(b []u8) (u64, int) {
+    let mut x = u64(0)
+    let mut s = u64(0)
+    for i in 0..len(b) {
+        if i == MaxVarintLen64 {
+            return u64(0), -(i + 1)
+        }
+        let c = b[i]
+        if c < 0x80 {
+            if i == MaxVarintLen64 - 1 && c > 1 {
+                return u64(0), -(i + 1)
+            }
+            return x | u64(c) << s, i + 1
+        }
+        x |= u64(c & 0x7f) << s
+        s += 7
+    }
+    return u64(0), 0
+}
+
+// PutVarint writes x zig-zag encoded as a varint.
+func PutVarint(b mut []u8, x int) int {
+    return PutUvarint(mut b, zig(x))
+}
+
+// AppendVarint appends x zig-zag encoded as a varint.
+func AppendVarint(b mut []u8, x int) {
+    AppendUvarint(mut b, zig(x))
+}
+
+// Varint reads a zig-zag varint (as Uvarint for the length).
+func Varint(b []u8) (int, int) {
+    let ux, n = Uvarint(b)
+    let mut x = int(ux >> 1)
+    if ux & 1 != 0 {
+        x = ^x
+    }
+    return x, n
+}
+
+// zig is x zig-zag encoded: 0, -1, 1, -2... as 0, 1, 2, 3...
+func zig(x int) u64 {
+    if x < 0 {
+        return u64(^x) << 1 | 1
+    }
+    return u64(x) << 1
+}

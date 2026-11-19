@@ -2,6 +2,9 @@
 // is a count of nanoseconds, time.Sleep(2 * time.Second).
 module time
 
+import "math/bits"
+import "thread"
+
 // Duration is an elapsed time in nanoseconds; it prints as Go's do
 // ("1h2m0.5s").
 type Duration int
@@ -413,9 +416,12 @@ func Sleep(d Duration) {
 func after_func(ns int, f own func()) int
 func stop_timer(id int) bool
 
-// Timer is a call AfterFunc will make, which Stop can cancel.
+// Timer is a call AfterFunc will make, or a value NewTimer will send on
+// C, which Stop can cancel.
 struct Timer {
+    C  chan Time // NewTimer's: the time it fired (AfterFunc's: never)
     id int
+    d  Duration
 }
 
 // AfterFunc calls f once d has passed, on a thread of its own (an OS
@@ -425,12 +431,238 @@ func AfterFunc(d Duration, f own func()) Timer {
     return Timer{ id: after_func(int(d), own f) }
 }
 
+// NewTimer sends the current time on its C once d has passed (C holds
+// one value: a timer nobody reads from never blocks).
+func NewTimer(d Duration) Timer {
+    let c = make(chan Time, 1)
+    return Timer{ C: c, id: after_func(int(d), timerSend(c)), d: d }
+}
+
+func timerSend(c chan Time) func() {
+    return own func() {
+        select {
+            send(c, Now()) {
+            }
+            else {
+            }
+        }
+    }
+}
+
+// After is NewTimer(d).C: a channel that receives the time once d has
+// passed, for a timeout in a select.
+func After(d Duration) chan Time {
+    let t = NewTimer(d)
+    return t.C
+}
+
+// Reset makes a NewTimer timer fire d from now (Stop first, as in Go: a
+// value already in C stays); it reports whether the timer was active.
+func (t mut Timer) Reset(d Duration) bool {
+    let active = t.Stop()
+    t.id = after_func(int(d), timerSend(t.C))
+    t.d = d
+    return active
+}
+
 // Stop cancels the call if it has not started; it reports whether it did.
 func (t Timer) Stop() bool {
     if t.id == 0 {
         return false
     }
     return stop_timer(t.id)
+}
+
+// Ticker sends the time on C every d, from a thread of its own; a tick
+// nobody has taken yet makes it drop the next ones (C holds one), as Go's.
+struct Ticker {
+    C    chan Time
+    stop chan bool
+}
+
+// NewTicker starts a Ticker with period d (> 0: a non-positive one panics).
+func NewTicker(d Duration) Ticker {
+    if d <= 0 {
+        panic("non-positive interval for time.NewTicker")
+    }
+    let c = make(chan Time, 1)
+    let stop = make(chan bool, 1)
+    thread.Spawn(tick(d, c, stop))
+    return Ticker{ C: c, stop: stop }
+}
+
+// Tick is NewTicker(d).C, for a ticker that is never stopped.
+func Tick(d Duration) chan Time {
+    let t = NewTicker(d)
+    return t.C
+}
+
+func tick(d Duration, c chan Time, stop chan bool) {
+    let mut next = Now().Add(d)
+    for {
+        Sleep(Until(next))
+        select {
+            let _, _ = recv(stop) {
+                return
+            }
+            else {
+            }
+        }
+        select {
+            send(c, Now()) {
+            }
+            else {
+            }
+        }
+        next = next.Add(d)
+        if next.Before(Now()) {
+            next = Now().Add(d) // fell behind: drop the missed ticks
+        }
+    }
+}
+
+// Stop ends the ticks (its thread ends at the next one). C is not closed.
+func (t Ticker) Stop() {
+    select {
+        send(t.stop, true) {
+        }
+        else {
+        }
+    }
+}
+
+// Reset stops the ticker and starts it again with period d, on the same C.
+func (t mut Ticker) Reset(d Duration) {
+    t.Stop()
+    t.stop = make(chan bool, 1)
+    thread.Spawn(tick(d, t.C, t.stop))
+}
+
+// Truncate rounds d toward zero to a multiple of m (d itself if m <= 0).
+func (d Duration) Truncate(m Duration) Duration {
+    if m <= 0 {
+        return d
+    }
+    return d - d % m
+}
+
+// Round rounds d to the nearest multiple of m, halfway away from zero,
+// saturating at the extremes (d itself if m <= 0), as Go's.
+func (d Duration) Round(m Duration) Duration {
+    if m <= 0 {
+        return d
+    }
+    let mut r = d % m
+    if d < 0 {
+        r = -r
+        if lessThanHalf(r, m) {
+            return d + r
+        }
+        let d1 = Duration(wrapAdd(wrapSub(int(d), int(m)), int(r)))
+        if d1 < d {
+            return d1
+        }
+        return Duration(minDuration)
+    }
+    if lessThanHalf(r, m) {
+        return d - r
+    }
+    let d1 = Duration(wrapSub(wrapAdd(int(d), int(m)), int(r)))
+    if d1 > d {
+        return d1
+    }
+    return Duration(maxDuration)
+}
+
+func lessThanHalf(x Duration, y Duration) bool {
+    return wrapAdd(u64(int(x)), u64(int(x))) < u64(int(y))
+}
+
+// Truncate rounds t down to a multiple of d since the zero time (January
+// 1 of year 1, UTC), as Go's; d <= 0 gives t (without its monotonic
+// reading).
+func (t Time) Truncate(d Duration) Time {
+    let mut u = t
+    u.mono = 0
+    if d <= 0 {
+        return u
+    }
+    let r = timeRem(u, d)
+    return u.Add(-r)
+}
+
+// Round rounds t to the nearest multiple of d since the zero time,
+// halfway up, as Go's.
+func (t Time) Round(d Duration) Time {
+    let mut u = t
+    u.mono = 0
+    if d <= 0 {
+        return u
+    }
+    let r = timeRem(u, d)
+    if lessThanHalf(r, d) {
+        return u.Add(-r)
+    }
+    return u.Add(d - r)
+}
+
+// timeRem: t's time since the zero time, modulo d (d > 0).
+func timeRem(t Time, d Duration) Duration {
+    let secs = t.sec + 62135596800 // Unix seconds → seconds since year 1
+    let dn = int(d)
+    if dn < nsPerSec && nsPerSec % (dn + dn) == 0 {
+        return Duration(t.nsec % dn)
+    }
+    if dn % nsPerSec == 0 {
+        let ds = dn / nsPerSec
+        return Duration(floorMod(secs, ds) * nsPerSec + t.nsec)
+    }
+    // the general case: (secs * 1e9 + nsec) mod d in 128 bits
+    let mut neg = secs < 0
+    let mut a = secs
+    if neg {
+        a = -a
+    }
+    let hi, lo = bits.Mul64(u64(a), u64(nsPerSec))
+    let mut rem = u64(0)
+    let dd = u64(dn)
+    for k in 0..128 {
+        let mut bit = u64(0)
+        if k < 64 {
+            bit = (hi >> u64(63 - k)) & 1
+        } else {
+            bit = (lo >> u64(127 - k)) & 1
+        }
+        let top = rem >> 63
+        rem = rem << 1 | bit
+        if top == 1 || rem >= dd {
+            rem = wrapSub(rem, dd)
+        }
+    }
+    let mut r = int(rem)
+    if neg && r != 0 {
+        r = dn - r
+    }
+    return Duration((r + t.nsec) % dn)
+}
+
+func floorMod(a int, b int) int {
+    let m = a % b
+    if m < 0 {
+        return m + b
+    }
+    return m
+}
+
+// Compare is -1, 0 or 1 as t is before, at or after u.
+func (t Time) Compare(u Time) int {
+    if t.Before(u) {
+        return -1
+    }
+    if t.After(u) {
+        return 1
+    }
+    return 0
 }
 
 let maxDuration = 9223372036854775807

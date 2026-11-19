@@ -1,0 +1,376 @@
+// Package csv reads and writes comma-separated values (RFC 4180), a port
+// of Go's encoding/csv: quoted fields may hold commas, quotes ("") and
+// newlines; \r\n ends a line as \n does; empty lines are skipped.
+//
+//     let mut r = csv.NewReader(strings.NewReader(text))
+//     let records, ?err = r.ReadAll()
+//
+// Errors are Go's texts ("parse error on line 2, column 5: extraneous or
+// missing \" in quoted-field"); errors.Is finds ErrBareQuote, ErrQuote and
+// ErrFieldCount in them. Deviation: a record that is not UTF-8 is an error
+// (Honk strings always are).
+module csv
+
+import "bufio"
+import "errors"
+import "fmt"
+import "io"
+import "unicode"
+import "unicode/utf8"
+
+let ErrBareQuote = error("bare \" in non-quoted-field")
+let ErrQuote = error("extraneous or missing \" in quoted-field")
+let ErrFieldCount = error("wrong number of fields")
+
+// Reader reads records from an io.Reader it owns. Its fields are Go's.
+struct Reader {
+    Comma            rune // the field delimiter (',')
+    Comment          rune // lines starting with it are skipped (0: none)
+    FieldsPerRecord  int  // > 0: each record has so many; 0: as many as the first; < 0: any
+    LazyQuotes       bool // a quote may appear in an unquoted field, a bare quote in a quoted one
+    TrimLeadingSpace bool // leading white space in a field is dropped
+    r                bufio.Reader
+    numLine          int
+}
+
+// NewReader reads from r.
+func NewReader(r own io.Reader) Reader {
+    return Reader{ Comma: ',', r: bufio.NewReader(own r) }
+}
+
+func validDelim(r rune) bool {
+    return r != '\u{0}' && r != '"' && r != '\r' && r != '\n' && utf8.ValidRune(r) && r != utf8.RuneError
+}
+
+// Read reads one record (its fields); io.EOF after the last.
+func (r mut Reader) Read() ([]string, error) {
+    return r.readRecord()
+}
+
+// ReadAll reads every record that is left (no io.EOF at the end).
+func (r mut Reader) ReadAll() ([][]string, error) {
+    let mut all [][]string
+    for {
+        let rec, err = r.readRecord()
+        if errors.Is(err, io.EOF) {
+            return all, error.No
+        }
+        if err != error.No {
+            let none [][]string
+            return none, err // as Go's: no records with an error
+        }
+        append(mut all, own rec)
+    }
+}
+
+func lengthNL(b []u8) int {
+    if len(b) > 0 && b[len(b) - 1] == '\n' {
+        return 1
+    }
+    return 0
+}
+
+// readLine reads one line with its \n (\r\n made \n; a last line without
+// one has none, and a \r before the end of the input is dropped).
+func (r mut Reader) readLine() ([]u8, error) {
+    let mut line, err = r.r.ReadBytes('\n')
+    let n = len(line)
+    let mut e = err
+    if n > 0 && errors.Is(e, io.EOF) {
+        e = error.No
+        if line[n - 1] == '\r' {
+            truncate(mut line, n - 1)
+        }
+    }
+    r.numLine++
+    let m = len(line)
+    if m >= 2 && line[m - 2] == '\r' && line[m - 1] == '\n' {
+        line[m - 2] = '\n'
+        truncate(mut line, m - 1)
+    }
+    return line, e
+}
+
+func indexByte(b []u8, c u8) int {
+    for i in 0..len(b) {
+        if b[i] == c {
+            return i
+        }
+    }
+    return -1
+}
+
+func indexRune(b []u8, c rune) int {
+    let mut i = 0
+    for i < len(b) {
+        let r, n = utf8.DecodeRune(b[i:])
+        if r == c {
+            return i
+        }
+        i += n
+    }
+    return -1
+}
+
+func nextRune(b []u8) rune {
+    let r, _ = utf8.DecodeRune(b)
+    return r
+}
+
+func parseError(start int, line int, col int, err own error) error {
+    if errors.Is(err, ErrFieldCount) {
+        return errors.Wrap(ErrFieldCount, fmt.Sprintf("record on line %d", line))
+    }
+    if start != line {
+        return errors.Wrap(own err, fmt.Sprintf("record on line %d; parse error on line %d, column %d", start, line, col))
+    }
+    return errors.Wrap(own err, fmt.Sprintf("parse error on line %d, column %d", line, col))
+}
+
+// readRecord is Go's readRecord.
+func (r mut Reader) readRecord() ([]string, error) {
+    if r.Comma == r.Comment || !validDelim(r.Comma) || (r.Comment != '\u{0}' && !validDelim(r.Comment)) {
+        let none []string
+        return none, error("csv: invalid field or comment delimiter")
+    }
+    let mut line []u8
+    let mut errRead error = error.No
+    for errRead == error.No {
+        line, errRead = r.readLine()
+        if r.Comment != '\u{0}' && len(line) > 0 && nextRune(line) == r.Comment {
+            truncate(mut line, 0)
+            continue
+        }
+        if errRead == error.No && len(line) == lengthNL(line) {
+            truncate(mut line, 0)
+            continue
+        }
+        break
+    }
+    if errors.Is(errRead, io.EOF) {
+        let none []string
+        return none, errRead
+    }
+    let commaLen = utf8.RuneLen(r.Comma)
+    let recLine = r.numLine
+    let mut buf []u8
+    let mut ends []int
+    let mut err error = error.No
+    let mut at = 0
+    let mut posLine = r.numLine
+    let mut col = 1
+    parse: for {
+        if r.TrimLeadingSpace {
+            let mut i = at
+            for i < len(line) {
+                let c, n = utf8.DecodeRune(line[i:])
+                if !unicode.IsSpace(c) {
+                    break
+                }
+                i += n
+            }
+            if i == len(line) {
+                col -= lengthNL(line[at:])
+            }
+            col += i - at
+            at = i
+        }
+        if at >= len(line) || line[at] != '"' {
+            let rest = line[at:]
+            let i = indexRune(rest, r.Comma)
+            let mut flen = len(rest) - lengthNL(rest)
+            if i >= 0 {
+                flen = i
+            }
+            if !r.LazyQuotes {
+                let j = indexByte(rest[0:flen], '"')
+                if j >= 0 {
+                    err = parseError(recLine, r.numLine, col + j, ErrBareQuote)
+                    break parse
+                }
+            }
+            append(mut buf, rest[0:flen]...)
+            append(mut ends, len(buf))
+            if i >= 0 {
+                at += i + commaLen
+                col += i + commaLen
+                continue parse
+            }
+            break parse
+        }
+        // a quoted field
+        at++
+        col++
+        for {
+            let rest = line[at:]
+            let i = indexByte(rest, '"')
+            if i >= 0 {
+                append(mut buf, rest[0:i]...)
+                at += i + 1
+                col += i + 1
+                let after = line[at:]
+                let rn = nextRune(after)
+                if len(after) > 0 && rn == '"' {
+                    append(mut buf, '"')
+                    at++
+                    col++
+                } else if len(after) > 0 && rn == r.Comma {
+                    at += commaLen
+                    col += commaLen
+                    append(mut ends, len(buf))
+                    continue parse
+                } else if lengthNL(after) == len(after) {
+                    append(mut ends, len(buf))
+                    break parse
+                } else if r.LazyQuotes {
+                    append(mut buf, '"')
+                } else {
+                    err = parseError(recLine, r.numLine, col - 1, ErrQuote)
+                    break parse
+                }
+            } else if len(rest) > 0 {
+                append(mut buf, rest...)
+                if errRead != error.No {
+                    break parse
+                }
+                col += len(rest)
+                line, errRead = r.readLine()
+                at = 0
+                if len(line) > 0 {
+                    posLine++
+                    col = 1
+                }
+                if errors.Is(errRead, io.EOF) {
+                    errRead = error.No
+                }
+            } else {
+                if !r.LazyQuotes && errRead == error.No {
+                    err = parseError(recLine, posLine, col, ErrQuote)
+                    break parse
+                }
+                append(mut ends, len(buf))
+                break parse
+            }
+        }
+    }
+    if err == error.No {
+        err = clone(errRead)
+    }
+    let text, serr = string(buf)
+    if serr != error.No && err == error.No {
+        err = parseError(recLine, recLine, 1, own serr)
+    }
+    let mut fields []string
+    let mut prev = 0
+    for e in ends {
+        append(mut fields, clone(text[prev:e]))
+        prev = e
+    }
+    if r.FieldsPerRecord > 0 {
+        if len(fields) != r.FieldsPerRecord && err == error.No {
+            err = parseError(recLine, recLine, 1, ErrFieldCount)
+        }
+    } else if r.FieldsPerRecord == 0 {
+        r.FieldsPerRecord = len(fields)
+    }
+    return fields, err
+}
+
+// Writer writes records to an io.Writer it owns, buffered: Flush (or
+// WriteAll) sends them on, and Error reports a failure.
+struct Writer {
+    Comma   rune // the field delimiter (',')
+    UseCRLF bool // end lines with \r\n
+    w       bufio.Writer
+    err     error
+}
+
+// NewWriter writes to w.
+func NewWriter(w own io.Writer) Writer {
+    return Writer{ Comma: ',', w: bufio.NewWriter(own w) }
+}
+
+func (w Writer) needsQuotes(field string) bool {
+    if field == "" {
+        return false
+    }
+    if field == "\\." {
+        return true
+    }
+    for _, c in field {
+        if c == '\n' || c == '\r' || c == '"' || c == w.Comma {
+            return true
+        }
+    }
+    let r1, _ = utf8.DecodeRuneInString(field)
+    return unicode.IsSpace(r1)
+}
+
+// Write writes one record (quoting the fields that need it).
+func (w mut Writer) Write(record []string) error {
+    if !validDelim(w.Comma) {
+        return error("csv: invalid field or comment delimiter")
+    }
+    let mut out = ""
+    for n in 0..len(record) {
+        if n > 0 {
+            out += str(w.Comma)
+        }
+        let field = record[n]
+        if !w.needsQuotes(field) {
+            out += field
+            continue
+        }
+        out += "\""
+        for _, c in field {
+            if c == '"' {
+                out += "\"\""
+            } else if c == '\r' {
+                if !w.UseCRLF {
+                    out += "\r"
+                }
+            } else if c == '\n' {
+                if w.UseCRLF {
+                    out += "\r\n"
+                } else {
+                    out += "\n"
+                }
+            } else {
+                out += str(c)
+            }
+        }
+        out += "\""
+    }
+    if w.UseCRLF {
+        out += "\r\n"
+    } else {
+        out += "\n"
+    }
+    let _, err = w.w.WriteString(out)
+    if err != error.No {
+        w.err = clone(err)
+    }
+    return err
+}
+
+// Flush sends the buffered records on (see Error).
+func (w mut Writer) Flush() {
+    let err = w.w.Flush()
+    if err != error.No {
+        w.err = err
+    }
+}
+
+// Error is the first error of a Write or Flush.
+func (w Writer) Error() error {
+    return clone(w.err)
+}
+
+// WriteAll writes the records, then flushes.
+func (w mut Writer) WriteAll(records [][]string) error {
+    for rec in records {
+        let ?err = w.Write(rec)
+    }
+    let ?ferr = w.w.Flush()
+    return error.No
+}

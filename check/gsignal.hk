@@ -1,0 +1,306 @@
+// The runtime of std/os/signal. A signal handler can do almost nothing
+// safely, so it only counts the signal (an atomic add per signal number)
+// and writes a byte to a pipe; a thread of the runtime reads the pipe and
+// wakes the waiters (a condition variable). std/os/signal's relays (one
+// thread per Notify) wait for the counts of their signals to move past
+// what they saw, then hand the signal to the program's channel. Windows
+// has no such signals: a console control handler (Ctrl+C, Ctrl+Break:
+// SIGINT; closing the console, logoff, shutdown: SIGTERM) runs on a thread
+// of its own, so it counts and wakes directly. Emitted only when a signal
+// native is compiled (Gen.sigUsed).
+module check
+
+import "strings"
+
+// sigNative is the body of a std/os/signal native.
+func (g mut Gen) sigNative(key string) string {
+    g.sigUsed = true
+    let name = clone(key[len("std/os/signal."):len(key)])
+    match name {
+        "enable" {
+            return "\n  call void @honk_sig_enable(i64 %p0)\n  ret void"
+        }
+        "disable" {
+            return "\n  call void @honk_sig_disable(i64 %p0)\n  ret void"
+        }
+        "ignore" {
+            return "\n  call void @honk_sig_ignore(i64 %p0)\n  ret void"
+        }
+        "reset" {
+            return "\n  call void @honk_sig_reset(i64 %p0)\n  ret void"
+        }
+        "snapshot" {
+            return "\n  %s = load %slice, ptr %p0\n  %d = extractvalue %slice %s, 0\n  call void @honk_sig_snapshot(ptr %d)\n  ret void"
+        }
+        "wait" {
+            return "\n  %s = load %slice, ptr %p1\n  %d = extractvalue %slice %s, 0\n  %r = call i64 @honk_sig_wait(i64 %p0, ptr %d)\n  ret i64 %r"
+        }
+        "bump" {
+            return "\n  call void @honk_sig_bump()\n  ret void"
+        }
+        else {
+        }
+    }
+    return ""
+}
+
+func isSigNative(key string) bool {
+    match key {
+        "std/os/signal.enable", "std/os/signal.disable", "std/os/signal.ignore", "std/os/signal.reset", "std/os/signal.snapshot", "std/os/signal.wait", "std/os/signal.bump" {
+            return true
+        }
+        else {
+        }
+    }
+    return false
+}
+
+// sigRuntime is the IR of the signal runtime ("" if unused).
+func (g Gen) sigRuntime() string {
+    if !g.sigUsed {
+        return ""
+    }
+    let common = `@honk_sig_counts = internal global [65 x i64] zeroinitializer
+@honk_sig_refs = internal global [65 x i64] zeroinitializer
+@honk_sig_epoch = internal global i64 0
+@honk_sig_mx = internal global [64 x i8] zeroinitializer, align 16
+@honk_sig_cv = internal global [64 x i8] zeroinitializer, align 16
+@honk_sig_state = internal global i32 0
+
+; sig_setup makes the lock, the condition and the watcher, once
+define private void @honk_sig_setup() {
+entry:
+  %st = load atomic i32, ptr @honk_sig_state acquire, align 4
+  %ready = icmp eq i32 %st, 2
+  br i1 %ready, label %done, label %try
+try:
+  %cx = cmpxchg ptr @honk_sig_state, i32 0, i32 1 seq_cst seq_cst
+  %won = extractvalue { i32, i1 } %cx, 1
+  br i1 %won, label %init, label %spin
+init:
+  call void @honk_mx_init(ptr @honk_sig_mx)
+  call void @honk_cond_init(ptr @honk_sig_cv)
+{{SETUP}}
+  store atomic i32 2, ptr @honk_sig_state release, align 4
+  br label %done
+spin:
+  %s2 = load atomic i32, ptr @honk_sig_state acquire, align 4
+  %r2 = icmp eq i32 %s2, 2
+  br i1 %r2, label %done, label %spin
+done:
+  ret void
+}
+
+define private void @honk_sig_wake() {
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  call void @honk_cond_broadcast(ptr @honk_sig_cv)
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret void
+}
+
+define private void @honk_sig_enable(i64 %s) {
+entry:
+  call void @honk_sig_setup()
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  %p = getelementptr i64, ptr @honk_sig_refs, i64 %s
+  %n = load i64, ptr %p
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr %p
+  %first = icmp eq i64 %n1, 1
+  br i1 %first, label %install, label %out
+install:
+{{INSTALL}}
+  br label %out
+out:
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret void
+}
+
+define private void @honk_sig_disable(i64 %s) {
+entry:
+  call void @honk_sig_setup()
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  %p = getelementptr i64, ptr @honk_sig_refs, i64 %s
+  %n = load i64, ptr %p
+  %n1 = sub i64 %n, 1
+  %pos = icmp sgt i64 %n1, 0
+  %keep = select i1 %pos, i64 %n1, i64 0
+  store i64 %keep, ptr %p
+  br i1 %pos, label %out, label %restore
+restore:
+{{DEFAULT}}
+  br label %out
+out:
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret void
+}
+
+define private void @honk_sig_reset(i64 %s) {
+entry:
+  call void @honk_sig_setup()
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  %p = getelementptr i64, ptr @honk_sig_refs, i64 %s
+  store i64 0, ptr %p
+{{DEFAULT}}
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret void
+}
+
+define private void @honk_sig_ignore(i64 %s) {
+entry:
+  call void @honk_sig_setup()
+{{IGNORE}}
+  ret void
+}
+
+define private void @honk_sig_snapshot(ptr %last) {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]
+  %cp = getelementptr i64, ptr @honk_sig_counts, i64 %i
+  %c = load atomic i64, ptr %cp seq_cst, align 8
+  %lp = getelementptr i64, ptr %last, i64 %i
+  store i64 %c, ptr %lp
+  %i1 = add i64 %i, 1
+  %more = icmp slt i64 %i1, 65
+  br i1 %more, label %loop, label %done
+done:
+  ret void
+}
+
+; sig_wait blocks until a signal of mask (bit n: signal n) arrives that
+; last has not seen (it returns it, last updated), or sig_bump is called
+; (-1)
+define private i64 @honk_sig_wait(i64 %mask, ptr %last) {
+entry:
+  call void @honk_sig_setup()
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  %e0 = load i64, ptr @honk_sig_epoch
+  br label %scan
+scan:
+  %i = phi i64 [ 1, %entry ], [ %i1, %next ], [ 1, %slept ]
+  %bit = shl i64 1, %i
+  %m = and i64 %mask, %bit
+  %want = icmp ne i64 %m, 0
+  br i1 %want, label %look, label %next
+look:
+  %cp = getelementptr i64, ptr @honk_sig_counts, i64 %i
+  %c = load atomic i64, ptr %cp seq_cst, align 8
+  %lp = getelementptr i64, ptr %last, i64 %i
+  %l = load i64, ptr %lp
+  %new = icmp ne i64 %c, %l
+  br i1 %new, label %got, label %next
+got:
+  store i64 %c, ptr %lp
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret i64 %i
+next:
+  %i1 = add i64 %i, 1
+  %more = icmp slt i64 %i1, 64
+  br i1 %more, label %scan, label %idle
+idle:
+  %e = load i64, ptr @honk_sig_epoch
+  %bumped = icmp ne i64 %e, %e0
+  br i1 %bumped, label %stop, label %sleep
+stop:
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret i64 -1
+sleep:
+  call void @honk_cond_wait_mx(ptr @honk_sig_cv, ptr @honk_sig_mx)
+  br label %slept
+slept:
+  br label %scan
+}
+
+define private void @honk_sig_bump() {
+  call void @honk_sig_setup()
+  call void @honk_mx_lock(ptr @honk_sig_mx)
+  %e = load i64, ptr @honk_sig_epoch
+  %e1 = add i64 %e, 1
+  store i64 %e1, ptr @honk_sig_epoch
+  call void @honk_cond_broadcast(ptr @honk_sig_cv)
+  call void @honk_mx_unlock(ptr @honk_sig_mx)
+  ret void
+}
+
+`
+    let mut text = common
+    if g.goos == "windows" {
+        text = strings.ReplaceAll(text, "{{SETUP}}", "  %h = call i32 @SetConsoleCtrlHandler(ptr @honk_sig_console, i32 1)")
+        text = strings.ReplaceAll(text, "{{INSTALL}}", "")
+        text = strings.ReplaceAll(text, "{{DEFAULT}}", "")
+        text = strings.ReplaceAll(text, "{{IGNORE}}", "")
+        return text + `declare i32 @SetConsoleCtrlHandler(ptr, i32)
+
+; the console's control events as signals: Ctrl+C and Ctrl+Break are
+; SIGINT (2), closing, logoff and shutdown SIGTERM (15); a signal nobody
+; asked for gets the default handling (FALSE)
+define private i32 @honk_sig_console(i32 %ev) {
+entry:
+  %brk = icmp ule i32 %ev, 1
+  %sig = select i1 %brk, i64 2, i64 15
+  %p = getelementptr i64, ptr @honk_sig_refs, i64 %sig
+  %n = load atomic i64, ptr %p monotonic, align 8
+  %on = icmp sgt i64 %n, 0
+  br i1 %on, label %take, label %pass
+take:
+  %cp = getelementptr i64, ptr @honk_sig_counts, i64 %sig
+  %old = atomicrmw add ptr %cp, i64 1 seq_cst
+  call void @honk_sig_wake()
+  ret i32 1
+pass:
+  ret i32 0
+}
+`
+    }
+    let mut errno = "__errno_location"
+    if g.goos == "darwin" {
+        errno = "__error"
+    }
+    text = strings.ReplaceAll(text, "{{SETUP}}", "  %pr = call i32 @pipe(ptr @honk_sig_pipe)\n  %rd = load i32, ptr @honk_sig_pipe\n  %wp = getelementptr i32, ptr @honk_sig_pipe, i64 1\n  %wr = load i32, ptr %wp\n  %f1 = call i32 (i32, i32, ...) @fcntl(i32 %rd, i32 2, i32 1)\n  %f2 = call i32 (i32, i32, ...) @fcntl(i32 %wr, i32 2, i32 1)\n  call void @honk_thread_go(ptr @honk_sig_watch, ptr null)")
+    text = strings.ReplaceAll(text, "{{INSTALL}}", "  %s32 = trunc i64 %s to i32\n  %old = call ptr @signal(i32 %s32, ptr @honk_sig_handler)")
+    text = strings.ReplaceAll(text, "{{DEFAULT}}", "  %d32 = trunc i64 %s to i32\n  %dold = call ptr @signal(i32 %d32, ptr null)")
+    text = strings.ReplaceAll(text, "{{IGNORE}}", "  %i32 = trunc i64 %s to i32\n  %ig = inttoptr i64 1 to ptr\n  %iold = call ptr @signal(i32 %i32, ptr %ig)")
+    return text + strings.ReplaceAll(`@honk_sig_pipe = internal global [2 x i32] zeroinitializer
+declare i32 @pipe(ptr)
+declare i32 @fcntl(i32, i32, ...)
+declare i64 @write(i32, ptr, i64)
+declare i64 @read(i32, ptr, i64)
+declare ptr @signal(i32, ptr)
+declare ptr @{{ERRNO}}()
+
+; the handler: count, then a byte down the pipe (errno kept: the code it
+; interrupted may be about to read it)
+define private void @honk_sig_handler(i32 %s) {
+entry:
+  %ep = call ptr @{{ERRNO}}()
+  %saved = load i32, ptr %ep
+  %s64 = sext i32 %s to i64
+  %cp = getelementptr i64, ptr @honk_sig_counts, i64 %s64
+  %old = atomicrmw add ptr %cp, i64 1 seq_cst
+  %b = alloca i8
+  store i8 1, ptr %b
+  %wp = getelementptr i32, ptr @honk_sig_pipe, i64 1
+  %wr = load i32, ptr %wp
+  %n = call i64 @write(i32 %wr, ptr %b, i64 1)
+  store i32 %saved, ptr %ep
+  ret void
+}
+
+; the watcher: each byte read wakes the waiters
+define private void @honk_sig_watch(ptr %unused) {
+entry:
+  %buf = alloca [64 x i8]
+  br label %loop
+loop:
+  %rd = load i32, ptr @honk_sig_pipe
+  %n = call i64 @read(i32 %rd, ptr %buf, i64 64)
+  %got = icmp sgt i64 %n, 0
+  br i1 %got, label %wake, label %loop
+wake:
+  call void @honk_sig_wake()
+  br label %loop
+}
+`, "{{ERRNO}}", errno)
+}

@@ -1,0 +1,169 @@
+// Package signal delivers signals to the program, like Go's os/signal:
+// Notify sends each arriving signal of a set on a channel (a full channel
+// drops it), instead of the signal's default action (ending the program).
+//
+//     let c = make(chan os.Signal, 1)
+//     let relay = signal.Notify(c, os.Interrupt, signal.SIGTERM)
+//     let s, _ = recv(c)           // wait for Ctrl+C or a kill
+//     relay.Stop()
+//
+// or, for a graceful shutdown, a context canceled by the first signal:
+//
+//     let ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, signal.SIGTERM)
+//
+// Deviation from Go: channels cannot be compared in Honk, so Notify
+// returns a Relay whose Stop ends the delivery (Go's signal.Stop(c)).
+// When no Relay wants a signal any more, its default action is back.
+// Each Relay is a thread waiting for its signals. On Windows the
+// console's Ctrl+C and Ctrl+Break are os.Interrupt and closing the
+// console, logoff and shutdown SIGTERM; nothing else arrives.
+module signal
+
+import "context"
+import "os"
+import "thread"
+
+// The signals whose numbers are the same on Linux and macOS (os.Interrupt
+// is SIGINT, os.Kill SIGKILL).
+let (
+    SIGHUP os.Signal = 1
+    SIGINT os.Signal = 2
+    SIGQUIT os.Signal = 3
+    SIGKILL os.Signal = 9
+    SIGPIPE os.Signal = 13
+    SIGALRM os.Signal = 14
+    SIGTERM os.Signal = 15
+)
+
+func enable(sig int)
+func disable(sig int)
+func ignore(sig int)
+func reset(sig int)
+func snapshot(last mut []int)
+func wait(mask int, last mut []int) int
+func bump()
+
+// A Relay delivers signals to one channel until Stop.
+struct Relay {
+    sigs []os.Signal
+    quit chan bool // read by the relay's thread
+    once chan bool // Stop's: only the first one disables
+}
+
+// Notify sends each arriving signal of sigs (all the catchable ones above
+// if none) on c, never waiting: give c room (a buffer of 1 at least).
+func Notify(c chan os.Signal, sigs ...os.Signal) Relay {
+    let mut list []os.Signal
+    for s in sigs {
+        append(mut list, s)
+    }
+    if len(list) == 0 {
+        list = []os.Signal{SIGHUP, SIGINT, SIGQUIT, SIGTERM}
+    }
+    let mut mask = 0
+    for s in list {
+        let n = int(s)
+        if n <= 0 || n >= 64 || n == 9 {
+            continue // SIGKILL (and SIGSTOP) cannot be caught
+        }
+        mask |= 1 << n
+        enable(n)
+    }
+    let mut last = make([]int, 65)
+    snapshot(mut last)
+    let quit = make(chan bool, 1)
+    thread.Spawn(relay(c, mask, own last, quit))
+    return Relay{ sigs: list, quit: quit, once: make(chan bool, 1) }
+}
+
+func relay(c chan os.Signal, mask int, last own []int, quit chan bool) {
+    let mut seen = last
+    for {
+        let s = wait(mask, mut seen)
+        select {
+            let _, _ = recv(quit) {
+                return
+            }
+            else {
+            }
+        }
+        if s > 0 {
+            select {
+                send(c, os.Signal(s)) {
+                }
+                else {
+                }
+            }
+        }
+    }
+}
+
+// Stop ends the delivery to the channel (its signals get their default
+// action back once no Relay wants them). Stopping twice does nothing.
+func (r Relay) Stop() {
+    select {
+        send(r.once, true) {
+        }
+        else {
+            return
+        }
+    }
+    select {
+        send(r.quit, true) {
+        }
+        else {
+        }
+    }
+    for s in r.sigs {
+        let n = int(s)
+        if n > 0 && n < 64 && n != 9 {
+            disable(n)
+        }
+    }
+    bump()
+}
+
+// NotifyContext is a child of parent canceled by the first of sigs to
+// arrive (or by stop, or by parent); stop also ends the delivery, giving
+// the signals their default action back (a second Ctrl+C ends the
+// program, as in Go).
+func NotifyContext(parent context.Context, sigs ...os.Signal) (context.Context, func()) {
+    let ctx, cancel = context.WithCancel(parent)
+    let c = make(chan os.Signal, 1)
+    let mut list []os.Signal
+    for s in sigs {
+        append(mut list, s)
+    }
+    let r = Notify(c, list...)
+    thread.Spawn(watch(c, ctx, own clone(cancel), clone(r)))
+    return ctx, own func() {
+        r.Stop()
+        cancel()
+    }
+}
+
+func watch(c chan os.Signal, ctx context.Context, cancel own func(), r own Relay) {
+    select {
+        let _, _ = recv(c) {
+        }
+        let _, _ = recv(ctx.Done()) {
+        }
+    }
+    cancel()
+    r.Stop()
+}
+
+// Ignore makes the signals do nothing at all (not even end the program).
+func Ignore(sigs ...os.Signal) {
+    for s in sigs {
+        ignore(int(s))
+    }
+}
+
+// Reset gives the signals their default action back, whatever Relays
+// want them.
+func Reset(sigs ...os.Signal) {
+    for s in sigs {
+        reset(int(s))
+    }
+}

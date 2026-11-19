@@ -1,0 +1,249 @@
+module http
+
+import "errors"
+import "mime"
+import "os"
+import "path"
+import "strings"
+import "time"
+
+// ServeFile answers r with the file or directory name (Go's ServeFile): a
+// file with its Content-Type (by extension, else sniffed), Content-Length
+// and Last-Modified, 304 for an If-Modified-Since it satisfies; a
+// directory by its index.html, else a listing; a request whose path holds
+// ".." is refused (400). A directory asked without its trailing slash, or
+// a file with one, is redirected (301), as is a path ending in
+// /index.html. Deviation from Go: no Range requests.
+func ServeFile(w mut ResponseWriter, r Request, name string) {
+    if containsDotDot(r.URL.Path) {
+        Error(mut w, "invalid URL path", StatusBadRequest)
+        return
+    }
+    serveFile(mut w, r, name, true)
+}
+
+// FileServer is a handler serving the files under root by the request's
+// path (Go's FileServer(Dir(root))):
+//
+//     mux.HandleFunc("/static/", http.StripPrefix("/static", http.FileServer("public")))
+func FileServer(root string) func(mut ResponseWriter, mut Request) {
+    let dir = clone(root)
+    return own func(w mut ResponseWriter, r mut Request) {
+        let mut p = clone(r.URL.Path)
+        if !strings.HasPrefix(p, "/") {
+            p = "/" + p
+        }
+        serveFile(mut w, r, dir + path.Clean(p), true)
+    }
+}
+
+// StripPrefix is a handler that removes prefix from the request's path
+// (and RawPath) before calling h, and answers 404 to a path without it.
+func StripPrefix(prefix string, h own func(mut ResponseWriter, mut Request)) func(mut ResponseWriter, mut Request) {
+    let pre = clone(prefix)
+    return own func(w mut ResponseWriter, r mut Request) {
+        let p = strings.TrimPrefix(r.URL.Path, pre)
+        let rp = strings.TrimPrefix(r.URL.RawPath, pre)
+        if len(p) < len(r.URL.Path) && (r.URL.RawPath == "" || len(rp) < len(r.URL.RawPath)) {
+            r.URL.Path = p
+            r.URL.RawPath = rp
+            h(mut w, mut r)
+            return
+        }
+        NotFound(mut w, r)
+    }
+}
+
+func containsDotDot(v string) bool {
+    if !strings.Contains(v, "..") {
+        return false
+    }
+    for seg in strings.Split(v, "/") {
+        if seg == ".." {
+            return true
+        }
+    }
+    return false
+}
+
+func localRedirect(w mut ResponseWriter, r Request, target string) {
+    let mut t = clone(target)
+    if r.URL.RawQuery != "" {
+        t += "?" + r.URL.RawQuery
+    }
+    w.Header.Set("Location", t)
+    w.WriteHeader(StatusMovedPermanently)
+}
+
+func fileError(w mut ResponseWriter, err error) {
+    if errors.Is(err, os.ErrNotExist) {
+        Error(mut w, "404 page not found", StatusNotFound)
+    } else if errors.Is(err, os.ErrPermission) {
+        Error(mut w, "403 Forbidden", StatusForbidden)
+    } else {
+        Error(mut w, "500 Internal Server Error", StatusInternalServerError)
+    }
+}
+
+func serveFile(w mut ResponseWriter, r Request, name string, redirect bool) {
+    let upath = r.URL.Path
+    if strings.HasSuffix(upath, "/index.html") {
+        localRedirect(mut w, r, "./")
+        return
+    }
+    let fi, err = os.Stat(name)
+    if err != error.No {
+        fileError(mut w, err)
+        return
+    }
+    if redirect {
+        if fi.IsDir() && !strings.HasSuffix(upath, "/") && upath != "" {
+            localRedirect(mut w, r, path.Base(upath) + "/")
+            return
+        }
+        if !fi.IsDir() && strings.HasSuffix(upath, "/") {
+            localRedirect(mut w, r, "../" + path.Base(upath))
+            return
+        }
+    }
+    let mut file = clone(name)
+    let mut info = clone(fi)
+    if fi.IsDir() {
+        let index = strings.TrimSuffix(name, "/") + "/index.html"
+        let ifi, ierr = os.Stat(index)
+        if ierr != error.No || ifi.IsDir() {
+            dirList(mut w, r, name, info.ModTime())
+            return
+        }
+        file = index
+        info = ifi
+    }
+    if notModified(r, info.ModTime()) {
+        w.Header.Del("Content-Type")
+        w.Header.Del("Content-Length")
+        w.WriteHeader(StatusNotModified)
+        return
+    }
+    let mut f, oerr = os.Open(file)
+    if oerr != error.No {
+        fileError(mut w, oerr)
+        return
+    }
+    if !info.ModTime().IsZero() && info.ModTime().Unix() > 0 {
+        w.Header.Set("Last-Modified", info.ModTime().UTC().Format(TimeFormat))
+    }
+    if !w.Header.Has("Content-Type") {
+        let mut ctype = mime.TypeByExtension(path.Ext(file))
+        if ctype == "" {
+            let mut head = make([]u8, 512)
+            let n, _ = f.Read(mut head)
+            ctype = DetectContentType(head[0:n])
+            let _, _ = f.Seek(0, 0)
+        }
+        w.Header.Set("Content-Type", ctype)
+    }
+    w.Header.Set("Content-Length", str(info.Size()))
+    w.WriteHeader(StatusOK)
+    if r.Method != "HEAD" {
+        let mut buf = make([]u8, 32768)
+        for {
+            let n, rerr = f.Read(mut buf)
+            if n > 0 {
+                let _, werr = w.Write(buf[0:n])
+                if werr != error.No {
+                    return
+                }
+            }
+            if rerr != error.No || n == 0 {
+                return
+            }
+        }
+    }
+}
+
+// notModified: If-Modified-Since says the client has this version (to
+// the second, as HTTP dates go).
+func notModified(r Request, mod time.Time) bool {
+    if r.Method != "GET" && r.Method != "HEAD" {
+        return false
+    }
+    let ims = r.Header.Get("If-Modified-Since")
+    if ims == "" || mod.Unix() <= 0 {
+        return false
+    }
+    let t, err = time.Parse(TimeFormat, ims)
+    if err != error.No {
+        return false
+    }
+    return mod.Truncate(time.Second).Compare(t) <= 0
+}
+
+// dirList writes a listing of the directory, as Go's.
+func dirList(w mut ResponseWriter, r Request, name string, mod time.Time) {
+    let entries, err = os.ReadDir(name)
+    if err != error.No {
+        Error(mut w, "Error reading directory", StatusInternalServerError)
+        return
+    }
+    if notModified(r, mod) {
+        w.WriteHeader(StatusNotModified)
+        return
+    }
+    w.Header.Set("Content-Type", "text/html; charset=utf-8")
+    let mut out = "<!doctype html>\n<meta name=\"viewport\" content=\"width=device-width\">\n<pre>\n"
+    for e in entries {
+        let mut n = e.Name()
+        if e.IsDir() {
+            n += "/"
+        }
+        out += "<a href=\"" + escapeHref(n) + "\">" + htmlText(n) + "</a>\n"
+    }
+    out += "</pre>\n"
+    let _, _ = w.Write([]u8(out))
+}
+
+// escapeHref escapes a name for an href (Go: url.URL{Path: name}.String()).
+func escapeHref(n string) string {
+    let mut out = ""
+    let hexd = "0123456789ABCDEF"
+    for i in 0..len(n) {
+        let c = n[i]
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' || c == '/' || c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '=' || c == ':' || c == '@' {
+            out += n[i:i + 1]
+        } else {
+            out += "%" + hexd[int(c >> 4):int(c >> 4) + 1] + hexd[int(c & 15):int(c & 15) + 1]
+        }
+    }
+    if strings.Contains(n, ":") && !strings.Contains(n[0:strings.Index(n, ":")], "/") {
+        out = "./" + out // a colon before any slash would read as a scheme
+    }
+    return out
+}
+
+// htmlText escapes <, >, &, ' and " (Go's htmlReplacer).
+func htmlText(s string) string {
+    let mut out = ""
+    for _, c in s {
+        match c {
+            '&' {
+                out += "&amp;"
+            }
+            '<' {
+                out += "&lt;"
+            }
+            '>' {
+                out += "&gt;"
+            }
+            '"' {
+                out += "&#34;"
+            }
+            '\'' {
+                out += "&#39;"
+            }
+            else {
+                out += str(c)
+            }
+        }
+    }
+    return out
+}

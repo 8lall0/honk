@@ -232,6 +232,8 @@ struct ResponseWriter {
     gated      bool
     deadline   time.Time // HTTP/2 and HTTP/3: WriteTimeout's (zero: none)
     abort      bool      // the stream is to be reset (the deadline passed)
+    rec        bool      // NewRecorder's: the body stays in buf
+    flushed    bool      // a recorder's Flush was called
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
@@ -267,6 +269,10 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
     }
     if w.err != error.No {
         return 0, clone(w.err)
+    }
+    if w.rec {
+        append(mut w.buf, data...)
+        return len(data), error.No
     }
     if w.h2 {
         // a HEAD keeps only what sniffing its Content-Type needs
@@ -313,6 +319,10 @@ func (w mut ResponseWriter) Write(data []u8) (int, error) {
 func (w mut ResponseWriter) Flush() {
     if w.status == 0 {
         w.WriteHeader(200)
+    }
+    if w.rec {
+        w.flushed = true
+        return
     }
     if w.h2 {
         w.h2Flush()

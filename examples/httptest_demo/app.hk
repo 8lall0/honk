@@ -1,0 +1,24 @@
+// A small web app tested with net/http/httptest and testing's subtests,
+// TempDir and Cleanup (see app_test.hk).
+module httptest_demo
+
+import "fmt"
+import "net/http"
+
+func greet(w mut http.ResponseWriter, r mut http.Request) {
+    let name = r.URL.Query().Get("name")
+    if name == "" {
+        http.Error(mut w, "missing name", http.StatusBadRequest)
+        return
+    }
+    w.Header.Set("Content-Type", "text/plain; charset=utf-8")
+    let _, _ = w.Write([]u8(fmt.Sprintf("hello, %s\n", name)))
+}
+
+// Mux is the app's routes: /greet and the files of static/ under /static/.
+func Mux(static string) http.ServeMux {
+    let mut mux = http.ServeMux{}
+    mux.HandleFunc("GET /greet", greet)
+    mux.HandleFunc("/static/", http.StripPrefix("/static", http.FileServer(static)))
+    return mux
+}

@@ -1,0 +1,213 @@
+// Package log writes log lines, like Go's log: each message on its own
+// line, after an optional prefix and the date and time.
+//
+//     log.Printf("listening on %s", addr)          // 2026/11/19 13:47:31 listening on :8080
+//     let lg = log.New(os.Stderr(), "http: ", log.LstdFlags | log.Lmicroseconds)
+//     lg.Println("request", path)
+//
+// The package functions write to standard error with LstdFlags (Honk has
+// no global mutable state, so there is no SetFlags or SetOutput for them:
+// make a Logger). A Logger is a handle: copies share its output, and each
+// line is written whole, so goroutines can share one. Fatal* exit with
+// status 1 after logging (running no drops, as os.Exit); Panic* panic
+// with the message. Deviation from Go: no Llongfile or Lshortfile (the
+// caller's position is not known to the program).
+module log
+
+import "fmt"
+import "io"
+import "os"
+import "sync"
+import "time"
+
+let (
+    Ldate = 1         // the date in the local time zone: 2009/01/23
+    Ltime = 2         // the time in the local time zone: 01:23:23
+    Lmicroseconds = 4 // microseconds after the time: 01:23:23.123123
+    LUTC = 32         // UTC instead of the local time zone
+    Lmsgprefix = 64   // the prefix just before the message, not at the line's start
+    LstdFlags = 3     // Ldate | Ltime
+)
+
+// A Logger writes lines to its output.
+struct Logger {
+    out    sync.Mutex[io.Writer]
+    prefix string
+    flags  int
+}
+
+// New makes a Logger writing to out, each line starting with prefix (or
+// with prefix before the message, with Lmsgprefix) and the parts flags
+// asks for.
+func New(out own io.Writer, prefix string, flags int) Logger {
+    return Logger{ out: sync.NewMutex[io.Writer](own out), prefix: clone(prefix), flags: flags }
+}
+
+// Default is a Logger writing to standard error with LstdFlags, as the
+// package functions do.
+func Default() Logger {
+    return New(os.Stderr(), "", LstdFlags)
+}
+
+func (l Logger) Flags() int {
+    return l.flags
+}
+
+func (l Logger) Prefix() string {
+    return clone(l.prefix)
+}
+
+func (l mut Logger) SetFlags(flags int) {
+    l.flags = flags
+}
+
+func (l mut Logger) SetPrefix(prefix string) {
+    l.prefix = clone(prefix)
+}
+
+// Print logs its arguments as fmt.Sprint formats them.
+func (l Logger) Print(args ...any) {
+    l.output(fmt.Sprint(args...))
+}
+
+// Printf logs as fmt.Sprintf formats.
+func (l Logger) Printf(tmpl string, args ...any) {
+    l.output(fmt.Sprintf(tmpl, args...))
+}
+
+// Println logs as fmt.Sprintln formats.
+func (l Logger) Println(args ...any) {
+    l.output(fmt.Sprintln(args...))
+}
+
+// Fatal is Print, then os.Exit(1).
+func (l Logger) Fatal(args ...any) {
+    l.output(fmt.Sprint(args...))
+    os.Exit(1)
+}
+
+// Fatalf is Printf, then os.Exit(1).
+func (l Logger) Fatalf(tmpl string, args ...any) {
+    l.output(fmt.Sprintf(tmpl, args...))
+    os.Exit(1)
+}
+
+// Fatalln is Println, then os.Exit(1).
+func (l Logger) Fatalln(args ...any) {
+    l.output(fmt.Sprintln(args...))
+    os.Exit(1)
+}
+
+// Panic is Print, then a panic with the message.
+func (l Logger) Panic(args ...any) {
+    let s = fmt.Sprint(args...)
+    l.output(s)
+    panic(s)
+}
+
+// Panicf is Printf, then a panic with the message.
+func (l Logger) Panicf(tmpl string, args ...any) {
+    let s = fmt.Sprintf(tmpl, args...)
+    l.output(s)
+    panic(s)
+}
+
+// Output writes one line: the header, then s (and a newline if s has none).
+func (l Logger) Output(s string) {
+    l.output(s)
+}
+
+func (l Logger) output(s string) {
+    let mut text = header(l.prefix, l.flags, time.Now()) + s
+    if len(text) == 0 || text[len(text) - 1] != '\n' {
+        text += "\n"
+    }
+    l.out.Lock(func(w mut io.Writer) {
+        let _, _ = io.WriteString(mut w, text)
+    })
+}
+
+// header is the start of a line, as Go's formatHeader.
+func header(prefix string, flags int, now time.Time) string {
+    let mut h = ""
+    if flags & Lmsgprefix == 0 {
+        h += prefix
+    }
+    if flags & (Ldate | Ltime | Lmicroseconds) != 0 {
+        let mut t = now
+        if flags & LUTC != 0 {
+            t = t.UTC()
+        }
+        if flags & Ldate != 0 {
+            h += t.Format("2006/01/02 ")
+        }
+        if flags & (Ltime | Lmicroseconds) != 0 {
+            if flags & Lmicroseconds != 0 {
+                h += t.Format("15:04:05.000000 ")
+            } else {
+                h += t.Format("15:04:05 ")
+            }
+        }
+    }
+    if flags & Lmsgprefix != 0 {
+        h += prefix
+    }
+    return h
+}
+
+// Print logs to standard error, as fmt.Sprint formats.
+func Print(args ...any) {
+    stderr(fmt.Sprint(args...))
+}
+
+// Printf logs to standard error, as fmt.Sprintf formats.
+func Printf(tmpl string, args ...any) {
+    stderr(fmt.Sprintf(tmpl, args...))
+}
+
+// Println logs to standard error, as fmt.Sprintln formats.
+func Println(args ...any) {
+    stderr(fmt.Sprintln(args...))
+}
+
+// Fatal is Print, then os.Exit(1).
+func Fatal(args ...any) {
+    stderr(fmt.Sprint(args...))
+    os.Exit(1)
+}
+
+// Fatalf is Printf, then os.Exit(1).
+func Fatalf(tmpl string, args ...any) {
+    stderr(fmt.Sprintf(tmpl, args...))
+    os.Exit(1)
+}
+
+// Fatalln is Println, then os.Exit(1).
+func Fatalln(args ...any) {
+    stderr(fmt.Sprintln(args...))
+    os.Exit(1)
+}
+
+// Panic is Print, then a panic with the message.
+func Panic(args ...any) {
+    let s = fmt.Sprint(args...)
+    stderr(s)
+    panic(s)
+}
+
+// Panicf is Printf, then a panic with the message.
+func Panicf(tmpl string, args ...any) {
+    let s = fmt.Sprintf(tmpl, args...)
+    stderr(s)
+    panic(s)
+}
+
+// stderr writes one line to standard error in a single write.
+func stderr(s string) {
+    let mut text = header("", LstdFlags, time.Now()) + s
+    if len(text) == 0 || text[len(text) - 1] != '\n' {
+        text += "\n"
+    }
+    let mut e = os.Stderr()
+    let _, _ = e.WriteString(text)
+}

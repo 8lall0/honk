@@ -1,0 +1,48 @@
+module http
+
+// NewRecorder is a ResponseWriter that keeps the response instead of
+// sending it, for tests (httptest.NewRecorder): call a handler with it,
+// then read Result. (Go's httptest.ResponseRecorder; here ResponseWriter
+// is one type, so recording is one of its modes.)
+func NewRecorder() ResponseWriter {
+    return ResponseWriter{ rec: true, clen: -1, is11: true }
+}
+
+// Result is the response a recorder kept: its status (200 if the handler
+// set none), header and body.
+func (w ResponseWriter) Result() Response {
+    let mut code = w.status
+    if code == 0 {
+        code = 200
+    }
+    let mut h = clone(w.Header)
+    if !h.Has("Content-Type") && len(w.buf) > 0 {
+        h.Set("Content-Type", DetectContentType(w.buf))
+    }
+    return Response{ Status: format("%v %v", code, StatusText(code)), StatusCode: code, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+        Header: h, Body: NewBody(w.buf), ContentLength: len(w.buf) }
+}
+
+// Code is the status a recorder kept (200 if none was set).
+func (w ResponseWriter) Code() int {
+    if w.status == 0 {
+        return 200
+    }
+    return w.status
+}
+
+// BodyBytes is what a recorder's handler wrote.
+func (w ResponseWriter) BodyBytes() []u8 {
+    return clone(w.buf)
+}
+
+// Flushed reports whether a recorder's handler called Flush.
+func (w ResponseWriter) Flushed() bool {
+    return w.flushed
+}
+
+// ServeHTTP routes r to its handler, as a server does (Go's Handler
+// method): for tests, and for a mux inside a handler.
+func (m ServeMux) ServeHTTP(w mut ResponseWriter, r own Request) {
+    m.serve(mut w, own r)
+}

@@ -64,8 +64,14 @@ func isDynamicNative(key string) bool {
     if key == "std/os.Remove" || key == "std/os.open_fd" || key == "std/os.read_dir" || key == "std/os.read_fd" || key == "std/os.stat" {
         return true
     }
+    if key == "std/os.stat_info" || key == "std/os.chdir" || key == "std/os.hostname" || key == "std/os.getpid" {
+        return true
+    }
     if strings.HasPrefix(key, "std/net.") {
         return isNetNative(key)
+    }
+    if strings.HasPrefix(key, "std/os/signal.") {
+        return isSigNative(key)
     }
     if strings.HasPrefix(key, "std/math/bits.") || strings.HasPrefix(key, "std/simd.v_") {
         return true
@@ -122,6 +128,9 @@ func (g mut Gen) sentinelBits(path string, name string) u64 {
 func (g mut Gen) nativeBody(key string) string {
     if strings.HasPrefix(key, "std/net.") {
         return g.netNative(key)
+    }
+    if strings.HasPrefix(key, "std/os/signal.") {
+        return g.sigNative(key)
     }
     if key == "std/testing.fuzz_drive" || key == "std/testing.fuzz_input" {
         return g.fuzzNative(key)
@@ -226,6 +235,22 @@ func (g mut Gen) nativeBody(key string) string {
         let c = str(g.sentinelBits("std/os", "ErrPermission"))
         return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_mkdir(%%str %%n, i64 %d, i64 %d, i64 %d)\n  ret %%err %%r", a, b, c)
     }
+    if key == "std/os.stat_info" {
+        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
+        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call { i64, i64, i64, i64, %%err } @honk_os_stat_info(%%str %%n, i1 %%p1, i64 %s, i64 %s)\n  ret { i64, i64, i64, i64, %%err } %%r", a, b)
+    }
+    if key == "std/os.chdir" {
+        let a = str(g.sentinelBits("std/os", "ErrNotExist"))
+        let b = str(g.sentinelBits("std/os", "ErrPermission"))
+        return sp("\n  %%n = load %%str, ptr %%p0\n  %%r = call %%err @honk_os_chdir(%%str %%n, i64 %s, i64 %s)\n  ret %%err %%r", a, b)
+    }
+    if key == "std/os.hostname" {
+        return "\n  %r = call %str @honk_os_hostname()\n  ret %str %r"
+    }
+    if key == "std/os.getpid" {
+        return "\n  %r = call i64 @honk_os_getpid()\n  ret i64 %r"
+    }
     if key == "std/os.stat" {
         let a = str(g.sentinelBits("std/os", "ErrNotExist"))
         let b = str(g.sentinelBits("std/os", "ErrPermission"))
@@ -280,6 +305,7 @@ func (g mut Gen) runtime() string {
     append(mut sb, g.schedRuntime())
     append(mut sb, g.execRuntime())
     append(mut sb, g.netRuntime())
+    append(mut sb, g.sigRuntime())
     append(mut sb, g.fuzzRuntime())
     append(mut sb, g.panicRuntime())
     return dedupeDecls(sb)
@@ -878,7 +904,41 @@ func (g Gen) osRuntime() string {
         // honk_os_getenv reads the UTF-16 environment (osDirWindowsIR)
         s = strings.Replace(s, "define private { %str, i1 } @honk_os_getenv(", "define private { %str, i1 } @honk_os_getenv_ansi(", 1)
     }
-    return s + g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR()
+    return s + g.mkdirIR() + g.executableIR() + g.osDirIR() + g.fileOpsIR() + g.osInfoIR()
+}
+
+// osInfoIR: honk_os_stat_info (size, POSIX st_mode, modification time in
+// Unix seconds and nanoseconds; Windows' attributes made into a mode as
+// Go does), honk_os_chdir, honk_os_hostname, honk_os_getpid. Linux reads
+// statx (one layout on every architecture), macOS its 64-bit stat,
+// Windows GetFileAttributesExW.
+func (g Gen) osInfoIR() string {
+    let fail = "fail:\n  %en = call i32 {{errno}}()\n  call void @free(ptr %c)\n  %sf = call { i1, %err } @honk_stat_fail(%str %name, i32 %en, i64 %notexist, i64 %perm)\n  %se = extractvalue { i1, %err } %sf, 1\n  %f = insertvalue { i64, i64, i64, i64, %err } zeroinitializer, %err %se, 4\n  ret { i64, i64, i64, i64, %err } %f\n"
+    let pack = "  %r1 = insertvalue { i64, i64, i64, i64, %err } zeroinitializer, i64 %size, 0\n  %r2 = insertvalue { i64, i64, i64, i64, %err } %r1, i64 %mode, 1\n  %r3 = insertvalue { i64, i64, i64, i64, %err } %r2, i64 %sec, 2\n  %r4 = insertvalue { i64, i64, i64, i64, %err } %r3, i64 %nsec, 3\n  ret { i64, i64, i64, i64, %err } %r4\n"
+    let mut stat = ""
+    let mut more = ""
+    if g.goos == "windows" {
+        stat = "declare i32 @GetFileAttributesExW(ptr, i32, ptr)\n\ndefine private { i64, i64, i64, i64, %err } @honk_os_stat_info(%str %name, i1 %follow, i64 %notexist, i64 %perm) {\nentry:\n  %buf = alloca [40 x i8], align 8\n  %c = call ptr @honk_wide_str(%str %name)\n  %ok = call i32 @GetFileAttributesExW(ptr %c, i32 0, ptr %buf)\n  %bad = icmp eq i32 %ok, 0\n  br i1 %bad, label %fail, label %good\n" + fail + "good:\n  call void @free(ptr %c)\n  %attrs = load i32, ptr %buf\n  %lwp = getelementptr i8, ptr %buf, i64 20\n  %lw = load i32, ptr %lwp\n  %hwp = getelementptr i8, ptr %buf, i64 24\n  %hw = load i32, ptr %hwp\n  %shp = getelementptr i8, ptr %buf, i64 28\n  %sh = load i32, ptr %shp\n  %slp = getelementptr i8, ptr %buf, i64 32\n  %sl = load i32, ptr %slp\n  %sh64 = zext i32 %sh to i64\n  %sl64 = zext i32 %sl to i64\n  %shs = shl i64 %sh64, 32\n  %size = or i64 %shs, %sl64\n  %lw64 = zext i32 %lw to i64\n  %hw64 = zext i32 %hw to i64\n  %hws = shl i64 %hw64, 32\n  %ft = or i64 %hws, %lw64\n  %ft1 = sub i64 %ft, 116444736000000000\n  %sec = sdiv i64 %ft1, 10000000\n  %rem = srem i64 %ft1, 10000000\n  %nsec = mul i64 %rem, 100\n  %dirb = and i32 %attrs, 16\n  %isdir = icmp ne i32 %dirb, 0\n  %rob = and i32 %attrs, 1\n  %ro = icmp ne i32 %rob, 0\n  %fmode = select i1 %ro, i64 33060, i64 33206\n  %mode = select i1 %isdir, i64 16895, i64 %fmode\n" + pack + "}\n\n"
+        more = "declare i32 @_chdir(ptr)\ndeclare i32 @GetComputerNameA(ptr, ptr)\ndeclare i32 @GetCurrentProcessId()\n\ndefine private i64 @honk_os_getpid() {\n  %p = call i32 @GetCurrentProcessId()\n  %r = zext i32 %p to i64\n  ret i64 %r\n}\n\ndefine private %str @honk_os_hostname() {\n  %buf = alloca [256 x i8]\n  %np = alloca i32\n  store i32 256, ptr %np\n  %ok = call i32 @GetComputerNameA(ptr %buf, ptr %np)\n  %bad = icmp eq i32 %ok, 0\n  br i1 %bad, label %none, label %have\nnone:\n  ret %str zeroinitializer\nhave:\n  %n = load i32, ptr %np\n  %n64 = zext i32 %n to i64\n  %s = call %str @honk_static(ptr %buf, i64 %n64)\n  %r = call %str @honk_str_new_from(%str %s)\n  ret %str %r\n}\n\n@.op_chdir = private unnamed_addr constant [5 x i8] c\"chdir\"\n\ndefine private %err @honk_os_chdir(%str %name, i64 %notexist, i64 %perm) {\n  %c = call ptr @honk_cstr(%str %name)\n  %r = call i32 @_chdir(ptr %c)\n  call void @free(ptr %c)\n  %ok = icmp eq i32 %r, 0\n  br i1 %ok, label %good, label %bad\ngood:\n  ret %err zeroinitializer\nbad:\n  %en = call i32 @honk_errno()\n  %e = call %err @honk_os_error(ptr @.op_chdir, i64 5, %str %name, i32 %en, i64 %notexist, i64 0, i64 %perm)\n  ret %err %e\n}\n\n"
+        stat = strings.ReplaceAll(stat, "{{errno}}", "@honk_win_errno")
+    } else {
+        let mut body = ""
+        if g.goos == "darwin" {
+            let mut sname = "@\"stat$INODE64\""
+            let mut lname = "@\"lstat$INODE64\""
+            if g.arch == "arm64" {
+                sname = "@stat"
+                lname = "@lstat"
+            }
+            body = sp("declare i32 %s(ptr, ptr)\ndeclare i32 %s(ptr, ptr)\n\ndefine private { i64, i64, i64, i64, %%err } @honk_os_stat_info(%%str %%name, i1 %%follow, i64 %%notexist, i64 %%perm) {\nentry:\n  %%buf = alloca [144 x i8], align 8\n  %%c = call ptr @honk_cstr(%%str %%name)\n  br i1 %%follow, label %%s, label %%l\ns:\n  %%rs = call i32 %s(ptr %%c, ptr %%buf)\n  br label %%done\nl:\n  %%rl = call i32 %s(ptr %%c, ptr %%buf)\n  br label %%done\ndone:\n  %%rr = phi i32 [ %%rs, %%s ], [ %%rl, %%l ]\n  %%bad = icmp ne i32 %%rr, 0\n  br i1 %%bad, label %%fail, label %%good\n", sname, lname, sname, lname)
+            body += fail + "good:\n  call void @free(ptr %c)\n  %mp = getelementptr i8, ptr %buf, i64 4\n  %m16 = load i16, ptr %mp\n  %mode = zext i16 %m16 to i64\n  %secp = getelementptr i8, ptr %buf, i64 48\n  %sec = load i64, ptr %secp\n  %nsp = getelementptr i8, ptr %buf, i64 56\n  %nsec = load i64, ptr %nsp\n  %szp = getelementptr i8, ptr %buf, i64 96\n  %size = load i64, ptr %szp\n" + pack + "}\n\n"
+        } else {
+            body = "declare i32 @statx(i32, ptr, i32, i32, ptr)\n\ndefine private { i64, i64, i64, i64, %err } @honk_os_stat_info(%str %name, i1 %follow, i64 %notexist, i64 %perm) {\nentry:\n  %buf = alloca [256 x i8], align 8\n  %c = call ptr @honk_cstr(%str %name)\n  %fl = select i1 %follow, i32 0, i32 256\n  %rr = call i32 @statx(i32 -100, ptr %c, i32 %fl, i32 2047, ptr %buf)\n  %bad = icmp ne i32 %rr, 0\n  br i1 %bad, label %fail, label %good\n" + fail + "good:\n  call void @free(ptr %c)\n  %mp = getelementptr i8, ptr %buf, i64 28\n  %m16 = load i16, ptr %mp\n  %mode = zext i16 %m16 to i64\n  %szp = getelementptr i8, ptr %buf, i64 40\n  %size = load i64, ptr %szp\n  %secp = getelementptr i8, ptr %buf, i64 112\n  %sec = load i64, ptr %secp\n  %nsp = getelementptr i8, ptr %buf, i64 120\n  %ns32 = load i32, ptr %nsp\n  %nsec = zext i32 %ns32 to i64\n" + pack + "}\n\n"
+        }
+        stat = strings.ReplaceAll(body, "{{errno}}", "@honk_errno")
+        more = "declare i32 @chdir(ptr)\ndeclare i32 @gethostname(ptr, i64)\ndeclare i32 @getpid()\n\ndefine private i64 @honk_os_getpid() {\n  %p = call i32 @getpid()\n  %r = sext i32 %p to i64\n  ret i64 %r\n}\n\ndefine private %str @honk_os_hostname() {\n  %buf = alloca [256 x i8]\n  store [256 x i8] zeroinitializer, ptr %buf\n  %ok = call i32 @gethostname(ptr %buf, i64 255)\n  %bad = icmp ne i32 %ok, 0\n  br i1 %bad, label %none, label %have\nnone:\n  ret %str zeroinitializer\nhave:\n  %n = call i64 @strlen(ptr %buf)\n  %s = call %str @honk_static(ptr %buf, i64 %n)\n  %r = call %str @honk_str_new_from(%str %s)\n  ret %str %r\n}\n\n@.op_chdir = private unnamed_addr constant [5 x i8] c\"chdir\"\n\ndefine private %err @honk_os_chdir(%str %name, i64 %notexist, i64 %perm) {\n  %c = call ptr @honk_cstr(%str %name)\n  %r = call i32 @chdir(ptr %c)\n  call void @free(ptr %c)\n  %ok = icmp eq i32 %r, 0\n  br i1 %ok, label %good, label %bad\ngood:\n  ret %err zeroinitializer\nbad:\n  %en = call i32 @honk_errno()\n  %e = call %err @honk_os_error(ptr @.op_chdir, i64 5, %str %name, i32 %en, i64 %notexist, i64 0, i64 %perm)\n  ret %err %e\n}\n\n"
+    }
+    return stat + more
 }
 
 // fileOpsIR is rename, chmod and seek. On Windows, rename removes an

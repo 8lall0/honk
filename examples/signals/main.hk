@@ -1,0 +1,62 @@
+// os/signal: Notify (two relays on one signal, a stopped one quiet),
+// Ignore, NotifyContext, and the default action back after the last
+// Stop (the program ends on its last SIGTERM). Not under wine: no kill.
+module main
+
+import "context"
+import "fmt"
+import "os"
+import "os/exec"
+import "os/signal"
+import "strconv"
+import "time"
+
+func kill(sig string) {
+    let mut c = exec.Command("kill", "-" + sig, strconv.Itoa(os.Getpid()))
+    let _ = c.Run()
+}
+
+func main() {
+    let c = make(chan os.Signal, 1)
+    let r = signal.Notify(c, os.Interrupt, signal.SIGTERM)
+    kill("TERM")
+    let s, _ = recv(c)
+    fmt.Println("got", s)
+    kill("INT")
+    let s2, _ = recv(c)
+    fmt.Println("got", s2, s2 == os.Interrupt)
+    // a second relay on the same signal: both get it
+    let c2 = make(chan os.Signal, 1)
+    let r2 = signal.Notify(c2, signal.SIGTERM)
+    kill("TERM")
+    let a, _ = recv(c)
+    let b, _ = recv(c2)
+    fmt.Println(a, b)
+    r.Stop()
+    r.Stop()
+    kill("TERM")
+    let b2, _ = recv(c2)
+    fmt.Println("only the second:", b2)
+    select {
+        let x, _ = recv(c) {
+            fmt.Println("stopped relay delivered", x)
+        }
+        let _, _ = recv(time.After(50 * time.Millisecond)) {
+            fmt.Println("stopped relay quiet")
+        }
+    }
+    r2.Stop()
+    signal.Ignore(signal.SIGHUP)
+    kill("HUP")
+    time.Sleep(20 * time.Millisecond)
+    fmt.Println("survived an ignored SIGHUP")
+    let ctx, stop = signal.NotifyContext(context.Background(), signal.SIGTERM)
+    kill("TERM")
+    let _, _ = recv(ctx.Done())
+    fmt.Println("context:", ctx.Err())
+    stop()
+    fmt.Println("default again; a TERM now ends the program")
+    kill("TERM")
+    time.Sleep(time.Second)
+    fmt.Println("not reached")
+}

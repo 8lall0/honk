@@ -1,0 +1,66 @@
+// os: Stat/Lstat (size, mode, modification time), FileMode's bits and
+// text, Mkdir, Chdir, File.Stat, DirEntry.Info, Getpid, Hostname,
+// UserHomeDir; and time's channels: After, NewTimer, NewTicker.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+import "strconv"
+import "time"
+
+func main() error {
+    let dir = os.TempDir() + "/honk-os-info-" + strconv.Itoa(os.Getpid())
+    let _ = os.RemoveAll(dir)
+    let ?err = os.Mkdir(dir)
+    let ?werr = os.WriteFile(dir + "/f.txt", []u8("hello\n"))
+    let ?cerr = os.Chmod(dir + "/f.txt", 0o640)
+    let before = time.Now().Add(-time.Minute)
+    let fi, ?serr = os.Stat(dir + "/f.txt")
+    fmt.Println(fi.Name(), fi.Size(), fi.Mode(), fi.Mode().IsRegular(), fi.IsDir(), fi.ModTime().After(before))
+    let di, ?derr = os.Stat(dir)
+    fmt.Println(di.IsDir(), di.Mode().IsDir(), di.Mode().Type() == os.ModeDir)
+    let _, mErr = os.Stat(dir + "/missing")
+    fmt.Println(errors.Is(mErr, os.ErrNotExist))
+    let again = os.Mkdir(dir)
+    fmt.Println(again != error.No)
+    let ?chErr = os.Chdir(dir)
+    let ?m2 = os.Mkdir("sub")
+    let mut f, ?oErr = os.Open("f.txt")
+    let ffi, ?fsErr = f.Stat()
+    fmt.Println(ffi.Size(), ffi.Mode().Perm())
+    let es, ?rdErr = os.ReadDir(".")
+    for e in es {
+        let info, ?iErr = e.Info()
+        fmt.Println(e.Name(), e.IsDir(), info.IsDir(), info.Mode().IsRegular())
+    }
+    fmt.Println(os.FileMode(0o755) | os.ModeDir, os.ModeSymlink | 0o777, os.ModeNamedPipe | os.ModeSticky | 0o600, os.FileMode(0))
+    fmt.Println(os.Getpid() > 0)
+    let h, hErr = os.Hostname()
+    fmt.Println(h != "", hErr)
+    let ?rmErr = os.RemoveAll(dir)
+
+    // time's channels
+    let never = make(chan int)
+    select {
+        let v, _ = recv(never) {
+            fmt.Println("got", v)
+        }
+        let _, _ = recv(time.After(20 * time.Millisecond)) {
+            fmt.Println("timeout")
+        }
+    }
+    let mut tk = time.NewTicker(5 * time.Millisecond)
+    for _ in 0..3 {
+        let _, _ = recv(tk.C)
+    }
+    tk.Stop()
+    fmt.Println("three ticks")
+    let mut tm = time.NewTimer(time.Hour)
+    fmt.Println(tm.Stop(), tm.Reset(time.Millisecond))
+    let _, _ = recv(tm.C)
+    fmt.Println("timer fired")
+    let t = time.Date(2026, 11, 19, 13, 47, 31, 678901234, time.UTC)
+    fmt.Println(t.Truncate(time.Minute).Format(time.TimeOnly), t.Round(time.Second).Format(time.TimeOnly), (1500 * time.Millisecond).Round(time.Second))
+    return error.No
+}

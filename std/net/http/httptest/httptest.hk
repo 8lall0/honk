@@ -1,0 +1,82 @@
+// Package httptest tests HTTP handlers, like Go's net/http/httptest: call
+// a handler with a recorder and a made-up request, or start a real
+// server on a local port.
+//
+//     let mut w = httptest.NewRecorder()
+//     mux.ServeHTTP(mut w, httptest.NewRequest("GET", "/hello?name=x", []u8{}))
+//     let resp = w.Result()        // StatusCode, Header, Body
+//
+//     let mut ts = httptest.NewServer(own mux)
+//     let resp, ?err = http.Get(ts.URL + "/hello")
+//     ts.Close()
+module httptest
+
+import "context"
+import "net"
+import "net/http"
+import "thread"
+
+// NewRecorder is a ResponseWriter that keeps the response (Result, Code,
+// BodyBytes, Flushed: http.NewRecorder).
+func NewRecorder() http.ResponseWriter {
+    return http.NewRecorder()
+}
+
+// NewRequest is a request as a server hands it to a handler: target is a
+// path ("/x?y=1") or a whole URL; the host defaults to example.com, the
+// remote address is 192.0.2.1:1234. A target that does not parse panics
+// (it is the test's mistake), as Go's.
+func NewRequest(method string, target string, body []u8) http.Request {
+    let mut req, err = http.NewRequest(method, target, body)
+    if err != error.No {
+        panic("httptest.NewRequest: " + str(err))
+    }
+    if req.Host == "" {
+        req.Host = "example.com"
+    }
+    req.RemoteAddr = "192.0.2.1:1234"
+    req.RequestURI = clone(target)
+    return req
+}
+
+// Server is a server on a local port; URL is its base ("http://127.0.0.1:port").
+struct Server {
+    URL    string
+    cancel func()
+    done   chan bool
+    closed bool
+}
+
+// NewServer serves handler on 127.0.0.1 (a free port) until Close.
+func NewServer(handler own http.ServeMux) Server {
+    let l, err = net.Listen("tcp", "127.0.0.1:0")
+    if err != error.No {
+        panic("httptest: cannot listen: " + str(err))
+    }
+    let url = "http://" + l.Addr()
+    let ctx, cancel = context.WithCancel(context.Background())
+    let done = make(chan bool, 1)
+    let srv = http.Server{ Handler: handler, Pool: thread.NewPool(4), Context: ctx }
+    thread.Spawn(serve(own srv, own l, done))
+    return Server{ URL: url, cancel: cancel, done: done }
+}
+
+func serve(s own http.Server, l own net.Listener, done chan bool) {
+    let _ = s.Serve(own l)
+    send(done, true)
+}
+
+// Client is a client for the server (keeping connections alive).
+func (s Server) Client() http.Client {
+    return http.NewClient()
+}
+
+// Close shuts the server down and waits for it (its requests finish).
+func (s mut Server) Close() {
+    if s.closed {
+        return
+    }
+    s.closed = true
+    s.cancel()
+    let _, _ = recv(s.done)
+}

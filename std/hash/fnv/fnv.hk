@@ -1,0 +1,126 @@
+// Package fnv is the Fowler-Noll-Vo hash, Go's hash/fnv: FNV-1 and FNV-1a
+// in 32 and 64 bits. Fast and simple, for hash tables and checksums, not
+// for security.
+module fnv
+
+import "hash"
+
+let (
+    offset32 u32 = 2166136261
+    prime32 u32 = 16777619
+    offset64 u64 = 14695981039346656037
+    prime64 u64 = 1099511628211
+)
+
+// Hash32 is a running 32-bit FNV hash (a hash.Hash32).
+struct Hash32 {
+    s u32
+    a bool // FNV-1a: xor, then multiply
+}
+
+// Hash64 is a running 64-bit FNV hash (a hash.Hash64).
+struct Hash64 {
+    s u64
+    a bool
+}
+
+func New32() Hash32 {
+    return Hash32{ s: offset32 }
+}
+
+func New32a() Hash32 {
+    return Hash32{ s: offset32, a: true }
+}
+
+func New64() Hash64 {
+    return Hash64{ s: offset64 }
+}
+
+func New64a() Hash64 {
+    return Hash64{ s: offset64, a: true }
+}
+
+func (h mut Hash32) Write(p []u8) (int, error) {
+    let mut s = h.s
+    for c in p {
+        if h.a {
+            s = wrapMul(s ^ u32(c), prime32)
+        } else {
+            s = wrapMul(s, prime32) ^ u32(c)
+        }
+    }
+    h.s = s
+    return len(p), error.No
+}
+
+func (h Hash32) Sum32() u32 {
+    return h.s
+}
+
+// Sum appends the hash to b, big-endian.
+func (h Hash32) Sum(b []u8) []u8 {
+    let mut out = clone(b)
+    for i in 0..4 {
+        append(mut out, u8((h.s >> u32(24 - 8 * i)) & 255))
+    }
+    return out
+}
+
+func (h mut Hash32) Reset() {
+    h.s = offset32
+}
+
+func (h Hash32) Size() int {
+    return 4
+}
+
+func (h Hash32) BlockSize() int {
+    return 1
+}
+
+func (h mut Hash64) Write(p []u8) (int, error) {
+    let mut s = h.s
+    for c in p {
+        if h.a {
+            s = wrapMul(s ^ u64(c), prime64)
+        } else {
+            s = wrapMul(s, prime64) ^ u64(c)
+        }
+    }
+    h.s = s
+    return len(p), error.No
+}
+
+func (h Hash64) Sum64() u64 {
+    return h.s
+}
+
+// Sum appends the hash to b, big-endian.
+func (h Hash64) Sum(b []u8) []u8 {
+    let mut out = clone(b)
+    for i in 0..8 {
+        append(mut out, u8((h.s >> u64(56 - 8 * i)) & 255))
+    }
+    return out
+}
+
+func (h mut Hash64) Reset() {
+    h.s = offset64
+}
+
+func (h Hash64) Size() int {
+    return 8
+}
+
+func (h Hash64) BlockSize() int {
+    return 1
+}
+
+// interface checks
+func as32(h own Hash32) hash.Hash32 {
+    return h
+}
+
+func as64(h own Hash64) hash.Hash64 {
+    return h
+}

@@ -210,6 +210,9 @@ func formatArg(v any, r rune, sp spec) string {
                 if v is []string(xs) {
                     return eachText(xs, 'q', sp)
                 }
+                if v is [][]string(xss) {
+                    return eachTexts(xss, 'q', sp)
+                }
             }
             if r == 'x' || r == 'X' || r == 'q' {
                 if v is string(s) {
@@ -232,6 +235,9 @@ func formatArg(v any, r rune, sp spec) string {
             }
             if v is []string(xs) {
                 return eachText(xs, 's', sp)
+            }
+            if v is [][]string(xss) {
+                return eachTexts(xss, 's', sp)
             }
             if v is []u8(b) {
                 return fmtText(bytesText(b), 's', sp)
@@ -446,6 +452,17 @@ func eachText(xs []string, r rune, sp spec) string {
             out += " "
         }
         out += fmtText(xs[i], r, sp)
+    }
+    return out + "]"
+}
+
+func eachTexts(xss [][]string, r rune, sp spec) string {
+    let mut out = "["
+    for i in 0..len(xss) {
+        if i > 0 {
+            out += " "
+        }
+        out += eachText(xss[i], r, sp)
     }
     return out + "]"
 }

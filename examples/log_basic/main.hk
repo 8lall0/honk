@@ -1,0 +1,28 @@
+// log: Loggers with a prefix and flags (no date or time here, so the
+// output is deterministic), copies sharing one output, Lmsgprefix.
+module main
+
+import "log"
+import "os"
+import "thread"
+
+func work(lg own log.Logger, id int, done chan bool) {
+    lg.Printf("worker %d done", id)
+    send(done, true)
+}
+
+func main() {
+    let mut lg = log.New(os.Stdout(), "app: ", 0)
+    lg.Println("starting", 3, "workers")
+    lg.Print("no newline")
+    lg.Printf("%d%% done\n", 50)
+    let pool = thread.NewPool(2)
+    let done = make(chan bool)
+    pool.Go(work(clone(lg), 1, done))
+    let _, _ = recv(done)
+    lg.SetPrefix("[db] ")
+    lg.SetFlags(log.Lmsgprefix)
+    lg.Println("prefix", "after the header")
+    let other = log.New(os.Stdout(), "", 0)
+    other.Println(lg.Prefix(), lg.Flags() == log.Lmsgprefix)
+}

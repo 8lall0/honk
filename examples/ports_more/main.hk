@@ -1,0 +1,128 @@
+// sha1, md5, hash/crc32, hash/fnv, unicode/utf16, cmp, encoding/binary
+// and encoding/csv against Go's output (main.go.txt; error.No for <nil>).
+module main
+
+import "cmp"
+import "crypto/md5"
+import "crypto/sha1"
+import "encoding/binary"
+import "encoding/csv"
+import "encoding/hex"
+import "fmt"
+import "hash/crc32"
+import "hash/fnv"
+import "math"
+import "strings"
+import "unicode/utf16"
+
+// ints shows runes as Go prints them in a slice (Honk quotes them)
+func ints(rs []rune) []int {
+    let mut out []int
+    for r in rs {
+        append(mut out, int(r))
+    }
+    return out
+}
+
+func main() {
+    let inputs = []string{"", "abc", "The quick brown fox jumps over the lazy dog", strings.Repeat("a", 1000000)}
+    for s in inputs {
+        let a = sha1.Sum([]u8(s))
+        let b = md5.Sum([]u8(s))
+        fmt.Println(hex.EncodeToString(a[:]), hex.EncodeToString(b[:]))
+    }
+    let mut h = sha1.NewDigest()
+    let mut m = md5.NewDigest()
+    for i in 0..1000 {
+        let piece = []u8(strings.Repeat(str(i % 10), i % 131))
+        let _, _ = h.Write(piece)
+        let _, _ = m.Write(piece)
+    }
+    let empty []u8
+    fmt.Println(hex.EncodeToString(h.Sum(empty)), hex.EncodeToString(m.Sum(empty)))
+
+    let data = []u8("hello, world")
+    fmt.Println(crc32.ChecksumIEEE(data), crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli)), crc32.Checksum(data, crc32.MakeTable(crc32.Koopman)))
+    let mut c = crc32.NewIEEE()
+    let _, _ = c.Write([]u8("hello, "))
+    let _, _ = c.Write([]u8("world"))
+    fmt.Println(c.Sum32(), hex.EncodeToString(c.Sum(empty)))
+
+    let mut f1 = fnv.New32()
+    let mut f2 = fnv.New32a()
+    let mut f3 = fnv.New64()
+    let mut f4 = fnv.New64a()
+    let _, _ = f1.Write(data)
+    let _, _ = f2.Write(data)
+    let _, _ = f3.Write(data)
+    let _, _ = f4.Write(data)
+    fmt.Println(f1.Sum32(), f2.Sum32(), f3.Sum64(), f4.Sum64(), hex.EncodeToString(f4.Sum(empty)))
+
+    let rs = []rune{'a', '€', '\u{1F600}', '\u{10FFFF}'}
+    let u = utf16.Encode(rs)
+    fmt.Println(u, ints(utf16.Decode(u)), ints(utf16.Decode([]u16{0x61, 0xD800, 0x62, 0xDC00})))
+    let r1, r2 = utf16.EncodeRune('\u{1F600}')
+    fmt.Println(int(r1), int(r2), int(utf16.DecodeRune(r1, r2)), utf16.IsSurrogate(r1), utf16.RuneLen('\u{1F600}'), utf16.RuneLen('a'))
+
+    fmt.Println(cmp.Compare(1, 2), cmp.Compare("b", "a"), cmp.Compare(math.NaN(), 1.0), cmp.Compare(math.NaN(), math.NaN()), cmp.Less(math.NaN(), -1.0), cmp.Or("", "", "x", "y"), cmp.Or(0, 0))
+
+    let mut b8 = make([]u8, 8)
+    binary.BigEndian.PutUint32(mut b8, 0xDEADBEEF)
+    binary.LittleEndian.PutUint16(mut b8[4:], 0x1234)
+    fmt.Println(b8, binary.BigEndian.Uint32(b8), binary.LittleEndian.Uint32(b8), binary.BigEndian.Uint64(b8), binary.LittleEndian.Uint64(b8))
+    let mut out []u8
+    binary.BigEndian.AppendUint16(mut out, 0xABCD)
+    binary.LittleEndian.AppendUint64(mut out, 1)
+    fmt.Println(out, binary.BigEndian, binary.LittleEndian)
+    let vals = []int{0, 1, -1, 63, -64, 300, -300, 9223372036854775807, -9223372036854775807 - 1}
+    for v in vals {
+        let mut vb []u8
+        binary.AppendVarint(mut vb, v)
+        let back, n = binary.Varint(vb)
+        fmt.Println(v, vb, back, n)
+    }
+    let mut ub = make([]u8, binary.MaxVarintLen64)
+    let un = binary.PutUvarint(mut ub, 18446744073709551615)
+    let uv, un2 = binary.Uvarint(ub[0:un])
+    let _, bad = binary.Uvarint([]u8{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02})
+    let _, short = binary.Uvarint([]u8{0x80})
+    fmt.Println(un, uv, un2, bad, short)
+
+    let texts = []string{
+        "a,b,c\n1,2,3\n",
+        "\"quoted, comma\",\"with \"\"quotes\"\"\",plain\r\nnext,line,here",
+        "multi,\"line\nfield\",x\n\nafter,empty,line\n",
+        "# comment\nk,v\n",
+        "a,b\nc\n",
+        "bare\"quote,x\n",
+        "\"unterminated,x\n",
+        "\"ab\"c,d\n",
+        " lead, space\n",
+        "a;b;c\n",
+    }
+    for i in 0..len(texts) {
+        let mut r = csv.NewReader(strings.NewReader(texts[i]))
+        if i == 3 {
+            r.Comment = '#'
+        }
+        if i == 8 {
+            r.TrimLeadingSpace = true
+        }
+        if i == 9 {
+            r.Comma = ';'
+        }
+        let recs, err = r.ReadAll()
+        fmt.Printf("%d %q %v\n", i, recs, err)
+    }
+    let mut lazy = csv.NewReader(strings.NewReader("a\"b,\"c\"d\"\n"))
+    lazy.LazyQuotes = true
+    let lr, lerr = lazy.ReadAll()
+    fmt.Printf("lazy %q %v\n", lr, lerr)
+    let mut sb = strings.Builder{}
+    let mut w = csv.NewWriter(own sb)
+    let _ = w.Write([]string{"plain", "with,comma", "with \"quote\"", "line\nbreak", " lead", ""})
+    w.UseCRLF = true
+    let _ = w.Write([]string{"crlf\nfield", "x"})
+    w.Flush()
+    fmt.Println(w.Error())
+}

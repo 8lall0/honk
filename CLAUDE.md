@@ -706,6 +706,33 @@ changed) before committing.
   Not yet: nested-string quoting in
   formatted structs treats every valid rune >= U+00A0 as printable (Quote
   itself is exact). Every type's zero value is all-zero bits.
+- **std gaps filled** (2026-11-19, user's call, before honk lsp):
+  time.After/NewTimer (C, Reset)/NewTicker/Tick (a thread per ticker,
+  dropping ticks C cannot take), Truncate/Round (Go's, from year 1) and
+  Compare; os.Stat/Lstat with Size/Mode/ModTime (native `stat_info`:
+  statx on Linux, stat$INODE64/stat on macOS, GetFileAttributesExW),
+  FileMode (Go's bits, String), Mkdir, Chdir, Hostname, Getpid,
+  UserHomeDir, File.Stat (by name), DirEntry.Info, os.Signal; std/log
+  (package functions to stderr with LstdFlags, no setters: no global
+  mutable state; Logger = a sync.Mutex[io.Writer] handle + prefix +
+  flags; no Lshortfile); std/os/signal (check/gsignal.hk: handler counts
+  + self-pipe, a watcher thread broadcasts a cond; Notify returns a
+  Relay (thread per Notify, `wait(mask, last)`), Relay.Stop instead of
+  signal.Stop(c): no chan ==; refcounts per signal restore SIG_DFL;
+  NotifyContext, Ignore, Reset; Windows via SetConsoleCtrlHandler,
+  untested). examples/os_info, log_basic, signals (skipped under wine).
+  Then: crypto/sha1, crypto/md5, hash/crc32, hash/fnv (hash.Hash32/64),
+  unicode/utf16 (halves as u16: a rune is never a surrogate), cmp,
+  encoding/binary (Append* in place), encoding/csv (Go's reader/writer;
+  errors are the sentinels wrapped with Go's text) — examples/ports_more
+  = Go's output; testing T.Run (subtests reported under the parent),
+  Helper, Cleanup, TempDir; http: a recorder mode of ResponseWriter
+  (`rec`: NewRecorder, Result, Code, BodyBytes, Flushed), ServeMux.
+  ServeHTTP, ServeFile/FileServer/StripPrefix (fs.hk: Go's redirects,
+  index.html, listing, If-Modified-Since; no Range), mime.TypeByExtension
+  (Go's built-in table); net/http/httptest (NewRecorder, NewRequest,
+  NewServer on 127.0.0.1:0, Close by its Context) — examples/
+  httptest_demo. fmt: %q/%s go into []string and [][]string.
 - **slices** (2026-11-19, freeze review, user's call: Go's names; it
   replaced sort's generic Slice/SliceFunc/SliceStable*/SliceIsSorted*/
   BinarySearch of 2026-10-31): `Sort[T ordered]`, `SortFunc(mut xs, cmp)`
@@ -768,7 +795,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/

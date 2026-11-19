@@ -23,10 +23,101 @@ import "time"
 
 // T is one running test: whether it failed, and what it logged.
 struct T {
-    name    string
-    failed  bool
-    skipped bool
-    lines   []string
+    name     string
+    failed   bool
+    skipped  bool
+    lines    []string
+    verbose  bool
+    subs     []result // finished subtests, in order
+    cleanups []func() // Cleanup's, run last first
+    temps    int      // TempDir's count
+}
+
+// result is a finished (sub)test, for the report.
+struct result {
+    name   string
+    status string
+    secs   string
+    lines  []string
+    subs   []result
+    show   bool // failed, or -v
+}
+
+// Run runs f as a subtest named name ("parent/name", spaces as _): it
+// fails its parent if it fails, and reports whether it passed. Its
+// report is shown under the parent's (with -v, or if it fails).
+func (t mut T) Run(name string, f func(mut T)) bool {
+    let full = t.name + "/" + strings.ReplaceAll(name, " ", "_")
+    fmt.Println("=== RUN   " + full)
+    let mut st = T{ name: full, verbose: t.verbose }
+    let begin = time.Now()
+    f(mut st)
+    st.runCleanups()
+    if st.failed {
+        t.failed = true
+    }
+    append(mut t.subs, st.result(time.Since(begin)))
+    return !st.failed
+}
+
+// Helper marks the calling function as a test helper (Go's; Honk's logs
+// carry no file positions, so it changes nothing).
+func (t T) Helper() {
+}
+
+// Cleanup registers f to run when the test (and its subtests) finish,
+// the last registered first.
+func (t mut T) Cleanup(f own func()) {
+    append(mut t.cleanups, own f)
+}
+
+// TempDir is a new directory for the test, removed when it finishes.
+func (t mut T) TempDir() string {
+    t.temps++
+    let dir = os.TempDir() + "/honk-test-" + strings.ReplaceAll(t.name, "/", "_") + "-" + strconv.Itoa(os.Getpid()) + "-" + strconv.Itoa(t.temps)
+    let _ = os.RemoveAll(dir)
+    let err = os.MkdirAll(dir)
+    if err != error.No {
+        t.Errorf("TempDir: %v", err)
+    }
+    let d = clone(dir)
+    t.Cleanup(own func() {
+        let _ = os.RemoveAll(d)
+    })
+    return dir
+}
+
+func (t mut T) runCleanups() {
+    for let mut i = len(t.cleanups) - 1; i >= 0; i-- {
+        t.cleanups[i]()
+    }
+    truncate(mut t.cleanups, 0)
+}
+
+func (t mut T) result(d time.Duration) result {
+    let mut status = "PASS"
+    if t.failed {
+        status = "FAIL"
+    } else if t.skipped {
+        status = "SKIP"
+    }
+    return result{ name: clone(t.name), status: status, secs: strconv.FormatFloat(d.Seconds(), 'f', 2), lines: take(mut t.lines), subs: take(mut t.subs),
+        show: t.failed || t.verbose }
+}
+
+// report prints r and its subtests shown, indented by depth.
+func report(r result, depth int) {
+    if !r.show {
+        return
+    }
+    let pad = strings.Repeat("    ", depth)
+    fmt.Println(pad + format("--- %v: %v (%vs)", r.status, r.name, r.secs))
+    for line in r.lines {
+        fmt.Println(pad + "    " + line)
+    }
+    for s in r.subs {
+        report(s, depth + 1)
+    }
 }
 
 // Name is the test's name.
@@ -161,24 +252,15 @@ func (m mut M) start(name string) T {
     // that was running if the program panics
     fmt.Println("=== RUN   " + name)
     m.ran++
-    return T{ name: clone(name) }
+    return T{ name: clone(name), verbose: m.verbose }
 }
 
 func (m mut M) finish(t mut T, d time.Duration) {
-    let mut status = "PASS"
+    t.runCleanups()
     if t.failed {
-        status = "FAIL"
         m.failed++
-    } else if t.skipped {
-        status = "SKIP"
     }
-    if !t.failed && !m.verbose {
-        return
-    }
-    fmt.Println(format("--- %v: %v (%vs)", status, t.name, strconv.FormatFloat(d.Seconds(), 'f', 2)))
-    for i in 0..len(t.lines) {
-        fmt.Println("    " + t.lines[i])
-    }
+    report(t.result(d), 0)
 }
 
 // Exit reports the result and ends the program: status 0 if every test

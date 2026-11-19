@@ -1,0 +1,63 @@
+module httptest_demo
+
+import "io"
+import "net/http"
+import "net/http/httptest"
+import "os"
+import "testing"
+
+func text(b []u8) string {
+    let s, _ = string(clone(b))
+    return s
+}
+
+func TestGreet(t mut testing.T) {
+    let mux = Mux("static")
+    let cases = []string{"ann", "", "bob"}
+    for name in cases {
+        t.Run("name " + name, func(st mut testing.T) {
+            let mut w = httptest.NewRecorder()
+            mux.ServeHTTP(mut w, httptest.NewRequest("GET", "/greet?name=" + name, []u8{}))
+            let res = w.Result()
+            st.Logf("%d %q", res.StatusCode, text(w.BodyBytes()))
+            if name == "" && res.StatusCode != 400 {
+                st.Errorf("want 400, got %d", res.StatusCode)
+            }
+        })
+    }
+}
+
+func TestStatic(t mut testing.T) error {
+    let mut ts = httptest.NewServer(Mux("static"))
+    let paths = []string{"/static/site.css", "/static/", "/static", "/static/missing", "/static/index.html", "/static/sub/", "/static/sub/a%20b.txt"}
+    for p in paths {
+        let mut res, ?err = http.Get(ts.URL + p)
+        let body, ?rerr = io.ReadAll(mut res.Body)
+        t.Logf("%s: %d %s %q", p, res.StatusCode, res.Header.Get("Content-Type"), text(body))
+    }
+    ts.Close()
+    return error.No
+}
+
+func TestTempDirCleanup(t mut testing.T) {
+    let dir = t.TempDir()
+    let err = os.WriteFile(dir + "/x.txt", []u8("x"))
+    if err != error.No {
+        t.Errorf("write: %v", err)
+    }
+    t.Cleanup(func() {
+        // runs after the test body, before the TempDir is removed (last first)
+    })
+    let fi, serr = os.Stat(dir + "/x.txt")
+    t.Logf("%d %v", fi.Size(), serr)
+}
+
+func TestSubFail(t mut testing.T) {
+    let ok = t.Run("passes", func(st mut testing.T) {
+        st.Log("fine")
+    })
+    let bad = t.Run("fails on purpose", func(st mut testing.T) {
+        st.Error("this subtest is wrong")
+    })
+    t.Logf("%v %v", ok, bad)
+}

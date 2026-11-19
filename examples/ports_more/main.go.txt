@@ -1,0 +1,115 @@
+// Go's side of ports_more: go run main.go > expected.out (then <nil> → error.No: Honk has no nil)
+package main
+
+import (
+	"cmp"
+	"crypto/md5"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/csv"
+	"encoding/hex"
+	"fmt"
+	"hash/crc32"
+	"hash/fnv"
+	"math"
+	"strings"
+	"unicode/utf16"
+)
+
+func main() {
+	inputs := []string{"", "abc", "The quick brown fox jumps over the lazy dog", strings.Repeat("a", 1000000)}
+	for _, s := range inputs {
+		a := sha1.Sum([]byte(s))
+		b := md5.Sum([]byte(s))
+		fmt.Println(hex.EncodeToString(a[:]), hex.EncodeToString(b[:]))
+	}
+	h := sha1.New()
+	m := md5.New()
+	for i := 0; i < 1000; i++ {
+		piece := []byte(strings.Repeat(fmt.Sprint(i%10), i%131))
+		h.Write(piece)
+		m.Write(piece)
+	}
+	fmt.Println(hex.EncodeToString(h.Sum(nil)), hex.EncodeToString(m.Sum(nil)))
+
+	data := []byte("hello, world")
+	fmt.Println(crc32.ChecksumIEEE(data), crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli)), crc32.Checksum(data, crc32.MakeTable(crc32.Koopman)))
+	c := crc32.NewIEEE()
+	c.Write([]byte("hello, "))
+	c.Write([]byte("world"))
+	fmt.Println(c.Sum32(), hex.EncodeToString(c.Sum(nil)))
+
+	f1, f2, f3, f4 := fnv.New32(), fnv.New32a(), fnv.New64(), fnv.New64a()
+	f1.Write(data)
+	f2.Write(data)
+	f3.Write(data)
+	f4.Write(data)
+	fmt.Println(f1.Sum32(), f2.Sum32(), f3.Sum64(), f4.Sum64(), hex.EncodeToString(f4.Sum(nil)))
+
+	rs := []rune{'a', '€', '\U0001F600', '\U0010FFFF'}
+	u := utf16.Encode(rs)
+	fmt.Println(u, utf16.Decode(u), utf16.Decode([]uint16{0x61, 0xD800, 0x62, 0xDC00}))
+	r1, r2 := utf16.EncodeRune('\U0001F600')
+	fmt.Println(int(r1), int(r2), int(utf16.DecodeRune(r1, r2)), utf16.IsSurrogate(r1), utf16.RuneLen('\U0001F600'), utf16.RuneLen('a'))
+
+	fmt.Println(cmp.Compare(1, 2), cmp.Compare("b", "a"), cmp.Compare(math.NaN(), 1.0), cmp.Compare(math.NaN(), math.NaN()), cmp.Less(math.NaN(), -1.0), cmp.Or("", "", "x", "y"), cmp.Or(0, 0))
+
+	b8 := make([]byte, 8)
+	binary.BigEndian.PutUint32(b8, 0xDEADBEEF)
+	binary.LittleEndian.PutUint16(b8[4:], 0x1234)
+	fmt.Println(b8, binary.BigEndian.Uint32(b8), binary.LittleEndian.Uint32(b8), binary.BigEndian.Uint64(b8), binary.LittleEndian.Uint64(b8))
+	var out []byte
+	out = binary.BigEndian.AppendUint16(out, 0xABCD)
+	out = binary.LittleEndian.AppendUint64(out, 1)
+	fmt.Println(out, binary.BigEndian, binary.LittleEndian)
+	vals := []int64{0, 1, -1, 63, -64, 300, -300, 9223372036854775807, -9223372036854775807 - 1}
+	for _, v := range vals {
+		vb := binary.AppendVarint(nil, v)
+		back, n := binary.Varint(vb)
+		fmt.Println(v, vb, back, n)
+	}
+	ub := make([]byte, binary.MaxVarintLen64)
+	un := binary.PutUvarint(ub, 18446744073709551615)
+	uv, un2 := binary.Uvarint(ub[:un])
+	_, bad := binary.Uvarint([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02})
+	_, short := binary.Uvarint([]byte{0x80})
+	fmt.Println(un, uv, un2, bad, short)
+
+	texts := []string{
+		"a,b,c\n1,2,3\n",
+		"\"quoted, comma\",\"with \"\"quotes\"\"\",plain\r\nnext,line,here",
+		"multi,\"line\nfield\",x\n\nafter,empty,line\n",
+		"# comment\nk,v\n",
+		"a,b\nc\n",
+		"bare\"quote,x\n",
+		"\"unterminated,x\n",
+		"\"ab\"c,d\n",
+		" lead, space\n",
+		"a;b;c\n",
+	}
+	for i, t := range texts {
+		r := csv.NewReader(strings.NewReader(t))
+		if i == 3 {
+			r.Comment = '#'
+		}
+		if i == 8 {
+			r.TrimLeadingSpace = true
+		}
+		if i == 9 {
+			r.Comma = ';'
+		}
+		recs, err := r.ReadAll()
+		fmt.Printf("%d %q %v\n", i, recs, err)
+	}
+	lazy := csv.NewReader(strings.NewReader("a\"b,\"c\"d\"\n"))
+	lazy.LazyQuotes = true
+	lr, lerr := lazy.ReadAll()
+	fmt.Printf("lazy %q %v\n", lr, lerr)
+	var sb strings.Builder
+	w := csv.NewWriter(&sb)
+	w.Write([]string{"plain", "with,comma", "with \"quote\"", "line\nbreak", " lead", ""})
+	w.UseCRLF = true
+	w.Write([]string{"crlf\nfield", "x"})
+	w.Flush()
+	fmt.Println(w.Error())
+}
