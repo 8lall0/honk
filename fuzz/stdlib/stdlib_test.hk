@@ -15,6 +15,7 @@ import "net/http/qpack"
 import "net/quic"
 import "net/url"
 import "path"
+import "regexp"
 import "strconv"
 import "strings"
 import "testing"
@@ -116,6 +117,37 @@ func FuzzQuery(f mut testing.F) {
         let e2 = v2.Encode()
         if e1 != e2 {
             t.Error("not a fixed point:", e1, "then", e2)
+        }
+    })
+}
+
+// FuzzRegexp: any pattern compiles or fails cleanly, and a compiled one
+// matches the rest of the input (and its own source) without panicking;
+// QuoteMeta's output matches its input literally.
+func FuzzRegexp(f mut testing.F) {
+    f.Add([]u8("(a|b)*c\u{0}abacabc"))
+    f.Add([]u8("é.+\u{0}é..")) // QuoteMeta sliced inside é
+    f.Add([]u8("(?i)\\p{Greek}+[[:^alpha:]]{2,5}?\u{0}αβγ12"))
+    f.Add([]u8("^(\\w+)@(\\w+)\\.com$\u{0}a@b.com"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let s, ok = text(data)
+        if !ok {
+            return
+        }
+        let pat, input, _ = strings.Cut(s, "\u{0}")
+        let mut re, err = regexp.Compile(pat)
+        if err == error.No {
+            let _a = re.FindAllStringSubmatchIndex(input, -1)
+            let _b = re.ReplaceAllString(input, "$1${2}x")
+            let _c = re.Split(input, 3)
+            let _d = re.FindAll(data, -1)
+            re.Longest()
+            let _e = re.FindStringSubmatch(pat)
+        }
+        let q = regexp.QuoteMeta(pat)
+        let mut lit, qerr = regexp.Compile("^" + q + "$")
+        if qerr != error.No || !lit.MatchString(pat) {
+            t.Error("QuoteMeta does not match its input:", qerr)
         }
     })
 }

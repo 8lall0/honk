@@ -1,0 +1,541 @@
+// Package regexp is regular expressions with RE2's syntax and guarantees,
+// a port of Go's regexp: a search takes time linear in the input,
+// whatever the pattern (no backreferences or lookaround, which would
+// need backtracking). The syntax is Go's (Perl's, without the
+// exponential parts): ., [classes], \d \s \w, [[:alpha:]], \pL and
+// \p{Greek} (every Unicode category and script), ^ $ \A \z \b \B, * + ?
+// {n,m} and their non-greedy forms, (groups), (?P<name>...) and
+// (?<name>...), (?:...), flags (?i) (?m) (?s) (?U), \Q...\E.
+//
+//     let re = regexp.MustCompile(`(\w+)@(\w+)\.com`)
+//     fmt.Println(re.FindAllStringSubmatch("a@b.com c@d.com", -1))
+//     fmt.Println(re.ReplaceAllString("x@y.com", "$2 at $1"))
+//
+// Matching is leftmost-first (the first alternative that matches wins, as
+// in Perl) unless Longest. Error messages are Go's ("error parsing
+// regexp: missing closing ): `(a`"). Deviations from Go: no POSIX syntax
+// (CompilePOSIX), no Reader methods; Expand returns a string; byte
+// methods take []u8 and return copies.
+module regexp
+
+import "strconv"
+import "strings"
+
+// Regexp is a compiled regular expression; copies are independent and
+// safe to use from several goroutines (each search has its own state).
+struct Regexp {
+    expr    string
+    p       prog
+    ncap    int // number of groups
+    names   []string
+    longest bool
+    prefix  []u8 // a literal every match starts with (case-sensitive)
+    anchor  bool // every match starts at the beginning of the text
+}
+
+// Compile parses a regular expression.
+func Compile(expr string) (Regexp, error) {
+    let re, n, names, ?err = parse(expr)
+    let p = compile(re, n)
+    let cond = p.startCond()
+    return Regexp{ expr: clone(expr), prefix: literalPrefix(re), ncap: n, names: names, anchor: cond & eBeginText != 0, p: p }, error.No
+}
+
+// MustCompile is Compile, panicking on an error (for regexps in the
+// program's text).
+func MustCompile(expr string) Regexp {
+    let re, err = Compile(expr)
+    if err != error.No {
+        panic("regexp: Compile(" + quote(expr) + "): " + str(err))
+    }
+    return re
+}
+
+func quote(s string) string {
+    if !strings.ContainsAny(s, "`\r\n") {
+        let mut printable = true
+        for _, c in s {
+            if c < ' ' && c != '\t' || c == '\u{7F}' || c == '\u{FEFF}' {
+                printable = false
+            }
+        }
+        if printable {
+            return "`" + s + "`"
+        }
+    }
+    return strconv.Quote(s)
+}
+
+// literalPrefix: the literal (case-sensitive) text every match begins with.
+func literalPrefix(re node) []u8 {
+    let mut out []u8
+    let mut n = clone(re)
+    loop: for {
+        if n.op == opCapture {
+            n = clone(n.sub[0])
+            continue loop
+        }
+        if n.op == opConcat {
+            let first = clone(n.sub[0])
+            n = first
+            continue loop
+        }
+        if n.op == opLiteral && n.flags & fFold == 0 {
+            for r in n.runes {
+                if r < 0xD800 || r > 0xDFFF {
+                    let mut s = ""
+                    s += str(rune(r))
+                    append(mut out, []u8(s)...)
+                }
+            }
+        }
+        break
+    }
+    return out
+}
+
+// MatchString reports whether pattern matches somewhere in s.
+func MatchString(pattern string, s string) (bool, error) {
+    let re, ?err = Compile(pattern)
+    return re.MatchString(s), error.No
+}
+
+// Match reports whether pattern matches somewhere in b.
+func Match(pattern string, b []u8) (bool, error) {
+    let re, ?err = Compile(pattern)
+    return re.Match(b), error.No
+}
+
+// QuoteMeta escapes every regexp metacharacter of s (the result matches
+// s literally).
+func QuoteMeta(s string) string {
+    let mut out = ""
+    for _, c in s {
+        if c < '\u{80}' && strings.ContainsRune("\\.+*?()|[]{}^$", c) {
+            out += "\\"
+        }
+        out += str(c)
+    }
+    return out
+}
+
+// String is the source text of the regexp.
+func (re Regexp) String() string {
+    return clone(re.expr)
+}
+
+// NumSubexp is the number of parenthesized groups.
+func (re Regexp) NumSubexp() int {
+    return re.ncap
+}
+
+// SubexpNames are the groups' names ("" for an unnamed one), index 0
+// being the whole match's ("").
+func (re Regexp) SubexpNames() []string {
+    return clone(re.names)
+}
+
+// SubexpIndex is the index of the group of that name, or -1.
+func (re Regexp) SubexpIndex(name string) int {
+    if name != "" {
+        for i in 1..len(re.names) {
+            if re.names[i] == name {
+                return i
+            }
+        }
+    }
+    return -1
+}
+
+// Longest makes later searches leftmost-longest (POSIX's choice).
+func (re mut Regexp) Longest() {
+    re.longest = true
+}
+
+// LiteralPrefix is a literal every match starts with, and whether it is
+// the whole regexp.
+func (re Regexp) LiteralPrefix() (string, bool) {
+    let s, _ = string(clone(re.prefix))
+    return s, false
+}
+
+// exec searches b from pos: the slots of the match (ncap of them: 0 for
+// whether, 2 for where, all for the groups), or an empty slice.
+func (re Regexp) exec(b []u8, pos int, ncap int) []int {
+    let mut m = newMachine(re.p, ncap, re.longest)
+    if !m.match(re.p, b, pos, re.anchor, re.prefix) {
+        let none []int
+        return none
+    }
+    if ncap == 0 {
+        return []int{0}
+    }
+    return clone(m.matchcap)
+}
+
+func (re Regexp) MatchString(s string) bool {
+    return len(re.exec([]u8(s), 0, 0)) > 0
+}
+
+func (re Regexp) Match(b []u8) bool {
+    return len(re.exec(b, 0, 0)) > 0
+}
+
+// FindStringIndex is where the first match is ([start, end]), or empty.
+func (re Regexp) FindStringIndex(s string) []int {
+    return re.exec([]u8(s), 0, 2)
+}
+
+func (re Regexp) FindIndex(b []u8) []int {
+    return re.exec(b, 0, 2)
+}
+
+// FindString is the first match ("" if none: see FindStringIndex).
+func (re Regexp) FindString(s string) string {
+    let a = re.exec([]u8(s), 0, 2)
+    if len(a) == 0 {
+        return ""
+    }
+    return clone(s[a[0]:a[1]])
+}
+
+// Find is the first match in b (empty if none).
+func (re Regexp) Find(b []u8) []u8 {
+    let a = re.exec(b, 0, 2)
+    if len(a) == 0 {
+        let none []u8
+        return none
+    }
+    return clone(b[a[0]:a[1]])
+}
+
+// FindStringSubmatchIndex is the start and end of the match and of each
+// group (-1 for a group that did not take part), or empty.
+func (re Regexp) FindStringSubmatchIndex(s string) []int {
+    return re.exec([]u8(s), 0, re.p.ncap)
+}
+
+func (re Regexp) FindSubmatchIndex(b []u8) []int {
+    return re.exec(b, 0, re.p.ncap)
+}
+
+// FindStringSubmatch is the match and its groups' texts ("" for a group
+// that did not take part), or empty.
+func (re Regexp) FindStringSubmatch(s string) []string {
+    let a = re.exec([]u8(s), 0, re.p.ncap)
+    let mut out []string
+    if len(a) == 0 {
+        return out
+    }
+    let mut i = 0
+    for i < len(a) {
+        if a[i] >= 0 {
+            append(mut out, clone(s[a[i]:a[i + 1]]))
+        } else {
+            append(mut out, "")
+        }
+        i += 2
+    }
+    return out
+}
+
+func (re Regexp) FindSubmatch(b []u8) [][]u8 {
+    let a = re.exec(b, 0, re.p.ncap)
+    let mut out [][]u8
+    let mut i = 0
+    for i < len(a) {
+        if a[i] >= 0 {
+            append(mut out, clone(b[a[i]:a[i + 1]]))
+        } else {
+            let none []u8
+            append(mut out, own none)
+        }
+        i += 2
+    }
+    return out
+}
+
+// all is Go's allMatches: up to n matches (all if n < 0), an empty match
+// right after a previous match skipped.
+func (re Regexp) all(b []u8, n int, ncap int) [][]int {
+    let mut out [][]int
+    let mut limit = n
+    if limit < 0 {
+        limit = len(b) + 1
+    }
+    let mut pos = 0
+    let mut prevEnd = -1
+    for len(out) < limit && pos <= len(b) {
+        let a = re.exec(b, pos, ncap)
+        if len(a) == 0 {
+            break
+        }
+        let mut accept = true
+        if a[1] == pos {
+            if a[0] == prevEnd {
+                accept = false
+            }
+            let _, w = step(b, pos)
+            if w > 0 {
+                pos += w
+            } else {
+                pos = len(b) + 1
+            }
+        } else {
+            pos = a[1]
+        }
+        prevEnd = a[1]
+        if accept {
+            append(mut out, own a)
+        }
+    }
+    return out
+}
+
+func (re Regexp) FindAllStringIndex(s string, n int) [][]int {
+    return re.all([]u8(s), n, 2)
+}
+
+func (re Regexp) FindAllIndex(b []u8, n int) [][]int {
+    return re.all(b, n, 2)
+}
+
+// FindAllString is the successive matches (up to n; all if n < 0).
+func (re Regexp) FindAllString(s string, n int) []string {
+    let mut out []string
+    for a in re.all([]u8(s), n, 2) {
+        append(mut out, clone(s[a[0]:a[1]]))
+    }
+    return out
+}
+
+func (re Regexp) FindAll(b []u8, n int) [][]u8 {
+    let mut out [][]u8
+    for a in re.all(b, n, 2) {
+        append(mut out, clone(b[a[0]:a[1]]))
+    }
+    return out
+}
+
+func (re Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
+    return re.all([]u8(s), n, re.p.ncap)
+}
+
+func (re Regexp) FindAllSubmatchIndex(b []u8, n int) [][]int {
+    return re.all(b, n, re.p.ncap)
+}
+
+func (re Regexp) FindAllStringSubmatch(s string, n int) [][]string {
+    let mut out [][]string
+    for a in re.all([]u8(s), n, re.p.ncap) {
+        let mut one []string
+        let mut i = 0
+        for i < len(a) {
+            if a[i] >= 0 {
+                append(mut one, clone(s[a[i]:a[i + 1]]))
+            } else {
+                append(mut one, "")
+            }
+            i += 2
+        }
+        append(mut out, own one)
+    }
+    return out
+}
+
+// replace is Go's replaceAll: each match replaced by repl's text (an
+// empty match right after a match is left alone).
+func (re Regexp) replace(src []u8, ncap int, repl func([]int) string) string {
+    let mut out = ""
+    let mut lastEnd = 0
+    let mut searchPos = 0
+    for searchPos <= len(src) {
+        let a = re.exec(src, searchPos, ncap)
+        if len(a) == 0 {
+            break
+        }
+        out += bytesString(src[lastEnd:a[0]])
+        if a[1] > lastEnd || a[0] == 0 {
+            out += repl(a)
+        }
+        lastEnd = a[1]
+        let _, w = step(src, searchPos)
+        if searchPos + w > a[1] {
+            searchPos += w
+        } else if searchPos + 1 > a[1] {
+            searchPos++
+        } else {
+            searchPos = a[1]
+        }
+    }
+    out += bytesString(src[lastEnd:])
+    return out
+}
+
+func bytesString(b []u8) string {
+    let s, err = string(clone(b))
+    if err == error.No {
+        return s
+    }
+    // a match boundary inside invalid UTF-8: keep what can be kept
+    let mut t = ""
+    let mut i = 0
+    for i < len(b) {
+        let r, w = step(b, i)
+        t += str(rune(r))
+        i += w
+    }
+    return t
+}
+
+// ReplaceAllString replaces each match of src with repl, in which $1,
+// ${1}, $name and ${name} stand for groups and $$ for a $ (Expand).
+func (re Regexp) ReplaceAllString(src string, repl string) string {
+    let b = []u8(src)
+    let mut n = 2
+    if strings.Contains(repl, "$") {
+        n = re.p.ncap
+    }
+    return re.replace(b, n, func(a []int) string {
+        return re.expand(repl, src, a)
+    })
+}
+
+// ReplaceAllLiteralString replaces each match with repl as it is.
+func (re Regexp) ReplaceAllLiteralString(src string, repl string) string {
+    return re.replace([]u8(src), 2, func(a []int) string {
+        return clone(repl)
+    })
+}
+
+// ReplaceAllStringFunc replaces each match with f of its text.
+func (re Regexp) ReplaceAllStringFunc(src string, f func(string) string) string {
+    return re.replace([]u8(src), 2, func(a []int) string {
+        return f(src[a[0]:a[1]])
+    })
+}
+
+// ReplaceAll is ReplaceAllString for []u8.
+func (re Regexp) ReplaceAll(src []u8, repl []u8) []u8 {
+    let s = bytesString(src)
+    return []u8(re.ReplaceAllString(s, bytesString(repl)))
+}
+
+// ReplaceAllLiteral is ReplaceAllLiteralString for []u8.
+func (re Regexp) ReplaceAllLiteral(src []u8, repl []u8) []u8 {
+    return []u8(re.ReplaceAllLiteralString(bytesString(src), bytesString(repl)))
+}
+
+// Expand is template with $n/${name} filled from match (slots, as
+// FindStringSubmatchIndex gives them) in src.
+func (re Regexp) Expand(template string, src string, match []int) string {
+    return re.expand(template, src, match)
+}
+
+func (re Regexp) expand(template string, src string, match []int) string {
+    let mut out = ""
+    let mut i = 0
+    for i < len(template) {
+        let k = strings.IndexByte(template[i:], '$')
+        if k < 0 {
+            out += template[i:]
+            break
+        }
+        out += template[i:i + k]
+        i += k
+        if i + 1 < len(template) && template[i + 1] == '$' {
+            out += "$"
+            i += 2
+            continue
+        }
+        let name, num, rest, ok = extract(template, i)
+        if !ok {
+            out += "$"
+            i++
+            continue
+        }
+        i = rest
+        let mut idx = num
+        if num < 0 {
+            idx = re.SubexpIndex(name)
+        }
+        if idx >= 0 && 2 * idx + 1 < len(match) && match[2 * idx] >= 0 {
+            out += src[match[2 * idx]:match[2 * idx + 1]]
+        }
+    }
+    return out
+}
+
+// extract reads $name or ${name} at i (Go's extract): the name, its
+// number (-1 if not one), where it ends, and whether it is one.
+func extract(s string, at int) (string, int, int, bool) {
+    let mut i = at + 1
+    if i >= len(s) {
+        return "", -1, at, false
+    }
+    let mut brace = false
+    if s[i] == '{' {
+        brace = true
+        i++
+    }
+    let start = i
+    for i < len(s) {
+        let c = s[i]
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+            break
+        }
+        i++
+    }
+    if i == start {
+        return "", -1, at, false
+    }
+    let name = clone(s[start:i])
+    if brace {
+        if i >= len(s) || s[i] != '}' {
+            return "", -1, at, false
+        }
+        i++
+    }
+    let mut num = 0
+    for k in 0..len(name) {
+        if name[k] < '0' || name[k] > '9' || num >= 100000000 {
+            num = -1
+            break
+        }
+        num = num * 10 + int(name[k] - '0')
+    }
+    if len(name) > 1 && name[0] == '0' {
+        num = -1
+    }
+    return name, num, i, true
+}
+
+// Split slices s around the matches (at most n pieces; all if n < 0;
+// none if n is 0), as Go's.
+func (re Regexp) Split(s string, n int) []string {
+    let mut out []string
+    if n == 0 {
+        return out
+    }
+    if len(re.expr) > 0 && len(s) == 0 {
+        append(mut out, "")
+        return out
+    }
+    let matches = re.FindAllStringIndex(s, n)
+    let mut beg = 0
+    let mut end = 0
+    for m in matches {
+        if n > 0 && len(out) == n - 1 {
+            break
+        }
+        end = m[0]
+        if m[1] != 0 {
+            append(mut out, clone(s[beg:end]))
+        }
+        beg = m[1]
+    }
+    if end != len(s) {
+        append(mut out, clone(s[beg:]))
+    }
+    return out
+}

@@ -1,0 +1,329 @@
+module regexp
+
+// The program a regexp compiles to (Go's syntax.Prog): instructions of a
+// Thompson NFA the Pike VM (exec.hk) runs.
+let (
+    iFail = 0
+    iMatch = 1
+    iAlt = 2     // out, then arg (priority order)
+    iCapture = 3 // arg: the slot
+    iEmpty = 4   // arg: the empty-width conditions
+    iNop = 5
+    iRune = 6 // runes: lo, hi pairs
+    iAny = 7
+    iAnyNotNL = 8
+)
+
+// empty-width conditions
+let (
+    eBeginLine = 1
+    eEndLine = 2
+    eBeginText = 4
+    eEndText = 8
+    eWordB = 16
+    eNoWordB = 32
+)
+
+struct inst {
+    op    int
+    out   int
+    arg   int
+    runes []int
+}
+
+struct prog {
+    insts []inst
+    start int
+    ncap  int // capture slots: 2 per group, the whole match included
+}
+
+// frag is a compiled piece: its first instruction and the holes to patch
+// to what follows (pc * 2, + 1 for arg).
+struct frag {
+    i        int
+    out      []int
+    nullable bool
+}
+
+struct compiler {
+    p prog
+}
+
+func compile(re node, ncap int) prog {
+    let mut c = compiler{}
+    c.emit(inst{ op: iFail }) // pc 0: fail
+    let f = c.comp(re)
+    let m = c.emit(inst{ op: iMatch })
+    c.patch(f.out, m)
+    c.p.start = f.i
+    c.p.ncap = 2 * (ncap + 1)
+    return take(mut c.p)
+}
+
+func (c mut compiler) emit(i own inst) int {
+    append(mut c.p.insts, own i)
+    return len(c.p.insts) - 1
+}
+
+func (c mut compiler) patch(holes []int, to int) {
+    for h in holes {
+        if h % 2 == 0 {
+            c.p.insts[h / 2].out = to
+        } else {
+            c.p.insts[h / 2].arg = to
+        }
+    }
+}
+
+func one(pc int) []int {
+    return []int{pc * 2}
+}
+
+func (c mut compiler) comp(re node) frag {
+    match re.op {
+        opNoMatch {
+            let pc = c.emit(inst{ op: iFail })
+            let none []int
+            return frag{ i: pc, out: none }
+        }
+        opEmpty {
+            return c.nop()
+        }
+        opLiteral {
+            if len(re.runes) == 0 {
+                return c.nop()
+            }
+            let mut f = frag{}
+            for k in 0..len(re.runes) {
+                let r = re.runes[k]
+                let mut rs = []int{r, r}
+                if re.flags & fFold != 0 {
+                    let mut fs []int
+                    appendFoldedRange(mut fs, r, r)
+                    rs = cleanClass(own fs)
+                }
+                let pc = c.emit(inst{ op: iRune, runes: rs })
+                if k == 0 {
+                    f = frag{ i: pc, out: one(pc) }
+                } else {
+                    c.patch(f.out, pc)
+                    f.out = one(pc)
+                }
+            }
+            return f
+        }
+        opClass {
+            if len(re.runes) == 0 {
+                let pc = c.emit(inst{ op: iFail })
+                let none []int
+                return frag{ i: pc, out: none }
+            }
+            let pc = c.emit(inst{ op: iRune, runes: clone(re.runes) })
+            return frag{ i: pc, out: one(pc) }
+        }
+        opAnyNotNL {
+            let pc = c.emit(inst{ op: iAnyNotNL })
+            return frag{ i: pc, out: one(pc) }
+        }
+        opAny {
+            let pc = c.emit(inst{ op: iAny })
+            return frag{ i: pc, out: one(pc) }
+        }
+        opBeginLine {
+            return c.empty(eBeginLine)
+        }
+        opEndLine {
+            return c.empty(eEndLine)
+        }
+        opBeginText {
+            return c.empty(eBeginText)
+        }
+        opEndText {
+            return c.empty(eEndText)
+        }
+        opWordB {
+            return c.empty(eWordB)
+        }
+        opNoWordB {
+            return c.empty(eNoWordB)
+        }
+        opCapture {
+            let a = c.emit(inst{ op: iCapture, arg: 2 * re.cap })
+            let sub = c.comp(re.sub[0])
+            let b = c.emit(inst{ op: iCapture, arg: 2 * re.cap + 1 })
+            c.p.insts[a].out = sub.i
+            c.patch(sub.out, b)
+            return frag{ i: a, out: one(b), nullable: sub.nullable }
+        }
+        opStar {
+            let sub = c.comp(re.sub[0])
+            return c.star(own sub, re.flags & fNonGreedy != 0)
+        }
+        opPlus {
+            let sub = c.comp(re.sub[0])
+            return c.plus(own sub, re.flags & fNonGreedy != 0)
+        }
+        opQuest {
+            let sub = c.comp(re.sub[0])
+            return c.quest(own sub, re.flags & fNonGreedy != 0)
+        }
+        opRepeat {
+            return c.repeat(re)
+        }
+        opConcat {
+            let mut f = c.comp(re.sub[0])
+            for k in 1..len(re.sub) {
+                let g = c.comp(re.sub[k])
+                f = c.cat(own f, own g)
+            }
+            return f
+        }
+        opAlt {
+            let mut f = c.comp(re.sub[len(re.sub) - 1])
+            for let mut k = len(re.sub) - 2; k >= 0; k-- {
+                let g = c.comp(re.sub[k])
+                f = c.alt(own g, own f)
+            }
+            return f
+        }
+        else {
+        }
+    }
+    return c.nop()
+}
+
+func (c mut compiler) nop() frag {
+    let pc = c.emit(inst{ op: iNop })
+    return frag{ i: pc, out: one(pc), nullable: true }
+}
+
+func (c mut compiler) empty(cond int) frag {
+    let pc = c.emit(inst{ op: iEmpty, arg: cond })
+    return frag{ i: pc, out: one(pc), nullable: true }
+}
+
+func (c mut compiler) cat(a own frag, b own frag) frag {
+    c.patch(a.out, b.i)
+    return frag{ i: a.i, out: b.out, nullable: a.nullable && b.nullable }
+}
+
+func (c mut compiler) alt(a own frag, b own frag) frag {
+    let pc = c.emit(inst{ op: iAlt, out: a.i, arg: b.i })
+    let mut out = clone(a.out)
+    append(mut out, b.out...)
+    return frag{ i: pc, out: out, nullable: a.nullable || b.nullable }
+}
+
+func (c mut compiler) quest(a own frag, nongreedy bool) frag {
+    let pc = c.emit(inst{ op: iAlt })
+    let mut out = clone(a.out)
+    if nongreedy {
+        c.p.insts[pc].arg = a.i
+        append(mut out, pc * 2)
+    } else {
+        c.p.insts[pc].out = a.i
+        append(mut out, pc * 2 + 1)
+    }
+    return frag{ i: pc, out: out, nullable: true }
+}
+
+// loop: a+ (the body once, then a choice back): its out is the choice's
+// exit.
+func (c mut compiler) loop(a own frag, nongreedy bool) frag {
+    let pc = c.emit(inst{ op: iAlt })
+    let mut out []int
+    if nongreedy {
+        c.p.insts[pc].arg = a.i
+        out = []int{pc * 2}
+    } else {
+        c.p.insts[pc].out = a.i
+        out = []int{pc * 2 + 1}
+    }
+    c.patch(a.out, pc)
+    return frag{ i: pc, out: out, nullable: true }
+}
+
+func (c mut compiler) star(a own frag, nongreedy bool) frag {
+    if a.nullable {
+        // (a+)? keeps the priority order right (Go's golang.org/issue/46123)
+        let p = c.plus(own a, nongreedy)
+        return c.quest(own p, nongreedy)
+    }
+    return c.loop(own a, nongreedy)
+}
+
+func (c mut compiler) plus(a own frag, nongreedy bool) frag {
+    let start = a.i
+    let n = a.nullable
+    let l = c.loop(own a, nongreedy)
+    return frag{ i: start, out: l.out, nullable: n }
+}
+
+// repeat expands x{n,m} as Go's simplify does: n copies, then nested
+// optional ones (or x+ for no limit).
+func (c mut compiler) repeat(re node) frag {
+    let x = re.sub[0]
+    let ng = re.flags & fNonGreedy != 0
+    if re.max == 0 && re.min == 0 {
+        return c.nop()
+    }
+    if re.max == -1 {
+        if re.min == 0 {
+            let s = c.comp(x)
+            return c.star(own s, ng)
+        }
+        let mut f = c.comp(x)
+        if re.min == 1 {
+            return c.plus(own f, ng)
+        }
+        for _ in 1..re.min - 1 {
+            let g = c.comp(x)
+            f = c.cat(own f, own g)
+        }
+        let last = c.comp(x)
+        let p = c.plus(own last, ng)
+        return c.cat(own f, own p)
+    }
+    let mut have = false
+    let mut f = frag{}
+    for _ in 0..re.min {
+        let g = c.comp(x)
+        if have {
+            f = c.cat(own f, own g)
+        } else {
+            f = g
+            have = true
+        }
+    }
+    if re.max > re.min {
+        // (x(x(x)?)?)? for max - min optional copies
+        let mut tail = c.comp(x)
+        tail = c.quest(own tail, ng)
+        for _ in 1..re.max - re.min {
+            let g = c.comp(x)
+            let inner = c.cat(own g, own tail)
+            tail = c.quest(own inner, ng)
+        }
+        if have {
+            return c.cat(own f, own tail)
+        }
+        return tail
+    }
+    return f
+}
+
+// startCond is the empty-width conditions every match starts with (Go's
+// StartCond): eBeginText means the regexp is anchored.
+func (p prog) startCond() int {
+    let mut flag = 0
+    let mut pc = p.start
+    for {
+        let i = p.insts[pc]
+        if i.op == iEmpty {
+            flag |= i.arg
+        } else if i.op != iCapture && i.op != iNop {
+            return flag
+        }
+        pc = i.out
+    }
+}

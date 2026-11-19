@@ -1,0 +1,364 @@
+module regexp
+
+import "unicode/utf8"
+
+// The Pike VM (Go's exec.go): every thread of the NFA advances in step
+// over the input, one rune at a time, so a search is linear in the input
+// whatever the regexp. Threads are kept in priority order; the first to
+// match wins (leftmost-first, as Perl), or the longest (Longest).
+
+// queue is a sparse set of program counters with their threads.
+struct queue {
+    sparse []int
+    pcs    []int
+    ts     []int // the thread of each entry (-1: none)
+}
+
+func newQueue(n int) queue {
+    return queue{ sparse: make([]int, n) }
+}
+
+func (q queue) contains(pc int) bool {
+    let j = q.sparse[pc]
+    return j < len(q.pcs) && q.pcs[j] == pc
+}
+
+func (q mut queue) clear() {
+    truncate(mut q.pcs, 0)
+    truncate(mut q.ts, 0)
+}
+
+// machine holds the queues and a pool of threads (capture arrays).
+struct machine {
+    q0       queue
+    q1       queue
+    caps     [][]int // threads' capture slots
+    free     []int   // threads not in use
+    matched  bool
+    matchcap []int
+    scratch  []int
+    longest  bool
+}
+
+func newMachine(p prog, ncap int, longest bool) machine {
+    return machine{ q0: newQueue(len(p.insts)), q1: newQueue(len(p.insts)), matchcap: make([]int, ncap), scratch: make([]int, ncap), longest: longest }
+}
+
+func alloc(caps mut [][]int, free mut []int, ncap int) int {
+    let n = len(free)
+    if n > 0 {
+        let t = free[n - 1]
+        truncate(mut free, n - 1)
+        return t
+    }
+    append(mut caps, make([]int, ncap))
+    return len(caps) - 1
+}
+
+// add puts pc and what it leads to (through alternations, captures and
+// satisfied empty-width conditions) on q, threads at the instructions
+// that consume input or match getting a copy of cap. t is a thread to
+// reuse (or -1); add returns the one it did not use.
+func add(p prog, q mut queue, caps mut [][]int, free mut []int, pc int, pos int, cap mut []int, cond int, t0 int) int {
+    let mut t = t0
+    if pc == 0 || q.contains(pc) {
+        return t
+    }
+    let j = len(q.pcs)
+    append(mut q.pcs, pc)
+    append(mut q.ts, -1)
+    q.sparse[pc] = j
+    let i = p.insts[pc]
+    match i.op {
+        iFail {
+        }
+        iAlt {
+            t = add(p, mut q, mut caps, mut free, i.out, pos, mut cap, cond, t)
+            t = add(p, mut q, mut caps, mut free, i.arg, pos, mut cap, cond, t)
+        }
+        iEmpty {
+            if i.arg & ^cond == 0 {
+                t = add(p, mut q, mut caps, mut free, i.out, pos, mut cap, cond, t)
+            }
+        }
+        iNop {
+            t = add(p, mut q, mut caps, mut free, i.out, pos, mut cap, cond, t)
+        }
+        iCapture {
+            if i.arg < len(cap) {
+                let old = cap[i.arg]
+                cap[i.arg] = pos
+                add(p, mut q, mut caps, mut free, i.out, pos, mut cap, cond, -1)
+                cap[i.arg] = old
+            } else {
+                t = add(p, mut q, mut caps, mut free, i.out, pos, mut cap, cond, t)
+            }
+        }
+        else {
+            // iMatch, iRune, iAny, iAnyNotNL: a thread waits here
+            if t < 0 {
+                t = alloc(mut caps, mut free, len(cap))
+            }
+            copy(mut caps[t], cap)
+            q.ts[j] = t
+            t = -1
+        }
+    }
+    return t
+}
+
+func isWordChar(r int) bool {
+    return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_'
+}
+
+// emptyCond is the empty-width conditions between runes r1 and r2 (-1:
+// the start or end of the text).
+func emptyCond(r1 int, r2 int) int {
+    let mut op = eNoWordB
+    let mut boundary = 0
+    if isWordChar(r1) {
+        boundary = 1
+    } else if r1 == '\n' {
+        op |= eBeginLine
+    } else if r1 < 0 {
+        op |= eBeginText | eBeginLine
+    }
+    if isWordChar(r2) {
+        boundary ^= 1
+    } else if r2 == '\n' {
+        op |= eEndLine
+    } else if r2 < 0 {
+        op |= eEndText | eEndLine
+    }
+    if boundary != 0 {
+        op ^= eWordB | eNoWordB
+    }
+    return op
+}
+
+// step decodes the rune at pos: (-1, 0) at the end.
+func step(b []u8, pos int) (int, int) {
+    if pos >= len(b) {
+        return -1, 0
+    }
+    if b[pos] < 128 {
+        return int(b[pos]), 1
+    }
+    let r, n = utf8.DecodeRune(b[pos:])
+    return int(r), n
+}
+
+func before(b []u8, pos int) int {
+    if pos <= 0 {
+        return -1
+    }
+    let r, _ = utf8.DecodeLastRune(b[0:pos])
+    return int(r)
+}
+
+func runeMatches(rs []int, c int) bool {
+    // binary search over the lo, hi pairs
+    let mut lo = 0
+    let mut hi = len(rs) / 2
+    for lo < hi {
+        let m = (lo + hi) / 2
+        if c < rs[2 * m] {
+            hi = m
+        } else if c > rs[2 * m + 1] {
+            lo = m + 1
+        } else {
+            return true
+        }
+    }
+    return false
+}
+
+// match runs the machine on b from pos (the text before pos counts for
+// ^ and \b): whether it matched, the slots in m.matchcap. A literal
+// prefix lets it skip ahead while no thread is alive.
+func (m mut machine) match(p prog, b []u8, pos0 int, anchored bool, prefix []u8) bool {
+    m.matched = false
+    for k in 0..len(m.matchcap) {
+        m.matchcap[k] = -1
+    }
+    let mut pos = pos0
+    let mut flip = false
+    let mut r, width = step(b, pos)
+    let mut r1 = -1
+    let mut width1 = 0
+    if r >= 0 {
+        r1, width1 = step(b, pos + width)
+    }
+    let mut cond = emptyCond(before(b, pos), r)
+    for {
+        let empty = (!flip && len(m.q0.pcs) == 0) || (flip && len(m.q1.pcs) == 0)
+        if empty {
+            if anchored && pos != 0 {
+                break
+            }
+            if m.matched {
+                break
+            }
+            if len(prefix) > 0 && !anchored {
+                let k = indexBytes(b, pos, prefix)
+                if k < 0 {
+                    break
+                }
+                if k != pos {
+                    pos = k
+                    r, width = step(b, pos)
+                    if r >= 0 {
+                        r1, width1 = step(b, pos + width)
+                    } else {
+                        r1 = -1
+                        width1 = 0
+                    }
+                    cond = emptyCond(before(b, pos), r)
+                }
+            }
+        }
+        if !m.matched && (pos == 0 || !anchored) {
+            if len(m.matchcap) > 0 {
+                m.matchcap[0] = pos
+            }
+            copy(mut m.scratch, m.matchcap)
+            if flip {
+                let t = add(p, mut m.q1, mut m.caps, mut m.free, p.start, pos, mut m.scratch, cond, -1)
+                if t >= 0 {
+                    append(mut m.free, t)
+                }
+            } else {
+                let t = add(p, mut m.q0, mut m.caps, mut m.free, p.start, pos, mut m.scratch, cond, -1)
+                if t >= 0 {
+                    append(mut m.free, t)
+                }
+            }
+        }
+        let next = emptyCond(r, r1)
+        if flip {
+            m.stepQ(p, true, pos, pos + width, r, next)
+        } else {
+            m.stepQ(p, false, pos, pos + width, r, next)
+        }
+        if width == 0 {
+            break
+        }
+        if len(m.matchcap) == 0 && m.matched {
+            break
+        }
+        pos += width
+        r = r1
+        width = width1
+        if r >= 0 {
+            r1, width1 = step(b, pos + width)
+        } else {
+            r1 = -1
+            width1 = 0
+        }
+        cond = next
+        flip = !flip
+    }
+    drainQ(mut m.q0, mut m.free)
+    drainQ(mut m.q1, mut m.free)
+    return m.matched
+}
+
+// drainQ returns a queue's threads to the pool.
+func drainQ(q mut queue, free mut []int) {
+    for t in q.ts {
+        if t >= 0 {
+            append(mut free, t)
+        }
+    }
+    q.clear()
+}
+
+// stepQ advances the threads of one queue (q1 if fromOne) over rune c to
+// the other.
+func (m mut machine) stepQ(p prog, fromOne bool, pos int, nextPos int, c int, nextCond int) {
+    let mut run = take(mut m.q0)
+    let mut nxt = take(mut m.q1)
+    if fromOne {
+        let tmp = take(mut run)
+        run = take(mut nxt)
+        nxt = tmp
+    }
+    // (take leaves the fields zero; they are put back below)
+    let mut j = 0
+    for j < len(run.pcs) {
+        let t = run.ts[j]
+        if t < 0 {
+            j++
+            continue
+        }
+        if m.longest && m.matched && len(m.caps[t]) > 0 && m.matchcap[0] < m.caps[t][0] {
+            append(mut m.free, t)
+            j++
+            continue
+        }
+        let i = p.insts[run.pcs[j]]
+        let mut adv = false
+        if i.op == iMatch {
+            if len(m.caps[t]) > 0 && (!m.longest || !m.matched || m.matchcap[1] < pos) {
+                m.caps[t][1] = pos
+                copy(mut m.matchcap, m.caps[t])
+            }
+            if !m.longest {
+                // leftmost-first: the threads after this one lose
+                for k in j + 1..len(run.pcs) {
+                    if run.ts[k] >= 0 {
+                        append(mut m.free, run.ts[k])
+                    }
+                }
+                truncate(mut run.pcs, j + 1)
+                truncate(mut run.ts, j + 1)
+            }
+            m.matched = true
+        } else if i.op == iRune {
+            adv = c >= 0 && runeMatches(i.runes, c)
+        } else if i.op == iAny {
+            adv = c >= 0
+        } else if i.op == iAnyNotNL {
+            adv = c >= 0 && c != '\n'
+        }
+        let mut keep = t
+        if adv {
+            copy(mut m.scratch, m.caps[t])
+            keep = add(p, mut nxt, mut m.caps, mut m.free, i.out, nextPos, mut m.scratch, nextCond, t)
+        }
+        if keep >= 0 {
+            append(mut m.free, keep)
+        }
+        j++
+    }
+    run.clear()
+    if fromOne {
+        m.q1 = run
+        m.q0 = nxt
+    } else {
+        m.q0 = run
+        m.q1 = nxt
+    }
+}
+
+// indexBytes is the first position at or after from where sub starts in
+// b, or -1.
+func indexBytes(b []u8, from int, sub []u8) int {
+    let n = len(sub)
+    let last = len(b) - n
+    let c0 = sub[0]
+    let mut i = from
+    for i <= last {
+        if b[i] == c0 {
+            let mut k = 1
+            for k < n && b[i + k] == sub[k] {
+                k++
+            }
+            if k == n {
+                return i
+            }
+        }
+        i++
+    }
+    return -1
+}

@@ -1,0 +1,30 @@
+// regexp against Go 1.27 (main.go.txt): cases.txt holds hand-picked
+// patterns, random ones and random strings of metacharacters (errors);
+// each prints its matches (FindAllStringSubmatchIndex), ReplaceAllString
+// and Split, or its compile error.
+module main
+
+import "embed"
+import "fmt"
+import "regexp"
+import "strconv"
+import "strings"
+
+func main() error {
+    let text = embed.File("cases.txt")
+    for line in strings.Split(text, "\n") {
+        if line == "" {
+            continue
+        }
+        let pq, iq, _ = strings.Cut(line, "\t")
+        let pat, _ = strconv.Unquote(pq)
+        let inp, _ = strconv.Unquote(iq)
+        let re, cerr = regexp.Compile(pat)
+        if cerr != error.No {
+            fmt.Printf("%s ERR %v\n", pq, cerr)
+            continue
+        }
+        fmt.Printf("%s %s %v %q %q\n", pq, iq, re.FindAllStringSubmatchIndex(inp, -1), re.ReplaceAllString(inp, "<$1>"), re.Split(inp, -1))
+    }
+    return error.No
+}

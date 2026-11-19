@@ -1,0 +1,36 @@
+// Go's side of regexp_port: go run main.go > expected.out
+package main
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+func main() {
+	data, _ := os.ReadFile("cases.txt")
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		pq, iq, _ := strings.Cut(line, "\t")
+		pat, _ := strconv.Unquote(pq)
+		inp, _ := strconv.Unquote(iq)
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			fmt.Printf("%s ERR %v\n", pq, err)
+			continue
+		}
+		m := re.FindAllStringSubmatchIndex(inp, -1)
+		if m == nil {
+			m = [][]int{}
+		}
+		sp := re.Split(inp, -1)
+		if sp == nil {
+			sp = []string{}
+		}
+		fmt.Printf("%s %s %v %q %q\n", pq, iq, m, re.ReplaceAllString(inp, "<$1>"), sp)
+	}
+}

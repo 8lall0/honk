@@ -733,6 +733,20 @@ changed) before committing.
   (Go's built-in table); net/http/httptest (NewRecorder, NewRequest,
   NewServer on 127.0.0.1:0, Close by its Context) — examples/
   httptest_demo. fmt: %q/%s go into []string and [][]string.
+- **regexp** (2026-11-19, std gaps, user's call): std/regexp, Go's
+  regexp rebuilt on RE2's design (not a line-by-line port): parse.hk
+  (recursive descent, Go's error texts and limits: repeat counts,
+  nesting, nested repetition; flags i m s U, named groups, \Q..\E, POSIX
+  and Perl classes, \p{...} by canonical name over tables.hk: every
+  category and script generated from Go's unicode by a Go program;
+  code points as ints, since a pattern may name a surrogate), compile.hk
+  (Thompson fragments, Go's repeat expansion, nullable x* as (x+)?),
+  exec.hk (Pike VM, leftmost-first / Longest, literal-prefix skip),
+  regexp.hk (Go's API; allMatches/replaceAll/Split/expand semantics).
+  Checked against Go on 49000 random patterns and inputs (0 differ;
+  scratch harness), examples/regexp_port (691 cases = Go's output),
+  fuzz/stdlib FuzzRegexp (found QuoteMeta slicing inside a character).
+  ~2x Go's time (no one-pass or backtracking engines).
 - **slices** (2026-11-19, freeze review, user's call: Go's names; it
   replaced sort's generic Slice/SliceFunc/SliceStable*/SliceIsSorted*/
   BinarySearch of 2026-10-31): `Sort[T ordered]`, `SortFunc(mut xs, cmp)`
@@ -795,7 +809,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os os/signal log slices cmp bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
