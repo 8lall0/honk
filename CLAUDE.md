@@ -1018,6 +1018,27 @@ The compiler uses them (irtext.hk is raw strings; 15 clones became
 borrows; most others are real conflicts with `g mut` methods).
 ## Known gaps / next steps
 
+- **Limits to address later** (user's call, 2026-11-19: keep this list
+  current; remove an item when it is done):
+  - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
+    backtracker for small inputs; avoid a machine per FindAll match); no
+    CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.
+  - net/http ServeFile/FileServer: no Range requests (Accept-Ranges,
+    206, multipart/byteranges), no If-None-Match/ETag.
+  - os/signal on Windows (console control events) and os.Stat on macOS
+    (stat$INODE64 layout): compiled, never run.
+  - os: File.Stat is by name (a renamed open file); no Setenv, Getuid,
+    Symlink/Readlink, Chtimes, Truncate, File.ReadAt/Sync.
+  - log: no Lshortfile/Llongfile (no caller positions at run time).
+  - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
+    t.Parallel; subtests do not take -test.run patterns with /.
+  - fmt: no %T, %p, %w, %[n]; Sscan/Sscanf missing.
+  - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
+  - std still missing: bytes (Split/Join/Trim/Fields; Buffer
+    WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,
+    container/heap, path/filepath (WalkDir, Glob, Abs, Rel), math extras
+    (hyperbolic, Cbrt, Signbit, Copysign, Frexp), exec Process/Kill,
+    strings.NewReplacer, os.FileMode on Windows beyond rw/ro.
 - A goroutine that panics in compiled code unwinds alone (panic isolation, below); one
   panicking in the runtime (view checks, OOM, rc) still aborts. (A stopped
   goroutine now drops the owned arguments and struct-literal fields it had
