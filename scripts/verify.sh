@@ -7,6 +7,9 @@
 #     by it too (examples/errors);
 #   - scripts/ownmatrix.py's programs: both checkers give the expected
 #     verdict;
+#   - scripts/callmatrix.py: two borrows in one call (checked indexes
+#     too): both checkers give the oracle's verdict, and the accepted
+#     ones run under ASan (equal checked indexes must panic);
 #   - scripts/verifydiff.py: random ownership programs, both checkers
 #     agree, and some programs both accept run clean under ASan.
 # Usage: scripts/verify.sh [honk] (exit 1 on any disagreement)
@@ -57,6 +60,9 @@ done
 echo "verify: $agree ownership errors refused by both"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
+# two borrows in one call (checked indexes too), ASan runs; the verifier agrees
+HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/callmatrix.py "$HONK" "$W/calls" > "$W/calls.out" || fail=1
+tail -1 "$W/calls.out"
 # random ownership programs: both checkers, and ASan on some both accept
 SEED=${VERIFY_SEED:-$(date +%j)}
 HONK_VERIFIER=$V ASAN=${VERIFY_ASAN:-100} python3 scripts/verifydiff.py "$HONK" "${VERIFY_N:-1000}" "$SEED" 6 || fail=1

@@ -60,7 +60,8 @@ model() {
         # honk check -verify on everything, and its agreement on refusals
         scripts/verify.sh ./honk || return 1
     fi
-    HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)"
+    HONKROOT=$ROOT python3 scripts/ownmatrix.py ./honk "$(mktemp -d /tmp/honk-ownmatrix.XXXXXX)" || return 1
+    HONKROOT=$ROOT python3 scripts/callmatrix.py ./honk "$(mktemp -d /tmp/honk-callmatrix.XXXXXX)"
 }
 step model model
 step tla scripts/tla.sh

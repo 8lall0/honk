@@ -30,7 +30,8 @@ scripts/fuzz.sh [secs] [jobs] [filter]   # every FuzzXxx under fuzz/ (failures s
 python3 scripts/diffexec.py ./honk [n]   # random programs (progen.py) x 6 builds must agree
 python3 scripts/interpdiff.py ./honk [n] [seed] [size]   # random programs vs the Lean reference interpreter (FLAGS=-noopt...)
 ./honk check -verify dir       # own.hk's verdicts judged again by proof/HonkProof/Verify.lean (lake build honkverify; -verify-ir f writes the IR)
-scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/, ownmatrix, verifydiff
+scripts/verify.sh                 # -verify on the compiler, examples, std; refusals agree on errors/, ownmatrix, callmatrix, verifydiff
+python3 scripts/callmatrix.py ./honk dir   # two borrows in one call x every form pair: oracle verdict, ASan runs (HONK_VERIFIER: Lean agrees)
 python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
@@ -296,6 +297,10 @@ changed) before committing.
   variables and impure indexes stay errors (a hint names the fix).
   Verify.lean: `Seg.chk g n` with the same overlap rule (the proofs
   were generic in segMatch: only segMatch_comm/segMatch_self changed).
+  scripts/callmatrix.py (verify.sh, ci-local, nightly): 14 argument
+  forms paired both ways against its own oracle, callees that free what
+  an alias would reach, ASan runs with equal/different indexes; a
+  compiler without the backend's comparison fails it (53 ASan reports).
 - **`*T` zero value is lazy**: no allocation until first use (null until then;
   a never-used box still drops a zero T).
   `derefBox` installs the box by compare-and-swap on an acquire load

@@ -5,7 +5,7 @@
 #   linux    honk from the seed (clang only), then every test, the
 #            bootstrap and the seed check, the Lean proof and
 #            scripts/modeldiff.py (if lake is installed), then
-#            scripts/ownmatrix.py
+#            scripts/ownmatrix.py and scripts/callmatrix.py (ASan runs)
 #   arm64    every test built for arm64 Linux, linked statically against
 #            an aarch64 glibc ($SYSROOT, default /usr/aarch64-linux-gnu),
 #            and run under qemu-aarch64
@@ -47,7 +47,9 @@ linux() {
         python3 scripts/modeldiff.py "$W/honk" 1000 1 5 views || return 1
     fi
     step "linux: ownership matrix"
-    HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix"
+    HONKROOT=$ROOT python3 scripts/ownmatrix.py "$W/honk" "$W/ownmatrix" || return 1
+    step "linux: call matrix"
+    HONKROOT=$ROOT python3 scripts/callmatrix.py "$W/honk" "$W/callmatrix"
 }
 
 # runner builds the test runner natively, so that only the programs it
