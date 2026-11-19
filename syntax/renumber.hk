@@ -247,10 +247,15 @@ func rnStmt(s mut Stmt, r mut renum) {
         SMatch(x) {
             x.Id = nid(mut r)
             rnExpr(mut x.Subject, mut r)
+            rnType(mut x.Type, mut r)
             for let mut i = 0; i < len(x.Arms); i++ {
                 x.Arms[i].Id = nid(mut r)
                 for let mut j = 0; j < len(x.Arms[i].Patterns); j++ {
                     rnExpr(mut x.Arms[i].Patterns[j], mut r)
+                }
+                for let mut j = 0; j < len(x.Arms[i].Types); j++ {
+                    x.Arms[i].Types[j].Id = nid(mut r)
+                    rnType(mut x.Arms[i].Types[j].Type, mut r)
                 }
                 rnBlock(mut x.Arms[i].Body, mut r)
             }

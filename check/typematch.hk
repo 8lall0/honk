@@ -1,0 +1,222 @@
+// match type statements: match type T { pattern, pattern { body } ...
+// else { body } } chooses, at compile time, the first arm whose pattern
+// fits T, typically a type parameter of the instance being checked.
+// Only that arm is checked (Info.Ranges holds it as a block, which the
+// ownership checker, the verifier and the backend process instead): the
+// others may use what T does not have. A template holding one is
+// checked per instance, not against archetypes.
+//
+// Patterns: a type (names in it that are no type bind the matching
+// part, for the arm: []E, map[K]V, *E, [N]E, Pair[A, B]), struct, enum,
+// interface (kinds of named types), implements I.
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
+    let t = c.resolveType(p, m.Type, c.mod, c.file)
+    if t == TInvalid {
+        c.info.Ranges.set(m.Id, syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos }))
+        return
+    }
+    for arm in m.Arms {
+        for tp in arm.Types {
+            let mut vars map[string]int
+            if c.typeFits(p, tp, t, mut vars) {
+                c.typeArm(p, m, arm.Body, vars)
+                return
+            }
+        }
+    }
+    if m.HasElse {
+        let none map[string]int
+        c.typeArm(p, m, m.Else, none)
+        return
+    }
+    c.errorf(m.Pos, fmt.Sprintf("match type: no arm fits %v (add an arm or an else)", c.ts.str(t)))
+    c.info.Ranges.set(m.Id, syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos }))
+}
+
+// typeArm checks the chosen arm with its pattern's names bound.
+func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Block, vars map[string]int) {
+    let mut binds map[string]int
+    let nb = len(c.binds)
+    if nb > 0 {
+        binds = clone(c.binds[nb - 1])
+    }
+    let names = vars.keys()
+    for n in names {
+        let v, _ = vars.get(n)
+        binds.set(clone(n), v)
+    }
+    let s = syntax.SBlock(clone(body))
+    c.info.Ranges.set(m.Id, clone(s))
+    append(mut c.binds, own binds)
+    c.stmt(p, s)
+    truncate(mut c.binds, len(c.binds) - 1)
+}
+
+func (c mut Checker) typeFits(p load.Program, tp syntax.TypePattern, t int, vars mut map[string]int) bool {
+    let n = c.ts.namedOf(t)
+    match tp.Kind {
+        syntax.TPStruct {
+            return n >= 0 && c.ts.named[n].Kind == NStruct
+        }
+        syntax.TPEnum {
+            return c.ts.isEnum(t)
+        }
+        syntax.TPInterface {
+            return c.ts.isIface(t)
+        }
+        syntax.TPImplements {
+            let it = c.resolveType(p, tp.Type, c.mod, c.file)
+            if it == TInvalid {
+                return false
+            }
+            if !c.ts.isIface(it) {
+                c.errorf(tp.Pos, fmt.Sprintf("implements needs an interface, not %v", c.ts.str(it)))
+                return false
+            }
+            return c.ts.implements(t, it) == ""
+        }
+        else {
+            return c.patFits(p, tp.Type, t, mut vars)
+        }
+    }
+}
+
+// isTypeName reports whether a plain name is a type here (else, in a
+// pattern, it binds).
+func (c Checker) isTypeName(name string) bool {
+    let nb = len(c.binds)
+    if nb > 0 && c.binds[nb - 1].has(name) {
+        return true
+    }
+    if basicByName(name) >= 0 || name == "any" || name == "float" || (len(name) > 0 && name[0] >= '0' && name[0] <= '9') {
+        return true
+    }
+    let s = c.scopeSym(c.mod, name)
+    return s >= 0 && (c.syms[s].Kind == SymType || c.genTypes.has(s))
+}
+
+// patFits matches a type pattern against t, binding its free names.
+func (c mut Checker) patFits(p load.Program, te syntax.TypeExpr, t int, vars mut map[string]int) bool {
+    match te {
+        syntax.TNamed(nt) {
+            if nt.Mod == "" && len(nt.Args) == 0 && !c.isTypeName(nt.Name) {
+                if nt.Name == "_" {
+                    return true
+                }
+                if vars.has(nt.Name) {
+                    let b, _ = vars.get(nt.Name)
+                    return b == t
+                }
+                vars.set(clone(nt.Name), t)
+                return true
+            }
+            if len(nt.Args) > 0 && nt.Mod == "" {
+                // Pair[A, B]: an instance of the generic type, argument by argument
+                let s = c.scopeSym(c.mod, nt.Name)
+                if s >= 0 && c.genTypes.has(s) {
+                    let n = c.ts.namedOf(t)
+                    if n < 0 || !c.instOf.has(n) {
+                        return false
+                    }
+                    let base, _ = c.instOf.get(n)
+                    if base != s {
+                        return false
+                    }
+                    let mut args, _ = c.instArgs.get(n)
+                    if len(args) != len(nt.Args) {
+                        return false
+                    }
+                    for i in 0..len(args) {
+                        if !c.patFits(p, nt.Args[i], args[i], mut vars) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+            return c.resolveType(p, te, c.mod, c.file) == t
+        }
+        syntax.TPtr(x) {
+            return c.ts.kind(t) == KPointer && c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        syntax.TSlice(x) {
+            return c.ts.kind(t) == KSlice && c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        syntax.TChan(x) {
+            return c.ts.kind(t) == KChan && c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        syntax.TRc(x) {
+            return c.ts.kind(t) == KRc && c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        syntax.TWeak(x) {
+            return c.ts.kind(t) == KWeak && c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        syntax.TMap(x) {
+            return c.ts.kind(t) == KMap && c.patFits(p, x.Key, c.ts.list[t].Elem, mut vars) &&
+                c.patFits(p, x.Val, c.ts.list[t].Val, mut vars)
+        }
+        syntax.TArray(x) {
+            if c.ts.kind(t) != KArray {
+                return false
+            }
+            let n = c.ts.list[t].Len
+            let mut lenOK = false
+            if x.Len is syntax.EIdent(ln) {
+                if !c.isConstName(ln.Name) {
+                    // [N]E: N binds the length (a constant in the arm's types)
+                    lenOK = true
+                    if ln.Name != "_" {
+                        let k = c.ts.constArg(n)
+                        if vars.has(ln.Name) {
+                            let b, _ = vars.get(ln.Name)
+                            lenOK = b == k
+                        } else {
+                            vars.set(clone(ln.Name), k)
+                        }
+                    }
+                }
+            }
+            if !lenOK {
+                if c.arrayLen(p, x.Len, c.mod, c.file) != n {
+                    return false
+                }
+            }
+            return c.patFits(p, x.Elem, c.ts.elem(t), mut vars)
+        }
+        else {
+            return c.resolveType(p, te, c.mod, c.file) == t
+        }
+    }
+}
+
+// isConstName reports whether a name is a constant here (an array length).
+func (c Checker) isConstName(name string) bool {
+    let nb = len(c.binds)
+    if nb > 0 && c.binds[nb - 1].has(name) {
+        return true
+    }
+    let s = c.scopeSym(c.mod, name)
+    return s >= 0 && c.syms[s].Kind == SymConst
+}
+
+// methodsMatchTypes reports whether a generic type's methods hold a
+// match type (then it is checked per instance).
+func (c Checker) methodsMatchTypes(p load.Program, sym int) bool {
+    if !c.genMethods.has(sym) {
+        return false
+    }
+    let ms, _ = c.genMethods.get(sym)
+    for m in ms {
+        let loc, _ = c.funcLoc.get(m)
+        if loc.Idx >= 0 && p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeMatch {
+            return true
+        }
+    }
+    return false
+}

@@ -649,13 +649,26 @@ func (s Stmt) dumpTo(o mut string) {
             append(mut o, "(match ")
             pos(mut o, x.Pos)
             append(mut o, " ")
-            x.Subject.dumpTo(mut o)
+            if x.IsType {
+                append(mut o, "type ")
+                x.Type.dumpTo(mut o)
+            } else {
+                x.Subject.dumpTo(mut o)
+            }
+            let kinds = []string{"", "struct", "enum", "interface", "implements "}
             for arm in x.Arms {
                 append(mut o, " (arm ")
                 pos(mut o, arm.Pos)
                 for pat in arm.Patterns {
                     append(mut o, " ")
                     pat.dumpTo(mut o)
+                }
+                for tp in arm.Types {
+                    append(mut o, " ")
+                    append(mut o, kinds[tp.Kind])
+                    if tp.Kind == TPType || tp.Kind == TPImplements {
+                        tp.Type.dumpTo(mut o)
+                    }
                 }
                 append(mut o, " ")
                 block(mut o, arm.Body)

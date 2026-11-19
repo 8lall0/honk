@@ -124,6 +124,7 @@ struct FuncDecl {
     HasBody    bool // false: a native function
     Body       Block
     TypeParams []TypeParam // a generic function: func Max[T ordered](...)
+    TypeMatch  bool        // its body holds a match type (checked per instance)
 }
 
 // TypeParam is a type parameter of a generic declaration: T any.
@@ -358,6 +359,8 @@ struct MatchStmt {
     Arms    []MatchArm
     HasElse bool
     Else    Block
+    IsType  bool // match type T { ... }: the subject is Type
+    Type    TypeExpr
 }
 
 struct MatchArm {
@@ -365,7 +368,25 @@ struct MatchArm {
     Pos      Pos
     Patterns []Expr
     Body     Block
+    Types    []TypePattern // the patterns of a match type
 }
+
+// TypePattern is one pattern of a match type arm: a type (names that are
+// not types bind to the matching part: []E), or a kind of type.
+struct TypePattern {
+    Id   int
+    Pos  Pos
+    Kind int      // TPType, TPStruct, TPEnum, TPInterface, TPImplements
+    Type TypeExpr // TPType: the pattern; TPImplements: the interface
+}
+
+let (
+    TPType = iota
+    TPStruct
+    TPEnum
+    TPInterface
+    TPImplements
+)
 
 // AsmStmt is asm(operands) { text }.
 struct AsmStmt {

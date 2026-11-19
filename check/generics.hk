@@ -270,7 +270,7 @@ func (c mut Checker) archetypes(p load.Program) {
         }
         let loc, _ = c.funcLoc.get(tmpls[t])
         let fd = p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx]
-        if hasConstParam(fd.TypeParams) {
+        if hasConstParam(fd.TypeParams) || fd.TypeMatch {
             continue // checked per instance
         }
         // ordered and number are checked with each representative type
@@ -294,7 +294,7 @@ func (c mut Checker) archetypes(p load.Program) {
     for s in 0..len(syms) {
         let gt, _ = c.genTypes.get(syms[s])
         let tps = genTypeParams(p, gt)
-        if hasConstParam(tps) {
+        if hasConstParam(tps) || c.methodsMatchTypes(p, syms[s]) {
             continue // checked per instance
         }
         let mut reps = 1

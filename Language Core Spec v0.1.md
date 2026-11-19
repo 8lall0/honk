@@ -313,6 +313,29 @@ if o is Some(v) { ... }
 - Each set of type arguments is compiled separately (monomorphization): no boxing and no runtime cost.
 - **Constant parameters:** `[N int]` takes an integer constant instead of a type: `func sum[N int](a [N]u64) u64`, `struct Elem[N int] { l [N]u64 }`. `N` is inferred from an array's length (`sum([4]u64{...})`) or written (`zeros[4]()`, `Elem[6]`), and in each instance it is that constant: array lengths, loop bounds and indexes are constants, so the compiler unrolls and checks them as such. A declaration in the body may not reuse the name `N`. A template with constant parameters is checked per instance (no single value stands for every `N`), so its errors show where it is used.
 
+#### match type
+
+`match type T { ... }` chooses an arm at compile time by a type, typically a type parameter: each instance keeps the first arm whose pattern fits its type argument, and only that arm is checked and compiled, so the others may use what the type lacks. It is how generic code does different things per type without run-time reflection:
+
+```
+func describe[T any](v T) string {
+    match type T {
+        int, i64 { return fmt.Sprintf("int %d", v) }
+        string { return fmt.Sprintf("%q", v) }
+        implements fmt.Stringer { return v.String() }
+        []E { ... }               // E is the element type, in this arm
+        map[K]V { ... }
+        [N]E { ... }              // N is the length (a constant in the arm's types)
+        *E { ... }
+        Pair[A, B] { ... }        // an instance of a generic type
+        enum { ... }              // any enum; struct and interface likewise
+        else { return "other" }
+    }
+}
+```
+
+A pattern is a type, in which a plain name that is not a type binds the matching part for the arm (`_` matches anything without binding; a name bound twice must match the same type: `map[K]K`); `struct`, `enum` or `interface` (the kind of a named type); or `implements I`. Identity decides: `int` does not fit a defined type over int. With no fitting arm and no `else`, it is an error. A template (or a generic type whose methods) holding a `match type` is checked per instance, not against its constraints alone. `match` and `type` stay names elsewhere; `match type {` is a match on a variable named `type`.
+
 ### Interfaces
 
 An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.

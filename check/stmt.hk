@@ -834,6 +834,14 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
             return !x.HasElse || c.alwaysReturns(x.Else)
         }
         syntax.SMatch(x) {
+            if x.IsType {
+                // the arm the instance took
+                if !c.info.Ranges.has(x.Id) {
+                    return false
+                }
+                let e, _ = c.info.Ranges.get(x.Id)
+                return c.stmtReturns(e)
+            }
             for arm in x.Arms {
                 if !c.alwaysReturns(arm.Body) {
                     return false

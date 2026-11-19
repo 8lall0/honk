@@ -191,6 +191,22 @@ changed) before committing.
   order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
   appends in place (`honk_str_append`, amortized; it frees the old
   buffer after copying, so `s += s` works).
+- **match type** (2026-11-19, user's call: the compile-time reflection
+  plan, phase 1 of 6; no runtime `reflect`): `match type T { pattern,
+  pattern {..} else {..} }` (parser: `match` + ident `type` not
+  followed by `{`; `MatchStmt.IsType/Type`, `MatchArm.Types`,
+  `TypePattern` kinds TPType/TPStruct/TPEnum/TPInterface/TPImplements).
+  check/typematch.hk keeps the first fitting arm, checked with the
+  pattern's free names bound (pushed on c.binds: `isTypeName` decides,
+  `patFits` walks []E, *E, chan/rc/weak, map[K]V, [N]E with N bound as
+  a constArg, `Pair[A, B]` through instOf/instArgs, `_`), stored in
+  Info.Ranges as a block, so own.hk/verify.hk/gen see plain code and
+  stmtReturns reads it. Templates whose body holds one
+  (`FuncDecl.TypeMatch`, set by the parser) or generic types whose
+  methods do (`methodsMatchTypes`) skip the archetype check. Next
+  phases: fields(v)/match variant/variantOf/typeName, field tags, the
+  std/encoding data model + json Marshal/Unmarshal, binary/xml/asn1/
+  Sscan/%T; templates and dyn views deferred (user's call).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1040,6 +1056,10 @@ borrows; most others are real conflicts with `g mut` methods).
 
 - **Limits to address later** (user's call, 2026-11-19: keep this list
   current; remove an item when it is done):
+  - match type: function-type patterns must be concrete (no names
+    bound inside func(...)); N of [N]E is usable in the arm's types
+    only, not as a value (len(v) is); a break in any arm (not only the
+    one kept) counts for a forever loop's return check.
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

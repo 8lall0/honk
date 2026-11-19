@@ -1,0 +1,147 @@
+// match type: an arm chosen per instance, at compile time.
+module main
+
+import "fmt"
+import "strings"
+
+struct Point {
+    x int
+    y int
+}
+
+enum Shape {
+    Circle(f64)
+    Square(f64)
+}
+
+struct Pair[A any, B any] {
+    a A
+    b B
+}
+
+interface Named {
+    Name() string
+}
+
+struct User {
+    name string
+}
+
+func (u User) Name() string {
+    return "user " + u.name
+}
+
+// describe walks any value: only the arm that fits T is checked, so the
+// others may use what T lacks.
+func describe[T any](v T) string {
+    match type T {
+        int, i64 {
+            return fmt.Sprintf("int %d", v)
+        }
+        u8 {
+            return fmt.Sprintf("byte %d", v)
+        }
+        string {
+            return fmt.Sprintf("%q", v)
+        }
+        bool {
+            if v {
+                return "yes"
+            }
+            return "no"
+        }
+        implements Named {
+            return v.Name()
+        }
+        []E {
+            let mut parts []string
+            for x in v {
+                append(mut parts, describe(x))
+            }
+            return "[" + strings.Join(parts, ", ") + "]"
+        }
+        [N]E {
+            let copyOf [N]E = v
+            return fmt.Sprintf("array of %d: %v", len(copyOf), describe(copyOf[:]))
+        }
+        map[K]V {
+            return fmt.Sprintf("map of %d", len(v))
+        }
+        * E {
+            return "box of " + describe(unbox(clone(v)))
+        }
+        Pair[A, B] {
+            return "pair(" + describe(v.a) + ", " + describe(v.b) + ")"
+        }
+        enum {
+            return "an enum: " + fmt.Sprintf("%v", v)
+        }
+        struct {
+            return "a struct: " + fmt.Sprintf("%v", v)
+        }
+        else {
+            return "something else"
+        }
+    }
+}
+
+// zero resets any integer or string in place; a mut subject stays mut
+// in the arm.
+func reset[T any](v mut T) {
+    match type T {
+        int, u8 {
+            v = 0
+        }
+        string {
+            v = ""
+        }
+        else {
+        }
+    }
+}
+
+// a generic type's method may use it too
+struct Box[T any] {
+    item T
+}
+
+func (b Box[T]) Kind() string {
+    match type T {
+        string {
+            return "text box"
+        }
+        []_ {
+            return "list box"
+        }
+        else {
+            return "box"
+        }
+    }
+}
+
+func main() {
+    fmt.Println(describe(42))
+    fmt.Println(describe(u8(7)))
+    fmt.Println(describe("hi"))
+    fmt.Println(describe(true))
+    fmt.Println(describe(User{ name: "ada" }))
+    fmt.Println(describe([]int{1, 2, 3}))
+    fmt.Println(describe([][]string{[]string{"a"}, []string{"b", "c"}}))
+    fmt.Println(describe([3]u8{1, 2, 3}))
+    let mut m map[string]int
+    m.set("a", 1)
+    fmt.Println(describe(m))
+    let mut bx *Point
+    bx.x = 5
+    fmt.Println(describe(bx))
+    fmt.Println(describe(Pair[int, string]{ a: 1, b: "one" }))
+    fmt.Println(describe(Shape.Circle(1.5)))
+    fmt.Println(describe(Point{ x: 1, y: 2 }))
+    fmt.Println(describe(2.5))
+    let mut n = 9
+    let mut s = "text"
+    reset(mut n)
+    reset(mut s)
+    fmt.Println(n, s == "")
+    fmt.Println(Box[string]{ item: "x" }.Kind(), Box[[]int]{}.Kind(), Box[f64]{}.Kind())
+}

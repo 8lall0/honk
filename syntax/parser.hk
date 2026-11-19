@@ -10,6 +10,7 @@ struct parser {
     toks   []Token
     p      int
     noLit  int // >0 while parsing an if/for/match header: Ident{ is a literal only if it looks like one
+    tmatch int // match type statements parsed so far
     nextId int
     failed bool
     diag   Diag
@@ -293,7 +294,9 @@ func (ps mut parser) funcDecl() FuncDecl {
     fd.Results = ps.results()
     if ps.isOp("{") {
         fd.HasBody = true
+        let before = ps.tmatch
         fd.Body = ps.block()
+        fd.TypeMatch = ps.tmatch > before
     } // else a native function (trusted modules only; checked later)
     return fd
 }
@@ -749,9 +752,17 @@ func (ps mut parser) matchStmt() MatchStmt {
     let kw = ps.pos()
     ps.advance() // match
     let mut ms = MatchStmt{ Id: ps.id(), Pos: kw }
-    ps.noLit++
-    ms.Subject = ps.expr()
-    ps.noLit--
+    if ps.kind() == TokIdent && ps.text() == "type" && !ps.isOpAt(1, "{") {
+        // match type T { pattern {..} ... }
+        ps.advance()
+        ms.IsType = true
+        ps.tmatch++
+        ms.Type = ps.typeExpr()
+    } else {
+        ps.noLit++
+        ms.Subject = ps.expr()
+        ps.noLit--
+    }
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {
@@ -773,8 +784,13 @@ func (ps mut parser) matchStmt() MatchStmt {
         let mut arm = MatchArm{ Id: ps.id(), Pos: ps.pos() }
         ps.noLit++
         for !ps.failed {
-            let pat = ps.matchPattern()
-            append(mut arm.Patterns, own pat)
+            if ms.IsType {
+                let tp = ps.typePattern()
+                append(mut arm.Types, own tp)
+            } else {
+                let pat = ps.matchPattern()
+                append(mut arm.Patterns, own pat)
+            }
             if !ps.isOp(",") {
                 break
             }
@@ -787,6 +803,29 @@ func (ps mut parser) matchStmt() MatchStmt {
     }
     ps.advance()
     return ms
+}
+
+// typePattern parses one pattern of a match type arm: struct, enum,
+// interface, implements I, or a type.
+func (ps mut parser) typePattern() TypePattern {
+    let mut tp = TypePattern{ Id: ps.id(), Pos: ps.pos() }
+    if ps.isKw("struct") {
+        ps.advance()
+        tp.Kind = TPStruct
+    } else if ps.isKw("enum") {
+        ps.advance()
+        tp.Kind = TPEnum
+    } else if ps.isKw("interface") {
+        ps.advance()
+        tp.Kind = TPInterface
+    } else if ps.kind() == TokIdent && ps.text() == "implements" && !ps.isOpAt(1, ",") && !ps.isOpAt(1, "{") {
+        ps.advance()
+        tp.Kind = TPImplements
+        tp.Type = ps.typeExpr()
+    } else {
+        tp.Type = ps.typeExpr()
+    }
+    return tp
 }
 
 // matchPattern parses one pattern of a match arm: an is pattern (Name,
