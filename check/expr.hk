@@ -180,6 +180,68 @@ func isView(e syntax.Expr) bool {
     return false
 }
 
+// noteIndexConst records the value of a constant index (a literal, a
+// named constant, or operators over them) for placeOf: xs[A] and xs[B]
+// are then distinct elements, as xs[0] and xs[1] are.
+func (c mut Checker) noteIndexConst(p load.Program, e syntax.Expr) {
+    let v, ok = c.indexConst(p, e, 0)
+    if ok && v.IsInt64() {
+        c.info.IndexVals.set(exprId(e), v.Int64())
+    }
+}
+
+func (c mut Checker) indexConst(p load.Program, e syntax.Expr, depth int) (big.Int, bool) {
+    if depth > 50 {
+        return big.Int{}, false
+    }
+    if c.info.ConstVals.has(exprId(e)) {
+        let v, _ = c.info.ConstVals.get(exprId(e))
+        return clone(v), true
+    }
+    let mut sym = -1
+    match e {
+        syntax.EIdent(id) {
+            sym = c.useOf(id.Id) // through the scopes: a local named like a constant is not one
+        }
+        syntax.ESelector(s) {
+            if c.info.Sels.has(s.Id) {
+                let k, _ = c.info.Sels.get(s.Id)
+                sym = k
+            }
+        }
+        syntax.EUnary(u) {
+            let x, ok = c.indexConst(p, u.X, depth + 1)
+            if ok && u.Op == "-" {
+                return x.Neg(), true
+            }
+            return big.Int{}, false
+        }
+        syntax.EBinary(b) {
+            let l, ok1 = c.indexConst(p, b.L, depth + 1)
+            let r, ok2 = c.indexConst(p, b.R, depth + 1)
+            if !ok1 || !ok2 {
+                return big.Int{}, false
+            }
+            if b.Op == "+" {
+                return l.Add(r), true
+            } else if b.Op == "-" {
+                return l.Sub(r), true
+            } else if b.Op == "*" {
+                return l.Mul(r), true
+            }
+            return big.Int{}, false
+        }
+        else {
+            return c.constValue(e)
+        }
+    }
+    if sym < 0 || c.syms[sym].Kind != SymConst || !c.constLoc.has(c.syms[sym].Const) {
+        return big.Int{}, false
+    }
+    let loc, _ = c.constLoc.get(c.syms[sym].Const)
+    return c.lenValue(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, loc.Mod, loc.File, depth + 1)
+}
+
 // constValue folds an untyped integer or rune constant expression.
 func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
     match e {
@@ -364,6 +426,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
             }
             let xt = c.ts.derefAll(c.expr(p, x.X))
             c.valueOf(p, x.Index, -1, "index")
+            c.noteIndexConst(p, x.Index)
             let it = c.typeOf(x.Index)
             if it != TInvalid && !c.ts.isIntType(it) {
                 c.errorf(exprPos(x.Index), fmt.Sprintf("index must be an integer, not {}", c.ts.str(it)))

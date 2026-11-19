@@ -23,8 +23,20 @@ func noPlace() PlaceInfo {
     return PlaceInfo{ root: -1 }
 }
 
-// placeOf describes e as a storage location, using checked info.
+// placeOf describes e as a storage location, using checked info. A
+// call's argument that a check tells apart from another (distinct.hk)
+// has its index segment written [#g:n].
 func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
+    if c.info.DistPaths.has(exprId(e)) {
+        let mut pl = c.placeOf0(e)
+        let path, _ = c.info.DistPaths.get(exprId(e))
+        pl.path = clone(path)
+        return pl
+    }
+    return c.placeOf0(e)
+}
+
+func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
     match e {
         syntax.EIdent(id) {
             if !c.info.Uses.has(id.Id) {
@@ -78,7 +90,11 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
                 base.derefed = true
                 append(mut base.path, ".*")
             }
-            if x.Index is syntax.EInt(lit) {
+            if c.info.IndexVals.has(exprId(x.Index)) {
+                // a constant index, by value (also a named constant)
+                let n, _ = c.info.IndexVals.get(exprId(x.Index))
+                append(mut base.path, fmt.Sprintf("[{}]", n))
+            } else if x.Index is syntax.EInt(lit) {
                 // by value: xs[1] and xs[0x1] are one element (by text,
                 // a borrow of one survived a write to the other; found
                 // while writing honk check -verify's paths)
@@ -128,12 +144,24 @@ func pathsOverlap(a string, b string) bool {
         if sa[i] == sb[i] {
             continue
         }
-        if strings.HasPrefix(sa[i], "[") && strings.HasPrefix(sb[i], "[") && (sa[i] == "[*]" || sb[i] == "[*]") {
+        if strings.HasPrefix(sa[i], "[#") && strings.HasPrefix(sb[i], "[#") && checkGroup(sa[i]) == checkGroup(sb[i]) {
+            return false // two members of a group of checked indexes: told apart at run time
+        }
+        if strings.HasPrefix(sa[i], "[") && strings.HasPrefix(sb[i], "[") && (sa[i] == "[*]" || sb[i] == "[*]" || strings.HasPrefix(sa[i], "[#") || strings.HasPrefix(sb[i], "[#")) {
             continue
         }
         return false
     }
     return true
+}
+
+// checkGroup: "[#g:n]" → "g".
+func checkGroup(seg string) string {
+    let k = strings.Index(seg, ":")
+    if k < 0 {
+        return clone(seg)
+    }
+    return clone(seg[2:k])
 }
 
 func splitPath(p string) []string {

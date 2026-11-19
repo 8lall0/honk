@@ -765,6 +765,8 @@ struct BRec {
     path string
     mut_ bool
     desc string
+    var  int    // the variable named (before resolving borrows), or -1
+    own_ string // its path from there
 }
 
 func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) {
@@ -776,6 +778,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     let mut temps []int
     let errs0 = len(c.errs)
     let name = closureName(call.Fun)
+    c.distinctPlan(call)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
         c.ocloneFunc(call.Args[0].X)
     }
@@ -872,7 +875,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
     if isMut {
         c.ochange(x, exprPos(x), mut st)
     }
-    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x) }, exprPos(x), mut borrows, fname)
+    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: clone(pl.path) }, exprPos(x), mut borrows, fname)
 }
 
 // stablePath: a place of struct fields only, whose storage stays where it
@@ -932,7 +935,11 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
             if b.mut_ {
                 word = "mut"
             }
-            c.errorf(pos, fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, b.desc, word, borrows[i].desc))
+            let mut hint = ""
+            if b.var >= 0 && borrows[i].var == b.var && indexApart(borrows[i].own_, b.own_) {
+                hint = "; elements apart only by their indexes are checked at run time when the call's arguments run nothing (compute the indexes first: let k = ...)"
+            }
+            c.errorf(pos, fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows){}", fname, b.desc, word, borrows[i].desc, hint))
         }
     }
     append(mut borrows, own b)
@@ -1012,7 +1019,7 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string
                 c.errorf(exprPos(x), fmt.Sprintf("{}: cannot borrow {} as {} while {} is also borrowed in the same call (one mut borrow, or many read borrows)", fname, desc, word, borrows[i].desc))
             }
         }
-        append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc })
+        append(mut mine, BRec{ root: root, path: path, mut_: isMut, desc: desc, var: -1 })
     }
     for b in mine {
         append(mut borrows, clone(b))

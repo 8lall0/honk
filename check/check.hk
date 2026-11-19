@@ -120,6 +120,9 @@ struct Info {
     PoolGoCalls   map[int]int // that GoExpr → its inner call's id
     IsTypes       map[int]int
     ConstVals     map[int]big.Int
+    IndexVals     map[int]int      // an index expression's value, when constant (also named constants)
+    DistPaths     map[int]string   // a call's argument told apart from others by a check: its path (distinct.hk)
+    DistChecks    map[int][]DCheck // call → the indexes it compares before running
 }
 
 struct Checker {
@@ -179,6 +182,7 @@ struct Checker {
     ownLoops     []LoopCtx         // the ownership checker's enclosing loops
     ownLocks     []OLock           // borrows in scope (let borrows, is bindings)
     ownTemp      int               // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups   int               // groups of checked indexes so far (distinct.hk)
     ownCaps      []map[int]bool    // the captures of the closures being walked, innermost last
     ownLits      []int             // ... and their FuncLit ids
     ownLitBodies []syntax.Block    // ... and their bodies (for ?err handlers)

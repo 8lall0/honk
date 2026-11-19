@@ -1023,10 +1023,13 @@ theorem changePlace_dead (ls : List Lock) (r : Int) (p : Path) (v : VS) : (chang
   apply foldl_vs_field (·.dead)
   intro w l; split <;> rfl
 
+theorem segMatch_self (a : Seg) : segMatch a a = true := by
+  cases a <;> simp [segMatch]
+
 theorem overlap_self (q : Path) : overlap q q = true := by
   induction q with
   | nil => rfl
-  | cons a t ih => simp [overlap, segMatch, ih]
+  | cons a t ih => simp [overlap, segMatch_self, ih]
 
 /-- the error branches of a step clean means none was taken -/
 theorem ite_err_clean {b : Bool} {c c' : Ctx} {pos msg : String} (hk : Keeps (if b then err c pos msg else c) c')
@@ -1073,16 +1076,19 @@ theorem temps_sound : ∀ (l : List (Int × Path × Bool)) (c : Ctx) (v : VS) (m
       (approx_tempM hap (sh_temp hlk) r q mu) (tempM_sh hlk r q mu v)
     exact ⟨ih.1, ih.2.1, ih.2.2⟩
 
+theorem beq_comm' {α} [BEq α] [LawfulBEq α] (a b : α) : (a == b) = (b == a) := by
+  cases hab : (a == b) <;> cases hba : (b == a) <;> simp only [beq_iff_eq, beq_eq_false_iff_ne] at hab hba
+  · rfl
+  · exact absurd hba.symm hab
+  · exact absurd hab.symm hba
+  · rfl
+
 theorem segMatch_comm (a b : Seg) : segMatch a b = segMatch b a := by
-  have : (a == b) = (b == a) := by
-    cases hab : (a == b) <;> cases hba : (b == a) <;> simp only [beq_iff_eq, beq_eq_false_iff_ne] at hab hba
-    · rfl
-    · exact absurd hba.symm hab
-    · exact absurd hab.symm hba
-    · rfl
-  unfold segMatch
-  rw [this]
-  cases a.isIndex <;> cases b.isIndex <;> simp [Bool.or_comm]
+  cases a <;> cases b
+  case chk.chk g n g' n' => simp only [segMatch, bne]; rw [beq_comm' g g', beq_comm' n n']
+  all_goals simp only [segMatch, Seg.isIndex, Seg.wild, Bool.or_comm, Bool.and_true, Bool.and_false,
+    Bool.false_and, Bool.or_false, Bool.false_or, Bool.or_true, Bool.true_or]
+  all_goals first | rfl | exact beq_comm' _ _
 
 theorem overlap_comm : ∀ (a b : Path), overlap a b = overlap b a
   | [], [] => rfl

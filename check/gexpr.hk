@@ -1413,6 +1413,19 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         return g.strConst(text), oneT(TString)
     }
     let mut ci, _ = g.c.info.Calls.get(call.Id)
+    if g.c.info.DistChecks.has(call.Id) {
+        // elements told apart only by their indexes (distinct.hk): the
+        // indexes must differ (the arguments are pure: these are the
+        // values they use)
+        let mut checks, _ = g.c.info.DistChecks.get(call.Id)
+        for d in checks {
+            let a = g.indexInt(p, d.a)
+            let b = g.indexInt(p, d.b)
+            let eq = g.newTmp()
+            g.emit(sp("%s = icmp eq i64 %s, %s", eq, a, b))
+            g.panicIf(eq, d.msg, d.pos)
+        }
+    }
     if g.c.info.EmbedDirs.has(call.Id) {
         return g.embedDir(call, ci), clone(ci.Results)
     }

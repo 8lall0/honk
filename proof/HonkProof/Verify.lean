@@ -33,6 +33,9 @@ inductive Seg where
   | ix (n : Nat)
   | star
   | deref
+  /-- an index a check at run time tells apart from the other members of
+  its group (a call's arguments: distinct.hk); any index to the rest -/
+  | chk (g n : Nat)
   deriving DecidableEq, Repr, Inhabited
 
 abbrev Path := List Seg
@@ -102,6 +105,12 @@ def parsePath (t : String) : Path := Id.run do
   toks.map fun tk =>
     if tk == ".*" then .deref
     else if tk == "[*]" then .star
+    else if tk.startsWith "[#" then
+      match ((tk.drop 2).toString.takeWhile (· != ']')).toString.splitOn ":" with
+      | [g, n] => match g.toNat?, n.toNat? with
+        | some g, some n => .chk g n
+        | _, _ => .star
+      | _ => .star
     else if tk.startsWith "[" then
       match ((tk.drop 1).toString.takeWhile (· != ']')).toString.toNat? with
       | some n => .ix n
@@ -225,7 +234,12 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
 /-! ## Places -/
 
 def Seg.isIndex : Seg → Bool
-  | .ix _ | .star => true
+  | .ix _ | .star | .chk _ _ => true
+  | _ => false
+
+/-- an index that may be any (but, for a checked one, its group's others) -/
+def Seg.wild : Seg → Bool
+  | .star | .chk _ _ => true
   | _ => false
 
 def Seg.show : Seg → String
@@ -233,10 +247,13 @@ def Seg.show : Seg → String
   | .ix n => s!"[{n}]"
   | .star => "[*]"
   | .deref => ".*"
+  | .chk g n => s!"[#{g}:{n}]"
 
 def showPath (p : Path) : String := String.join (p.map Seg.show)
 
-def segMatch (a b : Seg) : Bool := a == b || (a.isIndex && b.isIndex && (a == .star || b == .star))
+def segMatch : Seg → Seg → Bool
+  | .chk g n, .chk g' n' => g != g' || n == n'
+  | a, b => a == b || (a.isIndex && b.isIndex && (a.wild || b.wild))
 
 /-- two places overlap when one's path is a prefix of the other's, an
 index [*] matching any index -/

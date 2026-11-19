@@ -1,0 +1,304 @@
+// Distinct elements by a check at run time: a call may borrow two
+// elements of one container when only their indexes tell them apart
+// (swap(mut xs[i], mut xs[j])); the call first compares the indexes and
+// panics when they are equal.
+module check
+
+import "fmt"
+import "syntax"
+
+// DCheck: before the call, a and b (indexes) must differ.
+struct DCheck {
+    a   syntax.Expr
+    b   syntax.Expr
+    msg string
+    pos syntax.Pos
+}
+
+struct DArg {
+    x     syntax.Expr
+    root  int
+    segs  []string
+    mut_  bool
+    group int
+    at    int // the position of the index the checks compare, or -1
+}
+
+// distinctPlan runs before a call's arguments are walked (own.hk). Two
+// borrowed arguments whose places conflict only through an element
+// index (same variable, the same path up to an index segment, one of the
+// two indexes not a constant) are told apart at run time: the index
+// segment of each becomes [#g:n] in their paths (placeOf reads
+// Info.DistPaths), which overlaps any index as [*] does, except
+// another member of group g; the backend compares the indexes of every
+// conflicting pair of the group (Info.DistChecks) before the call.
+// Only when every argument is pure (variables, fields, elements,
+// constants and operators: no call, nothing that runs), so the indexes
+// compared are the ones the arguments use.
+func (c mut Checker) distinctPlan(call syntax.CallExpr) {
+    if !c.info.Calls.has(call.Id) || c.info.DistChecks.has(call.Id) {
+        return
+    }
+    let mut ci, _ = c.info.Calls.get(call.Id)
+    let mut xs []syntax.Expr
+    let mut modes []int
+    if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
+        if call.Fun is syntax.ESelector(sel) {
+            append(mut xs, unbox(clone(sel.X)))
+            append(mut modes, ci.Recv.Mode)
+        }
+    }
+    for i in 0..len(call.Args) {
+        if isTypeArg(call.Args[i].X) {
+            continue
+        }
+        let mut mode = call.Args[i].Mode
+        if i < len(ci.Params) {
+            mode = ci.Params[i].Mode
+        }
+        append(mut xs, clone(call.Args[i].X))
+        append(mut modes, mode)
+    }
+    for x in xs {
+        if !c.pureExpr(x) {
+            return
+        }
+    }
+    let mut args []DArg
+    for i in 0..len(xs) {
+        if modes[i] == syntax.ModeOwn {
+            continue
+        }
+        let pl = c.placeOf(xs[i])
+        if !pl.isPlace || pl.root < 0 || pl.constant || pl.view || pl.stringByte || !c.info.Types.has(exprId(xs[i])) {
+            continue
+        }
+        if modes[i] == syntax.ModeRead && c.isCopy(c.typeOf(xs[i])) {
+            continue
+        }
+        append(mut args, DArg{ x: clone(xs[i]), root: pl.root, segs: splitPath(pl.path), mut_: modes[i] == syntax.ModeMut, group: -1, at: -1 })
+    }
+    // union the pairs a check tells apart; a pair that no check can is
+    // left to own.hk's error
+    let mut parent []int
+    for i in 0..len(args) {
+        append(mut parent, i)
+    }
+    let mut found = false
+    for a in 0..len(args) {
+        for b in a + 1..len(args) {
+            let k = c.distinctAt(args[a], args[b])
+            if k < 0 || args[a].at >= 0 && args[a].at != k || args[b].at >= 0 && args[b].at != k {
+                continue
+            }
+            args[a].at = k
+            args[b].at = k
+            let ra = findRoot(parent, a)
+            let rb = findRoot(parent, b)
+            parent[rb] = ra
+            found = true
+        }
+    }
+    if !found {
+        return
+    }
+    // a group holds when every conflicting pair in it can be checked
+    let mut checks []DCheck
+    let mut paths map[int]string
+    let mut ok map[int]bool
+    for a in 0..len(args) {
+        if args[a].at < 0 || findRoot(parent, a) != a {
+            continue
+        }
+        let mut members []int
+        for b in 0..len(args) {
+            if args[b].at >= 0 && findRoot(parent, b) == a {
+                append(mut members, b)
+            }
+        }
+        let mut good = true
+        let mut mine []DCheck
+        for i in 0..len(members) {
+            for j in i + 1..len(members) {
+                let x = members[i]
+                let y = members[j]
+                if !conflicting(args[x], args[y]) {
+                    continue
+                }
+                if c.distinctAt(args[x], args[y]) != args[a].at {
+                    good = false
+                    continue
+                }
+                let ex, _ = indexAt(c, args[x].x, args[a].at)
+                let ey, _ = indexAt(c, args[y].x, args[a].at)
+                append(mut mine, DCheck{ a: ex, b: ey, pos: exprPos(args[y].x),
+                    msg: fmt.Sprintf("{} and {} are the same element, borrowed twice by one call", exprString(args[x].x), exprString(args[y].x)) })
+            }
+        }
+        if !good {
+            continue
+        }
+        c.distGroups++
+        for n in 0..len(members) {
+            let m = members[n]
+            let mut segs = clone(args[m].segs)
+            segs[args[a].at] = fmt.Sprintf("[#{}:{}]", c.distGroups, n)
+            let mut path = ""
+            for s in segs {
+                path += s
+            }
+            paths.set(exprId(args[m].x), own path)
+        }
+        for d in mine {
+            append(mut checks, clone(d))
+        }
+        ok.set(a, true)
+    }
+    for k in paths.keys() {
+        let v, _ = paths.get(k)
+        c.info.DistPaths.set(k, clone(v))
+    }
+    if len(checks) > 0 {
+        c.info.DistChecks.set(call.Id, own checks)
+    }
+}
+
+// indexApart: the places a and b (overlapping) may differ first at an
+// index, one of the two not a constant (a check could tell them apart).
+func indexApart(a string, b string) bool {
+    let sa = splitPath(a)
+    let sb = splitPath(b)
+    for i in 0..len(sa) {
+        if i >= len(sb) {
+            return false
+        }
+        if sa[i] == sb[i] && sa[i] != "[*]" {
+            continue
+        }
+        return sa[i][0] == '[' && sb[i][0] == '['
+    }
+    return false
+}
+
+func findRoot(parent []int, i int) int {
+    let mut r = i
+    for parent[r] != r {
+        r = parent[r]
+    }
+    return r
+}
+
+func conflicting(a DArg, b DArg) bool {
+    if a.root != b.root || !a.mut_ && !b.mut_ {
+        return false
+    }
+    let mut n = len(a.segs)
+    if len(b.segs) < n {
+        n = len(b.segs)
+    }
+    for i in 0..n {
+        if a.segs[i] == b.segs[i] {
+            continue
+        }
+        if a.segs[i][0] == '[' && b.segs[i][0] == '[' && (a.segs[i] == "[*]" || b.segs[i] == "[*]") {
+            continue
+        }
+        return false
+    }
+    return true
+}
+
+// distinctAt: where a check tells a and b apart (the first index
+// segment where they may differ: one of the two is not a constant, both
+// indexes pure), or -1 when they do not conflict or no check can.
+func (c Checker) distinctAt(a DArg, b DArg) int {
+    if !conflicting(a, b) {
+        return -1
+    }
+    let mut n = len(a.segs)
+    if len(b.segs) < n {
+        n = len(b.segs)
+    }
+    for i in 0..n {
+        if a.segs[i] == b.segs[i] && a.segs[i] != "[*]" {
+            continue
+        }
+        if a.segs[i][0] != '[' || b.segs[i][0] != '[' {
+            return -1
+        }
+        let _, okA = indexAt(c, a.x, i)
+        let _, okB = indexAt(c, b.x, i)
+        if !okA || !okB {
+            return -1
+        }
+        return i
+    }
+    return -1 // one place holds the other whole
+}
+
+// indexAt is the index expression of the element segment at position k
+// of e's path (as placeOf writes it).
+func indexAt(c Checker, e syntax.Expr, k int) (syntax.Expr, bool) {
+    match e {
+        syntax.EIndex(x) {
+            if x.Slice {
+                return syntax.ENone, false
+            }
+            let base = c.placeOf(x.X)
+            let mut at = len(splitPath(base.path))
+            if c.ts.kind(c.typeOf(x.X)) == KPointer {
+                at++
+            }
+            if at == k {
+                return unbox(clone(x.Index)), true
+            }
+            return indexAt(c, x.X, k)
+        }
+        syntax.ESelector(s) {
+            return indexAt(c, s.X, k)
+        }
+        else {
+        }
+    }
+    return syntax.ENone, false
+}
+
+// pureExpr: evaluating e runs nothing and changes nothing (literals,
+// variables, constants, fields, elements, operators).
+func (c Checker) pureExpr(e syntax.Expr) bool {
+    match e {
+        syntax.EInt(_) {
+            return true
+        }
+        syntax.ERune(_) {
+            return true
+        }
+        syntax.EString(_) {
+            return true
+        }
+        syntax.EBool(_) {
+            return true
+        }
+        syntax.EIdent(_) {
+            return true
+        }
+        syntax.ESelector(s) {
+            return c.info.Sels.has(s.Id) || c.pureExpr(s.X)
+        }
+        syntax.EIndex(x) {
+            return c.pureExpr(x.X) && c.pureExpr(x.Index) && (!x.Slice || c.pureExpr(x.Hi))
+        }
+        syntax.EUnary(u) {
+            return c.pureExpr(u.X)
+        }
+        syntax.EBinary(b) {
+            return c.pureExpr(b.L) && c.pureExpr(b.R)
+        }
+        syntax.ENone {
+            return true
+        }
+        else {
+        }
+    }
+    return false
+}

@@ -278,6 +278,24 @@ changed) before committing.
   stays legal); `m.get` borrows lock `m[*]`. Found one latent case in
   the compiler (generics.hk appended to c.ts.named[i] while c.ts.slice
   grew the table).
+  **Distinct elements by a run-time check** (2026-11-19, user's call:
+  usability without unsoundness): constant indexes are compared by
+  value, named constants too (`Info.IndexVals`, `noteIndexConst`
+  resolving through Uses, so a local shadowing a constant is a
+  variable); two borrowed arguments of one call over the same variable
+  that conflict only through an index, one of the two not constant
+  (`swap(mut xs[i], mut xs[j])`, receivers too, through fields or a let
+  borrow), are accepted when every argument is pure (`pureExpr`: no
+  call, nothing runs): check/distinct.hk `distinctPlan` (from ocall)
+  groups them, rewrites each one's index segment to `[#g:n]`
+  (`Info.DistPaths`, read by placeOf; pathsOverlap: two members of a
+  group never overlap, otherwise like `[*]`) and records the pairs
+  (`Info.DistChecks`); the backend compares the indexes before the call
+  (`g.call`: panic "xs[i] and xs[j] are the same element, borrowed
+  twice by one call"). Views, a slice vs its element, different
+  variables and impure indexes stay errors (a hint names the fix).
+  Verify.lean: `Seg.chk g n` with the same overlap rule (the proofs
+  were generic in segMatch: only segMatch_comm/segMatch_self changed).
 - **`*T` zero value is lazy**: no allocation until first use (null until then;
   a never-used box still drops a zero T).
   `derefBox` installs the box by compare-and-swap on an acquire load

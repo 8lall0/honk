@@ -561,3 +561,14 @@ imply `SimpleL`: `simpleL_ok`, so `checkFn_sound'` takes the Bool);
 on its summary line, and `scripts/verify.sh` requires none: of the
 63323 functions of the compiler, the examples and std, none does.
 
+Checked indexes (2026-11-19): a call whose arguments run nothing may
+borrow two elements told apart only by their indexes (`swap(mut xs[i],
+mut xs[j])`); the compiled call compares the indexes first and panics
+when equal. The IR writes each such index as `[#g:n]` (`Seg.chk`), a
+member of group g: it overlaps any index as `[*]` does, except another
+member of the same group (`segMatch`). The machine shares that rule, so
+`checkFn_sound` covers these calls with no new case; what it assumes is
+the check's meaning (members of a group are different elements when
+the call runs), which the backend's comparison provides. Only
+`segMatch_comm` and `segMatch_self` changed.
+

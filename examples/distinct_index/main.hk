@@ -1,0 +1,63 @@
+// Elements told apart by their indexes: a call may borrow xs[i] and
+// xs[j] together; it checks first that i != j, and panics if not.
+module main
+
+import "fmt"
+
+struct Item {
+    name string
+    n    int
+}
+
+func (a mut Item) absorb(b Item) {
+    a.n += b.n
+    a.name += "+" + b.name
+}
+
+func swap(a mut Item, b mut Item) {
+    let t = a.n
+    a.n = b.n
+    b.n = t
+}
+
+struct Shelf {
+    items []Item
+}
+
+let First = 0
+let Last = 2
+
+func items() []Item {
+    return []Item{Item{ name: "a", n: 3 }, Item{ name: "b", n: 1 }, Item{ name: "c", n: 2 }}
+}
+
+func main() {
+    let mut xs = items()
+    // one pass of bubble sort
+    for i in 0..len(xs) - 1 {
+        if xs[i].n > xs[i + 1].n {
+            swap(mut xs[i], mut xs[i + 1])
+        }
+    }
+    fmt.Println(xs)
+    // named constants are told apart at compile time, no check
+    swap(mut xs[First], mut xs[Last])
+    // a constant and a variable: checked
+    let k = 1
+    swap(mut xs[0], mut xs[k])
+    // a method's receiver and an argument
+    xs[k].absorb(xs[2])
+    fmt.Println(xs)
+    // through fields, and through a let borrow
+    let mut s = Shelf{ items: items() }
+    let j = 2
+    swap(mut s.items[k], mut s.items[j])
+    let mut grid = [][]Item{items(), items()}
+    let row = mut grid[1]
+    swap(mut row[0], mut row[j])
+    fmt.Println(s.items, grid[1])
+    // the same element twice: the check panics before the call
+    let same = len(xs) - 2
+    swap(mut xs[k], mut xs[same])
+    fmt.Println("not reached")
+}
