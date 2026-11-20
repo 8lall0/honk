@@ -5,8 +5,12 @@
 //     binary.LittleEndian.PutUint16(mut b[4:6], 0x1234)
 //     binary.BigEndian.AppendUint64(mut out, x)
 //
+// Read, Write, Size, Encode, Decode and Append handle fixed-size data
+// (booleans, numbers, and arrays, slices and structs of them, private
+// fields included) without reflection: compile-time walks.
+//
 // Deviations from Go: AppendX appends in place (mut) instead of returning
-// a slice; no Read/Write of whole structs (no reflection).
+// a slice; int is i64 (8 bytes; Go refuses int as not fixed-size).
 module binary
 
 // ByteOrder reads and writes unsigned integers in some byte order.
@@ -31,6 +35,10 @@ let BigEndian = bigEndian{}
 
 // LittleEndian: the least significant byte first (x86, arm64).
 let LittleEndian = littleEndian{}
+
+// NativeEndian is the machine's order (little-endian on every target
+// Honk supports).
+let NativeEndian = littleEndian{}
 
 // MaxVarintLen16/32/64 are the most bytes a varint of that size takes.
 let (

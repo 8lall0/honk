@@ -1,0 +1,49 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"math"
+)
+
+type Hdr struct {
+	Magic   [4]byte
+	Version uint16
+	Flags   int16
+	Size    int64
+	Ratio   float32
+	Ok      bool
+	Pad     uint8
+	Vals    [3]int32
+}
+
+func main() {
+	h := Hdr{Magic: [4]byte{'H', 'O', 'N', 'K'}, Version: 2, Flags: -3, Size: -1234567890123, Ratio: 1.5, Ok: true, Pad: 7, Vals: [3]int32{1, -2, 3}}
+	var buf bytes.Buffer
+	fmt.Println(binary.Write(&buf, binary.BigEndian, h), binary.Size(h))
+	fmt.Printf("%x\n", buf.Bytes())
+	var back Hdr
+	fmt.Println(binary.Read(bytes.NewReader(buf.Bytes()), binary.BigEndian, &back))
+	fmt.Println(back == h)
+	var le bytes.Buffer
+	binary.Write(&le, binary.LittleEndian, []uint16{1, 0xBEEF, 3})
+	fmt.Printf("%x\n", le.Bytes())
+	xs := make([]uint16, 3)
+	fmt.Println(binary.Read(bytes.NewReader(le.Bytes()), binary.LittleEndian, xs), xs)
+	fmt.Println(binary.Size([]float64{1, 2}), binary.Size("x"), binary.Size(struct{ S string }{}))
+	fmt.Println(binary.Write(&buf, binary.BigEndian, struct{ S string }{}))
+	var short Hdr
+	fmt.Println(binary.Read(bytes.NewReader([]byte{1, 2, 3}), binary.BigEndian, &short))
+	fmt.Println(binary.Read(bytes.NewReader(nil), binary.BigEndian, &short))
+	b := make([]byte, 4)
+	n, err := binary.Encode(b, binary.LittleEndian, math.Float32bits(2.5))
+	fmt.Println(n, err, b)
+	n2, err2 := binary.Encode(b[:2], binary.LittleEndian, uint32(1))
+	fmt.Println(n2, err2)
+	out, _ := binary.Append([]byte{9}, binary.BigEndian, uint16(258))
+	fmt.Println(out)
+	var f float64
+	n3, err3 := binary.Decode([]byte{0, 0, 0, 0, 0, 0, 0xf0, 0x3f}, binary.LittleEndian, &f)
+	fmt.Println(n3, err3, f)
+}

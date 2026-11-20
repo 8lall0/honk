@@ -1,0 +1,74 @@
+// encoding/binary's Write, Read, Size, Encode, Decode, Append on structs,
+// arrays and slices: Go's bytes and errors (main.go.txt; Go's Read refuses
+// an unexported field, which Honk fills).
+module main
+
+import "bytes"
+import "encoding/binary"
+import "fmt"
+import "math"
+
+struct Hdr {
+    Magic   [4]u8
+    Version u16
+    Flags   i16
+    Size    int
+    Ratio   f32
+    Ok      bool
+    pad     u8
+    Vals    [3]i32
+}
+
+struct Str {
+    S string
+}
+
+func hex(b []u8) string {
+    let mut s = ""
+    for c in b {
+        s += fmt.Sprintf("%02x", c)
+    }
+    return s
+}
+
+func show(err error) string {
+    if err == error.No {
+        return "<nil>"
+    }
+    return str(err)
+}
+
+func main() {
+    let h = Hdr{ Magic: [4]u8{'H', 'O', 'N', 'K'}, Version: 2, Flags: -3, Size: -1234567890123, Ratio: f32(1.5), Ok: true, pad: 7,
+        Vals: [3]i32{1, -2, 3} }
+    let mut buf = bytes.NewBuffer(make([]u8, 0))
+    fmt.Println(show(binary.Write(mut buf, binary.BigEndian, h)), binary.Size(h))
+    fmt.Println(hex(buf.Bytes()))
+    let mut back Hdr
+    let mut rd = bytes.NewBuffer(buf.Bytes())
+    fmt.Println(show(binary.Read(mut rd, binary.BigEndian, mut back)))
+    fmt.Println(back == h)
+    let mut le = bytes.NewBuffer(make([]u8, 0))
+    let _ = binary.Write(mut le, binary.LittleEndian, []u16{1, 0xBEEF, 3})
+    fmt.Println(hex(le.Bytes()))
+    let mut xs = make([]u16, 3)
+    let mut rd2 = bytes.NewBuffer(le.Bytes())
+    fmt.Println(show(binary.Read(mut rd2, binary.LittleEndian, mut xs)), xs)
+    fmt.Println(binary.Size([]f64{1.0, 2.0}), binary.Size("x"), binary.Size(Str{}))
+    fmt.Println(show(binary.Write(mut buf, binary.BigEndian, Str{})))
+    let mut short Hdr
+    let mut r3 = bytes.NewBuffer([]u8{1, 2, 3})
+    fmt.Println(show(binary.Read(mut r3, binary.BigEndian, mut short)))
+    let mut r4 = bytes.NewBuffer(make([]u8, 0))
+    fmt.Println(show(binary.Read(mut r4, binary.BigEndian, mut short)))
+    let mut b = make([]u8, 4)
+    let n, err = binary.Encode(mut b, binary.LittleEndian, math.Float32bits(f32(2.5)))
+    fmt.Println(n, show(err), b)
+    let n2, err2 = binary.Encode(mut b[0:2], binary.LittleEndian, u32(1))
+    fmt.Println(n2, show(err2))
+    let out, _ = binary.Append([]u8{9}, binary.BigEndian, u16(258))
+    fmt.Println(out)
+    let mut f = 0.0
+    let n3, err3 = binary.Decode([]u8{0, 0, 0, 0, 0, 0, 0xf0, 0x3f}, binary.LittleEndian, mut f)
+    fmt.Println(n3, show(err3), f)
+}

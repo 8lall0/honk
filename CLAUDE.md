@@ -328,6 +328,13 @@ changed) before committing.
   operand's token. Rune arithmetic (+ - * of two runes) is computed in
   64 bits and checked by honk_rune_check (it was refused by the backend).
   examples/fmt_scan = Go's results (main.go.txt).
+- **encoding/binary Read/Write/Size/Encode/Decode/Append** (2026-11-20,
+  phase 5): std/encoding/binary/data.hk, generic over match type and
+  `fields(v, "*")`: a std-only key that walks every field, private ones
+  too (fields.hk: own_ for key "*" when the walking module is std; Go's
+  binary does the same through reflection, and Go's Read even panics on
+  unexported fields, which Honk fills). math.Float32bits/Float32frombits
+  natives added; NativeEndian. examples/binary_struct = Go's bytes.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
