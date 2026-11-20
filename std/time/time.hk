@@ -1396,6 +1396,109 @@ func (t Time) MarshalText() ([]u8, error) {
     return []u8(t.Format(RFC3339Nano)), error.No
 }
 
+// MarshalBinary is Go's binary form of t: a version byte, the seconds
+// since year 1 and the nanoseconds big-endian, the zone offset in minutes
+// (-1 for UTC; version 2 adds the seconds of an offset that has some).
+func (t Time) MarshalBinary() ([]u8, error) {
+    let mut offsetMin = 0
+    let mut offsetSec = 0
+    let mut version = 1
+    if t.loc.kind == 1 {
+        offsetMin = -1
+    } else {
+        let _n, offset0 = t.Zone()
+        if offset0 % 60 != 0 {
+            version = 2
+            offsetSec = offset0 % 60
+        }
+        let offset = offset0 / 60
+        if offset < -32768 || offset == -1 || offset > 32767 {
+            return []u8{}, error("Time.MarshalBinary: unexpected zone offset")
+        }
+        offsetMin = offset
+    }
+    let sec = wrapAdd(t.sec, 62135596800) // as Go's int64
+    let mut b []u8
+    append(mut b, u8(version))
+    for k in 0..8 {
+        append(mut b, u8((sec >> (56 - 8 * k)) & 255))
+    }
+    for k in 0..4 {
+        append(mut b, u8((t.nsec >> (24 - 8 * k)) & 255))
+    }
+    append(mut b, u8((offsetMin >> 8) & 255))
+    append(mut b, u8(offsetMin & 255))
+    if version == 2 {
+        append(mut b, u8(offsetSec & 255))
+    }
+    return b, error.No
+}
+
+// UnmarshalBinary reads MarshalBinary's form (Go's): the offset becomes
+// UTC, Local when it is the local zone's at that time, else a fixed zone.
+func (t mut Time) UnmarshalBinary(data []u8) error {
+    if len(data) == 0 {
+        return error("Time.UnmarshalBinary: no data")
+    }
+    let version = data[0]
+    if version != 1 && version != 2 {
+        return error("Time.UnmarshalBinary: unsupported version")
+    }
+    let mut wantLen = 1 + 8 + 4 + 2
+    if version == 2 {
+        wantLen++
+    }
+    if len(data) != wantLen {
+        return error("Time.UnmarshalBinary: invalid length")
+    }
+    let mut u = u64(0)
+    for k in 1..9 {
+        u = u << 8 | u64(data[k])
+    }
+    let mut sec = 0
+    if u >> 63 == 1 {
+        sec = -int(^u) - 1
+    } else {
+        sec = int(u)
+    }
+    let mut nsec = 0
+    for k in 9..13 {
+        nsec = nsec << 8 | int(data[k])
+    }
+    let mut offMin = int(data[13]) << 8 | int(data[14])
+    if offMin >= 32768 {
+        offMin -= 65536
+    }
+    let mut offset = offMin * 60
+    if version == 2 {
+        let mut os = int(data[15])
+        if os >= 128 {
+            os -= 256
+        }
+        offset += os
+    }
+    let mut v = Unix(wrapSub(sec, 62135596800), nsec)
+    if offset == -60 {
+        v.loc = UTC
+    } else if offset == zone_offset(v.sec) {
+        v.loc = Local
+    } else {
+        v.loc = FixedZone("", offset)
+    }
+    t = v
+    return error.No
+}
+
+// GobEncode is MarshalBinary (Go's gob form of a Time).
+func (t Time) GobEncode() ([]u8, error) {
+    return t.MarshalBinary()
+}
+
+// GobDecode is UnmarshalBinary.
+func (t mut Time) GobDecode(data []u8) error {
+    return t.UnmarshalBinary(data)
+}
+
 // MarshalJSON is MarshalText as a JSON string.
 func (t Time) MarshalJSON() ([]u8, error) {
     let y = t.Year()

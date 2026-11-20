@@ -911,6 +911,11 @@ func (ps mut parser) typePattern() TypePattern {
         ps.advance()
         tp.Kind = TPImplements
         tp.Type = ps.typeExpr()
+    } else if ps.isOp("~") {
+        // ~T: T, or any defined type whose underlying type is T (Go's)
+        ps.advance()
+        tp.Tilde = true
+        tp.Type = ps.typeExpr()
     } else {
         tp.Type = ps.typeExpr()
     }

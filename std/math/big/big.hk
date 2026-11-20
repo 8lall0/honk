@@ -322,6 +322,71 @@ func (z mut Int) Set(x Int) {
     z.neg = x.neg
 }
 
+// SetBytes makes z the unsigned big-endian integer in b.
+func (z mut Int) SetBytes(b []u8) {
+    truncate(mut z.abs, 0)
+    z.neg = false
+    let mut i = len(b)
+    for i > 0 {
+        let mut w = u32(0)
+        let mut lo = i - 4
+        if lo < 0 {
+            lo = 0
+        }
+        for j in lo..i {
+            w = w << 8 | u32(b[j])
+        }
+        append(mut z.abs, w)
+        i = lo
+    }
+    z.norm()
+}
+
+// Bytes is |x| as big-endian bytes, with no leading zeros (none for 0).
+func (x Int) Bytes() []u8 {
+    let mut out []u8
+    let mut i = len(x.abs) - 1
+    for i >= 0 {
+        let w = x.abs[i]
+        for k in 0..4 {
+            let v = u8(w >> u32(24 - 8 * k) & 255)
+            if len(out) > 0 || v != 0 {
+                append(mut out, v)
+            }
+        }
+        i--
+    }
+    return out
+}
+
+// GobEncode is Go's gob form of x: a byte holding the version (1) and
+// the sign, then |x| big-endian.
+func (x Int) GobEncode() ([]u8, error) {
+    let mut b = u8(2)
+    if x.neg {
+        b = b | 1
+    }
+    let mut out []u8
+    append(mut out, b)
+    append(mut out, x.Bytes()...)
+    return out, error.No
+}
+
+// GobDecode reads GobEncode's form (an empty one is 0).
+func (z mut Int) GobDecode(buf []u8) error {
+    if len(buf) == 0 {
+        z.SetInt64(0)
+        return error.No
+    }
+    let b = buf[0]
+    if b >> 1 != 1 {
+        return error("Int.GobDecode: encoding version " + str(b >> 1) + " not supported")
+    }
+    z.SetBytes(buf[1:])
+    z.neg = b & 1 != 0 && len(z.abs) > 0
+    return error.No
+}
+
 // SetInt64 makes z equal to x.
 func (z mut Int) SetInt64(x int) {
     truncate(mut z.abs, 0)

@@ -1,0 +1,325 @@
+// Package gob manages streams of gobs: binary values exchanged between an
+// Encoder (transmitter) and a Decoder (receiver), in Go's encoding/gob
+// wire format, so a Honk program and a Go program can talk gob.
+//
+// Like Go's: a stream is self-describing (each type is sent once, before
+// its first value); structs are matched by field name, fields missing on
+// either side are ignored; integers are received into any integer type
+// of the same signedness that holds the value, floats into f32 or f64;
+// pointers (boxes) are flattened. Types implementing GobEncoder,
+// encoding.BinaryMarshaler or encoding.TextMarshaler (in that order)
+// send their bytes (time.Time and big.Int do, in Go's formats).
+//
+// The values are walked at compile time (no reflection). Interface
+// values carry the concrete type's name: an Encoder knows every type the
+// program puts in an interface (Go's default names: "main.Point",
+// "*main.Point", "int", "[]string"; Encoder.RegisterName changes one), and
+// a Decoder decodes the types registered on it (Decoder.Register[T](),
+// RegisterName[T](name)): no global registry. Honk has no nil: an empty
+// slice or map is not sent as a struct field (Go's nil ones are not
+// either), and a decoded absent value is the zero value.
+module gob
+
+import "encoding"
+import "math"
+import "strings"
+
+// GobEncoder is the interface describing data that provides its own
+// representation for encoding values for transmission to a GobDecoder.
+interface GobEncoder {
+    GobEncode() ([]u8, error)
+}
+
+// GobDecoder is the interface describing data that provides its own
+// routine for decoding transmitted values sent by a GobEncoder.
+interface GobDecoder {
+    mut GobDecode(data []u8) error
+}
+
+// the predefined type ids
+let (
+    tBool = 1
+    tInt = 2
+    tUint = 3
+    tFloat = 4
+    tBytes = 5
+    tString = 6
+    tComplex = 7
+    tInterface = 8
+    firstUser = 64
+)
+
+// the kinds of a wireType (its field set)
+let (
+    wArray = iota
+    wSlice
+    wStruct
+    wMap
+    wGobEncoder
+    wBinaryMarshaler
+    wTextMarshaler
+)
+
+struct wireField {
+    name string
+    id   int
+}
+
+// wireType is a type sent on the stream (Go's wireType, flattened).
+struct wireType {
+    kind   int
+    name   string
+    id     int
+    elem   int
+    key    int
+    len    int
+    fields []wireField
+}
+
+let tooBig = 1 << 30
+
+// ---------- primitives ----------
+
+// appendUint: below 128 one byte; else the byte count, negated, then the
+// value big-endian.
+func appendUint(b mut []u8, x u64) {
+    if x < 128 {
+        append(mut b, u8(x))
+        return
+    }
+    let mut n = 0
+    let mut y = x
+    for y > 0 {
+        n++
+        y = y >> 8
+    }
+    append(mut b, u8(256 - n))
+    for let mut i = n - 1; i >= 0; i-- {
+        append(mut b, u8(x >> u64(8 * i) & 255))
+    }
+}
+
+// appendInt: the value in bits 1 up, complemented when bit 0 is set.
+func appendInt(b mut []u8, i int) {
+    if i < 0 {
+        appendUint(mut b, u64(^i) << 1 | 1)
+    } else {
+        appendUint(mut b, u64(i) << 1)
+    }
+}
+
+// appendFloat: the float64's bits, byte-reversed, as an unsigned integer.
+func appendFloat(b mut []u8, f f64) {
+    let u = math.Float64bits(f)
+    let mut r = u64(0)
+    for i in 0..8 {
+        r = r << 8 | (u >> u64(8 * i) & 255)
+    }
+    appendUint(mut b, r)
+}
+
+func appendBytes(b mut []u8, data []u8) {
+    appendUint(mut b, u64(len(data)))
+    append(mut b, data...)
+}
+
+func appendStr(b mut []u8, s string) {
+    appendUint(mut b, u64(len(s)))
+    append(mut b, []u8(s)...)
+}
+
+func floatFromBits(r u64) f64 {
+    let mut u = u64(0)
+    for i in 0..8 {
+        u = u << 8 | (r >> u64(8 * i) & 255)
+    }
+    return math.Float64frombits(u)
+}
+
+func toInt(x u64) int {
+    let i = int(x >> 1)
+    if x & 1 != 0 {
+        return ^i
+    }
+    return i
+}
+
+// ---------- names ----------
+
+// goName is a Honk type name as Go spells it (reflect.Type.String):
+// i64 → int64, f64 → float64, rune → int32, main's types as main.T.
+func goName(n string) string {
+    let mut out = ""
+    let mut i = 0
+    for i < len(n) {
+        let c = n[i]
+        if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+            let mut j = i
+            scanIdent(n, mut j)
+            out += goIdent(n[i:j], j < len(n) && n[j] == '.', i > 0 && n[i - 1] == '.')
+            i = j
+        } else {
+            out += str(rune(c))
+            i++
+        }
+    }
+    return out
+}
+
+func scanIdent(n string, j mut int) {
+    for j < len(n) && (n[j] == '_' || n[j] >= 'a' && n[j] <= 'z' || n[j] >= 'A' && n[j] <= 'Z' || n[j] >= '0' && n[j] <= '9') {
+        j++
+    }
+}
+
+func goIdent(w string, isModule bool, qualified bool) string {
+    if isModule || qualified {
+        return clone(w)
+    }
+    match w {
+        "i8" {
+            return "int8"
+        }
+        "i16" {
+            return "int16"
+        }
+        "i32", "rune" {
+            return "int32"
+        }
+        "i64" {
+            return "int64"
+        }
+        "u8" {
+            return "uint8"
+        }
+        "u16" {
+            return "uint16"
+        }
+        "u32" {
+            return "uint32"
+        }
+        "u64" {
+            return "uint64"
+        }
+        "f32" {
+            return "float32"
+        }
+        "f64" {
+            return "float64"
+        }
+        "int", "string", "bool", "error", "map", "chan", "func" {
+            return clone(w)
+        }
+        "any" {
+            return "interface {}"
+        }
+        else {
+            return "main." + w
+        }
+    }
+}
+
+// shortName is the name a struct type is sent with (Go's Name(): no
+// module).
+func shortName(n string) string {
+    if strings.Contains(n, "[") || strings.HasPrefix(n, "*") {
+        return goName(n)
+    }
+    let i = strings.LastIndex(n, ".")
+    if i >= 0 {
+        return clone(n[i + 1:])
+    }
+    return clone(n)
+}
+
+// builtinName names the predefined types, as Go's errors do.
+func builtinName(id int) string {
+    match id {
+        tBool {
+            return "bool"
+        }
+        tInt {
+            return "int"
+        }
+        tUint {
+            return "uint"
+        }
+        tFloat {
+            return "float"
+        }
+        tBytes {
+            return "bytes"
+        }
+        tString {
+            return "string"
+        }
+        tComplex {
+            return "complex"
+        }
+        tInterface {
+            return "interface"
+        }
+        else {
+            return ""
+        }
+    }
+}
+
+// sendable: a field gob carries (Go's isSent: not a chan or func).
+func sendable[T any]() bool {
+    let n = typeName(T)
+    return !strings.HasPrefix(n, "chan ") && !strings.HasPrefix(n, "func(")
+}
+
+// marshalerKind: the wire kind a type sending its own bytes uses, or -1.
+func marshalerKind[T any]() int {
+    match type T {
+        implements GobEncoder {
+            return wGobEncoder
+        }
+        implements encoding.BinaryMarshaler {
+            return wBinaryMarshaler
+        }
+        implements encoding.TextMarshaler {
+            return wTextMarshaler
+        }
+        else {
+            return -1
+        }
+    }
+}
+
+func unmarshalerKind[T any]() int {
+    match type T {
+        implements GobDecoder {
+            return wGobEncoder
+        }
+        implements encoding.BinaryUnmarshaler {
+            return wBinaryMarshaler
+        }
+        implements encoding.TextUnmarshaler {
+            return wTextMarshaler
+        }
+        else {
+            return -1
+        }
+    }
+}
+
+// isStructBase: T (through boxes) is a struct encoded field by field.
+func isStructBase[T any]() bool {
+    if marshalerKind[T]() >= 0 {
+        return false
+    }
+    match type T {
+        *E {
+            return isStructBase[E]()
+        }
+        struct {
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}

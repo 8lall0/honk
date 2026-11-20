@@ -29,6 +29,11 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
         return t
     }
     if want >= 0 {
+        if t == TBool && want != TBool && c.ts.list[want].Defined && c.ts.u(want) == TBool && isBoolLit(e) {
+            // true and false are untyped constants (Go's): a defined bool takes them
+            c.info.Types.set(exprId(e), want)
+            return want
+        }
         if !c.ts.assignable(t, want) && !(c.loose && c.ts.u(t) == want) {
             if c.ts.isIface(want) && t != TUntypedNil {
                 c.errorf(exprPos(e), fmt.Sprintf("cannot use %v as %v in %v: %v", exprString(e), c.ts.str(want), ctx, c.ts.implements(defaultType(t), want)))
@@ -1121,7 +1126,7 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
             c.errorf(e.Pos, fmt.Sprintf("! needs a bool, not %v", c.ts.str(t)))
             return TInvalid
         }
-        return TBool
+        return t // a defined bool stays one (Go's)
     }
     if e.Op == "-" {
         if !c.ts.isIntType(t) && !c.ts.isFloat(t) {
@@ -1216,4 +1221,11 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     }
     c.info.Captures.set(fl.Id, own caps)
     return sig
+}
+
+func isBoolLit(e syntax.Expr) bool {
+    if e is syntax.EBool(_) {
+        return true
+    }
+    return false
 }

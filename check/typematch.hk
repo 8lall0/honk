@@ -93,6 +93,10 @@ func (c mut Checker) typeFits(p load.Program, tp syntax.TypePattern, t int, vars
             return c.ts.implements(t, it) == ""
         }
         else {
+            if tp.Tilde {
+                let r = c.resolveType(p, tp.Type, c.mod, c.file)
+                return r != TInvalid && (t == r || c.ts.list[t].Defined && c.ts.list[t].Base == r)
+            }
             return c.patFits(p, tp.Type, t, mut vars)
         }
     }

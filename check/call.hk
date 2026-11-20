@@ -77,6 +77,12 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                 sym = d
             }
             if sym < 0 {
+                let nb = len(c.binds)
+                if nb > 0 && c.binds[nb - 1].has(f.Name) {
+                    // T(x): a conversion to the type a type parameter stands for
+                    let t, _ = c.binds[nb - 1].get(f.Name)
+                    return c.typeParamConversion(p, call, t, f.Name)
+                }
                 if isBuiltinFunc(f.Name) {
                     return c.builtin(p, f.Name, call)
                 }
@@ -215,6 +221,41 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
     }
     c.argsOnly(p, call)
     return TInvalid
+}
+
+// typeParamConversion checks T(x) for a type parameter T: the conversion
+// to the type it stands for in this instance (a basic or defined type).
+func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t int, name string) int {
+    if t >= 0 && c.ts.list[t].Defined {
+        return c.definedConversion(p, call, t)
+    }
+    if t == TString {
+        return c.builtin(p, ".same", call) // the string (moved when own, else cloned)
+    }
+    let b = c.ts.str(t)
+    if basicByName(b) >= 0 && t != TError {
+        return c.builtin(p, b, call)
+    }
+    let k = c.ts.kind(t)
+    if t >= 0 && (k == KSlice || k == KArray || k == KMap) && len(call.Args) == 1 {
+        // T(xs) for an unnamed slice, array or map type: the value itself
+        // (or a defined type over it), moved
+        let mut ci = newCallInfo(CallBuiltin)
+        ci.Name = ".same"
+        let at = c.checkArg(p, call.Args[0], PType{ Mode: syntax.ModeOwn, T: t }, name, 0)
+        if at != TInvalid && at != t && !(c.ts.list[at].Defined && c.ts.list[at].Base == t) {
+            c.errorf(call.Pos, fmt.Sprintf("cannot convert %v to %v", c.ts.str(at), c.ts.str(t)))
+        }
+        append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: t })
+        ci.Results = one(t)
+        c.info.Calls.set(call.Id, own ci)
+        return t
+    }
+    if t >= 0 && !c.hasArchetype(t, 0) {
+        c.errorf(call.Pos, fmt.Sprintf("cannot convert to %v (%v): T(x) converts to basic and defined types", name, c.ts.str(t)))
+    }
+    c.argsOnly(p, call)
+    return t
 }
 
 // definedConversion checks Duration(x), a conversion to a defined type:

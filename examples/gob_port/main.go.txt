@@ -1,0 +1,140 @@
+package main
+
+import (
+	"bytes"
+	"encoding/gob"
+	"encoding/hex"
+	"fmt"
+	"math/big"
+	"os"
+	"time"
+)
+
+type Point struct {
+	X, Y int
+	Name string
+}
+
+func (p Point) Area() int { return p.X * p.Y }
+
+type Shape interface{ Area() int }
+
+type Holder struct {
+	S   Shape
+	Ps  []Point
+	M   map[string][]int
+	A   [2]bool
+	P   *Point
+	T   time.Time
+	B   *big.Int
+	F   float64
+	U   uint16
+	I8  int8
+	Bs  []byte
+	Any any
+	Ch  chan int
+	Nest [][]string
+}
+
+type Small struct {
+	X     int
+	Extra string
+}
+
+type Bad struct{ X string }
+
+type Other struct{ Q int }
+
+func enc(vs ...any) string {
+	var b bytes.Buffer
+	e := gob.NewEncoder(&b)
+	for _, v := range vs {
+		if err := e.Encode(v); err != nil {
+			fmt.Fprintln(os.Stderr, "encode:", err)
+		}
+	}
+	return hex.EncodeToString(b.Bytes())
+}
+
+func holder() Holder {
+	return Holder{
+		S:    Point{2, 3, "s"},
+		Ps:   []Point{{1, 1, ""}, {0, -5, "neg"}},
+		M:    map[string][]int{"k": {1, 300}},
+		A:    [2]bool{true, false},
+		P:    &Point{X: 9},
+		T:    time.Date(2021, 5, 6, 7, 8, 9, 123, time.UTC),
+		B:    big.NewInt(-123456789012),
+		F:    17.5,
+		U:    65535,
+		I8:   -128,
+		Bs:   []byte{0, 255},
+		Any:  []string{"x", "y"},
+		Nest: [][]string{{"a"}, {}, {"b", "c"}},
+	}
+}
+
+func pt(p Point) string { return fmt.Sprintf("{%d %d %q}", p.X, p.Y, p.Name) }
+
+func showHolder(h Holder) string {
+	ps := "["
+	for i, p := range h.Ps {
+		if i > 0 {
+			ps += " "
+		}
+		ps += pt(p)
+	}
+	ps += "]"
+	s := "<nil>"
+	if p, ok := h.S.(Point); ok {
+		s = pt(p)
+	}
+	m := ""
+	for k, v := range h.M {
+		m += fmt.Sprintf("%s:%v", k, v)
+	}
+	b := "<nil>"
+	if h.B != nil {
+		b = h.B.String()
+	}
+	p := "<nil>"
+	if h.P != nil {
+		p = pt(*h.P)
+	}
+	return fmt.Sprintf("S=%s Ps=%s M=%s A=%v P=%s T=%s B=%s F=%v U=%d I8=%d Bs=%s Any=%q Nest=%q",
+		s, ps, m, h.A, p, h.T.Format(time.RFC3339Nano), b, h.F, h.U, h.I8, hex.EncodeToString(h.Bs), h.Any, h.Nest)
+}
+
+func main() {
+	gob.Register(Point{})
+	gob.Register([]string{})
+	if len(os.Args) > 1 {
+		// decode Honk's streams
+		for _, a := range os.Args[1:] {
+			b, _ := hex.DecodeString(a)
+			d := gob.NewDecoder(bytes.NewReader(b))
+			var h Holder
+			if err := d.Decode(&h); err != nil {
+				fmt.Println("error:", err)
+				continue
+			}
+			fmt.Println(showHolder(h))
+			var p Point
+			err := d.Decode(&p)
+			fmt.Println(pt(p), err)
+			var s any
+			err = d.Decode(&s)
+			fmt.Printf("%q %v\n", s, err)
+		}
+		return
+	}
+	fmt.Println("let simple = \"" + enc(Point{1, 2, "a"}, 7, "str", []int{1, 2, 3}, map[string]int{"a": 1}, 2.5, true, uint8(200), []byte("hi"), [3]int{4, 5, 6}) + "\"")
+	fmt.Println("let holderStream = \"" + enc(holder(), holder()) + "\"")
+	fmt.Println("let points = \"" + enc(Point{1, 2, "a"}, Point{3, 4, "b"}, Point{5, 6, "c"}) + "\"")
+	fmt.Println("let big300 = \"" + enc(300, -129) + "\"")
+	var s1 Shape = &Point{X: 4, Y: 5}
+	var a1 any = 42
+	var a2 any = "s"
+	fmt.Println("let ifaces = \"" + enc(&s1, &a1, &a2) + "\"")
+	fmt.Println("// " + showHolder(holder()))
+}

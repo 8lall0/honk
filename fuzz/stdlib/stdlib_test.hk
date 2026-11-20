@@ -7,7 +7,9 @@ import "compress/gzip"
 import "compress/zlib"
 import "crypto/tls"
 import "crypto/x509"
+import "encoding/asn1"
 import "encoding/base64"
+import "encoding/gob"
 import "encoding/hex"
 import "encoding/json"
 import "encoding/xml"
@@ -184,6 +186,48 @@ func FuzzJSONStruct(f mut testing.F) {
 struct fzXItem {
     Name string `xml:"name,attr"`
     Val  string `xml:",chardata"`
+}
+
+struct fzAInner {
+    N  int
+    S  string `asn1:"optional,utf8"`
+    Os []u8   `asn1:"optional,tag:0"`
+}
+
+struct fzA {
+    Raw  asn1.RawContent
+    V    int                   `asn1:"optional,explicit,default:1,tag:0"`
+    Id   asn1.ObjectIdentifier `asn1:"optional"`
+    B    bool                  `asn1:"optional"`
+    Bits asn1.BitString        `asn1:"optional"`
+    T    time.Time             `asn1:"optional"`
+    Big  big.Int               `asn1:"optional,tag:3"`
+    E    asn1.Enumerated       `asn1:"optional"`
+    Xs   []fzAInner            `asn1:"optional,set"`
+    Ss   []string              `asn1:"optional,explicit,tag:4"`
+    Any  asn1.RawValue         `asn1:"optional"`
+    F    asn1.Flag             `asn1:"optional,explicit,tag:5"`
+}
+
+struct fzGPoint {
+    X    int
+    Name string
+}
+
+struct fzG {
+    I   int
+    U   u16
+    F   f64
+    S   string
+    B   bool
+    Bs  []u8
+    Ps  []fzGPoint
+    M   map[string][]int
+    A   [2]i8
+    P   *fzGPoint
+    T   time.Time
+    Big big.Int
+    Any any
 }
 
 struct fzXDoc {
@@ -536,5 +580,96 @@ func FuzzTLSClientHello(f mut testing.F) {
         let mut q = tls.NewQUICServer(tls.Config{ NextProtos: []string{"h3"} }, []u8{})
         let _e1 = q.Feed(tls.QUICInitial, data)
         let _out = q.Out(tls.QUICInitial)
+    })
+}
+
+func fzHex(s string) []u8 {
+    let b, _ = hex.DecodeString(s)
+    return b
+}
+
+// FuzzASN1: parsing never panics, and Marshal of what Unmarshal filled
+// is one well-formed DER element (not a fixed point in general: optional
+// fields make the struct mapping ambiguous, as in Go).
+func FuzzASN1(f mut testing.F) {
+    f.Add(fzHex("3020a0030201020603550403010100030207800a0102310a3008020101800204ff"))
+    f.Add(fzHex("301e170d3931303530363233343534305a83020101a40a300813016113016205a0"))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut a any
+        let _r, _e = asn1.Unmarshal(data, mut a)
+        let mut doc fzA
+        let _rest, err = asn1.Unmarshal(data, mut doc)
+        if err != error.No {
+            return
+        }
+        doc.Raw = asn1.RawContent([]u8{})
+        let m1, err1 = asn1.Marshal(doc)
+        if err1 != error.No {
+            return // a value DER cannot carry (a year past 9999...)
+        }
+        let mut rv asn1.RawValue
+        let rest, err2 = asn1.Unmarshal(m1, mut rv)
+        if err2 != error.No || len(rest) != 0 || rv.Tag != asn1.TagSequence || !rv.IsCompound {
+            t.Error("Marshal's output is not one SEQUENCE:", err2, hex.EncodeToString(m1))
+        }
+    })
+}
+
+func fzGobDecoder(data []u8) gob.Decoder {
+    let mut d = gob.NewDecoder(bytes.NewBuffer(clone(data)))
+    d.Register[fzGPoint]()
+    d.Register[int]()
+    d.Register[string]()
+    d.Register[[]string]()
+    return d
+}
+
+func fzGobEncode(v fzG) ([]u8, error) {
+    let mut e = gob.NewEncoder(bytes.NewBuffer([]u8{}))
+    let ?err = e.Encode(v)
+    let w = e.Finish()
+    if w is bytes.Buffer(b) {
+        return b.Bytes(), error.No
+    }
+    return []u8{}, error.No
+}
+
+// FuzzGob: decoding never panics, and what decodes encodes to a stream
+// that decodes and encodes to the same bytes.
+func FuzzGob(f mut testing.F) {
+    let mut seed = fzG{ I: -3, U: 7, F: 2.5, S: "s", B: true, Bs: []u8{1}, A: [2]i8{1, -1}, T: time.Unix(1600000000, 5), Big: big.NewInt(-9) }
+    append(mut seed.Ps, fzGPoint{ X: 1, Name: "p" })
+    seed.M.set("k", []int{1, 2})
+    seed.P = new(fzGPoint{ X: 2 })
+    seed.Any = fzGPoint{ X: 3 }
+    let s1, _ = fzGobEncode(seed)
+    f.Add(s1)
+    seed.Any = []string{"a"}
+    let s2, _ = fzGobEncode(seed)
+    f.Add(s2)
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut d = fzGobDecoder(data)
+        let mut v fzG
+        if d.Decode(mut v) != error.No {
+            let mut d2 = fzGobDecoder(data)
+            let _e = d2.Skip()
+            return
+        }
+        let m1, err1 = fzGobEncode(v)
+        if err1 != error.No {
+            t.Error("Encode of a decoded value:", err1)
+            return
+        }
+        let mut d3 = fzGobDecoder(m1)
+        let mut v2 fzG
+        let err2 = d3.Decode(mut v2)
+        if err2 != error.No {
+            t.Error("Decode of Encode's output:", err2, hex.EncodeToString(m1))
+            return
+        }
+        let m2, _ = fzGobEncode(v2)
+        if !bytes.Equal(m1, m2) {
+            t.Error("not a fixed point", hex.EncodeToString(m1), hex.EncodeToString(m2))
+        }
     })
 }

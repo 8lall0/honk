@@ -1,0 +1,338 @@
+package main
+
+import (
+	"encoding/asn1"
+	"encoding/hex"
+	"fmt"
+	"math/big"
+	"time"
+)
+
+type Level int
+
+type IntSET []int
+
+type Inner struct {
+	A int
+	B string `asn1:"utf8"`
+}
+
+type Tagged struct {
+	Version int    `asn1:"optional,explicit,default:0,tag:0"`
+	Serial  int    `asn1:"tag:1"`
+	Name    string `asn1:"optional,ia5"`
+	Extra   []int  `asn1:"omitempty"`
+	App     int    `asn1:"application,tag:5"`
+	Priv    bool   `asn1:"private,tag:2"`
+	High    int    `asn1:"tag:40"`
+	Set     []int  `asn1:"set"`
+	Lvl     Level
+	Mark    asn1.Flag `asn1:"optional,explicit,tag:3"`
+}
+
+type withRaw struct {
+	Raw asn1.RawContent
+	A   int
+	B   bool
+}
+
+type hidden struct {
+	A int
+	b int
+}
+
+type WithRaw struct {
+	Raw asn1.RawContent
+	A   int
+	B   bool
+}
+
+type Opt struct {
+	A int
+	B int `asn1:"optional,default:7"`
+	C string `asn1:"optional"`
+}
+
+type Times struct {
+	U time.Time
+	G time.Time `asn1:"generalized"`
+}
+
+type Anyish struct {
+	X any
+	Y any
+}
+
+func show(what string, b []byte, err error) {
+	if err != nil {
+		fmt.Printf("%s: error %v\n", what, err)
+		return
+	}
+	fmt.Printf("%s: %s\n", what, hex.EncodeToString(b))
+}
+
+func anyText(a any) string {
+	switch x := a.(type) {
+	case int64:
+		return fmt.Sprintf("int %d", x)
+	case bool:
+		return fmt.Sprintf("bool %v", x)
+	case string:
+		return fmt.Sprintf("string %q", x)
+	case asn1.ObjectIdentifier:
+		return "oid " + x.String()
+	case []byte:
+		return "bytes " + hex.EncodeToString(x)
+	case time.Time:
+		return "time " + x.Format(time.RFC3339)
+	case asn1.BitString:
+		return fmt.Sprintf("bits %x/%d", x.Bytes, x.BitLength)
+	case nil:
+		return "none"
+	}
+	return "?"
+}
+
+func h(s string) []byte {
+	b, _ := hex.DecodeString(s)
+	return b
+}
+
+func res(what string, v string, rest []byte, err error) {
+	if err != nil {
+		fmt.Printf("%s: error %v\n", what, err)
+		return
+	}
+	fmt.Printf("%s: %s rest=%d\n", what, v, len(rest))
+}
+
+func main() {
+	for _, n := range []int{0, 127, 128, 256, -128, -129, 1 << 62, -1 << 62} {
+		b, err := asn1.Marshal(n)
+		show(fmt.Sprintf("int %d", n), b, err)
+	}
+	b, err := asn1.Marshal(true)
+	show("true", b, err)
+	b, err = asn1.Marshal(false)
+	show("false", b, err)
+	for _, s := range []string{"hello", "héllo", "a*b", "a&b", "", "Hello World 123"} {
+		b, err := asn1.Marshal(s)
+		show(fmt.Sprintf("string %q", s), b, err)
+	}
+	for _, p := range []string{"ia5", "numeric", "printable", "utf8"} {
+		b, err := asn1.MarshalWithParams("12 34", p)
+		show("12 34 as "+p, b, err)
+		b, err = asn1.MarshalWithParams("x*é", p)
+		show("x*é as "+p, b, err)
+	}
+	b, err = asn1.Marshal([]byte{1, 2, 3})
+	show("bytes", b, err)
+	b, err = asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11})
+	show("oid", b, err)
+	b, err = asn1.Marshal(asn1.ObjectIdentifier{3, 1})
+	show("bad oid", b, err)
+	b, err = asn1.Marshal(asn1.ObjectIdentifier{2, 999, 3})
+	show("oid 2.999.3", b, err)
+	b, err = asn1.Marshal(asn1.BitString{Bytes: []byte{0x80}, BitLength: 1})
+	show("bitstring", b, err)
+	b, err = asn1.Marshal(asn1.BitString{Bytes: []byte{0xff, 0xf0}, BitLength: 12})
+	show("bitstring 12", b, err)
+	b, err = asn1.Marshal(time.Date(2020, 3, 4, 5, 6, 7, 0, time.UTC))
+	show("utc time", b, err)
+	b, err = asn1.Marshal(time.Date(2060, 3, 4, 5, 6, 7, 0, time.UTC))
+	show("2060", b, err)
+	b, err = asn1.Marshal(time.Date(1940, 3, 4, 5, 6, 7, 0, time.UTC))
+	show("1940", b, err)
+	b, err = asn1.Marshal(time.Date(2020, 3, 4, 5, 6, 7, 0, time.FixedZone("x", 5*3600+1800)))
+	show("+0530", b, err)
+	b, err = asn1.Marshal(time.Date(2020, 3, 4, 5, 6, 7, 0, time.FixedZone("y", -8*3600)))
+	show("-0800", b, err)
+	b, err = asn1.MarshalWithParams(time.Date(2020, 3, 4, 5, 6, 7, 0, time.UTC), "generalized")
+	show("generalized", b, err)
+	b, err = asn1.Marshal(Inner{A: 5, B: "hi"})
+	show("inner", b, err)
+	tg := Tagged{Version: 0, Serial: 9, App: 3, Priv: true, High: 1, Set: []int{300, 2, 1}, Lvl: 4}
+	b, err = asn1.Marshal(tg)
+	show("tagged", b, err)
+	tg.Version = 2
+	tg.Name = "ab"
+	tg.Extra = []int{7}
+	tg.Mark = true
+	b, err = asn1.Marshal(tg)
+	show("tagged2", b, err)
+	b, err = asn1.Marshal([]int{1, 2, 3})
+	show("ints", b, err)
+	b, err = asn1.Marshal(IntSET{3, 1, 256})
+	show("IntSET", b, err)
+	b, err = asn1.Marshal([]string{"a", "é"})
+	show("strings", b, err)
+	b, err = asn1.Marshal(asn1.Enumerated(3))
+	show("enum", b, err)
+	b, err = asn1.Marshal(Level(-2))
+	show("level", b, err)
+	bi, _ := new(big.Int).SetString("123456789012345678901234567890", 10)
+	b, err = asn1.Marshal(bi)
+	show("big", b, err)
+	bn, _ := new(big.Int).SetString("-123456789012345678901234567890", 10)
+	b, err = asn1.Marshal(bn)
+	show("big neg", b, err)
+	for _, v := range []int64{-1, -128, -129, -256, 255, 128} {
+		b, err = asn1.Marshal(big.NewInt(v))
+		show(fmt.Sprintf("big %d", v), b, err)
+	}
+	b, err = asn1.Marshal(asn1.RawValue{Class: 2, Tag: 0, IsCompound: true, Bytes: []byte{2, 1, 1}})
+	show("raw", b, err)
+	b, err = asn1.Marshal(asn1.RawValue{FullBytes: []byte{5, 0}})
+	show("raw full", b, err)
+	b, err = asn1.Marshal(withRaw{A: 1})
+	show("unexported", b, err)
+	b, err = asn1.Marshal(hidden{A: 1})
+	show("hidden", b, err)
+	var hd hidden
+	_, err = asn1.Unmarshal(h("3003020101"), &hd)
+	fmt.Println("hidden:", err)
+	b, err = asn1.Marshal(WithRaw{A: 1, B: true})
+	show("rawcontent empty", b, err)
+	b, err = asn1.Marshal(WithRaw{Raw: h("3006020101010100"), A: 1, B: true})
+	show("rawcontent", b, err)
+	b, err = asn1.Marshal(Anyish{X: 5, Y: "s"})
+	show("any", b, err)
+	b, err = asn1.Marshal(Opt{A: 1, B: 7})
+	show("opt default", b, err)
+	b, err = asn1.Marshal(Opt{A: 1, B: 8, C: "c"})
+	show("opt set", b, err)
+	b, err = asn1.Marshal(Times{U: time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC), G: time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC)})
+	show("times", b, err)
+	b, err = asn1.MarshalWithParams(5, "utc")
+	show("int as utc", b, err)
+	b, err = asn1.MarshalWithParams(5, "ia5")
+	show("int as ia5", b, err)
+	b, err = asn1.MarshalWithParams(5, "set")
+	show("int as set", b, err)
+	b, err = asn1.MarshalWithParams(5, "explicit,tag:2")
+	show("int explicit", b, err)
+	b, err = asn1.MarshalWithParams(make([]byte, 200), "")
+	show("long", b, err)
+
+	// unmarshal
+	for _, in := range []string{"020100", "02017f", "02020080", "0202ff7f", "0209010000000000000000", "02088000000000000000", "0200", "020180"} {
+		var n int
+		rest, err := asn1.Unmarshal(h(in), &n)
+		res("int "+in, fmt.Sprint(n), rest, err)
+	}
+	for _, in := range []string{"020180", "020500ffffffff", "020480000000"} {
+		var n int32
+		rest, err := asn1.Unmarshal(h(in), &n)
+		res("int32 "+in, fmt.Sprint(n), rest, err)
+	}
+	for _, in := range []string{"0101ff", "010100", "010101", "01020000", "0101ff05"} {
+		var x bool
+		rest, err := asn1.Unmarshal(h(in), &x)
+		res("bool "+in, fmt.Sprint(x), rest, err)
+	}
+	for _, in := range []string{"06062a864886f70d", "0603883703", "0600", "06028001", "06018f", "0606ffffffff7f00"} {
+		var o asn1.ObjectIdentifier
+		rest, err := asn1.Unmarshal(h(in), &o)
+		res("oid "+in, o.String(), rest, err)
+	}
+	for _, in := range []string{"130568656c6c6f", "1603612a62", "1603612662", "0c0368c3a9", "0c02c328", "1402e9e9", "1e0400e90041", "1e0400e9", "1e02d800", "12033120", "120161", "1301e9", "1b0161", "16018f"} {
+		var s string
+		rest, err := asn1.Unmarshal(h(in), &s)
+		res("string "+in, fmt.Sprintf("%q", s), rest, err)
+	}
+	for _, in := range []string{"170d3931303530363233343534305a", "170b393130353036323334355a", "17113931303530363136343534302d30373030", "170d3530303130313030303030305a", "180f32303230303130323033303430355a", "181332303230303130323033303430352e3132335a", "170d3931313330363233343534305a", "180f32303230303130323033303430352e5a"} {
+		var t time.Time
+		rest, err := asn1.Unmarshal(h(in), &t)
+		res("time "+in, t.Format(time.RFC3339Nano), rest, err)
+	}
+	for _, in := range []string{"030200ff", "030207c0", "0300", "030208ff", "030107", "030201ff"} {
+		var bs asn1.BitString
+		rest, err := asn1.Unmarshal(h(in), &bs)
+		res("bits "+in, fmt.Sprintf("%x/%d at0=%d right=%x", bs.Bytes, bs.BitLength, bs.At(0), bs.RightAlign()), rest, err)
+	}
+	for _, in := range []string{"3006020105020107", "3003020105", "300602010502010705", "3080020105", "300702010502", "3006020105160163", "3009020105020108160163"} {
+		var o Opt
+		rest, err := asn1.Unmarshal(h(in), &o)
+		res("opt "+in, fmt.Sprintf("%d %d %q", o.A, o.B, o.C), rest, err)
+	}
+	for _, in := range []string{"3009020101020102020103", "3000", "3003010100", "31060201010201020000"} {
+		var xs []int
+		rest, err := asn1.Unmarshal(h(in), &xs)
+		res("ints "+in, fmt.Sprint(xs), rest, err)
+	}
+	for _, in := range []string{"300613016116016a", "30050c03e282ac"} {
+		var xs []string
+		rest, err := asn1.Unmarshal(h(in), &xs)
+		res("strings "+in, fmt.Sprintf("%q", xs), rest, err)
+	}
+	for _, in := range []string{"3006020101010100", "3006020101010101"} {
+		var w WithRaw
+		rest, err := asn1.Unmarshal(h(in), &w)
+		res("withraw "+in, fmt.Sprintf("%x %d %v", []byte(w.Raw), w.A, w.B), rest, err)
+	}
+	for _, in := range []string{"a003020102", "a0030201020500", "a10302010205", "a000"} {
+		var n int
+		rest, err := asn1.UnmarshalWithParams(h(in), &n, "explicit,tag:0")
+		res("explicit "+in, fmt.Sprint(n), rest, err)
+	}
+	for _, in := range []string{"a000", "a003020102"} {
+		var f asn1.Flag
+		rest, err := asn1.UnmarshalWithParams(h(in), &f, "explicit,tag:0")
+		res("flag "+in, fmt.Sprint(f), rest, err)
+	}
+	for _, in := range []string{"8001ff", "9f2801ff", "9f0101ff"} {
+		var n int
+		rest, err := asn1.UnmarshalWithParams(h(in), &n, "tag:0")
+		res("implicit "+in, fmt.Sprint(n), rest, err)
+		rest, err = asn1.UnmarshalWithParams(h(in), &n, "tag:40")
+		res("implicit40 "+in, fmt.Sprint(n), rest, err)
+	}
+	for _, in := range []string{"0a0103", "0a0500ffffffff"} {
+		var e asn1.Enumerated
+		rest, err := asn1.Unmarshal(h(in), &e)
+		res("enum "+in, fmt.Sprint(int(e)), rest, err)
+	}
+	for _, in := range []string{"020d018ee90ff6c373e0ee4e3f0ad2", "020dfe7116f0093c8c1f11b1c0f52e", "0201ff", "020100"} {
+		var b *big.Int
+		rest, err := asn1.Unmarshal(h(in), &b)
+		res("big "+in, b.String(), rest, err)
+	}
+	for _, in := range []string{"a1030201050500", "0500", "1f2803616263"} {
+		var r asn1.RawValue
+		rest, err := asn1.Unmarshal(h(in), &r)
+		res("raw "+in, fmt.Sprintf("%d %d %v %x %x", r.Class, r.Tag, r.IsCompound, r.Bytes, r.FullBytes), rest, err)
+	}
+	for _, in := range []string{"020105", "0101ff", "130161", "0c0161", "06032a0304", "0403010203", "170d3931303530363233343534305a", "0500", "30030201", "a0030201", "8000", "1402e9e9"} {
+		var a any
+		rest, err := asn1.Unmarshal(h(in), &a)
+		res("any "+in, anyText(a), rest, err)
+	}
+	for _, in := range []string{"3080", "308100", "30820005020101", "3083000000", "0285", "02", "1f1e01", "1f8001", "300402010101", "30"} {
+		var o Opt
+		rest, err := asn1.Unmarshal(h(in), &o)
+		res("bad "+in, fmt.Sprint(o.A), rest, err)
+	}
+	var tg2 Tagged
+	full := h("3029a003020102810109820261628501038201ff9f2801013109020101020102020201ff02010ca0000000")
+	rest, err := asn1.Unmarshal(full, &tg2)
+	res("tagged", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg2.Version, tg2.Serial, tg2.Name, tg2.Extra, tg2.App, tg2.Priv, tg2.High, tg2.Set, tg2.Lvl, tg2.Mark), rest, err)
+	b, err = asn1.Marshal(tg)
+	var tg3 Tagged
+	rest, err = asn1.Unmarshal(b, &tg3)
+	res("tagged round", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg3.Version, tg3.Serial, tg3.Name, tg3.Extra, tg3.App, tg3.Priv, tg3.High, tg3.Set, tg3.Lvl, tg3.Mark), rest, err)
+	var tm Times
+	b, _ = asn1.Marshal(Times{U: time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC), G: time.Date(2001, 1, 2, 3, 4, 5, 0, time.UTC)})
+	rest, err = asn1.Unmarshal(b, &tm)
+	res("times round", tm.U.Format(time.RFC3339)+" "+tm.G.Format(time.RFC3339), rest, err)
+	var lv Level
+	rest, err = asn1.Unmarshal(h("0201fe"), &lv)
+	res("level", fmt.Sprint(int(lv)), rest, err)
+	var ins Inner
+	rest, err = asn1.Unmarshal(h("30070201050c0268690500"), &ins)
+	res("inner rest", fmt.Sprintf("%d %q", ins.A, ins.B), rest, err)
+	var mp map[string]int
+	_, err = asn1.Unmarshal(h("020101"), &mp)
+	fmt.Println("map:", err)
+	_, err = asn1.Marshal(mp)
+	fmt.Println("map:", err)
+}

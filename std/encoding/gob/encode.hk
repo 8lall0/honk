@@ -1,0 +1,383 @@
+module gob
+
+import "encoding"
+import "io"
+
+// An Encoder manages the transmission of type and data information to
+// the other side of a connection. It is safe to use from one goroutine.
+struct Encoder {
+    w     io.Writer
+    ids   map[string]int    // types sent: Honk type name → id
+    names map[string]string // interface names given by RegisterName
+    next  int
+}
+
+// NewEncoder returns a new encoder that will transmit on the io.Writer.
+func NewEncoder(w own io.Writer) Encoder {
+    return Encoder{ w: w, next: firstUser }
+}
+
+// Finish gives the io.Writer back.
+func (e own Encoder) Finish() io.Writer {
+    let mut x = e
+    return take(mut x.w)
+}
+
+// RegisterName sends the values of type T held in interfaces under name
+// (by default Go's name for the type: "main.Point", "*main.Point", "int").
+func (e mut Encoder) RegisterName[T any](name string) {
+    e.names.set(typeName(T), clone(name))
+}
+
+// Encode transmits the data item represented by v, guaranteeing that
+// all necessary type information has been transmitted first.
+func (e mut Encoder) Encode[T any](v T) error {
+    let mut out []u8
+    let id, ?err = e.define[T](mut out)
+    let mut msg []u8
+    appendInt(mut msg, id)
+    let ?verr = e.encodeTop(mut out, mut msg, v)
+    if len(msg) >= tooBig {
+        return error("gob: encoder: message too big")
+    }
+    appendUint(mut out, u64(len(msg)))
+    append(mut out, msg...)
+    let _n, ?werr = e.w.Write(out)
+    return error.No
+}
+
+// encodeTop writes a value as a message's body: a struct field by field,
+// anything else as a struct of one field (a zero delta, then the value).
+func (e mut Encoder) encodeTop[T any](out mut []u8, b mut []u8, v T) error {
+    match type T {
+        *E {
+            return e.encodeTop[E](mut out, mut b, v)
+        }
+        else {
+        }
+    }
+    if marshalerKind[T]() < 0 {
+        match type T {
+            struct {
+                return e.encodeStruct(mut out, mut b, v)
+            }
+            else {
+            }
+        }
+    }
+    appendUint(mut b, 0)
+    return e.encodeValue(mut out, mut b, v)
+}
+
+// encodeValue writes v (zero values too).
+func (e mut Encoder) encodeValue[T any](out mut []u8, b mut []u8, v T) error {
+    match type T {
+        implements GobEncoder {
+            let data, ?err = v.GobEncode()
+            appendBytes(mut b, data)
+        }
+        implements encoding.BinaryMarshaler {
+            let data, ?err = v.MarshalBinary()
+            appendBytes(mut b, data)
+        }
+        implements encoding.TextMarshaler {
+            let data, ?err = v.MarshalText()
+            appendBytes(mut b, data)
+        }
+        ~bool {
+            if bool(v) {
+                appendUint(mut b, 1)
+            } else {
+                appendUint(mut b, 0)
+            }
+        }
+        ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
+            appendInt(mut b, int(v))
+        }
+        ~u8, ~u16, ~u32, ~u64 {
+            appendUint(mut b, u64(v))
+        }
+        ~f32, ~f64 {
+            appendFloat(mut b, f64(v))
+        }
+        ~string {
+            appendUint(mut b, u64(len(v)))
+            append(mut b, []u8(string(v))...)
+        }
+        []u8 {
+            appendBytes(mut b, v)
+        }
+        []E {
+            appendUint(mut b, u64(len(v)))
+            for i in 0..len(v) {
+                let ?err = e.encodeValue(mut out, mut b, v[i])
+            }
+        }
+        [N]E {
+            appendUint(mut b, u64(N))
+            for i in 0..N {
+                let ?err = e.encodeValue(mut out, mut b, v[i])
+            }
+        }
+        map[K]V {
+            appendUint(mut b, u64(len(v)))
+            for k, x in v {
+                let ?kerr = e.encodeValue(mut out, mut b, k)
+                let ?xerr = e.encodeValue(mut out, mut b, x)
+            }
+        }
+        * E {
+            return e.encodeValue[E](mut out, mut b, v)
+        }
+        struct {
+            return e.encodeStruct(mut out, mut b, v)
+        }
+        interface {
+            return e.encodeIface(mut out, mut b, v)
+        }
+        else {
+            return error("gob: type " + goName(typeName(T)) + " not supported")
+        }
+    }
+    return error.No
+}
+
+// encodeStruct writes the fields that are not zero as (delta, value)
+// pairs, then a zero delta.
+func (e mut Encoder) encodeStruct[T any](out mut []u8, b mut []u8, v T) error {
+    let mut last = -1
+    let mut i = 0
+    for _, f in fields(v) {
+        if !isSendable(f) {
+            continue
+        }
+        if !omit(f) {
+            appendUint(mut b, u64(i - last))
+            last = i
+            let ?err = e.encodeValue(mut out, mut b, f)
+        }
+        i++
+    }
+    appendUint(mut b, 0)
+    return error.No
+}
+
+func isSendable[F any](_f F) bool {
+    return sendable[F]()
+}
+
+// omit: a struct field gob leaves out (Go's: zero numbers, false, empty
+// strings, slices and maps, empty interfaces; never structs or arrays).
+func omit[F any](f F) bool {
+    match type F {
+        implements GobEncoder, implements encoding.BinaryMarshaler, implements encoding.TextMarshaler {
+            return isZero(f)
+        }
+        ~bool {
+            return !bool(f)
+        }
+        ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
+            return int(f) == 0
+        }
+        ~u8, ~u16, ~u32, ~u64 {
+            return u64(f) == 0
+        }
+        ~f32, ~f64 {
+            return f64(f) == 0.0
+        }
+        ~string {
+            return len(f) == 0
+        }
+        []E, map[K]V {
+            return len(f) == 0
+        }
+        * E {
+            return omit[E](f)
+        }
+        interface {
+            return isZero(f)
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// encodeIface writes an interface value: the concrete type's name (empty
+// for an empty interface), its type id, then its encoding with its
+// length.
+func (e mut Encoder) encodeIface[T any](out mut []u8, b mut []u8, v T) error {
+    for x in held(v) {
+        return e.encodeHeld(mut out, mut b, x)
+    }
+    appendUint(mut b, 0)
+    return error.No
+}
+
+func (e mut Encoder) encodeHeld[X any](out mut []u8, b mut []u8, x X) error {
+    let name = e.nameOf[X]()
+    appendStr(mut b, name)
+    let id, ?err = e.define[X](mut out)
+    appendInt(mut b, id)
+    let mut data []u8
+    let ?verr = e.encodeTop(mut out, mut data, x)
+    appendBytes(mut b, data)
+    return error.No
+}
+
+func (e Encoder) nameOf[X any]() string {
+    match type X {
+        *E {
+            return e.nameOf[E]() // boxes are flattened: Go names a *T by its T
+        }
+        else {
+        }
+    }
+    let k = typeName(X)
+    if e.names.has(k) {
+        let n, _ = e.names.getClone(k)
+        return n
+    }
+    return goName(k)
+}
+
+func appendCommon(b mut []u8, name string, id int) {
+    if name != "" {
+        appendUint(mut b, 1)
+        appendStr(mut b, name)
+        appendUint(mut b, 1)
+    } else {
+        appendUint(mut b, 2)
+    }
+    appendInt(mut b, id)
+    appendUint(mut b, 0)
+}
+
+// define returns T's type id, sending T's definition (after those of the
+// types it holds) the first time.
+func (e mut Encoder) define[T any](out mut []u8) (int, error) {
+    let mk = marshalerKind[T]()
+    if mk < 0 {
+        match type T {
+            ~bool {
+                return tBool, error.No
+            }
+            ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
+                return tInt, error.No
+            }
+            ~u8, ~u16, ~u32, ~u64 {
+                return tUint, error.No
+            }
+            ~f32, ~f64 {
+                return tFloat, error.No
+            }
+            ~string {
+                return tString, error.No
+            }
+            []u8 {
+                return tBytes, error.No
+            }
+            interface {
+                return tInterface, error.No
+            }
+            * E {
+                return e.define[E](mut out)
+            }
+            else {
+            }
+        }
+    }
+    let key = typeName(T)
+    if e.ids.has(key) {
+        let known, _ = e.ids.get(key)
+        return known, error.No
+    }
+    let id = e.next
+    e.next++
+    e.ids.set(clone(key), id)
+    let mut msg []u8
+    appendInt(mut msg, -id)
+    if mk >= 0 {
+        appendUint(mut msg, u64(mk + 1))
+        appendUint(mut msg, 1)
+        appendCommon(mut msg, shortName(key), id)
+        appendUint(mut msg, 0)
+    } else {
+        match type T {
+            []E {
+                let elem, ?err = e.define[E](mut out)
+                appendUint(mut msg, 2)
+                appendUint(mut msg, 1)
+                appendCommon(mut msg, goName(key), id)
+                appendUint(mut msg, 1)
+                appendInt(mut msg, elem)
+                appendUint(mut msg, 0)
+            }
+            [N]E {
+                let elem, ?err = e.define[E](mut out)
+                appendUint(mut msg, 1)
+                appendUint(mut msg, 1)
+                appendCommon(mut msg, goName(key), id)
+                appendUint(mut msg, 1)
+                appendInt(mut msg, elem)
+                if N != 0 {
+                    appendUint(mut msg, 1)
+                    appendInt(mut msg, N)
+                }
+                appendUint(mut msg, 0)
+            }
+            map[K]V {
+                let kid, ?kerr = e.define[K](mut out)
+                let vid, ?verr = e.define[V](mut out)
+                appendUint(mut msg, 4)
+                appendUint(mut msg, 1)
+                appendCommon(mut msg, goName(key), id)
+                appendUint(mut msg, 1)
+                appendInt(mut msg, kid)
+                appendUint(mut msg, 1)
+                appendInt(mut msg, vid)
+                appendUint(mut msg, 0)
+            }
+            struct {
+                let z T
+                let mut names []string
+                let mut fids []int
+                for name, f in fields(z) {
+                    if isSendable(f) {
+                        let fid, ?ferr = e.defineOf(mut out, f)
+                        append(mut names, clone(name))
+                        append(mut fids, fid)
+                    }
+                }
+                if len(names) == 0 {
+                    let _x, _ = e.ids.del(key)
+                    return 0, error("gob: type " + goName(key) + " has no exported fields")
+                }
+                appendUint(mut msg, 3)
+                appendUint(mut msg, 1)
+                appendCommon(mut msg, shortName(key), id)
+                appendUint(mut msg, 1)
+                appendUint(mut msg, u64(len(names)))
+                for i in 0..len(names) {
+                    appendUint(mut msg, 1)
+                    appendStr(mut msg, names[i])
+                    appendUint(mut msg, 1)
+                    appendInt(mut msg, fids[i])
+                    appendUint(mut msg, 0)
+                }
+                appendUint(mut msg, 0)
+            }
+            else {
+                return 0, error("gob: type " + goName(key) + " not supported")
+            }
+        }
+    }
+    appendUint(mut msg, 0)
+    appendUint(mut out, u64(len(msg)))
+    append(mut out, msg...)
+    return id, error.No
+}
+
+func (e mut Encoder) defineOf[F any](out mut []u8, _f F) (int, error) {
+    return e.define[F](mut out)
+}

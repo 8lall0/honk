@@ -430,6 +430,28 @@ changed) before committing.
   spec: Go's assignability rule spelled out, where `own` is written (moves
   into calls only). honk fmt keeps `{ k: v }` for map literals, as for
   struct literals.
+- **encoding/asn1 and encoding/gob** (2026-11-20, phase 5 done): asn1
+  is Go's asn1.go/marshal.go ported over match type + fields(v, "asn1")
+  (structural errors through fmt.Errorf on ErrStructure/ErrSyntax: Go's
+  texts; `tag:<ptr>` in Go's tags-don't-match text is the value here);
+  examples/asn1_port = Go's output (190 lines), fuzz FuzzASN1 (Marshal's
+  output always one SEQUENCE: optional fields make the mapping ambiguous,
+  Go fails the same round trips). gob is Go's wire format (encode.hk:
+  definitions inner-first as separate messages, ids per Encoder from 64,
+  names Go's (`goName`: i64 → int64, main's types main.T, boxes by their
+  base); decode.hk: Go's decodeTypeSequence (inline definitions in
+  interface values), field matching by name per (type, remote id) checked
+  once (`checked`), ignore by wire type, Go's error texts; interface
+  values by a per-Decoder registry of decoding closures (Register[T]) and
+  `held(x)` + `take` to convert to a non-any interface). examples/gob_port
+  decodes Go's streams; Go decodes ours (main.go.txt's decode mode).
+  time.Time MarshalBinary/UnmarshalBinary/GobEncode/GobDecode and
+  big.Int GobEncode/GobDecode/Bytes/SetBytes (Go's formats),
+  bytes.Compare. Language bits it needed: match type `~T` patterns
+  (TypePattern.Tilde: T or a defined type over T), `T(x)` for a type
+  parameter (`typeParamConversion`: basic, defined, unnamed composite),
+  `string(s)` of a string (a clone), `true`/`false` into defined bools and
+  `!x` keeping a defined bool's type.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1066,7 +1088,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli encoding/xml slices cmp bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli encoding/xml encoding/asn1 encoding/gob slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
@@ -1283,6 +1305,14 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
+  - encoding/gob: streams decode both ways with Go's but differ in bytes
+    (Go numbers types per process and names them where first seen);
+    types of modules other than main are named mod.T (Go's names carry
+    the import path); decoding a struct compares field names per field
+    (O(fields²) per value); interface decoding instantiates the
+    conversion for every type the program boxes (like json's held).
+  - encoding/asn1: NullRawValue is a function and NullBytes an array (no
+    slice constants).
   - fmt scanning: a Scanner reads only its operand's token (Go's sees
     the rest of the input); defined types (time.Duration...) cannot be
     scanned into ("can't scan type": Go scans them by kind).

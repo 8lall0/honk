@@ -192,12 +192,12 @@ func (f mut formatter) analyze() {
         }
     }
     for i in 0..n {
-        if ambiguous(f.toks[i]) || f.toks[i].isOp("!") {
+        if ambiguous(f.toks[i]) || f.toks[i].isOp("!") || f.toks[i].isOp("~") {
             // "a -b": a prefix by its spacing, unless the line ends there
             // (or a comment follows: no operand)
             let sameLine = i + 1 < n && f.toks[i + 1].Pos.Line == f.toks[i].Pos.Line && f.toks[i + 1].Kind != TokComment
             let prefix = !f.operand(i - 1) || (f.spaced[i] && sameLine && !f.spaced[i + 1] && f.toks[i].Text != "!")
-            f.unary[i] = prefix || f.toks[i].Text == "!"
+            f.unary[i] = prefix || f.toks[i].Text == "!" || f.toks[i].Text == "~"
         }
         if f.toks[i].isOp("{") {
             f.openKind[i] = f.braceKind(i)
@@ -279,10 +279,10 @@ func (f formatter) space(b int) bool {
         let o = f.match[b]
         return o < 0 || f.openKind[o] != openPlain
     }
-    if (ambiguous(ta) || ta.isOp("!")) && f.unary[a] {
+    if (ambiguous(ta) || ta.isOp("!") || ta.isOp("~")) && f.unary[a] {
         return false
     }
-    if (ambiguous(tb) || tb.isOp("!")) && f.unary[b] {
+    if (ambiguous(tb) || tb.isOp("!") || tb.isOp("~")) && f.unary[b] {
         return !(ta.isOp("]") && f.typeBr[a])
     }
     if binaryOp(ta) || binaryOp(tb) {

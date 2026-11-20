@@ -1,0 +1,547 @@
+module asn1
+
+import "bytes"
+import "math/big"
+import "slices"
+import "time"
+
+// int64Bytes is i as a minimal two's complement big-endian INTEGER body.
+func appendInt64(dst mut []u8, i int) {
+    let mut n = 1
+    let mut x = i
+    for x > 127 {
+        n++
+        x = x >> 8
+    }
+    for x < -128 {
+        n++
+        x = x >> 8
+    }
+    for j in 0..n {
+        append(mut dst, u8((i >> ((n - 1 - j) * 8)) & 255))
+    }
+}
+
+func base128IntLength(n int) int {
+    if n == 0 {
+        return 1
+    }
+    let mut l = 0
+    for let mut i = n; i > 0; i = i >> 7 {
+        l++
+    }
+    return l
+}
+
+func appendBase128Int(dst mut []u8, n int) {
+    let l = base128IntLength(n)
+    for let mut i = l - 1; i >= 0; i-- {
+        let mut o = u8((n >> (i * 7)) & 0x7f)
+        if i != 0 {
+            o = o | 0x80
+        }
+        append(mut dst, o)
+    }
+}
+
+func appendBigInt(dst mut []u8, n big.Int) {
+    if n.Sign() < 0 {
+        // A negative number has to be converted to two's-complement form.
+        // So we'll invert and subtract 1. If the most-significant-bit
+        // isn't set then we'll need to pad the beginning with 0xff in
+        // order to keep the number negative.
+        let mut nMinus1 = n.Neg()
+        nMinus1.SubAssign(big.NewInt(1))
+        let mut bs = nMinus1.Bytes()
+        for i in 0..len(bs) {
+            bs[i] = bs[i] ^ 0xff
+        }
+        if len(bs) == 0 || bs[0] & 0x80 == 0 {
+            append(mut dst, 0xff)
+        }
+        append(mut dst, bs...)
+    } else if n.Sign() == 0 {
+        // Zero is written as a single 0 zero rather than no bytes.
+        append(mut dst, 0x00)
+    } else {
+        let bs = n.Bytes()
+        if len(bs) > 0 && bs[0] & 0x80 != 0 {
+            // We'll have to pad this with 0x00 in order to stop it looking
+            // like a negative number.
+            append(mut dst, 0x00)
+        }
+        append(mut dst, bs...)
+    }
+}
+
+func appendLength(dst mut []u8, i int) {
+    let mut n = lengthLength(i)
+    for n > 0 {
+        append(mut dst, u8((i >> ((n - 1) * 8)) & 255))
+        n--
+    }
+}
+
+func lengthLength(i0 int) int {
+    let mut numBytes = 1
+    let mut i = i0
+    for i > 255 {
+        numBytes++
+        i = i >> 8
+    }
+    return numBytes
+}
+
+func appendTagAndLength(dst mut []u8, t tagAndLength) {
+    let mut b = u8(t.class) << 6
+    if t.isCompound {
+        b = b | 0x20
+    }
+    if t.tag >= 31 {
+        b = b | 0x1f
+        append(mut dst, b)
+        appendBase128Int(mut dst, t.tag)
+    } else {
+        b = b | u8(t.tag)
+        append(mut dst, b)
+    }
+    if t.length >= 128 {
+        let l = lengthLength(t.length)
+        append(mut dst, 0x80 | u8(l))
+        appendLength(mut dst, t.length)
+    } else {
+        append(mut dst, u8(t.length))
+    }
+}
+
+func appendObjectIdentifier(dst mut []u8, oid []int) error {
+    if len(oid) < 2 || oid[0] > 2 || oid[0] < 2 && oid[1] >= 40 {
+        return structural("invalid object identifier")
+    }
+    appendBase128Int(mut dst, oid[0] * 40 + oid[1])
+    for i in 2..len(oid) {
+        appendBase128Int(mut dst, oid[i])
+    }
+    return error.No
+}
+
+func appendPrintableString(dst mut []u8, s string) error {
+    for i in 0..len(s) {
+        // The asterisk is often used in PrintableString, even though it
+        // is invalid. If a PrintableString was specifically requested then
+        // the asterisk is permitted by this code. Ampersand is allowed in
+        // parsing due a handful of CA certificates, however when making
+        // new certificates it is rejected.
+        if !isPrintable(s[i], true, false) {
+            return structural("PrintableString contains invalid character")
+        }
+    }
+    append(mut dst, []u8(s)...)
+    return error.No
+}
+
+func appendIA5String(dst mut []u8, s string) error {
+    for i in 0..len(s) {
+        if s[i] > 127 {
+            return structural("IA5String contains invalid character")
+        }
+    }
+    append(mut dst, []u8(s)...)
+    return error.No
+}
+
+func appendNumericString(dst mut []u8, s string) error {
+    for i in 0..len(s) {
+        if !isNumeric(s[i]) {
+            return structural("NumericString contains invalid character")
+        }
+    }
+    append(mut dst, []u8(s)...)
+    return error.No
+}
+
+func appendTwoDigits(dst mut []u8, v int) {
+    append(mut dst, u8('0' + (v / 10) % 10))
+    append(mut dst, u8('0' + v % 10))
+}
+
+func appendFourDigits(dst mut []u8, v int) {
+    append(mut dst, u8('0' + (v / 1000) % 10))
+    append(mut dst, u8('0' + (v / 100) % 10))
+    append(mut dst, u8('0' + (v / 10) % 10))
+    append(mut dst, u8('0' + v % 10))
+}
+
+func outsideUTCRange(t time.Time) bool {
+    let year = t.Year()
+    return year < 1950 || year >= 2050
+}
+
+func appendUTCTime(dst mut []u8, t time.Time) error {
+    let year = t.Year()
+    if 1950 <= year && year < 2000 {
+        appendTwoDigits(mut dst, year - 1900)
+    } else if 2000 <= year && year < 2050 {
+        appendTwoDigits(mut dst, year - 2000)
+    } else {
+        return structural("cannot represent time as UTCTime")
+    }
+    appendTimeCommon(mut dst, t)
+    return error.No
+}
+
+func appendGeneralizedTime(dst mut []u8, t time.Time) error {
+    let year = t.Year()
+    if year < 0 || year > 9999 {
+        return structural("cannot represent time as GeneralizedTime")
+    }
+    appendFourDigits(mut dst, year)
+    appendTimeCommon(mut dst, t)
+    return error.No
+}
+
+func appendTimeCommon(dst mut []u8, t time.Time) {
+    let _y, month, day = t.Date()
+    appendTwoDigits(mut dst, int(month))
+    appendTwoDigits(mut dst, day)
+    let hour, min, sec = t.Clock()
+    appendTwoDigits(mut dst, hour)
+    appendTwoDigits(mut dst, min)
+    appendTwoDigits(mut dst, sec)
+    let _z, offset = t.Zone()
+    if offset / 60 == 0 {
+        append(mut dst, 'Z')
+        return
+    }
+    if offset > 0 {
+        append(mut dst, '+')
+    } else {
+        append(mut dst, '-')
+    }
+    let mut offsetMinutes = offset / 60
+    if offsetMinutes < 0 {
+        offsetMinutes = -offsetMinutes
+    }
+    appendTwoDigits(mut dst, offsetMinutes / 60)
+    appendTwoDigits(mut dst, offsetMinutes % 60)
+}
+
+func stripTagAndLength(b []u8) []u8 {
+    let _t, offset, err = parseTagAndLength(b, 0)
+    if err != error.No {
+        return clone(b)
+    }
+    return clone(b[offset:])
+}
+
+// makeBody appends the contents of v's encoding to dst.
+func makeBody[T any](dst mut []u8, v T, params fieldParameters) error {
+    match type T {
+        Flag {
+        }
+        time.Time {
+            if params.timeType == TagGeneralizedTime || outsideUTCRange(v) {
+                return appendGeneralizedTime(mut dst, v)
+            }
+            return appendUTCTime(mut dst, v)
+        }
+        BitString {
+            append(mut dst, u8((8 - v.BitLength % 8) % 8))
+            append(mut dst, v.Bytes...)
+        }
+        ObjectIdentifier {
+            return appendObjectIdentifier(mut dst, v)
+        }
+        big.Int {
+            appendBigInt(mut dst, v)
+        }
+        * big.Int {
+            appendBigInt(mut dst, v)
+        }
+        ~bool {
+            if bool(v) {
+                append(mut dst, 0xff)
+            } else {
+                append(mut dst, 0x00)
+            }
+        }
+        ~int, ~i8, ~i16, ~i32, ~i64 {
+            appendInt64(mut dst, int(v))
+        }
+        struct {
+            return structBody(mut dst, v)
+        }
+        []u8 {
+            append(mut dst, v...)
+        }
+        []E {
+            if len(v) <= 1 || !params.set {
+                let fp = fieldParameters{}
+                for i in 0..len(v) {
+                    let ?err = makeField(mut dst, v[i], fp)
+                }
+                return error.No
+            }
+            // a SET OF: the elements' encodings in order (DER)
+            let mut l [][]u8
+            let fp = fieldParameters{}
+            for i in 0..len(v) {
+                let mut e []u8
+                let ?err = makeField(mut e, v[i], fp)
+                append(mut l, own e)
+            }
+            slices.SortFunc(mut l, func(a []u8, b []u8) int {
+                return bytes.Compare(a, b)
+            })
+            for b in l {
+                append(mut dst, b...)
+            }
+        }
+        ~string {
+            let s = string(v)
+            match params.stringType {
+                TagIA5String {
+                    return appendIA5String(mut dst, s)
+                }
+                TagPrintableString {
+                    return appendPrintableString(mut dst, s)
+                }
+                TagNumericString {
+                    return appendNumericString(mut dst, s)
+                }
+                else {
+                    append(mut dst, []u8(s)...)
+                }
+            }
+        }
+        else {
+            return structural("unknown Go type")
+        }
+    }
+    return error.No
+}
+
+func structBody[T any](dst mut []u8, v T) error {
+    for name, _f in fields(v, "*") {
+        if !exported(name) {
+            return structural("struct contains unexported fields")
+        }
+    }
+    let mut i = 0
+    for _, f in fields(v, "asn1") {
+        if i == 0 {
+            let raw, isRaw = rawContentOf(f)
+            if isRaw && len(raw) > 0 {
+                // The RawContents will contain the tag and length fields
+                // but we'll also be writing those ourselves, so we strip
+                // them out of bytes
+                append(mut dst, stripTagAndLength(raw)...)
+                return error.No
+            }
+            if isRaw {
+                i++
+                continue
+            }
+        }
+        i++
+        let ?err = makeField(mut dst, f, parseFieldParameters(tag(f, "asn1")))
+    }
+    return error.No
+}
+
+func rawContentOf[T any](v T) ([]u8, bool) {
+    match type T {
+        RawContent {
+            return clone(v), true
+        }
+        else {
+            return []u8{}, false
+        }
+    }
+}
+
+// isEmptySlice: Go's omitempty, a slice of no elements.
+func isEmptySlice[T any](v T) bool {
+    match type T {
+        []E {
+            return len(v) == 0
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// equalsDefault: an integer equal to the field's default value.
+func equalsDefault[T any](v T, d int) (bool, bool) {
+    match type T {
+        ~int, ~i8, ~i16, ~i32, ~i64 {
+            return int(v) == d, true
+        }
+        else {
+            return false, false
+        }
+    }
+}
+
+// isTime and isString pick out the types tagged with a time or string
+// type.
+func timeOf[T any](v T) (time.Time, bool) {
+    match type T {
+        time.Time {
+            return v, true
+        }
+        else {
+            return time.Time{}, false
+        }
+    }
+}
+
+func stringOf[T any](v T) (string, bool) {
+    match type T {
+        ~string {
+            return string(v), true
+        }
+        else {
+            return "", false
+        }
+    }
+}
+
+// makeField appends the whole encoding of v (tag, length, contents) to
+// dst; nothing for an omitted field.
+func makeField[T any](dst mut []u8, v T, params0 fieldParameters) error {
+    let mut params = params0
+    // If the field is an interface{} then recurse into it.
+    match type T {
+        interface {
+            if !isEmptyIface[T]() {
+                return structural("unknown Go type: " + typeName(T))
+            }
+            for x in held(v) {
+                return makeField(mut dst, x, params)
+            }
+            return error("asn1: cannot marshal nil value")
+        }
+        else {
+        }
+    }
+    if params.omitEmpty && isEmptySlice(v) {
+        return error.No
+    }
+    if params.optional && params.hasDefault {
+        let eq, isInt = equalsDefault(v, params.defaultValue)
+        if isInt && eq {
+            return error.No
+        }
+    }
+    // If no default value is given then the zero value for the type is
+    // assumed to be the default value. This isn't obviously the correct
+    // behavior, but it's what Go has traditionally done.
+    if params.optional && !params.hasDefault && isZero(v) {
+        return error.No
+    }
+    match type T {
+        RawValue {
+            if len(v.FullBytes) != 0 {
+                append(mut dst, v.FullBytes...)
+                return error.No
+            }
+            appendTagAndLength(mut dst, tagAndLength{ class: v.Class, tag: v.Tag, length: len(v.Bytes), isCompound: v.IsCompound })
+            append(mut dst, v.Bytes...)
+            return error.No
+        }
+        else {
+        }
+    }
+    let matchAny, tag0, isCompound, ok = universal[T]()
+    if !ok || matchAny {
+        return structural("unknown Go type: " + typeName(T))
+    }
+    let mut tag = tag0
+    if params.timeType != 0 && tag != TagUTCTime {
+        return structural("explicit time type given to non-time member")
+    }
+    if params.stringType != 0 && tag != TagPrintableString {
+        return structural("explicit string type given to non-string member")
+    }
+    if tag == TagPrintableString {
+        if params.stringType == 0 {
+            // This is a string without an explicit string type. We'll use
+            // a PrintableString if the character set in the string is
+            // sufficiently limited, otherwise we'll use a UTF8String.
+            let s, _ = stringOf(v)
+            for r in s {
+                if r >= rune(0x80) || !isPrintable(u8(r), false, false) {
+                    tag = TagUTF8String
+                    break
+                }
+            }
+        } else {
+            tag = params.stringType
+        }
+    } else if tag == TagUTCTime {
+        let t, _ = timeOf(v)
+        if params.timeType == TagGeneralizedTime || outsideUTCRange(t) {
+            tag = TagGeneralizedTime
+        }
+    }
+    if params.set {
+        if tag != TagSequence {
+            return structural("non sequence tagged as set")
+        }
+        tag = TagSet
+    }
+    // makeField can be called for a slice that should be treated as a SET
+    // but doesn't have params.set set, for instance when using a slice
+    // with the SET type name suffix. In this case getUniversalType
+    // returns TagSet, but makeBody doesn't know about that so we need to
+    // set params.set.
+    if tag == TagSet && !params.set {
+        params.set = true
+    }
+    let mut body []u8
+    let ?err = makeBody(mut body, v, params)
+    let bodyLen = len(body)
+    let mut class = ClassUniversal
+    if params.hasTag {
+        if params.application {
+            class = ClassApplication
+        } else if params.private {
+            class = ClassPrivate
+        } else {
+            class = ClassContextSpecific
+        }
+        if params.explicit {
+            let mut inner []u8
+            appendTagAndLength(mut inner, tagAndLength{ class: ClassUniversal, tag: tag, length: bodyLen, isCompound: isCompound })
+            appendTagAndLength(mut dst, tagAndLength{ class: class, tag: params.tag, length: bodyLen + len(inner), isCompound: true })
+            append(mut dst, inner...)
+            append(mut dst, body...)
+            return error.No
+        }
+        // implicit tag.
+        tag = params.tag
+    }
+    appendTagAndLength(mut dst, tagAndLength{ class: class, tag: tag, length: bodyLen, isCompound: isCompound })
+    append(mut dst, body...)
+    return error.No
+}
+
+// Marshal returns the ASN.1 encoding of v (see the package comment for
+// the types and the field tags).
+func Marshal[T any](v T) ([]u8, error) {
+    return MarshalWithParams(v, "")
+}
+
+// MarshalWithParams allows field parameters to be specified for the
+// top-level element. The form of the params is the same as the field
+// tags.
+func MarshalWithParams[T any](v T, params string) ([]u8, error) {
+    let mut out []u8
+    let err = makeField(mut out, v, parseFieldParameters(params))
+    if err != error.No {
+        return []u8{}, err
+    }
+    return out, error.No
+}
