@@ -14,7 +14,7 @@ import "strings"
 enum Value {
     Null
     Bool(bool)
-    Number(string) // the literal's text, as Go's json.Number
+    Num(string) // the literal's text (exact: big integers too)
     String(string)
     Array([]Value)
     Object([]Member) // in order; a key may repeat (Get finds the last)
@@ -28,7 +28,7 @@ struct Member {
 
 // Int is the number n.
 func Int(n int) Value {
-    return Number(str(n))
+    return Num(str(n))
 }
 
 // Float is the number f, written as Go writes a float64 (no exponent
@@ -48,7 +48,7 @@ func Float(f f64) (Value, error) {
         // e-07 → e-7, as Go
         s = clone(s[0:n - 2]) + clone(s[n - 1:n])
     }
-    return Number(own s), error.No
+    return Num(own s), error.No
 }
 
 // ---------- reading ----------
@@ -77,8 +77,8 @@ func Parse(data string) (Value, error) {
 }
 
 // Valid reports whether data is one JSON value.
-func Valid(data string) bool {
-    let _, err = Parse(data)
+func Valid(data []u8) bool {
+    let _, err = Parse(validUTF8(data))
     return err == error.No
 }
 
@@ -450,7 +450,7 @@ func (p mut parser) number(s string) Value {
             p.i++
         }
     }
-    return Number(clone(s[start:p.i]))
+    return Num(clone(s[start:p.i]))
 }
 
 // lit reads the literal word (its first character already seen).
@@ -471,19 +471,20 @@ func (p mut parser) lit(s string, word string) {
 
 // ---------- writing ----------
 
-// Marshal writes v as compact JSON. A Number whose text is not a JSON
-// number is an error ("" writes 0, as Go).
-func Marshal(v Value) (string, error) {
+// MarshalValue writes a tree as compact JSON text (Marshal does the same
+// for a Value, as bytes). A Num whose text is not a JSON number is an
+// error ("" writes 0, as Go).
+func MarshalValue(v Value) (string, error) {
     let mut out = ""
-    let ?err = write(mut out, v, false, "", "", 0)
+    let ?err = write(mut out, v, false, "", "", 0, true)
     return out, error.No
 }
 
-// MarshalIndent is Marshal with each element on a line of its own,
-// starting with prefix and indented by indent per level (as Go's).
-func MarshalIndent(v Value, prefix string, indent string) (string, error) {
+// MarshalValueIndent is MarshalValue with each element on a line of its
+// own, starting with prefix and indented by indent per level.
+func MarshalValueIndent(v Value, prefix string, indent string) (string, error) {
     let mut out = ""
-    let ?err = write(mut out, v, true, prefix, indent, 0)
+    let ?err = write(mut out, v, true, prefix, indent, 0, true)
     return out, error.No
 }
 
@@ -495,7 +496,7 @@ func newline(out mut string, prefix string, indent string, depth int) {
     }
 }
 
-func write(out mut string, v Value, pretty bool, prefix string, indent string, depth int) error {
+func write(out mut string, v Value, pretty bool, prefix string, indent string, depth int, html bool) error {
     match v {
         Null {
             append(mut out, "null")
@@ -507,7 +508,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
                 append(mut out, "false")
             }
         }
-        Number(n) {
+        Num(n) {
             if n == "" {
                 append(mut out, "0")
             } else if !validNumber(n) {
@@ -517,7 +518,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
             }
         }
         String(s) {
-            writeString(mut out, s)
+            writeString(mut out, s, html)
         }
         Array(vs) {
             append(mut out, "[")
@@ -528,7 +529,7 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
                 if pretty {
                     newline(mut out, prefix, indent, depth + 1)
                 }
-                let ?err = write(mut out, vs[i], pretty, prefix, indent, depth + 1)
+                let ?err = write(mut out, vs[i], pretty, prefix, indent, depth + 1, html)
             }
             if pretty && len(vs) > 0 {
                 newline(mut out, prefix, indent, depth)
@@ -544,12 +545,12 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
                 if pretty {
                     newline(mut out, prefix, indent, depth + 1)
                 }
-                writeString(mut out, ms[i].Key)
+                writeString(mut out, ms[i].Key, html)
                 append(mut out, ":")
                 if pretty {
                     append(mut out, " ")
                 }
-                let ?err = write(mut out, ms[i].Val, pretty, prefix, indent, depth + 1)
+                let ?err = write(mut out, ms[i].Val, pretty, prefix, indent, depth + 1, html)
             }
             if pretty && len(ms) > 0 {
                 newline(mut out, prefix, indent, depth)
@@ -562,16 +563,16 @@ func write(out mut string, v Value, pretty bool, prefix string, indent string, d
 
 let hexDigits = "0123456789abcdef"
 
-// writeString writes s quoted, as Go's encoder (HTML-safe): \" \\ \b \f
+// writeString writes s quoted, as Go's encoder (HTML-safe with html): \" \\ \b \f
 // \n \r \t, other controls and < > & as \u00XX, U+2028 and U+2029 as
 //   and  .
-func writeString(out mut string, s string) {
+func writeString(out mut string, s string, html bool) {
     append(mut out, "\"")
     let mut start = 0
     for let mut i = 0; i < len(s); {
         let c = s[i]
         if c < 128 {
-            if c >= 32 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+            if c >= 32 && c != '"' && c != '\\' && (!html || c != '<' && c != '>' && c != '&') {
                 i++
                 continue
             }
@@ -688,7 +689,7 @@ func (v Value) AsString() (string, bool) {
 
 // AsFloat returns a number as a float.
 func (v Value) AsFloat() (f64, bool) {
-    if v is Number(n) {
+    if v is Num(n) {
         let f, err = strconv.ParseFloat(n)
         return f, err == error.No
     }
@@ -697,7 +698,7 @@ func (v Value) AsFloat() (f64, bool) {
 
 // AsInt returns a number written as an integer that fits an int.
 func (v Value) AsInt() (int, bool) {
-    if v is Number(n) {
+    if v is Num(n) {
         let i, err = strconv.ParseInt(n, 10)
         return i, err == error.No
     }
@@ -720,9 +721,9 @@ func (v Value) IsNull() bool {
     return false
 }
 
-// String is v as compact JSON (an invalid Number shows as its text).
+// String is v as compact JSON (an invalid Num shows as its text).
 func (v Value) String() string {
-    let s, err = Marshal(v)
+    let s, err = MarshalValue(v)
     if err != error.No {
         return strings.TrimPrefix(str(err), "json: ")
     }

@@ -1,0 +1,38 @@
+// A never-used box passed to a read parameter: reading through it gets
+// the box installed in the argument's place, not in the parameter's copy
+// (which leaked it: found by fuzzing encoding/json under LSan).
+module main
+
+import "fmt"
+
+struct In {
+    x int
+}
+
+struct Doc {
+    h *In
+}
+
+func get(b *In) int {
+    return b.x
+}
+
+func inner(v In) int {
+    return v.x
+}
+
+func mk() *In {
+    let b *In
+    return b
+}
+
+func main() {
+    let d Doc
+    fmt.Println(get(d.h))
+    let d2 Doc
+    fmt.Println(inner(d2.h))
+    fmt.Println(get(mk()))
+    let mut d3 Doc
+    d3.h.x = 5
+    fmt.Println(get(d3.h))
+}

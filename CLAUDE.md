@@ -263,6 +263,52 @@ changed) before committing.
   Receivers are read through `recvFun(call.Fun)` (peels the type
   arguments) in own.hk, verify.hk, gexpr, gsched, distinct. Before,
   such a method was silently dropped.
+- **encoding/json without reflection** (2026-11-20, phase 4 of compile-
+  time reflection): std/encoding (Go's TextMarshaler & co.); json
+  encode.hk (`encodeValue[T]`: one `match type` over Value, RawMessage,
+  Number, Marshaler, TextMarshaler, the basic types, []u8 base64,
+  slices, arrays, maps (`encodeMap`: keys by `keyText`, sorted), boxes,
+  structs (`encodeStruct`: fields(v, "json", "omitempty omitzero
+  string"), `parseTag`, `isEmpty`, `zeroField` = IsZero method or
+  isZero), enums (serde's externally tagged form), interfaces
+  (`match held`)), decode.hk (Parse to a Value tree, then
+  `decodeValue[T]`; type errors recorded in decState with Go 1.27's
+  texts: the top struct's name and the path of keys and indexes, decoding
+  goes on; `dynamic` builds bool/f64/string/[]any/map[string]any, Number
+  with UseNumber), stream.hk (Encoder, Decoder: `valueEnd` finds a
+  value's end in buffered input, Token's states as Go's tokenState),
+  text.hk (Compact/Indent/HTMLEscape/validUTF8). The Value variant
+  Number became `Num` (Go's `json.Number` type took the name);
+  Marshal(Value) string → MarshalValue. time.Time and big.Int got Go's
+  MarshalText/MarshalJSON pairs. examples/json_struct = Go's output
+  (main.go.txt), fuzz FuzzJSONStruct (1.5M inputs clean).
+  Language/compiler work it needed: **generic methods** (above);
+  **isZero(v)** (gtypes `zeroFn`/`zeroOne`, per type like eqFn);
+  **match held v { x {..} else {..} }** (held.hk: every concrete type
+  converted to an interface is noted (`noteHeld`, from valueOfType,
+  checkArg's mut iface branch, derefArg); each statement waits in
+  `heldPending` with its context (scopes, fn, binds...) and gets one
+  arm per type after the rest is checked, to a fixed point
+  (`expandHeld`, after drainInstances), typed through `c.directTypes`
+  (a TypeExpr id → type, read first by resolveType)); **replacing a
+  mut interface** (Symbol.Slot: let borrows, enum is-bindings and get
+  borrows of an interface slot are assignable; a mut interface
+  parameter assigned whole is recorded by views.hk's growParam, and
+  ViewArg.Iface records concrete values converted at a call, refused
+  for a replacing callee; a function used as a value (`c.funcValues`)
+  cannot replace one; interface method calls too; verify.hk writes
+  interface parameters as growable ("s"), a converted argument as a view
+  (`c.vconv`, not to function values), and `value fid idx...` facts that
+  Verify.lean's checkViews refuses when such a parameter grows:
+  VerifyViews' proof takes the extra refusal); templates using fields/variants are checked per
+  instance too (parser), and an instance with archetype type arguments
+  of such a template is not checked (`anyArchetype`); imports used only
+  by per-instance templates count as used (`syntax.NamesIn`); match
+  type patterns refuse names of non-types; `let ?e = value` (not only
+  calls) in the backend; `_x` is-bindings need not be used. Bug found
+  by the fuzzer: a never-used box passed to a read parameter leaked the
+  box a read installed in the parameter's copy (readArg now installs it
+  in the argument's place; examples/box_read_param).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1112,6 +1158,12 @@ borrows; most others are real conflicts with `g mut` methods).
 
 - **Limits to address later** (user's call, 2026-11-19: keep this list
   current; remove an item when it is done):
+  - encoding/json: Go's nil slices/maps encode as null, Honk's empty
+    ones as []/{} (no nil in the language); no `json:",inline"`, no
+    embedded structs (Honk has none); a `match held` (an interface
+    value being encoded) instantiates the encoder for every type the
+    program boxes, which grows code in big programs using json with
+    interfaces.
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.
@@ -1360,7 +1412,7 @@ borrows; most others are real conflicts with `g mut` methods).
   through a division by zero or a u64 conversion (std has no panic
   built-in).
 - **encoding/json** (2026-11-04, no reflection): `json.Value` enum
-  (Null, Bool, Number(text), String, Array, Object([]Member) in order);
+  (Null, Bool, Num(text) (Number until 2026-11-20), String, Array, Object([]Member) in order);
   Parse = Go's validation + messages (as of Go 1.27: "invalid escape
   sequence `\x` in string", "exceeded max depth" past 10000), then the
   tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,

@@ -35,13 +35,13 @@ func FuzzJSON(f mut testing.F) {
             return
         }
         let v, err = json.Parse(s)
-        if json.Valid(s) != (err == error.No) {
+        if json.Valid([]u8(s)) != (err == error.No) {
             t.Error("Valid and Parse disagree:", err)
         }
         if err != error.No {
             return
         }
-        let m1, err1 = json.Marshal(v)
+        let m1, err1 = json.MarshalValue(v)
         if err1 != error.No {
             t.Error("Marshal:", err1)
             return
@@ -51,7 +51,7 @@ func FuzzJSON(f mut testing.F) {
             t.Error("Marshal's output does not parse:", err2, m1)
             return
         }
-        let m2, _ = json.Marshal(v2)
+        let m2, _ = json.MarshalValue(v2)
         if m1 != m2 {
             t.Error("not a fixed point:", m1, "then", m2)
         }
@@ -122,6 +122,60 @@ func FuzzQuery(f mut testing.F) {
         let e2 = v2.Encode()
         if e1 != e2 {
             t.Error("not a fixed point:", e1, "then", e2)
+        }
+    })
+}
+
+struct fzInner {
+    X int    `json:"x,omitempty"`
+    Y string `json:"y"`
+}
+
+enum fzShape {
+    Dot
+    Circle(f64)
+    Box(int, int)
+}
+
+struct fzDoc {
+    A string         `json:"a"`
+    B []int          `json:"b"`
+    C map[string]f64 `json:"c"`
+    D [2]u8          `json:"d"`
+    E any            `json:"e"`
+    F fzShape        `json:"f"`
+    G []fzInner      `json:"g"`
+    H *fzInner       `json:"h"`
+    I bool           `json:"i,string"`
+    J map[int]string `json:"j"`
+    K []u8           `json:"k"`
+    L i8             `json:"l"`
+}
+
+// FuzzJSONStruct: any input decodes into a struct or fails cleanly; what
+// decodes marshals, and decoding that again reaches a fixed point.
+func FuzzJSONStruct(f mut testing.F) {
+    f.Add([]u8(`{"a":"x","b":[1,2],"c":{"k":1.5},"d":[1,2],"e":[1,"s",null],"f":{"Box":[1,2]},"g":[{"x":1,"y":"z"}],"h":{"y":"q"},"i":"true","j":{"3":"c"},"k":"aGk=","l":-3}`))
+    f.Add([]u8(`{"f":"Dot","e":{"n":{"m":[true]}}}`))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut d fzDoc
+        if json.Unmarshal(data, mut d) != error.No {
+            return
+        }
+        let m1, err1 = json.Marshal(d)
+        if err1 != error.No {
+            t.Error("Marshal after Unmarshal:", err1)
+            return
+        }
+        let mut d2 fzDoc
+        let err2 = json.Unmarshal(m1, mut d2)
+        if err2 != error.No {
+            t.Error("Unmarshal of Marshal's output:", err2)
+            return
+        }
+        let m2, _ = json.Marshal(d2)
+        if !bytes.Equal(m1, m2) {
+            t.Error("not a fixed point")
         }
     })
 }

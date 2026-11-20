@@ -1,0 +1,251 @@
+// encoding/json over Go-like structs: Marshal (tags, omitempty, omitzero,
+// string, "-", maps with sorted keys, []u8 as base64, time.Time, values in
+// interfaces), Unmarshal (Go 1.27's error texts, partial results), the
+// stream Encoder and Decoder with Token, Indent/Compact/Valid, and Honk's
+// enums. main.go.txt is the Go program for the parts Go has (its output
+// differs only in type names: u8 for uint8, In for main.In).
+module main
+
+import "bytes"
+import "encoding/json"
+import "errors"
+import "fmt"
+import "io"
+import "math"
+import "time"
+
+struct Addr {
+    Street string `json:"street"`
+    Zip    int    `json:"zip,omitempty"`
+}
+
+struct User {
+    ID      int            `json:"id"`
+    Name    string         `json:"name"`
+    Email   string         `json:"email,omitempty"`
+    Age     int            `json:"age,string"`
+    Score   f64            `json:"score"`
+    Small   f32            `json:"small"`
+    Admin   bool           `json:"admin"`
+    Tags    []string       `json:"tags"`
+    Meta    map[string]int `json:"meta"`
+    Addr    Addr           `json:"addr"`
+    Raw     []u8           `json:"raw"`
+    Skip    string         `json:"-"`
+    Dash    string         `json:"-,"`
+    Plain   int
+    Arr     [3]int         `json:"arr"`
+    Zero    Addr           `json:"zero,omitzero"`
+    When    time.Time      `json:"when"`
+    Any     any            `json:"any"`
+    Html    string         `json:"html"`
+    IntKeys map[int]string `json:"intkeys"`
+    Nested  [][]f64        `json:"nested"`
+    unexp   int
+}
+
+func show[T any](v T) {
+    let b, err = json.Marshal(v)
+    let s, _ = string(b)
+    if err != error.No {
+        fmt.Println("", err)
+        return
+    }
+    fmt.Println(s, "<nil>")
+}
+
+func encodeDemo() {
+    let mut meta map[string]int
+    meta.set("z", 1)
+    meta.set("a", 2)
+    let mut ik map[int]string
+    ik.set(10, "ten")
+    ik.set(2, "two")
+    let mut inner []any
+    append(mut inner, 1.5)
+    append(mut inner, "s")
+    append(mut inner, true)
+    let mut none any
+    append(mut inner, own none)
+    let mut am map[string]any
+    am.set("k", own inner)
+    let u = User{ ID: 1, Name: "Ada", Age: 36, Score: 1.5, Small: f32(0.1), Admin: true, Tags: []string{"a", "b"}, Meta: meta,
+        Addr: Addr{ Street: "Main", Zip: 123 }, Raw: []u8("hi!"), Skip: "x", Dash: "d", Plain: 7, Arr: [3]int{1, 2, 3},
+        When: time.Date(2026, time.November, 20, 10, 30, 0, 500, time.UTC), Any: am, Html: "<a&b>", IntKeys: ik,
+        Nested: [][]f64{[]f64{1e21, 1e-7}, []f64{0.000001, 123456789.0}} }
+    show(u)
+    let b, _ = json.MarshalIndent(Addr{ Street: "S", Zip: 1 }, ">", "  ")
+    let s, _ = string(b)
+    fmt.Println(s)
+    show(math.NaN())
+    let empty []int
+    show(empty)
+    let em map[string]bool
+    show(em)
+    show("\u{2028} \u{1} \"q\" \\")
+    show(i8(-5))
+    show(u64(18446744073709551615))
+    show(f32(3.4028235e38))
+    show(1e20)
+    show(0.0)
+}
+
+struct In {
+    Zip int `json:"zip"`
+    N   u8
+}
+
+struct T {
+    A   string `json:"a"`
+    In  In     `json:"in"`
+    Arr []In
+    Q   int `json:"q,string"`
+    M   map[int]string
+}
+
+func try(s string) {
+    let mut t T
+    let err = json.Unmarshal([]u8(s), mut t)
+    fmt.Println(t, "|", err)
+}
+
+func decodeDemo() {
+    try(`{"a": 1}`)
+    try(`{"in": {"zip": "x"}}`)
+    try(`{"in": {"N": 300}}`)
+    try(`{"Arr": [{"zip": true}]}`)
+    try(`{"q": 5}`)
+    try(`{"q": "x"}`)
+    try(`{"q": "7"}`)
+    try(`{"M": {"x": "y"}}`)
+    try(`{"A": "case", "IN": {"ZIP": 3}}`)
+    try(`{"a": "x", "in": 5, "q": "1"}`)
+    try(`[1]`)
+    try(`{"a": "x"`)
+    let mut n int
+    fmt.Println(json.Unmarshal([]u8(`1.5`), mut n), json.Unmarshal([]u8(`"s"`), mut n))
+    let mut b []u8
+    fmt.Println(json.Unmarshal([]u8(`"!!"`), mut b))
+    let mut x any
+    fmt.Println(json.Unmarshal([]u8(`{"a":[1,"b",null,true]}`), mut x), x)
+}
+
+enum Shape {
+    Circle(f64)
+    Rect(f64, f64)
+    Empty
+}
+
+struct Doc {
+    Name   string  `json:"name"`
+    Shapes []Shape `json:"shapes"`
+}
+
+struct Ev {
+    Kind string `json:"kind"`
+    N    int    `json:"n"`
+}
+
+func streamDemo() {
+    let d = Doc{ Name: "pic", Shapes: []Shape{Shape.Circle(1.5), Shape.Rect(2.0, 3.0), Shape.Empty} }
+    let b, _ = json.Marshal(d)
+    let s, _ = string(b)
+    fmt.Println(s)
+    let mut back Doc
+    fmt.Println(json.Unmarshal(b, mut back), back)
+    let mut bad Doc
+    fmt.Println(json.Unmarshal([]u8(`{"shapes":["Triangle"]}`), mut bad))
+    // a stream of values
+    let mut dec = json.NewDecoder(bytes.NewBufferString(`{"kind":"a","n":1} {"kind":"b","n":2}
+[1,2]`))
+    for {
+        let mut ev Ev
+        let err = dec.Decode(mut ev)
+        if err != error.No {
+            fmt.Println("stop:", err)
+            break
+        }
+        fmt.Println(ev)
+    }
+    // tokens
+    let mut td = json.NewDecoder(bytes.NewBufferString(`{"a": [1, "x", true, null], "b": {}}`))
+    for {
+        let t, err = td.Token()
+        if errors.Is(err, io.EOF) {
+            break
+        }
+        if err != error.No {
+            fmt.Println("token error:", err)
+            break
+        }
+        fmt.Println(t)
+    }
+    // tokens then Decode of the elements
+    let mut ad = json.NewDecoder(bytes.NewBufferString(`[{"kind":"x","n":7}, {"kind":"y","n":8}]`))
+    let _open, _ = ad.Token()
+    for ad.More() {
+        let mut ev Ev
+        let err = ad.Decode(mut ev)
+        fmt.Println(ev, err)
+    }
+    let close, _ = ad.Token()
+    fmt.Println(close)
+    // an encoder
+    let mut enc = json.NewEncoder(bytes.NewBuffer(make([]u8, 0)))
+    enc.SetIndent("", " ")
+    let _ = enc.Encode(Ev{ Kind: "<z>", N: 3 })
+    enc.SetEscapeHTML(false)
+    enc.SetIndent("", "")
+    let _ = enc.Encode(Ev{ Kind: "<z>", N: 4 })
+    let w = enc.Finish()
+    if w is bytes.Buffer(buf) {
+        fmt.Print(buf.String())
+    }
+    let mut out bytes.Buffer
+    let _ = json.Indent(mut out, []u8(`{"a":[1,2],"b":{}}`), "", "  ")
+    fmt.Println(out.String())
+    let mut cmp bytes.Buffer
+    let _ = json.Compact(mut cmp, []u8("{ \"a\" : [ 1 , 2 ] }"))
+    fmt.Println(cmp.String(), json.Valid([]u8(`{}`)), json.Valid([]u8(`{`)))
+    let mut x any
+    fmt.Println(json.Unmarshal([]u8(`[1, {"k": "v"}]`), mut x), x)
+}
+
+struct Person {
+    Name string `json:"name"`
+    Age  int    `json:"age"`
+}
+
+enum Color {
+    Red
+    Rgb(u8, u8, u8)
+}
+
+func heldDemo() {
+    let mut m map[string]any
+    m.set("user", Person{ Name: "ada", Age: 36 })
+    m.set("list", []Person{Person{ Name: "b", Age: 1 }})
+    m.set("color", Color.Rgb(1, 2, 3))
+    m.set("n", 7)
+    m.set("f", 2.5)
+    let mut none any
+    m.set("none", own none)
+    let b, err = json.Marshal(m)
+    let s, _ = string(b)
+    fmt.Println(s, err)
+    let ch = make(chan int, 1)
+    let mut bad map[string]any
+    bad.set("c", own ch)
+    let _b2, err2 = json.Marshal(bad)
+    fmt.Println(err2)
+}
+
+func main() {
+    encodeDemo()
+    fmt.Println("--")
+    decodeDemo()
+    fmt.Println("--")
+    streamDemo()
+    fmt.Println("--")
+    heldDemo()
+}

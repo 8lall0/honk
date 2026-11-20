@@ -799,3 +799,45 @@ func underscoreOK(s string) bool {
     }
     return saw != '_'
 }
+
+// MarshalText is x in decimal.
+func (x Int) MarshalText() ([]u8, error) {
+    return []u8(x.String()), error.No
+}
+
+// UnmarshalText reads a decimal (or 0x, 0o, 0b prefixed) integer.
+func (z mut Int) UnmarshalText(text []u8) error {
+    let s, serr = string(text)
+    if serr != error.No {
+        return error("math/big: cannot unmarshal invalid UTF-8 into a *big.Int")
+    }
+    let v, ok = Parse(s, 0)
+    if !ok {
+        return error("math/big: cannot unmarshal " + strconvQuote(s) + " into a *big.Int")
+    }
+    z = v
+    return error.No
+}
+
+// MarshalJSON is x as a JSON number (any size).
+func (x Int) MarshalJSON() ([]u8, error) {
+    return []u8(x.String()), error.No
+}
+
+// UnmarshalJSON reads a JSON number (null leaves z as it is).
+func (z mut Int) UnmarshalJSON(text []u8) error {
+    let s, _ = string(text)
+    if s == "null" {
+        return error.No
+    }
+    let v, ok = Parse(s, 10)
+    if !ok {
+        return error("math/big: cannot unmarshal " + strconvQuote(s) + " into a *big.Int")
+    }
+    z = v
+    return error.No
+}
+
+func strconvQuote(s string) string {
+    return "\"" + s + "\""
+}

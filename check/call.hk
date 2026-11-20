@@ -363,6 +363,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
                 if why != "" {
                     c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut %v: %v", fname, exprString(a.X), c.ts.str(pt.T), why))
                 }
+                c.noteHeld(t)
             } else {
                 c.errorf(pos, fmt.Sprintf("%v: cannot pass %v (%v) as mut %v", fname, exprString(a.X), c.ts.str(t), c.ts.str(pt.T)))
             }
@@ -380,6 +381,11 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
         } else if pl.direct {
             c.paramPassed(pl.root, callee, builtin, i)
+        }
+        if pt.T > 0 && c.ts.isIface(pt.T) && pl.isPlace && (callee >= 0 || callee <= ifaceBase) && (t != pt.T || pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root)) {
+            // a value converted to the interface, or a view of one: fine unless
+            // the callee replaces the interface (checkViewArgs)
+            append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: exprString(a.X), Name: clone(fname), Iface: true })
         }
         return t
     }
@@ -417,6 +423,7 @@ func (c mut Checker) derefArg(x syntax.Expr, t int, want int) bool {
     let mut ok = inner == want
     if c.ts.isIface(want) {
         ok = c.ts.implements(inner, want) == ""
+        c.noteHeld(inner)
     }
     if ok {
         c.info.DerefArgs.set(exprId(x), true)

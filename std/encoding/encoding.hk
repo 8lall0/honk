@@ -1,0 +1,35 @@
+// Package encoding defines the interfaces that types implement to
+// convert themselves to and from bytes and text, as Go's: the formats
+// (encoding/json, ...) use them when a type has them.
+module encoding
+
+// BinaryMarshaler is a type that encodes itself as bytes.
+interface BinaryMarshaler {
+    MarshalBinary() ([]u8, error)
+}
+
+// BinaryUnmarshaler is a type that decodes itself from bytes it made.
+interface BinaryUnmarshaler {
+    mut UnmarshalBinary(data []u8) error
+}
+
+// BinaryAppender is a type that appends its binary form to b.
+interface BinaryAppender {
+    AppendBinary(b own []u8) ([]u8, error)
+}
+
+// TextMarshaler is a type that encodes itself as UTF-8 text (a JSON
+// string, a map key, an XML attribute).
+interface TextMarshaler {
+    MarshalText() ([]u8, error)
+}
+
+// TextUnmarshaler is a type that decodes itself from text it made.
+interface TextUnmarshaler {
+    mut UnmarshalText(text []u8) error
+}
+
+// TextAppender is a type that appends its text form to b.
+interface TextAppender {
+    AppendText(b own []u8) ([]u8, error)
+}

@@ -75,7 +75,8 @@ inductive Ev where
 structure Fn where
   id : String
   header : String
-  /-- a parameter, its index (r: the receiver), whether it is a slice -/
+  /-- a parameter, its index (r: the receiver), whether it may grow or be
+  replaced (a slice, or an interface replaced whole) -/
   params : List (Sym × String × Bool)
   body : List Ev
 
@@ -84,6 +85,9 @@ the methods implementing an interface method -/
 structure Facts where
   natives : List (String × List String) := []
   impls : List (String × String) := []
+  /-- functions used as values, with their interface parameters (which
+  such a function must not replace: its callers are unknown) -/
+  values : List (String × List String) := []
 
 /-! ## Reading the IR -/
 
@@ -215,6 +219,7 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
   | [] => .ok (acc.reverse, facts)
   | ("native" :: f :: idxs) :: rest => parseFns rest acc { facts with natives := (f, idxs) :: facts.natives }
   | ["impl", ik, f] :: rest => parseFns rest acc { facts with impls := (ik, f) :: facts.impls }
+  | ("value" :: f :: idxs) :: rest => parseFns rest acc { facts with values := (f, idxs) :: facts.values }
   | ("fn" :: fid :: h) :: rest => do
     let ps := rest.takeWhile (fun l => l.head? == some "param")
     let rest1 := rest.drop ps.length
@@ -688,12 +693,15 @@ def checkViews (fns : List Fn) (facts : Facts) : List (String × String) :=
   -- the summary must be closed (a fixed point), or nothing it says holds
   (if (growStep g facts.impls grows).length == grows.length then []
    else [("", "the growth summary did not reach a fixed point")]) ++
-  g.views.filterMap fun (callee, idx, pos, hdr) =>
+  (g.views.filterMap fun (callee, idx, pos, hdr) =>
     if callee == "v" then some (hdr, s!"{pos}: a view is passed as mut to a function value")
     else if callee.startsWith "b:" && callee != "b:copy" && callee != "b:swap" then
       some (hdr, s!"{pos}: a view is passed as mut to {callee.drop 2}, which grows it")
     else if grows.contains (callee, idx) then
       some (hdr, s!"{pos}: a view is passed as mut argument {idx} of {callee}, which may grow it")
+    else none) ++
+  facts.values.flatMap fun (f, idxs) => idxs.filterMap fun i =>
+    if grows.contains (f, i) then some ("", s!"{f}: replaces its interface parameter {i} and is used as a function value")
     else none
 
 end Honk.Verify

@@ -80,6 +80,12 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     if name == ".zero" {
         return "zeroinitializer", clone(ci.Results)
     }
+    if name == "isZero" {
+        let addr, t = g.subject(p, call.Args[0].X)
+        let r = g.newTmp()
+        g.emit(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(t), addr))
+        return r, oneT(TBool)
+    }
     if name == "typeName" || name == "tag" {
         let mut text, _ = g.c.info.TypeNames.get(call.Id)
         return g.strConst(text), oneT(TString)

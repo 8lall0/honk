@@ -1523,6 +1523,20 @@ func (g mut Gen) arg(p load.Program, x syntax.Expr, pt PType) string {
 // readArg evaluates a by-value read argument; a *T passed as a T is read
 // through its box.
 func (g mut Gen) readArg(p load.Program, x syntax.Expr, t int) string {
+    if !g.c.info.DerefArgs.has(exprId(x)) && g.c.ts.kind(t) == KPointer {
+        // a box passed to read: a never-used one gets its box now, in the
+        // argument's place (or temporary), so that a read through the
+        // parameter's copy does not allocate one nobody frees
+        let mut addr, _, ok = g.place(p, x)
+        if !ok {
+            let tv, tt, owned = g.expr(p, x)
+            addr = g.spill(tv, tt, owned, exprPos(x))
+        }
+        g.derefBox(addr, g.c.ts.elem(t), exprPos(x))
+        let v = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", v, addr))
+        return v
+    }
     if !g.c.info.DerefArgs.has(exprId(x)) {
         return g.value(p, x)
     }

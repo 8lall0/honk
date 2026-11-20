@@ -1525,6 +1525,16 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         }
         return
     }
+    if len(s.Names) == 1 && s.Names[0].Check {
+        // let ?err = e of an error value that is not a call
+        let v, t = g.move(p, s.Value)
+        let mut vals []string
+        append(mut vals, own v)
+        let mut types []int
+        append(mut types, t)
+        g.checkErr(p, s.Names[0], vals, types, 0, s.Pos)
+        return
+    }
     g.errorf(s.Pos, "this let")
 }
 

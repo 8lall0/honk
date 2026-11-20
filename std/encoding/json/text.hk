@@ -1,0 +1,177 @@
+module json
+
+import "bytes"
+import "unicode"
+import "unicode/utf8"
+
+// validUTF8 is b as a string, each invalid UTF-8 sequence replaced by
+// U+FFFD (as Go's decoder reads strings).
+func validUTF8(b []u8) string {
+    let s, err = string(b)
+    if err == error.No {
+        return s
+    }
+    let mut out = ""
+    let mut i = 0
+    for i < len(b) {
+        let r, size = utf8.DecodeRune(b[i:])
+        append_rune(mut out, r) // RuneError for a bad byte
+        i += size
+    }
+    return out
+}
+
+func unicodeLetterOrDigit(r rune) bool {
+    return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// Compact appends src to dst without insignificant space.
+func Compact(dst mut bytes.Buffer, src []u8) error {
+    let mut out = ""
+    let ?err = compactInto(mut out, src, false, "")
+    let _, _ = dst.WriteString(out)
+    return error.No
+}
+
+// Indent appends src to dst, each element on a line of its own starting
+// with prefix (not the first line) and indented by indent per level.
+func Indent(dst mut bytes.Buffer, src []u8, prefix string, indent string) error {
+    let mut out = ""
+    let ?err = indentText(mut out, validUTF8(src), prefix, indent)
+    let _, _ = dst.WriteString(out)
+    return error.No
+}
+
+// HTMLEscape appends src to dst with <, >, &, U+2028 and U+2029 inside
+// strings escaped, so the JSON is safe inside an HTML <script>.
+func HTMLEscape(dst mut bytes.Buffer, src []u8) {
+    let mut out = ""
+    escapeHTML(mut out, validUTF8(src))
+    let _, _ = dst.WriteString(out)
+}
+
+// compactInto checks src and appends it without space (what for an
+// error: the MarshalJSON type that made src).
+func compactInto(out mut string, src []u8, html bool, what string) error {
+    let text = validUTF8(src)
+    let _, err = Parse(text)
+    if err != error.No {
+        if what == "" {
+            return err
+        }
+        return error("json: error calling MarshalJSON for type " + what + ": " + str(err))
+    }
+    let mut inStr = false
+    let mut i = 0
+    let start = len(out)
+    for i < len(text) {
+        let c = text[i]
+        if inStr {
+            if c == '\\' {
+                append(mut out, text[i:i + 2])
+                i += 2
+                continue
+            }
+            if c == '"' {
+                inStr = false
+            }
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            i++
+            continue
+        } else if c == '"' {
+            inStr = true
+        }
+        append_rune(mut out, rune(c))
+        i++
+    }
+    if html {
+        let mut esc = ""
+        escapeHTML(mut esc, out[start:])
+        truncateStr(mut out, start)
+        append(mut out, esc)
+    }
+    return error.No
+}
+
+// truncateStr keeps s's first n bytes.
+func truncateStr(s mut string, n int) {
+    let kept = clone(s[0:n])
+    s = kept
+}
+
+// escapeHTML appends s with < > & U+2028 U+2029 written as \u escapes.
+func escapeHTML(out mut string, s string) {
+    for r in s {
+        if r == '<' {
+            append(mut out, "\\u003c")
+        } else if r == '>' {
+            append(mut out, "\\u003e")
+        } else if r == '&' {
+            append(mut out, "\\u0026")
+        } else if r == '\u{2028}' {
+            append(mut out, "\\u2028")
+        } else if r == '\u{2029}' {
+            append(mut out, "\\u2029")
+        } else {
+            append_rune(mut out, r)
+        }
+    }
+}
+
+// indentText is Go's Indent over a checked text.
+func indentText(out mut string, src string, prefix string, indent string) error {
+    let _, ?err = Parse(src)
+    let mut needIndent = false
+    let mut depth = 0
+    let mut inStr = false
+    let mut i = 0
+    for i < len(src) {
+        let c = src[i]
+        if inStr {
+            if c == '\\' {
+                append(mut out, src[i:i + 2])
+                i += 2
+                continue
+            }
+            if c == '"' {
+                inStr = false
+            }
+            append_rune(mut out, rune(c))
+            i++
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            i++
+            continue
+        }
+        if needIndent && c != '}' && c != ']' {
+            needIndent = false
+            depth++
+            newline(mut out, prefix, indent, depth)
+        }
+        if c == '"' {
+            inStr = true
+            append_rune(mut out, rune(c))
+        } else if c == '{' || c == '[' {
+            needIndent = true
+            append_rune(mut out, rune(c))
+        } else if c == ',' {
+            append_rune(mut out, rune(c))
+            newline(mut out, prefix, indent, depth)
+        } else if c == ':' {
+            append(mut out, ": ")
+        } else if c == '}' || c == ']' {
+            if needIndent {
+                needIndent = false
+            } else {
+                depth--
+                newline(mut out, prefix, indent, depth)
+            }
+            append_rune(mut out, rune(c))
+        } else {
+            append_rune(mut out, rune(c))
+        }
+        i++
+    }
+    return error.No
+}

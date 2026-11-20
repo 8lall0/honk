@@ -40,9 +40,12 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
         if c.ts.isUntyped(t) {
             if c.ts.isIface(want) {
                 c.convert(e, defaultType(t)) // the interface holds an int, a rune, ...
+                c.noteHeld(defaultType(t))
             } else {
                 c.convert(e, want)
             }
+        } else if c.ts.isIface(want) {
+            c.noteHeld(t)
         }
         return want
     }
@@ -531,6 +534,7 @@ func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) i
         let loc, _ = c.constLoc.get(c.syms[sym].Const)
         return c.constType(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx])
     } else if k == SymFunc {
+        c.funcValues.set(c.syms[sym].Func, true) // its callers are unknown (checkViewArgs)
         let t, _ = c.info.Sigs.get(c.syms[sym].Func)
         return t
     } else if k == SymVariant {
@@ -853,6 +857,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         }
         sym.Mut = mut_
         sym.Borrow = true
+        sym.Slot = true
         if e.Bindings[i].Own {
             sym.Mut = false
             sym.Borrow = false
@@ -860,7 +865,9 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         }
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
-        append(mut c.mustUse, id)
+        if e.Bindings[i].Name[0] != '_' {
+            append(mut c.mustUse, id) // _x binds without having to be used
+        }
     }
 }
 
@@ -899,7 +906,9 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
         sym.Borrow = true
         let id = c.declareVar(own sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
-        append(mut c.mustUse, id)
+        if e.Bindings[i].Name[0] != '_' {
+            append(mut c.mustUse, id) // _x binds without having to be used
+        }
     }
     return TBool
 }

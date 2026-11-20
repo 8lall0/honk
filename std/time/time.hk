@@ -1385,3 +1385,51 @@ func formatTime(sec int, nsec int, offset int, name string, layout0 string) stri
     }
     return out
 }
+
+// MarshalText is t in RFC 3339 with nanoseconds (Go's: years 0 to
+// 9999 only).
+func (t Time) MarshalText() ([]u8, error) {
+    let y = t.Year()
+    if y < 0 || y > 9999 {
+        return []u8(""), error("Time.MarshalText: year outside of range [0,9999]")
+    }
+    return []u8(t.Format(RFC3339Nano)), error.No
+}
+
+// MarshalJSON is MarshalText as a JSON string.
+func (t Time) MarshalJSON() ([]u8, error) {
+    let y = t.Year()
+    if y < 0 || y > 9999 {
+        return []u8(""), error("Time.MarshalJSON: year outside of range [0,9999]")
+    }
+    return []u8("\"" + t.Format(RFC3339Nano) + "\""), error.No
+}
+
+// UnmarshalText reads an RFC 3339 time.
+func (t mut Time) UnmarshalText(data []u8) error {
+    let s, serr = string(data)
+    if serr != error.No {
+        return error("Time.UnmarshalText: invalid UTF-8")
+    }
+    let v, ?err = Parse(RFC3339, s)
+    t = v
+    return error.No
+}
+
+// UnmarshalJSON reads an RFC 3339 time in a JSON string (null leaves t
+// as it is).
+func (t mut Time) UnmarshalJSON(data []u8) error {
+    let s, serr = string(data)
+    if serr != error.No {
+        return error("Time.UnmarshalJSON: invalid UTF-8")
+    }
+    if s == "null" {
+        return error.No
+    }
+    if len(s) < 2 || s[0] != '"' || s[len(s) - 1] != '"' {
+        return error("Time.UnmarshalJSON: input is not a JSON string")
+    }
+    let v, ?err = Parse(RFC3339, s[1:len(s) - 1])
+    t = v
+    return error.No
+}

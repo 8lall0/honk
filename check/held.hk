@@ -1,0 +1,178 @@
+// match held v { x { body } else { body } }: the body runs with x bound
+// to the value interface v holds, typed as its concrete type. The
+// program is a closed world: every concrete type converted to an
+// interface somewhere is known once checking ends (Checker.heldTypes),
+// so the statement becomes a chain of type tests, one per such type:
+//
+//     if v is T1(x) { body } else if v is T2(x) { body } ... else { else body }
+//
+// Arms are added after the rest of the program is checked, in the
+// statement's saved context, until no new type appears (an arm may box
+// new ones, or make new instances). Generic std code (encoding/json)
+// walks interface values this way without run-time type information.
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// heldCtx is a match held statement waiting for its arms, with what its
+// body needs to be checked later.
+struct heldCtx {
+    m           syntax.MatchStmt
+    mod         int
+    file        int
+    fn          int
+    results     []int
+    lastIsError bool
+    inHandler   int
+    loops       []string
+    handlers    []map[string]int
+    scopes      []map[string]int
+    binds       []map[string]int
+    payloads    []payloadCtx
+    tagStack    []tagCtx
+    done        map[int]bool
+    arms        []syntax.Stmt // if v is T(x) { body }, one per type, in order
+}
+
+// noteHeld records a concrete type converted to an interface.
+func (c mut Checker) noteHeld(t int) {
+    if t <= 0 || t == TInvalid || c.ts.isIface(t) || c.ts.isUntyped(t) || c.heldSet.has(t) || c.hasArchetype(t, 0) {
+        return
+    }
+    c.heldSet.set(t, true)
+    append(mut c.heldTypes, t)
+}
+
+func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
+    let t = c.expr(p, m.Subject)
+    if t == TInvalid {
+        return
+    }
+    if !c.ts.isIface(c.ts.derefAll(t)) {
+        c.errorf(exprPos(m.Subject), fmt.Sprintf("match held needs an interface value, not %v (%v)", exprString(m.Subject), c.ts.str(t)))
+        return
+    }
+    if !isPath(m.Subject) {
+        c.errorf(exprPos(m.Subject), "match held needs a variable or a field of one (a place), not a computed value")
+        return
+    }
+    if m.HasElse {
+        // checked now: it runs when v is empty or holds a type no arm takes
+        c.block(p, m.Else)
+    }
+    let mut binds []map[string]int
+    if len(c.binds) > 0 {
+        append(mut binds, clone(c.binds[len(c.binds) - 1]))
+    }
+    append(mut c.heldPending, heldCtx{ m: clone(m), mod: c.mod, file: c.file, fn: c.fn, results: clone(c.results), lastIsError: c.lastIsError,
+        inHandler: c.inHandler, loops: clone(c.loops), handlers: clone(c.handlers), scopes: clone(c.scopes), binds: binds,
+        payloads: clone(c.payloads), tagStack: clone(c.tagStack) })
+    c.info.Ranges.set(m.Id, c.heldChain(m, []syntax.Stmt{}))
+}
+
+// heldChain links the arms into one chain ending in the else block.
+func (c mut Checker) heldChain(m syntax.MatchStmt, arms []syntax.Stmt) syntax.Stmt {
+    let mut tail = syntax.SNone
+    if m.HasElse {
+        tail = syntax.SBlock(clone(m.Else))
+    }
+    for let mut i = len(arms) - 1; i >= 0; i-- {
+        if arms[i] is syntax.SIf(x) {
+            let mut y = clone(x)
+            y.Else = new(own tail)
+            tail = syntax.SIf(own y)
+        }
+    }
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos, Stmts: []syntax.Stmt{tail} })
+}
+
+// expandHeld adds the arms of every match held, to a fixed point, then
+// sets their expansions.
+func (c mut Checker) expandHeld(p load.Program) {
+    if len(c.heldPending) == 0 {
+        return
+    }
+    let mut progress = true
+    for progress {
+        progress = false
+        for k in 0..len(c.heldPending) {
+            let mut i = 0
+            for i < len(c.heldTypes) {
+                let t = c.heldTypes[i]
+                i++
+                if c.heldPending[k].done.has(t) {
+                    continue
+                }
+                c.heldPending[k].done.set(t, true)
+                progress = true
+                c.heldArm(p, k, t)
+            }
+        }
+        c.drainInstances(p)
+    }
+    for k in 0..len(c.heldPending) {
+        let m = clone(c.heldPending[k].m)
+        let arms = clone(c.heldPending[k].arms)
+        c.info.Ranges.set(m.Id, c.heldChain(m, arms))
+    }
+}
+
+// heldArm checks `if v is T(x) { body }` for type t in statement k's
+// saved context.
+func (c mut Checker) heldArm(p load.Program, k int, t int) {
+    let h = clone(c.heldPending[k])
+    let pos = h.m.Pos
+    let tid = c.freshId()
+    c.directTypes.set(tid, t)
+    let te = syntax.TNamed(syntax.NamedType{ Id: tid, Pos: pos, Name: ".held" })
+    let mut binds []syntax.Binding
+    let mut b = clone(h.m.VName)
+    b.Id = c.freshId()
+    append(mut binds, own b)
+    let test = syntax.EIs(syntax.IsExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(h.m.Subject)), Bindings: binds, HasParen: true, HasType: true,
+        Type: te })
+    let mut body = clone(h.m.VBody)
+    syntax.RenumberBlock(mut body, mut c.nextId)
+    let arm = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: body, Else: new(syntax.SNone) })
+    // the statement's context
+    let savedMod = c.mod
+    let savedFile = c.file
+    let savedFn = c.fn
+    let savedResults = take(mut c.results)
+    let savedLast = c.lastIsError
+    let savedHandler = c.inHandler
+    let savedLoops = take(mut c.loops)
+    let savedHandlers = take(mut c.handlers)
+    let savedScopes = take(mut c.scopes)
+    let savedBinds = take(mut c.binds)
+    let savedPayloads = take(mut c.payloads)
+    let savedTags = take(mut c.tagStack)
+    c.mod = h.mod
+    c.file = h.file
+    c.fn = h.fn
+    c.results = clone(h.results)
+    c.lastIsError = h.lastIsError
+    c.inHandler = h.inHandler
+    c.loops = clone(h.loops)
+    c.handlers = clone(h.handlers)
+    c.scopes = clone(h.scopes)
+    c.binds = clone(h.binds)
+    c.payloads = clone(h.payloads)
+    c.tagStack = clone(h.tagStack)
+    c.stmt(p, arm)
+    c.mod = savedMod
+    c.file = savedFile
+    c.fn = savedFn
+    c.results = savedResults
+    c.lastIsError = savedLast
+    c.inHandler = savedHandler
+    c.loops = savedLoops
+    c.handlers = savedHandlers
+    c.scopes = savedScopes
+    c.binds = savedBinds
+    c.payloads = savedPayloads
+    c.tagStack = savedTags
+    append(mut c.heldPending[k].arms, own arm)
+}

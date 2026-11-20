@@ -27,6 +27,7 @@ struct Symbol {
     Mod    int
     Mut    bool // can be assigned, mutated, passed as mut
     Borrow bool // a borrowed parameter or is-binding: never moved out of
+    Slot   bool // a borrow of an owned place (let borrow, enum is-binding, map get): an interface there can be replaced
     Owned  bool // owns its value: moves are tracked
     Const  int  // ConstDecl id
     Func   int  // FuncDecl id
@@ -196,12 +197,18 @@ struct Checker {
     generics       map[int]bool      // generic templates (FuncDecl ids)
     insts          []syntax.FuncDecl // instances of generic functions (renumbered copies)
     instInfo       []InstInfo
-    instKeys       map[string]int     // template and type arguments → instance id
-    instQueue      []int              // instances whose bodies are to be checked
-    binds          []map[string]int   // type parameters bound while checking an instance
-    genTypes       map[int]GenType    // generic struct symbols
-    genMethods     map[int][]int      // generic struct symbol → its methods (templates)
-    genMethodOf    map[int]int        // a generic method's FuncDecl id → its struct symbol
+    instKeys       map[string]int   // template and type arguments → instance id
+    instQueue      []int            // instances whose bodies are to be checked
+    binds          []map[string]int // type parameters bound while checking an instance
+    genTypes       map[int]GenType  // generic struct symbols
+    genMethods     map[int][]int    // generic struct symbol → its methods (templates)
+    genMethodOf    map[int]int      // a generic method's FuncDecl id → its struct symbol
+    funcValues     map[int]bool     // functions used as values (FuncDecl ids)
+    vconv          bool             // verify.hk: the argument being written is a value converted to a mut interface
+    heldTypes      []int            // concrete types converted to interfaces, in order (held.hk)
+    heldSet        map[int]bool
+    heldPending    []heldCtx          // match held statements waiting for their arms
+    directTypes    map[int]int        // a type expression an expansion made → the type it names
     genMethodTmpls map[string]int     // "named.Method" → a method with type parameters of its own (its template)
     typeInsts      map[string]int     // generic struct or enum and type arguments → the instance type
     instOf         map[int]int        // an instance's named index → its generic type symbol
@@ -309,11 +316,12 @@ func Check(p load.Program) Checker {
     }
     c.archetypes(p)
     c.drainInstances(p)
+    c.expandHeld(p)
     c.checkInstRecursion()
     c.checkMapKeys()
     c.checkCallbackArgs()
     c.checkCVarArgs()
-    c.reportUnused()
+    c.reportUnused(p)
     if len(c.errs) == 0 {
         c.ownRan = true
         for let mut m = 0; m < len(p.Modules); m++ {
@@ -342,7 +350,7 @@ func Check(p load.Program) Checker {
 // being used, or the checker's own .names) and imports never used, as Go
 // does. A generic function's locals are reported once
 // (its instances repeat them).
-func (c mut Checker) reportUnused() {
+func (c mut Checker) reportUnused(p load.Program) {
     let mut used map[int]bool
     for id in c.info.Uses.keys() {
         let s, _ = c.info.Uses.get(id)
@@ -371,9 +379,22 @@ func (c mut Checker) reportUnused() {
     }
     for m in 0..len(c.fileImports) {
         for f in 0..len(c.fileImports[m]) {
+            // functions checked only per instance (match type, fields...)
+            // may have none: the names they use count
+            let mut late map[string]bool
+            if m < len(p.Modules) && f < len(p.Modules[m].Files) {
+                for fd in p.Modules[m].Files[f].Funcs {
+                    if fd.TypeMatch {
+                        let names = syntax.NamesIn(fd.Body)
+                        for nm in names.keys() {
+                            late.set(clone(nm), true)
+                        }
+                    }
+                }
+            }
             for alias in c.fileImports[m][f].keys() {
                 let s, _ = c.fileImports[m][f].get(alias)
-                if used.has(s) || c.usedImps.has(s) {
+                if used.has(s) || c.usedImps.has(s) || late.has(alias) {
                     continue
                 }
                 let path = strings.TrimPrefix(c.modPaths[c.syms[s].Import], "std/")
@@ -934,6 +955,10 @@ func (c Checker) declLoc(p load.Program, n int) Loc {
 func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f int) int {
     match te {
         syntax.TNamed(nt) {
+            if c.directTypes.has(nt.Id) {
+                let t, _ = c.directTypes.get(nt.Id) // named by an expansion (match held)
+                return t
+            }
             return c.resolveNamedType(p, nt, m, f)
         }
         syntax.TPtr(pt) {

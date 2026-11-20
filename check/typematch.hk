@@ -120,6 +120,11 @@ func (c mut Checker) patFits(p load.Program, te syntax.TypeExpr, t int, vars mut
                 if nt.Name == "_" {
                     return true
                 }
+                if c.lookup(nt.Name, true) >= 0 {
+                    // a variant, function or value: a typo for a type, never a binding
+                    c.errorf(nt.Pos, fmt.Sprintf("%v is not a type (a name bound by a pattern must not name anything else)", nt.Name))
+                    return false
+                }
                 if vars.has(nt.Name) {
                     let b, _ = vars.get(nt.Name)
                     return b == t

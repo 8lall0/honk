@@ -1,0 +1,109 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+)
+
+type Addr struct {
+	Street string `json:"street"`
+	Zip    int    `json:"zip,omitempty"`
+}
+
+type User struct {
+	ID       int               `json:"id"`
+	Name     string            `json:"name"`
+	Email    string            `json:"email,omitempty"`
+	Age      int               `json:"age,string"`
+	Score    float64           `json:"score"`
+	Small    float32           `json:"small"`
+	Admin    bool              `json:"admin"`
+	Tags     []string          `json:"tags"`
+	Meta     map[string]int    `json:"meta"`
+	Addr     Addr              `json:"addr"`
+	Ptr      *Addr             `json:"ptr,omitempty"`
+	Raw      []byte            `json:"raw"`
+	Skip     string            `json:"-"`
+	Dash     string            `json:"-,"`
+	Plain    int
+	Arr      [3]int            `json:"arr"`
+	Zero     Addr              `json:"zero,omitzero"`
+	When     time.Time         `json:"when"`
+	Any      any               `json:"any"`
+	Html     string            `json:"html"`
+	IntKeys  map[int]string    `json:"intkeys"`
+	Nested   [][]float64       `json:"nested"`
+	unexp    int
+}
+
+func show(v any) {
+	b, err := json.Marshal(v)
+	fmt.Printf("%s %v\n", b, err)
+}
+
+func main() {
+	u := User{ID: 1, Name: "Ada", Age: 36, Score: 1.5, Small: 0.1, Admin: true,
+		Tags: []string{"a", "b"}, Meta: map[string]int{"z": 1, "a": 2}, Addr: Addr{"Main", 123},
+		Raw: []byte("hi!"), Skip: "x", Dash: "d", Plain: 7, Arr: [3]int{1, 2, 3},
+		When: time.Date(2026, 11, 20, 10, 30, 0, 500, time.UTC),
+		Any: map[string]any{"k": []any{1.5, "s", true, nil}}, Html: "<a&b>",
+		IntKeys: map[int]string{10: "ten", 2: "two"}, Nested: [][]float64{{1e21, 1e-7}, {0.000001, 123456789}}}
+	show(u)
+	b, _ := json.MarshalIndent(Addr{"S", 1}, ">", "  ")
+	fmt.Println(string(b))
+	show(math.NaN())
+	show([]int{})
+	show(map[string]bool{})
+	show("  \x01 \"q\" \\")
+	show(int8(-5))
+	show(uint64(18446744073709551615))
+	show(float32(3.4028235e38))
+	show(1e20)
+	show(-0.0)
+}
+// ---- decoding
+type In struct {
+	Zip int `json:"zip"`
+	N   uint8
+}
+type T struct {
+	A   string `json:"a"`
+	In  In     `json:"in"`
+	Arr []In
+	Q   int `json:"q,string"`
+	M   map[int]string
+}
+
+func try(s string) {
+	var t T
+	err := json.Unmarshal([]byte(s), &t)
+	fmt.Printf("%+v | %v\n", t, err)
+}
+
+func main() {
+	try(`{"a": 1}`)
+	try(`{"in": {"zip": "x"}}`)
+	try(`{"in": {"N": 300}}`)
+	try(`{"Arr": [{"zip": true}]}`)
+	try(`{"q": 5}`)
+	try(`{"q": "x"}`)
+	try(`{"q": "7"}`)
+	try(`{"M": {"x": "y"}}`)
+	try(`{"A": "case", "IN": {"ZIP": 3}}`)
+	try(`{"a": "x", "in": 5, "q": "1"}`)
+	try(`[1]`)
+	try(`{"a": "x"`)
+	var n int
+	fmt.Println(json.Unmarshal([]byte(`1.5`), &n), json.Unmarshal([]byte(`"s"`), &n))
+	var b []byte
+	fmt.Println(json.Unmarshal([]byte(`"!!"`), &b))
+	var x any
+	fmt.Println(json.Unmarshal([]byte(`{"a":[1,"b",null,true]}`), &x), x)
+	type S struct{ A int }
+	var s S
+	dec := json.NewDecoder(stringsReader(`{"A":1,"B":2}`))
+	dec.DisallowUnknownFields()
+	fmt.Println(dec.Decode(&s))
+}

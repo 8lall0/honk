@@ -1,0 +1,418 @@
+module json
+
+import "bytes"
+import "errors"
+import "io"
+
+// Encoder writes JSON values to an io.Writer it owns, each followed by a
+// newline.
+struct Encoder {
+    w      io.Writer
+    prefix string
+    indent string
+    html   bool
+}
+
+// NewEncoder writes to w.
+func NewEncoder(w own io.Writer) Encoder {
+    return Encoder{ w: w, html: true }
+}
+
+// Encode writes v's JSON and a newline.
+func (e mut Encoder) Encode[T any](v T) error {
+    let mut st = encState{ html: e.html }
+    let ?err = encodeValue(v, mut st, false)
+    let mut out = ""
+    if e.prefix != "" || e.indent != "" {
+        let ?ierr = indentText(mut out, st.out, e.prefix, e.indent)
+    } else {
+        out = take(mut st.out)
+    }
+    append(mut out, "\n")
+    let _, ?werr = e.w.Write([]u8(out))
+    return error.No
+}
+
+// SetIndent makes each value indented, as MarshalIndent.
+func (e mut Encoder) SetIndent(prefix string, indent string) {
+    e.prefix = clone(prefix)
+    e.indent = clone(indent)
+}
+
+// SetEscapeHTML says whether <, > and & in strings are escaped (they
+// are by default).
+func (e mut Encoder) SetEscapeHTML(on bool) {
+    e.html = on
+}
+
+// Finish gives the io.Writer back.
+func (e own Encoder) Finish() io.Writer {
+    let mut x = e
+    return take(mut x.w)
+}
+
+// Delim is one of [ ] { }, as Token returns it.
+type Delim rune
+
+// String is the delimiter.
+func (d Delim) String() string {
+    return str(rune(d))
+}
+
+// Decoder reads JSON values from an io.Reader it owns (a stream of them,
+// or the tokens of one).
+struct Decoder {
+    r         io.Reader
+    buf       []u8 // read, not yet consumed
+    eof       bool
+    rerr      error // a read error (not io.EOF)
+    offset    int   // input consumed before buf
+    useNumber bool
+    disallow  bool
+    // Token's place: the open delimiters and what comes next
+    stack []u8
+    state int
+}
+
+// token states (Go's tokenState)
+let (
+    tokTop = iota
+    tokArrayStart
+    tokArrayValue
+    tokArrayComma
+    tokObjectStart
+    tokObjectKey
+    tokObjectColon
+    tokObjectValue
+    tokObjectComma
+)
+
+// NewDecoder reads from r.
+func NewDecoder(r own io.Reader) Decoder {
+    return Decoder{ r: r }
+}
+
+// UseNumber makes Decode store numbers in interfaces as Number (their
+// text) instead of f64.
+func (d mut Decoder) UseNumber() {
+    d.useNumber = true
+}
+
+// DisallowUnknownFields makes an object key that matches no field of the
+// struct being decoded an error.
+func (d mut Decoder) DisallowUnknownFields() {
+    d.disallow = true
+}
+
+// InputOffset is how much of the input has been consumed.
+func (d Decoder) InputOffset() int {
+    return d.offset
+}
+
+// Buffered is the data read but not consumed yet.
+func (d Decoder) Buffered() io.Reader {
+    return bytes.NewBuffer(clone(d.buf))
+}
+
+// fill reads more input; false at the end (or on an error).
+func (d mut Decoder) fill() bool {
+    if d.eof {
+        return false
+    }
+    let mut chunk = make([]u8, 4096)
+    for {
+        let n, err = d.r.Read(mut chunk)
+        if n > 0 {
+            append(mut d.buf, chunk[0:n]...)
+            return true
+        }
+        if err != error.No {
+            d.eof = true
+            if !errors.Is(err, io.EOF) {
+                d.rerr = err
+            }
+            return false
+        }
+    }
+}
+
+func isSpace(c u8) bool {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// skipSpace drops leading space; the next byte, or -1 at the end.
+func (d mut Decoder) peek() int {
+    for {
+        let mut i = 0
+        for i < len(d.buf) && isSpace(d.buf[i]) {
+            i++
+        }
+        d.consume(i)
+        if len(d.buf) > 0 {
+            return int(d.buf[0])
+        }
+        if !d.fill() {
+            return -1
+        }
+    }
+}
+
+func (d mut Decoder) consume(n int) {
+    if n == 0 {
+        return
+    }
+    let mut rest []u8
+    append(mut rest, d.buf[n:]...)
+    d.buf = rest
+    d.offset += n
+}
+
+// valueEnd is the end of the value starting at buf[0], -1 if more input
+// is needed, or the place of a syntax error (Parse then reports it).
+func valueEnd(b []u8, atEOF bool) int {
+    let mut depth = 0
+    let mut i = 0
+    for i < len(b) {
+        let c = b[i]
+        if c == '"' {
+            i++
+            for i < len(b) && b[i] != '"' {
+                if b[i] == '\\' {
+                    i++
+                }
+                i++
+            }
+            if i >= len(b) {
+                return -1
+            }
+            i++
+            if depth == 0 {
+                return i
+            }
+            continue
+        }
+        if c == '{' || c == '[' {
+            depth++
+            i++
+            continue
+        }
+        if c == '}' || c == ']' {
+            depth--
+            i++
+            if depth <= 0 {
+                return i
+            }
+            continue
+        }
+        if depth == 0 {
+            // a number or literal: up to a delimiter
+            let mut j = i
+            for j < len(b) && !isSpace(b[j]) && b[j] != ',' && b[j] != ']' && b[j] != '}' && b[j] != ':' && b[j] != '"' && b[j] != '{' && b[j] != '[' {
+                j++
+            }
+            if j == len(b) && !atEOF {
+                return -1
+            }
+            if j == i {
+                return i + 1 // a stray character: Parse reports it
+            }
+            return j
+        }
+        i++
+    }
+    return -1
+}
+
+// nextValue reads the next whole value's text.
+func (d mut Decoder) nextValue() ([]u8, error) {
+    let c = d.peek()
+    if c < 0 {
+        if d.rerr != error.No {
+            return []u8(""), clone(d.rerr)
+        }
+        return []u8(""), io.EOF
+    }
+    for {
+        let end = valueEnd(d.buf, d.eof)
+        if end >= 0 {
+            let mut text []u8
+            append(mut text, d.buf[0:end]...)
+            d.consume(end)
+            return text, error.No
+        }
+        if !d.fill() {
+            if d.rerr != error.No {
+                return []u8(""), clone(d.rerr)
+            }
+            let end2 = valueEnd(d.buf, true)
+            if end2 < 0 {
+                return []u8(""), io.ErrUnexpectedEOF
+            }
+        }
+    }
+}
+
+// Decode reads the next value into v (io.EOF at the end of the input).
+func (d mut Decoder) Decode[T any](v mut T) error {
+    let ?terr = d.beforeValue()
+    let text, ?err = d.nextValue()
+    let tree, ?perr = Parse(validUTF8(text))
+    let mut st = decState{ useNumber: d.useNumber, disallow: d.disallow }
+    let ?ferr = decodeValue(tree, mut v, mut st, false)
+    d.afterValue()
+    return clone(st.err)
+}
+
+// More reports whether the array or object being read has another
+// element (or the stream another value).
+func (d mut Decoder) More() bool {
+    let c = d.peek()
+    return c >= 0 && c != ']' && c != '}'
+}
+
+// beforeValue consumes the comma or colon a value inside Token's array
+// or object needs.
+func (d mut Decoder) beforeValue() error {
+    if d.state == tokArrayComma || d.state == tokObjectComma || d.state == tokObjectColon {
+        let c = d.peek()
+        let want = if8(d.state == tokObjectColon, ':', ',')
+        if c != int(want) {
+            return d.syntaxAt(c, "after value")
+        }
+        d.consume(1)
+        if d.state == tokArrayComma {
+            d.state = tokArrayValue
+        } else if d.state == tokObjectComma {
+            d.state = tokObjectKey
+        } else {
+            d.state = tokObjectValue
+        }
+    }
+    if d.state == tokObjectKey || d.state == tokObjectStart {
+        return error("json: cannot decode an object key into a value: use Token")
+    }
+    return error.No
+}
+
+func (d mut Decoder) afterValue() {
+    if d.state == tokArrayStart || d.state == tokArrayValue {
+        d.state = tokArrayComma
+    } else if d.state == tokObjectValue {
+        d.state = tokObjectComma
+    }
+}
+
+func if8(c bool, a u8, b u8) u8 {
+    if c {
+        return a
+    }
+    return b
+}
+
+func (d Decoder) syntaxAt(c int, ctx string) error {
+    if c < 0 {
+        return io.ErrUnexpectedEOF
+    }
+    return error("invalid character " + quoteChar(u8(c)) + " " + ctx)
+}
+
+// Token is the next token: a Delim for [ ] { }, a bool, an f64 (a Value
+// Number with UseNumber), a string, or an empty interface for null;
+// commas and colons are checked and skipped. io.EOF at the end.
+func (d mut Decoder) Token() (any, error) {
+    let none any
+    for {
+        let c = d.peek()
+        if c < 0 {
+            if len(d.stack) > 0 || d.state != tokTop {
+                return none, io.ErrUnexpectedEOF
+            }
+            return none, io.EOF
+        }
+        if c == '[' || c == '{' {
+            if d.state == tokObjectStart || d.state == tokObjectKey || d.state == tokArrayComma || d.state == tokObjectComma ||
+                d.state == tokObjectColon {
+                return none, d.syntaxAt(c, "looking for beginning of " + if8s(d.state == tokObjectStart || d.state == tokObjectKey, "object key string", "value"))
+            }
+            d.consume(1)
+            d.afterValue()
+            append(mut d.stack, u8(c))
+            if c == '[' {
+                d.state = tokArrayStart
+            } else {
+                d.state = tokObjectStart
+            }
+            return Delim(rune(c)), error.No
+        }
+        if c == ']' || c == '}' {
+            let open = if8(c == ']', '[', '{')
+            let n = len(d.stack)
+            let okState = c == ']' && (d.state == tokArrayStart || d.state == tokArrayComma) ||
+                c == '}' && (d.state == tokObjectStart || d.state == tokObjectComma)
+            if n == 0 || d.stack[n - 1] != open || !okState {
+                return none, d.syntaxAt(c, "after value")
+            }
+            d.consume(1)
+            truncate(mut d.stack, n - 1)
+            if n - 1 == 0 {
+                d.state = tokTop
+            } else if d.stack[n - 2] == '[' {
+                d.state = tokArrayComma
+            } else {
+                d.state = tokObjectComma
+            }
+            return Delim(rune(c)), error.No
+        }
+        if c == ',' {
+            if d.state == tokArrayComma {
+                d.consume(1)
+                d.state = tokArrayValue
+                continue
+            }
+            if d.state == tokObjectComma {
+                d.consume(1)
+                d.state = tokObjectKey
+                continue
+            }
+            return none, d.syntaxAt(c, "looking for beginning of value")
+        }
+        if c == ':' {
+            if d.state != tokObjectColon {
+                return none, d.syntaxAt(c, "looking for beginning of value")
+            }
+            d.consume(1)
+            d.state = tokObjectValue
+            continue
+        }
+        if d.state == tokObjectStart || d.state == tokObjectKey {
+            if c != '"' {
+                return none, d.syntaxAt(c, "looking for beginning of object key string")
+            }
+            let text, ?err = d.nextValue()
+            let key, ?perr = Parse(validUTF8(text))
+            d.state = tokObjectColon
+            if key is String(s) {
+                return clone(s), error.No
+            }
+            return none, error.No
+        }
+        let ?berr = d.beforeValue()
+        let text, ?err = d.nextValue()
+        let val, ?perr = Parse(validUTF8(text))
+        d.afterValue()
+        return dynamic(val, d.useNumber), error.No
+    }
+}
+
+func if8s(c bool, a string, b string) string {
+    if c {
+        return clone(a)
+    }
+    return clone(b)
+}
+
+// Finish gives the io.Reader back.
+func (d own Decoder) Finish() io.Reader {
+    let mut x = d
+    return take(mut x.r)
+}

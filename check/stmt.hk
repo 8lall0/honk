@@ -364,9 +364,11 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Mut = s.MutBorrow
             sym.Owned = false
             sym.Borrow = true
+            sym.Slot = true
         } else if getBorrow && i == 0 {
             sym.Owned = false
             sym.Borrow = true
+            sym.Slot = true
         }
         let id = c.declareVar(own sym)
         c.info.Defs.set(s.Names[i].Id, id)
@@ -614,9 +616,15 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: declare it with let mut", target))
     } else if !pl.mutable {
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it is not mutable (let mut, or a mut parameter)", target))
-    } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) {
-        // it may borrow a value of another concrete type, which must keep its type
-        c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: a borrowed interface may hold a value of another type; call its methods instead", target))
+    } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) && !c.syms[pl.root].Slot {
+        if c.paramOf.has(pl.root) {
+            // a mut interface parameter replaced whole: its callers must pass
+            // an interface variable (checkViewArgs), whose slot it gets
+            c.growParam(pl.root)
+        } else {
+            // a view of a value of another concrete type, which must keep its type
+            c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it views a value of another type; call its methods instead", target))
+        }
     }
     if pl.isPlace && pl.direct {
         c.growParam(pl.root) // replacing a mut []T parameter
@@ -850,6 +858,10 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
             return !x.HasElse || c.alwaysReturns(x.Else)
         }
         syntax.SMatch(x) {
+            if x.IsHeld {
+                // a held type's arm or the else: both must return
+                return c.alwaysReturns(x.VBody) && x.HasElse && c.alwaysReturns(x.Else)
+            }
             if x.IsType || x.IsVariant {
                 // the arm the instance took, or the chain of variants
                 if !c.info.Ranges.has(x.Id) {
@@ -944,7 +956,7 @@ func (c Checker) stmtBreaks(s syntax.Stmt) bool {
                     return true
                 }
             }
-            return x.HasElse && c.hasBreak(x.Else) || x.IsVariant && c.hasBreak(x.VBody)
+            return x.HasElse && c.hasBreak(x.Else) || (x.IsVariant || x.IsHeld) && c.hasBreak(x.VBody)
         }
         syntax.SFor(f) {
             return c.labeledBreak(f.Body, f.Label) // break outer leaves this loop too
@@ -1000,7 +1012,7 @@ func (c Checker) stmtLabeledBreak(s syntax.Stmt, mine string) bool {
                     return true
                 }
             }
-            return x.HasElse && c.labeledBreak(x.Else, mine) || x.IsVariant && c.labeledBreak(x.VBody, mine)
+            return x.HasElse && c.labeledBreak(x.Else, mine) || (x.IsVariant || x.IsHeld) && c.labeledBreak(x.VBody, mine)
         }
         else {
         }

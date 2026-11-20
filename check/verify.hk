@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "strings"
 import "syntax"
 
 // Typed reports whether the program type-checked, so that the ownership
@@ -69,6 +70,21 @@ func (c mut Checker) vfacts(p load.Program) {
             }
         }
     }
+    // functions used as values, with their interface parameters: such a
+    // function cannot replace one (its callers are unknown)
+    for fid in c.funcValues.keys() {
+        let mut ps, _ = c.info.Params.get(fid)
+        let mut list = ""
+        for s in ps {
+            if s >= 0 && c.paramOf.has(s) && c.ts.isIface(c.syms[s].Type) {
+                let r, _ = c.paramOf.get(s)
+                append(mut list, fmt.Sprintf(" %v", r.Idx))
+            }
+        }
+        if list != "" {
+            c.vemit(fmt.Sprintf("value %v%v", fid, list))
+        }
+    }
     for k in 0..len(c.ifaceCallees) {
         let ic = clone(c.ifaceCallees[k])
         for n in 0..len(c.ts.named) {
@@ -106,8 +122,8 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
             idx = fmt.Sprintf("%v", r.Idx)
         }
         let mut sl = "-"
-        if c.ts.kind(c.syms[s].Type) == KSlice {
-            sl = "s"
+        if c.ts.kind(c.syms[s].Type) == KSlice || c.ts.isIface(c.syms[s].Type) {
+            sl = "s" // may grow or be replaced: a slice, or an interface (replaced whole)
         }
         c.vemit(fmt.Sprintf("param %v %v %v", c.vsym(s), idx, sl))
     }
@@ -731,7 +747,18 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
+        // a value converted to a mut interface parameter (or a type test's
+        // view) is lent like a view: refused where the parameter is replaced
+        c.vconv = false
+        if mode == syntax.ModeMut && i < len(ci.Params) && ci.Params[i].T > 0 && c.ts.isIface(ci.Params[i].T) && callee != "v" &&
+            !strings.HasPrefix(callee, "b:") {
+            let pl = c.placeOf(call.Args[i].X)
+            let at = c.typeOf(call.Args[i].X)
+            c.vconv = pl.isPlace && (at != ci.Params[i].T ||
+                pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root))
+        }
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
+        c.vconv = false
     }
     c.vclose()
     if ci.Kind == CallValue {
@@ -782,7 +809,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
         word = "mut"
     }
     let mut view = "-"
-    if pl.view {
+    if pl.view || c.vconv {
         view = "view"
     }
     c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(pl.path), idx, view, vpos(pos)))

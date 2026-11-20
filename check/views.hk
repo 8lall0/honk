@@ -30,10 +30,11 @@ struct GrowEdge {
 
 // ViewArg is a view passed as mut.
 struct ViewArg {
-    To   ParamRef
-    Pos  syntax.Pos
-    What string // the view, for messages
-    Name string // the function
+    To    ParamRef
+    Pos   syntax.Pos
+    What  string // the view, for messages
+    Name  string // the function
+    Iface bool   // a value converted to a mut interface parameter (not a view)
 }
 
 // IfaceCallee is an interface method as a callee: ParamRef.Fn is
@@ -93,7 +94,7 @@ func (c mut Checker) ifaceEdges() {
 // growParam records that parameter symbol sym (if it is a mut []T
 // parameter) may grow or be replaced.
 func (c mut Checker) growParam(sym int) {
-    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
+    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice && !c.ts.isIface(c.syms[sym].Type) {
         return
     }
     let r, _ = c.paramOf.get(sym)
@@ -103,7 +104,7 @@ func (c mut Checker) growParam(sym int) {
 // paramPassed records parameter symbol sym passed as mut argument i of a
 // call (callee: FuncDecl id, -1 unknown, -2 the built-in builtin).
 func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
-    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
+    if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice && !c.ts.isIface(c.syms[sym].Type) {
         return
     }
     if callee == -2 {
@@ -139,7 +140,7 @@ func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, f
 // checkViewArgs finds every parameter that grows, then reports the views
 // passed as mut to one.
 func (c mut Checker) checkViewArgs() {
-    if len(c.viewArgs) == 0 {
+    if len(c.viewArgs) == 0 && len(c.funcValues) == 0 {
         return
     }
     // closures that change a captured mut []T parameter
@@ -164,12 +165,23 @@ func (c mut Checker) checkViewArgs() {
     }
     for let mut i = 0; i < len(c.viewArgs); i++ {
         let v = clone(c.viewArgs[i])
-        if c.grows.has(v.To.key()) {
+        if c.grows.has(v.To.key()) && v.Iface {
+            c.errorf(v.Pos, fmt.Sprintf("%v may replace its interface argument %v (an assignment), so it needs an interface variable, field or element, not %v", v.Name, v.To.Idx + 1, v.What))
+        } else if c.grows.has(v.To.key()) {
             let mut where = ""
             if v.To.Fn <= ifaceBase {
                 where = " in some implementation"
             }
             c.errorf(v.Pos, fmt.Sprintf("%v may grow or replace argument %v%v (append, truncate, take, assignment, ...), so it cannot take the view %v; pass a slice of its own", v.Name, v.To.Idx + 1, where, v.What))
+        }
+    }
+    // a function used as a value may be called with any argument: it
+    // cannot replace a mut interface parameter
+    let ps = c.paramOf.keys()
+    for sym in ps {
+        let r, _ = c.paramOf.get(sym)
+        if c.funcValues.has(r.Fn) && c.ts.isIface(c.syms[sym].Type) && c.grows.has(r.key()) {
+            c.errorf(c.syms[sym].Pos, fmt.Sprintf("the interface parameter %v is replaced (assigned whole), so its function cannot be used as a function value: a caller could pass a value of another type", c.syms[sym].Name))
         }
     }
 }

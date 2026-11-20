@@ -1,0 +1,504 @@
+module json
+
+import "encoding"
+import "encoding/base64"
+import "math"
+import "slices"
+import "strconv"
+import "strings"
+
+// Marshaler is a type that writes its own JSON (valid JSON, which
+// Marshal checks and compacts).
+interface Marshaler {
+    MarshalJSON() ([]u8, error)
+}
+
+// Unmarshaler is a type that reads its own JSON: the whole value's text.
+interface Unmarshaler {
+    mut UnmarshalJSON(data []u8) error
+}
+
+// encState is an encoding in progress.
+struct encState {
+    out  string
+    html bool // escape <, > and & (the default)
+}
+
+// Marshal returns the JSON encoding of v, as Go's: booleans, numbers and
+// strings as themselves (a []u8 as base64), slices and arrays as arrays,
+// maps as objects with sorted keys (string, integer or TextMarshaler
+// keys), structs as objects of their exported fields (and the lowercase
+// ones tagged json), named by `json:"name,omitempty,omitzero,string"`
+// tags ("-" skips one), a *T as its T, a Value as itself. Types with a
+// MarshalJSON or MarshalText method write themselves. Enums (which Go
+// has not) are "Variant" without a payload, {"Variant": value} with one
+// field and {"Variant": [values...]} with several.
+func Marshal[T any](v T) ([]u8, error) {
+    let mut e = encState{ html: true }
+    let ?err = encodeValue(v, mut e, false)
+    return []u8(e.out), error.No
+}
+
+// MarshalIndent is Marshal with each element on a line of its own,
+// starting with prefix and indented by indent per level.
+func MarshalIndent[T any](v T, prefix string, indent string) ([]u8, error) {
+    let mut e = encState{ html: true }
+    let ?err = encodeValue(v, mut e, false)
+    let mut out = ""
+    let ?ierr = indentText(mut out, e.out, prefix, indent)
+    return []u8(out), error.No
+}
+
+// encodeValue appends v's JSON; quoted: the field had the string option
+// (a number or bool goes in a string, a string is quoted twice).
+func encodeValue[T any](v T, e mut encState, quoted bool) error {
+    match type T {
+        Value {
+            return write(mut e.out, v, false, "", "", 0, e.html)
+        }
+        Number {
+            let n = str(v)
+            if n == "" {
+                appendQuoted(mut e, "0", quoted)
+                return error.No
+            }
+            if !validNumber(n) {
+                return error("json: invalid number literal " + strconv.Quote(n))
+            }
+            appendQuoted(mut e, n, quoted)
+        }
+        RawMessage {
+            if len(v.data) == 0 {
+                append(mut e.out, "null")
+                return error.No
+            }
+            let ?err = compactInto(mut e.out, v.data, e.html, "RawMessage")
+        }
+        implements Marshaler {
+            let b, err = v.MarshalJSON()
+            if err != error.No {
+                return error("json: error calling MarshalJSON for type " + typeName(T) + ": " + str(err))
+            }
+            let ?cerr = compactInto(mut e.out, b, e.html, typeName(T))
+        }
+        implements encoding.TextMarshaler {
+            let b, err = v.MarshalText()
+            if err != error.No {
+                return error("json: error calling MarshalText for type " + typeName(T) + ": " + str(err))
+            }
+            writeString(mut e.out, textOf(b), e.html)
+        }
+        bool {
+            if v {
+                appendQuoted(mut e, "true", quoted)
+            } else {
+                appendQuoted(mut e, "false", quoted)
+            }
+        }
+        int, i8, i16, i32 {
+            appendQuoted(mut e, strconv.Itoa(int(v)), quoted)
+        }
+        u8, u16, u32, u64 {
+            appendQuoted(mut e, strconv.FormatUint(u64(v), 10), quoted)
+        }
+        rune {
+            appendQuoted(mut e, strconv.Itoa(int(v)), quoted)
+        }
+        f64 {
+            let s, ?err = floatText(v, false)
+            appendQuoted(mut e, s, quoted)
+        }
+        f32 {
+            let s, ?err = floatText(f64(v), true)
+            appendQuoted(mut e, s, quoted)
+        }
+        string {
+            if quoted {
+                let mut inner = ""
+                writeString(mut inner, v, e.html)
+                writeString(mut e.out, inner, e.html)
+            } else {
+                writeString(mut e.out, v, e.html)
+            }
+        }
+        []u8 {
+            append(mut e.out, "\"")
+            append(mut e.out, base64.StdEncoding.EncodeToString(v))
+            append(mut e.out, "\"")
+        }
+        []E {
+            append(mut e.out, "[")
+            for i in 0..len(v) {
+                if i > 0 {
+                    append(mut e.out, ",")
+                }
+                let ?err = encodeValue(v[i], mut e, false)
+            }
+            append(mut e.out, "]")
+        }
+        [N]E {
+            append(mut e.out, "[")
+            for i in 0..len(v) {
+                if i > 0 {
+                    append(mut e.out, ",")
+                }
+                let ?err = encodeValue(v[i], mut e, false)
+            }
+            append(mut e.out, "]")
+        }
+        map[K]V {
+            return encodeMap(v, mut e)
+        }
+        * E {
+            return encodeValue[E](v, mut e, quoted)
+        }
+        struct {
+            return encodeStruct(v, mut e)
+        }
+        enum {
+            return encodeEnum(v, mut e)
+        }
+        interface {
+            return encodeAny(v, mut e)
+        }
+        else {
+            return error("json: unsupported type: " + typeName(T))
+        }
+    }
+    return error.No
+}
+
+func appendQuoted(e mut encState, s string, quoted bool) {
+    if quoted {
+        append(mut e.out, "\"")
+        append(mut e.out, s)
+        append(mut e.out, "\"")
+    } else {
+        append(mut e.out, s)
+    }
+}
+
+// textOf is b as a string (invalid UTF-8 replaced by U+FFFD, as Go's
+// encoder does for strings).
+func textOf(b []u8) string {
+    let s, err = string(b)
+    if err == error.No {
+        return s
+    }
+    return validUTF8(b)
+}
+
+// floatText is f as Go's encoder writes a float64 (or a float32: its
+// own shortest digits): no exponent between 1e-6 and 1e21.
+func floatText(f f64, single bool) (string, error) {
+    if math.IsNaN(f) || math.IsInf(f, 0) {
+        return "", error("json: unsupported value: " + strconv.FormatFloat(f, 'g', -1))
+    }
+    let mut x = f
+    if single {
+        // the float32's shortest digits, read back as a float64: the same digits
+        let d, _ = strconv.ParseFloat(str(f32(f)))
+        x = d
+    }
+    let n, _ = Float(x)
+    if n is Num(text) {
+        return clone(text), error.No
+    }
+    return "0", error.No
+}
+
+// encodeMap writes an object with the keys sorted, as Go's.
+func encodeMap[K any, V any](m map[K]V, e mut encState) error {
+    let mut keys []string
+    let mut vals map[string]string
+    for k, v in m {
+        let ks, ?kerr = keyText(k)
+        let mut sub = encState{ html: e.html }
+        let ?err = encodeValue(v, mut sub, false)
+        append(mut keys, clone(ks))
+        vals.set(own ks, take(mut sub.out))
+    }
+    slices.Sort(mut keys)
+    append(mut e.out, "{")
+    for i in 0..len(keys) {
+        if i > 0 {
+            append(mut e.out, ",")
+        }
+        writeString(mut e.out, keys[i], e.html)
+        append(mut e.out, ":")
+        let val, _ = vals.get(keys[i])
+        append(mut e.out, val)
+    }
+    append(mut e.out, "}")
+    return error.No
+}
+
+// keyText is a map key as an object key: a string, an integer in
+// decimal, or a TextMarshaler's text.
+func keyText[K any](k K) (string, error) {
+    match type K {
+        string {
+            return clone(k), error.No
+        }
+        implements encoding.TextMarshaler {
+            let b, err = k.MarshalText()
+            if err != error.No {
+                return "", error("json: error calling MarshalText for type " + typeName(K) + ": " + str(err))
+            }
+            return textOf(b), error.No
+        }
+        int, i8, i16, i32 {
+            return strconv.Itoa(int(k)), error.No
+        }
+        u8, u16, u32, u64 {
+            return strconv.FormatUint(u64(k), 10), error.No
+        }
+        else {
+            return "", error("json: unsupported type: map[" + typeName(K) + "]...")
+        }
+    }
+}
+
+// fieldKey reads a field's json tag: its name in the object, whether it
+// is skipped, and its options.
+struct fieldOpts {
+    name      string
+    skip      bool
+    omitEmpty bool
+    omitZero  bool
+    quoted    bool
+}
+
+func parseTag(tag string, field string) fieldOpts {
+    let mut o = fieldOpts{ name: clone(field) }
+    if tag == "-" {
+        o.skip = true
+        return o
+    }
+    let parts = strings.Split(tag, ",")
+    if parts[0] != "" && validTagName(parts[0]) {
+        o.name = clone(parts[0])
+    }
+    for i in 1..len(parts) {
+        if parts[i] == "omitempty" {
+            o.omitEmpty = true
+        } else if parts[i] == "omitzero" {
+            o.omitZero = true
+        } else if parts[i] == "string" {
+            o.quoted = true
+        }
+    }
+    return o
+}
+
+// validTagName is Go's isValidTag: letters, digits and most punctuation.
+func validTagName(s string) bool {
+    for r in s {
+        if strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", r) {
+            continue
+        }
+        if !unicodeLetterOrDigit(r) {
+            return false
+        }
+    }
+    return true
+}
+
+func encodeStruct[T any](v T, e mut encState) error {
+    append(mut e.out, "{")
+    let mut first = true
+    for name, f in fields(v, "json", "omitempty omitzero string") {
+        let o = parseTag(tag(f, "json"), name)
+        if o.skip || o.omitEmpty && isEmpty(f) || o.omitZero && zeroField(f) {
+            continue
+        }
+        if !first {
+            append(mut e.out, ",")
+        }
+        first = false
+        writeString(mut e.out, o.name, e.html)
+        append(mut e.out, ":")
+        let ?err = encodeValue(f, mut e, o.quoted && quotable(f))
+    }
+    append(mut e.out, "}")
+    return error.No
+}
+
+// isEmpty is Go's omitempty test: false, 0, "", an empty slice, map or
+// array, an empty interface or box.
+func isEmpty[F any](f F) bool {
+    match type F {
+        bool {
+            return !f
+        }
+        int, i8, i16, i32, u8, u16, u32, u64, rune {
+            return f == 0
+        }
+        f64, f32 {
+            return f == 0.0
+        }
+        string {
+            return f == ""
+        }
+        []E, map[K]V, [N]E {
+            return len(f) == 0
+        }
+        interface, *E {
+            return isZero(f)
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// zeroField is Go's omitzero test: an IsZero method, else the zero value.
+func zeroField[F any](f F) bool {
+    match type F {
+        implements zeroer {
+            return f.IsZero()
+        }
+        else {
+            return isZero(f)
+        }
+    }
+}
+
+interface zeroer {
+    IsZero() bool
+}
+
+// quotable: the string option applies to strings, numbers and bools.
+func quotable[F any](f F) bool {
+    match type F {
+        string, bool, int, i8, i16, i32, u8, u16, u32, u64, rune, f64, f32 {
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// encodeEnum: "Variant", {"Variant": value} or {"Variant": [values]}.
+func encodeEnum[T any](v T, e mut encState) error {
+    let mut err error = error.No
+    match variant v {
+        name, payload {
+            let mut n = 0
+            for _, _f in fields(payload) {
+                n++
+            }
+            if n == 0 {
+                writeString(mut e.out, name, e.html)
+            } else {
+                append(mut e.out, "{")
+                writeString(mut e.out, name, e.html)
+                append(mut e.out, ":")
+                if n > 1 {
+                    append(mut e.out, "[")
+                }
+                for i, f in fields(payload) {
+                    if i > 0 {
+                        append(mut e.out, ",")
+                    }
+                    let fe = encodeValue(f, mut e, false)
+                    if fe != error.No && err == error.No {
+                        err = fe
+                    }
+                }
+                if n > 1 {
+                    append(mut e.out, "]")
+                }
+                append(mut e.out, "}")
+            }
+        }
+    }
+    return err
+}
+
+// encodeAny writes an interface value as the value it holds (an empty
+// one is null).
+func encodeAny[T any](v T, e mut encState) error {
+    match type T {
+        interface {
+            return encodeIface(v, mut e)
+        }
+        else {
+            return error("json: unsupported type: " + typeName(T))
+        }
+    }
+}
+
+func encodeIface[T any](v T, e mut encState) error {
+    match type T {
+        interface {
+        }
+        else {
+            return error("json: unsupported type: " + typeName(T))
+        }
+    }
+    if isZero(v) {
+        append(mut e.out, "null")
+        return error.No
+    }
+    // whatever type it holds: every type the program puts in an interface
+    let mut err error = error("json: unsupported type in an interface value")
+    match held v {
+        x {
+            err = encodeValue(x, mut e, false)
+        }
+        else {
+        }
+    }
+    return err
+}
+
+// RawMessage is encoded JSON kept as it is: Marshal writes it unchanged
+// (compacted), Unmarshal stores a value's text in it.
+struct RawMessage {
+    data []u8
+}
+
+// NewRawMessage holds b, which must be valid JSON when marshaled.
+func NewRawMessage(b []u8) RawMessage {
+    return RawMessage{ data: clone(b) }
+}
+
+// Bytes is the JSON text.
+func (m RawMessage) Bytes() []u8 {
+    return clone(m.data)
+}
+
+// MarshalJSON returns m's text (null when empty).
+func (m RawMessage) MarshalJSON() ([]u8, error) {
+    if len(m.data) == 0 {
+        return []u8("null"), error.No
+    }
+    return clone(m.data), error.No
+}
+
+// UnmarshalJSON keeps a copy of data.
+func (m mut RawMessage) UnmarshalJSON(data []u8) error {
+    m.data = clone(data)
+    return error.No
+}
+
+// Number is a JSON number's text (UseNumber puts them in interfaces as
+// such): exact, of any size.
+type Number string
+
+// String is the number's text.
+func (n Number) String() string {
+    return str(n)
+}
+
+// Float64 is the number as an f64.
+func (n Number) Float64() (f64, error) {
+    return strconv.ParseFloat(str(n))
+}
+
+// Int64 is the number as an integer.
+func (n Number) Int64() (int, error) {
+    return strconv.ParseInt(str(n), 10)
+}

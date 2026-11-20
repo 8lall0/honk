@@ -51,7 +51,18 @@ func RenumberBlockWith(b mut Block, next mut int, consts map[string]string) []st
 struct renum {
     next    int
     consts  map[string]string
-    shadows []string // the constant parameters a declaration hides
+    shadows []string        // the constant parameters a declaration hides
+    names   map[string]bool // with collect: every identifier seen
+    collect bool
+}
+
+// NamesIn is every identifier b uses (the imports a function checked
+// only per instance refers to, when it has no instance).
+func NamesIn(b Block) map[string]bool {
+    let mut x = clone(b)
+    let mut r = renum{ collect: true }
+    rnBlock(mut x, mut r)
+    return take(mut r.names)
 }
 
 func Renumber(fd mut FuncDecl, next mut int) {
@@ -111,6 +122,9 @@ func rnType(t mut TypeExpr, r mut renum) {
     match t {
         TNamed(n) {
             n.Id = nid(mut r)
+            if r.collect && n.Mod != "" {
+                r.names.set(clone(n.Mod), true)
+            }
             for let mut i = 0; i < len(n.Args); i++ {
                 rnType(mut n.Args[i], mut r)
             }
@@ -266,6 +280,10 @@ func rnStmt(s mut Stmt, r mut renum) {
             x.Id = nid(mut r)
             rnExpr(mut x.Subject, mut r)
             rnType(mut x.Type, mut r)
+            if x.IsHeld {
+                x.VName.Id = nid(mut r)
+                rnBlock(mut x.VBody, mut r)
+            }
             if x.IsVariant {
                 x.VName.Id = nid(mut r)
                 x.VPayload.Id = nid(mut r)
@@ -306,6 +324,9 @@ func rnExpr(e mut Expr, r mut renum) {
     match e {
         EIdent(x) {
             x.Id = nid(mut r)
+            if r.collect {
+                r.names.set(clone(x.Name), true)
+            }
             if r.consts.has(x.Name) {
                 let mut v, _ = r.consts.get(x.Name)
                 lit = v

@@ -188,8 +188,62 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     append(mut c.binds, own binds)
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)
+    if fd.TypeMatch && c.anyArchetype(targs) {
+        // a template checked per instance, reached from another one's
+        // archetype check: its real instances check its body
+        c.instInfo[k].Archetype = true
+        return id
+    }
     append(mut c.instQueue, k)
     return id
+}
+
+// anyArchetype reports whether a type argument holds an archetype (the
+// opaque stand-in for a type parameter during a template's check).
+func (c Checker) anyArchetype(targs []int) bool {
+    for t in targs {
+        if c.hasArchetype(t, 0) {
+            return true
+        }
+    }
+    return false
+}
+
+func (c Checker) hasArchetype(t int, depth int) bool {
+    if t <= 0 || depth > 20 {
+        return false
+    }
+    let n = c.ts.namedOf(t)
+    if n >= 0 {
+        if c.ts.named[n].Decl == -1 && c.ts.named[n].Kind == NStruct && len(c.ts.named[n].FieldNames) == 1 && c.ts.named[n].FieldNames[0] == "" {
+            return true
+        }
+        if c.instArgs.has(n) {
+            let mut args, _ = c.instArgs.get(n)
+            return c.anyArchetype(args)
+        }
+        return false
+    }
+    let k = c.ts.kind(t)
+    if k == KSlice || k == KArray || k == KPointer || k == KChan || k == KRc || k == KWeak {
+        return c.hasArchetype(c.ts.elem(t), depth + 1)
+    }
+    if k == KMap {
+        return c.hasArchetype(c.ts.list[t].Elem, depth + 1) || c.hasArchetype(c.ts.list[t].Val, depth + 1)
+    }
+    if k == KFunc {
+        for pt in c.ts.list[t].Params {
+            if c.hasArchetype(pt.T, depth + 1) {
+                return true
+            }
+        }
+        for r in c.ts.list[t].Results {
+            if c.hasArchetype(r, depth + 1) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 // constBinds checks the arguments' kinds against tps and returns the

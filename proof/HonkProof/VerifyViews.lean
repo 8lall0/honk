@@ -183,8 +183,8 @@ theorem checkViews_closed (fns : List Fn) (facts : Facts) (hok : checkViews fns 
   generalize growthAll fns = g at hok ⊢
   generalize hgs : growFix g facts.impls bigFuel (startGrows g facts) = gs at hok ⊢
   have hst : ∀ x ∈ startGrows g facts, x ∈ gs := fun x hx => hgs ▸ growFix_mem g facts.impls bigFuel _ x hx
-  rw [List.append_eq_nil_iff] at hok
-  obtain ⟨hfix, hviews⟩ := hok
+  rw [List.append_eq_nil_iff, List.append_eq_nil_iff] at hok
+  obtain ⟨⟨hfix, hviews⟩, _⟩ := hok
   have hclosed : (growStep g facts.impls gs).length = gs.length := by
     split at hfix
     · rename_i hc; simpa using hc

@@ -7,7 +7,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", ".zero", "typeName", "tag", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+    let names = []string{".key", ".val", ".zero", "typeName", "tag", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -268,6 +268,13 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let v, _ = tagLookup(tag, key)
                 c.info.TypeNames.set(call.Id, own v)
                 return done(mut ci, mut c.ts, one(TString))
+            }
+        }
+        "isZero" {
+            // isZero(v): v is its type's zero value (every field, private ones too)
+            if c.arity(p, name, call, 1, 1) {
+                c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
+                return done(mut ci, mut c.ts, one(TBool))
             }
         }
         "typeName" {

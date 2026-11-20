@@ -758,6 +758,30 @@ func (ps mut parser) matchStmt() MatchStmt {
     let kw = ps.pos()
     ps.advance() // match
     let mut ms = MatchStmt{ Id: ps.id(), Pos: kw }
+    if ps.kind() == TokIdent && ps.text() == "held" && !ps.isOpAt(1, "{") {
+        // match held v { x { body } else { body } }
+        ps.advance()
+        ms.IsHeld = true
+        ps.noLit++
+        ms.Subject = ps.expr()
+        ps.noLit--
+        ps.expectOp("{")
+        ps.skipSemis()
+        let np = ps.pos()
+        let n1, _ = ps.expectIdent()
+        ms.VName = Binding{ Id: ps.id(), Pos: np, Name: n1 }
+        ms.VBody = ps.block()
+        ps.skipSemis()
+        if ps.isKw("else") {
+            ps.advance()
+            ms.HasElse = true
+            ms.Else = ps.block()
+            ps.skipSemis()
+        }
+        ps.expectOp("}")
+        ps.tmatch++
+        return ms
+    }
     if ps.kind() == TokIdent && ps.text() == "variant" && !ps.isOpAt(1, "{") {
         // match variant v { name, payload { body } }
         ps.advance()
@@ -1125,6 +1149,13 @@ func (ps mut parser) forStmt() ForStmt {
         }
         ps.noLit++
         fs.Range = ps.expr()
+        if fs.Range is ECall(rc) {
+            if rc.Fun is EIdent(fn) {
+                if fn.Name == "fields" || fn.Name == "variants" {
+                    ps.tmatch++ // a compile-time walk: its function is checked per instance
+                }
+            }
+        }
         if ps.isOp("..") {
             ps.advance()
             fs.Counted = true

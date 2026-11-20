@@ -1313,3 +1313,165 @@ func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
     h.line(sp("%s = load %s, ptr %s", r, lt, out))
     h.line(sp("ret %s %s", lt, r))
 }
+
+// zeroFn returns the function that reports whether the value of type t
+// at its argument is t's zero value (the isZero built-in): numbers,
+// floats included, by their bits (so -0.0 is not zero, as Go's
+// reflect), strings, slices and maps empty, boxes never used or holding
+// a zero, chans/rc/weak/funcs absent, interfaces empty, errors error.No,
+// structs and arrays field by field (private fields too), enums their
+// first variant with a zero payload.
+func (g mut Gen) zeroFn(t int) string {
+    let name = sp("@\"zero.%s\"", mangle(g.c.ts.str(t)))
+    if g.helpers.has(name) {
+        return name
+    }
+    g.helpers.set(clone(name), true)
+    let mut h = Helper{}
+    h.put(sp("define private i1 %s(ptr %%a) {\nentry:\n", name))
+    let no = h.label("no")
+    let n = g.c.ts.namedOf(t)
+    let lt = g.llType(t)
+    if g.c.ts.kind(t) == KArray {
+        let elem = g.c.ts.elem(t)
+        let et = g.llType(elem)
+        let i, i1, loop, step, done = arrayLoop(mut h, g.c.ts.list[t].Len)
+        let ap = h.t()
+        h.line(sp("%s = getelementptr %s, ptr %%a, i64 %s", ap, et, i))
+        g.zeroOne(mut h, elem, ap, no)
+        arrayEnd(mut h, i, i1, loop, step, done)
+    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Vector {
+        let at = g.c.ts.named[n].Fields[0]
+        let esz, _ = g.dbgSize(g.c.ts.elem(at))
+        let bits = g.c.ts.list[at].Len * esz * 8
+        let v = h.t()
+        let c = h.t()
+        h.line(sp("%s = load i%d, ptr %%a", v, str(bits)))
+        h.line(sp("%s = icmp ne i%d %s, 0", c, str(bits), v))
+        let ok = h.label("ok")
+        h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, ok))
+        h.put(sp("%s:\n", ok))
+    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Kind == NStruct {
+        let fields = clone(g.c.ts.named[n].Fields)
+        for i in 0..len(fields) {
+            let fp = h.t()
+            h.line(sp("%s = getelementptr %s, ptr %%a, i32 0, i32 %d", fp, lt, str(i)))
+            g.zeroOne(mut h, fields[i], fp, no)
+        }
+    } else if n >= 0 && g.c.ts.kind(t) == KNamed && g.c.ts.named[n].Kind == NEnum {
+        let tag = h.t()
+        let c = h.t()
+        h.line(sp("%s = load i64, ptr %%a", tag))
+        h.line(sp("%s = icmp ne i64 %s, 0", c, tag))
+        let first = h.label("first")
+        h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, first))
+        h.put(sp("%s:\n", first))
+        if len(g.c.ts.named[n].VFields) > 0 && len(g.c.ts.named[n].VFields[0]) > 0 {
+            let pa = h.t()
+            h.line(sp("%s = getelementptr %s, ptr %%a, i32 0, i32 1", pa, lt))
+            let vt = g.variantType(n, 0)
+            let fields = clone(g.c.ts.named[n].VFields[0])
+            for i in 0..len(fields) {
+                let fp = h.t()
+                h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pa, str(i)))
+                g.zeroOne(mut h, fields[i], fp, no)
+            }
+        }
+    } else {
+        g.zeroOne(mut h, t, "%a", no)
+    }
+    h.line("ret i1 true")
+    h.put(sp("%s:\n", no))
+    h.line("ret i1 false")
+    h.put("}\n\n")
+    append(mut g.helperDefs, h.sb)
+    return name
+}
+
+// zeroOne branches to no unless the value of type t at p is zero.
+func (g mut Gen) zeroOne(h mut Helper, t int, p string, no string) {
+    let k = g.c.ts.kind(t)
+    let ok = h.label("z")
+    let c = h.t()
+    if k == KBasic && t == TError {
+        let mp = h.t()
+        let m = h.t()
+        let kp = h.t()
+        let kv = h.t()
+        let a = h.t()
+        let b = h.t()
+        h.line(sp("%s = getelementptr %%err, ptr %s, i32 0, i32 0, i32 0", mp, p))
+        h.line(sp("%s = load ptr, ptr %s", m, mp))
+        h.line(sp("%s = getelementptr %%err, ptr %s, i32 0, i32 1", kp, p))
+        h.line(sp("%s = load i64, ptr %s", kv, kp))
+        h.line(sp("%s = icmp ne ptr %s, null", a, m))
+        h.line(sp("%s = icmp ne i64 %s, 0", b, kv))
+        h.line(sp("%s = or i1 %s, %s", c, a, b))
+    } else if k == KBasic && g.c.ts.u(t) == TString || k == KSlice {
+        let lp = h.t()
+        let l = h.t()
+        let mut st = "%slice"
+        if k == KBasic {
+            st = "%str"
+        }
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", lp, st, p))
+        h.line(sp("%s = load i64, ptr %s", l, lp))
+        h.line(sp("%s = icmp ne i64 %s, 0", c, l))
+    } else if k == KBasic {
+        // integers, bool, rune, floats: the bits
+        let lt = g.llType(t)
+        let mut it = clone(lt)
+        if lt == "double" {
+            it = "i64"
+        } else if lt == "float" {
+            it = "i32"
+        }
+        let v = h.t()
+        h.line(sp("%s = load %s, ptr %s", v, it, p))
+        h.line(sp("%s = icmp ne %s %s, 0", c, it, v))
+    } else if k == KMap {
+        let m = h.t()
+        let l = h.t()
+        h.line(sp("%s = load ptr, ptr %s", m, p))
+        h.line(sp("%s = call i64 @honk_map_len(ptr %s)", l, m))
+        h.line(sp("%s = icmp ne i64 %s, 0", c, l))
+    } else if k == KPointer {
+        // a box: never used, or holding a zero
+        let b = h.t()
+        let isNull = h.t()
+        h.line(sp("%s = load ptr, ptr %s", b, p))
+        h.line(sp("%s = icmp eq ptr %s, null", isNull, b))
+        let inner = h.label("box")
+        h.line(sp("br i1 %s, label %%%s, label %%%s", isNull, ok, inner))
+        h.put(sp("%s:\n", inner))
+        let r = h.t()
+        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(g.c.ts.elem(t)), b))
+        h.line(sp("br i1 %s, label %%%s, label %%%s", r, ok, no))
+        h.put(sp("%s:\n", ok))
+        return
+    } else if k == KChan || k == KRc || k == KWeak {
+        let v = h.t()
+        h.line(sp("%s = load ptr, ptr %s", v, p))
+        h.line(sp("%s = icmp ne ptr %s, null", c, v))
+    } else if k == KFunc || g.c.ts.isIface(t) {
+        // a function's code, an interface's descriptor
+        let fp = h.t()
+        let v = h.t()
+        let mut st = "%fn"
+        let mut idx = "0"
+        if k != KFunc {
+            st = "%iface"
+            idx = "1"
+        }
+        h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %s", fp, st, p, idx))
+        h.line(sp("%s = load ptr, ptr %s", v, fp))
+        h.line(sp("%s = icmp ne ptr %s, null", c, v))
+    } else {
+        // structs, enums, arrays
+        let r = h.t()
+        h.line(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(t), p))
+        h.line(sp("%s = xor i1 %s, true", c, r))
+    }
+    h.line(sp("br i1 %s, label %%%s, label %%%s", c, no, ok))
+    h.put(sp("%s:\n", ok))
+}
