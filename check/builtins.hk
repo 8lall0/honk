@@ -7,7 +7,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", ".zero", "typeName", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+    let names = []string{".key", ".val", ".zero", "typeName", "tag", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -244,6 +244,30 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     return TInvalid
                 }
                 return done(mut ci, mut c.ts, one(c.want))
+            }
+        }
+        "tag" {
+            // tag(f, "json"): the json value of the walked field's tag, a constant
+            if c.arity(p, name, call, 2, 2) {
+                let tag, ok = c.tagOf(call.Args[0].X)
+                if call.Args[0].X is syntax.EIdent(fid) {
+                    let s = c.lookup(fid.Name, true)
+                    if s >= 0 {
+                        c.info.Uses.set(fid.Id, s) // reading its tag uses f
+                    }
+                }
+                if !ok {
+                    c.errorf(call.Pos, "tag needs the field variable of a fields loop: for name, f in fields(v) { tag(f, \"json\") }")
+                    return TInvalid
+                }
+                let key, kok = constString(call.Args[1].X)
+                if !kok {
+                    c.errorf(exprPos(call.Args[1].X), "the key of tag must be a string literal like \"json\"")
+                    return TInvalid
+                }
+                let v, _ = tagLookup(tag, key)
+                c.info.TypeNames.set(call.Id, own v)
+                return done(mut ci, mut c.ts, one(TString))
             }
         }
         "typeName" {

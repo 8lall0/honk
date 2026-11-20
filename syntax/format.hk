@@ -80,6 +80,7 @@ struct fline {
     field    bool   // a struct field: name, then the rest
     nameLen  int
     structId int // which struct body (for alignment runs)
+    tagLen   int // a field's tag (the line's last token): its length, 0 for none
 }
 
 func (t Token) isOp(s string) bool {
@@ -405,6 +406,9 @@ func (f mut formatter) print() string {
         if newlines(t.Text) > 0 {
             cur.multi = true
         }
+        if cur.field && t.Kind == TokString && i > 0 && f.toks[i - 1].Pos.Line == t.Pos.Line && !f.toks[i - 1].isOp(",") {
+            cur.tagLen = runeLen(t.Text) // a field tag: aligned in its own column
+        }
         if t.isOp("(") || t.isOp("[") || t.isOp("{") {
             append(mut open, i)
             let mut sid = 0
@@ -424,6 +428,7 @@ func (f mut formatter) print() string {
         append(mut f.lines, own cur)
     }
     f.alignFields()
+    f.alignTags()
     f.alignComments()
     let mut out = strings.Builder{}
     for let mut i = 0; i < len(f.lines); i++ {
@@ -468,6 +473,35 @@ func (f mut formatter) alignFields() {
             if rest != "" {
                 f.lines[k].code = name + strings.Repeat(" ", width - nl + 1) + rest
             }
+        }
+        i = j
+    }
+}
+
+// alignTags pads struct field tags into a column, in runs of
+// consecutive tagged field lines (as gofmt).
+func (f mut formatter) alignTags() {
+    let mut i = 0
+    for i < len(f.lines) {
+        if !f.lines[i].field || f.lines[i].multi || f.lines[i].tagLen == 0 {
+            i++
+            continue
+        }
+        let mut j = i
+        let mut width = 0
+        for j < len(f.lines) && f.lines[j].field && !f.lines[j].multi && f.lines[j].tagLen > 0 && f.lines[j].structId == f.lines[i].structId &&
+            (j == i || !f.lines[j].blank) {
+            let w = runeLen(f.lines[j].code) - f.lines[j].tagLen
+            if w > width {
+                width = w
+            }
+            j++
+        }
+        for k in i..j {
+            let code = clone(f.lines[k].code)
+            let before = strings.TrimRight(substrRunes(code, runeLen(code) - f.lines[k].tagLen), " ")
+            let tag = clone(code[len(substrRunes(code, runeLen(code) - f.lines[k].tagLen)):len(code)])
+            f.lines[k].code = before + strings.Repeat(" ", width - runeLen(before)) + tag
         }
         i = j
     }

@@ -1,0 +1,154 @@
+// Struct field tags: `json:"id,omitempty" xml:"id,attr"` after a field's
+// type, Go's convention (space-separated key:"value" pairs, the value a
+// quoted string). Generic walks read them at compile time:
+//
+//     for name, f in fields(v, "json", "omitempty string") {
+//         let t = tag(f, "json")      // "id,omitempty": a constant
+//     }
+//
+// The key given to fields also makes a lowercase field that carries it
+// visible from other modules (the declaring module opted in), and the
+// options, when given, are checked: a json tag option outside them is
+// an error at the tag.
+module check
+
+import "fmt"
+import "strconv"
+import "strings"
+import "syntax"
+
+// tagCtx is the field a fields loop's arm walks: tag(f, key) reads it.
+struct tagCtx {
+    name string // the loop's field variable
+    tag  string
+}
+
+// checkTag reports a tag that is not key:"value" pairs.
+func (c mut Checker) checkTag(tag string, pos syntax.Pos) {
+    let mut seen map[string]bool
+    let mut rest = clone(tag)
+    for {
+        rest = strings.TrimLeft(rest, " ")
+        if rest == "" {
+            return
+        }
+        let mut i = 0
+        for i < len(rest) && rest[i] > ' ' && rest[i] != ':' && rest[i] != '"' && rest[i] != 0x7f {
+            i++
+        }
+        if i == 0 || i + 1 >= len(rest) || rest[i] != ':' || rest[i + 1] != '"' {
+            c.errorf(pos, fmt.Sprintf("malformed field tag %v: write key:\"value\" pairs separated by spaces", strconv.Quote(tag)))
+            return
+        }
+        let key = clone(rest[0:i])
+        rest = clone(rest[i + 1:])
+        // the quoted value, up to its unescaped closing quote
+        let mut j = 1
+        for j < len(rest) && rest[j] != '"' {
+            if rest[j] == '\\' {
+                j++
+            }
+            j++
+        }
+        if j >= len(rest) {
+            c.errorf(pos, fmt.Sprintf("malformed field tag %v: the value of %v is not closed", strconv.Quote(tag), key))
+            return
+        }
+        let _v, err = strconv.Unquote(rest[0:j + 1])
+        if err != error.No {
+            c.errorf(pos, fmt.Sprintf("malformed field tag %v: the value of %v is not a valid string", strconv.Quote(tag), key))
+            return
+        }
+        if seen.has(key) {
+            c.errorf(pos, fmt.Sprintf("field tag %v has the key %v twice", strconv.Quote(tag), key))
+            return
+        }
+        seen.set(own key, true)
+        rest = clone(rest[j + 1:])
+        if rest != "" && rest[0] != ' ' {
+            c.errorf(pos, fmt.Sprintf("malformed field tag %v: separate the pairs with spaces", strconv.Quote(tag)))
+            return
+        }
+    }
+}
+
+// tagLookup is the value of key in a (well-formed) tag, as Go's
+// StructTag.Lookup.
+func tagLookup(tag string, key string) (string, bool) {
+    let mut rest = clone(tag)
+    for {
+        rest = strings.TrimLeft(rest, " ")
+        if rest == "" {
+            return "", false
+        }
+        let colon = strings.Index(rest, ":")
+        if colon < 0 {
+            return "", false
+        }
+        let name = clone(rest[0:colon])
+        rest = clone(rest[colon + 1:])
+        let mut j = 1
+        for j < len(rest) && rest[j] != '"' {
+            if rest[j] == '\\' {
+                j++
+            }
+            j++
+        }
+        if j >= len(rest) {
+            return "", false
+        }
+        if name == key {
+            let v, _ = strconv.Unquote(rest[0:j + 1])
+            return v, true
+        }
+        rest = clone(rest[j + 1:])
+    }
+}
+
+// checkTagOptions reports the options of key's value in a tag that are
+// not among allowed (separated by spaces or commas); the first item of
+// the value is a name, not an option.
+func (c mut Checker) checkTagOptions(tag string, key string, allowed string, field string, pos syntax.Pos) {
+    let v, ok = tagLookup(tag, key)
+    if !ok {
+        return
+    }
+    let mut set map[string]bool
+    for a in strings.FieldsFunc(allowed, func(r rune) bool {
+        return r == ' ' || r == ','
+    }) {
+        set.set(clone(a), true)
+    }
+    let parts = strings.Split(v, ",")
+    for i in 1..len(parts) {
+        if !set.has(parts[i]) {
+            let mut list = set.keys()
+            sortStrings(mut list)
+            let mut known = strings.Join(list, ", ")
+            if known == "" {
+                known = "none"
+            }
+            c.errorf(pos, fmt.Sprintf("field %v: %v tag option %v is not one of: %v", field, key, strconv.Quote(parts[i]), known))
+        }
+    }
+}
+
+// tagOf finds the tag of the walked field a tag(f, key) argument names.
+func (c Checker) tagOf(e syntax.Expr) (string, bool) {
+    if e is syntax.EIdent(id) {
+        for let mut i = len(c.tagStack) - 1; i >= 0; i-- {
+            if c.tagStack[i].name == id.Name {
+                return clone(c.tagStack[i].tag), true
+            }
+        }
+    }
+    return "", false
+}
+
+// constString is a string literal's value (a fields key or options).
+func constString(e syntax.Expr) (string, bool) {
+    if e is syntax.EString(s) {
+        return clone(s.Val), true
+    }
+    return "", false
+}

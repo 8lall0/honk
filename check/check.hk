@@ -208,14 +208,17 @@ struct Checker {
     payloads     []payloadCtx       // the match variant arms being checked (fields.hk)
     payloadArms  map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
     wTypes       map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
-    instArgs     map[int][]int      // ... and its type arguments
-    genVariantOf map[int]int        // a generic enum's variant symbol → the enum's symbol
-    variantSets  map[int][]int      // a variant name of several enums (a placeholder symbol) → their variants
-    enumVariants map[int][]int      // an enum's type symbol (or generic enum's) → its variants, in order
-    mapKeys      []MapKeyUse        // map key types, checked at the end
-    hint         int                // the type valueOf expects of the next expression (TInvalid: none)
-    want         int                // the expected type of the expression being checked (TInvalid: none)
-    scopes       []map[string]int   // local scopes, innermost last
+    tagArms      map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
+    tagStack     []tagCtx
+    walkAccess   map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
+    instArgs     map[int][]int    // ... and its type arguments
+    genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
+    variantSets  map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
+    mapKeys      []MapKeyUse      // map key types, checked at the end
+    hint         int              // the type valueOf expects of the next expression (TInvalid: none)
+    want         int              // the expected type of the expression being checked (TInvalid: none)
+    scopes       []map[string]int // local scopes, innermost last
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
@@ -595,7 +598,15 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         n.Decl = p.Modules[m].Files[f].Structs[i].Id
         n.Pos = p.Modules[m].Files[f].Structs[i].Pos
         for let mut j = 0; j < len(p.Modules[m].Files[f].Structs[i].Fields); j++ {
-            append(mut n.FieldNames, clone(p.Modules[m].Files[f].Structs[i].Fields[j].Name))
+            let fld = p.Modules[m].Files[f].Structs[i].Fields[j]
+            append(mut n.FieldNames, clone(fld.Name))
+            append(mut n.FieldTags, clone(fld.Tag))
+            if fld.Tag != "" {
+                append(mut n.FieldPos, fld.TagPos)
+                c.checkTag(fld.Tag, fld.TagPos)
+            } else {
+                append(mut n.FieldPos, fld.Pos)
+            }
         }
     } else if kind == NEnum {
         n.Name = clone(p.Modules[m].Files[f].Enums[i].Name)

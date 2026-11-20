@@ -355,6 +355,29 @@ typeName(T)                               // T as text, a constant: "Point", "ge
 
 A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `match variant parse(s)`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
 
+#### Field tags
+
+A struct field may end with a **tag**, a string literal (usually raw) of space-separated `key:"value"` pairs, as in Go:
+
+```
+struct User {
+    ID     int    `json:"id"`
+    Email  string `json:"email,omitempty" xml:"mail"`
+    secret string `json:"-"`
+    region string `json:"region"`
+}
+```
+
+A malformed tag (not `key:"value"` pairs, a key twice) is an error. Tags mean nothing to the language; generic walks read them at compile time:
+
+```
+for name, f in fields(v, "json", "omitempty string") {
+    let t = tag(f, "json")     // "email,omitempty": a constant ("" when the field has no json key)
+}
+```
+
+`fields(v, key)` also walks the lowercase fields that carry `key` in their tag, from any module: tagging a field is its module's choice to show it to that key's readers (untagged lowercase fields stay hidden). `fields(v, key, options)` checks the tags it walks: in each `key` value, the items after the first (the first is a name) must be among `options` (separated by spaces or commas), else it is an error at the tag. The key and options are string literals; `tag(f, key)` takes the field variable of an enclosing `fields` loop. `honk fmt` aligns tags in a column.
+
 ### Interfaces
 
 An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.

@@ -1,0 +1,29 @@
+// Field tags read by a generic codec in another module (kv): renames,
+// omitempty, "-", and lowercase fields that opt in with a tag.
+module main
+
+import "fmt"
+import "kv"
+
+struct Config {
+    Name    string `kv:"name"`
+    Port    int    `kv:"port"`
+    Debug   bool   `kv:"debug,omitempty"`
+    secret  string `kv:"-"`
+    region  string `kv:"region"`
+    private string
+    Retries int
+}
+
+func main() {
+    let c = Config{ Name: "api", Port: 8080, secret: "s", region: "eu", private: "p", Retries: 3 }
+    let text = kv.Encode(c)
+    fmt.Println(text)
+    fmt.Println("--")
+    let mut back Config
+    let err = kv.Decode(text + "\ndebug=true", mut back)
+    fmt.Println(err, back.Name, back.Port, back.Debug, back.region, back.Retries, back.secret == "")
+    let mut bad Config
+    fmt.Println(kv.Decode("port=x", mut bad))
+    fmt.Println(kv.Decode("secret=1", mut bad))
+}

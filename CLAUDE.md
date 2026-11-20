@@ -238,6 +238,19 @@ changed) before committing.
   .w = subject` first; `c.wTypes`), payload indexes are ints, and
   reportUnused counts a name used when any copy at its position is
   (copies of fields/variant bodies, match type arms, instances).
+- **Field tags** (2026-11-20, phase 3 of compile-time reflection, user's
+  call: Go's backtick tags validated at compile time): the parser takes
+  a string token after a field's type (`Field.Tag/TagPos`); Named keeps
+  `FieldTags`/`FieldPos`; check/tags.hk: `checkTag` (key:"value" pairs,
+  values unquoted by strconv, no key twice; also for generic structs per
+  instance), `tagLookup` (Go's StructTag.Lookup). `fields(v, key[,
+  options])`: a lowercase field tagged with key is walked from other
+  modules (`c.walkAccess` lets the expansion's selector through the
+  export check), `checkTagOptions` reports options outside the list at
+  the tag. `tag(f, key)`: the arm's tagCtx (`c.tagArms` by block id,
+  pushed by c.block like payloads), a constant in Info.TypeNames, and a
+  use of f. honk fmt: `alignTags` (runs of consecutive tagged fields).
+  examples/field_tags: a kv codec in another module.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is

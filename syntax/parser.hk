@@ -368,7 +368,13 @@ func (ps mut parser) structDecl() StructDecl {
     for ps.until("}") {
         let fname, fp = ps.expectIdent()
         let t = ps.typeExpr()
-        append(mut sd.Fields, Field{ Id: ps.id(), Pos: fp, Name: fname, Type: t })
+        let mut fld = Field{ Id: ps.id(), Pos: fp, Name: fname, Type: t }
+        if ps.kind() == TokString {
+            fld.TagPos = ps.pos()
+            fld.Tag = clone(ps.toks[ps.cur()].Str)
+            ps.advance()
+        }
+        append(mut sd.Fields, own fld)
         if ps.isOp(",") {
             ps.advance()
         }

@@ -92,11 +92,19 @@ func (c mut Checker) block(p load.Program, b syntax.Block) {
         let mut pc, _ = c.payloadArms.get(b.Id)
         append(mut c.payloads, own pc)
     }
+    let tagged = c.tagArms.has(b.Id)
+    if tagged {
+        let mut tc, _ = c.tagArms.get(b.Id)
+        append(mut c.tagStack, own tc)
+    }
     c.push()
     c.blockIn(p, b)
     c.pop()
     if arm {
         truncate(mut c.payloads, len(c.payloads) - 1)
+    }
+    if tagged {
+        truncate(mut c.tagStack, len(c.tagStack) - 1)
     }
 }
 

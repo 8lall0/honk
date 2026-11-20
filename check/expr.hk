@@ -602,7 +602,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
         if c.ts.named[n].Kind == NStruct {
             let i = fieldIndex(c.ts.named[n].FieldNames, e.Name)
             if i >= 0 {
-                if c.ts.named[n].Mod != c.mod && !exported(e.Name) {
+                if c.ts.named[n].Mod != c.mod && !exported(e.Name) && !c.walkAccess.has(e.Id) {
                     c.errorf(e.Pos, fmt.Sprintf("field %v of %v is not exported", e.Name, c.ts.str(base)))
                 }
                 return c.ts.named[n].Fields[i]

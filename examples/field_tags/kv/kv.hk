@@ -1,0 +1,95 @@
+// Package kv is a tiny key=value codec over any struct, driven by
+// `kv:"name,omitempty"` tags: an example of compile-time walks.
+module kv
+
+import "fmt"
+import "strconv"
+import "strings"
+
+// Encode writes the visible fields as name=value lines.
+func Encode[T any](v T) string {
+    let mut out []string
+    for name, f in fields(v, "kv", "omitempty") {
+        let t = tag(f, "kv")
+        if t == "-" {
+            continue
+        }
+        let parts = strings.Split(t, ",")
+        let mut key = clone(name)
+        if parts[0] != "" {
+            key = clone(parts[0])
+        }
+        let omit = len(parts) > 1 && parts[1] == "omitempty"
+        let text = value(f)
+        if omit && (text == "" || text == "0" || text == "false") {
+            continue
+        }
+        append(mut out, key + "=" + text)
+    }
+    return strings.Join(out, "\n")
+}
+
+func value[F any](f F) string {
+    match type F {
+        int {
+            return strconv.Itoa(f)
+        }
+        string {
+            return clone(f)
+        }
+        bool {
+            return fmt.Sprintf("%t", f)
+        }
+        else {
+            return fmt.Sprintf("%v", f)
+        }
+    }
+}
+
+// Decode fills v's fields from name=value lines (unknown names are an
+// error).
+func Decode[T any](text string, v mut T) error {
+    for line in strings.Split(text, "\n") {
+        let k, val, ok = strings.Cut(line, "=")
+        if !ok {
+            return fmt.Errorf("kv: bad line %q", line)
+        }
+        let mut found = false
+        for name, f in fields(mut v, "kv", "omitempty") {
+            let t = tag(f, "kv")
+            let parts = strings.Split(t, ",")
+            let mut key = clone(name)
+            if parts[0] != "" {
+                key = clone(parts[0])
+            }
+            if t != "-" && key == k {
+                let ?err = set(mut f, val)
+                found = true
+                break
+            }
+        }
+        if !found {
+            return fmt.Errorf("kv: unknown key %q", k)
+        }
+    }
+    return error.No
+}
+
+func set[F any](f mut F, text string) error {
+    match type F {
+        int {
+            let n, ?err = strconv.Atoi(text)
+            f = n
+        }
+        string {
+            f = clone(text)
+        }
+        bool {
+            f = text == "true"
+        }
+        else {
+            return fmt.Errorf("kv: cannot set a %v", typeName(F))
+        }
+    }
+    return error.No
+}
