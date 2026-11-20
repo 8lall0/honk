@@ -61,7 +61,8 @@ HONK_OS=windows HONK_EXEC=wrapper ./honk run x # default target from $HONK_OS/$H
 
 std/ is embedded in the compiler (`embed.Dir("std")` in load.hk): after
 editing std, rebuild the compiler, or set `HONKROOT` to the repository to
-use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT). Always run `./honk run tests` (and `-bootstrap -seed` when the compiler
+use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT;
+building the compiler's own tree reads its std/ from disk anyway). Always run `./honk run tests` (and `-bootstrap -seed` when the compiler
 changed) before committing.
 
 ## Language decisions (settled; don't change without asking)
@@ -419,6 +420,16 @@ changed) before committing.
   key first inserted with a zero value (Info.GetMutKeys = clone(k),
   GetMutZeros = .zero(); gen inserts with mapSet on the missing path, then
   mapBorrow), Go's `counts[k]++` idiom. examples/map_get.
+- **Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for
+  the types implementing v's interface (heldCtx.iface; all of them for
+  any), so a body may call the interface's methods; assigning between a
+  defined type and its base or another defined type names the
+  conversion in the error (valueOfType); the compiler's own tree (std/fmt
+  and check/check.hk under the root) reads std from disk without
+  HONKROOT (load.hk: the embedded copy may be older than the sources);
+  spec: Go's assignability rule spelled out, where `own` is written (moves
+  into calls only). honk fmt keeps `{ k: v }` for map literals, as for
+  struct literals.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is

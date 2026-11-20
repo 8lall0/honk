@@ -33,7 +33,17 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
             if c.ts.isIface(want) && t != TUntypedNil {
                 c.errorf(exprPos(e), fmt.Sprintf("cannot use %v as %v in %v: %v", exprString(e), c.ts.str(want), ctx, c.ts.implements(defaultType(t), want)))
             } else {
-                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+                let mut hint = ""
+                let bt = c.ts.u(t)
+                let bw = c.ts.u(want)
+                if (c.ts.list[t].Defined || c.ts.list[want].Defined) && bt == bw {
+                    // same underlying type: a defined type converts explicitly
+                    hint = fmt.Sprintf(" (a defined type converts explicitly: %v(%v))", c.ts.str(want), exprString(e))
+                    if c.ts.list[t].Defined && c.ts.list[want].Defined && c.ts.isDefinedComposite(t) {
+                        hint = fmt.Sprintf(" (two defined types convert through their underlying type: %v(own %v), %v being assignable to %v)", c.ts.str(want), exprString(e), c.ts.str(t), c.ts.str(bt))
+                    }
+                }
+                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v%v", exprString(e), c.ts.str(t), c.ts.str(want), ctx, hint))
             }
             return want
         }

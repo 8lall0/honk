@@ -205,8 +205,13 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     // the standard library of that tree (its sources, as compiled)
     let rel = relSlash(root, abs)
     let mut stdRoot = os.Getenv("HONKROOT")
+    let ownStd = isFile(path.Join(root, "std", "fmt", "fmt.hk")) && isFile(path.Join(root, "check", "check.hk"))
     if tests && strings.HasPrefix(rel, "std/") && isFile(path.Join(root, "std", "fmt", "fmt.hk")) {
         l.stdTest = clone(rel)
+        stdRoot = clone(root)
+    } else if stdRoot == "" && ownStd {
+        // the compiler's own tree: its std from disk, not the copy embedded in
+        // the compiler building it (which may be older than the sources)
         stdRoot = clone(root)
     }
     let std, why = stdSourcesIn(stdRoot)

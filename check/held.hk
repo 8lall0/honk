@@ -32,6 +32,7 @@ struct heldCtx {
     binds       []map[string]int
     payloads    []payloadCtx
     tagStack    []tagCtx
+    iface       int // the subject's interface: only types implementing it get an arm
     done        map[int]bool
     arms        []syntax.Stmt // if v is T(x) { body }, one per type, in order
 }
@@ -78,7 +79,7 @@ func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
     if len(c.binds) > 0 {
         append(mut binds, clone(c.binds[len(c.binds) - 1]))
     }
-    append(mut c.heldPending, heldCtx{ m: clone(m), mod: c.mod, file: c.file, fn: c.fn, results: clone(c.results), lastIsError: c.lastIsError,
+    append(mut c.heldPending, heldCtx{ iface: c.ts.derefAll(t), m: clone(m), mod: c.mod, file: c.file, fn: c.fn, results: clone(c.results), lastIsError: c.lastIsError,
         inHandler: c.inHandler, loops: clone(c.loops), handlers: clone(c.handlers), scopes: clone(c.scopes), binds: binds,
         payloads: clone(c.payloads), tagStack: clone(c.tagStack) })
     c.info.Ranges.set(m.Id, c.heldChain(m, []syntax.Stmt{}))
@@ -118,6 +119,9 @@ func (c mut Checker) expandHeld(p load.Program) {
                     continue
                 }
                 c.heldPending[k].done.set(t, true)
+                if c.ts.implements(t, c.heldPending[k].iface) != "" {
+                    continue // never held by this interface
+                }
                 progress = true
                 c.heldArm(p, k, t)
             }
