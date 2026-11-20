@@ -387,6 +387,14 @@ changed) before committing.
   are an error. Backend: an empty map, then `mapSet` per pair (the body
   of m.set, factored out of mapMethod). url.Values, http.Header and
   net.IP became Go's map/slice types. examples/map_literals.
+- **Walks unified as loops** (2026-11-20, user's call: the coherence
+  review): `match variant` and `match held` are gone (the parser names
+  the replacement); `for name, p in variant(v)`, `for name, pa, pb in
+  variant(a, b)`, `for x in held(v)`, `for x, y in held(a, b)` (fields.hk
+  `onceWalk`: the old expansions wrapped in a one-iteration loop
+  `for .once = true; .once; .once = false`, so break/continue/labels are
+  the walk's). Every compile-time walk is now a for loop over a built-in;
+  `match type` remains the one type switch.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is

@@ -72,16 +72,12 @@ func DeepEqual[T any](x T, y T) bool {
         }
         enum {
             let mut eq = false
-            match variant x, y {
-                _, pa, pb {
-                    eq = true
-                    for _, a, b in fields(pa, pb) {
-                        if !DeepEqual(a, b) {
-                            eq = false
-                        }
+            for _, pa, pb in variant(x, y) {
+                eq = true
+                for _, a, b in fields(pa, pb) {
+                    if !DeepEqual(a, b) {
+                        eq = false
                     }
-                }
-                else {
                 }
             }
             return eq
@@ -91,12 +87,8 @@ func DeepEqual[T any](x T, y T) bool {
                 return isZero(x) && isZero(y)
             }
             let mut eq = false
-            match held x, y {
-                a, b {
-                    eq = DeepEqual(a, b)
-                }
-                else {
-                }
+            for a, b in held(x, y) {
+                eq = DeepEqual(a, b)
             }
             return eq
         }

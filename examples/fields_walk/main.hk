@@ -1,4 +1,4 @@
-// Compile-time walks: fields(v), match variant, variants(T), typeName(T).
+// Compile-time walks: fields(v), variant(v), variants(T), typeName(T).
 module main
 
 import "geo"
@@ -36,14 +36,12 @@ func show[T any](v T) string {
         }
         enum {
             let mut out = ""
-            match variant v {
-                name, payload {
-                    let mut parts []string
-                    for _, f in fields(payload) {
-                        append(mut parts, show(f))
-                    }
-                    out = name + "(" + strings.Join(parts, ", ") + ")"
+            for name, payload in variant(v) {
+                let mut parts []string
+                for _, f in fields(payload) {
+                    append(mut parts, show(f))
                 }
+                out = name + "(" + strings.Join(parts, ", ") + ")"
             }
             return out
         }
@@ -57,11 +55,9 @@ func show[T any](v T) string {
 func fromName[T any](want string) (T, bool) {
     for name, v in variants(T) {
         if name == want {
-            match variant v {
-                _, payload {
-                    for _, f in fields(mut payload) {
-                        f = f + 2.0
-                    }
+            for _, payload in variant(v) {
+                for _, f in fields(mut payload) {
+                    f = f + 2.0
                 }
             }
             return v, true
@@ -86,11 +82,9 @@ func scale[T any](v mut T) {
             }
         }
         enum {
-            match variant v {
-                _, payload {
-                    for _, f in fields(mut payload) {
-                        scale(mut f)
-                    }
+            for _, payload in variant(v) {
+                for _, f in fields(mut payload) {
+                    scale(mut f)
                 }
             }
         }

@@ -383,35 +383,33 @@ func quotable[F any](f F) bool {
 // encodeEnum: "Variant", {"Variant": value} or {"Variant": [values]}.
 func encodeEnum[T any](v T, e mut encState) error {
     let mut err error = error.No
-    match variant v {
-        name, payload {
-            let mut n = 0
-            for _, _f in fields(payload) {
-                n++
+    for name, payload in variant(v) {
+        let mut n = 0
+        for _, _f in fields(payload) {
+            n++
+        }
+        if n == 0 {
+            writeString(mut e.out, name, e.html)
+        } else {
+            append(mut e.out, "{")
+            writeString(mut e.out, name, e.html)
+            append(mut e.out, ":")
+            if n > 1 {
+                append(mut e.out, "[")
             }
-            if n == 0 {
-                writeString(mut e.out, name, e.html)
-            } else {
-                append(mut e.out, "{")
-                writeString(mut e.out, name, e.html)
-                append(mut e.out, ":")
-                if n > 1 {
-                    append(mut e.out, "[")
+            for i, f in fields(payload) {
+                if i > 0 {
+                    append(mut e.out, ",")
                 }
-                for i, f in fields(payload) {
-                    if i > 0 {
-                        append(mut e.out, ",")
-                    }
-                    let fe = encodeValue(f, mut e, false)
-                    if fe != error.No && err == error.No {
-                        err = fe
-                    }
+                let fe = encodeValue(f, mut e, false)
+                if fe != error.No && err == error.No {
+                    err = fe
                 }
-                if n > 1 {
-                    append(mut e.out, "]")
-                }
-                append(mut e.out, "}")
             }
+            if n > 1 {
+                append(mut e.out, "]")
+            }
+            append(mut e.out, "}")
         }
     }
     return err
@@ -444,12 +442,8 @@ func encodeIface[T any](v T, e mut encState) error {
     }
     // whatever type it holds: every type the program puts in an interface
     let mut err error = error("json: unsupported type in an interface value")
-    match held v {
-        x {
-            err = encodeValue(x, mut e, false)
-        }
-        else {
-        }
+    for x in held(v) {
+        err = encodeValue(x, mut e, false)
     }
     return err
 }

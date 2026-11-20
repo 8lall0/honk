@@ -339,18 +339,17 @@ func describe[T any](v T) string {
 
 A pattern is a type, in which a plain name that is not a type binds the matching part for the arm (`_` matches anything without binding; a name bound twice must match the same type: `map[K]K`); `struct`, `enum` or `interface` (the kind of a named type); or `implements I`. Identity decides: `int` does not fit a defined type over int. With no fitting arm and no `else`, it is an error. A template (or a generic type whose methods) holding a `match type` is checked per instance, not against its constraints alone. `match` and `type` stay names elsewhere; `match type {` is a match on a variable named `type`.
 
-#### Walking structs and enums: `fields`, `match variant`, `variants`, `typeName`
+#### Compile-time walks: `fields`, `variant`, `held`, `variants`, `typeName`
 
-Generic code walks any struct or enum at compile time (each instance gets the walk unrolled for its type; nothing is looked up at run time):
+Generic code walks any value at compile time; every walk is a `for` loop over a built-in, unrolled for the instance's types (nothing is looked up at run time):
 
 ```
 for name, f in fields(v) { ... }          // each field of struct v: name a string, f the field (a borrow, or a copy)
 for name, f in fields(mut v) { ... }      // the same, writable
-match variant v {                         // enum v: the body runs for the variant v holds
-    name, payload {
-        for i, f in fields(payload) { ... }   // its payload fields, i the index (an int); fields(mut payload) to write
-    }
+for name, p in variant(v) {               // enum v: once, for the variant v holds
+    for i, f in fields(p) { ... }         // its payload fields, i the index (an int); fields(mut p) to write
 }
+for x in held(v) { ... }                  // interface v: once, with the value it holds (zero times if empty)
 for name, v in variants(T) { ... }        // each variant of enum T, as a fresh mutable value with a zero payload
 typeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]int"
 ```
@@ -359,15 +358,13 @@ Two values of one type walk together (generic equality, comparison, merging):
 
 ```
 for name, x, y in fields(a, b) { ... }    // the same field of a and of b
-match variant a, b {                      // when a and b hold the same variant
-    name, pa, pb {
-        for i, x, y in fields(pa, pb) { ... }
-    }
-    else { ... }                          // when they differ
+for name, pa, pb in variant(a, b) {       // once if a and b hold the same variant, else zero times
+    for i, x, y in fields(pa, pb) { ... }
 }
+for x, y in held(a, b) { ... }            // once if interfaces a and b hold the same concrete type
 ```
 
-A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `match variant parse(s)`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
+Each is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `variant(parse(s))`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variant`, `held`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence).
 
 #### Field tags
 
@@ -406,9 +403,9 @@ b.Zero[int]()             // or written
 
 They are instantiated per call like generic functions (checked per instance against their constraints). They are not part of the type's method set for interfaces: a generic method cannot satisfy an interface method. `drop` and `clone` cannot have type parameters.
 
-#### match held
+#### held
 
-`match held a, b { x, y { body } else { body } }` runs `body` when interfaces `a` and `b` hold values of the same concrete type, else the `else`. `match held v { x { body } else { body } }` runs `body` with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is: the program is a closed world, so the compiler knows every concrete type converted to an interface anywhere, and the statement becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. `else` runs for an empty interface. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
+`for x in held(v) { body }` runs `body` once with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is (zero times when `v` is empty); `for x, y in held(a, b)` runs it when `a` and `b` hold values of the same concrete type. The program is compiled whole, so the compiler knows every concrete type converted to an interface anywhere, and the loop becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
 
 #### isZero
 

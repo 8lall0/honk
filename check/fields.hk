@@ -22,7 +22,7 @@ import "syntax"
 // of that name is in scope).
 func (c Checker) isFieldsCall(call syntax.CallExpr) bool {
     if call.Fun is syntax.EIdent(id) {
-        return (id.Name == "fields" || id.Name == "variants") && c.lookup(id.Name, true) < 0
+        return (id.Name == "fields" || id.Name == "variants" || id.Name == "variant" || id.Name == "held") && c.lookup(id.Name, true) < 0
     }
     return false
 }
@@ -32,6 +32,10 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     if call.Fun is syntax.EIdent(id) {
         if id.Name == "variants" {
             c.variantsRange(p, f, call)
+            return
+        }
+        if id.Name == "variant" || id.Name == "held" {
+            c.onceWalk(p, f, call, id.Name == "held")
             return
         }
     }
@@ -197,6 +201,80 @@ func (c mut Checker) rLetFresh(b syntax.Binding, value own syntax.Expr, mutBorro
     return c.rLetB(nb, false, own value, mutBorrow, pos)
 }
 
+// onceWalk expands for name, p in variant(v) (and variant(a, b)), and for
+// x in held(v) (and x, y in held(a, b)): the body runs at most once, for
+// the variant or the concrete type held (zero times when the two values
+// differ, or the interface is empty). It wraps the match variant / match
+// held expansion in a one-iteration loop, so break and continue are the
+// loop's:
+//
+//     for let mut .once = true; .once; .once = false { <expansion> }
+func (c mut Checker) onceWalk(p load.Program, f syntax.ForStmt, call syntax.CallExpr, held bool) {
+    let pos = f.Pos
+    let what = if8s(held, "held", "variant")
+    if len(call.Args) < 1 || len(call.Args) > 2 || f.RangeMut {
+        c.errorf(call.Pos, fmt.Sprintf("%v takes one value, or two walked together: %v(v), %v(a, b)", what, what, what))
+        return
+    }
+    for a in call.Args {
+        if a.Mode != syntax.ModeRead || a.Spread {
+            c.errorf(call.Pos, fmt.Sprintf("%v takes its values as they are: for ... in %v(v)", what, what))
+            return
+        }
+    }
+    let two = len(call.Args) == 2
+    let mut m = syntax.MatchStmt{ Id: c.freshId(), Pos: pos, Subject: clone(call.Args[0].X), VBody: clone(f.Body) }
+    if two {
+        m.HasSubj2 = true
+        m.Subject2 = clone(call.Args[1].X)
+    }
+    if held {
+        m.IsHeld = true
+        // for x in held(v); for x, y in held(a, b)
+        if two != f.HasKey || f.HasVal2 {
+            c.errorf(pos, "held gives the value held: for x in held(v), for x, y in held(a, b)")
+            return
+        }
+        if two {
+            m.VName = clone(f.Key)
+            m.VName2 = clone(f.Val)
+        } else {
+            m.VName = clone(f.Val)
+        }
+    } else {
+        m.IsVariant = true
+        // for name, p in variant(v); for name, pa, pb in variant(a, b)
+        if !f.HasKey || two != f.HasVal2 {
+            c.errorf(pos, "variant gives the variant's name and payload: for name, p in variant(v), for name, pa, pb in variant(a, b)")
+            return
+        }
+        m.VName = clone(f.Key)
+        m.VPayload = clone(f.Val)
+        if two {
+            m.VName2 = clone(f.Val2)
+        }
+    }
+    let mut stmts []syntax.Stmt
+    append(mut stmts, syntax.SMatch(own m))
+    let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".once", pos), Value: syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: true }) }
+    let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".once", pos),
+        Value: syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: false }) })
+    let loop = syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: c.rId(".once", pos),
+        Post: new(own post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
+    let mut outer []syntax.Stmt
+    append(mut outer, own loop)
+    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+    c.info.Ranges.set(f.Id, clone(s))
+    c.stmt(p, s)
+}
+
+func if8s(c bool, a string, b string) string {
+    if c {
+        return clone(a)
+    }
+    return clone(b)
+}
+
 // stmtId is the id of a statement that may have an expansion.
 func stmtId(s syntax.Stmt) int {
     match s {
@@ -275,7 +353,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         return
     }
     if !c.ts.isEnum(t) {
-        c.errorf(exprPos(m.Subject), fmt.Sprintf("match variant needs an enum, not %v (a struct: fields)", c.ts.str(t)))
+        c.errorf(exprPos(m.Subject), fmt.Sprintf("variant(v) needs an enum, not %v (a struct: fields(v))", c.ts.str(t)))
         return
     }
     // match variant a, b: the arm runs when both hold the same variant
@@ -293,7 +371,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         }
         let t2 = c.ts.derefAll(c.subjType(p, subj2))
         if t2 != t && t2 != TInvalid {
-            c.errorf(exprPos(m.Subject2), fmt.Sprintf("match variant a, b needs two values of one enum type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            c.errorf(exprPos(m.Subject2), fmt.Sprintf("variant(a, b) needs two values of one enum type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
             return
         }
     } else if m.HasElse {
@@ -399,7 +477,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
             }
         }
         if !ok2 {
-            c.errorf(f.Pos, "for i, x, y in fields(pa, pb) walks the two payloads of match variant a, b { name, pa, pb { ... } }")
+            c.errorf(f.Pos, "for i, x, y in fields(pa, pb) walks the two payloads of for name, pa, pb in variant(a, b)")
             return
         }
     }

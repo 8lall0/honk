@@ -758,6 +758,15 @@ func (ps mut parser) matchStmt() MatchStmt {
     let kw = ps.pos()
     ps.advance() // match
     let mut ms = MatchStmt{ Id: ps.id(), Pos: kw }
+    if ps.kind() == TokIdent && (ps.text() == "held" || ps.text() == "variant") && !ps.isOpAt(1, "{") {
+        let w = ps.text()
+        if w == "held" {
+            ps.fail(kw, "match held is gone: write for x in held(v) { ... } (for x, y in held(a, b) for two values)")
+        } else {
+            ps.fail(kw, "match variant is gone: write for name, p in variant(v) { ... } (for name, pa, pb in variant(a, b) for two values)")
+        }
+        return ms
+    }
     if ps.kind() == TokIdent && ps.text() == "held" && !ps.isOpAt(1, "{") {
         // match held v { x { body } else { body } }
         ps.advance()
@@ -1186,7 +1195,7 @@ func (ps mut parser) forStmt() ForStmt {
         fs.Range = ps.expr()
         if fs.Range is ECall(rc) {
             if rc.Fun is EIdent(fn) {
-                if fn.Name == "fields" || fn.Name == "variants" {
+                if fn.Name == "fields" || fn.Name == "variants" || fn.Name == "variant" || fn.Name == "held" {
                     ps.tmatch++ // a compile-time walk: its function is checked per instance
                 }
             }

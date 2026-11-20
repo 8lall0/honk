@@ -527,26 +527,24 @@ func decodeEnum[T any](val Value, v mut T, d mut decState) error {
         }
         let mut n = 0
         let mut err error = error.No
-        match variant nv {
-            _, p {
-                for _, _f in fields(p) {
-                    n++
+        for _, p in variant(nv) {
+            for _, _f in fields(p) {
+                n++
+            }
+            for i, f in fields(mut p) {
+                let mut item = Null
+                if n == 1 {
+                    item = clone(payload)
+                } else if payload is Array(vs) {
+                    if i < len(vs) {
+                        item = clone(vs[i])
+                    }
                 }
-                for i, f in fields(mut p) {
-                    let mut item = Null
-                    if n == 1 {
-                        item = clone(payload)
-                    } else if payload is Array(vs) {
-                        if i < len(vs) {
-                            item = clone(vs[i])
-                        }
-                    }
-                    append(mut d.path, str(i))
-                    let fe = decodeValue(item, mut f, mut d, false)
-                    truncate(mut d.path, len(d.path) - 1)
-                    if fe != error.No && err == error.No {
-                        err = fe
-                    }
+                append(mut d.path, str(i))
+                let fe = decodeValue(item, mut f, mut d, false)
+                truncate(mut d.path, len(d.path) - 1)
+                if fe != error.No && err == error.No {
+                    err = fe
                 }
             }
         }

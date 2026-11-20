@@ -626,12 +626,8 @@ func marshalValue[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl Star
                 return error.No
             }
             let mut err error = error("xml: unsupported type in an interface value")
-            match held v {
-                x {
-                    err = marshalValue(mut e, x, fi, hasFi, tmpl, hasTmpl)
-                }
-                else {
-                }
+            for x in held(v) {
+                err = marshalValue(mut e, x, fi, hasFi, tmpl, hasTmpl)
             }
             return err
         }
@@ -949,12 +945,8 @@ func marshalAttr[F any](start mut StartElement, name Name, v F) error {
                 return error.No
             }
             let mut err error = error("xml: unsupported type in an interface value")
-            match held v {
-                x {
-                    err = marshalAttr(mut start, name, x)
-                }
-                else {
-                }
+            for x in held(v) {
+                err = marshalAttr(mut start, name, x)
             }
             return err
         }
