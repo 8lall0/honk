@@ -93,6 +93,12 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
         }
         syntax.EStructLit(s) {
             let t, _ = g.c.info.StructLits.get(s.Id)
+            if g.c.info.LitArrays.has(s.Id) {
+                // a defined slice or array type's literal: its array literal, retyped
+                let mut al, _ = g.c.info.LitArrays.get(s.Id)
+                let v, _, owned = g.expr(p, al)
+                return v, t, owned
+            }
             return g.structLit(p, s), t, true
         }
         syntax.EArrayLit(a) {

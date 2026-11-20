@@ -360,6 +360,23 @@ changed) before committing.
   unmarshalPath for a>b>c, innerxml from the decoder's saved bytes).
   examples/xml_port = Go's output on its examples; fuzz FuzzXML (found a
   panic on an invalid entity holding invalid UTF-8; 1.6M inputs clean).
+- **Defined types over slices, arrays and maps** (2026-11-20, user's call:
+  "yes", extending the 2026-11-12 decision): declareDefined makes a
+  placeholder (`newDefinedComposite`: the kind now) recorded in
+  `c.pendingDefined`; before struct fields resolve, each is filled from
+  its underlying type (`fillDefined`: the TypeInfo copied, Defined, Base =
+  the unnamed type, Named for methods), so every kind-based rule (index,
+  len, append, range, views, drops, formatting, map methods) applies;
+  methodCall prefers a defined map type's own methods over the built-in
+  map methods. Go's assignability between it and its unnamed underlying
+  type (`ts.assignable`; the backend's moveTo retypes, one
+  representation). `Name(xs)` = `.same` with an own argument of the base
+  type (definedConversion). Literals `Name{a, b}` (parser: positional
+  struct-literal elements, FieldInit with Name ""): checker `definedLit`
+  makes an ArrayLit of the element type (Info.LitArrays, element type
+  through c.directTypes), the backend generates it retyped. json.RawMessage
+  and xml.CharData/Comment/Directive became []u8 types (Go's).
+  examples/defined_composite.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1221,10 +1238,12 @@ borrows; most others are real conflicts with `g mut` methods).
   - cmp.DeepEqual: two channels are equal only when both are absent (Go
     compares them by identity; Honk has no == on chans); cyclic rc
     graphs recurse without end (Go tracks visited pointers).
-  - encoding/xml: CharData, Comment and Directive are structs holding
-    Data (Go's are []byte types: Honk's defined types are over basic
-    types only); no Decoder.CharsetReader (UTF-8 input only); no struct
+  - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); no struct
     embedding (the language has none); enums are not encoded.
+  - Defined composite types: no map literals (Honk has none in general:
+    `Values{"a": ...}`, `map[string]int{...}`), so url.Values, http.Header
+    (map-backed) and net.IP are still structs; two defined types over the
+    same type need a conversion through the unnamed one.
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

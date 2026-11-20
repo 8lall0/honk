@@ -1,0 +1,78 @@
+// Defined types over slices, arrays and maps (type OID []int): methods,
+// literals Name{a, b}, conversions, Go's assignability with the unnamed
+// type, the operations of the underlying type, and type tests.
+module main
+
+import "fmt"
+import "strings"
+
+type OID []int
+
+func (o OID) String() string {
+    let mut parts []string
+    for x in o {
+        append(mut parts, str(x))
+    }
+    return strings.Join(parts, ".")
+}
+
+func (o OID) Equal(other OID) bool {
+    if len(o) != len(other) {
+        return false
+    }
+    for i in 0..len(o) {
+        if o[i] != other[i] {
+            return false
+        }
+    }
+    return true
+}
+
+type Values map[string][]string
+
+func (v Values) Get(key string) string {
+    if !v.has(key) {
+        return ""
+    }
+    let xs, _ = v.get(key)
+    if len(xs) == 0 {
+        return ""
+    }
+    return clone(xs[0])
+}
+
+func (v mut Values) Add(key string, value string) {
+    let mut xs, _ = v.get(key)
+    append(mut xs, clone(value))
+    v.set(clone(key), own xs)
+}
+
+type Hash [4]u8
+
+type List []List
+
+func takes(o OID) int {
+    return len(o)
+}
+
+func main() {
+    let o = OID{1, 2, 840, 113549}
+    fmt.Println(o, len(o), o[2], o.Equal(OID{1, 2, 840, 113549}), takes([]int{1, 2}))
+    let mut o2 = OID([]int{9, 9})
+    append(mut o2, 7)
+    fmt.Println(o2, fmt.Sprintf("%v", o2))
+    let raw []int = o2
+    fmt.Printf("%T %v\n", raw, raw)
+    let mut v Values
+    v.Add("a", "1")
+    v.Add("a", "2")
+    fmt.Println(v.Get("a"), v.Get("b"), len(v), v.keys())
+    let h = Hash{1, 2, 3, 4}
+    fmt.Println(h, h == Hash{1, 2, 3, 4})
+    let l = List{List{}, List{List{}}}
+    fmt.Println(len(l), len(l[1]))
+    let mut any_ any = o
+    if any_ is OID(back) {
+        fmt.Println("held", back)
+    }
+}

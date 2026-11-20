@@ -1,0 +1,1 @@
+module defined_composite

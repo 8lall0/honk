@@ -316,6 +316,37 @@ func (ts mut Types) newDefined(n own Named, base int) int {
     return t
 }
 
+// newDefinedComposite adds defined type n over a slice, array or map
+// type not resolved yet (type ObjectIdentifier []int): its kind now,
+// the rest from fillDefined once its underlying type is known.
+func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
+    let idx = len(ts.named)
+    let t = len(ts.list)
+    append(mut ts.list, TypeInfo{ Kind: kind, Name: clone(n.Name), Defined: true, Base: -1, Named: idx })
+    append(mut ts.named, own n)
+    ts.named[idx].T = t
+    return t
+}
+
+// fillDefined gives defined type t its underlying type's shape.
+func (ts mut Types) fillDefined(t int, under int) {
+    let mut info = clone(ts.list[under])
+    info.Name = clone(ts.list[t].Name)
+    info.Defined = true
+    info.Base = under
+    info.Named = ts.list[t].Named
+    ts.list[t] = info
+}
+
+// isDefinedComposite reports a defined type over a slice, array or map.
+func (ts Types) isDefinedComposite(t int) bool {
+    if t < 0 || t >= len(ts.list) || !ts.list[t].Defined {
+        return false
+    }
+    let k = ts.list[t].Kind
+    return k == KSlice || k == KArray || k == KMap
+}
+
 // u is t's underlying basic type: t, or a defined type's base (where a
 // rule is about strings, floats, bools or runes, a defined one follows it).
 func (ts Types) u(t int) int {
@@ -530,6 +561,14 @@ func (ts Types) assignable(from0 int, to int) bool {
     }
     if from == TUntypedNil {
         return to == TError
+    }
+    // Go's rule: a defined slice, array or map type and its unnamed
+    // underlying type go into each other ([]int{1, 2} as an ObjectIdentifier)
+    if ts.isDefinedComposite(to) && !ts.list[from].Defined && ts.list[to].Base == from {
+        return true
+    }
+    if ts.isDefinedComposite(from) && !ts.list[to].Defined && ts.list[from].Base == to {
+        return true
     }
     return false
 }

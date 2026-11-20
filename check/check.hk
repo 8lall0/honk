@@ -108,6 +108,7 @@ struct Info {
     Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
     Ranges        map[int]syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk)
     TypeNames     map[int]string      // a typeName(T) call → T as text
+    LitArrays     map[int]syntax.Expr // Name{a, b} of a defined slice or array type → its array literal
     GenVariants   map[int]VRef        // a generic enum's variant used as a value (None, None[int]) → its instance's variant
     MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
     EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
@@ -204,6 +205,7 @@ struct Checker {
     genTypes       map[int]GenType  // generic struct symbols
     genMethods     map[int][]int    // generic struct symbol → its methods (templates)
     genMethodOf    map[int]int      // a generic method's FuncDecl id → its struct symbol
+    pendingDefined []Loc            // defined slice, array and map types to fill (declareDefined)
     funcValues     map[int]bool     // functions used as values (FuncDecl ids)
     vconv          bool             // verify.hk: the argument being written is a value converted to a mut interface
     heldTypes      []int            // concrete types converted to interfaces, in order (held.hk)
@@ -281,6 +283,15 @@ func Check(p load.Program) Checker {
     c.ts.modNames = clone(c.modNames)
     for m in 0..len(p.Modules) {
         c.declare(p, m)
+    }
+    // defined slice, array and map types first: struct fields may use them
+    for loc in clone(c.pendingDefined) {
+        let d = p.Modules[loc.Mod].Files[loc.File].Types[loc.Idx]
+        let t, _ = c.info.NamedOf.get(d.Id)
+        let under = c.resolveType(p, d.Under, loc.Mod, loc.File)
+        if under != TInvalid {
+            c.ts.fillDefined(t, under)
+        }
     }
     for m in 0..len(p.Modules) {
         c.resolveNamed(p, m)
@@ -556,6 +567,32 @@ func (c mut Checker) declare(p load.Program, m int) {
 // over a basic type (not error).
 func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
     let d = p.Modules[m].Files[f].Types[i]
+    let mut ckind = -1
+    match d.Under {
+        syntax.TSlice(_) {
+            ckind = KSlice
+        }
+        syntax.TArray(_) {
+            ckind = KArray
+        }
+        syntax.TMap(_) {
+            ckind = KMap
+        }
+        else {
+        }
+    }
+    if ckind >= 0 {
+        // over a slice, array or map: its shape is filled once types resolve
+        let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
+        let t = c.ts.newDefinedComposite(own n, ckind)
+        c.info.NamedOf.set(d.Id, t)
+        append(mut c.pendingDefined, Loc{ Mod: m, File: f, Idx: i })
+        let mut s = emptySym(SymType, clone(d.Name), d.Pos, m)
+        s.Named = c.ts.list[t].Named
+        s.Type = t
+        c.addDecl(m, own s)
+        return
+    }
     let mut base = TInvalid
     if d.Under is syntax.TNamed(u) {
         let ok = isIntKindName(u.Name) || u.Name == "f64" || u.Name == "f32" || u.Name == "bool" || u.Name == "string" || u.Name == "rune"
@@ -564,7 +601,7 @@ func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
         }
     }
     if base == TInvalid {
-        c.errorf(d.Pos, fmt.Sprintf("type %v must be over a basic type (an integer, f32, f64, bool, rune or string): type %v int", d.Name, d.Name))
+        c.errorf(d.Pos, fmt.Sprintf("type %v must be over a basic type (an integer, f32, f64, bool, rune or string), a slice, an array or a map: type %v int", d.Name, d.Name))
         base = TInt
     }
     let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }

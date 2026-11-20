@@ -235,13 +235,13 @@ func (e mut Encoder) EncodeToken(t any) error {
     } else if t is EndElement(ee) {
         let ?err = e.writeEnd(ee.Name)
     } else if t is CharData(cd) {
-        escapeInto(mut e.out, textOf(cd.Data), true)
+        escapeInto(mut e.out, textOf(cd), true)
     } else if t is Comment(c) {
-        if bytes.Contains(c.Data, []u8("-->")) {
+        if bytes.Contains(c, []u8("-->")) {
             return error("xml: EncodeToken of Comment containing --> marker")
         }
         e.put("<!--")
-        e.put(textOf(c.Data))
+        e.put(textOf(c))
         e.put("-->")
     } else if t is ProcInst(pi) {
         if pi.Target == "xml" && len(e.out) != 0 {
@@ -261,11 +261,11 @@ func (e mut Encoder) EncodeToken(t any) error {
         }
         e.put("?>")
     } else if t is Directive(dir) {
-        if !validDirective(dir.Data) {
+        if !validDirective(dir) {
             return error("xml: EncodeToken of Directive containing wrong < or > markers")
         }
         e.put("<!")
-        e.put(textOf(dir.Data))
+        e.put(textOf(dir))
         e.put(">")
     } else {
         return error("xml: EncodeToken of invalid token type")

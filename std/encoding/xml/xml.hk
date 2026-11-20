@@ -4,9 +4,7 @@
 // reflection (compile-time walks), with Go's struct tags (name, attr,
 // chardata, innerxml, comment, omitempty, any, a>b>c paths, XMLName) and
 // Marshaler/Unmarshaler. Tokens are held in `any`: StartElement,
-// EndElement, CharData, Comment, ProcInst, Directive (Go's []byte token
-// types are structs holding Data here: Honk's defined types are over
-// basic types only).
+// EndElement, CharData, Comment, ProcInst, Directive.
 module xml
 
 import "errors"
@@ -50,9 +48,7 @@ struct EndElement {
 }
 
 // CharData is text, with entities decoded (CDATA sections too).
-struct CharData {
-    Data []u8
-}
+type CharData []u8
 
 // Copy is a copy of c.
 func (c CharData) Copy() CharData {
@@ -60,9 +56,7 @@ func (c CharData) Copy() CharData {
 }
 
 // Comment is <!--...-->: the text between the markers.
-struct Comment {
-    Data []u8
-}
+type Comment []u8
 
 // Copy is a copy of c.
 func (c Comment) Copy() Comment {
@@ -82,9 +76,7 @@ func (p ProcInst) Copy() ProcInst {
 
 // Directive is <!...>: the text between the markers (comments inside
 // replaced by a space).
-struct Directive {
-    Data []u8
-}
+type Directive []u8
 
 // Copy is a copy of d.
 func (d Directive) Copy() Directive {
@@ -404,7 +396,7 @@ func (d mut Decoder) rawToken() (any, error) {
         if !dok {
             return d.fail()
         }
-        return CharData{ Data: data }, error.No
+        return CharData(own data), error.No
     }
     let b1, ok1 = d.mustgetc()
     if !ok1 {
@@ -501,7 +493,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 p0 = p1
                 p1 = x
             }
-            return Comment{ Data: clone(buf[0:len(buf) - 3]) }, error.No
+            return Comment(clone(buf[0:len(buf) - 3])), error.No
         }
         if c == '[' {
             let want = "CDATA["
@@ -519,7 +511,7 @@ func (d mut Decoder) rawToken() (any, error) {
             if !dok {
                 return d.fail()
             }
-            return CharData{ Data: data }, error.No
+            return CharData(own data), error.No
         }
         // a directive: <!DOCTYPE ...> (quotes and nested <...> kept, comments dropped)
         let mut buf []u8
@@ -589,7 +581,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 append(mut buf, ' ')
             }
         }
-        return Directive{ Data: buf }, error.No
+        return Directive(own buf), error.No
     }
     // a start element
     d.ungetc(b)

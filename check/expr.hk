@@ -631,6 +631,33 @@ func (c Checker) selString(e syntax.SelectorExpr) string {
     return fmt.Sprintf("%v.%v", exprString(e.X), e.Name)
 }
 
+// definedLit checks Name{a, b, c} of a defined slice or array type: an
+// array literal of its element type (Info.LitArrays, for the backend),
+// typed as the defined type.
+func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
+    let et = c.ts.elem(t)
+    let tid = c.freshId()
+    c.directTypes.set(tid, et)
+    let mut al = syntax.ArrayLit{ Id: c.freshId(), Pos: e.Pos, Elem: new(syntax.TNamed(syntax.NamedType{ Id: tid, Pos: e.Pos, Name: ".elem" })),
+        Len: new(syntax.ENone) }
+    for f in e.Fields {
+        if f.Name != "" {
+            c.errorf(f.Pos, fmt.Sprintf("%v is not a struct: write its elements, %v{a, b}", c.ts.str(t), c.ts.str(t)))
+            return TInvalid
+        }
+        append(mut al.Elems, clone(f.Value))
+    }
+    if c.ts.kind(t) == KArray {
+        al.Fixed = true
+        al.Len = new(c.rInt(str(c.ts.list[t].Len), e.Pos))
+    }
+    let lit = syntax.EArrayLit(clone(al))
+    c.expr(p, lit)
+    c.info.LitArrays.set(e.Id, own lit)
+    c.info.StructLits.set(e.Id, t)
+    return t
+}
+
 func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     let mut sym = -1
     if e.Mod != "" {
@@ -645,6 +672,10 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
         sym = c.member(c.syms[imp].Import, e.Mod, e.Type, e.Pos)
     } else {
         sym = c.lookup(e.Type, true)
+    }
+    if sym >= 0 && c.syms[sym].Kind == SymType && !c.genTypes.has(sym) && c.ts.isDefinedComposite(c.syms[sym].Type) &&
+        c.ts.kind(c.syms[sym].Type) != KMap {
+        return c.definedLit(p, e, c.syms[sym].Type)
     }
     if sym < 0 || c.syms[sym].Kind != SymType || (!c.genTypes.has(sym) && !c.ts.isStruct(c.syms[sym].Type)) {
         if sym >= 0 && c.syms[sym].Kind == SymVariant {

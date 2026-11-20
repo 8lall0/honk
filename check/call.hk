@@ -222,6 +222,24 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
 // result typed Duration.
 func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t int) int {
     let base = c.ts.list[t].Base
+    if c.ts.isDefinedComposite(t) {
+        // Name(xs) of a slice, array or map: the value, retyped (moved, as own)
+        let mut ci = newCallInfo(CallBuiltin)
+        ci.Name = ".same"
+        if len(call.Args) != 1 {
+            c.errorf(call.Pos, fmt.Sprintf("%v(x) takes one value", c.ts.str(t)))
+            c.argsOnly(p, call)
+            return TInvalid
+        }
+        let at = c.checkArg(p, call.Args[0], PType{ Mode: syntax.ModeOwn, T: base }, c.ts.str(t), 0)
+        if at != TInvalid && at != base && at != t && !(c.ts.list[at].Defined && c.ts.list[at].Base == base) {
+            c.errorf(call.Pos, fmt.Sprintf("cannot convert %v to %v", c.ts.str(at), c.ts.str(t)))
+        }
+        append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: base })
+        ci.Results = one(t)
+        c.info.Calls.set(call.Id, own ci)
+        return t
+    }
     let mut r = TInvalid
     if base == TString {
         // Name(s): the string itself, retyped (moved: Name(own s))
@@ -444,7 +462,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     if c.ts.kind(base) == KRc || c.ts.kind(base) == KWeak {
         return c.rcMethod(p, call, f, base)
     }
-    if c.ts.kind(base) == KMap {
+    if c.ts.kind(base) == KMap && !(c.ts.list[base].Defined && c.ts.named[c.ts.list[base].Named].Methods.has(f.Name)) {
         return c.mapMethod(p, call, f, base)
     }
     let n = c.ts.methodsOf(base)

@@ -173,7 +173,7 @@ fmt.Println(msg)
 
 ### Defined types
 
-`type Name T` declares a type of its own over a basic type `T` (an integer type, `f32`, `f64`, `bool`, `rune` or `string`), as Go's defined types:
+`type Name T` declares a type of its own over a basic type `T` (an integer type, `f32`, `f64`, `bool`, `rune` or `string`), a slice, an array or a map, as Go's defined types:
 
 ```
 type Duration int
@@ -189,6 +189,8 @@ let n = int(d)            // conversions are explicit both ways
 - It behaves as its base type (arithmetic and overflow, comparison, ordering, map keys, `+` and indexing for strings; a copy type unless it is a string), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not. A defined bool works in conditions and with `&&`, `||`, `!`; built-ins such as `len` take a defined string as a string.
 - Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)` (`Celsius(x)` like `f64(x)`, `On(b)` like `bool(b)`), also in constants. A string converts as is, moved: `Name(own s)` (`Name("ada")` for a literal), and back with `string(n)` (a copy).
 - It may have methods (not `drop` or `clone`: it is a copy type), and satisfies interfaces through them; a `String()` method is how it formats.
+
+- Over a slice, array or map (`type ObjectIdentifier []int`, `type Hash [32]u8`, `type Values map[string][]string`), it has the operations of that type (indexing, `len`, `append`, ranges, views, `has`/`get`/`set`...; its own methods come first), a literal of its elements for slices and arrays (`ObjectIdentifier{1, 2, 840}`), and, as in Go, a value of the unnamed type it is made of goes into it and back without a conversion (`takes([]int{1, 2})`, `let xs []int = oid`); `Name(xs)` converts (moving the value, so `Name(own xs)` for a named one). Two defined types over the same type need a conversion. It may refer to itself (`type List []List`).
 
 ### Structs
 

@@ -1707,6 +1707,18 @@ func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
     let mut sl = StructLit{ Id: ps.id(), Pos: pos, Mod: mod, Type: name }
     ps.skipSemis()
     for ps.until("}") {
+        if !(ps.kind() == TokIdent && ps.isOpAt(1, ":")) {
+            // positional: a defined slice or array type's elements (OID{1, 2, 3})
+            let vp = ps.pos()
+            let v = ps.expr()
+            append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v })
+            ps.skipSemis()
+            if !ps.isOp("}") {
+                ps.expectOp(",")
+                ps.skipSemis()
+            }
+            continue
+        }
         let fname, fp = ps.expectIdent()
         ps.expectOp(":")
         let v = ps.expr()

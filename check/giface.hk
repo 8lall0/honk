@@ -141,6 +141,9 @@ func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) str
 // value going into an interface is boxed.
 func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to int) (string, int) {
     let v, t = g.move(p, e)
+    if t != to && to > 0 && (g.c.ts.isDefinedComposite(t) || g.c.ts.isDefinedComposite(to)) && !g.c.ts.isIface(to) {
+        return v, to // a defined slice, array or map and its underlying type: one representation
+    }
     if !g.c.ts.isIface(to) || g.c.ts.isIface(t) {
         return v, t
     }

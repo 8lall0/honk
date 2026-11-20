@@ -68,11 +68,11 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
             appendQuoted(mut e, n, quoted)
         }
         RawMessage {
-            if len(v.data) == 0 {
+            if len(v) == 0 {
                 append(mut e.out, "null")
                 return error.No
             }
-            let ?err = compactInto(mut e.out, v.data, e.html, "RawMessage")
+            let ?err = compactInto(mut e.out, v, e.html, "RawMessage")
         }
         implements Marshaler {
             let b, err = v.MarshalJSON()
@@ -456,31 +456,20 @@ func encodeIface[T any](v T, e mut encState) error {
 
 // RawMessage is encoded JSON kept as it is: Marshal writes it unchanged
 // (compacted), Unmarshal stores a value's text in it.
-struct RawMessage {
-    data []u8
-}
-
-// NewRawMessage holds b, which must be valid JSON when marshaled.
-func NewRawMessage(b []u8) RawMessage {
-    return RawMessage{ data: clone(b) }
-}
-
-// Bytes is the JSON text.
-func (m RawMessage) Bytes() []u8 {
-    return clone(m.data)
-}
+type RawMessage []u8
 
 // MarshalJSON returns m's text (null when empty).
 func (m RawMessage) MarshalJSON() ([]u8, error) {
-    if len(m.data) == 0 {
+    if len(m) == 0 {
         return []u8("null"), error.No
     }
-    return clone(m.data), error.No
+    let b []u8 = clone(m)
+    return b, error.No
 }
 
 // UnmarshalJSON keeps a copy of data.
 func (m mut RawMessage) UnmarshalJSON(data []u8) error {
-    m.data = clone(data)
+    m = clone(data)
     return error.No
 }
 
