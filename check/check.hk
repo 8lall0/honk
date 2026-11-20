@@ -207,6 +207,7 @@ struct Checker {
     directSyms   map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
     payloads     []payloadCtx       // the match variant arms being checked (fields.hk)
     payloadArms  map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
+    wTypes       map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
     instArgs     map[int][]int      // ... and its type arguments
     genVariantOf map[int]int        // a generic enum's variant symbol → the enum's symbol
     variantSets  map[int][]int      // a variant name of several enums (a placeholder symbol) → their variants
@@ -343,9 +344,18 @@ func (c mut Checker) reportUnused() {
         let s, _ = c.info.Uses.get(id)
         used.set(s, true)
     }
-    let mut seen map[string]bool
+    // copies of one declaration (generic instances, the bodies of fields
+    // loops and match variant arms, match type arms) share its position:
+    // used if any copy is
+    let mut usedAt map[string]bool
     for s in c.mustUse {
         if used.has(s) {
+            usedAt.set(c.posText(c.syms[s].Pos) + " " + c.syms[s].Name, true)
+        }
+    }
+    let mut seen map[string]bool
+    for s in c.mustUse {
+        if used.has(s) || usedAt.has(c.posText(c.syms[s].Pos) + " " + c.syms[s].Name) {
             continue
         }
         let at = c.posText(c.syms[s].Pos)

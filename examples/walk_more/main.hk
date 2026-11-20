@@ -1,0 +1,95 @@
+// match type on function types, N of [N]E as a value, a forever loop whose
+// kept arm returns, fields and match variant over computed values.
+module main
+
+import "fmt"
+
+struct S {
+    a int
+    b string
+}
+
+enum Ev {
+    Two(int, string)
+    None
+}
+
+func mk() S {
+    return S{ a: 7, b: "x" }
+}
+
+func mkE() Ev {
+    return Ev.Two(4, "four")
+}
+
+func kind[T any](v T) string {
+    match type T {
+        func(int) int {
+            return "int->int " + fmt.Sprintf("%d", v(2))
+        }
+        func(mut A, ...B) {
+            return "mut-variadic func"
+        }
+        func(A) R {
+            return "some func"
+        }
+        [N]E {
+            let mut total = 0
+            for i in 0..N {
+                total += i
+            }
+            let doubled [N]E = v
+            return fmt.Sprintf("array N=%d sum(0..N)=%d len=%d", N, total, len(doubled))
+        }
+        else {
+            return "other"
+        }
+    }
+}
+
+func double(x int) int {
+    return x * 2
+}
+
+func push(xs mut []int, more ...int) {
+}
+
+func show(x string) bool {
+    return x == ""
+}
+
+// a forever loop that returns: the kept arm has no break
+func firstBig[T any](xs []int) int {
+    let mut i = 0
+    for {
+        match type T {
+            int {
+                if xs[i] > 10 {
+                    return xs[i]
+                }
+            }
+            else {
+                break
+            }
+        }
+        i++
+    }
+}
+
+func main() {
+    fmt.Println(kind(double))
+    fmt.Println(kind(push))
+    fmt.Println(kind(show))
+    fmt.Println(kind([4]u8{}))
+    for name, f in fields(mk()) {
+        fmt.Println(name, f)
+    }
+    match variant mkE() {
+        name, payload {
+            for i, f in fields(payload) {
+                fmt.Println(name, i + 1, f)
+            }
+        }
+    }
+    fmt.Println(firstBig[int]([]int{1, 20, 3}))
+}

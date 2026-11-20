@@ -831,7 +831,7 @@ func (c Checker) stmtReturns(s syntax.Stmt) bool {
             return c.ifReturns(x, mut acc)
         }
         syntax.SFor(f) {
-            return !f.IsRange && isNone(f.Cond) && !f.HasInit && !hasBreak(f.Body)
+            return !f.IsRange && isNone(f.Cond) && !f.HasInit && !c.hasBreak(f.Body)
         }
         syntax.SSelect(x) {
             for i in 0..len(x.Arms) {
@@ -895,44 +895,51 @@ func (c Checker) ifReturns(s syntax.IfStmt, acc mut chainAcc) bool {
     return acc.ok && acc.enumN >= 0 && len(acc.covered) == len(c.ts.named[acc.enumN].VariantNames)
 }
 
-func hasBreak(b syntax.Block) bool {
+func (c Checker) hasBreak(b syntax.Block) bool {
     for i in 0..len(b.Stmts) {
-        if stmtBreaks(b.Stmts[i]) {
+        if c.stmtBreaks(b.Stmts[i]) {
             return true
         }
     }
     return false
 }
 
-func stmtBreaks(s syntax.Stmt) bool {
+func (c Checker) stmtBreaks(s syntax.Stmt) bool {
+    if s is syntax.SMatch(m) {
+        if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
+            // the arm the instance kept, or the chain it made
+            let x, _ = c.info.Ranges.get(m.Id)
+            return c.stmtBreaks(x)
+        }
+    }
     match s {
         syntax.SBreak(_) {
             return true
         }
         syntax.SBlock(b) {
-            return hasBreak(b)
+            return c.hasBreak(b)
         }
         syntax.SIf(x) {
-            return ifBreaks(x)
+            return c.ifBreaks(x)
         }
         syntax.SSelect(x) {
             for i in 0..len(x.Arms) {
-                if hasBreak(x.Arms[i].Body) {
+                if c.hasBreak(x.Arms[i].Body) {
                     return true
                 }
             }
-            return x.HasElse && hasBreak(x.Else)
+            return x.HasElse && c.hasBreak(x.Else)
         }
         syntax.SMatch(x) {
             for arm in x.Arms {
-                if hasBreak(arm.Body) {
+                if c.hasBreak(arm.Body) {
                     return true
                 }
             }
-            return x.HasElse && hasBreak(x.Else) || x.IsVariant && hasBreak(x.VBody)
+            return x.HasElse && c.hasBreak(x.Else) || x.IsVariant && c.hasBreak(x.VBody)
         }
         syntax.SFor(f) {
-            return labeledBreak(f.Body, f.Label) // break outer leaves this loop too
+            return c.labeledBreak(f.Body, f.Label) // break outer leaves this loop too
         }
         else {
         }
@@ -942,44 +949,50 @@ func stmtBreaks(s syntax.Stmt) bool {
 
 // labeledBreak reports whether b holds a break with a label other than
 // mine (one that may leave the loops around b's loop).
-func labeledBreak(b syntax.Block, mine string) bool {
+func (c Checker) labeledBreak(b syntax.Block, mine string) bool {
     for s in b.Stmts {
-        if stmtLabeledBreak(s, mine) {
+        if c.stmtLabeledBreak(s, mine) {
             return true
         }
     }
     return false
 }
 
-func stmtLabeledBreak(s syntax.Stmt, mine string) bool {
+func (c Checker) stmtLabeledBreak(s syntax.Stmt, mine string) bool {
+    if s is syntax.SMatch(m) {
+        if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
+            let x, _ = c.info.Ranges.get(m.Id)
+            return c.stmtLabeledBreak(x, mine)
+        }
+    }
     match s {
         syntax.SBreak(x) {
             return x.Label != "" && x.Label != mine
         }
         syntax.SBlock(x) {
-            return labeledBreak(x, mine)
+            return c.labeledBreak(x, mine)
         }
         syntax.SIf(x) {
-            return labeledBreak(x.Then, mine) || stmtLabeledBreak(x.Else, mine)
+            return c.labeledBreak(x.Then, mine) || c.stmtLabeledBreak(x.Else, mine)
         }
         syntax.SFor(x) {
-            return labeledBreak(x.Body, mine)
+            return c.labeledBreak(x.Body, mine)
         }
         syntax.SSelect(x) {
             for a in x.Arms {
-                if labeledBreak(a.Body, mine) {
+                if c.labeledBreak(a.Body, mine) {
                     return true
                 }
             }
-            return x.HasElse && labeledBreak(x.Else, mine)
+            return x.HasElse && c.labeledBreak(x.Else, mine)
         }
         syntax.SMatch(x) {
             for a in x.Arms {
-                if labeledBreak(a.Body, mine) {
+                if c.labeledBreak(a.Body, mine) {
                     return true
                 }
             }
-            return x.HasElse && labeledBreak(x.Else, mine) || x.IsVariant && labeledBreak(x.VBody, mine)
+            return x.HasElse && c.labeledBreak(x.Else, mine) || x.IsVariant && c.labeledBreak(x.VBody, mine)
         }
         else {
         }
@@ -987,16 +1000,16 @@ func stmtLabeledBreak(s syntax.Stmt, mine string) bool {
     return false
 }
 
-func ifBreaks(s syntax.IfStmt) bool {
-    if hasBreak(s.Then) {
+func (c Checker) ifBreaks(s syntax.IfStmt) bool {
+    if c.hasBreak(s.Then) {
         return true
     }
     match s.Else {
         syntax.SIf(e) {
-            return ifBreaks(e)
+            return c.ifBreaks(e)
         }
         syntax.SBlock(b) {
-            return hasBreak(b)
+            return c.hasBreak(b)
         }
         else {
         }

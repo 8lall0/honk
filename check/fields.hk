@@ -53,13 +53,24 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         c.errorf(pos, "fields gives a name and a field: for name, f in fields(v)")
         return
     }
-    let subj = call.Args[0].X
+    let mut subj = clone(call.Args[0].X)
     let isMut = call.Args[0].Mode == syntax.ModeMut
+    let mut prefix []syntax.Stmt
     if !isPath(subj) {
-        c.errorf(exprPos(subj), "fields needs a variable or a field of one (a place), not a computed value")
-        return
+        if isMut {
+            c.errorf(exprPos(subj), "fields(mut ...) needs a variable or a field of one: changes to a computed value would be lost")
+            return
+        }
+        // a computed value: walked in a hidden local
+        append(mut prefix, c.rLet(".w", false, c.rCopy(subj), false, pos))
+        let t0 = c.expr(p, subj)
+        if t0 == TInvalid {
+            return
+        }
+        subj = c.rId(".w", pos)
+        c.wTypes.set(exprId(subj), t0)
     }
-    let t = c.ts.derefAll(c.expr(p, subj))
+    let t = c.ts.derefAll(c.subjType(p, subj))
     if t == TInvalid {
         return
     }
@@ -77,7 +88,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     }
     if len(names) == 0 {
         // nothing to walk: the body never runs (and is not checked)
-        let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos })
+        let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: prefix })
         c.info.Ranges.set(f.Id, clone(s))
         c.stmt(p, s)
         return
@@ -100,7 +111,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
             Else: new(own tail) })
     }
-    c.countedLoop(p, f, len(names), own tail)
+    c.countedLoop(p, f, len(names), own tail, own prefix)
 }
 
 // rLetFresh is rLetB with a fresh id for the binding (one per copy).
@@ -168,11 +179,19 @@ func (c Checker) enumSymOf(t int) int {
 //     else { let name = "Z"; { body } }        (the last variant)
 func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
     let pos = m.Pos
-    if !isPath(m.Subject) {
-        c.errorf(exprPos(m.Subject), "match variant needs a variable or a field of one (a place), not a computed value")
-        return
+    let mut subj = clone(m.Subject)
+    let mut prefix []syntax.Stmt
+    if !isPath(subj) {
+        // a computed value: walked in a hidden local
+        append(mut prefix, c.rLet(".w", false, c.rCopy(subj), false, pos))
+        let t0 = c.expr(p, subj)
+        if t0 == TInvalid {
+            return
+        }
+        subj = c.rId(".w", pos)
+        c.wTypes.set(exprId(subj), t0)
     }
-    let t = c.ts.derefAll(c.expr(p, m.Subject))
+    let t = c.ts.derefAll(c.subjType(p, subj))
     if t == TInvalid {
         return
     }
@@ -200,17 +219,31 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         syntax.RenumberBlock(mut b, mut c.nextId)
         append(mut body, syntax.SBlock(own b))
         let then = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
-        c.payloadArms.set(then.Id, payloadCtx{ name: clone(m.VPayload.Name), subj: clone(m.Subject), named: n, index: i, sym: vs[i] })
+        c.payloadArms.set(then.Id, payloadCtx{ name: clone(m.VPayload.Name), subj: clone(subj), named: n, index: i, sym: vs[i] })
         if i == nv - 1 {
             tail = syntax.SBlock(own then)
             continue
         }
         let none []syntax.Binding
-        let cond = c.isVariantExpr(m.Subject, vname, vs[i], none, pos)
+        let cond = c.isVariantExpr(subj, vname, vs[i], none, pos)
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: then, Else: new(own tail) })
     }
-    c.info.Ranges.set(m.Id, clone(tail))
-    c.stmt(p, tail)
+    append(mut prefix, own tail)
+    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: prefix })
+    c.info.Ranges.set(m.Id, clone(s))
+    c.stmt(p, s)
+}
+
+// subjType is the type of a walk's subject: a place, checked here, or
+// the hidden local .w holding a computed value (typed already; it is
+// declared when the expansion is checked).
+func (c mut Checker) subjType(p load.Program, subj syntax.Expr) int {
+    let id = exprId(subj)
+    if c.wTypes.has(id) {
+        let t, _ = c.wTypes.get(id)
+        return t
+    }
+    return c.expr(p, subj)
 }
 
 // isVariantExpr is subj is V(bindings...) naming the variant symbol
@@ -257,8 +290,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
     for let mut i = nf - 1; i >= 0; i-- {
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {
-            let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: str(i) })
-            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+            append(mut body, c.rLetFresh(f.Key, c.rInt(str(i), pos), false, pos)) // a payload field's index
         }
         let mut binds []syntax.Binding
         for j in 0..nf {
@@ -276,12 +308,13 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
             Else: new(own tail) })
     }
-    c.countedLoop(p, f, nf, own tail)
+    let none []syntax.Stmt
+    c.countedLoop(p, f, nf, own tail, own none)
 }
 
 // countedLoop wraps chain (an if chain on .i) in for .i in 0..n, as f's
 // expansion, and checks it.
-func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain own syntax.Stmt) {
+func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain own syntax.Stmt, prefix own []syntax.Stmt) {
     let pos = f.Pos
     let cond = c.rBin("<", c.rId(".i", pos), c.rInt(str(n), pos), pos)
     let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
@@ -291,7 +324,7 @@ func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain 
     append(mut stmts, own chain)
     let loop = syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: clone(f.Label), HasInit: true, Init: init, Cond: cond,
         Post: new(own post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
-    let mut outer []syntax.Stmt
+    let mut outer = prefix
     append(mut outer, own loop)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
@@ -373,7 +406,8 @@ func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
             Else: new(own tail) })
     }
-    c.countedLoop(p, f, nv, own tail)
+    let none []syntax.Stmt
+    c.countedLoop(p, f, nv, own tail, own none)
 }
 
 // typeArgOf reads a call argument as a type: a name, mod.Name, Name[...]

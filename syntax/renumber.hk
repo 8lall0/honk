@@ -36,6 +36,16 @@ func RenumberBlock(b mut Block, next mut int) {
     next = r.next
 }
 
+// RenumberBlockWith is RenumberBlock that also replaces each use of a
+// name in consts by its literal (match type's [N]E: N in the arm); it
+// returns the names some declaration in b hides.
+func RenumberBlockWith(b mut Block, next mut int, consts map[string]string) []string {
+    let mut r = renum{ next: next, consts: clone(consts) }
+    rnBlock(mut b, mut r)
+    next = r.next
+    return take(mut r.shadows)
+}
+
 // renum is the next id, and the constant parameters to replace by their
 // values (an instance of func f[N int]: each use of N becomes the literal).
 struct renum {

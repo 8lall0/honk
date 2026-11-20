@@ -47,11 +47,22 @@ func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Blo
         binds = clone(c.binds[nb - 1])
     }
     let names = vars.keys()
+    let mut consts map[string]string
     for n in names {
         let v, _ = vars.get(n)
         binds.set(clone(n), v)
+        if c.ts.kind(v) == KConst {
+            consts.set(clone(n), str(c.ts.list[v].Len)) // [N]E: N is a value in the arm too
+        }
     }
-    let s = syntax.SBlock(clone(body))
+    let mut b = clone(body)
+    if len(consts) > 0 {
+        let shadows = syntax.RenumberBlockWith(mut b, mut c.nextId, consts)
+        for name in shadows {
+            c.errorf(m.Pos, fmt.Sprintf("the arm declares %v again: the pattern binds it", name))
+        }
+    }
+    let s = syntax.SBlock(own b)
     c.info.Ranges.set(m.Id, clone(s))
     append(mut c.binds, own binds)
     c.stmt(p, s)
@@ -160,6 +171,36 @@ func (c mut Checker) patFits(p load.Program, te syntax.TypeExpr, t int, vars mut
         syntax.TMap(x) {
             return c.ts.kind(t) == KMap && c.patFits(p, x.Key, c.ts.list[t].Elem, mut vars) &&
                 c.patFits(p, x.Val, c.ts.list[t].Val, mut vars)
+        }
+        syntax.TFunc(x) {
+            // func(mut A, own B) R: modes and counts as written, names bound inside
+            if c.ts.kind(t) != KFunc {
+                return false
+            }
+            let mut ps = clone(c.ts.list[t].Params)
+            let mut rs = clone(c.ts.list[t].Results)
+            if len(x.Params) != len(ps) || len(x.Results) != len(rs) {
+                return false
+            }
+            let variadic = len(x.Params) > 0 && x.Params[len(x.Params) - 1].Variadic
+            if variadic != c.ts.list[t].Variadic {
+                return false
+            }
+            for i in 0..len(ps) {
+                let mut pt = ps[i].T
+                if x.Params[i].Variadic {
+                    pt = c.ts.elem(pt) // ...E: the slice's element
+                }
+                if x.Params[i].Mode != ps[i].Mode || !c.patFits(p, x.Params[i].Type, pt, mut vars) {
+                    return false
+                }
+            }
+            for i in 0..len(rs) {
+                if !c.patFits(p, x.Results[i], rs[i], mut vars) {
+                    return false
+                }
+            }
+            return true
         }
         syntax.TArray(x) {
             if c.ts.kind(t) != KArray {

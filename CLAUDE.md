@@ -230,6 +230,14 @@ changed) before committing.
   get fresh ids, own.hk's handlerIn and verify.hk's vhandlerIn (now a
   method) look for ?err handlers in Info.Ranges expansions;
   hasBreak/labeledBreak read VBody; stmtReturns reads the expansion.
+  Limits removed (2026-11-20, user's call): func patterns match
+  structurally (modes, counts, variadic as ...E), N of [N]E is a value
+  in the arm (`RenumberBlockWith` replaces it; binds keep the KConst for
+  types), break analysis reads the kept expansion (hasBreak & co. are
+  Checker methods), fields/match variant take computed subjects (`let
+  .w = subject` first; `c.wTypes`), payload indexes are ints, and
+  reportUnused counts a name used when any copy at its position is
+  (copies of fields/variant bodies, match type arms, instances).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1079,14 +1087,6 @@ borrows; most others are real conflicts with `g mut` methods).
 
 - **Limits to address later** (user's call, 2026-11-19: keep this list
   current; remove an item when it is done):
-  - match type: function-type patterns must be concrete (no names
-    bound inside func(...)); N of [N]E is usable in the arm's types
-    only, not as a value (len(v) is); a break in any arm (not only the
-    one kept) counts for a forever loop's return check.
-  - fields/match variant: the subject must be a place (no temporaries);
-    payload fields are named "0", "1"...; each body is copied per field
-    or variant (code size grows with wide structs walked by big
-    bodies: keep them to a generic call).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

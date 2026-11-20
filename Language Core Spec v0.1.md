@@ -325,7 +325,8 @@ func describe[T any](v T) string {
         implements fmt.Stringer { return v.String() }
         []E { ... }               // E is the element type, in this arm
         map[K]V { ... }
-        [N]E { ... }              // N is the length (a constant in the arm's types)
+        [N]E { ... }              // N is the length: a constant in the arm, in types and values
+        func(mut A, ...B) R { ... } // function types: modes, counts and variadics as written
         *E { ... }
         Pair[A, B] { ... }        // an instance of a generic type
         enum { ... }              // any enum; struct and interface likewise
@@ -345,14 +346,14 @@ for name, f in fields(v) { ... }          // each field of struct v: name a stri
 for name, f in fields(mut v) { ... }      // the same, writable
 match variant v {                         // enum v: the body runs for the variant v holds
     name, payload {
-        for i, f in fields(payload) { ... }   // its payload fields ("0", "1", ...); fields(mut payload) to write
+        for i, f in fields(payload) { ... }   // its payload fields, i the index (an int); fields(mut payload) to write
     }
 }
 for name, v in variants(T) { ... }        // each variant of enum T, as a fresh mutable value with a zero payload
 typeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]int"
 ```
 
-A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject of `fields` and `match variant` must be a variable or a field of one. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
+A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `match variant parse(s)`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
 
 ### Interfaces
 
