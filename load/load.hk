@@ -511,7 +511,7 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
     l.depSeen.set(clone(r.Path), true)
     let mut none []Require
     l.depReqs.set(clone(r.Path), own none)
-    let mut dir, _ = l.depDirs.get(r.Path)
+    let mut dir, _ = l.depDirs.getClone(r.Path)
     let data, err = os.ReadFile(path.Join(dir, "honk.mod"))
     if err != error.No {
         return // a module without honk.mod requires nothing
@@ -755,7 +755,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             if errors.Is(err, os.ErrNotExist) && IsDepPath(importPath) {
                 let k = ownerOf(l.mod.Requires, importPath)
                 let r = clone(l.mod.Requires[k])
-                let mut mdir, _ = l.depDirs.get(r.Path)
+                let mut mdir, _ = l.depDirs.getClone(r.Path)
                 if l.vendored || isDir(mdir) {
                     l.errorf(from, fmt.Sprintf("cannot read module %v: %v %v has no directory %v", importPath, r.Path, r.Version,
                         strings.TrimPrefix(clone(importPath[len(r.Path):]), "/")))
@@ -889,7 +889,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                     let ownReq = clone(l.mod.Requires[mine])
                     if ownReq.Path != r.Path {
                         l.depCheck(mine, ipos)
-                        let mut theirs, _ = l.depReqs.get(ownReq.Path)
+                        let mut theirs, _ = l.depReqs.getClone(ownReq.Path)
                         if ownerOf(theirs, p) < 0 {
                             l.errorf(ipos, fmt.Sprintf("%v %v imports %v, which its honk.mod does not require", ownReq.Path, ownReq.Version,
                                 strconv.Quote(p)))
@@ -897,7 +897,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                         }
                     }
                 }
-                let mut mdir, _ = l.depDirs.get(r.Path)
+                let mut mdir, _ = l.depDirs.getClone(r.Path)
                 l.load(p, mdir + clone(p[len(r.Path):]), ipos)
                 continue
             }
@@ -906,7 +906,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 let k = ownerOf(l.mod.Requires, importPath)
                 let r = clone(l.mod.Requires[k])
                 let full = r.Path + "/" + p
-                let mut mdir, _ = l.depDirs.get(r.Path)
+                let mut mdir, _ = l.depDirs.getClone(r.Path)
                 l.mods[idx].Files[i].Imports[j].Path = clone(full)
                 l.load(full, mdir + "/" + p, ipos)
                 continue

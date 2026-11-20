@@ -252,7 +252,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
     if r == TInvalid {
         return TInvalid
     }
-    let mut ci, _ = c.info.Calls.get(call.Id)
+    let mut ci, _ = c.info.Calls.getClone(call.Id)
     ci.Results = one(t)
     c.info.Calls.set(call.Id, own ci)
     return t
@@ -402,11 +402,11 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
         } else if pl.direct {
             c.paramPassed(pl.root, callee, builtin, i)
         }
-        if pt.T > 0 && c.ts.isIface(pt.T) && pl.isPlace && (callee >= 0 || callee <= ifaceBase) && (t != pt.T || pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root) ||
-            pl.root >= 0 && c.syms[pl.root].MutVar) {
-            // a value converted to the interface, or a view of one: fine unless
-            // the callee replaces the interface (checkViewArgs)
-            append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: exprString(a.X), Name: clone(fname), Iface: true })
+        if pt.T > 0 && c.ts.isIface(pt.T) && callee >= 0 && c.typeParamAt(callee, i) && (t != pt.T ||
+            pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.syms[pl.root].TypeParam ||
+                pl.root >= 0 && c.syms[pl.root].MutVar) {
+            // v mut T may be replaced: its argument must be a slot of exactly T
+            c.errorf(pos, fmt.Sprintf("%v: argument %v is mut %v, a type parameter: it needs a variable of exactly that type, not %v", fname, i + 1, c.ts.str(pt.T), exprString(a.X)))
         }
         return t
     }
@@ -573,6 +573,26 @@ func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f s
     return c.callSig(p, call, sig, own ci, name)
 }
 
+// typeParamAt reports whether parameter i of function fn (an instance)
+// is declared with a bare type parameter (v mut T).
+func (c Checker) typeParamAt(fn int, i int) bool {
+    if !c.funcLoc.has(fn) {
+        return false
+    }
+    let loc, _ = c.funcLoc.get(fn)
+    if loc.Idx >= 0 {
+        return false
+    }
+    let k = -1 - loc.Idx
+    if i >= len(c.insts[k].Params) || c.insts[k].Params[i].Variadic {
+        return false
+    }
+    if c.insts[k].Params[i].Type is syntax.TNamed(n) {
+        return n.Mod == "" && len(n.Args) == 0 && c.instInfo[k].Binds.has(n.Name)
+    }
+    return false
+}
+
 func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt int) int {
     let key = c.ts.list[mt].Elem
     let val = c.ts.list[mt].Val
@@ -588,12 +608,46 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
         "get" {
             if c.getLet == call.Id && !c.isCopy(val) && c.placeOf(f.X).isPlace {
                 // let v, ok = m.get(k): v borrows the map's entry (or a zero value)
-                c.info.GetBorrows.set(call.Id, true)
-            } else {
-                let r = c.clonable(val)
-                if r != "" {
-                    c.errorf(f.Pos, fmt.Sprintf("m.get returns a clone of the value, but %v; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
+                if c.getLetMut {
+                    c.errorf(f.Pos, "m.get borrows the entry, which cannot be let mut: m.getMut(k) to change it in place, m.getClone(k) for an owned copy")
                 }
+                c.info.GetBorrows.set(call.Id, true)
+            } else if !c.isCopy(val) {
+                c.errorf(f.Pos, "m.get borrows the entry (let v, ok = m.get(k), on a variable or field): m.getClone(k) for an owned copy")
+            }
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, val)
+            append(mut rs, TBool)
+        }
+        "getClone" {
+            // an owned copy of the value (a zero value if absent)
+            let r = c.clonable(val)
+            if r != "" {
+                c.errorf(f.Pos, fmt.Sprintf("m.getClone copies the value, but %v; borrow it with let v, ok = m.get(k), or use m.del and m.set", r))
+            }
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, val)
+            append(mut rs, TBool)
+        }
+        "getMut" {
+            // let v, ok = m.getMut(k): a mutable borrow of the entry, inserted
+            // as a zero value if absent (ok: it was there)
+            recvMode = syntax.ModeMut
+            if c.getLet != call.Id || !c.placeOf(f.X).isPlace {
+                c.errorf(f.Pos, "m.getMut borrows the entry: let v, ok = m.getMut(k), on a variable or field")
+            } else if c.getLetMut {
+                c.errorf(f.Pos, "m.getMut is a borrow, which cannot be let mut (v can be changed already)")
+            }
+            c.info.GetBorrows.set(call.Id, true)
+            c.info.GetMuts.set(call.Id, true)
+            // absent: inserted as a zero value (counts.getMut(w) then n++)
+            if len(call.Args) == 1 {
+                let kc = c.rCall("clone", c.rCopy(call.Args[0].X), call.Pos)
+                c.valueOf(p, kc, key, "m.getMut")
+                let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: call.Pos, Fun: new(c.rId(".zero", call.Pos)) })
+                c.valueOf(p, z, val, "m.getMut")
+                c.info.GetMutKeys.set(call.Id, own kc)
+                c.info.GetMutZeros.set(call.Id, own z)
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
             append(mut rs, val)
@@ -618,7 +672,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, c.ts.slice(key))
         }
         else {
-            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, set, del, keys)", f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, getMut, getClone, set, del, keys)", f.Name))
             c.argsOnly(p, call)
             return TInvalid
         }
@@ -773,7 +827,7 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
     if !c.info.Calls.has(call.Id) {
         return TInvalid
     }
-    let mut ci, _ = c.info.Calls.get(call.Id)
+    let mut ci, _ = c.info.Calls.getClone(call.Id)
     let name = exprString(call.Fun)
     let mut form = "p.Go"
     let mut runner = "a goroutine"

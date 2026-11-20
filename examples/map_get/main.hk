@@ -1,0 +1,22 @@
+// Map access: get borrows the entry, getMut borrows it to change it in
+// place (inserting a zero value when absent), getClone copies it.
+module main
+import "fmt"
+import "strings"
+func main() {
+    let mut counts map[string]int
+    for w in strings.Fields("a b a c a b") {
+        let n, _ = counts.getMut(w)
+        n++
+    }
+    fmt.Println(counts)
+    let mut names = map[string][]string{ "x": []string{"1"} }
+    let xs, found = names.getMut("x")
+    append(mut xs, "2")
+    let fresh, had = names.getMut("y")
+    append(mut fresh, "new")
+    fmt.Println(names, found, had)
+    let copy, _ = names.getClone("x")
+    let view, _ = names.get("x")
+    fmt.Println(copy, view, len(view))
+}

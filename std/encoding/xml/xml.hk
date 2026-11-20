@@ -197,13 +197,13 @@ func (d mut Decoder) Token() (any, error) {
         for a in se.Attr {
             if a.Name.Space == xmlnsPrefix {
                 let ok = d.ns.has(a.Name.Local)
-                let mut v, _ = d.ns.get(a.Name.Local)
+                let mut v, _ = d.ns.getClone(a.Name.Local)
                 d.pushNs(a.Name.Local, v, ok)
                 d.ns.set(clone(a.Name.Local), clone(a.Value))
             }
             if a.Name.Space == "" && a.Name.Local == xmlnsPrefix {
                 let ok = d.ns.has("")
-                let mut v, _ = d.ns.get("")
+                let mut v, _ = d.ns.getClone("")
                 d.pushNs("", v, ok)
                 d.ns.set("", clone(a.Value))
             }

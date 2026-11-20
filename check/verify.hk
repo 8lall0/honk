@@ -15,7 +15,6 @@ module check
 
 import "fmt"
 import "load"
-import "strings"
 import "syntax"
 
 // Typed reports whether the program type-checked, so that the ownership
@@ -56,7 +55,7 @@ func (c mut Checker) vfacts(p load.Program) {
                 if fd.HasBody || !isStdPath(c.modPaths[m]) || fillsOnly(fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)) {
                     continue
                 }
-                let mut ps, _ = c.info.Params.get(fd.Id)
+                let mut ps, _ = c.info.Params.getClone(fd.Id)
                 let mut list = ""
                 for s in ps {
                     if s >= 0 && c.paramOf.has(s) && c.ts.kind(c.syms[s].Type) == KSlice {
@@ -68,21 +67,6 @@ func (c mut Checker) vfacts(p load.Program) {
                     c.vemit(fmt.Sprintf("native %v%v", fd.Id, list))
                 }
             }
-        }
-    }
-    // functions used as values, with their interface parameters: such a
-    // function cannot replace one (its callers are unknown)
-    for fid in c.funcValues.keys() {
-        let mut ps, _ = c.info.Params.get(fid)
-        let mut list = ""
-        for s in ps {
-            if s >= 0 && c.paramOf.has(s) && c.ts.isIface(c.syms[s].Type) {
-                let r, _ = c.paramOf.get(s)
-                append(mut list, fmt.Sprintf(" %v", r.Idx))
-            }
-        }
-        if list != "" {
-            c.vemit(fmt.Sprintf("value %v%v", fid, list))
         }
     }
     for k in 0..len(c.ifaceCallees) {
@@ -108,7 +92,7 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     c.vclos = none
     truncate(mut c.vlitBodies, 0)
     c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
-    let mut ps, _ = c.info.Params.get(fd.Id)
+    let mut ps, _ = c.info.Params.getClone(fd.Id)
     for k in 0..len(ps) {
         let s = ps[k]
         if s < 0 {
@@ -122,8 +106,8 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
             idx = fmt.Sprintf("%v", r.Idx)
         }
         let mut sl = "-"
-        if c.ts.kind(c.syms[s].Type) == KSlice || c.ts.isIface(c.syms[s].Type) {
-            sl = "s" // may grow or be replaced: a slice, or an interface (replaced whole)
+        if c.ts.kind(c.syms[s].Type) == KSlice {
+            sl = "s"
         }
         c.vemit(fmt.Sprintf("param %v %v %v", c.vsym(s), idx, sl))
     }
@@ -192,7 +176,7 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
         }
         syntax.SAssign(a) {
             if c.info.Ranges.has(a.Id) {
-                let mut x, _ = c.info.Ranges.get(a.Id)
+                let mut x, _ = c.info.Ranges.getClone(a.Id)
                 c.vstmt(p, x)
                 return
             }
@@ -215,7 +199,7 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
         syntax.SFor(f) {
             if f.IsRange {
                 if c.info.Ranges.has(f.Id) {
-                    let mut x, _ = c.info.Ranges.get(f.Id)
+                    let mut x, _ = c.info.Ranges.getClone(f.Id)
                     c.vstmt(p, x)
                 }
                 return
@@ -224,7 +208,7 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
         }
         syntax.SMatch(m) {
             if c.info.Ranges.has(m.Id) {
-                let mut x, _ = c.info.Ranges.get(m.Id)
+                let mut x, _ = c.info.Ranges.getClone(m.Id)
                 c.vstmt(p, x)
             }
         }
@@ -359,7 +343,7 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             return
         }
         if s.Value is syntax.EFunc(fl) {
-            let mut caps, _ = c.info.Captures.get(fl.Id)
+            let mut caps, _ = c.info.Captures.getClone(fl.Id)
             for cap in caps {
                 c.vemit(fmt.Sprintf("borrow %v %v - %v", c.vsym(f), c.vsym(cap), vpos(s.Pos)))
             }
@@ -638,7 +622,7 @@ func (c mut Checker) vindexes(p load.Program, e syntax.Expr) {
 // vfuncLit: an own closure moves its tracked captures in; then the body
 // is a function of its own, where the captures cannot be moved.
 func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
-    let mut caps, _ = c.info.Captures.get(fl.Id)
+    let mut caps, _ = c.info.Captures.getClone(fl.Id)
     let mut list = ""
     for s in caps {
         c.vemit(fmt.Sprintf("use %v - %v", c.vsym(s), vpos(fl.Pos)))
@@ -650,7 +634,7 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
         append(mut list, " " + c.vsym(s))
     }
     if c.info.MutCaptures.has(fl.Id) {
-        let mut changed, _ = c.info.MutCaptures.get(fl.Id)
+        let mut changed, _ = c.info.MutCaptures.getClone(fl.Id)
         append(mut list, " |")
         for s in changed {
             append(mut list, " " + c.vsym(s))
@@ -680,7 +664,7 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
         return
     }
     if e is syntax.EFunc(fl) {
-        let mut caps, _ = c.info.Captures.get(fl.Id)
+        let mut caps, _ = c.info.Captures.getClone(fl.Id)
         if !fl.Own && len(caps) > 0 {
             c.vemit("bad borrowing-closure-stored " + vpos(pos))
         }
@@ -717,7 +701,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     if !c.info.Calls.has(call.Id) {
         return
     }
-    let mut ci, _ = c.info.Calls.get(call.Id)
+    let mut ci, _ = c.info.Calls.getClone(call.Id)
     let mut callee = "v" // a function value: not seen
     if ci.Kind == CallBuiltin {
         callee = "b:" + ci.Name
@@ -750,19 +734,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         if isTypeArg(call.Args[i].X) {
             continue
         }
-        // a value converted to a mut interface parameter (or a type test's
-        // view) is lent like a view: refused where the parameter is replaced
-        c.vconv = false
-        if mode == syntax.ModeMut && i < len(ci.Params) && ci.Params[i].T > 0 && c.ts.isIface(ci.Params[i].T) && callee != "v" &&
-            !strings.HasPrefix(callee, "b:") {
-            let pl = c.placeOf(call.Args[i].X)
-            let at = c.typeOf(call.Args[i].X)
-            c.vconv = pl.isPlace && (at != ci.Params[i].T ||
-                pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root) ||
-                    pl.root >= 0 && c.syms[pl.root].MutVar)
-        }
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
-        c.vconv = false
     }
     c.vclose()
     if ci.Kind == CallValue {
@@ -780,7 +752,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
     let pos = exprPos(x)
     if mode == syntax.ModeOwn {
         if x is syntax.EFunc(fl) {
-            let mut caps, _ = c.info.Captures.get(fl.Id)
+            let mut caps, _ = c.info.Captures.getClone(fl.Id)
             let mut list = ""
             for s in caps {
                 if !c.isCopy(c.syms[s].Type) {
@@ -813,7 +785,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
         word = "mut"
     }
     let mut view = "-"
-    if pl.view || c.vconv {
+    if pl.view {
         view = "view"
     }
     c.vemit(fmt.Sprintf("arg %v %v %v %v %v %v", word, c.vsym(pl.root), vpath(pl.path), idx, view, vpos(pos)))
@@ -849,7 +821,7 @@ func (c mut Checker) vclosureArg(x syntax.Expr, pos syntax.Pos) {
     if lit < 0 {
         return
     }
-    let mut changed, _ = c.info.MutCaptures.get(lit)
+    let mut changed, _ = c.info.MutCaptures.getClone(lit)
     c.vopen("argclo " + vpos(pos))
     for s in c.closureCaps(lit) {
         let mut isMut = false
@@ -895,7 +867,7 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
     if lit < 0 || !c.info.MutCaptures.has(lit) {
         return
     }
-    let mut changed, _ = c.info.MutCaptures.get(lit)
+    let mut changed, _ = c.info.MutCaptures.getClone(lit)
     let mut list = ""
     for s in changed {
         append(mut list, " " + c.vsym(s))

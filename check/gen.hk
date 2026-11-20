@@ -616,7 +616,7 @@ func (g Gen) isAggConstType(t int) bool {
 func (g mut Gen) constArray(p load.Program, k int) (string, int) {
     let t, _ = g.c.info.ConstTypes.get(k)
     if g.constArrays.has(k) {
-        let mut name, _ = g.constArrays.get(k)
+        let mut name, _ = g.constArrays.getClone(k)
         return name, t
     }
     let name = sp("@const.%d", str(k))
@@ -761,7 +761,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     g.allocas = ""
     g.resetExits()
     let mut params []string
-    let mut syms, _ = g.c.info.Params.get(fd.Id)
+    let mut syms, _ = g.c.info.Params.getClone(fd.Id)
     let np = len(g.c.ts.list[sig].Params)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
@@ -1102,7 +1102,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
             continue
         }
         let sym = g.c.useOf(op.Var.Id)
-        let mut c, _ = g.locals.get(sym)
+        let mut c, _ = g.locals.getClone(sym)
         let t = g.c.syms[sym].Type
         let mut lt = g.typeOf(t, op.Pos)
         let isBool = lt == "i1" // registers hold bytes, not bits
@@ -1339,7 +1339,7 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SAssign(a) {
             if g.c.info.Ranges.has(a.Id) {
-                let mut x, _ = g.c.info.Ranges.get(a.Id)
+                let mut x, _ = g.c.info.Ranges.getClone(a.Id)
                 g.stmt(p, x)
                 return
             }
@@ -1353,14 +1353,14 @@ func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
         }
         syntax.SFor(f) {
             if f.IsRange {
-                let mut x, _ = g.c.info.Ranges.get(f.Id)
+                let mut x, _ = g.c.info.Ranges.getClone(f.Id)
                 g.stmt(p, x)
                 return
             }
             g.forStmt(p, f)
         }
         syntax.SMatch(m) {
-            let mut x, _ = g.c.info.Ranges.get(m.Id)
+            let mut x, _ = g.c.info.Ranges.getClone(m.Id)
             if x is syntax.SBlock(b) && len(b.Stmts) > 1 && isMatchLet(b.Stmts[0]) {
                 g.matchBlock(p, b)
                 return
@@ -1443,7 +1443,36 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
     }
     if g.c.info.GetBorrows.has(s.Id) {
         if s.Value is syntax.ECall(call) {
-            let at, found = g.mapBorrow(p, call)
+            let mut at = ""
+            let mut found = ""
+            if g.c.info.GetMutKeys.has(call.Id) {
+                // getMut: insert a zero value when absent, then borrow the entry
+                let mut kx, _ = g.c.info.GetMutKeys.getClone(call.Id)
+                let mut zx, _ = g.c.info.GetMutZeros.getClone(call.Id)
+                let mut maddr = ""
+                let mut mt = 0
+                if call.Fun is syntax.ESelector(sel) {
+                    let a, t = g.subject(p, sel.X)
+                    maddr = a
+                    mt = t
+                }
+                let es, isStr = g.mapArgs(mt)
+                let _m, _idx, had = g.lookupKey(p, call.Args[0].X, mt, maddr, isStr, es)
+                let ins = g.newLabel("getmut.insert")
+                let join = g.newLabel("getmut.join")
+                g.terminate(sp("br i1 %s, label %%%s, label %%%s", had, join, ins))
+                g.startBlock(ins)
+                g.mapSet(p, maddr, mt, kx, zx, call.Pos)
+                g.terminate(sp("br label %%%s", join))
+                g.startBlock(join)
+                let a2, _ = g.mapBorrow(p, call)
+                at = a2
+                found = had
+            } else {
+                let a2, f2 = g.mapBorrow(p, call)
+                at = a2
+                found = f2
+            }
             let sym = g.c.defOf(s.Names[0].Id)
             let t = g.c.syms[sym].Type
             g.dbgBorrow(sym, at, t, 0)
@@ -1781,7 +1810,7 @@ func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t int, po
     if s.Target is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {
-            let mut c, _ = g.locals.get(sym)
+            let mut c, _ = g.locals.getClone(sym)
             if c.flag != "" {
                 g.dropVar(clone(c))
                 g.emit(sp("store %s %s, ptr %s", g.typeOf(t, s.Pos), v, c.addr))
@@ -1856,7 +1885,7 @@ func (g mut Gen) ownBindings(x syntax.IsExpr) {
     if x.X is syntax.EIdent(id) {
         sym = g.c.useOf(id.Id)
     }
-    let mut c, _ = g.locals.get(sym)
+    let mut c, _ = g.locals.getClone(sym)
     let lt = g.typeOf(g.c.ts.named[vr.Named].T, x.Pos)
     let vt = g.variantType(vr.Named, vr.Index)
     let pp = g.newTmp()

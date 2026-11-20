@@ -33,7 +33,7 @@ func (g mut Gen) fnValue(fd int, sig int) string {
             body = sp("  %%r = call %s %s(%s)\n  ret %s %%r", rt, name, strings.Join(args, ", "), rt)
         }
         append(mut g.helperDefs, sp("define private %s %s(%s) {\nentry:\n%s\n}\n\n", rt, thunk, strings.Join(params, ", "), body))
-        let mut fname, _ = g.fnNames.get(fd)
+        let mut fname, _ = g.fnNames.getClone(fd)
         append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", thunk, g.strConst(fname)))
     }
     return sp("{ ptr %s, ptr null }", thunk)
@@ -128,7 +128,7 @@ func (g mut Gen) restoreFn(s own genFn) {
 // releases the env); a borrowing one's is not.
 func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) {
     let sig, _ = g.c.info.Sigs.get(fl.Id)
-    let mut caps, _ = g.c.info.Captures.get(fl.Id)
+    let mut caps, _ = g.c.info.Captures.getClone(fl.Id)
     g.lits++
     let name = sp("@\"lit.%d\"", str(g.lits))
     // the env: references, drop, clone, then the captures
@@ -176,7 +176,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", cp, envT, env))
         g.emit(sp("store ptr %s, ptr %s", cloneName, cp))
         for i in 0..len(caps) {
-            let mut c, _ = g.locals.get(caps[i])
+            let mut c, _ = g.locals.getClone(caps[i])
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
@@ -245,7 +245,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
             g.locals.set(caps[i], cvar{ addr: a, t: t })
         }
     }
-    let mut syms, _ = g.c.info.Params.get(fl.Id)
+    let mut syms, _ = g.c.info.Params.getClone(fl.Id)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
         if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {

@@ -432,7 +432,7 @@ interface ReadWriter {
 ```
 
 - **Receiver modes** are part of a method: `mut Write` needs a type whose `Write` takes `mut` or read; `own Close` needs `own`. Parameters and results must match exactly.
-- **Borrowed interfaces.** A parameter of interface type borrows a value of any type that implements it, with no allocation: `func copy(dst mut io.Writer, src mut io.Reader)` is called as `copy(mut out, mut file)`. A `mut` interface parameter may also be assigned a whole new value (`v = 3` for `v mut any`): the function then *replaces* its argument, and its callers must pass an interface variable, field or element (whose slot it replaces), never a value of a concrete type converted at the call (`copy(mut out, ...)` with `out` a `File` is refused if `copy` replaces `dst`); this follows calls that pass the parameter on, and a function that replaces one cannot be used as a function value. A local borrow of an interface field or element (`let f = mut s.Any`), an enum's interface payload binding and a map `get` borrow can be assigned too (they reach an interface slot). A type test's binding (`v is Stringer(s)`) views a value of another type and can only be used through its methods.
+- **Borrowed interfaces.** A parameter of interface type borrows a value of any type that implements it, with no allocation: `func copy(dst mut io.Writer, src mut io.Reader)` is called as `copy(mut out, mut file)`. It is a view of the caller's value, which may be of a concrete type, so it is used through its methods and never assigned a whole new value. To replace a value of any type in the caller (Go's `*any`), take a type parameter: `func Unmarshal[T any](data []u8, v mut T)` may assign `v`, because a `mut T` argument must have exactly T's type (`f[any](mut n)` with `n` an `int` is an error). A local borrow of an interface field or element (`let f = mut s.Any`), an enum's interface payload binding and a map `get` borrow can be assigned (they reach an interface slot); a type test's binding (`v is Stringer(s)`) cannot.
 - **Owned interfaces.** A variable, field, slice element, map value or channel element of interface type owns its value, moved in (and allocated on the heap by a compiled backend): `let mut shapes []Shape`, `append(mut shapes, Rect{ w: 2, h: 5 })`. Dropping it drops the value it holds.
 - **Type tests** reuse `is`: `if w is os.File(f) { ... }` tests the concrete type and binds `f` as a borrow of the value (mutable if `w` is). The target may be another interface (`if v is Stringer(s)`), a built-in type (`if v is int(n)`), or any composite type (`if v is []int(xs)`, `v is [2]string(p)`, `v is map[string]int(m)`, `v is func(int) int(f)`). An `is` chain over an interface needs no `else`.
 - **The zero value** of an interface type holds nothing: `is` tests are false, and calling a method panics with `call of method M on a zero I`.
@@ -524,7 +524,7 @@ ages.set("ada", 36)                     // insert or replace (old value dropped)
 ages.set("alan", 41)
 
 if ages.has("ada") {
-    let a, _ = ages.get("ada")          // a copy of the value
+    let a, _ = ages.get("ada")          // a copy (an int); a borrow for strings, slices...
     fmt.Println(a)
 }
 let old, found = ages.del("alan")       // removes and moves the value out
@@ -534,7 +534,9 @@ let names = ages.keys()                 // []string, cloned keys
 | Method | Receiver | Behavior |
 | --- | --- | --- |
 | `m.has(k) bool` | read | whether `k` is present |
-| `m.get(k) (V, bool)` | read | the value, or `(zero, false)` if absent. In `let v, ok = m.get(k)` (a map variable or field, a move type V) `v` **borrows** the entry, like `let x = xs[i]`: nothing is copied, and changing the map ends the borrow; `let mut v, ok = m.get(k)` takes a clone of its own. Elsewhere (assignment, `return`) it is a clone, which needs V clonable |
+| `m.get(k) (V, bool)` | read | the value, or `(zero, false)` if absent. For a move type V, `let v, ok = m.get(k)` (on a map variable or field) **borrows** the entry, like `let x = xs[i]`: nothing is copied, and changing the map ends the borrow; it cannot be `let mut`, and elsewhere it is an error (use `getClone`). For a copy type V it is a copy |
+| `m.getMut(k) (V, bool)` | mut | in `let v, ok = m.getMut(k)`: a mutable borrow of the entry, to change it in place; an absent key is inserted with a zero value first (`ok` false), so `let n, _ = counts.getMut(w)` then `n++` counts words |
+| `m.getClone(k) (V, bool)` | read | an owned copy of the value (V clonable), or `(zero, false)` |
 | `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
 | `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |
 | `m.keys() []K` | read | the keys, cloned |
@@ -1282,6 +1284,10 @@ In a `send` arm, the value is moved only if that arm runs; otherwise the sender 
 The runtime schedules goroutines M:N onto OS threads, like Go, and preempts long-running ones, so a goroutine that never blocks cannot starve the others. Since goroutines share no unguarded memory, this changes no program's meaning. The global allocator must be thread-safe.
 
 A watchdog warns on stderr about any goroutine that runs longer than a limit without blocking on a channel: `honk: goroutine 2 (spin) has been running for 10s without blocking (alive for 12s)`. The limit is 10 seconds by default and set with `honk run -max-run <duration>` (`0` turns it off). It only warns; it never stops the goroutine. Sleeping, waiting on a channel and a blocking read pause the clock; being preempted does not. The program gets the limit as the `HONK_MAX_RUN` environment variable (nanoseconds), so an executable from `honk build` can be watched too; a program that starts no goroutine is not watched.
+
+## Whole-program compilation
+
+A program is compiled whole: the compiler sees every module, std included, from source (a build may cache compiled modules, keeping generic bodies, but the program is closed when it is built). Features rely on it at no run-time cost: generics are instantiated for the types used, `held(v)` knows every type converted to an interface, checks across calls (views) see every caller and every implementation of an interface method, and std code is compiled only when referenced. It rules out loading Honk code at run time (plugins) and shipping Honk libraries without their source; C libraries link as usual.
 
 ## Modules
 

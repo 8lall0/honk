@@ -34,6 +34,9 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
         if fd.Params[j].Variadic && fd.Params[j].Mode == syntax.ModeMut && ps >= 0 {
             c.syms[ps].MutVar = true
         }
+        if ps >= 0 && !fd.Params[j].Variadic && c.isTypeParamExpr(fd.Params[j].Type) {
+            c.syms[ps].TypeParam = true
+        }
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
         if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)) {
             c.growParam(ps) // a native may do anything with it
@@ -51,6 +54,16 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
         c.errorf(fd.Pos, fmt.Sprintf("missing return: %v does not return a value on every path", funcName(fd)))
     }
     c.pop()
+}
+
+// isTypeParamExpr reports whether te names a type parameter of the
+// instance being checked (a bare T).
+func (c Checker) isTypeParamExpr(te syntax.TypeExpr) bool {
+    if te is syntax.TNamed(n) {
+        let nb = len(c.binds)
+        return n.Mod == "" && len(n.Args) == 0 && nb > 0 && c.binds[nb - 1].has(n.Name)
+    }
+    return false
 }
 
 func (c mut Checker) addParam(name string, pos syntax.Pos, pt PType) int {
@@ -92,12 +105,12 @@ func funcName(fd syntax.FuncDecl) string {
 func (c mut Checker) block(p load.Program, b syntax.Block) {
     let arm = c.payloadArms.has(b.Id)
     if arm {
-        let mut pc, _ = c.payloadArms.get(b.Id)
+        let mut pc, _ = c.payloadArms.getClone(b.Id)
         append(mut c.payloads, own pc)
     }
     let tagged = c.tagArms.has(b.Id)
     if tagged {
-        let mut tc, _ = c.tagArms.get(b.Id)
+        let mut tc, _ = c.tagArms.getClone(b.Id)
         append(mut c.tagStack, own tc)
     }
     c.push()
@@ -300,13 +313,17 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         }
         let mut t = TInvalid
         if s.Value is syntax.ECall(call) {
-            if !s.Mut && len(s.Names) == 2 && !s.Names[0].Check {
+            if len(s.Names) == 2 && !s.Names[0].Check {
                 c.getLet = call.Id // let v, ok = m.get(k) borrows the entry
+                c.getLetMut = s.Mut
             }
             t = c.call(p, call)
             c.getLet = -1
             if c.info.GetBorrows.has(call.Id) {
                 c.info.GetBorrows.set(s.Id, true)
+            }
+            if c.info.GetMuts.has(call.Id) {
+                c.info.GetMuts.set(s.Id, true)
             }
         } else {
             c.expr(p, s.Value)
@@ -372,6 +389,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Owned = false
             sym.Borrow = true
             sym.Slot = true
+            sym.Mut = c.info.GetMuts.has(s.Id) // m.getMut: the entry can be changed through it
         }
         let id = c.declareVar(own sym)
         c.info.Defs.set(s.Names[i].Id, id)
@@ -621,11 +639,12 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it is not mutable (let mut, or a mut parameter)", target))
     } else if pl.root >= 0 && c.syms[pl.root].MutVar {
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: the arguments of a mut variadic parameter are lent; fill them through type tests (if %v is int(n) { n = 1 })", target, target))
-    } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) && !c.syms[pl.root].Slot {
+    } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) && !c.syms[pl.root].Slot && !c.syms[pl.root].TypeParam {
         if c.paramOf.has(pl.root) {
-            // a mut interface parameter replaced whole: its callers must pass
-            // an interface variable (checkViewArgs), whose slot it gets
-            c.growParam(pl.root)
+            // an interface parameter is a view of the caller's value, which may
+            // be of a concrete type: never replaced (a type parameter is the caller's
+            // exact type: v mut T can be)
+            c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: an interface parameter is a view of the caller's value (call its methods); to replace a value of any type take a type parameter, [T any](%v mut T)", target, target))
         } else {
             // a view of a value of another concrete type, which must keep its type
             c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it views a value of another type; call its methods instead", target))

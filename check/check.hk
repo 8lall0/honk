@@ -20,22 +20,23 @@ let SymVariant = 4
 let SymModule = 5
 
 struct Symbol {
-    Kind   int
-    Name   string
-    Pos    syntax.Pos
-    Type   int
-    Mod    int
-    Mut    bool // can be assigned, mutated, passed as mut
-    Borrow bool // a borrowed parameter or is-binding: never moved out of
-    MutVar bool // a mut ...I parameter: its elements are lent views (filled through is tests and methods, never replaced or moved)
-    Slot   bool // a borrow of an owned place (let borrow, enum is-binding, map get): an interface there can be replaced
-    Owned  bool // owns its value: moves are tracked
-    Const  int  // ConstDecl id
-    Func   int  // FuncDecl id
-    VNamed int  // a variant's enum (named index) ...
-    VIndex int  // ... and its index
-    Named  int  // a type's named index
-    Import int  // an imported module's index
+    Kind      int
+    Name      string
+    Pos       syntax.Pos
+    Type      int
+    Mod       int
+    Mut       bool // can be assigned, mutated, passed as mut
+    Borrow    bool // a borrowed parameter or is-binding: never moved out of
+    TypeParam bool // a parameter declared with a bare type parameter (v mut T): its argument has exactly T's type
+    MutVar    bool // a mut ...I parameter: its elements are lent views (filled through is tests and methods, never replaced or moved)
+    Slot      bool // a borrow of an owned place (let borrow, enum is-binding, map get): an interface there can be replaced
+    Owned     bool // owns its value: moves are tracked
+    Const     int  // ConstDecl id
+    Func      int  // FuncDecl id
+    VNamed    int  // a variant's enum (named index) ...
+    VIndex    int  // ... and its index
+    Named     int  // a type's named index
+    Import    int  // an imported module's index
 }
 
 // EmbedFile is a file read for embed.Dir.
@@ -102,6 +103,9 @@ struct Info {
     LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
     IsOwn         map[int]bool        // x is V(own a): the then block moves fields out of x
     GetBorrows    map[int]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
+    GetMuts       map[int]bool        // ... with m.getMut(k): a mutable borrow
+    GetMutKeys    map[int]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
+    GetMutZeros   map[int]syntax.Expr // ... and that zero value (.zero())
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
@@ -178,6 +182,7 @@ struct Checker {
     inHandler      int
     wholeIs        int               // the is test that is a whole if condition being checked, else -1
     getLet         int               // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    getLetMut      bool              // that let is let mut (get borrows: an error)
     ifaceCallees   []IfaceCallee     // interface methods called with mut []T arguments (views.hk)
     goLits         map[int]bool      // own func literals started by go at once (their captures need no clone)
     matchFull      map[int]bool      // match statements on enums with an arm for every variant
@@ -206,8 +211,6 @@ struct Checker {
     genMethods     map[int][]int    // generic struct symbol → its methods (templates)
     genMethodOf    map[int]int      // a generic method's FuncDecl id → its struct symbol
     pendingDefined []Loc            // defined slice, array and map types to fill (declareDefined)
-    funcValues     map[int]bool     // functions used as values (FuncDecl ids)
-    vconv          bool             // verify.hk: the argument being written is a value converted to a mut interface
     heldTypes      []int            // concrete types converted to interfaces, in order (held.hk)
     heldSet        map[int]bool
     heldPending    []heldCtx          // match held statements waiting for their arms
@@ -553,7 +556,7 @@ func (c mut Checker) declare(p load.Program, m int) {
                     let fd = p.Modules[m].Files[f].Funcs[i].Id
                     c.generics.set(fd, true)
                     c.genMethodOf.set(fd, s)
-                    let mut list, _ = c.genMethods.get(s)
+                    let mut list, _ = c.genMethods.getClone(s)
                     append(mut list, fd)
                     c.genMethods.set(s, own list)
                 }
@@ -725,7 +728,7 @@ func (c mut Checker) addVariant(m int, s own Symbol) int {
     }
     let prev, _ = c.modScopes[m].get(name)
     if c.variantSets.has(prev) {
-        let mut list, _ = c.variantSets.get(prev)
+        let mut list, _ = c.variantSets.getClone(prev)
         append(mut list, id)
         c.variantSets.set(prev, own list)
         return id

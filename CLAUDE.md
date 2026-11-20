@@ -395,6 +395,30 @@ changed) before committing.
   `for .once = true; .once; .once = false`, so break/continue/labels are
   the walk's). Every compile-time walk is now a for loop over a built-in;
   `match type` remains the one type switch.
+- **Interfaces are never replaced through parameters; whole-program
+  compilation** (2026-11-20, user's calls: "interface must not be
+  replaced", closed world accepted): assigning a parameter of interface
+  type is an error at the assignment (a view of the caller's value);
+  a parameter declared with a bare type parameter (Symbol.TypeParam,
+  `isTypeParamExpr` at funcBody) may be assigned, and a `mut T` argument
+  must have exactly T (`typeParamAt` at the call: `f[any](mut n)` is
+  refused). The cross-call "replaces" inference of 2026-11-17 is gone
+  (growParam/paramPassed back to slices, ViewArg.Iface, funcValues,
+  verify.hk's interface "s" params, vconv and value facts; Verify.lean
+  still parses `value` facts, now never written). Spec: a "Whole-program
+  compilation" section (closed world, no plugins, cached modules keep
+  generic bodies).
+- **Map get / getMut / getClone** (2026-11-20, user's call): `let v, ok =
+  m.get(k)` borrows a move-type entry as before, but `let mut` no longer
+  silently clones (an error naming getMut/getClone; c.getLetMut), and get
+  elsewhere on a move type is an error; `m.getClone(k)` is the owned copy
+  (the old cloning get: 92 `let mut x, ok = m.get(k)` sites migrated by
+  script, the compiler built in two steps); `m.getMut(k)`: a mutable
+  borrow of the entry (Info.GetMuts; the binding is Mut, its lock on
+  m[*] makes writes through it changes of the map for own.hk), an absent
+  key first inserted with a zero value (Info.GetMutKeys = clone(k),
+  GetMutZeros = .zero(); gen inserts with mapSet on the missing path, then
+  mapBorrow), Go's `counts[k]++` idiom. examples/map_get.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -580,9 +604,7 @@ changed) before committing.
   a move-type V and the map a place binds v to the entry (`GetBorrows`,
   set by letStmt through `c.getLet` and mapMethod; own.hk locks the map
   for v; gen `mapBorrow`: phi of the entry's value address and a zeroed
-  slot). `let mut v, ok = m.get(k)` (and assignments, return) clone as
-  before; 47 declarations in the compiler/std became `let mut` (the value
-  was moved or the map changed while it lived).
+  slot). Owned copies are m.getClone since 2026-11-20 (see below).
 - **f64** (2026-11-12, user's call: one numeric family i*/u*/f32/f64):
   the 64-bit float is `f64` (`TFloat`, printed f64); `float` is gone
   (`resolveNamedType` and the conversion name the replacement).

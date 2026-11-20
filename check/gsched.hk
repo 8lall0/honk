@@ -101,7 +101,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     if !g.usesGo && pool != "-1" {
         g.sawGo = true // a std function's go: generate again with stop checks
     }
-    let mut ci, _ = g.c.info.Calls.get(call.Id)
+    let mut ci, _ = g.c.info.Calls.getClone(call.Id)
     let mut args []goArg
     let mut callee = ""
     let mut name = ""
@@ -132,7 +132,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         callee = g.fnNameById(ci.Func)
         let s, _ = g.c.info.Sigs.get(ci.Func)
         sig = s
-        let mut n, _ = g.fnNames.get(ci.Func)
+        let mut n, _ = g.fnNames.getClone(ci.Func)
         name = n
         if ci.Kind == CallMethod {
             let rf = recvFun(call.Fun)
@@ -483,7 +483,7 @@ func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, po
         if call.Args[1].X is syntax.EIdent(id) {
             let sym = g.c.useOf(id.Id)
             if g.locals.has(sym) {
-                let mut lc, _ = g.locals.get(sym)
+                let mut lc, _ = g.locals.getClone(sym)
                 c = lc
                 found = true
             }

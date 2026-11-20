@@ -95,7 +95,7 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
             let t, _ = g.c.info.StructLits.get(s.Id)
             if g.c.info.LitArrays.has(s.Id) {
                 // a defined slice or array type's literal: its array literal, retyped
-                let mut al, _ = g.c.info.LitArrays.get(s.Id)
+                let mut al, _ = g.c.info.LitArrays.getClone(s.Id)
                 let v, _, owned = g.expr(p, al)
                 return v, t, owned
             }
@@ -188,7 +188,7 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
     if e is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
         if g.locals.has(sym) {
-            let mut c, _ = g.locals.get(sym)
+            let mut c, _ = g.locals.getClone(sym)
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(c.t, id.Pos), c.addr))
             if c.flag != "" {
@@ -409,7 +409,7 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
         syntax.EIdent(id) {
             let sym = g.c.useOf(id.Id)
             if g.locals.has(sym) {
-                let mut c, _ = g.locals.get(sym)
+                let mut c, _ = g.locals.getClone(sym)
                 return take(mut c.addr), c.t, true
             }
             if sym >= 0 && g.c.syms[sym].Kind == SymConst && g.isArrayConst(g.c.syms[sym].Const) {
@@ -1014,7 +1014,7 @@ func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
     // were made in its block, which the merge does not dominate
     for k in bound..len(g.isBound) {
         let sym = g.isBound[k]
-        let mut c, _ = g.locals.get(sym)
+        let mut c, _ = g.locals.getClone(sym)
         let a = g.newTmp()
         g.emit(sp("%s = phi ptr [ poison, %%%s ], [ %s, %%%s ]", a, start, c.addr, rEnd))
         c.addr = a
@@ -1429,15 +1429,15 @@ func (g mut Gen) panicCall(call string) {
 func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
     if g.c.info.Embeds.has(call.Id) {
         // embed.File: the contents, read when compiling, as a static string
-        let mut text, _ = g.c.info.Embeds.get(call.Id)
+        let mut text, _ = g.c.info.Embeds.getClone(call.Id)
         return g.strConst(text), oneT(TString)
     }
-    let mut ci, _ = g.c.info.Calls.get(call.Id)
+    let mut ci, _ = g.c.info.Calls.getClone(call.Id)
     if g.c.info.DistChecks.has(call.Id) {
         // elements told apart only by their indexes (distinct.hk): the
         // indexes must differ (the arguments are pure: these are the
         // values they use)
-        let mut checks, _ = g.c.info.DistChecks.get(call.Id)
+        let mut checks, _ = g.c.info.DistChecks.getClone(call.Id)
         for d in checks {
             let a = g.indexInt(p, d.a)
             let b = g.indexInt(p, d.b)
@@ -2166,7 +2166,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let _, _, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
             return found, clone(ci.Results)
         }
-        "get" {
+        "get", "getClone" {
             let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
             let out, end = g.mapValueOrStart(found, vt)
             let v = g.newTmp()
@@ -2325,7 +2325,7 @@ func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string 
 // embedDir builds the []embed.Entry of an embed.Dir call: static strings,
 // so the slice owns nothing but its buffer.
 func (g mut Gen) embedDir(call syntax.CallExpr, ci CallInfo) string {
-    let mut files, _ = g.c.info.EmbedDirs.get(call.Id)
+    let mut files, _ = g.c.info.EmbedDirs.getClone(call.Id)
     let et = g.c.ts.elem(ci.Results[0])
     let lt = g.typeOf(et, call.Pos)
     let n = len(files)
