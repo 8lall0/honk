@@ -1,0 +1,1171 @@
+// Package xml reads and writes XML as Go's encoding/xml: a tokenizer
+// (Decoder.Token and RawToken: namespaces, strict nesting, entities,
+// CDATA), an Encoder of tokens, and Marshal/Unmarshal of any type without
+// reflection (compile-time walks), with Go's struct tags (name, attr,
+// chardata, innerxml, comment, omitempty, any, a>b>c paths, XMLName) and
+// Marshaler/Unmarshaler. Tokens are held in `any`: StartElement,
+// EndElement, CharData, Comment, ProcInst, Directive (Go's []byte token
+// types are structs holding Data here: Honk's defined types are over
+// basic types only).
+module xml
+
+import "errors"
+import "io"
+import "strconv"
+import "strings"
+import "unicode/utf8"
+
+// Name is an XML name: a namespace (its URL once translated) and a local
+// part.
+struct Name {
+    Space string
+    Local string
+}
+
+// Attr is an attribute.
+struct Attr {
+    Name  Name
+    Value string
+}
+
+// StartElement is <name attr...>.
+struct StartElement {
+    Name Name
+    Attr []Attr
+}
+
+// Copy is a copy of e (its own attributes).
+func (e StartElement) Copy() StartElement {
+    return clone(e)
+}
+
+// End is the EndElement closing e.
+func (e StartElement) End() EndElement {
+    return EndElement{ Name: clone(e.Name) }
+}
+
+// EndElement is </name>.
+struct EndElement {
+    Name Name
+}
+
+// CharData is text, with entities decoded (CDATA sections too).
+struct CharData {
+    Data []u8
+}
+
+// Copy is a copy of c.
+func (c CharData) Copy() CharData {
+    return clone(c)
+}
+
+// Comment is <!--...-->: the text between the markers.
+struct Comment {
+    Data []u8
+}
+
+// Copy is a copy of c.
+func (c Comment) Copy() Comment {
+    return clone(c)
+}
+
+// ProcInst is <?target inst?>.
+struct ProcInst {
+    Target string
+    Inst   []u8
+}
+
+// Copy is a copy of p.
+func (p ProcInst) Copy() ProcInst {
+    return clone(p)
+}
+
+// Directive is <!...>: the text between the markers (comments inside
+// replaced by a space).
+struct Directive {
+    Data []u8
+}
+
+// Copy is a copy of d.
+func (d Directive) Copy() Directive {
+    return clone(d)
+}
+
+let xmlURL = "http://www.w3.org/XML/1998/namespace"
+let xmlnsPrefix = "xmlns"
+let xmlPrefix = "xml"
+
+let stkStart = 0
+let stkNs = 1
+let stkEOF = 2
+
+struct stackEntry {
+    kind int
+    name Name
+    ok   bool
+}
+
+// Decoder reads tokens from an io.Reader it owns.
+struct Decoder {
+    // Strict (the default) requires well-formed input; false accepts
+    // unclosed elements (closed by AutoClose's names or at a mismatched
+    // end), attributes without values or quotes, and unknown entities.
+    Strict bool
+    // AutoClose names elements that close themselves when not Strict
+    // (HTMLAutoClose() for HTML).
+    AutoClose []string
+    // Entity maps entity names to their text beyond the five of XML
+    // (HTMLEntity() for HTML).
+    Entity map[string]string
+    // DefaultSpace is the namespace of unqualified names.
+    DefaultSpace string
+    r            io.Reader
+    in           []u8
+    inPos        int
+    rerr         error
+    stk          []stackEntry
+    stkDepth     int
+    needClose    bool
+    toClose      Name
+    next         []any // a token to give before reading (autoClose, Decode)
+    nextByte     int
+    ns           map[string]string
+    err          error
+    line         int
+    linestart    int
+    offset       int
+    saving       bool
+    saved        []u8
+    unmarshalXML bool
+}
+
+// NewDecoder reads XML from r.
+func NewDecoder(r own io.Reader) Decoder {
+    return Decoder{ r: r, nextByte: -1, line: 1, Strict: true }
+}
+
+// Finish gives the io.Reader back.
+func (d own Decoder) Finish() io.Reader {
+    let mut x = d
+    return take(mut x.r)
+}
+
+// HTMLAutoClose is the set of HTML elements that close themselves.
+func HTMLAutoClose() []string {
+    return []string{"basefont", "br", "area", "link", "img", "param", "hr", "input", "col", "frame", "isindex", "base", "meta"}
+}
+
+// HTMLEntity maps HTML's entity names to their text.
+func HTMLEntity() map[string]string {
+    let mut m map[string]string
+    for i in 0..len(htmlEntityNames) {
+        m.set(clone(htmlEntityNames[i]), clone(htmlEntityValues[i]))
+    }
+    return m
+}
+
+func (d mut Decoder) syntaxError(msg string) error {
+    return error("XML syntax error on line " + strconv.Itoa(d.line) + ": " + msg)
+}
+
+// Token is the next token, with namespaces translated (a name's prefix
+// replaced by its URL), elements checked to nest, and an empty element
+// <a/> given as a StartElement and an EndElement. io.EOF at the end.
+func (d mut Decoder) Token() (any, error) {
+    let none any
+    if len(d.stk) > 0 && d.stk[len(d.stk) - 1].kind == stkEOF {
+        return none, io.EOF
+    }
+    let mut t any
+    if len(d.next) > 0 {
+        t = take(mut d.next[0])
+        let mut rest []any
+        for i in 1..len(d.next) {
+            append(mut rest, take(mut d.next[i]))
+        }
+        d.next = rest
+    } else {
+        let rt, err = d.rawToken()
+        if isZero(rt) && err != error.No {
+            if errors.Is(err, io.EOF) && len(d.stk) > 0 && d.stk[len(d.stk) - 1].kind != stkEOF {
+                return none, d.syntaxError("unexpected EOF")
+            }
+            return none, err
+        }
+        t = rt
+    }
+    if !d.Strict {
+        let t1, ok = d.autoClose(t)
+        if ok {
+            append(mut d.next, own t)
+            t = t1
+        }
+    }
+    if t is StartElement(se) {
+        for a in se.Attr {
+            if a.Name.Space == xmlnsPrefix {
+                let ok = d.ns.has(a.Name.Local)
+                let mut v, _ = d.ns.get(a.Name.Local)
+                d.pushNs(a.Name.Local, v, ok)
+                d.ns.set(clone(a.Name.Local), clone(a.Value))
+            }
+            if a.Name.Space == "" && a.Name.Local == xmlnsPrefix {
+                let ok = d.ns.has("")
+                let mut v, _ = d.ns.get("")
+                d.pushNs("", v, ok)
+                d.ns.set("", clone(a.Value))
+            }
+        }
+        d.pushElement(se.Name)
+        let mut s2 = clone(se)
+        d.translate(mut s2.Name, true)
+        for i in 0..len(s2.Attr) {
+            d.translate(mut s2.Attr[i].Name, false)
+        }
+        return s2, error.No
+    }
+    if t is EndElement(ee) {
+        let mut e2 = clone(ee)
+        if !d.popElement(mut e2) {
+            return none, clone(d.err)
+        }
+        return e2, error.No
+    }
+    return t, error.No
+}
+
+func (d mut Decoder) translate(n mut Name, isElementName bool) {
+    if n.Space == xmlnsPrefix {
+        return
+    }
+    if n.Space == "" && !isElementName {
+        return
+    }
+    if n.Space == xmlPrefix {
+        n.Space = xmlURL
+    } else if n.Space == "" && n.Local == xmlnsPrefix {
+        return
+    }
+    if d.ns.has(n.Space) {
+        let v, _ = d.ns.get(n.Space)
+        n.Space = clone(v)
+    } else if n.Space == "" {
+        n.Space = clone(d.DefaultSpace)
+    }
+}
+
+func (d mut Decoder) push(kind int, name Name, ok bool) {
+    if kind == stkStart {
+        d.stkDepth++
+    }
+    append(mut d.stk, stackEntry{ kind: kind, name: clone(name), ok: ok })
+}
+
+func (d mut Decoder) pop() (stackEntry, bool) {
+    let n = len(d.stk)
+    if n == 0 {
+        return stackEntry{}, false
+    }
+    let s = take(mut d.stk[n - 1])
+    truncate(mut d.stk, n - 1)
+    if s.kind == stkStart {
+        d.stkDepth--
+    }
+    return s, true
+}
+
+// pushEOF records the end of the element just started (Decode reads only
+// its content): below its namespaces.
+func (d mut Decoder) pushEOF() {
+    let mut i = len(d.stk) - 1
+    for i >= 0 && d.stk[i].kind != stkStart {
+        i--
+    }
+    let mut j = i + 1
+    for j < len(d.stk) && d.stk[j].kind == stkNs {
+        j++
+    }
+    let mut out []stackEntry
+    for k in 0..j {
+        append(mut out, clone(d.stk[k]))
+    }
+    append(mut out, stackEntry{ kind: stkEOF })
+    for k in j..len(d.stk) {
+        append(mut out, clone(d.stk[k]))
+    }
+    d.stk = out
+}
+
+func (d mut Decoder) popEOF() bool {
+    let n = len(d.stk)
+    if n == 0 || d.stk[n - 1].kind != stkEOF {
+        return false
+    }
+    let _, _ = d.pop()
+    return true
+}
+
+func (d mut Decoder) pushElement(name Name) {
+    d.push(stkStart, name, false)
+}
+
+func (d mut Decoder) pushNs(local string, url string, ok bool) {
+    d.push(stkNs, Name{ Space: clone(url), Local: clone(local) }, ok)
+}
+
+func (d mut Decoder) popElement(t mut EndElement) bool {
+    let s, have = d.pop()
+    let name = clone(t.Name)
+    if !have || s.kind != stkStart {
+        d.err = d.syntaxError("unexpected end element </" + name.Local + ">")
+        return false
+    }
+    if s.name.Local != name.Local {
+        if !d.Strict {
+            d.needClose = true
+            d.toClose = clone(t.Name)
+            t.Name = clone(s.name)
+            return true
+        }
+        d.err = d.syntaxError("element <" + s.name.Local + "> closed by </" + name.Local + ">")
+        return false
+    }
+    if s.name.Space != name.Space {
+        let mut ns = clone(name.Space)
+        if name.Space == "" {
+            ns = "\"\""
+        }
+        d.err = d.syntaxError("element <" + s.name.Local + "> in space " + s.name.Space + " closed by </" + name.Local + "> in space " + ns)
+        return false
+    }
+    d.translate(mut t.Name, true)
+    for len(d.stk) > 0 && d.stk[len(d.stk) - 1].kind != stkStart && d.stk[len(d.stk) - 1].kind != stkEOF {
+        let e, _ = d.pop()
+        if e.ok {
+            d.ns.set(clone(e.name.Local), clone(e.name.Space))
+        } else {
+            d.ns.del(e.name.Local)
+        }
+    }
+    return true
+}
+
+func (d mut Decoder) autoClose(t any) (any, bool) {
+    let none any
+    let n = len(d.stk)
+    if n == 0 || d.stk[n - 1].kind != stkStart {
+        return none, false
+    }
+    let top = clone(d.stk[n - 1].name)
+    for s in d.AutoClose {
+        if strings.EqualFold(s, top.Local) {
+            let mut same = false
+            if t is EndElement(et) {
+                same = strings.EqualFold(et.Name.Local, top.Local)
+            }
+            if !same {
+                return EndElement{ Name: top }, true
+            }
+            break
+        }
+    }
+    return none, false
+}
+
+// RawToken is Token without namespace translation or nesting checks.
+func (d mut Decoder) RawToken() (any, error) {
+    if d.unmarshalXML {
+        let none any
+        return none, error("xml: cannot use RawToken from UnmarshalXML method")
+    }
+    return d.rawToken()
+}
+
+func (d mut Decoder) fail() (any, error) {
+    let none any
+    return none, clone(d.err)
+}
+
+func (d mut Decoder) rawToken() (any, error) {
+    if d.err != error.No {
+        return d.fail()
+    }
+    if d.needClose {
+        d.needClose = false
+        return EndElement{ Name: clone(d.toClose) }, error.No
+    }
+    let mut b, ok = d.getc()
+    if !ok {
+        return d.fail()
+    }
+    if b != '<' {
+        d.ungetc(b)
+        let data, dok = d.text(-1, false)
+        if !dok {
+            return d.fail()
+        }
+        return CharData{ Data: data }, error.No
+    }
+    let b1, ok1 = d.mustgetc()
+    if !ok1 {
+        return d.fail()
+    }
+    b = b1
+    if b == '/' {
+        let name, nok = d.nsname()
+        if !nok {
+            if d.err == error.No {
+                d.err = d.syntaxError("expected element name after </")
+            }
+            return d.fail()
+        }
+        d.space()
+        let b2, ok2 = d.mustgetc()
+        if !ok2 {
+            return d.fail()
+        }
+        if b2 != '>' {
+            d.err = d.syntaxError("invalid characters between </" + name.Local + " and >")
+            return d.fail()
+        }
+        return EndElement{ Name: name }, error.No
+    }
+    if b == '?' {
+        let target, tok = d.name()
+        if !tok {
+            if d.err == error.No {
+                d.err = d.syntaxError("expected target name after <?")
+            }
+            return d.fail()
+        }
+        d.space()
+        let mut buf []u8
+        let mut b0 = u8(0)
+        for {
+            let c, cok = d.mustgetc()
+            if !cok {
+                return d.fail()
+            }
+            append(mut buf, c)
+            if b0 == '?' && c == '>' {
+                break
+            }
+            b0 = c
+        }
+        let data = clone(buf[0:len(buf) - 2])
+        if target == "xml" {
+            let content, _ = string(clone(data))
+            let ver = procInst("version", content)
+            if ver != "" && ver != "1.0" {
+                d.err = error("xml: unsupported version " + strconv.Quote(ver) + "; only version 1.0 is supported")
+                return d.fail()
+            }
+            let enc = procInst("encoding", content)
+            if enc != "" && !strings.EqualFold(enc, "utf-8") {
+                d.err = error("xml: encoding " + strconv.Quote(enc) + " declared but Decoder.CharsetReader is nil")
+                return d.fail()
+            }
+        }
+        return ProcInst{ Target: target, Inst: data }, error.No
+    }
+    if b == '!' {
+        let c, cok = d.mustgetc()
+        if !cok {
+            return d.fail()
+        }
+        if c == '-' {
+            let c2, c2ok = d.mustgetc()
+            if !c2ok {
+                return d.fail()
+            }
+            if c2 != '-' {
+                d.err = d.syntaxError("invalid sequence <!- not part of <!--")
+                return d.fail()
+            }
+            let mut buf []u8
+            let mut p0 = u8(0)
+            let mut p1 = u8(0)
+            for {
+                let x, xok = d.mustgetc()
+                if !xok {
+                    return d.fail()
+                }
+                append(mut buf, x)
+                if p0 == '-' && p1 == '-' {
+                    if x != '>' {
+                        d.err = d.syntaxError("invalid sequence \"--\" not allowed in comments")
+                        return d.fail()
+                    }
+                    break
+                }
+                p0 = p1
+                p1 = x
+            }
+            return Comment{ Data: clone(buf[0:len(buf) - 3]) }, error.No
+        }
+        if c == '[' {
+            let want = "CDATA["
+            for i in 0..6 {
+                let x, xok = d.mustgetc()
+                if !xok {
+                    return d.fail()
+                }
+                if x != want[i] {
+                    d.err = d.syntaxError("invalid <![ sequence")
+                    return d.fail()
+                }
+            }
+            let data, dok = d.text(-1, true)
+            if !dok {
+                return d.fail()
+            }
+            return CharData{ Data: data }, error.No
+        }
+        // a directive: <!DOCTYPE ...> (quotes and nested <...> kept, comments dropped)
+        let mut buf []u8
+        append(mut buf, c)
+        let mut inquote = u8(0)
+        let mut depth = 0
+        let mut held = false // a byte to handle again (Go's goto HandleB)
+        let mut x = u8(0)
+        for {
+            if !held {
+                let y, yok = d.mustgetc()
+                if !yok {
+                    return d.fail()
+                }
+                x = y
+                if inquote == 0 && x == '>' && depth == 0 {
+                    break
+                }
+            }
+            held = false
+            append(mut buf, x)
+            if x == inquote {
+                inquote = 0
+            } else if inquote != 0 {
+            } else if x == '\'' || x == '"' {
+                inquote = x
+            } else if x == '>' {
+                depth--
+            } else if x == '<' {
+                let s = "!--"
+                let mut i = 0
+                let mut matched = true
+                for i < len(s) {
+                    let y, yok = d.mustgetc()
+                    if !yok {
+                        return d.fail()
+                    }
+                    if y != s[i] {
+                        for j in 0..i {
+                            append(mut buf, s[j])
+                        }
+                        depth++
+                        x = y
+                        held = true
+                        matched = false
+                        break
+                    }
+                    i++
+                }
+                if !matched {
+                    continue
+                }
+                truncate(mut buf, len(buf) - 1)
+                let mut q0 = u8(0)
+                let mut q1 = u8(0)
+                for {
+                    let y, yok = d.mustgetc()
+                    if !yok {
+                        return d.fail()
+                    }
+                    if q0 == '-' && q1 == '-' && y == '>' {
+                        break
+                    }
+                    q0 = q1
+                    q1 = y
+                }
+                append(mut buf, ' ')
+            }
+        }
+        return Directive{ Data: buf }, error.No
+    }
+    // a start element
+    d.ungetc(b)
+    let name, nok = d.nsname()
+    if !nok {
+        if d.err == error.No {
+            d.err = d.syntaxError("expected element name after <")
+        }
+        return d.fail()
+    }
+    let mut attr []Attr
+    let mut empty = false
+    for {
+        d.space()
+        let c, cok = d.mustgetc()
+        if !cok {
+            return d.fail()
+        }
+        if c == '/' {
+            empty = true
+            let c2, c2ok = d.mustgetc()
+            if !c2ok {
+                return d.fail()
+            }
+            if c2 != '>' {
+                d.err = d.syntaxError("expected /> in element")
+                return d.fail()
+            }
+            break
+        }
+        if c == '>' {
+            break
+        }
+        d.ungetc(c)
+        let an, aok = d.nsname()
+        if !aok {
+            if d.err == error.No {
+                d.err = d.syntaxError("expected attribute name in element")
+            }
+            return d.fail()
+        }
+        let mut a = Attr{ Name: an }
+        d.space()
+        let e, eok = d.mustgetc()
+        if !eok {
+            return d.fail()
+        }
+        if e != '=' {
+            if d.Strict {
+                d.err = d.syntaxError("attribute name without = in element")
+                return d.fail()
+            }
+            d.ungetc(e)
+            a.Value = clone(a.Name.Local)
+        } else {
+            d.space()
+            let data, vok = d.attrval()
+            if !vok {
+                return d.fail()
+            }
+            a.Value = bytesText(data)
+        }
+        append(mut attr, own a)
+    }
+    if empty {
+        d.needClose = true
+        d.toClose = clone(name)
+    }
+    return StartElement{ Name: name, Attr: attr }, error.No
+}
+
+func bytesText(b []u8) string {
+    return textOf(b)
+}
+
+func (d mut Decoder) attrval() ([]u8, bool) {
+    let b, ok = d.mustgetc()
+    if !ok {
+        return []u8(""), false
+    }
+    if b == '"' || b == '\'' {
+        return d.text(int(b), false)
+    }
+    if d.Strict {
+        d.err = d.syntaxError("unquoted or missing attribute value in element")
+        return []u8(""), false
+    }
+    d.ungetc(b)
+    let mut buf []u8
+    for {
+        let c, cok = d.mustgetc()
+        if !cok {
+            return []u8(""), false
+        }
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == ':' || c == '-' {
+            append(mut buf, c)
+        } else {
+            d.ungetc(c)
+            break
+        }
+    }
+    return buf, true
+}
+
+func (d mut Decoder) space() {
+    for {
+        let b, ok = d.getc()
+        if !ok {
+            return
+        }
+        if b != ' ' && b != '\r' && b != '\n' && b != '\t' {
+            d.ungetc(b)
+            return
+        }
+    }
+}
+
+// readByte reads the next byte of the input (buffered).
+func (d mut Decoder) readByte() (u8, bool) {
+    if d.inPos >= len(d.in) {
+        if d.rerr != error.No {
+            return 0, false
+        }
+        let mut chunk = make([]u8, 4096)
+        let n, err = d.r.Read(mut chunk)
+        if n == 0 {
+            if err == error.No {
+                d.rerr = io.EOF
+            } else {
+                d.rerr = err
+            }
+            return 0, false
+        }
+        let mut fresh []u8
+        append(mut fresh, chunk[0:n]...)
+        d.in = fresh
+        d.inPos = 0
+    }
+    let b = d.in[d.inPos]
+    d.inPos++
+    return b, true
+}
+
+func (d mut Decoder) getc() (u8, bool) {
+    if d.err != error.No {
+        return 0, false
+    }
+    let mut b = u8(0)
+    if d.nextByte >= 0 {
+        b = u8(d.nextByte)
+        d.nextByte = -1
+    } else {
+        let c, ok = d.readByte()
+        if !ok {
+            d.err = clone(d.rerr)
+            return 0, false
+        }
+        b = c
+        if d.saving {
+            append(mut d.saved, b)
+        }
+    }
+    if b == '\n' {
+        d.line++
+        d.linestart = d.offset + 1
+    }
+    d.offset++
+    return b, true
+}
+
+// InputOffset is how many bytes have been read.
+func (d Decoder) InputOffset() int {
+    return d.offset
+}
+
+// InputPos is the line and column (1-based) of the next byte.
+func (d Decoder) InputPos() (int, int) {
+    return d.line, d.offset - d.linestart + 1
+}
+
+func (d mut Decoder) mustgetc() (u8, bool) {
+    let b, ok = d.getc()
+    if !ok && errors.Is(d.err, io.EOF) {
+        d.err = d.syntaxError("unexpected EOF")
+    }
+    return b, ok
+}
+
+func (d mut Decoder) ungetc(b u8) {
+    if b == '\n' {
+        d.line--
+    }
+    d.nextByte = int(b)
+    d.offset--
+}
+
+func entityText(name string) (string, bool) {
+    match name {
+        "lt" {
+            return "<", true
+        }
+        "gt" {
+            return ">", true
+        }
+        "amp" {
+            return "&", true
+        }
+        "apos" {
+            return "'", true
+        }
+        "quot" {
+            return "\"", true
+        }
+        else {
+            return "", false
+        }
+    }
+}
+
+// text reads text up to the quote (-1: up to <), or a CDATA section's
+// end, decoding entities (Go's text).
+func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
+    let mut b0 = u8(0)
+    let mut b1 = u8(0)
+    let mut trunc = 0
+    let mut buf []u8
+    for {
+        let b, ok = d.getc()
+        if !ok {
+            if cdata {
+                if errors.Is(d.err, io.EOF) {
+                    d.err = d.syntaxError("unexpected EOF in CDATA section")
+                }
+                return []u8(""), false
+            }
+            break
+        }
+        if quote < 0 && b0 == ']' && b1 == ']' && b == '>' {
+            if cdata {
+                trunc = 2
+                break
+            }
+            d.err = d.syntaxError("unescaped ]]> not in CDATA section")
+            return []u8(""), false
+        }
+        if b == '<' && !cdata {
+            if quote >= 0 {
+                d.err = d.syntaxError("unescaped < inside quoted string")
+                return []u8(""), false
+            }
+            d.ungetc('<')
+            break
+        }
+        if quote >= 0 && int(b) == quote {
+            break
+        }
+        if b == '&' && !cdata {
+            let before = len(buf)
+            append(mut buf, '&')
+            let mut text = ""
+            let mut haveText = false
+            let mut c, cok = d.mustgetc()
+            if !cok {
+                return []u8(""), false
+            }
+            if c == '#' {
+                append(mut buf, c)
+                let c2, ok2 = d.mustgetc()
+                if !ok2 {
+                    return []u8(""), false
+                }
+                c = c2
+                let mut base = 10
+                if c == 'x' {
+                    base = 16
+                    append(mut buf, c)
+                    let c3, ok3 = d.mustgetc()
+                    if !ok3 {
+                        return []u8(""), false
+                    }
+                    c = c3
+                }
+                let start = len(buf)
+                for c >= '0' && c <= '9' || base == 16 && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+                    append(mut buf, c)
+                    let c4, ok4 = d.mustgetc()
+                    if !ok4 {
+                        return []u8(""), false
+                    }
+                    c = c4
+                }
+                if c != ';' {
+                    d.ungetc(c)
+                } else {
+                    let s = bytesText(buf[start:])
+                    append(mut buf, ';')
+                    let n, err = strconv.ParseUint(s, base)
+                    if err == error.No && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) {
+                        text = str(rune(int(n)))
+                        haveText = true
+                    }
+                }
+            } else {
+                d.ungetc(c)
+                let rn = d.readNameInto(mut buf)
+                if !rn && d.err != error.No {
+                    return []u8(""), false
+                }
+                let c5, ok5 = d.mustgetc()
+                if !ok5 {
+                    return []u8(""), false
+                }
+                if c5 != ';' {
+                    d.ungetc(c5)
+                } else {
+                    let name = clone(buf[before + 1:])
+                    append(mut buf, ';')
+                    if isName(name) {
+                        let s = bytesText(name)
+                        let t, have = entityText(s)
+                        if have {
+                            text = t
+                            haveText = true
+                        } else if d.Entity.has(s) {
+                            let t2, _ = d.Entity.get(s)
+                            text = clone(t2)
+                            haveText = true
+                        }
+                    }
+                }
+            }
+            if haveText {
+                truncate(mut buf, before)
+                append(mut buf, []u8(text)...)
+                b0 = 0
+                b1 = 0
+                continue
+            }
+            if !d.Strict {
+                b0 = 0
+                b1 = 0
+                continue
+            }
+            let mut ent = textOf(buf[before:])
+            if len(ent) == 0 || ent[len(ent) - 1] != ';' {
+                ent += " (no semicolon)"
+            }
+            d.err = d.syntaxError("invalid character entity " + ent)
+            return []u8(""), false
+        }
+        if b == '\r' {
+            append(mut buf, '\n')
+        } else if b1 == '\r' && b == '\n' {
+        } else {
+            append(mut buf, b)
+        }
+        b0 = b1
+        b1 = b
+    }
+    let data = clone(buf[0:len(buf) - trunc])
+    let mut i = 0
+    for i < len(data) {
+        let r, size = utf8.DecodeRune(data[i:])
+        if r == '\u{FFFD}' && size == 1 {
+            d.err = d.syntaxError("invalid UTF-8")
+            return []u8(""), false
+        }
+        i += size
+        if !inCharacterRange(r) {
+            d.err = d.syntaxError("illegal character code " + unicodeU(r))
+            return []u8(""), false
+        }
+    }
+    return data, true
+}
+
+func unicodeU(r rune) string {
+    let mut h = strconv.FormatInt(int(r), 16)
+    h = strings.ToUpper(h)
+    for len(h) < 4 {
+        h = "0" + h
+    }
+    return "U+" + h
+}
+
+func inCharacterRange(r rune) bool {
+    let c = int(r)
+    return c == 0x09 || c == 0x0a || c == 0x0d || c >= 0x20 && c <= 0xd7ff || c >= 0xe000 && c <= 0xfffd || c >= 0x10000 && c <= 0x10ffff
+}
+
+func (d mut Decoder) nsname() (Name, bool) {
+    let s, ok = d.name()
+    if !ok {
+        return Name{}, false
+    }
+    if strings.Count(s, ":") > 1 {
+        return Name{}, false
+    }
+    let space, local, found = strings.Cut(s, ":")
+    if !found || space == "" || local == "" {
+        return Name{ Local: s }, true
+    }
+    return Name{ Space: space, Local: local }, true
+}
+
+func (d mut Decoder) name() (string, bool) {
+    let mut buf []u8
+    if !d.readNameInto(mut buf) {
+        return "", false
+    }
+    if !isName(buf) {
+        d.err = d.syntaxError("invalid XML name: " + textOf(buf))
+        return "", false
+    }
+    return bytesText(buf), true
+}
+
+func (d mut Decoder) readNameInto(buf mut []u8) bool {
+    let b, ok = d.mustgetc()
+    if !ok {
+        return false
+    }
+    if b < 0x80 && !isNameByte(b) {
+        d.ungetc(b)
+        return false
+    }
+    append(mut buf, b)
+    for {
+        let c, cok = d.mustgetc()
+        if !cok {
+            return false
+        }
+        if c < 0x80 && !isNameByte(c) {
+            d.ungetc(c)
+            break
+        }
+        append(mut buf, c)
+    }
+    return true
+}
+
+func isNameByte(c u8) bool {
+    return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == ':' || c == '.' || c == '-'
+}
+
+func inRanges[N int](r rune, table [N]int) bool {
+    let c = int(r)
+    let mut i = 0
+    for i < N {
+        if c < table[i] {
+            return false
+        }
+        if c <= table[i + 1] {
+            return table[i + 2] == 1 || (c - table[i]) % table[i + 2] == 0
+        }
+        i += 3
+    }
+    return false
+}
+
+func isName(s []u8) bool {
+    if len(s) == 0 {
+        return false
+    }
+    let mut c, n = utf8.DecodeRune(s)
+    if c == '\u{FFFD}' && n == 1 || !inRanges(c, firstRanges) {
+        return false
+    }
+    let mut i = n
+    for i < len(s) {
+        let c2, n2 = utf8.DecodeRune(s[i:])
+        c = c2
+        if c == '\u{FFFD}' && n2 == 1 {
+            return false
+        }
+        if !inRanges(c, firstRanges) && !inRanges(c, secondRanges) {
+            return false
+        }
+        i += n2
+    }
+    return true
+}
+
+func isNameString(s string) bool {
+    return isName([]u8(s))
+}
+
+// procInst is the value of param="..." in a processing instruction.
+func procInst(param string, s string) string {
+    let p = param + "="
+    let lenp = len(p)
+    let mut i = 0
+    let mut sep = u8(0)
+    for i < len(s) {
+        let sub = s[i:]
+        let k = strings.Index(sub, p)
+        if k < 0 || lenp + k >= len(sub) {
+            return ""
+        }
+        i += lenp + k + 1
+        let c = sub[lenp + k]
+        if c == '\'' || c == '"' {
+            sep = c
+            break
+        }
+    }
+    if sep == 0 {
+        return ""
+    }
+    let j = strings.IndexByte(s[i:], sep)
+    if j < 0 {
+        return ""
+    }
+    return clone(s[i:i + j])
+}
+
+// escapeInto appends s escaped for XML text or attributes (Go's
+// escapeText: newlines too unless keepNewline).
+func escapeInto(out mut string, s string, keepNewline bool) {
+    for r in s {
+        if r == '"' {
+            append(mut out, "&#34;")
+        } else if r == '\'' {
+            append(mut out, "&#39;")
+        } else if r == '&' {
+            append(mut out, "&amp;")
+        } else if r == '<' {
+            append(mut out, "&lt;")
+        } else if r == '>' {
+            append(mut out, "&gt;")
+        } else if r == '\t' {
+            append(mut out, "&#x9;")
+        } else if r == '\n' && !keepNewline {
+            append(mut out, "&#xA;")
+        } else if r == '\r' {
+            append(mut out, "&#xD;")
+        } else if !inCharacterRange(r) {
+            append(mut out, "\u{FFFD}")
+        } else {
+            append_rune(mut out, r)
+        }
+    }
+}
+
+// EscapeText writes s to w with XML's special characters escaped.
+func EscapeText(w mut io.Writer, s []u8) error {
+    let mut out = ""
+    escapeInto(mut out, textOf(s), false)
+    let _, err = w.Write([]u8(out))
+    return err
+}
+
+// Escape is EscapeText without the error.
+func Escape(w mut io.Writer, s []u8) {
+    let _ = EscapeText(mut w, s)
+}
+
+// EscapeString is s escaped (a Honk convenience).
+func EscapeString(s string) string {
+    let mut out = ""
+    escapeInto(mut out, s, false)
+    return out
+}
+
+// textOf is b as text, invalid UTF-8 as U+FFFD.
+func textOf(b []u8) string {
+    let s, err = string(clone(b))
+    if err == error.No {
+        return s
+    }
+    let mut out = ""
+    let mut i = 0
+    for i < len(b) {
+        let r, size = utf8.DecodeRune(b[i:])
+        append_rune(mut out, r)
+        i += size
+    }
+    return out
+}

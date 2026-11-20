@@ -1,0 +1,984 @@
+module xml
+
+import "bytes"
+import "encoding"
+import "io"
+import "strconv"
+import "strings"
+
+// Header is a common XML declaration, for Marshal's output.
+let Header = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+
+// Marshaler is a type that writes its own XML: start is the element Marshal
+// would begin (the type writes it, its content and its end, as tokens or
+// through EncodeElement).
+interface Marshaler {
+    MarshalXML(e mut Encoder, start StartElement) error
+}
+
+// MarshalerAttr is a type that writes itself as an attribute.
+interface MarshalerAttr {
+    MarshalXMLAttr(name Name) (Attr, error)
+}
+
+// field flags (Go's typeinfo)
+let fElement = 1
+let fAttr = 2
+let fCDATA = 4
+let fCharData = 8
+let fInnerXML = 16
+let fComment = 32
+let fAny = 64
+let fOmitEmpty = 128
+let fMode = 127
+
+// fieldInfo is a struct field's xml tag, read.
+struct fieldInfo {
+    name      string
+    xmlns     string
+    flags     int
+    parents   []string
+    fromField bool // the tag named no element: the field's name (or its type's XMLName)
+}
+
+// fieldOf reads a field's `xml:"..."` tag (Go's structFieldInfo): "" on
+// success, else the error.
+func fieldOf(tag string, field string, typ string) (fieldInfo, string) {
+    let mut fi fieldInfo
+    let mut t = clone(tag)
+    let ns, rest, hasNS = strings.Cut(t, " ")
+    if hasNS {
+        fi.xmlns = clone(ns)
+        t = clone(rest)
+    }
+    let tokens = strings.Split(t, ",")
+    if len(tokens) == 1 {
+        fi.flags = fElement
+    } else {
+        t = clone(tokens[0])
+        for i in 1..len(tokens) {
+            match tokens[i] {
+                "attr" {
+                    fi.flags |= fAttr
+                }
+                "cdata" {
+                    fi.flags |= fCDATA
+                }
+                "chardata" {
+                    fi.flags |= fCharData
+                }
+                "innerxml" {
+                    fi.flags |= fInnerXML
+                }
+                "comment" {
+                    fi.flags |= fComment
+                }
+                "any" {
+                    fi.flags |= fAny
+                }
+                "omitempty" {
+                    fi.flags |= fOmitEmpty
+                }
+                else {
+                }
+            }
+        }
+        let mut valid = true
+        let mode = fi.flags & fMode
+        if mode == 0 {
+            fi.flags |= fElement
+        } else if mode == fAttr || mode == fCDATA || mode == fCharData || mode == fInnerXML || mode == fComment || mode == fAny ||
+            mode == fAny | fAttr {
+            if field == "XMLName" || t != "" && mode != fAttr {
+                valid = false
+            }
+        } else {
+            valid = false
+        }
+        if fi.flags & fMode == fAny {
+            fi.flags |= fElement
+        }
+        if fi.flags & fOmitEmpty != 0 && fi.flags & (fElement | fAttr) == 0 {
+            valid = false
+        }
+        if !valid {
+            return fi, "xml: invalid tag in field " + field + " of type " + typ + ": " + strconv.Quote(tag)
+        }
+    }
+    if fi.xmlns != "" && t == "" {
+        return fi, "xml: namespace without name in field " + field + " of type " + typ + ": " + strconv.Quote(tag)
+    }
+    if field == "XMLName" {
+        fi.name = t
+        return fi, ""
+    }
+    if t == "" {
+        fi.name = clone(field)
+        fi.fromField = true
+        return fi, ""
+    }
+    let mut parents = strings.Split(t, ">")
+    if parents[0] == "" {
+        parents[0] = clone(field)
+    }
+    if parents[len(parents) - 1] == "" {
+        return fi, "xml: trailing '>' in field " + field + " of type " + typ
+    }
+    fi.name = clone(parents[len(parents) - 1])
+    if len(parents) > 1 {
+        if fi.flags & fElement == 0 {
+            let mut opts []string
+            for i in 1..len(tokens) {
+                append(mut opts, clone(tokens[i]))
+            }
+            return fi, "xml: " + t + " chain not valid with " + strings.Join(opts, ",") + " flag"
+        }
+        truncate(mut parents, len(parents) - 1)
+        fi.parents = parents
+    }
+    return fi, ""
+}
+
+// xmlNameOf is the name a type's XMLName field gives it, if any (Go's
+// lookupXMLName).
+func xmlNameOf[F any](v F) (fieldInfo, bool) {
+    match type F {
+        *E {
+            let z E
+            return xmlNameOf(z)
+        }
+        struct {
+            let mut fi fieldInfo
+            let mut found = false
+            for name, f in fields(v, "xml") {
+                if name == "XMLName" && !found {
+                    let x, err = fieldOf(tag(f, "xml"), name, typeName(F))
+                    if err == "" && x.name != "" {
+                        fi = x
+                        found = true
+                    }
+                }
+            }
+            return fi, found
+        }
+        else {
+            let none fieldInfo
+            return none, false
+        }
+    }
+}
+
+// shortName is a type's name without its module or type arguments.
+func shortName(t string) string {
+    let mut s = clone(t)
+    let i = strings.IndexByte(s, '[')
+    if i >= 0 {
+        s = clone(s[0:i])
+    }
+    let j = strings.LastIndexByte(s, '.')
+    if j >= 0 {
+        s = clone(s[j + 1:])
+    }
+    return s
+}
+
+// Encoder writes XML to an io.Writer it owns (buffered: Flush or Close).
+struct Encoder {
+    w          io.Writer
+    out        string
+    seq        int
+    indent     string
+    prefix     string
+    depth      int
+    indentedIn bool
+    putNewline bool
+    attrNS     map[string]string
+    attrPrefix map[string]string
+    prefixes   []string
+    tags       []Name
+    closed     bool
+    err        error
+}
+
+// NewEncoder writes to w.
+func NewEncoder(w own io.Writer) Encoder {
+    return Encoder{ w: w }
+}
+
+// Indent sets an element per line, starting with prefix and indented by
+// indent per level.
+func (e mut Encoder) Indent(prefix string, indent string) {
+    e.prefix = clone(prefix)
+    e.indent = clone(indent)
+}
+
+// Encode writes v's XML and flushes.
+func (e mut Encoder) Encode[T any](v T) error {
+    let none fieldInfo
+    let tmpl StartElement
+    let ?err = marshalValue(mut e, v, none, false, tmpl, false)
+    return e.Flush()
+}
+
+// EncodeElement writes v's XML with start as its outer element.
+func (e mut Encoder) EncodeElement[T any](v T, start StartElement) error {
+    let none fieldInfo
+    let ?err = marshalValue(mut e, v, none, false, start, true)
+    return e.Flush()
+}
+
+// EncodeToken writes one token (Go's rules: nesting checked, comments
+// without -->, an xml ProcInst only first).
+func (e mut Encoder) EncodeToken(t any) error {
+    if t is StartElement(se) {
+        let ?err = e.writeStart(se)
+    } else if t is EndElement(ee) {
+        let ?err = e.writeEnd(ee.Name)
+    } else if t is CharData(cd) {
+        escapeInto(mut e.out, textOf(cd.Data), true)
+    } else if t is Comment(c) {
+        if bytes.Contains(c.Data, []u8("-->")) {
+            return error("xml: EncodeToken of Comment containing --> marker")
+        }
+        e.put("<!--")
+        e.put(textOf(c.Data))
+        e.put("-->")
+    } else if t is ProcInst(pi) {
+        if pi.Target == "xml" && len(e.out) != 0 {
+            return error("xml: EncodeToken of ProcInst xml target only valid for xml declaration, first token encoded")
+        }
+        if !isNameString(pi.Target) {
+            return error("xml: EncodeToken of ProcInst with invalid Target")
+        }
+        if bytes.Contains(pi.Inst, []u8("?>")) {
+            return error("xml: EncodeToken of ProcInst containing ?> marker")
+        }
+        e.put("<?")
+        e.put(pi.Target)
+        if len(pi.Inst) > 0 {
+            e.put(" ")
+            e.put(textOf(pi.Inst))
+        }
+        e.put("?>")
+    } else if t is Directive(dir) {
+        if !validDirective(dir.Data) {
+            return error("xml: EncodeToken of Directive containing wrong < or > markers")
+        }
+        e.put("<!")
+        e.put(textOf(dir.Data))
+        e.put(">")
+    } else {
+        return error("xml: EncodeToken of invalid token type")
+    }
+    return e.writeErr()
+}
+
+func validDirective(dir []u8) bool {
+    let mut depth = 0
+    let mut inquote = u8(0)
+    let mut incomment = false
+    for i in 0..len(dir) {
+        let c = dir[i]
+        if incomment {
+            if c == '>' {
+                let n = 1 + i - 3
+                if n >= 0 && dir[n] == '-' && dir[n + 1] == '-' && dir[n + 2] == '>' {
+                    incomment = false
+                }
+            }
+        } else if inquote != 0 {
+            if c == inquote {
+                inquote = 0
+            }
+        } else if c == '\'' || c == '"' {
+            inquote = c
+        } else if c == '<' {
+            if i + 4 < len(dir) && dir[i + 1] == '!' && dir[i + 2] == '-' && dir[i + 3] == '-' {
+                incomment = true
+            } else {
+                depth++
+            }
+        } else if c == '>' {
+            if depth == 0 {
+                return false
+            }
+            depth--
+        }
+    }
+    return depth == 0 && inquote == 0 && !incomment
+}
+
+// Flush writes what is buffered to the io.Writer.
+func (e mut Encoder) Flush() error {
+    if e.err != error.No {
+        return clone(e.err)
+    }
+    if len(e.out) > 0 {
+        let _, err = e.w.Write([]u8(e.out))
+        e.out = ""
+        if err != error.No {
+            e.err = err
+            return clone(e.err)
+        }
+    }
+    return error.No
+}
+
+// Close flushes, and reports an element left open.
+func (e mut Encoder) Close() error {
+    if e.closed {
+        return error.No
+    }
+    e.closed = true
+    let ?err = e.Flush()
+    if len(e.tags) > 0 {
+        return error("unclosed tag <" + e.tags[len(e.tags) - 1].Local + ">")
+    }
+    return error.No
+}
+
+// Finish closes the Encoder and gives the io.Writer back.
+func (e own Encoder) Finish() (io.Writer, error) {
+    let mut x = e
+    let err = x.Close()
+    return take(mut x.w), err
+}
+
+func (e mut Encoder) put(s string) {
+    if e.closed && e.err == error.No {
+        e.err = error("use of closed Encoder")
+    }
+    if e.err == error.No {
+        append(mut e.out, s)
+    }
+}
+
+func (e mut Encoder) writeErr() error {
+    if e.closed && e.err == error.No {
+        e.err = error("use of closed Encoder")
+    }
+    return clone(e.err)
+}
+
+func (e mut Encoder) createAttrPrefix(url string) string {
+    if e.attrPrefix.has(url) {
+        let p, _ = e.attrPrefix.get(url)
+        if p != "" {
+            return clone(p)
+        }
+    }
+    if url == xmlURL {
+        return xmlPrefix
+    }
+    let mut prefix = strings.TrimRight(url, "/")
+    let i = strings.LastIndex(prefix, "/")
+    if i >= 0 {
+        prefix = clone(prefix[i + 1:])
+    }
+    if prefix == "" || !isNameString(prefix) || strings.Contains(prefix, ":") {
+        prefix = "_"
+    }
+    if len(prefix) >= 3 && strings.EqualFold(prefix[0:3], "xml") {
+        prefix = "_" + prefix
+    }
+    if e.attrNS.has(prefix) {
+        for {
+            e.seq++
+            let id = prefix + "_" + strconv.Itoa(e.seq)
+            if !e.attrNS.has(id) {
+                prefix = id
+                break
+            }
+        }
+    }
+    e.attrPrefix.set(clone(url), clone(prefix))
+    e.attrNS.set(clone(prefix), clone(url))
+    e.put("xmlns:")
+    e.put(prefix)
+    e.put("=\"")
+    let mut esc = ""
+    escapeInto(mut esc, url, false)
+    e.put(esc)
+    e.put("\" ")
+    append(mut e.prefixes, clone(prefix))
+    return prefix
+}
+
+func (e mut Encoder) popPrefix() {
+    for len(e.prefixes) > 0 {
+        let p = take(mut e.prefixes[len(e.prefixes) - 1])
+        truncate(mut e.prefixes, len(e.prefixes) - 1)
+        if p == "" {
+            break
+        }
+        let mut url, _ = e.attrNS.get(p)
+        e.attrPrefix.del(url)
+        e.attrNS.del(p)
+    }
+}
+
+func (e mut Encoder) writeIndent(depthDelta int) {
+    if len(e.prefix) == 0 && len(e.indent) == 0 {
+        return
+    }
+    if depthDelta < 0 {
+        e.depth--
+        if e.indentedIn {
+            e.indentedIn = false
+            return
+        }
+        e.indentedIn = false
+    }
+    if e.putNewline {
+        e.put("\n")
+    } else {
+        e.putNewline = true
+    }
+    if len(e.prefix) > 0 {
+        let p = clone(e.prefix)
+        e.put(p)
+    }
+    if len(e.indent) > 0 {
+        let ind = clone(e.indent)
+        for _ in 0..e.depth {
+            e.put(ind)
+        }
+    }
+    if depthDelta > 0 {
+        e.depth++
+        e.indentedIn = true
+    }
+}
+
+func (e mut Encoder) writeStart(start StartElement) error {
+    if start.Name.Local == "" {
+        return error("xml: start tag with no name")
+    }
+    append(mut e.tags, clone(start.Name))
+    append(mut e.prefixes, "")
+    e.writeIndent(1)
+    e.put("<")
+    e.put(start.Name.Local)
+    if start.Name.Space != "" {
+        e.put(" xmlns=\"")
+        let mut esc = ""
+        escapeInto(mut esc, start.Name.Space, false)
+        e.put(esc)
+        e.put("\"")
+    }
+    for a in start.Attr {
+        if a.Name.Local == "" {
+            continue
+        }
+        e.put(" ")
+        if a.Name.Space != "" {
+            let p = e.createAttrPrefix(a.Name.Space)
+            e.put(p)
+            e.put(":")
+        }
+        e.put(a.Name.Local)
+        e.put("=\"")
+        let mut esc = ""
+        escapeInto(mut esc, a.Value, false)
+        e.put(esc)
+        e.put("\"")
+    }
+    e.put(">")
+    return error.No
+}
+
+func (e mut Encoder) writeEnd(name Name) error {
+    if name.Local == "" {
+        return error("xml: end tag with no name")
+    }
+    if len(e.tags) == 0 || e.tags[len(e.tags) - 1].Local == "" {
+        return error("xml: end tag </" + name.Local + "> without start tag")
+    }
+    let top = clone(e.tags[len(e.tags) - 1])
+    if top != name {
+        if top.Local != name.Local {
+            return error("xml: end tag </" + name.Local + "> does not match start tag <" + top.Local + ">")
+        }
+        return error("xml: end tag </" + name.Local + "> in namespace " + name.Space + " does not match start tag <" + top.Local + "> in namespace " + top.Space)
+    }
+    truncate(mut e.tags, len(e.tags) - 1)
+    e.writeIndent(-1)
+    e.put("</")
+    e.put(name.Local)
+    e.put(">")
+    e.popPrefix()
+    return error.No
+}
+
+// Marshal returns v's XML (Go's rules: a struct is an element named by its
+// XMLName field, the field's tag or its type; fields become child
+// elements, attributes (,attr), text (,chardata, ,cdata), raw XML
+// (,innerxml) or comments (,comment); a>b>c nests; omitempty drops empty
+// values; slices repeat the element; Marshaler, MarshalerAttr and
+// encoding.TextMarshaler types write themselves).
+func Marshal[T any](v T) ([]u8, error) {
+    let mut e = NewEncoder(bytes.NewBuffer(make([]u8, 0)))
+    let none fieldInfo
+    let tmpl StartElement
+    let ?err = marshalValue(mut e, v, none, false, tmpl, false)
+    return []u8(e.out), error.No
+}
+
+// MarshalIndent is Marshal with an element per line.
+func MarshalIndent[T any](v T, prefix string, indent string) ([]u8, error) {
+    let mut e = NewEncoder(bytes.NewBuffer(make([]u8, 0)))
+    e.Indent(prefix, indent)
+    let none fieldInfo
+    let tmpl StartElement
+    let ?err = marshalValue(mut e, v, none, false, tmpl, false)
+    return []u8(e.out), error.No
+}
+
+// isEmpty is Go's isEmptyValue (omitempty).
+func isEmpty[F any](v F) bool {
+    match type F {
+        []E, [N]E, map[K]V {
+            return len(v) == 0
+        }
+        string {
+            return v == ""
+        }
+        bool, int, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, *E, interface {
+            return isZero(v)
+        }
+        else {
+            return false
+        }
+    }
+}
+
+// simpleText is a basic value's text (Go's marshalSimple): ok false for a
+// type that is not one.
+func simpleText[F any](v F) (string, bool) {
+    match type F {
+        int, i8, i16, i32 {
+            return strconv.Itoa(int(v)), true
+        }
+        rune {
+            return strconv.Itoa(int(v)), true
+        }
+        u8, u16, u32, u64 {
+            return strconv.FormatUint(u64(v), 10), true
+        }
+        f64 {
+            return strconv.FormatFloat(v, 'g', -1), true
+        }
+        f32 {
+            return str(v), true
+        }
+        string {
+            return clone(v), true
+        }
+        bool {
+            if v {
+                return "true", true
+            }
+            return "false", true
+        }
+        []u8 {
+            return textOf(v), true
+        }
+        [N]u8 {
+            return textOf(v[:]), true
+        }
+        else {
+            return "", false
+        }
+    }
+}
+
+func defaultStart[T any](v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) StartElement {
+    if hasTmpl {
+        return clone(tmpl)
+    }
+    let mut s StartElement
+    if hasFi && fi.name != "" {
+        s.Name.Local = clone(fi.name)
+        s.Name.Space = clone(fi.xmlns)
+    } else {
+        s.Name.Local = shortName(typeName(T))
+    }
+    return s
+}
+
+// marshalValue writes v as an element (Go's printer.marshalValue).
+func marshalValue[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) error {
+    if hasTmpl && tmpl.Name.Local == "" {
+        return error("xml: EncodeElement of StartElement with missing name")
+    }
+    if hasFi && fi.flags & fOmitEmpty != 0 && isEmpty(v) {
+        return error.No
+    }
+    match type T {
+        *E {
+            if isZero(v) {
+                return error.No
+            }
+            return marshalValue[E](mut e, v, fi, hasFi, tmpl, hasTmpl)
+        }
+        interface {
+            if isZero(v) {
+                return error.No
+            }
+            let mut err error = error("xml: unsupported type in an interface value")
+            match held v {
+                x {
+                    err = marshalValue(mut e, x, fi, hasFi, tmpl, hasTmpl)
+                }
+                else {
+                }
+            }
+            return err
+        }
+        implements Marshaler {
+            append(mut e.tags, Name{})
+            let n = len(e.tags)
+            let ?err = v.MarshalXML(mut e, defaultStart(v, fi, hasFi, tmpl, hasTmpl))
+            if len(e.tags) > n {
+                return error("xml: " + typeName(T) + ".MarshalXML wrote invalid XML: <" + e.tags[len(e.tags) - 1].Local + "> not closed")
+            }
+            truncate(mut e.tags, n - 1)
+            return error.No
+        }
+        implements encoding.TextMarshaler {
+            let start = defaultStart(v, fi, hasFi, tmpl, hasTmpl)
+            let ?serr = e.writeStart(start)
+            let text, ?terr = v.MarshalText()
+            escapeInto(mut e.out, textOf(text), false)
+            return e.writeEnd(start.Name)
+        }
+        []u8, [N]u8 {
+            return marshalSimpleElement(mut e, v, fi, hasFi, tmpl, hasTmpl)
+        }
+        []E, [N]E {
+            for x in v {
+                let ?err = marshalValue(mut e, x, fi, hasFi, tmpl, hasTmpl)
+            }
+            return error.No
+        }
+        struct {
+            return marshalStructElement(mut e, v, fi, hasFi, tmpl, hasTmpl)
+        }
+        else {
+            return marshalSimpleElement(mut e, v, fi, hasFi, tmpl, hasTmpl)
+        }
+    }
+}
+
+func marshalSimpleElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) error {
+    let text, ok = simpleText(v)
+    if !ok {
+        return error("xml: unsupported type: " + typeName(T))
+    }
+    let mut start StartElement
+    if hasTmpl {
+        start = clone(tmpl)
+    } else if hasFi {
+        start.Name.Space = clone(fi.xmlns)
+        start.Name.Local = clone(fi.name)
+    }
+    if start.Name.Local == "" {
+        start.Name.Local = shortName(typeName(T))
+    }
+    let ?err = e.writeStart(start)
+    escapeInto(mut e.out, text, false)
+    let ?eerr = e.writeEnd(start.Name)
+    return e.writeErr()
+}
+
+func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) error {
+    let tname = typeName(T)
+    let mut start StartElement
+    let mut haveXMLName = false
+    let mut xmlNameEmptyTag = false
+    if hasTmpl {
+        start = clone(tmpl)
+    } else {
+        for name, f in fields(v, "xml") {
+            if name == "XMLName" {
+                let x, err = fieldOf(tag(f, "xml"), name, tname)
+                if err != "" {
+                    return error(clone(err))
+                }
+                haveXMLName = true
+                if x.name != "" {
+                    start.Name.Space = clone(x.xmlns)
+                    start.Name.Local = clone(x.name)
+                } else {
+                    xmlNameEmptyTag = x.xmlns == ""
+                    let nm = nameValue(f)
+                    if nm.Local != "" {
+                        start.Name = nm
+                    }
+                }
+            }
+        }
+    }
+    if start.Name.Local == "" && hasFi {
+        start.Name.Space = clone(fi.xmlns)
+        start.Name.Local = clone(fi.name)
+    }
+    if start.Name.Local == "" {
+        let s = shortName(tname)
+        if s == "" {
+            return error("xml: unsupported type: " + tname)
+        }
+        start.Name.Local = s
+    }
+    // attributes first
+    for name, f in fields(v, "xml") {
+        if name == "XMLName" || tag(f, "xml") == "-" {
+            continue
+        }
+        let x, err = fieldOf(tag(f, "xml"), name, tname)
+        if err != "" {
+            return error(clone(err))
+        }
+        if x.flags & fAttr == 0 {
+            continue
+        }
+        if x.flags & fOmitEmpty != 0 && isEmpty(f) {
+            continue
+        }
+        let ?aerr = marshalAttr(mut start, Name{ Space: clone(x.xmlns), Local: clone(x.name) }, f)
+    }
+    if haveXMLName && xmlNameEmptyTag && start.Name.Space == "" && len(e.tags) != 0 && e.tags[len(e.tags) - 1].Space != "" {
+        append(mut start.Attr, Attr{ Name: Name{ Local: xmlnsPrefix } })
+    }
+    let ?serr = e.writeStart(start)
+    // then the content
+    let mut stack []string
+    for name, f in fields(v, "xml") {
+        if name == "XMLName" || tag(f, "xml") == "-" {
+            continue
+        }
+        let x, err = fieldOf(tag(f, "xml"), name, tname)
+        if err != "" {
+            return error(clone(err))
+        }
+        if x.flags & fAttr != 0 {
+            continue
+        }
+        let mode = x.flags & fMode
+        if mode == fCDATA || mode == fCharData {
+            let ?terr = trimParents(mut e, mut stack, x.parents)
+            let text, ok = charText(f)
+            if ok {
+                if mode == fCDATA {
+                    e.emitCDATA(text)
+                } else {
+                    escapeInto(mut e.out, text, false)
+                }
+            }
+            continue
+        }
+        if mode == fComment {
+            let ?terr = trimParents(mut e, mut stack, x.parents)
+            let text, ok = commentText(f)
+            if !ok {
+                return error("xml: bad type for comment field of " + tname)
+            }
+            if len(text) == 0 {
+                continue
+            }
+            e.writeIndent(0)
+            e.put("<!--")
+            if strings.Contains(text, "--") {
+                return error("xml: comments must not contain \"--\"")
+            }
+            e.put(text)
+            if text[len(text) - 1] == '-' {
+                e.put(" ")
+            }
+            e.put("-->")
+            continue
+        }
+        if mode == fInnerXML {
+            let text, ok = commentText(f)
+            if ok {
+                e.put(text)
+                continue
+            }
+        }
+        if mode == fElement || mode == fElement | fAny {
+            let ?terr = trimParents(mut e, mut stack, x.parents)
+            if len(x.parents) > len(stack) && !isAbsent(f) {
+                for i in len(stack)..len(x.parents) {
+                    let ?perr = e.writeStart(StartElement{ Name: Name{ Local: clone(x.parents[i]) } })
+                    append(mut stack, clone(x.parents[i]))
+                }
+            }
+        }
+        let mut fx = clone(x)
+        if fx.fromField {
+            // no name in the tag: the field type's XMLName, if any
+            let xn, has = xmlNameOf(f)
+            if has {
+                fx.name = clone(xn.name)
+                fx.xmlns = clone(xn.xmlns)
+            }
+        }
+        let tmplNone StartElement
+        let ?verr = marshalValue(mut e, f, fx, true, tmplNone, false)
+    }
+    let none []string
+    let ?terr = trimParents(mut e, mut stack, none)
+    let ?eerr = e.writeEnd(start.Name)
+    return e.writeErr()
+}
+
+// isAbsent: a box never used or an empty interface (no parents written
+// for it, as Go's nil pointers).
+func isAbsent[F any](v F) bool {
+    match type F {
+        *E, interface {
+            return isZero(v)
+        }
+        else {
+            return false
+        }
+    }
+}
+
+func nameValue[F any](v F) Name {
+    match type F {
+        Name {
+            return clone(v)
+        }
+        else {
+            let none Name
+            return none
+        }
+    }
+}
+
+func trimParents(e mut Encoder, stack mut []string, parents []string) error {
+    let mut split = 0
+    for split < len(parents) && split < len(stack) {
+        if parents[split] != stack[split] {
+            break
+        }
+        split++
+    }
+    for let mut i = len(stack) - 1; i >= split; i-- {
+        let ?err = e.writeEnd(Name{ Local: clone(stack[i]) })
+    }
+    truncate(mut stack, split)
+    return error.No
+}
+
+func (e mut Encoder) emitCDATA(text string) {
+    if len(text) == 0 {
+        return
+    }
+    e.put("<![CDATA[")
+    e.put(strings.ReplaceAll(text, "]]>", "]]]]><![CDATA[>"))
+    e.put("]]>")
+}
+
+// charText is a chardata field's text.
+func charText[F any](v F) (string, bool) {
+    match type F {
+        implements encoding.TextMarshaler {
+            let b, err = v.MarshalText()
+            if err != error.No {
+                return "", false
+            }
+            return textOf(b), true
+        }
+        * E {
+            if isZero(v) {
+                return "", false
+            }
+            return charText[E](v)
+        }
+        else {
+            return simpleText(v)
+        }
+    }
+}
+
+func commentText[F any](v F) (string, bool) {
+    match type F {
+        string {
+            return clone(v), true
+        }
+        []u8 {
+            return textOf(v), true
+        }
+        * E {
+            if isZero(v) {
+                return "", true
+            }
+            return commentText[E](v)
+        }
+        else {
+            return "", false
+        }
+    }
+}
+
+// marshalAttr adds v as attribute name of start (Go's marshalAttr).
+func marshalAttr[F any](start mut StartElement, name Name, v F) error {
+    match type F {
+        implements MarshalerAttr {
+            let a, ?err = v.MarshalXMLAttr(name)
+            if a.Name.Local != "" {
+                append(mut start.Attr, own a)
+            }
+            return error.No
+        }
+        implements encoding.TextMarshaler {
+            let text, ?err = v.MarshalText()
+            append(mut start.Attr, Attr{ Name: clone(name), Value: textOf(text) })
+            return error.No
+        }
+        * E {
+            if isZero(v) {
+                return error.No
+            }
+            return marshalAttr[E](mut start, name, v)
+        }
+        interface {
+            if isZero(v) {
+                return error.No
+            }
+            let mut err error = error("xml: unsupported type in an interface value")
+            match held v {
+                x {
+                    err = marshalAttr(mut start, name, x)
+                }
+                else {
+                }
+            }
+            return err
+        }
+        Attr {
+            append(mut start.Attr, clone(v))
+            return error.No
+        }
+        []u8 {
+            append(mut start.Attr, Attr{ Name: clone(name), Value: textOf(v) })
+            return error.No
+        }
+        []E {
+            for x in v {
+                let ?err = marshalAttr(mut start, name, x)
+            }
+            return error.No
+        }
+        else {
+            let text, ok = simpleText(v)
+            if !ok {
+                return error("xml: unsupported type: " + typeName(F))
+            }
+            append(mut start.Attr, Attr{ Name: clone(name), Value: text })
+            return error.No
+        }
+    }
+}

@@ -1,0 +1,152 @@
+// encoding/xml: Go's tokenizer (namespaces, entities, CDATA, comments,
+// directives, errors), Marshal (tags, attributes, a>b paths, comments,
+// innerxml, CDATA, namespaced attributes) and Unmarshal (paths, ,any,
+// ,chardata, ,comment, ,innerxml, errors) on Go's own examples; main.go.txt
+// holds the Go programs (Honk has no struct embedding: Address's fields
+// are written out).
+module main
+
+import "bytes"
+import "embed"
+import "encoding/xml"
+import "fmt"
+import "strings"
+import "time"
+
+func s(b []u8) string {
+    let t, _ = string(clone(b))
+    return t
+}
+
+func tokens() {
+    for line in strings.Split(strings.TrimRight(embed.File("cases.txt"), "\n"), "\n") {
+        let mut d = xml.NewDecoder(bytes.NewBufferString(line))
+        for {
+            let t, err = d.Token()
+            if err != error.No {
+                fmt.Println("err:", err)
+                break
+            }
+            if t is xml.StartElement(v) {
+                let mut out = fmt.Sprintf("start {%s %s}", v.Name.Space, v.Name.Local)
+                for a in v.Attr {
+                    out += fmt.Sprintf(" {%s %s}=%q", a.Name.Space, a.Name.Local, a.Value)
+                }
+                fmt.Println(out)
+            } else if t is xml.EndElement(v) {
+                fmt.Printf("end {%s %s}\n", v.Name.Space, v.Name.Local)
+            } else if t is xml.CharData(v) {
+                fmt.Printf("chardata %q\n", s(v.Data))
+            } else if t is xml.Comment(v) {
+                fmt.Printf("comment %q\n", s(v.Data))
+            } else if t is xml.ProcInst(v) {
+                fmt.Printf("procinst %s %q\n", v.Target, s(v.Inst))
+            } else if t is xml.Directive(v) {
+                fmt.Printf("directive %q\n", s(v.Data))
+            }
+        }
+    }
+}
+
+struct Address {
+    City  string
+    State string
+}
+
+struct Person {
+    XMLName   xml.Name `xml:"person"`
+    Id        int      `xml:"id,attr"`
+    FirstName string   `xml:"name>first"`
+    LastName  string   `xml:"name>last"`
+    Age       int      `xml:"age"`
+    Height    f32      `xml:"height,omitempty"`
+    Married   bool
+    City      string
+    State     string
+    Comment   string    `xml:",comment"`
+    Emails    []string  `xml:"email"`
+    Note      string    `xml:",chardata"`
+    Raw       string    `xml:",innerxml"`
+    Skip      string    `xml:"-"`
+    When      time.Time `xml:"when"`
+    Ptr       *Address  `xml:"ptr,omitempty"`
+    Lang      string    `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
+}
+
+struct Item {
+    Name  string `xml:"name,attr"`
+    Value string `xml:",cdata"`
+}
+
+func show[T any](v T) {
+    let b, err = xml.Marshal(v)
+    let s, _ = string(b)
+    if err == error.No {
+        fmt.Println(s, "<nil>")
+    } else {
+        fmt.Println(s, err)
+    }
+}
+
+func marshal() {
+    let p = Person{ Id: 13, FirstName: "John", LastName: "Doe", Age: 42, Married: false, City: "Hanga Roa", State: "Easter Island",
+        Comment: " Need more details. ", Emails: []string{"a@b", "c@d"}, Note: "x < y", Raw: "<raw/>", Skip: "no",
+        When: time.Date(2020, time.January, 2, 3, 4, 5, 0, time.UTC), Lang: "en" }
+    show(p)
+    let b, _ = xml.MarshalIndent(Item{ Name: "a&b", Value: "]]> <tag>" }, "", "  ")
+    let s, _ = string(b)
+    fmt.Println(s)
+    show(42)
+    show("x")
+    show([]int{1, 2})
+    let m map[string]int
+    show(m)
+}
+
+struct Email {
+    Where string `xml:"where,attr"`
+    Addr  string
+}
+
+struct Result {
+    XMLName xml.Name `xml:"Person"`
+    Name    string   `xml:"FullName"`
+    Phone   string
+    Email   []Email
+    Groups  []string  `xml:"Group>Value"`
+    Age     int       `xml:"age,attr"`
+    Note    string    `xml:",chardata"`
+    Comm    string    `xml:",comment"`
+    Inner   string    `xml:",innerxml"`
+    When    time.Time `xml:"when"`
+    Height  *f64      `xml:"height"`
+    Rest    []Email   `xml:",any"`
+}
+
+func unmarshal() {
+    let data = `<Person age="42"><!-- hi --><FullName>Grace R. Emlin</FullName>text<Company>Example Inc.</Company>
+<Email where="home"><Addr>gre@example.com</Addr></Email><Email where='work'><Addr>gre@work.com</Addr></Email>
+<Group><Value>Friends</Value><Value>Squash</Value></Group><when>2020-01-02T03:04:05Z</when><height>1.75</height>
+<Other where="x"><Addr>o</Addr></Other></Person>`
+    let mut r Result
+    let err = xml.Unmarshal([]u8(data), mut r)
+    fmt.Println(err)
+    fmt.Printf("%q %q %v %q %d %q %q %v %v %v\n", r.Name, r.Phone, r.Email, r.Groups, r.Age, r.Note, r.Comm, r.When, r.Height, r.Rest)
+    fmt.Println(len(r.Inner))
+    let mut bad Result
+    fmt.Println(xml.Unmarshal([]u8(`<Other/>`), mut bad))
+    fmt.Println(xml.Unmarshal([]u8(`<Person age="x"/>`), mut bad))
+    let mut n = 0
+    fmt.Println(xml.Unmarshal([]u8(`<n> 12 </n>`), mut n), n)
+    let mut s []string
+    fmt.Println(xml.Unmarshal([]u8(`<s>a</s>`), mut s), s)
+    fmt.Println(xml.Unmarshal([]u8(`<a><b>`), mut n))
+}
+
+func main() {
+    tokens()
+    fmt.Println("--")
+    marshal()
+    fmt.Println("--")
+    unmarshal()
+}

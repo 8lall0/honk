@@ -10,6 +10,7 @@ import "crypto/x509"
 import "encoding/base64"
 import "encoding/hex"
 import "encoding/json"
+import "encoding/xml"
 import "encoding/pem"
 import "math/big"
 import "mime"
@@ -174,6 +175,55 @@ func FuzzJSONStruct(f mut testing.F) {
             return
         }
         let m2, _ = json.Marshal(d2)
+        if !bytes.Equal(m1, m2) {
+            t.Error("not a fixed point")
+        }
+    })
+}
+
+struct fzXItem {
+    Name string `xml:"name,attr"`
+    Val  string `xml:",chardata"`
+}
+
+struct fzXDoc {
+    XMLName xml.Name  `xml:"doc"`
+    ID      int       `xml:"id,attr"`
+    Title   string    `xml:"title"`
+    Items   []fzXItem `xml:"items>item"`
+    Note    string    `xml:",comment"`
+    Flag    bool      `xml:"flag,omitempty"`
+    Rest    []fzXItem `xml:",any"`
+}
+
+// FuzzXML: any input tokenizes and decodes without crashing; a document
+// that decodes marshals, and decoding that again reaches a fixed point.
+func FuzzXML(f mut testing.F) {
+    f.Add([]u8(`<doc id="3"><title>t &amp; u</title><items><item name="a">x</item></items><!--c--><flag>true</flag><z name="q"/></doc>`))
+    f.Add([]u8(`<?xml version="1.0"?><!DOCTYPE d [<!ENTITY e "f">]><a xmlns:p="u"><p:b p:c="d"><![CDATA[<x>]]></p:b></a>`))
+    f.Fuzz(own func(t mut testing.T, data []u8) {
+        let mut d = xml.NewDecoder(bytes.NewBuffer(clone(data)))
+        for _ in 0..10000 {
+            let _tok, err = d.Token()
+            if err != error.No {
+                break
+            }
+        }
+        let mut doc fzXDoc
+        if xml.Unmarshal(data, mut doc) != error.No {
+            return
+        }
+        let m1, err1 = xml.Marshal(doc)
+        if err1 != error.No {
+            return // a comment holding --, a value XML cannot carry
+        }
+        let mut doc2 fzXDoc
+        let err2 = xml.Unmarshal(m1, mut doc2)
+        if err2 != error.No {
+            t.Error("Unmarshal of Marshal's output:", err2)
+            return
+        }
+        let m2, _ = xml.Marshal(doc2)
         if !bytes.Equal(m1, m2) {
             t.Error("not a fixed point")
         }

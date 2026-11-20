@@ -1,0 +1,150 @@
+package main
+
+import (
+	"bufio"
+	"encoding/xml"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	f, _ := os.Open("cases.txt")
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		d := xml.NewDecoder(strings.NewReader(line))
+		for {
+			t, err := d.Token()
+			if err != nil {
+				fmt.Println("err:", err)
+				break
+			}
+			switch v := t.(type) {
+			case xml.StartElement:
+				fmt.Printf("start {%s %s}", v.Name.Space, v.Name.Local)
+				for _, a := range v.Attr {
+					fmt.Printf(" {%s %s}=%q", a.Name.Space, a.Name.Local, a.Value)
+				}
+				fmt.Println()
+			case xml.EndElement:
+				fmt.Printf("end {%s %s}\n", v.Name.Space, v.Name.Local)
+			case xml.CharData:
+				fmt.Printf("chardata %q\n", string(v))
+			case xml.Comment:
+				fmt.Printf("comment %q\n", string(v))
+			case xml.ProcInst:
+				fmt.Printf("procinst %s %q\n", v.Target, string(v.Inst))
+			case xml.Directive:
+				fmt.Printf("directive %q\n", string(v))
+			}
+		}
+	}
+}
+
+// ---- marshal
+package main
+
+import (
+	"encoding/xml"
+	"fmt"
+	"time"
+)
+
+type Address struct {
+	City, State string
+}
+
+type Person struct {
+	XMLName   xml.Name `xml:"person"`
+	Id        int      `xml:"id,attr"`
+	FirstName string   `xml:"name>first"`
+	LastName  string   `xml:"name>last"`
+	Age       int      `xml:"age"`
+	Height    float32  `xml:"height,omitempty"`
+	Married   bool
+	Address
+	Comment string   `xml:",comment"`
+	Emails  []string `xml:"email"`
+	Note    string   `xml:",chardata"`
+	Raw     string   `xml:",innerxml"`
+	Skip    string   `xml:"-"`
+	When    time.Time `xml:"when"`
+	Ptr     *Address `xml:"ptr,omitempty"`
+	Lang    string   `xml:"http://www.w3.org/XML/1998/namespace lang,attr"`
+}
+
+type Item struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:",cdata"`
+}
+
+func show(v any) {
+	b, err := xml.Marshal(v)
+	fmt.Printf("%s %v\n", b, err)
+}
+
+func main() {
+	p := Person{Id: 13, FirstName: "John", LastName: "Doe", Age: 42, Married: false, Address: Address{"Hanga Roa", "Easter Island"},
+		Comment: " Need more details. ", Emails: []string{"a@b", "c@d"}, Note: "x < y", Raw: "<raw/>", Skip: "no",
+		When: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC), Lang: "en"}
+	show(p)
+	b, _ := xml.MarshalIndent(Item{Name: "a&b", Value: "]]> <tag>"}, "", "  ")
+	fmt.Println(string(b))
+	show(42)
+	show("x")
+	show([]int{1, 2})
+	show(map[string]int{"a": 1})
+	show(struct {
+		A int `xml:"a,bad"`
+	}{})
+}
+
+// ---- unmarshal
+package main
+
+import (
+	"encoding/xml"
+	"fmt"
+	"time"
+)
+
+type Email struct {
+	Where string `xml:"where,attr"`
+	Addr  string
+}
+
+type Result struct {
+	XMLName xml.Name  `xml:"Person"`
+	Name    string    `xml:"FullName"`
+	Phone   string
+	Email   []Email
+	Groups  []string  `xml:"Group>Value"`
+	Age     int       `xml:"age,attr"`
+	Note    string    `xml:",chardata"`
+	Comm    string    `xml:",comment"`
+	Inner   string    `xml:",innerxml"`
+	When    time.Time `xml:"when"`
+	Height  *float64  `xml:"height"`
+	Rest    []Email   `xml:",any"`
+}
+
+func main() {
+	data := `<Person age="42"><!-- hi --><FullName>Grace R. Emlin</FullName>text<Company>Example Inc.</Company>
+<Email where="home"><Addr>gre@example.com</Addr></Email><Email where='work'><Addr>gre@work.com</Addr></Email>
+<Group><Value>Friends</Value><Value>Squash</Value></Group><when>2020-01-02T03:04:05Z</when><height>1.75</height>
+<Other where="x"><Addr>o</Addr></Other></Person>`
+	var r Result
+	err := xml.Unmarshal([]byte(data), &r)
+	fmt.Println(err)
+	fmt.Printf("%q %q %v %q %d %q %q %v %v %v\n", r.Name, r.Phone, r.Email, r.Groups, r.Age, r.Note, r.Comm, r.When, *r.Height, r.Rest)
+	fmt.Println(len(r.Inner))
+	var bad Result
+	fmt.Println(xml.Unmarshal([]byte(`<Other/>`), &bad))
+	fmt.Println(xml.Unmarshal([]byte(`<Person age="x"/>`), &bad))
+	var n int
+	fmt.Println(xml.Unmarshal([]byte(`<n> 12 </n>`), &n), n)
+	var s []string
+	fmt.Println(xml.Unmarshal([]byte(`<s>a</s>`), &s), s)
+	fmt.Println(xml.Unmarshal([]byte(`<a><b>`), &n))
+}

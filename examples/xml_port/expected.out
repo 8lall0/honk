@@ -1,0 +1,46 @@
+procinst xml "version=\"1.0\" encoding=\"UTF-8\""
+start { a} { x}="1" { y}="2"
+chardata "hi & <bye> AB"
+end { a}
+err: EOF
+start {urn:d root} { xmlns}="urn:d" {xmlns p}="urn:p"
+start {urn:p item} {urn:p k}="v" { k2}="w"
+chardata "t"
+end {urn:p item}
+start {urn:d item}
+end {urn:d item}
+end {urn:d root}
+err: EOF
+directive "DOCTYPE note [<!ENTITY x \"y\">   ]"
+start { note}
+comment " a comment "
+chardata "<raw> & "
+end { note}
+err: EOF
+start { a}
+start { b}
+err: XML syntax error on line 1: element <b> closed by </a>
+start { a}
+err: XML syntax error on line 1: invalid character entity &bogus;
+err: XML syntax error on line 1: unquoted or missing attribute value in element
+start { a}
+err: XML syntax error on line 1: unescaped ]]> not in CDATA section
+err: XML syntax error on line 1: unexpected EOF
+--
+<person id="13" xml:lang="en"><name><first>John</first><last>Doe</last></name><age>42</age><Married>false</Married><City>Hanga Roa</City><State>Easter Island</State><!-- Need more details. --><email>a@b</email><email>c@d</email>x &lt; y<raw/><when>2020-01-02T03:04:05Z</when></person> <nil>
+<Item name="a&amp;b"><![CDATA[]]]]><![CDATA[> <tag>]]></Item>
+<int>42</int> <nil>
+<string>x</string> <nil>
+<int>1</int><int>2</int> <nil>
+ xml: unsupported type: map[string]int
+--
+error.No
+"Grace R. Emlin" "" [Email{Where: "home", Addr: "gre@example.com"} Email{Where: "work", Addr: "gre@work.com"}] ["Friends" "Squash"] 42 "text\n\n\n" " hi " 2020-01-02 03:04:05 +0000 UTC 1.75 [Email{Where: "", Addr: ""} Email{Where: "x", Addr: "o"}]
+344
+expected element type <Person> but have <Other>
+strconv.ParseInt: parsing "x": invalid syntax
+error.No 12
+error.No ["a"]
+XML syntax error on line 1: unexpected EOF
+--- stderr
+--- exit 0

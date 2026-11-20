@@ -1,0 +1,568 @@
+module xml
+
+import "bytes"
+import "encoding"
+import "strconv"
+import "strings"
+
+let maxUnmarshalDepth = 10000
+
+// Unmarshaler is a type that reads its own element: it must consume
+// exactly the element start begins, through d.Token or d.DecodeElement.
+interface Unmarshaler {
+    mut UnmarshalXML(d mut Decoder, start StartElement) error
+}
+
+// UnmarshalerAttr is a type that reads itself from an attribute.
+interface UnmarshalerAttr {
+    mut UnmarshalXMLAttr(attr Attr) error
+}
+
+// Unmarshal parses data into v (Go's rules, Marshal's in reverse: an
+// element fills a struct by its fields' tags (attributes, child elements
+// by name or a>b>c path, ,chardata ,comment ,innerxml ,any), a slice by
+// appending, a basic value by its text; unknown elements are skipped).
+func Unmarshal[T any](data []u8, v mut T) error {
+    let mut d = NewDecoder(bytes.NewBuffer(clone(data)))
+    return d.Decode(mut v)
+}
+
+// Decode reads the next element into v.
+func (d mut Decoder) Decode[T any](v mut T) error {
+    for {
+        let tok, ?err = d.Token()
+        if tok is StartElement(se) {
+            return decodeElement(mut d, mut v, clone(se))
+        }
+    }
+}
+
+// DecodeElement reads the element start begins (already read) into v.
+func (d mut Decoder) DecodeElement[T any](v mut T, start StartElement) error {
+    return decodeElement(mut d, mut v, start)
+}
+
+// Skip reads up to the end of the element just started.
+func (d mut Decoder) Skip() error {
+    let mut depth = 0
+    for {
+        let tok, ?err = d.Token()
+        if tok is StartElement(_) {
+            depth++
+        } else if tok is EndElement(_) {
+            if depth == 0 {
+                return error.No
+            }
+            depth--
+        }
+    }
+}
+
+func (d Decoder) savedOffset() int {
+    let mut n = len(d.saved)
+    if d.nextByte >= 0 {
+        n--
+    }
+    return n
+}
+
+// decodeElement is Go's Decoder.unmarshal.
+func decodeElement[T any](d mut Decoder, v mut T, start StartElement) error {
+    if d.stkDepth > maxUnmarshalDepth {
+        return error("exceeded max depth")
+    }
+    match type T {
+        *E {
+            return decodeElement[E](mut d, mut v, start)
+        }
+        implements Unmarshaler {
+            d.pushEOF()
+            let saved = d.unmarshalXML
+            d.unmarshalXML = true
+            let err = v.UnmarshalXML(mut d, clone(start))
+            d.unmarshalXML = saved
+            if err != error.No {
+                let _ = d.popEOF()
+                return err
+            }
+            if !d.popEOF() {
+                return error("xml: " + typeName(T) + ".UnmarshalXML did not consume entire <" + start.Name.Local + "> element")
+            }
+            return error.No
+        }
+        implements encoding.TextUnmarshaler {
+            let text, ?err = d.collectText()
+            return v.UnmarshalText(text)
+        }
+        Name {
+            v = clone(start.Name)
+            return d.Skip()
+        }
+        interface {
+            return d.Skip()
+        }
+        []u8 {
+            let text, ?err = d.collectText()
+            v = text
+            return error.No
+        }
+        []E {
+            let mut x E
+            let ?err = decodeElement(mut d, mut x, start)
+            append(mut v, own x)
+            return error.No
+        }
+        struct {
+            return decodeStruct(mut d, mut v, start)
+        }
+        bool, int, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, string {
+            let text, ?err = d.collectText()
+            return copyValue(mut v, text)
+        }
+        else {
+            return error("unknown type " + typeName(T))
+        }
+    }
+}
+
+// collectText reads to the element's end, keeping its direct text.
+func (d mut Decoder) collectText() ([]u8, error) {
+    let mut buf []u8
+    let mut depth = 1
+    for depth > 0 {
+        let tok, err = d.Token()
+        if err != error.No {
+            return buf, err
+        }
+        if tok is CharData(cd) {
+            if depth == 1 {
+                append(mut buf, cd.Data...)
+            }
+        } else if tok is StartElement(_) {
+            depth++
+        } else if tok is EndElement(_) {
+            depth--
+        }
+    }
+    return buf, error.No
+}
+
+// copyValue sets v from text (Go's copyValue).
+func copyValue[T any](v mut T, src []u8) error {
+    let text = strings.TrimSpace(textOf(src))
+    match type T {
+        string {
+            v = textOf(src)
+        }
+        []u8 {
+            v = clone(src)
+        }
+        bool {
+            if len(src) == 0 {
+                v = false
+                return error.No
+            }
+            let b, ?err = strconv.ParseBool(text)
+            v = b
+        }
+        f64 {
+            if len(src) == 0 {
+                v = 0.0
+                return error.No
+            }
+            let f, ?err = strconv.ParseFloat(text)
+            v = f
+        }
+        f32 {
+            if len(src) == 0 {
+                v = f32(0.0)
+                return error.No
+            }
+            let f, ?err = strconv.ParseFloat(text)
+            if f > 3.4028234663852886e38 || f < -3.4028234663852886e38 {
+                return error("strconv.ParseFloat: parsing " + strconv.Quote(text) + ": value out of range")
+            }
+            v = f32(f)
+        }
+        u8, u16, u32, u64 {
+            if len(src) == 0 {
+                v = 0
+                return error.No
+            }
+            let n, ?err = strconv.ParseUint(text, 10)
+            let mut max = u64(18446744073709551615)
+            match type T {
+                u8 {
+                    max = 255
+                }
+                u16 {
+                    max = 65535
+                }
+                u32 {
+                    max = 4294967295
+                }
+                else {
+                }
+            }
+            if n > max {
+                return error("strconv.ParseUint: parsing " + strconv.Quote(text) + ": value out of range")
+            }
+            match type T {
+                u8 {
+                    v = u8(n)
+                }
+                u16 {
+                    v = u16(n)
+                }
+                u32 {
+                    v = u32(n)
+                }
+                else {
+                    v = n
+                }
+            }
+        }
+        int, i8, i16, i32, rune {
+            if len(src) == 0 {
+                v = 0
+                return error.No
+            }
+            let n, ?err = strconv.ParseInt(text, 10)
+            let mut lo = -9223372036854775807 - 1
+            let mut hi = 9223372036854775807
+            match type T {
+                i8 {
+                    lo = -128
+                    hi = 127
+                }
+                i16 {
+                    lo = -32768
+                    hi = 32767
+                }
+                i32, rune {
+                    lo = -2147483648
+                    hi = 2147483647
+                }
+                else {
+                }
+            }
+            if n < lo || n > hi {
+                return error("strconv.ParseInt: parsing " + strconv.Quote(text) + ": value out of range")
+            }
+            match type T {
+                i8 {
+                    v = i8(n)
+                }
+                i16 {
+                    v = i16(n)
+                }
+                i32 {
+                    v = i32(n)
+                }
+                rune {
+                    v = rune(n)
+                }
+                else {
+                    v = n
+                }
+            }
+        }
+        * E {
+            return copyValue[E](mut v, src)
+        }
+        else {
+            return error("cannot unmarshal into " + typeName(T))
+        }
+    }
+    return error.No
+}
+
+// unmarshalAttr sets v from an attribute (Go's unmarshalAttr).
+func unmarshalAttr[T any](v mut T, a Attr) error {
+    match type T {
+        *E {
+            return unmarshalAttr[E](mut v, a)
+        }
+        implements UnmarshalerAttr {
+            return v.UnmarshalXMLAttr(clone(a))
+        }
+        implements encoding.TextUnmarshaler {
+            return v.UnmarshalText([]u8(a.Value))
+        }
+        Attr {
+            v = clone(a)
+            return error.No
+        }
+        []u8 {
+            v = []u8(a.Value)
+            return error.No
+        }
+        []E {
+            let mut x E
+            let ?err = unmarshalAttr(mut x, a)
+            append(mut v, own x)
+            return error.No
+        }
+        else {
+            return copyValue(mut v, []u8(a.Value))
+        }
+    }
+}
+
+// decodeStruct is decodeElement's struct case.
+func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
+    let tname = typeName(T)
+    // XMLName: the element's name, checked against its tag
+    for name, f in fields(mut v, "xml") {
+        if name == "XMLName" {
+            let fi, ferr = fieldOf(tag(f, "xml"), name, tname)
+            if ferr != "" {
+                return error(clone(ferr))
+            }
+            if fi.name != "" && fi.name != start.Name.Local {
+                return error("expected element type <" + fi.name + "> but have <" + start.Name.Local + ">")
+            }
+            if fi.xmlns != "" && fi.xmlns != start.Name.Space {
+                let mut msg = "expected element <" + fi.name + "> in name space " + fi.xmlns + " but have "
+                if start.Name.Space == "" {
+                    msg += "no name space"
+                } else {
+                    msg += start.Name.Space
+                }
+                return error(own msg)
+            }
+            setName(mut f, start.Name)
+        }
+    }
+    // attributes: by name, then the first ,any,attr field
+    for a in start.Attr {
+        let mut handled = false
+        for name, f in fields(mut v, "xml") {
+            if name == "XMLName" || tag(f, "xml") == "-" {
+                continue
+            }
+            let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+            if fi.flags & fMode == fAttr && a.Name.Local == fi.name && (fi.xmlns == "" || fi.xmlns == a.Name.Space) {
+                let ?err = unmarshalAttr(mut f, a)
+                handled = true
+            }
+        }
+        if !handled {
+            for name, f in fields(mut v, "xml") {
+                if name == "XMLName" || tag(f, "xml") == "-" {
+                    continue
+                }
+                let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+                if fi.flags & fMode == fAny | fAttr {
+                    let ?err = unmarshalAttr(mut f, a)
+                    break
+                }
+            }
+        }
+    }
+    // which kinds of content the struct keeps
+    let mut hasData = false
+    let mut hasComment = false
+    let mut hasAny = false
+    let mut hasXML = false
+    for name, f in fields(v, "xml") {
+        if name == "XMLName" || tag(f, "xml") == "-" {
+            continue
+        }
+        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        let mode = fi.flags & fMode
+        if mode == fCDATA || mode == fCharData {
+            hasData = true
+        } else if mode == fComment {
+            hasComment = true
+        } else if mode == fAny || mode == fAny | fElement {
+            hasAny = true
+        } else if mode == fInnerXML {
+            hasXML = true
+        }
+    }
+    let mut saveIdx = 0
+    let mut ownsSave = false
+    if hasXML {
+        if !d.saving {
+            d.saving = true
+            d.saved = make([]u8, 0)
+            ownsSave = true
+        } else {
+            saveIdx = d.savedOffset()
+        }
+    }
+    let mut data []u8
+    let mut comment []u8
+    let mut xmlData []u8
+    let none []string
+    for {
+        let mut savedOffset = 0
+        if hasXML {
+            savedOffset = d.savedOffset()
+        }
+        let tok, ?err = d.Token()
+        if tok is StartElement(t) {
+            let mut consumed, ?perr = unmarshalPath(mut d, mut v, none, clone(t))
+            if !consumed && hasAny {
+                consumed = true
+                for name, f in fields(mut v, "xml") {
+                    if name == "XMLName" || tag(f, "xml") == "-" {
+                        continue
+                    }
+                    let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+                    let mode = fi.flags & fMode
+                    if mode == fAny || mode == fAny | fElement {
+                        let ?aerr = decodeElement(mut d, mut f, clone(t))
+                        break
+                    }
+                }
+            }
+            if !consumed {
+                let ?serr = d.Skip()
+            }
+        } else if tok is EndElement(_) {
+            if hasXML {
+                xmlData = clone(d.saved[saveIdx:savedOffset])
+                if ownsSave {
+                    d.saving = false
+                    d.saved = make([]u8, 0)
+                }
+            }
+            break
+        } else if tok is CharData(cd) {
+            if hasData {
+                append(mut data, cd.Data...)
+            }
+        } else if tok is Comment(c) {
+            if hasComment {
+                append(mut comment, c.Data...)
+            }
+        }
+    }
+    // the text, comments and raw XML into their fields (the first of each)
+    let mut doneData = false
+    let mut doneComment = false
+    let mut doneXML = false
+    for name, f in fields(mut v, "xml") {
+        if name == "XMLName" || tag(f, "xml") == "-" {
+            continue
+        }
+        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        let mode = fi.flags & fMode
+        if (mode == fCDATA || mode == fCharData) && !doneData {
+            doneData = true
+            let ?derr = setText(mut f, data)
+        } else if mode == fComment && !doneComment {
+            doneComment = true
+            setRaw(mut f, comment)
+        } else if mode == fInnerXML && !doneXML {
+            doneXML = true
+            setRaw(mut f, xmlData)
+        }
+    }
+    return error.No
+}
+
+func setName[F any](f mut F, n Name) {
+    match type F {
+        Name {
+            f = clone(n)
+        }
+        else {
+        }
+    }
+}
+
+// setText stores chardata: a TextUnmarshaler, else copyValue.
+func setText[F any](f mut F, data []u8) error {
+    match type F {
+        implements encoding.TextUnmarshaler {
+            return f.UnmarshalText(data)
+        }
+        else {
+            return copyValue(mut f, data)
+        }
+    }
+}
+
+// setRaw stores comments or raw XML in a string or []u8 field.
+func setRaw[F any](f mut F, data []u8) {
+    match type F {
+        string {
+            f = textOf(data)
+        }
+        []u8 {
+            f = clone(data)
+        }
+        else {
+        }
+    }
+}
+
+// unmarshalPath finds the field for element start below parents (Go's
+// unmarshalPath): consumed false if none takes it.
+func unmarshalPath[T any](d mut Decoder, v mut T, parents []string, start StartElement) (bool, error) {
+    let tname = typeName(T)
+    let mut recurse = false
+    let mut next []string
+    let mut found = false
+    let mut err error = error.No
+    for name, f in fields(mut v, "xml") {
+        if name == "XMLName" || tag(f, "xml") == "-" {
+            continue
+        }
+        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        if fi.flags & fElement == 0 || len(fi.parents) < len(parents) || fi.xmlns != "" && fi.xmlns != start.Name.Space {
+            continue
+        }
+        let mut prefixOK = true
+        for j in 0..len(parents) {
+            if parents[j] != fi.parents[j] {
+                prefixOK = false
+            }
+        }
+        if !prefixOK {
+            continue
+        }
+        let mut fname = clone(fi.name)
+        if fi.fromField {
+            let xn, has = xmlNameOf(f)
+            if has {
+                fname = clone(xn.name)
+            }
+        }
+        if len(fi.parents) == len(parents) && fname == start.Name.Local {
+            found = true
+            err = decodeElement(mut d, mut f, clone(start))
+            break
+        }
+        if len(fi.parents) > len(parents) && fi.parents[len(parents)] == start.Name.Local {
+            recurse = true
+            for k in 0..len(parents) + 1 {
+                append(mut next, clone(fi.parents[k]))
+            }
+            break
+        }
+    }
+    if found {
+        return true, err
+    }
+    if !recurse {
+        return false, error.No
+    }
+    for {
+        let tok, terr = d.Token()
+        if terr != error.No {
+            return true, terr
+        }
+        if tok is StartElement(t) {
+            let consumed2, ?perr = unmarshalPath(mut d, mut v, next, clone(t))
+            if !consumed2 {
+                let ?serr = d.Skip()
+            }
+        } else if tok is EndElement(_) {
+            return true, error.No
+        }
+    }
+}

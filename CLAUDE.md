@@ -348,6 +348,18 @@ changed) before committing.
 - **flag struct binding** (2026-11-20, phase 5): std/flag/bind.hk:
   Bind/Fill/ParseInto over fields(cfg, "flag") and tag(f, "usage"),
   defineFor/getFor by match type. examples/flag_bind.
+- **encoding/xml** (2026-11-20, phase 5): a port of Go's: xml.hk = the
+  tokenizer (Decoder over an owned reader, buffered; the element/namespace
+  stack as a slice, pushEOF/popEOF for UnmarshalXML; text/entities/CDATA/
+  directives as Go's; name tables generated from Go's (tables.hk));
+  marshal.hk = Go's printer (writeStart/writeEnd/indent/attribute
+  prefixes) with marshalValue[T] by match type and fields(v, "xml"),
+  tags parsed by `fieldOf` (Go's structFieldInfo; `fromField` → the field
+  type's XMLName via xmlNameOf); read.hk = Go's unmarshal (special
+  fields collected during the token loop and stored by a second walk,
+  unmarshalPath for a>b>c, innerxml from the decoder's saved bytes).
+  examples/xml_port = Go's output on its examples; fuzz FuzzXML (found a
+  panic on an invalid entity holding invalid UTF-8; 1.6M inputs clean).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -986,7 +998,7 @@ changed) before committing.
   rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
   to wider code, byte shuffles (pshufb/tbl), widening multiplies.
 - **Standard library** (`std/`, embedded in the compiler;
-  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli slices cmp bufio strings strconv math time unicode sort
+  `$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli encoding/xml slices cmp bufio strings strconv math time unicode sort
   path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
   `io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
   `os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
@@ -1209,6 +1221,10 @@ borrows; most others are real conflicts with `g mut` methods).
   - cmp.DeepEqual: two channels are equal only when both are absent (Go
     compares them by identity; Honk has no == on chans); cyclic rc
     graphs recurse without end (Go tracks visited pointers).
+  - encoding/xml: CharData, Comment and Directive are structs holding
+    Data (Go's are []byte types: Honk's defined types are over basic
+    types only); no Decoder.CharsetReader (UTF-8 input only); no struct
+    embedding (the language has none); enums are not encoded.
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.
