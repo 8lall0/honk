@@ -303,6 +303,8 @@ struct ForStmt {
     Counted  bool // for i in Range..Hi
     Hi       Expr
     Label    string // outer: for ... (break outer, continue outer)
+    HasVal2  bool   // for name, x, y in fields(a, b): two values walked together
+    Val2     Binding
 }
 
 struct BranchStmt {
@@ -371,6 +373,11 @@ struct MatchStmt {
     // match held v { x { body } else { body } }: body once per concrete
     // type the program puts in an interface (VName binds the value)
     IsHeld bool
+    // match variant a, b / match held a, b: two values together (VName2:
+    // the second payload or value)
+    HasSubj2 bool
+    Subject2 Expr
+    VName2   Binding
 }
 
 struct MatchArm {

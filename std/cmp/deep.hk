@@ -1,0 +1,108 @@
+module cmp
+
+// DeepEqual reports whether x and y are deeply equal, as Go's
+// reflect.DeepEqual: numbers, strings and booleans by == (a NaN is not
+// equal to itself); arrays, slices and maps element by element (maps by
+// key); structs field by field, private fields included; enums by
+// variant and payload; a box by what it holds; an interface by the type
+// and value it holds; functions only when both are absent; rc handles
+// when they are the same one or hold deeply equal values. Channels are
+// equal only when both are absent (Honk has no identity test on them).
+func DeepEqual[T any](x T, y T) bool {
+    match type T {
+        bool, int, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, string {
+            return x == y
+        }
+        []E {
+            if len(x) != len(y) {
+                return false
+            }
+            for i in 0..len(x) {
+                if !DeepEqual(x[i], y[i]) {
+                    return false
+                }
+            }
+            return true
+        }
+        [N]E {
+            for i in 0..N {
+                if !DeepEqual(x[i], y[i]) {
+                    return false
+                }
+            }
+            return true
+        }
+        map[K]V {
+            if len(x) != len(y) {
+                return false
+            }
+            for k, v in x {
+                if !y.has(k) {
+                    return false
+                }
+                let w, _ = y.get(k)
+                if !DeepEqual(v, w) {
+                    return false
+                }
+            }
+            return true
+        }
+        * E {
+            return DeepEqual[E](x, y)
+        }
+        rc E {
+            if x == y {
+                return true
+            }
+            let mut eq = false
+            x.read(func(a E) {
+                y.read(func(b E) {
+                    eq = DeepEqual(a, b)
+                })
+            })
+            return eq
+        }
+        struct {
+            for _, a, b in fields(x, y, "*") {
+                if !DeepEqual(a, b) {
+                    return false
+                }
+            }
+            return true
+        }
+        enum {
+            let mut eq = false
+            match variant x, y {
+                _, pa, pb {
+                    eq = true
+                    for _, a, b in fields(pa, pb) {
+                        if !DeepEqual(a, b) {
+                            eq = false
+                        }
+                    }
+                }
+                else {
+                }
+            }
+            return eq
+        }
+        interface {
+            if isZero(x) || isZero(y) {
+                return isZero(x) && isZero(y)
+            }
+            let mut eq = false
+            match held x, y {
+                a, b {
+                    eq = DeepEqual(a, b)
+                }
+                else {
+                }
+            }
+            return eq
+        }
+        else {
+            // functions, channels, weak handles: equal when both are absent
+            return isZero(x) && isZero(y)
+        }
+    }
+}

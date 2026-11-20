@@ -335,6 +335,16 @@ changed) before committing.
   binary does the same through reflection, and Go's Read even panics on
   unexported fields, which Honk fills). math.Float32bits/Float32frombits
   natives added; NativeEndian. examples/binary_struct = Go's bytes.
+- **Zip walks and cmp.DeepEqual** (2026-11-20, phase 5): `for name, x, y
+  in fields(a, b[, key, options])` (ForStmt.HasVal2/Val2; parser: three
+  names before in), `match variant a, b { name, pa, pb {..} else {..} }`
+  (MatchStmt.HasSubj2/Subject2/VName2; arms test `a is V && b is V`;
+  payloadCtx.has2/name2/subj2 so `fields(pa, pb)` binds both payload
+  fields with nested is tests), `match held a, b { x, y {..} else {..} }`
+  (each held arm tests b for the same type inside, a renumbered else
+  copy otherwise). std/cmp/deep.hk: DeepEqual over them (fields(x, y,
+  "*")): Go's rules; chans compare equal only when both are absent (no
+  identity test on chans). examples/deep_equal = Go's answers.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1193,6 +1203,9 @@ borrows; most others are real conflicts with `g mut` methods).
   - fmt scanning: a Scanner reads only its operand's token (Go's sees
     the rest of the input); defined types (time.Duration...) cannot be
     scanned into ("can't scan type": Go scans them by kind).
+  - cmp.DeepEqual: two channels are equal only when both are absent (Go
+    compares them by identity; Honk has no == on chans); cyclic rc
+    graphs recurse without end (Go tracks visited pointers).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

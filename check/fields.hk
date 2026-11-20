@@ -35,35 +35,45 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
             return
         }
     }
-    if len(call.Args) == 1 && !f.RangeMut && f.HasKey {
+    if (len(call.Args) == 1 || f.HasVal2 && len(call.Args) == 2) && !f.RangeMut && f.HasKey {
         let k = c.payloadOf(call.Args[0].X)
         if k >= 0 {
             c.payloadRange(p, f, k)
             return
         }
     }
-    if len(call.Args) < 1 || len(call.Args) > 3 || call.Args[0].Mode == syntax.ModeOwn || call.Args[0].Spread {
+    // for name, x, y in fields(a, b): two values of one struct type, walked together
+    let zip = f.HasVal2
+    let mut ka = 1
+    if zip {
+        ka = 2
+        if len(call.Args) < 2 || isStringLit(call.Args[1].X) {
+            c.errorf(call.Pos, "for name, x, y in fields(a, b) walks two values of one struct type")
+            return
+        }
+    }
+    if len(call.Args) < ka || len(call.Args) > ka + 2 || call.Args[0].Mode == syntax.ModeOwn || call.Args[0].Spread {
         c.errorf(call.Pos, "fields takes a struct value, then optionally a tag key and its options: fields(v), fields(mut v, \"json\", \"omitempty\")")
         return
     }
     let mut key = ""
     let mut options = ""
     let mut checkOptions = false
-    if len(call.Args) >= 2 {
-        let k, ok = constString(call.Args[1].X)
+    if len(call.Args) >= ka + 1 {
+        let k, ok = constString(call.Args[ka].X)
         if ok && k == "*" && isStdPath(c.modPaths[c.mod]) {
             // std only: every field, private ones too (encoding/binary lays
             // out memory, as Go's reflection does)
         } else if !ok || k == "" || strings.ContainsAny(k, " :\"") {
-            c.errorf(exprPos(call.Args[1].X), "the tag key of fields must be a string literal like \"json\"")
+            c.errorf(exprPos(call.Args[ka].X), "the tag key of fields must be a string literal like \"json\"")
             return
         }
         key = k
     }
-    if len(call.Args) == 3 {
-        let o, ok = constString(call.Args[2].X)
+    if len(call.Args) == ka + 2 {
+        let o, ok = constString(call.Args[ka + 1].X)
         if !ok {
-            c.errorf(exprPos(call.Args[2].X), "the tag options of fields must be a string literal like \"omitempty string\"")
+            c.errorf(exprPos(call.Args[ka + 1].X), "the tag options of fields must be a string literal like \"omitempty string\"")
             return
         }
         options = o
@@ -97,6 +107,29 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     let t = c.ts.derefAll(c.subjType(p, subj))
     if t == TInvalid {
         return
+    }
+    let mut subj2 = syntax.ENone
+    let isMut2 = zip && call.Args[1].Mode == syntax.ModeMut
+    if zip {
+        subj2 = clone(call.Args[1].X)
+        if !isPath(subj2) {
+            if isMut2 {
+                c.errorf(exprPos(subj2), "fields(a, mut ...) needs a variable or a field of one: changes to a computed value would be lost")
+                return
+            }
+            append(mut prefix, c.rLet(".w2", false, c.rCopy(subj2), false, pos))
+            let t0 = c.expr(p, subj2)
+            if t0 == TInvalid {
+                return
+            }
+            subj2 = c.rId(".w2", pos)
+            c.wTypes.set(exprId(subj2), t0)
+        }
+        let t2 = c.ts.derefAll(c.subjType(p, subj2))
+        if t2 != t && t2 != TInvalid {
+            c.errorf(exprPos(call.Args[1].X), fmt.Sprintf("fields(a, b) walks two values of one type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            return
+        }
     }
     let n = c.ts.namedOf(t)
     if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Vector {
@@ -140,6 +173,11 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
             let place = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj)), Name: clone(names[i]) })
             c.walkAccess.set(exprId(place), true)
             append(mut body, c.rLetFresh(f.Val, own place, isMut, pos))
+        }
+        if zip && f.Val2.Name != "_" {
+            let place2 = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj2)), Name: clone(names[i]) })
+            c.walkAccess.set(exprId(place2), true)
+            append(mut body, c.rLetFresh(f.Val2, own place2, isMut2, pos))
         }
         let mut b = clone(f.Body)
         syntax.RenumberBlock(mut b, mut c.nextId)
@@ -186,7 +224,10 @@ struct payloadCtx {
     subj  syntax.Expr
     named int
     index int
-    sym   int // the variant's symbol
+    sym   int  // the variant's symbol
+    has2  bool // match variant a, b: the second value's payload
+    name2 string
+    subj2 syntax.Expr
 }
 
 // enumSymOf is the type symbol of enum t (a generic one's for an
@@ -237,6 +278,28 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         c.errorf(exprPos(m.Subject), fmt.Sprintf("match variant needs an enum, not %v (a struct: fields)", c.ts.str(t)))
         return
     }
+    // match variant a, b: the arm runs when both hold the same variant
+    let mut subj2 = syntax.ENone
+    if m.HasSubj2 {
+        subj2 = clone(m.Subject2)
+        if !isPath(subj2) {
+            append(mut prefix, c.rLet(".w2", false, c.rCopy(subj2), false, pos))
+            let t0 = c.expr(p, subj2)
+            if t0 == TInvalid {
+                return
+            }
+            subj2 = c.rId(".w2", pos)
+            c.wTypes.set(exprId(subj2), t0)
+        }
+        let t2 = c.ts.derefAll(c.subjType(p, subj2))
+        if t2 != t && t2 != TInvalid {
+            c.errorf(exprPos(m.Subject2), fmt.Sprintf("match variant a, b needs two values of one enum type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            return
+        }
+    } else if m.HasElse {
+        c.errorf(pos, "match variant has an else only with two values (match variant a, b): one value is always in some variant")
+        return
+    }
     let n = c.ts.namedOf(t)
     let esym = c.enumSymOf(t)
     let mut vs, _ = c.enumVariants.get(esym)
@@ -246,6 +309,9 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         return
     }
     let mut tail = syntax.SNone
+    if m.HasSubj2 && m.HasElse {
+        tail = syntax.SBlock(clone(m.Else))
+    }
     for let mut i = nv - 1; i >= 0; i-- {
         let vname = clone(c.ts.named[n].VariantNames[i])
         let mut body []syntax.Stmt
@@ -257,13 +323,17 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         syntax.RenumberBlock(mut b, mut c.nextId)
         append(mut body, syntax.SBlock(own b))
         let then = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
-        c.payloadArms.set(then.Id, payloadCtx{ name: clone(m.VPayload.Name), subj: clone(subj), named: n, index: i, sym: vs[i] })
-        if i == nv - 1 {
+        c.payloadArms.set(then.Id, payloadCtx{ name: clone(m.VPayload.Name), subj: clone(subj), named: n, index: i, sym: vs[i],
+            has2: m.HasSubj2, name2: clone(m.VName2.Name), subj2: clone(subj2) })
+        if i == nv - 1 && !m.HasSubj2 {
             tail = syntax.SBlock(own then)
             continue
         }
         let none []syntax.Binding
-        let cond = c.isVariantExpr(subj, vname, vs[i], none, pos)
+        let mut cond = c.isVariantExpr(subj, vname, vs[i], none, pos)
+        if m.HasSubj2 {
+            cond = c.rBin("&&", own cond, c.isVariantExpr(subj2, vname, vs[i], none, pos), pos)
+        }
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: then, Else: new(own tail) })
     }
     append(mut prefix, own tail)
@@ -316,6 +386,23 @@ func (c Checker) payloadOf(e syntax.Expr) int {
 func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
     let pos = f.Pos
     let pc = clone(c.payloads[k])
+    if f.HasVal2 {
+        // fields(pa, pb): the two payloads of a match variant a, b
+        let mut ok2 = false
+        if pc.has2 {
+            if f.Range is syntax.ECall(rcall) {
+                if len(rcall.Args) == 2 {
+                    if rcall.Args[1].X is syntax.EIdent(id2) {
+                        ok2 = id2.Name == pc.name2
+                    }
+                }
+            }
+        }
+        if !ok2 {
+            c.errorf(f.Pos, "for i, x, y in fields(pa, pb) walks the two payloads of match variant a, b { name, pa, pb { ... } }")
+            return
+        }
+    }
     let nf = len(c.ts.named[pc.named].VFields[pc.index])
     let vname = clone(c.ts.named[pc.named].VariantNames[pc.index])
     if nf == 0 {
@@ -340,6 +427,22 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
         }
         let mut b = clone(f.Body)
         syntax.RenumberBlock(mut b, mut c.nextId)
+        if f.HasVal2 {
+            // the second value's same field, inside
+            let mut binds2 []syntax.Binding
+            for j in 0..nf {
+                let mut bn = "_"
+                if j == i {
+                    bn = clone(f.Val2.Name)
+                }
+                append(mut binds2, syntax.Binding{ Id: c.freshId(), Pos: f.Val2.Pos, Name: bn })
+            }
+            let test2 = c.isVariantExpr(pc.subj2, vname, pc.sym, binds2, pos)
+            let inner = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test2, Then: b, Else: new(syntax.SNone) })
+            let mut ib []syntax.Stmt
+            append(mut ib, own inner)
+            b = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: ib }
+        }
         let test = c.isVariantExpr(pc.subj, vname, pc.sym, binds, pos)
         append(mut body, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: b, Else: new(syntax.SNone) }))
         let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)

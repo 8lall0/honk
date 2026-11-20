@@ -58,6 +58,18 @@ func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
         c.errorf(exprPos(m.Subject), "match held needs a variable or a field of one (a place), not a computed value")
         return
     }
+    if m.HasSubj2 {
+        // match held a, b: both hold the same type (else the else)
+        let t2 = c.expr(p, m.Subject2)
+        if t2 != TInvalid && c.ts.derefAll(t2) != c.ts.derefAll(t) {
+            c.errorf(exprPos(m.Subject2), fmt.Sprintf("match held a, b needs two values of one interface type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            return
+        }
+        if !isPath(m.Subject2) {
+            c.errorf(exprPos(m.Subject2), "match held needs a variable or a field of one (a place), not a computed value")
+            return
+        }
+    }
     if m.HasElse {
         // checked now: it runs when v is empty or holds a type no arm takes
         c.block(p, m.Else)
@@ -135,6 +147,28 @@ func (c mut Checker) heldArm(p load.Program, k int, t int) {
         Type: te })
     let mut body = clone(h.m.VBody)
     syntax.RenumberBlock(mut body, mut c.nextId)
+    if h.m.HasSubj2 {
+        // the second value of the same type, or the else
+        let tid2 = c.freshId()
+        c.directTypes.set(tid2, t)
+        let te2 = syntax.TNamed(syntax.NamedType{ Id: tid2, Pos: pos, Name: ".held" })
+        let mut binds2 []syntax.Binding
+        let mut b2 = clone(h.m.VName2)
+        b2.Id = c.freshId()
+        append(mut binds2, own b2)
+        let test2 = syntax.EIs(syntax.IsExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(h.m.Subject2)), Bindings: binds2, HasParen: true,
+            HasType: true, Type: te2 })
+        let mut other = syntax.SNone
+        if h.m.HasElse {
+            let mut eb = clone(h.m.Else)
+            syntax.RenumberBlock(mut eb, mut c.nextId)
+            other = syntax.SBlock(own eb)
+        }
+        let inner = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test2, Then: body, Else: new(own other) })
+        let mut ib []syntax.Stmt
+        append(mut ib, own inner)
+        body = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: ib }
+    }
     let arm = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: body, Else: new(syntax.SNone) })
     // the statement's context
     let savedMod = c.mod

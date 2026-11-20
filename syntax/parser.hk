@@ -764,12 +764,23 @@ func (ps mut parser) matchStmt() MatchStmt {
         ms.IsHeld = true
         ps.noLit++
         ms.Subject = ps.expr()
+        if ps.isOp(",") {
+            ps.advance()
+            ms.HasSubj2 = true
+            ms.Subject2 = ps.expr()
+        }
         ps.noLit--
         ps.expectOp("{")
         ps.skipSemis()
         let np = ps.pos()
         let n1, _ = ps.expectIdent()
         ms.VName = Binding{ Id: ps.id(), Pos: np, Name: n1 }
+        if ms.HasSubj2 {
+            ps.expectOp(",")
+            let np2 = ps.pos()
+            let n2, _ = ps.expectIdent()
+            ms.VName2 = Binding{ Id: ps.id(), Pos: np2, Name: n2 }
+        }
         ms.VBody = ps.block()
         ps.skipSemis()
         if ps.isKw("else") {
@@ -788,6 +799,11 @@ func (ps mut parser) matchStmt() MatchStmt {
         ms.IsVariant = true
         ps.noLit++
         ms.Subject = ps.expr()
+        if ps.isOp(",") {
+            ps.advance()
+            ms.HasSubj2 = true
+            ms.Subject2 = ps.expr()
+        }
         ps.noLit--
         ps.expectOp("{")
         ps.skipSemis()
@@ -798,8 +814,20 @@ func (ps mut parser) matchStmt() MatchStmt {
         let pp = ps.pos()
         let n2, _ = ps.expectIdent()
         ms.VPayload = Binding{ Id: ps.id(), Pos: pp, Name: n2 }
+        if ms.HasSubj2 {
+            ps.expectOp(",")
+            let pp2 = ps.pos()
+            let n3, _ = ps.expectIdent()
+            ms.VName2 = Binding{ Id: ps.id(), Pos: pp2, Name: n3 }
+        }
         ms.VBody = ps.block()
         ps.skipSemis()
+        if ps.isKw("else") {
+            ps.advance()
+            ms.HasElse = true
+            ms.Else = ps.block()
+            ps.skipSemis()
+        }
         ps.expectOp("}")
         ps.tmatch++
         return ms
@@ -1139,6 +1167,13 @@ func (ps mut parser) forStmt() ForStmt {
             fs.HasKey = true
             fs.Key = Binding{ Id: ps.id(), Pos: fp, Name: first }
             fs.Val = Binding{ Id: ps.id(), Pos: sp2, Name: second }
+            if ps.isOp(",") {
+                // for name, x, y in fields(a, b)
+                ps.advance()
+                let third, tp = ps.expectIdent()
+                fs.HasVal2 = true
+                fs.Val2 = Binding{ Id: ps.id(), Pos: tp, Name: third }
+            }
         } else {
             fs.Val = Binding{ Id: ps.id(), Pos: fp, Name: first }
         }
@@ -1196,7 +1231,8 @@ func (ps parser) isRangeHeader() bool {
     if ps.isWordAt(1, "in") {
         return true
     }
-    return ps.isOpAt(1, ",") && ps.kindAt(2) == TokIdent && ps.isWordAt(3, "in")
+    return ps.isOpAt(1, ",") && ps.kindAt(2) == TokIdent && (ps.isWordAt(3, "in") ||
+        ps.isOpAt(3, ",") && ps.kindAt(4) == TokIdent && ps.isWordAt(5, "in"))
 }
 
 func (ps parser) isWordAt(k int, word string) bool {

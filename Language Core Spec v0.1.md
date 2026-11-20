@@ -353,6 +353,18 @@ for name, v in variants(T) { ... }        // each variant of enum T, as a fresh 
 typeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]int"
 ```
 
+Two values of one type walk together (generic equality, comparison, merging):
+
+```
+for name, x, y in fields(a, b) { ... }    // the same field of a and of b
+match variant a, b {                      // when a and b hold the same variant
+    name, pa, pb {
+        for i, x, y in fields(pa, pb) { ... }
+    }
+    else { ... }                          // when they differ
+}
+```
+
 A `fields` or `variants` loop is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `match variant parse(s)`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence); `variant`, like `type`, is a word only after `match`.
 
 #### Field tags
@@ -394,7 +406,7 @@ They are instantiated per call like generic functions (checked per instance agai
 
 #### match held
 
-`match held v { x { body } else { body } }` runs `body` with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is: the program is a closed world, so the compiler knows every concrete type converted to an interface anywhere, and the statement becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. `else` runs for an empty interface. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
+`match held a, b { x, y { body } else { body } }` runs `body` when interfaces `a` and `b` hold values of the same concrete type, else the `else`. `match held v { x { body } else { body } }` runs `body` with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is: the program is a closed world, so the compiler knows every concrete type converted to an interface anywhere, and the statement becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. `else` runs for an empty interface. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
 
 #### isZero
 
@@ -1544,7 +1556,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `compress/flate`, `compress/gzip`, `compress/zlib`, `hash/adler32` | Go's: `NewReader` (gzip: `Header` with `Name`, `Comment`, `ModTime`, `Extra`, `OS`; members read as one stream, `Multistream(false)`), `NewWriter`, `NewWriterLevel` (levels -2 to 9), `Write`, `Flush`, `Close`; `ErrChecksum`, `ErrHeader`; Go's error texts. A Writer owns its io.Writer: `Finish()` closes and gives it back; `Compress(data, level)` and `Decompress(data)` work in memory (Honk additions). No zlib preset dictionaries |
 | `compress/brotli` | RFC 7932 (HTTP's `br`): `NewReader` (any valid stream, static dictionary included), `NewWriter`, `NewWriterLevel` (quality 0-11), `Write`, `Flush`, `Close`, `Finish`, `Compress`, `Decompress`; `ErrCorrupt` |
 | `regexp` | RE2 syntax and linear-time matching, a port of Go's regexp (Pike VM, leftmost-first or `Longest`): `Compile`, `MustCompile`, `MatchString`, `Match`, `QuoteMeta`; `Regexp`'s `MatchString`, `Find(String)(Index)`, `Find(String)Submatch(Index)`, `FindAll*` (n: at most, < 0 all), `ReplaceAll(String)` (`$1`, `${name}`, `$$`), `ReplaceAllLiteral(String)`, `ReplaceAllStringFunc`, `Expand`, `Split`, `NumSubexp`, `SubexpNames`, `SubexpIndex`, `Longest`, `LiteralPrefix`, `String`; every Unicode category and script for `\p{...}`; Go's error texts. No POSIX syntax or Reader methods |
-| `unicode/utf16`, `cmp` | `Encode`, `Decode`, `AppendRune`, `RuneLen`, and `EncodeRune`/`DecodeRune`/`IsSurrogate` on `u16` halves (a rune is never a surrogate); `cmp.Compare`, `Less`, `Or` |
+| `unicode/utf16`, `cmp` | `Encode`, `Decode`, `AppendRune`, `RuneLen`, and `EncodeRune`/`DecodeRune`/`IsSurrogate` on `u16` halves (a rune is never a surrogate); `cmp.Compare`, `Less`, `Or`, `DeepEqual` (Go's reflect.DeepEqual: private fields too, interfaces by the value held; channels equal only when both are absent) |
 | `crypto/sha256`, `crypto/sha512` | `New`, `New224`, `Sum256`, `Sum224`; `New`, `New384`, `New512_224`, `New512_256`, `Sum512`, `Sum384` |
 | `crypto/hmac`, `crypto/hkdf` | `New(h, key)`, `Equal`; `Extract`, `Expand`, `Key` (with `info []u8`) |
 | `crypto/subtle`, `crypto/rand` | `ConstantTimeCompare`, `ConstantTimeByteEq`, `ConstantTimeEq`, `ConstantTimeSelect`, `XORBytes`; `Read`, `Bytes`, `Text` (the system's secure generator) |

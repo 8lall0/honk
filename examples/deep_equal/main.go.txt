@@ -1,0 +1,49 @@
+package main
+
+import (
+	"fmt"
+	"math"
+	"reflect"
+)
+
+type In struct {
+	Tags []string
+	m    map[string]int
+}
+
+type S struct {
+	N    int
+	F    float64
+	In   In
+	P    *In
+	Any  any
+	secret string
+}
+
+func main() {
+	mk := func() S {
+		return S{N: 1, F: 2.5, In: In{Tags: []string{"a", "b"}, m: map[string]int{"x": 1}}, P: &In{Tags: []string{"p"}},
+			Any: map[string]any{"k": []any{1.5, "s"}}, secret: "z"}
+	}
+	a, b := mk(), mk()
+	fmt.Println(reflect.DeepEqual(a, b))
+	b.secret = "y"
+	fmt.Println(reflect.DeepEqual(a, b))
+	b = mk()
+	b.In.m["x"] = 2
+	fmt.Println(reflect.DeepEqual(a, b))
+	b = mk()
+	b.P.Tags[0] = "q"
+	fmt.Println(reflect.DeepEqual(a, b))
+	b = mk()
+	b.Any = map[string]any{"k": []any{1.5, "t"}}
+	fmt.Println(reflect.DeepEqual(a, b))
+	b = mk()
+	b.Any = 3
+	fmt.Println(reflect.DeepEqual(a, b))
+	fmt.Println(reflect.DeepEqual(math.NaN(), math.NaN()), reflect.DeepEqual([]int{1, 2}, []int{1, 2}), reflect.DeepEqual([2]int{1, 2}, [2]int{1, 3}))
+	var f1, f2 func()
+	fmt.Println(reflect.DeepEqual(f1, f2))
+	var x, y any
+	fmt.Println(reflect.DeepEqual(x, y))
+}

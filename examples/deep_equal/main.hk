@@ -1,0 +1,74 @@
+// cmp.DeepEqual (Go's reflect.DeepEqual without reflection: written with
+// the zip forms fields(a, b), match variant a, b and match held a, b);
+// main.go.txt is Go's run on the same values.
+module main
+
+import "cmp"
+import "fmt"
+import "math"
+
+struct In {
+    Tags []string
+    m    map[string]int
+}
+
+struct S {
+    N      int
+    F      f64
+    In     In
+    P      *In
+    Any    any
+    secret string
+}
+
+enum Shape {
+    Circle(f64)
+    Rect(f64, []int)
+    Empty
+}
+
+func mk() S {
+    let mut m map[string]int
+    m.set("x", 1)
+    let mut inner []any
+    append(mut inner, 1.5)
+    append(mut inner, "s")
+    let mut am map[string]any
+    am.set("k", own inner)
+    let mut s = S{ N: 1, F: 2.5, In: In{ Tags: []string{"a", "b"}, m: m }, Any: am, secret: "z" }
+    s.P.Tags = []string{"p"}
+    return s
+}
+
+func main() {
+    let a = mk()
+    let mut b = mk()
+    fmt.Println(cmp.DeepEqual(a, b))
+    b.secret = "y"
+    fmt.Println(cmp.DeepEqual(a, b))
+    b = mk()
+    b.In.m.set("x", 2)
+    fmt.Println(cmp.DeepEqual(a, b))
+    b = mk()
+    b.P.Tags[0] = "q"
+    fmt.Println(cmp.DeepEqual(a, b))
+    b = mk()
+    let mut inner []any
+    append(mut inner, 1.5)
+    append(mut inner, "t")
+    let mut am map[string]any
+    am.set("k", own inner)
+    b.Any = am
+    fmt.Println(cmp.DeepEqual(a, b))
+    b = mk()
+    b.Any = 3
+    fmt.Println(cmp.DeepEqual(a, b))
+    fmt.Println(cmp.DeepEqual(math.NaN(), math.NaN()), cmp.DeepEqual([]int{1, 2}, []int{1, 2}), cmp.DeepEqual([2]int{1, 2}, [2]int{1, 3}))
+    let f1 = func() {}
+    let mut x any
+    let y any = 0
+    fmt.Println(cmp.DeepEqual(x, x), cmp.DeepEqual(x, y))
+    fmt.Println(cmp.DeepEqual(Shape.Rect(1.0, []int{2}), Shape.Rect(1.0, []int{2})), cmp.DeepEqual(Shape.Rect(1.0, []int{2}), Shape.Rect(1.0, []int{3})),
+        cmp.DeepEqual(Shape.Circle(1.0), Shape.Empty), cmp.DeepEqual(Shape.Empty, Shape.Empty))
+    let _f = f1
+}
