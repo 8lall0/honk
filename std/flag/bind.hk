@@ -1,0 +1,101 @@
+module flag
+
+import "strings"
+import "time"
+
+// Bind defines a flag for each field of cfg, a struct: its name from the
+// field's `flag:"name"` tag (else the field name in lower case; "-"
+// skips it), its usage from a `usage:"..."` tag, its default the field's
+// current value. Fields: string, bool, int, f64, time.Duration. From
+// another module, exported fields and those tagged flag are bound.
+//
+//     struct Config {
+//         Addr    string        `flag:"addr" usage:"listen address"`
+//         Verbose bool          `flag:"v" usage:"log more"`
+//         Timeout time.Duration `usage:"request timeout"`
+//     }
+//     flag.Bind(mut fs, cfg)
+//     let ?err = fs.Parse(args)
+//     flag.Fill(fs, mut cfg)
+func Bind[T any](f mut FlagSet, cfg T) {
+    for name, v in fields(cfg, "flag") {
+        let key = flagName(tag(v, "flag"), name)
+        if key != "" {
+            defineFor(mut f, key, v, tag(v, "usage"))
+        }
+    }
+}
+
+// Fill copies the parsed values of the flags Bind defined into cfg.
+func Fill[T any](f FlagSet, cfg mut T) {
+    for name, v in fields(mut cfg, "flag") {
+        let key = flagName(tag(v, "flag"), name)
+        if key != "" && f.find(key) >= 0 {
+            getFor(f, key, mut v)
+        }
+    }
+}
+
+// ParseInto binds cfg's fields, parses arguments and fills cfg.
+func ParseInto[T any](f mut FlagSet, cfg mut T, arguments []string) error {
+    Bind(mut f, cfg)
+    let ?err = f.Parse(arguments)
+    Fill(f, mut cfg)
+    return error.No
+}
+
+func flagName(t string, field string) string {
+    if t == "-" {
+        return ""
+    }
+    let name, _, _ = strings.Cut(t, ",")
+    if name != "" {
+        return clone(name)
+    }
+    return strings.ToLower(field)
+}
+
+func defineFor[F any](f mut FlagSet, name string, v F, usage string) {
+    match type F {
+        string {
+            f.String(name, v, usage)
+        }
+        bool {
+            f.Bool(name, v, usage)
+        }
+        int {
+            f.Int(name, v, usage)
+        }
+        f64 {
+            f.Float64(name, v, usage)
+        }
+        time.Duration {
+            f.Duration(name, v, usage)
+        }
+        else {
+            panic("flag.Bind: field " + name + " has type " + typeName(F) + ": not a string, bool, int, f64 or time.Duration")
+        }
+    }
+}
+
+func getFor[F any](f FlagSet, name string, v mut F) {
+    match type F {
+        string {
+            v = f.GetString(name)
+        }
+        bool {
+            v = f.GetBool(name)
+        }
+        int {
+            v = f.GetInt(name)
+        }
+        f64 {
+            v = f.GetFloat64(name)
+        }
+        time.Duration {
+            v = f.GetDuration(name)
+        }
+        else {
+        }
+    }
+}

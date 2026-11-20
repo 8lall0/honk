@@ -1,0 +1,28 @@
+// flag.Bind, flag.Fill and flag.ParseInto: flags from a struct's fields
+// (tags flag and usage; the field's value is the default).
+module main
+
+import "bytes"
+import "flag"
+import "fmt"
+import "time"
+
+struct Config {
+    Addr    string        `flag:"addr" usage:"listen address"`
+    Verbose bool          `flag:"v" usage:"log more"`
+    Timeout time.Duration `usage:"request timeout"`
+    Workers int
+    Ratio   f64    `flag:"ratio"`
+    Secret  string `flag:"-"`
+    level   int    `flag:"level" usage:"a lowercase field, opted in"`
+}
+
+func main() {
+    let mut cfg = Config{ Addr: ":8080", Timeout: 5 * time.Second, Workers: 4, level: 1 }
+    let mut fs = flag.NewFlagSet("app")
+    let err = flag.ParseInto(mut fs, mut cfg, []string{"-addr", ":9090", "-v", "-timeout", "1m30s", "-level", "3", "rest"})
+    fmt.Println(err, cfg.Addr, cfg.Verbose, cfg.Timeout, cfg.Workers, cfg.Ratio, cfg.level, fs.Args())
+    let mut out = bytes.NewBuffer(make([]u8, 0))
+    fs.PrintDefaults(mut out)
+    fmt.Print(out.String())
+}

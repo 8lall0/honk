@@ -345,6 +345,9 @@ changed) before committing.
   copy otherwise). std/cmp/deep.hk: DeepEqual over them (fields(x, y,
   "*")): Go's rules; chans compare equal only when both are absent (no
   identity test on chans). examples/deep_equal = Go's answers.
+- **flag struct binding** (2026-11-20, phase 5): std/flag/bind.hk:
+  Bind/Fill/ParseInto over fields(cfg, "flag") and tag(f, "usage"),
+  defineFor/getFor by match type. examples/flag_bind.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
