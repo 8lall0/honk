@@ -18,6 +18,12 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
     // f[T](...): a generic function with explicit type arguments
     match call.Fun {
         syntax.EInst(x) {
+            if x.X is syntax.ESelector(sel) {
+                let n = c.genMethodOn(p, sel)
+                if n >= 0 {
+                    return c.genericMethodCall(p, call, sel, n, c.typeArgs(p, x.Args), true)
+                }
+            }
             let vsym = c.genVariantSym(x.X)
             if vsym >= 0 {
                 return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, clone(c.syms[vsym].Name))
@@ -32,6 +38,15 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             }
         }
         syntax.EIndex(x) {
+            if x.X is syntax.ESelector(sel) {
+                let args, ok = indexAsType(x.Index)
+                if ok {
+                    let n = c.genMethodOn(p, sel)
+                    if n >= 0 {
+                        return c.genericMethodCall(p, call, sel, n, c.typeArgs(p, args), true)
+                    }
+                }
+            }
             let vsym = c.genVariantSym(x.X)
             if vsym >= 0 {
                 let args, ok = indexAsType(x.Index)
@@ -431,6 +446,10 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     if c.ts.named[n].Kind == NIface {
         return c.ifaceCall(p, call, f, base)
     }
+    if !c.ts.named[n].Methods.has(f.Name) && c.genMethodTmpls.has(fmt.Sprintf("%v.%v", n, f.Name)) {
+        let none []int
+        return c.genericMethodCall(p, call, f, n, none, false)
+    }
     if !c.ts.named[n].Methods.has(f.Name) {
         if f.Name == "Go" && c.isThreadPool(n) {
             return c.poolGo(p, call, base)
@@ -467,6 +486,63 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     ci.HasRecv = true
     ci.Recv = recv
     return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
+}
+
+// genMethodOn is the named type whose generic method sel names (x.M
+// with M declared with type parameters), or -1. A module or type
+// qualifier (mod.F[T], Shape.Circle) is not a receiver.
+func (c mut Checker) genMethodOn(p load.Program, sel syntax.SelectorExpr) int {
+    if sel.X is syntax.EIdent(id) {
+        let s = c.lookup(id.Name, true)
+        if s >= 0 && (c.syms[s].Kind == SymModule || c.syms[s].Kind == SymType) {
+            return -1
+        }
+    }
+    let t = c.ts.derefAll(c.expr(p, sel.X))
+    let n = c.ts.methodsOf(t)
+    if n >= 0 && c.genMethodTmpls.has(fmt.Sprintf("%v.%v", n, sel.Name)) {
+        return n
+    }
+    return -1
+}
+
+// genericMethodCall calls a method with type parameters of its own:
+// they are inferred from the arguments (or given: x.M[T](...)), and the
+// instance is called as a method.
+func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, n int, explicit []int, hasExplicit bool) int {
+    let tmpl, _ = c.genMethodTmpls.get(fmt.Sprintf("%v.%v", n, f.Name))
+    let name = fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name)
+    if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
+        c.errorf(f.Pos, fmt.Sprintf("method %v is not exported", name))
+    }
+    let mut targs = clone(explicit)
+    if !hasExplicit {
+        let inferred, ok = c.inferTypeArgs(p, call, tmpl)
+        if !ok {
+            c.argsOnly(p, call)
+            return TInvalid
+        }
+        targs = inferred
+    }
+    let loc, _ = c.funcLoc.get(tmpl)
+    let want = len(p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].TypeParams)
+    if len(targs) != want {
+        c.errorf(call.Pos, fmt.Sprintf("%v takes %v type argument(s), not %v", name, want, len(targs)))
+        c.argsOnly(p, call)
+        return TInvalid
+    }
+    let inst = c.instantiate(p, tmpl, targs, call.Pos, false)
+    let sig, _ = c.info.Sigs.get(inst)
+    let recv = c.ts.list[sig].Params[0]
+    let pl = c.placeOf(f.X)
+    if recv.Mode == syntax.ModeMut && pl.isPlace && (pl.constant || !pl.mutable) {
+        c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v on %v: declare it with let mut", name, exprString(f.X)))
+    }
+    let mut ci = newCallInfo(CallMethod)
+    ci.Func = inst
+    ci.HasRecv = true
+    ci.Recv = recv
+    return c.callSig(p, call, sig, own ci, name)
 }
 
 func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt int) int {

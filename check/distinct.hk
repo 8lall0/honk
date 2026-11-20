@@ -43,7 +43,8 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     let mut xs []syntax.Expr
     let mut modes []int
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
-        if call.Fun is syntax.ESelector(sel) {
+        let rf = recvFun(call.Fun)
+        if rf is syntax.ESelector(sel) {
             append(mut xs, unbox(clone(sel.X)))
             append(mut modes, ci.Recv.Mode)
         }

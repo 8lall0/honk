@@ -161,64 +161,65 @@ struct Checker {
     file int
     fn   int // FuncDecl id, -1 outside functions
     // mutable views (views.hk): which mut []T parameters may grow
-    paramOf      map[int]ParamRef // parameter symbol → its function and index
-    grows        map[string]bool  // ParamRef key → may grow or be replaced
-    growEdges    []GrowEdge       // a parameter passed mut to another
-    viewArgs     []ViewArg        // views passed mut, checked at the end
-    cbArgs       []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
-    cVarArgs     []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
-    argRaw       int              // the type of the last argument checked, before an untyped constant got its final one
-    argCallee    int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
-    argBuiltin   string
-    results      []int
-    lastIsError  bool
-    inHandler    int
-    wholeIs      int               // the is test that is a whole if condition being checked, else -1
-    getLet       int               // the m.get call of a let v, ok = ... being checked (may borrow), else -1
-    ifaceCallees []IfaceCallee     // interface methods called with mut []T arguments (views.hk)
-    goLits       map[int]bool      // own func literals started by go at once (their captures need no clone)
-    matchFull    map[int]bool      // match statements on enums with an arm for every variant
-    loops        []string          // the enclosing loops' labels ("" for none), innermost last
-    handlers     []map[string]int  // active handler scopes, innermost last
-    ownLoops     []LoopCtx         // the ownership checker's enclosing loops
-    ownLocks     []OLock           // borrows in scope (let borrows, is bindings)
-    ownTemp      int               // the last temporary lock (an argument borrowed for a call): -2, -3...
-    distGroups   int               // groups of checked indexes so far (distinct.hk)
-    ownCaps      []map[int]bool    // the captures of the closures being walked, innermost last
-    ownLits      []int             // ... and their FuncLit ids
-    ownLitBodies []syntax.Block    // ... and their bodies (for ?err handlers)
-    closureSyms  map[int]int       // a let-bound closure that borrows → its FuncLit id
-    lockWhy      map[int]string    // an invalidated borrow → what changed
-    ownRan       bool              // the ownership pass ran (no type errors)
-    vlines       []string          // honk check -verify: the ownership IR being written (verify.hk)
-    vclos        map[int]int       // ... a let-bound closure that borrows → its FuncLit id
-    vlitBodies   []syntax.Block    // ... the bodies of the closures being walked
-    generics     map[int]bool      // generic templates (FuncDecl ids)
-    insts        []syntax.FuncDecl // instances of generic functions (renumbered copies)
-    instInfo     []InstInfo
-    instKeys     map[string]int     // template and type arguments → instance id
-    instQueue    []int              // instances whose bodies are to be checked
-    binds        []map[string]int   // type parameters bound while checking an instance
-    genTypes     map[int]GenType    // generic struct symbols
-    genMethods   map[int][]int      // generic struct symbol → its methods (templates)
-    genMethodOf  map[int]int        // a generic method's FuncDecl id → its struct symbol
-    typeInsts    map[string]int     // generic struct or enum and type arguments → the instance type
-    instOf       map[int]int        // an instance's named index → its generic type symbol
-    directSyms   map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
-    payloads     []payloadCtx       // the match variant arms being checked (fields.hk)
-    payloadArms  map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
-    wTypes       map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
-    tagArms      map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
-    tagStack     []tagCtx
-    walkAccess   map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
-    instArgs     map[int][]int    // ... and its type arguments
-    genVariantOf map[int]int      // a generic enum's variant symbol → the enum's symbol
-    variantSets  map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
-    enumVariants map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
-    mapKeys      []MapKeyUse      // map key types, checked at the end
-    hint         int              // the type valueOf expects of the next expression (TInvalid: none)
-    want         int              // the expected type of the expression being checked (TInvalid: none)
-    scopes       []map[string]int // local scopes, innermost last
+    paramOf        map[int]ParamRef // parameter symbol → its function and index
+    grows          map[string]bool  // ParamRef key → may grow or be replaced
+    growEdges      []GrowEdge       // a parameter passed mut to another
+    viewArgs       []ViewArg        // views passed mut, checked at the end
+    cbArgs         []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
+    cVarArgs       []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
+    argRaw         int              // the type of the last argument checked, before an untyped constant got its final one
+    argCallee      int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
+    argBuiltin     string
+    results        []int
+    lastIsError    bool
+    inHandler      int
+    wholeIs        int               // the is test that is a whole if condition being checked, else -1
+    getLet         int               // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    ifaceCallees   []IfaceCallee     // interface methods called with mut []T arguments (views.hk)
+    goLits         map[int]bool      // own func literals started by go at once (their captures need no clone)
+    matchFull      map[int]bool      // match statements on enums with an arm for every variant
+    loops          []string          // the enclosing loops' labels ("" for none), innermost last
+    handlers       []map[string]int  // active handler scopes, innermost last
+    ownLoops       []LoopCtx         // the ownership checker's enclosing loops
+    ownLocks       []OLock           // borrows in scope (let borrows, is bindings)
+    ownTemp        int               // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups     int               // groups of checked indexes so far (distinct.hk)
+    ownCaps        []map[int]bool    // the captures of the closures being walked, innermost last
+    ownLits        []int             // ... and their FuncLit ids
+    ownLitBodies   []syntax.Block    // ... and their bodies (for ?err handlers)
+    closureSyms    map[int]int       // a let-bound closure that borrows → its FuncLit id
+    lockWhy        map[int]string    // an invalidated borrow → what changed
+    ownRan         bool              // the ownership pass ran (no type errors)
+    vlines         []string          // honk check -verify: the ownership IR being written (verify.hk)
+    vclos          map[int]int       // ... a let-bound closure that borrows → its FuncLit id
+    vlitBodies     []syntax.Block    // ... the bodies of the closures being walked
+    generics       map[int]bool      // generic templates (FuncDecl ids)
+    insts          []syntax.FuncDecl // instances of generic functions (renumbered copies)
+    instInfo       []InstInfo
+    instKeys       map[string]int     // template and type arguments → instance id
+    instQueue      []int              // instances whose bodies are to be checked
+    binds          []map[string]int   // type parameters bound while checking an instance
+    genTypes       map[int]GenType    // generic struct symbols
+    genMethods     map[int][]int      // generic struct symbol → its methods (templates)
+    genMethodOf    map[int]int        // a generic method's FuncDecl id → its struct symbol
+    genMethodTmpls map[string]int     // "named.Method" → a method with type parameters of its own (its template)
+    typeInsts      map[string]int     // generic struct or enum and type arguments → the instance type
+    instOf         map[int]int        // an instance's named index → its generic type symbol
+    directSyms     map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
+    payloads       []payloadCtx       // the match variant arms being checked (fields.hk)
+    payloadArms    map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
+    wTypes         map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
+    tagArms        map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
+    tagStack       []tagCtx
+    walkAccess     map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
+    instArgs       map[int][]int    // ... and its type arguments
+    genVariantOf   map[int]int      // a generic enum's variant symbol → the enum's symbol
+    variantSets    map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants   map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
+    mapKeys        []MapKeyUse      // map key types, checked at the end
+    hint           int              // the type valueOf expects of the next expression (TInvalid: none)
+    want           int              // the expected type of the expression being checked (TInvalid: none)
+    scopes         []map[string]int // local scopes, innermost last
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
@@ -1308,11 +1309,41 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth
 func (c mut Checker) signatures(p load.Program, m int) {
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
-            if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
-                c.signature(p, p.Modules[m].Files[f].Funcs[i], m, f)
+            let fd = p.Modules[m].Files[f].Funcs[i]
+            if !c.isGeneric(fd.Id) {
+                c.signature(p, fd, m, f)
+            } else if fd.HasRecv && len(fd.TypeParams) > 0 && !c.genMethodOf.has(fd.Id) {
+                c.genericMethodDecl(p, fd, m, f)
             }
         }
     }
+}
+
+// genericMethodDecl registers a method with type parameters of its own
+// (func (e mut Encoder) Encode[T any](v T) error): each call infers or
+// names them and calls an instance (genericMethodCall).
+func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m int, f int) {
+    let rt = c.resolveType(p, fd.Recv.Type, m, f)
+    let n = c.ts.methodsOf(rt)
+    if n < 0 || c.ts.named[n].Kind == NIface || c.ts.named[n].Mod != m {
+        if rt != TInvalid {
+            c.errorf(fd.Pos, "methods can only be declared on a struct, enum or defined type of this module")
+        }
+        return
+    }
+    let key = fmt.Sprintf("%v.%v", n, fd.Name)
+    if c.ts.named[n].Methods.has(fd.Name) || c.genMethodTmpls.has(key) {
+        c.errorf(fd.Pos, fmt.Sprintf("method %v.%v redeclared", c.ts.named[n].Name, fd.Name))
+        return
+    }
+    if c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, fd.Name) >= 0 {
+        c.errorf(fd.Pos, fmt.Sprintf("%v has both a field and a method named %v", c.ts.named[n].Name, fd.Name))
+    }
+    if fd.Name == "drop" || fd.Name == "clone" {
+        c.errorf(fd.Pos, fmt.Sprintf("a %v method cannot have type parameters", fd.Name))
+        return
+    }
+    c.genMethodTmpls.set(own key, fd.Id)
 }
 
 func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int) {
@@ -1331,7 +1362,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
             }
             return
         }
-        if c.ts.named[n].Methods.has(fd.Name) {
+        if c.ts.named[n].Methods.has(fd.Name) && len(fd.TypeParams) == 0 {
             c.errorf(fd.Pos, fmt.Sprintf("method %v.%v redeclared", c.ts.named[n].Name, fd.Name))
         }
         if c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, fd.Name) >= 0 {
@@ -1340,7 +1371,9 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
         if c.ts.named[n].Kind == NDefined && (fd.Name == "drop" || fd.Name == "clone") {
             c.errorf(fd.Pos, fmt.Sprintf("%v is a copy type: it cannot have a %v method", c.ts.named[n].Name, fd.Name))
         }
-        c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
+        if len(fd.TypeParams) == 0 {
+            c.ts.named[n].Methods.set(clone(fd.Name), fd.Id)
+        }
         append(mut ps, PType{ Mode: fd.Recv.Mode, T: rt })
         match fd.Name {
             "drop" {
@@ -1362,7 +1395,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
     }
     let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
     let sig = c.ts.function(own ps, own rs, variadic)
-    if fd.HasRecv && n >= 0 {
+    if fd.HasRecv && n >= 0 && len(fd.TypeParams) == 0 {
         c.ts.named[n].MSigs.set(clone(fd.Name), sig)
         if cloneBad {
             c.errorf(fd.Pos, fmt.Sprintf("a clone method must return %v", c.ts.named[n].Name))

@@ -135,7 +135,8 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
         let mut n, _ = g.fnNames.get(ci.Func)
         name = n
         if ci.Kind == CallMethod {
-            if call.Fun is syntax.ESelector(sel) {
+            let rf = recvFun(call.Fun)
+            if rf is syntax.ESelector(sel) {
                 if g.c.ts.kind(g.c.typeOf(sel.X)) == KPointer && ci.Recv.Mode == syntax.ModeOwn {
                     // an own receiver through a box: the boxes are consumed, like unbox
                     let mut v, t = g.move(p, sel.X)

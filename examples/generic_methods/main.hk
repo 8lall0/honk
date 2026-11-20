@@ -1,0 +1,32 @@
+// Methods with type parameters of their own: inferred or explicit, with
+// read, mut and own receivers.
+module main
+import "fmt"
+struct Box {
+    items []string
+}
+func (b mut Box) Put[T any](v T) {
+    append(mut b.items, fmt.Sprintf("%v", v))
+}
+func (b Box) Zero[T any]() T {
+    let z T
+    return z
+}
+func (b own Box) Into[T any](f func(string) T) []T {
+    let mut out []T
+    for s in b.items {
+        append(mut out, f(s))
+    }
+    return out
+}
+func main() {
+    let mut b Box
+    b.Put(1)
+    b.Put[string]("two")
+    b.Put(3.5)
+    fmt.Println(b.items, b.Zero[int](), b.Zero[string]() == "")
+    let lens = b.Into(func(s string) int {
+        return len(s)
+    })
+    fmt.Println(lens)
+}

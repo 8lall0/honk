@@ -378,6 +378,20 @@ for name, f in fields(v, "json", "omitempty string") {
 
 `fields(v, key)` also walks the lowercase fields that carry `key` in their tag, from any module: tagging a field is its module's choice to show it to that key's readers (untagged lowercase fields stay hidden). `fields(v, key, options)` checks the tags it walks: in each `key` value, the items after the first (the first is a name) must be among `options` (separated by spaces or commas), else it is an error at the tag. The key and options are string literals; `tag(f, key)` takes the field variable of an enclosing `fields` loop. `honk fmt` aligns tags in a column.
 
+#### Generic methods
+
+A method may have type parameters of its own, on any struct, enum or defined type (generic or not):
+
+```
+func (e mut Encoder) Encode[T any](v T) error { ... }
+func (b Box) Zero[T any]() T { ... }
+
+enc.Encode(user)          // T inferred from the arguments
+b.Zero[int]()             // or written
+```
+
+They are instantiated per call like generic functions (checked per instance against their constraints). They are not part of the type's method set for interfaces: a generic method cannot satisfy an interface method. `drop` and `clone` cannot have type parameters.
+
 ### Interfaces
 
 An interface names a set of methods. A type implements it **implicitly**, as in Go, by having those methods; there is no `implements` declaration.

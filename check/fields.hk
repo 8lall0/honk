@@ -453,3 +453,23 @@ func typeArgOf(e syntax.Expr) (syntax.TypeExpr, bool) {
     }
     return syntax.ExprToType(e)
 }
+
+// recvFun is a method call's callee without its type arguments
+// (x.M[T](...) calls x.M): where the receiver is read.
+func recvFun(fun syntax.Expr) syntax.Expr {
+    match fun {
+        syntax.EIndex(x) {
+            if x.X is syntax.ESelector(_) {
+                return unbox(clone(x.X))
+            }
+        }
+        syntax.EInst(x) {
+            if x.X is syntax.ESelector(_) {
+                return unbox(clone(x.X))
+            }
+        }
+        else {
+        }
+    }
+    return clone(fun)
+}

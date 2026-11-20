@@ -788,7 +788,8 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         c.ocloneFunc(call.Args[0].X)
     }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
-        if call.Fun is syntax.ESelector(sel) {
+        let rf = recvFun(call.Fun)
+        if rf is syntax.ESelector(sel) {
             c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name)
         }
     } else if ci.Kind == CallValue {

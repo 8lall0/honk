@@ -715,7 +715,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         c.vcloneFunc(call.Args[0].X)
     }
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
-        if call.Fun is syntax.ESelector(sel) {
+        let rf = recvFun(call.Fun)
+        if rf is syntax.ESelector(sel) {
             c.varg(p, sel.X, ci.Recv.Mode, "r")
         }
     } else if ci.Kind == CallValue {

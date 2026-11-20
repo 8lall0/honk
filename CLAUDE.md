@@ -251,6 +251,18 @@ changed) before committing.
   pushed by c.block like payloads), a constant in Info.TypeNames, and a
   use of f. honk fmt: `alignTags` (runs of consecutive tagged fields).
   examples/field_tags: a kv codec in another module.
+- **Generic methods** (2026-11-20, for json's Encoder.Encode/Decoder.
+  Decode without reflection): `func (e mut Enc) Encode[T any](v T)`: a
+  method with type parameters on a non-generic type is registered in
+  `c.genMethodTmpls` ("named.Method" → template; `genericMethodDecl`,
+  from signatures; no Methods/MSigs entry, so no interface satisfies
+  through it, and signature() skips registering its instances); a call
+  (`genericMethodCall`, from methodCall; explicit `x.M[T](...)` through
+  `genMethodOn` in the EInst/EIndex call cases) infers with
+  inferTypeArgs, instantiates, and calls the instance as a CallMethod.
+  Receivers are read through `recvFun(call.Fun)` (peels the type
+  arguments) in own.hk, verify.hk, gexpr, gsched, distinct. Before,
+  such a method was silently dropped.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
