@@ -31,6 +31,9 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
     }
     for j in 0..len(fd.Params) {
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
+        if fd.Params[j].Variadic && fd.Params[j].Mode == syntax.ModeMut && ps >= 0 {
+            c.syms[ps].MutVar = true
+        }
         c.paramOf.set(ps, ParamRef{ Fn: fd.Id, Idx: j })
         if !fd.HasBody && isStdPath(c.modPaths[m]) && !fillsOnly(fmt.Sprintf("%v.%v", c.modPaths[m], fd.Name)) {
             c.growParam(ps) // a native may do anything with it
@@ -616,6 +619,8 @@ func (c mut Checker) assignTarget(p load.Program, t syntax.Expr, pos syntax.Pos)
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: declare it with let mut", target))
     } else if !pl.mutable {
         c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: it is not mutable (let mut, or a mut parameter)", target))
+    } else if pl.root >= 0 && c.syms[pl.root].MutVar {
+        c.errorf(s.Pos, fmt.Sprintf("cannot assign to %v: the arguments of a mut variadic parameter are lent; fill them through type tests (if %v is int(n) { n = 1 })", target, target))
     } else if pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && c.ts.isIface(tt) && !c.syms[pl.root].Slot {
         if c.paramOf.has(pl.root) {
             // a mut interface parameter replaced whole: its callers must pass

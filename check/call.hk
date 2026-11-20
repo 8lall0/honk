@@ -379,10 +379,13 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.errorf(pos, fmt.Sprintf("%v: cannot pass constant %v as mut", fname, exprString(a.X)))
         } else if !pl.mutable {
             c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
+        } else if pl.root >= 0 && c.syms[pl.root].MutVar && (pl.direct && !a.Spread || callee == -2) {
+            c.errorf(pos, fmt.Sprintf("%v: the arguments of the mut variadic parameter %v are lent: pass one element to a function, not the list, and not to %v", fname, c.syms[pl.root].Name, fname))
         } else if pl.direct {
             c.paramPassed(pl.root, callee, builtin, i)
         }
-        if pt.T > 0 && c.ts.isIface(pt.T) && pl.isPlace && (callee >= 0 || callee <= ifaceBase) && (t != pt.T || pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root)) {
+        if pt.T > 0 && c.ts.isIface(pt.T) && pl.isPlace && (callee >= 0 || callee <= ifaceBase) && (t != pt.T || pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root) ||
+            pl.root >= 0 && c.syms[pl.root].MutVar) {
             // a value converted to the interface, or a view of one: fine unless
             // the callee replaces the interface (checkViewArgs)
             append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: exprString(a.X), Name: clone(fname), Iface: true })

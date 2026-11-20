@@ -1138,8 +1138,22 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
     }
     if op == "+" || op == "-" || op == "*" {
         if g.c.ts.u(t) == TRune {
-            g.errorf(e.Pos, "rune arithmetic")
-            return "0", t
+            // in 64 bits (two code points cannot overflow it), then the
+            // result must be a code point, as rune(n) checks
+            let a64 = g.newTmp()
+            let b64 = g.newTmp()
+            let w = g.newTmp()
+            g.emit(sp("%s = sext i32 %s to i64", a64, l))
+            g.emit(sp("%s = sext i32 %s to i64", b64, r))
+            let mut k = "add"
+            if op == "-" {
+                k = "sub"
+            } else if op == "*" {
+                k = "mul"
+            }
+            g.emit(sp("%s = %s i64 %s, %s", w, k, a64, b64))
+            g.emit(sp("%s = call i32 @honk_rune_check(i64 %s, %%str %s)", v, w, g.strConst(g.c.posText(e.Pos))))
+            return v, t
         }
         let mut kind = "add"
         match op {

@@ -795,7 +795,8 @@ sum("spread", xs...)       // xs is a []int
 ```
 
 - By default the arguments are **read borrows**, like any read parameter: the caller keeps them. With `own ...T` the function takes ownership of every argument (`own` at the call site for named values), and the slice it receives is its own.
-- A variadic parameter cannot be `mut`, and `xs...` must be the only argument for the variadic part.
+- `xs...` must be the only argument for the variadic part.
+- A `mut` variadic parameter takes interface values (`a mut ...any`): each argument is a mutable place lent for the call, as a `mut` interface argument (`fmt.Sscan(s, mut x, mut y)`). The function fills them through type tests (`if a[i] is int(n) { n = 5 }`) or methods; it cannot assign them, move them out, grow the list or pass it on whole, except spread to another `mut` variadic parameter (`mut a...`).
 - `...any` accepts values of every type, as `fmt.Println(args ...any)` does.
 
 ### Multiple returns
@@ -1518,7 +1519,7 @@ The standard library ships with the compiler and is imported by name, as in Go: 
 | `path` | `Join`, `Split`, `Base`, `Dir`, `Ext`, `Clean`, `IsAbs` |
 | `errors` | `New`, `Is` |
 | `io` | interfaces `Reader`, `Writer`, `Closer`, `Seeker`, `StringWriter`, `ReadSeeker`, `ReadWriter`, `ReadCloser`, `WriteCloser`; `Copy`, `ReadAll`, `ReadFull`, `ReadAtLeast`, `WriteString`, `LimitReader` (`LimitedReader`), `Discard` (a type: `io.Discard{}`); `EOF`, `ErrUnexpectedEOF`, `ErrShortBuffer`, `ErrShortWrite`; `SeekStart`, `SeekCurrent`, `SeekEnd` |
-| `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (Go's verbs, checked when the template is a literal; `Errorf` keeps sentinels) |
+| `fmt` | `Stringer`; `Print`, `Println`, `Printf`, `Sprint`, `Sprintln`, `Sprintf`, `Errorf`, `Fprint`, `Fprintln`, `Fprintf` (Go's verbs, checked when the template is a literal; `%T` is the type as Honk writes it; `Errorf` keeps sentinels); scanning as Go's: `Sscan`, `Sscanln`, `Sscanf`, `Fscan`, `Fscanln`, `Fscanf`, `Scan`, `Scanln`, `Scanf` into `mut ...any` operands (booleans, integers with base prefixes for `%v`, floats, strings, `[]u8`, `%q`, `%x`, `%c`, widths; Go's error texts), `Scanner` and `ScanState` for types that scan themselves (from their operand's token) |
 | `bytes` | `Buffer` (`NewBuffer`, `NewBufferString`; a Reader and a Writer), `Equal`, `Index`, `Contains`, `HasPrefix`, `HasSuffix` |
 | `thread` | `Pool` (`NewPool`, `New`, `Default`; methods `Go`, `Size`, `Resize`) |
 | `context` | cancellation, Go's `context` without values: `Background`, `WithCancel(parent) (Context, func())`, `WithTimeout(parent, d)`, `WithDeadline(parent, t)`; methods `Done() chan bool` (closed when done), `Err()` (`error.No`, `Canceled` or `DeadlineExceeded`), `Deadline() (time.Time, bool)`. A child is done with its parent; canceling it leaves the parent alone |

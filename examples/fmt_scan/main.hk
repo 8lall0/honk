@@ -1,0 +1,117 @@
+// fmt's scanning (Sscan, Sscanln, Sscanf, Fscan) into mut ...any operands,
+// Go 1.27's results and error texts (main.go.txt; Honk prints a rune as 'a'
+// and the strings of a slice quoted), and %T.
+module main
+
+import "bytes"
+import "fmt"
+
+func try(n int, err error) {
+    if err == error.No {
+        fmt.Println(n, "<nil>")
+    } else {
+        fmt.Println(n, err)
+    }
+}
+
+func main() {
+    let mut a = 0
+    let mut b = 0
+    let mut s = ""
+    let mut f = 0.0
+    let mut t = false
+    let mut u = u8(0)
+    let mut r = 'x'
+    let n1, e1 = fmt.Sscan("12 -7\n hello 2.5 true", mut a, mut b, mut s, mut f, mut t)
+    try(n1, e1)
+    fmt.Println(a, b, s, f, t)
+    let n2, e2 = fmt.Sscan("0x1F 0b101 0o17", mut a, mut b, mut u)
+    try(n2, e2)
+    fmt.Println(a, b, u)
+    let n3, e3 = fmt.Sscan("300", mut u)
+    try(n3, e3)
+    let n4, e4 = fmt.Sscan("abc", mut a)
+    try(n4, e4)
+    let n5, e5 = fmt.Sscan("1", mut a, mut b)
+    try(n5, e5)
+    let n6, e6 = fmt.Sscan("", mut a)
+    try(n6, e6)
+    let n7, e7 = fmt.Sscan("1.5e3 xyz", mut f, mut t)
+    try(n7, e7)
+    let n8, e8 = fmt.Sscanln("1 2\n3", mut a, mut b)
+    try(n8, e8)
+    let n9, e9 = fmt.Sscanln("1\n2", mut a, mut b)
+    try(n9, e9)
+    let n10, e10 = fmt.Sscanln("1 2 3", mut a, mut b)
+    try(n10, e10)
+    let n11, e11 = fmt.Sscanf("10-20 x", "%d-%d %s", mut a, mut b, mut s)
+    try(n11, e11)
+    fmt.Println(a, b, s)
+    let n12, e12 = fmt.Sscanf("age: 42", "age: %d", mut a)
+    try(n12, e12)
+    let n13, e13 = fmt.Sscanf("age 42", "age: %d", mut a)
+    try(n13, e13)
+    let n14, e14 = fmt.Sscanf("ff 11", "%x %b", mut a, mut b)
+    try(n14, e14)
+    fmt.Println(a, b)
+    let n15, e15 = fmt.Sscanf("abc", "%c%c", mut r, mut a)
+    try(n15, e15)
+    fmt.Println(r, a)
+    let n16, e16 = fmt.Sscanf("\"q s\" 3", "%q %d", mut s, mut a)
+    try(n16, e16)
+    fmt.Println(s, a)
+    let n17, e17 = fmt.Sscanf("12345", "%3d%d", mut a, mut b)
+    try(n17, e17)
+    fmt.Println(a, b)
+    let n18, e18 = fmt.Sscanf("1", "%d %d", mut a, mut b)
+    try(n18, e18)
+    let n19, e19 = fmt.Sscanf("1 2", "%d", mut a, mut b)
+    try(n19, e19)
+    let n20, e20 = fmt.Sscanf("x", "%d", mut a)
+    try(n20, e20)
+    let n21, e21 = fmt.Sscanf("1", "%y", mut a)
+    try(n21, e21)
+    let n22, e22 = fmt.Sscanf("T", "%t", mut t)
+    try(n22, e22)
+    fmt.Println(t)
+    let mut words []string
+    let mut rd = bytes.NewBufferString("one two\nthree")
+    for {
+        let mut w = ""
+        let n, err = fmt.Fscan(mut rd, mut w)
+        if n == 0 {
+            fmt.Println("end:", err)
+            break
+        }
+        append(mut words, own w)
+    }
+    fmt.Println(words)
+    let n23, e23 = fmt.Sscan("-12", mut u)
+    try(n23, e23)
+    let n24, e24 = fmt.Sscan("9223372036854775808", mut a)
+    try(n24, e24)
+    let n25, e25 = fmt.Sscan("+5", mut a)
+    try(n25, e25)
+    fmt.Println(a)
+    // a type scanning itself, and %T
+    let mut c Celsius
+    let n26, e26 = fmt.Sscan("21.5C", mut c)
+    try(n26, e26)
+    fmt.Printf("%v %T %T %T\n", c.deg, c, words, 'x')
+}
+
+struct Celsius {
+    deg f64
+}
+
+func (c mut Celsius) Scan(state mut fmt.ScanState, verb rune) error {
+    let tok, err = state.Token(true, func(r rune) bool {
+        return r != 'C'
+    })
+    if err != error.No {
+        return err
+    }
+    let s, _ = string(tok)
+    let _, perr = fmt.Sscan(s, mut c.deg)
+    return perr
+}

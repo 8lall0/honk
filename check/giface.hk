@@ -86,8 +86,13 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
             name, drop, table, str(len(entries)), text, g.dbgDescType(t)))
         return name
     }
-    append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr } { ptr %s, ptr %s, i64 %d, ptr %s }\n",
-        name, drop, table, str(len(entries)), text))
+    // the fifth field: the type's name, for %T ("- <type>", as dbgDescType's
+    // "honk_type_N <type>" under -g)
+    let tn = sp("- %s", g.c.ts.str(t))
+    let tg = sp("@\"tname.%s\"", mangle(g.c.ts.str(t)))
+    append(mut g.globals, sp("%s = private constant [%d x i8] c\"%s\\00\"\n", tg, str(len(tn) + 1), irBytes(tn)))
+    append(mut g.globals, sp("%s = private constant { ptr, ptr, i64, ptr, ptr } { ptr %s, ptr %s, i64 %d, ptr %s, ptr %s }\n",
+        name, drop, table, str(len(entries)), text, tg))
     return name
 }
 

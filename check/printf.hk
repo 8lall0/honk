@@ -68,7 +68,7 @@ func parseVerbs(t string) ([]FVerb, string) {
             return vs, "a verb is one ASCII letter after %"
         }
         let r = rune(c)
-        if r == 'T' || r == 'p' || r == 'w' {
+        if r == 'p' || r == 'w' {
             return vs, fmt.Sprintf("%%%v is not supported", str(r))
         }
         if !isVerb(r) {
@@ -85,7 +85,7 @@ func parseVerbs(t string) ([]FVerb, string) {
 
 func isVerb(r rune) bool {
     match r {
-        'v', 'd', 's', 'q', 'x', 'X', 'o', 'b', 'c', 'U', 'e', 'E', 'f', 'F', 'g', 'G', 't' {
+        'v', 'd', 's', 'q', 'x', 'X', 'o', 'b', 'c', 'U', 'e', 'E', 'f', 'F', 'g', 'G', 't', 'T' {
             return true
         }
         else {
@@ -113,7 +113,8 @@ func (c Checker) printfLike(name string, params []PType) bool {
     if n < 2 || !strings.HasSuffix(name, "f") {
         return false
     }
-    return c.ts.u(params[n - 2].T) == TString && c.ts.elem(params[n - 1].T) == TAny
+    // (a mut ...any is a scanf: its verbs read, and are checked as it runs)
+    return c.ts.u(params[n - 2].T) == TString && c.ts.elem(params[n - 1].T) == TAny && params[n - 1].Mode != syntax.ModeMut
 }
 
 // checkPrintf checks a literal template (argument ti of call) against the
@@ -176,7 +177,7 @@ func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
 
 // verbFits: "" when verb r can format a t, else what it needs.
 func (c mut Checker) verbFits(r rune, t int) string {
-    if t == TInvalid || c.ts.isIface(t) || r == 'v' {
+    if t == TInvalid || c.ts.isIface(t) || r == 'v' || r == 'T' {
         return ""
     }
     let u = c.ts.u(t)

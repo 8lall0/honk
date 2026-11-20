@@ -1,0 +1,958 @@
+module fmt
+
+import "bytes"
+import "errors"
+import "io"
+import "os"
+import "strconv"
+import "unicode/utf8"
+
+// Scanner is a type that scans itself (as Go's): Scan reads its text
+// through the state, for the verb (v for Scan and Sscan).
+interface Scanner {
+    mut Scan(state mut ScanState, verb rune) error
+}
+
+// ScanState is what a Scanner reads from.
+interface ScanState {
+    mut ReadRune() (rune, int, error)
+    mut UnreadRune() error
+    mut SkipSpace()
+    mut Token(skipSpace bool, f func(rune) bool) ([]u8, error)
+    Width() (int, bool)
+}
+
+let hugeWid = 1 << 30
+
+// ss is a scan in progress (Go's ss): runes read one at a time from the
+// input (passed to each method: a borrow is never stored), with one rune
+// of unread, and the newline rules of the function scanning.
+struct ss {
+    last      rune // the last rune read (UnreadRune gives it back)
+    lastSize  int
+    unread    bool
+    count     int // runes consumed
+    atEOF     bool
+    nlIsSpace bool // a newline counts as space (Scan, Sscan, Fscan)
+    nlIsEnd   bool // a newline ends the input (the ln forms)
+    argLimit  int  // runes the current operand may read (a width)
+    limit     int
+    maxWid    int
+    widSet    bool
+    buf       string
+    err       error
+    hitEOF    bool // the last rune asked for was past the end
+}
+
+func newSS(nlIsSpace bool, nlIsEnd bool) ss {
+    return ss{ nlIsSpace: nlIsSpace, nlIsEnd: nlIsEnd, argLimit: hugeWid, limit: hugeWid, maxWid: hugeWid }
+}
+
+// rawRune reads the next rune (size 0 at the end): a byte at a time,
+// so that nothing past it is consumed.
+func (s mut ss) rawRune(rd mut io.Reader) (rune, int) {
+    if s.unread {
+        s.unread = false
+        return s.last, s.lastSize
+    }
+    let mut b = make([]u8, 1)
+    let mut bs []u8
+    for {
+        let n, err = rd.Read(mut b)
+        if n > 0 {
+            append(mut bs, b[0])
+            if utf8.FullRune(bs) || len(bs) >= 4 {
+                break
+            }
+            continue
+        }
+        if err != error.No {
+            if !errors.Is(err, io.EOF) && s.err == error.No {
+                s.err = err
+            }
+            if len(bs) == 0 {
+                return rune(0), 0 // the end (a rune has a size)
+            }
+            break
+        }
+    }
+    let c, size = utf8.DecodeRune(bs)
+    s.last = c
+    s.lastSize = size
+    return c, size
+}
+
+// readRune is Go's ss.ReadRune: io.EOF past the operand's limit, at the
+// end, or after a newline that ends the input.
+func (s mut ss) readRune(rd mut io.Reader) (rune, int, error) {
+    if s.atEOF || s.count >= s.argLimit {
+        return rune(0), 0, io.EOF
+    }
+    let c, size = s.rawRune(mut rd)
+    if size == 0 {
+        s.atEOF = true
+        return rune(0), 0, io.EOF
+    }
+    s.count++
+    if s.nlIsEnd && c == '\n' {
+        s.atEOF = true
+    }
+    return c, size, error.No
+}
+
+// getRune is the next rune; at the end hitEOF is set (and the rune is 0).
+func (s mut ss) getRune(rd mut io.Reader) rune {
+    let c, _, err = s.readRune(mut rd)
+    s.hitEOF = err != error.No
+    if s.hitEOF {
+        return rune(0)
+    }
+    return c
+}
+
+// unreadRune gives the last rune back.
+func (s mut ss) unreadRune() {
+    s.unread = true
+    s.atEOF = false
+    s.count--
+}
+
+func (s mut ss) fail(msg string) {
+    if s.err == error.No {
+        s.err = error(clone(msg))
+    }
+}
+
+func (s mut ss) failWith(err error) {
+    if s.err == error.No {
+        s.err = clone(err)
+    }
+}
+
+// isSpace is Go's scan isSpace (Unicode white space).
+func isSpace(r rune) bool {
+    let c = int(r)
+    return c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a ||
+        c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+// SkipSpace skips spaces; a newline is one only where it counts as
+// space, else it is an error ("unexpected newline").
+func (s mut ss) SkipSpace(rd mut io.Reader) {
+    for s.err == error.No {
+        let r = s.getRune(mut rd)
+        if s.hitEOF {
+            return
+        }
+        if r == '\r' && s.peek(mut rd, "\n") {
+            continue
+        }
+        if r == '\n' {
+            if s.nlIsSpace {
+                continue
+            }
+            s.fail("unexpected newline")
+            return
+        }
+        if !isSpace(r) {
+            s.unreadRune()
+            return
+        }
+    }
+}
+
+// Token skips space if asked, then reads the runes f accepts.
+func (s mut ss) token(rd mut io.Reader, skipSpace bool, f func(rune) bool) ([]u8, error) {
+    if skipSpace {
+        s.SkipSpace(mut rd)
+    }
+    let mut out = ""
+    for s.err == error.No {
+        let r = s.getRune(mut rd)
+        if s.hitEOF {
+            break
+        }
+        if !f(r) {
+            s.unreadRune()
+            break
+        }
+        append_rune(mut out, r)
+    }
+    return []u8(out), clone(s.err)
+}
+
+func notSpace(r rune) bool {
+    return !isSpace(r)
+}
+
+func (s mut ss) consume(rd mut io.Reader, ok string, accept bool) bool {
+    let r = s.getRune(mut rd)
+    if s.hitEOF {
+        return false
+    }
+    if indexRune(ok, r) {
+        if accept {
+            append_rune(mut s.buf, r)
+        }
+        return true
+    }
+    if accept {
+        s.unreadRune()
+    }
+    return false
+}
+
+func indexRune(s string, r rune) bool {
+    for c in s {
+        if c == r {
+            return true
+        }
+    }
+    return false
+}
+
+func (s mut ss) peek(rd mut io.Reader, ok string) bool {
+    let r = s.getRune(mut rd)
+    if s.hitEOF {
+        return false
+    }
+    s.unreadRune()
+    return indexRune(ok, r)
+}
+
+func (s mut ss) notEOF(rd mut io.Reader) {
+    let _ = s.getRune(mut rd)
+    if s.hitEOF {
+        s.failWith(io.EOF)
+        return
+    }
+    s.unreadRune()
+}
+
+func (s mut ss) accept(rd mut io.Reader, ok string) bool {
+    return s.consume(mut rd, ok, true)
+}
+
+func (s mut ss) okVerb(verb rune, okVerbs string, typ string) bool {
+    if indexRune(okVerbs, verb) {
+        return true
+    }
+    s.fail("bad verb '%" + str(verb) + "' for " + typ)
+    return false
+}
+
+func (s mut ss) scanBool(rd mut io.Reader, verb rune) bool {
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err != error.No || !s.okVerb(verb, "tv", "boolean") {
+        return false
+    }
+    let r = s.getRune(mut rd)
+    if r == '0' {
+        return false
+    }
+    if r == '1' {
+        return true
+    }
+    if r == 't' || r == 'T' {
+        if s.accept(mut rd, "rR") && (!s.accept(mut rd, "uU") || !s.accept(mut rd, "eE")) {
+            s.fail("syntax error scanning boolean")
+        }
+        return true
+    }
+    if r == 'f' || r == 'F' {
+        if s.accept(mut rd, "aA") && (!s.accept(mut rd, "lL") || !s.accept(mut rd, "sS") || !s.accept(mut rd, "eE")) {
+            s.fail("syntax error scanning boolean")
+        }
+        return false
+    }
+    return false
+}
+
+let binaryDigits = "01"
+let octalDigits = "01234567"
+let decimalDigits = "0123456789"
+let hexDigits = "0123456789aAbBcCdDeEfF"
+let signChars = "+-"
+
+func (s mut ss) getBase(rd mut io.Reader, verb rune) (int, string) {
+    s.okVerb(verb, "bdoUxXv", "integer")
+    if verb == 'b' {
+        return 2, binaryDigits
+    }
+    if verb == 'o' {
+        return 8, octalDigits
+    }
+    if verb == 'x' || verb == 'X' || verb == 'U' {
+        return 16, hexDigits
+    }
+    return 10, decimalDigits
+}
+
+func (s mut ss) scanNumber(rd mut io.Reader, digits string, haveDigits bool) string {
+    if !haveDigits {
+        s.notEOF(mut rd)
+        if s.err != error.No {
+            return ""
+        }
+        if !s.accept(mut rd, digits) {
+            s.fail("expected integer")
+            return ""
+        }
+    }
+    for s.accept(mut rd, digits) {
+    }
+    return clone(s.buf)
+}
+
+func (s mut ss) scanRune(rd mut io.Reader, bits int) int {
+    s.notEOF(mut rd)
+    if s.err != error.No {
+        return 0
+    }
+    let r = s.getRune(mut rd)
+    let x = int(r)
+    if bits < 64 && (x >= (1 << (bits - 1)) || x < -(1 << (bits - 1))) {
+        s.fail("overflow on character value " + str(r))
+    }
+    return x
+}
+
+func (s mut ss) scanBasePrefix(rd mut io.Reader) (int, string, bool) {
+    if !s.peek(mut rd, "0") {
+        return 0, decimalDigits + "_", false
+    }
+    s.accept(mut rd, "0")
+    if s.peek(mut rd, "bB") {
+        s.consume(mut rd, "bB", true)
+        return 0, binaryDigits + "_", true
+    }
+    if s.peek(mut rd, "oO") {
+        s.consume(mut rd, "oO", true)
+        return 0, octalDigits + "_", true
+    }
+    if s.peek(mut rd, "xX") {
+        s.consume(mut rd, "xX", true)
+        return 0, hexDigits + "_", true
+    }
+    return 0, octalDigits + "_", true
+}
+
+func (s mut ss) scanInt(rd mut io.Reader, verb rune, bits int) int {
+    if verb == 'c' {
+        return s.scanRune(mut rd, bits)
+    }
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err != error.No {
+        return 0
+    }
+    let mut base, digits = s.getBase(mut rd, verb)
+    let mut have = false
+    if verb == 'U' {
+        if !s.consume(mut rd, "U", false) || !s.consume(mut rd, "+", false) {
+            s.fail("bad unicode format ")
+        }
+    } else {
+        s.accept(mut rd, signChars)
+        if verb == 'v' {
+            let b, d, h = s.scanBasePrefix(mut rd)
+            base = b
+            digits = d
+            have = h
+        }
+    }
+    let tok = s.scanNumber(mut rd, digits, have)
+    if s.err != error.No {
+        return 0
+    }
+    let i, err = strconv.ParseInt(tok, base)
+    if err != error.No {
+        s.failWith(err)
+        return 0
+    }
+    if bits < 64 && (i >= (1 << (bits - 1)) || i < -(1 << (bits - 1))) {
+        s.fail("integer overflow on token " + tok)
+    }
+    return i
+}
+
+func (s mut ss) scanUint(rd mut io.Reader, verb rune, bits int) u64 {
+    if verb == 'c' {
+        return u64(s.scanRune(mut rd, bits))
+    }
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err != error.No {
+        return 0
+    }
+    let mut base, digits = s.getBase(mut rd, verb)
+    let mut have = false
+    if verb == 'U' {
+        if !s.consume(mut rd, "U", false) || !s.consume(mut rd, "+", false) {
+            s.fail("bad unicode format ")
+        }
+    } else if verb == 'v' {
+        let b, d, h = s.scanBasePrefix(mut rd)
+        base = b
+        digits = d
+        have = h
+    }
+    let tok = s.scanNumber(mut rd, digits, have)
+    if s.err != error.No {
+        return 0
+    }
+    let i, err = strconv.ParseUint(tok, base)
+    if err != error.No {
+        s.failWith(err)
+        return 0
+    }
+    if bits < 64 && i >= (u64(1) << u64(bits)) {
+        s.fail("unsigned integer overflow on token " + tok)
+    }
+    return i
+}
+
+func (s mut ss) floatToken(rd mut io.Reader) string {
+    s.buf = ""
+    if s.accept(mut rd, "nN") && s.accept(mut rd, "aA") && s.accept(mut rd, "nN") {
+        return clone(s.buf)
+    }
+    s.accept(mut rd, signChars)
+    if s.accept(mut rd, "iI") && s.accept(mut rd, "nN") && s.accept(mut rd, "fF") {
+        return clone(s.buf)
+    }
+    let mut digits = decimalDigits + "_"
+    let mut exp = "eEpP"
+    if s.accept(mut rd, "0") && s.accept(mut rd, "xX") {
+        digits = hexDigits + "_"
+        exp = "pP"
+    }
+    for s.accept(mut rd, digits) {
+    }
+    if s.accept(mut rd, ".") {
+        for s.accept(mut rd, digits) {
+        }
+    }
+    if s.accept(mut rd, exp) {
+        s.accept(mut rd, signChars)
+        for s.accept(mut rd, decimalDigits + "_") {
+        }
+    }
+    return clone(s.buf)
+}
+
+func (s mut ss) scanFloat(rd mut io.Reader, verb rune, single bool) f64 {
+    let mut name = "float64"
+    if single {
+        name = "float32"
+    }
+    if !s.okVerb(verb, "beEfFgGv", name) {
+        return 0.0
+    }
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err != error.No {
+        return 0.0
+    }
+    let tok = s.floatToken(mut rd)
+    let f, err = strconv.ParseFloat(tok)
+    if err != error.No {
+        s.failWith(err)
+        return 0.0
+    }
+    if single && (f > 3.4028234663852886e38 || f < -3.4028234663852886e38) {
+        s.fail("strconv.ParseFloat: parsing " + strconv.Quote(tok) + ": value out of range")
+    }
+    return f
+}
+
+func (s mut ss) convertString(rd mut io.Reader, verb rune) string {
+    if !s.okVerb(verb, "svqxX", "string") {
+        return ""
+    }
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err != error.No {
+        return ""
+    }
+    if verb == 'q' {
+        return s.quotedString(mut rd)
+    }
+    if verb == 'x' || verb == 'X' {
+        return s.hexString(mut rd)
+    }
+    let tok, _ = s.token(mut rd, true, notSpace)
+    let t, _ = string(tok)
+    return t
+}
+
+func (s mut ss) mustReadRune(rd mut io.Reader) rune {
+    let r = s.getRune(mut rd)
+    if s.hitEOF {
+        s.failWith(io.ErrUnexpectedEOF)
+    }
+    return r
+}
+
+func (s mut ss) quotedString(rd mut io.Reader) string {
+    let q = s.getRune(mut rd)
+    let mut out = ""
+    if q == '`' {
+        for s.err == error.No {
+            let r = s.mustReadRune(mut rd)
+            if r == q || s.err != error.No {
+                break
+            }
+            append_rune(mut out, r)
+        }
+        return out
+    }
+    if q == '"' {
+        append(mut out, "\"")
+        for s.err == error.No {
+            let r = s.mustReadRune(mut rd)
+            if s.err != error.No {
+                break
+            }
+            append_rune(mut out, r)
+            if r == '\\' {
+                append_rune(mut out, s.mustReadRune(mut rd))
+            } else if r == '"' {
+                break
+            }
+        }
+        if s.err != error.No {
+            return ""
+        }
+        let v, err = strconv.Unquote(out)
+        if err != error.No {
+            s.failWith(err)
+            return ""
+        }
+        return v
+    }
+    s.fail("expected quoted string")
+    return ""
+}
+
+func hexVal(r rune) int {
+    if r >= '0' && r <= '9' {
+        return int(r - '0')
+    }
+    if r >= 'a' && r <= 'f' {
+        return int(r - 'a') + 10
+    }
+    if r >= 'A' && r <= 'F' {
+        return int(r - 'A') + 10
+    }
+    return -1
+}
+
+func (s mut ss) hexString(rd mut io.Reader) string {
+    let mut b []u8
+    for s.err == error.No {
+        let r1 = s.getRune(mut rd)
+        if s.hitEOF {
+            break
+        }
+        let v1 = hexVal(r1)
+        if v1 < 0 {
+            s.unreadRune()
+            break
+        }
+        let r2 = s.mustReadRune(mut rd)
+        let v2 = hexVal(r2)
+        if v2 < 0 {
+            s.fail("illegal hex digit")
+            break
+        }
+        append(mut b, u8(v1 << 4 | v2))
+    }
+    if len(b) == 0 && s.err == error.No {
+        s.fail("no hex data for %x string")
+    }
+    let t, _ = string(b)
+    return t
+}
+
+// scanOne scans one operand for the verb, by the type it holds.
+func (s mut ss) scanOne(rd mut io.Reader, verb rune, arg mut any) {
+    s.buf = ""
+    if arg is Scanner(sc) {
+        // a type scanning itself: from the operand's token (up to its width)
+        let mut f = notSpace
+        if verb == 'c' {
+            f = anyRune
+        }
+        let tok, _ = s.token(mut rd, verb != 'c', f)
+        let text, _ = string(tok)
+        let mut st = tokenState{ text: text, wid: s.maxWid, widSet: s.widSet }
+        let err = sc.Scan(mut st, verb)
+        if err != error.No {
+            s.failWith(err)
+        }
+    } else if arg is bool(b) {
+        b = s.scanBool(mut rd, verb)
+    } else if arg is int(n) {
+        n = s.scanInt(mut rd, verb, 64)
+    } else if arg is i8(n) {
+        let x = s.scanInt(mut rd, verb, 8)
+        if s.err == error.No {
+            n = i8(x)
+        }
+    } else if arg is i16(n) {
+        let x = s.scanInt(mut rd, verb, 16)
+        if s.err == error.No {
+            n = i16(x)
+        }
+    } else if arg is i32(n) {
+        let x = s.scanInt(mut rd, verb, 32)
+        if s.err == error.No {
+            n = i32(x)
+        }
+    } else if arg is rune(n) {
+        let x = s.scanInt(mut rd, verb, 32)
+        if s.err == error.No {
+            n = rune(x)
+        }
+    } else if arg is u8(n) {
+        let x = s.scanUint(mut rd, verb, 8)
+        if s.err == error.No {
+            n = u8(x)
+        }
+    } else if arg is u16(n) {
+        let x = s.scanUint(mut rd, verb, 16)
+        if s.err == error.No {
+            n = u16(x)
+        }
+    } else if arg is u32(n) {
+        let x = s.scanUint(mut rd, verb, 32)
+        if s.err == error.No {
+            n = u32(x)
+        }
+    } else if arg is u64(n) {
+        n = s.scanUint(mut rd, verb, 64)
+    } else if arg is f64(f) {
+        f = s.scanFloat(mut rd, verb, false)
+    } else if arg is f32(f) {
+        let x = s.scanFloat(mut rd, verb, true)
+        if s.err == error.No {
+            f = f32(x)
+        }
+    } else if arg is string(t) {
+        t = s.convertString(mut rd, verb)
+    } else if arg is []u8(b) {
+        b = []u8(s.convertString(mut rd, verb))
+    } else {
+        s.fail("can't scan type: " + type_name(arg))
+    }
+}
+
+// doScan scans each operand with %v (Go's doScan).
+func (s mut ss) doScan(rd mut io.Reader, a mut ...any) int {
+    let mut n = 0
+    for i in 0..len(a) {
+        s.scanOne(mut rd, 'v', mut a[i])
+        if s.err != error.No {
+            return n
+        }
+        n++
+    }
+    if s.nlIsEnd {
+        for {
+            let r = s.getRune(mut rd)
+            if r == '\n' || s.hitEOF {
+                break
+            }
+            if !isSpace(r) {
+                s.fail("expected newline")
+                break
+            }
+        }
+    }
+    return n
+}
+
+// advance matches the format's text and spaces against the input (Go's
+// advance): >0 the format bytes consumed, 0 at a verb (or the end of the
+// input), -1 on a mismatch.
+func (s mut ss) advance(rd mut io.Reader, format string) int {
+    let mut i = 0
+    for i < len(format) && s.err == error.No {
+        let mut fc, w = utf8.DecodeRuneInString(format[i:])
+        if fc == '%' {
+            if i + w == len(format) {
+                s.fail("missing verb: % at end of format string")
+                return i
+            }
+            let next, _ = utf8.DecodeRuneInString(format[i + w:])
+            if next != '%' {
+                return i
+            }
+            i += w
+        }
+        let mut sawSpace = false
+        let mut wasNewline = false
+        for isSpace(fc) && i < len(format) {
+            if fc == '\n' {
+                if wasNewline {
+                    break
+                }
+                wasNewline = true
+            }
+            sawSpace = true
+            i += w
+            if i < len(format) {
+                let f2, w2 = utf8.DecodeRuneInString(format[i:])
+                fc = f2
+                w = w2
+            }
+        }
+        if sawSpace {
+            let mut ic = s.getRune(mut rd)
+            if s.hitEOF {
+                return i
+            }
+            if !isSpace(ic) {
+                s.fail("expected space in input to match format")
+                return i
+            }
+            for ic != '\n' && isSpace(ic) {
+                ic = s.getRune(mut rd)
+            }
+            if ic == '\n' {
+                if !wasNewline {
+                    s.fail("newline in input does not match format")
+                }
+                return i
+            }
+            if !s.hitEOF {
+                s.unreadRune()
+            }
+            if wasNewline {
+                s.fail("newline in format does not match input")
+            }
+            continue
+        }
+        if fc == '%' {
+            if i + w == len(format) {
+                s.fail("missing verb: % at end of format string")
+                return i
+            }
+            let next, _ = utf8.DecodeRuneInString(format[i + w:])
+            if next != '%' {
+                return i
+            }
+            i += w
+        }
+        let ic = s.mustReadRune(mut rd)
+        if s.err != error.No {
+            return i
+        }
+        if fc != ic {
+            s.unreadRune()
+            return -1
+        }
+        i += w
+    }
+    return i
+}
+
+// doScanf scans with a format (Go's doScanf).
+func (s mut ss) doScanf(rd mut io.Reader, format string, a mut ...any) int {
+    let mut n = 0
+    let end = len(format) - 1
+    let mut i = 0
+    for i <= end && s.err == error.No {
+        let w = s.advance(mut rd, format[i:])
+        if s.err != error.No {
+            break
+        }
+        if w > 0 {
+            i += w
+            continue
+        }
+        if format[i] != '%' {
+            if w < 0 {
+                s.fail("input does not match format")
+            }
+            break
+        }
+        i++
+        // a width
+        let mut wid = 0
+        let mut hasWid = false
+        for i <= end && format[i] >= '0' && format[i] <= '9' {
+            wid = wid * 10 + int(format[i] - '0')
+            hasWid = true
+            i++
+        }
+        s.widSet = hasWid
+        s.maxWid = hugeWid
+        if hasWid {
+            s.maxWid = wid
+        }
+        if i > end {
+            s.fail("missing verb: % at end of format string")
+            break
+        }
+        let c, cw = utf8.DecodeRuneInString(format[i:])
+        i += cw
+        if c != 'c' {
+            s.SkipSpace(mut rd)
+        }
+        if c == '%' {
+            s.scanPercent(mut rd)
+            continue
+        }
+        s.argLimit = s.limit
+        if s.count + s.maxWid < s.argLimit {
+            s.argLimit = s.count + s.maxWid
+        }
+        if n >= len(a) {
+            s.fail("too few operands for format '%" + clone(format[i - cw:]) + "'")
+            break
+        }
+        s.scanOne(mut rd, c, mut a[n])
+        if s.err != error.No {
+            break
+        }
+        n++
+        s.argLimit = s.limit
+    }
+    if n < len(a) && s.err == error.No {
+        s.fail("too many operands")
+    }
+    return n
+}
+
+func (s mut ss) scanPercent(rd mut io.Reader) {
+    s.SkipSpace(mut rd)
+    s.notEOF(mut rd)
+    if s.err == error.No && !s.accept(mut rd, "%") {
+        s.fail("missing literal %")
+    }
+}
+
+// Sscan scans space-separated values from str into the operands, by
+// their types (newlines count as space): the number scanned and the
+// first error (io.EOF if the input ends first).
+func Sscan(str string, a mut ...any) (int, error) {
+    let mut rd io.Reader = bytes.NewBufferString(str)
+    let mut s = newSS(true, false)
+    let n = s.doScan(mut rd, mut a...)
+    return n, clone(s.err)
+}
+
+// Sscanln is Sscan that stops at a newline, which must follow the last
+// operand.
+func Sscanln(str string, a mut ...any) (int, error) {
+    let mut rd io.Reader = bytes.NewBufferString(str)
+    let mut s = newSS(false, true)
+    let n = s.doScan(mut rd, mut a...)
+    return n, clone(s.err)
+}
+
+// Sscanf scans with a format: its text must match the input, its verbs
+// (%v %d %b %o %x %c %s %q %f %e %g %t, with widths) read the operands.
+func Sscanf(str string, format string, a mut ...any) (int, error) {
+    let mut rd io.Reader = bytes.NewBufferString(str)
+    let mut s = newSS(false, false)
+    let n = s.doScanf(mut rd, format, mut a...)
+    return n, clone(s.err)
+}
+
+// Fscan is Sscan from r (read a byte at a time: nothing past the input
+// scanned is consumed, but for one rune that ends a value).
+func Fscan(rd mut io.Reader, a mut ...any) (int, error) {
+    let mut s = newSS(true, false)
+    let n = s.doScan(mut rd, mut a...)
+    return n, clone(s.err)
+}
+
+// Fscanln is Sscanln from r.
+func Fscanln(rd mut io.Reader, a mut ...any) (int, error) {
+    let mut s = newSS(false, true)
+    let n = s.doScan(mut rd, mut a...)
+    return n, clone(s.err)
+}
+
+// Fscanf is Sscanf from r.
+func Fscanf(rd mut io.Reader, format string, a mut ...any) (int, error) {
+    let mut s = newSS(false, false)
+    let n = s.doScanf(mut rd, format, mut a...)
+    return n, clone(s.err)
+}
+
+// Scan is Fscan from standard input.
+func Scan(a mut ...any) (int, error) {
+    let mut in = os.Stdin()
+    return Fscan(mut in, mut a...)
+}
+
+// Scanln is Fscanln from standard input.
+func Scanln(a mut ...any) (int, error) {
+    let mut in = os.Stdin()
+    return Fscanln(mut in, mut a...)
+}
+
+// Scanf is Fscanf from standard input.
+func Scanf(format string, a mut ...any) (int, error) {
+    let mut in = os.Stdin()
+    return Fscanf(mut in, format, mut a...)
+}
+
+func anyRune(c rune) bool {
+    return true
+}
+
+// tokenState is the ScanState a Scanner reads: the operand's token.
+struct tokenState {
+    text   string
+    pos    int
+    last   int // the size of the last rune read
+    wid    int
+    widSet bool
+}
+
+func (t mut tokenState) ReadRune() (rune, int, error) {
+    if t.pos >= len(t.text) {
+        return rune(0), 0, io.EOF
+    }
+    let c, size = utf8.DecodeRuneInString(t.text[t.pos:])
+    t.pos += size
+    t.last = size
+    return c, size, error.No
+}
+
+func (t mut tokenState) UnreadRune() error {
+    t.pos -= t.last
+    t.last = 0
+    return error.No
+}
+
+func (t mut tokenState) SkipSpace() {
+    for t.pos < len(t.text) && isSpace(rune(t.text[t.pos])) {
+        t.pos++
+    }
+}
+
+func (t mut tokenState) Token(skipSpace bool, f func(rune) bool) ([]u8, error) {
+    if skipSpace {
+        t.SkipSpace()
+    }
+    let start = t.pos
+    for t.pos < len(t.text) {
+        let c, size = utf8.DecodeRuneInString(t.text[t.pos:])
+        if !f(c) {
+            break
+        }
+        t.pos += size
+    }
+    return []u8(t.text[start:t.pos]), error.No
+}
+
+func (t tokenState) Width() (int, bool) {
+    return t.wid, t.widSet
+}

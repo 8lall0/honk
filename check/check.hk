@@ -27,6 +27,7 @@ struct Symbol {
     Mod    int
     Mut    bool // can be assigned, mutated, passed as mut
     Borrow bool // a borrowed parameter or is-binding: never moved out of
+    MutVar bool // a mut ...I parameter: its elements are lent views (filled through is tests and methods, never replaced or moved)
     Slot   bool // a borrow of an owned place (let borrow, enum is-binding, map get): an interface there can be replaced
     Owned  bool // owns its value: moves are tracked
     Const  int  // ConstDecl id
@@ -838,8 +839,8 @@ func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f 
         if params[i].Variadic {
             if i != len(params) - 1 {
                 c.errorf(params[i].Pos, fmt.Sprintf("only the last parameter can be variadic (...%v)", typeString(params[i].Type)))
-            } else if params[i].Mode == syntax.ModeMut {
-                c.errorf(params[i].Pos, "a variadic parameter cannot be mut: take the values as read borrows (...T) or own (own ...T)")
+            } else if params[i].Mode == syntax.ModeMut && t != TInvalid && !c.ts.isIface(t) {
+                c.errorf(params[i].Pos, "a mut variadic parameter takes interface values (mut ...any): each argument is lent, to be filled through type tests or methods")
             }
             t = c.ts.slice(t)
             // only a last ...T makes calls variadic (an error was reported otherwise)

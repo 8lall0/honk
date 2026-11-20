@@ -755,7 +755,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
             let pl = c.placeOf(call.Args[i].X)
             let at = c.typeOf(call.Args[i].X)
             c.vconv = pl.isPlace && (at != ci.Params[i].T ||
-                pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root))
+                pl.direct && pl.root >= 0 && c.syms[pl.root].Borrow && !c.syms[pl.root].Slot && !c.paramOf.has(pl.root) ||
+                    pl.root >= 0 && c.syms[pl.root].MutVar)
         }
         c.varg(p, call.Args[i].X, mode, fmt.Sprintf("%v", i))
         c.vconv = false

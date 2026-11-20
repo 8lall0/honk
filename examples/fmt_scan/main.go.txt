@@ -1,0 +1,62 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func main() {
+	var a, b int
+	var s string
+	var f float64
+	var t bool
+	var u uint8
+	var r rune
+	try := func(n int, err error) { fmt.Println(n, err) }
+	try(fmt.Sscan("12 -7\n hello 2.5 true", &a, &b, &s, &f, &t))
+	fmt.Println(a, b, s, f, t)
+	try(fmt.Sscan("0x1F 0b101 0o17", &a, &b, &u))
+	fmt.Println(a, b, u)
+	try(fmt.Sscan("300", &u))
+	try(fmt.Sscan("abc", &a))
+	try(fmt.Sscan("1", &a, &b))
+	try(fmt.Sscan("", &a))
+	try(fmt.Sscan("1.5e3 xyz", &f, &t))
+	try(fmt.Sscanln("1 2\n3", &a, &b))
+	try(fmt.Sscanln("1\n2", &a, &b))
+	try(fmt.Sscanln("1 2 3", &a, &b))
+	try(fmt.Sscanf("10-20 x", "%d-%d %s", &a, &b, &s))
+	fmt.Println(a, b, s)
+	try(fmt.Sscanf("age: 42", "age: %d", &a))
+	try(fmt.Sscanf("age 42", "age: %d", &a))
+	try(fmt.Sscanf("ff 11", "%x %b", &a, &b))
+	fmt.Println(a, b)
+	try(fmt.Sscanf("abc", "%c%c", &r, &a))
+	fmt.Println(r, a)
+	try(fmt.Sscanf("\"q s\" 3", "%q %d", &s, &a))
+	fmt.Println(s, a)
+	try(fmt.Sscanf("12345", "%3d%d", &a, &b))
+	fmt.Println(a, b)
+	try(fmt.Sscanf("1", "%d %d", &a, &b))
+	try(fmt.Sscanf("1 2", "%d", &a, &b))
+	try(fmt.Sscanf("x", "%d", &a))
+	try(fmt.Sscanf("1", "%y", &a))
+	try(fmt.Sscanf("T", "%t", &t))
+	fmt.Println(t)
+	var words []string
+	rd := strings.NewReader("one two\nthree")
+	for {
+		var w string
+		n, err := fmt.Fscan(rd, &w)
+		if n == 0 {
+			fmt.Println("end:", err)
+			break
+		}
+		words = append(words, w)
+	}
+	fmt.Println(words)
+	try(fmt.Sscan("-12", &u))
+	try(fmt.Sscan("9223372036854775808", &a))
+	try(fmt.Sscan("+5", &a))
+	fmt.Println(a)
+}

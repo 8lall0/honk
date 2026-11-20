@@ -4,7 +4,7 @@
 // (%d an integer, %s a string, an error or a Stringer, %f a float...), and
 // the count must match. A value whose type has a String() string method (a
 // Stringer) is printed with it by %v and %s. Deviations from Go: %v of a
-// float prints as Println does (2.0, not 2); no %T, %p, %w or %[n]
+// float prints as Println does (2.0, not 2); %T is the type as Honk writes it; no %p, %w or %[n]
 // argument indexes; a wrong or extra argument shows its value without its
 // type (%!d(x), %!(EXTRA 1, 2)). Unlike Go, Print, Println and Printf return nothing: writing to
 // stdout cannot be handled meaningfully, and Honk does not let errors go
@@ -23,6 +23,7 @@ interface Stringer {
 }
 
 func str_value(v any) string
+func type_name(v any) string
 func error_from(msg string, args []any) error
 
 // formatted returns v as text: its String method if it has one.
@@ -259,6 +260,9 @@ func formatArg(v any, r rune, sp spec) string {
             if v is bool(b) {
                 return pad(boolText(b), sp, false)
             }
+        }
+        'T' {
+            return pad(type_name(v), sp, false)
         }
         else {
         }

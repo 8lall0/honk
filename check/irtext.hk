@@ -6773,6 +6773,41 @@ func fixedNativeBody(key string) (string, bool) {
   %r = call i1 @honk_is_executable(%str %s)
   ret i1 %r`, true
     }
+    if key == "std/fmt.type_name" {
+        // the descriptor's fifth field: "<tag> <type>" (giface typeDesc)
+        return `
+  %v = load %iface, ptr %p0
+  %desc = extractvalue %iface %v, 1
+  %none = icmp eq ptr %desc, null
+  br i1 %none, label %empty, label %held
+empty:
+  %nil = call %str @honk_static(ptr @.emptyiface, i64 7)
+  ret %str %nil
+held:
+  %np = getelementptr { ptr, ptr, i64, ptr, ptr }, ptr %desc, i32 0, i32 4
+  %s0 = load ptr, ptr %np
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %held ], [ %i1, %scan ]
+  %cp = getelementptr i8, ptr %s0, i64 %i
+  %c = load i8, ptr %cp
+  %i1 = add i64 %i, 1
+  %isp = icmp eq i8 %c, 32
+  br i1 %isp, label %found, label %scan
+found:
+  %start = getelementptr i8, ptr %s0, i64 %i1
+  br label %len
+len:
+  %j = phi i64 [ 0, %found ], [ %j1, %len ]
+  %lp = getelementptr i8, ptr %start, i64 %j
+  %lc = load i8, ptr %lp
+  %j1 = add i64 %j, 1
+  %z = icmp eq i8 %lc, 0
+  br i1 %z, label %done, label %len
+done:
+  %r = call %str @honk_static(ptr %start, i64 %j)
+  ret %str %r`, true
+    }
     if key == "std/fmt.str_value" {
         return `
   %v = load %iface, ptr %p0

@@ -309,6 +309,25 @@ changed) before committing.
   by the fuzzer: a never-used box passed to a read parameter leaked the
   box a read installed in the parameter's copy (readArg now installs it
   in the argument's place; examples/box_read_param).
+- **%T, mut variadics, fmt scanning, rune arithmetic** (2026-11-20,
+  phase 5): every interface descriptor has a fifth field, the type's
+  name ("- <type>"; "honk_type_N <type>" under -g), read by the native
+  `fmt.type_name` for %T (printf.hk accepts it for any argument). `a
+  mut ...I` (I an interface; Symbol.MutVar on the parameter): each
+  argument is checked as a mut interface argument (a mutable place,
+  borrowIface lends its storage), so own.hk sees one mut borrow per
+  argument; in the callee assignTarget refuses the parameter and its
+  elements, checkArg refuses passing it whole (except spread to another
+  mut variadic) or to a built-in, and an element passed on counts like a
+  converted value (ViewArg.Iface; verify.hk mirrors it); printfLike
+  skips mut variadics (scanf verbs). std/fmt/scan.hk = Go's scan.go:
+  the reader is a parameter of every reading method (a borrow is never
+  stored; the string forms read a local bytes.Buffer), runes a byte at
+  a time with one of unread, end of input as `hitEOF` (a rune is never
+  -1), operands by type tests, Scanner given a tokenState over its
+  operand's token. Rune arithmetic (+ - * of two runes) is computed in
+  64 bits and checked by honk_rune_check (it was refused by the backend).
+  examples/fmt_scan = Go's results (main.go.txt).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1164,6 +1183,9 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
+  - fmt scanning: a Scanner reads only its operand's token (Go's sees
+    the rest of the input); defined types (time.Duration...) cannot be
+    scanned into ("can't scan type": Go scans them by kind).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.
@@ -1183,7 +1205,7 @@ borrows; most others are real conflicts with `g mut` methods).
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
-  - fmt: no %T, %p, %w, %[n]; Sscan/Sscanf missing.
+  - fmt: no %p, %w, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer
     WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,
