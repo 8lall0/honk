@@ -2086,6 +2086,65 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     return "", rs
 }
 
+// mapSet stores key keyX and value valX (moved) in the map at addr of
+// type mt (m.set, map literals).
+func (g mut Gen) mapSet(p load.Program, addr string, mt int, keyX syntax.Expr, valX syntax.Expr, pos syntax.Pos) {
+    let es, isStr = g.mapArgs(mt)
+    let et = g.mapEntryType(mt)
+    let key = g.c.ts.list[mt].Elem
+    let val = g.c.ts.list[mt].Val
+    let vt = g.typeOf(val, pos)
+    let enc = g.encodedKey(mt)
+    let mut ik = "0"
+    let mut sk = ""
+    let mut kaddr = ""
+    if enc {
+        // the key is moved in: the map keeps it beside its encoding
+        let kv, _ = g.move(p, keyX)
+        kaddr = g.alloca(g.typeOf(key, pos))
+        g.emit(sp("store %s %s, ptr %s", g.typeOf(key, pos), kv, kaddr))
+        sk = g.encodeKey(kaddr, key)
+    } else {
+        let ik0, sk0 = g.mapKey(p, keyX, mt, true)
+        ik = ik0
+        sk = sk0
+    }
+    let v, _ = g.moveTo(p, valX, val)
+    let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
+    let have = g.newLabel("map.have")
+    let add = g.newLabel("map.add")
+    let end = g.newLabel("map.set")
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, have, add))
+    g.startBlock(have)
+    // the map keeps its key: drop the new one and the old value
+    if g.c.ts.u(key) == TString || enc {
+        g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
+    }
+    if enc {
+        g.emitDrop(kaddr, key)
+    }
+    let vp = g.mapValueAt(m, idx, es, et)
+    g.emitDrop(vp, val)
+    g.emit(sp("store %s %s, ptr %s", vt, v, vp))
+    g.terminate(sp("br label %%%s", end))
+    g.startBlock(add)
+    let e = g.newTmp()
+    let np = g.newTmp()
+    g.emit(sp("%s = call ptr @honk_map_insert(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", e, addr, ik, sk, isStr, es))
+    g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", np, et, e))
+    g.emit(sp("store %s %s, ptr %s", vt, v, np))
+    if enc {
+        let kp = g.newTmp()
+        let kv = g.newTmp()
+        let klt = g.typeOf(key, pos)
+        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
+        g.emit(sp("%s = load %s, ptr %s", kv, klt, kaddr))
+        g.emit(sp("store %s %s, ptr %s", klt, kv, kp))
+    }
+    g.terminate(sp("br label %%%s", end))
+    g.startBlock(end)
+}
+
 func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
     let pos = call.Pos
     let mut addr = ""
@@ -2116,54 +2175,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
         }
         "set" {
-            let mut ik = "0"
-            let mut sk = ""
-            let mut kaddr = ""
-            if enc {
-                // the key is moved in: the map keeps it beside its encoding
-                let kv, _ = g.move(p, call.Args[0].X)
-                kaddr = g.alloca(g.typeOf(key, pos))
-                g.emit(sp("store %s %s, ptr %s", g.typeOf(key, pos), kv, kaddr))
-                sk = g.encodeKey(kaddr, key)
-            } else {
-                let ik0, sk0 = g.mapKey(p, call.Args[0].X, mt, true)
-                ik = ik0
-                sk = sk0
-            }
-            let v, _ = g.moveTo(p, call.Args[1].X, val)
-            let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
-            let have = g.newLabel("map.have")
-            let add = g.newLabel("map.add")
-            let end = g.newLabel("map.set")
-            g.terminate(sp("br i1 %s, label %%%s, label %%%s", found, have, add))
-            g.startBlock(have)
-            // the map keeps its key: drop the new one and the old value
-            if g.c.ts.u(key) == TString || enc {
-                g.emit(sp("call void @honk_str_free_val(%%str %s)", sk))
-            }
-            if enc {
-                g.emitDrop(kaddr, key)
-            }
-            let vp = g.mapValueAt(m, idx, es, et)
-            g.emitDrop(vp, val)
-            g.emit(sp("store %s %s, ptr %s", vt, v, vp))
-            g.terminate(sp("br label %%%s", end))
-            g.startBlock(add)
-            let e = g.newTmp()
-            let np = g.newTmp()
-            g.emit(sp("%s = call ptr @honk_map_insert(ptr %s, i64 %s, %%str %s, i1 %s, i64 %s)", e, addr, ik, sk, isStr, es))
-            g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", np, et, e))
-            g.emit(sp("store %s %s, ptr %s", vt, v, np))
-            if enc {
-                let kp = g.newTmp()
-                let kv = g.newTmp()
-                let klt = g.typeOf(key, pos)
-                g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 2", kp, et, e))
-                g.emit(sp("%s = load %s, ptr %s", kv, klt, kaddr))
-                g.emit(sp("store %s %s, ptr %s", klt, kv, kp))
-            }
-            g.terminate(sp("br label %%%s", end))
-            g.startBlock(end)
+            g.mapSet(p, addr, mt, call.Args[0].X, call.Args[1].X, pos)
             let mut none []int
             return "", none
         }

@@ -80,6 +80,20 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
     if name == ".zero" {
         return "zeroinitializer", clone(ci.Results)
     }
+    if name == ".maplit" {
+        // an empty map, then each pair set (as m.set)
+        let mt = ci.Results[0]
+        let addr = g.alloca("ptr")
+        g.emit(sp("store ptr null, ptr %s", addr))
+        let mut i = 1
+        for i + 1 < len(call.Args) {
+            g.mapSet(p, addr, mt, call.Args[i].X, call.Args[i + 1].X, pos)
+            i += 2
+        }
+        let v = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", v, addr))
+        return v, oneT(mt)
+    }
     if name == "isZero" {
         let addr, t = g.subject(p, call.Args[0].X)
         let r = g.newTmp()

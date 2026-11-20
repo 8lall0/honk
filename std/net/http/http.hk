@@ -114,9 +114,7 @@ func bodyAllowedForStatus(code int) bool {
 
 // Header is a message's header fields, keyed canonically
 // ("content-type" → "Content-Type"), in the order first set.
-struct Header {
-    m map[string][]string
-}
+type Header map[string][]string
 
 func validHeaderFieldByte(c u8) bool {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
@@ -150,10 +148,10 @@ func CanonicalHeaderKey(s string) string {
 // Get is key's first value, or "".
 func (h Header) Get(key string) string {
     let k = CanonicalHeaderKey(key)
-    if !h.m.has(k) {
+    if !h.has(k) {
         return ""
     }
-    let vs, _ = h.m.get(k)
+    let vs, _ = h.get(k)
     if len(vs) == 0 {
         return ""
     }
@@ -163,56 +161,56 @@ func (h Header) Get(key string) string {
 // Values is all of key's values.
 func (h Header) Values(key string) []string {
     let k = CanonicalHeaderKey(key)
-    if !h.m.has(k) {
+    if !h.has(k) {
         let none []string
         return none
     }
-    let mut vs, _ = h.m.get(k)
+    let mut vs, _ = h.get(k)
     return vs
 }
 
 // Has reports whether key is set.
 func (h Header) Has(key string) bool {
-    return h.m.has(CanonicalHeaderKey(key))
+    return h.has(CanonicalHeaderKey(key))
 }
 
 // Set makes value key's only value.
 func (h mut Header) Set(key string, value string) {
-    h.m.set(CanonicalHeaderKey(key), []string{clone(value)})
+    h.set(CanonicalHeaderKey(key), []string{clone(value)})
 }
 
 // Add appends value to key's values.
 func (h mut Header) Add(key string, value string) {
     let k = CanonicalHeaderKey(key)
     let mut vs []string
-    if h.m.has(k) {
-        let mut old, _ = h.m.get(k)
+    if h.has(k) {
+        let mut old, _ = h.get(k)
         vs = old
     }
     append(mut vs, clone(value))
-    h.m.set(own k, own vs)
+    h.set(own k, own vs)
 }
 
 // Del removes key.
 func (h mut Header) Del(key string) {
-    h.m.del(CanonicalHeaderKey(key))
+    h.del(CanonicalHeaderKey(key))
 }
 
 // Keys is the keys, in the order first set.
 func (h Header) Keys() []string {
-    return h.m.keys()
+    return h.keys()
 }
 
 // Len is the number of keys.
 func (h Header) Len() int {
-    return len(h.m)
+    return len(h)
 }
 
 // text is the header as sent: "Key: value\r\n" per value, keys sorted,
 // values trimmed with newlines made spaces (Go's WriteSubset); the keys
 // in skip left out.
 func (h Header) text(skip []string) string {
-    let mut keys = h.m.keys()
+    let mut keys = h.keys()
     sortStrings(mut keys)
     let mut out = ""
     for i in 0..len(keys) {
@@ -225,7 +223,7 @@ func (h Header) text(skip []string) string {
         if skipped {
             continue
         }
-        let vs, _ = h.m.get(keys[i])
+        let vs, _ = h.get(keys[i])
         for j in 0..len(vs) {
             let v = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(vs[j], "\r", " "), "\n", " "))
             append(mut out, format("%v: %v\r\n", keys[i], v))

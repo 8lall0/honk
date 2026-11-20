@@ -1,0 +1,43 @@
+// Map literals: map[K]V{k: v}, empty ones, struct keys, a defined map
+// type's literal (url.Values and http.Header are map types now, as Go's).
+module main
+
+import "fmt"
+import "net"
+import "net/http"
+import "net/url"
+
+type Values map[string][]string
+
+struct P {
+    x int
+}
+
+let K = "k"
+
+func count(m map[string]int) int {
+    return len(m)
+}
+
+func main() {
+    let m = map[string]int{ "a": 1, "b": 2 }
+    fmt.Println(m, len(m), count(map[string]int{ "z": 26 }))
+    let empty = map[int]string{}
+    fmt.Println(len(empty))
+    let xs = []string{"x"}
+    let v = Values{ "a": xs, K: []string{"y", "z"} }
+    fmt.Println(v, len(v))
+    let pm = map[P][]int{
+        P{ x: 1 }: []int{1},
+        P{ x: 2 }: []int{2, 2},
+    }
+    let got, ok = pm.get(P{ x: 2 })
+    fmt.Println(got, ok)
+    let q = url.Values{ "q": []string{"honk"}, "n": []string{"1", "2"} }
+    fmt.Println(q.Get("n"), q.Encode(), len(q))
+    let mut h = http.Header{ "Content-Type": []string{"text/plain"} }
+    h.Add("X-A", "b")
+    fmt.Println(h.Get("content-type"), h.Get("X-A"), len(h))
+    let ip, _ = net.ParseIP("192.0.2.1")
+    fmt.Println(ip, len(ip), ip[15])
+}

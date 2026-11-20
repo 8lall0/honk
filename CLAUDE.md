@@ -377,6 +377,16 @@ changed) before committing.
   through c.directTypes), the backend generates it retyped. json.RawMessage
   and xml.CharData/Comment/Directive became []u8 types (Go's).
   examples/defined_composite.
+- **Map literals** (2026-11-20, with defined composite types): the parser
+  turns `map[K]V{k: v, ...}` (expressions and arguments) into a call of
+  the internal built-in `.maplit(type, k1, v1, ...)` with own arguments
+  (no `own` needed at the literal: the parser marks them), so own.hk and
+  the verifier move them as any own arguments; a defined map type's
+  `Name{k: v}` goes through definedLit to the same call (identifier keys
+  are constants). Checker: key and value types, constant keys repeated
+  are an error. Backend: an empty map, then `mapSet` per pair (the body
+  of m.set, factored out of mapMethod). url.Values, http.Header and
+  net.IP became Go's map/slice types. examples/map_literals.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1240,10 +1250,9 @@ borrows; most others are real conflicts with `g mut` methods).
     graphs recurse without end (Go tracks visited pointers).
   - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); no struct
     embedding (the language has none); enums are not encoded.
-  - Defined composite types: no map literals (Honk has none in general:
-    `Values{"a": ...}`, `map[string]int{...}`), so url.Values, http.Header
-    (map-backed) and net.IP are still structs; two defined types over the
-    same type need a conversion through the unnamed one.
+  - Defined composite types: two defined types over the same type need a
+    conversion through the unnamed one; composite literals cannot elide
+    element types (Go's `[]Point{{1, 2}}`, `map[string][]string{"a": {"x"}}`).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

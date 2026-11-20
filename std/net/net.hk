@@ -61,9 +61,7 @@ func lookup_error_text(code int) string
 // IP is an IPv4 or IPv6 address (Go's net.IP); IPv4 is held as an
 // IPv4-mapped IPv6 address, as Go's ParseIP returns it. The zero IP is
 // no address.
-struct IP {
-    b []u8 // 16 bytes, or none
-}
+type IP []u8 // 16 bytes (IPv4 mapped into IPv6), or none
 
 // ParseIP parses an IPv4 ("192.0.2.1") or IPv6 ("2001:db8::68",
 // "::ffff:192.0.2.1") address; false if s is neither.
@@ -88,7 +86,7 @@ func mapped(v4 []u8) IP {
     for i in 0..4 {
         append(mut b, v4[i])
     }
-    return IP{ b: b }
+    return IP(own b)
 }
 
 // parseIPv4 parses s[lo:hi] as four decimal bytes (no leading zeros).
@@ -143,7 +141,7 @@ func parseIPv6(s string) (IP, bool) {
         ellipsis = 0
         at = 2
         if at == len(s) {
-            return IP{ b: ip }, true
+            return IP(own ip), true
         }
     }
     let mut i = 0
@@ -217,45 +215,45 @@ func parseIPv6(s string) (IP, bool) {
         // a "::" must stand for at least one group
         return IP{}, false
     }
-    return IP{ b: ip }, true
+    return IP(own ip), true
 }
 
 // v4 reports whether ip is an IPv4 address.
 func (ip IP) v4() bool {
-    if len(ip.b) != 16 {
+    if len(ip) != 16 {
         return false
     }
     for i in 0..10 {
-        if ip.b[i] != 0 {
+        if ip[i] != 0 {
             return false
         }
     }
-    return ip.b[10] == 255 && ip.b[11] == 255
+    return ip[10] == 255 && ip[11] == 255
 }
 
 // sock is ip as the runtime takes it: 4 bytes for IPv4, else 16.
 func (ip IP) sock() []u8 {
     if ip.v4() {
-        return clone(ip.b[12:16])
+        return clone(ip[12:16])
     }
-    return clone(ip.b)
+    return clone(ip)
 }
 
 // String is ip as Go writes it: dotted for IPv4, RFC 5952 for IPv6
 // ("2001:db8::1"), "<nil>" for the zero IP.
 func (ip IP) String() string {
-    if len(ip.b) != 16 {
+    if len(ip) != 16 {
         return "<nil>"
     }
     if ip.v4() {
-        return format("%v.%v.%v.%v", ip.b[12], ip.b[13], ip.b[14], ip.b[15])
+        return format("%v.%v.%v.%v", ip[12], ip[13], ip[14], ip[15])
     }
     // the longest run of two or more zero groups (the first of equals)
     let mut e0 = -1
     let mut e1 = -1
     for let mut i = 0; i < 16; i += 2 {
         let mut j = i
-        for j < 16 && ip.b[j] == 0 && ip.b[j + 1] == 0 {
+        for j < 16 && ip[j] == 0 && ip[j + 1] == 0 {
             j += 2
         }
         if j > i && j - i > e1 - e0 {
@@ -279,18 +277,18 @@ func (ip IP) String() string {
         } else if i > 0 {
             append(mut out, ":")
         }
-        append(mut out, strconv.FormatInt(int(ip.b[i]) * 256 + int(ip.b[i + 1]), 16))
+        append(mut out, strconv.FormatInt(int(ip[i]) * 256 + int(ip[i + 1]), 16))
     }
     return out
 }
 
 // Equal reports whether ip and x are the same address.
 func (ip IP) Equal(x IP) bool {
-    if len(ip.b) != len(x.b) {
+    if len(ip) != len(x) {
         return false
     }
-    for let mut i = 0; i < len(ip.b); i++ {
-        if ip.b[i] != x.b[i] {
+    for let mut i = 0; i < len(ip); i++ {
+        if ip[i] != x[i] {
             return false
         }
     }
@@ -300,22 +298,22 @@ func (ip IP) Equal(x IP) bool {
 // IsLoopback reports whether ip is 127.x.x.x or ::1.
 func (ip IP) IsLoopback() bool {
     if ip.v4() {
-        return ip.b[12] == 127
+        return ip[12] == 127
     }
-    if len(ip.b) != 16 {
+    if len(ip) != 16 {
         return false
     }
     for i in 0..15 {
-        if ip.b[i] != 0 {
+        if ip[i] != 0 {
             return false
         }
     }
-    return ip.b[15] == 1
+    return ip[15] == 1
 }
 
 // IsUnspecified reports whether ip is 0.0.0.0 or ::.
 func (ip IP) IsUnspecified() bool {
-    if len(ip.b) != 16 {
+    if len(ip) != 16 {
         return false
     }
     let mut from = 0
@@ -323,7 +321,7 @@ func (ip IP) IsUnspecified() bool {
         from = 12
     }
     for i in from..16 {
-        if ip.b[i] != 0 {
+        if ip[i] != 0 {
             return false
         }
     }
@@ -334,7 +332,7 @@ func ipOf(b []u8, n int) IP {
     if n == 4 {
         return IPv4(b[0], b[1], b[2], b[3])
     }
-    return IP{ b: clone(b[0:16]) }
+    return IP(clone(b[0:16]))
 }
 
 // ---------- addresses ----------
@@ -655,14 +653,14 @@ func Listen(network string, address string) (Listener, error) {
         ip = clone(ips[pick])
     }
     let mut shown = ""
-    if len(ip.b) > 0 {
+    if len(ip) > 0 {
         shown = ip.String()
     }
     let at = JoinHostPort(shown, strconv.Itoa(pn))
     // the wildcard: IPv6 taking IPv4 too for tcp (falling back to IPv4)
-    let wild = len(ip.b) == 0 || ip.IsUnspecified()
+    let wild = len(ip) == 0 || ip.IsUnspecified()
     let mut mode = 0
-    if wild && network != "tcp4" && !(network == "tcp" && len(ip.b) > 0 && ip.v4()) {
+    if wild && network != "tcp4" && !(network == "tcp" && len(ip) > 0 && ip.v4()) {
         mode = 1
         if network == "tcp6" {
             mode = 2
@@ -1218,13 +1216,13 @@ func ListenUDP(network string, address string) (UDPConn, error) {
         ip = clone(ips[pick])
     }
     let mut shown = ""
-    if len(ip.b) > 0 {
+    if len(ip) > 0 {
         shown = ip.String()
     }
     let at = JoinHostPort(shown, strconv.Itoa(pn))
-    let wild = len(ip.b) == 0 || ip.IsUnspecified()
+    let wild = len(ip) == 0 || ip.IsUnspecified()
     let mut mode = 0
-    if wild && network != "udp4" && !(network == "udp" && len(ip.b) > 0 && ip.v4()) {
+    if wild && network != "udp4" && !(network == "udp" && len(ip) > 0 && ip.v4()) {
         mode = 1
         if network == "udp6" {
             mode = 2
@@ -1319,7 +1317,7 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
     }
     let mut b = ip.sock()
     if c.six {
-        b = clone(ip.b)
+        b = clone(ip)
     }
     let late, wc = wait(c.fd, 1, c.wdl)
     if wc != 0 {

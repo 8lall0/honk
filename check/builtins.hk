@@ -3,11 +3,12 @@ module check
 
 import "fmt"
 import "load"
+import "strconv"
 import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", ".zero", "typeName", "tag", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+    let names = []string{".key", ".val", ".zero", ".maplit", "typeName", "tag", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -269,6 +270,46 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.info.TypeNames.set(call.Id, own v)
                 return done(mut ci, mut c.ts, one(TString))
             }
+        }
+        ".maplit" {
+            // map[K]V{k: v, ...}: the type, then key and value pairs, moved in
+            let te, ok = typeArgOf(call.Args[0].X)
+            if !ok {
+                return TInvalid
+            }
+            let mt = c.resolveType(p, te, c.mod, c.file)
+            if mt == TInvalid || c.ts.kind(mt) != KMap {
+                if mt != TInvalid {
+                    c.errorf(call.Pos, fmt.Sprintf("%v is not a map type", c.ts.str(mt)))
+                }
+                return TInvalid
+            }
+            let kt = c.ts.list[mt].Elem
+            let vt = c.ts.list[mt].Val
+            append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: mt })
+            let mut seen map[string]bool
+            let mut i = 1
+            for i + 1 < len(call.Args) {
+                c.barg(p, name, call, mut ci, i, syntax.ModeOwn, kt)
+                let kid = exprId(call.Args[i].X)
+                if c.info.ConstVals.has(kid) {
+                    let cv, _ = c.info.ConstVals.get(kid)
+                    let key = cv.String()
+                    if seen.has(key) {
+                        c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("duplicate key %v in map literal", key))
+                    }
+                    seen.set(own key, true)
+                } else if call.Args[i].X is syntax.EString(sl) {
+                    let key = strconv.Quote(sl.Val)
+                    if seen.has(key) {
+                        c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("duplicate key %v in map literal", key))
+                    }
+                    seen.set(own key, true)
+                }
+                c.barg(p, name, call, mut ci, i + 1, syntax.ModeOwn, vt)
+                i += 2
+            }
+            return done(mut ci, mut c.ts, one(mt))
         }
         "isZero" {
             // isZero(v): v is its type's zero value (every field, private ones too)

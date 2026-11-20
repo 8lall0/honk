@@ -1695,9 +1695,38 @@ func (ps mut parser) argExpr() Expr {
     }
     if ps.kind() == TokIdent && (ps.toks[ps.cur()].Text == "map" || ps.toks[ps.cur()].Text == "chan") {
         let typ = ps.typeExpr()
+        if ps.isOp("{") && ps.toks[ps.cur() - 1].Text != "chan" {
+            return ps.mapLitBody(p, typ)
+        }
         return ETypeArg(TypeArg{ Id: ps.id(), Pos: p, Type: typ })
     }
     return ps.expr()
+}
+
+// mapLitBody parses {k: v, ...} after a map type: the internal built-in
+// .maplit(type, k1, v1, k2, v2...), its keys and values moved in.
+func (ps mut parser) mapLitBody(pos Pos, typ TypeExpr) Expr {
+    ps.expectOp("{")
+    let saved = ps.noLit
+    ps.noLit = 0
+    let mut args []Arg
+    append(mut args, Arg{ X: ETypeArg(TypeArg{ Id: ps.id(), Pos: pos, Type: clone(typ) }) })
+    ps.skipSemis()
+    for ps.until("}") && !ps.failed {
+        let k = ps.expr()
+        ps.expectOp(":")
+        let v = ps.expr()
+        append(mut args, Arg{ Mode: ModeOwn, X: k })
+        append(mut args, Arg{ Mode: ModeOwn, X: v })
+        ps.skipSemis()
+        if !ps.isOp("}") {
+            ps.expectOp(",")
+            ps.skipSemis()
+        }
+    }
+    ps.advance()
+    ps.noLit = saved
+    return ECall(CallExpr{ Id: ps.id(), Pos: pos, Fun: new(EIdent(Ident{ Id: ps.id(), Pos: pos, Name: ".maplit" })), Args: args })
 }
 
 func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
@@ -1708,10 +1737,17 @@ func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
     ps.skipSemis()
     for ps.until("}") {
         if !(ps.kind() == TokIdent && ps.isOpAt(1, ":")) {
-            // positional: a defined slice or array type's elements (OID{1, 2, 3})
+            // positional: a defined slice or array type's elements (OID{1, 2, 3}),
+            // or a defined map type's key: value pairs (Values{"a": xs})
             let vp = ps.pos()
             let v = ps.expr()
-            append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v })
+            if ps.isOp(":") {
+                ps.advance()
+                let mv = ps.expr()
+                append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v, HasKey: true, Val: mv })
+            } else {
+                append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v })
+            }
             ps.skipSemis()
             if !ps.isOp("}") {
                 ps.expectOp(",")
@@ -1789,6 +1825,15 @@ func (ps mut parser) primaryExpr() Expr {
         return ERune(RuneLit{ Id: ps.id(), Pos: p, Val: r })
     } else if k == TokIdent {
         let name = ps.text()
+        if name == "map" && ps.isOpAt(1, "[") {
+            // map[K]V{k: v, ...}
+            let typ = ps.typeExpr()
+            if !ps.isOp("{") {
+                ps.fail(p, "expected a map literal like map[string]int{\"a\": 1}")
+                return ENone
+            }
+            return ps.mapLitBody(p, typ)
+        }
         if name == "error" && ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent && ps.toks[ps.cur() + 2].Text == "No" {
             // error.No: no error (error is a reserved type name)
             ps.advance()

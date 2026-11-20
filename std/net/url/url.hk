@@ -782,16 +782,14 @@ func resolvePath(base string, ref string) string {
 // ---------- query values ----------
 
 // Values maps query keys to their values, in order (Go's url.Values).
-struct Values {
-    m map[string][]string
-}
+type Values map[string][]string
 
 // Get is key's first value, or "".
 func (v Values) Get(key string) string {
-    if !v.m.has(key) {
+    if !v.has(key) {
         return ""
     }
-    let vs, _ = v.m.get(key)
+    let vs, _ = v.get(key)
     if len(vs) == 0 {
         return ""
     }
@@ -800,50 +798,50 @@ func (v Values) Get(key string) string {
 
 // Set makes value key's only value.
 func (v mut Values) Set(key string, value string) {
-    v.m.set(clone(key), []string{clone(value)})
+    v.set(clone(key), []string{clone(value)})
 }
 
 // Add appends value to key's values.
 func (v mut Values) Add(key string, value string) {
     let mut vs []string
-    if v.m.has(key) {
-        let mut old, _ = v.m.get(key)
+    if v.has(key) {
+        let mut old, _ = v.get(key)
         vs = old
     }
     append(mut vs, clone(value))
-    v.m.set(clone(key), own vs)
+    v.set(clone(key), own vs)
 }
 
 // Del removes key.
 func (v mut Values) Del(key string) {
-    v.m.del(key)
+    v.del(key)
 }
 
 // Has reports whether key is set.
 func (v Values) Has(key string) bool {
-    return v.m.has(key)
+    return v.has(key)
 }
 
 // Values is all of key's values.
 func (v Values) Values(key string) []string {
-    if !v.m.has(key) {
+    if !v.has(key) {
         let none []string
         return none
     }
-    let mut vs, _ = v.m.get(key)
+    let mut vs, _ = v.get(key)
     return vs
 }
 
 // Keys is the keys, sorted.
 func (v Values) Keys() []string {
-    let mut keys = v.m.keys()
+    let mut keys = v.keys()
     sort.Strings(mut keys)
     return keys
 }
 
 // Len is the number of keys.
 func (v Values) Len() int {
-    return len(v.m)
+    return len(v)
 }
 
 // ParseQuery parses "a=1&b=2" (Go's: a pair with ';' or a bad escape is
@@ -897,7 +895,7 @@ func (v Values) Encode() string {
     let mut out = ""
     let keys = v.Keys()
     for i in 0..len(keys) {
-        let vs, _ = v.m.get(keys[i])
+        let vs, _ = v.get(keys[i])
         let k = QueryEscape(keys[i])
         for j in 0..len(vs) {
             if len(out) > 0 {

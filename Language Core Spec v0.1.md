@@ -519,7 +519,7 @@ let copy = leaf.get()             // a clone of the Node
 
 ### Maps: `map[K]V`
 
-A built-in hash map, the one collection besides `[]T` that the compiler provides.
+A built-in hash map, the one collection besides `[]T` that the compiler provides. A literal lists key: value pairs (moved in; a constant key twice is an error): `map[string]int{ "a": 1, "b": 2 }`, `map[string]int{}`, and for a defined map type `Header{ "Accept": []string{"*/*"} }`.
 
 ```
 let mut ages map[string]int             // zero value: empty map

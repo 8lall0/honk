@@ -635,6 +635,33 @@ func (c Checker) selString(e syntax.SelectorExpr) string {
 // array literal of its element type (Info.LitArrays, for the backend),
 // typed as the defined type.
 func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
+    if c.ts.kind(t) == KMap {
+        // Values{"a": xs}: .maplit(Values, k, v, ...)
+        let tid = c.freshId()
+        c.directTypes.set(tid, t)
+        let mut args []syntax.Arg
+        append(mut args, syntax.Arg{ X: syntax.ETypeArg(syntax.TypeArg{ Id: c.freshId(), Pos: e.Pos, Type: syntax.TNamed(syntax.NamedType{ Id: tid,
+            Pos: e.Pos, Name: ".map" }) }) })
+        for f in e.Fields {
+            if f.Name != "" {
+                // an identifier key (a constant): name: value
+                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: f.Pos, Name: clone(f.Name) }) })
+                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: clone(f.Value) })
+            } else if f.HasKey {
+                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: clone(f.Value) })
+                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: clone(f.Val) })
+            } else {
+                c.errorf(f.Pos, fmt.Sprintf("%v is a map: write key: value pairs", c.ts.str(t)))
+                return TInvalid
+            }
+        }
+        let lit = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: e.Pos, Fun: new(syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: e.Pos, Name: ".maplit" })),
+            Args: args })
+        c.expr(p, lit)
+        c.info.LitArrays.set(e.Id, own lit)
+        c.info.StructLits.set(e.Id, t)
+        return t
+    }
     let et = c.ts.elem(t)
     let tid = c.freshId()
     c.directTypes.set(tid, et)
@@ -673,8 +700,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     } else {
         sym = c.lookup(e.Type, true)
     }
-    if sym >= 0 && c.syms[sym].Kind == SymType && !c.genTypes.has(sym) && c.ts.isDefinedComposite(c.syms[sym].Type) &&
-        c.ts.kind(c.syms[sym].Type) != KMap {
+    if sym >= 0 && c.syms[sym].Kind == SymType && !c.genTypes.has(sym) && c.ts.isDefinedComposite(c.syms[sym].Type) {
         return c.definedLit(p, e, c.syms[sym].Type)
     }
     if sym < 0 || c.syms[sym].Kind != SymType || (!c.genTypes.has(sym) && !c.ts.isStruct(c.syms[sym].Type)) {
