@@ -1688,7 +1688,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         sig = s
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.callMayAlias(ci) {
+            if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && g.callMayAlias(ci) {
                 // a large copy receiver: a copy, by address
                 let addr, t = g.subject(p, sel.X)
                 let v = g.newTmp()

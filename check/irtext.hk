@@ -118,8 +118,19 @@ ok:
 
 ; ---------- strings ----------
 
+; String buffers are shared and counted: 16 bytes before the data hold
+; the count (an atomic i64). A string with cap > 0 owns a counted buffer,
+; cap 0 is a static literal, cap -1 a view (a borrow: never dropped).
+define private ptr @honk_str_buf(i64 %n) {
+  %m = add i64 %n, 16
+  %h = call ptr @honk_alloc(i64 %m)
+  store i64 1, ptr %h
+  %p = getelementptr i8, ptr %h, i64 16
+  ret ptr %p
+}
+
 define private %str @honk_str_new(ptr %src, i64 %n) {
-  %buf = call ptr @honk_alloc(i64 %n)
+  %buf = call ptr @honk_str_buf(i64 %n)
   call void @llvm.memcpy.p0.p0.i64(ptr %buf, ptr %src, i64 %n, i1 false)
   %cap = call i64 @llvm.umax.i64(i64 %n, i64 1)
   %a = insertvalue %str undef, ptr %buf, 0
@@ -135,13 +146,27 @@ define private %str @honk_str_new_from(%str %s) {
   ret %str %r
 }
 
+; dropping a string: the test inline, the counting out of line (it would
+; grow every drop site)
 define private void @honk_str_free_val(%str %s) {
   %c = extractvalue %str %s, 2
-  %owned = icmp ne i64 %c, 0
-  br i1 %owned, label %free, label %done
-free:
+  %owned = icmp sgt i64 %c, 0
+  br i1 %owned, label %dec, label %done
+dec:
   %p = extractvalue %str %s, 0
-  call void @free(ptr %p)
+  call void @honk_str_release(ptr %p)
+  br label %done
+done:
+  ret void
+}
+
+define private void @honk_str_release(ptr %p) noinline {
+  %h = getelementptr i8, ptr %p, i64 -16
+  %o = atomicrmw sub ptr %h, i64 1 acq_rel
+  %last = icmp eq i64 %o, 1
+  br i1 %last, label %free, label %done
+free:
+  call void @free(ptr %h)
   br label %done
 done:
   ret void
@@ -153,9 +178,19 @@ define private void @honk_str_free(ptr %sp) {
   ret void
 }
 
+; a copy of the string at sp: the same buffer, counted once more (a view
+; is copied into a buffer of its own: a copy may outlive what it views)
 define private %str @honk_str_clone_at(ptr %sp) {
   %s = load %str, ptr %sp
   %c = extractvalue %str %s, 2
+  %counted = icmp sgt i64 %c, 0
+  br i1 %counted, label %retain, label %notc
+retain:
+  %rp = extractvalue %str %s, 0
+  %rh = getelementptr i8, ptr %rp, i64 -16
+  %_o = atomicrmw add ptr %rh, i64 1 monotonic
+  ret %str %s
+notc:
   %static = icmp eq i64 %c, 0
   br i1 %static, label %same, label %copy
 same:
@@ -173,7 +208,7 @@ define private %str @honk_str_concat(%str %a, %str %b) {
   %bp = extractvalue %str %b, 0
   %bn = extractvalue %str %b, 1
   %n = add i64 %an, %bn
-  %buf = call ptr @honk_alloc(i64 %n)
+  %buf = call ptr @honk_str_buf(i64 %n)
   call void @llvm.memcpy.p0.p0.i64(ptr %buf, ptr %ap, i64 %an, i1 false)
   %mid = getelementptr i8, ptr %buf, i64 %an
   call void @llvm.memcpy.p0.p0.i64(ptr %mid, ptr %bp, i64 %bn, i1 false)
@@ -198,7 +233,7 @@ sum:
   %more = icmp ult i64 %i1, %n
   br i1 %more, label %sum, label %alloc
 alloc:
-  %buf = call ptr @honk_alloc(i64 %tot1)
+  %buf = call ptr @honk_str_buf(i64 %tot1)
   br label %copy
 copy:
   %j = phi i64 [ 0, %alloc ], [ %j1, %copy ]
@@ -235,22 +270,32 @@ go:
   %c = extractvalue %str %old, 2
   %need = add i64 %n, %tn
   %fits = icmp ule i64 %need, %c
-  br i1 %fits, label %copy, label %grow
+  %counted = icmp sgt i64 %c, 0
+  %try = and i1 %fits, %counted
+  br i1 %try, label %uniq, label %grow
+uniq:
+  ; in place only when no other copy shares the buffer
+  %hp = getelementptr i8, ptr %p, i64 -16
+  %cnt = load atomic i64, ptr %hp acquire, align 8
+  %one = icmp eq i64 %cnt, 1
+  br i1 %one, label %copy, label %grow
 grow:
   %twice = mul i64 %need, 2
   %nc = call i64 @llvm.umax.i64(i64 %twice, i64 16)
-  %nb = call ptr @honk_alloc(i64 %nc)
+  %nb = call ptr @honk_str_buf(i64 %nc)
   call void @llvm.memcpy.p0.p0.i64(ptr %nb, ptr %p, i64 %n, i1 false)
-  %owned = icmp ne i64 %c, 0
-  %fp = select i1 %owned, ptr %p, ptr null
   br label %copy
 copy:
-  %buf = phi ptr [ %p, %go ], [ %nb, %grow ]
-  %cap = phi i64 [ %c, %go ], [ %nc, %grow ]
-  %oldbuf = phi ptr [ null, %go ], [ %fp, %grow ]
+  %buf = phi ptr [ %p, %uniq ], [ %nb, %grow ]
+  %cap = phi i64 [ %c, %uniq ], [ %nc, %grow ]
+  %grew = phi i1 [ false, %uniq ], [ true, %grow ]
   %dst = getelementptr i8, ptr %buf, i64 %n
   call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %tp, i64 %tn, i1 false)
-  call void @free(ptr %oldbuf) ; after the copy: t may be (part of) the string itself
+  br i1 %grew, label %rel, label %store
+rel:
+  call void @honk_str_free_val(%str %old) ; after the copy: t may be (part of) the string itself
+  br label %store
+store:
   %r1 = insertvalue %str undef, ptr %buf, 0
   %r2 = insertvalue %str %r1, i64 %need, 1
   %r3 = insertvalue %str %r2, i64 %cap, 2
@@ -1033,6 +1078,40 @@ done:
 @.hexdigits = private unnamed_addr constant [16 x i8] c"0123456789abcdef"
 @.esc = private unnamed_addr constant [7 x i8] c"abtnvfr" ; the letters of \a ... \r (7 ... 13)
 
+; honk_slice_append_bytes appends n bytes at p to the []u8 at out (a
+; slice buffer: no string header)
+define private void @honk_slice_append_bytes(ptr %out, ptr %p, i64 %n) {
+entry:
+  %s = load %slice, ptr %out
+  %buf = extractvalue %slice %s, 0
+  %len = extractvalue %slice %s, 1
+  %cap = extractvalue %slice %s, 2
+  %need = add i64 %len, %n
+  %fits = icmp ule i64 %need, %cap
+  br i1 %fits, label %copy, label %grow
+grow:
+  %twice = mul i64 %need, 2
+  %nc = call i64 @llvm.umax.i64(i64 %twice, i64 64)
+  %nb = call ptr @realloc(ptr %buf, i64 %nc)
+  %null = icmp eq ptr %nb, null
+  br i1 %null, label %oom, label %copy
+oom:
+  %msg = call %str @honk_static(ptr @.oom, i64 13)
+  %pos = call %str @honk_static(ptr @.empty, i64 0)
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+copy:
+  %b = phi ptr [ %buf, %entry ], [ %nb, %grow ]
+  %c = phi i64 [ %cap, %entry ], [ %nc, %grow ]
+  %dst = getelementptr i8, ptr %b, i64 %len
+  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %p, i64 %n, i1 false)
+  %r1 = insertvalue %slice undef, ptr %b, 0
+  %r2 = insertvalue %slice %r1, i64 %need, 1
+  %r3 = insertvalue %slice %r2, i64 %c, 2
+  store %slice %r3, ptr %out
+  ret void
+}
+
 define private void @honk_append_bytes(ptr %out, ptr %p, i64 %n) {
   %s = call %str @honk_static(ptr %p, i64 %n)
   call void @honk_str_append(ptr %out, %str %s)
@@ -1184,7 +1263,7 @@ overflow:
   unreachable
 build:
   %total = mul i64 %len, %n
-  %buf = call ptr @honk_alloc(i64 %total)
+  %buf = call ptr @honk_str_buf(i64 %total)
   br label %loop
 loop:
   %k = phi i64 [ 0, %build ], [ %k1, %copy ]
@@ -1269,7 +1348,7 @@ small:
   ret %str %s
 big:
   %size = add i64 %n64, 1
-  %heap = call ptr @honk_alloc(i64 %size)
+  %heap = call ptr @honk_str_buf(i64 %size)
   call i32 (ptr, i64, ptr, ...) @snprintf(ptr %heap, i64 %size, ptr %fmt, i32 %prec, double %f)
   %a = insertvalue %str undef, ptr %heap, 0
   %b = insertvalue %str %a, i64 %n64, 1
@@ -1285,7 +1364,7 @@ entry:
   call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.fmt_e, i32 %p, double %f)
   %x64 = sext i32 %x to i64
   %size = add i64 %x64, 2
-  %out = call ptr @honk_alloc(i64 %size)
+  %out = call ptr @honk_str_buf(i64 %size)
   br label %loop
 loop:
   ; copy the sign and digits, skipping the '.', up to the 'e'
@@ -5991,7 +6070,7 @@ loop:
   br i1 %stop, label %done, label %more
 more:
   %n = zext i32 %n32 to i64
-  call void @honk_append_bytes(ptr %data, ptr %buf, i64 %n)
+  call void @honk_slice_append_bytes(ptr %data, ptr %buf, i64 %n)
   br label %loop
 done:
   %c = call i32 @CloseHandle(ptr %h)
@@ -6380,7 +6459,7 @@ loop:
   %more = icmp sgt i64 %n, 0
   br i1 %more, label %append, label %check
 append:
-  call void @honk_append_bytes(ptr %data, ptr %buf, i64 %n)
+  call void @honk_slice_append_bytes(ptr %data, ptr %buf, i64 %n)
   br label %loop
 check:
   %neg = icmp slt i64 %n, 0
