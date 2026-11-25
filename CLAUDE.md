@@ -493,6 +493,21 @@ changed) before committing.
   payload and own variadic arguments: each is pended until the construct
   is complete, as own call arguments were. examples/stop_values (29 of 50
   runs leaked under LSan before, 0 after).
+- **Item 1 of the simplification review** (2026-11-25, user's call):
+  moves into `own` parameters are not marked at call sites (call.hk no
+  longer asks for `own x`; writing it is accepted; the ownership pass
+  moves by the parameter's mode as before); 735 call-site `own` markers
+  removed (HONK_REDUNDANT lists every argument `own` but those before a
+  func literal, which are `own func` closures); `is V(own a)` is gone
+  (an error naming `take(mut f)`; ownBindings, Info.IsOwn and their
+  own.hk/verify.hk/gen paths removed; examples/is_own deleted);
+  `variants(T)` stays (json decodes enums with it); composite literal
+  elision as Go's: an element of a slice, array or map literal (key or
+  value) written `{...}` takes the element type (parser `elemExpr` makes
+  a StructLit with no type; checker structLit uses c.want: definedLit for
+  slices/arrays/maps, `structLitOf` for structs); conversions between
+  two defined types over one type were already direct (Go's rule).
+  examples/literal_elision.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -525,13 +540,8 @@ changed) before committing.
   APIs take it (net/tls DialTimeout, http timeouts, context.WithTimeout,
   flag's Duration, quic.Dial, Listener.Poll, IdleTimeout).
 - **Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
-  are borrows: read, or mut if the subject is mutable). **Own bindings**
-  (2026-11-11): `x is V(own a, n, _)` moves fields out of an owned local
-  x whose enum has no drop (`ownBindings` in expr.hk: the test is the
-  whole if condition, `c.wholeIs`; non-copy fields own or `_`;
-  `Info.IsOwn`); own.hk's oif consumes x in the then block, gen's
-  ownBindings declares owned locals from the fields at its start, drops
-  `_` fields and clears x's drop flag. An `is` chain of two or more tests must cover every variant
+  are borrows: read, or mut if the subject is mutable; own bindings
+  `is V(own a)` were removed 2026-11-25: take(mut a)). An `is` chain of two or more tests must cover every variant
   or end in `else`; a single `if x is V(...)` is a plain condition and
   needs no else (relaxed 2026-10-30).
 - **Built-in function names** (2026-11-11) are in the universe scope:
@@ -544,7 +554,7 @@ changed) before committing.
   is borrowed through the box, like `.`/`is`/method calls (`Info.DerefArgs`;
   not for own parameters).
 - **Parameter modes**: read borrow by default, `mut T`, `own T`. Call sites
-  repeat `mut x` / `own x` (`own` required only for named non-copy values).
+  repeat `mut x`; a move into an own parameter is not marked (2026-11-25).
   Borrows are second-class: parameters and local bindings, never stored,
   returned, sent or passed own.
 - **Local borrows** (decided 2026-10-30): `let t = place` of a non-copy
@@ -1362,9 +1372,8 @@ borrows; most others are real conflicts with `g mut` methods).
     graphs recurse without end (Go tracks visited pointers).
   - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); no struct
     embedding (the language has none); enums are not encoded.
-  - Defined composite types: two defined types over the same type need a
-    conversion through the unnamed one; composite literals cannot elide
-    element types (Go's `[]Point{{1, 2}}`, `map[string][]string{"a": {"x"}}`).
+  - Composite literals: elided elements need field names for structs
+    (`[]Point{{X: 1, Y: 2}}`; Go also takes `{1, 2}`).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

@@ -144,14 +144,14 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
     let fi = len(p.FileNames) - 1
     let mut f, next, diag, ok = syntax.Parse(fi, "<honk test main>", src, p.NextId)
     if !ok {
-        append(mut diags, own diag)
+        append(mut diags, diag)
         return p, diags, 0
     }
     // the test files import testing (testing.T), so it is loaded: resolve
     // the import as fill does
     f.Imports[0].Path = "std/testing"
     p.NextId = next
-    append(mut p.Modules[m].Files, own f)
+    append(mut p.Modules[m].Files, f)
     p.Entry = "honkTestMain"
     return p, diags, n
 }
@@ -515,7 +515,7 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
     }
     l.depSeen.set(r.Path, true)
     let mut none []Require
-    l.depReqs.set(r.Path, own none)
+    l.depReqs.set(r.Path, none)
     let mut dir, _ = l.depDirs.getClone(r.Path)
     let data, err = os.ReadFile(path.Join(dir, "honk.mod"))
     if err != error.No {
@@ -827,10 +827,10 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         let f, next, diag, ok = syntax.Parse(fi, display, src, l.nextId)
         l.nextId = next
         if !ok {
-            append(mut l.errs, own diag)
+            append(mut l.errs, diag)
             continue
         }
-        append(mut l.mods[idx].Files, own f)
+        append(mut l.mods[idx].Files, f)
     }
     if len(l.mods[idx].Files) == 0 {
         return

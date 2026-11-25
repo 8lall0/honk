@@ -820,7 +820,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             let count, a4, ok4 = readVarint(b, a3)
             let first, a5, ok5 = readVarint(b, a4)
             if !ok2 || !ok3 || !ok4 || !ok5 || count > (len(b) - a5) / 2 || first > largest {
-                c.fail(own bad)
+                c.fail(bad)
                 return eliciting
             }
             at = a5
@@ -831,7 +831,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
                 let gap, g1, okg = readVarint(b, at)
                 let rng, g2, okr = readVarint(b, g1)
                 if !okg || !okr || gap + 2 > lo || rng > lo - gap - 2 {
-                    c.fail(own bad)
+                    c.fail(bad)
                     return eliciting
                 }
                 at = g2
@@ -843,7 +843,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
                 for _ in 0..3 {
                     let _, e1, oke = readVarint(b, at)
                     if !oke {
-                        c.fail(own bad)
+                        c.fail(bad)
                         return eliciting
                     }
                     at = e1
@@ -1103,7 +1103,7 @@ func (c mut Conn) retransmit(sp int, frames []pending) error {
     if len(out) == 0 {
         return error.No
     }
-    return c.sendPacket(sp, own out, own pend, true)
+    return c.sendPacket(sp, out, pend, true)
 }
 
 // refreshed is a lost control frame to send again: flow-control limits
@@ -1169,7 +1169,7 @@ func (c mut Conn) cryptoData(sp int, off int, data []u8) {
         let mut held []u8
         putVarint(mut held, off)
         putBytes(mut held, data)
-        append(mut c.spaces[sp].cryptoHeld, own held)
+        append(mut c.spaces[sp].cryptoHeld, held)
         return
     }
     let mut fresh []u8
@@ -1236,7 +1236,7 @@ func (c mut Conn) afterTLS() {
             let perr = c.readPeerParams()
             if perr != error.No {
                 c.closeWith(0x08, str(perr))
-                c.fail(own perr)
+                c.fail(perr)
             }
             // 1-RTT packets that came early
             let held = take(mut c.held1RTT)
@@ -1565,7 +1565,7 @@ func (c mut Conn) flush() error {
             if len(frames) == 0 {
                 break
             }
-            let ?serr = c.sendPacket(sp, own frames, own pend, eliciting)
+            let ?serr = c.sendPacket(sp, frames, pend, eliciting)
             if !eliciting {
                 break
             }
@@ -1597,7 +1597,7 @@ func (c mut Conn) sendPacket(sp int, frames own []u8, pend own []pending, elicit
         c.inFlight += len(pkt)
         c.lastSend = time.Now()
     }
-    return c.emit(own pkt)
+    return c.emit(pkt)
 }
 
 // emit sends a datagram: on a client's socket, or into a server
@@ -1609,11 +1609,11 @@ func (c mut Conn) emit(pkt own []u8) error {
         return error.No
     }
     if !c.validated && (len(c.ampHeld) > 0 || c.txBytes + len(pkt) > 3 * c.rxBytes) {
-        append(mut c.ampHeld, own pkt)
+        append(mut c.ampHeld, pkt)
         return error.No
     }
     c.txBytes += len(pkt)
-    append(mut c.outbox, own pkt)
+    append(mut c.outbox, pkt)
     return error.No
 }
 
@@ -1745,7 +1745,7 @@ func (c mut Conn) closeWith(code int, reason string) {
     putVarint(mut f, 0)
     putVarint(mut f, len(reason))
     putBytes(mut f, []u8(reason))
-    let _ = c.sendPacket(sp, own f, []pending{}, false)
+    let _ = c.sendPacket(sp, f, []pending{}, false)
 }
 
 // ---------- streams ----------
@@ -1930,7 +1930,7 @@ func (c mut Conn) Close(code int, reason string) error {
         putVarint(mut f, code)
         putVarint(mut f, len(reason))
         putBytes(mut f, []u8(reason))
-        let _ = c.sendPacket(2, own f, []pending{}, false)
+        let _ = c.sendPacket(2, f, []pending{}, false)
     }
     c.closed = true
     c.closeErr = error("quic: connection closed")
@@ -1994,7 +1994,7 @@ func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, e
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)
     let q, ?qerr = tls.NewQUICClient(cfg, transportParams(scid, []u8{}, false, []u8{}, []u8{}, 0))
-    let mut c = newConn(false, own q, dcid, scid, dcid)
+    let mut c = newConn(false, q, dcid, scid, dcid)
     c.udp = udp
     let deadline = time.Now().Add(t)
     let ?serr = c.flush()

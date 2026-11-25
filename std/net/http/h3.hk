@@ -166,7 +166,7 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
                 if !ok || call.close {
                     break
                 }
-                append(mut lp.queue, own call)
+                append(mut lp.queue, call)
             }
             let mut more = true
             let mut closing = false
@@ -177,7 +177,7 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
                             closing = true
                             more = false
                         } else {
-                            append(mut lp.queue, own call)
+                            append(mut lp.queue, call)
                         }
                     }
                     else {
@@ -287,7 +287,7 @@ func (lp mut h3Client) uploads() {
         }
         if failed != error.No {
             lp.q.StopSending(id, 0x10c)
-            lp.finish(i, own failed)
+            lp.finish(i, failed)
             continue
         }
         i++
@@ -337,7 +337,7 @@ func (lp mut h3Client) collect() {
         putBytes(mut lp.streams[i].buf, data)
         let perr = lp.parse(i)
         if perr != error.No {
-            lp.finish(i, own perr)
+            lp.finish(i, perr)
             continue
         }
         if fin {
@@ -509,7 +509,7 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
             append(mut p.h2s, h2entry{ key: key, h: h })
         })
     }
-    thread.Spawn(h3Loop(own q, h, c.pooled))
+    thread.Spawn(h3Loop(q, h, c.pooled))
     let r, sent = h2Do(h, req, dl)
     if !sent {
         return Response{}, error("http3: client connection lost"), true
@@ -578,7 +578,7 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
         addr = ":https"
     }
     let ln, ?err = quic.Listen(addr, config)
-    return s.ServeHTTP3(own ln)
+    return s.ServeHTTP3(ln)
 }
 
 // ServeHTTP3 serves HTTP/3 on a QUIC listener (its config's NextProtos
@@ -623,7 +623,7 @@ func (s Server) ServeHTTP3(l own quic.Listener) error {
                         if !r.part {
                             sv.running--
                         }
-                        sv.respond(own r)
+                        sv.respond(r)
                     }
                 }
                 else {
@@ -792,7 +792,7 @@ func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
                 sv.running++
                 let g = newGate()
                 append(mut sv.outs, h3out{ conn: h, id: id, gate: gateEnd{ g: g, on: true } })
-                sv.lim.pool.Go(h2Handle(clone(mux), own req, h, id, sv.results, g, sv.lim.write))
+                sv.lim.pool.Go(h2Handle(clone(mux), req, h, id, sv.results, g, sv.lim.write))
             }
             0 {
                 if !sv.reqs[i].dispatched {

@@ -68,7 +68,7 @@ struct idlePool {
 // NewClient is a Client that keeps connections alive.
 func NewClient() Client {
     let empty idlePool
-    return Client{ pool: sync.NewMutex(own empty), pooled: true }
+    return Client{ pool: sync.NewMutex(empty), pooled: true }
 }
 
 // the request methods (QUERY: a safe, idempotent request with a body,
@@ -189,7 +189,7 @@ func (c Client) Do(req Request) (Response, error) {
         let once = sent.Body.streamed()
         let mut resp, err = c.roundTrip(mut sent, dl)
         if err != error.No {
-            return Response{}, wrap(own err, ctx)
+            return Response{}, wrap(err, ctx)
         }
         if c.Jar.on {
             c.Jar.SetCookies(cur.URL, resp.Cookies())
@@ -278,9 +278,9 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
                 let _ = conn.SetDeadline(dl)
             }
             let once = req.Body.streamed()
-            let mut resp, err, early, back, brd, fr, reuse = exchange(own conn, own rd, mut req)
+            let mut resp, err, early, back, brd, fr, reuse = exchange(conn, rd, mut req)
             if err == error.No {
-                c.attach(mut resp, key, own back, own brd, own fr, reuse)
+                c.attach(mut resp, key, back, brd, fr, reuse)
                 return resp, error.No
             }
             // a streamed body is not sent twice
@@ -325,7 +325,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
                 append(mut p.h2s, h2entry{ key: key, h: h })
             })
         }
-        thread.Spawn(h2Loop(own conn, own rd, own h2c, h, c.pooled))
+        thread.Spawn(h2Loop(conn, rd, h2c, h, c.pooled))
         let r, sent = h2Do(h, req, dl)
         if !sent {
             return Response{}, error("http2: client connection lost")
@@ -338,11 +338,11 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
     if !dl.IsZero() {
         let ?serr = conn.SetDeadline(dl)
     }
-    let mut resp, err, _, back, brd, fr, reuse = exchange(own conn, own rd, mut req)
+    let mut resp, err, _, back, brd, fr, reuse = exchange(conn, rd, mut req)
     if err != error.No {
         return Response{}, err
     }
-    c.attach(mut resp, key, own back, own brd, own fr, reuse)
+    c.attach(mut resp, key, back, brd, fr, reuse)
     return resp, error.No
 }
 
@@ -432,7 +432,7 @@ func (c Client) attach(resp mut Response, key string, conn own transport, rd own
         resp.Body = Body{ kind: bodyBytes, data: data }
     }
     if f.done {
-        releaseTo(c.pool, c.pooled, max, key, own cn, own r, reuse)
+        releaseTo(c.pool, c.pooled, max, key, cn, r, reuse)
         return
     }
     let cl = make(chan client1, 1)

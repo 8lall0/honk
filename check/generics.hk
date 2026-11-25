@@ -185,7 +185,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
     append(mut c.insts, clone(fd))
     // the signature, with the type parameters bound
-    append(mut c.binds, own binds)
+    append(mut c.binds, binds)
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)
     if fd.TypeMatch && c.anyArchetype(targs) {
@@ -386,7 +386,7 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
     append(mut n.FieldNames, "")
     append(mut n.FieldTags, "")
     append(mut n.FieldPos, tp.Pos)
-    let t = c.ts.newNamed(own n)
+    let t = c.ts.newNamed(n)
     let idx = c.ts.namedOf(t)
     match cn {
         "copy" {
@@ -542,7 +542,7 @@ func (c mut Checker) genericCall(p load.Program, call syntax.CallExpr, tmpl int,
     let sig, _ = c.info.Sigs.get(inst)
     let mut ci = newCallInfo(CallFunc)
     ci.Func = inst
-    return c.callSig(p, call, sig, own ci, name)
+    return c.callSig(p, call, sig, ci, name)
 }
 
 // explicitInst resolves f[T, ...] where f is generic: the instance's
@@ -602,7 +602,7 @@ func indexAsType(e syntax.Expr) ([]syntax.TypeExpr, bool) {
     let mut out []syntax.TypeExpr
     let t, ok = syntax.ExprToType(e)
     if ok {
-        append(mut out, own t)
+        append(mut out, t)
     }
     return out, ok
 }
@@ -698,7 +698,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
             }
         }
     }
-    let t = c.ts.newNamed(own n)
+    let t = c.ts.newNamed(n)
     c.typeInsts.set(key, t)
     let idx = c.ts.namedOf(t)
     c.instOf.set(idx, sym)
@@ -711,7 +711,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
             for let mut k = 0; k < len(ed.Variants[j].Fields); k++ {
                 append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
             }
-            append(mut c.ts.named[idx].VFields, own vts)
+            append(mut c.ts.named[idx].VFields, vts)
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
@@ -760,7 +760,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     let name = fmt.Sprintf("%v.%v", c.ts.named[named].Name, fd.Name)
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
     append(mut c.insts, clone(fd))
-    append(mut c.binds, own binds)
+    append(mut c.binds, binds)
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)
     append(mut c.instQueue, k)
@@ -936,11 +936,11 @@ func (c mut Checker) variantCall(p load.Program, call syntax.CallExpr, vn int, v
     let mut rs []int
     let t = c.ts.named[vn].T
     append(mut rs, t)
-    let sig = c.ts.function(own ps, own rs, false)
+    let sig = c.ts.function(ps, rs, false)
     let mut ci = newCallInfo(CallVariant)
     ci.VNamed = vn
     ci.VIndex = vi
-    c.callSig(p, call, sig, own ci, name)
+    c.callSig(p, call, sig, ci, name)
     return t
 }
 

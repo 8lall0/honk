@@ -16,7 +16,7 @@ struct Mutex[T any] {
 // NewMutex makes a Mutex holding v.
 func NewMutex[T any](v own T) Mutex[T] {
     let ch = make(chan T, 1)
-    send(ch, own v)
+    send(ch, v)
     return Mutex[T]{ ch: ch }
 }
 
@@ -28,7 +28,7 @@ func (m Mutex[T]) Lock(f func(mut T)) {
         return
     }
     f(mut v)
-    send(m.ch, own v)
+    send(m.ch, v)
 }
 
 // Map is a map shared by goroutines; every method locks it.
@@ -39,7 +39,7 @@ struct Map[K comparable, V clonable] {
 // NewMap makes an empty Map.
 func NewMap[K comparable, V clonable]() Map[K, V] {
     let empty map[K]V
-    return Map[K, V]{ m: NewMutex(own empty) }
+    return Map[K, V]{ m: NewMutex(empty) }
 }
 
 // Set sets the value of k.
@@ -110,7 +110,7 @@ func (s Map[K, V]) Update(k own K, f func(mut V)) {
             v = cur
         }
         f(mut v)
-        m.set(take(mut key), own v)
+        m.set(take(mut key), v)
     })
 }
 

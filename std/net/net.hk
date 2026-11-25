@@ -86,7 +86,7 @@ func mapped(v4 []u8) IP {
     for i in 0..4 {
         append(mut b, v4[i])
     }
-    return IP(own b)
+    return IP(b)
 }
 
 // parseIPv4 parses s[lo:hi] as four decimal bytes (no leading zeros).
@@ -141,7 +141,7 @@ func parseIPv6(s string) (IP, bool) {
         ellipsis = 0
         at = 2
         if at == len(s) {
-            return IP(own ip), true
+            return IP(ip), true
         }
     }
     let mut i = 0
@@ -215,7 +215,7 @@ func parseIPv6(s string) (IP, bool) {
         // a "::" must stand for at least one group
         return IP{}, false
     }
-    return IP(own ip), true
+    return IP(ip), true
 }
 
 // v4 reports whether ip is an IPv4 address.
@@ -478,7 +478,7 @@ func resolveHost(host string) ([]IP, error) {
     let mut ips []IP
     let ip, isIP = ParseIP(host)
     if isIP {
-        append(mut ips, own ip)
+        append(mut ips, ip)
         return ips, error.No
     }
     let mut buf [272]u8 // 16 records
@@ -499,7 +499,7 @@ func resolveHost(host string) ([]IP, error) {
             }
         }
         if !seen {
-            append(mut ips, own a)
+            append(mut ips, a)
         }
     }
     if len(ips) == 0 {
@@ -575,7 +575,7 @@ func opError(op string, network string, source string, addr string, err own erro
     } else if addr != "" {
         ctx = format("%v %v", ctx, addr)
     }
-    return wrap(own err, ctx)
+    return wrap(err, ctx)
 }
 
 func tcpNetwork(network string) bool {
@@ -628,17 +628,17 @@ func Listen(network string, address string) (Listener, error) {
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
-        return Listener{}, opError("listen", network, "", "", own err)
+        return Listener{}, opError("listen", network, "", "", err)
     }
     let pn, perr = LookupPort(network, port)
     if perr != error.No {
-        return Listener{}, opError("listen", network, "", "", own perr)
+        return Listener{}, opError("listen", network, "", "", perr)
     }
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)
         if rerr != error.No {
-            return Listener{}, opError("listen", network, "", "", own rerr)
+            return Listener{}, opError("listen", network, "", "", rerr)
         }
         // the first that suits, IPv4 first (as Go)
         let mut pick = -1
@@ -897,24 +897,24 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
-        return Conn{}, opError("dial", network, "", "", own err)
+        return Conn{}, opError("dial", network, "", "", err)
     }
     let pn, perr = LookupPort(network, port)
     if perr != error.No {
-        return Conn{}, opError("dial", network, "", "", own perr)
+        return Conn{}, opError("dial", network, "", "", perr)
     }
     let mut ips []IP
     if host == "" {
         if network == "tcp6" {
             let l, _ = ParseIP("::1")
-            append(mut ips, own l)
+            append(mut ips, l)
         } else {
             append(mut ips, IPv4(127, 0, 0, 1))
         }
     } else {
         let found, rerr = resolveHost(host)
         if rerr != error.No {
-            return Conn{}, opError("dial", network, "", "", own rerr)
+            return Conn{}, opError("dial", network, "", "", rerr)
         }
         for i in 0..len(found) {
             if suits(network, found[i]) {
@@ -1142,7 +1142,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
     let host, port, ?serr = SplitHostPort(address)
     let pn, perr = LookupPort("udp", port)
     if perr != error.No {
-        return UDPConn{}, opError("dial", network, "", "", own perr)
+        return UDPConn{}, opError("dial", network, "", "", perr)
     }
     let mut ip IP
     if host == "" {
@@ -1150,7 +1150,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
     } else {
         let found, rerr = resolveHost(host)
         if rerr != error.No {
-            return UDPConn{}, opError("dial", network, "", "", own rerr)
+            return UDPConn{}, opError("dial", network, "", "", rerr)
         }
         let mut pick = -1
         for let mut i = 0; i < len(found) && pick < 0; i++ {
@@ -1191,18 +1191,18 @@ func ListenUDP(network string, address string) (UDPConn, error) {
     }
     let host, port, err = SplitHostPort(address)
     if err != error.No {
-        return UDPConn{}, opError("listen", network, "", "", own err)
+        return UDPConn{}, opError("listen", network, "", "", err)
     }
     let pn, perr = LookupPort("udp", port)
     if perr != error.No {
-        return UDPConn{}, opError("listen", network, "", "", own perr)
+        return UDPConn{}, opError("listen", network, "", "", perr)
     }
     let tcpNet = "tcp" + clone(network[3:len(network)])
     let mut ip IP
     if host != "" {
         let ips, rerr = resolveHost(host)
         if rerr != error.No {
-            return UDPConn{}, opError("listen", network, "", "", own rerr)
+            return UDPConn{}, opError("listen", network, "", "", rerr)
         }
         let mut pick = -1
         for i in 0..len(ips) {

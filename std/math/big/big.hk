@@ -530,7 +530,7 @@ func (x Int) QuoRem(y Int) (Int, Int) {
         divZero()
     }
     let q, r = divAbs(x.abs, y.abs)
-    return mk(x.neg != y.neg, own q), mk(x.neg, own r)
+    return mk(x.neg != y.neg, q), mk(x.neg, r)
 }
 
 // Quo returns x / y truncated toward zero, as Honk's / does.
@@ -610,7 +610,7 @@ func twos(x Int, n int) []u32 {
 // fromTwos reads n limbs of two's complement.
 func fromTwos(t own []u32) Int {
     if len(t) == 0 || t[len(t) - 1] >> 31 == 0 {
-        return mk(false, own t)
+        return mk(false, t)
     }
     let mut m []u32
     for i in 0..len(t) {
@@ -636,7 +636,7 @@ func (x Int) And(y Int) Int {
     for i in 0..n {
         append(mut r, a[i] & b[i])
     }
-    return fromTwos(own r)
+    return fromTwos(r)
 }
 
 func (x Int) Or(y Int) Int {
@@ -647,7 +647,7 @@ func (x Int) Or(y Int) Int {
     for i in 0..n {
         append(mut r, a[i] | b[i])
     }
-    return fromTwos(own r)
+    return fromTwos(r)
 }
 
 func (x Int) Xor(y Int) Int {
@@ -658,7 +658,7 @@ func (x Int) Xor(y Int) Int {
     for i in 0..n {
         append(mut r, a[i] ^ b[i])
     }
-    return fromTwos(own r)
+    return fromTwos(r)
 }
 
 // AndNot returns x &^ y.
@@ -734,7 +734,7 @@ func (x Int) Text(base int) string {
     for len(m) > 0 {
         let q, r = divSmall(m, u32(base))
         append(mut rev, digits[int(r)])
-        m = trim(own q)
+        m = trim(q)
     }
     let mut out []u8
     if x.neg {
@@ -812,7 +812,7 @@ func Parse(s string, base0 int) (Int, bool) {
     if !any {
         return Int{}, false
     }
-    return mk(neg, own abs), true
+    return mk(neg, abs), true
 }
 
 // mulAddSmall sets a = a * m + d for small m and d.

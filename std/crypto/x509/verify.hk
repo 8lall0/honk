@@ -49,7 +49,7 @@ func (p mut CertPool) AddCert(c Certificate) {
         list = old
     }
     append(mut list, len(p.certs))
-    p.bySubject.set(key, own list)
+    p.bySubject.set(key, list)
     append(mut p.certs, clone(c))
 }
 
@@ -585,9 +585,9 @@ func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.T
                 continue
             }
             let mut next = clone(chain)
-            append(mut next, own parent)
+            append(mut next, parent)
             if pass == 0 {
-                append(mut out, own next)
+                append(mut out, next)
             } else {
                 buildChains(next, roots, inter, now, mut out, mut hint, mut checks)
             }

@@ -133,10 +133,10 @@ func newTypes() Types {
         if i == TUntypedRune || i == TUntypedNil || i == TUntypedFloat {
             b.Untyped = true
         }
-        append(mut ts.list, own b)
+        append(mut ts.list, b)
     }
     let mut none []int
-    let _void = ts.tuple(own none)
+    let _void = ts.tuple(none)
     let _anyT = ts.newNamed(Named{ Kind: NIface, Mod: -1, Name: "any", Decl: -1, IMDone: true })
     return ts
 }
@@ -217,7 +217,7 @@ func (ts mut Types) add(key own string, t own TypeInfo) int {
         return id
     }
     let id = len(ts.list)
-    append(mut ts.list, own t)
+    append(mut ts.list, t)
     ts.intern.set(key, id)
     return id
 }
@@ -294,7 +294,7 @@ func (ts mut Types) newNamed(n own Named) int {
     let idx = len(ts.named)
     let t = len(ts.list)
     append(mut ts.list, TypeInfo{ Kind: KNamed, Named: idx })
-    append(mut ts.named, own n)
+    append(mut ts.named, n)
     ts.named[idx].T = t
     return t
 }
@@ -310,8 +310,8 @@ func (ts mut Types) newDefined(n own Named, base int) int {
     info.Defined = true
     info.Base = base
     info.Named = idx
-    append(mut ts.list, own info)
-    append(mut ts.named, own n)
+    append(mut ts.list, info)
+    append(mut ts.named, n)
     ts.named[idx].T = t
     return t
 }
@@ -323,7 +323,7 @@ func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
     let idx = len(ts.named)
     let t = len(ts.list)
     append(mut ts.list, TypeInfo{ Kind: kind, Name: n.Name, Defined: true, Base: -1, Named: idx })
-    append(mut ts.named, own n)
+    append(mut ts.named, n)
     ts.named[idx].T = t
     return t
 }

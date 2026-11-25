@@ -34,15 +34,15 @@ import "thread"
 import "time"
 
 func serveTLS(s own http.Server, l own net.Listener, cert own tls.Certificate) {
-    let _ = s.ServeTLSWith(own l, cert)
+    let _ = s.ServeTLSWith(l, cert)
 }
 
 func serveH3(s own http.Server, l own quic.Listener) {
-    let _ = s.ServeHTTP3(own l)
+    let _ = s.ServeHTTP3(l)
 }
 
 func serve(s own http.Server, l own net.Listener) {
-    let _ = s.Serve(own l)
+    let _ = s.Serve(l)
 }
 
 // conn is a raw HTTP/1 client connection.
@@ -391,7 +391,7 @@ func main() error {
 
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
-    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), MaxBodyBytes: 100000 }, own l))
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), MaxBodyBytes: 100000 }, l))
 
     // a chunked upload, each chunk answered before the next goes
     let mut d = dial(addr)
@@ -490,10 +490,10 @@ func main() error {
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))
     let tl, ?tlerr = net.Listen("tcp", "127.0.0.1:0")
     let taddr = tl.Addr()
-    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own tl, clone(cert)))
+    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, tl, clone(cert)))
     let ql, ?qerr = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
     let qaddr = ql.Addr()
-    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, own ql))
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux) }, ql))
     let mut roots = x509.NewCertPool()
     let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()
@@ -538,7 +538,7 @@ func main() error {
     // the next request after the pause
     let ql2, ?q2err = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
     let q2addr = ql2.Addr()
-    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 1500 * time.Millisecond }, own ql2))
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), IdleTimeout: 1500 * time.Millisecond }, ql2))
     fmt.Println("expected:", 12 << 20, digest(pattern(12 << 20)))
     fmt.Println("paused:", paused(mut c, fmt.Sprintf("https://%v/big?n=%v", q2addr, 12 << 20), 3000 * time.Millisecond))
     fmt.Println("then:", download(mut c, fmt.Sprintf("https://%v/big?n=1000", q2addr)))
@@ -547,11 +547,11 @@ func main() error {
     // stream is reset, its handler's writes fail
     let tl3, ?tl3err = net.Listen("tcp", "127.0.0.1:0")
     let t3addr = tl3.Addr()
-    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, own tl3,
+    gp.Go(serveTLS(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, tl3,
         clone(cert)))
     let ql3, ?q3err = quic.Listen("127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{clone(cert)}, NextProtos: []string{"h3"} })
     let q3addr = ql3.Addr()
-    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, own ql3))
+    gp.Go(serveH3(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: clone(mux), WriteTimeout: 500 * time.Millisecond }, ql3))
     c.HTTP3 = false
     fmt.Println("write timeout:", timedOut(mut c, fmt.Sprintf("https://%v/flood", t3addr), outcome))
     c.HTTP3 = true

@@ -214,7 +214,7 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
             if !ok || call.close {
                 break
             }
-            append(mut lp.queue, own call)
+            append(mut lp.queue, call)
         }
         // more requests, without waiting
         let mut more = true
@@ -226,7 +226,7 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
                         closing = true
                         more = false
                     } else {
-                        append(mut lp.queue, own call)
+                        append(mut lp.queue, call)
                     }
                 }
                 else {
@@ -347,7 +347,7 @@ func (lp mut h2Client) pumpBodies() error {
             }
             if failed != error.No {
                 // finish resets the stream (its body is still on)
-                lp.finish(i, own failed, false)
+                lp.finish(i, failed, false)
                 continue
             }
             i++

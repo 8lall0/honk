@@ -155,7 +155,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut force = false
     let mut known map[string]bool
     for _ in 0..3 {
-        let ir, errs, again, c2, leafs, used = generate(p, own chk, goos, trace, debug, force, known)
+        let ir, errs, again, c2, leafs, used = generate(p, chk, goos, trace, debug, force, known)
         chk = c2
         if again {
             // a std function that starts goroutines was compiled: every
@@ -758,7 +758,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     let _ = take(mut g.locals)
     truncate(mut g.scopes, 0)
     let mut top []cvar
-    append(mut g.scopes, own top)
+    append(mut g.scopes, top)
     truncate(mut g.temps, 0)
     truncate(mut g.loops, 0)
     g.body = "start:\n"
@@ -1082,7 +1082,7 @@ func (g mut Gen) addTemp(addr string, t int) {
         append(mut g.allocas, sp("  store i1 false, ptr %s\n", c.flag))
         g.emit(sp("store i1 true, ptr %s", c.flag))
     }
-    append(mut g.temps, own c)
+    append(mut g.temps, c)
 }
 
 // ---------- asm ----------
@@ -1271,7 +1271,7 @@ func hex2(n int) string {
 func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
     if !fnScope {
         let mut s []cvar
-        append(mut g.scopes, own s)
+        append(mut g.scopes, s)
     }
     for i in 0..len(b.Stmts) {
         g.stmt(p, b.Stmts[i])
@@ -1290,7 +1290,7 @@ func (g mut Gen) block(p load.Program, b syntax.Block, fnScope bool) {
 // .m (the order a break or return out of an arm gives too).
 func (g mut Gen) matchBlock(p load.Program, b syntax.Block) {
     let mut s []cvar
-    append(mut g.scopes, own s)
+    append(mut g.scopes, s)
     g.dbgMark(stmtPos(b.Stmts[0]))
     let mark = len(g.temps)
     g.stmt0(p, b.Stmts[0])
@@ -1591,7 +1591,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
     let h, _ = g.c.info.CheckHandlers.get(b.Id)
     if h >= 0 {
         let mut s []cvar
-        append(mut g.scopes, own s)
+        append(mut g.scopes, s)
         let hsym, _ = g.c.info.Handlers.get(h)
         g.declare(hsym, vals[idx], TError, pos, true)
         if g.fd < 0 {
@@ -1847,22 +1847,7 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
     let end = g.newLabel("endif")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", cond, then, els))
     g.startBlock(then)
-    if s.Cond is syntax.EIs(x) {
-        if g.c.info.IsOwn.has(x.Id) {
-            let mut sc []cvar
-            append(mut g.scopes, own sc) // the bindings' scope
-            g.ownBindings(x)
-            g.block(p, s.Then, false)
-            if !g.term {
-                g.dropTop()
-            }
-            truncate(mut g.scopes, len(g.scopes) - 1)
-        } else {
-            g.block(p, s.Then, false)
-        }
-    } else {
-        g.block(p, s.Then, false)
-    }
+    g.block(p, s.Then, false)
     if !g.term {
         g.terminate(sp("br label %%%s", end))
     }
@@ -1883,46 +1868,9 @@ func (g mut Gen) ifStmt(p load.Program, s syntax.IfStmt) {
     g.startBlock(end)
 }
 
-// ownBindings takes x is V(own a, ...) apart at the start of the then
-// block: each own binding becomes an owned local holding its field, a _
-// field is dropped, and x no longer owns anything.
-func (g mut Gen) ownBindings(x syntax.IsExpr) {
-    let vr, _ = g.c.info.IsVariants.get(x.Id)
-    let mut sym = -1
-    if x.X is syntax.EIdent(id) {
-        sym = g.c.useOf(id.Id)
-    }
-    let mut c, _ = g.locals.getClone(sym)
-    let lt = g.typeOf(g.c.ts.named[vr.Named].T, x.Pos)
-    let vt = g.variantType(vr.Named, vr.Index)
-    let pp = g.newTmp()
-    g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, c.addr))
-    for i in 0..len(x.Bindings) {
-        let b = x.Bindings[i]
-        let bt = g.c.ts.named[vr.Named].VFields[vr.Index][i]
-        if !b.Own && b.Name != "_" {
-            continue // a copy: the binding reads it in place
-        }
-        let fp = g.newTmp()
-        g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(i)))
-        if b.Name == "_" {
-            if g.needsDrop(bt) {
-                g.emitDrop(fp, bt)
-            }
-            continue
-        }
-        let v = g.newTmp()
-        g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(bt, b.Pos), fp))
-        let _ = g.declare(g.c.defOf(b.Id), v, bt, b.Pos, true)
-    }
-    if c.flag != "" {
-        g.emit(sp("store i1 false, ptr %s", c.flag))
-    }
-}
-
 func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
     let mut sc []cvar
-    append(mut g.scopes, own sc) // the scope of the init variable
+    append(mut g.scopes, sc) // the scope of the init variable
     if s.HasInit {
         g.letStmt(p, s.Init)
     }

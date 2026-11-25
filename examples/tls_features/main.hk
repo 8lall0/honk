@@ -50,7 +50,7 @@ func accept(l own tls.Listener, done chan string) {
         if err != error.No {
             return
         }
-        gp.Go(serve(own c, done))
+        gp.Go(serve(c, done))
     }
 }
 
@@ -71,7 +71,7 @@ func listen(config tls.Config, done chan string) string {
         return ""
     }
     let addr = l.Addr()
-    gp.Go(accept(own l, done))
+    gp.Go(accept(l, done))
     return addr
 }
 
@@ -196,7 +196,7 @@ func main() {
     let ln, _ = net.Listen("tcp", "127.0.0.1:0")
     let haddr = ln.Addr()
     let srv = http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux, TLSConfig: tls.Config{ ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clone(roots) } }
-    gp.Go(httpsServe(own srv, own ln, clone(ecdsaCert)))
+    gp.Go(httpsServe(srv, ln, clone(ecdsaCert)))
     let mut hc http.Client
     hc.TLSClientConfig = clone(cachedCert)
     hc.TLSClientConfig.ServerName = ""
@@ -215,5 +215,5 @@ func main() {
 }
 
 func httpsServe(s own http.Server, l own net.Listener, cert own tls.Certificate) {
-    let _ = s.ServeTLSWith(own l, cert)
+    let _ = s.ServeTLSWith(l, cert)
 }

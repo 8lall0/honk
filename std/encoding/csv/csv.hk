@@ -35,7 +35,7 @@ struct Reader {
 
 // NewReader reads from r.
 func NewReader(r own io.Reader) Reader {
-    return Reader{ Comma: ',', r: bufio.NewReader(own r) }
+    return Reader{ Comma: ',', r: bufio.NewReader(r) }
 }
 
 func validDelim(r rune) bool {
@@ -59,7 +59,7 @@ func (r mut Reader) ReadAll() ([][]string, error) {
             let none [][]string
             return none, err // as Go's: no records with an error
         }
-        append(mut all, own rec)
+        append(mut all, rec)
     }
 }
 
@@ -122,9 +122,9 @@ func parseError(start int, line int, col int, err own error) error {
         return errors.Wrap(ErrFieldCount, fmt.Sprintf("record on line %d", line))
     }
     if start != line {
-        return errors.Wrap(own err, fmt.Sprintf("record on line %d; parse error on line %d, column %d", start, line, col))
+        return errors.Wrap(err, fmt.Sprintf("record on line %d; parse error on line %d, column %d", start, line, col))
     }
-    return errors.Wrap(own err, fmt.Sprintf("parse error on line %d, column %d", line, col))
+    return errors.Wrap(err, fmt.Sprintf("parse error on line %d, column %d", line, col))
 }
 
 // readRecord is Go's readRecord.
@@ -258,7 +258,7 @@ func (r mut Reader) readRecord() ([]string, error) {
     }
     let text, serr = string(buf)
     if serr != error.No && err == error.No {
-        err = parseError(recLine, recLine, 1, own serr)
+        err = parseError(recLine, recLine, 1, serr)
     }
     let mut fields []string
     let mut prev = 0
@@ -287,7 +287,7 @@ struct Writer {
 
 // NewWriter writes to w.
 func NewWriter(w own io.Writer) Writer {
-    return Writer{ Comma: ',', w: bufio.NewWriter(own w) }
+    return Writer{ Comma: ',', w: bufio.NewWriter(w) }
 }
 
 func (w Writer) needsQuotes(field string) bool {

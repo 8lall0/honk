@@ -144,7 +144,7 @@ func (p mut parser) concat(pos mut int) node {
             pos++
         } else if c == '[' {
             let cls = p.class(mut pos)
-            append(mut items, own cls)
+            append(mut items, cls)
         } else if c == '*' || c == '+' || c == '?' {
             let before = pos
             let mut op = opStar
@@ -180,7 +180,7 @@ func (p mut parser) concat(pos mut int) node {
         }
         lastRepeat = repeatAt
     }
-    return mergeLiterals(own items)
+    return mergeLiterals(items)
 }
 
 // mergeLiterals joins adjacent literals of the same case mode and makes
@@ -250,7 +250,7 @@ func (p mut parser) repeat(op int, min int, max int, before int, pos mut int, la
         p.fail("invalid repeat count", clone(p.s[before:pos]))
         return
     }
-    append(mut items, own r)
+    append(mut items, r)
 }
 
 // repeatIsValid: nested repetitions make at most n copies (Go's).
@@ -425,7 +425,7 @@ func (p mut parser) group(pos mut int, items mut []node) {
                     pos++
                     p.flags = saved
                     p.depth--
-                    append(mut items, own body)
+                    append(mut items, body)
                     return
                 } else {
                     break
@@ -516,13 +516,13 @@ func (p mut parser) escapeItem(pos mut int, items mut []node) {
         let n = p.unicodeClass(mut pos, mut rs)
         if p.err != "" || n {
             if n {
-                append(mut items, node{ op: opClass, runes: cleanClass(own rs) })
+                append(mut items, node{ op: opClass, runes: cleanClass(rs) })
             }
             return
         }
     }
     if p.perlClass(mut pos, mut rs) {
-        append(mut items, node{ op: opClass, runes: cleanClass(own rs) })
+        append(mut items, node{ op: opClass, runes: cleanClass(rs) })
         return
     }
     let r = p.escape(mut pos)
@@ -742,10 +742,10 @@ func (p parser) appendGroup(rs mut []int, g own []int, sign int) {
             appendFoldedRange(mut f, cls[i], cls[i + 1])
             i += 2
         }
-        cls = cleanClass(own f)
+        cls = cleanClass(f)
     }
     if sign < 0 {
-        cls = negateClass(cleanClass(own cls))
+        cls = negateClass(cleanClass(cls))
     }
     append(mut rs, cls...)
 }
@@ -759,7 +759,7 @@ func (p mut parser) perlClass(pos mut int, rs mut []int) bool {
     if sign == 0 {
         return false
     }
-    p.appendGroup(mut rs, own g, sign)
+    p.appendGroup(mut rs, g, sign)
     pos += 2
     return true
 }
@@ -844,7 +844,7 @@ func (p mut parser) unicodeClass(pos mut int, rs mut []int) bool {
             append(mut tab, int(x))
         }
     }
-    p.appendGroup(mut rs, own tab, sign)
+    p.appendGroup(mut rs, tab, sign)
     pos = t
     return true
 }
@@ -876,7 +876,7 @@ func (p mut parser) class(pos mut int) node {
                     p.fail("invalid character class range", name)
                     return node{}
                 }
-                p.appendGroup(mut cls, own g, gs)
+                p.appendGroup(mut cls, g, gs)
                 t += 2 + i + 2
                 continue
             }
@@ -921,9 +921,9 @@ func (p mut parser) class(pos mut int) node {
         }
     }
     pos = t + 1
-    let mut out = cleanClass(own cls)
+    let mut out = cleanClass(cls)
     if sign < 0 {
-        out = negateClass(own out)
+        out = negateClass(out)
     }
     return node{ op: opClass, runes: out }
 }

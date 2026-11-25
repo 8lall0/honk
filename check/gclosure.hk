@@ -210,7 +210,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     g.term = false
     g.cur = "start"
     let mut top []cvar
-    append(mut g.scopes, own top)
+    append(mut g.scopes, top)
     g.body = "start:\n"
     g.allocas = ""
     g.condDepth = 0
@@ -274,7 +274,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     append(mut g.fnTable, sp("{ ptr, %%str } { ptr %s, %%str %s }", name, g.strConst(lname)))
     let text = sp("%s%s%s%s%s%s}\n\n", header, g.dbgStartMark(fl.Pos), g.allocas, paramStores, g.stackCheck(lname, fl.Pos), bigAggregates(g.body))
     truncate(mut g.litBodies, len(g.litBodies) - 1)
-    g.restoreFn(own saved)
+    g.restoreFn(saved)
     append(mut g.helperDefs, text)
 
     // the value

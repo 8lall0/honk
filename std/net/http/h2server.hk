@@ -113,7 +113,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
                         if !r.part {
                             sv.running--
                         }
-                        sv.ready(own r)
+                        sv.ready(r)
                     }
                 }
                 else {
@@ -809,7 +809,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
         sv.streams[i].body = pipeEnd{ p: newPipe(), on: true }
         req.Body = Body{ kind: bodyPipe, pipe: sv.streams[i].body.p }
     }
-    sv.dispatch(i, own req, mux)
+    sv.dispatch(i, req, mux)
     return true
 }
 
@@ -819,7 +819,7 @@ func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
     sv.running++
     let g = newGate()
     sv.streams[i].gate = gateEnd{ g: g, on: true }
-    sv.lim.pool.Go(h2Handle(clone(mux), own req, 0, sv.streams[i].id, sv.results, g, sv.lim.write))
+    sv.lim.pool.Go(h2Handle(clone(mux), req, 0, sv.streams[i].id, sv.results, g, sv.lim.write))
 }
 
 // h2Handle runs a request's handler and sends back its response.
@@ -848,7 +848,7 @@ func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan 
         w.deadline = time.Now().Add(write)
     }
     let head = req.Method == "HEAD"
-    mux.serve(mut w, own req)
+    mux.serve(mut w, req)
     w.finish()
     if !w.deadline.IsZero() && !time.Now().Before(w.deadline) {
         w.abort = true

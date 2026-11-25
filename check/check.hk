@@ -101,7 +101,6 @@ struct Info {
     IsVariants    map[int]VRef
     LetTypes      map[int]int
     LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
-    IsOwn         map[int]bool        // x is V(own a): the then block moves fields out of x
     GetBorrows    map[int]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
     GetMuts       map[int]bool        // ... with m.getMut(k): a mutable borrow
     GetMutKeys    map[int]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
@@ -264,7 +263,7 @@ func (c Checker) RedundantText() string {
     let mut out = ""
     for r in c.redundant {
         let t, ok = c.info.Types.get(r.id)
-        if !ok || c.ts.u(t) != TString {
+        if r.kind == "clone" && (!ok || c.ts.u(t) != TString) {
             continue
         }
         out += c.posText(r.pos) + " " + r.kind + "\n"
@@ -277,7 +276,7 @@ func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
     if c.errSeen.has(key) {
         return
     }
-    c.errSeen.set(own key, true)
+    c.errSeen.set(key, true)
     append(mut c.errs, syntax.Diag{ Pos: pos, Msg: msg })
 }
 
@@ -290,7 +289,7 @@ func (c Checker) posText(p syntax.Pos) string {
 }
 
 func (c mut Checker) newSym(s own Symbol) int {
-    append(mut c.syms, own s)
+    append(mut c.syms, s)
     return len(c.syms) - 1
 }
 
@@ -515,13 +514,13 @@ func (c mut Checker) addDecl(m int, s own Symbol) {
         return
     }
     let name = clone(s.Name)
-    let id = c.newSym(own s)
-    c.modScopes[m].set(own name, id)
+    let id = c.newSym(s)
+    c.modScopes[m].set(name, id)
 }
 
 func (c mut Checker) declare(p load.Program, m int) {
     let mut scope map[string]int
-    append(mut c.modScopes, own scope)
+    append(mut c.modScopes, scope)
     let mut imports []map[string]int
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
@@ -541,7 +540,7 @@ func (c mut Checker) declare(p load.Program, m int) {
             c.constLoc.set(k, Loc{ Mod: m, File: f, Idx: i })
             let mut s = emptySym(SymConst, clone(p.Modules[m].Files[f].Consts[i].Name), p.Modules[m].Files[f].Consts[i].Pos, m)
             s.Const = k
-            c.addDecl(m, own s)
+            c.addDecl(m, s)
         }
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
             let fd = p.Modules[m].Files[f].Funcs[i].Id
@@ -552,7 +551,7 @@ func (c mut Checker) declare(p load.Program, m int) {
             if !p.Modules[m].Files[f].Funcs[i].HasRecv {
                 let mut s = emptySym(SymFunc, clone(p.Modules[m].Files[f].Funcs[i].Name), p.Modules[m].Files[f].Funcs[i].Pos, m)
                 s.Func = fd
-                c.addDecl(m, own s)
+                c.addDecl(m, s)
             }
         }
     }
@@ -580,12 +579,12 @@ func (c mut Checker) declare(p load.Program, m int) {
             }
             let mut sym = emptySym(SymModule, clone(alias), ipos, -1)
             sym.Import = target
-            let id = c.newSym(own sym)
-            imps.set(own alias, id)
+            let id = c.newSym(sym)
+            imps.set(alias, id)
         }
-        append(mut imports, own imps)
+        append(mut imports, imps)
     }
-    append(mut c.fileImports, own imports)
+    append(mut c.fileImports, imports)
     // methods of generic structs are generic too
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
@@ -601,7 +600,7 @@ func (c mut Checker) declare(p load.Program, m int) {
                     c.genMethodOf.set(fd, s)
                     let mut list, _ = c.genMethods.getClone(s)
                     append(mut list, fd)
-                    c.genMethods.set(s, own list)
+                    c.genMethods.set(s, list)
                 }
             } else {
             }
@@ -630,13 +629,13 @@ func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
     if ckind >= 0 {
         // over a slice, array or map: its shape is filled once types resolve
         let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
-        let t = c.ts.newDefinedComposite(own n, ckind)
+        let t = c.ts.newDefinedComposite(n, ckind)
         c.info.NamedOf.set(d.Id, t)
         append(mut c.pendingDefined, Loc{ Mod: m, File: f, Idx: i })
         let mut s = emptySym(SymType, clone(d.Name), d.Pos, m)
         s.Named = c.ts.list[t].Named
         s.Type = t
-        c.addDecl(m, own s)
+        c.addDecl(m, s)
         return
     }
     let mut base = TInvalid
@@ -651,12 +650,12 @@ func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
         base = TInt
     }
     let n = Named{ Kind: NDefined, Mod: m, File: f, Name: clone(d.Name), Decl: d.Id, Pos: d.Pos }
-    let t = c.ts.newDefined(own n, base)
+    let t = c.ts.newDefined(n, base)
     c.info.NamedOf.set(d.Id, t)
     let mut s = emptySym(SymType, clone(d.Name), d.Pos, m)
     s.Named = c.ts.list[t].Named
     s.Type = t
-    c.addDecl(m, own s)
+    c.addDecl(m, s)
 }
 
 // declareNamed declares the struct, enum or interface i of a file.
@@ -674,12 +673,12 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
             s.Pos = p.Modules[m].Files[f].Enums[i].Pos
         }
         s.Type = TInvalid
-        let sym = c.newSym(own s)
+        let sym = c.newSym(s)
         let name = clone(c.syms[sym].Name)
         if c.modScopes[m].has(name) {
             c.errorf(c.syms[sym].Pos, fmt.Sprintf("%v redeclared in this module", name))
         } else {
-            c.modScopes[m].set(own name, sym)
+            c.modScopes[m].set(name, sym)
         }
         c.genTypes.set(sym, GenType{ Kind: kind, Mod: m, File: f, Idx: i })
         if genEnum {
@@ -690,11 +689,11 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
                 v.VNamed = -1
                 v.VIndex = j
                 v.Type = TInvalid
-                let vs = c.addVariant(m, own v)
+                let vs = c.addVariant(m, v)
                 c.genVariantOf.set(vs, sym)
                 append(mut vsyms, vs)
             }
-            c.enumVariants.set(sym, own vsyms)
+            c.enumVariants.set(sym, vsyms)
         }
         return
     }
@@ -729,12 +728,12 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
     let decl = n.Decl
     let name = clone(n.Name)
     let pos = n.Pos
-    let t = c.ts.newNamed(own n)
+    let t = c.ts.newNamed(n)
     c.info.NamedOf.set(decl, t)
     let mut s = emptySym(SymType, clone(name), pos, m)
     s.Named = c.ts.namedOf(t)
     s.Type = t
-    c.addDecl(m, own s)
+    c.addDecl(m, s)
     if kind == NEnum {
         let tsym = c.newestSym()
         let mut vs []int
@@ -743,9 +742,9 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
             v.VNamed = c.ts.namedOf(t)
             v.VIndex = j
             v.Type = t
-            append(mut vs, c.addVariant(m, own v))
+            append(mut vs, c.addVariant(m, v))
         }
-        c.enumVariants.set(tsym, own vs)
+        c.enumVariants.set(tsym, vs)
     }
 }
 
@@ -759,33 +758,33 @@ func (c Checker) newestSym() int {
 // context (variantFor), or by a qualification (Shape.Empty).
 func (c mut Checker) addVariant(m int, s own Symbol) int {
     if isBuiltinType(s.Name) {
-        c.addDecl(m, own s) // reports it
+        c.addDecl(m, s) // reports it
         return c.newestSym()
     }
     let name = clone(s.Name)
     let pos = s.Pos
-    let id = c.newSym(own s)
+    let id = c.newSym(s)
     if !c.modScopes[m].has(name) {
-        c.modScopes[m].set(own name, id)
+        c.modScopes[m].set(name, id)
         return id
     }
     let prev, _ = c.modScopes[m].get(name)
     if c.variantSets.has(prev) {
         let mut list, _ = c.variantSets.getClone(prev)
         append(mut list, id)
-        c.variantSets.set(prev, own list)
+        c.variantSets.set(prev, list)
         return id
     }
     if c.syms[prev].Kind == SymVariant {
         let mut ph = emptySym(SymVariant, clone(name), pos, m)
         ph.VNamed = -2
         ph.Type = TInvalid
-        let phid = c.newSym(own ph)
+        let phid = c.newSym(ph)
         let mut list []int
         append(mut list, prev)
         append(mut list, id)
-        c.variantSets.set(phid, own list)
-        c.modScopes[m].set(own name, phid)
+        c.variantSets.set(phid, list)
+        c.modScopes[m].set(name, phid)
         return id
     }
     c.errorf(pos, fmt.Sprintf("%v redeclared in module %v (previous declaration at %v)", name, c.modNames[m], c.posText(c.syms[prev].Pos)))
@@ -888,7 +887,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
                 if seen.has(name) {
                     c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, fmt.Sprintf("duplicate field %v in struct %v", name, p.Modules[m].Files[f].Structs[i].Name))
                 }
-                seen.set(own name, true)
+                seen.set(name, true)
                 let ft = c.resolveType(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f)
                 append(mut c.ts.named[n].Fields, ft)
             }
@@ -907,7 +906,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
                 for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k++ {
                     append(mut ts, c.resolveType(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f))
                 }
-                append(mut c.ts.named[n].VFields, own ts)
+                append(mut c.ts.named[n].VFields, ts)
             }
         }
     }
@@ -964,7 +963,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
         for let mut j = 0; j < len(id.Methods[i].Results); j++ {
             append(mut rs, c.resolveType(p, id.Methods[i].Results[j], m, f))
         }
-        let sig = c.ts.function(own ps, own rs, variadic)
+        let sig = c.ts.function(ps, rs, variadic)
         if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
             c.errorf(id.Methods[i].Pos, fmt.Sprintf("an interface cannot require %v", id.Methods[i].Name))
         }
@@ -990,7 +989,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
             for let mut k = 1; k < len(c.ts.list[sig].Params); k++ {
                 append(mut ps, c.ts.list[sig].Params[k])
             }
-            let own_ = c.ts.function(own ps, clone(c.ts.list[sig].Results), c.ts.list[sig].Variadic)
+            let own_ = c.ts.function(ps, clone(c.ts.list[sig].Results), c.ts.list[sig].Variadic)
             c.addMethod(n, mut set, names[j], own_, id.Embeds[i].Pos)
         }
     }
@@ -1106,7 +1105,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
             for i in 0..len(ft.Results) {
                 append(mut rs, c.resolveType(p, ft.Results[i], m, f))
             }
-            return c.ts.function(own ps, own rs, variadic)
+            return c.ts.function(ps, rs, variadic)
         }
         else {
         }
@@ -1452,7 +1451,7 @@ func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m int
         c.errorf(fd.Pos, fmt.Sprintf("a %v method cannot have type parameters", fd.Name))
         return
     }
-    c.genMethodTmpls.set(own key, fd.Id)
+    c.genMethodTmpls.set(key, fd.Id)
 }
 
 func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int) {
@@ -1503,7 +1502,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
     let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
-    let sig = c.ts.function(own ps, own rs, variadic)
+    let sig = c.ts.function(ps, rs, variadic)
     if fd.HasRecv && n >= 0 && len(fd.TypeParams) == 0 {
         c.ts.named[n].MSigs.set(clone(fd.Name), sig)
         if cloneBad {
@@ -1573,7 +1572,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
     c.file = loc.File
     c.fn = -1
     let mut empty map[string]int
-    append(mut c.scopes, own empty)
+    append(mut c.scopes, empty)
     c.constExprOK(k.Value)
     let mut want = -1
     if !isNoType(k.Type) {
@@ -1752,17 +1751,17 @@ func (c mut Checker) declareVar(s own Symbol) int {
     if c.scopes[top].has(s.Name) {
         let prev, _ = c.scopes[top].get(s.Name)
         c.errorf(s.Pos, fmt.Sprintf("%v redeclared in this block (previous declaration at %v)", s.Name, c.posText(c.syms[prev].Pos)))
-        return c.newSym(own s)
+        return c.newSym(s)
     }
     let name = clone(s.Name)
     let id = c.newSym(s)
-    c.scopes[top].set(own name, id)
+    c.scopes[top].set(name, id)
     return id
 }
 
 func (c mut Checker) push() {
     let mut s map[string]int
-    append(mut c.scopes, own s)
+    append(mut c.scopes, s)
 }
 
 func (c mut Checker) pop() {

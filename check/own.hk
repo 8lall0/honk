@@ -255,7 +255,7 @@ func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OSta
         if st.dead {
             break
         }
-        st = c.ostmt(p, b.Stmts[i], own st)
+        st = c.ostmt(p, b.Stmts[i], st)
     }
     truncate(mut c.ownLocks, mark)
     return st
@@ -265,15 +265,15 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
     let mut st = st0
     match s {
         syntax.SBlock(b) {
-            return c.oblock(p, b, own st)
+            return c.oblock(p, b, st)
         }
         syntax.SLet(l) {
-            return c.olet(p, l, own st)
+            return c.olet(p, l, st)
         }
         syntax.SAssign(a) {
             if c.info.Ranges.has(a.Id) {
                 let mut x, _ = c.info.Ranges.getClone(a.Id)
-                return c.ostmt(p, x, own st)
+                return c.ostmt(p, x, st)
             }
             c.omove(p, a.Value, mut st)
             c.oassignTo(p, a.Target, a.Pos, mut st)
@@ -292,7 +292,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             return st
         }
         syntax.SIf(x) {
-            return c.oif(p, x, own st)
+            return c.oif(p, x, st)
         }
         syntax.SFor(f) {
             if f.IsRange {
@@ -300,16 +300,16 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                     return st
                 }
                 let mut x, _ = c.info.Ranges.getClone(f.Id)
-                return c.ostmt(p, x, own st)
+                return c.ostmt(p, x, st)
             }
-            return c.ofor(p, f, own st)
+            return c.ofor(p, f, st)
         }
         syntax.SMatch(m) {
             if !c.info.Ranges.has(m.Id) {
                 return st
             }
             let mut x, _ = c.info.Ranges.getClone(m.Id)
-            return c.ostmt(p, x, own st)
+            return c.ostmt(p, x, st)
         }
         syntax.SBreak(b) {
             let n = c.ownLoopOf(b.Label)
@@ -364,16 +364,16 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             for i in 0..len(x.Arms) {
                 let mut as = clone(st)
                 if x.Arms[i].IsRecv {
-                    as = c.olet(p, x.Arms[i].Recv, own as)
+                    as = c.olet(p, x.Arms[i].Recv, as)
                 } else {
                     c.ocall(p, x.Arms[i].Send, mut as)
                 }
-                as = c.oblock(p, x.Arms[i].Body, own as)
+                as = c.oblock(p, x.Arms[i].Body, as)
                 if !have {
                     out = as
                     have = true
                 } else {
-                    out = merge(own out, own as)
+                    out = merge(out, as)
                 }
             }
             if x.HasElse {
@@ -382,7 +382,7 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                     out = es
                     have = true
                 } else {
-                    out = merge(own out, own es)
+                    out = merge(out, es)
                 }
             }
             if !have {
@@ -400,32 +400,19 @@ func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState
     let mut st = st0
     let mark = len(c.ownLocks)
     c.oread(p, s.Cond, mut st)
-    let mut thenIn = clone(st)
-    if s.Cond is syntax.EIs(x) {
-        if c.info.IsOwn.has(x.Id) {
-            // the then block takes the payload: the subject is consumed
-            c.omove(p, x.X, mut thenIn)
-            for b in x.Bindings {
-                let sym = c.defOf(b.Id)
-                if b.Own && c.tracked(sym) {
-                    thenIn.st.set(sym, sOwned)
-                }
-            }
-        }
-    }
-    let thenSt = c.oblock(p, s.Then, own thenIn)
+    let thenSt = c.oblock(p, s.Then, clone(st))
     truncate(mut c.ownLocks, mark)
     match s.Else {
         syntax.SIf(e) {
             let elseSt = c.oif(p, e, clone(st))
-            return merge(own thenSt, own elseSt)
+            return merge(thenSt, elseSt)
         }
         syntax.SBlock(b) {
             let elseSt = c.oblock(p, b, clone(st))
-            return merge(own thenSt, own elseSt)
+            return merge(thenSt, elseSt)
         }
         else {
-            return merge(own thenSt, own st)
+            return merge(thenSt, st)
         }
     }
 }
@@ -501,7 +488,7 @@ func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
         }
     }
     let fd = c.declOf(p, c.fn)
-    let _ = c.findHandler(p, fd.Body, h, own st)
+    let _ = c.findHandler(p, fd.Body, h, st)
 }
 
 // findHandler looks for handler h among b's statements (nested blocks
@@ -519,24 +506,24 @@ func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OSta
     let sid = stmtId(s)
     if sid >= 0 && c.info.Ranges.has(sid) {
         let mut x, _ = c.info.Ranges.getClone(sid)
-        return c.handlerIn(p, x, h, own st)
+        return c.handlerIn(p, x, h, st)
     }
     match s {
         syntax.SHandler(x) {
             if x.Id == h {
-                let _ = c.oblock(p, x.Body, own st)
+                let _ = c.oblock(p, x.Body, st)
                 return true
             }
-            return c.findHandler(p, x.Body, h, own st)
+            return c.findHandler(p, x.Body, h, st)
         }
         syntax.SBlock(b) {
-            return c.findHandler(p, b, h, own st)
+            return c.findHandler(p, b, h, st)
         }
         syntax.SIf(x) {
-            return c.handlerInIf(p, x, h, own st)
+            return c.handlerInIf(p, x, h, st)
         }
         syntax.SFor(f) {
-            return c.findHandler(p, f.Body, h, own st)
+            return c.findHandler(p, f.Body, h, st)
         }
         syntax.SSelect(x) {
             for i in 0..len(x.Arms) {
@@ -544,7 +531,7 @@ func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OSta
                     return true
                 }
             }
-            return x.HasElse && c.findHandler(p, x.Else, h, own st)
+            return x.HasElse && c.findHandler(p, x.Else, h, st)
         }
         syntax.SMatch(x) {
             for arm in x.Arms {
@@ -552,7 +539,7 @@ func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OSta
                     return true
                 }
             }
-            return x.HasElse && c.findHandler(p, x.Else, h, own st)
+            return x.HasElse && c.findHandler(p, x.Else, h, st)
         }
         else {
             return false
@@ -566,10 +553,10 @@ func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h int, st own 
     }
     match s.Else {
         syntax.SIf(e) {
-            return c.handlerInIf(p, e, h, own st)
+            return c.handlerInIf(p, e, h, st)
         }
         syntax.SBlock(b) {
-            return c.findHandler(p, b, h, own st)
+            return c.findHandler(p, b, h, st)
         }
         else {
             return false
@@ -580,7 +567,7 @@ func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h int, st own 
 func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OState {
     let mut st = st0
     if s.HasInit {
-        st = c.olet(p, s.Init, own st)
+        st = c.olet(p, s.Init, st)
     }
     let mut head = clone(st)
     let mut exit = OState{}
@@ -596,10 +583,10 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
         truncate(mut c.ownLoops, n - 1)
         let mut end = body
         for let mut i = 0; i < len(ctx.conts); i++ {
-            end = merge(own end, take(mut ctx.conts[i]))
+            end = merge(end, take(mut ctx.conts[i]))
         }
         if !isNoStmt(s.Post) && !end.dead {
-            end = c.ostmt(p, s.Post, own end)
+            end = c.ostmt(p, s.Post, end)
         }
         if !isNone(s.Cond) {
             exit = clone(cs)
@@ -607,9 +594,9 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
             exit = OState{ dead: true }
         }
         for let mut i = 0; i < len(ctx.breaks); i++ {
-            exit = merge(own exit, take(mut ctx.breaks[i]))
+            exit = merge(exit, take(mut ctx.breaks[i]))
         }
-        let next = merge(clone(head), own end)
+        let next = merge(clone(head), end)
         if sameState(next, head) {
             break
         }
@@ -733,9 +720,6 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 sub = fmt.Sprintf(".%v", c.ts.named[v.Named].VariantNames[v.Index])
             }
             for i in 0..len(x.Bindings) {
-                if c.info.IsOwn.has(x.Id) {
-                    continue // owned or copies: oif moves the subject, its storage stays
-                }
                 let mut bsub = sub
                 if sub != "" {
                     append(mut bsub, fmt.Sprintf(".%v", i))
@@ -777,7 +761,7 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     for i in 0..len(caps) {
         set.set(caps[i], true)
     }
-    append(mut c.ownCaps, own set)
+    append(mut c.ownCaps, set)
     append(mut c.ownLits, fl.Id)
     append(mut c.ownLitBodies, clone(fl.Body))
     let savedLoops = take(mut c.ownLoops)
@@ -863,7 +847,7 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         st.at.set(pl.root, exprPos(e))
         let mut ids, _ = c.specMoveSyms.getClone(pl.root)
         append(mut ids, id)
-        c.specMoveSyms.set(pl.root, own ids)
+        c.specMoveSyms.set(pl.root, ids)
         append(mut c.specRunMoves, id)
         c.info.SpecMoves.set(id, true)
         c.specSeen = true
@@ -946,7 +930,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
             reads.set(rpl.root, true)
         }
     }
-    append(mut c.callReads, own reads)
+    append(mut c.callReads, reads)
     let name = closureName(call.Fun)
     c.distinctPlan(call)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
@@ -1114,7 +1098,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
             c.errorf(pos, fmt.Sprintf("%v: cannot borrow %v as %v while %v is also borrowed in the same call (one mut borrow, or many read borrows)%v", fname, b.desc, word, borrows[i].desc, hint))
         }
     }
-    append(mut borrows, own b)
+    append(mut borrows, b)
 }
 
 // closureLit is the literal of a closure that borrows: a borrowing literal
@@ -1520,7 +1504,7 @@ func (c mut Checker) noteMutVia(sym int, via int) {
         }
         if !found {
             append(mut list, sym)
-            c.info.MutCaptures.set(lit, own list)
+            c.info.MutCaptures.set(lit, list)
         }
     }
 }

@@ -259,7 +259,7 @@ func unescape(s string, mode int) (string, error) {
 
 // parseError is Go's url.Error text: op "url": err.
 func parseError(op string, u string, err own error) error {
-    return wrap(own err, format("%v %v", op, strconv.Quote(u)))
+    return wrap(err, format("%v %v", op, strconv.Quote(u)))
 }
 
 // getScheme splits "scheme:rest" ([a-zA-Z][a-zA-Z0-9+.-]*), else ("", s).
@@ -295,14 +295,14 @@ func Parse(raw string) (URL, error) {
     }
     let mut url, err = parse(u, false)
     if err != error.No {
-        return URL{}, parseError("parse", u, own err)
+        return URL{}, parseError("parse", u, err)
     }
     if frag == "" {
         return url, error.No
     }
     let ferr = url.setFragment(frag)
     if ferr != error.No {
-        return URL{}, parseError("parse", raw, own ferr)
+        return URL{}, parseError("parse", raw, ferr)
     }
     return url, error.No
 }
@@ -312,7 +312,7 @@ func Parse(raw string) (URL, error) {
 func ParseRequestURI(raw string) (URL, error) {
     let url, err = parse(raw, true)
     if err != error.No {
-        return URL{}, parseError("parse", raw, own err)
+        return URL{}, parseError("parse", raw, err)
     }
     return url, error.No
 }
@@ -809,7 +809,7 @@ func (v mut Values) Add(key string, value string) {
         vs = old
     }
     append(mut vs, value)
-    v.set(key, own vs)
+    v.set(key, vs)
 }
 
 // Del removes key.

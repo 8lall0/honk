@@ -38,7 +38,7 @@ func server(l own net.Listener, n int) error {
     let mut ln = l
     for _ in 0..n {
         let c, ?err = ln.Accept()
-        gp.Go(echo(own c))
+        gp.Go(echo(c))
     }
     return error.No
 }
@@ -47,7 +47,7 @@ func client(addr string, k int) (int, error) {
     let mut c, ?err = net.Dial("tcp", addr)
     let _, ?werr = c.Write([]u8(fmt.Sprintf("%v\n%v\n", k, k + 1)))
     let ?cerr = c.CloseWrite()
-    let mut sc = bufio.NewScanner(own c)
+    let mut sc = bufio.NewScanner(c)
     let mut sum = 0
     for sc.Scan() {
         let v, ?aerr = strconv.Atoi(sc.Text())
@@ -62,7 +62,7 @@ func main() error {
     let addr = l.Addr()
     let _, port, ?serr = net.SplitHostPort(addr)
     let clients = 40
-    let srv = gp.Go(server(own l, clients))
+    let srv = gp.Go(server(l, clients))
     let mut results []chan int
     for k in 0..clients {
         let mut target = net.JoinHostPort("localhost", port)

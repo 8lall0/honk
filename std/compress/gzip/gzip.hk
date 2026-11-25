@@ -51,7 +51,7 @@ struct Reader {
 
 // NewReader reads a gzip stream's header from r (io.EOF if r is empty).
 func NewReader(r own io.Reader) (Reader, error) {
-    let mut zr = Reader{ z: flate.NewReader(own r), multi: true }
+    let mut zr = Reader{ z: flate.NewReader(r), multi: true }
     let err = zr.readHeader(true)
     return zr, err
 }
@@ -200,13 +200,13 @@ struct Writer {
 
 // NewWriter writes a gzip stream to w at the default level.
 func NewWriter(w own io.Writer) Writer {
-    let z, _ = NewWriterLevel(own w, DefaultCompression)
+    let z, _ = NewWriterLevel(w, DefaultCompression)
     return z
 }
 
 // NewWriterLevel writes at level (-2 to 9).
 func NewWriterLevel(w own io.Writer, level int) (Writer, error) {
-    let z, ?err = flate.NewWriter(own w, level)
+    let z, ?err = flate.NewWriter(w, level)
     return Writer{ z: z, level: level }, error.No
 }
 

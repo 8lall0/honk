@@ -104,7 +104,7 @@ func FuzzClientResponse(f mut testing.F) {
         }
         let tr transport = memConn{ data: clone(data) }
         let rd reader
-        let mut resp, _err, _early, c, r, fr, _again = exchange(own tr, own rd, mut req)
+        let mut resp, _err, _early, c, r, fr, _again = exchange(tr, rd, mut req)
         // the body, read in small pieces
         let mut buf = make([]u8, 5)
         for {
@@ -141,6 +141,6 @@ func FuzzH2Server(f mut testing.F) {
         let tr transport = memConn{ data: all }
         let rd reader
         let lim = limits{ maxHeader: 16384, maxBody: 1 << 16, pool: gp, idle: 50 * time.Millisecond, read: 50 * time.Millisecond }
-        serveH2(own tr, own rd, own mux, lim, tls.ConnectionState{})
+        serveH2(tr, rd, mux, lim, tls.ConnectionState{})
     })
 }

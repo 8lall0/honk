@@ -426,7 +426,7 @@ func (w mut ResponseWriter) raw(p []u8) {
         let _, e = s.c.Write(p)
         err = e
     }
-    send(w.sh, own s)
+    send(w.sh, s)
     if err != error.No {
         w.err = err
         w.closeAfter = true
@@ -453,7 +453,7 @@ func (w mut ResponseWriter) settle() bool {
     if s.fr.err != error.No {
         keep = false
     }
-    send(w.sh, own s)
+    send(w.sh, s)
     return keep
 }
 
@@ -736,7 +736,7 @@ func ListenAndServe(addr string, handler own ServeMux) error {
 // Serve serves handler on the connections l accepts (on a pool of one
 // thread per CPU).
 func Serve(l own net.Listener, handler own ServeMux) error {
-    return Server{ Handler: handler, Pool: cpuPool() }.Serve(own l)
+    return Server{ Handler: handler, Pool: cpuPool() }.Serve(l)
 }
 
 // cpuPool is the package functions' pool: one thread per CPU, for the
@@ -752,7 +752,7 @@ func (s Server) ListenAndServe() error {
         addr = ":http"
     }
     let l, ?err = net.Listen("tcp", addr)
-    return s.Serve(own l)
+    return s.Serve(l)
 }
 
 // Serve accepts connections from l and serves each in its own goroutine,
@@ -790,13 +790,13 @@ func (s Server) Serve(l own net.Listener) error {
         }
         pause = 0
         lim.conns.Add(1)
-        lim.pool.Go(serveTracked(own c, clone(s.Handler), lim))
+        lim.pool.Go(serveTracked(c, clone(s.Handler), lim))
     }
 }
 
 // serveTracked serves a plain connection, counted until it ends.
 func serveTracked(c own net.Conn, mux own ServeMux, lim limits) {
-    serveConn(own c, own mux, lim, tls.ConnectionState{})
+    serveConn(c, mux, lim, tls.ConnectionState{})
     lim.conns.Done()
 }
 
@@ -835,17 +835,17 @@ func (s Server) ListenAndServeTLS(certFile string, keyFile string) error {
         addr = ":https"
     }
     let l, ?err = net.Listen("tcp", addr)
-    return s.ServeTLS(own l, certFile, keyFile)
+    return s.ServeTLS(l, certFile, keyFile)
 }
 
 // ServeTLS is Serve over TLS with the key pair in certFile and keyFile
 // (none: TLSConfig's certificates).
 func (s Server) ServeTLS(l own net.Listener, certFile string, keyFile string) error {
     if certFile == "" && keyFile == "" {
-        return s.serveTLS(own l, clone(s.TLSConfig))
+        return s.serveTLS(l, clone(s.TLSConfig))
     }
     let cert, ?cerr = tls.LoadX509KeyPair(certFile, keyFile)
-    return s.ServeTLSWith(own l, cert)
+    return s.ServeTLSWith(l, cert)
 }
 
 // ServeTLSWith is ServeTLS with a loaded certificate (before TLSConfig's).
@@ -856,7 +856,7 @@ func (s Server) ServeTLSWith(l own net.Listener, cert tls.Certificate) error {
         append(mut certs, clone(config.Certificates[i]))
     }
     config.Certificates = certs
-    return s.serveTLS(own l, own config)
+    return s.serveTLS(l, config)
 }
 
 // serveTLS accepts TLS connections (sharing a ticket key) and serves them.
@@ -865,7 +865,7 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
     if len(cfg.NextProtos) == 0 {
         cfg.NextProtos = []string{"h2", "http/1.1"}
     }
-    let mut ln = tls.NewListener(own l, cfg)
+    let mut ln = tls.NewListener(l, cfg)
     if s.Pool.IsZero() {
         let _ = ln.Close()
         return ErrNoPool
@@ -896,13 +896,13 @@ func (s Server) serveTLS(l own net.Listener, config own tls.Config) error {
         }
         pause = 0
         lim.conns.Add(1)
-        lim.pool.Go(serveTLSConn(own c, clone(s.Handler), lim))
+        lim.pool.Go(serveTLSConn(c, clone(s.Handler), lim))
     }
 }
 
 // serveTLSConn runs the handshake (under the read timeout), then serves.
 func serveTLSConn(c own tls.Conn, mux own ServeMux, lim limits) {
-    serveTLSConn1(own c, own mux, lim)
+    serveTLSConn1(c, mux, lim)
     lim.conns.Done()
 }
 
@@ -919,10 +919,10 @@ func serveTLSConn1(c own tls.Conn, mux own ServeMux, lim limits) {
     let st = t.ConnectionState()
     if st.NegotiatedProtocol == "h2" {
         let rd reader
-        serveH2(own t, own rd, own mux, lim, own st)
+        serveH2(t, rd, mux, lim, st)
         return
     }
-    serveConn(own t, own mux, lim, own st)
+    serveConn(t, mux, lim, st)
 }
 
 // ListenAndServeTLS listens on addr and serves handler over TLS.
@@ -990,7 +990,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
         if lim.write > 0 {
             let _ = conn.SetWriteDeadline(time.Now().Add(lim.write))
         }
-        let back, brd, closeIt = respond(own conn, own rd, own fr, expect, own req, mux)
+        let back, brd, closeIt = respond(conn, rd, fr, expect, req, mux)
         conn = back
         rd = brd
         if closeIt || lim.stopping() {
@@ -1013,12 +1013,12 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
     if !r.ProtoAtLeast(1, 1) && !w.keep10 {
         w.closeAfter = true
     }
-    mux.serve(mut w, own r)
+    mux.serve(mut w, r)
     // a Body kept past the handler reads no more (not even while the
     // response's end is written below)
     let mut s0, _ = recv(sh)
     s0.over = true
-    send(sh, own s0)
+    send(sh, s0)
     w.finish()
     // the connection back from the body
     let mut s, _ = recv(sh)

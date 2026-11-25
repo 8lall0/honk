@@ -171,34 +171,34 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {
             let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: names[i] })
-            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+            append(mut body, c.rLetFresh(f.Key, lit, false, pos))
         }
         if f.Val.Name != "_" {
             let place = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj)), Name: names[i] })
             c.walkAccess.set(exprId(place), true)
-            append(mut body, c.rLetFresh(f.Val, own place, isMut, pos))
+            append(mut body, c.rLetFresh(f.Val, place, isMut, pos))
         }
         if zip && f.Val2.Name != "_" {
             let place2 = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(subj2)), Name: names[i] })
             c.walkAccess.set(exprId(place2), true)
-            append(mut body, c.rLetFresh(f.Val2, own place2, isMut2, pos))
+            append(mut body, c.rLetFresh(f.Val2, place2, isMut2, pos))
         }
         let mut b = clone(f.Body)
         syntax.RenumberBlock(mut b, mut c.nextId)
-        append(mut body, syntax.SBlock(own b))
+        append(mut body, syntax.SBlock(b))
         let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
         let arm = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
         c.tagArms.set(arm.Id, tagCtx{ name: f.Val.Name, tag: tags[i] })
-        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: arm, Else: new(own tail) })
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: arm, Else: new(tail) })
     }
-    c.countedLoop(p, f, len(names), own tail, own prefix)
+    c.countedLoop(p, f, len(names), tail, prefix)
 }
 
 // rLetFresh is rLetB with a fresh id for the binding (one per copy).
 func (c mut Checker) rLetFresh(b syntax.Binding, value own syntax.Expr, mutBorrow bool, pos syntax.Pos) syntax.Stmt {
     let mut nb = clone(b)
     nb.Id = c.freshId()
-    return c.rLetB(nb, false, own value, mutBorrow, pos)
+    return c.rLetB(nb, false, value, mutBorrow, pos)
 }
 
 // onceWalk expands for name, p in variant(v) (and variant(a, b)), and for
@@ -255,14 +255,14 @@ func (c mut Checker) onceWalk(p load.Program, f syntax.ForStmt, call syntax.Call
         }
     }
     let mut stmts []syntax.Stmt
-    append(mut stmts, syntax.SMatch(own m))
+    append(mut stmts, syntax.SMatch(m))
     let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".once", pos), Value: syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: true }) }
     let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".once", pos),
         Value: syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: false }) })
     let loop = syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: f.Label, HasInit: true, Init: init, Cond: c.rId(".once", pos),
-        Post: new(own post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
+        Post: new(post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
     let mut outer []syntax.Stmt
-    append(mut outer, own loop)
+    append(mut outer, loop)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
     c.stmt(p, s)
@@ -395,26 +395,26 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         let mut body []syntax.Stmt
         if m.VName.Name != "_" {
             let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: vname })
-            append(mut body, c.rLetFresh(m.VName, own lit, false, pos))
+            append(mut body, c.rLetFresh(m.VName, lit, false, pos))
         }
         let mut b = clone(m.VBody)
         syntax.RenumberBlock(mut b, mut c.nextId)
-        append(mut body, syntax.SBlock(own b))
+        append(mut body, syntax.SBlock(b))
         let then = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
         c.payloadArms.set(then.Id, payloadCtx{ name: m.VPayload.Name, subj: clone(subj), named: n, index: i, sym: vs[i],
             has2: m.HasSubj2, name2: m.VName2.Name, subj2: clone(subj2) })
         if i == nv - 1 && !m.HasSubj2 {
-            tail = syntax.SBlock(own then)
+            tail = syntax.SBlock(then)
             continue
         }
         let none []syntax.Binding
         let mut cond = c.isVariantExpr(subj, vname, vs[i], none, pos)
         if m.HasSubj2 {
-            cond = c.rBin("&&", own cond, c.isVariantExpr(subj2, vname, vs[i], none, pos), pos)
+            cond = c.rBin("&&", cond, c.isVariantExpr(subj2, vname, vs[i], none, pos), pos)
         }
-        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: then, Else: new(own tail) })
+        tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: then, Else: new(tail) })
     }
-    append(mut prefix, own tail)
+    append(mut prefix, tail)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: prefix })
     c.info.Ranges.set(m.Id, clone(s))
     c.stmt(p, s)
@@ -518,17 +518,17 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
             let test2 = c.isVariantExpr(pc.subj2, vname, pc.sym, binds2, pos)
             let inner = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test2, Then: b, Else: new(syntax.SNone) })
             let mut ib []syntax.Stmt
-            append(mut ib, own inner)
+            append(mut ib, inner)
             b = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: ib }
         }
         let test = c.isVariantExpr(pc.subj, vname, pc.sym, binds, pos)
         append(mut body, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: b, Else: new(syntax.SNone) }))
         let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
-            Else: new(own tail) })
+            Else: new(tail) })
     }
     let none []syntax.Stmt
-    c.countedLoop(p, f, nf, own tail, own none)
+    c.countedLoop(p, f, nf, tail, none)
 }
 
 // countedLoop wraps chain (an if chain on .i) in for .i in 0..n, as f's
@@ -540,11 +540,11 @@ func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain 
         Value: c.rBin("+", c.rId(".i", pos), c.rInt("1", pos), pos) })
     let init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rInt("0", pos) }
     let mut stmts []syntax.Stmt
-    append(mut stmts, own chain)
+    append(mut stmts, chain)
     let loop = syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: f.Label, HasInit: true, Init: init, Cond: cond,
-        Post: new(own post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
+        Post: new(post), Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } })
     let mut outer = prefix
-    append(mut outer, own loop)
+    append(mut outer, loop)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
     c.stmt(p, s)
@@ -592,7 +592,7 @@ func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {
             let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: vname })
-            append(mut body, c.rLetFresh(f.Key, own lit, false, pos))
+            append(mut body, c.rLetFresh(f.Key, lit, false, pos))
         }
         if f.Val.Name != "_" {
             let fid = c.freshId()
@@ -608,25 +608,25 @@ func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax
                     let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(c.rId(".zero", pos)) })
                     append(mut args, syntax.Arg{ X: z })
                 }
-                value = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(own fun), Args: args })
+                value = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(fun), Args: args })
             }
             let mut nb = clone(f.Val)
             nb.Id = c.freshId()
             let mut names []syntax.Binding
-            append(mut names, own nb)
+            append(mut names, nb)
             let mut tt = clone(te)
             syntax.RenumberType(mut tt, mut c.nextId)
             append(mut body, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: names, Type: tt, Value: value }))
         }
         let mut b = clone(f.Body)
         syntax.RenumberBlock(mut b, mut c.nextId)
-        append(mut body, syntax.SBlock(own b))
+        append(mut body, syntax.SBlock(b))
         let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body },
-            Else: new(own tail) })
+            Else: new(tail) })
     }
     let none []syntax.Stmt
-    c.countedLoop(p, f, nv, own tail, own none)
+    c.countedLoop(p, f, nv, tail, none)
 }
 
 // typeArgOf reads a call argument as a type: a name, mod.Name, Name[...]

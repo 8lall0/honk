@@ -43,7 +43,7 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m int, f int) 
         }
         append(mut syms, ps)
     }
-    c.info.Params.set(fd.Id, own syms)
+    c.info.Params.set(fd.Id, syms)
     if !fd.HasBody {
         c.nativeDecl(fd, m)
         c.pop()
@@ -73,9 +73,9 @@ func (c mut Checker) addParam(name string, pos syntax.Pos, pt PType) int {
     s.Borrow = pt.Mode != syntax.ModeOwn
     s.Owned = pt.Mode == syntax.ModeOwn
     if name != "_" {
-        return c.declareVar(own s)
+        return c.declareVar(s)
     }
-    return c.newSym(own s)
+    return c.newSym(s)
 }
 
 // nativeDecl checks a function declared without a body: only trusted
@@ -106,12 +106,12 @@ func (c mut Checker) block(p load.Program, b syntax.Block) {
     let arm = c.payloadArms.has(b.Id)
     if arm {
         let mut pc, _ = c.payloadArms.getClone(b.Id)
-        append(mut c.payloads, own pc)
+        append(mut c.payloads, pc)
     }
     let tagged = c.tagArms.has(b.Id)
     if tagged {
         let mut tc, _ = c.tagArms.getClone(b.Id)
-        append(mut c.tagStack, own tc)
+        append(mut c.tagStack, tc)
     }
     c.push()
     c.blockIn(p, b)
@@ -129,7 +129,7 @@ func (c mut Checker) block(p load.Program, b syntax.Block) {
 // blocks may shadow outer names.
 func (c mut Checker) blockIn(p load.Program, b syntax.Block) {
     let mut hs map[string]int
-    append(mut c.handlers, own hs)
+    append(mut c.handlers, hs)
     for i in 0..len(b.Stmts) {
         c.stmt(p, b.Stmts[i])
     }
@@ -207,7 +207,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
             let mut sym = emptySym(SymVar, h.Name, h.Pos, -1)
             sym.Type = TError
             sym.Owned = true
-            let id = c.declareVar(own sym)
+            let id = c.declareVar(sym)
             c.info.Handlers.set(h.Id, id)
             let saved = take(mut c.loops)
             c.inHandler++
@@ -391,7 +391,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Slot = true
             sym.Mut = c.info.GetMuts.has(s.Id) // m.getMut: the entry can be changed through it
         }
-        let id = c.declareVar(own sym)
+        let id = c.declareVar(sym)
         c.info.Defs.set(s.Names[i].Id, id)
         if s.Names[i].Name[0] != '.' && s.Names[i].Name[0] != '_' {
             // _x binds (an owned value lives to the end of the block: a

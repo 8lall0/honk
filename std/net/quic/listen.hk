@@ -86,7 +86,7 @@ func (l Listener) resetToken(cid []u8) []u8 {
 
 func (l Listener) tokenAEAD() cipher.AEAD {
     let b, _ = aes.NewCipher(l.key)
-    let g, _ = cipher.NewGCM(own b)
+    let g, _ = cipher.NewGCM(b)
     return g
 }
 
@@ -208,7 +208,7 @@ func (l mut Listener) route(d []u8, addr string) {
                 retrySCID = clone(scid)
             }
             let hs = tls.NewQUICServer(l.config, transportParams(scid, odcid, true, retrySCID, l.resetToken(scid), l.IdleTimeout))
-            let mut c = newConn(true, own hs, clientID, scid, odcid)
+            let mut c = newConn(true, hs, clientID, scid, odcid)
             c.ourIdle = l.IdleTimeout
             if retried {
                 // the address is proven; the Initial keys come from the Retry's ID
@@ -219,7 +219,7 @@ func (l mut Listener) route(d []u8, addr string) {
             c.peerAddr = addr
             l.next++
             c.serial = l.next
-            append(mut l.conns, own c)
+            append(mut l.conns, c)
             idx = len(l.conns) - 1
         }
     } else {

@@ -142,7 +142,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                     let fsym, _ = c.info.Sels.get(f.Id)
                     let mut ci = newCallInfo(CallTypeMethod)
                     ci.Func = c.syms[fsym].Func
-                    return c.callSig(p, call, ft, own ci, fmt.Sprintf("%v.%v", id.Name, f.Name))
+                    return c.callSig(p, call, ft, ci, fmt.Sprintf("%v.%v", id.Name, f.Name))
                 }
             }
             // mod.Shape.Circle(...)
@@ -192,7 +192,7 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         let sig, _ = c.info.Sigs.get(c.syms[sym].Func)
         let mut ci = newCallInfo(CallFunc)
         ci.Func = c.syms[sym].Func
-        let t = c.callSig(p, call, sig, own ci, name)
+        let t = c.callSig(p, call, sig, ci, name)
         if c.syms[sym].Mod >= 0 && c.modPaths[c.syms[sym].Mod] == "std/embed" {
             c.embedCall(p, call, c.syms[sym].Name)
         }
@@ -248,7 +248,7 @@ func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: t })
         ci.Results = one(t)
-        c.info.Calls.set(call.Id, own ci)
+        c.info.Calls.set(call.Id, ci)
         return t
     }
     if t >= 0 && !c.hasArchetype(t, 0) {
@@ -278,7 +278,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
         }
         append(mut ci.Params, PType{ Mode: syntax.ModeOwn, T: base })
         ci.Results = one(t)
-        c.info.Calls.set(call.Id, own ci)
+        c.info.Calls.set(call.Id, ci)
         return t
     }
     let mut r = TInvalid
@@ -295,7 +295,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     ci.Results = one(t)
-    c.info.Calls.set(call.Id, own ci)
+    c.info.Calls.set(call.Id, ci)
     return t
 }
 
@@ -310,7 +310,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
         append(mut params, c.ts.list[sig].Params[i])
     }
     if c.ts.list[sig].Variadic {
-        return c.variadicCall(p, call, sig, params, own ci, name)
+        return c.variadicCall(p, call, sig, params, ci, name)
     }
     for i in 0..len(call.Args) {
         if call.Args[i].Spread {
@@ -329,7 +329,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
     }
     ci.Params = params
     ci.Results = clone(c.ts.list[sig].Results)
-    c.info.Calls.set(call.Id, own ci)
+    c.info.Calls.set(call.Id, ci)
     return c.ts.resultType(clone(c.ts.list[sig].Results))
 }
 
@@ -346,7 +346,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     if len(call.Args) < fixed {
         c.errorf(call.Pos, fmt.Sprintf("%v takes at least %v argument(s), got %v", name, fixed, len(call.Args)))
         c.argsOnly(p, call)
-        c.info.Calls.set(call.Id, own ci)
+        c.info.Calls.set(call.Id, ci)
         return result
     }
     ci.Variadic = true
@@ -368,7 +368,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
             append(mut c.cVarArgs, CVarArg{ Fn: ci.Func, Call: call.Id, Pos: exprPos(call.Args[fixed].X), T: TInvalid, Spread: true })
         }
         append(mut ci.Params, vp)
-        c.info.Calls.set(call.Id, own ci)
+        c.info.Calls.set(call.Id, ci)
         return result
     }
     for j in 0..rest {
@@ -386,7 +386,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
     if c.printfLike(name, params) && !(ci.Kind == CallFunc && c.info.Externs.has(ci.Func)) { // C's printf has C's verbs
         c.checkPrintf(name, call, fixed - 1)
     }
-    c.info.Calls.set(call.Id, own ci)
+    c.info.Calls.set(call.Id, ci)
     return result
 }
 
@@ -403,7 +403,9 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if a.Mode == syntax.ModeOwn && pt.Mode != syntax.ModeOwn {
         c.errorf(pos, fmt.Sprintf("%v: argument %v is not taken by ownership; remove 'own' at the call site", fname, i + 1))
     }
-    if a.Mode == syntax.ModeOwn && len(c.binds) == 0 {
+    if a.Mode == syntax.ModeOwn && !isFuncLit(a.X) {
+        // own at a call site says nothing the parameter does not (own func
+        // literals are another thing: closures that move their captures)
         append(mut c.redundant, RedundantAt{ pos: pos, id: exprId(a.X), kind: "own" })
     }
     if pt.Mode == syntax.ModeMut && a.Mode != syntax.ModeMut {
@@ -465,16 +467,9 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if pt.Mode == syntax.ModeRead && c.derefArg(a.X, t0, pt.T) {
         return pt.T
     }
-    let t = c.valueOfType(a.X, t0, pt.T, fmt.Sprintf("argument %v to %v", i + 1, fname))
-    if pt.Mode == syntax.ModeOwn && a.Mode != syntax.ModeOwn {
-        let pl = c.placeOf(a.X)
-        // a constant is never moved (see omove): no own needed
-        // a view is reported by the ownership pass: it cannot be moved
-        if pl.isPlace && pl.root >= 0 && !c.isCopy(t) && t != TInvalid && !pl.constant && !pl.view {
-            c.errorf(pos, fmt.Sprintf("%v takes argument %v by ownership: write own %v", fname, i + 1, exprString(a.X)))
-        }
-    }
-    return t
+    // an own parameter moves its argument: the call site need not say
+    // so (own x is accepted); the ownership pass tracks the move
+    return c.valueOfType(a.X, t0, pt.T, fmt.Sprintf("argument %v to %v", i + 1, fname))
 }
 
 // derefArg reports whether an argument of type t (a *T, or **T...) is
@@ -557,7 +552,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
     ci.Func = fd
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
+    return c.callSig(p, call, sig, ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
 }
 
 // genMethodOn is the named type whose generic method sel names (x.M
@@ -614,7 +609,7 @@ func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f s
     ci.Func = inst
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, name)
+    return c.callSig(p, call, sig, ci, name)
 }
 
 // typeParamAt reports whether parameter i of function fn (an instance)
@@ -690,8 +685,8 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
                 c.valueOf(p, kc, key, "m.getMut")
                 let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: call.Pos, Fun: new(c.rId(".zero", call.Pos)) })
                 c.valueOf(p, z, val, "m.getMut")
-                c.info.GetMutKeys.set(call.Id, own kc)
-                c.info.GetMutZeros.set(call.Id, own z)
+                c.info.GetMutKeys.set(call.Id, kc)
+                c.info.GetMutZeros.set(call.Id, z)
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
             append(mut rs, val)
@@ -729,12 +724,12 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     }
     ps[0] = PType{ Mode: recvMode, T: mt }
     let recv = ps[0]
-    let sig = c.ts.function(own ps, own rs, false)
+    let sig = c.ts.function(ps, rs, false)
     let mut ci = newCallInfo(CallMapMethod)
     ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, c.selString(f))
+    return c.callSig(p, call, sig, ci, c.selString(f))
 }
 
 // rcMethod checks a method of an rc T: read(f func(T)), update(f
@@ -763,7 +758,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
         }
         append(mut fp, PType{ Mode: mode, T: elem })
         let none []int
-        append(mut ps, PType{ Mode: syntax.ModeRead, T: c.ts.function(own fp, own none, false) })
+        append(mut ps, PType{ Mode: syntax.ModeRead, T: c.ts.function(fp, none, false) })
     } else if f.Name == "get" {
         let r = c.clonable(elem)
         if r != "" {
@@ -780,12 +775,12 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
         return TInvalid
     }
     let recv = ps[0]
-    let sig = c.ts.function(own ps, own rs, false)
+    let sig = c.ts.function(ps, rs, false)
     let mut ci = newCallInfo(CallRcMethod)
     ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, c.selString(f))
+    return c.callSig(p, call, sig, ci, c.selString(f))
 }
 
 // ifaceCall checks x.M(args) on an interface value; the method is found
@@ -810,7 +805,7 @@ func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.Se
     ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
-    return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
+    return c.callSig(p, call, sig, ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
 }
 
 func (c Checker) isThreadPool(n int) bool {
@@ -830,7 +825,7 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int 
             ci.Name = "Go"
             ci.HasRecv = true
             ci.Recv = PType{ Mode: syntax.ModeRead, T: pool }
-            c.info.Calls.set(call.Id, own ci)
+            c.info.Calls.set(call.Id, ci)
             let t = c.goExpr(p, ge, call.Pos, inner, false)
             c.info.Types.set(inner.Id, t)
             return t
@@ -852,7 +847,7 @@ func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) int {
             c.info.PoolGoCalls.set(ge, inner.Id)
             let mut ci = newCallInfo(CallThreadSpawn)
             ci.Name = "Spawn"
-            c.info.Calls.set(call.Id, own ci)
+            c.info.Calls.set(call.Id, ci)
             let t = c.goExpr(p, ge, call.Pos, inner, true)
             c.info.Types.set(inner.Id, t)
             return t
@@ -961,7 +956,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
         c.errorf(call.Pos, fmt.Sprintf("embed.Dir: cannot read %v: %v", clean, why))
         return
     }
-    c.info.EmbedDirs.set(call.Id, own files)
+    c.info.EmbedDirs.set(call.Id, files)
 }
 
 // embedWalk appends the files under dir (shown as rel), sorted by path; it

@@ -44,7 +44,7 @@ func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr)
     let mut ci = newCallInfo(CallBuiltin)
     ci.Name = name
     let t = c.builtin0(p, name, call, mut ci)
-    c.info.Calls.set(call.Id, own ci)
+    c.info.Calls.set(call.Id, ci)
     return t
 }
 
@@ -390,7 +390,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let st = c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
                 c.bulkCheck(name, call, t, st)
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
             if len(call.Args) == 2 {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
@@ -405,7 +405,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
                 }
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "copy" {
@@ -422,7 +422,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.wantSlice(call, c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1))
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "swap" {
@@ -431,7 +431,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 c.barg(p, name, call, mut ci, 2, syntax.ModeRead, TInt)
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "take" {
@@ -529,7 +529,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.barg(p, name, call, mut ci, 0, syntax.ModeMut, TString)
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TRune)
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "str" {
@@ -587,7 +587,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     c.wantFormattable(call, t)
                 }
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "panic" {
@@ -595,7 +595,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 1, 1) {
                 c.barg(p, name, call, mut ci, 0, syntax.ModeRead, TString)
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "send" {
@@ -607,11 +607,11 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     }
                     c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, -1)
                     let mut empty []int
-                    return done(mut ci, mut c.ts, own empty)
+                    return done(mut ci, mut c.ts, empty)
                 }
                 c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, c.ts.elem(t))
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "recv" {
@@ -633,7 +633,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     c.errorf(call.Pos, fmt.Sprintf("close needs a chan, not %v", c.ts.str(t)))
                 }
                 let mut empty []int
-                return done(mut ci, mut c.ts, own empty)
+                return done(mut ci, mut c.ts, empty)
             }
         }
         "has", "get", "set", "del", "keys" {

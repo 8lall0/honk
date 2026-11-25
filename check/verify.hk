@@ -290,18 +290,6 @@ func (c mut Checker) vif(p load.Program, s syntax.IfStmt) {
     c.vopen("block")
     c.vread(p, s.Cond)
     c.vopen("if " + vpos(s.Pos))
-    if s.Cond is syntax.EIs(x) {
-        if c.info.IsOwn.has(x.Id) {
-            // the then block takes the payload: the subject is consumed
-            c.vmove(p, x.X)
-            for b in x.Bindings {
-                let sym = c.defOf(b.Id)
-                if b.Own && c.visVar(sym) {
-                    c.vemit(fmt.Sprintf("let %v %v", c.vsym(sym), vpos(b.Pos)))
-                }
-            }
-        }
-    }
     c.vblock(p, s.Then)
     c.vclose()
     c.vemit("{")
@@ -565,9 +553,6 @@ func (c mut Checker) vread(p load.Program, e syntax.Expr) {
         }
         syntax.EIs(x) {
             c.vread(p, x.X)
-            if c.info.IsOwn.has(x.Id) {
-                return // vif moves the subject
-            }
             let mut sub = ""
             if c.info.IsVariants.has(x.Id) {
                 let v, _ = c.info.IsVariants.get(x.Id)

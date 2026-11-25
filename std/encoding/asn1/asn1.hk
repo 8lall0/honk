@@ -765,7 +765,7 @@ func parseSequenceOf[E any](bytes []u8, out mut []E, depth int) error {
     offset = 0
     for _ in 0..numElements {
         let mut z E
-        append(mut ret, own z)
+        append(mut ret, z)
         let n = len(ret)
         let next, ?err = parseField(mut ret[n - 1], bytes, offset, params, depth)
         offset = next
@@ -808,23 +808,23 @@ func parseAny[T any](v mut T, t tagAndLength, inner []u8) error {
         }
         TagPrintableString {
             let r, ?err = parsePrintableString(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagNumericString {
             let r, ?err = parseNumericString(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagIA5String {
             let r, ?err = parseIA5String(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagT61String {
             let r, ?err = parseT61String(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagUTF8String {
             let r, ?err = parseUTF8String(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagInteger {
             let r, ?err = parseInt64(inner)
@@ -832,11 +832,11 @@ func parseAny[T any](v mut T, t tagAndLength, inner []u8) error {
         }
         TagBitString {
             let r, ?err = parseBitString(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagOID {
             let r, ?err = parseObjectIdentifier(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         TagUTCTime {
             let r, ?err = parseUTCTime(inner)
@@ -851,7 +851,7 @@ func parseAny[T any](v mut T, t tagAndLength, inner []u8) error {
         }
         TagBMPString {
             let r, ?err = parseBMPString(inner)
-            setAny(mut v, own r)
+            setAny(mut v, r)
         }
         else {
             // If we don't know how to handle the type, we just leave Value
@@ -1043,7 +1043,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, st
         }
         * big.Int {
             let r, ?err = parseBigInt(inner)
-            v = new(own r)
+            v = new(r)
         }
         ~bool {
             let r, ?err = parseBool(inner)
@@ -1066,7 +1066,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, st
         []E {
             let mut out []E
             let ?err = parseSequenceOf(inner, mut out, depth)
-            v = T(own out)
+            v = T(out)
         }
         ~string {
             let mut s = ""
@@ -1103,7 +1103,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, st
                     return syntax(fmt.Sprintf("internal error: unknown string type %d", universalTag))
                 }
             }
-            v = T(own s)
+            v = T(s)
         }
         else {
             return structural("unsupported: " + typeName(T))

@@ -113,7 +113,7 @@ func filesDemo() error {
         return err
     }
     {
-        let mut w = bufio.NewWriter(own out)
+        let mut w = bufio.NewWriter(out)
         let _, ?err = w.WriteString("first line\r\n")
         let _, ?err = w.WriteString("second line\n")
         let _, ?err = w.WriteString("third, no newline")
@@ -121,7 +121,7 @@ func filesDemo() error {
     } // w dropped: the file is closed
     {
         let f, ?err = os.Open(name)
-        let mut sc = bufio.NewScanner(own f)
+        let mut sc = bufio.NewScanner(f)
         for sc.Scan() {
             fmt.Println(fmt.Sprintf("[%v]", sc.Text()))
         }
@@ -152,7 +152,7 @@ func sentinelDemo() {
     fmt.Println(e)
     fmt.Println(errors.Is(e, ErrEmpty))
     fmt.Println(errors.Is(e, os.ErrNotExist))
-    let wrapped = errors.Wrap(own e, "while loading")
+    let wrapped = errors.Wrap(e, "while loading")
     fmt.Println(errors.Is(wrapped, ErrEmpty))
     let _, bad = strconv.Atoi("x")
     fmt.Println(errors.Is(bad, strconv.ErrSyntax))

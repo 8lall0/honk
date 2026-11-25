@@ -60,7 +60,7 @@ func NewBody(data []u8) Body {
 // Body can be sent the same way, a handler's request body included.
 func NewBodyReader(r own io.Reader) Body {
     let src = make(chan io.Reader, 1)
-    send(src, own r)
+    send(src, r)
     return Body{ kind: bodyReader, src: src }
 }
 
@@ -99,7 +99,7 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
                 return 0, ErrBodyReadAfterClose
             }
             if s.over {
-                send(b.sh, own s)
+                send(b.sh, s)
                 return 0, ErrBodyReadAfterClose
             }
             if s.expect100 && !s.wrote {
@@ -112,7 +112,7 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
                 b.trailer = clone(s.fr.trailer)
                 b.eof = true
             }
-            send(b.sh, own s)
+            send(b.sh, s)
             return n, err
         }
         bodyClient {
@@ -122,7 +122,7 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
             }
             let n, err = s.fr.read(mut s.rd, mut s.c, mut buf)
             if err == error.No && !s.fr.done {
-                send(b.cl, own s)
+                send(b.cl, s)
                 return n, error.No
             }
             close(b.cl)
@@ -148,7 +148,7 @@ func (b mut Body) Read(buf mut []u8) (int, error) {
             }
             let n, err = r.Read(mut buf)
             if err == error.No {
-                send(b.src, own r)
+                send(b.src, r)
                 return n, error.No
             }
             // the end (r, dropped, is closed if it closes on drop)
@@ -524,7 +524,7 @@ func (p pipe) push(data []u8) {
         }
         append(mut s.data, data...)
     }
-    send(p.m, own s)
+    send(p.m, s)
     p.signal()
 }
 
@@ -537,7 +537,7 @@ func (p pipe) end(err error, trailer Header) {
         s.err = clone(err)
         s.trailer = clone(trailer)
     }
-    send(p.m, own s)
+    send(p.m, s)
     p.signal()
 }
 
@@ -548,7 +548,7 @@ func (p pipe) credit() (int, int) {
     let taken = s.taken
     s.taken = 0
     let held = len(s.data) - s.at
-    send(p.m, own s)
+    send(p.m, s)
     return taken, held
 }
 
@@ -556,7 +556,7 @@ func (p pipe) credit() (int, int) {
 func (p pipe) held() int {
     let s, _ = recv(p.m)
     let n = len(s.data) - s.at
-    send(p.m, own s)
+    send(p.m, s)
     return n
 }
 
@@ -564,7 +564,7 @@ func (p pipe) held() int {
 func (p pipe) done() bool {
     let s, _ = recv(p.m)
     let d = s.ended || s.closed
-    send(p.m, own s)
+    send(p.m, s)
     return d
 }
 
@@ -573,7 +573,7 @@ func (p pipe) close() {
     s.closed = true
     truncate(mut s.data, 0)
     s.at = 0
-    send(p.m, own s)
+    send(p.m, s)
     p.signal()
 }
 
@@ -593,7 +593,7 @@ func (p pipe) tryTake(max int) ([]u8, bool, error) {
     if fin {
         err = clone(s.err)
     }
-    send(p.m, own s)
+    send(p.m, s)
     p.signal()
     return data, fin, err
 }
@@ -658,19 +658,19 @@ func (p pipe) read(buf mut []u8, trailer mut Header) (int, error) {
             let n = copy(mut buf, s.data[s.at:])
             s.at += n
             s.taken += n
-            send(p.m, own s)
+            send(p.m, s)
             return n, error.No
         }
         if s.ended {
             let err = clone(s.err)
             trailer = take(mut s.trailer)
-            send(p.m, own s)
+            send(p.m, s)
             if err != error.No {
                 return 0, err
             }
             return 0, io.EOF
         }
-        send(p.m, own s)
+        send(p.m, s)
         let _, ok = recv(p.wake)
         if !ok {
             return 0, ErrBodyReadAfterClose
@@ -743,16 +743,16 @@ func (g sendGate) acquire(n int, deadline time.Time) int {
     for {
         let mut s, _ = recv(g.m)
         if s.closed {
-            send(g.m, own s)
+            send(g.m, s)
             result = gateClosed
             break
         }
         if s.out < h2SendAhead {
             s.out += n
-            send(g.m, own s)
+            send(g.m, s)
             break
         }
-        send(g.m, own s)
+        send(g.m, s)
         if !deadline.IsZero() {
             let left = time.Until(deadline)
             if left <= 0 {
@@ -787,14 +787,14 @@ func (g sendGate) release(n int) {
     if s.out < 0 {
         s.out = 0
     }
-    send(g.m, own s)
+    send(g.m, s)
     g.signal()
 }
 
 func (g sendGate) close() {
     let mut s, _ = recv(g.m)
     s.closed = true
-    send(g.m, own s)
+    send(g.m, s)
     g.signal()
 }
 

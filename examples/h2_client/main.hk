@@ -164,7 +164,7 @@ func main() error {
     let cert, ?err = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))
     let l, ?lerr = tls.Listen("tcp", "127.0.0.1:0", tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"} })
     let _, port, _ = net.SplitHostPort(l.Addr())
-    let _ = gp.Go(serve(own l))
+    let _ = gp.Go(serve(l))
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let mut c = http.NewClient()

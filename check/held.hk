@@ -94,8 +94,8 @@ func (c mut Checker) heldChain(m syntax.MatchStmt, arms []syntax.Stmt) syntax.St
     for let mut i = len(arms) - 1; i >= 0; i-- {
         if arms[i] is syntax.SIf(x) {
             let mut y = clone(x)
-            y.Else = new(own tail)
-            tail = syntax.SIf(own y)
+            y.Else = new(tail)
+            tail = syntax.SIf(y)
         }
     }
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: m.Pos, Stmts: []syntax.Stmt{tail} })
@@ -146,7 +146,7 @@ func (c mut Checker) heldArm(p load.Program, k int, t int) {
     let mut binds []syntax.Binding
     let mut b = clone(h.m.VName)
     b.Id = c.freshId()
-    append(mut binds, own b)
+    append(mut binds, b)
     let test = syntax.EIs(syntax.IsExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(h.m.Subject)), Bindings: binds, HasParen: true, HasType: true,
         Type: te })
     let mut body = clone(h.m.VBody)
@@ -159,18 +159,18 @@ func (c mut Checker) heldArm(p load.Program, k int, t int) {
         let mut binds2 []syntax.Binding
         let mut b2 = clone(h.m.VName2)
         b2.Id = c.freshId()
-        append(mut binds2, own b2)
+        append(mut binds2, b2)
         let test2 = syntax.EIs(syntax.IsExpr{ Id: c.freshId(), Pos: pos, X: new(c.rCopy(h.m.Subject2)), Bindings: binds2, HasParen: true,
             HasType: true, Type: te2 })
         let mut other = syntax.SNone
         if h.m.HasElse {
             let mut eb = clone(h.m.Else)
             syntax.RenumberBlock(mut eb, mut c.nextId)
-            other = syntax.SBlock(own eb)
+            other = syntax.SBlock(eb)
         }
-        let inner = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test2, Then: body, Else: new(own other) })
+        let inner = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test2, Then: body, Else: new(other) })
         let mut ib []syntax.Stmt
-        append(mut ib, own inner)
+        append(mut ib, inner)
         body = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: ib }
     }
     let arm = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: test, Then: body, Else: new(syntax.SNone) })
@@ -212,5 +212,5 @@ func (c mut Checker) heldArm(p load.Program, k int, t int) {
     c.binds = savedBinds
     c.payloads = savedPayloads
     c.tagStack = savedTags
-    append(mut c.heldPending[k].arms, own arm)
+    append(mut c.heldPending[k].arms, arm)
 }

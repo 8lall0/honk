@@ -411,7 +411,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
         if err != error.No {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse certificate from server: %v", err)))
         }
-        append(mut certs, own cert)
+        append(mut certs, cert)
     }
     if !c.config.InsecureSkipVerify {
         let mut opts = x509.VerifyOptions{ DNSName: c.config.ServerName, Roots: clone(c.config.RootCAs) }
@@ -445,7 +445,7 @@ func (c mut Conn) restorePeer(sess session) {
     for i in 0..len(sess.certs) {
         let cert, err = x509.ParseCertificate(sess.certs[i])
         if err == error.No {
-            append(mut certs, own cert)
+            append(mut certs, cert)
         }
     }
     c.peer = certs
@@ -557,7 +557,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
         }
         let sverr = verifySignature(scheme, leaf, signed, sig, true)
         if sverr != error.No {
-            return c.sendAlert(alertDecryptError, own sverr)
+            return c.sendAlert(alertDecryptError, sverr)
         }
         putBytes(mut transcript, cv)
     }
@@ -742,7 +742,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     putBytes(mut signed, ske[4:4 + paramsEnd])
     let sverr = verifySignature(scheme, leaf, signed, sig, false)
     if sverr != error.No {
-        return c.sendAlert(alertDecryptError, own sverr)
+        return c.sendAlert(alertDecryptError, sverr)
     }
     putBytes(mut transcript, ske)
     let mut m, ?merr = c.readMessage()

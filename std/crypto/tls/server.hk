@@ -257,7 +257,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
         if err != error.No {
             return c.sendAlert(alertBadCertificate, error(format("tls: failed to parse client certificate: %v", err)))
         }
-        append(mut certs, own cert)
+        append(mut certs, cert)
     }
     if c.config.ClientAuth >= VerifyClientCertIfGiven {
         let mut opts = x509.VerifyOptions{ Roots: clone(c.config.ClientCAs), KeyUsages: []int{x509.ExtKeyUsageClientAuth} }
@@ -484,7 +484,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
             let signed = signedContent13("TLS 1.3, client CertificateVerify", s.digest(transcript))
             let sverr = verifyPeerSignature(cs, leaf, signed, csig, true, "client")
             if sverr != error.No {
-                return c.sendAlert(alertDecryptError, own sverr)
+                return c.sendAlert(alertDecryptError, sverr)
             }
             putBytes(mut transcript, cv)
         }
@@ -746,7 +746,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
         }
         let sverr = verifyPeerSignature(cs, leaf, transcript, csig, false, "client")
         if sverr != error.No {
-            return c.sendAlert(alertDecryptError, own sverr)
+            return c.sendAlert(alertDecryptError, sverr)
         }
         putBytes(mut transcript, cv)
     }

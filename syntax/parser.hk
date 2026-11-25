@@ -178,23 +178,23 @@ func (ps mut parser) file() File {
     ps.skipSemis()
     for !ps.failed && ps.isKw("import") {
         let imp = ps.importDecl()
-        append(mut f.Imports, own imp)
+        append(mut f.Imports, imp)
         ps.endStmt()
         ps.skipSemis()
     }
     for !ps.failed && ps.kind() != TokEOF {
         if ps.isKw("func") {
             let fd = ps.funcDecl()
-            append(mut f.Funcs, own fd)
+            append(mut f.Funcs, fd)
         } else if ps.isKw("struct") {
             let sd = ps.structDecl()
-            append(mut f.Structs, own sd)
+            append(mut f.Structs, sd)
         } else if ps.isKw("enum") {
             let ed = ps.enumDecl()
-            append(mut f.Enums, own ed)
+            append(mut f.Enums, ed)
         } else if ps.isKw("interface") {
             let id = ps.interfaceDecl()
-            append(mut f.Interfaces, own id)
+            append(mut f.Interfaces, id)
         } else if ps.isKw("let") && ps.isOpAt(1, "(") {
             let mut group = ps.constGroup()
             for i in 0..len(group) {
@@ -202,7 +202,7 @@ func (ps mut parser) file() File {
             }
         } else if ps.isKw("let") {
             let cd = ps.constDecl()
-            append(mut f.Consts, own cd)
+            append(mut f.Consts, cd)
         } else if ps.kind() == TokIdent && ps.text() == "type" && ps.kindAt(1) == TokIdent {
             // type Name Int (type is a word only here)
             let p = ps.pos()
@@ -267,7 +267,7 @@ func (ps mut parser) params() []Param {
     ps.expectOp("(")
     for ps.until(")") {
         let pm = ps.param()
-        append(mut list, own pm)
+        append(mut list, pm)
         if !ps.isOp(")") {
             ps.expectOp(",")
         }
@@ -311,16 +311,16 @@ func (ps mut parser) typeParams() []TypeParam {
         let name, np = ps.expectIdent()
         let mut tp = TypeParam{ Id: ps.id(), Pos: np, Name: name }
         if ps.isOp(",") || ps.isOp("]") {
-            append(mut pending, own tp)
+            append(mut pending, tp)
         } else {
             tp.Constraint = ps.typeExpr()
             for let mut i = 0; i < len(pending); i++ {
                 let mut q = take(mut pending[i])
                 q.Constraint = clone(tp.Constraint)
-                append(mut list, own q)
+                append(mut list, q)
             }
             truncate(mut pending, 0)
-            append(mut list, own tp)
+            append(mut list, tp)
         }
         if !ps.isOp("]") {
             ps.expectOp(",")
@@ -343,7 +343,7 @@ func (ps mut parser) results() []TypeExpr {
         ps.advance()
         for ps.until(")") {
             let t = ps.typeExpr()
-            append(mut rs, own t)
+            append(mut rs, t)
             if !ps.isOp(")") {
                 ps.expectOp(",")
             }
@@ -352,7 +352,7 @@ func (ps mut parser) results() []TypeExpr {
         return rs
     }
     let t = ps.typeExpr()
-    append(mut rs, own t)
+    append(mut rs, t)
     return rs
 }
 
@@ -374,7 +374,7 @@ func (ps mut parser) structDecl() StructDecl {
             fld.Tag = ps.toks[ps.cur()].Str
             ps.advance()
         }
-        append(mut sd.Fields, own fld)
+        append(mut sd.Fields, fld)
         if ps.isOp(",") {
             ps.advance()
         }
@@ -400,14 +400,14 @@ func (ps mut parser) enumDecl() EnumDecl {
             ps.advance()
             for ps.until(")") {
                 let t = ps.typeExpr()
-                append(mut v.Fields, own t)
+                append(mut v.Fields, t)
                 if !ps.isOp(")") {
                     ps.expectOp(",")
                 }
             }
             ps.advance()
         }
-        append(mut ed.Variants, own v)
+        append(mut ed.Variants, v)
         if ps.isOp(",") {
             ps.advance()
         }
@@ -444,12 +444,12 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
                 nt.Mod = mname
                 nt.Name = sel
             }
-            append(mut id.Embeds, own nt)
+            append(mut id.Embeds, nt)
         } else {
             let mut m = IfaceMethod{ Id: ps.id(), Pos: p, Name: mname, Recv: mode }
             m.Params = ps.params()
             m.Results = ps.results()
-            append(mut id.Methods, own m)
+            append(mut id.Methods, m)
         }
         ps.endStmt()
         ps.skipSemis()
@@ -512,7 +512,7 @@ func (ps mut parser) constGroup() []ConstDecl {
         consts.set("iota", str(iota))
         cd.Value = clone(prevValue)
         RenumberExprWith(mut cd.Value, mut ps.nextId, consts)
-        append(mut out, own cd)
+        append(mut out, cd)
         iota++
         ps.endStmt()
         ps.skipSemis()
@@ -529,7 +529,7 @@ func (ps mut parser) typeExpr() TypeExpr {
     if ps.isOp("*") {
         ps.advance()
         let elem = ps.typeExpr()
-        return TPtr(PtrType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+        return TPtr(PtrType{ Id: ps.id(), Pos: p, Elem: new(elem) })
     }
     if ps.isOp("[") {
         ps.advance()
@@ -540,11 +540,11 @@ func (ps mut parser) typeExpr() TypeExpr {
             ps.noLit = saved
             ps.expectOp("]")
             let elem = ps.typeExpr()
-            return TArray(ArrayType{ Id: ps.id(), Pos: p, Len: new(own n), Elem: new(own elem) })
+            return TArray(ArrayType{ Id: ps.id(), Pos: p, Len: new(n), Elem: new(elem) })
         }
         ps.expectOp("]")
         let elem = ps.typeExpr()
-        return TSlice(SliceType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+        return TSlice(SliceType{ Id: ps.id(), Pos: p, Elem: new(elem) })
     }
     if ps.isKw("func") {
         ps.advance()
@@ -565,7 +565,7 @@ func (ps mut parser) typeExpr() TypeExpr {
         }
         ps.advance()
         ft.Results = ps.results()
-        return TFunc(own ft)
+        return TFunc(ft)
     }
     if k == TokIdent {
         let name = ps.text()
@@ -575,12 +575,12 @@ func (ps mut parser) typeExpr() TypeExpr {
             let key = ps.typeExpr()
             ps.expectOp("]")
             let val = ps.typeExpr()
-            return TMap(MapType{ Id: ps.id(), Pos: p, Key: new(own key), Val: new(own val) })
+            return TMap(MapType{ Id: ps.id(), Pos: p, Key: new(key), Val: new(val) })
         }
         if name == "chan" {
             ps.advance()
             let elem = ps.typeExpr()
-            return TChan(ChanType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+            return TChan(ChanType{ Id: ps.id(), Pos: p, Elem: new(elem) })
         }
         if (name == "rc" || name == "weak") && ps.cur() + 1 < len(ps.toks) {
             // rc T (a type named rc, alone, stays a name)
@@ -589,9 +589,9 @@ func (ps mut parser) typeExpr() TypeExpr {
                 ps.advance()
                 let elem = ps.typeExpr()
                 if name == "weak" {
-                    return TWeak(RcType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+                    return TWeak(RcType{ Id: ps.id(), Pos: p, Elem: new(elem) })
                 }
-                return TRc(RcType{ Id: ps.id(), Pos: p, Elem: new(own elem) })
+                return TRc(RcType{ Id: ps.id(), Pos: p, Elem: new(elem) })
             }
         }
         ps.advance()
@@ -606,7 +606,7 @@ func (ps mut parser) typeExpr() TypeExpr {
             ps.advance()
             nt.Args = ps.typeList()
         }
-        return TNamed(own nt)
+        return TNamed(nt)
     }
     ps.fail(p, "expected a type, found " + ps.describe())
     return TNone
@@ -624,7 +624,7 @@ func (ps mut parser) block() Block {
             break
         }
         let s = ps.stmt()
-        append(mut b.Stmts, own s)
+        append(mut b.Stmts, s)
         ps.endStmt()
         ps.skipSemis()
     }
@@ -652,7 +652,7 @@ func (ps mut parser) stmt() Stmt {
         ps.advance() // :
         let mut fs = ps.forStmt()
         fs.Label = label
-        return SFor(own fs)
+        return SFor(fs)
     }
     if ps.kind() == TokKeyword {
         let kw = ps.text()
@@ -679,14 +679,14 @@ func (ps mut parser) stmt() Stmt {
                 let mut rs = ReturnStmt{ Id: ps.id(), Pos: p }
                 if !ps.isSemi() && !ps.isOp("}") {
                     let v = ps.expr()
-                    append(mut rs.Values, own v)
+                    append(mut rs.Values, v)
                     for !ps.failed && ps.isOp(",") {
                         ps.advance()
                         let w = ps.expr()
-                        append(mut rs.Values, own w)
+                        append(mut rs.Values, w)
                     }
                 }
-                return SReturn(own rs)
+                return SReturn(rs)
             }
             "select" {
                 return SSelect(ps.selectStmt())
@@ -875,10 +875,10 @@ func (ps mut parser) matchStmt() MatchStmt {
         for !ps.failed {
             if ms.IsType {
                 let tp = ps.typePattern()
-                append(mut arm.Types, own tp)
+                append(mut arm.Types, tp)
             } else {
                 let pat = ps.matchPattern()
-                append(mut arm.Patterns, own pat)
+                append(mut arm.Patterns, pat)
             }
             if !ps.isOp(",") {
                 break
@@ -887,7 +887,7 @@ func (ps mut parser) matchStmt() MatchStmt {
         }
         ps.noLit--
         arm.Body = ps.block()
-        append(mut ms.Arms, own arm)
+        append(mut ms.Arms, arm)
         ps.skipSemis()
     }
     ps.advance()
@@ -968,7 +968,7 @@ func (ps mut parser) matchPattern() Expr {
         }
         ps.advance()
     }
-    return EIs(own ie)
+    return EIs(ie)
 }
 
 // isPatternShape: Name [. Name] [( names )] followed by , or {.
@@ -1044,7 +1044,7 @@ func (ps mut parser) asmStmt() AsmStmt {
         }
         op.Reg = ps.toks[ps.cur()].Str
         ps.advance()
-        append(mut as.Operands, own op)
+        append(mut as.Operands, op)
         if !ps.isOp(")") {
             ps.expectOp(",")
         }
@@ -1068,7 +1068,7 @@ func (ps mut parser) simpleStmt() Stmt {
     if ps.isOp(",") {
         // a, b = ...
         let mut targets []Expr
-        append(mut targets, own x)
+        append(mut targets, x)
         for ps.isOp(",") {
             ps.advance()
             append(mut targets, ps.expr())
@@ -1103,7 +1103,7 @@ func (ps mut parser) simpleStmt() Stmt {
         }
         let mut read = clone(x)
         RenumberExpr(mut read, mut ps.nextId)
-        let value = EBinary(BinaryExpr{ Id: ps.id(), Pos: opPos, Op: bin, L: new(own read), R: new(own v) })
+        let value = EBinary(BinaryExpr{ Id: ps.id(), Pos: opPos, Op: bin, L: new(read), R: new(v) })
         return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: value, Compound: op })
     }
     return SExpr(ExprStmt{ Id: ps.id(), Pos: p, X: x })
@@ -1125,7 +1125,7 @@ func (ps mut parser) letStmt() LetStmt {
         let name, _ = ps.expectIdent()
         b.Name = name
         b.Id = ps.id()
-        append(mut ls.Names, own b)
+        append(mut ls.Names, b)
         if !ps.isOp(",") {
             break
         }
@@ -1226,7 +1226,7 @@ func (ps mut parser) forStmt() ForStmt {
             if !isAssign(post) {
                 ps.fail(kw, "the third clause of a for header must be an assignment")
             }
-            fs.Post = new(own post)
+            fs.Post = new(post)
         }
     } else {
         fs.Cond = ps.expr()
@@ -1281,7 +1281,7 @@ func (ps mut parser) expr() Expr {
 }
 
 func (ps mut parser) binary(p Pos, op own string, l own Expr, r own Expr) Expr {
-    return EBinary(BinaryExpr{ Id: ps.id(), Pos: p, Op: op, L: new(own l), R: new(own r) })
+    return EBinary(BinaryExpr{ Id: ps.id(), Pos: p, Op: op, L: new(l), R: new(r) })
 }
 
 func (ps mut parser) orExpr() Expr {
@@ -1290,7 +1290,7 @@ func (ps mut parser) orExpr() Expr {
         let p = ps.pos()
         ps.advance()
         let r = ps.andExpr()
-        x = ps.binary(p, "||", own x, own r)
+        x = ps.binary(p, "||", x, r)
     }
     return x
 }
@@ -1301,7 +1301,7 @@ func (ps mut parser) andExpr() Expr {
         let p = ps.pos()
         ps.advance()
         let r = ps.cmpExpr()
-        x = ps.binary(p, "&&", own x, own r)
+        x = ps.binary(p, "&&", x, r)
     }
     return x
 }
@@ -1354,8 +1354,8 @@ func (ps mut parser) cmpExpr() Expr {
             }
             ps.advance()
         }
-        ie.X = new(own x)
-        return EIs(own ie)
+        ie.X = new(x)
+        return EIs(ie)
     }
     if ps.kind() == TokOp && isCmpOp(ps.toks[ps.cur()].Text) {
         let p = ps.pos()
@@ -1365,7 +1365,7 @@ func (ps mut parser) cmpExpr() Expr {
         if ps.kind() == TokOp && isCmpOp(ps.toks[ps.cur()].Text) {
             ps.fail(ps.pos(), "comparisons cannot be chained; use &&")
         }
-        return ps.binary(p, op, own x, own y)
+        return ps.binary(p, op, x, y)
     }
     return x
 }
@@ -1381,7 +1381,7 @@ func (ps mut parser) sumExpr() Expr {
         let op = ps.text()
         ps.advance()
         let r = ps.termExpr()
-        x = ps.binary(p, op, own x, own r)
+        x = ps.binary(p, op, x, r)
     }
     return x
 }
@@ -1397,7 +1397,7 @@ func (ps mut parser) termExpr() Expr {
         let op = ps.text()
         ps.advance()
         let r = ps.unaryExpr()
-        x = ps.binary(p, op, own x, own r)
+        x = ps.binary(p, op, x, r)
     }
     return x
 }
@@ -1408,7 +1408,7 @@ func (ps mut parser) unaryExpr() Expr {
         let op = ps.text()
         ps.advance()
         let x = ps.unaryExpr()
-        return EUnary(UnaryExpr{ Id: ps.id(), Pos: p, Op: op, X: new(own x) })
+        return EUnary(UnaryExpr{ Id: ps.id(), Pos: p, Op: op, X: new(x) })
     }
     return ps.postfixExpr()
 }
@@ -1420,7 +1420,7 @@ func (ps mut parser) postfixExpr() Expr {
         if ps.isOp(".") {
             ps.advance()
             let name, np = ps.expectIdent()
-            x = ESelector(SelectorExpr{ Id: ps.id(), Pos: np, X: new(own x), Name: name })
+            x = ESelector(SelectorExpr{ Id: ps.id(), Pos: np, X: new(x), Name: name })
         } else if ps.isOp("[") {
             ps.advance()
             let saved = ps.noLit
@@ -1434,14 +1434,14 @@ func (ps mut parser) postfixExpr() Expr {
                 }
                 ps.noLit = saved
                 ps.expectOp("]")
-                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(ENone), Slice: true, Hi: new(own hi) })
+                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(x), Index: new(ENone), Slice: true, Hi: new(hi) })
                 continue
             }
             if ps.isOp("[") || ps.isOp("*") || ps.isKw("func") || ps.isTypeWord() {
                 // type arguments: f[[]int], f[*T], f[map[K]V]
                 let args = ps.typeList()
                 ps.noLit = saved
-                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(own x), Args: args })
+                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(x), Args: args })
                 continue
             }
             let idx = ps.expr()
@@ -1452,14 +1452,14 @@ func (ps mut parser) postfixExpr() Expr {
                 if !ok {
                     ps.fail(p, "type arguments must be types")
                 }
-                append(mut args, own first)
+                append(mut args, first)
                 ps.advance()
                 let rest = ps.typeList()
                 for i in 0..len(rest) {
                     append(mut args, clone(rest[i]))
                 }
                 ps.noLit = saved
-                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(own x), Args: args })
+                x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(x), Args: args })
                 continue
             }
             if ps.isOp(":") {
@@ -1471,15 +1471,15 @@ func (ps mut parser) postfixExpr() Expr {
                 }
                 ps.noLit = saved
                 ps.expectOp("]")
-                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx), Slice: true, Hi: new(own hi) })
+                x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(x), Index: new(idx), Slice: true, Hi: new(hi) })
                 continue
             }
             ps.noLit = saved
             ps.expectOp("]")
-            x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(own x), Index: new(own idx), Hi: new(ENone) })
+            x = EIndex(IndexExpr{ Id: ps.id(), Pos: p, X: new(x), Index: new(idx), Hi: new(ENone) })
         } else if ps.isOp("(") {
             let args = ps.args()
-            x = ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(own x), Args: args })
+            x = ECall(CallExpr{ Id: ps.id(), Pos: p, Fun: new(x), Args: args })
         } else if ps.isOp("{") && (ps.noLit == 0 || ps.looksLikeStructLit(x)) {
             let ok, lp, mod, name, args = litTargetArgs(x)
             if !ok {
@@ -1517,7 +1517,7 @@ func (ps mut parser) typeList() []TypeExpr {
             continue
         }
         let t = ps.typeExpr()
-        append(mut list, own t)
+        append(mut list, t)
         if !ps.isOp("]") {
             ps.expectOp(",")
         }
@@ -1579,7 +1579,7 @@ func litTargetArgs(x Expr) (bool, Pos, string, string, []TypeExpr) {
             let t, tok = ExprToType(ix.Index)
             if ok && tok {
                 let mut args []TypeExpr
-                append(mut args, own t)
+                append(mut args, t)
                 return true, lp, mod, name, args
             }
             return false, Pos{}, "", "", none
@@ -1644,7 +1644,7 @@ func (ps mut parser) funcLit(p Pos, own_ bool) Expr {
     fl.Body = ps.block()
     ps.noLit = saved
     fl.End = ps.id()
-    return EFunc(own fl)
+    return EFunc(fl)
 }
 
 // ownLit marks a function literal as own (its captures move in).
@@ -1652,7 +1652,7 @@ func ownLit(x own Expr) Expr {
     if x is EFunc(fl) {
         let mut l = clone(fl)
         l.Own = true
-        return EFunc(own l)
+        return EFunc(l)
     }
     return x
 }
@@ -1673,18 +1673,18 @@ func (ps mut parser) args() []Arg {
                     // at once; the call's result is a plain value
                     let mut cc = clone(c)
                     cc.Fun = new(ownLit(unbox(take(mut cc.Fun))))
-                    x = ECall(own cc)
+                    x = ECall(cc)
                     m = ModeRead
                 }
             }
-            x = ownLit(own x) // f(own func() {...}): the closure moves its captures
+            x = ownLit(x) // f(own func() {...}): the closure moves its captures
         }
         let mut a = Arg{ Mode: m, X: x }
         if ps.isOp("...") {
             ps.advance()
             a.Spread = true
         }
-        append(mut args, own a)
+        append(mut args, a)
         ps.skipSemis()
         if !ps.isOp(")") {
             ps.expectOp(",")
@@ -1727,9 +1727,9 @@ func (ps mut parser) mapLitBody(pos Pos, typ TypeExpr) Expr {
     append(mut args, Arg{ X: ETypeArg(TypeArg{ Id: ps.id(), Pos: pos, Type: clone(typ) }) })
     ps.skipSemis()
     for ps.until("}") && !ps.failed {
-        let k = ps.expr()
+        let k = ps.elemExpr()
         ps.expectOp(":")
-        let v = ps.expr()
+        let v = ps.elemExpr()
         append(mut args, Arg{ Mode: ModeOwn, X: k })
         append(mut args, Arg{ Mode: ModeOwn, X: v })
         ps.skipSemis()
@@ -1743,6 +1743,15 @@ func (ps mut parser) mapLitBody(pos Pos, typ TypeExpr) Expr {
     return ECall(CallExpr{ Id: ps.id(), Pos: pos, Fun: new(EIdent(Ident{ Id: ps.id(), Pos: pos, Name: ".maplit" })), Args: args })
 }
 
+// elemExpr is an element of a slice, array or map literal: an expression,
+// or {...}, a literal whose type is the element's (Go's elision).
+func (ps mut parser) elemExpr() Expr {
+    if ps.isOp("{") {
+        return ps.structLit(ps.pos(), "", "")
+    }
+    return ps.expr()
+}
+
 func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
     ps.expectOp("{")
     let saved = ps.noLit
@@ -1754,10 +1763,10 @@ func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
             // positional: a defined slice or array type's elements (OID{1, 2, 3}),
             // or a defined map type's key: value pairs (Values{"a": xs})
             let vp = ps.pos()
-            let v = ps.expr()
+            let v = ps.elemExpr()
             if ps.isOp(":") {
                 ps.advance()
-                let mv = ps.expr()
+                let mv = ps.elemExpr()
                 append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v, HasKey: true, Val: mv })
             } else {
                 append(mut sl.Fields, FieldInit{ Id: ps.id(), Pos: vp, Name: "", Value: v })
@@ -1781,7 +1790,7 @@ func (ps mut parser) structLit(pos Pos, mod own string, name own string) Expr {
     }
     ps.advance()
     ps.noLit = saved
-    return EStructLit(own sl)
+    return EStructLit(sl)
 }
 
 // arrayLitBody parses the elements of []T{...} or [N]T{...}, typ being
@@ -1805,8 +1814,8 @@ func (ps mut parser) arrayLitBody(pos Pos, typ TypeExpr) Expr {
     }
     ps.skipSemis()
     for ps.until("}") {
-        let e = ps.expr()
-        append(mut al.Elems, own e)
+        let e = ps.elemExpr()
+        append(mut al.Elems, e)
         ps.skipSemis()
         if !ps.isOp("}") {
             ps.expectOp(",")
@@ -1815,7 +1824,7 @@ func (ps mut parser) arrayLitBody(pos Pos, typ TypeExpr) Expr {
     }
     ps.advance()
     ps.noLit = saved
-    return EArrayLit(own al)
+    return EArrayLit(al)
 }
 
 func (ps mut parser) primaryExpr() Expr {
@@ -1971,11 +1980,11 @@ func (ps mut parser) selectStmt() SelectStmt {
             if !isCallOf(x, "send") {
                 ps.fail(arm.Pos, "a select arm must be 'let v, ok = recv(ch)' or 'send(ch, own v)'")
             }
-            arm.Send = callOf(own x)
+            arm.Send = callOf(x)
         }
         ps.noLit--
         arm.Body = ps.block()
-        append(mut ss.Arms, own arm)
+        append(mut ss.Arms, arm)
         ps.skipSemis()
     }
     ps.advance()

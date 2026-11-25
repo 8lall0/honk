@@ -603,7 +603,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
                 }
                 let mut fs = emptySym(SymFunc, e.Name, syntax.Pos{}, -1)
                 fs.Func = fd
-                let fsym = c.newSym(own fs)
+                let fsym = c.newSym(fs)
                 c.info.Sels.set(e.Id, fsym)
                 let sig, _ = c.info.Sigs.get(fd)
                 return sig
@@ -672,7 +672,7 @@ func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
         let lit = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: e.Pos, Fun: new(syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: e.Pos, Name: ".maplit" })),
             Args: args })
         c.expr(p, lit)
-        c.info.LitArrays.set(e.Id, own lit)
+        c.info.LitArrays.set(e.Id, lit)
         c.info.StructLits.set(e.Id, t)
         return t
     }
@@ -694,12 +694,33 @@ func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
     }
     let lit = syntax.EArrayLit(clone(al))
     c.expr(p, lit)
-    c.info.LitArrays.set(e.Id, own lit)
+    c.info.LitArrays.set(e.Id, lit)
     c.info.StructLits.set(e.Id, t)
     return t
 }
 
 func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
+    if e.Type == "" && e.Mod == "" {
+        // {...} with its type elided (Go's): an element of a slice, array
+        // or map literal takes the element (key, value) type
+        let t = c.want
+        let k = c.ts.kind(t)
+        if t > 0 && t != TInvalid && (k == KSlice || k == KArray || k == KMap) {
+            return c.definedLit(p, e, t)
+        }
+        if t > 0 && t != TInvalid && c.ts.isStruct(t) {
+            return c.structLitOf(p, e, t)
+        }
+        if t > 0 && t != TInvalid {
+            c.errorf(e.Pos, fmt.Sprintf("{...} without a type stands for an element of a slice, array or map literal: %v is not a struct, slice, array or map; write its type", c.ts.str(t)))
+        } else {
+            c.errorf(e.Pos, "{...} without a type stands for an element of a slice, array or map literal: write its type here")
+        }
+        for f in e.Fields {
+            c.expr(p, f.Value)
+        }
+        return TInvalid
+    }
     let mut sym = -1
     if e.Mod != "" {
         let imp = c.lookup(e.Mod, false)
@@ -738,6 +759,11 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
             return TInvalid
         }
     }
+    return c.structLitOf(p, e, t)
+}
+
+// structLitOf checks the fields of a struct literal of type t.
+func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t int) int {
     let n = c.ts.namedOf(t)
     c.info.StructLits.set(e.Id, t)
     let mut set map[string]bool
@@ -866,7 +892,7 @@ func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
     }
     let pl = c.placeOf(e.X)
     if hasOwnBinding(e) {
-        c.ownBindings(e, vn, vi, pl)
+        c.errorf(e.Pos, fmt.Sprintf("is %v(own ...) is gone: bind the field and take it, %v is %v(f) then take(mut f) (%v must be let mut)", e.Variant, exprString(e.X), e.Variant, exprString(e.X)))
     }
     c.declareBindings(e, vn, vi, pl.isPlace && pl.mutable)
     return TBool
@@ -879,39 +905,6 @@ func hasOwnBinding(e syntax.IsExpr) bool {
         }
     }
     return false
-}
-
-// ownBindings checks x is V(own a, ...): the test is a whole if condition,
-// x an owned local whose enum has no drop method (so its payload can be
-// taken apart), and every field that is not a copy is taken (own) or
-// dropped (_). The then block consumes x.
-func (c mut Checker) ownBindings(e syntax.IsExpr, vn int, vi int, pl PlaceInfo) {
-    if c.wholeIs != e.Id {
-        c.errorf(e.Pos, "own bindings need the is test to be the whole if condition (or a match arm of one pattern)")
-        return
-    }
-    let mut owned = false
-    if e.X is syntax.EIdent(_) {
-        if pl.isPlace && pl.direct && pl.root >= 0 {
-            let s = c.syms[pl.root]
-            owned = s.Kind == SymVar && s.Owned && !s.Borrow
-        }
-    }
-    if !owned {
-        c.errorf(e.Pos, fmt.Sprintf("own bindings move out of %v, which must be a local variable that owns its value", exprString(e.X)))
-        return
-    }
-    if c.ts.named[vn].Methods.has("drop") {
-        c.errorf(e.Pos, fmt.Sprintf("%v has a drop method, so its payload cannot be taken apart", c.ts.named[vn].Name))
-        return
-    }
-    for i in 0..len(e.Bindings) {
-        let b = e.Bindings[i]
-        if !b.Own && b.Name != "_" && !c.isCopy(c.ts.named[vn].VFields[vi][i]) {
-            c.errorf(b.Pos, fmt.Sprintf("%v would borrow from %v, which the own bindings consume: write own %v (or _ to drop it)", b.Name, exprString(e.X), b.Name))
-        }
-    }
-    c.info.IsOwn.set(e.Id, true)
 }
 
 // declareBindings declares an is pattern's bindings: borrows of variant
@@ -929,12 +922,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         sym.Mut = mut_
         sym.Borrow = true
         sym.Slot = true
-        if e.Bindings[i].Own {
-            sym.Mut = false
-            sym.Borrow = false
-            sym.Owned = true
-        }
-        let id = c.declareVar(own sym)
+        let id = c.declareVar(sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
         if e.Bindings[i].Name[0] != '_' {
             append(mut c.mustUse, id) // _x binds without having to be used
@@ -975,7 +963,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
         sym.Type = target
         sym.Mut = pl.isPlace && pl.mutable
         sym.Borrow = true
-        let id = c.declareVar(own sym)
+        let id = c.declareVar(sym)
         c.info.Defs.set(e.Bindings[i].Id, id)
         if e.Bindings[i].Name[0] != '_' {
             append(mut c.mustUse, id) // _x binds without having to be used
@@ -1179,7 +1167,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     for i in 0..len(fl.Params) {
         append(mut syms, c.addParam(fl.Params[i].Name, fl.Params[i].Pos, ps[i]))
     }
-    c.info.Params.set(fl.Id, own syms)
+    c.info.Params.set(fl.Id, syms)
     c.blockIn(p, fl.Body)
     if nr > 0 && !c.alwaysReturns(fl.Body) {
         c.errorf(fl.Pos, "missing return: the function literal does not return a value on every path")
@@ -1219,7 +1207,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
             }
         }
     }
-    c.info.Captures.set(fl.Id, own caps)
+    c.info.Captures.set(fl.Id, caps)
     return sig
 }
 

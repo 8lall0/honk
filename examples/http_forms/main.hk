@@ -53,9 +53,9 @@ func mux() http.ServeMux {
 func serve(s own http.Server, l own net.Listener, cert own tls.Certificate, secure bool, done chan string) {
     let mut err error
     if secure {
-        err = s.ServeTLSWith(own l, cert)
+        err = s.ServeTLSWith(l, cert)
     } else {
-        err = s.Serve(own l)
+        err = s.Serve(l)
     }
     send(done, fmt.Sprintf("serve returned: %v", err))
 }
@@ -77,7 +77,7 @@ func run(label string, secure bool, roots x509.CertPool, cert tls.Certificate) e
     let l, ?lerr = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     let done = make(chan string, 1)
-    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux(), Context: ctx }, own l, clone(cert), secure, done))
+    gp.Go(serve(http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux(), Context: ctx }, l, clone(cert), secure, done))
     let mut scheme = "http"
     if secure {
         scheme = "https"

@@ -442,6 +442,10 @@ interface ReadWriter {
 - `any` is the predeclared empty interface: every value implements it.
 - Interface values are not copy types, are not clonable, and have no `==`. Methods cannot be declared on an interface.
 
+### Composite literals
+
+`[]T{a, b}`, `[N]T{a, b}`, `map[K]V{k: v}` and `S{x: 1}` build values; a defined slice, array or map type writes its name: `ObjectIdentifier{1, 2, 840}`, `Values{"a": xs}`. As in Go, an element of a slice, array or map literal (a key or a value too) may leave out its type when it is itself a composite literal: `[]Point{{X: 1, Y: 2}, {X: 3}}`, `[][]int{{1, 2}, {}}`, `map[string][]string{"a": {"x"}}`, `map[Point]string{{X: 1}: "one"}`. A struct literal's field values keep their types written.
+
 ### Fixed arrays: `[N]T`
 
 `[N]T` holds exactly `N` values of `T` in place: inside a struct, on the stack, in a slice's buffer. There is no allocation of its own, and it is a **copy type when `T` is one** (`[16]u8`, `[3]f64`, `[4]Point`); otherwise it moves like a struct. `N` is an integer constant expression: a literal, a constant (`let N = 16`), or both combined with `+ - * / % << >>`.
@@ -710,7 +714,7 @@ if s is Circle(r) {
 
 - If `v` is a read borrow or a plain `let`, the bindings are **read** borrows.
 - If `v` is `let mut` or a `mut` parameter, the bindings are **mutable** borrows: `if s is Circle(r) { r = r * 2.0 }` changes `s`.
-- `own` before a binding takes the field instead: `if m is Text(own s, n) { ... }` (or a `match` arm `Text(own s, n) { ... }`) moves `s` out, so the block owns it with no clone. Then `m` is consumed in that block (not in the others): it must be a local variable that owns its value, its enum must have no `drop` method, the test must be the whole `if` condition, and every field that is not a copy must be `own` or `_` (dropped there).
+- A binding is a borrow; to keep a field, take it: `if m is Text(s) { let mine = take(mut s) }` (with `let mut m`) leaves a zero value in its place.
 
 ### match
 
@@ -772,7 +776,7 @@ for x in xs { ... }                            // over a collection
 
 Everything evaluates **left to right**: function arguments, both sides of a binary operator, the fields of a struct literal, and the right-hand side of `let a, b = ...`. An assignment `place = expr` evaluates `expr` first, then the place. A method call evaluates its receiver first, with its checks (an index's bounds, an interface's zero value: `z.M(f())` panics before calling `f`), then the arguments.
 
-This makes moves predictable: in `f(own a, g(a))`, `a` is moved before `g(a)` runs, so the call is rejected as a use after move.
+This makes moves predictable: in `f(a, g(a))` with an `own` first parameter, `a` is moved before `g(a)` runs, so the call is rejected as a use after move.
 
 ### Return checking
 
@@ -788,13 +792,13 @@ Anything else that can fall off the end is a compile error.
 
 ## Functions and methods
 
-Every parameter has a **mode**. Reading is the default; mutation and ownership transfer are marked in the signature and again at the call site.
+Every parameter has a **mode**. Reading is the default; mutation and ownership transfer are marked in the signature, and mutation again at the call site (`mut x`, as Go's `&x`). A move into an `own` parameter is not marked at the call site: the signature says it, and using the value afterwards is reported as a use after move, naming the call.
 
 | Mode | Signature | Call site | Callee may | Caller afterward |
 | --- | --- | --- | --- | --- |
 | read borrow | `xs []int` | `f(xs)` | read `xs` | still owns `xs`, unchanged |
 | mutable borrow | `xs mut []int` | `f(mut xs)` | read and change `xs` | still owns `xs`, possibly changed |
-| ownership | `xs own []int` | `f(own xs)` | anything; drops or keeps it | `xs` is unusable |
+| ownership | `xs own []int` | `f(xs)` | anything; drops or keeps it | `xs` is unusable |
 
 Copy types (`int`, `f64`, `byte`, `bool`, `string`, all-copy structs) passed in read mode are simply copied (a string by borrowing the caller's, or counting a copy when the call could change the original); passed own, the callee gets its own copy and the caller keeps its value. Passing `mut s` requires `s` to be bound with `let mut`.
 
@@ -866,7 +870,7 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 | Output | none for programs: use `fmt` (`print(x)` and `eprint(x)` are internal to the standard library) |
 | Failure | `panic(msg)`: prints `panic: msg` and the stack, exits with status 2 (for broken invariants; expected failures are `error` values) |
 
-**Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. `own` marks a move *into a call* (an `own` parameter: `f(own a)`, `send(ch, own a)`, `append(mut xs, own a)`, a conversion such as `Name(own s)`); other moves are not marked, since the syntax already says the value goes away: `let b = a`, `x = a`, `return a`, a field of a struct literal, an element of a map or slice literal. Copy types are never moved, so they never take `own`. And `*T` dereferences automatically for `.`, `is`, method calls and arguments: a `*T` passed to a read or `mut` parameter of type `T` (or an interface `T` implements) is borrowed through the box. An `own T` parameter needs the value itself: `unbox(own p)` moves it out of the box.
+**Moves need no mark.** Passing a value to an `own` parameter moves it, as `let b = a`, `x = a`, `return a`, a struct literal field or a map or slice literal element do: the syntax (or the signature) already says the value goes away, and a later use is an error naming where it moved (writing `own x` at a call site is accepted, and says nothing more). Copy types are never moved. And `*T` dereferences automatically for `.`, `is`, method calls and arguments: a `*T` passed to a read or `mut` parameter of type `T` (or an interface `T` implements) is borrowed through the box. An `own T` parameter needs the value itself: `unbox(own p)` moves it out of the box.
 
 ## Memory model
 
@@ -875,7 +879,7 @@ Counted copy types (strings, channels, `rc` and `weak` handles, and structs, arr
 Six rules, all checkable one function at a time with no lifetime annotations.
 
 1. **Single owner.** Every non-copy value is owned by exactly one variable, field, or array slot.
-2. **Moves.** `let b = a`, `f(own a)`, and returning `a` move it. Using `a` after a move is a compile error, unless it is reassigned first. A field of an owned local can be moved out where a value is consumed (see *Moving out of fields and arrays*).
+2. **Moves.** `let b = a`, `f(a)` to an `own` parameter, and returning `a` move it. Using `a` after a move is a compile error, unless it is reassigned first. A field of an owned local can be moved out where a value is consumed (see *Moving out of fields and arrays*).
 3. **Copies.** Copy types are duplicated instead of moved.
 4. **Drops.** When an owner goes out of scope (end of block, `break`, `continue`, `return`), its value is freed, recursively, in reverse declaration order. A moved-from variable is not dropped.
 5. **Second-class borrows.** Borrows exist only as parameters and local bindings (see *Local borrows*). They cannot be stored in a struct or array, returned, or passed `own`.
@@ -896,7 +900,7 @@ At a join point (after `if`/`else`, loop back-edges), the states merge: owned + 
 
 ### Moving out of fields and arrays
 
-You cannot move an element out of an array, or a field out of a borrowed value, and leave a hole. A **field of an owned local** can be moved out where a value is consumed (`f(own p.name)`, a struct literal field, `return`, an assignment's value) when no type on the way has a `drop` method: the field is then moved, the other fields stay usable, and the whole value cannot be used until the field is assigned again (`p.name = ...`). The rest is dropped as usual. Elsewhere, use the built-in `take(mut x)`, which returns the value and leaves the zero value behind:
+You cannot move an element out of an array, or a field out of a borrowed value, and leave a hole. A **field of an owned local** can be moved out where a value is consumed (`f(p.name)` to an own parameter, a struct literal field, `return`, an assignment's value) when no type on the way has a `drop` method: the field is then moved, the other fields stay usable, and the whole value cannot be used until the field is assigned again (`p.name = ...`). The rest is dropped as usual. Elsewhere, use the built-in `take(mut x)`, which returns the value and leaves the zero value behind:
 
 ```
 let name = take(mut person.name)   // person.name is now ""
@@ -1163,7 +1167,7 @@ let done = workers.Go(fetch(own url))  // chan error (below)
 let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 ```
 
-- **Every argument must be a copy type or passed `own`.** A goroutine outlives the call, and borrows cannot outlive a call. `p.Go(f(own buf))` hands `buf` to the goroutine; `p.Go(f(buf))` with a read-borrow parameter is a compile error.
+- **Every argument must be a copy type or taken `own`.** A goroutine outlives the call, and borrows cannot outlive a call. `p.Go(f(buf))` with an `own` parameter hands `buf` to the goroutine; `p.Go(f(buf))` with a read-borrow parameter is a compile error.
 - `p.Go` takes a function call: a named function, a method, or a function value (an `own` closure: `p.Go(own func() { ... }())`).
 - **The zero `Pool` holds no threads**: `p.Go` on it panics (`thread: Go on the zero Pool`), so a pool is always one the program made. `p.IsZero()` tests it; `p.Size()` and `p.Resize(n)` read and change the size. A pool's size counts the threads running Honk code: a goroutine blocked in a C call or a blocking read leaves the count, and another worker starts meanwhile.
 - A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.

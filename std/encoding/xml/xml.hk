@@ -189,7 +189,7 @@ func (d mut Decoder) Token() (any, error) {
     if !d.Strict {
         let t1, ok = d.autoClose(t)
         if ok {
-            append(mut d.next, own t)
+            append(mut d.next, t)
             t = t1
         }
     }
@@ -396,7 +396,7 @@ func (d mut Decoder) rawToken() (any, error) {
         if !dok {
             return d.fail()
         }
-        return CharData(own data), error.No
+        return CharData(data), error.No
     }
     let b1, ok1 = d.mustgetc()
     if !ok1 {
@@ -511,7 +511,7 @@ func (d mut Decoder) rawToken() (any, error) {
             if !dok {
                 return d.fail()
             }
-            return CharData(own data), error.No
+            return CharData(data), error.No
         }
         // a directive: <!DOCTYPE ...> (quotes and nested <...> kept, comments dropped)
         let mut buf []u8
@@ -581,7 +581,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 append(mut buf, ' ')
             }
         }
-        return Directive(own buf), error.No
+        return Directive(buf), error.No
     }
     // a start element
     d.ungetc(b)
@@ -644,7 +644,7 @@ func (d mut Decoder) rawToken() (any, error) {
             }
             a.Value = bytesText(data)
         }
-        append(mut attr, own a)
+        append(mut attr, a)
     }
     if empty {
         d.needClose = true

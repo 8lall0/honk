@@ -36,7 +36,7 @@ func accept(l own tls.Listener, n int, done chan string) {
         if err != error.No {
             return
         }
-        gp.Go(echo(own c, done))
+        gp.Go(echo(c, done))
     }
 }
 
@@ -47,7 +47,7 @@ func main() error {
     let addr = l.Addr()
     let _, port, _ = net.SplitHostPort(addr)
     let done = make(chan string, 4)
-    gp.Go(accept(own l, 4, done))
+    gp.Go(accept(l, 4, done))
     let mut pool = x509.NewCertPool()
     let _ = pool.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
 

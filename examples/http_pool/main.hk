@@ -28,7 +28,7 @@ func fetch(c own http.Client, base own string, k int, out chan int) {
 }
 
 func serve(s own http.Server, l own net.Listener) error {
-    return s.Serve(own l)
+    return s.Serve(l)
 }
 
 func main() error {
@@ -56,7 +56,7 @@ func main() error {
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let base = fmt.Sprintf("http://%v", l.Addr())
     let srv = http.Server{ Pool: thread.NewPool(routine.NumCPU()), Handler: mux, IdleTimeout: 200 * time.Millisecond }
-    let _ = gp.Go(serve(own srv, own l))
+    let _ = gp.Go(serve(srv, l))
 
     // one client, 20 requests in a row: one connection
     let mut c = http.NewClient()

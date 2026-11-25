@@ -155,7 +155,7 @@ func through(addr string, config tls.Config, control chan string) (quic.Conn, er
     let gp = thread.NewPool(routine.NumCPU())
     let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
     let paddr = front.LocalAddr()
-    gp.Go(proxy(own front, addr, control))
+    gp.Go(proxy(front, addr, control))
     return quic.Dial(paddr, config, 5 * time.Second)
 }
 
@@ -165,11 +165,11 @@ func main() error {
     let sconf = tls.Config{ Certificates: []tls.Certificate{cert}, NextProtos: []string{"echo"} }
     let ln, ?lerr = quic.Listen("127.0.0.1:0", sconf)
     let addr = ln.Addr()
-    gp.Go(serve(own ln))
+    gp.Go(serve(ln))
     let mut strict, ?rerr = quic.Listen("127.0.0.1:0", sconf)
     strict.RequireRetry = true
     let saddr = strict.Addr()
-    gp.Go(serve(own strict))
+    gp.Go(serve(strict))
     let mut roots = x509.NewCertPool()
     let _ = roots.AppendCertsFromPEM([]u8(embed.File("ca.pem")))
     let cconf = tls.Config{ ServerName: "127.0.0.1", RootCAs: roots, NextProtos: []string{"echo"} }

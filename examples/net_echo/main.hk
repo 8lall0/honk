@@ -32,7 +32,7 @@ func main() error {
     fmt.Println(strings.HasPrefix(addr, "127.0.0.1:"))
     let host, port, _ = net.SplitHostPort(addr)
     fmt.Println(host, port != "0")
-    let done = gp.Go(accept(own l))
+    let done = gp.Go(accept(l))
     let mut c, ?derr = net.Dial("tcp", addr)
     fmt.Println(c.RemoteAddr() == addr, strings.HasPrefix(c.LocalAddr(), "127.0.0.1:"))
     let _, ?werr = c.Write([]u8("hello, net\n"))
@@ -62,6 +62,6 @@ func main() error {
 func accept(l own net.Listener) error {
     let mut ln = l
     let c, ?err = ln.Accept()
-    let ?serr = serve(own c)
+    let ?serr = serve(c)
     return ln.Close()
 }

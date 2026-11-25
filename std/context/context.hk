@@ -66,7 +66,7 @@ func (ctx Context) Err() error {
         return error.No
     }
     let err = clone(s.err)
-    send(ctx.st, own s)
+    send(ctx.st, s)
     return err
 }
 
@@ -120,7 +120,7 @@ func keepTimer(st chan node, t time.Timer) {
     if !done {
         s.timer = t
     }
-    send(st, own s)
+    send(st, s)
     if done {
         let _ = t.Stop()
     }
@@ -141,7 +141,7 @@ func child(parent Context) Context {
     }
     if ps.err != error.No {
         let err = clone(ps.err)
-        send(parent.st, own ps)
+        send(parent.st, ps)
         cancel(ctx, err, false)
         return ctx
     }
@@ -150,7 +150,7 @@ func child(parent Context) Context {
     ctx.id = ps.nextId
     ps.nextId++
     append(mut ps.kids, kid{ id: ctx.id, done: ctx.done, st: ctx.st })
-    send(parent.st, own ps)
+    send(parent.st, ps)
     return ctx
 }
 
@@ -170,7 +170,7 @@ func cancel(ctx Context, err error, detach bool) {
                 break
             }
         }
-        send(ctx.parent, own ps)
+        send(ctx.parent, ps)
     }
 }
 
@@ -181,14 +181,14 @@ func cancelState(done chan bool, st chan node, err error) {
         return
     }
     if s.err != error.No {
-        send(st, own s)
+        send(st, s)
         return
     }
     s.err = clone(err)
     close(done)
     let kids = take(mut s.kids)
     let t = s.timer
-    send(st, own s)
+    send(st, s)
     let _ = t.Stop()
     for k in kids {
         cancelState(k.done, k.st, err)

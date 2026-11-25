@@ -57,12 +57,12 @@ func NewServer(handler own http.ServeMux) Server {
     let ctx, cancel = context.WithCancel(context.Background())
     let done = make(chan bool, 1)
     let srv = http.Server{ Handler: handler, Pool: thread.NewPool(4), Context: ctx }
-    thread.Spawn(serve(own srv, own l, done))
+    thread.Spawn(serve(srv, l, done))
     return Server{ URL: url, cancel: cancel, done: done }
 }
 
 func serve(s own http.Server, l own net.Listener, done chan bool) {
-    let _ = s.Serve(own l)
+    let _ = s.Serve(l)
     send(done, true)
 }
 

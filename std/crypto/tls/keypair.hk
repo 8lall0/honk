@@ -48,20 +48,20 @@ func X509KeyPair(certPEMBlock []u8, keyPEMBlock []u8) (Certificate, error) {
     match kb.Type {
         "RSA PRIVATE KEY" {
             let k, ?kerr = x509.ParsePKCS1PrivateKey(kb.Bytes)
-            return setRSA(own out, leaf, k)
+            return setRSA(out, leaf, k)
         }
         "EC PRIVATE KEY" {
             let k, ?kerr = x509.ParseECPrivateKey(kb.Bytes)
-            return setECDSA(own out, leaf, k)
+            return setECDSA(out, leaf, k)
         }
     }
     let anyKey, ?kerr = x509.ParsePKCS8PrivateKey(kb.Bytes)
     match anyKey {
         rsa.PrivateKey(rk) {
-            return setRSA(own out, leaf, rk)
+            return setRSA(out, leaf, rk)
         }
         ecdsa.PrivateKey(ek) {
-            return setECDSA(own out, leaf, ek)
+            return setECDSA(out, leaf, ek)
         }
     }
     return out, error("tls: failed to parse private key")

@@ -95,7 +95,7 @@ func (d mut Decoder) recvMessage() error {
         for _ in 0..k {
             let c, err2 = d.readByte()
             if err2 != error.No {
-                return unexpected(own err2)
+                return unexpected(err2)
             }
             n = n << 8 | u64(c)
         }
@@ -109,7 +109,7 @@ func (d mut Decoder) recvMessage() error {
         if d.rpos == len(d.rbuf) {
             let err3 = d.fill()
             if err3 != error.No {
-                return unexpected(own err3)
+                return unexpected(err3)
             }
         }
         let want = int(n) - len(d.msg)
@@ -244,7 +244,7 @@ func (d mut Decoder) recvType(id int) error {
     if w.kind < 0 {
         return errBadType
     }
-    d.wire.set(id, own w)
+    d.wire.set(id, w)
     return error.No
 }
 
@@ -327,7 +327,7 @@ func (d mut Decoder) readField(w mut wireType) error {
             return errRange
         }
     }
-    append(mut w.fields, own wf)
+    append(mut w.fields, wf)
     return error.No
 }
 
@@ -594,7 +594,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
                 return error("gob: string holds invalid UTF-8")
             }
             d.pos += n
-            v = T(own s)
+            v = T(s)
         }
         []u8 {
             let n, ok, ?err = d.length()
@@ -613,10 +613,10 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
             let mut out []E
             for i in 0..int(n) {
                 let mut z E
-                append(mut out, own z)
+                append(mut out, z)
                 let ?eerr = d.decodeValue(mut out[i], w.elem, name)
             }
-            v = T(own out)
+            v = T(out)
         }
         [N]E {
             let w, _ = d.wire.getClone(id)
@@ -639,7 +639,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
                 let ?kerr = d.decodeValue(mut k, w.key, name)
                 let mut x V
                 let ?xerr = d.decodeValue(mut x, w.elem, name)
-                v.set(own k, own x)
+                v.set(k, x)
             }
         }
         * E {
@@ -697,7 +697,7 @@ func (d mut Decoder) decodeStruct[T any](v mut T, id int) error {
         if matched == 0 && local > 0 && len(w.fields) > 0 {
             return error("gob: type mismatch: no fields matched compiling decoder for " + shortName(typeName(T)))
         }
-        d.checked.set(own key, true)
+        d.checked.set(key, true)
     }
     let mut fieldnum = -1
     for d.pos < len(d.msg) {

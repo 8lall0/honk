@@ -46,7 +46,7 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
             // move out of it (the method sees the whole value): .m copies it
             value = c.rCall("clone", c.rCopy(m.Subject), pos)
         }
-        append(mut outer, c.rLet(".m", false, own value, false, pos))
+        append(mut outer, c.rLet(".m", false, value, false, pos))
         subj = c.rId(".m", pos)
     }
     let mut isIds []int
@@ -64,20 +64,20 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
                     let mut x = clone(ie)
                     x.X = new(c.rCopy(subj))
                     append(mut isIds, ie.Id)
-                    test = syntax.EIs(own x)
+                    test = syntax.EIs(x)
                 } else {
                     // a name (or mod.name) on a value subject: a constant
                     let mut v = syntax.EIdent(syntax.Ident{ Id: ie.Id, Pos: ie.Pos, Name: ie.Variant })
                     if ie.Enum != "" {
                         let m = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: ie.Mod })
-                        let en = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: ie.Pos, X: new(own m), Name: ie.Enum })
-                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(own en), Name: ie.Variant })
+                        let en = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: ie.Pos, X: new(m), Name: ie.Enum })
+                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(en), Name: ie.Variant })
                     } else if ie.Mod != "" {
                         let base = syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: ie.Pos, Name: ie.Mod })
-                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(own base), Name: ie.Variant })
+                        v = syntax.ESelector(syntax.SelectorExpr{ Id: ie.Id, Pos: ie.Pos, X: new(base), Name: ie.Variant })
                     }
                     append(mut valIds, ie.Id)
-                    test = c.rBin("==", c.rCopy(subj), own v, ie.Pos)
+                    test = c.rBin("==", c.rCopy(subj), v, ie.Pos)
                 }
             } else {
                 append(mut valIds, exprId(pat))
@@ -86,10 +86,10 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
             if isNone(cond) {
                 cond = test
             } else {
-                cond = c.rBin("||", own cond, own test, arm.Pos)
+                cond = c.rBin("||", cond, test, arm.Pos)
             }
         }
-        append(mut conds, own cond)
+        append(mut conds, cond)
     }
     // the chain, from its end
     let mut tail = syntax.SNone
@@ -100,9 +100,9 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     }
     for let mut i = len(m.Arms) - 1; i >= 0; i-- {
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: m.Arms[i].Pos, Cond: take(mut conds[i]), Then: clone(m.Arms[i].Body),
-            Else: new(own tail) })
+            Else: new(tail) })
     }
-    append(mut outer, own tail)
+    append(mut outer, tail)
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(m.Id, clone(s))
     c.stmt(p, s)

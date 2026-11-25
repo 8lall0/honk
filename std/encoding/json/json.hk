@@ -164,7 +164,7 @@ func (p mut parser) object(s string) Value {
     if p.i < len(s) && s[p.i] == '}' {
         p.i++
         p.depth--
-        return Object(own ms)
+        return Object(ms)
     }
     for {
         if p.i >= len(s) {
@@ -204,7 +204,7 @@ func (p mut parser) object(s string) Value {
             '}' {
                 p.i++
                 p.depth--
-                return Object(own ms)
+                return Object(ms)
             }
             else {
                 p.bad(s, "after object key:value pair")
@@ -223,14 +223,14 @@ func (p mut parser) array(s string) Value {
     if p.i < len(s) && s[p.i] == ']' {
         p.i++
         p.depth--
-        return Array(own vs)
+        return Array(vs)
     }
     for {
         let v = p.value(s)
         if p.err != "" {
             return Null
         }
-        append(mut vs, own v)
+        append(mut vs, v)
         p.ws(s)
         if p.i >= len(s) {
             p.eof()
@@ -239,7 +239,7 @@ func (p mut parser) array(s string) Value {
         if s[p.i] == ']' {
             p.i++
             p.depth--
-            return Array(own vs)
+            return Array(vs)
         }
         if s[p.i] != ',' {
             p.bad(s, "after array element")

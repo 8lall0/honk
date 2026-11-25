@@ -28,7 +28,7 @@ func main() error {
         x ^= x << 17
         rnd[i] = u8(x & 255)
     }
-    append(mut inputs, own rnd)
+    append(mut inputs, rnd)
     for k in 0..len(inputs) {
         for lv in []int{-2, 0, 1, 4, 6, 9} {
             let c, ?err = flate.Compress(inputs[k], lv)
@@ -44,7 +44,7 @@ func main() error {
         fmt.Println(len(inputs[k]), "round trips ok")
     }
     let gzb, ?b1 = base64.StdEncoding.DecodeString(embed.File("go.gz.b64"))
-    let mut r, ?rerr = gzip.NewReader(bytes.NewBuffer(own gzb))
+    let mut r, ?rerr = gzip.NewReader(bytes.NewBuffer(gzb))
     let name = r.Header.Name
     let comment = r.Header.Comment
     let mt = r.Header.ModTime.Unix()

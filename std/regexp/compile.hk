@@ -61,7 +61,7 @@ func compile(re node, ncap int) prog {
 }
 
 func (c mut compiler) emit(i own inst) int {
-    append(mut c.p.insts, own i)
+    append(mut c.p.insts, i)
     return len(c.p.insts) - 1
 }
 
@@ -100,7 +100,7 @@ func (c mut compiler) comp(re node) frag {
                 if re.flags & fFold != 0 {
                     let mut fs []int
                     appendFoldedRange(mut fs, r, r)
-                    rs = cleanClass(own fs)
+                    rs = cleanClass(fs)
                 }
                 let pc = c.emit(inst{ op: iRune, runes: rs })
                 if k == 0 {
@@ -157,15 +157,15 @@ func (c mut compiler) comp(re node) frag {
         }
         opStar {
             let sub = c.comp(re.sub[0])
-            return c.star(own sub, re.flags & fNonGreedy != 0)
+            return c.star(sub, re.flags & fNonGreedy != 0)
         }
         opPlus {
             let sub = c.comp(re.sub[0])
-            return c.plus(own sub, re.flags & fNonGreedy != 0)
+            return c.plus(sub, re.flags & fNonGreedy != 0)
         }
         opQuest {
             let sub = c.comp(re.sub[0])
-            return c.quest(own sub, re.flags & fNonGreedy != 0)
+            return c.quest(sub, re.flags & fNonGreedy != 0)
         }
         opRepeat {
             return c.repeat(re)
@@ -174,7 +174,7 @@ func (c mut compiler) comp(re node) frag {
             let mut f = c.comp(re.sub[0])
             for k in 1..len(re.sub) {
                 let g = c.comp(re.sub[k])
-                f = c.cat(own f, own g)
+                f = c.cat(f, g)
             }
             return f
         }
@@ -182,7 +182,7 @@ func (c mut compiler) comp(re node) frag {
             let mut f = c.comp(re.sub[len(re.sub) - 1])
             for let mut k = len(re.sub) - 2; k >= 0; k-- {
                 let g = c.comp(re.sub[k])
-                f = c.alt(own g, own f)
+                f = c.alt(g, f)
             }
             return f
         }
@@ -246,16 +246,16 @@ func (c mut compiler) loop(a own frag, nongreedy bool) frag {
 func (c mut compiler) star(a own frag, nongreedy bool) frag {
     if a.nullable {
         // (a+)? keeps the priority order right (Go's golang.org/issue/46123)
-        let p = c.plus(own a, nongreedy)
-        return c.quest(own p, nongreedy)
+        let p = c.plus(a, nongreedy)
+        return c.quest(p, nongreedy)
     }
-    return c.loop(own a, nongreedy)
+    return c.loop(a, nongreedy)
 }
 
 func (c mut compiler) plus(a own frag, nongreedy bool) frag {
     let start = a.i
     let n = a.nullable
-    let l = c.loop(own a, nongreedy)
+    let l = c.loop(a, nongreedy)
     return frag{ i: start, out: l.out, nullable: n }
 }
 
@@ -270,26 +270,26 @@ func (c mut compiler) repeat(re node) frag {
     if re.max == -1 {
         if re.min == 0 {
             let s = c.comp(x)
-            return c.star(own s, ng)
+            return c.star(s, ng)
         }
         let mut f = c.comp(x)
         if re.min == 1 {
-            return c.plus(own f, ng)
+            return c.plus(f, ng)
         }
         for _ in 1..re.min - 1 {
             let g = c.comp(x)
-            f = c.cat(own f, own g)
+            f = c.cat(f, g)
         }
         let last = c.comp(x)
-        let p = c.plus(own last, ng)
-        return c.cat(own f, own p)
+        let p = c.plus(last, ng)
+        return c.cat(f, p)
     }
     let mut have = false
     let mut f = frag{}
     for _ in 0..re.min {
         let g = c.comp(x)
         if have {
-            f = c.cat(own f, own g)
+            f = c.cat(f, g)
         } else {
             f = g
             have = true
@@ -298,14 +298,14 @@ func (c mut compiler) repeat(re node) frag {
     if re.max > re.min {
         // (x(x(x)?)?)? for max - min optional copies
         let mut tail = c.comp(x)
-        tail = c.quest(own tail, ng)
+        tail = c.quest(tail, ng)
         for _ in 1..re.max - re.min {
             let g = c.comp(x)
-            let inner = c.cat(own g, own tail)
-            tail = c.quest(own inner, ng)
+            let inner = c.cat(g, tail)
+            tail = c.quest(inner, ng)
         }
         if have {
-            return c.cat(own f, own tail)
+            return c.cat(f, tail)
         }
         return tail
     }

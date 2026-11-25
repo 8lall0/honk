@@ -141,7 +141,7 @@ func (c Cmd) String() string {
 func (c mut Cmd) Start() error {
     let j, ?err = c.prepare(0)
     let done = make(chan result, 1)
-    thread.Spawn(runJob(own j, done))
+    thread.Spawn(runJob(j, done))
     c.wait = done
     return error.No
 }
@@ -160,7 +160,7 @@ func (c mut Cmd) Wait() error {
     if !ok {
         return error("exec: not started")
     }
-    let _, err = c.finish(own r, 0)
+    let _, err = c.finish(r, 0)
     return err
 }
 
@@ -193,7 +193,7 @@ func (c mut Cmd) prepare(capture int) (job, error) {
         // checked here, not by the child: the command does not start
         let info, serr = os.Stat(c.Dir)
         if serr != error.No {
-            return job{}, wrap(own serr, "exec: Dir")
+            return job{}, wrap(serr, "exec: Dir")
         }
         if !info.IsDir() {
             return job{}, error(format("chdir %v: not a directory", c.Dir))
