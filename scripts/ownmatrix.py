@@ -2,7 +2,8 @@
 """Ownership matrix: every borrow form x every change of its base x use
 before / after the change. A use after an overlapping change must be
 rejected; a use before it, or after a change of something else, must
-compile. Usage: scripts/ownmatrix.py <honk> <workdir> (exit 1 on a mismatch).
+compile. The borrowed values are Val, a struct holding a slice: it moves
+(a string is a counted copy, so a borrow of one never dangles). Usage: scripts/ownmatrix.py <honk> <workdir> (exit 1 on a mismatch).
 With HONK_VERIFIER set (proof/.lake/build/bin/honkverify), each program's
 ownership IR (honk check -verify-ir) is also judged by the checker written
 in Lean, which must agree."""
@@ -14,20 +15,24 @@ VERIFIER = os.environ.get("HONK_VERIFIER", "")
 
 PRELUDE = '''module main
 import "fmt"
-struct S { items []string, name string, other []string }
+// Val: a value that moves (a struct holding a slice): borrows of it are
+// borrows, where a string would be a counted copy
+struct Val { v []string }
+func mk(s string) Val { return Val{ v: []string{s} } }
+struct S { items []Val, name Val, other []Val }
 func (s mut S) clear() { truncate(mut s.items, 0) }
-func (s mut S) rename() { s.name = "r" }
-enum E { A(string), B }
-func gmut(v mut []string) { truncate(mut v, 0) }
-func gi(v mut []string) int { truncate(mut v, 0); return 1 }
-func gs(v mut S) { v.items = []string{} }
+func (s mut S) rename() { s.name = mk("r") }
+enum E { A(Val), B }
+func gmut(v mut []Val) { truncate(mut v, 0) }
+func gi(v mut []Val) int { truncate(mut v, 0); return 1 }
+func gs(v mut S) { v.items = []Val{} }
 func ge(v mut E) { v = B }
-func gm(v mut map[int]string) { v.del(1) }
+func gm(v mut map[int]Val) { v.del(1) }
 func sink[T any](v own T) { let _x = v }
 func sinki[T any](v own T) int { let _x = v; return 1 }
-func use1(t string) { fmt.Println(t) }
-func use2(t string, n int) { fmt.Println(t, n) }
-func usev(t []string) { fmt.Println(t) }
+func use1(t Val) { fmt.Println(t) }
+func use2(t Val, n int) { fmt.Println(t, n) }
+func usev(t []Val) { fmt.Println(t) }
 func usef(f func()) { f() }
 '''
 
@@ -35,7 +40,7 @@ func usef(f func()) { f() }
 # kind picks the use forms; path decides overlap (prefix match, * = any index)
 BASES = {
     "slice": (
-        'let mut xs = []string{"a" + "b", "c"}\n    let mut _ys = []string{"y"}\n'
+        'let mut xs = []Val{mk("a" + "b"), mk("c")}\n    let mut _ys = []Val{mk("y")}\n'
         '    let _h = func() { truncate(mut xs, 0) }\n',
         {
             "elem": ("let t = xs[0]", "str", "xs[*]"),
@@ -45,11 +50,11 @@ BASES = {
             "capborrow": ("let u = xs[0]\n    let t = func() { fmt.Println(u) }", "func", "xs[*]"),
         },
         {
-            "append": ('append(mut xs, "z")', "xs"),
+            "append": ('append(mut xs, mk("z"))', "xs"),
             "truncate": ("truncate(mut xs, 0)", "xs"),
-            "assign": ("xs = []string{}", "xs"),
-            "elemassign": ('xs[0] = "q"', "xs[*]"),
-            "compound": ('xs[0] += "q"', "xs[*]"),
+            "assign": ("xs = []Val{}", "xs"),
+            "elemassign": ('xs[0] = mk("q")', "xs[*]"),
+            "compound": ('append(mut xs[0].v, "q")', "xs[*]"),
             "take": ("let _y = take(mut xs)", "xs"),
             "takeelem": ("let _y = take(mut xs[0])", "xs[*]"),
             "fnmut": ("gmut(mut xs)", "xs"),
@@ -57,11 +62,11 @@ BASES = {
             "closure": ("_h()", "xs"),
             "passclosure": ("usef(_h)", "xs"),
             "multi": ("xs, _ys = _ys, xs", "xs"),
-            "other": ('append(mut _ys, "z")', "_ys"),
+            "other": ('append(mut _ys, mk("z"))', "_ys"),
         },
     ),
     "struct": (
-        'let mut s = S{ items: []string{"a" + "b"}, name: "n" + "m" }\n'
+        'let mut s = S{ items: []Val{mk("a" + "b")}, name: mk("n" + "m") }\n'
         '    let _h = func() { s.clear() }\n',
         {
             "fieldelem": ("let t = s.items[0]", "str", "s.items[*]"),
@@ -70,8 +75,8 @@ BASES = {
             "closure": ("let t = func() { fmt.Println(s.name) }", "func", "s"),
         },
         {
-            "items": ("s.items = []string{}", "s.items"),
-            "name": ('s.name = "x"', "s.name"),
+            "items": ("s.items = []Val{}", "s.items"),
+            "name": ('s.name = mk("x")', "s.name"),
             "whole": ("s = S{}", "s"),
             "method": ("s.clear()", "s"),
             "rename": ("s.rename()", "s"),
@@ -79,11 +84,11 @@ BASES = {
             "move": ("sink(own s)", "s"),
             "movefield": ("sink(own s.items)", "s.items"),
             "closure": ("_h()", "s"),
-            "other": ('append(mut s.other, "z")', "s.other"),
+            "other": ('append(mut s.other, mk("z"))', "s.other"),
         },
     ),
     "enum": (
-        'let mut e = A("a" + "b")\n',
+        'let mut e = A(mk("a" + "b"))\n',
         {"bind": ("if e is A(t) {", "str", "e")},
         {
             "assign": ("e = B", "e"),
@@ -92,22 +97,22 @@ BASES = {
         },
     ),
     "map": (
-        'let mut m map[int]string\n    m.set(1, "a" + "b")\n    let mut _m2 map[int]string\n',
+        'let mut m map[int]Val\n    m.set(1, mk("a" + "b"))\n    let mut _m2 map[int]Val\n',
         {"get": ("let t, _ = m.get(1)", "str", "m")},
         {
-            "set": ('m.set(2, "z")', "m"),
+            "set": ('m.set(2, mk("z"))', "m"),
             "del": ("let _y, _z = m.del(1)", "m"),
             "assign": ("m = _m2", "m"),
             "fnmut": ("gm(mut m)", "m"),
             "move": ("sink(own m)", "m"),
-            "other": ('_m2.set(1, "q")', "_m2"),
+            "other": ('_m2.set(1, mk("q"))', "_m2"),
         },
     ),
 }
 
 USES = {
     "str": ["fmt.Println(t)", "use1(t)"],
-    "mutstr": ["fmt.Println(t)", 't = "w"', 't += "w"'],
+    "mutstr": ["fmt.Println(t)", 't = mk("w")', 'append(mut t.v, "w")'],
     "view": ["fmt.Println(t[0])", "usev(t)"],
     "func": ["t()", "usef(t)"],
 }
@@ -127,7 +132,7 @@ def cases():
                     bad = overlap(bpath, cpath)
                     # a write through a mut borrow changes its base, which
                     # invalidates a closure capturing it (as in Rust)
-                    writes = use.startswith("t ")
+                    writes = use.startswith("t ") or use.startswith("append(mut t.")
                     capclosure = cn in ("closure", "passclosure") and writes
                     after = f"{bstmt}\n    {cstmt}\n    {use}{close}"
                     before = f"{bstmt}\n    {use}\n    {cstmt}{close}"

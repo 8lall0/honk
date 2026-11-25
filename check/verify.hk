@@ -134,10 +134,10 @@ func vpath(path string) string {
 
 // vsym writes a symbol with its kind letter.
 func (c mut Checker) vsym(s int) string {
-    if c.tracked(s) {
+    if c.tracked(s) || c.specMovedSym.has(s) {
         return fmt.Sprintf("%vo", s)
     }
-    if c.syms[s].Kind == SymVar && c.syms[s].Borrow {
+    if c.syms[s].Kind == SymVar && (c.syms[s].Borrow || c.specBorrowSym.has(s)) {
         return fmt.Sprintf("%vr", s)
     }
     return fmt.Sprintf("%vc", s)
@@ -674,7 +674,8 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
         c.vemit("bad field-of-dropped-temporary " + vpos(pos))
     }
-    if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant {
+    let specMove = c.info.SpecMoves.has(id) && pl.isPlace && pl.direct
+    if !specMove && (!pl.isPlace || pl.root < 0 || !known || c.isCopy(t) || pl.stringByte || pl.constant) {
         c.vread(p, e)
         return
     }

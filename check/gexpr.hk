@@ -1528,19 +1528,23 @@ func (g mut Gen) arg(p load.Program, x syntax.Expr, pt PType) string {
     }
     let noAlias = g.noAlias
     g.noAlias = false
+    let later = g.laterImpure
+    g.laterImpure = false
     if g.byPtr(pt.T) {
+        if g.c.isCopy(pt.T) && g.needsDrop(pt.T) && !g.c.info.DerefArgs.has(exprId(x)) && (!noAlias || later) {
+            // a counted copy value read by address: the callee, or a later
+            // argument's code, could change the original
+            if !later && g.unreachedByCall(x) {
+                // nothing the callee changes reaches it: the original
+                let addr, _ = g.subject(p, x)
+                return "ptr " + addr
+            }
+            // counted (a string's buffer must outlive the call)
+            let cv, ct = g.move(p, x)
+            return "ptr " + g.spill(cv, ct, true, pos)
+        }
         if g.c.isCopy(pt.T) && (!noAlias || g.c.info.DerefArgs.has(exprId(x))) {
             // the callee's own copy: the original may change during the call
-            if g.needsDrop(pt.T) && !g.c.info.DerefArgs.has(exprId(x)) {
-                if g.unreachedByCall(x) {
-                    // nothing the callee changes reaches it: the original
-                    let addr, _ = g.subject(p, x)
-                    return "ptr " + addr
-                }
-                // counted (a string's buffer must outlive the call)
-                let cv, ct = g.move(p, x)
-                return "ptr " + g.spill(cv, ct, true, pos)
-            }
             return "ptr " + g.spill(g.readArg(p, x, pt.T), pt.T, false, pos)
         }
         let addr, _ = g.subject(p, x)
@@ -1727,6 +1731,16 @@ func (g mut Gen) unreachedByCall(x syntax.Expr) bool {
     return g.ownedRoot(pl.root) && !g.mutRoots.has(pl.root) && !g.c.captured.has(pl.root)
 }
 
+// impureFrom: an argument of call from index k on runs code.
+func (g Gen) impureFrom(call syntax.CallExpr, k int) bool {
+    for j in k..len(call.Args) {
+        if !g.c.pureExpr(call.Args[j].X) {
+            return true
+        }
+    }
+    return false
+}
+
 func (g mut Gen) callMayAlias(ci CallInfo) bool {
     if ci.HasRecv && ci.Recv.Mode == syntax.ModeMut {
         return true
@@ -1765,7 +1779,12 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         sig = s
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && g.callMayAlias(ci) {
+            if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (g.callMayAlias(ci) || g.impureFrom(call, 0)) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
+                // a counted copy receiver: counted, as the call or its
+                // arguments may change the original
+                let rv, rt = g.move(p, sel.X)
+                append(mut args, "ptr " + g.spill(rv, rt, true, call.Pos))
+            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.c.ts.u(ci.Recv.T) != TString && g.callMayAlias(ci) {
                 // a large copy receiver: a copy, by address
                 let addr, t = g.subject(p, sel.X)
                 let v = g.newTmp()
@@ -1821,6 +1840,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
             continue
         }
         g.noAlias = !mayAlias
+        g.laterImpure = g.impureFrom(call, i + 1)
         g.callRoots(call, ci) // again: an argument's own calls change them
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }

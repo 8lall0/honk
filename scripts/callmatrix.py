@@ -71,9 +71,13 @@ def overlap(a, b):
 
 def verdict(fa, fb):
     """(accepted, checked, k): the oracle"""
-    _, ma, _, sa, pa, va, _ = FORMS[fa]
-    _, mb, _, sb, pb, vb, _ = FORMS[fb]
+    _, ma, ta, sa, pa, va, _ = FORMS[fa]
+    _, mb, tb, sb, pb, vb, _ = FORMS[fb]
     if not overlap(sa, sb) or (ma != "mut" and mb != "mut"):
+        return True, False, -1
+    if (ma == "read" and ta == "string") or (mb == "read" and tb == "string"):
+        # a string read is a counted copy: the other argument may change or
+        # free the original, the copy keeps its own count
         return True, False, -1
     if not (pa and pb) or va or vb:
         return False, False, -1
@@ -148,6 +152,10 @@ def cases():
                                 runs.append((i, j, same))
                 else:
                     runs.append((1, 2, False))
+                    ta, tb = FORMS[fa][2], FORMS[fb][2]
+                    if overlap(FORMS[fa][3], FORMS[fb][3]) and ((FORMS[fa][1] == "read" and ta == "string") or (FORMS[fb][1] == "read" and tb == "string")):
+                        # the same element: the string's copy keeps it alive
+                        runs.append((1, 1, False))
             yield fa, fb, ok, checked, runs
 
 

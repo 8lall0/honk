@@ -165,8 +165,15 @@ func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
     for sym in c.specLetSym.keys() {
         let id, _ = c.specLetSym.get(sym)
         c.info.LetBorrows.set(id, true)
+        c.specBorrowSym.set(sym, true)
     }
-    c.specReset()
+    for sym in c.specMoveSyms.keys() {
+        c.specMovedSym.set(sym, true)
+    }
+    // the last run's moves stay (SpecMoves): the backend moves there
+    truncate(mut c.specRunMoves, 0)
+    c.specLetSym = map[int]int{}
+    c.specMoveSyms = map[int][]int{}
 }
 
 // dropErrs forgets the errors of a run that is done again (they may be
@@ -180,6 +187,7 @@ func (c mut Checker) dropErrs(mark int) {
     truncate(mut c.errs, mark)
 }
 
+// specReset starts a run: the previous run's moves are forgotten.
 func (c mut Checker) specReset() {
     for id in c.specRunMoves {
         let _, _ = c.info.SpecMoves.del(id)

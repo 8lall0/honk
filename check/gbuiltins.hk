@@ -215,6 +215,10 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let slot = g.newTmp()
         g.emit(sp("%s = call ptr @honk_slice_extend(ptr %s, i64 %s, i64 %s)", slot, addr, n, size))
         g.memmove(slot, src, n, size)
+        if g.needsDrop(elem) {
+            // counted copies (strings): each one appended is one more
+            g.eachElem(slot, n, elem, true, pos)
+        }
         return "", noTypes()
     } else if name == "copy" {
         let addr, _, ok = g.place(p, call.Args[0].X)
@@ -233,6 +237,12 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = extractvalue %%slice %s, 0", dp, h))
         g.emit(sp("%s = extractvalue %%slice %s, 1", dn, h))
         g.emit(sp("%s = call i64 @llvm.umin.i64(i64 %s, i64 %s)", n, dn, sn))
+        if g.needsDrop(elem) {
+            // counted copies: the sources counted first, then the
+            // overwritten ones dropped (right even when they overlap)
+            g.eachElem(src, n, elem, true, pos)
+            g.eachElem(dp, n, elem, false, pos)
+        }
         g.memmove(dp, src, n, size)
         return n, oneT(TInt)
     }
@@ -704,6 +714,37 @@ func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (stri
 }
 
 // memmove copies n elements of size bytes from src to dst.
+// eachElem counts once more (retain) or drops each of the n elements of
+// type elem at p.
+func (g mut Gen) eachElem(p string, n string, elem int, retain bool, pos syntax.Pos) {
+    let et = g.typeOf(elem, pos)
+    let entry = g.curLabel()
+    let loop = g.newLabel("each")
+    let body = g.newLabel("each.body")
+    let done = g.newLabel("each.done")
+    g.terminate(sp("br label %%%s", loop))
+    g.startBlock(loop)
+    let i = g.newTmp()
+    let i1 = g.newTmp()
+    let more = g.newTmp()
+    g.emit(sp("%s = phi i64 [ 0, %%%s ], [ %s, %%%s ]", i, entry, i1, body))
+    g.emit(sp("%s = icmp slt i64 %s, %s", more, i, n))
+    g.terminate(sp("br i1 %s, label %%%s, label %%%s", more, body, done))
+    g.startBlock(body)
+    let ep = g.newTmp()
+    g.emit(sp("%s = getelementptr %s, ptr %s, i64 %s", ep, et, p, i))
+    if retain {
+        let v = g.newTmp()
+        g.emit(sp("%s = call %s %s(ptr %s)", v, et, g.cloneFn(elem), ep))
+        g.emit(sp("store %s %s, ptr %s", et, v, ep))
+    } else {
+        g.emit(sp("call void %s(ptr %s)", g.dropFn(elem), ep))
+    }
+    g.emit(sp("%s = add i64 %s, 1", i1, i))
+    g.terminate(sp("br label %%%s", loop))
+    g.startBlock(done)
+}
+
 func (g mut Gen) memmove(dst string, src string, n string, size string) {
     let bytes = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %s", bytes, n, size))
