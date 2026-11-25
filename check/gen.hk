@@ -75,6 +75,9 @@ struct Gen {
     leafs         map[string]bool // the leaf functions compiled (by symbol)
     knownLeafs    map[string]bool // those of an earlier pass: no stop check after calling them
     noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
+    mutRoots      map[int]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
+    aliasAll      bool            // ... or it passes a function, or a mut argument through a borrow: anything may change
+    rootsKnown    bool            // mutRoots/aliasAll describe the call whose arguments are being compiled
     pureMemo      map[int]bool    // pureFunc's answers, by FuncDecl id
     pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
     typeDefs      string

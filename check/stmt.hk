@@ -437,6 +437,11 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
             c.growParam(pl.root) // what the borrow does is not followed
         }
     } else if !pl.isPlace || pl.direct || pl.constant || pl.stringByte || c.isCopy(t) && !pl.view {
+        if pl.isPlace && !pl.direct && !pl.constant && !pl.stringByte && !pl.derefed && !s.Mut && c.countedCopy(t) {
+            // a copy of a field or element: a borrow when the ownership pass
+            // finds nothing against it (no count, no drop)
+            c.specLets.set(s.Id, true)
+        }
         return
     }
     if s.Mut && pl.view {

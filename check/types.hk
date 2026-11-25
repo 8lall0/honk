@@ -727,6 +727,39 @@ func (ts Types) isCopy(t int, memo mut map[int]int) bool {
     return ok
 }
 
+// holdsCounted: t holds a counted handle by value (a string, chan, rc or
+// weak), so copying it counts.
+func (ts Types) holdsCounted(t int, busy mut map[int]bool) bool {
+    let k = ts.list[t].Kind
+    if k == KBasic {
+        return ts.u(t) == TString
+    }
+    if k == KChan || k == KRc || k == KWeak {
+        return true
+    }
+    if k == KArray {
+        return ts.holdsCounted(ts.list[t].Elem, mut busy)
+    }
+    if k != KNamed || busy.has(t) {
+        return false
+    }
+    busy.set(t, true)
+    let n = ts.list[t].Named
+    for f in ts.named[n].Fields {
+        if ts.holdsCounted(f, mut busy) {
+            return true
+        }
+    }
+    for vf in ts.named[n].VFields {
+        for f in vf {
+            if ts.holdsCounted(f, mut busy) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 // clonable returns "" if t can be cloned, else why not.
 func (ts Types) clonable(t int, busy mut map[int]bool) string {
     let k = ts.list[t].Kind

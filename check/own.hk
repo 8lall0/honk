@@ -138,6 +138,100 @@ func (c mut Checker) tracked(sym int) bool {
     return sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Owned && !c.isCopy(c.syms[sym].Type)
 }
 
+// ownFuncSpec checks fd with speculation: counted copies (strings) are
+// moved at what looks like their last use, and let n = place binds them
+// as borrows; a run that finds a later use, or a broken borrow, turns
+// that move or borrow back into a copy and runs again. A run with other
+// errors is redone without any speculation, so the errors are the plain
+// rules' errors.
+func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
+    let mark = len(c.errs)
+    c.specOff = false
+    for _ in 0..64 {
+        c.specReset()
+        c.ownFunc(p, fd)
+        if !c.specChanged {
+            break
+        }
+        c.dropErrs(mark)
+    }
+    if len(c.errs) > mark && c.specSeen {
+        c.dropErrs(mark)
+        c.specOff = true
+        c.specReset()
+        c.ownFunc(p, fd)
+        c.specOff = false
+    }
+    for sym in c.specLetSym.keys() {
+        let id, _ = c.specLetSym.get(sym)
+        c.info.LetBorrows.set(id, true)
+    }
+    c.specReset()
+}
+
+// dropErrs forgets the errors of a run that is done again (they may be
+// reported again, so they leave errSeen too)
+func (c mut Checker) dropErrs(mark int) {
+    for i in mark..len(c.errs) {
+        let e = c.errs[i]
+        let key = fmt.Sprintf("%v:%v:%v|%v", e.Pos.File, e.Pos.Line, e.Pos.Col, e.Msg)
+        let _, _ = c.errSeen.del(key)
+    }
+    truncate(mut c.errs, mark)
+}
+
+func (c mut Checker) specReset() {
+    for id in c.specRunMoves {
+        let _, _ = c.info.SpecMoves.del(id)
+    }
+    truncate(mut c.specRunMoves, 0)
+    c.specLetSym = map[int]int{}
+    c.specMoveSyms = map[int][]int{}
+    c.specChanged = false
+    c.specSeen = false
+}
+
+func (c mut Checker) specDemote(id int) {
+    if !c.specDemoted.has(id) {
+        c.specDemoted.set(id, true)
+        c.specChanged = true
+    }
+}
+
+// countedCopy: a copy type that holds counted handles (strings, chans,
+// rc): copying it counts, dropping it uncounts.
+func (c mut Checker) countedCopy(t int) bool {
+    if !c.isCopy(t) {
+        return false
+    }
+    let mut busy map[int]bool
+    return c.ts.holdsCounted(t, mut busy)
+}
+
+// specMoveOK: e (a variable, in a consuming position) may move instead of
+// being copied, if nothing uses it later (checked as the walk goes on).
+func (c mut Checker) specMoveOK(root int, id int, t int) bool {
+    if c.specOff || c.specDemoted.has(id) || root < 0 || c.syms[root].Kind != SymVar || !c.syms[root].Owned || c.syms[root].Borrow {
+        return false
+    }
+    if c.specLetSym.has(root) || c.captured.has(root) || !c.countedCopy(t) {
+        return false
+    }
+    for i in 0..len(c.ownLocks) {
+        let mut chain []int
+        let r, _ = c.resolve(c.ownLocks[i].root, "", mut chain)
+        if r == root || c.ownLocks[i].root == root {
+            return false // something borrows it
+        }
+    }
+    for k in 0..len(c.callReads) {
+        if c.callReads[k].has(root) {
+            return false // the same call reads it (by address)
+        }
+    }
+    return true
+}
+
 func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
     if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
         return
@@ -330,7 +424,17 @@ func (c mut Checker) oif(p load.Program, s syntax.IfStmt, st0 own OState) OState
 
 func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OState {
     let mut st = st0
-    let borrow = c.info.LetBorrows.has(s.Id)
+    let mut borrow = c.info.LetBorrows.has(s.Id)
+    if !borrow && c.specLets.has(s.Id) && !c.specOff && !c.specDemoted.has(s.Id) {
+        let sym = c.defOf(s.Names[0].Id)
+        if c.captured.has(sym) {
+            c.specDemote(s.Id)
+        } else {
+            c.specLetSym.set(sym, s.Id)
+            c.specSeen = true
+            borrow = true
+        }
+    }
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow {
             c.oread(p, s.Value, mut st)
@@ -532,11 +636,30 @@ func (c Checker) defOf(id int) int {
 // ---------- expressions ----------
 
 func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
+    if sym >= 0 && c.specLetSym.has(sym) {
+        // a speculative borrow: invalidated, it copies instead
+        let s, _ = st.st.get(sym)
+        if st.st.has(sym) && s != sOwned {
+            let id, _ = c.specLetSym.get(sym)
+            c.specDemote(id)
+        }
+        return
+    }
     if sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Borrow {
         c.oborrowUse(sym, pos, mut st)
         return
     }
     if !c.tracked(sym) {
+        if sym >= 0 && c.specMoveSyms.has(sym) {
+            // used after a speculative move: those moves copy instead
+            let s, _ = st.st.get(sym)
+            if st.st.has(sym) && s != sOwned {
+                let mut ids, _ = c.specMoveSyms.getClone(sym)
+                for id in ids {
+                    c.specDemote(id)
+                }
+            }
+        }
         return
     }
     c.opartUse(sym, "", pos, mut st)
@@ -724,6 +847,20 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         // no field of it moves out (as for a local's partial moves)
         c.errorf(exprPos(e), fmt.Sprintf("cannot move %v out of a temporary whose type has a drop method; clone(%v) copies it", exprString(e), exprString(e)))
     }
+    if known && pl.isPlace && pl.direct && !pl.constant && c.isCopy(t) && isIdentExpr(e) && c.specMoveOK(pl.root, id, t) {
+        // a counted copy moved instead of counted, until a later use says no
+        c.ouse(pl.root, exprPos(e), mut st)
+        c.ochange(e, exprPos(e), mut st)
+        st.st.set(pl.root, sMoved)
+        st.at.set(pl.root, exprPos(e))
+        let mut ids, _ = c.specMoveSyms.getClone(pl.root)
+        append(mut ids, id)
+        c.specMoveSyms.set(pl.root, own ids)
+        append(mut c.specRunMoves, id)
+        c.info.SpecMoves.set(id, true)
+        c.specSeen = true
+        return
+    }
     if !pl.isPlace || pl.root < 0 || !known || c.isCopy(t) {
         c.oread(p, e, mut st)
         return
@@ -785,6 +922,23 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     let mut borrows []BRec
     let mut temps []int
     let errs0 = len(c.errs)
+    // the variables read arguments name: an own argument of the same call
+    // must not move one (the callee would see it twice, uncounted once)
+    let mut reads map[int]bool
+    for i in 0..len(call.Args) {
+        let apl = c.placeOf(call.Args[i].X)
+        if apl.isPlace && apl.root >= 0 && (i >= len(ci.Params) || ci.Params[i].Mode != syntax.ModeOwn) {
+            reads.set(apl.root, true)
+        }
+    }
+    let rf0 = recvFun(call.Fun)
+    if rf0 is syntax.ESelector(sel0) {
+        let rpl = c.placeOf(sel0.X)
+        if rpl.isPlace && rpl.root >= 0 {
+            reads.set(rpl.root, true)
+        }
+    }
+    append(mut c.callReads, own reads)
     let name = closureName(call.Fun)
     c.distinctPlan(call)
     if ci.Kind == CallBuiltin && ci.Name == "clone" && len(call.Args) == 1 {
@@ -843,6 +997,7 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     for i in 0..len(call.Args) {
         c.closureCall(call.Args[i].X, call.Pos, mut st)
     }
+    truncate(mut c.callReads, len(c.callReads) - 1)
 }
 
 func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut []BRec, st mut OState, fname string) {
@@ -1420,4 +1575,11 @@ func (c mut Checker) closureCall(e syntax.Expr, pos syntax.Pos, st mut OState) {
         else {
         }
     }
+}
+
+func isIdentExpr(e syntax.Expr) bool {
+    if e is syntax.EIdent(_) {
+        return true
+    }
+    return false
 }

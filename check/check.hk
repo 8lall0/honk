@@ -107,6 +107,7 @@ struct Info {
     GetMutKeys    map[int]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
     GetMutZeros   map[int]syntax.Expr // ... and that zero value (.zero())
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
+    SpecMoves     map[int]bool        // a counted copy moved at its last use (no count, the drop flag cleared)
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
     Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
@@ -197,6 +198,16 @@ struct Checker {
     ownLitBodies   []syntax.Block    // ... and their bodies (for ?err handlers)
     closureSyms    map[int]int       // a let-bound closure that borrows → its FuncLit id
     lockWhy        map[int]string    // an invalidated borrow → what changed
+    specLets       map[int]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
+    specLetSym     map[int]int       // this run: a speculative borrow binding → its let id
+    specMoveSyms   map[int][]int     // this run: a local → its speculative moves (expression ids)
+    specRunMoves   []int             // this run's speculative moves
+    specDemoted    map[int]bool      // let or move ids that copy instead
+    specChanged    bool              // a run demoted something: run again
+    specSeen       bool              // a run speculated
+    specOff        bool              // no speculation (the fallback run)
+    captured       map[int]bool      // every variable a closure captures
+    callReads      []map[int]bool    // the calls being walked: the roots their read arguments name
     ownRan         bool              // the ownership pass ran (no type errors)
     vlines         []string          // honk check -verify: the ownership IR being written (verify.hk)
     vclos          map[int]int       // ... a let-bound closure that borrows → its FuncLit id
@@ -339,12 +350,18 @@ func Check(p load.Program) Checker {
     c.reportUnused(p)
     if len(c.errs) == 0 {
         c.ownRan = true
+        for id in c.info.Captures.keys() {
+            let caps, _ = c.info.Captures.get(id)
+            for s in caps {
+                c.captured.set(s, true)
+            }
+        }
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {
                 for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
                     if !c.isGeneric(p.Modules[m].Files[f].Funcs[i].Id) {
                         c.fn = p.Modules[m].Files[f].Funcs[i].Id
-                        c.ownFunc(p, p.Modules[m].Files[f].Funcs[i])
+                        c.ownFuncSpec(p, p.Modules[m].Files[f].Funcs[i])
                     }
                 }
             }
@@ -352,7 +369,7 @@ func Check(p load.Program) Checker {
         for let mut k = 0; k < len(c.insts); k++ {
             let fd = clone(c.insts[k])
             c.fn = fd.Id
-            c.ownFunc(p, fd)
+            c.ownFuncSpec(p, fd)
         }
         c.checkViewArgs()
     }

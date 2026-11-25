@@ -175,7 +175,7 @@ func (g Gen) knownType(e syntax.Expr) int {
 // move evaluates e in a consuming position.
 func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
     let kt = g.knownType(e)
-    if kt >= 0 && g.c.isCopy(kt) && !g.plainCopy(kt) {
+    if kt >= 0 && g.c.isCopy(kt) && !g.plainCopy(kt) && !g.c.info.SpecMoves.has(exprId(e)) {
         // a copy of chan handles held by a variable, field or element counts
         // as new handles; the original keeps its own
         let addr, pt, ok = g.place(p, e)
@@ -1531,6 +1531,16 @@ func (g mut Gen) arg(p load.Program, x syntax.Expr, pt PType) string {
     if g.byPtr(pt.T) {
         if g.c.isCopy(pt.T) && (!noAlias || g.c.info.DerefArgs.has(exprId(x))) {
             // the callee's own copy: the original may change during the call
+            if g.needsDrop(pt.T) && !g.c.info.DerefArgs.has(exprId(x)) {
+                if g.unreachedByCall(x) {
+                    // nothing the callee changes reaches it: the original
+                    let addr, _ = g.subject(p, x)
+                    return "ptr " + addr
+                }
+                // counted (a string's buffer must outlive the call)
+                let cv, ct = g.move(p, x)
+                return "ptr " + g.spill(cv, ct, true, pos)
+            }
             return "ptr " + g.spill(g.readArg(p, x, pt.T), pt.T, false, pos)
         }
         let addr, _ = g.subject(p, x)
@@ -1650,6 +1660,73 @@ func plainArg(x syntax.Expr) bool {
 // argument of the same call (there is no global state, and other
 // goroutines never see a local). Otherwise a large copy value is passed
 // by the address of the original.
+// callRoots notes what the call's mut arguments may change (unreachedByCall).
+func (g mut Gen) callRoots(call syntax.CallExpr, ci CallInfo) {
+    g.mutRoots = map[int]bool{}
+    g.aliasAll = false
+    g.rootsKnown = true
+    let rf = recvFun(call.Fun)
+    if ci.HasRecv && ci.Recv.Mode == syntax.ModeMut {
+        if rf is syntax.ESelector(sel) {
+            g.noteMutRoot(sel.X)
+        } else {
+            g.aliasAll = true
+        }
+    }
+    for i in 0..len(call.Args) {
+        if i >= len(ci.Params) {
+            break
+        }
+        if ci.Params[i].Mode == syntax.ModeMut {
+            g.noteMutRoot(call.Args[i].X)
+        }
+        if g.c.ts.kind(ci.Params[i].T) == KFunc {
+            g.aliasAll = true
+        }
+    }
+}
+
+func (g mut Gen) noteMutRoot(x syntax.Expr) {
+    let pl = g.c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 || !g.ownedRoot(pl.root) {
+        g.aliasAll = true // a borrow binding, a box...: may reach anything
+        return
+    }
+    g.mutRoots.set(pl.root, true)
+}
+
+// ownedRoot: sym is storage of this function's own (an owning local, or
+// a parameter), not a binding into something else.
+func (g Gen) ownedRoot(sym int) bool {
+    let ps, ok = g.c.info.Params.get(g.fd)
+    if ok {
+        for s in ps {
+            if s == sym {
+                return true // a parameter or the receiver of this function
+            }
+        }
+    }
+    if !g.locals.has(sym) {
+        return false
+    }
+    let c, _ = g.locals.get(sym)
+    return c.flag != ""
+}
+
+// unreachedByCall: the read argument x names storage the call cannot
+// change (no mut argument names its variable, it is not captured, no
+// function is passed), so the callee may read the original.
+func (g mut Gen) unreachedByCall(x syntax.Expr) bool {
+    if !g.rootsKnown || g.aliasAll {
+        return false
+    }
+    let pl = g.c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 || pl.derefed || pl.view {
+        return false
+    }
+    return g.ownedRoot(pl.root) && !g.mutRoots.has(pl.root) && !g.c.captured.has(pl.root)
+}
+
 func (g mut Gen) callMayAlias(ci CallInfo) bool {
     if ci.HasRecv && ci.Recv.Mode == syntax.ModeMut {
         return true
@@ -1732,6 +1809,10 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         nfixed = ci.VarStart
     }
     let mayAlias = g.callMayAlias(ci)
+    let savedRoots = take(mut g.mutRoots)
+    let savedAll = g.aliasAll
+    let savedKnown = g.rootsKnown
+    g.callRoots(call, ci)
     for i in 0..nfixed {
         if ci.Params[i].Mode == syntax.ModeOwn {
             let v, t = g.moveTo(p, call.Args[i].X, ci.Params[i].T)
@@ -1740,8 +1821,12 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
             continue
         }
         g.noAlias = !mayAlias
+        g.callRoots(call, ci) // again: an argument's own calls change them
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
+    g.mutRoots = savedRoots
+    g.aliasAll = savedAll
+    g.rootsKnown = savedKnown
     g.unpend(pending)
     let mut borrowed = ""
     if ci.Variadic && !ci.Spread {
