@@ -25,7 +25,7 @@ struct asmLine {
 
 // asmText checks the text of asm block s against its operands.
 func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
-    let arch = clone(c.arch)
+    let arch = c.arch
     let mut declared map[string]string // canonical register → in, out or clobber (out wins)
     for i in 0..len(s.Operands) {
         let r = asmCanon(arch, strings.ToLower(s.Operands[i].Reg))
@@ -35,12 +35,12 @@ func (c mut Checker) asmText(s syntax.AsmStmt, ptrs map[string]bool) {
         if asmReserved(arch, r) {
             c.errorf(s.Operands[i].Pos, fmt.Sprintf("asm cannot use %v: the stack and frame registers belong to the compiler", s.Operands[i].Reg))
         }
-        let mut kind = clone(s.Operands[i].Kind)
+        let mut kind = s.Operands[i].Kind
         if kind == "mut" {
             kind = "in" // the register holds the address: read only
         }
         if !declared.has(r) || kind != "in" {
-            declared.set(own r, own kind)
+            declared.set(r, kind)
         }
     }
     let lines, labels = c.asmLines(s)
@@ -61,7 +61,7 @@ func (c mut Checker) asmLines(s syntax.AsmStmt) ([]asmLine, map[string]bool) {
     let mut labels map[string]bool
     let texts = strings.Split(s.Text, "\n")
     for k in 0..len(texts) {
-        let mut text = clone(texts[k])
+        let mut text = texts[k]
         let cut = strings.Index(text, "//")
         if cut >= 0 {
             text = clone(text[0:cut])
@@ -197,7 +197,7 @@ func asmCanon(arch string, r string) string {
         for let mut i = 0; i < len(names); i++ {
             for let mut j = 0; j < len(names[i]); j++ {
                 if names[i][j] == r {
-                    return clone(full[i])
+                    return full[i]
                 }
             }
         }
@@ -297,7 +297,7 @@ func (c mut Checker) asmUse(l asmLine, arch string, name string, write bool, dec
 // asmOperand checks the registers and names in operand a; written says
 // whether the instruction writes it.
 func (c mut Checker) asmOperand(l asmLine, a string, written bool, declared map[string]string, labels map[string]bool, skip []string) {
-    let arch = clone(c.arch)
+    let arch = c.arch
     let words = asmWords(a)
     for i in 0..len(words) {
         let mut w = strings.ToLower(words[i])
@@ -534,7 +534,7 @@ func (c mut Checker) asmMemory(l asmLine, a string, store bool, ptrs map[string]
         let r = asmCanon(c.arch, w)
         if r != "" && ptrs.has(r) {
             bases++
-            base = clone(w)
+            base = w
         }
     }
     if bases != 1 {

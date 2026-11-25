@@ -121,7 +121,7 @@ func newTypes() Types {
     let names = []string{"invalid", "int", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f64", "bool", "rune",
         "string", "error", "untyped int", "untyped rune", "error.No", "f32", "untyped float"}
     for i in 0..len(names) {
-        let mut b = TypeInfo{ Kind: KBasic, Name: clone(names[i]) }
+        let mut b = TypeInfo{ Kind: KBasic, Name: names[i] }
         if i >= TInt && i <= TU64 {
             b.IsInt = true
             b.Int = i - TInt
@@ -218,7 +218,7 @@ func (ts mut Types) add(key own string, t own TypeInfo) int {
     }
     let id = len(ts.list)
     append(mut ts.list, own t)
-    ts.intern.set(own key, id)
+    ts.intern.set(key, id)
     return id
 }
 
@@ -275,7 +275,7 @@ func (ts mut Types) function(params own []PType, results own []int, variadic boo
     if variadic {
         append(mut key, "v")
     }
-    return ts.add(own key, TypeInfo{ Kind: KFunc, Params: params, Results: results, Variadic: variadic })
+    return ts.add(key, TypeInfo{ Kind: KFunc, Params: params, Results: results, Variadic: variadic })
 }
 
 func (ts mut Types) tuple(elems own []int) int {
@@ -306,7 +306,7 @@ func (ts mut Types) newDefined(n own Named, base int) int {
     let idx = len(ts.named)
     let t = len(ts.list)
     let mut info = clone(ts.list[base])
-    info.Name = clone(n.Name)
+    info.Name = n.Name
     info.Defined = true
     info.Base = base
     info.Named = idx
@@ -322,7 +322,7 @@ func (ts mut Types) newDefined(n own Named, base int) int {
 func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
     let idx = len(ts.named)
     let t = len(ts.list)
-    append(mut ts.list, TypeInfo{ Kind: kind, Name: clone(n.Name), Defined: true, Base: -1, Named: idx })
+    append(mut ts.list, TypeInfo{ Kind: kind, Name: n.Name, Defined: true, Base: -1, Named: idx })
     append(mut ts.named, own n)
     ts.named[idx].T = t
     return t
@@ -331,7 +331,7 @@ func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
 // fillDefined gives defined type t its underlying type's shape.
 func (ts mut Types) fillDefined(t int, under int) {
     let mut info = clone(ts.list[under])
-    info.Name = clone(ts.list[t].Name)
+    info.Name = ts.list[t].Name
     info.Defined = true
     info.Base = under
     info.Named = ts.list[t].Named
@@ -448,14 +448,14 @@ func (ts Types) str(t int) string {
         return str(ts.list[t].Len)
     }
     if k == KBasic && !ts.list[t].Defined {
-        return clone(ts.list[t].Name)
+        return ts.list[t].Name
     } else if k == KNamed || ts.list[t].Defined {
         let n = ts.list[t].Named
         let m = ts.named[n].Mod
         if m >= 0 && ts.modNames[m] != "main" {
             return fmt.Sprintf("%v.%v", ts.modNames[m], ts.named[n].Name)
         }
-        return clone(ts.named[n].Name)
+        return ts.named[n].Name
     } else if k == KPointer {
         return "*" + ts.str(ts.list[t].Elem)
     } else if k == KSlice {
@@ -503,7 +503,7 @@ func (ts Types) funcString(t int, skip int) string {
         if m != 0 {
             s = fmt.Sprintf("%v %v", modeName(m), s)
         }
-        append(mut ps, own s)
+        append(mut ps, s)
     }
     return fmt.Sprintf("func(%v)%v", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
 }

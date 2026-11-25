@@ -262,15 +262,15 @@ func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
         match name {
             ":method" {
                 bit = 1
-                req.Method = clone(hs[k].Value)
+                req.Method = hs[k].Value
             }
             ":path" {
                 bit = 2
-                path = clone(hs[k].Value)
+                path = hs[k].Value
             }
             ":authority" {
                 bit = 4
-                authority = clone(hs[k].Value)
+                authority = hs[k].Value
             }
             ":scheme" {
                 bit = 8
@@ -341,7 +341,7 @@ func responseFields(r h2result) []hpack.HeaderField {
         }
         let vs = r.header.Values(keys[i])
         for j in 0..len(vs) {
-            append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+            append(mut fields, hpack.HeaderField{ Name: k, Value: vs[j] })
         }
     }
     if allowed && !r.header.Has("Content-Type") && r.header.Get("Content-Encoding") == "" && len(r.body) > 0 {
@@ -785,7 +785,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
         let _ = sv.reset(f.stream, 1)
         return true
     }
-    req.RemoteAddr = clone(sv.remote)
+    req.RemoteAddr = sv.remote
     req.TLS = clone(sv.tlsState)
     if req.Header.Has("Content-Length") {
         let n, cerr = contentLength(req.Header.Values("Content-Length"))
@@ -842,7 +842,7 @@ func (g mut h2guard) drop() {
 
 func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result, gate sendGate, write time.Duration) {
     let mut guard = h2guard{ results: results, conn: conn, id: id }
-    let mut w = ResponseWriter{ method: clone(req.Method), is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id, gate: gate,
+    let mut w = ResponseWriter{ method: req.Method, is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id, gate: gate,
         gated: true }
     if write > 0 {
         w.deadline = time.Now().Add(write)

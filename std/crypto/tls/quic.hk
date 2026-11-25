@@ -173,7 +173,7 @@ func (q QUICClient) PeerParams() []u8 {
 }
 
 func (q QUICClient) NegotiatedProtocol() string {
-    return clone(q.alpn)
+    return q.alpn
 }
 
 func (q QUICClient) PeerCertificates() []x509.Certificate {
@@ -378,7 +378,7 @@ func (q mut QUICClient) verify(ders [][]u8) error {
         append(mut certs, own cert)
     }
     if !q.config.InsecureSkipVerify {
-        let mut opts = x509.VerifyOptions{ DNSName: clone(q.config.ServerName), Roots: clone(q.config.RootCAs) }
+        let mut opts = x509.VerifyOptions{ DNSName: q.config.ServerName, Roots: clone(q.config.RootCAs) }
         for i in 1..len(certs) {
             opts.Intermediates.AddCert(certs[i])
         }

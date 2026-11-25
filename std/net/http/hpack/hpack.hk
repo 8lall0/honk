@@ -46,7 +46,7 @@ func (d Decoder) at(i int) (HeaderField, bool) {
     let names = staticNames()
     if i >= 1 && i <= len(names) {
         let values = staticValues()
-        return HeaderField{ Name: clone(names[i - 1]), Value: clone(values[i - 1]) }, true
+        return HeaderField{ Name: names[i - 1], Value: values[i - 1] }, true
     }
     let j = i - len(names) - 1
     if j >= 0 && j < len(d.dyn) {
@@ -208,7 +208,7 @@ func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
             if !found {
                 return out, invalidIndex(idx)
             }
-            f.Name = clone(nf.Name)
+            f.Name = nf.Name
         } else {
             let name, ni, nerr = d.readString(block, i)
             if nerr != error.No {

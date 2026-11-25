@@ -209,7 +209,7 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
     }
     match e {
         syntax.EString(s) {
-            return CVal{ Kind: CString, S: clone(s.Val) }
+            return CVal{ Kind: CString, S: s.Val }
         }
         syntax.EBool(b) {
             return CVal{ Kind: CBool, B: b.Val }
@@ -421,7 +421,7 @@ func compareConst(a CVal, b CVal) int {
 func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     let mut name = ""
     if call.Fun is syntax.EIdent(id) {
-        name = clone(id.Name)
+        name = id.Name
     }
     if name == "error" {
         let mut msg = c.evalConst(p, call.Args[0].X)

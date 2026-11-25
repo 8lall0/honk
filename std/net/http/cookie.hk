@@ -95,7 +95,7 @@ func isToken(s string) bool {
 func cut(s string, sep string) (string, string, bool) {
     let i = strings.Index(s, sep)
     if i < 0 {
-        return clone(s), "", false
+        return s, "", false
     }
     return clone(s[0:i]), clone(s[i + len(sep):len(s)]), true
 }
@@ -147,7 +147,7 @@ func ParseSetCookie(line string) (Cookie, error) {
     if !vok {
         return Cookie{}, errInvalidCookieValue
     }
-    let mut c = Cookie{ Name: name, Value: value, Quoted: quoted, Raw: clone(line) }
+    let mut c = Cookie{ Name: name, Value: value, Quoted: quoted, Raw: line }
     for i in 1..len(parts) {
         let part = trimString(parts[i])
         if len(part) == 0 {
@@ -160,7 +160,7 @@ func ParseSetCookie(line string) (Cookie, error) {
         }
         let val, _, ok = parseCookieValue(val0, false)
         if !ok {
-            append(mut c.Unparsed, clone(part))
+            append(mut c.Unparsed, part)
             continue
         }
         match lowerAttr {
@@ -203,7 +203,7 @@ func ParseSetCookie(line string) (Cookie, error) {
                 }
             }
             "expires" {
-                c.RawExpires = clone(val)
+                c.RawExpires = val
                 let mut exptime, err = time.Parse(time.RFC1123, val)
                 if err != error.No {
                     let t2, err2 = time.Parse("Mon, 02-Jan-2006 15:04:05 MST", val)
@@ -230,7 +230,7 @@ func ParseSetCookie(line string) (Cookie, error) {
                 continue
             }
         }
-        append(mut c.Unparsed, clone(part))
+        append(mut c.Unparsed, part)
     }
     return c, error.No
 }
@@ -308,7 +308,7 @@ func (c Cookie) String() string {
     if !isToken(c.Name) {
         return ""
     }
-    let mut b = clone(c.Name)
+    let mut b = c.Name
     append(mut b, "=")
     append(mut b, sanitizeCookieValue(c.Value, c.Quoted))
     if len(c.Path) > 0 {
@@ -317,7 +317,7 @@ func (c Cookie) String() string {
     }
     if len(c.Domain) > 0 && validCookieDomain(c.Domain) {
         // a leading dot is accepted, but not sent
-        let mut d = clone(c.Domain)
+        let mut d = c.Domain
         if d[0] == '.' {
             d = clone(d[1:len(d)])
         }
@@ -405,7 +405,7 @@ func isCookieDomainName(s0 string) bool {
     if len(s0) == 0 || len(s0) > 255 {
         return false
     }
-    let mut s = clone(s0)
+    let mut s = s0
     if s[0] == '.' {
         s = clone(s[1:len(s)])
     }
@@ -477,7 +477,7 @@ func sanitizeCookieValue(v0 string, quoted bool) string {
 // parseCookieValue is raw without its quotes (allowed if allowDoubleQuote),
 // whether it was quoted, and whether it is a valid value.
 func parseCookieValue(raw0 string, allowDoubleQuote bool) (string, bool, bool) {
-    let mut raw = clone(raw0)
+    let mut raw = raw0
     let mut quoted = false
     if allowDoubleQuote && len(raw) > 1 && raw[0] == '"' && raw[len(raw) - 1] == '"' {
         raw = clone(raw[1:len(raw) - 1])

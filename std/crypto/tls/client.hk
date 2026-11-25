@@ -287,7 +287,7 @@ func (c mut Conn) clientHandshake() error {
         maxV = VersionTLS13
     }
     // a session to resume
-    c.cacheKey = clone(c.config.ServerName)
+    c.cacheKey = c.config.ServerName
     if c.cacheKey == "" {
         c.cacheKey = c.conn.RemoteAddr()
     }
@@ -414,7 +414,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
         append(mut certs, own cert)
     }
     if !c.config.InsecureSkipVerify {
-        let mut opts = x509.VerifyOptions{ DNSName: clone(c.config.ServerName), Roots: clone(c.config.RootCAs) }
+        let mut opts = x509.VerifyOptions{ DNSName: c.config.ServerName, Roots: clone(c.config.RootCAs) }
         for i in 1..len(certs) {
             opts.Intermediates.AddCert(certs[i])
         }
@@ -660,7 +660,7 @@ func (c mut Conn) readTicket12(transcript mut []u8, s suite, master []u8, ems bo
     }
     if len(ticket) > 0 && c.config.ClientSessionCache.on {
         let sess = session{ vers: VersionTLS12, suiteId: s.id, secret: clone(master), created: time.Now().Unix(), lifetime: lifetime,
-            ticket: ticket, ems: ems, alpn: clone(c.alpn), certs: clone(c.peerDER) }
+            ticket: ticket, ems: ems, alpn: c.alpn, certs: clone(c.peerDER) }
         c.config.ClientSessionCache.put(c.cacheKey, sess)
     }
     return error.No
@@ -676,7 +676,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     let mut transcript = clone(transcript0)
     c.vers = VersionTLS12
     c.suiteId = sh.suite
-    c.alpn = clone(sh.alpn)
+    c.alpn = sh.alpn
     if resumed {
         if sh.suite != sess.suiteId {
             return c.sendAlert(alertHandshakeFailure, error("tls: server resumed a session with a different cipher suite"))

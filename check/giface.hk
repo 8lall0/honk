@@ -18,7 +18,7 @@ func (g mut Gen) methodID(key string) int {
         return id
     }
     let id = len(g.methodIDs) + 1
-    g.methodIDs.set(clone(key), id)
+    g.methodIDs.set(key, id)
     return id
 }
 
@@ -46,7 +46,7 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let mut drop = "null"
     if g.needsDrop(t) {
         drop = g.dropFn(t)
@@ -104,7 +104,7 @@ func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) str
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let mut params []string
     let mut args []string
     append(mut params, "ptr %self")
@@ -119,8 +119,8 @@ func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) str
     }
     for let mut i = 1; i < len(g.c.ts.list[sig].Params); i++ {
         let a = sp("%s %%a%d", g.paramType(g.c.ts.list[sig].Params[i], pos), str(i - 1))
-        append(mut params, clone(a))
-        append(mut args, own a)
+        append(mut params, a)
+        append(mut args, a)
     }
     let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), pos)
     let callee = g.fnNameById(fd)
@@ -229,7 +229,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
     if ci.Variadic && !ci.Spread {
         let a, b = g.varArgs(p, call, ci, call.Pos)
         borrowed = b
-        append(mut args, own a)
+        append(mut args, a)
     }
     let results = clone(g.c.ts.list[sig].Results)
     let mut v = ""
@@ -303,7 +303,7 @@ func (g mut Gen) textFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%out, ptr %%p, i1 %%nested) {\nentry:\n", name))
     let k = g.c.ts.kind(t)
@@ -351,7 +351,7 @@ func (g mut Gen) textFn(t int) string {
         } else if g.c.ts.list[t].IsInt {
             let lt = g.llType(t)
             h.line(sp("%s = load %s, ptr %%p", v, lt))
-            let mut w = clone(v)
+            let mut w = v
             if lt != "i64" {
                 w = h.t()
                 let mut ext = "zext"
@@ -617,7 +617,7 @@ func (g mut Gen) namedText(h mut Helper, t int) {
     for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         let l = h.label("v")
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
-        append(mut labels, own l)
+        append(mut labels, l)
     }
     h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
     for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {

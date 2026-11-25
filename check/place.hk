@@ -30,7 +30,7 @@ func (c Checker) placeOf(e syntax.Expr) PlaceInfo {
     if c.info.DistPaths.has(exprId(e)) {
         let mut pl = c.placeOf0(e)
         let path, _ = c.info.DistPaths.get(exprId(e))
-        pl.path = clone(path)
+        pl.path = path
         return pl
     }
     return c.placeOf0(e)
@@ -159,7 +159,7 @@ func pathsOverlap(a string, b string) bool {
 func checkGroup(seg string) string {
     let k = strings.Index(seg, ":")
     if k < 0 {
-        return clone(seg)
+        return seg
     }
     return clone(seg[2:k])
 }
@@ -200,7 +200,7 @@ func exprString(e syntax.Expr) string {
     }
     match e {
         syntax.EIdent(id) {
-            return clone(id.Name)
+            return id.Name
         }
         syntax.ESelector(s) {
             return fmt.Sprintf("%v.%v", exprString(s.X), s.Name)
@@ -220,7 +220,7 @@ func exprString(e syntax.Expr) string {
             return fmt.Sprintf("%v[%v]", exprString(x.X), exprString(x.Index))
         }
         syntax.EInt(l) {
-            return clone(l.Text)
+            return l.Text
         }
         syntax.EString(s) {
             return strconv.Quote(s.Val)
@@ -258,7 +258,7 @@ func typeString(t syntax.TypeExpr) string {
             if n.Mod != "" {
                 return fmt.Sprintf("%v.%v", n.Mod, n.Name)
             }
-            return clone(n.Name)
+            return n.Name
         }
         syntax.TPtr(x) {
             return "*" + typeString(x.Elem)

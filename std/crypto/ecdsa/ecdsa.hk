@@ -31,7 +31,7 @@ func curveOf(name string) (nist.Curve, bool) {
 }
 
 func (k PublicKey) Curve() string {
-    return clone(k.curve)
+    return k.curve
 }
 
 // Bytes is the uncompressed point.
@@ -50,7 +50,7 @@ func ParseUncompressedPublicKey(curve string, data []u8) (PublicKey, error) {
     if !valid {
         return PublicKey{}, error("ecdsa: invalid public key")
     }
-    return PublicKey{ curve: clone(curve), point: clone(data) }, error.No
+    return PublicKey{ curve: curve, point: clone(data) }, error.No
 }
 
 // ParseRawPrivateKey is the private key of scalar data (big-endian, the
@@ -65,7 +65,7 @@ func ParseRawPrivateKey(curve string, data []u8) (PrivateKey, error) {
         return PrivateKey{}, error("ecdsa: invalid private key")
     }
     let pub, _ = c.Bytes(c.ScalarBaseMult(data))
-    return PrivateKey{ pub: PublicKey{ curve: clone(curve), point: pub }, d: clone(data) }, error.No
+    return PrivateKey{ pub: PublicKey{ curve: curve, point: pub }, d: clone(data) }, error.No
 }
 
 // GenerateKey makes a random key on curve.

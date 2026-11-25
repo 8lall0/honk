@@ -71,7 +71,7 @@ func (p mut parser) fail(code string, expr string) {
 
 // parse parses a Perl-syntax regexp (Go's syntax.Perl flags).
 func parse(s string) (node, int, []string, error) {
-    let mut p = parser{ s: clone(s), flags: fOneLine, names: []string{""} }
+    let mut p = parser{ s: s, flags: fOneLine, names: []string{""} }
     let mut pos = 0
     let n = p.alt(mut pos)
     if p.err == "" && pos < len(s) {
@@ -340,7 +340,7 @@ func parseInt(s string, at int) (int, int, bool) {
 func (p mut parser) group(pos mut int, items mut []node) {
     p.depth++
     if p.depth > 1000 {
-        p.fail("expression nests too deeply", clone(p.s))
+        p.fail("expression nests too deeply", p.s)
         return
     }
     let start = pos
@@ -358,7 +358,7 @@ func (p mut parser) group(pos mut int, items mut []node) {
             }
             let end = strings.Index(t, ">")
             if end < 0 {
-                p.fail("invalid named capture", clone(t))
+                p.fail("invalid named capture", t)
                 return
             }
             let nm = t[exprStart:end]
@@ -368,8 +368,8 @@ func (p mut parser) group(pos mut int, items mut []node) {
             }
             p.ncap++
             capIndex = p.ncap
-            name = clone(nm)
-            append(mut p.names, clone(nm))
+            name = nm
+            append(mut p.names, nm)
             pos += end + 1
         } else {
             // flags: (?i) for the rest of the group, (?i:re) for re
@@ -419,7 +419,7 @@ func (p mut parser) group(pos mut int, items mut []node) {
                         return
                     }
                     if pos >= len(p.s) {
-                        p.fail("missing closing )", clone(p.s))
+                        p.fail("missing closing )", p.s)
                         return
                     }
                     pos++
@@ -445,7 +445,7 @@ func (p mut parser) group(pos mut int, items mut []node) {
         return
     }
     if pos >= len(p.s) {
-        p.fail("missing closing )", clone(p.s))
+        p.fail("missing closing )", p.s)
         return
     }
     pos++
@@ -675,7 +675,7 @@ func signOf(b bool) int {
 }
 
 func posixGroup(name string) ([]int, int) {
-    let mut n = clone(name)
+    let mut n = name
     let mut sign = 1
     if strings.HasPrefix(n, "[:^") {
         sign = -1
@@ -873,7 +873,7 @@ func (p mut parser) class(pos mut int) node {
                 let name = clone(p.s[t:t + 2 + i + 2])
                 let g, gs = posixGroup(name)
                 if gs == 0 {
-                    p.fail("invalid character class range", clone(name))
+                    p.fail("invalid character class range", name)
                     return node{}
                 }
                 p.appendGroup(mut cls, own g, gs)

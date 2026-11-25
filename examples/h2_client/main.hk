@@ -64,7 +64,7 @@ func headers(fields []hpack.HeaderField) []u8 {
 }
 
 func field(n string, v string) hpack.HeaderField {
-    return hpack.HeaderField{ Name: clone(n), Value: clone(v) }
+    return hpack.HeaderField{ Name: n, Value: v }
 }
 
 // awaitRequest reads frames until a request's END_STREAM; it returns the
@@ -78,7 +78,7 @@ func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (int, string, int, erro
             let fs, ?derr = dec.Decode(p)
             for f in fs {
                 if f.Name == ":path" {
-                    path = clone(f.Value)
+                    path = f.Value
                 }
             }
         } else if typ == 0 {

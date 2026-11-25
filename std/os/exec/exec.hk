@@ -72,10 +72,10 @@ func windows() bool
 // Command returns a Cmd that runs name with the given arguments. A name
 // without a path separator is looked up in PATH.
 func Command(name string, args ...string) Cmd {
-    let mut c = Cmd{ Path: clone(name) }
-    append(mut c.Args, clone(name))
+    let mut c = Cmd{ Path: name }
+    append(mut c.Args, name)
     for i in 0..len(args) {
-        append(mut c.Args, clone(args[i]))
+        append(mut c.Args, args[i])
     }
     if !hasSeparator(name) {
         let p, err = LookPath(name)
@@ -126,7 +126,7 @@ func (c Cmd) ExitCode() int {
 
 // String describes the command: its path and arguments.
 func (c Cmd) String() string {
-    let mut s = clone(c.Path)
+    let mut s = c.Path
     for i in 1..len(c.Args) {
         append(mut s, " ")
         append(mut s, c.Args[i])
@@ -220,7 +220,7 @@ func (c mut Cmd) prepare(capture int) (job, error) {
     if capture == 2 {
         fds[2] = -3
     }
-    return job{ path: clone(c.Path), cmdline: cmdLine(c.Args), args: clone(c.Args), dir: clone(c.Dir), env: clone(c.Env),
+    return job{ path: c.Path, cmdline: cmdLine(c.Args), args: clone(c.Args), dir: c.Dir, env: clone(c.Env),
         inherit: len(c.Env) == 0, fds: fds, input: input }, error.No
 }
 
@@ -287,7 +287,7 @@ func LookPath(file string) (string, error) {
     }
     let dirs = strings.Split(os.Getenv("PATH"), sep)
     for i in 0..len(dirs) {
-        let mut dir = clone(dirs[i])
+        let mut dir = dirs[i]
         if dir == "" {
             dir = "."
         }
@@ -303,7 +303,7 @@ func LookPath(file string) (string, error) {
 // of the PATHEXT extensions is tried with each of them.
 func findExecutable(p string) (string, bool) {
     if !windows() {
-        return clone(p), is_executable(p)
+        return p, is_executable(p)
     }
     let mut exts = os.Getenv("PATHEXT")
     if exts == "" {
@@ -313,7 +313,7 @@ func findExecutable(p string) (string, bool) {
     let ext = strings.ToLower(path.Ext(p))
     for let mut i = 0; i < len(list); i++ {
         if list[i] != "" && list[i] == ext && is_executable(p) {
-            return clone(p), true
+            return p, true
         }
     }
     for i in 0..len(list) {

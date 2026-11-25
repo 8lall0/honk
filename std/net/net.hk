@@ -538,7 +538,7 @@ func lowerFirst(t string) string {
     if len(t) > 0 && t[0] >= 'A' && t[0] <= 'Z' && !(len(t) > 1 && t[1] >= 'A' && t[1] <= 'Z') {
         return strings.ToLower(clone(t[0:1])) + clone(t[1:len(t)])
     }
-    return clone(t)
+    return t
 }
 
 // sysError is a failed system call's error: "call: text".
@@ -564,7 +564,7 @@ func callName(call string) string {
             }
         }
     }
-    return clone(call)
+    return call
 }
 
 // opError is Go's OpError text: "op net [source->]addr: err".
@@ -706,7 +706,7 @@ func Listen(network string, address string) (Listener, error) {
         let _ = sock_close(fd)
         return Listener{}, opError("listen", network, "", at, sysError("listen", lc))
     }
-    return Listener{ fd: fd, open: true, net: clone(network), addr: sockAddr(fd, 0) }, error.No
+    return Listener{ fd: fd, open: true, net: network, addr: sockAddr(fd, 0) }, error.No
 }
 
 // Accept waits for the next connection.
@@ -808,7 +808,7 @@ func listenUnix(path string) (Listener, error) {
         let _ = os.Remove(path)
         return Listener{}, opError("listen", "unix", "", path, sysError("listen", lc))
     }
-    return Listener{ fd: fd, open: true, net: "unix", addr: clone(path), path: clone(path) }, error.No
+    return Listener{ fd: fd, open: true, net: "unix", addr: path, path: path }, error.No
 }
 
 // dialUnix connects to the Unix domain socket at path.
@@ -822,12 +822,12 @@ func dialUnix(path string) (Conn, error) {
         let _ = sock_close(fd)
         return Conn{}, opError("dial", "unix", "", path, sysError("connect", cc))
     }
-    return Conn{ fd: fd, open: true, net: "unix", remote: clone(path) }, error.No
+    return Conn{ fd: fd, open: true, net: "unix", remote: path }, error.No
 }
 
 // Addr is the address l listens on ("127.0.0.1:8080", "[::]:41234").
 func (l Listener) Addr() string {
-    return clone(l.addr)
+    return l.addr
 }
 
 // Close stops listening.
@@ -870,7 +870,7 @@ struct Conn {
 }
 
 func newConn(fd int, network string) Conn {
-    return Conn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }
+    return Conn{ fd: fd, open: true, net: network, local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }
 }
 
 // Dial connects to address on network ("tcp", "tcp4", "tcp6"), trying
@@ -1098,12 +1098,12 @@ func (c mut Conn) SetWriteDeadline(t time.Time) error {
 
 // LocalAddr is this end's address, "ip:port".
 func (c Conn) LocalAddr() string {
-    return clone(c.local)
+    return c.local
 }
 
 // RemoteAddr is the other end's address, "ip:port".
 func (c Conn) RemoteAddr() string {
-    return clone(c.remote)
+    return c.remote
 }
 
 func (c mut Conn) drop() {
@@ -1179,7 +1179,7 @@ func DialUDP(network string, address string) (UDPConn, error) {
         let _ = sock_close(fd)
         return UDPConn{}, opError("dial", network, "", at, sysError("connect", cc))
     }
-    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, error.No
+    return UDPConn{ fd: fd, open: true, net: network, local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }, error.No
 }
 
 // ListenUDP opens a UDP socket bound to address on network ("udp",
@@ -1263,7 +1263,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
         let _ = sock_close(fd)
         return UDPConn{}, opError("listen", network, "", at, sysError("bind", bc))
     }
-    return UDPConn{ fd: fd, open: true, net: clone(network), local: sockAddr(fd, 0), six: mode != 0 }, error.No
+    return UDPConn{ fd: fd, open: true, net: network, local: sockAddr(fd, 0), six: mode != 0 }, error.No
 }
 
 // ReadFrom receives a datagram into buf: its length and its sender's
@@ -1436,11 +1436,11 @@ func (c mut UDPConn) SetWriteDeadline(t time.Time) error {
 }
 
 func (c UDPConn) LocalAddr() string {
-    return clone(c.local)
+    return c.local
 }
 
 func (c UDPConn) RemoteAddr() string {
-    return clone(c.remote)
+    return c.remote
 }
 
 func (c mut UDPConn) drop() {

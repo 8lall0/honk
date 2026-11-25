@@ -82,7 +82,7 @@ func dial(addr string) conn {
 func firstLine(s string) string {
     let i = strings.Index(s, "\r\n")
     if i < 0 {
-        return clone(s)
+        return s
     }
     return clone(s[:i])
 }
@@ -158,7 +158,7 @@ func duplex(c mut http.Client, target string) string {
         if p == "" {
             close(ch)
         } else {
-            send(ch, clone(p))
+            send(ch, p)
         }
     }
     let rest, _ = io.ReadAll(mut r.Body)
@@ -254,7 +254,7 @@ func stalled(c mut http.Client, target string, written rc int, outcome chan stri
             last = w
         }
     }
-    let proto = clone(r.Proto)
+    let proto = r.Proto
     let _ = take(mut r)
     let o, _ = recv(outcome)
     return fmt.Sprintf("%v held back: %v, then: %v", proto, still == 4 && last < bound, o)

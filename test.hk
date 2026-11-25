@@ -103,10 +103,10 @@ func testCmd(args []string) int {
             testDirs(base, mut found)
             sort.Strings(mut found)
             for j in 0..len(found) {
-                append(mut dirs, clone(found[j]))
+                append(mut dirs, found[j])
             }
         } else {
-            append(mut dirs, own a)
+            append(mut dirs, a)
         }
     }
     let fuzz = fs.GetString("fuzz")
@@ -164,11 +164,11 @@ func fuzzDir(dir string, name string, d time.Duration, cc string) int {
     if d > time.Duration(0) {
         append(mut targs, "-max_total_time=" + str(int(d.Seconds()) + 1))
     }
-    append(mut targs, clone(cache))
-    append(mut targs, clone(saved))
+    append(mut targs, cache)
+    append(mut targs, saved)
     let mut cmd = programCommand(exe, targs, dir)
     // tests run in their module's directory (testdata/ is there), as Go's
-    cmd.Dir = clone(dir)
+    cmd.Dir = dir
     cmd.Stdin = os.Stdin()
     cmd.Stdout = os.Stdout()
     cmd.Stderr = os.Stderr()
@@ -213,7 +213,7 @@ func testDirs(dir string, out mut []string) {
         }
     }
     if has {
-        append(mut out, clone(dir))
+        append(mut out, dir)
     }
 }
 
@@ -281,14 +281,14 @@ func runTest(dir string, exe string, run string, verbose bool, start time.Time) 
     let mut targs []string
     if run != "" {
         append(mut targs, "-test.run")
-        append(mut targs, clone(run))
+        append(mut targs, run)
     }
     if verbose {
         append(mut targs, "-test.v")
     }
     let mut cmd = programCommand(exe, targs, dir)
     // tests run in their module's directory (testdata/ is there), as Go's
-    cmd.Dir = clone(dir)
+    cmd.Dir = dir
     cmd.Stdin = os.Stdin()
     cmd.Stderr = os.Stderr()
     let out, err = cmd.Output()

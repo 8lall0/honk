@@ -476,7 +476,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
         let s = c.suite13
         let psk = s.expandLabel(c.resMaster, "resumption", nonce, s.hashLen())
         let sess = session{ vers: VersionTLS13, suiteId: c.suiteId, secret: psk, created: time.Now().Unix(), lifetime: life, ageAdd: ageAdd,
-            ticket: ticket, alpn: clone(c.alpn), certs: clone(c.peerDER) }
+            ticket: ticket, alpn: c.alpn, certs: clone(c.peerDER) }
         c.config.ClientSessionCache.put(c.cacheKey, sess)
         return error.No
     }
@@ -548,8 +548,8 @@ func (c Conn) RemoteAddr() string {
 
 // ConnectionState is what the handshake settled.
 func (c Conn) ConnectionState() ConnectionState {
-    return ConnectionState{ Version: c.vers, HandshakeComplete: c.done, CipherSuite: c.suiteId, NegotiatedProtocol: clone(c.alpn),
-        ServerName: clone(c.config.ServerName), PeerCertificates: clone(c.peer), DidResume: c.didResume }
+    return ConnectionState{ Version: c.vers, HandshakeComplete: c.done, CipherSuite: c.suiteId, NegotiatedProtocol: c.alpn,
+        ServerName: c.config.ServerName, PeerCertificates: clone(c.peer), DidResume: c.didResume }
 }
 
 // Listener accepts TLS connections (the handshake on first use).

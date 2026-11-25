@@ -601,7 +601,7 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
                 if e.Name == "drop" {
                     c.errorf(e.Pos, "drop is called automatically and can never be called by hand")
                 }
-                let mut fs = emptySym(SymFunc, clone(e.Name), syntax.Pos{}, -1)
+                let mut fs = emptySym(SymFunc, e.Name, syntax.Pos{}, -1)
                 fs.Func = fd
                 let fsym = c.newSym(own fs)
                 c.info.Sels.set(e.Id, fsym)
@@ -659,7 +659,7 @@ func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
         for f in e.Fields {
             if f.Name != "" {
                 // an identifier key (a constant): name: value
-                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: f.Pos, Name: clone(f.Name) }) })
+                append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: syntax.EIdent(syntax.Ident{ Id: c.freshId(), Pos: f.Pos, Name: f.Name }) })
                 append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: clone(f.Value) })
             } else if f.HasKey {
                 append(mut args, syntax.Arg{ Mode: syntax.ModeOwn, X: clone(f.Value) })
@@ -730,7 +730,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
     }
     let mut t = c.syms[sym].Type
     if c.genTypes.has(sym) {
-        t = c.genericType(p, sym, syntax.NamedType{ Id: e.Id, Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Type), Args: clone(e.Args) }, c.mod, c.file)
+        t = c.genericType(p, sym, syntax.NamedType{ Id: e.Id, Pos: e.Pos, Mod: e.Mod, Name: e.Type, Args: clone(e.Args) }, c.mod, c.file)
         if t == TInvalid {
             for i in 0..len(e.Fields) {
                 c.expr(p, e.Fields[i].Value)
@@ -752,7 +752,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
         if set.has(name) {
             c.errorf(e.Fields[i].Pos, fmt.Sprintf("field %v set twice", name))
         }
-        set.set(clone(name), true)
+        set.set(name, true)
         if c.ts.named[n].Mod != c.mod && !exported(name) {
             c.errorf(e.Fields[i].Pos, fmt.Sprintf("field %v of %v is not exported; outside its module it starts at its zero value", name, c.ts.str(t)))
         }
@@ -921,7 +921,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
         if e.Bindings[i].Name == "_" {
             continue
         }
-        let mut sym = emptySym(SymVar, clone(e.Bindings[i].Name), e.Bindings[i].Pos, -1)
+        let mut sym = emptySym(SymVar, e.Bindings[i].Name, e.Bindings[i].Pos, -1)
         sym.Type = TInvalid
         if vn >= 0 {
             sym.Type = c.ts.named[vn].VFields[vi][i]
@@ -949,7 +949,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
     if e.HasType {
         target = c.resolveType(p, e.Type, c.mod, c.file)
     } else {
-        target = c.resolveNamedType(p, syntax.NamedType{ Pos: e.Pos, Mod: clone(e.Mod), Name: clone(e.Variant) }, c.mod, c.file)
+        target = c.resolveNamedType(p, syntax.NamedType{ Pos: e.Pos, Mod: e.Mod, Name: e.Variant }, c.mod, c.file)
     }
     if target == TInvalid {
         return TBool
@@ -971,7 +971,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
         if e.Bindings[i].Name == "_" {
             continue
         }
-        let mut sym = emptySym(SymVar, clone(e.Bindings[i].Name), e.Bindings[i].Pos, -1)
+        let mut sym = emptySym(SymVar, e.Bindings[i].Name, e.Bindings[i].Pos, -1)
         sym.Type = target
         sym.Mut = pl.isPlace && pl.mutable
         sym.Borrow = true

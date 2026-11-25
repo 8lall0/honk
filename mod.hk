@@ -49,7 +49,7 @@ func getCmd(args []string) int {
         }
     }
     for a in args {
-        let mut p = clone(a)
+        let mut p = a
         let mut v = "latest"
         let at = strings.Index(a, "@")
         if at >= 0 {
@@ -75,12 +75,12 @@ func getCmd(args []string) int {
         let mut found = false
         for let mut i = 0; i < len(direct); i++ {
             if direct[i].Path == p {
-                direct[i].Version = clone(v)
+                direct[i].Version = v
                 found = true
             }
         }
         if !found {
-            append(mut direct, load.Require{ Path: clone(p), Version: clone(v) })
+            append(mut direct, load.Require{ Path: p, Version: v })
         }
     }
     let selected, gerr = selectVersions(root, m, direct, mut sums)
@@ -116,12 +116,12 @@ func selectVersions(root string, m load.ModFile, direct []load.Require, sums mut
         if have && load.CompareVersions(cur, r.Version) >= 0 {
             continue
         }
-        chosen.set(clone(r.Path), clone(r.Version))
+        chosen.set(r.Path, r.Version)
         let key = r.Path + " " + r.Version
         if visited.has(key) {
             continue
         }
-        visited.set(clone(key), true)
+        visited.set(key, true)
         let mut dir, replaced = load.ReplaceDir(m, root, r.Path)
         if !replaced {
             // (a replaced module is read where it is: not fetched)
@@ -138,13 +138,13 @@ func selectVersions(root string, m load.ModFile, direct []load.Require, sums mut
             return []load.Require{}, error(fmt.Sprintf("%v@%v/honk.mod:%v: %v", r.Path, r.Version, line, msg))
         }
         for q in dm.Requires {
-            append(mut todo, load.Require{ Path: clone(q.Path), Version: clone(q.Version) })
+            append(mut todo, load.Require{ Path: q.Path, Version: q.Version })
         }
     }
     let mut out []load.Require
     for p in chosen.keys() {
         let v, _ = chosen.get(p)
-        append(mut out, load.Require{ Path: clone(p), Version: clone(v) })
+        append(mut out, load.Require{ Path: p, Version: v })
     }
     return out, error.No
 }
@@ -162,11 +162,11 @@ func writeModSum(root string, m load.ModFile, direct []load.Require, selected []
                 indirect = false
             }
         }
-        append(mut reqs, load.Require{ Path: clone(r.Path), Version: clone(r.Version), Indirect: indirect })
+        append(mut reqs, load.Require{ Path: r.Path, Version: r.Version, Indirect: indirect })
         let key = r.Path + " " + r.Version
         let h, have = sums.get(key)
         if !replaced || have {
-            kept.set(own key, clone(h))
+            kept.set(key, h)
         }
     }
     let ?werr = os.WriteFile(root + "/honk.mod", []u8(load.FormatMod(m, reqs)))
@@ -203,7 +203,7 @@ func fetch(modPath string, version string, sums mut map[string]string) (string, 
             modPath, version, want, h, dir))
     }
     if !known {
-        sums.set(own key, own h)
+        sums.set(key, h)
     }
     return dir, error.No
 }
@@ -231,10 +231,10 @@ func latest(modPath string) (string, error) {
         }
         if strings.Contains(tag, "-") {
             if bestPre == "" || load.CompareVersions(tag, bestPre) > 0 {
-                bestPre = clone(tag)
+                bestPre = tag
             }
         } else if best == "" || load.CompareVersions(tag, best) > 0 {
-            best = clone(tag)
+            best = tag
         }
     }
     if best == "" {
@@ -254,7 +254,7 @@ func gitBase() string {
     if !strings.HasSuffix(b, "/") {
         return b + "/"
     }
-    return clone(b)
+    return b
 }
 
 func isDirectory(p string) bool {
@@ -376,8 +376,8 @@ func tidy(root string, m load.ModFile, sums mut map[string]string) error {
             return error(fmt.Sprintf("honk mod tidy: no required module provides %v: add it with honk get %v@<version>", strconv.Quote(p), p))
         }
         if !seen.has(m.Requires[k].Path) {
-            seen.set(clone(m.Requires[k].Path), true)
-            append(mut direct, load.Require{ Path: clone(m.Requires[k].Path), Version: clone(m.Requires[k].Version) })
+            seen.set(m.Requires[k].Path, true)
+            append(mut direct, load.Require{ Path: m.Requires[k].Path, Version: m.Requires[k].Version })
         }
     }
     let first, ?serr = selectVersions(root, m, direct, mut sums)
@@ -387,7 +387,7 @@ func tidy(root string, m load.ModFile, sums mut map[string]string) error {
     for r in m.Requires {
         for f in first {
             if f.Path == r.Path {
-                append(mut roots, load.Require{ Path: clone(r.Path), Version: clone(r.Version) })
+                append(mut roots, load.Require{ Path: r.Path, Version: r.Version })
             }
         }
     }
@@ -430,7 +430,7 @@ func importsUnder(dir string, imports mut map[string]bool) error {
         }
         for imp in f.Imports {
             if load.IsDepPath(imp.Path) {
-                imports.set(clone(imp.Path), true)
+                imports.set(imp.Path, true)
             }
         }
     }

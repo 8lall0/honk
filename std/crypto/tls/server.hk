@@ -87,7 +87,7 @@ func parseClientHello(msg []u8) (clientHello, bool) {
                 let mut list = newParser(data.vec(2))
                 for list.ok && !list.empty() {
                     let proto, _ = string(list.vec(1))
-                    append(mut ch.alpn, own proto)
+                    append(mut ch.alpn, proto)
                 }
             }
             23 {
@@ -222,7 +222,7 @@ func (c mut Conn) pickALPN(offered []string) error {
     }
     for let mut i = 0; i < len(c.config.NextProtos); i++ {
         if hasString(offered, c.config.NextProtos[i]) {
-            c.alpn = clone(c.config.NextProtos[i])
+            c.alpn = c.config.NextProtos[i]
             return error.No
         }
     }
@@ -391,7 +391,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     c.vers = VersionTLS13
     c.suiteId = suiteId
     c.suite13 = s
-    c.config.ServerName = clone(ch.serverName)
+    c.config.ServerName = ch.serverName
     let sh = serverHello13(rand.Bytes(32), ch.sessionId, suiteId, group, share.key.PublicKey().Bytes(), false, resume)
     let retried = len(transcript) > len(msg)
     putBytes(mut transcript, sh)
@@ -504,7 +504,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
         let nonce = []u8{0}
         let ageAdd = rand.Bytes(4)
         let mut next = session{ vers: VersionTLS13, suiteId: suiteId, secret: s.expandLabel(rms, "resumption", nonce, s.hashLen()),
-            created: time.Now().Unix(), lifetime: maxTicketLifetime, alpn: clone(c.alpn), certs: clone(c.peerDER) }
+            created: time.Now().Unix(), lifetime: maxTicketLifetime, alpn: c.alpn, certs: clone(c.peerDER) }
         next.ageAdd = (int(ageAdd[0]) << 24) | (int(ageAdd[1]) << 16) | (int(ageAdd[2]) << 8) | int(ageAdd[3])
         let mut nst []u8
         put32(mut nst, next.lifetime)
@@ -567,7 +567,7 @@ func serverRandom12(maxV int) []u8 {
 // writeTicket12 sends a TLS 1.2 NewSessionTicket for master.
 func (c mut Conn) writeTicket12(transcript mut []u8, suiteId int, master []u8, ems bool) error {
     let next = session{ vers: VersionTLS12, suiteId: suiteId, secret: clone(master), created: time.Now().Unix(), lifetime: maxTicketLifetime,
-        ems: ems, alpn: clone(c.alpn), certs: clone(c.peerDER) }
+        ems: ems, alpn: c.alpn, certs: clone(c.peerDER) }
     let mut nst []u8
     put32(mut nst, next.lifetime)
     putVec(mut nst, 2, sealTicket(c.config.SessionTicketKey, next))
@@ -608,7 +608,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     let mut transcript = clone(msg)
     let ?aerr = c.pickALPN(ch.alpn)
     c.vers = VersionTLS12
-    c.config.ServerName = clone(ch.serverName)
+    c.config.ServerName = ch.serverName
     let random = serverRandom12(maxV)
     let issue = ch.ticketExt && ticketKeySet(c.config)
     // resumption

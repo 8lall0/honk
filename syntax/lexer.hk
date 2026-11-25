@@ -97,7 +97,7 @@ struct lexer {
 // keywords break/continue/return/true/false/nil (reserved), or a closing ) ] }.
 // It stops at the first error.
 func Lex(file int, src string) ([]Token, Diag, bool) {
-    let mut l = lexer{ file: file, src: clone(src), line: 1, col: 1, ops: operators() }
+    let mut l = lexer{ file: file, src: src, line: 1, col: 1, ops: operators() }
     if !l.run() {
         let mut none []Token
         return none, clone(l.diag), false
@@ -108,7 +108,7 @@ func Lex(file int, src string) ([]Token, Diag, bool) {
 // LexComments is Lex that also returns the comments, as TokComment tokens
 // (they do not change where terminators go).
 func LexComments(file int, src string) ([]Token, Diag, bool) {
-    let mut l = lexer{ file: file, src: clone(src), line: 1, col: 1, ops: operators(), comments: true }
+    let mut l = lexer{ file: file, src: src, line: 1, col: 1, ops: operators(), comments: true }
     if !l.run() {
         let mut none []Token
         return none, clone(l.diag), false
@@ -271,7 +271,7 @@ func (l mut lexer) run() bool {
                 kind = TokKeyword
             }
             let isAsm = word == "asm"
-            l.emit(kind, own word, pos)
+            l.emit(kind, word, pos)
             if isAsm {
                 l.asmState = 1
                 l.asmDepth = 0
@@ -301,7 +301,7 @@ func (l mut lexer) run() bool {
             if op == ";" {
                 l.emit(TokSemi, ";", pos)
             } else {
-                l.emit(TokOp, clone(op), pos)
+                l.emit(TokOp, op, pos)
             }
             if !l.trackAsm(op, pos) {
                 return false
@@ -314,7 +314,7 @@ func (l mut lexer) run() bool {
 func (l lexer) operatorAt() string {
     for i in 0..len(l.ops) {
         if hasAt(l.src, l.off, l.ops[i]) {
-            return clone(l.ops[i])
+            return l.ops[i]
         }
     }
     return ""

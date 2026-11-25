@@ -173,8 +173,8 @@ func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, po
             } else {
                 pos = callerPos(d, chains, addrs, i + 1)
             }
-            append(mut names, clone(s.name))
-            append(mut poss, own pos)
+            append(mut names, s.name)
+            append(mut poss, pos)
         }
     }
     return true
@@ -336,7 +336,7 @@ func sections(b []u8, secs mut map[string]section) bool {
             let off = int(rd64(b, h + 0x18))
             let size = int(rd64(b, h + 0x20))
             if off >= 0 && size >= 0 && off + size <= len(b) {
-                secs.set(own name, section{ off: off, size: size })
+                secs.set(name, section{ off: off, size: size })
             }
         }
         return true
@@ -377,7 +377,7 @@ func sections(b []u8, secs mut map[string]section) bool {
             }
             let off = rd32(b, h + 20)
             if off + size <= len(b) {
-                secs.set(own name, section{ off: off, size: size })
+                secs.set(name, section{ off: off, size: size })
             }
         }
         return true
@@ -554,7 +554,7 @@ func load(b []u8, secs map[string]section, d mut dwarf) bool {
             }
             if d.names.has(o) && d.scopes[i].name == "" {
                 let n, _ = d.names.get(o)
-                d.scopes[i].name = clone(n)
+                d.scopes[i].name = n
             }
             if !d.origin.has(o) {
                 break
@@ -716,7 +716,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
             let v = readForm(b, secs, at.form, addrSize, at.imp, mut u)
             match at.name {
                 0x03 {
-                    name = clone(v.s)
+                    name = v.s
                 }
                 0x11 {
                     lo = v.n
@@ -752,7 +752,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
                     ccol = int(v.n)
                 }
                 0x1b {
-                    compDir = clone(v.s)
+                    compDir = v.s
                 }
                 else {
                 }
@@ -771,7 +771,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
             }
         }
         if name != "" {
-            d.names.set(off, clone(name))
+            d.names.set(off, name)
         }
         if art {
             d.art.set(off, true)
@@ -891,7 +891,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
         if compDir != "" && len(name) > len(prefix) && clone(name[0:len(prefix)]) == prefix {
             name = clone(name[len(prefix):len(name)])
         }
-        append(mut d.files, own name)
+        append(mut d.files, name)
     }
     if lineRange == 0 {
         return

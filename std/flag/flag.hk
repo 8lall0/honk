@@ -52,18 +52,18 @@ struct FlagSet {
 
 // NewFlagSet returns an empty set of flags; name appears in Usage.
 func NewFlagSet(name string) FlagSet {
-    return FlagSet{ name: clone(name) }
+    return FlagSet{ name: name }
 }
 
 // Name returns the set's name.
 func (f FlagSet) Name() string {
-    return clone(f.name)
+    return f.name
 }
 
 // String defines a string flag with a default value and a usage text. A
 // word in backquotes in the usage names the flag's argument in Usage.
 func (f mut FlagSet) String(name string, def string, usage string) {
-    f.define(name, stringV(clone(def)), usage)
+    f.define(name, stringV(def), usage)
 }
 
 // Bool defines a boolean flag.
@@ -88,7 +88,7 @@ func (f mut FlagSet) Duration(name string, def time.Duration, usage string) {
 
 // define adds a flag, replacing one of the same name.
 func (f mut FlagSet) define(name string, v own value, usage string) {
-    let d = flagDef{ name: clone(name), usage: clone(usage), def: clone(v), val: v, set: false }
+    let d = flagDef{ name: name, usage: usage, def: clone(v), val: v, set: false }
     let i = f.find(name)
     if i >= 0 {
         f.flags[i] = d
@@ -111,7 +111,7 @@ func (f FlagSet) GetString(name string) string {
     let i = f.find(name)
     if i >= 0 {
         if f.flags[i].val is stringV(s) {
-            return clone(s)
+            return s
         } else {
             return ""
         }
@@ -208,7 +208,7 @@ func (f FlagSet) Arg(i int) string {
     if i < 0 || i >= len(f.args) {
         return ""
     }
-    return clone(f.args[i])
+    return f.args[i]
 }
 
 // Set sets a flag from its text, as if it were on the command line.
@@ -230,7 +230,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
     f.args = make([]string, 0)
     let mut i = 0
     for i < len(arguments) {
-        let s = clone(arguments[i])
+        let s = arguments[i]
         if len(s) < 2 || s[0] != u8('-') {
             break
         }
@@ -273,7 +273,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
             f.flags[k].val = boolV(b)
         } else {
             if !hasValue && i < len(arguments) {
-                text = clone(arguments[i])
+                text = arguments[i]
                 hasValue = true
                 i++
             }
@@ -289,7 +289,7 @@ func (f mut FlagSet) Parse(arguments []string) error {
         f.flags[k].set = true
     }
     for i < len(arguments) {
-        append(mut f.args, clone(arguments[i]))
+        append(mut f.args, arguments[i])
         i++
     }
     return error.No
@@ -308,7 +308,7 @@ func isBool(v value) bool {
 func parseAs(v value, text string) (value, error) {
     match v {
         stringV(_) {
-            return stringV(clone(text)), error.No
+            return stringV(text), error.No
         }
         boolV(_) {
             let nb, err = strconv.ParseBool(text)
@@ -446,7 +446,7 @@ func unquoteUsage(fl flagDef) (string, string) {
             kind = "duration"
         }
     }
-    return kind, clone(fl.usage)
+    return kind, fl.usage
 }
 
 func isZero(v value) bool {
@@ -472,7 +472,7 @@ func isZero(v value) bool {
 func text(v value) string {
     match v {
         stringV(s) {
-            return clone(s)
+            return s
         }
         boolV(b) {
             return strconv.FormatBool(b)

@@ -27,9 +27,9 @@ func ServeFile(w mut ResponseWriter, r Request, name string) {
 //
 //     mux.HandleFunc("/static/", http.StripPrefix("/static", http.FileServer("public")))
 func FileServer(root string) func(mut ResponseWriter, mut Request) {
-    let dir = clone(root)
+    let dir = root
     return own func(w mut ResponseWriter, r mut Request) {
-        let mut p = clone(r.URL.Path)
+        let mut p = r.URL.Path
         if !strings.HasPrefix(p, "/") {
             p = "/" + p
         }
@@ -40,7 +40,7 @@ func FileServer(root string) func(mut ResponseWriter, mut Request) {
 // StripPrefix is a handler that removes prefix from the request's path
 // (and RawPath) before calling h, and answers 404 to a path without it.
 func StripPrefix(prefix string, h own func(mut ResponseWriter, mut Request)) func(mut ResponseWriter, mut Request) {
-    let pre = clone(prefix)
+    let pre = prefix
     return own func(w mut ResponseWriter, r mut Request) {
         let p = strings.TrimPrefix(r.URL.Path, pre)
         let rp = strings.TrimPrefix(r.URL.RawPath, pre)
@@ -67,7 +67,7 @@ func containsDotDot(v string) bool {
 }
 
 func localRedirect(w mut ResponseWriter, r Request, target string) {
-    let mut t = clone(target)
+    let mut t = target
     if r.URL.RawQuery != "" {
         t += "?" + r.URL.RawQuery
     }
@@ -106,7 +106,7 @@ func serveFile(w mut ResponseWriter, r Request, name string, redirect bool) {
             return
         }
     }
-    let mut file = clone(name)
+    let mut file = name
     let mut info = clone(fi)
     if fi.IsDir() {
         let index = strings.TrimSuffix(name, "/") + "/index.html"

@@ -28,18 +28,18 @@ func Sources(dir string, spec string, arch string) (string, []Source, error) {
             for e in std {
                 let rest = strings.TrimPrefix(e.Path, prefix)
                 if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(rest, ".hk") && !strings.Contains(rest, "/") && keepFile(rest, arch) {
-                    append(mut files, Source{ Name: clone(e.Path), Text: clone(e.Data) })
+                    append(mut files, Source{ Name: e.Path, Text: e.Data })
                 }
             }
             if len(files) > 0 {
                 slices.SortFunc(mut files, byName)
-                return clone(spec), files, error.No
+                return spec, files, error.No
             }
         }
     }
     let root, ?rerr = FindRoot(dir)
     let mut target = ""
-    let mut shown = clone(spec)
+    let mut shown = spec
     if spec == "" || spec == "." {
         let abs, ?aerr = absPath(dir)
         target = abs

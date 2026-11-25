@@ -42,7 +42,7 @@ func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr)
     }
     let name = builtinCore(name0)
     let mut ci = newCallInfo(CallBuiltin)
-    ci.Name = clone(name)
+    ci.Name = name
     let t = c.builtin0(p, name, call, mut ci)
     c.info.Calls.set(call.Id, own ci)
     return t
@@ -119,7 +119,7 @@ func builtinCore(name string) string {
             return "decode_rune"
         }
         else {
-            return clone(name)
+            return name
         }
     }
 }
@@ -143,7 +143,7 @@ func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, mi
 // barg checks argument i in a mode, recording it; want -1: any type.
 func (c mut Checker) barg(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo, i int, mode int, want int) int {
     c.argCallee = -2
-    c.argBuiltin = clone(name)
+    c.argBuiltin = name
     let saved = c.loose
     c.loose = true
     let t = c.checkArg(p, call.Args[i], PType{ Mode: mode, T: want }, name, i)
@@ -267,7 +267,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     return TInvalid
                 }
                 let v, _ = tagLookup(tag, key)
-                c.info.TypeNames.set(call.Id, own v)
+                c.info.TypeNames.set(call.Id, v)
                 return done(mut ci, mut c.ts, one(TString))
             }
         }
@@ -298,13 +298,13 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     if seen.has(key) {
                         c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("duplicate key %v in map literal", key))
                     }
-                    seen.set(own key, true)
+                    seen.set(key, true)
                 } else if call.Args[i].X is syntax.EString(sl) {
                     let key = strconv.Quote(sl.Val)
                     if seen.has(key) {
                         c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("duplicate key %v in map literal", key))
                     }
-                    seen.set(own key, true)
+                    seen.set(key, true)
                 }
                 c.barg(p, name, call, mut ci, i + 1, syntax.ModeOwn, vt)
                 i += 2
@@ -348,9 +348,12 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         "clone" {
             if c.arity(p, name, call, 1, 1) {
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeRead, -1)
+                if len(c.binds) == 0 && !isView(call.Args[0].X) {
+                    append(mut c.redundant, RedundantAt{ pos: call.Pos, id: exprId(call.Args[0].X), kind: "clone" })
+                }
                 let r = c.clonable(t)
                 if r != "" && t != TInvalid {
-                    c.errorf(call.Pos, own r)
+                    c.errorf(call.Pos, r)
                 }
                 return done(mut ci, mut c.ts, one(t))
             }

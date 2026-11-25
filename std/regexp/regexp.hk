@@ -38,7 +38,7 @@ func Compile(expr string) (Regexp, error) {
     let re, n, names, ?err = parse(expr)
     let p = compile(re, n)
     let cond = p.startCond()
-    return Regexp{ expr: clone(expr), prefix: literalPrefix(re), ncap: n, names: names, anchor: cond & eBeginText != 0, p: p }, error.No
+    return Regexp{ expr: expr, prefix: literalPrefix(re), ncap: n, names: names, anchor: cond & eBeginText != 0, p: p }, error.No
 }
 
 // MustCompile is Compile, panicking on an error (for regexps in the
@@ -121,7 +121,7 @@ func QuoteMeta(s string) string {
 
 // String is the source text of the regexp.
 func (re Regexp) String() string {
-    return clone(re.expr)
+    return re.expr
 }
 
 // NumSubexp is the number of parenthesized groups.
@@ -404,7 +404,7 @@ func (re Regexp) ReplaceAllString(src string, repl string) string {
 // ReplaceAllLiteralString replaces each match with repl as it is.
 func (re Regexp) ReplaceAllLiteralString(src string, repl string) string {
     return re.replace([]u8(src), 2, func(a []int) string {
-        return clone(repl)
+        return repl
     })
 }
 

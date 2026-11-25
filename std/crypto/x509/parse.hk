@@ -249,13 +249,13 @@ func parseName(b []u8, e elem) Name {
                         n.CommonName = v
                     }
                     "2.5.4.10" {
-                        append(mut n.Organization, own v)
+                        append(mut n.Organization, v)
                     }
                     "2.5.4.11" {
-                        append(mut n.OrganizationalUnit, own v)
+                        append(mut n.OrganizationalUnit, v)
                     }
                     "2.5.4.6" {
-                        append(mut n.Country, own v)
+                        append(mut n.Country, v)
                     }
                 }
             }
@@ -597,7 +597,7 @@ func parseExtensions(b []u8, x elem, c mut Certificate) error {
         let o = oid(b, id.start, id.end)
         let handled = parseExtension(b, o, val, mut c)
         if !handled && critical {
-            append(mut c.unhandledCritical, own o)
+            append(mut c.unhandledCritical, o)
         }
         at = ext.next
     }
@@ -663,7 +663,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
                         append(mut c.ExtKeyUsage, ExtKeyUsageClientAuth)
                     }
                     else {
-                        append(mut c.UnknownExtKeyUsage, own u)
+                        append(mut c.UnknownExtKeyUsage, u)
                     }
                 }
                 at = e.next
@@ -732,9 +732,9 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
                         let n = (base.end - base.start) / 2
                         let cidr = format("%v/%v", ipText(b, base.start, base.start + n), maskBits(b, base.start + n, base.end))
                         if trees.tag == 0xa0 {
-                            append(mut c.PermittedIPRanges, own cidr)
+                            append(mut c.PermittedIPRanges, cidr)
                         } else {
-                            append(mut c.ExcludedIPRanges, own cidr)
+                            append(mut c.ExcludedIPRanges, cidr)
                         }
                     }
                     pos = sub.next

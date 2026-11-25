@@ -87,7 +87,7 @@ func StatusText(code int) string {
         "Loop Detected", "Not Extended", "Network Authentication Required"}
     for i in 0..len(codes) {
         if codes[i] == code {
-            return clone(texts[i])
+            return texts[i]
         }
     }
     return ""
@@ -126,7 +126,7 @@ func validHeaderFieldByte(c u8) bool {
 func CanonicalHeaderKey(s string) string {
     for i in 0..len(s) {
         if !validHeaderFieldByte(s[i]) {
-            return clone(s)
+            return s
         }
     }
     let mut out []u8
@@ -155,7 +155,7 @@ func (h Header) Get(key string) string {
     if len(vs) == 0 {
         return ""
     }
-    return clone(vs[0])
+    return vs[0]
 }
 
 // Values is all of key's values.
@@ -176,7 +176,7 @@ func (h Header) Has(key string) bool {
 
 // Set makes value key's only value.
 func (h mut Header) Set(key string, value string) {
-    h.set(CanonicalHeaderKey(key), []string{clone(value)})
+    h.set(CanonicalHeaderKey(key), []string{value})
 }
 
 // Add appends value to key's values.
@@ -187,8 +187,8 @@ func (h mut Header) Add(key string, value string) {
         let mut old, _ = h.getClone(k)
         vs = old
     }
-    append(mut vs, clone(value))
-    h.set(own k, own vs)
+    append(mut vs, value)
+    h.set(k, own vs)
 }
 
 // Del removes key.
@@ -288,7 +288,7 @@ func DetectContentType(data []u8) string {
         "524946460000000057415645", "FFFFFFFF00000000FFFFFFFF", "audio/wave"}
     for let mut i = 0; i < len(sigs); i += 3 {
         if sigMatch(d, sigs[i], sigs[i + 1]) {
-            return clone(sigs[i + 2])
+            return sigs[i + 2]
         }
     }
     if mp4Sig(d) {
@@ -302,7 +302,7 @@ func DetectContentType(data []u8) string {
         "526172211A070100", "", "application/x-rar-compressed", "0061736D", "", "application/wasm"}
     for let mut i = 0; i < len(sigs2); i += 3 {
         if sigMatch(d, sigs2[i], sigs2[i + 1]) {
-            return clone(sigs2[i + 2])
+            return sigs2[i + 2]
         }
     }
     for i in ws..n {

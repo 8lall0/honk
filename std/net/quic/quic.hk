@@ -1952,7 +1952,7 @@ func Dial(address string, config tls.Config, timeout time.Duration) (Conn, error
     let mut cfg = clone(config)
     let host, port, herr = net.SplitHostPort(address)
     if cfg.ServerName == "" && herr == error.No {
-        cfg.ServerName = clone(host)
+        cfg.ServerName = host
     }
     let mut t = timeout
     if t <= 0 {
@@ -1970,7 +1970,7 @@ func Dial(address string, config tls.Config, timeout time.Duration) (Conn, error
         }
     }
     if len(addrs) == 0 {
-        append(mut addrs, clone(address))
+        append(mut addrs, address)
     }
     let mut first error = error.No
     for i in 0..len(addrs) {
@@ -1989,7 +1989,7 @@ func Dial(address string, config tls.Config, timeout time.Duration) (Conn, error
 
 // dialOne is Dial at one address (name: what the caller dialed).
 func dialOne(addr string, name string, cfg tls.Config, t time.Duration) (Conn, error) {
-    let address = clone(name)
+    let address = name
     let udp, ?uerr = net.DialUDP("udp", addr)
     let scid = rand.Bytes(8)
     let dcid = rand.Bytes(8)

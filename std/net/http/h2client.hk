@@ -152,12 +152,12 @@ struct h2stream {
 
 // requestBlock is the HPACK block of req's header.
 func requestBlock(req Request) []u8 {
-    let mut host = clone(req.Host)
+    let mut host = req.Host
     if host == "" {
-        host = clone(req.URL.Host)
+        host = req.URL.Host
     }
     let mut fields []hpack.HeaderField
-    append(mut fields, hpack.HeaderField{ Name: ":method", Value: clone(req.Method) })
+    append(mut fields, hpack.HeaderField{ Name: ":method", Value: req.Method })
     append(mut fields, hpack.HeaderField{ Name: ":scheme", Value: "https" })
     append(mut fields, hpack.HeaderField{ Name: ":authority", Value: host })
     append(mut fields, hpack.HeaderField{ Name: ":path", Value: req.URL.RequestURI() })
@@ -175,7 +175,7 @@ func requestBlock(req Request) []u8 {
         }
         let vs = req.Header.Values(keys[i])
         for j in 0..len(vs) {
-            append(mut fields, hpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+            append(mut fields, hpack.HeaderField{ Name: k, Value: vs[j] })
         }
     }
     if req.Body.streamed() {

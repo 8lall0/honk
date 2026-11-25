@@ -386,7 +386,7 @@ func (f mut formatter) print() string {
         } else if t.Kind == TokAsm {
             // verbatim lines, then the closing '}' on its own line
         } else if t.Kind == TokComment && i + 1 < n && f.toks[i + 1].Pos.Line > t.Pos.Line {
-            cur.comment = clone(t.Text)
+            cur.comment = t.Text
             prevEnd = f.endLine[i]
             continue
         } else if f.space(i) {
@@ -399,7 +399,7 @@ func (f mut formatter) print() string {
         } else if t.Kind == TokComment && cur.code == "" {
             append(mut cur.code, t.Text)
         } else if t.Kind == TokComment && i + 1 == n {
-            cur.comment = clone(t.Text)
+            cur.comment = t.Text
         } else {
             append(mut cur.code, t.Text)
         }
@@ -466,7 +466,7 @@ func (f mut formatter) alignFields() {
             j++
         }
         for k in i..j {
-            let code = clone(f.lines[k].code)
+            let code = f.lines[k].code
             let nl = f.lines[k].nameLen
             let name = substrRunes(code, nl)
             let rest = strings.TrimLeft(clone(code[len(name):len(code)]), " ")
@@ -498,7 +498,7 @@ func (f mut formatter) alignTags() {
             j++
         }
         for k in i..j {
-            let code = clone(f.lines[k].code)
+            let code = f.lines[k].code
             let before = strings.TrimRight(substrRunes(code, runeLen(code) - f.lines[k].tagLen), " ")
             let tag = clone(code[len(substrRunes(code, runeLen(code) - f.lines[k].tagLen)):len(code)])
             f.lines[k].code = before + strings.Repeat(" ", width - runeLen(before)) + tag

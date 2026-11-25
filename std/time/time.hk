@@ -206,7 +206,7 @@ func durationString(d int) string {
 // each with a unit (ns, us, µs, ms, s, m, h).
 func ParseDuration(s string) (Duration, error) {
     let max = u64(9223372036854775808) // 1<<63
-    let mut rest = clone(s)
+    let mut rest = s
     let mut d = u64(0)
     let mut neg = false
     if rest != "" && (rest[0] == u8('-') || rest[0] == u8('+')) {
@@ -826,7 +826,7 @@ func (m Month) String() string {
     let names = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
     let n = int(m)
     if n >= 1 && n <= 12 {
-        return clone(names[n - 1])
+        return names[n - 1]
     }
     return "%!Month(" + str(n) + ")"
 }
@@ -849,7 +849,7 @@ func (d Weekday) String() string {
     let names = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
     let n = int(d)
     if n >= 0 && n <= 6 {
-        return clone(names[n])
+        return names[n]
     }
     return "%!Weekday(" + str(n) + ")"
 }
@@ -1148,7 +1148,7 @@ func nextStdChunk(layout string) (string, int, string) {
             }
         }
     }
-    return clone(layout), 0, ""
+    return layout, 0, ""
 }
 
 // appendInt appends x in decimal, zero-padded to width digits.
@@ -1257,7 +1257,7 @@ func formatTime(sec int, nsec int, offset int, name string, layout0 string) stri
     let min = clock / 60 % 60
     let s = clock % 60
     let mut out = ""
-    let mut layout = clone(layout0)
+    let mut layout = layout0
     for layout != "" {
         let prefix, std, suffix = nextStdChunk(layout)
         append(mut out, prefix)

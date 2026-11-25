@@ -182,7 +182,7 @@ func (c ClientSessionCache) get(key string) (session, bool) {
         if found {
             // most recently used last
             st.remove(key)
-            append(mut st.keys, clone(key))
+            append(mut st.keys, key)
             append(mut st.vals, clone(out))
         }
     })
@@ -196,9 +196,9 @@ func (c ClientSessionCache) put(key string, s session) {
     c.m.Lock(func(st mut cacheState) {
         st.remove(key)
         if len(st.keys) >= st.capacity {
-            st.remove(clone(st.keys[0]))
+            st.remove(st.keys[0])
         }
-        append(mut st.keys, clone(key))
+        append(mut st.keys, key)
         append(mut st.vals, clone(s))
     })
 }

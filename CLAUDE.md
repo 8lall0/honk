@@ -452,6 +452,37 @@ changed) before committing.
   parameter (`typeParamConversion`: basic, defined, unnamed composite),
   `string(s)` of a string (a clone), `true`/`false` into defined bools and
   `!x` keeping a defined bool's type.
+- **Shared strings** (2026-11-25, user's call: "safety with Go
+  simplicity"; prototype measured first): a string buffer has a 16-byte
+  header holding an atomic count (`honk_str_buf`; cap > 0 counted, 0
+  static literal, -1 a view, never dropped); `string` is a copy type
+  (types.hk isCopy): copying counts (`honk_str_clone_at`: retain, a view
+  copied into a buffer of its own), dropping uncounts
+  (`honk_str_free_val` inline test + `honk_str_release` out of line),
+  `s += t` appends in place only when the count is 1 (`honk_str_append`,
+  noinline: inlined at every += it grew code 3%). Zero cost where it
+  matters, by speculation in the ownership pass (`ownFuncSpec`, rerun to
+  a fixed point): a counted copy variable in a consuming position moves
+  (Info.SpecMoves; the backend clears its drop flag) unless a later use,
+  a live borrow, a closure capture or the same call reading it says no
+  (`specMoveOK`, `c.callReads`); `let n = place` of one is a borrow
+  (`c.specLets` → LetBorrows) unless invalidated or captured; a run with
+  other errors is redone without speculation (`dropErrs` also forgets
+  errSeen). verify.hk declares speculatively moved variables owned and
+  kept borrows as borrows (specMovedSym/specBorrowSym), so the Lean
+  checker judges them. Backend: a counted read argument gets a counted
+  private copy when the callee could reach it (a mut argument naming its
+  variable, a capture, a function argument: `callRoots`/
+  `unreachedByCall`) or a later argument runs code (`impureFrom`), else
+  the caller's address; receivers likewise; bulk append/copy count each
+  element (`eachElem`: sources counted before the overwritten ones are
+  dropped). Natives keep strings by pointer. Measured vs owned strings:
+  strings bench -3.6%, HTTP/1 +4.6% req/s, compiler code -1.2%, builds
+  unchanged. 850 clone(s) and 101 own on strings removed by
+  `HONK_REDUNDANT=f honk check -verify-ir /dev/null dir` (RedundantText:
+  positions outside generic code); the 38 error cases that used string
+  as the moving type use []string, ownmatrix uses Val (a struct holding a
+  slice), callmatrix also runs string copies aliasing one element.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -890,7 +921,7 @@ changed) before committing.
   floats, os, time, sched, exec; fixed native bodies; Unicode tables;
   generated once from Go, now edited by hand; raw strings). Supported: integers (overflow
   panics), bool, rune, floats (formatting: shortest round-trip via
-  snprintf+strtod, Go's %v rule), strings (owned; cap 0 = static literal),
+  snprintf+strtod, Go's %v rule), strings (shared, counted: cap 0 = static literal),
   errors (null ptr = error.No) with ?err and handlers, structs, enums with is,
   == and formatting of both, []T, *T (null = zero, allocated on first use),
   maps (ptr to %maphdr, null = empty; insertion-ordered entries + open
@@ -1305,6 +1336,9 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
+  - crypto/tls: an intermittent leak (about 2 runs in 25 of
+    examples/tls_features under LSan, before shared strings too): an
+    alert error built by alertError (conn.hk) is sometimes not dropped.
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

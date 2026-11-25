@@ -108,7 +108,7 @@ func nid(r mut renum) int {
 // rnName notes a declaration of name that would hide a constant parameter.
 func rnName(r mut renum, name string) {
     if r.consts.has(name) {
-        append(mut r.shadows, clone(name))
+        append(mut r.shadows, name)
     }
 }
 
@@ -123,7 +123,7 @@ func rnType(t mut TypeExpr, r mut renum) {
         TNamed(n) {
             n.Id = nid(mut r)
             if r.collect && n.Mod != "" {
-                r.names.set(clone(n.Mod), true)
+                r.names.set(n.Mod, true)
             }
             for let mut i = 0; i < len(n.Args); i++ {
                 rnType(mut n.Args[i], mut r)
@@ -333,7 +333,7 @@ func rnExpr(e mut Expr, r mut renum) {
         EIdent(x) {
             x.Id = nid(mut r)
             if r.collect {
-                r.names.set(clone(x.Name), true)
+                r.names.set(x.Name, true)
             }
             if r.consts.has(x.Name) {
                 let mut v, _ = r.consts.getClone(x.Name)

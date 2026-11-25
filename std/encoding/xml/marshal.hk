@@ -45,17 +45,17 @@ struct fieldInfo {
 // success, else the error.
 func fieldOf(tag string, field string, typ string) (fieldInfo, string) {
     let mut fi fieldInfo
-    let mut t = clone(tag)
+    let mut t = tag
     let ns, rest, hasNS = strings.Cut(t, " ")
     if hasNS {
-        fi.xmlns = clone(ns)
-        t = clone(rest)
+        fi.xmlns = ns
+        t = rest
     }
     let tokens = strings.Split(t, ",")
     if len(tokens) == 1 {
         fi.flags = fElement
     } else {
-        t = clone(tokens[0])
+        t = tokens[0]
         for i in 1..len(tokens) {
             match tokens[i] {
                 "attr" {
@@ -113,23 +113,23 @@ func fieldOf(tag string, field string, typ string) (fieldInfo, string) {
         return fi, ""
     }
     if t == "" {
-        fi.name = clone(field)
+        fi.name = field
         fi.fromField = true
         return fi, ""
     }
     let mut parents = strings.Split(t, ">")
     if parents[0] == "" {
-        parents[0] = clone(field)
+        parents[0] = field
     }
     if parents[len(parents) - 1] == "" {
         return fi, "xml: trailing '>' in field " + field + " of type " + typ
     }
-    fi.name = clone(parents[len(parents) - 1])
+    fi.name = parents[len(parents) - 1]
     if len(parents) > 1 {
         if fi.flags & fElement == 0 {
             let mut opts []string
             for i in 1..len(tokens) {
-                append(mut opts, clone(tokens[i]))
+                append(mut opts, tokens[i])
             }
             return fi, "xml: " + t + " chain not valid with " + strings.Join(opts, ",") + " flag"
         }
@@ -170,7 +170,7 @@ func xmlNameOf[F any](v F) (fieldInfo, bool) {
 
 // shortName is a type's name without its module or type arguments.
 func shortName(t string) string {
-    let mut s = clone(t)
+    let mut s = t
     let i = strings.IndexByte(s, '[')
     if i >= 0 {
         s = clone(s[0:i])
@@ -208,8 +208,8 @@ func NewEncoder(w own io.Writer) Encoder {
 // Indent sets an element per line, starting with prefix and indented by
 // indent per level.
 func (e mut Encoder) Indent(prefix string, indent string) {
-    e.prefix = clone(prefix)
-    e.indent = clone(indent)
+    e.prefix = prefix
+    e.indent = indent
 }
 
 // Encode writes v's XML and flushes.
@@ -364,7 +364,7 @@ func (e mut Encoder) createAttrPrefix(url string) string {
     if e.attrPrefix.has(url) {
         let p, _ = e.attrPrefix.get(url)
         if p != "" {
-            return clone(p)
+            return p
         }
     }
     if url == xmlURL {
@@ -391,8 +391,8 @@ func (e mut Encoder) createAttrPrefix(url string) string {
             }
         }
     }
-    e.attrPrefix.set(clone(url), clone(prefix))
-    e.attrNS.set(clone(prefix), clone(url))
+    e.attrPrefix.set(url, prefix)
+    e.attrNS.set(prefix, url)
     e.put("xmlns:")
     e.put(prefix)
     e.put("=\"")
@@ -400,7 +400,7 @@ func (e mut Encoder) createAttrPrefix(url string) string {
     escapeInto(mut esc, url, false)
     e.put(esc)
     e.put("\" ")
-    append(mut e.prefixes, clone(prefix))
+    append(mut e.prefixes, prefix)
     return prefix
 }
 
@@ -435,11 +435,11 @@ func (e mut Encoder) writeIndent(depthDelta int) {
         e.putNewline = true
     }
     if len(e.prefix) > 0 {
-        let p = clone(e.prefix)
+        let p = e.prefix
         e.put(p)
     }
     if len(e.indent) > 0 {
-        let ind = clone(e.indent)
+        let ind = e.indent
         for _ in 0..e.depth {
             e.put(ind)
         }
@@ -862,7 +862,7 @@ func trimParents(e mut Encoder, stack mut []string, parents []string) error {
         split++
     }
     for let mut i = len(stack) - 1; i >= split; i-- {
-        let ?err = e.writeEnd(Name{ Local: clone(stack[i]) })
+        let ?err = e.writeEnd(Name{ Local: stack[i] })
     }
     truncate(mut stack, split)
     return error.No

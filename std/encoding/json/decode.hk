@@ -374,13 +374,13 @@ func dynamic(val Value, useNumber bool) any {
         }
         Num(n) {
             if useNumber {
-                return Number(clone(n))
+                return Number(n)
             }
             let x, _ = strconv.ParseFloat(n)
             return x
         }
         String(s) {
-            return clone(s)
+            return s
         }
         Array(vs) {
             let mut out []any
@@ -392,7 +392,7 @@ func dynamic(val Value, useNumber bool) any {
         Object(ms) {
             let mut out map[string]any
             for m in ms {
-                out.set(clone(m.Key), dynamic(m.Val, useNumber))
+                out.set(m.Key, dynamic(m.Val, useNumber))
             }
             return out
         }

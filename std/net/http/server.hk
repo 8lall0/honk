@@ -74,7 +74,7 @@ func (r mut Request) loadForm() {
 func (r Request) PathValue(name string) string {
     for i in 0..len(r.names) {
         if r.names[i] == name {
-            return clone(r.values[i])
+            return r.values[i]
         }
     }
     return ""
@@ -84,12 +84,12 @@ func (r Request) PathValue(name string) string {
 func (r mut Request) SetPathValue(name string, value string) {
     for let mut i = 0; i < len(r.names); i++ {
         if r.names[i] == name {
-            r.values[i] = clone(value)
+            r.values[i] = value
             return
         }
     }
-    append(mut r.names, clone(name))
-    append(mut r.values, clone(value))
+    append(mut r.names, name)
+    append(mut r.values, value)
 }
 
 // ProtoAtLeast reports whether the request is at least HTTP/major.minor.
@@ -146,7 +146,7 @@ func (r mut Request) postValue(key string) (string, bool) {
             if ferr == error.No && form.Value.has(key) {
                 let vs, _ = form.Value.get(key)
                 if len(vs) > 0 {
-                    return clone(vs[0]), true
+                    return vs[0], true
                 }
             }
         }
@@ -623,10 +623,10 @@ func hexEscapeNonASCII(s string) string {
 // Redirect replies with a redirect to target (relative to the request's
 // path if it is one), code being 301, 302, 303, 307 or 308.
 func Redirect(w mut ResponseWriter, r Request, target string, code int) {
-    let mut to = clone(target)
+    let mut to = target
     let u, err = url.Parse(target)
     if err == error.No && u.Scheme == "" && u.Host == "" {
-        let mut old = clone(r.URL.Path)
+        let mut old = r.URL.Path
         if old == "" {
             old = "/"
         }
@@ -730,7 +730,7 @@ func (s Server) limits() limits {
 // ListenAndServe listens on addr and serves handler: Server{Addr: addr,
 // Handler: handler, Pool: a pool of one thread per CPU}.ListenAndServe().
 func ListenAndServe(addr string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServe()
+    return Server{ Addr: addr, Handler: handler, Pool: cpuPool() }.ListenAndServe()
 }
 
 // Serve serves handler on the connections l accepts (on a pool of one
@@ -747,7 +747,7 @@ func cpuPool() thread.Pool {
 
 // ListenAndServe listens on s.Addr and serves; it returns only on error.
 func (s Server) ListenAndServe() error {
-    let mut addr = clone(s.Addr)
+    let mut addr = s.Addr
     if addr == "" {
         addr = ":http"
     }
@@ -830,7 +830,7 @@ func waitConns(wg sync.WaitGroup, done chan bool) {
 // certificate chain and key of certFile and keyFile (none: those of
 // TLSConfig), on Addr (":https" if empty).
 func (s Server) ListenAndServeTLS(certFile string, keyFile string) error {
-    let mut addr = clone(s.Addr)
+    let mut addr = s.Addr
     if addr == "" {
         addr = ":https"
     }
@@ -927,7 +927,7 @@ func serveTLSConn1(c own tls.Conn, mux own ServeMux, lim limits) {
 
 // ListenAndServeTLS listens on addr and serves handler over TLS.
 func ListenAndServeTLS(addr string, certFile string, keyFile string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServeTLS(certFile, keyFile)
+    return Server{ Addr: addr, Handler: handler, Pool: cpuPool() }.ListenAndServeTLS(certFile, keyFile)
 }
 
 // serveConn serves the requests of one connection until it closes, the
@@ -985,7 +985,7 @@ func serveConn(c own transport, mux own ServeMux, lim limits, st own tls.Connect
             }
             return
         }
-        req.RemoteAddr = clone(remote)
+        req.RemoteAddr = remote
         req.TLS = clone(st)
         if lim.write > 0 {
             let _ = conn.SetWriteDeadline(time.Now().Add(lim.write))
@@ -1007,7 +1007,7 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
     send(sh, conn1{ c: c, rd: rd, fr: fr, expect100: expect })
     let mut r = req
     r.Body = Body{ kind: bodyConn, sh: sh }
-    let mut w = ResponseWriter{ sh: sh, live: true, method: clone(r.Method), is11: r.ProtoAtLeast(1, 1), clen: -1 }
+    let mut w = ResponseWriter{ sh: sh, live: true, method: r.Method, is11: r.ProtoAtLeast(1, 1), clen: -1 }
     w.wantsClose = r.ProtoAtLeast(1, 1) && hasToken(r.Header.Get("Connection"), "close")
     w.keep10 = !r.ProtoAtLeast(1, 1) && hasToken(r.Header.Get("Connection"), "keep-alive")
     if !r.ProtoAtLeast(1, 1) && !w.keep10 {
@@ -1079,7 +1079,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, 
     }
     req.ProtoMajor = major
     req.ProtoMinor = minor
-    let mut raw = clone(req.RequestURI)
+    let mut raw = req.RequestURI
     if req.Method == "CONNECT" && !strings.HasPrefix(raw, "/") {
         raw = "http://" + raw
     }
@@ -1114,9 +1114,9 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, 
     if len(hosts) == 1 && !validHost(hosts[0]) {
         return req, fr, false, 400, "malformed Host header"
     }
-    req.Host = clone(req.URL.Host)
+    req.Host = req.URL.Host
     if req.Host == "" && len(hosts) == 1 {
-        req.Host = clone(hosts[0])
+        req.Host = hosts[0]
     }
     req.Header.Del("Host")
     let conn = req.Header.Get("Connection")

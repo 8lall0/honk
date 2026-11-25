@@ -179,7 +179,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
 // back, to generate again).
 func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
     map[string]bool, bool) {
-    let mut g = Gen{ c: c, goos: clone(goos), arch: clone(p.Arch), fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
+    let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
     let mut noLeafs map[string]bool
     g.lines = trace || debug
     if g.lines {
@@ -340,7 +340,7 @@ func (g mut Gen) errorf(pos syntax.Pos, what string) {
             return
         }
     }
-    append(mut g.errs, own msg)
+    append(mut g.errs, msg)
 }
 
 func (g mut Gen) newTmp() string {
@@ -470,7 +470,7 @@ func (g mut Gen) startBlock(label string) {
     }
     append(mut g.body, sp("%s:\n", label))
     g.term = false
-    g.cur = clone(label)
+    g.cur = label
 }
 
 func (g mut Gen) terminate(line string) {
@@ -484,7 +484,7 @@ func (g mut Gen) curLabel() string {
         let l = g.newLabel("dead")
         g.startBlock(l)
     }
-    return clone(g.cur)
+    return g.cur
 }
 
 func (g mut Gen) fnName(p load.Program, fd int) string {
@@ -513,7 +513,7 @@ func (g mut Gen) fnNameById(fd int) string {
     return sp("@\"%s.%s\"", mod, name)
 }
 func (g mut Gen) useIntrinsic(decl string) {
-    g.intrinsics.set(clone(decl), true)
+    g.intrinsics.set(decl, true)
 }
 
 func (g mut Gen) resultTypeOf(results []int, pos syntax.Pos) string {
@@ -539,7 +539,7 @@ func (g mut Gen) resultType(pos syntax.Pos) string {
 func (g mut Gen) strConst(s string) string {
     if !g.strs.has(s) {
         let name = sp("@.str.%d", str(len(g.strs)))
-        g.strs.set(clone(s), clone(name))
+        g.strs.set(s, name)
         append(mut g.globals, sp("%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", name, str(len(s)), llEscape(s)))
     }
     let name, _ = g.strs.get(s)
@@ -624,7 +624,7 @@ func (g mut Gen) constArray(p load.Program, k int) (string, int) {
         return name, t
     }
     let name = sp("@const.%d", str(k))
-    g.constArrays.set(k, clone(name))
+    g.constArrays.set(k, name)
     let loc, _ = g.c.constLoc.get(k)
     let text = g.constArrayText(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, t)
     append(mut g.globals, sp("%s = private unnamed_addr constant %s %s\n", name, g.llType(t), text))
@@ -873,7 +873,7 @@ func traceName(symbol string) string {
 // [131072]int local took clang over ten minutes).
 func bigAggregates(body string) string {
     if !strings.Contains(body, " x ") {
-        return clone(body)
+        return body
     }
     let lines = strings.Split(body, "\n")
     let mut out = ""
@@ -1074,7 +1074,7 @@ func (g mut Gen) spill(v string, t int, owned bool, pos syntax.Pos) string {
 
 // addTemp makes the value at addr a temporary of the current statement.
 func (g mut Gen) addTemp(addr string, t int) {
-    let mut c = cvar{ addr: clone(addr), t: t, depth: len(g.scopes) }
+    let mut c = cvar{ addr: addr, t: t, depth: len(g.scopes) }
     if g.condDepth > 0 {
         // created only if the right operand of && or || runs: a flag,
         // false from the function's entry and after each drop, says so
@@ -1116,7 +1116,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         if g.c.asmMemType(t) {
             // the address of the elements: an array's own, a slice's or
             // string's data pointer
-            let mut addr = clone(c.addr)
+            let mut addr = c.addr
             if g.c.ts.kind(t) != KArray {
                 let h = g.newTmp()
                 addr = g.newTmp()
@@ -1130,7 +1130,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
         if op.Kind == "in" {
             let v = g.newTmp()
             g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, op.Pos), c.addr))
-            let mut arg = clone(v)
+            let mut arg = v
             if isBool {
                 arg = g.newTmp()
                 g.emit(sp("%s = zext i1 %s to i8", arg, v))
@@ -1139,20 +1139,20 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
             append(mut inArgs, sp("%s %s", lt, arg))
         } else {
             append(mut outs, sp("={%s}", op.Reg))
-            append(mut outAddrs, clone(c.addr))
-            append(mut outTypes, own lt)
+            append(mut outAddrs, c.addr)
+            append(mut outTypes, lt)
             append(mut outBool, isBool)
         }
     }
     let mut cons []string
     for i in 0..len(outs) {
-        append(mut cons, clone(outs[i]))
+        append(mut cons, outs[i])
     }
     for i in 0..len(ins) {
-        append(mut cons, clone(ins[i]))
+        append(mut cons, ins[i])
     }
     for i in 0..len(clobbers) {
-        append(mut cons, clone(clobbers[i]))
+        append(mut cons, clobbers[i])
     }
     append(mut cons, "~{memory}")
     let mut dialect = ""
@@ -1166,7 +1166,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     }
     let mut rt = "void"
     if len(outTypes) == 1 {
-        rt = clone(outTypes[0])
+        rt = outTypes[0]
     } else if len(outTypes) > 1 {
         rt = sp("{ %s }", strings.Join(outTypes, ", "))
     }
@@ -1190,7 +1190,7 @@ func (g mut Gen) asmStmt(a syntax.AsmStmt) {
     let r = g.newTmp()
     g.emit(sp("%s = %s", r, call))
     for i in 0..len(outTypes) {
-        let mut v = clone(r)
+        let mut v = r
         if len(outTypes) > 1 {
             v = g.newTmp()
             g.emit(sp("%s = extractvalue %s %s, %d", v, rt, r, str(i)))
@@ -1535,11 +1535,11 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         let mut vals []string
         for i in 0..len(types) {
             if len(types) == 1 {
-                append(mut vals, clone(agg))
+                append(mut vals, agg)
             } else {
                 let x = g.newTmp()
                 g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(types, s.Pos), agg, str(i)))
-                append(mut vals, own x)
+                append(mut vals, x)
             }
         }
         // ?err: check the error first; the other results are dropped if it fails
@@ -1562,7 +1562,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         // let ?err = e of an error value that is not a call
         let v, t = g.move(p, s.Value)
         let mut vals []string
-        append(mut vals, own v)
+        append(mut vals, v)
         let mut types []int
         append(mut types, t)
         g.checkErr(p, s.Names[0], vals, types, 0, s.Pos)
@@ -1783,7 +1783,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
             for i in 0..len(rts) {
                 let x = g.newTmp()
                 g.emit(sp("%s = extractvalue %s %s, %d", x, g.resultTypeOf(rts, s.Pos), agg, str(i)))
-                append(mut vals, own x)
+                append(mut vals, x)
             }
             types = rts
         }
@@ -1794,7 +1794,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
                 want = g.c.typeOf(s.Targets[i])
             }
             let v, t = g.moveTo(p, s.Values[i], want)
-            append(mut vals, own v)
+            append(mut vals, v)
             append(mut types, t)
         }
     }
@@ -1940,7 +1940,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
         g.terminate(sp("br label %%%s", end))
     }
     g.startBlock(body)
-    append(mut g.loops, genLoop{ label: clone(s.Label), brk: clone(end), cont: clone(post), scopeDepth: len(g.scopes), tempMark: mark })
+    append(mut g.loops, genLoop{ label: s.Label, brk: end, cont: post, scopeDepth: len(g.scopes), tempMark: mark })
     g.block(p, s.Body, false)
     if !g.term {
         g.dropTemps(mark)

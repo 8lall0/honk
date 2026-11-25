@@ -485,7 +485,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
     } else if name == "str_base" {
         let v, t, _ = g.expr(p, call.Args[0].X)
         let lt = g.typeOf(t, pos)
-        let mut w = clone(v)
+        let mut w = v
         if lt != "i64" {
             w = g.newTmp()
             let mut ext = "zext"
@@ -524,7 +524,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         }
         let lt = g.typeOf(t, pos)
         if lt == "i64" {
-            w = clone(v)
+            w = v
         } else {
             g.emit(sp("%s = %s %s %s to i64", w, ext, lt, v))
         }
@@ -596,7 +596,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         g.emit(sp("%s = call %%str %s(%s)", s, g.fnNameById(fd), arg))
     } else if g.c.ts.isIntType(t) {
         let lt = g.typeOf(t, pos)
-        let mut w = clone(v)
+        let mut w = v
         if lt != "i64" {
             w = g.newTmp()
             let mut ext = "zext"
@@ -641,7 +641,7 @@ func (g mut Gen) format(p load.Program, call syntax.CallExpr) string {
     let out = g.newStrBuf()
     let mut tmpl = ""
     if call.Args[0].X is syntax.EString(s) {
-        tmpl = clone(s.Val)
+        tmpl = s.Val
     }
     g.appendTemplate(p, out, tmpl, call)
     let v = g.newTmp()

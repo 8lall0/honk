@@ -35,7 +35,7 @@ func main() error {
     let mut mux = http.NewServeMux()
     mux.HandleFunc("GET /sq/{n}", own func(w mut http.ResponseWriter, r mut http.Request) {
         let n, _ = strconv.Atoi(r.PathValue("n"))
-        counts.Update(clone(greeting), func(c mut int) { c = c + 1 })
+        counts.Update(greeting, func(c mut int) { c = c + 1 })
         let _, _ = fmt.Fprint(mut w, n * n)
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
@@ -44,7 +44,7 @@ func main() error {
     let clients = 30
     let out = make(chan int, clients)
     for k in 0..clients {
-        gp.Go(client(clone(base), k, out))
+        gp.Go(client(base, k, out))
     }
     let mut total = 0
     for _ in 0..clients {

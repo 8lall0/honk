@@ -66,7 +66,7 @@ The compiler provides the parameterized types `*T`, `[]T`, `[N]T`, `map[K]V`, `r
 | `f32` | 32-bit IEEE float (a C `float`) | `0.0` | copy |
 | `rune` | Unicode code point, 32-bit | `'\0'` | copy |
 | `bool` | `true` / `false` | `false` | copy |
-| `string` | owned UTF-8 bytes | `""` | move |
+| `string` | immutable UTF-8 bytes, shared (counted) | `""` | copy |
 | `error` | `error.No` or an owned message | `error.No` | move |
 | `*T` | owned heap pointer, never null | a zero `T`, allocated on first use | move |
 | `[]T` | owned growable array | empty | move |
@@ -116,13 +116,15 @@ out += str('é')               // encodes to 2 bytes
 | Operation | Result |
 | --- | --- |
 | `a == b`, `!=`, `<`, `<=`, `>`, `>=` | byte-wise comparison |
-| `a + b + c` | a new owned string (a chain is one allocation) |
-| `s += t`, `append(mut s, t)` | appends `t` to `s` in place |
+| `a + b + c` | a new string (a chain is one allocation) |
+| `s += t`, `append(mut s, t)` | appends `t` to `s`: in place when no other copy shares `s`'s buffer, else into a new one |
 | `s[i:j]` | a view of bytes `[i, j)` (a borrow; panics if out of range or not on a character boundary); `clone(s[i:j])` is a string of its own |
 | `[]u8(s)` | a copy of the bytes |
 | `string(bs) (string, error)` | from `[]u8`; error if not valid UTF-8 |
 
 Searching, splitting and the like are in `strings` (`strings.Index`, `strings.Split`...).
+
+**Strings are shared.** A string never changes in place where another copy can see it, so copying one is cheap: the copies share the bytes and count them (the count is atomic, as goroutines move between threads; literals are static and never counted), and the last copy dropped frees them. A `string` is therefore a copy type, as in Go: no `clone` and no `own` are needed to pass, store, return or keep one (`names.set(s, 1)`, `p.Name = s`, `let t = s`, and `s` stays usable). The compiler keeps the common cases free: a string variable used for the last time moves instead of counting, a read parameter borrows the caller's string, and `let n = p.name` (or a range loop's variable) borrows the field or element instead of counting it, unless the place changes while `n` is in use, in which case it is a counted copy; none of this changes what a program means. Building text in a loop is still best done with `s += t` on one variable or a `strings.Builder`, which append in place. A view `s[i:j]` borrows (no count), so it follows the borrow rules; `clone(s[i:j])` makes a string of its own.
 
 A rune becomes a one-character string with `str(r)` (there is no `string(r)`: `string` converts bytes only).
 
@@ -186,8 +188,8 @@ let d = 2 * Second        // Duration: arithmetic stays within the type
 let n = int(d)            // conversions are explicit both ways
 ```
 
-- It behaves as its base type (arithmetic and overflow, comparison, ordering, map keys, `+` and indexing for strings; a copy type unless it is a string), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not. A defined bool works in conditions and with `&&`, `||`, `!` (`!x` keeps its type), and takes `true` and `false` (untyped constants, as in Go); built-ins such as `len` take a defined string as a string.
-- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)` (`Celsius(x)` like `f64(x)`, `On(b)` like `bool(b)`), also in constants. A string converts as is, moved: `Name(own s)` (`Name("ada")` for a literal), and back with `string(n)` (a copy; `string(s)` of a string is a copy too, so generic code can write it).
+- It behaves as its base type (arithmetic and overflow, comparison, ordering, map keys, `+` and indexing for strings; a copy type), but it is a different type: `d + n` with `n int` is an error, as `d + Duration(n)` is not. A defined bool works in conditions and with `&&`, `||`, `!` (`!x` keeps its type), and takes `true` and `false` (untyped constants, as in Go); built-ins such as `len` take a defined string as a string.
+- Untyped constants take it (`let ms Duration = 1000000`), and `Duration(x)` converts like `int(x)` (`Celsius(x)` like `f64(x)`, `On(b)` like `bool(b)`), also in constants. A string converts as is: `Name(s)` (`Name("ada")` for a literal), and back with `string(n)` (a copy; `string(s)` of a string is a copy too, so generic code can write it).
 - It may have methods (not `drop` or `clone`: it is a copy type), and satisfies interfaces through them; a `String()` method is how it formats.
 
 - Over a slice, array or map (`type ObjectIdentifier []int`, `type Hash [32]u8`, `type Values map[string][]string`), it has the operations of that type (indexing, `len`, `append`, ranges, views, `has`/`get`/`set`...; its own methods come first), a literal of its elements for slices and arrays (`ObjectIdentifier{1, 2, 840}`), and, as in Go, a value of the unnamed type it is made of goes into it and back without a conversion (`takes([]int{1, 2})`, `let xs []int = oid`); `Name(xs)` converts (moving the value, so `Name(own xs)` for a named one). Two defined types over the same type need a conversion through it (`Path(own oid)`: `oid` goes into `[]int` implicitly). It may refer to itself (`type List []List`).
@@ -225,7 +227,7 @@ Several enums of a module may have a variant of the same name (`Empty`, `None`, 
 
 ### Function types
 
-A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like strings and slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `p.Go` or `thread.Spawn` (`p.Go(own func() { ... }())`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
+A function type such as `func(int, int) bool` holds a top-level function, a method, or a **closure** (a function literal, below). Function values **move**, like slices: an own closure owns its captures, so copies that shared them would be shared mutable state (and a data race between goroutines). `clone(f)` gives a new function value: for a closure, one with clones of its captures, so it has state of its own. So an `own` closure may keep only values that can be cloned (a `File` cannot: keep it in an `rc`), except a closure started at once by `p.Go` or `thread.Spawn` (`p.Go(own func() { ... }())`), which is never cloned. Naming a function (`add`, `strings.ToUpper`, `Counter.inc`) makes a new value each time, so it never needs a clone.
 
 ```
 func less(a int, b int) bool {
@@ -243,7 +245,7 @@ func sort(xs mut []int, before func(int, int) bool) {
 sort(mut nums, less)
 ```
 
-- Parameter modes are part of the type: `func(mut []int, own string) error`.
+- Parameter modes are part of the type: `func(mut []int, own []string) error`.
 - A method becomes a function value by naming it on its type: `Counter.inc` has type `func(mut Counter)`.
 - Two function values compare equal with `==` if they are the same function with the same captures: the same named function, or the same closure value (a clone is a different closure).
 
@@ -525,7 +527,7 @@ ages.set("ada", 36)                     // insert or replace (old value dropped)
 ages.set("alan", 41)
 
 if ages.has("ada") {
-    let a, _ = ages.get("ada")          // a copy (an int); a borrow for strings, slices...
+    let a, _ = ages.get("ada")          // a copy (an int, a string); a borrow for slices, maps, structs that move
     fmt.Println(a)
 }
 let old, found = ages.del("alan")       // removes and moves the value out
@@ -790,11 +792,11 @@ Every parameter has a **mode**. Reading is the default; mutation and ownership t
 
 | Mode | Signature | Call site | Callee may | Caller afterward |
 | --- | --- | --- | --- | --- |
-| read borrow | `s string` | `f(s)` | read `s` | still owns `s`, unchanged |
-| mutable borrow | `s mut string` | `f(mut s)` | read and change `s` | still owns `s`, possibly changed |
-| ownership | `s own string` | `f(own s)` | anything; drops or keeps it | `s` is unusable |
+| read borrow | `xs []int` | `f(xs)` | read `xs` | still owns `xs`, unchanged |
+| mutable borrow | `xs mut []int` | `f(mut xs)` | read and change `xs` | still owns `xs`, possibly changed |
+| ownership | `xs own []int` | `f(own xs)` | anything; drops or keeps it | `xs` is unusable |
 
-Copy types (`int`, `f64`, `byte`, `bool`, all-copy structs) passed in read mode are simply copied. Passing `mut s` requires `s` to be bound with `let mut`.
+Copy types (`int`, `f64`, `byte`, `bool`, `string`, all-copy structs) passed in read mode are simply copied (a string by borrowing the caller's, or counting a copy when the call could change the original); passed own, the callee gets its own copy and the caller keeps its value. Passing `mut s` requires `s` to be bound with `let mut`.
 
 ### Variadic functions
 
@@ -867,6 +869,8 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 **Two convenience rules:** `own` is required at the call site only for named variables; a temporary such as `new(Num(1))` is moved implicitly. `own` marks a move *into a call* (an `own` parameter: `f(own a)`, `send(ch, own a)`, `append(mut xs, own a)`, a conversion such as `Name(own s)`); other moves are not marked, since the syntax already says the value goes away: `let b = a`, `x = a`, `return a`, a field of a struct literal, an element of a map or slice literal. Copy types are never moved, so they never take `own`. And `*T` dereferences automatically for `.`, `is`, method calls and arguments: a `*T` passed to a read or `mut` parameter of type `T` (or an interface `T` implements) is borrowed through the box. An `own T` parameter needs the value itself: `unbox(own p)` moves it out of the box.
 
 ## Memory model
+
+Counted copy types (strings, channels, `rc` and `weak` handles, and structs, arrays and enums made of copy types that hold them) copy by counting. The ownership pass moves such a variable at its last use and binds `let n = place` of one as a borrow when nothing changes the place while `n` is used; it decides both speculatively and turns a move or borrow that a later use or change rules out back into a counted copy, so the result is never an error. `honk check -verify` writes these moves and borrows into the ownership IR, and the checker written in Lean judges them like any other.
 
 Six rules, all checkable one function at a time with no lifetime annotations.
 
@@ -995,7 +999,7 @@ This is the argument that the rules above make a checked program memory-safe and
 
 **Why the invariants give the theorem.** Use after free needs a reference to freed memory: owners never point to freed memory (1, 2), and borrows only to live storage (3, 4). A double free needs two owners or two drops (1, 2). Out-of-bounds and uninitialized reads are excluded by 6. A data race needs two threads reaching one location outside synchronization (7), and within a thread aliasing writes are excluded by 5.
 
-**Status.** Verified today by testing, not by proof: the must-fail cases in `examples/errors`, `scripts/ownmatrix.py` (1262 generated programs: every borrow form against every kind of change, use order and control flow; a use after an overlapping change must be rejected, the rest accepted), the compiler and the examples run under AddressSanitizer, and audits of the views analysis, the trust boundary and the natives reachable from safe code. The machine-checked part is in `proof/` (Lean 4). Proven so far: owned boxes, moves, copies, scoped drops and reassignment (fragment 1), with branches that join move states and loops that may not leave a net move (fragment 2), never use freed memory or free twice: invariants 1 and 2, maybe-moved variables included, and partial moves out of struct fields (fragment 8); owned values inside owned values (a slice of strings: elements freed when replaced, buffers when reallocated), with borrows of an element's slot, of its contents, and `let r = mut xs[i]` writing in place, never dangle under the lock rule, maps being that model (entries as the buffer, `del` a removal) (fragment 9); a view passed `mut` to a function never has its buffer freed by it when the growth summary is closed over the call graph, as `check/views.hk` computes it (fragment 10); generics reduce to these (own.hk checks every instance) and interfaces to boxes and borrows; and element borrows into slices whose append reallocates, under the lock rule, never dangle, including a call that takes a mut borrow and a read borrow at once (fragment 3: invariants 3 to 5), borrowing closures that lock their captures, calls passing a closure with a borrow, own closures that move their captures in, and all of it with branches and loops, where invalidation is flow-sensitive (fragment 4). For threads and channels (fragment 5), every interleaving of threads that each check is free of use after free and double free, and every location a thread touches is held by that thread alone, so there is no data race, and a borrow only ever reaches memory its own thread's variable holds: invariant 7 for message passing; for `rc` (fragment 6), while a thread writes a shared value no other thread is in a lend of it, and while one reads no other updates it, a conflicting access being a defined panic; and rc's reference counting never lets a thread reach a freed block, nor frees one twice (fragment 7). The plan states the invariants 1 to 5 for a growing core calculus (owned values, moves and partial moves, read and mut borrows as parameters and `let`, slices that reallocate, borrowing and own closures) and proves progress and preservation for it; invariant 7 is proven for message passing and for `rc`'s run-time guard (`sync.Mutex` being a one-slot channel). The model checker is executable, and `scripts/modeldiff.py` compares it with `own.hk` on generated programs: a program the compiler accepts and the proven checker rejects would be a hole. On 10000 programs of fragment 4 (branches, loops, borrows, reallocating slices, closures) they agreed on all but one, where `own.hk` is stricter than the model (a closure invalidated by another closure's change to the shared capture). Fragments 9 and 10 have their own generators: 5000 programs each (slices of strings with element, contents and mut borrows; functions passing views to each other) agree on every verdict, after the model was refined to `own.hk`'s precision on constant indices (an element write invalidates only borrows of that index).
+**Status.** Verified today by testing, not by proof: the must-fail cases in `examples/errors`, `scripts/ownmatrix.py` (1262 generated programs over a value that moves: every borrow form against every kind of change, use order and control flow; a use after an overlapping change must be rejected, the rest accepted), `scripts/callmatrix.py` (two arguments of one call, every pair of forms, run under AddressSanitizer, string copies included), the compiler and the examples run under AddressSanitizer, and audits of the views analysis, the trust boundary and the natives reachable from safe code. The machine-checked part is in `proof/` (Lean 4). Proven so far: owned boxes, moves, copies, scoped drops and reassignment (fragment 1), with branches that join move states and loops that may not leave a net move (fragment 2), never use freed memory or free twice: invariants 1 and 2, maybe-moved variables included, and partial moves out of struct fields (fragment 8); owned values inside owned values (a slice of strings: elements freed when replaced, buffers when reallocated), with borrows of an element's slot, of its contents, and `let r = mut xs[i]` writing in place, never dangle under the lock rule, maps being that model (entries as the buffer, `del` a removal) (fragment 9); a view passed `mut` to a function never has its buffer freed by it when the growth summary is closed over the call graph, as `check/views.hk` computes it (fragment 10); generics reduce to these (own.hk checks every instance) and interfaces to boxes and borrows; and element borrows into slices whose append reallocates, under the lock rule, never dangle, including a call that takes a mut borrow and a read borrow at once (fragment 3: invariants 3 to 5), borrowing closures that lock their captures, calls passing a closure with a borrow, own closures that move their captures in, and all of it with branches and loops, where invalidation is flow-sensitive (fragment 4). For threads and channels (fragment 5), every interleaving of threads that each check is free of use after free and double free, and every location a thread touches is held by that thread alone, so there is no data race, and a borrow only ever reaches memory its own thread's variable holds: invariant 7 for message passing; for `rc` (fragment 6), while a thread writes a shared value no other thread is in a lend of it, and while one reads no other updates it, a conflicting access being a defined panic; and rc's reference counting never lets a thread reach a freed block, nor frees one twice (fragment 7). The plan states the invariants 1 to 5 for a growing core calculus (owned values, moves and partial moves, read and mut borrows as parameters and `let`, slices that reallocate, borrowing and own closures) and proves progress and preservation for it; invariant 7 is proven for message passing and for `rc`'s run-time guard (`sync.Mutex` being a one-slot channel). The model checker is executable, and `scripts/modeldiff.py` compares it with `own.hk` on generated programs: a program the compiler accepts and the proven checker rejects would be a hole. On 10000 programs of fragment 4 (branches, loops, borrows, reallocating slices, closures) they agreed on all but one, where `own.hk` is stricter than the model (a closure invalidated by another closure's change to the shared capture). Fragments 9 and 10 have their own generators: 5000 programs each (slices of strings with element, contents and mut borrows; functions passing views to each other) agree on every verdict, after the model was refined to `own.hk`'s precision on constant indices (an element write invalidates only borrows of that index).
 
 ## Errors
 

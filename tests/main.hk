@@ -59,7 +59,7 @@ func main() error {
     let mut args []string
     let all = os.Args()
     for i in 1..len(all) {
-        append(mut args, clone(all[i]))
+        append(mut args, all[i])
     }
     let ?err = fs.Parse(args)
     let honk = fs.GetString("honk")
@@ -108,7 +108,7 @@ func main() error {
     close(todo)
     let workers = fs.GetInt("j")
     for _ in 0..workers {
-        gp.Go(worker(todo, results, clone(honk), update, fs.GetString("sanitize")))
+        gp.Go(worker(todo, results, honk, update, fs.GetString("sanitize")))
     }
     let mut out []Result
     for _ in 0..n {
@@ -168,7 +168,7 @@ func worker(todo chan Job, results chan Result, honk own string, update bool, sa
         if !more {
             return
         }
-        let mut r = Result{ name: clone(job.name) }
+        let mut r = Result{ name: job.name }
         match job.kind {
             0 {
                 r.msg = runExample(job.dir, honk, update, san)
@@ -208,7 +208,7 @@ func listJobs(filter string) ([]Job, error) {
         } else if exists(dir + "/check-only") {
             kind = 2
         }
-        append(mut jobs, Job{ kind: kind, name: clone(dir), dir: dir })
+        append(mut jobs, Job{ kind: kind, name: dir, dir: dir })
     }
     // the fuzz tests' seeds and saved inputs (failures found before), and
     // the standard library's own tests
@@ -217,7 +217,7 @@ func listJobs(filter string) ([]Job, error) {
         for e in fuzzMods {
             let dir = "fuzz/" + e.Name()
             if e.IsDir() && strings.Contains(dir, filter) {
-                append(mut jobs, Job{ kind: 3, name: clone(dir), dir: dir })
+                append(mut jobs, Job{ kind: 3, name: dir, dir: dir })
             }
         }
     }
@@ -225,7 +225,7 @@ func listJobs(filter string) ([]Job, error) {
     testedDirs("std", mut stdTests)
     for dir in stdTests {
         if strings.Contains(dir, filter) {
-            append(mut jobs, Job{ kind: 3, name: clone(dir), dir: clone(dir) })
+            append(mut jobs, Job{ kind: 3, name: dir, dir: dir })
         }
     }
     let errs, ?err = os.ReadDir("examples/errors")
@@ -236,7 +236,7 @@ func listJobs(filter string) ([]Job, error) {
             continue
         }
         if errs[i].IsDir() || strings.HasSuffix(name, ".hk") {
-            append(mut jobs, Job{ kind: 1, name: clone(path), dir: path })
+            append(mut jobs, Job{ kind: 1, name: path, dir: path })
         }
     }
     return jobs, error.No
@@ -270,7 +270,7 @@ func honkRunIn(honk string, args []string, stdin string, root string) (string, s
     // under qemu) is not under test; honk run gives its program one
     for e in os.Environ() {
         if !strings.HasPrefix(e, "HONK_MAX_RUN=") {
-            append(mut cmd.Env, clone(e))
+            append(mut cmd.Env, e)
         }
     }
     append(mut cmd.Env, "HONKROOT=" + root)
@@ -311,7 +311,7 @@ func runExample(dir string, honk string, update bool, san string) string {
     }
     if san != "" {
         append(mut args, "-sanitize")
-        append(mut args, clone(san))
+        append(mut args, san)
     }
     if !tests {
         // a flags file: honk run's flags (one per line), like -g
@@ -321,17 +321,17 @@ func runExample(dir string, honk string, update bool, san string) string {
                 append(mut args, strings.TrimSpace(flags[i]))
             }
         }
-        append(mut args, clone(dir))
+        append(mut args, dir)
     }
     let extra = readText(dir + "/args")
     let lines = strings.Split(extra, "\n")
     for let mut i = 0; i < len(lines); i++ {
         if lines[i] != "" || i < len(lines) - 1 {
-            append(mut args, clone(lines[i]))
+            append(mut args, lines[i])
         }
     }
     if tests {
-        append(mut args, clone(dir))
+        append(mut args, dir)
     }
     let mut stdin = ""
     if exists(dir + "/stdin") {
@@ -363,7 +363,7 @@ func noTimes(s string) string {
     let lines = strings.Split(s, "\n")
     let mut out []string
     for i in 0..len(lines) {
-        let mut l = clone(lines[i])
+        let mut l = lines[i]
         if strings.HasPrefix(strings.TrimLeft(l, " "), "--- ") && strings.HasSuffix(l, "s)") { // subtests are indented
             let k = strings.LastIndex(l, " (")
             if k > 0 && isSeconds(clone(l[k + 2:len(l) - 1])) {
@@ -375,7 +375,7 @@ func noTimes(s string) string {
                 l = clone(l[0:k]) + "\t0.00s"
             }
         }
-        append(mut out, own l)
+        append(mut out, l)
     }
     return strings.Join(out, "\n")
 }
@@ -407,10 +407,10 @@ func diff(got string, want string) string {
         let mut gl = "<missing>"
         let mut wl = "<missing>"
         if i < len(g) {
-            gl = clone(g[i])
+            gl = g[i]
         }
         if i < len(w) {
-            wl = clone(w[i])
+            wl = w[i]
         }
         if gl != wl {
             sb.WriteString(fmt.Sprintf("  line %v:\n    got  %v\n    want %v\n", i + 1, gl, wl))
@@ -422,7 +422,7 @@ func diff(got string, want string) string {
 
 // runFailing runs a must-fail program; "" if it fails as expected.
 func runFailing(path string, name string, honk string) string {
-    let mut dir = clone(path)
+    let mut dir = path
     let mut mainFile = path + "/main.hk"
     let mut temp = ""
     if strings.HasSuffix(path, ".hk") {
@@ -434,8 +434,8 @@ func runFailing(path string, name string, honk string) string {
         let src = readText(path)
         let _ = os.WriteFile(temp + "/honk.mod", []u8("module test\n"))
         let _ = os.WriteFile(temp + "/main.hk", []u8(src))
-        dir = clone(temp)
-        mainFile = clone(path)
+        dir = temp
+        mainFile = path
     }
     let src = readText(mainFile)
     let first = strings.Split(src, "\n")[0]
@@ -459,7 +459,7 @@ func runFailing(path string, name string, honk string) string {
         append(mut args, "-arch")
         append(mut args, strings.TrimPrefix(lines[1], "// arch: "))
     }
-    append(mut args, clone(dir))
+    append(mut args, dir)
     let out, eout, code = honkRun(honk, args, "")
     if temp != "" {
         let _ = os.Remove(temp + "/honk.mod")
@@ -493,14 +493,14 @@ func testedDirs(dir string, out mut []string) {
         }
     }
     if has {
-        append(mut out, clone(dir))
+        append(mut out, dir)
     }
 }
 
 // fuzzReplay runs a fuzz module's tests (honk test): its targets on
 // their seeds and on the inputs saved in testdata/fuzz.
 func fuzzReplay(dir string, honk string) string {
-    let args = []string{"test", clone(dir)}
+    let args = []string{"test", dir}
     let out, eout, code = honkRun(honk, args, "")
     if code != 0 {
         return fmt.Sprintf("  honk test %v: exit %v\n%v%v", dir, code, out, eout)
@@ -511,13 +511,13 @@ func fuzzReplay(dir string, honk string) string {
 func checkOnly(dir string, honk string) string {
     let archs = []string{"amd64", "arm64"}
     for i in 0..len(archs) {
-        let args = []string{"check", "-arch", clone(archs[i]), clone(dir)}
+        let args = []string{"check", "-arch", archs[i], dir}
         let _, eout, code = honkRun(honk, args, "")
         if code != 0 {
             return fmt.Sprintf("  check -arch %v: exit %v\n%v", archs[i], code, eout)
         }
     }
-    let args = []string{"check", "-arch", "riscv64", clone(dir)}
+    let args = []string{"check", "-arch", "riscv64", dir}
     let _, eout, code = honkRun(honk, args, "")
     if code == 0 || !strings.Contains(eout, "unsupported target architecture \"riscv64\"") {
         return fmt.Sprintf("  check -arch riscv64: exit %v\n%v", code, eout)
@@ -527,7 +527,7 @@ func checkOnly(dir string, honk string) string {
 
 func lastElem(p string) string {
     let parts = strings.Split(p, "/")
-    return clone(parts[len(parts) - 1])
+    return parts[len(parts) - 1]
 }
 
 func tempDir() string {
@@ -567,7 +567,7 @@ func checkDocs(honk string) string {
         n++
         let name = clone(f[0][strings.LastIndex(f[0], "/") + 1:])
         if !strings.Contains(line, "Package " + name + " ") {
-            append(mut bad, clone(f[0]))
+            append(mut bad, f[0])
         }
     }
     if n < 40 {
@@ -592,14 +592,14 @@ func bootstrap(honk string) string {
     }
     let a = fmt.Sprintf("%v/honk-a-%v.ll", tmp, stamp)
     let b = fmt.Sprintf("%v/honk-b-%v.ll", tmp, stamp)
-    let steps = []string{"build", "-o", clone(stage2), "."}
+    let steps = []string{"build", "-o", stage2, "."}
     let _, e1, c1 = honkRun(honk, steps, "")
     if c1 != 0 {
         return fmt.Sprintf("  build stage2: exit %v\n%v", c1, e1)
     }
-    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
+    let ea = []string{"build", "-emit-llvm", "-o", a, "."}
     let _, e2, c2 = honkRun(honk, ea, "")
-    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
+    let eb = []string{"build", "-emit-llvm", "-o", b, "."}
     let _, e3, c3 = honkRun(stage2, eb, "")
     let same = readText(a) == readText(b)
     let _ = os.Remove(a)
@@ -638,7 +638,7 @@ func seedCheck(honk string) string {
     append(mut args, "-Wno-override-module")
     append(mut args, fmt.Sprintf("seed/honk-%v.ll", os.GOOS()))
     append(mut args, "-o")
-    append(mut args, clone(seed))
+    append(mut args, seed)
     let mut cmd = exec.Command(cc, args...)
     let cout, cerr = cmd.CombinedOutput()
     if cerr != error.No {
@@ -648,15 +648,15 @@ func seedCheck(honk string) string {
     // the seed builds this compiler (stage1), which must emit the same IR
     // as honk: the fixed point
     let stage1 = exeName(fmt.Sprintf("%v/honk-seed1-%v", tmp, stamp))
-    let s1 = []string{"build", "-o", clone(stage1), "."}
+    let s1 = []string{"build", "-o", stage1, "."}
     let _, e1, c1 = honkRun(seed, s1, "")
     let _ = os.Remove(seed)
     if c1 != 0 {
         return fmt.Sprintf("  the seed cannot build this compiler (exit %v): regenerate it with -update-seed\n%v", c1, e1)
     }
-    let ea = []string{"build", "-emit-llvm", "-o", clone(a), "."}
+    let ea = []string{"build", "-emit-llvm", "-o", a, "."}
     let _, e2, c2 = honkRun(stage1, ea, "")
-    let eb = []string{"build", "-emit-llvm", "-o", clone(b), "."}
+    let eb = []string{"build", "-emit-llvm", "-o", b, "."}
     let _, e3, c3 = honkRun(honk, eb, "")
     let same = readText(a) == readText(b)
     let _ = os.Remove(stage1)
@@ -677,7 +677,7 @@ func seedCheck(honk string) string {
 func updateSeed(honk string) string {
     let systems = []string{"windows", "linux", "darwin"}
     for i in 0..len(systems) {
-        let args = []string{"build", "-notrace", "-os", clone(systems[i]), "-emit-llvm", "-o", fmt.Sprintf("seed/honk-%v.ll", systems[i]), "."}
+        let args = []string{"build", "-notrace", "-os", systems[i], "-emit-llvm", "-o", fmt.Sprintf("seed/honk-%v.ll", systems[i]), "."}
         let _, e, c = honkRun(honk, args, "")
         if c != 0 {
             return fmt.Sprintf("  build -os %v: exit %v\n%v", systems[i], c, e)
@@ -689,5 +689,5 @@ func exeName(base string) string {
     if os.GOOS() == "windows" {
         return base + ".exe"
     }
-    return clone(base)
+    return base
 }

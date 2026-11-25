@@ -104,7 +104,7 @@ func jarHasPort(host string) bool {
 // canonicalHost is host without its port and final dot, in punycode,
 // lower case.
 func canonicalHost(host0 string) (string, bool) {
-    let mut host = clone(host0)
+    let mut host = host0
     if jarHasPort(host) {
         let h, _, err = net.SplitHostPort(host)
         if err != error.No {
@@ -131,11 +131,11 @@ func jarIsIP(host string) bool {
 // jarKey is the part of host cookies are kept under: the last two labels.
 func jarKey(host string) string {
     if jarIsIP(host) {
-        return clone(host)
+        return host
     }
     let i = strings.LastIndex(host, ".")
     if i <= 0 {
-        return clone(host)
+        return host
     }
     let prevDot = strings.LastIndex(clone(host[0:i]), ".")
     return clone(host[prevDot + 1:len(host)])
@@ -156,13 +156,13 @@ func defaultPath(path string) string {
 // false if domain is illegal for host.
 func domainAndType(host string, domain0 string) (string, bool, bool) {
     if domain0 == "" {
-        return clone(host), true, true
+        return host, true, true
     }
     if jarIsIP(host) {
         if host != domain0 {
             return "", false, false
         }
-        return clone(host), true, true
+        return host, true, true
     }
     let d = strings.TrimPrefix(domain0, ".")
     if len(d) == 0 || d[0] == '.' {
@@ -199,16 +199,16 @@ func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
             }
         }
         if ki < 0 {
-            append(mut st.keys, clone(key))
+            append(mut st.keys, key)
             append(mut st.entries, []jarEntry{})
             ki = len(st.keys) - 1
         }
         for c in cookies {
-            let mut e = jarEntry{ name: clone(c.Name) }
+            let mut e = jarEntry{ name: c.Name }
             if c.Path == "" || c.Path[0] != '/' {
-                e.path = clone(defPath)
+                e.path = defPath
             } else {
-                e.path = clone(c.Path)
+                e.path = c.Path
             }
             let domain, hostOnly, legal = domainAndType(host, c.Domain)
             if !legal {
@@ -230,7 +230,7 @@ func (j CookieJar) SetCookies(u url.URL, cookies []Cookie) {
                 e.expires = c.Expires
                 e.persistent = true
             }
-            e.value = clone(c.Value)
+            e.value = c.Value
             e.quoted = c.Quoted
             e.secure = c.Secure
             e.httpOnly = c.HttpOnly
@@ -280,7 +280,7 @@ func (j CookieJar) Cookies(u url.URL) []Cookie {
     }
     let key = jarKey(host)
     let https = u.Scheme == "https"
-    let mut path = clone(u.Path)
+    let mut path = u.Path
     if path == "" {
         path = "/"
     }
@@ -316,7 +316,7 @@ func (j CookieJar) Cookies(u url.URL) []Cookie {
         }
     }
     for e in selected {
-        append(mut out, Cookie{ Name: clone(e.name), Value: clone(e.value), Quoted: e.quoted })
+        append(mut out, Cookie{ Name: e.name, Value: e.value, Quoted: e.quoted })
     }
     return out
 }
@@ -440,7 +440,7 @@ func isASCIIString(s string) bool {
 // toASCII is s with its non-ASCII labels in punycode ("xn--").
 func toASCII(s string) (string, bool) {
     if isASCIIString(s) {
-        return clone(s), true
+        return s, true
     }
     let mut labels = strings.Split(s, ".")
     for let mut i = 0; i < len(labels); i++ {

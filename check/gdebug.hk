@@ -26,7 +26,7 @@ func (g mut Gen) dbgNew(text string) int {
 // dbgStart makes the compile unit (its file: the project root).
 func (g mut Gen) dbgStart(root string) {
     g.dbgId = 999 // the runtime's metadata are below
-    g.dbgRoot = clone(root)
+    g.dbgRoot = root
     let f = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString("<honk>"), mdString(root)))
     g.dbgKeptId = g.dbgReserve()
     g.dbgCU = g.dbgNew(sp("distinct !DICompileUnit(language: DW_LANG_C99, file: !%d, producer: %s, isOptimized: true, runtimeVersion: 0, emissionKind: %s, nameTableKind: None, retainedTypes: !%d)",
@@ -51,7 +51,7 @@ func (g mut Gen) dbgFile(f int) int {
     }
     let mut name = "<honk>"
     if f > 0 && f < len(g.c.fileNames) {
-        name = clone(g.c.fileNames[f])
+        name = g.c.fileNames[f]
     }
     let id = g.dbgNew(sp("!DIFile(filename: %s, directory: %s)", mdString(name), mdString(g.dbgRoot)))
     g.dbgFiles.set(f, id)
@@ -67,7 +67,7 @@ func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artif
     // gdb shows and breaks on, and stack traces print
     let mut link = traceName(symbol)
     if symbol == "" {
-        link = clone(name)
+        link = name
     }
     let mut flags = ""
     if artificial {
@@ -115,7 +115,7 @@ func (g mut Gen) dbgAttach(text string) string {
         for end < len(lines) && lines[end] != "}" {
             end++
         }
-        let mut header = clone(lines[i])
+        let mut header = lines[i]
         let mut sub = 0
         let k = strings.Index(header, " !dbg !")
         if k >= 0 {
@@ -157,7 +157,7 @@ func (g mut Gen) dbgAttach(text string) string {
                     cur = id
                 } else {
                     cur = g.dbgNew(sp("!DILocation(line: %s, column: %s, scope: !%d)", f[1], f[2], str(sub)))
-                    locs.set(clone(key), cur)
+                    locs.set(key, cur)
                 }
                 continue
             }
@@ -341,7 +341,7 @@ func (g mut Gen) dbgVarAt(sym int, addr string, t int, arg int, borrow bool) {
     if !g.debug || g.dbgSP == 0 || sym < 0 {
         return
     }
-    let name = clone(g.c.syms[sym].Name)
+    let name = g.c.syms[sym].Name
     let pos = g.c.syms[sym].Pos
     if name == "" || name == "_" {
         return

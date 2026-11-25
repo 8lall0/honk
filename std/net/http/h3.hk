@@ -55,7 +55,7 @@ func nextH3Frame(buf mut []u8) (int, []u8, bool) {
 func toHpack(fs []qpack.HeaderField) []hpack.HeaderField {
     let mut out []hpack.HeaderField
     for i in 0..len(fs) {
-        append(mut out, hpack.HeaderField{ Name: clone(fs[i].Name), Value: clone(fs[i].Value) })
+        append(mut out, hpack.HeaderField{ Name: fs[i].Name, Value: fs[i].Value })
     }
     return out
 }
@@ -63,7 +63,7 @@ func toHpack(fs []qpack.HeaderField) []hpack.HeaderField {
 func toQpack(fs []hpack.HeaderField) []qpack.HeaderField {
     let mut out []qpack.HeaderField
     for i in 0..len(fs) {
-        append(mut out, qpack.HeaderField{ Name: clone(fs[i].Name), Value: clone(fs[i].Value) })
+        append(mut out, qpack.HeaderField{ Name: fs[i].Name, Value: fs[i].Value })
     }
     return out
 }
@@ -82,12 +82,12 @@ func (c Client) h3Dial(req Request, addr string, timeout time.Duration) (quic.Co
 
 // h3Request is req as a request stream's bytes: HEADERS, then DATA.
 func h3Request(req Request) []u8 {
-    let mut host = clone(req.Host)
+    let mut host = req.Host
     if host == "" {
-        host = clone(req.URL.Host)
+        host = req.URL.Host
     }
     let mut fields []qpack.HeaderField
-    append(mut fields, qpack.HeaderField{ Name: ":method", Value: clone(req.Method) })
+    append(mut fields, qpack.HeaderField{ Name: ":method", Value: req.Method })
     append(mut fields, qpack.HeaderField{ Name: ":scheme", Value: "https" })
     append(mut fields, qpack.HeaderField{ Name: ":authority", Value: host })
     append(mut fields, qpack.HeaderField{ Name: ":path", Value: req.URL.RequestURI() })
@@ -105,7 +105,7 @@ func h3Request(req Request) []u8 {
         }
         let vs = req.Header.Values(keys[i])
         for j in 0..len(vs) {
-            append(mut fields, qpack.HeaderField{ Name: clone(k), Value: clone(vs[j]) })
+            append(mut fields, qpack.HeaderField{ Name: k, Value: vs[j] })
         }
     }
     if req.Body.streamed() {
@@ -506,7 +506,7 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
     h.setIdleLimit(q.IdleTimeout() * 2 / 3)
     if c.pooled {
         c.pool.Lock(func(p mut idlePool) {
-            append(mut p.h2s, h2entry{ key: clone(key), h: h })
+            append(mut p.h2s, h2entry{ key: key, h: h })
         })
     }
     thread.Spawn(h3Loop(own q, h, c.pooled))
@@ -573,7 +573,7 @@ func (s Server) ListenAndServeHTTP3(certFile string, keyFile string) error {
         config.Certificates = certs
     }
     config.NextProtos = []string{"h3"}
-    let mut addr = clone(s.Addr)
+    let mut addr = s.Addr
     if addr == "" {
         addr = ":https"
     }
@@ -949,5 +949,5 @@ func (sv mut h3Server) respond(r own h2result) {
 // Experimental: HTTP/3 (over net/quic) may still change in incompatible
 // ways.
 func ListenAndServeHTTP3(addr string, certFile string, keyFile string, handler own ServeMux) error {
-    return Server{ Addr: clone(addr), Handler: handler, Pool: cpuPool() }.ListenAndServeHTTP3(certFile, keyFile)
+    return Server{ Addr: addr, Handler: handler, Pool: cpuPool() }.ListenAndServeHTTP3(certFile, keyFile)
 }

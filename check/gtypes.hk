@@ -126,7 +126,7 @@ func (g mut Gen) namedType(t int) string {
         prefix = "E."
     }
     let name = sp("%%\"%s%s.%s\"", prefix, g.modDotted(g.c.ts.named[n].Mod), g.c.ts.named[n].Name)
-    g.types.set(n, clone(name))
+    g.types.set(n, name)
     let pos = g.c.ts.named[n].Pos
     if g.c.ts.named[n].Kind == NStruct {
         let mut fs []string
@@ -467,7 +467,7 @@ func (g mut Gen) dropFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
     let k = g.c.ts.kind(t)
@@ -666,7 +666,7 @@ func (g mut Gen) eqFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let n = g.c.ts.namedOf(t)
     let lt = g.llType(t)
     let mut h = Helper{}
@@ -734,7 +734,7 @@ func (g mut Gen) eqFn(t int) string {
             }
             let l = h.label("v")
             append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
-            append(mut bodies, own l)
+            append(mut bodies, l)
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, yes, strings.Join(cases, " ")))
         let mut k = 0
@@ -769,7 +769,7 @@ func (g mut Gen) cmpFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let n = g.c.ts.namedOf(t)
     let lt = g.llType(t)
     let mut h = Helper{}
@@ -810,7 +810,7 @@ func (g mut Gen) cmpFn(t int) string {
             }
             let l = h.label("v")
             append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
-            append(mut bodies, own l)
+            append(mut bodies, l)
         }
         h.line(sp("switch i64 %s, label %%%s [ %s ]", ta, same, strings.Join(cases, " ")))
         let mut k = 0
@@ -964,7 +964,7 @@ func (g mut Gen) keyEncFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let lt = g.llType(t)
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%out, ptr %%p) {\nentry:\n", name))
@@ -1005,7 +1005,7 @@ func (g mut Gen) keyEncFn(t int) string {
                 }
                 let l = h.label("v")
                 append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
-                append(mut bodies, own l)
+                append(mut bodies, l)
             }
             h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
             let mut k = 0
@@ -1074,7 +1074,7 @@ func (g mut Gen) cloneFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let lt = g.llType(t)
     let mut h = Helper{}
     h.put(sp("define private %s %s(ptr %%p) {\nentry:\n", lt, name))
@@ -1326,7 +1326,7 @@ func (g mut Gen) zeroFn(t int) string {
     if g.helpers.has(name) {
         return name
     }
-    g.helpers.set(clone(name), true)
+    g.helpers.set(name, true)
     let mut h = Helper{}
     h.put(sp("define private i1 %s(ptr %%a) {\nentry:\n", name))
     let no = h.label("no")
@@ -1420,7 +1420,7 @@ func (g mut Gen) zeroOne(h mut Helper, t int, p string, no string) {
     } else if k == KBasic {
         // integers, bool, rune, floats: the bits
         let lt = g.llType(t)
-        let mut it = clone(lt)
+        let mut it = lt
         if lt == "double" {
             it = "i64"
         } else if lt == "float" {

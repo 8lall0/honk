@@ -80,7 +80,7 @@ func (t mut T) TempDir() string {
     if err != error.No {
         t.Errorf("TempDir: %v", err)
     }
-    let d = clone(dir)
+    let d = dir
     t.Cleanup(own func() {
         let _ = os.RemoveAll(d)
     })
@@ -101,7 +101,7 @@ func (t mut T) result(d time.Duration) result {
     } else if t.skipped {
         status = "SKIP"
     }
-    return result{ name: clone(t.name), status: status, secs: strconv.FormatFloat(d.Seconds(), 'f', 2), lines: take(mut t.lines), subs: take(mut t.subs),
+    return result{ name: t.name, status: status, secs: strconv.FormatFloat(d.Seconds(), 'f', 2), lines: take(mut t.lines), subs: take(mut t.subs),
         show: t.failed || t.verbose }
 }
 
@@ -122,7 +122,7 @@ func report(r result, depth int) {
 
 // Name is the test's name.
 func (t T) Name() string {
-    return clone(t.name)
+    return t.name
 }
 
 // Fail marks the test failed and lets it go on.
@@ -172,7 +172,7 @@ func (t T) Skipped() bool {
 func (t mut T) log(msg string) {
     let lines = strings.Split(strings.TrimSuffix(msg, "\n"), "\n")
     for i in 0..len(lines) {
-        append(mut t.lines, clone(lines[i]))
+        append(mut t.lines, lines[i])
     }
 }
 
@@ -197,7 +197,7 @@ func NewM() M {
         if args[i] == "-test.v" {
             m.verbose = true
         } else if args[i] == "-test.run" && i + 1 < len(args) {
-            m.run = clone(args[i + 1])
+            m.run = args[i + 1]
             i++
         } else if strings.HasPrefix(args[i], "-test.fuzz=") {
             m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
@@ -241,7 +241,7 @@ func (m mut M) Fuzz(name string, f func(mut F)) {
         return
     }
     let t = m.start(name)
-    let mut fz = F{ t: t, fuzzing: m.fuzz == name, cache: clone(m.fuzzCache) }
+    let mut fz = F{ t: t, fuzzing: m.fuzz == name, cache: m.fuzzCache }
     let begin = time.Now()
     f(mut fz)
     m.finish(mut fz.t, time.Since(begin))
@@ -252,7 +252,7 @@ func (m mut M) start(name string) T {
     // that was running if the program panics
     fmt.Println("=== RUN   " + name)
     m.ran++
-    return T{ name: clone(name), verbose: m.verbose }
+    return T{ name: name, verbose: m.verbose }
 }
 
 func (m mut M) finish(t mut T, d time.Duration) {
@@ -286,7 +286,7 @@ struct F {
 
 // Name is the test's name.
 func (f F) Name() string {
-    return clone(f.t.name)
+    return f.t.name
 }
 
 // Add adds a seed input.
@@ -313,10 +313,10 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
                 return
             }
         }
-        let name = clone(f.t.name)
+        let name = f.t.name
         let code = fuzz_drive(own func() {
             let data = fuzz_input()
-            let mut t = T{ name: clone(name) }
+            let mut t = T{ name: name }
             target(mut t, data)
             if t.failed {
                 let mut w = os.Stderr()

@@ -503,7 +503,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
                 append(mut args, sp("ptr sret(%s) align 8 %%rb", rt))
                 intRegs--
             } else if len(rpass.Types) == 1 {
-                crt = clone(rpass.Types[0])
+                crt = rpass.Types[0]
             } else {
                 crt = sp("{ %s }", strings.Join(rpass.Types, ", "))
             }
@@ -575,12 +575,12 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
                 for j in 0..len(pass.Types) {
                     append(mut body, sp("  %%c%d.%dp = getelementptr i8, ptr %%a%d, i64 %d\n  %%c%d.%d = load %s, ptr %%c%d.%dp\n",
                         str(i), str(j), str(i), str(j * 8), str(i), str(j), pass.Types[j], str(i), str(j)))
-                    append(mut cparams, clone(pass.Types[j]))
+                    append(mut cparams, pass.Types[j])
                     append(mut args, sp("%s %%c%d.%d", pass.Types[j], str(i), str(j)))
                 }
             } else if pass.Kind == cDirect {
                 append(mut body, sp("  %%c%d = load %s, ptr %%a%d\n", str(i), pass.Types[0], str(i)))
-                append(mut cparams, clone(pass.Types[0]))
+                append(mut cparams, pass.Types[0])
                 append(mut args, sp("%s %%c%d", pass.Types[0], str(i)))
             } else if sysv {
                 // in memory, on the stack (also an eightbyte struct that
@@ -618,7 +618,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
         decl = sp("declare %s @%s(%s)\n", crt, cname, strings.Join(fixedC, ", "))
     }
     if !g.externs.has(cname) {
-        g.externs.set(clone(cname), own decl)
+        g.externs.set(cname, decl)
     }
     let mut call = sp("  call void %s(%s)\n", fnRef, strings.Join(args, ", "))
     let mut ret = "  ret void\n"
@@ -659,8 +659,8 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     if !g.cvarFns.has(key) {
         let base = g.fnNameById(ci.Func)
         let name = fmt.Sprintf("%v.va%v\"", clone(base[0:len(base) - 1]), len(g.cvarFns))
-        g.cvarFns.set(clone(key), clone(name))
-        let cname = clone(g.c.declOf(p, ci.Func).Name)
+        g.cvarFns.set(key, name)
+        let cname = g.c.declOf(p, ci.Func).Name
         let def = g.externBody(name, cname, ps, results, ci.VarStart, call.Pos)
         append(mut g.helperDefs, def)
     }
@@ -704,7 +704,7 @@ func (g mut Gen) cThunk(fd int) {
     let sig, _ = g.c.info.Sigs.get(fd)
     let name = g.fnNameById(fd)
     let thunk = clone(name[0:len(name) - 1]) + ".c\""
-    g.cbThunks.set(fd, clone(thunk))
+    g.cbThunks.set(fd, thunk)
     let mut params []string
     let mut args []string
     let ps = clone(g.c.ts.list[sig].Params)

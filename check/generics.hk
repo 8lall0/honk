@@ -42,7 +42,7 @@ func (c Checker) declOf(p load.Program, id int) syntax.FuncDecl {
 func (c Checker) instName(id int) string {
     let loc, _ = c.funcLoc.get(id)
     if loc.Idx < 0 {
-        return clone(c.instInfo[-1 - loc.Idx].Name)
+        return c.instInfo[-1 - loc.Idx].Name
     }
     return ""
 }
@@ -88,7 +88,7 @@ func (c Checker) argKindError(tp syntax.TypeParam, targ int) string {
 func constraintName(te syntax.TypeExpr) string {
     if te is syntax.TNamed(n) {
         if n.Mod == "" && (n.Name == "any" || n.Name == "copy" || n.Name == "comparable" || n.Name == "ordered" || n.Name == "number" || n.Name == "clonable") {
-            return clone(n.Name)
+            return n.Name
         }
     }
     return ""
@@ -165,7 +165,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     let mut binds map[string]int
     let mut names []string
     for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i++ {
-        binds.set(clone(fd.TypeParams[i].Name), targs[i])
+        binds.set(fd.TypeParams[i].Name, targs[i])
         append(mut names, c.ts.str(targs[i]))
         if isConstParam(fd.TypeParams[i]) {
             continue
@@ -179,7 +179,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl int, targs0 []int, pos syn
     }
     let id = fd.Id
     let k = len(c.insts)
-    c.instKeys.set(own key, id)
+    c.instKeys.set(key, id)
     c.funcLoc.set(id, Loc{ Mod: loc.Mod, File: loc.File, Idx: -1 - k })
     let name = fmt.Sprintf("%v[%v]", funcName(fd), strings.Join(names, ", "))
     append(mut c.instInfo, InstInfo{ Tmpl: tmpl, Mod: loc.Mod, File: loc.File, Binds: clone(binds), Name: name, Archetype: archetype })
@@ -263,7 +263,7 @@ func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []int, pos syn
             }
         }
         if isConstParam(tps[i]) && targs[i] != TInvalid {
-            consts.set(clone(tps[i].Name), str(c.ts.list[targs[i]].Len))
+            consts.set(tps[i].Name, str(c.ts.list[targs[i]].Len))
         }
     }
     return consts
@@ -382,7 +382,7 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
         let reps = []int{TInt, TFloat}
         return reps[r % 2]
     }
-    let mut n = Named{ Kind: NStruct, Mod: m, File: f, Name: clone(tp.Name), Pos: tp.Pos, Decl: -1 }
+    let mut n = Named{ Kind: NStruct, Mod: m, File: f, Name: tp.Name, Pos: tp.Pos, Decl: -1 }
     append(mut n.FieldNames, "")
     append(mut n.FieldTags, "")
     append(mut n.FieldPos, tp.Pos)
@@ -407,8 +407,8 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
             let names = c.ts.named[ni].IMSigs.keys()
             for i in 0..len(names) {
                 let sig, _ = c.ts.named[ni].IMSigs.get(names[i])
-                c.ts.named[idx].Methods.set(clone(names[i]), -1)
-                c.ts.named[idx].MSigs.set(clone(names[i]), sig)
+                c.ts.named[idx].Methods.set(names[i], -1)
+                c.ts.named[idx].MSigs.set(names[i], sig)
             }
         } else if it != TInvalid {
             c.errorf(tp.Pos, fmt.Sprintf("%v is not a constraint (any, copy, comparable, ordered, number, clonable, or an interface)", c.ts.str(it)))
@@ -425,7 +425,7 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl in
     let mut index map[string]int
     let mut targs []int
     for i in 0..len(fd.TypeParams) {
-        index.set(clone(fd.TypeParams[i].Name), i)
+        index.set(fd.TypeParams[i].Name, i)
         append(mut targs, TInvalid)
     }
     for let mut i = 0; i < len(call.Args) && i < len(fd.Params); i++ {
@@ -653,7 +653,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     let mut targs = clone(targs0)
     let gt0, _ = c.genTypes.get(sym)
     let tps0 = genTypeParams(p, gt0)
-    let tname0 = clone(c.syms[sym].Name)
+    let tname0 = c.syms[sym].Name
     let _ = c.constBinds(tps0, mut targs, pos, tname0)
     let mut parts []string
     for i in 0..len(targs) {
@@ -666,11 +666,11 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     }
     let gt, _ = c.genTypes.get(sym)
     let tps = genTypeParams(p, gt)
-    let tname = clone(c.syms[sym].Name)
+    let tname = c.syms[sym].Name
     let mut names []string
     let mut binds map[string]int
     for i in 0..len(tps) {
-        binds.set(clone(tps[i].Name), targs[i])
+        binds.set(tps[i].Name, targs[i])
         append(mut names, c.ts.str(targs[i]))
         if !archetype && !isConstParam(tps[i]) {
             let why = c.satisfies(p, targs[i], tps[i].Constraint, gt.Mod, gt.File)
@@ -684,14 +684,14 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
         n.Decl = ed.Id
         for j in 0..len(ed.Variants) {
-            append(mut n.VariantNames, clone(ed.Variants[j].Name))
+            append(mut n.VariantNames, ed.Variants[j].Name)
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
         n.Decl = sd.Id
         for j in 0..len(sd.Fields) {
-            append(mut n.FieldNames, clone(sd.Fields[j].Name))
-            append(mut n.FieldTags, clone(sd.Fields[j].Tag))
+            append(mut n.FieldNames, sd.Fields[j].Name)
+            append(mut n.FieldTags, sd.Fields[j].Tag)
             append(mut n.FieldPos, sd.Fields[j].TagPos)
             if sd.Fields[j].Tag != "" {
                 c.checkTag(sd.Fields[j].Tag, sd.Fields[j].TagPos)
@@ -699,7 +699,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
         }
     }
     let t = c.ts.newNamed(own n)
-    c.typeInsts.set(own key, t)
+    c.typeInsts.set(key, t)
     let idx = c.ts.namedOf(t)
     c.instOf.set(idx, sym)
     c.instArgs.set(idx, clone(targs))
@@ -738,7 +738,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     if rt is syntax.TNamed(nt) {
         for let mut i = 0; i < len(nt.Args) && i < len(targs); i++ {
             if nt.Args[i] is syntax.TNamed(a) {
-                binds.set(clone(a.Name), targs[i])
+                binds.set(a.Name, targs[i])
             } else {
                 c.errorf(fd.Pos, "a method's receiver names the type parameters: func (x T[A, B]) ...")
             }
@@ -750,7 +750,7 @@ func (c mut Checker) instMethod(p load.Program, tmpl int, targs []int, archetype
     for bn in bnames {
         let bt, _ = binds.get(bn)
         if bt != TInvalid && c.ts.kind(bt) == KConst {
-            consts.set(clone(bn), str(c.ts.list[bt].Len))
+            consts.set(bn, str(c.ts.list[bt].Len))
         }
     }
     c.renumberInst(mut fd, consts)
@@ -860,8 +860,8 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
     let esym, _ = c.genVariantOf.get(vsym)
     let gt, _ = c.genTypes.get(esym)
     let tps = genTypeParams(p, gt)
-    let ename = clone(c.syms[esym].Name)
-    let vname = clone(c.syms[vsym].Name)
+    let ename = c.syms[esym].Name
+    let vname = c.syms[vsym].Name
     let mut targs []int
     if hasExplicit {
         if len(explicit) != len(tps) {
@@ -884,7 +884,7 @@ func (c mut Checker) variantInst(p load.Program, vsym int, explicit []int, hasEx
         }
         let mut index map[string]int
         for i in 0..len(tps) {
-            index.set(clone(tps[i].Name), i)
+            index.set(tps[i].Name, i)
             append(mut targs, TInvalid)
         }
         if hasCall {

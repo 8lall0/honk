@@ -36,7 +36,7 @@ func canonical(key string) string {
         let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
             strings.IndexByte("!#$%&'*+.^_`|~", c) >= 0
         if !ok {
-            return clone(key)
+            return key
         }
     }
     let mut b []u8
@@ -71,7 +71,7 @@ func (h Header) Get(key string) string {
     if i < 0 || len(h.vals[i]) == 0 {
         return ""
     }
-    return clone(h.vals[i][0])
+    return h.vals[i][0]
 }
 
 func (h Header) Values(key string) []string {
@@ -86,10 +86,10 @@ func (h mut Header) Add(key string, value string) {
     let i = h.index(key)
     if i < 0 {
         append(mut h.keys, canonical(key))
-        append(mut h.vals, []string{clone(value)})
+        append(mut h.vals, []string{value})
         return
     }
-    append(mut h.vals[i], clone(value))
+    append(mut h.vals[i], value)
 }
 
 func (h mut Header) Set(key string, value string) {
@@ -98,7 +98,7 @@ func (h mut Header) Set(key string, value string) {
         h.Add(key, value)
         return
     }
-    h.vals[i] = []string{clone(value)}
+    h.vals[i] = []string{value}
 }
 
 func (h mut Header) Del(key string) {
@@ -471,8 +471,8 @@ func (r mut Reader) ReadForm() (Form, error) {
                 vs = old
             }
             let text, _ = string(clone(p.Body))
-            append(mut vs, own text)
-            form.Value.set(clone(name), own vs)
+            append(mut vs, text)
+            form.Value.set(name, own vs)
             continue
         }
         let mut fs []FileHeader
@@ -481,7 +481,7 @@ func (r mut Reader) ReadForm() (Form, error) {
             fs = old
         }
         append(mut fs, FileHeader{ Filename: filename, Header: clone(p.Header), Size: len(p.Body), Content: clone(p.Body) })
-        form.File.set(clone(name), own fs)
+        form.File.set(name, own fs)
     }
     return form, error.No
 }
@@ -502,7 +502,7 @@ func NewWriter() Writer {
 }
 
 func (w Writer) Boundary() string {
-    return clone(w.boundary)
+    return w.boundary
 }
 
 // SetBoundary sets the boundary (before any part: 1 to 70 of RFC 2046's
@@ -522,13 +522,13 @@ func (w mut Writer) SetBoundary(boundary string) error {
         }
         return error("mime: invalid boundary character")
     }
-    w.boundary = clone(boundary)
+    w.boundary = boundary
     return error.No
 }
 
 // FormDataContentType is the Content-Type of the form being written.
 func (w Writer) FormDataContentType() string {
-    let mut b = clone(w.boundary)
+    let mut b = w.boundary
     if strings.ContainsAny(b, "()<>@,;:\\\"/[]?= ") {
         b = format("\"%v\"", b)
     }

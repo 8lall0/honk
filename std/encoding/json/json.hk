@@ -48,7 +48,7 @@ func Float(f f64) (Value, error) {
         // e-07 → e-7, as Go
         s = clone(s[0:n - 2]) + clone(s[n - 1:n])
     }
-    return Num(own s), error.No
+    return Num(s), error.No
 }
 
 // ---------- reading ----------
@@ -71,7 +71,7 @@ func Parse(data string) (Value, error) {
         }
     }
     if p.err != "" {
-        return Null, error(clone(p.err))
+        return Null, error(p.err)
     }
     return v, error.No
 }
@@ -673,7 +673,7 @@ func (v Value) Keys() []string {
     let mut out []string
     if v is Object(ms) {
         for i in 0..len(ms) {
-            append(mut out, clone(ms[i].Key))
+            append(mut out, ms[i].Key)
         }
     }
     return out
@@ -682,7 +682,7 @@ func (v Value) Keys() []string {
 // AsString returns a string's text.
 func (v Value) AsString() (string, bool) {
     if v is String(s) {
-        return clone(s), true
+        return s, true
     }
     return "", false
 }

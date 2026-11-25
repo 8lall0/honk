@@ -99,7 +99,7 @@ func mathFn(name string) string {
         "llvm.maximum.f64", "llvm.minimum.f64"}
     for i in 0..len(names) {
         if names[i] == name {
-            return clone(fns[i])
+            return fns[i]
         }
     }
     return ""
@@ -182,10 +182,10 @@ func (g mut Gen) nativeBody(key string) string {
         return g.zoneNative(key == "std/time.zone_name")
     }
     if key == "std/os.GOOS" {
-        return sp("\n  ret %%str %s", g.strConst(clone(g.goos)))
+        return sp("\n  ret %%str %s", g.strConst(g.goos))
     }
     if key == "std/os.GOARCH" {
-        return sp("\n  ret %%str %s", g.strConst(clone(g.arch)))
+        return sp("\n  ret %%str %s", g.strConst(g.arch))
     }
     if key == "std/os/exec.windows" {
         return sp("\n  ret i1 %t", boolStr(g.goos == "windows"))
@@ -274,7 +274,7 @@ func (g mut Gen) unicodeTable(name string) (string, int) {
     }
     let text, n = unicodeTableText(name)
     append(mut g.globals, text)
-    g.utabs.set(clone(name), n)
+    g.utabs.set(name, n)
     return global, n
 }
 
@@ -321,7 +321,7 @@ func dedupeDecls(text string) string {
             if seen.has(line) {
                 continue
             }
-            seen.set(clone(line), true)
+            seen.set(line, true)
         }
         append(mut out, line)
         append(mut out, "\n")
@@ -1446,7 +1446,7 @@ ok:
   ret i64 %r64`
     }
     if !g.helpers.has(decl) {
-        g.helpers.set(clone(decl), true)
+        g.helpers.set(decl, true)
         append(mut g.globals, decl + "\n")
     }
     return body
@@ -1465,7 +1465,7 @@ func (g mut Gen) certStoreNative(name string) string {
     }
     let decls = "declare ptr @CertOpenSystemStoreW(ptr, ptr)\ndeclare ptr @CertEnumCertificatesInStore(ptr, ptr)\ndeclare i32 @CertCloseStore(ptr, i32)\n@.honk_root_store = private unnamed_addr constant [5 x i16] [i16 82, i16 79, i16 79, i16 84, i16 0]"
     if !g.helpers.has(decls) {
-        g.helpers.set(clone(decls), true)
+        g.helpers.set(decls, true)
         append(mut g.globals, decls + "\n")
     }
     match name {
@@ -1638,7 +1638,7 @@ func (g mut Gen) simdNative(name string) string {
     }
     let isF = kind == 'f'
     if op == "add" || op == "sub" || op == "mul" || op == "div" || op == "and" || op == "or" || op == "xor" {
-        let mut ins = clone(op)
+        let mut ins = op
         if isF {
             ins = "f" + op
         }

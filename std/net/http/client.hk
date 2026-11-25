@@ -87,7 +87,7 @@ let MethodQuery = "QUERY"
 // NewRequest makes a request of method (GET if empty) for target with
 // body.
 func NewRequest(method string, target string, body []u8) (Request, error) {
-    let mut m = clone(method)
+    let mut m = method
     if m == "" {
         m = "GET"
     }
@@ -96,7 +96,7 @@ func NewRequest(method string, target string, body []u8) (Request, error) {
     }
     let u, ?err = url.Parse(target)
     let mut req = Request{ Method: m, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Body: NewBody(body), ContentLength: len(body) }
-    req.Host = clone(u.Host)
+    req.Host = u.Host
     req.URL = u
     return req, error.No
 }
@@ -228,7 +228,7 @@ func (c Client) Do(req Request) (Response, error) {
             cur.Header.Del("Www-Authenticate")
             cur.Header.Del("Cookie")
         }
-        cur.Host = clone(target.Host)
+        cur.Host = target.Host
         cur.URL = target
     }
 }
@@ -322,7 +322,7 @@ func (c Client) roundTrip(req mut Request, dl time.Time) (Response, error) {
         let h = newH2Handle()
         if c.pooled {
             c.pool.Lock(func(p mut idlePool) {
-                append(mut p.h2s, h2entry{ key: clone(key), h: h })
+                append(mut p.h2s, h2entry{ key: key, h: h })
             })
         }
         thread.Spawn(h2Loop(own conn, own rd, own h2c, h, c.pooled))
@@ -436,7 +436,7 @@ func (c Client) attach(resp mut Response, key string, conn own transport, rd own
         return
     }
     let cl = make(chan client1, 1)
-    send(cl, client1{ c: cn, rd: r, fr: f, reuse: reuse, pool: c.pool, pooled: c.pooled, max: max, key: clone(key) })
+    send(cl, client1{ c: cn, rd: r, fr: f, reuse: reuse, pool: c.pool, pooled: c.pooled, max: max, key: key })
     resp.Body = Body{ kind: bodyClient, cl: cl }
 }
 
@@ -449,7 +449,7 @@ func releaseTo(pool sync.Mutex[idlePool], pooled bool, max int, key string, conn
     }
     let mut cn = conn
     let _ = cn.SetDeadline(time.Time{})
-    let mut ic = idleConn{ key: clone(key), conn: cn, rd: rd, since: time.Now() }
+    let mut ic = idleConn{ key: key, conn: cn, rd: rd, since: time.Now() }
     pool.Lock(func(p mut idlePool) {
         let mut n = 0
         for i in 0..len(p.conns) {
@@ -511,9 +511,9 @@ func sendBody(c mut transport, b mut Body, chunked bool, length int) error {
 func exchange(conn own transport, rd own reader, req mut Request) (Response, error, bool, transport, reader, framing, bool) {
     let mut cn = conn
     let mut r = rd
-    let mut host = clone(req.Host)
+    let mut host = req.Host
     if host == "" {
-        host = clone(req.URL.Host)
+        host = req.URL.Host
     }
     let mut head = format("%v %v HTTP/1.1\r\nHost: %v\r\n", req.Method, req.URL.RequestURI(), host)
     let mut ua = req.Header.Get("User-Agent")
@@ -571,7 +571,7 @@ func exchange(conn own transport, rd own reader, req mut Request) (Response, err
         resp = Response{}
         resp.Proto = clone(line[0:sp])
         resp.Status = strings.TrimLeft(clone(line[sp + 1:len(line)]), " ")
-        let mut code = clone(resp.Status)
+        let mut code = resp.Status
         let sp2 = strings.Index(code, " ")
         if sp2 >= 0 {
             code = clone(code[0:sp2])

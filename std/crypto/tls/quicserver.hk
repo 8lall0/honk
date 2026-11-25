@@ -70,12 +70,12 @@ func (q QUICServer) PeerParams() []u8 {
 }
 
 func (q QUICServer) NegotiatedProtocol() string {
-    return clone(q.alpn)
+    return q.alpn
 }
 
 // ServerName is the name the client asked for (SNI).
 func (q QUICServer) ServerName() string {
-    return clone(q.serverName)
+    return q.serverName
 }
 
 // Alert is the TLS alert of a failed handshake (0: none).
@@ -190,7 +190,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     // ALPN: QUIC requires one
     for let mut i = 0; i < len(q.config.NextProtos) && q.alpn == ""; i++ {
         if hasString(ch.alpn, q.config.NextProtos[i]) {
-            q.alpn = clone(q.config.NextProtos[i])
+            q.alpn = q.config.NextProtos[i]
         }
     }
     if q.alpn == "" {
@@ -203,7 +203,7 @@ func (q mut QUICServer) hello(msg []u8) error {
     let cert = clone(q.config.Certificates[idx])
     let scheme, _ = pickScheme(cert, ch.schemes, true)
     q.peerParams = clone(ch.quicParams)
-    q.serverName = clone(ch.serverName)
+    q.serverName = ch.serverName
     let share, ?kerr = newKeyShare(ch.shareGroup[pick])
     let shared, serr = share.shared(ch.shareKey[pick])
     if serr != error.No {

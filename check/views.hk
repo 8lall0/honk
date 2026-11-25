@@ -57,7 +57,7 @@ func (c mut Checker) viewCallee(ci CallInfo) int {
             return ifaceBase - k
         }
     }
-    append(mut c.ifaceCallees, IfaceCallee{ Iface: t, Method: clone(ci.Name) })
+    append(mut c.ifaceCallees, IfaceCallee{ Iface: t, Method: ci.Name })
     return ifaceBase - (len(c.ifaceCallees) - 1)
 }
 
@@ -132,7 +132,7 @@ func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, f
     } else if callee < 0 && callee > ifaceBase {
         c.errorf(pos, fmt.Sprintf("%v: a view can be passed as mut only to a function the compiler can see, not a function value", fname))
     } else {
-        append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: what, Name: clone(fname) })
+        append(mut c.viewArgs, ViewArg{ To: ParamRef{ Fn: callee, Idx: i }, Pos: pos, What: what, Name: fname })
     }
 }
 

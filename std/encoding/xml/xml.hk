@@ -151,7 +151,7 @@ func HTMLAutoClose() []string {
 func HTMLEntity() map[string]string {
     let mut m map[string]string
     for i in 0..len(htmlEntityNames) {
-        m.set(clone(htmlEntityNames[i]), clone(htmlEntityValues[i]))
+        m.set(htmlEntityNames[i], htmlEntityValues[i])
     }
     return m
 }
@@ -199,13 +199,13 @@ func (d mut Decoder) Token() (any, error) {
                 let ok = d.ns.has(a.Name.Local)
                 let mut v, _ = d.ns.getClone(a.Name.Local)
                 d.pushNs(a.Name.Local, v, ok)
-                d.ns.set(clone(a.Name.Local), clone(a.Value))
+                d.ns.set(a.Name.Local, a.Value)
             }
             if a.Name.Space == "" && a.Name.Local == xmlnsPrefix {
                 let ok = d.ns.has("")
                 let mut v, _ = d.ns.getClone("")
                 d.pushNs("", v, ok)
-                d.ns.set("", clone(a.Value))
+                d.ns.set("", a.Value)
             }
         }
         d.pushElement(se.Name)
@@ -240,9 +240,9 @@ func (d mut Decoder) translate(n mut Name, isElementName bool) {
     }
     if d.ns.has(n.Space) {
         let v, _ = d.ns.get(n.Space)
-        n.Space = clone(v)
+        n.Space = v
     } else if n.Space == "" {
-        n.Space = clone(d.DefaultSpace)
+        n.Space = d.DefaultSpace
     }
 }
 
@@ -302,7 +302,7 @@ func (d mut Decoder) pushElement(name Name) {
 }
 
 func (d mut Decoder) pushNs(local string, url string, ok bool) {
-    d.push(stkNs, Name{ Space: clone(url), Local: clone(local) }, ok)
+    d.push(stkNs, Name{ Space: url, Local: local }, ok)
 }
 
 func (d mut Decoder) popElement(t mut EndElement) bool {
@@ -323,7 +323,7 @@ func (d mut Decoder) popElement(t mut EndElement) bool {
         return false
     }
     if s.name.Space != name.Space {
-        let mut ns = clone(name.Space)
+        let mut ns = name.Space
         if name.Space == "" {
             ns = "\"\""
         }
@@ -334,7 +334,7 @@ func (d mut Decoder) popElement(t mut EndElement) bool {
     for len(d.stk) > 0 && d.stk[len(d.stk) - 1].kind != stkStart && d.stk[len(d.stk) - 1].kind != stkEOF {
         let e, _ = d.pop()
         if e.ok {
-            d.ns.set(clone(e.name.Local), clone(e.name.Space))
+            d.ns.set(e.name.Local, e.name.Space)
         } else {
             d.ns.del(e.name.Local)
         }
@@ -635,7 +635,7 @@ func (d mut Decoder) rawToken() (any, error) {
                 return d.fail()
             }
             d.ungetc(e)
-            a.Value = clone(a.Name.Local)
+            a.Value = a.Name.Local
         } else {
             d.space()
             let data, vok = d.attrval()
@@ -907,7 +907,7 @@ func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
                             haveText = true
                         } else if d.Entity.has(s) {
                             let t2, _ = d.Entity.get(s)
-                            text = clone(t2)
+                            text = t2
                             haveText = true
                         }
                     }

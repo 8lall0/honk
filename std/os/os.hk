@@ -121,11 +121,11 @@ func OpenAppend(name string) (File, error) {
 
 func openMode(name string, mode int) (File, error) {
     let fd, ?err = open_fd(name, mode)
-    return File{ fd: fd, name: clone(name), open: true }, error.No
+    return File{ fd: fd, name: name, open: true }, error.No
 }
 
 func (f File) Name() string {
-    return clone(f.name)
+    return f.name
 }
 
 func (f File) Fd() int {
@@ -222,7 +222,7 @@ struct FileInfo {
 
 // Name returns the last element of the path the info was taken from.
 func (fi FileInfo) Name() string {
-    return clone(fi.name)
+    return fi.name
 }
 
 // Size is the length in bytes of a regular file (system-dependent for
@@ -381,7 +381,7 @@ struct DirEntry {
 }
 
 func (e DirEntry) Name() string {
-    return clone(e.name)
+    return e.name
 }
 
 func (e DirEntry) IsDir() bool {
@@ -400,7 +400,7 @@ func ReadDir(name string) ([]DirEntry, error) {
         if err == error.No {
             dir = fi.IsDir()
         }
-        append(mut entries, DirEntry{ name: clone(names[i]), dir: dir, path: clone(full) })
+        append(mut entries, DirEntry{ name: names[i], dir: dir, path: full })
     }
     return entries, error.No
 }

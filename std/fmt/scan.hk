@@ -119,7 +119,7 @@ func (s mut ss) unreadRune() {
 
 func (s mut ss) fail(msg string) {
     if s.err == error.No {
-        s.err = error(clone(msg))
+        s.err = error(msg)
     }
 }
 
@@ -302,7 +302,7 @@ func (s mut ss) scanNumber(rd mut io.Reader, digits string, haveDigits bool) str
     }
     for s.accept(mut rd, digits) {
     }
-    return clone(s.buf)
+    return s.buf
 }
 
 func (s mut ss) scanRune(rd mut io.Reader, bits int) int {
@@ -416,11 +416,11 @@ func (s mut ss) scanUint(rd mut io.Reader, verb rune, bits int) u64 {
 func (s mut ss) floatToken(rd mut io.Reader) string {
     s.buf = ""
     if s.accept(mut rd, "nN") && s.accept(mut rd, "aA") && s.accept(mut rd, "nN") {
-        return clone(s.buf)
+        return s.buf
     }
     s.accept(mut rd, signChars)
     if s.accept(mut rd, "iI") && s.accept(mut rd, "nN") && s.accept(mut rd, "fF") {
-        return clone(s.buf)
+        return s.buf
     }
     let mut digits = decimalDigits + "_"
     let mut exp = "eEpP"
@@ -439,7 +439,7 @@ func (s mut ss) floatToken(rd mut io.Reader) string {
         for s.accept(mut rd, decimalDigits + "_") {
         }
     }
-    return clone(s.buf)
+    return s.buf
 }
 
 func (s mut ss) scanFloat(rd mut io.Reader, verb rune, single bool) f64 {

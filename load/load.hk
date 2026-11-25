@@ -75,7 +75,7 @@ func (l mut loader) errorf(pos syntax.Pos, msg own string) {
 
 // fileIndex records a display path for positions.
 func (l mut loader) fileIndex(name string) int {
-    append(mut l.fileNames, clone(name))
+    append(mut l.fileNames, name)
     return len(l.fileNames) - 1
 }
 
@@ -176,7 +176,7 @@ func isPrefixName(name string, prefix string) bool {
 }
 
 func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syntax.Diag) {
-    let mut l = loader{ arch: clone(arch), nextId: 1, tests: tests }
+    let mut l = loader{ arch: arch, nextId: 1, tests: tests }
     append(mut l.fileNames, "")
     let abs, aerr = absPath(dir)
     if aerr != error.No {
@@ -196,7 +196,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         l.errorf(syntax.Pos{}, fmt.Sprintf("unsupported target architecture %v (amd64 or arm64)", strconv.Quote(arch)))
         return l.failed()
     }
-    l.root = clone(root)
+    l.root = root
     if !l.readTrusted() || !l.readMod() {
         return l.failed()
     }
@@ -207,16 +207,16 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     let mut stdRoot = os.Getenv("HONKROOT")
     let ownStd = isFile(path.Join(root, "std", "fmt", "fmt.hk")) && isFile(path.Join(root, "check", "check.hk"))
     if tests && strings.HasPrefix(rel, "std/") && isFile(path.Join(root, "std", "fmt", "fmt.hk")) {
-        l.stdTest = clone(rel)
-        stdRoot = clone(root)
+        l.stdTest = rel
+        stdRoot = root
     } else if stdRoot == "" && ownStd {
         // the compiler's own tree: its std from disk, not the copy embedded in
         // the compiler building it (which may be older than the sources)
-        stdRoot = clone(root)
+        stdRoot = root
     }
     let std, why = stdSourcesIn(stdRoot)
     if why != "" {
-        l.errorf(syntax.Pos{}, own why)
+        l.errorf(syntax.Pos{}, why)
         return l.failed()
     }
     l.std = std
@@ -226,7 +226,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     l.load("std/internal/trace", "std/internal/trace", syntax.Pos{ File: mainFile })
     let mut main = 0
     if l.stdTest != "" {
-        let sp = clone(l.stdTest)
+        let sp = l.stdTest
         main = l.load(sp, sp, syntax.Pos{ File: mainFile })
     } else {
         main = l.load("", abs, syntax.Pos{ File: mainFile })
@@ -250,7 +250,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         }
         append(mut mods, take(mut l.mods[l.order[i]]))
     }
-    let p = Program{ Root: take(mut l.root), Name: name, Arch: clone(arch), Main: mainIdx, Modules: mods,
+    let p = Program{ Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
         FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main" }
     let mut none []syntax.Diag
     return p, none
@@ -291,11 +291,11 @@ func absPath(dir string) (string, error) {
 // parent is the directory above p, or p itself at the top (/ or C:).
 func parent(p string) string {
     if p == "/" || (len(p) == 2 && p[1] == ':') {
-        return clone(p)
+        return p
     }
     let d = path.Dir(p)
     if d == "." {
-        return clone(p)
+        return p
     }
     return d
 }
@@ -320,7 +320,7 @@ func relSlash(root string, p string) string {
     if strings.HasPrefix(p, prefix) {
         return clone(p[len(prefix):len(p)])
     }
-    return clone(p)
+    return p
 }
 
 // ---------- honk.mod and trusted ----------
@@ -329,7 +329,7 @@ func relSlash(root string, p string) string {
 // its 'link <name>' lines (passed to clang as -l<name>).
 func Links(dir string) []string {
     let mut out []string
-    let mut d = clone(dir)
+    let mut d = dir
     for {
         let data, err = os.ReadFile(path.Join(d, "honk.mod"))
         if err == error.No {
@@ -338,7 +338,7 @@ func Links(dir string) []string {
             for i in 0..len(lines) {
                 let fields = strings.Fields(lines[i])
                 if len(fields) == 2 && fields[0] == "link" {
-                    append(mut out, clone(fields[1]))
+                    append(mut out, fields[1])
                 }
             }
             return out
@@ -352,7 +352,7 @@ func Links(dir string) []string {
 }
 
 func (l mut loader) findRoot(dir string) (string, string, bool) {
-    let mut d = clone(dir)
+    let mut d = dir
     for {
         let modPath = path.Join(d, "honk.mod")
         let data, err = os.ReadFile(modPath)
@@ -366,7 +366,7 @@ func (l mut loader) findRoot(dir string) (string, string, bool) {
                 }
                 let fields = strings.Fields(text)
                 if len(fields) == 2 && fields[0] == "module" {
-                    return d, clone(fields[1]), true
+                    return d, fields[1], true
                 }
                 let f = l.fileIndex(modPath)
                 l.errorf(syntax.Pos{ File: f, Line: i + 1, Col: 1 }, "expected 'module <name>'")
@@ -430,7 +430,7 @@ func (l mut loader) readMod() bool {
     let m, line, msg = ParseMod(src)
     if line != 0 {
         let f = l.fileIndex("honk.mod")
-        l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, clone(msg))
+        l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, msg)
         return false
     }
     l.mod = m
@@ -450,7 +450,7 @@ func (l mut loader) readMod() bool {
         for ln in strings.Split(vtext, "\n") {
             let f = strings.Fields(ln)
             if len(f) == 2 {
-                listed.set(clone(f[0]), clone(f[1]))
+                listed.set(f[0], f[1])
             }
         }
         let reqs = clone(l.mod.Requires)
@@ -463,7 +463,7 @@ func (l mut loader) readMod() bool {
                     fmt.Sprintf("vendor/modules.txt does not have %v %v: run honk mod vendor", r.Path, r.Version))
                 return false
             }
-            l.depDirs.set(clone(r.Path), path.Join(l.root, "vendor", r.Path))
+            l.depDirs.set(r.Path, path.Join(l.root, "vendor", r.Path))
         }
         return true
     }
@@ -485,13 +485,13 @@ func (l mut loader) readMod() bool {
                 for rp in l.mod.Replaces {
                     if rp.Path == r.Path {
                         line = rp.Line
-                        written = clone(rp.Dir)
+                        written = rp.Dir
                     }
                 }
                 l.errorf(syntax.Pos{ File: f, Line: line, Col: 1 }, fmt.Sprintf("replace %v: %v has no honk.mod", r.Path, written))
                 return false
             }
-            l.depDirs.set(clone(r.Path), clone(rdir))
+            l.depDirs.set(r.Path, rdir)
             continue
         }
         if !sums.has(r.Path + " " + r.Version) {
@@ -500,7 +500,7 @@ func (l mut loader) readMod() bool {
                 fmt.Sprintf("missing honk.sum entry for %v %v: run honk mod download", r.Path, r.Version))
             return false
         }
-        l.depDirs.set(clone(r.Path), ModDir(cache, r.Path, r.Version))
+        l.depDirs.set(r.Path, ModDir(cache, r.Path, r.Version))
     }
     return true
 }
@@ -513,9 +513,9 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
     if l.depSeen.has(r.Path) {
         return
     }
-    l.depSeen.set(clone(r.Path), true)
+    l.depSeen.set(r.Path, true)
     let mut none []Require
-    l.depReqs.set(clone(r.Path), own none)
+    l.depReqs.set(r.Path, own none)
     let mut dir, _ = l.depDirs.getClone(r.Path)
     let data, err = os.ReadFile(path.Join(dir, "honk.mod"))
     if err != error.No {
@@ -527,7 +527,7 @@ func (l mut loader) depCheck(dep int, from syntax.Pos) {
         l.errorf(from, fmt.Sprintf("%v@%v/honk.mod:%v: %v", r.Path, r.Version, line, msg))
         return
     }
-    l.depReqs.set(clone(r.Path), clone(m.Requires))
+    l.depReqs.set(r.Path, clone(m.Requires))
     for q in m.Requires {
         let k = ownerOf(l.mod.Requires, q.Path)
         if k < 0 || l.mod.Requires[k].Path != q.Path || CompareVersions(l.mod.Requires[k].Version, q.Version) < 0 {
@@ -598,7 +598,7 @@ func displayPath(p string) string {
     if p == "" {
         return "main"
     }
-    return clone(p)
+    return p
 }
 
 // stdSources is the standard library: the copy embedded in the compiler,
@@ -635,8 +635,8 @@ func StdModules() []string {
         }
         let mod = clone(p[4:slash])
         if !seen.has(mod) {
-            seen.set(clone(mod), true)
-            append(mut out, own mod)
+            seen.set(mod, true)
+            append(mut out, mod)
         }
     }
     sort.Strings(mut out)
@@ -695,7 +695,7 @@ func (l loader) stdFiles(dir string) ([]string, bool) {
 func (l loader) stdSource(p string) string {
     for i in 0..len(l.std) {
         if l.std[i].Path == p {
-            return clone(l.std[i].Data)
+            return l.std[i].Data
         }
     }
     return ""
@@ -719,7 +719,7 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
         return idx
     }
     let idx = len(l.mods)
-    let mut trustPath = clone(importPath)
+    let mut trustPath = importPath
     if trustPath == "" {
         trustPath = relSlash(l.root, dir)
     }
@@ -729,13 +729,13 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
     // functions without a trusted file)
     let isStd = importPath != "" && strings.HasPrefix(trustPath, "std/")
     let trusted = listed || isStd
-    append(mut l.mods, Module{ Path: clone(importPath), Dir: clone(dir), Trusted: trusted })
-    l.byPath.set(clone(importPath), idx)
-    l.state.set(clone(importPath), 1)
+    append(mut l.mods, Module{ Path: importPath, Dir: dir, Trusted: trusted })
+    l.byPath.set(importPath, idx)
+    l.state.set(importPath, 1)
     append(mut l.stack, displayPath(importPath))
     l.fill(idx, importPath, dir, from)
     truncate(mut l.stack, len(l.stack) - 1)
-    l.state.set(clone(importPath), 2)
+    l.state.set(importPath, 2)
     return idx
 }
 
@@ -744,10 +744,10 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
 func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Pos) {
     // the standard library is built in; everything else is on disk
     let std = isStd(importPath)
-    let mut dir = clone(dir0)
+    let mut dir = dir0
     let mut names []string
     if std {
-        dir = clone(importPath)
+        dir = importPath
         let list, found = l.stdFiles(dir)
         if !found {
             l.errorf(from, fmt.Sprintf("no standard library module %v", importPath))
@@ -789,12 +789,12 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
             continue
         }
         if a == "" || a == l.arch {
-            append(mut kept, clone(names[i]))
+            append(mut kept, names[i])
         }
     }
     sort.Strings(mut kept)
     if len(kept) == 0 {
-        let mut shown = clone(dir)
+        let mut shown = dir
         if IsDepPath(importPath) {
             shown = l.depDisplay(importPath, "")
         } else if !std {
@@ -805,7 +805,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     }
     for i in 0..len(kept) {
         let full = path.Join(dir, kept[i])
-        let mut display = clone(full)
+        let mut display = full
         let mut src = ""
         if std {
             src = l.stdSource(full)
@@ -836,7 +836,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
         return
     }
     // every file in a directory must declare the same module
-    l.mods[idx].Name = clone(l.mods[idx].Files[0].Module)
+    l.mods[idx].Name = l.mods[idx].Files[0].Module
     for let mut i = 1; i < len(l.mods[idx].Files); i++ {
         if l.mods[idx].Files[i].Module != l.mods[idx].Name {
             l.errorf(l.mods[idx].Files[i].ModulePos, fmt.Sprintf("module %v conflicts with module %v in %v: all files in one directory must declare the same module", l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
@@ -852,7 +852,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
     }
     for let mut i = 0; i < len(l.mods[idx].Files); i++ {
         for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j++ {
-            let p = clone(l.mods[idx].Files[i].Imports[j].Path)
+            let p = l.mods[idx].Files[i].Imports[j].Path
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
             if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") || strings.HasSuffix(p, "/") {
                 l.errorf(ipos, fmt.Sprintf("invalid import path %v: paths are relative to the honk.mod root, like \"geometry\" or \"util/text\"", strconv.Quote(p)))
@@ -869,7 +869,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                     continue
                 }
                 let full = "std/" + p
-                l.mods[idx].Files[i].Imports[j].Path = clone(full) // the checker resolves imports by this path
+                l.mods[idx].Files[i].Imports[j].Path = full // the checker resolves imports by this path
                 l.load(full, full, ipos)
                 continue
             }
@@ -912,7 +912,7 @@ func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Po
                 let r = clone(l.mod.Requires[k])
                 let full = r.Path + "/" + p
                 let mut mdir, _ = l.depDirs.getClone(r.Path)
-                l.mods[idx].Files[i].Imports[j].Path = clone(full)
+                l.mods[idx].Files[i].Imports[j].Path = full
                 l.load(full, mdir + "/" + p, ipos)
                 continue
             }

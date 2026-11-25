@@ -26,7 +26,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             }
             let vsym = c.genVariantSym(x.X)
             if vsym >= 0 {
-                return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, clone(c.syms[vsym].Name))
+                return c.genVariantCall(p, call, vsym, c.typeArgs(p, x.Args), true, c.syms[vsym].Name)
             }
             let sym = c.genericSym(x.X)
             if sym >= 0 {
@@ -34,7 +34,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                 for i in 0..len(x.Args) {
                     append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
                 }
-                return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
+                return c.genericCall(p, call, c.syms[sym].Func, targs, true, c.syms[sym].Name)
             }
         }
         syntax.EIndex(x) {
@@ -51,7 +51,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             if vsym >= 0 {
                 let args, ok = indexAsType(x.Index)
                 if ok {
-                    return c.genVariantCall(p, call, vsym, c.typeArgs(p, args), true, clone(c.syms[vsym].Name))
+                    return c.genVariantCall(p, call, vsym, c.typeArgs(p, args), true, c.syms[vsym].Name)
                 }
             }
             let sym = c.genericSym(x.X)
@@ -62,7 +62,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
                     for i in 0..len(args) {
                         append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
                     }
-                    return c.genericCall(p, call, c.syms[sym].Func, targs, true, clone(c.syms[sym].Name))
+                    return c.genericCall(p, call, c.syms[sym].Func, targs, true, c.syms[sym].Name)
                 }
             }
         }
@@ -194,7 +194,7 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         ci.Func = c.syms[sym].Func
         let t = c.callSig(p, call, sig, own ci, name)
         if c.syms[sym].Mod >= 0 && c.modPaths[c.syms[sym].Mod] == "std/embed" {
-            c.embedCall(p, call, clone(c.syms[sym].Name))
+            c.embedCall(p, call, c.syms[sym].Name)
         }
         return t
     } else if k == SymVariant {
@@ -395,13 +395,16 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
 func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname string, i int) int {
     let pos = exprPos(a.X)
     let callee = c.argCallee // before nested calls change it
-    let builtin = clone(c.argBuiltin)
+    let builtin = c.argBuiltin
     c.argCallee = -1
     if a.Mode == syntax.ModeMut && pt.Mode != syntax.ModeMut {
         c.errorf(pos, fmt.Sprintf("%v: argument %v is not mut; remove 'mut' at the call site", fname, i + 1))
     }
     if a.Mode == syntax.ModeOwn && pt.Mode != syntax.ModeOwn {
         c.errorf(pos, fmt.Sprintf("%v: argument %v is not taken by ownership; remove 'own' at the call site", fname, i + 1))
+    }
+    if a.Mode == syntax.ModeOwn && len(c.binds) == 0 {
+        append(mut c.redundant, RedundantAt{ pos: pos, id: exprId(a.X), kind: "own" })
     }
     if pt.Mode == syntax.ModeMut && a.Mode != syntax.ModeMut {
         c.errorf(pos, fmt.Sprintf("%v: argument %v is mut; write mut at the call site: %v(mut ...)", fname, i + 1, fname))
@@ -708,7 +711,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
         "keys" {
             let r = c.clonable(key)
             if r != "" {
-                c.errorf(f.Pos, own r)
+                c.errorf(f.Pos, r)
             }
             append(mut rs, c.ts.slice(key))
         }
@@ -728,7 +731,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
     let recv = ps[0]
     let sig = c.ts.function(own ps, own rs, false)
     let mut ci = newCallInfo(CallMapMethod)
-    ci.Name = clone(f.Name)
+    ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
     return c.callSig(p, call, sig, own ci, c.selString(f))
@@ -779,7 +782,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
     let recv = ps[0]
     let sig = c.ts.function(own ps, own rs, false)
     let mut ci = newCallInfo(CallRcMethod)
-    ci.Name = clone(f.Name)
+    ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
     return c.callSig(p, call, sig, own ci, c.selString(f))
@@ -804,7 +807,7 @@ func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.Se
         c.errorf(f.Pos, fmt.Sprintf("cannot call mut method %v.%v on %v: declare it with let mut", c.ts.named[n].Name, f.Name, exprString(f.X)))
     }
     let mut ci = newCallInfo(CallIface)
-    ci.Name = clone(f.Name)
+    ci.Name = f.Name
     ci.HasRecv = true
     ci.Recv = recv
     return c.callSig(p, call, sig, own ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
@@ -930,7 +933,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
     let mut rel = ""
     if len(call.Args) == 1 {
         if call.Args[0].X is syntax.EString(s) {
-            rel = clone(s.Val)
+            rel = s.Val
         }
     }
     if rel == "" {
@@ -949,7 +952,7 @@ func (c mut Checker) embedCall(p load.Program, call syntax.CallExpr, fname strin
             c.errorf(call.Pos, fmt.Sprintf("embed.File: cannot read %v: %v", clean, why))
             return
         }
-        c.info.Embeds.set(call.Id, own text)
+        c.info.Embeds.set(call.Id, text)
         return
     }
     let mut files []EmbedFile

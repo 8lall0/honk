@@ -81,7 +81,7 @@ func ParseMod(src string) (ModFile, int, string) {
             if len(fields) != 2 || fields[0] != "module" {
                 return m, i + 1, "expected 'module <name>'"
             }
-            m.Name = clone(fields[1])
+            m.Name = fields[1]
             continue
         }
         match fields[0] {
@@ -101,7 +101,7 @@ func ParseMod(src string) (ModFile, int, string) {
                         return m, i + 1, fmt.Sprintf("%v is required twice", fields[1])
                     }
                 }
-                append(mut m.Requires, Require{ Path: clone(fields[1]), Version: clone(fields[2]), Indirect: indirect, Line: i + 1 })
+                append(mut m.Requires, Require{ Path: fields[1], Version: fields[2], Indirect: indirect, Line: i + 1 })
             }
             "replace" {
                 if len(fields) != 4 || fields[2] != "=>" {
@@ -121,13 +121,13 @@ func ParseMod(src string) (ModFile, int, string) {
                         return m, i + 1, fmt.Sprintf("%v is replaced twice", fields[1])
                     }
                 }
-                append(mut m.Replaces, Replace{ Path: clone(fields[1]), Dir: clone(d), Line: i + 1 })
+                append(mut m.Replaces, Replace{ Path: fields[1], Dir: d, Line: i + 1 })
             }
             "link" {
                 if len(fields) != 2 {
                     return m, i + 1, "expected 'link <library>'"
                 }
-                append(mut m.Links, clone(fields[1]))
+                append(mut m.Links, fields[1])
             }
             else {
                 return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link)", strconv.Quote(fields[0]))
@@ -149,7 +149,7 @@ func FormatMod(m ModFile, reqs []Require) string {
     for l in m.Lines {
         let t = strings.TrimSpace(l)
         if !strings.HasPrefix(t, "require ") && !strings.HasPrefix(t, "require\t") {
-            append(mut kept, clone(l))
+            append(mut kept, l)
         }
     }
     for len(kept) > 0 && strings.TrimSpace(kept[len(kept) - 1]) == "" {
@@ -166,7 +166,7 @@ func FormatMod(m ModFile, reqs []Require) string {
                 if r.Indirect {
                     line += " // indirect"
                 }
-                append(mut group, own line)
+                append(mut group, line)
             }
         }
         sort.Strings(mut group)
@@ -303,14 +303,14 @@ func TreeHash(dir string) (string, error) {
 
 // listTree adds the files under dir/rel (relative paths).
 func listTree(dir string, rel string, files mut []string) error {
-    let mut here = clone(dir)
+    let mut here = dir
     if rel != "" {
         here = dir + "/" + rel
     }
     let entries, ?err = os.ReadDir(here)
     for e in entries {
         let name = e.Name()
-        let mut p = clone(name)
+        let mut p = name
         if rel != "" {
             p = rel + "/" + name
         }
@@ -319,7 +319,7 @@ func listTree(dir string, rel string, files mut []string) error {
                 let ?lerr = listTree(dir, p, mut files)
             }
         } else {
-            append(mut files, own p)
+            append(mut files, p)
         }
     }
     return error.No
@@ -346,7 +346,7 @@ func ReadSum(root string) (map[string]string, error) {
         if len(f) != 3 {
             return sums, error(fmt.Sprintf("honk.sum:%v: expected 'path version hash'", i + 1))
         }
-        sums.set(f[0] + " " + f[1], clone(f[2]))
+        sums.set(f[0] + " " + f[1], f[2])
     }
     return sums, error.No
 }
@@ -399,7 +399,7 @@ func depDirsUnder(dir string, imp string, owner string, out mut [][]string) {
         }
     }
     if hasHk {
-        append(mut out, []string{clone(imp), clone(owner)})
+        append(mut out, []string{imp, owner})
     }
     for e in entries {
         let n = e.Name()

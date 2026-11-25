@@ -59,7 +59,7 @@ func (m mut ServeMux) HandleFunc(pattern string, handler own func(mut ResponseWr
 func parsePattern(pattern string) route {
     let mut r route
     r.text = strings.TrimSpace(pattern)
-    let mut rest = clone(r.text)
+    let mut rest = r.text
     let slash = strings.Index(rest, "/")
     let sp = strings.IndexAny(rest, " \t")
     if sp >= 0 && (slash < 0 || sp < slash) {
@@ -104,7 +104,7 @@ func parsePattern(pattern string) route {
                 }
                 append(mut r.segs, segment{ kind: segMulti, text: strings.TrimSuffix(name, "...") })
             } else {
-                append(mut r.segs, segment{ kind: segWild, text: clone(name) })
+                append(mut r.segs, segment{ kind: segWild, text: name })
             }
             continue
         }
@@ -146,9 +146,9 @@ func matchPath(r route, segs []string, names mut []string, values mut []string) 
             if s.text != "" {
                 let mut rest []string
                 for j in i..len(segs) {
-                    append(mut rest, clone(segs[j]))
+                    append(mut rest, segs[j])
                 }
-                append(mut names, clone(s.text))
+                append(mut names, s.text)
                 append(mut values, strings.Join(rest, "/"))
             }
             return true
@@ -167,8 +167,8 @@ func matchPath(r route, segs []string, names mut []string, values mut []string) 
             if segs[i] == "" {
                 return false
             }
-            append(mut names, clone(s.text))
-            append(mut values, clone(segs[i]))
+            append(mut names, s.text)
+            append(mut values, segs[i])
         }
         i++
     }
@@ -216,9 +216,9 @@ func splitPath(escaped string) []string {
     for i in 0..len(parts) {
         let s, err = url.PathUnescape(parts[i])
         if err != error.No {
-            append(mut out, clone(parts[i]))
+            append(mut out, parts[i])
         } else {
-            append(mut out, own s)
+            append(mut out, s)
         }
     }
     return out
@@ -240,7 +240,7 @@ func (m ServeMux) find(host string, method string, segs []string, names mut []st
             continue
         }
         if !methodMatches(r, method) {
-            append(mut allowed, clone(r.method))
+            append(mut allowed, r.method)
             if r.method == "GET" {
                 append(mut allowed, "HEAD")
             }
@@ -260,7 +260,7 @@ func cleanPath(p string) string {
     if p == "" {
         return "/"
     }
-    let mut q = clone(p)
+    let mut q = p
     if q[0] != '/' {
         q = "/" + q
     }
@@ -274,7 +274,7 @@ func cleanPath(p string) string {
 func stripPort(h string) string {
     let colon = strings.LastIndex(h, ":")
     if colon < 0 || strings.HasSuffix(h, "]") {
-        return clone(h)
+        return h
     }
     return clone(h[0:colon])
 }
@@ -320,7 +320,7 @@ func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
             let mut uniq []string
             for i in 0..len(allowed) {
                 if len(uniq) == 0 || uniq[len(uniq) - 1] != allowed[i] {
-                    append(mut uniq, clone(allowed[i]))
+                    append(mut uniq, allowed[i])
                 }
             }
             w.Header.Set("Allow", strings.Join(uniq, ", "))
@@ -333,7 +333,7 @@ func (m ServeMux) serve(w mut ResponseWriter, r own Request) {
     for i in 0..len(names) {
         req.SetPathValue(names[i], values[i])
     }
-    req.Pattern = clone(m.routes[best].text)
+    req.Pattern = m.routes[best].text
     let h = m.routes[best].h
     h(mut w, mut req)
 }

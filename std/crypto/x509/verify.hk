@@ -49,7 +49,7 @@ func (p mut CertPool) AddCert(c Certificate) {
         list = old
     }
     append(mut list, len(p.certs))
-    p.bySubject.set(own key, own list)
+    p.bySubject.set(key, own list)
     append(mut p.certs, clone(c))
 }
 
@@ -237,7 +237,7 @@ func matchHostnames(pattern string, host string) bool {
 // VerifyHostname checks that c is valid for host (a name, or an IP
 // matched against the IP SANs), as Go's: no fallback to the common name.
 func (c Certificate) VerifyHostname(host string) error {
-    let mut candidate = clone(host)
+    let mut candidate = host
     if strings.HasPrefix(candidate, "[") && strings.HasSuffix(candidate, "]") {
         candidate = clone(candidate[1:len(candidate) - 1])
     }
@@ -376,14 +376,14 @@ func ipBytes(ip net.IP) []u8 {
     }
     for let mut i = 0; i < len(left); i++ {
         if left[i] != "" {
-            append(mut groups, clone(left[i]))
+            append(mut groups, left[i])
         }
     }
     for len(groups) + len(right) < 8 {
         append(mut groups, "0")
     }
     for i in 0..len(right) {
-        append(mut groups, clone(right[i]))
+        append(mut groups, right[i])
     }
     for let mut i = 0; i < len(groups); i++ {
         let mut v = 0

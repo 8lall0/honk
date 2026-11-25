@@ -78,12 +78,12 @@ func main() error {
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r mut http.Request) {
-        conns.Set(clone(r.RemoteAddr), true)
+        conns.Set(r.RemoteAddr, true)
         time.Sleep(200 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
     mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
-        conns.Set(clone(r.RemoteAddr), true)
+        conns.Set(r.RemoteAddr, true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
     mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
@@ -149,7 +149,7 @@ func main() error {
     // through a path losing every 7th datagram
     let front, ?ferr = net.ListenUDP("udp", "127.0.0.1:0")
     let paddr = front.LocalAddr()
-    gp.Go(proxy(own front, clone(addr)))
+    gp.Go(proxy(own front, addr))
     let mut lossy = http.NewClient()
     lossy.HTTP3 = true
     lossy.Timeout = 60 * time.Second

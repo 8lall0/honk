@@ -209,6 +209,7 @@ struct Checker {
     captured       map[int]bool      // every variable a closure captures
     specMovedSym   map[int]bool      // variables some speculative move kept (verify.hk: owned)
     specBorrowSym  map[int]bool      // speculative borrow bindings kept (verify.hk: borrows)
+    redundant      []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
     callReads      []map[int]bool    // the calls being walked: the roots their read arguments name
     ownRan         bool              // the ownership pass ran (no type errors)
     vlines         []string          // honk check -verify: the ownership IR being written (verify.hk)
@@ -246,6 +247,29 @@ struct Checker {
     hint           int              // the type valueOf expects of the next expression (TInvalid: none)
     want           int              // the expected type of the expression being checked (TInvalid: none)
     scopes         []map[string]int // local scopes, innermost last
+}
+
+// RedundantAt is a clone(x) or own x that a copy type makes useless.
+struct RedundantAt {
+    pos  syntax.Pos
+    id   int    // the value's expression
+    kind string // "clone" or "own"
+}
+
+// RedundantText lists the clone(s) and own s of strings outside generic
+// code (honk check with $HONK_REDUNDANT: a cleanup aid since strings
+// became shared copies): file:line:col kind per line (a clone at its
+// opening parenthesis, an own at its value).
+func (c Checker) RedundantText() string {
+    let mut out = ""
+    for r in c.redundant {
+        let t, ok = c.info.Types.get(r.id)
+        if !ok || c.ts.u(t) != TString {
+            continue
+        }
+        out += c.posText(r.pos) + " " + r.kind + "\n"
+    }
+    return out
 }
 
 func (c mut Checker) errorf(pos syntax.Pos, msg own string) {
@@ -291,7 +315,7 @@ func Check(p load.Program) Checker {
     }
     for m in 0..len(p.Modules) {
         c.byPath.set(clone(p.Modules[m].Path), m)
-        append(mut c.modNames, clone(p.Modules[m].Name))
+        append(mut c.modNames, p.Modules[m].Name)
         append(mut c.modPaths, clone(p.Modules[m].Path))
         append(mut c.modDirs, clone(p.Modules[m].Dir))
         append(mut c.trusted, p.Modules[m].Trusted)
@@ -1731,7 +1755,7 @@ func (c mut Checker) declareVar(s own Symbol) int {
         return c.newSym(own s)
     }
     let name = clone(s.Name)
-    let id = c.newSym(own s)
+    let id = c.newSym(s)
     c.scopes[top].set(own name, id)
     return id
 }

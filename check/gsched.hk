@@ -230,7 +230,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     let mut callArgs []string
     let mut addrs []string
     if isValue {
-        let fv = clone(f)
+        let fv = f
         f = h.t()
         fenv = h.t()
         h.line(sp("%s = load %%fn, ptr %%env", fv))
@@ -255,7 +255,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
             h.line(sp("%s = extractvalue %%iface %s, 1", desc, iv))
             h.line(sp("%s = call ptr @honk_method(ptr %s, i64 %d)", f, desc, str(ifaceID)))
             append(mut callArgs, sp("ptr %s", ifaceData))
-            append(mut addrs, own ap)
+            append(mut addrs, ap)
             continue
         }
         let ap = h.t()
@@ -268,7 +268,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
             h.line(sp("%s = load %s, ptr %s", v, lt, ap))
             append(mut callArgs, sp("%s %s", lt, v))
         }
-        append(mut addrs, own ap)
+        append(mut addrs, ap)
     }
     let results = clone(g.c.ts.list[sig].Results)
     let rt = g.resultTypeOf(results, pos)
@@ -342,7 +342,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
     }
     let mut nameArg = ""
     if isValue {
-        nameArg = clone(name)
+        nameArg = name
     } else {
         nameArg = g.strConst(name)
     }
@@ -489,18 +489,18 @@ func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, po
             }
         }
         if found && c.flag != "" && !g.c.isCopy(c.t) && (!g.c.ts.isIface(elem) || g.c.ts.isIface(c.t)) {
-            sv.addr = clone(c.addr)
-            sv.flag = clone(c.flag)
+            sv.addr = c.addr
+            sv.flag = c.flag
         } else {
             let v, _ = g.moveTo(p, call.Args[1].X, elem)
             sv.addr = g.alloca(et)
             g.emit(sp("store %s %s, ptr %s", et, v, sv.addr))
             sv.owned = g.needsDrop(elem)
         }
-        val = clone(sv.addr)
+        val = sv.addr
     } else {
         out = g.alloca(et)
-        val = clone(out)
+        val = out
     }
     let a1 = g.newTmp()
     let a2 = g.newTmp()
@@ -538,7 +538,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
             elem = g.selectArm(p, s.Arms[i].Send, true, s.Arms[i].Pos, i, n, arms, mut sv, mut out)
         }
         append(mut sends, own sv)
-        append(mut outs, own out)
+        append(mut outs, out)
         append(mut elems, elem)
     }
     let idx = g.newTmp()
@@ -566,7 +566,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     }
     g.stopCheck()
     let end = g.newLabel("select.end")
-    let mut other = clone(end)
+    let mut other = end
     if s.HasElse {
         other = g.newLabel("select.else")
     }
@@ -575,7 +575,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     for i in 0..n {
         let l = g.newLabel("select.arm")
         append(mut cases, sp("i64 %d, label %%%s", str(i), l))
-        append(mut labels, own l)
+        append(mut labels, l)
     }
     g.terminate(sp("switch i64 %s, label %%%s [ %s ]", idx, other, strings.Join(cases, " ")))
     for i in 0..n {
@@ -593,7 +593,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
                         let v = g.newTmp()
                         g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
                         let mut vals []string
-                        append(mut vals, own v)
+                        append(mut vals, v)
                         let mut types []int
                         append(mut types, elems[i])
                         g.checkErr(p, s.Arms[i].Recv.Names[j], vals, types, 0, pos)

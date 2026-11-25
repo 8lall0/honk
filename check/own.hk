@@ -77,7 +77,7 @@ func merge(a own OState, b own OState) OState {
     let pb = b.pm.keys()
     for i in 0..len(pb) {
         if !a.pm.has(pb[i]) {
-            append(mut pk, clone(pb[i]))
+            append(mut pk, pb[i])
         }
     }
     for i in 0..len(pk) {
@@ -85,16 +85,16 @@ func merge(a own OState, b own OState) OState {
         let va, ina = a.pm.get(k)
         let vb, inb = b.pm.get(k)
         if ina && inb && va == vb {
-            n.pm.set(clone(k), va)
+            n.pm.set(k, va)
         } else {
-            n.pm.set(clone(k), sMaybe)
+            n.pm.set(k, sMaybe)
         }
         if ina {
             let p, _ = a.pat.get(k)
-            n.pat.set(clone(k), p)
+            n.pat.set(k, p)
         } else {
             let p, _ = b.pat.get(k)
-            n.pat.set(clone(k), p)
+            n.pat.set(k, p)
         }
     }
     return n
@@ -589,7 +589,7 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
         if !isNone(s.Cond) {
             c.oread(p, s.Cond, mut cs)
         }
-        append(mut c.ownLoops, LoopCtx{ label: clone(s.Label) })
+        append(mut c.ownLoops, LoopCtx{ label: s.Label })
         let body = c.oblock(p, s.Body, clone(cs))
         let n = len(c.ownLoops)
         let mut ctx = take(mut c.ownLoops[n - 1])
@@ -736,7 +736,7 @@ func (c mut Checker) oread(p load.Program, e syntax.Expr, st mut OState) {
                 if c.info.IsOwn.has(x.Id) {
                     continue // owned or copies: oif moves the subject, its storage stays
                 }
-                let mut bsub = clone(sub)
+                let mut bsub = sub
                 if sub != "" {
                     append(mut bsub, fmt.Sprintf(".%v", i))
                 }
@@ -795,7 +795,7 @@ func (c mut Checker) olockSym(sym int, target int, st mut OState) {
     }
     let mut chain []int
     let root, path = c.resolve(target, "", mut chain)
-    append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: clone(c.syms[target].Name) })
+    append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: c.syms[target].Name })
     let _, _ = c.lockWhy.del(sym)
     st.st.set(sym, sOwned)
     let _, _ = st.at.del(sym)
@@ -810,7 +810,7 @@ func (c mut Checker) ochangeSym(target int, pos syntax.Pos, except int, st mut O
         if l != except && l != target && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
             st.st.set(l, sMoved)
             st.at.set(l, pos)
-            c.lockWhy.set(l, clone(c.syms[target].Name))
+            c.lockWhy.set(l, c.syms[target].Name)
         }
     }
 }
@@ -888,8 +888,8 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         c.oread(p, e, mut st)
         c.ochange(e, pos, mut st)
         let key = fmt.Sprintf("%v|%v", pl.root, pl.path)
-        st.pm.set(clone(key), sMoved)
-        st.pat.set(own key, pos)
+        st.pm.set(key, sMoved)
+        st.pat.set(key, pos)
         c.info.PartialMoves.set(id, true)
     } else if !pl.direct && c.capturedHere(pl.root) {
         c.oread(p, e, mut st)
@@ -1047,7 +1047,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut [
     if isMut {
         c.ochange(x, exprPos(x), mut st)
     }
-    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: clone(pl.path) }, exprPos(x), mut borrows, fname)
+    c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path }, exprPos(x), mut borrows, fname)
 }
 
 // stablePath: a place of struct fields only, whose storage stays where it
@@ -1091,7 +1091,7 @@ func (c mut Checker) otempLocks(borrows []BRec, temps mut []int, st mut OState) 
             c.ownTemp--
         }
         let sym = c.ownTemp
-        append(mut c.ownLocks, OLock{ sym: sym, root: borrows[k].root, path: clone(borrows[k].path), desc: clone(borrows[k].desc) })
+        append(mut c.ownLocks, OLock{ sym: sym, root: borrows[k].root, path: borrows[k].path, desc: borrows[k].desc })
         st.st.set(sym, sOwned)
         let _, _ = st.at.del(sym)
         append(mut temps, sym)
@@ -1273,7 +1273,7 @@ func (c Checker) lockOf(sym int) int {
 // roots. chain receives the borrows it went through.
 func (c Checker) resolve(root0 int, path0 string, chain mut []int) (int, string) {
     let mut root = root0
-    let mut path = clone(path0)
+    let mut path = path0
     for {
         let k = c.lockOf(root)
         if k < 0 {
@@ -1331,8 +1331,8 @@ func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
     }
     let s, _ = st.st.get(sym)
     let at, _ = st.at.get(sym)
-    let name = clone(c.syms[sym].Name)
-    let mut base = clone(c.ownLocks[k].desc)
+    let name = c.syms[sym].Name
+    let mut base = c.ownLocks[k].desc
     if c.lockWhy.has(sym) {
         let mut w, _ = c.lockWhy.getClone(sym)
         base = w
@@ -1528,7 +1528,7 @@ func (c mut Checker) noteMutVia(sym int, via int) {
 func (c Checker) names(syms []int) string {
     let mut out []string
     for i in 0..len(syms) {
-        append(mut out, clone(c.syms[syms[i]].Name))
+        append(mut out, c.syms[syms[i]].Name)
     }
     return strings.Join(out, ", ")
 }

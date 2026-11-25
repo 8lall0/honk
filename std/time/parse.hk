@@ -54,17 +54,17 @@ func lookup(tab []string, val string) (int, string, bool) {
             return i, clone(val[len(v):len(val)]), true
         }
     }
-    return -1, clone(val), false
+    return -1, val, false
 }
 
 // getnum parses 1 or 2 digits (fixed: exactly 2).
 func getnum(s string, fixed bool) (int, string, bool) {
     if !isDigitAt(s, 0) {
-        return 0, clone(s), false
+        return 0, s, false
     }
     if !isDigitAt(s, 1) {
         if fixed {
-            return 0, clone(s), false
+            return 0, s, false
         }
         return int(s[0] - '0'), clone(s[1:len(s)]), true
     }
@@ -80,7 +80,7 @@ func getnum3(s string, fixed bool) (int, string, bool) {
         i++
     }
     if i == 0 || (fixed && i != 3) {
-        return 0, clone(s), false
+        return 0, s, false
     }
     return n, clone(s[i:len(s)]), true
 }
@@ -95,8 +95,8 @@ func cutspace(s string) string {
 
 // skip removes prefix from value, runs of spaces matching runs of spaces.
 func skip(value0 string, prefix0 string) (string, bool) {
-    let mut value = clone(value0)
-    let mut prefix = clone(prefix0)
+    let mut value = value0
+    let mut prefix = prefix0
     for len(prefix) > 0 {
         if prefix[0] == ' ' {
             if len(value) > 0 && value[0] != ' ' {
@@ -118,7 +118,7 @@ func skip(value0 string, prefix0 string) (string, bool) {
 // atoi parses an optionally signed decimal integer (all of s).
 func atoi(s string) (int, bool) {
     let mut neg = false
-    let mut t = clone(s)
+    let mut t = s
     if len(t) > 0 && (t[0] == '-' || t[0] == '+') {
         neg = t[0] == '-'
         t = clone(t[1:len(t)])
@@ -289,8 +289,8 @@ func zoneAt(loc Location, unix int) (string, int) {
 }
 
 func parse(alayout string, avalue string, defaultLoc Location, local Location) (Time, error) {
-    let mut layout = clone(alayout)
-    let mut value = clone(avalue)
+    let mut layout = alayout
+    let mut value = avalue
     let mut rangeErr = ""
     let mut amSet = false
     let mut pmSet = false
@@ -320,7 +320,7 @@ func parse(alayout string, avalue string, defaultLoc Location, local Location) (
             break
         }
         layout = suffix
-        let hold = clone(value)
+        let hold = value
         let mut ok = true
         let k = std & stdMask
         if k == stdYear {

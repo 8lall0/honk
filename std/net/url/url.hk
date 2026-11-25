@@ -42,21 +42,21 @@ struct Userinfo {
 
 // User is userinfo of username alone.
 func User(username string) Userinfo {
-    return Userinfo{ Set: true, username: clone(username) }
+    return Userinfo{ Set: true, username: username }
 }
 
 // UserPassword is userinfo of username and password.
 func UserPassword(username string, password string) Userinfo {
-    return Userinfo{ Set: true, username: clone(username), password: clone(password), passwordSet: true }
+    return Userinfo{ Set: true, username: username, password: password, passwordSet: true }
 }
 
 func (u Userinfo) Username() string {
-    return clone(u.username)
+    return u.username
 }
 
 // Password is the password and whether it was set.
 func (u Userinfo) Password() (string, bool) {
-    return clone(u.password), u.passwordSet
+    return u.password, u.passwordSet
 }
 
 // String is the userinfo encoded: "user[:password]".
@@ -234,7 +234,7 @@ func unescape(s string, mode int) (string, error) {
         }
     }
     if n == 0 && !hasPlus {
-        return clone(s), error.No
+        return s, error.No
     }
     let mut out []u8
     for let mut j = 0; j < len(s); j++ {
@@ -270,7 +270,7 @@ func getScheme(raw string) (string, string, error) {
             continue
         } else if (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.' {
             if i == 0 {
-                return "", clone(raw), error.No
+                return "", raw, error.No
             }
         } else if c == ':' {
             if i == 0 {
@@ -278,15 +278,15 @@ func getScheme(raw string) (string, string, error) {
             }
             return clone(raw[0:i]), clone(raw[i + 1:len(raw)]), error.No
         } else {
-            return "", clone(raw), error.No
+            return "", raw, error.No
         }
     }
-    return "", clone(raw), error.No
+    return "", raw, error.No
 }
 
 // Parse parses raw, an absolute or relative URL.
 func Parse(raw string) (URL, error) {
-    let mut u = clone(raw)
+    let mut u = raw
     let mut frag = ""
     let hash = strings.Index(raw, "#")
     if hash >= 0 {
@@ -360,7 +360,7 @@ func parse(raw string, viaRequest bool) (URL, error) {
         if viaRequest {
             return URL{}, error("invalid URI for request")
         }
-        let mut segment = clone(rest)
+        let mut segment = rest
         let slash = strings.Index(rest, "/")
         if slash >= 0 {
             segment = clone(rest[0:slash])
@@ -390,7 +390,7 @@ func parse(raw string, viaRequest bool) (URL, error) {
 
 func parseAuthority(scheme string, authority string) (Userinfo, string, error) {
     let i = strings.LastIndex(authority, "@")
-    let mut hostPart = clone(authority)
+    let mut hostPart = authority
     if i >= 0 {
         hostPart = clone(authority[i + 1:len(authority)])
     }
@@ -455,7 +455,7 @@ func parseHost(scheme string, host string) (string, error) {
             name = h
         }
         // only an IPv6 address may be in brackets
-        let mut addr = clone(name)
+        let mut addr = name
         let pct = strings.Index(name, "%")
         if pct >= 0 {
             addr = clone(name[0:pct])
@@ -513,7 +513,7 @@ func (u mut URL) setPath(p string) error {
     if escape(path, encodePath) == p {
         u.RawPath = ""
     } else {
-        u.RawPath = clone(p)
+        u.RawPath = p
     }
     u.Path = path
     return error.No
@@ -524,7 +524,7 @@ func (u mut URL) setFragment(f string) error {
     if escape(frag, encodeFragment) == f {
         u.RawFragment = ""
     } else {
-        u.RawFragment = clone(f)
+        u.RawFragment = f
     }
     u.Fragment = frag
     return error.No
@@ -550,7 +550,7 @@ func (u URL) EscapedPath() string {
     if u.RawPath != "" && validEncoded(u.RawPath, encodePath) {
         let p, err = unescape(u.RawPath, encodePath)
         if err == error.No && p == u.Path {
-            return clone(u.RawPath)
+            return u.RawPath
         }
     }
     if u.Path == "*" {
@@ -564,7 +564,7 @@ func (u URL) EscapedFragment() string {
     if u.RawFragment != "" && validEncoded(u.RawFragment, encodeFragment) {
         let f, err = unescape(u.RawFragment, encodeFragment)
         if err == error.No && f == u.Fragment {
-            return clone(u.RawFragment)
+            return u.RawFragment
         }
     }
     return escape(u.Fragment, encodeFragment)
@@ -603,7 +603,7 @@ func (u URL) String() string {
             append(mut out, "/")
         }
         if len(out) == 0 {
-            let mut segment = clone(path)
+            let mut segment = path
             let slash = strings.Index(path, "/")
             if slash >= 0 {
                 segment = clone(path[0:slash])
@@ -638,7 +638,7 @@ func (u URL) Query() Values {
 
 // RequestURI is what an HTTP request names: path?query ("/" if empty).
 func (u URL) RequestURI() string {
-    let mut result = clone(u.Opaque)
+    let mut result = u.Opaque
     if result == "" {
         result = u.EscapedPath()
         if result == "" {
@@ -667,7 +667,7 @@ func (u URL) Port() string {
 }
 
 func splitHostPort(hostPort string) (string, string) {
-    let mut host = clone(hostPort)
+    let mut host = hostPort
     let mut port = ""
     let colon = strings.LastIndex(host, ":")
     if colon >= 0 && validOptionalPort(clone(host[colon:len(host)])) {
@@ -685,7 +685,7 @@ func splitHostPort(hostPort string) (string, string) {
 func (u URL) ResolveReference(ref URL) URL {
     let mut url = clone(ref)
     if ref.Scheme == "" {
-        url.Scheme = clone(u.Scheme)
+        url.Scheme = u.Scheme
     }
     if ref.Scheme != "" || ref.Host != "" || ref.User.Set {
         let _ = url.setPath(resolvePath(ref.EscapedPath(), ""))
@@ -698,20 +698,20 @@ func (u URL) ResolveReference(ref URL) URL {
         return url
     }
     if ref.Path == "" && !ref.ForceQuery && ref.RawQuery == "" {
-        url.RawQuery = clone(u.RawQuery)
+        url.RawQuery = u.RawQuery
         if ref.Fragment == "" {
-            url.Fragment = clone(u.Fragment)
-            url.RawFragment = clone(u.RawFragment)
+            url.Fragment = u.Fragment
+            url.RawFragment = u.RawFragment
         }
     }
     if ref.Path == "" && u.Opaque != "" {
-        url.Opaque = clone(u.Opaque)
+        url.Opaque = u.Opaque
         url.User = Userinfo{}
         url.Host = ""
         url.Path = ""
         return url
     }
-    url.Host = clone(u.Host)
+    url.Host = u.Host
     url.User = clone(u.User)
     let _ = url.setPath(resolvePath(u.EscapedPath(), ref.EscapedPath()))
     return url
@@ -722,19 +722,19 @@ func (u URL) ResolveReference(ref URL) URL {
 func resolvePath(base string, ref string) string {
     let mut full = ""
     if ref == "" {
-        full = clone(base)
+        full = base
     } else if ref[0] != '/' {
         let i = strings.LastIndex(base, "/")
         full = clone(base[0:i + 1]) + ref
     } else {
-        full = clone(ref)
+        full = ref
     }
     if full == "" {
         return ""
     }
     let mut dst = "/"
     let mut elem = ""
-    let mut remaining = clone(full)
+    let mut remaining = full
     let mut found = true
     let mut first = true
     for found {
@@ -743,7 +743,7 @@ func resolvePath(base string, ref string) string {
             elem = clone(remaining[0:i])
             remaining = clone(remaining[i + 1:len(remaining)])
         } else {
-            elem = clone(remaining)
+            elem = remaining
             remaining = ""
             found = false
         }
@@ -793,12 +793,12 @@ func (v Values) Get(key string) string {
     if len(vs) == 0 {
         return ""
     }
-    return clone(vs[0])
+    return vs[0]
 }
 
 // Set makes value key's only value.
 func (v mut Values) Set(key string, value string) {
-    v.set(clone(key), []string{clone(value)})
+    v.set(key, []string{value})
 }
 
 // Add appends value to key's values.
@@ -808,8 +808,8 @@ func (v mut Values) Add(key string, value string) {
         let mut old, _ = v.getClone(key)
         vs = old
     }
-    append(mut vs, clone(value))
-    v.set(clone(key), own vs)
+    append(mut vs, value)
+    v.set(key, own vs)
 }
 
 // Del removes key.
@@ -864,7 +864,7 @@ func ParseQuery(query string) (Values, error) {
         if pair == "" {
             continue
         }
-        let mut key = clone(pair)
+        let mut key = pair
         let mut value = ""
         let eq = strings.Index(pair, "=")
         if eq >= 0 {

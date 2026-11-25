@@ -216,7 +216,7 @@ func (l mut Listener) route(d []u8, addr string) {
                 c.validated = true
                 c.setInitialKeys()
             }
-            c.peerAddr = clone(addr)
+            c.peerAddr = addr
             l.next++
             c.serial = l.next
             append(mut l.conns, own c)
@@ -237,7 +237,7 @@ func (l mut Listener) route(d []u8, addr string) {
     if addr != l.conns[idx].peerAddr && l.conns[idx].spaces[2].largest > largest {
         // the client's address changed (NAT rebinding): follow the newest
         // packet, and check the path answers
-        l.conns[idx].peerAddr = clone(addr)
+        l.conns[idx].peerAddr = addr
         let challenge = rand.Bytes(8)
         let mut f []u8
         putVarint(mut f, 0x1a)
@@ -323,7 +323,7 @@ func sendOut(udp mut net.UDPConn, c mut Conn) {
 func (l mut Listener) sendAll() {
     for let mut i = 0; i < len(l.conns); i++ {
         let out = take(mut l.conns[i].outbox)
-        let addr = clone(l.conns[i].peerAddr)
+        let addr = l.conns[i].peerAddr
         for k in 0..len(out) {
             let _, _ = l.udp.WriteTo(out[k], addr)
         }
@@ -366,7 +366,7 @@ func (l Listener) RemoteAddr(h int) string {
     if i < 0 {
         return ""
     }
-    return clone(l.conns[i].peerAddr)
+    return l.conns[i].peerAddr
 }
 
 // ServerName is the name connection h's client asked for (SNI), and the

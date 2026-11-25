@@ -29,7 +29,7 @@ func Parse(file int, path string, src string, firstId int) (File, int, Diag, boo
     if ps.failed {
         return File{}, ps.nextId, clone(ps.diag), false
     }
-    f.Path = clone(path)
+    f.Path = path
     return f, ps.nextId, Diag{}, true
 }
 
@@ -55,7 +55,7 @@ func (ps parser) kind() int {
 }
 
 func (ps parser) text() string {
-    return clone(ps.toks[ps.cur()].Text)
+    return ps.toks[ps.cur()].Text
 }
 
 func (ps parser) pos() Pos {
@@ -233,7 +233,7 @@ func (ps mut parser) importDecl() ImportDecl {
         ps.fail(ps.pos(), "expected an import path string, found " + ps.describe())
         return imp
     }
-    imp.Path = clone(ps.toks[ps.cur()].Str)
+    imp.Path = ps.toks[ps.cur()].Str
     ps.advance()
     return imp
 }
@@ -371,7 +371,7 @@ func (ps mut parser) structDecl() StructDecl {
         let mut fld = Field{ Id: ps.id(), Pos: fp, Name: fname, Type: t }
         if ps.kind() == TokString {
             fld.TagPos = ps.pos()
-            fld.Tag = clone(ps.toks[ps.cur()].Str)
+            fld.Tag = ps.toks[ps.cur()].Str
             ps.advance()
         }
         append(mut sd.Fields, own fld)
@@ -437,7 +437,7 @@ func (ps mut parser) interfaceDecl() InterfaceDecl {
         let mname, np = ps.expectIdent()
         if mode == ModeRead && !ps.isOp("(") {
             // an embedded interface: Reader or io.Reader
-            let mut nt = NamedType{ Id: ps.id(), Pos: np, Name: clone(mname) }
+            let mut nt = NamedType{ Id: ps.id(), Pos: np, Name: mname }
             if ps.isOp(".") {
                 ps.advance()
                 let sel, _ = ps.expectIdent()
@@ -1031,7 +1031,7 @@ func (ps mut parser) asmStmt() AsmStmt {
             break
         }
         ps.advance()
-        let mut op = AsmOperand{ Id: ps.id(), Pos: p, Kind: clone(t) }
+        let mut op = AsmOperand{ Id: ps.id(), Pos: p, Kind: t }
         if t != "clobber" {
             let name, np = ps.expectIdent()
             op.HasVar = true
@@ -1042,7 +1042,7 @@ func (ps mut parser) asmStmt() AsmStmt {
             ps.fail(ps.pos(), "expected a register name string, found " + ps.describe())
             break
         }
-        op.Reg = clone(ps.toks[ps.cur()].Str)
+        op.Reg = ps.toks[ps.cur()].Str
         ps.advance()
         append(mut as.Operands, own op)
         if !ps.isOp(")") {
@@ -1055,7 +1055,7 @@ func (ps mut parser) asmStmt() AsmStmt {
         ps.fail(ps.pos(), "expected asm text after '{'")
         return as
     }
-    as.Text = clone(ps.toks[ps.cur()].Str)
+    as.Text = ps.toks[ps.cur()].Str
     as.TextPos = ps.toks[ps.cur()].Pos
     ps.advance()
     ps.expectOp("}")
@@ -1104,7 +1104,7 @@ func (ps mut parser) simpleStmt() Stmt {
         let mut read = clone(x)
         RenumberExpr(mut read, mut ps.nextId)
         let value = EBinary(BinaryExpr{ Id: ps.id(), Pos: opPos, Op: bin, L: new(own read), R: new(own v) })
-        return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: value, Compound: clone(op) })
+        return SAssign(AssignStmt{ Id: ps.id(), Pos: p, Target: x, Value: value, Compound: op })
     }
     return SExpr(ExprStmt{ Id: ps.id(), Pos: p, X: x })
 }
@@ -1365,7 +1365,7 @@ func (ps mut parser) cmpExpr() Expr {
         if ps.kind() == TokOp && isCmpOp(ps.toks[ps.cur()].Text) {
             ps.fail(ps.pos(), "comparisons cannot be chained; use &&")
         }
-        return ps.binary(p, own op, own x, own y)
+        return ps.binary(p, op, own x, own y)
     }
     return x
 }
@@ -1381,7 +1381,7 @@ func (ps mut parser) sumExpr() Expr {
         let op = ps.text()
         ps.advance()
         let r = ps.termExpr()
-        x = ps.binary(p, own op, own x, own r)
+        x = ps.binary(p, op, own x, own r)
     }
     return x
 }
@@ -1397,7 +1397,7 @@ func (ps mut parser) termExpr() Expr {
         let op = ps.text()
         ps.advance()
         let r = ps.unaryExpr()
-        x = ps.binary(p, own op, own x, own r)
+        x = ps.binary(p, op, own x, own r)
     }
     return x
 }
@@ -1485,7 +1485,7 @@ func (ps mut parser) postfixExpr() Expr {
             if !ok {
                 return x
             }
-            x = ps.structLit(lp, own mod, own name)
+            x = ps.structLit(lp, mod, name)
             if x is EStructLit(sl) {
                 sl.Args = args
             }
@@ -1509,7 +1509,7 @@ func (ps mut parser) typeList() []TypeExpr {
         if ps.kind() == TokInt {
             // a constant type argument: Elem[4]
             let p = ps.pos()
-            append(mut list, TNamed(NamedType{ Id: ps.id(), Pos: p, Name: clone(ps.text()) }))
+            append(mut list, TNamed(NamedType{ Id: ps.id(), Pos: p, Name: ps.text() }))
             ps.advance()
             if !ps.isOp("]") {
                 ps.expectOp(",")
@@ -1531,14 +1531,14 @@ func (ps mut parser) typeList() []TypeExpr {
 func ExprToType(e Expr) (TypeExpr, bool) {
     match e {
         EIdent(id) {
-            return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: clone(id.Name) }), true
+            return TNamed(NamedType{ Id: id.Id, Pos: id.Pos, Name: id.Name }), true
         }
         EInt(n) {
-            return TNamed(NamedType{ Id: n.Id, Pos: n.Pos, Name: clone(n.Text) }), true
+            return TNamed(NamedType{ Id: n.Id, Pos: n.Pos, Name: n.Text }), true
         }
         ESelector(s) {
             if s.X is EIdent(m) {
-                return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: clone(m.Name), Name: clone(s.Name) }), true
+                return TNamed(NamedType{ Id: s.Id, Pos: m.Pos, Mod: m.Name, Name: s.Name }), true
             } else {
                 return TNone, false
             }
@@ -1554,11 +1554,11 @@ func ExprToType(e Expr) (TypeExpr, bool) {
 func litTarget(x Expr) (bool, Pos, string, string) {
     match x {
         EIdent(v) {
-            return true, v.Pos, "", clone(v.Name)
+            return true, v.Pos, "", v.Name
         }
         ESelector(v) {
             if v.X is EIdent(m) {
-                return true, m.Pos, clone(m.Name), clone(v.Name)
+                return true, m.Pos, m.Name, v.Name
             } else {
                 return false, Pos{}, "", ""
             }
@@ -1830,7 +1830,7 @@ func (ps mut parser) primaryExpr() Expr {
         ps.advance()
         return EFloat(BasicLit{ Id: ps.id(), Pos: p, Text: text })
     } else if k == TokString {
-        let s = clone(ps.toks[ps.cur()].Str)
+        let s = ps.toks[ps.cur()].Str
         ps.advance()
         return EString(StringLit{ Id: ps.id(), Pos: p, Val: s })
     } else if k == TokRune {

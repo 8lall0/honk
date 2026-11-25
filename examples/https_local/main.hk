@@ -24,7 +24,7 @@ func main() error {
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/hello/{name}", own func(w mut http.ResponseWriter, r mut http.Request) {
-        conns.Set(clone(r.RemoteAddr), true)
+        conns.Set(r.RemoteAddr, true)
         let _, _ = fmt.Fprintln(mut w, "hello over https,", r.PathValue("name"))
     })
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("cert.pem")), []u8(embed.File("key.pem")))

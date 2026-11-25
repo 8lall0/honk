@@ -37,7 +37,7 @@ func main() error {
     let seen = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
     mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
-        seen.Set(clone(r.RemoteAddr), true)
+        seen.Set(r.RemoteAddr, true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
     mux.HandleFunc("QUERY /search", own func(w mut http.ResponseWriter, r mut http.Request) {
@@ -85,7 +85,7 @@ func main() error {
     let before = seen.Len()
     let out = make(chan int, 8)
     for k in 0..8 {
-        gp.Go(fetch(clone(c), clone(base), k, out))
+        gp.Go(fetch(clone(c), base, k, out))
     }
     let mut total = 0
     for _ in 0..8 {

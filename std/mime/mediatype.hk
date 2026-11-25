@@ -158,7 +158,7 @@ func trimLeftSpace(s string) string {
 func ParseMediaType(v string) (string, map[string]string, error) {
     let mut params map[string]string
     let semi = strings.IndexByte(v, ';')
-    let mut base = clone(v)
+    let mut base = v
     if semi >= 0 {
         base = clone(v[0:semi])
     }
@@ -200,8 +200,8 @@ func ParseMediaType(v string) (string, map[string]string, error) {
                     return "", none, errDuplicateParamName
                 }
             }
-            pmap.set(clone(key), clone(value))
-            cont.set(own baseName, own pmap)
+            pmap.set(key, value)
+            cont.set(baseName, own pmap)
         } else {
             if params.has(key) {
                 let old, _ = params.get(key)
@@ -210,7 +210,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
                     return "", none, errDuplicateParamName
                 }
             }
-            params.set(clone(key), clone(value))
+            params.set(key, value)
         }
         rest = after
     }
@@ -223,7 +223,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
             let sv, _ = pieces.get(single)
             let dec, ok = decode2231Enc(sv)
             if ok {
-                params.set(clone(key), own dec)
+                params.set(key, dec)
             }
             continue
         }
@@ -254,7 +254,7 @@ func ParseMediaType(v string) (string, map[string]string, error) {
             }
         }
         if valid {
-            params.set(clone(key), own buf)
+            params.set(key, buf)
         }
     }
     return mediatype, params, error.No
@@ -284,7 +284,7 @@ func consumeToken(v string) (string, string) {
             return clone(v[0:i]), clone(v[i:len(v)])
         }
     }
-    return clone(v), ""
+    return v, ""
 }
 
 // consumeValue is the token or quoted-string starting v (unquoted), and
@@ -312,33 +312,33 @@ func consumeValue(v string) (string, string) {
             continue
         }
         if r == '\r' || r == '\n' {
-            return "", clone(v)
+            return "", v
         }
         append(mut b, r)
         i++
     }
-    return "", clone(v)
+    return "", v
 }
 
 func consumeMediaParam(v string) (string, string, string) {
     let mut rest = trimLeftSpace(v)
     if !strings.HasPrefix(rest, ";") {
-        return "", "", clone(v)
+        return "", "", v
     }
     rest = trimLeftSpace(clone(rest[1:len(rest)]))
     let p, r1 = consumeToken(rest)
     let param = strings.ToLower(p)
     if param == "" {
-        return "", "", clone(v)
+        return "", "", v
     }
     rest = trimLeftSpace(r1)
     if !strings.HasPrefix(rest, "=") {
-        return "", "", clone(v)
+        return "", "", v
     }
     rest = trimLeftSpace(clone(rest[1:len(rest)]))
     let value, rest2 = consumeValue(rest)
     if value == "" && rest2 == rest {
-        return "", "", clone(v)
+        return "", "", v
     }
     return param, value, rest2
 }
