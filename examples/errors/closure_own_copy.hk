@@ -1,0 +1,14 @@
+// expect: count is changed by the closure at 8:15, which owns its own copy of it: this count does not see the change (share it with rc or sync.Mutex, or keep the change inside the closure)
+module main
+
+import "fmt"
+
+func main() {
+    let mut count = 0
+    let inc = func() {
+        count++
+    }
+    let mut keep []func()
+    append(mut keep, inc)
+    fmt.Println(count)
+}

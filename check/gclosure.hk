@@ -137,7 +137,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     append(mut fields, "ptr")
     append(mut fields, "ptr")
     for i in 0..len(caps) {
-        if fl.Own {
+        if g.c.ownLit(fl) {
             append(mut fields, g.typeOf(g.c.syms[caps[i]].Type, fl.Pos))
         } else {
             append(mut fields, "ptr")
@@ -153,7 +153,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         for i in 0..len(caps) {
             anyDrop = anyDrop || g.needsDrop(g.c.syms[caps[i]].Type)
         }
-        if fl.Own {
+        if g.c.ownLit(fl) {
             if anyDrop {
                 dropName = sp("@\"lit.%d.drop\"", str(g.lits))
             }
@@ -168,7 +168,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", dp, envT, env))
         g.emit(sp("store ptr %s, ptr %s", dropName, dp))
         let mut cloneName = "null"
-        if fl.Own {
+        if g.c.ownLit(fl) {
             cloneName = sp("@\"lit.%d.clone\"", str(g.lits))
             g.envClone(cloneName, envT, caps, fl.Pos)
         }
@@ -180,7 +180,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
             let t = g.c.syms[caps[i]].Type
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, envT, env, str(i + 3)))
-            if !fl.Own {
+            if !g.c.ownLit(fl) {
                 g.emit(sp("store ptr %s, ptr %s", c.addr, fp))
                 continue
             }
@@ -196,7 +196,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
             }
             g.emit(sp("store %s %s, ptr %s", lt, v, fp))
         }
-        if fl.Own && anyDrop {
+        if g.c.ownLit(fl) && anyDrop {
             g.envDrop(dropName, envT, caps, fl.Pos)
         }
     }
@@ -235,7 +235,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
         let t = g.c.syms[caps[i]].Type
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %%env, i32 0, i32 %d", fp, envT, str(i + 3)))
-        if fl.Own {
+        if g.c.ownLit(fl) {
             g.dbgVar(caps[i], fp, t, 0)
             g.locals.set(caps[i], cvar{ addr: fp, t: t })
         } else {
@@ -282,7 +282,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
     let b = g.newTmp()
     g.emit(sp("%s = insertvalue %%fn undef, ptr %s, 0", a, name))
     g.emit(sp("%s = insertvalue %%fn %s, ptr %s, 1", b, a, env))
-    return b, sig, fl.Own
+    return b, sig, g.c.ownLit(fl)
 }
 
 // envDrop emits the drop function of an own closure's env: it drops the
@@ -306,9 +306,9 @@ func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
 
 // envClone emits the clone function of an own closure's env: a new env
 // (one reference) holding clones of the captures, so the clone has state
-// of its own. The checker makes own closures keep clonable captures only,
-// except those go starts at once (never cloned): for them a capture that
-// cannot be cloned panics, unreachably.
+// of its own. A closure may own a capture that cannot be cloned (a file, a
+// value with a drop method and no clone): cloning that closure panics,
+// naming it (std shares function values instead of cloning them).
 func (g mut Gen) envClone(name string, envT string, caps []int, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))

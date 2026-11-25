@@ -61,7 +61,7 @@ func FuzzReadRequest(f mut testing.F) {
     f.Add([]u8("GET /a?b=c HTTP/1.1\r\nHost: x\r\nCookie: a=1\r\n\r\n"))
     f.Add([]u8("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-T: y\r\n\r\nGET / HTTP/1.0\r\n\r\n"))
     f.Add([]u8("PUT /u HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\nabc"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut tr transport = memConn{ data: clone(data) }
         let mut rd reader
         let lim = limits{ maxHeader: 4096, maxBody: 1 << 16 }
@@ -96,7 +96,7 @@ func FuzzClientResponse(f mut testing.F) {
     f.Add([]u8("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=b\r\n\r\nhello"))
     f.Add([]u8("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX: y\r\n\r\n"))
     f.Add([]u8("HTTP/1.0 302 Found\r\nLocation: /x\r\n\r\n"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut req, err = NewRequest("GET", "http://example.com/path?q=1", []u8{})
         if err != error.No {
             t.Error(err)
@@ -127,13 +127,13 @@ func FuzzH2Server(f mut testing.F) {
     f.Add([]u8{0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 7, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x84, 0x41, 0x01, 'x', 0x00})
     f.Add([]u8{0, 0, 8, 6, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8})
     let gp = thread.NewPool(2)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut all = []u8(h2Preface)
         for b in data {
             append(mut all, b)
         }
         let mut mux = NewServeMux()
-        mux.HandleFunc("/", own func(w mut ResponseWriter, r mut Request) {
+        mux.HandleFunc("/", func(w mut ResponseWriter, r mut Request) {
             // the body through its pipe (ended when the connection goes)
             let data, _ = io.ReadAll(mut r.Body)
             let _, _ = w.Write(data)

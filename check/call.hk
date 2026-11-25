@@ -459,6 +459,9 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     if pt.T > 0 {
         c.hint = pt.T // for generic variants: f(None)
     }
+    if pt.Mode == syntax.ModeOwn {
+        c.escapeLit(a.X)
+    }
     let t0 = c.expr(p, a.X)
     c.argRaw = t0
     if callee >= 0 && pt.T >= 0 && c.ts.kind(pt.T) == KFunc {
@@ -891,12 +894,9 @@ func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.
         if pl.isPlace && pl.root >= 0 && c.syms[pl.root].Borrow {
             c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is a borrowed function (a read parameter, or a closure that borrows), but %v outlives it; take it own", form, name, exprString(call.Fun), runner))
         }
-        if call.Fun is syntax.EFunc(fl) {
-            let caps, _ = c.info.Captures.get(fl.Id)
-            if !fl.Own && len(caps) > 0 {
-                c.errorf(pos, fmt.Sprintf("%v(func() {...}()): the closure borrows its captures, but %v outlives them; write %v(own func() {...}())", form, runner, form))
-            }
-        }
+        // p.Go(func() {...}()): the goroutine keeps the closure, so it owns
+        // its captures (as if written own func)
+        c.escapeLit(call.Fun)
     }
     let mut t = TVoid
     if len(ci.Results) == 0 {

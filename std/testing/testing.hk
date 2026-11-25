@@ -81,7 +81,7 @@ func (t mut T) TempDir() string {
         t.Errorf("TempDir: %v", err)
     }
     let d = dir
-    t.Cleanup(own func() {
+    t.Cleanup(func() {
         let _ = os.RemoveAll(d)
     })
     return dir
@@ -314,7 +314,7 @@ func (f mut F) Fuzz(target own func(mut T, []u8)) {
             }
         }
         let name = f.t.name
-        let code = fuzz_drive(own func() {
+        let code = fuzz_drive(func() {
             let data = fuzz_input()
             let mut t = T{ name: name }
             target(mut t, data)

@@ -107,6 +107,7 @@ struct Info {
     GetMutZeros   map[int]syntax.Expr // ... and that zero value (.zero())
     PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
     SpecMoves     map[int]bool        // a counted copy moved at its last use (no count, the drop flag cleared)
+    AutoOwn       map[int]bool        // a func literal that owns its captures without being written own func (it escapes)
     Embeds        map[int]string      // embed.File call → the file's contents
     Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
     Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
@@ -180,42 +181,46 @@ struct Checker {
     results        []int
     lastIsError    bool
     inHandler      int
-    wholeIs        int               // the is test that is a whole if condition being checked, else -1
-    getLet         int               // the m.get call of a let v, ok = ... being checked (may borrow), else -1
-    getLetMut      bool              // that let is let mut (get borrows: an error)
-    ifaceCallees   []IfaceCallee     // interface methods called with mut []T arguments (views.hk)
-    goLits         map[int]bool      // own func literals started by go at once (their captures need no clone)
-    matchFull      map[int]bool      // match statements on enums with an arm for every variant
-    loops          []string          // the enclosing loops' labels ("" for none), innermost last
-    handlers       []map[string]int  // active handler scopes, innermost last
-    ownLoops       []LoopCtx         // the ownership checker's enclosing loops
-    ownLocks       []OLock           // borrows in scope (let borrows, is bindings)
-    ownTemp        int               // the last temporary lock (an argument borrowed for a call): -2, -3...
-    distGroups     int               // groups of checked indexes so far (distinct.hk)
-    ownCaps        []map[int]bool    // the captures of the closures being walked, innermost last
-    ownLits        []int             // ... and their FuncLit ids
-    ownLitBodies   []syntax.Block    // ... and their bodies (for ?err handlers)
-    closureSyms    map[int]int       // a let-bound closure that borrows → its FuncLit id
-    lockWhy        map[int]string    // an invalidated borrow → what changed
-    specLets       map[int]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
-    specLetSym     map[int]int       // this run: a speculative borrow binding → its let id
-    specMoveSyms   map[int][]int     // this run: a local → its speculative moves (expression ids)
-    specRunMoves   []int             // this run's speculative moves
-    specDemoted    map[int]bool      // let or move ids that copy instead
-    specChanged    bool              // a run demoted something: run again
-    specSeen       bool              // a run speculated
-    specOff        bool              // no speculation (the fallback run)
-    captured       map[int]bool      // every variable a closure captures
-    specMovedSym   map[int]bool      // variables some speculative move kept (verify.hk: owned)
-    specBorrowSym  map[int]bool      // speculative borrow bindings kept (verify.hk: borrows)
-    redundant      []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
-    callReads      []map[int]bool    // the calls being walked: the roots their read arguments name
-    ownRan         bool              // the ownership pass ran (no type errors)
-    vlines         []string          // honk check -verify: the ownership IR being written (verify.hk)
-    vclos          map[int]int       // ... a let-bound closure that borrows → its FuncLit id
-    vlitBodies     []syntax.Block    // ... the bodies of the closures being walked
-    generics       map[int]bool      // generic templates (FuncDecl ids)
-    insts          []syntax.FuncDecl // instances of generic functions (renumbered copies)
+    wholeIs        int                // the is test that is a whole if condition being checked, else -1
+    getLet         int                // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    getLetMut      bool               // that let is let mut (get borrows: an error)
+    ifaceCallees   []IfaceCallee      // interface methods called with mut []T arguments (views.hk)
+    goLits         map[int]bool       // own func literals started by go at once (their captures need no clone)
+    litPos         map[int]syntax.Pos // every func literal checked → its position (checkLitCaptures)
+    writtenOwn     map[int]bool       // ... written own func
+    matchFull      map[int]bool       // match statements on enums with an arm for every variant
+    loops          []string           // the enclosing loops' labels ("" for none), innermost last
+    handlers       []map[string]int   // active handler scopes, innermost last
+    ownLoops       []LoopCtx          // the ownership checker's enclosing loops
+    ownLocks       []OLock            // borrows in scope (let borrows, is bindings)
+    ownTemp        int                // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups     int                // groups of checked indexes so far (distinct.hk)
+    ownCaps        []map[int]bool     // the captures of the closures being walked, innermost last
+    ownLits        []int              // ... and their FuncLit ids
+    ownLitBodies   []syntax.Block     // ... and their bodies (for ?err handlers)
+    closureSyms    map[int]int        // a let-bound closure that borrows → its FuncLit id
+    lockWhy        map[int]string     // an invalidated borrow → what changed
+    specLets       map[int]bool       // let n = place of a counted copy type: a borrow if nothing forbids it
+    specLetSym     map[int]int        // this run: a speculative borrow binding → its let id
+    specMoveSyms   map[int][]int      // this run: a local → its speculative moves (expression ids)
+    specRunMoves   []int              // this run's speculative moves
+    specDemoted    map[int]bool       // let or move ids that copy instead
+    specChanged    bool               // a run demoted something: run again
+    specSeen       bool               // a run speculated
+    specOff        bool               // no speculation (the fallback run)
+    captured       map[int]bool       // every variable a closure captures
+    closureLets    map[int]int        // a borrowing closure's literal → the let binding it
+    promoted       []Promoted         // closures this function's ownership runs made own (undone by the fallback)
+    specMovedSym   map[int]bool       // variables some speculative move kept (verify.hk: owned)
+    specBorrowSym  map[int]bool       // speculative borrow bindings kept (verify.hk: borrows)
+    redundant      []RedundantAt      // clone(s) and own s of strings (copies): RedundantText
+    callReads      []map[int]bool     // the calls being walked: the roots their read arguments name
+    ownRan         bool               // the ownership pass ran (no type errors)
+    vlines         []string           // honk check -verify: the ownership IR being written (verify.hk)
+    vclos          map[int]int        // ... a let-bound closure that borrows → its FuncLit id
+    vlitBodies     []syntax.Block     // ... the bodies of the closures being walked
+    generics       map[int]bool       // generic templates (FuncDecl ids)
+    insts          []syntax.FuncDecl  // instances of generic functions (renumbered copies)
     instInfo       []InstInfo
     instKeys       map[string]int   // template and type arguments → instance id
     instQueue      []int            // instances whose bodies are to be checked
@@ -397,6 +402,7 @@ func Check(p load.Program) Checker {
             c.ownFuncSpec(p, fd)
         }
         c.checkViewArgs()
+        c.checkLitCaptures()
     }
     c.sortErrors()
     return c
@@ -1781,4 +1787,43 @@ func constArgValue(s string) (int, bool) {
         v = v * 10 + int(s[i] - '0')
     }
     return v, v <= 1 << 32
+}
+
+// checkLitCaptures: what an own closure keeps must be clonable, since a
+// function value can be cloned (clone(f); net/http clones its ServeMux per
+// connection, so each connection has the handlers' state to itself);
+// closures a goroutine starts at once are never cloned. Run after the
+// ownership pass, which makes some closures own (promoteClosure).
+func (c mut Checker) checkLitCaptures() {
+    for id in c.litPos.keys() {
+        if !c.info.AutoOwn.has(id) && !c.writtenOwn.has(id) || c.goLits.has(id) {
+            continue
+        }
+        let pos, _ = c.litPos.get(id)
+        let mut caps, _ = c.info.Captures.getClone(id)
+        for s in caps {
+            let t = c.syms[s].Type
+            if c.isCopy(t) {
+                continue
+            }
+            let why = c.clonable(t)
+            if why != "" {
+                c.errorf(pos, fmt.Sprintf("the closure keeps %v (%v), which cannot be cloned: %v; a function value can be cloned (net/http gives each connection its handlers' state), so share it instead: an rc, or a sync.Mutex", c.syms[s].Name, c.ts.str(t), why))
+            }
+        }
+    }
+}
+
+// ownLit: the literal owns its captures (own func, or one that escapes:
+// returned, stored, passed own; Info.AutoOwn).
+func (c Checker) ownLit(fl syntax.FuncLit) bool {
+    return fl.Own || c.info.AutoOwn.has(fl.Id)
+}
+
+// Promoted is a let-bound closure the ownership pass made own: it was
+// stored, returned or passed own later.
+struct Promoted {
+    lit   int
+    letId int
+    sym   int
 }

@@ -32,7 +32,7 @@ import "time"
 func FuzzJSON(f mut testing.F) {
     f.Add([]u8(`{"a": [1, 2.5e3, "xé", true, null], "b": {}}`))
     f.Add([]u8(`[[[]]]`))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -65,7 +65,7 @@ func FuzzURL(f mut testing.F) {
     f.Add([]u8("https://user:pw@example.com:8080/a/b%20c?q=1&r=%2F#frag"))
     f.Add([]u8("mailto:x@y.z"))
     f.Add([]u8("//[::1]:80/p"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -107,7 +107,7 @@ func isASCII(s string) bool {
 
 func FuzzQuery(f mut testing.F) {
     f.Add([]u8("a=1&b=%20x&a=2&c"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -160,7 +160,7 @@ struct fzDoc {
 func FuzzJSONStruct(f mut testing.F) {
     f.Add([]u8(`{"a":"x","b":[1,2],"c":{"k":1.5},"d":[1,2],"e":[1,"s",null],"f":{"Box":[1,2]},"g":[{"x":1,"y":"z"}],"h":{"y":"q"},"i":"true","j":{"3":"c"},"k":"aGk=","l":-3}`))
     f.Add([]u8(`{"f":"Dot","e":{"n":{"m":[true]}}}`))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut d fzDoc
         if json.Unmarshal(data, mut d) != error.No {
             return
@@ -245,7 +245,7 @@ struct fzXDoc {
 func FuzzXML(f mut testing.F) {
     f.Add([]u8(`<doc id="3"><title>t &amp; u</title><items><item name="a">x</item></items><!--c--><flag>true</flag><z name="q"/></doc>`))
     f.Add([]u8(`<?xml version="1.0"?><!DOCTYPE d [<!ENTITY e "f">]><a xmlns:p="u"><p:b p:c="d"><![CDATA[<x>]]></p:b></a>`))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut d = xml.NewDecoder(bytes.NewBuffer(clone(data)))
         for _ in 0..10000 {
             let _tok, err = d.Token()
@@ -279,7 +279,7 @@ func FuzzXML(f mut testing.F) {
 func FuzzBrotli(f mut testing.F) {
     f.Add([]u8("\u{1b}\u{3}\u{0}\u{f8}\u{a5}hello"))
     f.Add([]u8("\u{b}\u{2}\u{80}hello world\u{3}"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let _a, _ = brotli.Decompress(data)
         for q in []int{0, 5, 11} {
             let c, err = brotli.Compress(data, q)
@@ -296,7 +296,7 @@ func FuzzBrotli(f mut testing.F) {
 func FuzzFlate(f mut testing.F) {
     f.Add([]u8("\u{1}\u{5}\u{0}\u{fa}\u{ff}hello"))
     f.Add([]u8("KLJN\u{2}\u{0}"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let _a, _ = flate.Decompress(data)
         let _b, _ = gzip.Decompress(data)
         let _c, _ = zlib.Decompress(data)
@@ -318,7 +318,7 @@ func FuzzRegexp(f mut testing.F) {
     f.Add([]u8("é.+\u{0}é..")) // QuoteMeta sliced inside é
     f.Add([]u8("(?i)\\p{Greek}+[[:^alpha:]]{2,5}?\u{0}αβγ12"))
     f.Add([]u8("^(\\w+)@(\\w+)\\.com$\u{0}a@b.com"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -344,7 +344,7 @@ func FuzzRegexp(f mut testing.F) {
 func FuzzBase64Hex(f mut testing.F) {
     f.Add([]u8("aGVsbG8="))
     f.Add([]u8("68656c6c6f"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if ok {
             let _b, _ = base64.StdEncoding.DecodeString(s)
@@ -367,7 +367,7 @@ func FuzzBase64Hex(f mut testing.F) {
 
 func FuzzPEM(f mut testing.F) {
     f.Add([]u8("-----BEGIN X-----\nK: v\n\naGVsbG8=\n-----END X-----\n"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let b, _rest, ok = pem.Decode(data)
         if !ok {
             return
@@ -388,7 +388,7 @@ func FuzzStrconv(f mut testing.F) {
     f.Add([]u8("-0x1_F"))
     f.Add([]u8("1e308"))
     f.Add([]u8(`"a\tbé"`))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -414,7 +414,7 @@ func FuzzStrconv(f mut testing.F) {
 func FuzzTime(f mut testing.F) {
     f.Add([]u8("2026-11-13T10:20:30.123+01:00"))
     f.Add([]u8("1h2m3.5s"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -441,7 +441,7 @@ func FuzzTime(f mut testing.F) {
 
 func FuzzMime(f mut testing.F) {
     f.Add([]u8(`text/html; charset="utf-8"; title*=UTF-8''%e2%82%ac`))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -463,7 +463,7 @@ func FuzzMime(f mut testing.F) {
 
 func FuzzMultipart(f mut testing.F) {
     f.Add([]u8("--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx\r\n--B--\r\n"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut r = multipart.NewReader(data, "B")
         for _ in 0..100 {
             let p, err = r.NextPart()
@@ -478,7 +478,7 @@ func FuzzMultipart(f mut testing.F) {
 
 func FuzzHeaders(f mut testing.F) {
     f.Add([]u8{0x82, 0x86, 0x84, 0x41, 0x8c, 0xf1, 0xe3, 0xc2, 0xe5, 0xf2, 0x3a, 0x6b, 0xa0, 0xab, 0x90, 0xf4, 0xff})
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut d = hpack.NewDecoder(4096)
         let _a, _ = d.Decode(data)
         let _b, _ = d.Decode(data)
@@ -490,7 +490,7 @@ func FuzzHeaders(f mut testing.F) {
 
 func FuzzCookie(f mut testing.F) {
     f.Add([]u8("id=a3fWa; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Secure; HttpOnly; SameSite=Lax"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -509,7 +509,7 @@ func FuzzCookie(f mut testing.F) {
 
 func FuzzX509(f mut testing.F) {
     f.Add([]u8{0x30, 0x82, 0x01, 0x0a, 0x02, 0x01, 0x00})
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let _c, _ = x509.ParseCertificate(data)
         let _k, _ = x509.ParsePKCS8PrivateKey(data)
         let _e, _ = x509.ParseECPrivateKey(data)
@@ -520,7 +520,7 @@ func FuzzX509(f mut testing.F) {
 func FuzzBig(f mut testing.F) {
     f.Add([]u8("-0x_1234_5678_9abc_def0_1234"))
     f.Add([]u8("123456789012345678901234567890"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -542,7 +542,7 @@ func FuzzBig(f mut testing.F) {
 func FuzzPathStrings(f mut testing.F) {
     f.Add([]u8("/a/./b/../../c//d/"))
     f.Add([]u8("ǅungla ΣΑΣ İ ß"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let s, ok = text(data)
         if !ok {
             return
@@ -561,7 +561,7 @@ func FuzzPathStrings(f mut testing.F) {
 func FuzzTLSServerHello(f mut testing.F) {
     // a client's handshake fed arbitrary server messages
     f.Add([]u8{2, 0, 0, 70, 3, 3})
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut q, err = tls.NewQUICClient(tls.Config{ ServerName: "example.com", NextProtos: []string{"h3"} }, []u8{})
         if err != error.No {
             t.Error(err)
@@ -576,7 +576,7 @@ func FuzzTLSServerHello(f mut testing.F) {
 func FuzzTLSClientHello(f mut testing.F) {
     // a server's handshake fed arbitrary client messages
     f.Add([]u8{1, 0, 0, 40, 3, 3})
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut q = tls.NewQUICServer(tls.Config{ NextProtos: []string{"h3"} }, []u8{})
         let _e1 = q.Feed(tls.QUICInitial, data)
         let _out = q.Out(tls.QUICInitial)
@@ -594,7 +594,7 @@ func fzHex(s string) []u8 {
 func FuzzASN1(f mut testing.F) {
     f.Add(fzHex("3020a0030201020603550403010100030207800a0102310a3008020101800204ff"))
     f.Add(fzHex("301e170d3931303530363233343534305a83020101a40a300813016113016205a0"))
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut a any
         let _r, _e = asn1.Unmarshal(data, mut a)
         let mut doc fzA
@@ -647,7 +647,7 @@ func FuzzGob(f mut testing.F) {
     seed.Any = []string{"a"}
     let s2, _ = fzGobEncode(seed)
     f.Add(s2)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let mut d = fzGobDecoder(data)
         let mut v fzG
         if d.Decode(mut v) != error.No {

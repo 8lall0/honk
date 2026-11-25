@@ -348,6 +348,10 @@ def verdict(honk, verifier, d):
         s = subprocess.run([honk, "run", "-sanitize", "address", d], capture_output=True, text=True, timeout=300)
         fault = "AddressSanitizer" in s.stderr
         return ("hole-confirmed" if fault else "hole"), msg
+    if any(k in (r.stdout + r.stderr) for k in ("which owns its own copy of it", "which cannot be cloned")):
+        # honk refuses by a rule about what a closure means (its own copy
+        # of a variable, a clonable function value), not memory safety
+        return "agree", None
     return "gap", msg
 
 

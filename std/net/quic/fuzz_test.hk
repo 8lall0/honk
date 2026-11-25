@@ -28,7 +28,7 @@ func FuzzFrames(f mut testing.F) {
         append(mut conns, newConn(false, q, dcid, scid, dcid))
     }
     let cr = rc(conns)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         cr.update(func(cs mut []Conn) {
             for sp in 0..3 {
                 let _ok = cs[sp].frames(sp, data)
@@ -55,7 +55,7 @@ func FuzzRoute(f mut testing.F) {
     }
     // shared with the target (a listener cannot be cloned)
     let lr = rc(ln)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         lr.update(func(l mut Listener) {
             l.route(data, "127.0.0.1:9")
         })

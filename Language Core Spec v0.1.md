@@ -253,17 +253,18 @@ sort(mut nums, less)
 
 A **function literal** is a function written as an expression: `func(params) results { body }`. It can use the variables around it, its **captures**. Ownership decides how:
 
-- A plain literal **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class: it can be called, passed to a parameter, or bound with `let`, but not stored in a struct or slice, returned, sent, or passed `own`. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
-- An **own** literal, `own func(...) {...}`, **moves** its non-copy captures in (copy types are copied): it owns them, so it is a value like any other that can be stored, returned, or run by `p.Go`. It may change its own captures (when they were `let mut`); the state persists between calls.
+- A literal that is only called or passed to a read parameter (`each(xs, func(x int) {...})`) **borrows** its captures: it reads them, or changes them if they are `let mut`, in place. Like any borrow it is second-class. While it is in scope, changing a variable it captures (assigning, moving, passing it `mut`) invalidates it, and calling it counts as changing the variables it changes.
+- A literal that is **kept** (returned, stored in a struct, slice, map or enum payload, assigned, passed to an `own` parameter, or started by `p.Go`/`thread.Spawn`) **owns** its captures: non-copy ones move in, copy types are copied. It is a value like any other. A literal bound with `let` and kept later owns its captures too, from the `let` on. `own func(...) {...}` says so explicitly; it is needed only for a closure that owns its captures without being kept. An owning closure may change its own copies (when they were `let mut`); the state persists between calls.
+- **Its copies are its own.** A closure that owns a copy-type capture and changes it changes its copy; the variable outside keeps its value, so reading that variable after making the closure is an error (`count` is changed by the closure at L:C, which owns its own copy of it). State several places share goes in a `sync.Mutex` or an `rc`, which every copy of the closure sees.
 - A closure body cannot move a captured variable out, since the closure may be called again (clone it).
-- A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy.
-- An `own func` cannot capture a borrow (a read parameter, a local borrow, an `is` binding, a closure that borrows): it would own what it only borrows. Clone the value into a variable first.
+- A closure that borrows cannot be cloned (nor can a read parameter of function type, which may be one): the clone would point to the same captures and could outlive them. Take it `own` to keep a copy. What an owning closure keeps must be clonable (a function value can be cloned: `net/http` gives each connection its own copy of the handlers, so their state is never shared between goroutines), unless a goroutine starts it at once; a value that cannot be cloned is shared through an `rc` or a `sync.Mutex`.
+- An owning closure cannot capture a borrow (a read parameter, a local borrow, an `is` binding, a closure that borrows): it would own what it only borrows. Clone the value into a variable first.
 - A function received as a **read parameter** may be a borrowing closure, so it follows the same rule: call it or pass it on; to keep it, take it `own`. `p.Go` and `thread.Spawn` need their function and function arguments `own`.
 
 ```
 func counter() func() int {
     let mut n = 0
-    return own func() int {      // owns n
+    return func() int {          // returned: owns n
         n = n + 1
         return n
     }
@@ -1168,7 +1169,7 @@ let serial = thread.NewPool(1)         // one thread: its goroutines take turns
 ```
 
 - **Every argument must be a copy type or taken `own`.** A goroutine outlives the call, and borrows cannot outlive a call. `p.Go(f(buf))` with an `own` parameter hands `buf` to the goroutine; `p.Go(f(buf))` with a read-borrow parameter is a compile error.
-- `p.Go` takes a function call: a named function, a method, or a function value (an `own` closure: `p.Go(own func() { ... }())`).
+- `p.Go` takes a function call: a named function, a method, or a function value (a closure, which owns its captures: `p.Go(func() { ... }())`).
 - **The zero `Pool` holds no threads**: `p.Go` on it panics (`thread: Go on the zero Pool`), so a pool is always one the program made. `p.IsZero()` tests it; `p.Size()` and `p.Resize(n)` read and change the size. A pool's size counts the threads running Honk code: a goroutine blocked in a C call or a blocking read leaves the count, and another worker starts meanwhile.
 - A `Pool` is a handle, copied like a channel. Goroutines are **detached**: they keep running when the handle is dropped, and the pool lives as long as they do.
 - When `main` returns, remaining goroutines are stopped. Each stops at its next loop iteration, function call or channel wait, then unwinds: everything it owns is dropped, innermost scope first, including a value it was blocked sending. The program exits once all of them have unwound. A `drop` method that would block on a channel during this is abandoned, and a panic inside one is ignored.
@@ -1644,7 +1645,7 @@ func TestParse(t mut testing.T) error {   // fails if it returns an error
 - Each module reports `ok`, `FAIL` (with each failing test and what it logged) or `[no test files]`; `dir/...` tests every module below `dir` that has tests. The exit status is 1 if anything failed.
 - A panic ends the module's run, naming the test that was running.
 - In the compiler's tree, `honk test std/x` tests a standard library module itself, as `go test net/http` does: its `_test.hk` files see its private names, and the program uses that tree's `std/`.
-- **Fuzz tests** (as Go's): `func FuzzXxx(f mut testing.F)` adds seed inputs with `f.Add(data []u8)` and gives `f.Fuzz` a target, `own func(t mut testing.T, data []u8)`, that must not fail or panic on any input. `honk test` runs the target on the seeds and on each file of `testdata/fuzz/FuzzXxx` (raw bytes, one input per file: Go's files have a header, Honk's do not). `honk test -fuzz FuzzXxx [-fuzztime 30s] dir` (Linux) builds the module with AddressSanitizer and libFuzzer's coverage and runs the target on generated inputs (its corpus in `~/.cache/honk/fuzz`) until the time is up or an input makes it fail, panic, leak, or touch memory it must not; libFuzzer then saves that input in `testdata/fuzz/FuzzXxx`, so `honk test` runs it from then on.
+- **Fuzz tests** (as Go's): `func FuzzXxx(f mut testing.F)` adds seed inputs with `f.Add(data []u8)` and gives `f.Fuzz` a target, `func(t mut testing.T, data []u8)`, that must not fail or panic on any input. `honk test` runs the target on the seeds and on each file of `testdata/fuzz/FuzzXxx` (raw bytes, one input per file: Go's files have a header, Honk's do not). `honk test -fuzz FuzzXxx [-fuzztime 30s] dir` (Linux) builds the module with AddressSanitizer and libFuzzer's coverage and runs the target on generated inputs (its corpus in `~/.cache/honk/fuzz`) until the time is up or an input makes it fail, panic, leak, or touch memory it must not; libFuzzer then saves that input in `testdata/fuzz/FuzzXxx`, so `honk test` runs it from then on.
 - `-sanitize address` (also on `build` and `run`; Linux) builds with AddressSanitizer, which reports a use after free, an overflow or a double free in trusted code (natives, FFI, `asm`, the runtime), and leaks when `main` returns normally (`os.Exit` and panics run no drops, by design). Safe Honk code cannot cause these: the sanitizer checks the parts the compiler trusts. It costs nothing in normal builds.
 
 ## Grammar sketch

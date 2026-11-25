@@ -19,22 +19,22 @@ import "time"
 
 func handlers() http.ServeMux {
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /hello/{name}", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
     })
-    mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /echo", func(w mut http.ResponseWriter, r mut http.Request) {
         w.Header.Set("Content-Type", "application/octet-stream")
         let bodyData, _ = io.ReadAll(mut r.Body)
         let body, _ = string(clone(bodyData))
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("%v:%v|%v", r.ContentLength, body, len(r.TransferEncoding)))
     })
-    mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/files/", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path, r.URL.RawQuery)
     })
-    mux.HandleFunc("GET /big", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /big", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
     })
-    mux.HandleFunc("GET /small-writes", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /small-writes", func(w mut http.ResponseWriter, r mut http.Request) {
         for i in 0..300 {
             let mut n = str(i)
             for len(n) < 3 {
@@ -43,36 +43,36 @@ func handlers() http.ServeMux {
             let _, _ = fmt.Fprint(mut w, fmt.Sprintf("line %v\n", n))
         }
     })
-    mux.HandleFunc("GET /status/{code}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /status/{code}", func(w mut http.ResponseWriter, r mut http.Request) {
         let code, _ = strconv.Atoi(r.PathValue("code"))
         w.WriteHeader(code)
         let _, _ = fmt.Fprint(mut w, "body")
     })
-    mux.HandleFunc("GET /headers", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /headers", func(w mut http.ResponseWriter, r mut http.Request) {
         w.Header.Set("X-B", "2")
         w.Header.Add("X-A", "1")
         w.Header.Add("X-A", "one")
         w.Header.Set("x-lower", "v")
         let _, _ = fmt.Fprint(mut w, "<html><body>hi</body></html>")
     })
-    mux.HandleFunc("GET /length", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /length", func(w mut http.ResponseWriter, r mut http.Request) {
         w.Header.Set("Content-Length", "3")
         let _, _ = fmt.Fprint(mut w, "abc")
     })
-    mux.HandleFunc("GET /error", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /error", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Error(mut w, "nope", 418)
     })
-    mux.HandleFunc("GET /redirect", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /redirect", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "hello/there?x=1", http.StatusFound)
     })
-    mux.HandleFunc("GET /empty", own func(w mut http.ResponseWriter, r mut http.Request) {})
-    mux.HandleFunc("GET /{$}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /empty", func(w mut http.ResponseWriter, r mut http.Request) {})
+    mux.HandleFunc("GET /{$}", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "root")
     })
-    mux.HandleFunc("/items/{id}/{rest...}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/items/{id}/{rest...}", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("%v %v %v %v", r.Method, r.PathValue("id"), r.PathValue("rest"), r.Pattern))
     })
-    mux.HandleFunc("GET /items/new/{rest...}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /items/new/{rest...}", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("new %v", r.PathValue("rest")))
     })
     return mux

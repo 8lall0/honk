@@ -611,9 +611,9 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
     let mut list = ""
     for s in caps {
         c.vemit(fmt.Sprintf("use %v - %v", c.vsym(s), vpos(fl.Pos)))
-        if fl.Own && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
+        if c.ownLit(fl) && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
             c.vemit("bad own-func-moves-a-borrow " + vpos(fl.Pos))
-        } else if fl.Own && c.tracked(s) {
+        } else if c.ownLit(fl) && c.tracked(s) {
             c.vemit(fmt.Sprintf("capmove %v %v", c.vsym(s), vpos(fl.Pos)))
         }
         append(mut list, " " + c.vsym(s))
@@ -650,7 +650,7 @@ func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
     }
     if e is syntax.EFunc(fl) {
         let mut caps, _ = c.info.Captures.getClone(fl.Id)
-        if !fl.Own && len(caps) > 0 {
+        if !c.ownLit(fl) && len(caps) > 0 {
             c.vemit("bad borrowing-closure-stored " + vpos(pos))
         }
     } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && c.visVar(pl.root) && c.syms[pl.root].Borrow {
@@ -782,7 +782,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
 func (c Checker) vclosureLit(e syntax.Expr) int {
     match e {
         syntax.EFunc(fl) {
-            if !fl.Own {
+            if !c.ownLit(fl) {
                 return fl.Id
             }
         }
@@ -843,7 +843,7 @@ func (c mut Checker) vclosureCall(e syntax.Expr, pos syntax.Pos) {
             }
         }
         syntax.EFunc(fl) {
-            if !fl.Own {
+            if !c.ownLit(fl) {
                 lit = fl.Id
             }
         }
@@ -872,7 +872,7 @@ func (c mut Checker) vcloneFunc(e syntax.Expr) {
     match e {
         syntax.EFunc(fl) {
             let caps, _ = c.info.Captures.get(fl.Id)
-            bad = !fl.Own && len(caps) > 0
+            bad = !c.ownLit(fl) && len(caps) > 0
         }
         syntax.EIdent(id) {
             let f = c.useOf(id.Id)

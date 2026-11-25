@@ -20,6 +20,7 @@ struct OState {
     at   map[int]syntax.Pos    // where it was moved
     pm   map[string]int        // "sym|path" of a field moved out → sMoved or sMaybe
     pat  map[string]syntax.Pos // where
+    dv   map[int]syntax.Pos    // a copy an own closure changes its own copy of (at the closure): reading it here is an error
     dead bool                  // unreachable (after return, break, continue)
 }
 
@@ -97,11 +98,22 @@ func merge(a own OState, b own OState) OState {
             n.pat.set(k, p)
         }
     }
+    // diverged on either path: diverged
+    for k in a.dv.keys() {
+        let p, _ = a.dv.get(k)
+        n.dv.set(k, p)
+    }
+    for k in b.dv.keys() {
+        if !n.dv.has(k) {
+            let p, _ = b.dv.get(k)
+            n.dv.set(k, p)
+        }
+    }
     return n
 }
 
 func sameState(a OState, b OState) bool {
-    if a.dead != b.dead {
+    if a.dead != b.dead || len(a.dv) != len(b.dv) {
         return false
     }
     let ak = a.st.keys()
@@ -146,6 +158,7 @@ func (c mut Checker) tracked(sym int) bool {
 // rules' errors.
 func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
     let mark = len(c.errs)
+    truncate(mut c.promoted, 0)
     c.specOff = false
     for _ in 0..64 {
         c.specReset()
@@ -157,6 +170,7 @@ func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
     }
     if len(c.errs) > mark && c.specSeen {
         c.dropErrs(mark)
+        c.unpromote()
         c.specOff = true
         c.specReset()
         c.ownFunc(p, fd)
@@ -185,6 +199,44 @@ func (c mut Checker) dropErrs(mark int) {
         let _, _ = c.errSeen.del(key)
     }
     truncate(mut c.errs, mark)
+}
+
+// promoteClosure: a let-bound borrowing closure that is kept (stored,
+// returned, passed own) becomes an own one, and the function is checked
+// again (it moves its captures in from the let on).
+func (c mut Checker) promoteClosure(sym int) bool {
+    if c.specOff || !c.closureSyms.has(sym) {
+        return false
+    }
+    let lit, _ = c.closureSyms.get(sym)
+    if !c.closureLets.has(lit) {
+        return false
+    }
+    let let_, _ = c.closureLets.get(lit)
+    c.info.AutoOwn.set(lit, true)
+    let _, _ = c.info.LetBorrows.del(let_)
+    c.syms[sym].Borrow = false
+    c.syms[sym].Owned = true
+    c.syms[sym].Slot = false
+    append(mut c.promoted, Promoted{ lit: lit, letId: let_, sym: sym })
+    c.specChanged = true
+    c.specSeen = true
+    return true
+}
+
+// unpromote undoes this function's promotions (the fallback run checks
+// the plain rules).
+func (c mut Checker) unpromote() {
+    for pr in c.promoted {
+        let _, _ = c.info.AutoOwn.del(pr.lit)
+        if pr.letId >= 0 {
+            c.info.LetBorrows.set(pr.letId, true)
+            c.syms[pr.sym].Borrow = true
+            c.syms[pr.sym].Owned = false
+            c.syms[pr.sym].Slot = true
+        }
+    }
+    truncate(mut c.promoted, 0)
 }
 
 // specReset starts a run: the previous run's moves are forgotten.
@@ -644,6 +696,11 @@ func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
         c.oborrowUse(sym, pos, mut st)
         return
     }
+    if sym >= 0 && st.dv.has(sym) {
+        let at, _ = st.dv.get(sym)
+        c.errorf(pos, fmt.Sprintf("%v is changed by the closure at %v:%v, which owns its own copy of it: this %v does not see the change (share it with rc or sync.Mutex, or keep the change inside the closure)", c.syms[sym].Name, at.Line, at.Col, c.syms[sym].Name))
+        let _, _ = st.dv.del(sym) // once
+    }
     if !c.tracked(sym) {
         if sym >= 0 && c.specMoveSyms.has(sym) {
             // used after a speculative move: those moves copy instead
@@ -746,12 +803,12 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     for i in 0..len(caps) {
         let s = caps[i]
         c.ouse(s, fl.Pos, mut st)
-        if fl.Own && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
+        if c.ownLit(fl) && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
             // the env would own what s only borrows (and drop it)
             c.errorf(fl.Pos, fmt.Sprintf("own func cannot move %v in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
             continue
         }
-        if fl.Own && c.tracked(s) {
+        if c.ownLit(fl) && c.tracked(s) {
             c.ochangeSym(s, fl.Pos, -1, mut st)
             st.st.set(s, sMoved)
             st.at.set(s, fl.Pos)
@@ -767,6 +824,16 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     let savedLoops = take(mut c.ownLoops)
     let _ = c.oblock(p, fl.Body, OState{})
     c.ownLoops = savedLoops
+    if c.ownLit(fl) {
+        // the closure changes its own copies of these: the variables here
+        // keep their values, which is not what a Go programmer expects
+        let mut muts, _ = c.info.MutCaptures.getClone(fl.Id)
+        for s in muts {
+            if s >= 0 && c.syms[s].Kind == SymVar && c.isCopy(c.syms[s].Type) {
+                st.dv.set(s, fl.Pos)
+            }
+        }
+    }
     truncate(mut c.ownCaps, len(c.ownCaps) - 1)
     truncate(mut c.ownLits, len(c.ownLits) - 1)
     truncate(mut c.ownLitBodies, len(c.ownLitBodies) - 1)
@@ -827,12 +894,21 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     }
     if e is syntax.EFunc(fl) {
         let mut caps, _ = c.info.Captures.getClone(fl.Id)
-        if !fl.Own && len(caps) > 0 {
+        if !c.ownLit(fl) && len(caps) > 0 && !c.specOff {
+            // a literal kept where escapeLit did not see it (a variant's
+            // payload...): it owns its captures; check the function again
+            c.info.AutoOwn.set(fl.Id, true)
+            append(mut c.promoted, Promoted{ lit: fl.Id, letId: -1, sym: -1 })
+            c.specChanged = true
+            c.specSeen = true
+        } else if !c.ownLit(fl) && len(caps) > 0 {
             c.errorf(fl.Pos, fmt.Sprintf("this closure borrows %v: it can be called or passed to a function, not stored or returned; write own func(...) to move its captures in", c.names(caps)))
         }
     } else if known && c.ts.kind(t) == KFunc && pl.isPlace && pl.direct && pl.root >= 0 && c.syms[pl.root].Kind == SymVar && c.syms[pl.root].Borrow {
-        let name = exprString(e)
-        c.errorf(exprPos(e), fmt.Sprintf("%v is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
+        if !c.promoteClosure(pl.root) {
+            let name = exprString(e)
+            c.errorf(exprPos(e), fmt.Sprintf("%v is a borrowed function (a read parameter, or a closure that borrows): it can be called or passed on, not stored or returned; take it own to keep it", name))
+        }
     }
     if known && !c.isCopy(t) && c.tempFieldOf(e) && !c.noDropOnPath(e) {
         // a temporary with a drop method is dropped whole, by its method:
@@ -1106,7 +1182,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
 func (c Checker) closureLit(e syntax.Expr) int {
     match e {
         syntax.EFunc(fl) {
-            if !fl.Own {
+            if !c.ownLit(fl) {
                 return fl.Id
             }
         }
@@ -1222,6 +1298,7 @@ func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Po
     c.ochange(target, pos, mut st)
     if target is syntax.EIdent(id) {
         let sym = c.useOf(id.Id)
+        let _, _ = st.dv.del(sym) // a new value: nothing to expect from the closure
         if c.tracked(sym) {
             st.st.set(sym, sOwned)
             let _, _ = st.at.del(sym)
@@ -1528,7 +1605,7 @@ func (c mut Checker) ocloneFunc(e syntax.Expr) {
     match e {
         syntax.EFunc(fl) {
             let caps, _ = c.info.Captures.get(fl.Id)
-            if !fl.Own && len(caps) > 0 {
+            if !c.ownLit(fl) && len(caps) > 0 {
                 why = "this closure borrows its captures"
             }
         }
@@ -1560,7 +1637,7 @@ func (c mut Checker) closureCall(e syntax.Expr, pos syntax.Pos, st mut OState) {
             }
         }
         syntax.EFunc(fl) {
-            if !fl.Own {
+            if !c.ownLit(fl) {
                 c.closureChanges(fl.Id, pos, -1, mut st)
             }
         }

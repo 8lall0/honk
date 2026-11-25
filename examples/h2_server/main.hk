@@ -166,21 +166,21 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/slow", func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(r.RemoteAddr, true)
         time.Sleep(200 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, r.Proto)
     })
-    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/big", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = w.Write([]u8(strings.Repeat("b", 5000)))
     })
-    mux.HandleFunc("/stream", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/stream", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "first ")
         w.Flush()
         time.Sleep(300 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "second")
     })
-    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/echo", func(w mut http.ResponseWriter, r mut http.Request) {
         // the trailers are the body's, once it is read
         let n = size(mut r.Body)
         let _, _ = fmt.Fprint(mut w, n, " ", r.Header.Get("X-Long") == strings.Repeat("l", 400), " ", r.Body.Trailer().Get("X-Trailer"))

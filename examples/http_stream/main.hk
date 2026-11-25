@@ -302,13 +302,13 @@ func main() error {
     let written = rc(0)
     let outcome = make(chan string, 4)
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/gate", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/gate", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "first ")
         w.Flush()
         let _, _ = recv(gate)
         let _, _ = fmt.Fprint(mut w, "second")
     })
-    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/big", func(w mut http.ResponseWriter, r mut http.Request) {
         let n, _ = strconv.Atoi(r.URL.Query().Get("n"))
         let data = pattern(n)
         for let mut at = 0; at < n; at += 65536 {
@@ -323,7 +323,7 @@ func main() error {
         }
     })
     // a response bigger than any window, for a client that stops reading
-    mux.HandleFunc("/flood", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/flood", func(w mut http.ResponseWriter, r mut http.Request) {
         let data = pattern(65536)
         let mut total = 0
         for total < 64 << 20 {
@@ -338,7 +338,7 @@ func main() error {
         send(outcome, "the end")
     })
     // a proxy: the request's body goes on to /count as it comes
-    mux.HandleFunc("POST /proxy", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /proxy", func(w mut http.ResponseWriter, r mut http.Request) {
         let mut out, _ = http.NewRequest("POST", fmt.Sprintf("http://%v/count", r.Host), []u8{})
         out.Body = take(mut r.Body)
         out.ContentLength = r.ContentLength
@@ -350,14 +350,14 @@ func main() error {
         let b, _ = io.ReadAll(mut resp.Body)
         let _, _ = w.Write(b)
     })
-    mux.HandleFunc("POST /r307", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /r307", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/count", 307)
     })
-    mux.HandleFunc("/addr", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/addr", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, r.RemoteAddr)
     })
     // each piece of the body answered as it comes
-    mux.HandleFunc("POST /duplex", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /duplex", func(w mut http.ResponseWriter, r mut http.Request) {
         let mut buf = make([]u8, 64)
         for {
             let n, err = r.Body.Read(mut buf)
@@ -372,19 +372,19 @@ func main() error {
             }
         }
     })
-    mux.HandleFunc("POST /ignore", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /ignore", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, "ignored ", r.ContentLength)
     })
-    mux.HandleFunc("/count", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/count", func(w mut http.ResponseWriter, r mut http.Request) {
         let data, err = io.ReadAll(mut r.Body)
         let _, _ = fmt.Fprint(mut w, r.Proto, " ", len(data), " ", digest(data), " ", err)
     })
     // the body kept past the handler: reading it later fails
-    mux.HandleFunc("POST /keep", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /keep", func(w mut http.ResponseWriter, r mut http.Request) {
         send(late, take(mut r.Body))
         let _, _ = fmt.Fprint(mut w, "kept")
     })
-    mux.HandleFunc("POST /trailer", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /trailer", func(w mut http.ResponseWriter, r mut http.Request) {
         let data, _ = io.ReadAll(mut r.Body)
         let _, _ = fmt.Fprint(mut w, len(data), " ", r.Body.Trailer().Get("X-Sum"))
     })

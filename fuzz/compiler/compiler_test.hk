@@ -16,7 +16,7 @@ func addExamples(f mut testing.F) {
 
 func FuzzParse(f mut testing.F) {
     addExamples(mut f)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let src, err = string(data)
         if err != error.No {
             return
@@ -29,7 +29,7 @@ func FuzzParse(f mut testing.F) {
 
 func FuzzFormat(f mut testing.F) {
     addExamples(mut f)
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let src, err = string(data)
         if err != error.No {
             return
@@ -62,7 +62,7 @@ func FuzzCheck(f mut testing.F) {
         f.Log("no scratch directory")
         return
     }
-    f.Fuzz(own func(t mut testing.T, data []u8) {
+    f.Fuzz(func(t mut testing.T, data []u8) {
         let ferr = os.WriteFile(dir + "/main.hk", data)
         if ferr != error.No {
             t.Error(ferr)

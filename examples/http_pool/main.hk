@@ -36,21 +36,21 @@ func main() error {
     // the server remembers the connections it saw (by remote address)
     let seen = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/n/{i}", func(w mut http.ResponseWriter, r mut http.Request) {
         seen.Set(r.RemoteAddr, true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
-    mux.HandleFunc("QUERY /search", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("QUERY /search", func(w mut http.ResponseWriter, r mut http.Request) {
         let bodyData, _ = io.ReadAll(mut r.Body)
         let body, _ = string(clone(bodyData))
         // the body is read once: FormValue after ReadAll would find it empty
         let form, _ = url.ParseQuery(body)
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("%v %v %v q=%v", r.Method, r.Header.Get("Content-Type"), body, form.Get("q")))
     })
-    mux.HandleFunc("QUERY /moved", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("QUERY /moved", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/search", http.StatusFound)
     })
-    mux.HandleFunc("QUERY /other", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("QUERY /other", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/n/7", http.StatusSeeOther)
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")

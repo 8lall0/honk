@@ -80,7 +80,7 @@ func (ctx Context) Deadline() (time.Time, bool) {
 func WithCancel(parent Context) (Context, func()) {
     let ctx = child(parent)
     let c = ctx
-    return ctx, own func() {
+    return ctx, func() {
         cancel(c, Canceled, true)
     }
 }
@@ -100,11 +100,11 @@ func WithDeadline(parent Context, t time.Time) (Context, func()) {
         ctx.hasDeadline = true
     }
     let c = ctx
-    let timer = time.AfterFunc(time.Until(ctx.deadline), own func() {
+    let timer = time.AfterFunc(time.Until(ctx.deadline), func() {
         cancel(c, DeadlineExceeded, true)
     })
     keepTimer(ctx.st, timer)
-    return ctx, own func() {
+    return ctx, func() {
         cancel(c, Canceled, true)
     }
 }

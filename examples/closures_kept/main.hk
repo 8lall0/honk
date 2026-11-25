@@ -1,0 +1,94 @@
+// Closures kept without own func: a literal returned, stored, passed to an
+// own parameter or started on a goroutine owns its captures, and so does
+// one bound with let and kept later. A closure that changes its own copy
+// of a captured variable keeps that change to itself (reading the variable
+// outside afterwards is an error).
+module main
+
+import "fmt"
+import "sync"
+import "thread"
+
+struct Button {
+    label   string
+    onClick func() string
+}
+
+enum Action {
+    Run(func() string)
+    Idle
+}
+
+func counter() func() int {
+    let mut n = 0
+    return func() int {
+        n++
+        return n
+    }
+}
+
+func adder(k int) func(int) int {
+    return func(x int) int {
+        return x + k
+    }
+}
+
+func register(handlers mut []func() string, h own func() string) {
+    append(mut handlers, h)
+}
+
+func main() {
+    let next = counter()
+    fmt.Println(next(), next(), next())
+    let add5 = adder(5)
+    fmt.Println(add5(10))
+
+    let name = "ok"
+    let b = Button{ label: "b", onClick: func() string {
+        return "clicked " + name
+    } }
+    fmt.Println(b.onClick())
+
+    let mut handlers []func() string
+    register(mut handlers, func() string {
+        return "first"
+    })
+    let greet = "hello"
+    let h = func() string {
+        return greet + " second"
+    }
+    register(mut handlers, h)
+    for f in handlers {
+        fmt.Println(f())
+    }
+
+    // in an enum's payload (a closure is two words: code and env)
+    let who = "you"
+    let acts = []Action{Run(func() string {
+        return "hi " + who
+    }), Idle}
+    for x in acts {
+        if x is Run(f) {
+            fmt.Println(f())
+        }
+    }
+
+    // shared state goes through a sync.Mutex (or an rc): every copy of the
+    // closure sees it
+    let total = sync.NewMutex(0)
+    let p = thread.NewPool(2)
+    let wg = sync.NewWaitGroup()
+    for i in 1..4 {
+        wg.Add(1)
+        p.Go(func() {
+            total.Lock(func(v mut int) {
+                v += i
+            })
+            wg.Done()
+        }())
+    }
+    wg.Wait()
+    total.Lock(func(v mut int) {
+        fmt.Println("total", v)
+    })
+}

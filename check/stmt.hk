@@ -411,7 +411,7 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
     if s.Value is syntax.EFunc(fl) {
         // a closure that borrows its captures is itself a borrow
         let caps, _ = c.info.Captures.get(fl.Id)
-        if fl.Own || len(caps) == 0 || s.MutBorrow {
+        if c.ownLit(fl) || len(caps) == 0 || s.MutBorrow {
             return
         }
         if s.Mut {
@@ -419,6 +419,7 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t int) {
             return
         }
         c.info.LetBorrows.set(s.Id, true)
+        c.closureLets.set(fl.Id, s.Id) // made own if it is kept (own.hk promoteClosure)
         return
     }
     let pl = c.placeOf(s.Value)

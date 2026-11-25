@@ -28,7 +28,7 @@ func each(names []string, f func(string)) {
 // counter returns a function with its own state.
 func counter() func() int {
     let mut n = 0
-    return own func() int {
+    return func() int {
         n++
         return n
     }
@@ -36,7 +36,7 @@ func counter() func() int {
 
 // greeter owns its greeting.
 func greeter(greeting own string) func(string) string {
-    return own func(name string) string {
+    return func(name string) string {
         return fmt.Sprintf("%v, %v!", greeting, name)
     }
 }
@@ -109,7 +109,7 @@ func main() {
     // a goroutine runs an own closure, which owns msg
     let ch = make(chan int, 1)
     let msg = "from a goroutine"
-    gp.Go(own func() {
+    gp.Go(func() {
         send(ch, len(msg))
     }())
     let n, _ = recv(ch)

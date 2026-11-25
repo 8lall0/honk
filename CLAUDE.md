@@ -508,6 +508,26 @@ changed) before committing.
   slices/arrays/maps, `structLitOf` for structs); conversions between
   two defined types over one type were already direct (Go's rule).
   examples/literal_elision.
+- **Closures kept without own func** (2026-11-25, user's call: point 5
+  of the language review, option A): a func literal in a kept position
+  owns its captures (Info.AutoOwn; `c.ownLit(fl)` replaces fl.Own
+  everywhere): returned, assigned, stored (struct field, slice/array
+  element), passed own (checkArg, builtins), started by p.Go/Spawn
+  (`escapeLit`, valueOf contexts); moved anywhere else (an enum payload)
+  the ownership pass promotes it and reruns; a let-bound borrowing
+  closure that is kept is promoted too (`promoteClosure`: AutoOwn, the
+  let borrow dropped, the binding owned; `closureLets`), undone by the
+  fallback run (`unpromote`). An owning closure that changes a copy-type
+  capture marks it diverged (OState.dv, merged like moves): reading the
+  variable outside afterwards is an error (Go would share it). The
+  clonable-captures rule stays (per-connection handler state keeps
+  net/http race-free: sharing handlers would race on their captures) but
+  runs after the ownership pass (`checkLitCaptures`) so promoted closures
+  are covered. 137 `own func` removed (HONK_REDUNDANT also lists own on
+  literals in kept positions). Found with it: a function value in an enum
+  payload was counted as one word (gtypes `words`: KFunc is 2), so a
+  closure in a variant overwrote the next word and crashed when called.
+  examples/closures_kept.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is

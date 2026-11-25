@@ -77,19 +77,19 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let conns = sync.NewMap[string, bool]()
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("/slow", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/slow", func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(r.RemoteAddr, true)
         time.Sleep(200 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
-    mux.HandleFunc("/n/{i}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/n/{i}", func(w mut http.ResponseWriter, r mut http.Request) {
         conns.Set(r.RemoteAddr, true)
         let _, _ = fmt.Fprint(mut w, r.PathValue("i"))
     })
-    mux.HandleFunc("/big", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/big", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = w.Write([]u8(strings.Repeat("b", 2 << 20)))
     })
-    mux.HandleFunc("/echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/echo", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, r.Method, " ", size(mut r.Body), " ", r.Header.Get("X-Test"), " ", r.TLS.NegotiatedProtocol)
     })
     let cert, ?cerr = tls.X509KeyPair([]u8(embed.File("ecdsa.pem")), []u8(embed.File("ecdsa.key")))

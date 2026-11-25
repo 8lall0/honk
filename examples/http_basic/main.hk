@@ -19,25 +19,25 @@ func main() error {
     let gp = thread.NewPool(routine.NumCPU())
     let hits = sync.NewMutex(0)
     let mut mux = http.NewServeMux()
-    mux.HandleFunc("GET /hello/{name}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /hello/{name}", func(w mut http.ResponseWriter, r mut http.Request) {
         hits.Lock(func(n mut int) { n = n + 1 })
         let _, _ = fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
     })
-    mux.HandleFunc("POST /echo", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /echo", func(w mut http.ResponseWriter, r mut http.Request) {
         w.Header.Set("Content-Type", "application/octet-stream")
         let data, _ = io.ReadAll(mut r.Body)
         let _, _ = w.Write(data)
     })
-    mux.HandleFunc("POST /form", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /form", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("%v %v %v", r.FormValue("a"), r.FormValue("b"), r.FormValue("q")))
     })
-    mux.HandleFunc("/files/", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/files/", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprintln(mut w, "file", r.URL.Path)
     })
-    mux.HandleFunc("GET /big", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /big", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, strings.Repeat("x", 5000))
     })
-    mux.HandleFunc("GET /hop/{n}", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /hop/{n}", func(w mut http.ResponseWriter, r mut http.Request) {
         if r.PathValue("n") == "0" {
             let _, _ = fmt.Fprint(mut w, "landed")
             return
@@ -45,16 +45,16 @@ func main() error {
         let n = r.PathValue("n")
         http.Redirect(mut w, r, fmt.Sprintf("/hop/%v", clone("0123456789"[0:len(n) - 1])), http.StatusFound)
     })
-    mux.HandleFunc("GET /loop", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /loop", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/loop", http.StatusFound)
     })
-    mux.HandleFunc("POST /see-other", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("POST /see-other", func(w mut http.ResponseWriter, r mut http.Request) {
         http.Redirect(mut w, r, "/method", http.StatusSeeOther)
     })
-    mux.HandleFunc("/method", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("/method", func(w mut http.ResponseWriter, r mut http.Request) {
         let _, _ = fmt.Fprint(mut w, fmt.Sprintf("%v %v", r.Method, size(mut r.Body)))
     })
-    mux.HandleFunc("GET /slow", own func(w mut http.ResponseWriter, r mut http.Request) {
+    mux.HandleFunc("GET /slow", func(w mut http.ResponseWriter, r mut http.Request) {
         time.Sleep(500 * time.Millisecond)
         let _, _ = fmt.Fprint(mut w, "slow")
     })
