@@ -483,6 +483,16 @@ changed) before committing.
   positions outside generic code); the 38 error cases that used string
   as the moving type use []string, ownmatrix uses Val (a struct holding a
   slice), callmatrix also runs string copies aliasing one element.
+- **Values dropped when a goroutine stops mid-construct** (2026-11-25,
+  the intermittent tls_features leak): a goroutine stopped at a stop check
+  inside an expression lost the owned values already made for it: an
+  interface call's results (CallIface used stopCheck, now
+  stopCheckResult like userCall), the earlier values of a multi-value
+  return and of a multiple assignment, the elements of slice and fixed
+  array literals (the slice buffer through `pendBuf`, freed), a variant's
+  payload and own variadic arguments: each is pended until the construct
+  is complete, as own call arguments were. examples/stop_values (29 of 50
+  runs leaked under LSan before, 0 after).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1336,9 +1346,6 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
-  - crypto/tls: an intermittent leak (about 2 runs in 25 of
-    examples/tls_features under LSan, before shared strings too): an
-    alert error built by alertError (conn.hk) is sometimes not dropped.
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

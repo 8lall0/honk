@@ -1777,6 +1777,7 @@ func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
 func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
     let mut vals []string
     let mut types []int
+    let mut pending []string // values not stored yet (a later value's call may stop the goroutine)
     if len(s.Values) == 1 && len(s.Targets) > 1 {
         if s.Values[0] is syntax.ECall(call) {
             let agg, rts = g.call(p, call)
@@ -1794,9 +1795,11 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
                 want = g.c.typeOf(s.Targets[i])
             }
             let v, t = g.moveTo(p, s.Values[i], want)
+            append(mut pending, g.pend(v, t, s.Pos))
             append(mut vals, v)
             append(mut types, t)
         }
+        g.unpend(pending)
     }
     for let mut i = 0; i < len(s.Targets) && i < len(vals); i++ {
         if isBlank(s.Targets[i]) {
@@ -2136,12 +2139,17 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
     } else {
         let rt = g.resultType(s.Pos)
         let mut agg = "undef"
+        // a later value's call may stop the goroutine: the earlier ones
+        // are dropped then (pend)
+        let mut pending []string
         for i in 0..len(s.Values) {
             let x, t = g.moveTo(p, s.Values[i], g.results[i])
+            append(mut pending, g.pend(x, t, s.Pos))
             let next = g.newTmp()
             g.emit(sp("%s = insertvalue %s %s, %s %s, %d", next, rt, agg, g.typeOf(t, s.Pos), x, str(i)))
             agg = next
         }
+        g.unpend(pending)
         v = agg
     }
     g.dropJump(0, 0, true)

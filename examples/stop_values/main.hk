@@ -1,0 +1,58 @@
+// A goroutine stopped when main ends drops the values it was in the
+// middle of making: an earlier value of a multi-value return, of a
+// multiple assignment, of a slice, array or variant literal, of own
+// variadic arguments, and an interface call's result (they leaked: the
+// suite runs this under LeakSanitizer).
+module main
+import "fmt"
+import "thread"
+import "time"
+enum Pair {
+    Two(string, string)
+    None
+}
+interface Source {
+    mut Next(n int) (string, error)
+}
+struct Gen {
+    k int
+}
+func (g mut Gen) Next(n int) (string, error) {
+    g.k++
+    return fmt.Sprintf("value %d", n), error(fmt.Sprintf("error %d", g.k))
+}
+func mk(n int) string {
+    return fmt.Sprintf("s%d", n)
+}
+func two(n int) (string, string) {
+    return mk(n), mk(n + 1)
+}
+func all(xs own ...string) int {
+    return len(xs)
+}
+func pump(s own Source) {
+    let mut src = s
+    let mut n = 0
+    let mut a = ""
+    let mut b = ""
+    for {
+        let v, err = src.Next(n)
+        let xs = []string{mk(n), mk(n + 1), mk(n + 2)}
+        let fx = [2]string{mk(n), mk(n + 1)}
+        let pr = Pair.Two(mk(n), mk(n + 1))
+        a, b = mk(n), mk(n + 2)
+        let c, d = two(n)
+        let k = all(mk(n), mk(n + 1))
+        n += len(v) + len(str(err)) + len(xs) + len(fx) + len(a) + len(b) + len(c) + len(d) + k
+        if pr is Pair.None {
+            n++
+        }
+        n = n % 1000
+    }
+}
+func main() {
+    let p = thread.NewPool(2)
+    p.Go(pump(Gen{}))
+    time.Sleep(time.Millisecond * 30)
+    fmt.Println("main ends")
+}

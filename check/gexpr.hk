@@ -692,6 +692,21 @@ func (g mut Gen) pend(v string, t int, pos syntax.Pos) string {
     return flag
 }
 
+// pendBuf makes a raw buffer a temporary until it is complete: a stop
+// frees it (t -1: freed, not dropped); its flag, or "" without goroutines.
+func (g mut Gen) pendBuf(buf string) string {
+    if !g.usesGo {
+        return ""
+    }
+    let slot = g.alloca("ptr")
+    let flag = g.alloca("i1")
+    append(mut g.allocas, sp("  store i1 false, ptr %s\n", flag))
+    g.emit(sp("store ptr %s, ptr %s", buf, slot))
+    g.emit(sp("store i1 true, ptr %s", flag))
+    append(mut g.temps, cvar{ addr: slot, t: -1, flag: flag })
+    return flag
+}
+
 // unpend marks pending values as consumed.
 func (g mut Gen) unpend(flags []string) {
     for let mut i = 0; i < len(flags); i++ {
@@ -761,12 +776,15 @@ func (g mut Gen) variantCall(p load.Program, n int, idx int, call syntax.CallExp
         let pp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 1", pp, lt, addr))
         let vt = g.variantType(n, idx)
+        let mut pending []string
         for i in 0..len(call.Args) {
             let v, ft = g.moveTo(p, call.Args[i].X, g.c.ts.named[n].VFields[idx][i])
+            append(mut pending, g.pend(v, ft, pos))
             let fp = g.newTmp()
             g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, vt, pp, str(i)))
             g.emit(sp("store %s %s, ptr %s", g.typeOf(ft, pos), v, fp))
         }
+        g.unpend(pending)
     }
     let v = g.newTmp()
     g.emit(sp("%s = load %s, ptr %s", v, lt, addr))
@@ -782,11 +800,20 @@ func (g mut Gen) arrayLit(p load.Program, e syntax.ArrayLit) string {
     let buf = g.newTmp()
     g.emit(sp("%s = mul i64 %s, %d", total, size, str(n)))
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", buf, total))
+    // an element's call may stop the goroutine: the buffer is freed and
+    // the elements already made are dropped then
+    let bufFlag = g.pendBuf(buf)
+    let mut pending []string
     for i in 0..n {
-        let v, _ = g.moveTo(p, e.Elems[i], elem)
+        let v, vt = g.moveTo(p, e.Elems[i], elem)
+        append(mut pending, g.pend(v, vt, e.Pos))
         let ep = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
         g.emit(sp("store %s %s, ptr %s", et, v, ep))
+    }
+    g.unpend(pending)
+    if bufFlag != "" {
+        g.emit(sp("store i1 false, ptr %s", bufFlag))
     }
     return g.sliceValue(buf, str(n), str(n))
 }
@@ -796,12 +823,15 @@ func (g mut Gen) fixedLit(p load.Program, e syntax.ArrayLit, at int) string {
     let elem = g.c.ts.elem(at)
     let lt = g.typeOf(at, e.Pos)
     let mut acc = "zeroinitializer"
+    let mut pending []string
     for i in 0..len(e.Elems) {
-        let v, _ = g.moveTo(p, e.Elems[i], elem)
+        let v, vt = g.moveTo(p, e.Elems[i], elem)
+        append(mut pending, g.pend(v, vt, e.Pos))
         let r = g.newTmp()
         g.emit(sp("%s = insertvalue %s %s, %s %s, %d", r, lt, acc, g.typeOf(elem, e.Pos), v, str(i)))
         acc = r
     }
+    g.unpend(pending)
     return acc
 }
 
@@ -1464,7 +1494,13 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         return g.rcMethod(p, call, ci)
     } else if k == CallIface {
         let v, types = g.ifaceCall(p, call, ci)
-        g.stopCheck()
+        // stopped right after the call, the goroutine drops its result
+        // (an error from conn.Read: it leaked at shutdown)
+        let mut rt = ""
+        if v != "" {
+            rt = g.resultTypeOf(clone(types), call.Pos)
+        }
+        g.stopCheckResult(v, rt, types)
         return v, types
     } else if k == CallThreadSpawn {
         let ge, _ = g.c.info.PoolGos.get(call.Id)
@@ -1917,11 +1953,13 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
         g.emit(sp("store i1 true, ptr %s", bufFlag))
         append(mut g.temps, cvar{ addr: slot, t: -1, flag: bufFlag })
     }
+    let mut ownPending []string
     for i in 0..n {
         let pt = ci.Params[start + i].T
         let mut v = ""
         if mode == syntax.ModeOwn {
-            let mv, _ = g.moveTo(p, call.Args[start + i].X, pt)
+            let mv, mt = g.moveTo(p, call.Args[start + i].X, pt)
+            append(mut ownPending, g.pend(mv, mt, pos))
             v = mv
         } else if g.c.ts.isIface(pt) {
             // a borrowed interface element: points to the argument
@@ -1934,6 +1972,7 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
         g.emit(sp("%s = getelementptr %s, ptr %s, i64 %d", ep, et, buf, str(i)))
         g.emit(sp("store %s %s, ptr %s", et, v, ep))
     }
+    g.unpend(ownPending)
     if bufFlag != "" {
         g.emit(sp("store i1 false, ptr %s", bufFlag))
     }
