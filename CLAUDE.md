@@ -536,20 +536,28 @@ changed) before committing.
   `.bk_L`/`.ct_L` flags acted on after the call; nested loops' own jumps
   untouched; the body renumbered into the literal's id range); a method
   named without a call (`for v in t.All`, `methodAsFunc`) is called
-  directly, so the receiver is neither copied nor captured. `?err` in such
-  a body is refused for now. examples/range_func.
+  directly, so the receiver is neither copied nor captured. `?err` in the
+  body (2026-11-26): `rfCheck` expands `let a, ?e = v` into `let a, .e<n>
+  = v; if .e<n> != error.No {...}`: a copy of the handler in scope (the
+  body's own, taken out of the closure by rfStmts, or one around the loop:
+  `c.handlerBodies` by id, found through c.handlers), its returns rewritten
+  (in a handler, `return err` is the error alone), else .rv<last> = .e<n>.
+  examples/range_func, range_func_err.
 - **Errors carrying data** (2026-11-26, user's call: item 1 of "what to
   do now"): `%err` = `{ %str msg, i64 kinds, ptr node }`; node = a counted
-  `%errnode { refs, %iface value, %err inner }` (`honk_err_node`, freed by
+  `%errnode { refs, %iface value, %err inner, ptr more }` (`honk_err_node`, freed by
   `honk_err_unref` from `honk_err_free`, retained by `honk_err_clone_at`;
   errors' dropFn is honk_err_free now, also chan error's). `wrap` makes a
   node holding the inner error (Unwrap); std/errors: `From[T errorValue](own
   v)` (native from_value keeps v as an owned any), `As[T clonable](err)`
   (the native `values` calls a yield closure on each held value along the
   chain: code(env, ptr iface)), `Unwrap` (native). fmt.Errorf's `%w`
-  (printf.hk: Errorf only, one at most, an error argument; runtime: formats
-  as %v; `wrapIndex` finds its argument, the error_from native wraps a clone
-  of it). Errors without a chain cost what they did (a null field; words 5,
+  (printf.hk: Errorf only, an error argument; runtime: formats
+  as %v; `wrapIndexes` finds their arguments, the error_from native wraps
+  clones of them: the first as the node's inner error, the others in
+  `more` nodes, a sibling list; `honk_err_walk` visits them depth first;
+  Unwrap is error.No for several). `errors.Join` (Honk over the same
+  native, key std/errors.from_args). examples/error_join. Errors without a chain cost what they did (a null field; words 5,
   size 40). examples/error_data.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
@@ -1399,12 +1407,9 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
-  - errors: one %w per Errorf (Go allows several since 1.20); no
-    errors.Join; As needs a clonable T (no interface targets); a value
-    whose type misses Error() reports the constraint twice (the call,
-    then From's body).
-  - Range over functions: `?err` in the loop body is refused (its return
-    would need the same rewrite as return's).
+  - errors: As needs a clonable T (no interface targets); a value whose
+    type misses Error() reports the constraint twice (the call, then
+    From's body).
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

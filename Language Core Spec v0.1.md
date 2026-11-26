@@ -768,7 +768,7 @@ for x in xs { ... }                            // over a collection
 
 - The variables are **borrows**, exactly like `let x = xs[i]` (a copy for copy types): they cannot be moved out or kept, and changing the collection inside the loop (an `append`, a `set`, an assignment) invalidates them for the rest of that iteration. A channel's values are received: `v` owns each one.
 - The subject is evaluated once (a call's result lives until the loop ends), and so is its length: a loop over a slice or map visits at most the elements it had at the start, and stops early if the body shrinks it.
-- **Over a function**, the loop calls it with the body as its yield function: `func (t Tree) All(yield func(int) bool)` is looped over as `for v in t.All` (a method named without a call: the loop calls it, so nothing is copied or captured), and a function value returned by a call (`for i, s in pairs(xs)`) as well. Yield returns false when the loop stops early, and the iterator must then stop calling it. `break`, `continue`, `return` and labeled jumps to outer loops work in the body, which borrows the variables around it as a closure would. `?err` is not supported in such a body yet.
+- **Over a function**, the loop calls it with the body as its yield function: `func (t Tree) All(yield func(int) bool)` is looped over as `for v in t.All` (a method named without a call: the loop calls it, so nothing is copied or captured), and a function value returned by a call (`for i, s in pairs(xs)`) as well. Yield returns false when the loop stops early, and the iterator must then stop calling it. `break`, `continue`, `return`, `?err` (with the handlers in scope) and labeled jumps to outer loops work in the body, which borrows the variables around it as a closure would.
 - `_` skips a variable: `for _, v in m`. `in` is a keyword only here (and in `asm`); it remains usable as a name elsewhere.
 
 ### return
@@ -1054,7 +1054,7 @@ if errors.Is(err, store.ErrNotFound) {
 
 The standard library defines its own: `io.EOF`, `os.ErrNotExist`, `os.ErrExist`, `os.ErrPermission`, `os.ErrClosed`, `strconv.ErrSyntax`, `strconv.ErrRange`, `context.Canceled`, `context.DeadlineExceeded`, `exec.ErrNotFound`, `flag.ErrHelp`.
 
-**Errors that carry data.** `errors.From(v)` makes an error from any value with an `Error() string` method: its message is `v.Error()`, and the error keeps `v`. `errors.As[T](err) (T, bool)` finds the first value of type `T` along the error's chain and returns a copy (T must be clonable). The chain runs through `wrap` / `errors.Wrap` and through `fmt.Errorf`'s `%w` verb (one per template; it formats like `%v`). `errors.Unwrap(err)` returns the error that `err` wraps, or `error.No`.
+**Errors that carry data.** `errors.From(v)` makes an error from any value with an `Error() string` method: its message is `v.Error()`, and the error keeps `v`. `errors.As[T](err) (T, bool)` finds the first value of type `T` along the error's chain and returns a copy (T must be clonable). The chain runs through `wrap` / `errors.Wrap`, through `fmt.Errorf`'s `%w` verbs (it formats like `%v`; several are allowed), and through `errors.Join(errs...)` (the errors that are not `error.No`, their messages one per line). `errors.Is` and `errors.As` see every error wrapped. `errors.Unwrap(err)` returns the one error that `err` wraps, or `error.No` (also when it wraps several).
 
 ```
 struct PathError { Op string; Path string }

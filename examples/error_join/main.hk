@@ -1,0 +1,32 @@
+// Several %w in fmt.Errorf and errors.Join: Is and As see every wrapped
+// error, Unwrap gives error.No for several.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+
+struct Code {
+    n int
+}
+
+func (c Code) Error() string {
+    return fmt.Sprintf("code %d", c.n)
+}
+
+func main() {
+    let a = errors.From(Code{ n: 7 })
+    let e = fmt.Errorf("both: %w and %w", a, os.ErrNotExist)
+    fmt.Println(e)
+    fmt.Println(errors.Is(e, os.ErrNotExist), errors.Unwrap(e) == error.No)
+    let c, ok = errors.As[Code](e)
+    fmt.Println(ok, c.n)
+    let j = errors.Join(error.No, os.ErrClosed, errors.From(Code{ n: 9 }), error.No)
+    fmt.Println(j)
+    let c2, ok2 = errors.As[Code](j)
+    fmt.Println(ok2, c2.n, errors.Is(j, os.ErrClosed), errors.Is(j, os.ErrNotExist))
+    fmt.Println(errors.Join(error.No) == error.No)
+    let w = errors.Wrap(clone(j), "ctx")
+    let c3, ok3 = errors.As[Code](w)
+    fmt.Println(ok3, c3.n, errors.Unwrap(w))
+}

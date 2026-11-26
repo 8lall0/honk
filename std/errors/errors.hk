@@ -62,8 +62,34 @@ func As[T clonable](err error) (T, bool) {
 }
 
 // Unwrap returns the error err wraps (by wrap, errors.Wrap or fmt.Errorf's
-// %w), or error.No.
+// %w), or error.No (also for several: Join, more than one %w).
 func Unwrap(err error) error
+
+// Join wraps the errors that are not error.No: its message is theirs, one
+// per line; errors.Is and errors.As see each of them. Join of no error is
+// error.No.
+func Join(errs ...error) error {
+    let mut msg = ""
+    let mut args []any
+    let mut ws []int
+    for e in errs {
+        if e == error.No {
+            continue
+        }
+        if len(ws) > 0 {
+            msg += "\n"
+        }
+        msg += str(e)
+        append(mut ws, len(args))
+        append(mut args, clone(e))
+    }
+    if len(ws) == 0 {
+        return error.No
+    }
+    return from_args(msg, args, ws)
+}
+
+func from_args(msg string, args []any, ws []int) error
 
 func from_value(msg string, v own any) error
 

@@ -764,8 +764,9 @@ define private %slice @honk_bytes(%str %s) {
 ; pointer is error.No; kinds has one bit per sentinel error constant the
 ; error is (a sentinel has its own bit, wrap keeps the inner error's
 ; bits), for errors.Is; node, when not null, is a counted %errnode
-; { refs, %iface value, %err inner }: the value errors.From keeps (an
-; empty interface for none) and the error wrapped (wrap, %w), for
+; { refs, %iface value, %err inner, ptr more }: the value errors.From
+; keeps (an empty interface for none), the error wrapped (wrap, %w), and
+; more nodes for the other errors wrapped (several %w, errors.Join), for
 ; errors.As and errors.Unwrap. Copies share it (honk_err_clone_at).
 
 ; error(msg): never the nil (null) pointer, even for an empty message
@@ -802,7 +803,7 @@ wrap:
 ; honk_err_node makes a chain node holding value v and error inner (both
 ; moved in), counted once.
 define private ptr @honk_err_node(%iface %v, %err %inner) {
-  %n = call ptr @calloc(i64 1, i64 64)
+  %n = call ptr @calloc(i64 1, i64 80)
   store i64 1, ptr %n
   %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
   store %iface %v, ptr %vp
@@ -821,10 +822,50 @@ free:
   call void @honk_iface_drop(ptr %vp)
   %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
   call void @honk_err_free(ptr %ip)
+  %mp = getelementptr %errnode, ptr %n, i32 0, i32 3
+  %m = load ptr, ptr %mp
   call void @free(ptr %n)
+  %hasm = icmp ne ptr %m, null
+  br i1 %hasm, label %more, label %done
+more:
+  call void @honk_err_unref(ptr %m)
   br label %done
 done:
   ret void
+}
+
+; honk_err_walk calls yield (code, env) on each value held along the
+; chain of the error at %p, depth first; false when yield stopped it.
+define private i1 @honk_err_walk(ptr %p, ptr %code, ptr %env) {
+entry:
+  %np = getelementptr %err, ptr %p, i32 0, i32 2
+  %n0 = load ptr, ptr %np
+  br label %loop
+loop:
+  %n = phi ptr [ %n0, %entry ], [ %m, %next ]
+  %has = icmp ne ptr %n, null
+  br i1 %has, label %node, label %all
+node:
+  %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
+  %dp = getelementptr %iface, ptr %vp, i32 0, i32 1
+  %d = load ptr, ptr %dp
+  %held = icmp ne ptr %d, null
+  br i1 %held, label %call, label %inner
+call:
+  %go = call i1 %code(ptr %env, ptr %vp)
+  br i1 %go, label %inner, label %stop
+inner:
+  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
+  %r = call i1 @honk_err_walk(ptr %ip, ptr %code, ptr %env)
+  br i1 %r, label %next, label %stop
+next:
+  %mp = getelementptr %errnode, ptr %n, i32 0, i32 3
+  %m = load ptr, ptr %mp
+  br label %loop
+all:
+  ret i1 true
+stop:
+  ret i1 false
 }
 
 ; honk_err_drop_val drops an error value.
@@ -6924,6 +6965,11 @@ func fixedNativeBody(key string) (string, bool) {
 none:
   ret %err zeroinitializer
 inner:
+  %mp = getelementptr %errnode, ptr %n, i32 0, i32 3
+  %m = load ptr, ptr %mp
+  %several = icmp ne ptr %m, null
+  br i1 %several, label %none, label %one
+one:
   %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
   %r = call %err @honk_err_clone_at(ptr %ip)
   ret %err %r`, true
@@ -6933,26 +6979,7 @@ inner:
         return `
   %code = extractvalue %fn %p1, 0
   %env = extractvalue %fn %p1, 1
-  br label %loop
-loop:
-  %cur = phi ptr [ %p0, %entry ], [ %ip, %next ]
-  %np = getelementptr %err, ptr %cur, i32 0, i32 2
-  %n = load ptr, ptr %np
-  %has = icmp ne ptr %n, null
-  br i1 %has, label %node, label %done
-node:
-  %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
-  %dp = getelementptr %iface, ptr %vp, i32 0, i32 1
-  %d = load ptr, ptr %dp
-  %held = icmp ne ptr %d, null
-  br i1 %held, label %call, label %next
-call:
-  %go = call i1 %code(ptr %env, ptr %vp)
-  br i1 %go, label %next, label %done
-next:
-  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
-  br label %loop
-done:
+  %r = call i1 @honk_err_walk(ptr %p0, ptr %code, ptr %env)
   ret void`, true
     }
     if key == "std/os/exec.is_executable" {

@@ -1,0 +1,65 @@
+// ?err in the body of a loop over a function: no handler, a handler outside
+// the loop, one inside the body, a function returning only an error.
+module main
+
+import "errors"
+import "fmt"
+import "strconv"
+
+func each(yield func(string) bool) {
+    for s in []string{"1", "2", "x", "4"} {
+        if !yield(s) {
+            return
+        }
+    }
+}
+
+func sum() (int, error) {
+    let mut n = 0
+    for s in each {
+        let v, ?err = strconv.Atoi(s)
+        n += v
+    }
+    return n, error.No
+}
+
+func sumWrapped() (int, error) {
+    ?err {
+        return errors.Wrap(err, "outer")
+    }
+    let mut n = 0
+    for s in each {
+        let v, ?err = strconv.Atoi(s)
+        n += v
+    }
+    return n, error.No
+}
+
+func sumInner() (int, error) {
+    let mut n = 0
+    for s in each {
+        ?err {
+            return n, errors.Wrap(err, fmt.Sprintf("at %d", n))
+        }
+        let v, ?err = strconv.Atoi(s)
+        n += v
+    }
+    return n, error.No
+}
+
+func onlyErr() error {
+    for s in each {
+        let _v, ?bad = strconv.Atoi(s)
+    }
+    return error.No
+}
+
+func main() {
+    let a, e1 = sum()
+    fmt.Println(a, e1)
+    let b, e2 = sumWrapped()
+    fmt.Println(b, e2)
+    let c, e3 = sumInner()
+    fmt.Println(c, e3)
+    fmt.Println(onlyErr())
+}

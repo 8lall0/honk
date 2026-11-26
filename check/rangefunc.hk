@@ -11,6 +11,8 @@ struct rfCtx {
     jumps   []syntax.Stmt
     nres    int
     pos     syntax.Pos
+    handler bool // in a ?err handler's copy: return v is the error alone
+    checks  int  // .e<n> names of the ?err lets
 }
 
 // rangeFunc expands a loop over a function (Go 1.23's range over func):
@@ -54,10 +56,6 @@ func (c mut Checker) rangeFunc(f syntax.ForStmt, t int, method bool) syntax.Stmt
         c.errorf(f.Pos, fmt.Sprintf("%v yields %v value(s) per iteration: for x in %v", exprString(f.Range), len(yps), exprString(f.Range)))
         return syntax.SNone
     }
-    if c.rfHasCheck(f.Body.Stmts) {
-        c.errorf(f.Pos, "?err in the body of a loop over a function is not supported yet: test the error (if err != error.No { return ... })")
-        return syntax.SNone
-    }
     let mut outer []syntax.Stmt
     let mut subject = clone(f.Range)
     if !method && !isPath(f.Range) {
@@ -84,7 +82,17 @@ func (c mut Checker) rangeFunc(f syntax.ForStmt, t int, method bool) syntax.Stmt
     let mut ctx = rfCtx{ label: clone(f.Label), nres: len(c.results), pos: pos }
     let mut body = clone(f.Body)
     let none []string
-    c.rfStmts(mut body.Stmts, 0, none, mut ctx)
+    // the handlers in scope at the loop, for its ?err lets
+    let mut hs map[string]syntax.Block
+    for scope in c.handlers {
+        for name, id in scope {
+            if c.handlerBodies.has(id) {
+                let hb, _ = c.handlerBodies.getClone(id)
+                hs.set(clone(name), hb)
+            }
+        }
+    }
+    c.rfStmts(mut body.Stmts, 0, none, mut ctx, hs)
     let mut stmts = take(mut body.Stmts)
     append(mut stmts, c.rfReturn(true, pos))
     let fid = c.freshId()
@@ -155,14 +163,70 @@ func (c mut Checker) rfSet(name string, pos syntax.Pos) syntax.Stmt {
 // rfStmts rewrites the jumps and returns of a loop body: depth counts the
 // loops nested in it (an unlabeled jump there is theirs), inner holds
 // their labels.
-func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth int, inner []string, ctx mut rfCtx) {
+func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) {
+    // a handler applies to the rest of its block: kept here, not in the
+    // closure (whose result is bool), and copied at each ?err below it
+    let mut local = clone(hs)
+    let mut out []syntax.Stmt
     for i in 0..len(stmts) {
         let s = take(mut stmts[i])
-        stmts[i] = c.rfStmt(own s, depth, inner, mut ctx)
+        if s is syntax.SHandler(h) {
+            local.set(clone(h.Name), clone(h.Body))
+            continue
+        }
+        if s is syntax.SLet(l) {
+            if len(l.Names) > 0 && l.Names[len(l.Names) - 1].Check {
+                c.rfCheck(l, depth, inner, mut ctx, local, mut out)
+                continue
+            }
+        }
+        append(mut out, c.rfStmt(own s, depth, inner, mut ctx, local))
     }
+    stmts = out
 }
 
-func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mut rfCtx) syntax.Stmt {
+// rfCheck expands let a, ?e = v in the body:
+//
+//     let a, .e<n> = v
+//     if .e<n> != error.No { let e = .e<n>; handler }   (a handler for e)
+//     if .e<n> != error.No { .ret = true; .rv<last> = .e<n>; return false }
+func (c mut Checker) rfCheck(l syntax.LetStmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block, out mut []syntax.Stmt) {
+    let pos = l.Pos
+    let last = len(l.Names) - 1
+    let name = clone(l.Names[last].Name)
+    if !c.lastIsError {
+        c.errorf(l.Names[last].Pos, fmt.Sprintf("?%v can only be used in a function whose last result is error", name))
+        return
+    }
+    let hidden = fmt.Sprintf(".e%v", ctx.checks)
+    ctx.checks++
+    let mut let2 = clone(l)
+    let2.Names[last].Check = false
+    let2.Names[last].Name = clone(hidden)
+    append(mut out, syntax.SLet(let2))
+    let mut then []syntax.Stmt
+    if hs.has(name) {
+        let mut hb, _ = hs.getClone(name)
+        if syntax.NamesIn(hb).has(name) {
+            append(mut then, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Names: c.rNames(name, pos), Value: c.rId(hidden, pos) }))
+        }
+        let saved = ctx.handler
+        ctx.handler = true
+        let none map[string]syntax.Block
+        c.rfStmts(mut hb.Stmts, depth, inner, mut ctx, none)
+        ctx.handler = saved
+        append(mut then, syntax.SBlock(hb))
+    } else {
+        ctx.returns = true
+        append(mut then, c.rfSet(".ret", pos))
+        append(mut then, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(fmt.Sprintf(".rv%v", ctx.nres - 1), pos), Value: c.rId(hidden, pos) }))
+        append(mut then, c.rfReturn(false, pos))
+    }
+    let cond = c.rBin("!=", c.rId(hidden, pos), syntax.ENil(syntax.NilLit{ Id: c.freshId(), Pos: pos }), pos)
+    append(mut out, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: then }, Else: new(syntax.SNone) }))
+}
+
+func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) syntax.Stmt {
     let mut x = s
     match x {
         syntax.SBreak(b) {
@@ -175,7 +239,10 @@ func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mu
             ctx.returns = true
             let mut out []syntax.Stmt
             append(mut out, c.rfSet(".ret", r.Pos))
-            if len(r.Values) == 1 && ctx.nres > 1 {
+            if len(r.Values) == 1 && ctx.nres > 1 && ctx.handler {
+                // a handler's return err: the error, the other results zero
+                append(mut out, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: r.Pos, Target: c.rId(fmt.Sprintf(".rv%v", ctx.nres - 1), r.Pos), Value: clone(r.Values[0]) }))
+            } else if len(r.Values) == 1 && ctx.nres > 1 {
                 // return f() of all the results
                 let mut targets []syntax.Expr
                 for k in 0..ctx.nres {
@@ -193,34 +260,31 @@ func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mu
             return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: r.Pos, Stmts: out })
         }
         syntax.SBlock(b) {
-            c.rfStmts(mut b.Stmts, depth, inner, mut ctx)
+            c.rfStmts(mut b.Stmts, depth, inner, mut ctx, hs)
         }
         syntax.SIf(st) {
-            c.rfStmts(mut st.Then.Stmts, depth, inner, mut ctx)
+            c.rfStmts(mut st.Then.Stmts, depth, inner, mut ctx, hs)
             let e = unbox(take(mut st.Else))
-            st.Else = new(c.rfStmt(own e, depth, inner, mut ctx))
+            st.Else = new(c.rfStmt(own e, depth, inner, mut ctx, hs))
         }
         syntax.SFor(fs) {
             let mut in2 = clone(inner)
             if fs.Label != "" {
                 append(mut in2, clone(fs.Label))
             }
-            c.rfStmts(mut fs.Body.Stmts, depth + 1, in2, mut ctx)
+            c.rfStmts(mut fs.Body.Stmts, depth + 1, in2, mut ctx, hs)
         }
         syntax.SSelect(sl) {
             for k in 0..len(sl.Arms) {
-                c.rfStmts(mut sl.Arms[k].Body.Stmts, depth, inner, mut ctx)
+                c.rfStmts(mut sl.Arms[k].Body.Stmts, depth, inner, mut ctx, hs)
             }
-            c.rfStmts(mut sl.Else.Stmts, depth, inner, mut ctx)
+            c.rfStmts(mut sl.Else.Stmts, depth, inner, mut ctx, hs)
         }
         syntax.SMatch(m) {
             for k in 0..len(m.Arms) {
-                c.rfStmts(mut m.Arms[k].Body.Stmts, depth, inner, mut ctx)
+                c.rfStmts(mut m.Arms[k].Body.Stmts, depth, inner, mut ctx, hs)
             }
-            c.rfStmts(mut m.Else.Stmts, depth, inner, mut ctx)
-        }
-        syntax.SHandler(h) {
-            c.rfStmts(mut h.Body.Stmts, depth, inner, mut ctx)
+            c.rfStmts(mut m.Else.Stmts, depth, inner, mut ctx, hs)
         }
         else {
         }
@@ -265,65 +329,4 @@ func (c mut Checker) rfJump(b syntax.BranchStmt, brk bool, depth int, inner []st
     append(mut out, c.rfSet(flag, b.Pos))
     append(mut out, c.rfReturn(false, b.Pos))
     return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: b.Pos, Stmts: out })
-}
-
-// rfHasCheck: the body uses ?err (a let's or a handler), outside closures.
-func (c Checker) rfHasCheck(stmts []syntax.Stmt) bool {
-    for s in stmts {
-        match s {
-            syntax.SLet(l) {
-                for n in l.Names {
-                    if n.Check {
-                        return true
-                    }
-                }
-            }
-            syntax.SHandler(_) {
-                return true
-            }
-            syntax.SBlock(b) {
-                if c.rfHasCheck(b.Stmts) {
-                    return true
-                }
-            }
-            syntax.SIf(st) {
-                if c.rfHasCheck(st.Then.Stmts) {
-                    return true
-                }
-                let mut rest []syntax.Stmt
-                append(mut rest, unbox(clone(st.Else)))
-                if c.rfHasCheck(rest) {
-                    return true
-                }
-            }
-            syntax.SFor(fs) {
-                if c.rfHasCheck(fs.Body.Stmts) {
-                    return true
-                }
-            }
-            syntax.SSelect(sl) {
-                for a in sl.Arms {
-                    if c.rfHasCheck(a.Body.Stmts) {
-                        return true
-                    }
-                }
-                if c.rfHasCheck(sl.Else.Stmts) {
-                    return true
-                }
-            }
-            syntax.SMatch(m) {
-                for a in m.Arms {
-                    if c.rfHasCheck(a.Body.Stmts) {
-                        return true
-                    }
-                }
-                if c.rfHasCheck(m.Else.Stmts) {
-                    return true
-                }
-            }
-            else {
-            }
-        }
-    }
-    return false
 }
