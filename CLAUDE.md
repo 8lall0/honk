@@ -559,6 +559,19 @@ changed) before committing.
   Unwrap is error.No for several). `errors.Join` (Honk over the same
   native, key std/errors.from_args). examples/error_join. Errors without a chain cost what they did (a null field; words 5,
   size 40). examples/error_data.
+- **Method values** (2026-11-26, user's call; Go's): `x.M` named without a
+  call, x a path and M a method (interfaces too), is the closure
+  `func(.a1 P1, ...) R { return x.M(.a1, ...) }` (methodval.hk: a simple
+  statement (let, return, expression, multi-assign) holding one is rebuilt
+  by `syntax.RenumberStmtReplacing` with the literals in place, stored in
+  Info.Ranges and checked instead; own.hk/verify.hk/gen read Ranges for
+  those statements too (`isSimpleStmt`, stmtId)), so it borrows x, or owns
+  it when kept. `c.methodNames` (every declared method name) filters
+  selectors before the receiver is typed (`methodSigOf`, errors dropped).
+  Refused with a hint: non-path receivers, variadic methods (literals cannot
+  be variadic). examples/method_values.
+- **Struct literals name their fields** (2026-11-26, user's call): `[]Point{{1,
+  2}}` stays an error (no positional struct literals, elided or not).
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1426,8 +1439,12 @@ borrows; most others are real conflicts with `g mut` methods).
     graphs recurse without end (Go tracks visited pointers).
   - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); no struct
     embedding (the language has none); enums are not encoded.
-  - Composite literals: elided elements need field names for structs
-    (`[]Point{{X: 1, Y: 2}}`; Go also takes `{1, 2}`).
+  - Method values: none for variadic methods (function literals cannot
+    be variadic), none for a receiver that is not a path.
+  - Templates (text/template, html/template): set aside by the user
+    (2026-11-26); the open choice is compile-time checked templates (code
+    generated from fields/match type) or Go's runtime ones over a read-only
+    `dyn` view (descriptors for the types converted to it).
   - regexp: ~2x Go's time (add Go's one-pass engine and the bounded
     backtracker for small inputs; avoid a machine per FindAll match); no
     CompilePOSIX/POSIX syntax; no MatchReader/FindReaderIndex.

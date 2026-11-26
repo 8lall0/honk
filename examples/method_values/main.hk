@@ -1,0 +1,60 @@
+// Method values: c.Add passed as a callback (borrows c mutably), c.Get
+// bound to a name (borrows c), returned or stored (owns its receiver),
+// an interface's method.
+module main
+
+import "fmt"
+import "strings"
+
+struct Counter {
+    n    int
+    name string
+}
+
+func (c mut Counter) Add(k int) {
+    c.n += k
+}
+
+func (c Counter) Get() int {
+    return c.n
+}
+
+func (c Counter) Label(prefix string, parts ...string) string {
+    return prefix + c.name + strings.Join(parts, ",")
+}
+
+interface Getter {
+    Get() int
+}
+
+func apply(f func(int), xs []int) {
+    for x in xs {
+        f(x)
+    }
+}
+
+func getter(c own Counter) func() int {
+    return c.Get
+}
+
+struct Holder {
+    f func() int
+}
+
+func main() {
+    let mut c = Counter{ name: "c" }
+    apply(c.Add, []int{1, 2, 3})
+    fmt.Println(c.n)
+    let get = c.Get
+    fmt.Println(get())
+    let g = getter(clone(c))
+    c.Add(100)
+    fmt.Println(g(), c.Get())
+    let gi Getter = clone(c)
+    let ig = gi.Get
+    fmt.Println(ig())
+    let h = Holder{ f: c.Get }
+    fmt.Println(h.f())
+    let fs = []func() int{g, h.f}
+    fmt.Println(len(fs))
+}

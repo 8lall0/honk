@@ -1334,6 +1334,11 @@ func (g mut Gen) stmt(p load.Program, s syntax.Stmt) {
 }
 
 func (g mut Gen) stmt0(p load.Program, s syntax.Stmt) {
+    if isSimpleStmt(s) && g.c.info.Ranges.has(stmtId(s)) {
+        let mut x, _ = g.c.info.Ranges.getClone(stmtId(s))
+        g.stmt(p, x)
+        return
+    }
     match s {
         syntax.SBlock(b) {
             g.block(p, b, false)

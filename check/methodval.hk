@@ -1,0 +1,209 @@
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// Method values (2026-11-26): x.M used as a value, M a method of x's type
+// and x a path (a variable, its fields, constant indexes), is the closure
+//
+//     func(a0 P0, a1 mut P1, ...) R { return x.M(a0, mut a1, ...) }
+//
+// which borrows x (mutably for a mut method) like any closure, or owns it
+// when kept (returned, stored, passed own: the kept-closure rule). The
+// statement holding it is checked again with the literals in place
+// (Info.Ranges, like loops), so the later passes see plain closures.
+
+// isSimpleStmt: a statement whose expressions may hold method values.
+func isSimpleStmt(s syntax.Stmt) bool {
+    return s is syntax.SLet || s is syntax.SReturn || s is syntax.SExpr || s is syntax.SMultiAssign
+}
+
+// methodValueStmt is s with its method values replaced, when it has any.
+func (c mut Checker) methodValueStmt(p load.Program, s syntax.Stmt) (syntax.Stmt, bool) {
+    c.methodNamesOf(p)
+    let mut cands []syntax.SelectorExpr
+    match s {
+        syntax.SLet(l) {
+            c.mvExpr(l.Value, mut cands)
+        }
+        syntax.SReturn(r) {
+            for v in r.Values {
+                c.mvExpr(v, mut cands)
+            }
+        }
+        syntax.SExpr(x) {
+            c.mvExpr(x.X, mut cands)
+        }
+        syntax.SMultiAssign(m) {
+            for v in m.Values {
+                c.mvExpr(v, mut cands)
+            }
+        }
+        else {
+        }
+    }
+    if len(cands) == 0 {
+        return syntax.SNone, false
+    }
+    let mut repl map[int]syntax.Expr
+    for sel in cands {
+        let sig = c.methodSigOf(p, sel)
+        if sig < 0 || c.ts.list[sig].Variadic {
+            continue // a variadic one: the selector reports it
+        }
+        repl.set(sel.Id, c.methodLit(sel, sig))
+    }
+    if len(repl) == 0 {
+        return syntax.SNone, false
+    }
+    let mut s2 = clone(s)
+    syntax.RenumberStmtReplacing(mut s2, mut c.nextId, repl)
+    return s2, true
+}
+
+// methodNamesOf fills c.methodNames once: every method name declared (a
+// cheap filter before typing a selector's receiver).
+func (c mut Checker) methodNamesOf(p load.Program) {
+    if c.methodNamesDone {
+        return
+    }
+    c.methodNamesDone = true
+    for m in p.Modules {
+        for f in m.Files {
+            for fd in f.Funcs {
+                if fd.HasRecv {
+                    c.methodNames.set(clone(fd.Name), true)
+                }
+            }
+            for i in f.Interfaces {
+                for im in i.Methods {
+                    c.methodNames.set(clone(im.Name), true)
+                }
+            }
+        }
+    }
+}
+
+// mvExpr collects the selectors of e used as values (not called) whose
+// name is a method's and whose subject is a path; not inside closures.
+func (c mut Checker) mvExpr(e syntax.Expr, out mut []syntax.SelectorExpr) {
+    match e {
+        syntax.ESelector(s) {
+            if c.methodNames.has(s.Name) && isPath(s.X) {
+                append(mut out, clone(s))
+            }
+            c.mvExpr(s.X, mut out)
+        }
+        syntax.ECall(x) {
+            if x.Fun is syntax.ESelector(fs) {
+                c.mvExpr(fs.X, mut out)
+            } else {
+                c.mvExpr(x.Fun, mut out)
+            }
+            for a in x.Args {
+                c.mvExpr(a.X, mut out)
+            }
+        }
+        syntax.EBinary(x) {
+            c.mvExpr(x.L, mut out)
+            c.mvExpr(x.R, mut out)
+        }
+        syntax.EUnary(x) {
+            c.mvExpr(x.X, mut out)
+        }
+        syntax.EIndex(x) {
+            c.mvExpr(x.X, mut out)
+            c.mvExpr(x.Index, mut out)
+        }
+        syntax.EStructLit(x) {
+            for f in x.Fields {
+                c.mvExpr(f.Value, mut out)
+                if f.HasKey {
+                    c.mvExpr(f.Val, mut out)
+                }
+            }
+        }
+        syntax.EArrayLit(x) {
+            for el in x.Elems {
+                c.mvExpr(el, mut out)
+            }
+        }
+        else {
+        }
+    }
+}
+
+// methodSigOf is the signature (receiver first) of method sel.Name of
+// sel.X's type, or -1: sel names a field, a module member, a variant...
+// Typing sel.X here leaves no errors (the statement is checked after).
+func (c mut Checker) methodSigOf(p load.Program, sel syntax.SelectorExpr) int {
+    if sel.X is syntax.EIdent(id) {
+        let s = c.lookup(id.Name, true)
+        if s < 0 || c.syms[s].Kind != SymVar {
+            return -1
+        }
+    }
+    let mark = len(c.errs)
+    let xt = c.expr(p, sel.X)
+    let bad = len(c.errs) > mark
+    c.dropErrs(mark)
+    if xt == TInvalid || bad {
+        return -1
+    }
+    let base = c.ts.derefAll(xt)
+    let n = c.ts.namedOf(base)
+    if n >= 0 && c.ts.named[n].Kind == NIface {
+        if c.ts.named[n].IMSigs.has(sel.Name) {
+            let sig, _ = c.ts.named[n].IMSigs.get(sel.Name)
+            return sig
+        }
+        return -1
+    }
+    if n >= 0 && c.ts.named[n].Kind == NStruct && fieldIndex(c.ts.named[n].FieldNames, sel.Name) >= 0 {
+        return -1
+    }
+    let m = c.ts.methodsOf(base)
+    if m < 0 || !c.ts.named[m].MSigs.has(sel.Name) {
+        return -1
+    }
+    let sig, _ = c.ts.named[m].MSigs.get(sel.Name)
+    return sig
+}
+
+// methodLit is the closure standing for sel, a method of signature sig.
+func (c mut Checker) methodLit(sel syntax.SelectorExpr, sig int) syntax.Expr {
+    let pos = sel.Pos
+    let fid = c.freshId()
+    let ps = clone(c.ts.list[sig].Params)
+    let variadic = c.ts.list[sig].Variadic
+    let mut params []syntax.Param
+    let mut args []syntax.Arg
+    for i in 1..len(ps) {
+        let name = fmt.Sprintf(".a%v", i)
+        let last = variadic && i == len(ps) - 1
+        let mut t = ps[i].T
+        if last {
+            t = c.ts.elem(t)
+        }
+        append(mut params, syntax.Param{ Id: c.freshId(), Pos: pos, Name: clone(name), Mode: ps[i].Mode, Type: c.rfType(t, pos), Variadic: last })
+        append(mut args, syntax.Arg{ Mode: ps[i].Mode, X: c.rId(name, pos), Spread: last })
+    }
+    let mut results []syntax.TypeExpr
+    for r in c.ts.list[sig].Results {
+        append(mut results, c.rfType(r, pos))
+    }
+    let mut x = unbox(clone(sel.X))
+    syntax.RenumberExpr(mut x, mut c.nextId)
+    let call = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(x), Name: clone(sel.Name) })), Args: args })
+    let mut stmts []syntax.Stmt
+    if len(results) == 0 {
+        append(mut stmts, syntax.SExpr(syntax.ExprStmt{ Id: c.freshId(), Pos: pos, X: call }))
+    } else {
+        let mut vals []syntax.Expr
+        append(mut vals, call)
+        append(mut stmts, syntax.SReturn(syntax.ReturnStmt{ Id: c.freshId(), Pos: pos, Values: vals }))
+    }
+    let body = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts }
+    return syntax.EFunc(syntax.FuncLit{ Id: fid, Pos: pos, Params: params, Results: results, Body: body, End: c.freshId() })
+}

@@ -54,6 +54,15 @@ struct renum {
     shadows []string        // the constant parameters a declaration hides
     names   map[string]bool // with collect: every identifier seen
     collect bool
+    repl    map[int]Expr // selector id → the expression put in its place (not renumbered)
+}
+
+// RenumberStmtReplacing renumbers s, putting repl[id] in place of the
+// selectors with those ids (the checker's method values).
+func RenumberStmtReplacing(s mut Stmt, next mut int, repl map[int]Expr) {
+    let mut r = renum{ next: next, repl: clone(repl) }
+    rnStmt(mut s, mut r)
+    next = r.next
 }
 
 // NamesIn is every identifier b uses (the imports a function checked
@@ -327,6 +336,8 @@ func rnStmt(s mut Stmt, r mut renum) {
 }
 
 func rnExpr(e mut Expr, r mut renum) {
+    let mut sub = Expr.ENone
+    let mut doSub = false
     let mut lit = ""
     let mut at = Pos{}
     match e {
@@ -372,8 +383,14 @@ func rnExpr(e mut Expr, r mut renum) {
             rnCall(mut x, mut r)
         }
         ESelector(x) {
-            x.Id = nid(mut r)
-            rnExpr(mut x.X, mut r)
+            if r.repl.has(x.Id) {
+                let v, _ = r.repl.getClone(x.Id)
+                sub = v
+                doSub = true
+            } else {
+                x.Id = nid(mut r)
+                rnExpr(mut x.X, mut r)
+            }
         }
         EIndex(x) {
             x.Id = nid(mut r)
@@ -441,5 +458,8 @@ func rnExpr(e mut Expr, r mut renum) {
     }
     if lit != "" {
         e = EInt(BasicLit{ Id: nid(mut r), Pos: at, Text: lit })
+    }
+    if doSub {
+        e = sub
     }
 }

@@ -148,6 +148,14 @@ func (c Checker) currentHandler(name string) int {
 }
 
 func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
+    if isSimpleStmt(s) {
+        let s2, ok = c.methodValueStmt(p, s)
+        if ok {
+            c.info.Ranges.set(stmtId(s), clone(s2))
+            c.stmt(p, s2)
+            return
+        }
+    }
     match s {
         syntax.SBlock(b) {
             c.block(p, b)

@@ -315,6 +315,10 @@ func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OSta
 
 func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState {
     let mut st = st0
+    if isSimpleStmt(s) && c.info.Ranges.has(stmtId(s)) {
+        let mut x, _ = c.info.Ranges.getClone(stmtId(s))
+        return c.ostmt(p, x, st)
+    }
     match s {
         syntax.SBlock(b) {
             return c.oblock(p, b, st)

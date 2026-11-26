@@ -644,7 +644,17 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
             }
         }
         if c.ts.named[n].Methods.has(e.Name) {
-            c.errorf(e.Pos, fmt.Sprintf("%v is a method: call it, or use %v.%v as a function value", c.selString(e), c.ts.named[n].Name, e.Name))
+            let mut why = fmt.Sprintf("a method value needs a variable or field path before the dot (let v = %v; then v.%v)", exprString(e.X), e.Name)
+            if c.ts.named[n].MSigs.has(e.Name) {
+                let sig, _ = c.ts.named[n].MSigs.get(e.Name)
+                if c.ts.list[sig].Variadic {
+                    why = "a variadic method has no method value (write a closure: func(...) { x.M(...) })"
+                }
+            }
+            if isPath(e.X) && !c.methodNames.has(e.Name) {
+                why = "call it" // checked outside a statement (no method value there)
+            }
+            c.errorf(e.Pos, fmt.Sprintf("%v is a method: %v", c.selString(e), why))
             return TInvalid
         }
         c.errorf(e.Pos, fmt.Sprintf("%v has no field %v", c.ts.str(base), e.Name))

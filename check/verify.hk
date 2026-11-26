@@ -167,6 +167,11 @@ func (c mut Checker) vblock(p load.Program, b syntax.Block) {
 }
 
 func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
+    if isSimpleStmt(s) && c.info.Ranges.has(stmtId(s)) {
+        let mut x, _ = c.info.Ranges.getClone(stmtId(s))
+        c.vstmt(p, x)
+        return
+    }
     match s {
         syntax.SBlock(b) {
             c.vblock(p, b)

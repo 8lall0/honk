@@ -170,7 +170,7 @@ fmt.Println(msg)
 }
 ```
 
-- When the template of `fmt.Printf`, `Sprintf`, `Errorf`, `Fprintf` (or any function whose name ends in `f` and whose last parameters are `string, ...any`, as `go vet` reads them) is a **string literal**, the compiler checks it: each verb must fit its argument (`%d` an integer or rune, `%s` a string, `[]u8`, error or Stringer, `%f` a float, `%t` a bool; a defined type such as `time.Duration` takes `%v` or `%s`, or a conversion) and the count must match. `%T`, `%p`, `%w` and `%[n]` indexes are not supported. A template of bare `%v` verbs is built inline; others, and templates that are not literals, are formatted at run time, where a wrong verb prints `%!d(value)`, a missing argument `%!d(MISSING)` and extra ones `%!(EXTRA value, ...)`. (Until 2026-11-19 templates used `{}`; a literal template with `{}`, arguments and no verb is an error for now.)
+- When the template of `fmt.Printf`, `Sprintf`, `Errorf`, `Fprintf` (or any function whose name ends in `f` and whose last parameters are `string, ...any`, as `go vet` reads them) is a **string literal**, the compiler checks it: each verb must fit its argument (`%d` an integer or rune, `%s` a string, `[]u8`, error or Stringer, `%f` a float, `%t` a bool; a defined type such as `time.Duration` takes `%v` or `%s`, or a conversion) and the count must match. `%T` prints the type's name, `%w` (in `fmt.Errorf` only, with an `error` argument) formats like `%v` and wraps the error; `%p` and `%[n]` indexes are not supported. A template of bare `%v` verbs is built inline; others, and templates that are not literals, are formatted at run time, where a wrong verb prints `%!d(value)`, a missing argument `%!d(MISSING)` and extra ones `%!(EXTRA value, ...)`. (Until 2026-11-19 templates used `{}`; a literal template with `{}`, arguments and no verb is an error for now.)
 - `fmt` functions take values of any type (`...any`) and format them by the rules above. An `error` prints its message; `error.No` prints `error.No`.
 
 ### Defined types
@@ -445,7 +445,7 @@ interface ReadWriter {
 
 ### Composite literals
 
-`[]T{a, b}`, `[N]T{a, b}`, `map[K]V{k: v}` and `S{x: 1}` build values; a defined slice, array or map type writes its name: `ObjectIdentifier{1, 2, 840}`, `Values{"a": xs}`. As in Go, an element of a slice, array or map literal (a key or a value too) may leave out its type when it is itself a composite literal: `[]Point{{X: 1, Y: 2}, {X: 3}}`, `[][]int{{1, 2}, {}}`, `map[string][]string{"a": {"x"}}`, `map[Point]string{{X: 1}: "one"}`. A struct literal's field values keep their types written.
+`[]T{a, b}`, `[N]T{a, b}`, `map[K]V{k: v}` and `S{x: 1}` build values; a defined slice, array or map type writes its name: `ObjectIdentifier{1, 2, 840}`, `Values{"a": xs}`. As in Go, an element of a slice, array or map literal (a key or a value too) may leave out its type when it is itself a composite literal: `[]Point{{X: 1, Y: 2}, {X: 3}}`, `[][]int{{1, 2}, {}}`, `map[string][]string{"a": {"x"}}`, `map[Point]string{{X: 1}: "one"}`. A struct literal's field values keep their types written. A struct literal always names its fields, elided or not: `{X: 1, Y: 2}`, never `{1, 2}` (decided: the names stay visible where values are built).
 
 ### Fixed arrays: `[N]T`
 
@@ -853,6 +853,14 @@ fmt.Println(c.get())
 ```
 
 The receiver takes a mode like any parameter. At the call site the mode is **not** repeated: `c.inc()`, not `mut c.inc()`. The signal is the `let mut` on the binding, which is required to call a `mut` method. An `own` receiver consumes the value: after `c.close()`, `c` is moved. Methods are plain functions; there is no inheritance (interfaces are satisfied implicitly, see Interfaces).
+
+**Method values.** A method named without a call, `c.inc` or `c.get`, is a function value: the closure `func(args) R { return c.M(args) }`. Like any closure it borrows the receiver (mutably for a `mut` method) while it lives, so `c` cannot change meanwhile; kept (returned, stored, passed `own`), it owns it (the receiver moves in, or `clone(c)` it). The receiver must be a variable or a field path, so that it is clear what is borrowed (`mk().get` is an error: bind the result first). A variadic method has no method value (write the closure). An interface's methods have method values too (`w.Write`). `T.M` is the method as a plain function, receiver first.
+
+```
+apply(c.inc_by, []int{1, 2, 3})   // c changed through the borrow
+let get = c.get                   // borrows c
+return c.get                      // in func f(c own Counter) func() int: owns c
+```
 
 ### Built-in functions
 

@@ -169,89 +169,91 @@ struct Checker {
     file int
     fn   int // FuncDecl id, -1 outside functions
     // mutable views (views.hk): which mut []T parameters may grow
-    paramOf        map[int]ParamRef // parameter symbol → its function and index
-    grows          map[string]bool  // ParamRef key → may grow or be replaced
-    growEdges      []GrowEdge       // a parameter passed mut to another
-    viewArgs       []ViewArg        // views passed mut, checked at the end
-    cbArgs         []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
-    cVarArgs       []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
-    argRaw         int              // the type of the last argument checked, before an untyped constant got its final one
-    argCallee      int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
-    argBuiltin     string
-    results        []int
-    lastIsError    bool
-    inHandler      int
-    wholeIs        int                  // the is test that is a whole if condition being checked, else -1
-    getLet         int                  // the m.get call of a let v, ok = ... being checked (may borrow), else -1
-    getLetMut      bool                 // that let is let mut (get borrows: an error)
-    ifaceCallees   []IfaceCallee        // interface methods called with mut []T arguments (views.hk)
-    goLits         map[int]bool         // own func literals started by go at once (their captures need no clone)
-    litPos         map[int]syntax.Pos   // every func literal checked → its position (checkLitCaptures)
-    writtenOwn     map[int]bool         // ... written own func
-    matchFull      map[int]bool         // match statements on enums with an arm for every variant
-    loops          []string             // the enclosing loops' labels ("" for none), innermost last
-    handlers       []map[string]int     // active handler scopes, innermost last
-    handlerBodies  map[int]syntax.Block // handler id → its body (range over func copies them)
-    ownLoops       []LoopCtx            // the ownership checker's enclosing loops
-    ownLocks       []OLock              // borrows in scope (let borrows, is bindings)
-    ownTemp        int                  // the last temporary lock (an argument borrowed for a call): -2, -3...
-    distGroups     int                  // groups of checked indexes so far (distinct.hk)
-    ownCaps        []map[int]bool       // the captures of the closures being walked, innermost last
-    ownLits        []int                // ... and their FuncLit ids
-    ownLitBodies   []syntax.Block       // ... and their bodies (for ?err handlers)
-    closureSyms    map[int]int          // a let-bound closure that borrows → its FuncLit id
-    lockWhy        map[int]string       // an invalidated borrow → what changed
-    specLets       map[int]bool         // let n = place of a counted copy type: a borrow if nothing forbids it
-    specLetSym     map[int]int          // this run: a speculative borrow binding → its let id
-    specMoveSyms   map[int][]int        // this run: a local → its speculative moves (expression ids)
-    specRunMoves   []int                // this run's speculative moves
-    specDemoted    map[int]bool         // let or move ids that copy instead
-    specChanged    bool                 // a run demoted something: run again
-    specSeen       bool                 // a run speculated
-    specOff        bool                 // no speculation (the fallback run)
-    captured       map[int]bool         // every variable a closure captures
-    closureLets    map[int]int          // a borrowing closure's literal → the let binding it
-    promoted       []Promoted           // closures this function's ownership runs made own (undone by the fallback)
-    specMovedSym   map[int]bool         // variables some speculative move kept (verify.hk: owned)
-    specBorrowSym  map[int]bool         // speculative borrow bindings kept (verify.hk: borrows)
-    redundant      []RedundantAt        // clone(s) and own s of strings (copies): RedundantText
-    callReads      []map[int]bool       // the calls being walked: the roots their read arguments name
-    ownRan         bool                 // the ownership pass ran (no type errors)
-    vlines         []string             // honk check -verify: the ownership IR being written (verify.hk)
-    vclos          map[int]int          // ... a let-bound closure that borrows → its FuncLit id
-    vlitBodies     []syntax.Block       // ... the bodies of the closures being walked
-    generics       map[int]bool         // generic templates (FuncDecl ids)
-    insts          []syntax.FuncDecl    // instances of generic functions (renumbered copies)
-    instInfo       []InstInfo
-    instKeys       map[string]int   // template and type arguments → instance id
-    instQueue      []int            // instances whose bodies are to be checked
-    binds          []map[string]int // type parameters bound while checking an instance
-    genTypes       map[int]GenType  // generic struct symbols
-    genMethods     map[int][]int    // generic struct symbol → its methods (templates)
-    genMethodOf    map[int]int      // a generic method's FuncDecl id → its struct symbol
-    pendingDefined []Loc            // defined slice, array and map types to fill (declareDefined)
-    heldTypes      []int            // concrete types converted to interfaces, in order (held.hk)
-    heldSet        map[int]bool
-    heldPending    []heldCtx          // match held statements waiting for their arms
-    directTypes    map[int]int        // a type expression an expansion made → the type it names
-    genMethodTmpls map[string]int     // "named.Method" → a method with type parameters of its own (its template)
-    typeInsts      map[string]int     // generic struct or enum and type arguments → the instance type
-    instOf         map[int]int        // an instance's named index → its generic type symbol
-    directSyms     map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
-    payloads       []payloadCtx       // the match variant arms being checked (fields.hk)
-    payloadArms    map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
-    wTypes         map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
-    tagArms        map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
-    tagStack       []tagCtx
-    walkAccess     map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
-    instArgs       map[int][]int    // ... and its type arguments
-    genVariantOf   map[int]int      // a generic enum's variant symbol → the enum's symbol
-    variantSets    map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
-    enumVariants   map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
-    mapKeys        []MapKeyUse      // map key types, checked at the end
-    hint           int              // the type valueOf expects of the next expression (TInvalid: none)
-    want           int              // the expected type of the expression being checked (TInvalid: none)
-    scopes         []map[string]int // local scopes, innermost last
+    paramOf         map[int]ParamRef // parameter symbol → its function and index
+    grows           map[string]bool  // ParamRef key → may grow or be replaced
+    growEdges       []GrowEdge       // a parameter passed mut to another
+    viewArgs        []ViewArg        // views passed mut, checked at the end
+    cbArgs          []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
+    cVarArgs        []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
+    argRaw          int              // the type of the last argument checked, before an untyped constant got its final one
+    argCallee       int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
+    argBuiltin      string
+    results         []int
+    lastIsError     bool
+    inHandler       int
+    wholeIs         int                  // the is test that is a whole if condition being checked, else -1
+    getLet          int                  // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    getLetMut       bool                 // that let is let mut (get borrows: an error)
+    ifaceCallees    []IfaceCallee        // interface methods called with mut []T arguments (views.hk)
+    goLits          map[int]bool         // own func literals started by go at once (their captures need no clone)
+    litPos          map[int]syntax.Pos   // every func literal checked → its position (checkLitCaptures)
+    writtenOwn      map[int]bool         // ... written own func
+    matchFull       map[int]bool         // match statements on enums with an arm for every variant
+    loops           []string             // the enclosing loops' labels ("" for none), innermost last
+    handlers        []map[string]int     // active handler scopes, innermost last
+    handlerBodies   map[int]syntax.Block // handler id → its body (range over func copies them)
+    methodNames     map[string]bool      // every method name declared (method values' filter)
+    methodNamesDone bool
+    ownLoops        []LoopCtx         // the ownership checker's enclosing loops
+    ownLocks        []OLock           // borrows in scope (let borrows, is bindings)
+    ownTemp         int               // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups      int               // groups of checked indexes so far (distinct.hk)
+    ownCaps         []map[int]bool    // the captures of the closures being walked, innermost last
+    ownLits         []int             // ... and their FuncLit ids
+    ownLitBodies    []syntax.Block    // ... and their bodies (for ?err handlers)
+    closureSyms     map[int]int       // a let-bound closure that borrows → its FuncLit id
+    lockWhy         map[int]string    // an invalidated borrow → what changed
+    specLets        map[int]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
+    specLetSym      map[int]int       // this run: a speculative borrow binding → its let id
+    specMoveSyms    map[int][]int     // this run: a local → its speculative moves (expression ids)
+    specRunMoves    []int             // this run's speculative moves
+    specDemoted     map[int]bool      // let or move ids that copy instead
+    specChanged     bool              // a run demoted something: run again
+    specSeen        bool              // a run speculated
+    specOff         bool              // no speculation (the fallback run)
+    captured        map[int]bool      // every variable a closure captures
+    closureLets     map[int]int       // a borrowing closure's literal → the let binding it
+    promoted        []Promoted        // closures this function's ownership runs made own (undone by the fallback)
+    specMovedSym    map[int]bool      // variables some speculative move kept (verify.hk: owned)
+    specBorrowSym   map[int]bool      // speculative borrow bindings kept (verify.hk: borrows)
+    redundant       []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
+    callReads       []map[int]bool    // the calls being walked: the roots their read arguments name
+    ownRan          bool              // the ownership pass ran (no type errors)
+    vlines          []string          // honk check -verify: the ownership IR being written (verify.hk)
+    vclos           map[int]int       // ... a let-bound closure that borrows → its FuncLit id
+    vlitBodies      []syntax.Block    // ... the bodies of the closures being walked
+    generics        map[int]bool      // generic templates (FuncDecl ids)
+    insts           []syntax.FuncDecl // instances of generic functions (renumbered copies)
+    instInfo        []InstInfo
+    instKeys        map[string]int   // template and type arguments → instance id
+    instQueue       []int            // instances whose bodies are to be checked
+    binds           []map[string]int // type parameters bound while checking an instance
+    genTypes        map[int]GenType  // generic struct symbols
+    genMethods      map[int][]int    // generic struct symbol → its methods (templates)
+    genMethodOf     map[int]int      // a generic method's FuncDecl id → its struct symbol
+    pendingDefined  []Loc            // defined slice, array and map types to fill (declareDefined)
+    heldTypes       []int            // concrete types converted to interfaces, in order (held.hk)
+    heldSet         map[int]bool
+    heldPending     []heldCtx          // match held statements waiting for their arms
+    directTypes     map[int]int        // a type expression an expansion made → the type it names
+    genMethodTmpls  map[string]int     // "named.Method" → a method with type parameters of its own (its template)
+    typeInsts       map[string]int     // generic struct or enum and type arguments → the instance type
+    instOf          map[int]int        // an instance's named index → its generic type symbol
+    directSyms      map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
+    payloads        []payloadCtx       // the match variant arms being checked (fields.hk)
+    payloadArms     map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
+    wTypes          map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
+    tagArms         map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
+    tagStack        []tagCtx
+    walkAccess      map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
+    instArgs        map[int][]int    // ... and its type arguments
+    genVariantOf    map[int]int      // a generic enum's variant symbol → the enum's symbol
+    variantSets     map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants    map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
+    mapKeys         []MapKeyUse      // map key types, checked at the end
+    hint            int              // the type valueOf expects of the next expression (TInvalid: none)
+    want            int              // the expected type of the expression being checked (TInvalid: none)
+    scopes          []map[string]int // local scopes, innermost last
 }
 
 // RedundantAt is a clone(x) or own x that a copy type makes useless.
