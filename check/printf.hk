@@ -68,7 +68,7 @@ func parseVerbs(t string) ([]FVerb, string) {
             return vs, "a verb is one ASCII letter after %"
         }
         let r = rune(c)
-        if r == 'p' || r == 'w' {
+        if r == 'p' {
             return vs, fmt.Sprintf("%%%v is not supported", str(r))
         }
         if !isVerb(r) {
@@ -85,7 +85,7 @@ func parseVerbs(t string) ([]FVerb, string) {
 
 func isVerb(r rune) bool {
     match r {
-        'v', 'd', 's', 'q', 'x', 'X', 'o', 'b', 'c', 'U', 'e', 'E', 'f', 'F', 'g', 'G', 't', 'T' {
+        'v', 'd', 's', 'q', 'x', 'X', 'o', 'b', 'c', 'U', 'e', 'E', 'f', 'F', 'g', 'G', 't', 'T', 'w' {
             return true
         }
         else {
@@ -144,7 +144,19 @@ func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
         return
     }
     let mut k = ti + 1
+    let mut ws = 0
     for v in vs {
+        if v.verb == 'w' {
+            ws++
+            if !strings.HasSuffix(name, "Errorf") {
+                c.errorf(exprPos(lit), fmt.Sprintf("%v: %%w wraps an error: it is for fmt.Errorf (use %%v)", name))
+                return
+            }
+            if ws > 1 {
+                c.errorf(exprPos(lit), fmt.Sprintf("%v: one %%w at most (an error wraps one error)", name))
+                return
+            }
+        }
         if v.wstar {
             if k < len(call.Args) && !c.ts.isIntType(c.typeOf(call.Args[k].X)) && !c.ts.isIface(c.typeOf(call.Args[k].X)) {
                 c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * width takes an int, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
@@ -177,6 +189,12 @@ func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
 
 // verbFits: "" when verb r can format a t, else what it needs.
 func (c mut Checker) verbFits(r rune, t int) string {
+    if r == 'w' {
+        if t == TError || t == TInvalid {
+            return ""
+        }
+        return "wraps an error"
+    }
     if t == TInvalid || c.ts.isIface(t) || r == 'v' || r == 'T' {
         return ""
     }

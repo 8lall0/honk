@@ -1,0 +1,68 @@
+// Errors that carry data: errors.From keeps a value with an Error method,
+// errors.As finds it again (through wrap and fmt.Errorf's %w),
+// errors.Unwrap gives the wrapped error back.
+module main
+
+import "errors"
+import "fmt"
+import "os"
+
+struct PathError {
+    Op   string
+    Path string
+    Code int
+}
+
+func (e PathError) Error() string {
+    return fmt.Sprintf("%s %s: code %d", e.Op, e.Path, e.Code)
+}
+
+struct Other {
+    n int
+}
+
+func (o Other) Error() string {
+    return "other"
+}
+
+func open(p string) error {
+    return errors.From(PathError{ Op: "open", Path: p, Code: 2 })
+}
+
+func load(p string) error {
+    let err = open(p)
+    if err != error.No {
+        return fmt.Errorf("load %s: %w", p, err)
+    }
+    return error.No
+}
+
+func main() {
+    let err = load("/etc/x")
+    fmt.Println(err)
+    let pe, ok = errors.As[PathError](err)
+    fmt.Println(ok, pe.Op, pe.Path, pe.Code)
+    let _o, ok2 = errors.As[Other](err)
+    fmt.Println(ok2)
+    let inner = errors.Unwrap(err)
+    fmt.Println(inner)
+    fmt.Println(errors.Unwrap(inner) == error.No)
+    let w = errors.Wrap(clone(err), "main")
+    fmt.Println(w)
+    let pe2, ok3 = errors.As[PathError](w)
+    fmt.Println(ok3, pe2.Code)
+    fmt.Println(errors.Unwrap(w))
+    let e2 = fmt.Errorf("stat: %w", os.ErrNotExist)
+    fmt.Println(errors.Is(e2, os.ErrNotExist), errors.Unwrap(e2))
+    let plain = errors.New("plain")
+    let _p, ok4 = errors.As[PathError](plain)
+    fmt.Println(ok4, errors.Unwrap(plain) == error.No)
+    let ch = make(chan error, 2)
+    send(ch, clone(w))
+    send(ch, errors.From(Other{ n: 1 }))
+    close(ch)
+    for e in ch {
+        let o, isO = errors.As[Other](e)
+        fmt.Println(e, isO, o.n)
+    }
+}

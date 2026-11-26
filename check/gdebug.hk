@@ -456,7 +456,9 @@ func (g mut Gen) dbgTypeText(t int) string {
             let mut ms []int
             append(mut ms, g.dbgMember("msg", TString, 0))
             append(mut ms, g.dbgMember("kinds", TInt, 24))
-            return dbgStruct("error", 32, ms)
+            let nodePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
+            append(mut ms, g.dbgMemberOf("data", nodePtr, 8, 32))
+            return dbgStruct("error", 40, ms)
         }
         return "!DIBasicType(name: \"void\", size: 8, encoding: DW_ATE_unsigned)"
     }
@@ -659,7 +661,7 @@ func (g Gen) dbgSize(t int) (int, int) {
             return 24, 8
         }
         if t == TError {
-            return 32, 8
+            return 40, 8
         }
         return 8, 8
     }

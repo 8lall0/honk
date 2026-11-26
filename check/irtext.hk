@@ -760,9 +760,13 @@ define private %slice @honk_bytes(%str %s) {
 
 ; ---------- errors ----------
 
-; An error is an %err { %str msg, i64 kinds }: a null msg pointer is nil;
-; kinds has one bit per sentinel error constant the error is (a sentinel
-; has its own bit, wrap keeps the inner error's bits), for errors.Is.
+; An error is an %err { %str msg, i64 kinds, ptr node }: a null msg
+; pointer is error.No; kinds has one bit per sentinel error constant the
+; error is (a sentinel has its own bit, wrap keeps the inner error's
+; bits), for errors.Is; node, when not null, is a counted %errnode
+; { refs, %iface value, %err inner }: the value errors.From keeps (an
+; empty interface for none) and the error wrapped (wrap, %w), for
+; errors.As and errors.Unwrap. Copies share it (honk_err_clone_at).
 
 ; error(msg): never the nil (null) pointer, even for an empty message
 define private %err @honk_error_new(%str %s) {
@@ -787,9 +791,48 @@ wrap:
   %a = call %str @honk_str_concat(%str %msg, %str %colon)
   %b = call %str @honk_str_concat(%str %a, %str %inner)
   call void @honk_str_free_val(%str %a)
-  call void @honk_str_free_val(%str %inner)
-  %r = insertvalue %err %e0, %str %b, 0
+  %node = call ptr @honk_err_node(%iface zeroinitializer, %err %e0)
+  %k = extractvalue %err %e0, 1
+  %r0 = insertvalue %err zeroinitializer, %str %b, 0
+  %r1 = insertvalue %err %r0, i64 %k, 1
+  %r = insertvalue %err %r1, ptr %node, 2
   ret %err %r
+}
+
+; honk_err_node makes a chain node holding value v and error inner (both
+; moved in), counted once.
+define private ptr @honk_err_node(%iface %v, %err %inner) {
+  %n = call ptr @calloc(i64 1, i64 64)
+  store i64 1, ptr %n
+  %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
+  store %iface %v, ptr %vp
+  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
+  store %err %inner, ptr %ip
+  ret ptr %n
+}
+
+define private void @honk_err_unref(ptr %n) {
+entry:
+  %old = atomicrmw sub ptr %n, i64 1 acq_rel
+  %last = icmp eq i64 %old, 1
+  br i1 %last, label %free, label %done
+free:
+  %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
+  call void @honk_iface_drop(ptr %vp)
+  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
+  call void @honk_err_free(ptr %ip)
+  call void @free(ptr %n)
+  br label %done
+done:
+  ret void
+}
+
+; honk_err_drop_val drops an error value.
+define private void @honk_err_drop_val(%err %e) {
+  %p = alloca %err
+  store %err %e, ptr %p
+  call void @honk_err_free(ptr %p)
+  ret void
 }
 
 define private %str @honk_error_text(%err %e) {
@@ -827,14 +870,31 @@ kinds:
 }
 
 define private void @honk_err_free(ptr %p) {
+entry:
   call void @honk_str_free(ptr %p)
+  %np = getelementptr %err, ptr %p, i32 0, i32 2
+  %n = load ptr, ptr %np
+  %has = icmp ne ptr %n, null
+  br i1 %has, label %unref, label %done
+unref:
+  call void @honk_err_unref(ptr %n)
+  br label %done
+done:
   ret void
 }
 
 define private %err @honk_err_clone_at(ptr %p) {
+entry:
   %e = load %err, ptr %p
   %m = call %str @honk_str_clone_at(ptr %p)
   %r = insertvalue %err %e, %str %m, 0
+  %n = extractvalue %err %e, 2
+  %has = icmp ne ptr %n, null
+  br i1 %has, label %retain, label %done
+retain:
+  %old = atomicrmw add ptr %n, i64 1 acq_rel
+  br label %done
+done:
   ret %err %r
 }
 
@@ -2301,7 +2361,7 @@ done:
   call void @honk_str_append(ptr %buf, %str %why)
   call void @honk_str_free_val(%str %why)
   %msg = load %str, ptr %buf
-  %e0 = insertvalue %err undef, %str %msg, 0
+  %e0 = insertvalue %err zeroinitializer, %str %msg, 0
   %e = insertvalue %err %e0, i64 %kinds, 1
   ret %err %e
 }
@@ -2395,7 +2455,7 @@ ok:
   ret { i64, %err } %r
 ateof:
   %es = call %str @honk_static(ptr @.eof, i64 3)
-  %e0 = insertvalue %err undef, %str %es, 0
+  %e0 = insertvalue %err zeroinitializer, %str %es, 0
   %e1 = insertvalue %err %e0, i64 %eofbits, 1
   %r2 = insertvalue { i64, %err } zeroinitializer, %err %e1, 1
   ret { i64, %err } %r2
@@ -3556,8 +3616,7 @@ entry:
 keep:
   ret %err %e
 swap:
-  %old = extractvalue %err %e, 0
-  call void @honk_str_free_val(%str %old)
+  call void @honk_err_drop_val(%err %e)
   %msgp = getelementptr %gr, ptr %g, i32 0, i32 27
   %msg = load %str, ptr %msgp
   %pre = call %str @honk_static(ptr @.gopanic, i64 20)
@@ -6845,6 +6904,56 @@ func fixedNativeBody(key string) (string, bool) {
         return `
   %r = call i1 @honk_errors_is(ptr %p0, ptr %p1)
   ret i1 %r`, true
+    }
+    if key == "std/errors.from_value" {
+        // msg (read string), v (own any): an error holding v
+        return `
+  %m = load %str, ptr %p0
+  %c = call %str @honk_str_new_from(%str %m)
+  %e = call %err @honk_error_new(%str %c)
+  %n = call ptr @honk_err_node(%iface %p1, %err zeroinitializer)
+  %r = insertvalue %err %e, ptr %n, 2
+  ret %err %r`, true
+    }
+    if key == "std/errors.Unwrap" {
+        return `
+  %np = getelementptr %err, ptr %p0, i32 0, i32 2
+  %n = load ptr, ptr %np
+  %has = icmp ne ptr %n, null
+  br i1 %has, label %inner, label %none
+none:
+  ret %err zeroinitializer
+inner:
+  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
+  %r = call %err @honk_err_clone_at(ptr %ip)
+  ret %err %r`, true
+    }
+    if key == "std/errors.values" {
+        // each value along the chain, outermost first, to yield (code, env)
+        return `
+  %code = extractvalue %fn %p1, 0
+  %env = extractvalue %fn %p1, 1
+  br label %loop
+loop:
+  %cur = phi ptr [ %p0, %entry ], [ %ip, %next ]
+  %np = getelementptr %err, ptr %cur, i32 0, i32 2
+  %n = load ptr, ptr %np
+  %has = icmp ne ptr %n, null
+  br i1 %has, label %node, label %done
+node:
+  %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
+  %dp = getelementptr %iface, ptr %vp, i32 0, i32 1
+  %d = load ptr, ptr %dp
+  %held = icmp ne ptr %d, null
+  br i1 %held, label %call, label %next
+call:
+  %go = call i1 %code(ptr %env, ptr %vp)
+  br i1 %go, label %next, label %done
+next:
+  %ip = getelementptr %errnode, ptr %n, i32 0, i32 2
+  br label %loop
+done:
+  ret void`, true
     }
     if key == "std/os/exec.is_executable" {
         return `

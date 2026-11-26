@@ -26,3 +26,45 @@ func New(text string) error {
 //     let f, err = os.Open(name)
 //     if errors.Is(err, os.ErrNotExist) { ... }
 func Is(err error, target error) bool
+
+// errorValue is what From keeps: a value with an Error method.
+interface errorValue {
+    Error() string
+}
+
+// From makes an error holding v: its message is v.Error(), and errors.As
+// finds v again, also through wrap and fmt.Errorf's %w:
+//
+//     struct PathError { Op string; Path string }
+//     func (e PathError) Error() string { return e.Op + " " + e.Path + ": not found" }
+//     return errors.From(PathError{ Op: "open", Path: p })
+//     ...
+//     if pe, ok := errors.As[PathError](err); ok { ... }
+func From[T errorValue](v own T) error {
+    let msg = v.Error()
+    return from_value(msg, v)
+}
+
+// As finds the first value of type T held along err's chain (From, then
+// the errors wrap and %w wrapped, outermost first) and returns a copy.
+func As[T clonable](err error) (T, bool) {
+    let mut out T
+    let mut found = false
+    values(err, func(v any) bool {
+        if v is T(x) {
+            out = clone(x)
+            found = true
+            return false
+        }
+        return true
+    })
+    return out, found
+}
+
+// Unwrap returns the error err wraps (by wrap, errors.Wrap or fmt.Errorf's
+// %w), or error.No.
+func Unwrap(err error) error
+
+func from_value(msg string, v own any) error
+
+func values(err error, yield func(any) bool)

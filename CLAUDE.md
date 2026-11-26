@@ -538,6 +538,19 @@ changed) before committing.
   named without a call (`for v in t.All`, `methodAsFunc`) is called
   directly, so the receiver is neither copied nor captured. `?err` in such
   a body is refused for now. examples/range_func.
+- **Errors carrying data** (2026-11-26, user's call: item 1 of "what to
+  do now"): `%err` = `{ %str msg, i64 kinds, ptr node }`; node = a counted
+  `%errnode { refs, %iface value, %err inner }` (`honk_err_node`, freed by
+  `honk_err_unref` from `honk_err_free`, retained by `honk_err_clone_at`;
+  errors' dropFn is honk_err_free now, also chan error's). `wrap` makes a
+  node holding the inner error (Unwrap); std/errors: `From[T errorValue](own
+  v)` (native from_value keeps v as an owned any), `As[T clonable](err)`
+  (the native `values` calls a yield closure on each held value along the
+  chain: code(env, ptr iface)), `Unwrap` (native). fmt.Errorf's `%w`
+  (printf.hk: Errorf only, one at most, an error argument; runtime: formats
+  as %v; `wrapIndex` finds its argument, the error_from native wraps a clone
+  of it). Errors without a chain cost what they did (a null field; words 5,
+  size 40). examples/error_data.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1386,6 +1399,10 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
+  - errors: one %w per Errorf (Go allows several since 1.20); no
+    errors.Join; As needs a clonable T (no interface targets); a value
+    whose type misses Error() reports the constraint twice (the call,
+    then From's body).
   - Range over functions: `?err` in the loop body is refused (its return
     would need the same rewrite as return's).
   - encoding/gob: streams decode both ways with Go's but differ in bytes
@@ -1425,7 +1442,7 @@ borrows; most others are real conflicts with `g mut` methods).
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
-  - fmt: no %p, %w, %[n].
+  - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer
     WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,

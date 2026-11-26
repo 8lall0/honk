@@ -1054,6 +1054,22 @@ if errors.Is(err, store.ErrNotFound) {
 
 The standard library defines its own: `io.EOF`, `os.ErrNotExist`, `os.ErrExist`, `os.ErrPermission`, `os.ErrClosed`, `strconv.ErrSyntax`, `strconv.ErrRange`, `context.Canceled`, `context.DeadlineExceeded`, `exec.ErrNotFound`, `flag.ErrHelp`.
 
+**Errors that carry data.** `errors.From(v)` makes an error from any value with an `Error() string` method: its message is `v.Error()`, and the error keeps `v`. `errors.As[T](err) (T, bool)` finds the first value of type `T` along the error's chain and returns a copy (T must be clonable). The chain runs through `wrap` / `errors.Wrap` and through `fmt.Errorf`'s `%w` verb (one per template; it formats like `%v`). `errors.Unwrap(err)` returns the error that `err` wraps, or `error.No`.
+
+```
+struct PathError { Op string; Path string }
+func (e PathError) Error() string { return e.Op + " " + e.Path + ": not found" }
+
+func open(p string) error {
+    return errors.From(PathError{ Op: "open", Path: p })
+}
+
+let err = fmt.Errorf("load config: %w", open("/etc/app"))   // "load config: open /etc/app: not found"
+let pe, ok = errors.As[PathError](err)                        // ok, pe.Path == "/etc/app"
+```
+
+Copies of an error share its chain (counted), so passing errors around stays cheap; an error made by `error(...)` or a sentinel has no chain and costs what it did before.
+
 ### Propagating errors: `?err`
 
 Writing `?err` in place of `err` in a `let` binds the error, checks it, and returns early if it is not `error.No`. A **handler** block, declared with the same sigil, decides what gets returned.

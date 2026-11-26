@@ -164,7 +164,7 @@ func (g Gen) words(t int) int {
             return 3
         }
         if t == TError {
-            return 4
+            return 5
         }
         return 1
     }
@@ -463,8 +463,11 @@ func (g mut Gen) emitDrop(addr string, t int) {
 
 // dropFn returns the function that drops a t stored at its argument.
 func (g mut Gen) dropFn(t int) string {
-    if g.c.ts.u(t) == TString || t == TError {
-        return "@honk_str_free" // an error's message is its first field
+    if g.c.ts.u(t) == TString {
+        return "@honk_str_free"
+    }
+    if t == TError {
+        return "@honk_err_free"
     }
     let name = sp("@\"drop.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {

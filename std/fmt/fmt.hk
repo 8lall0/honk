@@ -24,7 +24,7 @@ interface Stringer {
 
 func str_value(v any) string
 func type_name(v any) string
-func error_from(msg string, args []any) error
+func error_from(msg string, args []any, w int) error
 
 // formatted returns v as text: its String method if it has one.
 func formatted(v any) string {
@@ -193,6 +193,9 @@ func starArg(args []any, k int) int {
 
 // formatArg formats one argument for verb r.
 func formatArg(v any, r rune, sp spec) string {
+    if r == 'w' {
+        return formatArg(v, 'v', sp) // Errorf's wrapped error
+    }
     let neg, mag, isInt = intOf(v)
     match r {
         'v' {
@@ -532,8 +535,43 @@ func pad(s string, sp spec, zero bool) string {
 
 // Errorf formats an error. It keeps the sentinels of the errors among its
 // arguments: errors.Is(fmt.Errorf("load %s: %v", path, err), os.ErrNotExist).
+// The error formatted by a %w verb (one at most) is wrapped:
+// errors.Unwrap gives it back, errors.As looks into it.
 func Errorf(tmpl string, args ...any) error {
-    return error_from(Sprintf(tmpl, args...), args)
+    return error_from(Sprintf(tmpl, args...), args, wrapIndex(tmpl))
+}
+
+// wrapIndex is the index of the argument a %w verb of tmpl formats, or -1.
+func wrapIndex(tmpl string) int {
+    let mut k = 0
+    let mut i = 0
+    for i < len(tmpl) {
+        if tmpl[i] != '%' {
+            i++
+            continue
+        }
+        i++
+        for i < len(tmpl) {
+            let c = tmpl[i]
+            if c == '*' {
+                k++
+            } else if !(c == '+' || c == '-' || c == '#' || c == ' ' || c == '.' || c >= '0' && c <= '9') {
+                break
+            }
+            i++
+        }
+        if i >= len(tmpl) {
+            break
+        }
+        if tmpl[i] == 'w' {
+            return k
+        }
+        if tmpl[i] != '%' {
+            k++
+        }
+        i++
+    }
+    return -1
 }
 
 func Print(args ...any) {
