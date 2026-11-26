@@ -194,6 +194,12 @@ struct Checker {
     handlerBodies   map[int]syntax.Block // handler id → its body (range over func copies them)
     methodNames     map[string]bool      // every method name declared (method values' filter)
     methodNamesDone bool
+    sigsDone        bool              // the declared methods are known: promote at once
+    promoDone       map[int]bool      // named types whose embedded methods are promoted
+    promoDepth      map[string]int    // "named.Method" → depth of a promoted method (own ones: absent)
+    promoAmbig      map[string]bool   // "named.Name": promoted from two embedded fields at one depth
+    promoFields     map[string]bool   // field names of embedded structs (the rewrite's filter)
+    probing         int               // >0: typing a selector's subject for a rewrite
     ownLoops        []LoopCtx         // the ownership checker's enclosing loops
     ownLocks        []OLock           // borrows in scope (let borrows, is bindings)
     ownTemp         int               // the last temporary lock (an argument borrowed for a call): -2, -3...
@@ -356,6 +362,8 @@ func Check(p load.Program) Checker {
         c.checkRecursion(p, m)
         c.signatures(p, m)
     }
+    c.sigsDone = true
+    c.promoteAll(p)
     c.checkMain(p)
     for let mut m = 0; m < len(p.Modules); m++ {
         for let mut f = 0; f < len(p.Modules[m].Files); f++ {
@@ -715,6 +723,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
             let fld = p.Modules[m].Files[f].Structs[i].Fields[j]
             append(mut n.FieldNames, clone(fld.Name))
             append(mut n.FieldTags, clone(fld.Tag))
+            append(mut n.Embedded, fld.Embedded)
             if fld.Tag != "" {
                 append(mut n.FieldPos, fld.TagPos)
                 c.checkTag(fld.Tag, fld.TagPos)

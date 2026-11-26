@@ -148,7 +148,22 @@ func (c Checker) currentHandler(name string) int {
 }
 
 func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
-    if isSimpleStmt(s) {
+    if isRewritable(s) || s is syntax.SFor || s is syntax.SMatch || s is syntax.SAssign {
+        let s2, ok = c.promoStmt(p, s)
+        if ok {
+            c.info.Ranges.set(stmtId(s), clone(s2))
+            c.stmt(p, s2)
+            if s is syntax.SMatch(m0) {
+                if s2 is syntax.SMatch(m1) {
+                    if c.matchFull.has(m1.Id) {
+                        c.matchFull.set(m0.Id, true)
+                    }
+                }
+            }
+            return
+        }
+    }
+    if isSimpleStmt(s) || s is syntax.SAssign {
         let s2, ok = c.methodValueStmt(p, s)
         if ok {
             c.info.Ranges.set(stmtId(s), clone(s2))
@@ -874,6 +889,10 @@ func labelIn(labels []string, l string) bool {
 }
 
 func (c Checker) stmtReturns(s syntax.Stmt) bool {
+    if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
+        let x, _ = c.info.Ranges.get(stmtId(s))
+        return c.stmtReturns(x)
+    }
     match s {
         syntax.SReturn(_) {
             return true
@@ -964,6 +983,10 @@ func (c Checker) hasBreak(b syntax.Block) bool {
 }
 
 func (c Checker) stmtBreaks(s syntax.Stmt) bool {
+    if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
+        let x, _ = c.info.Ranges.get(stmtId(s))
+        return c.stmtBreaks(x)
+    }
     if s is syntax.SMatch(m) {
         if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
             // the arm the instance kept, or the chain it made
@@ -1018,6 +1041,10 @@ func (c Checker) labeledBreak(b syntax.Block, mine string) bool {
 }
 
 func (c Checker) stmtLabeledBreak(s syntax.Stmt, mine string) bool {
+    if (s is syntax.SIf || s is syntax.SSelect) && c.info.Ranges.has(stmtId(s)) {
+        let x, _ = c.info.Ranges.get(stmtId(s))
+        return c.stmtLabeledBreak(x, mine)
+    }
     if s is syntax.SMatch(m) {
         if (m.IsType || m.IsVariant) && c.info.Ranges.has(m.Id) {
             let x, _ = c.info.Ranges.get(m.Id)

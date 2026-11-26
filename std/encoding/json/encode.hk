@@ -307,9 +307,30 @@ func validTagName(s string) bool {
 func encodeStruct[T any](v T, e mut encState) error {
     append(mut e.out, "{")
     let mut first = true
+    let taken map[string]bool
+    let ?err = encodeMembers(v, mut e, mut first, taken)
+    append(mut e.out, "}")
+    return error.No
+}
+
+// encodeMembers writes v's fields as members of the object being written;
+// an embedded struct without a json name is flattened into it (Go's rule:
+// a name of a shallower level, in taken, hides a deeper one).
+func encodeMembers[T any](v T, e mut encState, first mut bool, taken map[string]bool) error {
+    let mut here = clone(taken)
     for name, f in fields(v, "json", "omitempty omitzero string") {
         let o = parseTag(tag(f, "json"), name)
-        if o.skip || o.omitEmpty && isEmpty(f) || o.omitZero && zeroField(f) {
+        if !o.skip && !(embedded(f) && tag(f, "json") == "") {
+            here.set(o.name, true)
+        }
+    }
+    for name, f in fields(v, "json", "omitempty omitzero string") {
+        if embedded(f) && tag(f, "json") == "" {
+            let ?err = encodeEmbedded(f, mut e, mut first, here, name)
+            continue
+        }
+        let o = parseTag(tag(f, "json"), name)
+        if o.skip || taken.has(o.name) || o.omitEmpty && isEmpty(f) || o.omitZero && zeroField(f) {
             continue
         }
         if !first {
@@ -320,8 +341,29 @@ func encodeStruct[T any](v T, e mut encState) error {
         append(mut e.out, ":")
         let ?err = encodeValue(f, mut e, o.quoted && quotable(f))
     }
-    append(mut e.out, "}")
     return error.No
+}
+
+// encodeEmbedded: an embedded struct's fields are members of the outer
+// object; another embedded type is a member named after it.
+func encodeEmbedded[F any](f F, e mut encState, first mut bool, taken map[string]bool, name string) error {
+    match type F {
+        struct {
+            return encodeMembers(f, mut e, mut first, taken)
+        }
+        else {
+            if taken.has(name) {
+                return error.No
+            }
+            if !first {
+                append(mut e.out, ",")
+            }
+            first = false
+            writeString(mut e.out, name, e.html)
+            append(mut e.out, ":")
+            return encodeValue(f, mut e, false)
+        }
+    }
 }
 
 // isEmpty is Go's omitempty test: false, 0, "", an empty slice, map or

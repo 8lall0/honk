@@ -532,7 +532,11 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
                 return c.callSig(p, call, ft, newCallInfo(CallValue), c.selString(f))
             }
         }
-        c.errorf(f.Pos, fmt.Sprintf("%v has no method %v", c.ts.str(base), f.Name))
+        if c.promoAmbig.has(fmt.Sprintf("%v.%v", n, f.Name)) {
+            c.errorf(f.Pos, fmt.Sprintf("ambiguous selector %v: method %v is promoted from two embedded fields at the same depth (name the field: x.Field.%v())", c.selString(f), f.Name, f.Name))
+        } else {
+            c.errorf(f.Pos, fmt.Sprintf("%v has no method %v", c.ts.str(base), f.Name))
+        }
         c.argsOnly(p, call)
         return TInvalid
     }

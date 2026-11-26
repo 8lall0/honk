@@ -143,6 +143,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     let own_ = c.ts.named[n].Mod == c.mod || key == "*"
     let mut names []string
     let mut tags []string
+    let mut embeds []bool
     for j in 0..len(c.ts.named[n].FieldNames) {
         let name = c.ts.named[n].FieldNames[j]
         let mut tag = ""
@@ -157,6 +158,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
                 c.checkTagOptions(tag, key, options, name, c.ts.named[n].FieldPos[j])
             }
             append(mut tags, tag)
+            append(mut embeds, j < len(c.ts.named[n].Embedded) && c.ts.named[n].Embedded[j])
         }
     }
     if len(names) == 0 {
@@ -188,7 +190,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         append(mut body, syntax.SBlock(b))
         let cond = c.rBin("==", c.rId(".i", pos), c.rInt(str(i), pos), pos)
         let arm = syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body }
-        c.tagArms.set(arm.Id, tagCtx{ name: f.Val.Name, tag: tags[i] })
+        c.tagArms.set(arm.Id, tagCtx{ name: f.Val.Name, tag: tags[i], embedded: embeds[i] })
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: arm, Else: new(tail) })
     }
     c.countedLoop(p, f, len(names), tail, prefix)
@@ -298,6 +300,12 @@ func stmtId(s syntax.Stmt) int {
         }
         syntax.SMultiAssign(m) {
             return m.Id
+        }
+        syntax.SIf(x) {
+            return x.Id
+        }
+        syntax.SSelect(x) {
+            return x.Id
         }
         else {
             return -1

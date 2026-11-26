@@ -1,0 +1,440 @@
+module check
+
+import "fmt"
+import "load"
+import "syntax"
+
+// Struct embedding (2026-11-26, Go's): struct { Logger; addr string } has a
+// field named Logger whose fields and methods are promoted.
+//
+// Methods: each promoted method is a real method of the outer type, a
+// wrapper made here (func (s mode Server) Log(a P) R { return s.Logger.Log(a) },
+// stored like a generic instance), so calls, method values, interfaces and
+// descriptors need nothing more; LLVM inlines it. The depth rule is Go's:
+// the shallowest name wins, two at one depth are ambiguous (an error when
+// used), the outer type's own fields and methods hide promoted ones.
+//
+// Fields: s.prefix is rewritten to s.Logger.prefix before its statement is
+// checked (promoStmt, like method values: Info.Ranges), so every later pass
+// sees the explicit path.
+
+// promoteAll promotes the methods of every struct with embedded fields
+// known once the declared methods are (instances made later promote as
+// they are made: instType).
+func (c mut Checker) promoteAll(p load.Program) {
+    for n in 0..len(c.ts.named) {
+        c.promoteNamed(p, n)
+    }
+}
+
+func hasEmbedded(n Named) bool {
+    for e in n.Embedded {
+        if e {
+            return true
+        }
+    }
+    return false
+}
+
+func (c mut Checker) promoteNamed(p load.Program, n int) {
+    if c.promoDone.has(n) {
+        return
+    }
+    c.promoDone.set(n, true)
+    if c.ts.named[n].Kind != NStruct || !hasEmbedded(c.ts.named[n]) || len(c.ts.named[n].Fields) != len(c.ts.named[n].Embedded) {
+        return
+    }
+    // the methods each embedded field brings, at their depth
+    let mut best map[string]int // name → depth
+    let mut from map[string]int // name → field index
+    let mut sigs map[string]int // name → signature (receiver first)
+    let mut ambig map[string]bool
+    for j in 0..len(c.ts.named[n].Fields) {
+        if !c.ts.named[n].Embedded[j] {
+            continue
+        }
+        let ft = c.ts.named[n].Fields[j]
+        let mut m = c.ts.namedOf(ft)
+        if m < 0 {
+            m = c.ts.methodsOf(ft) // a defined type over a slice, map...
+        }
+        if ft == TInvalid {
+            continue
+        }
+        if m < 0 {
+            c.errorf(c.ts.named[n].FieldPos[j], fmt.Sprintf("an embedded field must be a named type (a struct, enum, interface or defined type), not %v", c.ts.str(ft)))
+            continue
+        }
+        if m == n {
+            continue
+        }
+        c.promoteNamed(p, m)
+        if c.ts.named[m].Kind == NStruct {
+            for fname in c.ts.named[m].FieldNames {
+                c.promoFields.set(clone(fname), true)
+            }
+        }
+        let mut ms map[string]int
+        if c.ts.named[m].Kind == NIface {
+            ms = clone(c.ts.named[m].IMSigs)
+        } else {
+            ms = clone(c.ts.named[m].MSigs)
+        }
+        for name, sig in ms {
+            if name == "drop" || name == "clone" {
+                continue
+            }
+            let mut d = 1
+            let key = fmt.Sprintf("%v.%v", m, name)
+            if c.promoDepth.has(key) {
+                let pd, _ = c.promoDepth.get(key)
+                d = pd + 1
+            }
+            if !best.has(name) {
+                best.set(clone(name), d)
+                from.set(clone(name), j)
+                sigs.set(clone(name), sig)
+                continue
+            }
+            let bd, _ = best.get(name)
+            if d < bd {
+                best.set(clone(name), d)
+                from.set(clone(name), j)
+                sigs.set(clone(name), sig)
+                let _, _ = ambig.del(name)
+            } else if d == bd {
+                ambig.set(clone(name), true)
+            }
+        }
+    }
+    for name, d in best {
+        if c.ts.named[n].Methods.has(name) || fieldIndex(c.ts.named[n].FieldNames, name) >= 0 {
+            continue // the outer type's own name hides it
+        }
+        if ambig.has(name) {
+            c.promoAmbig.set(fmt.Sprintf("%v.%v", n, name), true)
+            continue
+        }
+        let j, _ = from.get(name)
+        let sig, _ = sigs.get(name)
+        c.promoDepth.set(fmt.Sprintf("%v.%v", n, name), d)
+        c.promoteMethod(p, n, j, name, sig)
+    }
+}
+
+// promoteMethod makes the wrapper of method name (signature sig, receiver
+// first) of embedded field j of n, a method of n.
+func (c mut Checker) promoteMethod(p load.Program, n int, j int, name string, sig int) {
+    let pos = c.ts.named[n].Pos
+    let ps = clone(c.ts.list[sig].Params)
+    let variadic = c.ts.list[sig].Variadic
+    let mut params []syntax.Param
+    let mut args []syntax.Arg
+    for i in 1..len(ps) {
+        let an = fmt.Sprintf(".a%v", i)
+        let last = variadic && i == len(ps) - 1
+        let mut t = ps[i].T
+        if last {
+            t = c.ts.elem(t)
+        }
+        append(mut params, syntax.Param{ Id: c.freshId(), Pos: pos, Name: clone(an), Mode: ps[i].Mode, Type: c.rfType(t, pos), Variadic: last })
+        append(mut args, syntax.Arg{ Mode: ps[i].Mode, X: c.rId(an, pos), Spread: last })
+    }
+    let mut results []syntax.TypeExpr
+    for r in c.ts.list[sig].Results {
+        append(mut results, c.rfType(r, pos))
+    }
+    let recv = syntax.Param{ Id: c.freshId(), Pos: pos, Name: ".s", Mode: ps[0].Mode, Type: c.rfType(c.ts.named[n].T, pos) }
+    let field = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(c.rId(".s", pos)), Name: clone(c.ts.named[n].FieldNames[j]) })
+    let call = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: pos, X: new(field), Name: clone(name) })), Args: args })
+    let mut stmts []syntax.Stmt
+    if len(results) == 0 {
+        append(mut stmts, syntax.SExpr(syntax.ExprStmt{ Id: c.freshId(), Pos: pos, X: call }))
+    } else {
+        let mut vals []syntax.Expr
+        append(mut vals, call)
+        append(mut stmts, syntax.SReturn(syntax.ReturnStmt{ Id: c.freshId(), Pos: pos, Values: vals }))
+    }
+    let fd = syntax.FuncDecl{ Id: c.freshId(), Pos: pos, HasRecv: true, Recv: recv, Name: clone(name), Params: params, Results: results, HasBody: true,
+        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: stmts } }
+    let m = c.ts.named[n].Mod
+    let f = c.ts.named[n].File
+    let k = len(c.insts)
+    c.funcLoc.set(fd.Id, Loc{ Mod: m, File: f, Idx: -1 - k })
+    let empty map[string]int
+    append(mut c.instInfo, InstInfo{ Tmpl: -1, Mod: m, File: f, Binds: empty, Name: fmt.Sprintf("%v.%v", c.ts.named[n].Name, name) })
+    append(mut c.insts, clone(fd))
+    let savedMod = c.mod
+    let savedFile = c.file
+    c.signature(p, fd, m, f)
+    c.mod = savedMod
+    c.file = savedFile
+    append(mut c.instQueue, k)
+}
+
+// promoChain is the path of embedded fields through which n reaches field
+// name (Go's depth rule), and whether two reach it at the same depth.
+func (c Checker) promoChain(n int, name string) ([]string, bool) {
+    let mut level []int
+    let mut paths [][]string
+    append(mut level, n)
+    let start []string
+    append(mut paths, start)
+    for depth in 0..8 {
+        let mut next []int
+        let mut nextPaths [][]string
+        let mut found [][]string
+        for i in 0..len(level) {
+            let t = level[i]
+            if c.ts.named[t].Kind != NStruct || len(c.ts.named[t].Embedded) != len(c.ts.named[t].Fields) {
+                continue
+            }
+            for j in 0..len(c.ts.named[t].Fields) {
+                if !c.ts.named[t].Embedded[j] {
+                    continue
+                }
+                let m = c.ts.namedOf(c.ts.named[t].Fields[j])
+                if m < 0 || c.ts.named[m].Kind != NStruct {
+                    continue
+                }
+                let mut path = clone(paths[i])
+                append(mut path, clone(c.ts.named[t].FieldNames[j]))
+                if fieldIndex(c.ts.named[m].FieldNames, name) >= 0 {
+                    append(mut found, clone(path))
+                }
+                append(mut next, m)
+                append(mut nextPaths, path)
+            }
+        }
+        if len(found) == 1 {
+            return clone(found[0]), false
+        }
+        if len(found) > 1 {
+            return clone(found[0]), true
+        }
+        if len(next) == 0 {
+            break
+        }
+        level = next
+        paths = nextPaths
+        let _ = depth
+    }
+    let none []string
+    return none, false
+}
+
+// promoFieldType is the type of field name reached from n through chain.
+func (c Checker) promoFieldType(n int, chain []string, name string) int {
+    let mut t = n
+    for step in chain {
+        let j = fieldIndex(c.ts.named[t].FieldNames, step)
+        t = c.ts.namedOf(c.ts.named[t].Fields[j])
+    }
+    let j = fieldIndex(c.ts.named[t].FieldNames, name)
+    return c.ts.named[t].Fields[j]
+}
+
+// promoStmt is s with its promoted field selectors made explicit, when it
+// has any (the statement's own expressions: nested blocks are statements
+// of their own, rewritten when they are checked).
+func (c mut Checker) promoStmt(p load.Program, s syntax.Stmt) (syntax.Stmt, bool) {
+    if len(c.promoFields) == 0 {
+        return syntax.SNone, false
+    }
+    let mut cands []syntax.SelectorExpr
+    c.peStmtHead(s, mut cands)
+    if len(cands) == 0 {
+        return syntax.SNone, false
+    }
+    let mut repl map[int]syntax.Expr
+    for sel in cands {
+        if hasFuncLit(sel.X) {
+            continue
+        }
+        c.probing++
+        let mark = len(c.errs)
+        let xt = c.expr(p, sel.X)
+        let bad = len(c.errs) > mark
+        c.dropErrs(mark)
+        c.probing--
+        if xt == TInvalid || bad {
+            continue
+        }
+        let n = c.ts.namedOf(c.ts.derefAll(xt))
+        if n < 0 || c.ts.named[n].Kind != NStruct || fieldIndex(c.ts.named[n].FieldNames, sel.Name) >= 0 || c.ts.named[n].Methods.has(sel.Name) {
+            continue
+        }
+        let chain, amb = c.promoChain(n, sel.Name)
+        if len(chain) == 0 || amb {
+            continue // the selector reports it
+        }
+        let mut x = unbox(clone(sel.X))
+        syntax.RenumberExpr(mut x, mut c.nextId)
+        for step in chain {
+            x = syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: sel.Pos, X: new(x), Name: clone(step) })
+        }
+        repl.set(sel.Id, syntax.ESelector(syntax.SelectorExpr{ Id: c.freshId(), Pos: sel.Pos, X: new(x), Name: clone(sel.Name) }))
+    }
+    if len(repl) == 0 {
+        return syntax.SNone, false
+    }
+    let mut s2 = clone(s)
+    syntax.RenumberStmtReplacing(mut s2, mut c.nextId, repl)
+    return s2, true
+}
+
+// peStmtHead collects the selectors that may be promoted fields in s's own
+// expressions.
+func (c mut Checker) peStmtHead(s syntax.Stmt, out mut []syntax.SelectorExpr) {
+    match s {
+        syntax.SLet(l) {
+            c.peExpr(l.Value, mut out)
+        }
+        syntax.SAssign(a) {
+            c.peExpr(a.Target, mut out)
+            c.peExpr(a.Value, mut out)
+        }
+        syntax.SMultiAssign(m) {
+            for t in m.Targets {
+                c.peExpr(t, mut out)
+            }
+            for v in m.Values {
+                c.peExpr(v, mut out)
+            }
+        }
+        syntax.SReturn(r) {
+            for v in r.Values {
+                c.peExpr(v, mut out)
+            }
+        }
+        syntax.SExpr(x) {
+            c.peExpr(x.X, mut out)
+        }
+        syntax.SIf(x) {
+            c.peExpr(x.Cond, mut out)
+            let e = unbox(clone(x.Else))
+            if e is syntax.SIf {
+                c.peStmtHead(e, mut out)
+            }
+        }
+        syntax.SFor(f) {
+            if f.HasInit {
+                c.peExpr(f.Init.Value, mut out)
+            }
+            c.peExpr(f.Cond, mut out)
+            let post = unbox(clone(f.Post))
+            c.peStmtHead(post, mut out)
+            c.peExpr(f.Range, mut out)
+            c.peExpr(f.Hi, mut out)
+        }
+        syntax.SMatch(m) {
+            c.peExpr(m.Subject, mut out)
+            for a in m.Arms {
+                for pat in a.Patterns {
+                    c.peExpr(pat, mut out)
+                }
+            }
+        }
+        syntax.SSelect(x) {
+            for a in x.Arms {
+                if a.IsRecv {
+                    c.peExpr(a.Recv.Value, mut out)
+                } else {
+                    for arg in a.Send.Args {
+                        c.peExpr(arg.X, mut out)
+                    }
+                }
+            }
+        }
+        else {
+        }
+    }
+}
+
+func (c mut Checker) peExpr(e syntax.Expr, out mut []syntax.SelectorExpr) {
+    match e {
+        syntax.ESelector(s) {
+            if c.promoFields.has(s.Name) {
+                append(mut out, clone(s))
+            }
+            c.peExpr(s.X, mut out)
+        }
+        syntax.ECall(x) {
+            c.peExpr(x.Fun, mut out)
+            for a in x.Args {
+                c.peExpr(a.X, mut out)
+            }
+        }
+        syntax.EBinary(x) {
+            c.peExpr(x.L, mut out)
+            c.peExpr(x.R, mut out)
+        }
+        syntax.EUnary(x) {
+            c.peExpr(x.X, mut out)
+        }
+        syntax.EIndex(x) {
+            c.peExpr(x.X, mut out)
+            c.peExpr(x.Index, mut out)
+            c.peExpr(x.Hi, mut out)
+        }
+        syntax.EStructLit(x) {
+            for f in x.Fields {
+                c.peExpr(f.Value, mut out)
+                if f.HasKey {
+                    c.peExpr(f.Val, mut out)
+                }
+            }
+        }
+        syntax.EArrayLit(x) {
+            for el in x.Elems {
+                c.peExpr(el, mut out)
+            }
+        }
+        syntax.EIs(x) {
+            c.peExpr(x.X, mut out)
+        }
+        syntax.EGo(x) {
+            c.peExpr(x.Call.Fun, mut out)
+            for a in x.Call.Args {
+                c.peExpr(a.X, mut out)
+            }
+        }
+        else {
+        }
+    }
+}
+
+// hasFuncLit: e holds a function literal (typing it twice is avoided).
+func hasFuncLit(e syntax.Expr) bool {
+    match e {
+        syntax.EFunc(_) {
+            return true
+        }
+        syntax.ESelector(s) {
+            return hasFuncLit(s.X)
+        }
+        syntax.ECall(x) {
+            if hasFuncLit(x.Fun) {
+                return true
+            }
+            for a in x.Args {
+                if hasFuncLit(a.X) {
+                    return true
+                }
+            }
+            return false
+        }
+        syntax.EBinary(x) {
+            return hasFuncLit(x.L) || hasFuncLit(x.R)
+        }
+        syntax.EUnary(x) {
+            return hasFuncLit(x.X)
+        }
+        syntax.EIndex(x) {
+            return hasFuncLit(x.X) || hasFuncLit(x.Index)
+        }
+        else {
+            return false
+        }
+    }
+}

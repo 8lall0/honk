@@ -100,6 +100,10 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         g.emit(sp("%s = call i1 %s(ptr %s)", r, g.zeroFn(t), addr))
         return r, oneT(TBool)
     }
+    if name == "embedded" {
+        let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
+        return text, oneT(TBool) // true or false: an i1 constant
+    }
     if name == "typeName" || name == "tag" {
         let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
         return g.strConst(text), oneT(TString)

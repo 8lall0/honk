@@ -209,6 +209,28 @@ let px = p.x
 
 A struct is copied if every field is a copy type, otherwise moved.
 
+**Embedding.** A field written as a type alone is embedded, as in Go: it is named after the type, and its fields and methods are **promoted** to the outer struct.
+
+```
+struct Logger { prefix string }
+func (l mut Logger) Log(msg string) { ... }
+
+struct Server {
+    Logger          // the field Logger
+    addr string
+}
+
+let mut s = Server{ Logger: Logger{ prefix: "[srv] " }, addr: ":80" }
+s.Log("ready")      // s.Logger.Log("ready")
+s.prefix = "[x] "   // s.Logger.prefix
+```
+
+- What can be embedded: a struct, enum, interface or defined type, a generic instance (`Stack[int]`, also `Stack[T]` in a generic struct), from any module (`log.Logger`). Not a box (`*T`): embed the type itself.
+- Promotion follows Go's depth rule: the shallowest name wins; two names at the same depth are ambiguous, an error only where used (`x.Field.Name` picks one); the outer struct's own fields and methods hide promoted ones.
+- A promoted method is a method of the outer type, with the embedded method's receiver mode (a `mut` one needs a mutable outer value), so the outer type satisfies interfaces through it: `Server` is a `Counter` if `Logger` has `Count`. `drop` and `clone` are not promoted.
+- A promoted field is a path: `s.prefix` is exactly `s.Logger.prefix` for borrows, moves and assignment. A struct literal names the embedded field itself (`Logger: ...`), not the promoted ones.
+- `encoding/json` flattens an embedded struct without a json name into the outer object (a name of the outer struct hides the same name inside, as in Go); with a name (`json:"meta"`) it is a nested object. `fields(v)` sees the embedded field, and `embedded(f)` tells whether the walked field is one.
+
 ### Enums (tagged unions)
 
 ```

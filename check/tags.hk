@@ -19,8 +19,9 @@ import "syntax"
 
 // tagCtx is the field a fields loop's arm walks: tag(f, key) reads it.
 struct tagCtx {
-    name string // the loop's field variable
-    tag  string
+    name     string // the loop's field variable
+    tag      string
+    embedded bool // the field is embedded (struct { Logger }): embedded(f)
 }
 
 // checkTag reports a tag that is not key:"value" pairs.
@@ -143,6 +144,18 @@ func (c Checker) tagOf(e syntax.Expr) (string, bool) {
         }
     }
     return "", false
+}
+
+// embeddedOf: whether the walked field e is embedded, and whether e is one.
+func (c Checker) embeddedOf(e syntax.Expr) (bool, bool) {
+    if e is syntax.EIdent(id) {
+        for let mut i = len(c.tagStack) - 1; i >= 0; i-- {
+            if c.tagStack[i].name == id.Name {
+                return c.tagStack[i].embedded, true
+            }
+        }
+    }
+    return false, false
 }
 
 // constString is a string literal's value (a fields key or options).

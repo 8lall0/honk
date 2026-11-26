@@ -385,6 +385,7 @@ func (c mut Checker) archetype(p load.Program, tp syntax.TypeParam, r int, m int
     let mut n = Named{ Kind: NStruct, Mod: m, File: f, Name: tp.Name, Pos: tp.Pos, Decl: -1 }
     append(mut n.FieldNames, "")
     append(mut n.FieldTags, "")
+    append(mut n.Embedded, false)
     append(mut n.FieldPos, tp.Pos)
     let t = c.ts.newNamed(n)
     let idx = c.ts.namedOf(t)
@@ -692,6 +693,7 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
         for j in 0..len(sd.Fields) {
             append(mut n.FieldNames, sd.Fields[j].Name)
             append(mut n.FieldTags, sd.Fields[j].Tag)
+            append(mut n.Embedded, sd.Fields[j].Embedded)
             append(mut n.FieldPos, sd.Fields[j].TagPos)
             if sd.Fields[j].Tag != "" {
                 c.checkTag(sd.Fields[j].Tag, sd.Fields[j].TagPos)
@@ -724,6 +726,9 @@ func (c mut Checker) instType(p load.Program, sym int, targs0 []int, pos syntax.
     let mut methods, _ = c.genMethods.getClone(sym)
     for i in 0..len(methods) {
         c.instMethod(p, methods[i], targs, archetype, idx)
+    }
+    if c.sigsDone {
+        c.promoteNamed(p, idx)
     }
     return t
 }

@@ -19,6 +19,13 @@ func isSimpleStmt(s syntax.Stmt) bool {
     return s is syntax.SLet || s is syntax.SReturn || s is syntax.SExpr || s is syntax.SMultiAssign
 }
 
+// isRewritable: a statement the checker may have rebuilt (method values,
+// promoted fields) and stored in Info.Ranges under its id; for, match and
+// assignments are looked up by their own cases.
+func isRewritable(s syntax.Stmt) bool {
+    return isSimpleStmt(s) || s is syntax.SIf || s is syntax.SSelect
+}
+
 // methodValueStmt is s with its method values replaced, when it has any.
 func (c mut Checker) methodValueStmt(p load.Program, s syntax.Stmt) (syntax.Stmt, bool) {
     c.methodNamesOf(p)
@@ -39,6 +46,9 @@ func (c mut Checker) methodValueStmt(p load.Program, s syntax.Stmt) (syntax.Stmt
             for v in m.Values {
                 c.mvExpr(v, mut cands)
             }
+        }
+        syntax.SAssign(a) {
+            c.mvExpr(a.Value, mut cands)
         }
         else {
         }

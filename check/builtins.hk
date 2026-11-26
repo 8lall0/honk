@@ -8,7 +8,7 @@ import "strings"
 import "syntax"
 
 func isBuiltinFunc(name string) bool {
-    let names = []string{".key", ".val", ".zero", ".maplit", "typeName", "tag", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
+    let names = []string{".key", ".val", ".zero", ".maplit", "typeName", "tag", "embedded", "isZero", "new", "rc", "make", "clone", "error", "wrap", "len", "append", "copy", "truncate", "swap", "take",
         "unbox",
         "concat", "substr", "index", "bytes", "string", "decode_rune", "append_rune", "str", "str_base", "format",
         "wrap_add", "wrap_sub", "wrap_mul", "wrapAdd", "wrapSub", "wrapMul", ".bytes", ".format", ".decode_rune", ".same", "bool", "print", "eprint", "panic", "send", "recv", "close",
@@ -269,6 +269,24 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let v, _ = tagLookup(tag, key)
                 c.info.TypeNames.set(call.Id, v)
                 return done(mut ci, mut c.ts, one(TString))
+            }
+        }
+        "embedded" {
+            // embedded(f): whether the walked field is embedded, a constant
+            if c.arity(p, name, call, 1, 1) {
+                let emb, ok = c.embeddedOf(call.Args[0].X)
+                if call.Args[0].X is syntax.EIdent(fid) {
+                    let s = c.lookup(fid.Name, true)
+                    if s >= 0 {
+                        c.info.Uses.set(fid.Id, s)
+                    }
+                }
+                if !ok {
+                    c.errorf(call.Pos, "embedded needs the field variable of a fields loop: for name, f in fields(v) { embedded(f) }")
+                    return TInvalid
+                }
+                c.info.TypeNames.set(call.Id, str(emb))
+                return done(mut ci, mut c.ts, one(TBool))
             }
         }
         ".maplit" {

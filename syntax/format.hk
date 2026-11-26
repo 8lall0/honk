@@ -460,7 +460,7 @@ func (f mut formatter) alignFields() {
         let mut j = i
         let mut width = 0
         for j < len(f.lines) && f.lines[j].field && !f.lines[j].multi && f.lines[j].structId == f.lines[i].structId && (j == i || !f.lines[j].blank) {
-            if f.lines[j].nameLen > width {
+            if f.lines[j].nameLen > width && !embeddedLine(f.lines[j].code, f.lines[j].nameLen) {
                 width = f.lines[j].nameLen
             }
             j++
@@ -470,12 +470,26 @@ func (f mut formatter) alignFields() {
             let nl = f.lines[k].nameLen
             let name = substrRunes(code, nl)
             let rest = strings.TrimLeft(clone(code[len(name):len(code)]), " ")
-            if rest != "" {
+            if rest != "" && !embeddedLine(code, nl) {
                 f.lines[k].code = name + strings.Repeat(" ", width - nl + 1) + rest
             }
         }
         i = j
     }
+}
+
+// embeddedLine: a struct field line that is a type alone (Logger,
+// log.Logger, Stack[int], maybe with a tag): no name column to align.
+func embeddedLine(code string, nameLen int) bool {
+    let name = substrRunes(code, nameLen)
+    if len(name) >= len(code) {
+        return true
+    }
+    if code[len(name)] != ' ' {
+        return true // Stack[int], log.Logger
+    }
+    let rest = strings.TrimLeft(clone(code[len(name):len(code)]), " ")
+    return rest == "" || rest[0] == '`' || rest[0] == '"'
 }
 
 // alignTags pads struct field tags into a column, in runs of

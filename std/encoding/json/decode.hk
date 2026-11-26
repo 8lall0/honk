@@ -454,6 +454,53 @@ func mapKey[K any](d mut decState, key string, k mut K) bool {
     return true
 }
 
+// decodeMember decodes member mem into the field of v it names (pass 0:
+// exactly, 1: ignoring case), the fields of v before those of its
+// embedded structs (flattened, as encodeMembers writes them).
+func decodeMember[T any](mem Member, v mut T, d mut decState, pass int) (bool, error) {
+    for name, f in fields(mut v, "json", "omitempty omitzero string") {
+        if embedded(f) && tag(f, "json") == "" && isStructType(f) {
+            continue
+        }
+        let o = parseTag(tag(f, "json"), name)
+        if !o.skip && (pass == 0 && o.name == mem.Key || pass == 1 && strings.EqualFold(o.name, mem.Key)) {
+            return true, decodeValue(mem.Val, mut f, mut d, o.quoted && quotable(f))
+        }
+    }
+    for _, f in fields(mut v, "json", "omitempty omitzero string") {
+        if embedded(f) && tag(f, "json") == "" {
+            let found, err = decodeEmbedded(mem, mut f, mut d, pass)
+            if found {
+                return true, err
+            }
+        }
+    }
+    return false, error.No
+}
+
+func decodeEmbedded[F any](mem Member, f mut F, d mut decState, pass int) (bool, error) {
+    match type F {
+        struct {
+            return decodeMember(mem, mut f, mut d, pass)
+        }
+        else {
+            return false, error.No
+        }
+    }
+}
+
+// isStructType: F is a struct (an embedded one is flattened).
+func isStructType[F any](f F) bool {
+    match type F {
+        struct {
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}
+
 func decodeStruct[T any](val Value, v mut T, d mut decState) error {
     if val is Null {
         return error.No
@@ -478,14 +525,7 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
             if found {
                 break
             }
-            for name, f in fields(mut v, "json", "omitempty omitzero string") {
-                let o = parseTag(tag(f, "json"), name)
-                if !o.skip && (pass == 0 && o.name == mem.Key || pass == 1 && strings.EqualFold(o.name, mem.Key)) {
-                    err = decodeValue(mem.Val, mut f, mut d, o.quoted && quotable(f))
-                    found = true
-                    break
-                }
-            }
+            found, err = decodeMember(mem, mut v, mut d, pass)
         }
         truncate(mut d.path, len(d.path) - 1)
         if !found && d.disallow {

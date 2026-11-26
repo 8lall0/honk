@@ -366,6 +366,27 @@ func (ps mut parser) structDecl() StructDecl {
     ps.expectOp("{")
     ps.skipSemis()
     for ps.until("}") {
+        if ps.isOp("*") && ps.kindAt(1) == TokIdent {
+            ps.fail(ps.pos(), "an embedded field cannot be a box (*T): embed the type itself, or give the field a name")
+            return sd
+        }
+        let ename = ps.embeddedName()
+        if ename != "" {
+            let fp = ps.pos()
+            let t = ps.typeExpr()
+            let mut fld = Field{ Id: ps.id(), Pos: fp, Name: ename, Type: t, Embedded: true }
+            if ps.kind() == TokString {
+                fld.TagPos = ps.pos()
+                fld.Tag = ps.toks[ps.cur()].Str
+                ps.advance()
+            }
+            append(mut sd.Fields, fld)
+            if ps.isOp(",") {
+                ps.advance()
+            }
+            ps.skipSemis()
+            continue
+        }
         let fname, fp = ps.expectIdent()
         let t = ps.typeExpr()
         let mut fld = Field{ Id: ps.id(), Pos: fp, Name: fname, Type: t }
@@ -382,6 +403,43 @@ func (ps mut parser) structDecl() StructDecl {
     }
     ps.advance()
     return sd
+}
+
+// embeddedName: at a struct field that is a type alone (Logger, log.Logger,
+// Stack[int], log.Ring[u8], before a newline, }, a tag or a comma), the
+// field's name (the type's last name), else "".
+func (ps parser) embeddedName() string {
+    if ps.kind() != TokIdent {
+        return ""
+    }
+    let mut name = ps.text()
+    let mut k = 1
+    if ps.isOpAt(1, ".") && ps.kindAt(2) == TokIdent {
+        name = ps.toks[ps.cur() + 2].Text
+        k = 3
+    }
+    if ps.isOpAt(k, "[") {
+        let mut depth = 0
+        for {
+            if ps.kindAt(k) == TokEOF {
+                return ""
+            }
+            if ps.isOpAt(k, "[") {
+                depth++
+            } else if ps.isOpAt(k, "]") {
+                depth--
+                if depth == 0 {
+                    k++
+                    break
+                }
+            }
+            k++
+        }
+    }
+    if ps.kindAt(k) == TokSemi || ps.kindAt(k) == TokString || ps.isOpAt(k, "}") || ps.isOpAt(k, ",") {
+        return name
+    }
+    return ""
 }
 
 func (ps mut parser) enumDecl() EnumDecl {

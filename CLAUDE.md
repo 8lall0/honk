@@ -572,6 +572,23 @@ changed) before committing.
   be variadic). examples/method_values.
 - **Struct literals name their fields** (2026-11-26, user's call): `[]Point{{1,
   2}}` stays an error (no positional struct literals, elided or not).
+- **Struct embedding** (2026-11-26, user's call; Go's): a field written as
+  a type alone (`Logger`, `log.Logger`, `Stack[int]`; parser `embeddedName`,
+  `Field.Embedded`, Named.Embedded; `*T` refused) is named after the type.
+  Methods: embed.hk `promoteNamed` (after signatures; instances in instType)
+  makes a wrapper per promoted method (`func (.s mode S) M(.a1 ...) R { return
+  .s.Field.M(...) }`, stored as an instance: funcLoc Idx < 0, instQueue), so
+  calls, method values, interfaces and descriptors are unchanged; depth by
+  `promoDepth`, ties in `promoAmbig` (error at use), outer names hide.
+  Fields: `promoStmt` rewrites `s.f` to `s.Field.f` before a statement is
+  checked (any statement's own expressions: let/assign/return/expr, if
+  chains, for headers, match subjects/patterns, select arms; Info.Ranges,
+  own/verify/gen and stmtReturns/stmtBreaks follow it, a rewritten match
+  keeps matchFull); the subject is typed with `c.probing` (expr.hk types a
+  promoted field only then; otherwise it names the path); filter
+  `c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
+  encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
+  embedded lines take no part in field alignment. examples/embedding.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1415,8 +1432,7 @@ borrows; most others are real conflicts with `g mut` methods).
 - **Limits to address later** (user's call, 2026-11-19: keep this list
   current; remove an item when it is done):
   - encoding/json: Go's nil slices/maps encode as null, Honk's empty
-    ones as []/{} (no nil in the language); no `json:",inline"`, no
-    embedded structs (Honk has none); a `match held` (an interface
+    ones as []/{} (no nil in the language); no `json:",inline"`; a `match held` (an interface
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
@@ -1437,8 +1453,13 @@ borrows; most others are real conflicts with `g mut` methods).
   - cmp.DeepEqual: two channels are equal only when both are absent (Go
     compares them by identity; Honk has no == on chans); cyclic rc
     graphs recurse without end (Go tracks visited pointers).
-  - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); no struct
-    embedding (the language has none); enums are not encoded.
+  - encoding/xml: no Decoder.CharsetReader (UTF-8 input only); enums are
+    not encoded.
+  - Embedding: encoding/xml and gob encode an embedded struct as a nested
+    element/field (Go flattens xml); json's same-depth conflicts keep the
+    first name (Go drops both); promoted generic methods (methods with type
+    parameters of their own) are not promoted; honk doc does not list
+    promoted methods.
   - Method values: none for variadic methods (function literals cannot
     be variadic), none for a receiver that is not a path.
   - Templates (text/template, html/template): set aside by the user

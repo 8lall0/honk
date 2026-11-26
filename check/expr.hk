@@ -643,6 +643,24 @@ func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
                 return c.ts.named[n].Fields[i]
             }
         }
+        if c.ts.named[n].Kind == NStruct && !c.ts.named[n].Methods.has(e.Name) {
+            if c.promoAmbig.has(fmt.Sprintf("%v.%v", n, e.Name)) {
+                c.errorf(e.Pos, fmt.Sprintf("ambiguous selector %v: %v is promoted from two embedded fields at the same depth (name the field: x.Field.%v)", c.selString(e), e.Name, e.Name))
+                return TInvalid
+            }
+            let chain, amb = c.promoChain(n, e.Name)
+            if amb {
+                c.errorf(e.Pos, fmt.Sprintf("ambiguous selector %v: %v is promoted from two embedded fields at the same depth (name the field: x.Field.%v)", c.selString(e), e.Name, e.Name))
+                return TInvalid
+            }
+            if len(chain) > 0 {
+                if c.probing > 0 {
+                    return c.promoFieldType(n, chain, e.Name)
+                }
+                c.errorf(e.Pos, fmt.Sprintf("%v is a promoted field, which cannot be used here: write its path (%v.%v.%v)", c.selString(e), exprString(e.X), strings.Join(chain, "."), e.Name))
+                return TInvalid
+            }
+        }
         if c.ts.named[n].Methods.has(e.Name) {
             let mut why = fmt.Sprintf("a method value needs a variable or field path before the dot (let v = %v; then v.%v)", exprString(e.X), e.Name)
             if c.ts.named[n].MSigs.has(e.Name) {

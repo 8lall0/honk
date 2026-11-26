@@ -1,0 +1,30 @@
+// expect: ambiguous selector x.Get: method Get is promoted from two embedded fields at the same depth
+module main
+
+import "fmt"
+
+struct A {
+    n int
+}
+
+func (a A) Get() int {
+    return a.n
+}
+
+struct B {
+    n int
+}
+
+func (b B) Get() int {
+    return b.n
+}
+
+struct AB {
+    A
+    B
+}
+
+func main() {
+    let x = AB{ A: A{ n: 1 }, B: B{ n: 2 } }
+    fmt.Println(x.Get())
+}

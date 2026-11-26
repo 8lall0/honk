@@ -1,0 +1,148 @@
+// Struct embedding (Go's): promoted fields (read, assigned, in conditions
+// and loops) and methods (read, mut, variadic; through two levels), an
+// interface satisfied through a promoted method, an ambiguous name left
+// unpromoted, embedded generic instances, a generic struct embedding one,
+// an embedded interface, and json flattening an embedded struct.
+module main
+
+import "encoding/json"
+import "fmt"
+import "io"
+import "strings"
+
+struct Logger {
+    prefix string
+    lines  []string
+}
+
+func (l mut Logger) Log(msg string) {
+    append(mut l.lines, l.prefix + msg)
+}
+
+func (l Logger) Count() int {
+    return len(l.lines)
+}
+
+func (l Logger) Dump(sep string, extra ...string) string {
+    return strings.Join(l.lines, sep) + strings.Join(extra, "")
+}
+
+struct Stats {
+    hits int
+}
+
+func (s Stats) Count() int {
+    return s.hits
+}
+
+interface Counter {
+    Count() int
+}
+
+struct Server {
+    Logger
+    addr string
+}
+
+struct Both {
+    Logger
+    Stats
+}
+
+struct Deep {
+    Server
+    id int
+}
+
+func count(c Counter) int {
+    return c.Count()
+}
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s mut Stack[T]) Push(v own T) {
+    append(mut s.items, v)
+}
+
+func (s Stack[T]) Len() int {
+    return len(s.items)
+}
+
+struct Named {
+    Stack[string]
+    name string
+}
+
+struct Box[T any] {
+    Stack[T]
+    label string
+}
+
+struct Out {
+    io.Writer
+    n int
+}
+
+struct Base {
+    ID   int    `json:"id"`
+    Kind string `json:"kind"`
+}
+
+struct Meta {
+    Note string
+}
+
+struct User {
+    Base
+    Meta        `json:"meta"`
+    Name string `json:"name"`
+    Kind string `json:"kind"`
+}
+
+func main() {
+    let mut s = Server{ Logger: Logger{ prefix: "[srv] " }, addr: ":80" }
+    s.Log("start")
+    s.Log("ready")
+    fmt.Println(s.prefix, s.Count(), s.addr)
+    s.prefix = "[x] "
+    s.Log("changed")
+    fmt.Println(s.Dump(", ", "!"))
+    fmt.Println(count(s))
+    if s.prefix == "[x] " {
+        fmt.Println("prefix ok")
+    }
+    for l in s.lines {
+        fmt.Println(l)
+    }
+    let mut d = Deep{ Server: clone(s), id: 1 }
+    d.Log("deep")
+    fmt.Println(d.Count(), d.prefix, d.addr, d.Server.Logger.prefix)
+    let b = Both{ Logger: Logger{}, Stats: Stats{ hits: 3 } }
+    fmt.Println(b.Logger.Count(), b.Stats.Count(), b.hits)
+    let f = s.Count
+    fmt.Println(f())
+    fmt.Println(s)
+
+    let mut n = Named{ name: "n" }
+    n.Push("a")
+    n.Push("b")
+    fmt.Println(n.Len(), n.items, n.name)
+    let mut bx = Box[int]{ label: "ints" }
+    bx.Push(1)
+    fmt.Println(bx.Len(), bx.items[0], bx.label)
+    let mut o = Out{ Writer: strings.Builder{} }
+    let _w, _e = o.Write([]u8("hello"))
+    if o.Writer is strings.Builder(sb) {
+        fmt.Println(sb.String())
+    }
+
+    let u = User{ Base: Base{ ID: 7, Kind: "inner" }, Meta: Meta{ Note: "n" }, Name: "ann", Kind: "outer" }
+    let jb, err = json.Marshal(u)
+    let text, _je = string(jb)
+    fmt.Println(text, err)
+    let mut v User
+    let err2 = json.Unmarshal([]u8(`{"id":9,"kind":"k","name":"bo","meta":{"Note":"x"}}`), mut v)
+    fmt.Println(err2, v.ID, v.Base.Kind, v.Kind, v.Name, v.Note)
+}
