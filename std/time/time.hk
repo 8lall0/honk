@@ -7,7 +7,7 @@ import "thread"
 
 // Duration is an elapsed time in nanoseconds; it prints as Go's do
 // ("1h2m0.5s").
-type Duration int
+type Duration i64
 
 let Nanosecond Duration = 1
 let Microsecond Duration = 1000
@@ -45,20 +45,20 @@ let TimeOnly = "15:04:05"
 // 1678..2262 hold), when it comes from Now also a monotonic reading (for
 // durations the wall clock being changed cannot disturb), and the zone
 // it is shown in (Local, UTC, or a fixed offset). A copy type: the zone's
-// abbreviation is packed into an int.
+// abbreviation is packed into an i64.
 struct Time {
-    sec  int
-    nsec int // [0, 999999999]
-    mono int
+    sec  i64
+    nsec i64 // [0, 999999999]
+    mono i64
     loc  Location
 }
 
 // Location is a time zone as a Time shows it: Local (the system's), UTC,
 // or a fixed offset from UTC with a name (FixedZone).
 struct Location {
-    kind int // 0 Local, 1 UTC, 2 fixed
-    off  int // seconds east of UTC (fixed)
-    abbr int // the name, packed (up to 8 ASCII bytes)
+    kind i64 // 0 Local, 1 UTC, 2 fixed
+    off  i64 // seconds east of UTC (fixed)
+    abbr i64 // the name, packed (up to 8 ASCII bytes)
 }
 
 // UTC and Local are the two Locations every program has (Go's time.UTC
@@ -69,19 +69,19 @@ let Local = Location{}
 
 // FixedZone is a Location always offset seconds east of UTC, named name
 // (its first 8 bytes).
-func FixedZone(name string, offset int) Location {
+func FixedZone(name string, offset i64) Location {
     return Location{ kind: 2, off: offset, abbr: packName(name) }
 }
 
-func packName(name string) int {
+func packName(name string) i64 {
     let mut v = 0
     for let mut i = 0; i < len(name) && i < 8; i++ {
-        v |= int(name[i]) << (8 * i)
+        v |= i64(name[i]) << (8 * i)
     }
     return v
 }
 
-func unpackName(v int) string {
+func unpackName(v i64) string {
     let mut b []u8
     for i in 0..8 {
         let c = (v >> (8 * i)) & 255
@@ -107,30 +107,30 @@ func (l Location) String() string {
     return unpackName(l.abbr)
 }
 
-func wall_ns() int
-func mono_ns() int
-func sleep_ns(d int)
-func zone_offset(sec int) int  // the local zone's offset from UTC at Unix time sec, in seconds
-func zone_name(sec int) string // its abbreviation ("CET"), or "" if unknown
+func wall_ns() i64
+func mono_ns() i64
+func sleep_ns(d i64)
+func zone_offset(sec i64) i64  // the local zone's offset from UTC at Unix time sec, in seconds
+func zone_name(sec i64) string // its abbreviation ("CET"), or "" if unknown
 
-// Nanoseconds is d as an int count of nanoseconds.
-func (d Duration) Nanoseconds() int {
-    return int(d)
+// Nanoseconds is d as an i64 count of nanoseconds.
+func (d Duration) Nanoseconds() i64 {
+    return i64(d)
 }
 
 // Microseconds is d in whole microseconds.
-func (d Duration) Microseconds() int {
-    return int(d) / 1000
+func (d Duration) Microseconds() i64 {
+    return i64(d) / 1000
 }
 
 // Milliseconds is d in whole milliseconds.
-func (d Duration) Milliseconds() int {
-    return int(d) / nsPerMs
+func (d Duration) Milliseconds() i64 {
+    return i64(d) / nsPerMs
 }
 
 // Seconds is d in seconds.
 func (d Duration) Seconds() f64 {
-    return f64(int(d) / nsPerSec) + f64(int(d) % nsPerSec) / 1e9
+    return f64(i64(d) / nsPerSec) + f64(i64(d) % nsPerSec) / 1e9
 }
 
 // Minutes is d in minutes.
@@ -148,7 +148,7 @@ func (d Duration) Abs() Duration {
     if d >= 0 {
         return d
     }
-    if int(d) == -9223372036854775807 - 1 {
+    if i64(d) == -9223372036854775807 - 1 {
         return Duration(9223372036854775807)
     }
     return -d
@@ -156,14 +156,14 @@ func (d Duration) Abs() Duration {
 
 // String formats d like Go: "1h2m0.5s", "1.5ms", "0s".
 func (d Duration) String() string {
-    return durationString(int(d))
+    return durationString(i64(d))
 }
 
-func durationString(d int) string {
+func durationString(d i64) string {
     let neg = d < 0
     let mut u = u64(0)
     if neg {
-        u = u64(-(d + 1)) + 1 // -d overflows for the minimum int
+        u = u64(-(d + 1)) + 1 // -d overflows for the minimum i64
     } else {
         u = u64(d)
     }
@@ -303,12 +303,12 @@ func ParseDuration(s string) (Duration, error) {
         if d == max {
             return Duration(-9223372036854775807 - 1), error.No
         }
-        return Duration(-int(d)), error.No
+        return Duration(-i64(d)), error.No
     }
     if d > max - 1 {
         return 0, error("time: invalid duration " + quote(s))
     }
-    return Duration(int(d)), error.No
+    return Duration(i64(d)), error.No
 }
 
 func unitOf(u string) u64 {
@@ -346,8 +346,8 @@ func quote(s string) string {
         if c >= u8(128) || c < u8(' ') {
             append(mut out, u8('\\'))
             append(mut out, u8('x'))
-            append(mut out, hex[int(c >> 4)])
-            append(mut out, hex[int(c & u8(15))])
+            append(mut out, hex[i64(c >> 4)])
+            append(mut out, hex[i64(c & u8(15))])
         } else {
             if c == u8('"') || c == u8('\\') {
                 append(mut out, u8('\\'))
@@ -362,7 +362,7 @@ func quote(s string) string {
 
 // fmtFrac returns the fraction of v / 10^prec as ".123" (without trailing
 // zeros, "" if it is 0) and the integer part.
-func fmtFrac(v0 u64, prec int) (string, u64) {
+func fmtFrac(v0 u64, prec i64) (string, u64) {
     let mut v = v0
     let mut digits = ""
     let mut print = false
@@ -386,13 +386,13 @@ func Now() Time {
 }
 
 // Unix returns the time sec seconds and nsec nanoseconds after January 1, 1970 UTC.
-func Unix(sec int, nsec int) Time {
+func Unix(sec i64, nsec i64) Time {
     let carry = floorDiv(nsec, nsPerSec)
     return Time{ sec: sec + carry, nsec: nsec - carry * nsPerSec }
 }
 
 // UnixMilli is the time msec milliseconds after the Unix epoch.
-func UnixMilli(msec int) Time {
+func UnixMilli(msec i64) Time {
     return Unix(floorDiv(msec, 1000), (msec - floorDiv(msec, 1000) * 1000) * nsPerMs)
 }
 
@@ -409,18 +409,18 @@ func Until(t Time) Duration {
 // Sleep pauses the goroutine for at least d.
 func Sleep(d Duration) {
     if d > 0 {
-        sleep_ns(int(d))
+        sleep_ns(i64(d))
     }
 }
 
-func after_func(ns int, f own func()) int
-func stop_timer(id int) bool
+func after_func(ns i64, f own func()) i64
+func stop_timer(id i64) bool
 
 // Timer is a call AfterFunc will make, or a value NewTimer will send on
 // C, which Stop can cancel.
 struct Timer {
     C  chan Time // NewTimer's: the time it fired (AfterFunc's: never)
-    id int
+    id i64
     d  Duration
 }
 
@@ -428,14 +428,14 @@ struct Timer {
 // thread, as thread.Spawn starts: not a goroutine), unless the Timer's
 // Stop is called first. A stopped timer costs no thread.
 func AfterFunc(d Duration, f own func()) Timer {
-    return Timer{ id: after_func(int(d), f) }
+    return Timer{ id: after_func(i64(d), f) }
 }
 
 // NewTimer sends the current time on its C once d has passed (C holds
 // one value: a timer nobody reads from never blocks).
 func NewTimer(d Duration) Timer {
     let c = make(chan Time, 1)
-    return Timer{ C: c, id: after_func(int(d), timerSend(c)), d: d }
+    return Timer{ C: c, id: after_func(i64(d), timerSend(c)), d: d }
 }
 
 func timerSend(c chan Time) func() {
@@ -460,7 +460,7 @@ func After(d Duration) chan Time {
 // value already in C stays); it reports whether the timer was active.
 func (t mut Timer) Reset(d Duration) bool {
     let active = t.Stop()
-    t.id = after_func(int(d), timerSend(t.C))
+    t.id = after_func(i64(d), timerSend(t.C))
     t.d = d
     return active
 }
@@ -558,7 +558,7 @@ func (d Duration) Round(m Duration) Duration {
         if lessThanHalf(r, m) {
             return d + r
         }
-        let d1 = Duration(wrapAdd(wrapSub(int(d), int(m)), int(r)))
+        let d1 = Duration(wrapAdd(wrapSub(i64(d), i64(m)), i64(r)))
         if d1 < d {
             return d1
         }
@@ -567,7 +567,7 @@ func (d Duration) Round(m Duration) Duration {
     if lessThanHalf(r, m) {
         return d - r
     }
-    let d1 = Duration(wrapSub(wrapAdd(int(d), int(m)), int(r)))
+    let d1 = Duration(wrapSub(wrapAdd(i64(d), i64(m)), i64(r)))
     if d1 > d {
         return d1
     }
@@ -575,7 +575,7 @@ func (d Duration) Round(m Duration) Duration {
 }
 
 func lessThanHalf(x Duration, y Duration) bool {
-    return wrapAdd(u64(int(x)), u64(int(x))) < u64(int(y))
+    return wrapAdd(u64(i64(x)), u64(i64(x))) < u64(i64(y))
 }
 
 // Truncate rounds t down to a multiple of d since the zero time (January
@@ -609,7 +609,7 @@ func (t Time) Round(d Duration) Time {
 // timeRem: t's time since the zero time, modulo d (d > 0).
 func timeRem(t Time, d Duration) Duration {
     let secs = t.sec + 62135596800 // Unix seconds → seconds since year 1
-    let dn = int(d)
+    let dn = i64(d)
     if dn < nsPerSec && nsPerSec % (dn + dn) == 0 {
         return Duration(t.nsec % dn)
     }
@@ -639,14 +639,14 @@ func timeRem(t Time, d Duration) Duration {
             rem = wrapSub(rem, dd)
         }
     }
-    let mut r = int(rem)
+    let mut r = i64(rem)
     if neg && r != 0 {
         r = dn - r
     }
     return Duration((r + t.nsec) % dn)
 }
 
-func floorMod(a int, b int) int {
+func floorMod(a i64, b i64) i64 {
     let m = a % b
     if m < 0 {
         return m + b
@@ -655,7 +655,7 @@ func floorMod(a int, b int) int {
 }
 
 // Compare is -1, 0 or 1 as t is before, at or after u.
-func (t Time) Compare(u Time) int {
+func (t Time) Compare(u Time) i64 {
     if t.Before(u) {
         return -1
     }
@@ -669,7 +669,7 @@ let maxDuration = 9223372036854775807
 let minDuration = -9223372036854775807 - 1
 
 // Sub returns t - u, using the monotonic readings when both have one;
-// a difference beyond what an int holds is the largest (or smallest)
+// a difference beyond what an i64 holds is the largest (or smallest)
 // duration, as in Go.
 func (t Time) Sub(u Time) Duration {
     if t.mono != 0 && u.mono != 0 {
@@ -687,7 +687,7 @@ func (t Time) Sub(u Time) Duration {
 
 // Add is t plus d.
 func (t Time) Add(dd Duration) Time {
-    let d = int(dd)
+    let d = i64(dd)
     let mut mono = t.mono
     if mono != 0 {
         mono += d
@@ -699,7 +699,7 @@ func (t Time) Add(dd Duration) Time {
 
 // AddDate is t plus years, months and days, normalized as Date does
 // (October 31 plus a month is December 1).
-func (t Time) AddDate(years int, months int, days int) Time {
+func (t Time) AddDate(years i64, months i64, days i64) Time {
     let y, m, d = t.Date()
     let h, mi, s = t.Clock()
     return Date(y + years, m + Month(months), d + days, h, mi, s, t.nsec, t.loc)
@@ -712,7 +712,7 @@ func (t Time) IsZero() bool {
 
 // cmp is -1, 0 or 1 as t is before, at or after u: by the monotonic
 // readings when both have one, else the wall clocks.
-func (t Time) cmp(u Time) int {
+func (t Time) cmp(u Time) i64 {
     if t.mono != 0 && u.mono != 0 {
         if t.mono < u.mono {
             return -1
@@ -747,15 +747,15 @@ func (t Time) Equal(u Time) bool {
     return t.cmp(u) == 0
 }
 
-func (t Time) Unix() int {
+func (t Time) Unix() i64 {
     return t.sec
 }
 
-func (t Time) UnixMilli() int {
+func (t Time) UnixMilli() i64 {
     return t.sec * 1000 + t.nsec / nsPerMs
 }
 
-func (t Time) UnixNano() int {
+func (t Time) UnixNano() i64 {
     return t.sec * nsPerSec + t.nsec
 }
 
@@ -779,7 +779,7 @@ func (t Time) Location() Location {
 }
 
 // Zone is the name and offset (seconds east of UTC) of t's zone at t.
-func (t Time) Zone() (string, int) {
+func (t Time) Zone() (string, i64) {
     match t.loc.kind {
         1 {
             return "UTC", 0
@@ -792,19 +792,19 @@ func (t Time) Zone() (string, int) {
 }
 
 // abs is t's seconds in its zone (Unix seconds plus the offset).
-func (t Time) abs() int {
+func (t Time) abs() i64 {
     let _, off = t.Zone()
     return t.sec + off
 }
 
 // Date is t's year, month and day in its zone.
-func (t Time) Date() (int, Month, int) {
+func (t Time) Date() (i64, Month, i64) {
     let y, m, d = civil(floorDiv(t.abs(), 86400))
     return y, Month(m), d
 }
 
 // A Month is January (1) to December (12), as in Go.
-type Month int
+type Month i64
 
 let (
     January Month = iota + 1
@@ -824,7 +824,7 @@ let (
 // String is the month's English name ("January"), or %!Month(n).
 func (m Month) String() string {
     let names = [12]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
-    let n = int(m)
+    let n = i64(m)
     if n >= 1 && n <= 12 {
         return names[n - 1]
     }
@@ -832,7 +832,7 @@ func (m Month) String() string {
 }
 
 // A Weekday is Sunday (0) to Saturday (6), as in Go.
-type Weekday int
+type Weekday i64
 
 let (
     Sunday Weekday = iota
@@ -847,14 +847,14 @@ let (
 // String is the day's English name ("Sunday"), or %!Weekday(n).
 func (d Weekday) String() string {
     let names = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
-    let n = int(d)
+    let n = i64(d)
     if n >= 0 && n <= 6 {
         return names[n]
     }
     return "%!Weekday(" + str(n) + ")"
 }
 
-func (t Time) Year() int {
+func (t Time) Year() i64 {
     let y, _, _ = t.Date()
     return y
 }
@@ -864,7 +864,7 @@ func (t Time) Month() Month {
     return m
 }
 
-func (t Time) Day() int {
+func (t Time) Day() i64 {
     let _, _, d = t.Date()
     return d
 }
@@ -875,44 +875,44 @@ func (t Time) Weekday() Weekday {
 }
 
 // YearDay is 1 to 365 (366 in leap years).
-func (t Time) YearDay() int {
+func (t Time) YearDay() i64 {
     let days = floorDiv(t.abs(), 86400)
     let y, _, _ = civil(days)
     return days - daysFrom(y, 1, 1) + 1
 }
 
 // Clock is t's hour, minute and second in its zone.
-func (t Time) Clock() (int, int, int) {
+func (t Time) Clock() (i64, i64, i64) {
     let a = t.abs()
     let s = a - floorDiv(a, 86400) * 86400
     return s / 3600, s / 60 % 60, s % 60
 }
 
-func (t Time) Hour() int {
+func (t Time) Hour() i64 {
     let h, _, _ = t.Clock()
     return h
 }
 
-func (t Time) Minute() int {
+func (t Time) Minute() i64 {
     let _, m, _ = t.Clock()
     return m
 }
 
-func (t Time) Second() int {
+func (t Time) Second() i64 {
     let _, _, s = t.Clock()
     return s
 }
 
-func (t Time) Nanosecond() int {
+func (t Time) Nanosecond() i64 {
     return t.nsec
 }
 
 // Date is the time year-month-day hour:min:sec + nsec in loc; values out
 // of range are normalized (month 13 is January of the next year, and so
 // on), as in Go.
-func Date(year int, month Month, day int, hour int, min int, sec int, nsec int, loc Location) Time {
+func Date(year i64, month Month, day i64, hour i64, min i64, sec i64, nsec i64, loc Location) Time {
     let mut y = year
-    let mut m = int(month) - 1
+    let mut m = i64(month) - 1
     y += floorDiv(m, 12)
     m = m - floorDiv(m, 12) * 12 + 1
     let mut s = sec + floorDiv(nsec, nsPerSec)
@@ -998,18 +998,18 @@ func startsWithLowerCase(s string) bool {
     return len(s) > 0 && s[0] >= 'a' && s[0] <= 'z'
 }
 
-func isDigitAt(s string, i int) bool {
+func isDigitAt(s string, i i64) bool {
     return i < len(s) && s[i] >= '0' && s[i] <= '9'
 }
 
 // holds reports whether layout holds lit at i.
-func holds(layout string, i int, lit string) bool {
+func holds(layout string, i i64, lit string) bool {
     return len(layout) >= i + len(lit) && clone(layout[i:i + len(lit)]) == lit
 }
 
 // nextStdChunk finds the first layout element in layout: the text before
 // it, the element, and the text after it (Go's).
-func nextStdChunk(layout string) (string, int, string) {
+func nextStdChunk(layout string) (string, i64, string) {
     let n = len(layout)
     for i in 0..n {
         let c = layout[i]
@@ -1040,8 +1040,8 @@ func nextStdChunk(layout string) (string, int, string) {
             }
             '0' {
                 if n >= i + 2 && layout[i + 1] >= '1' && layout[i + 1] <= '6' {
-                    let std0x = []int{stdZeroMonth, stdZeroDay, stdZeroHour12, stdZeroMinute, stdZeroSecond, stdYear}
-                    return before, std0x[int(layout[i + 1] - '1')], clone(layout[i + 2:n])
+                    let std0x = []i64{stdZeroMonth, stdZeroDay, stdZeroHour12, stdZeroMinute, stdZeroSecond, stdYear}
+                    return before, std0x[i64(layout[i + 1] - '1')], clone(layout[i + 2:n])
                 }
                 if holds(layout, i, "002") {
                     return before, stdZeroYearDay, clone(layout[i + 3:n])
@@ -1152,7 +1152,7 @@ func nextStdChunk(layout string) (string, int, string) {
 }
 
 // appendInt appends x in decimal, zero-padded to width digits.
-func appendInt(out mut string, x int, width int) {
+func appendInt(out mut string, x i64, width i64) {
     let mut u = x
     if x < 0 {
         append(mut out, "-")
@@ -1166,7 +1166,7 @@ func appendInt(out mut string, x int, width int) {
 }
 
 // appendNano appends a fractional second (nanosec in [0, 999999999]).
-func appendNano(out mut string, nanosec int, std int) {
+func appendNano(out mut string, nanosec i64, std i64) {
     let trim = std & stdMask == stdFracSecond9
     let n = (std >> stdArgShift) & 0xfff
     if trim && (n == 0 || nanosec == 0) {
@@ -1196,7 +1196,7 @@ func appendNano(out mut string, nanosec int, std int) {
 }
 
 // floorDiv is a / b rounded down (b > 0).
-func floorDiv(a int, b int) int {
+func floorDiv(a i64, b i64) i64 {
     let q = a / b
     if a % b < 0 {
         return q - 1
@@ -1206,7 +1206,7 @@ func floorDiv(a int, b int) int {
 
 // civil converts days since 1970-01-01 to year, month (1-12) and day
 // (Howard Hinnant's days_from_civil, inverted).
-func civil(days int) (int, int, int) {
+func civil(days i64) (i64, i64, i64) {
     let z = days + 719468
     let era = floorDiv(z, 146097)
     let doe = z - era * 146097
@@ -1226,7 +1226,7 @@ func civil(days int) (int, int, int) {
 }
 
 // daysFrom is the number of days from 1970-01-01 to y-m-d.
-func daysFrom(year int, m int, d int) int {
+func daysFrom(year i64, m i64, d i64) i64 {
     let mut y = year
     if m <= 2 {
         y--
@@ -1244,7 +1244,7 @@ func daysFrom(year int, m int, d int) int {
 
 // formatTime formats the local time sec (Unix seconds plus the zone's
 // offset) and nsec with layout (Go's appendFormat).
-func formatTime(sec int, nsec int, offset int, name string, layout0 string) string {
+func formatTime(sec i64, nsec i64, offset i64, name string, layout0 string) string {
     let longDays = []string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
     let longMonths = []string{"January", "February", "March", "April", "May", "June", "July", "August", "September",
         "October", "November", "December"}
@@ -1457,21 +1457,21 @@ func (t mut Time) UnmarshalBinary(data []u8) error {
     }
     let mut sec = 0
     if u >> 63 == 1 {
-        sec = -int(^u) - 1
+        sec = -i64(^u) - 1
     } else {
-        sec = int(u)
+        sec = i64(u)
     }
     let mut nsec = 0
     for k in 9..13 {
-        nsec = nsec << 8 | int(data[k])
+        nsec = nsec << 8 | i64(data[k])
     }
-    let mut offMin = int(data[13]) << 8 | int(data[14])
+    let mut offMin = i64(data[13]) << 8 | i64(data[14])
     if offMin >= 32768 {
         offMin -= 65536
     }
     let mut offset = offMin * 60
     if version == 2 {
-        let mut os = int(data[15])
+        let mut os = i64(data[15])
         if os >= 128 {
             os -= 256
         }

@@ -17,7 +17,7 @@ func mdString(s string) string {
 }
 
 // dbgNew adds a metadata node and returns its number.
-func (g mut Gen) dbgNew(text string) int {
+func (g mut Gen) dbgNew(text string) i64 {
     g.dbgId++
     append(mut g.dbg, sp("!%d = %s\n", str(g.dbgId), text))
     return g.dbgId
@@ -44,7 +44,7 @@ func (g Gen) dbgKind() string {
 }
 
 // dbgFile is the DIFile of source file f.
-func (g mut Gen) dbgFile(f int) int {
+func (g mut Gen) dbgFile(f i64) i64 {
     if g.dbgFiles.has(f) {
         let id, _ = g.dbgFiles.get(f)
         return id
@@ -61,7 +61,7 @@ func (g mut Gen) dbgFile(f int) int {
 // dbgSubprogram is the DISubprogram of a function named name, emitted as
 // symbol (its IR name), declared at pos. An artificial one (helpers,
 // thunks, the runtime) is left out of stack traces.
-func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artificial bool) int {
+func (g mut Gen) dbgSubprogram(name string, symbol string, pos syntax.Pos, artificial bool) i64 {
     let file = g.dbgFile(pos.File)
     // named module.function (as Go's are, std modules without std.): what
     // gdb shows and breaks on, and stack traces print
@@ -144,7 +144,7 @@ func (g mut Gen) dbgAttach(text string) string {
         }
         append(mut out, header)
         append(mut out, "\n")
-        let mut locs map[string]int
+        let mut locs map[string]i64
         let mut cur = g.dbgNew(sp("!DILocation(line: 0, scope: !%d)", str(sub)))
         let mut depth = 0 // open [ of an instruction spanning lines (a switch)
         for j in i + 1..end {
@@ -182,7 +182,7 @@ func (g mut Gen) dbgAttach(text string) string {
 }
 
 // brackets is the number of [ minus ] in l, outside quotes.
-func brackets(l string) int {
+func brackets(l string) i64 {
     let mut quoted = false
     let mut n = 0
     for i in 0..len(l) {
@@ -199,7 +199,7 @@ func brackets(l string) int {
 
 // commentAt is where line l's comment starts (outside quotes), or its
 // end.
-func commentAt(l string) int {
+func commentAt(l string) i64 {
     let mut quoted = false
     for i in 0..len(l) {
         if l[i] == '"' {
@@ -246,8 +246,8 @@ func irBytes(s string) string {
             out += str(rune(c))
         } else {
             out += str('\\')
-            out += str(rune(hex[int(c >> 4)]))
-            out += str(rune(hex[int(c & 15)]))
+            out += str(rune(hex[i64(c >> 4)]))
+            out += str(rune(hex[i64(c & 15)]))
         }
     }
     return out
@@ -328,16 +328,16 @@ func stmtPos(s syntax.Stmt) syntax.Pos {
 // debugger: a parameter if arg > 0 (its 1-based position). addr is an
 // alloca of the variable (declare), or else (a borrow) a pointer kept in
 // a slot of its own, read through by the debugger.
-func (g mut Gen) dbgVar(sym int, addr string, t int, arg int) {
+func (g mut Gen) dbgVar(sym i64, addr string, t i64, arg i64) {
     g.dbgVarAt(sym, addr, t, arg, false)
 }
 
 // dbgBorrow is dbgVar for a variable that is a pointer to its value.
-func (g mut Gen) dbgBorrow(sym int, addr string, t int, arg int) {
+func (g mut Gen) dbgBorrow(sym i64, addr string, t i64, arg i64) {
     g.dbgVarAt(sym, addr, t, arg, true)
 }
 
-func (g mut Gen) dbgVarAt(sym int, addr string, t int, arg int, borrow bool) {
+func (g mut Gen) dbgVarAt(sym i64, addr string, t i64, arg i64, borrow bool) {
     if !g.debug || g.dbgSP == 0 || sym < 0 {
         return
     }
@@ -366,13 +366,13 @@ func (g mut Gen) dbgVarAt(sym int, addr string, t int, arg int, borrow bool) {
 
 // dbgReserve takes a node number whose text comes later (types that
 // refer to themselves).
-func (g mut Gen) dbgReserve() int {
+func (g mut Gen) dbgReserve() i64 {
     g.dbgId++
     return g.dbgId
 }
 
 // dbgTypeOf is the debug type of t (made once).
-func (g mut Gen) dbgTypeOf(t int) int {
+func (g mut Gen) dbgTypeOf(t i64) i64 {
     if g.dbgTypes.has(t) {
         let id, _ = g.dbgTypes.get(t)
         return id
@@ -385,7 +385,7 @@ func (g mut Gen) dbgTypeOf(t int) int {
 }
 
 // dbgVoidPtr is an untyped pointer (a map, a chan, an rc, an env).
-func (g mut Gen) dbgVoidPtr() int {
+func (g mut Gen) dbgVoidPtr() i64 {
     if g.dbgVoid == 0 {
         g.dbgVoid = g.dbgNew("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: null, size: 64)")
     }
@@ -393,19 +393,19 @@ func (g mut Gen) dbgVoidPtr() int {
 }
 
 // dbgMember is a member of a struct or union: name, type, offset (bytes).
-func (g mut Gen) dbgMember(name string, t int, off int) int {
+func (g mut Gen) dbgMember(name string, t i64, off i64) i64 {
     let size, _ = g.dbgSize(t)
     return g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_member, name: %s, baseType: !%d, size: %d, offset: %d)", mdString(name), str(g.dbgTypeOf(t)),
         str(size * 8), str(off * 8)))
 }
 
 // dbgMemberOf is dbgMember for a member of debug type ty, size bytes.
-func (g mut Gen) dbgMemberOf(name string, ty int, size int, off int) int {
+func (g mut Gen) dbgMemberOf(name string, ty i64, size i64, off i64) i64 {
     return g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_member, name: %s, baseType: !%d, size: %d, offset: %d)", mdString(name), str(ty),
         str(size * 8), str(off * 8)))
 }
 
-func dbgList(ids []int) string {
+func dbgList(ids []i64) string {
     let mut parts []string
     for i in 0..len(ids) {
         append(mut parts, sp("!%d", str(ids[i])))
@@ -414,14 +414,14 @@ func dbgList(ids []int) string {
 }
 
 // dbgStruct is a structure type named name, of size bytes, with members.
-func dbgStruct(name string, size int, members []int) string {
+func dbgStruct(name string, size i64, members []i64) string {
     return sp("distinct !DICompositeType(tag: DW_TAG_structure_type, name: %s, size: %d, align: 64, elements: %s)", mdString(name), str(size * 8),
         dbgList(members))
 }
 
 // dbgTypeText is the metadata of t's debug type, laid out as the backend
 // lays t out (dbgSize).
-func (g mut Gen) dbgTypeText(t int) string {
+func (g mut Gen) dbgTypeText(t i64) string {
     let k = g.c.ts.kind(t)
     let name = g.c.ts.str(t)
     if k == KBasic {
@@ -446,14 +446,14 @@ func (g mut Gen) dbgTypeText(t int) string {
         }
         if g.c.ts.u(t) == TString {
             let bytePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
-            let mut ms []int
+            let mut ms []i64
             append(mut ms, g.dbgMemberOf("data", bytePtr, 8, 0))
             append(mut ms, g.dbgMember("len", TInt, 8))
             append(mut ms, g.dbgMember("cap", TInt, 16))
             return dbgStruct("string", 24, ms)
         }
         if t == TError {
-            let mut ms []int
+            let mut ms []i64
             append(mut ms, g.dbgMember("msg", TString, 0))
             append(mut ms, g.dbgMember("kinds", TInt, 24))
             let nodePtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
@@ -467,7 +467,7 @@ func (g mut Gen) dbgTypeText(t int) string {
     }
     if k == KSlice {
         let elemPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(g.c.ts.elem(t)))))
-        let mut ms []int
+        let mut ms []i64
         append(mut ms, g.dbgMemberOf("data", elemPtr, 8, 0))
         append(mut ms, g.dbgMember("len", TInt, 8))
         append(mut ms, g.dbgMember("cap", TInt, 16))
@@ -486,7 +486,7 @@ func (g mut Gen) dbgTypeText(t int) string {
         return sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(name), str(g.dbgVoidPtr()))
     }
     if k == KFunc {
-        let mut ms []int
+        let mut ms []i64
         append(mut ms, g.dbgMemberOf("code", g.dbgVoidPtr(), 8, 0))
         append(mut ms, g.dbgMemberOf("env", g.dbgVoidPtr(), 8, 8))
         return dbgStruct(name, 16, ms)
@@ -496,7 +496,7 @@ func (g mut Gen) dbgTypeText(t int) string {
     }
     let n = g.c.ts.namedOf(t)
     if g.c.ts.isIface(t) {
-        let mut ms []int
+        let mut ms []i64
         append(mut ms, g.dbgMemberOf("data", g.dbgVoidPtr(), 8, 0))
         append(mut ms, g.dbgMemberOf("desc", g.dbgDescPtr(), 8, 8))
         return dbgStruct(name, 16, ms)
@@ -504,7 +504,7 @@ func (g mut Gen) dbgTypeText(t int) string {
     if g.c.ts.named[n].Kind == NStruct {
         let fts = clone(g.c.ts.named[n].Fields)
         let fns = clone(g.c.ts.named[n].FieldNames)
-        let mut ms []int
+        let mut ms []i64
         let mut off = 0
         for i in 0..len(fts) {
             let s, a = g.dbgSize(fts[i])
@@ -519,19 +519,19 @@ func (g mut Gen) dbgTypeText(t int) string {
     // fields (named _0, _1, ...), as the backend lays them out
     let vnames = clone(g.c.ts.named[n].VariantNames)
     let vfields = clone(g.c.ts.named[n].VFields)
-    let mut enumerators []int
+    let mut enumerators []i64
     for i in 0..len(vnames) {
         append(mut enumerators, g.dbgNew(sp("!DIEnumerator(name: %s, value: %d)", mdString(vnames[i]), str(i))))
     }
     let tagT = g.dbgNew(sp("!DICompositeType(tag: DW_TAG_enumeration_type, name: %s, baseType: !%d, size: 64, elements: %s)",
         mdString(name + ".tag"), str(g.dbgTypeOf(TInt)), dbgList(enumerators)))
     let words = g.payloadWords(n)
-    let mut variants []int
+    let mut variants []i64
     for i in 0..len(vnames) {
         if len(vfields[i]) == 0 {
             continue
         }
-        let mut fs []int
+        let mut fs []i64
         let mut off = 0
         for let mut j = 0; j < len(vfields[i]); j++ {
             let s, a = g.dbgSize(vfields[i][j])
@@ -544,7 +544,7 @@ func (g mut Gen) dbgTypeText(t int) string {
     }
     let payload = g.dbgNew(sp("distinct !DICompositeType(tag: DW_TAG_union_type, name: %s, size: %d, align: 64, elements: %s)",
         mdString(name + ".payload"), str(words * 64), dbgList(variants)))
-    let mut ms []int
+    let mut ms []i64
     append(mut ms, g.dbgMemberOf("tag", tagT, 8, 0))
     append(mut ms, g.dbgMemberOf("payload", payload, words * 8, 8))
     return dbgStruct(name, 8 + words * 8, ms)
@@ -553,17 +553,17 @@ func (g mut Gen) dbgTypeText(t int) string {
 // dbgBasic is a basic type: a typedef named as Honk names it, of a base
 // type with a C name (lldb names basic types after C's whatever their
 // name; the base names avoid Honk's: float is a double).
-func (g mut Gen) dbgBasic(name string, base string, bits int, enc string) string {
+func (g mut Gen) dbgBasic(name string, base string, bits i64, enc string) string {
     let b = g.dbgNew(sp("!DIBasicType(name: %s, size: %d, encoding: %s)", mdString(base), str(bits), enc))
     return sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(name), str(b))
 }
 
 // dbgMapText is a map's debug type: map[K]V { hdr }, hdr pointing to its header, whose entries are typed records (mapEntryType's layout).
-func (g mut Gen) dbgMapText(t int, name string) string {
+func (g mut Gen) dbgMapText(t i64, name string) string {
     let keyT = g.c.ts.list[t].Elem
     let valT = g.c.ts.list[t].Val
     let vs, va = g.dbgSize(valT)
-    let mut ms []int
+    let mut ms []i64
     let mut end = 0
     let mut al = 8
     if va > al {
@@ -595,29 +595,29 @@ func (g mut Gen) dbgMapText(t int, name string) string {
     }
     let entry = g.dbgNew(dbgStruct(name + ".entry", alignUp(end, al), ms))
     let entryPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(entry)))
-    let mut es []int
+    let mut es []i64
     append(mut es, g.dbgMemberOf("data", entryPtr, 8, 0))
     append(mut es, g.dbgMember("len", TInt, 8))
     append(mut es, g.dbgMember("cap", TInt, 16))
     let entries = g.dbgNew(dbgStruct(name + ".entries", 24, es))
-    let mut hs []int
+    let mut hs []i64
     append(mut hs, g.dbgMemberOf("entries", entries, 24, 0))
     append(mut hs, g.dbgMemberOf("slots", g.dbgVoidPtr(), 8, 24))
     append(mut hs, g.dbgMember("nslots", TInt, 32))
     let hdr = g.dbgNew(dbgStruct(name + ".hdr", 40, hs))
     let hdrPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(hdr)))
     // a struct around the pointer (null: empty), which debuggers expand
-    let mut ps []int
+    let mut ps []i64
     append(mut ps, g.dbgMemberOf("hdr", hdrPtr, 8, 0))
     return dbgStruct(name, 8, ps)
 }
 
 // dbgDescPtr is a pointer to an interface's descriptor: { drop, methods,
 // count, text, type }, type naming (typedef honk_type_N) the type held.
-func (g mut Gen) dbgDescPtr() int {
+func (g mut Gen) dbgDescPtr() i64 {
     if g.dbgDesc == 0 {
         let charPtr = g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_pointer_type, baseType: !%d, size: 64)", str(g.dbgTypeOf(TU8))))
-        let mut ms []int
+        let mut ms []i64
         append(mut ms, g.dbgMemberOf("drop", g.dbgVoidPtr(), 8, 0))
         append(mut ms, g.dbgMemberOf("methods", g.dbgVoidPtr(), 8, 8))
         append(mut ms, g.dbgMember("count", TInt, 16))
@@ -632,8 +632,8 @@ func (g mut Gen) dbgDescPtr() int {
 // dbgDescType is the descriptor field naming concrete type t for
 // debuggers (typeDesc, with -g): a C string "honk_type_N name", N being a
 // typedef of t's debug type kept in the compile unit and name t as Honk
-// writes it (debuggers rename basic types: int is a long to lldb).
-func (g mut Gen) dbgDescType(t int) string {
+// writes it (debuggers rename basic types: i64 is a long to lldb).
+func (g mut Gen) dbgDescType(t i64) string {
     let tdef = sp("honk_type_%d", str(t))
     append(mut g.dbgKept, g.dbgNew(sp("!DIDerivedType(tag: DW_TAG_typedef, name: %s, baseType: !%d)", mdString(tdef), str(g.dbgTypeOf(t)))))
     let text = sp("%s %s", tdef, g.c.ts.str(t))
@@ -644,7 +644,7 @@ func (g mut Gen) dbgDescType(t int) string {
 
 // dbgSize is t's size and alignment in bytes, as LLVM lays out its type
 // (natural alignment; i1 takes a byte).
-func (g Gen) dbgSize(t int) (int, int) {
+func (g Gen) dbgSize(t i64) (i64, i64) {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         if g.c.ts.isIntType(t) {

@@ -11,23 +11,23 @@ import "math/big"
 import "time"
 
 struct Point {
-    X    int
-    Y    int
+    X    i64
+    Y    i64
     Name string
 }
 
-func (p Point) Area() int {
+func (p Point) Area() i64 {
     return p.X * p.Y
 }
 
 interface Shape {
-    Area() int
+    Area() i64
 }
 
 struct Holder {
     S    Shape
     Ps   []Point
-    M    map[string][]int
+    M    map[string][]i64
     A    [2]bool
     P    *Point
     T    time.Time
@@ -37,12 +37,12 @@ struct Holder {
     I8   i8
     Bs   []u8
     Any  any
-    Ch   chan int
+    Ch   chan i64
     Nest [][]string
 }
 
 struct Small {
-    X     int
+    X     i64
     Extra string
 }
 
@@ -51,7 +51,7 @@ struct Bad {
 }
 
 struct Other {
-    Q int
+    Q i64
 }
 
 // streams written by Go (main.go.txt)
@@ -99,14 +99,14 @@ func newDecoder(s string) gob.Decoder {
     let mut d = gob.NewDecoder(bytes.NewBuffer(h(s)))
     d.Register[Point]()
     d.Register[[]string]()
-    d.Register[int]()
+    d.Register[i64]()
     d.Register[string]()
     return d
 }
 
 func holder() Holder {
-    let mut m map[string][]int
-    m.set("k", []int{1, 300})
+    let mut m map[string][]i64
+    m.set("k", []i64{1, 300})
     let b = big.NewInt(-123456789012)
     return Holder{
         S: Point{ X: 2, Y: 3, Name: "s" },
@@ -134,9 +134,9 @@ func main() {
     fmt.Println("int:", d.Decode(mut n), n)
     let mut s = ""
     fmt.Println("string:", d.Decode(mut s), s)
-    let mut xs []int
+    let mut xs []i64
     fmt.Println("ints:", d.Decode(mut xs), xs)
-    let mut m map[string]int
+    let mut m map[string]i64
     fmt.Println("map:", d.Decode(mut m), m)
     let mut f = 0.0
     fmt.Println("float:", d.Decode(mut f), f)
@@ -146,7 +146,7 @@ func main() {
     fmt.Println("u8:", d.Decode(mut u), u)
     let mut bs []u8
     fmt.Println("bytes:", d.Decode(mut bs), hex.EncodeToString(bs))
-    let mut arr [3]int
+    let mut arr [3]i64
     fmt.Println("array:", d.Decode(mut arr), arr)
     let mut extra = 0
     fmt.Println("end:", d.Decode(mut extra))
@@ -208,5 +208,5 @@ func main() {
 }
 
 struct struct_none {
-    hidden int
+    hidden i64
 }

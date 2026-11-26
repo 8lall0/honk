@@ -14,8 +14,8 @@ import "syntax"
 
 // ParamRef is a parameter of a function (receivers not counted).
 struct ParamRef {
-    Fn  int // FuncDecl id (of the instance, for a generic one)
-    Idx int
+    Fn  i64 // FuncDecl id (of the instance, for a generic one)
+    Idx i64
 }
 
 func (r ParamRef) key() string {
@@ -39,7 +39,7 @@ struct ViewArg {
 // IfaceCallee is an interface method as a callee: ParamRef.Fn is
 // ifaceBase - its index in Checker.ifaceCallees.
 struct IfaceCallee {
-    Iface  int
+    Iface  i64
     Method string
 }
 
@@ -47,7 +47,7 @@ let ifaceBase = -10
 
 // viewCallee is a call's callee for views: its FuncDecl, an interface
 // method (ifaceBase - k), or -1.
-func (c mut Checker) viewCallee(ci CallInfo) int {
+func (c mut Checker) viewCallee(ci CallInfo) i64 {
     if ci.Kind != CallIface {
         return ci.Func
     }
@@ -92,7 +92,7 @@ func (c mut Checker) ifaceEdges() {
 
 // growParam records that parameter symbol sym (if it is a mut []T
 // parameter) may grow or be replaced.
-func (c mut Checker) growParam(sym int) {
+func (c mut Checker) growParam(sym i64) {
     if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
         return
     }
@@ -102,7 +102,7 @@ func (c mut Checker) growParam(sym int) {
 
 // paramPassed records parameter symbol sym passed as mut argument i of a
 // call (callee: FuncDecl id, -1 unknown, -2 the built-in builtin).
-func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
+func (c mut Checker) paramPassed(sym i64, callee i64, builtin string, i i64) {
     if sym < 0 || !c.paramOf.has(sym) || c.ts.kind(c.syms[sym].Type) != KSlice {
         return
     }
@@ -121,7 +121,7 @@ func (c mut Checker) paramPassed(sym int, callee int, builtin string, i int) {
 }
 
 // viewArg checks view x passed as mut argument i of a call.
-func (c mut Checker) viewArg(x syntax.Expr, t int, callee int, builtin string, fname string, i int, pos syntax.Pos) {
+func (c mut Checker) viewArg(x syntax.Expr, t i64, callee i64, builtin string, fname string, i i64, pos syntax.Pos) {
     let what = exprString(x)
     if c.ts.u(t) == TString {
         c.errorf(pos, fmt.Sprintf("%v: the string view %v is read only: string bytes cannot be changed", fname, what))

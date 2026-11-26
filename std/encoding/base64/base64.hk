@@ -37,10 +37,10 @@ func (e Encoding) EncodeToString(src []u8) string {
     let mut i = 0
     for i + 3 <= len(src) {
         let v = (u32(src[i]) << 16) | (u32(src[i + 1]) << 8) | u32(src[i + 2])
-        append(mut out, e.alphabet[int(v >> 18)])
-        append(mut out, e.alphabet[int((v >> 12) & 63)])
-        append(mut out, e.alphabet[int((v >> 6) & 63)])
-        append(mut out, e.alphabet[int(v & 63)])
+        append(mut out, e.alphabet[i64(v >> 18)])
+        append(mut out, e.alphabet[i64((v >> 12) & 63)])
+        append(mut out, e.alphabet[i64((v >> 6) & 63)])
+        append(mut out, e.alphabet[i64(v & 63)])
         i += 3
     }
     let rest = len(src) - i
@@ -49,10 +49,10 @@ func (e Encoding) EncodeToString(src []u8) string {
         if rest == 2 {
             v |= u32(src[i + 1]) << 8
         }
-        append(mut out, e.alphabet[int(v >> 18)])
-        append(mut out, e.alphabet[int((v >> 12) & 63)])
+        append(mut out, e.alphabet[i64(v >> 18)])
+        append(mut out, e.alphabet[i64((v >> 12) & 63)])
         if rest == 2 {
-            append(mut out, e.alphabet[int((v >> 6) & 63)])
+            append(mut out, e.alphabet[i64((v >> 6) & 63)])
         } else if e.pad {
             append(mut out, '=')
         }
@@ -65,14 +65,14 @@ func (e Encoding) EncodeToString(src []u8) string {
 }
 
 // EncodedLen is the length of n bytes encoded.
-func (e Encoding) EncodedLen(n int) int {
+func (e Encoding) EncodedLen(n i64) i64 {
     if e.pad {
         return (n + 2) / 3 * 4
     }
     return (n * 8 + 5) / 6
 }
 
-func (e Encoding) value(c u8) int {
+func (e Encoding) value(c u8) i64 {
     for i in 0..64 {
         if e.alphabet[i] == c {
             return i
@@ -82,7 +82,7 @@ func (e Encoding) value(c u8) int {
 }
 
 // corrupt is Go's CorruptInputError text.
-func corrupt(at int) error {
+func corrupt(at i64) error {
     return error(format("illegal base64 data at input byte %v", strconv.Itoa(at)))
 }
 
@@ -106,9 +106,9 @@ func (e Encoding) DecodeString(s string) ([]u8, error) {
 
 // quantum is Go's decodeQuantum: it decodes up to 4 symbols from s[si:]
 // into out and returns where it stopped.
-func (e Encoding) quantum(out mut []u8, s string, si0 int) (int, error) {
+func (e Encoding) quantum(out mut []u8, s string, si0 i64) (i64, error) {
     let mut si = si0
-    let mut dbuf [4]int
+    let mut dbuf [4]i64
     let mut dlen = 4
     let mut trailing error
     let mut j = 0

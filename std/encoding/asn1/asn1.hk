@@ -84,18 +84,18 @@ func NullRawValue() RawValue {
 // number of valid bits is recorded. Padding bits will be zero.
 struct BitString {
     Bytes     []u8 // bits packed into bytes.
-    BitLength int  // length in bits.
+    BitLength i64  // length in bits.
 }
 
 // At returns the bit at the given index. If the index is out of range it
 // returns 0.
-func (b BitString) At(i int) int {
+func (b BitString) At(i i64) i64 {
     if i < 0 || i >= b.BitLength {
         return 0
     }
     let x = i / 8
     let y = u8(7 - i % 8)
-    return int(b.Bytes[x] >> y) & 1
+    return i64(b.Bytes[x] >> y) & 1
 }
 
 // RightAlign returns a slice where the padding bits are at the beginning.
@@ -113,7 +113,7 @@ func (b BitString) RightAlign() []u8 {
 }
 
 // ObjectIdentifier represents an ASN.1 OBJECT IDENTIFIER.
-type ObjectIdentifier []int
+type ObjectIdentifier []i64
 
 // Equal reports whether oi and other represent the same identifier.
 func (oi ObjectIdentifier) Equal(other ObjectIdentifier) bool {
@@ -139,16 +139,16 @@ func (oi ObjectIdentifier) String() string {
     return s
 }
 
-// An Enumerated is represented as a plain int.
-type Enumerated int
+// An Enumerated is represented as a plain i64.
+type Enumerated i64
 
 // A Flag accepts any data and is set to true if present.
 type Flag bool
 
 // A RawValue represents an undecoded ASN.1 object.
 struct RawValue {
-    Class      int
-    Tag        int
+    Class      i64
+    Tag        i64
     IsCompound bool
     Bytes      []u8
     FullBytes  []u8 // includes the tag and length
@@ -161,9 +161,9 @@ struct RawValue {
 type RawContent []u8
 
 struct tagAndLength {
-    class      int
-    tag        int
-    length     int
+    class      i64
+    tag        i64
+    length     i64
     isCompound bool
 }
 
@@ -179,11 +179,11 @@ struct fieldParameters {
     application  bool // true iff an APPLICATION tag is in use.
     private      bool // true iff a PRIVATE tag is in use.
     hasDefault   bool
-    defaultValue int // a default value for INTEGER typed fields (if hasDefault).
+    defaultValue i64 // a default value for INTEGER typed fields (if hasDefault).
     hasTag       bool
-    tag          int  // the EXPLICIT or IMPLICIT tag (if hasTag).
-    stringType   int  // the string tag to use when marshaling.
-    timeType     int  // the time tag to use when marshaling.
+    tag          i64  // the EXPLICIT or IMPLICIT tag (if hasTag).
+    stringType   i64  // the string tag to use when marshaling.
+    timeType     i64  // the time tag to use when marshaling.
     set          bool // true iff this should be encoded as a SET
     omitEmpty    bool // true iff this should be omitted if empty when marshaling.
 }
@@ -254,7 +254,7 @@ func parseFieldParameters(str string) fieldParameters {
 // universal returns the ASN.1 universal tag of T: whether any tag fits
 // (RawValue, any), the tag, whether it is compound, and whether T is
 // supported at all.
-func universal[T any]() (bool, int, bool, bool) {
+func universal[T any]() (bool, i64, bool, bool) {
     match type T {
         RawValue {
             return true, -1, false, true
@@ -277,7 +277,7 @@ func universal[T any]() (bool, int, bool, bool) {
         ~bool {
             return false, TagBoolean, false, true
         }
-        ~int, ~i8, ~i16, ~i32, ~i64 {
+        ~i64, ~i8, ~i16, ~i32, ~i64 {
             return false, TagInteger, false, true
         }
         struct {
@@ -351,7 +351,7 @@ func checkInteger(bytes []u8) error {
 
 // parseInt64 treats the given bytes as a big-endian, signed integer and
 // returns the result.
-func parseInt64(bytes []u8) (int, error) {
+func parseInt64(bytes []u8) (i64, error) {
     let ?err = checkInteger(bytes)
     if len(bytes) > 8 {
         return 0, structural("integer too large")
@@ -372,19 +372,19 @@ func parseInt64(bytes []u8) (int, error) {
     } else {
         r = r >> s
     }
-    return int(i64FromBits(r)), error.No
+    return i64(i64FromBits(r)), error.No
 }
 
-func i64FromBits(u u64) int {
+func i64FromBits(u u64) i64 {
     if u >> 63 == 1 {
-        return -int(^u) - 1
+        return -i64(^u) - 1
     }
-    return int(u)
+    return i64(u)
 }
 
 // parseInt32 treats the given bytes as a big-endian, signed integer and
 // returns the result.
-func parseInt32(bytes []u8) (int, error) {
+func parseInt32(bytes []u8) (i64, error) {
     let ?cerr = checkInteger(bytes)
     let ret64, ?err = parseInt64(bytes)
     if ret64 < -2147483648 || ret64 > 2147483647 {
@@ -416,8 +416,8 @@ func parseBitString(bytes []u8) (BitString, error) {
     if len(bytes) == 0 {
         return BitString{}, syntax("zero length BIT STRING")
     }
-    let paddingBits = int(bytes[0])
-    if paddingBits > 7 || len(bytes) == 1 && paddingBits > 0 || int(bytes[len(bytes) - 1]) & ((1 << paddingBits) - 1) != 0 {
+    let paddingBits = i64(bytes[0])
+    if paddingBits > 7 || len(bytes) == 1 && paddingBits > 0 || i64(bytes[len(bytes) - 1]) & ((1 << paddingBits) - 1) != 0 {
         return BitString{}, syntax("invalid padding bits in BIT STRING")
     }
     return BitString{ BitLength: (len(bytes) - 1) * 8 - paddingBits, Bytes: clone(bytes[1:]) }, error.No
@@ -449,9 +449,9 @@ func parseObjectIdentifier(bytes []u8) (ObjectIdentifier, error) {
     return s, error.No
 }
 
-// parseBase128Int parses a base-128 encoded int from the given offset in
+// parseBase128Int parses a base-128 encoded i64 from the given offset in
 // the given byte slice. It returns the value and the new offset.
-func parseBase128Int(bytes []u8, initOffset int) (int, int, error) {
+func parseBase128Int(bytes []u8, initOffset i64) (i64, i64, error) {
     let mut offset = initOffset
     let mut ret64 = 0
     let mut shifted = 0
@@ -468,10 +468,10 @@ func parseBase128Int(bytes []u8, initOffset int) (int, int, error) {
         if shifted == 0 && b == 0x80 {
             return 0, offset, syntax("integer is not minimally encoded")
         }
-        ret64 = ret64 | int(b & 0x7f)
+        ret64 = ret64 | i64(b & 0x7f)
         offset++
         if b & 0x80 == 0 {
-            // Ensure that the returned value fits in an int on all platforms
+            // Ensure that the returned value fits in an i64 on all platforms
             if ret64 > 2147483647 {
                 return ret64, offset, structural("base 128 integer too large")
             }
@@ -657,7 +657,7 @@ func parseBMPString(bmp []u8) (string, error) {
 // offset. SET and SET OF (tag 17) are mapped to SEQUENCE and SEQUENCE OF
 // (tag 16) since we don't distinguish between ordered and unordered
 // objects in this code.
-func parseTagAndLength(bytes []u8, initOffset int) (tagAndLength, int, error) {
+func parseTagAndLength(bytes []u8, initOffset i64) (tagAndLength, i64, error) {
     let mut offset = initOffset
     let mut ret = tagAndLength{}
     // parseTagAndLength should not be called without at least a single
@@ -667,9 +667,9 @@ func parseTagAndLength(bytes []u8, initOffset int) (tagAndLength, int, error) {
     }
     let mut b = bytes[offset]
     offset++
-    ret.class = int(b >> 6)
+    ret.class = i64(b >> 6)
     ret.isCompound = b & 0x20 == 0x20
-    ret.tag = int(b & 0x1f)
+    ret.tag = i64(b & 0x1f)
     // If the bottom five bits are set, then the tag number is actually
     // base 128 encoded afterwards
     if ret.tag == 0x1f {
@@ -691,10 +691,10 @@ func parseTagAndLength(bytes []u8, initOffset int) (tagAndLength, int, error) {
     offset++
     if b & 0x80 == 0 {
         // The length is encoded in the bottom 7 bits.
-        ret.length = int(b & 0x7f)
+        ret.length = i64(b & 0x7f)
     } else {
         // Bottom 7 bits give the number of length bytes to follow.
-        let numBytes = int(b & 0x7f)
+        let numBytes = i64(b & 0x7f)
         if numBytes == 0 {
             return ret, offset, syntax("indefinite length found (not DER)")
         }
@@ -709,7 +709,7 @@ func parseTagAndLength(bytes []u8, initOffset int) (tagAndLength, int, error) {
                 // We can't shift ret.length up without overflowing.
                 return ret, offset, structural("length too large")
             }
-            ret.length = ret.length << 8 | int(b)
+            ret.length = ret.length << 8 | i64(b)
             if ret.length == 0 {
                 // DER requires that lengths be minimal.
                 return ret, offset, structural("superfluous leading zeros in length")
@@ -723,14 +723,14 @@ func parseTagAndLength(bytes []u8, initOffset int) (tagAndLength, int, error) {
     return ret, offset, error.No
 }
 
-func invalidLength(offset int, length int, sliceLength int) bool {
+func invalidLength(offset i64, length i64, sliceLength i64) bool {
     return offset + length < offset || offset + length > sliceLength
 }
 
 // parseSequenceOf is used for SEQUENCE OF and SET OF values. It tries to
 // parse a number of ASN.1 values from the given byte slice and returns
 // them as a slice of E.
-func parseSequenceOf[E any](bytes []u8, out mut []E, depth int) error {
+func parseSequenceOf[E any](bytes []u8, out mut []E, depth i64) error {
     let matchAny, expectedTag, compoundType, ok = universal[E]()
     if !ok {
         return structural("unknown Go type for slice")
@@ -786,7 +786,7 @@ func setDefaultValue[T any](v mut T, params fieldParameters) bool {
         return true
     }
     match type T {
-        ~int, ~i8, ~i16, ~i32, ~i64 {
+        ~i64, ~i8, ~i16, ~i32, ~i64 {
             v = T(params.defaultValue)
         }
         else {
@@ -874,7 +874,7 @@ func setAny[T any, X any](v mut T, x own X) {
 // parseField is the main parsing function. Given a byte slice and an
 // offset into the array, it will try to parse a suitable ASN.1 value out
 // and store it in the given value.
-func parseField[T any](v mut T, bytes []u8, initOffset int, params fieldParameters, depth0 int) (int, error) {
+func parseField[T any](v mut T, bytes []u8, initOffset i64, params fieldParameters, depth0 i64) (i64, error) {
     let depth = depth0 + 1
     if depth > 10000 {
         return initOffset, structural("nesting depth exceeded")
@@ -1006,7 +1006,7 @@ func parseField[T any](v mut T, bytes []u8, initOffset int, params fieldParamete
 
 // parseValue stores the contents inner = bytes[end - t.length:end] of an
 // element starting at start into v.
-func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, start int, end int, depth int) error {
+func parseValue[T any](v mut T, t tagAndLength, universalTag i64, bytes []u8, start i64, end i64, depth i64) error {
     let inner = bytes[end - t.length:end]
     // We deal with the structures defined in this package first.
     match type T {
@@ -1049,7 +1049,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, st
             let r, ?err = parseBool(inner)
             v = T(r)
         }
-        ~int, ~i64 {
+        ~i64, ~i64 {
             let r, ?err = parseInt64(inner)
             v = T(r)
         }
@@ -1113,7 +1113,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag int, bytes []u8, st
 }
 
 // parseStruct parses a SEQUENCE into a struct, field by field.
-func parseStruct[T any](v mut T, bytes []u8, start int, end int, depth int) error {
+func parseStruct[T any](v mut T, bytes []u8, start i64, end i64, depth i64) error {
     let inner = bytes[end - lengthOf(bytes, start, end):end]
     for name, _f in fields(v, "*") {
         if !exported(name) {
@@ -1138,7 +1138,7 @@ func parseStruct[T any](v mut T, bytes []u8, start int, end int, depth int) erro
 }
 
 // lengthOf is the content length of the element bytes[start:end].
-func lengthOf(bytes []u8, start int, end int) int {
+func lengthOf(bytes []u8, start i64, end i64) i64 {
     let _t, off, _ = parseTagAndLength(bytes, start)
     return end - off
 }

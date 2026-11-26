@@ -39,12 +39,12 @@ let init256 = [8]u64{0x22312194fc2bf72c, 0x9f555fa3c84c64c2, 0x2393b86b6f53b151,
 struct Digest {
     h    [8]u64
     x    [128]u8
-    nx   int
+    nx   i64
     len  u64
-    size int
+    size i64
 }
 
-func newDigest(size int) Digest {
+func newDigest(size i64) Digest {
     let mut d = Digest{ size: size }
     d.Reset()
     return d
@@ -84,11 +84,11 @@ func (d mut Digest) Reset() {
     d.len = 0
 }
 
-func (d Digest) Size() int {
+func (d Digest) Size() i64 {
     return d.size
 }
 
-func (d Digest) BlockSize() int {
+func (d Digest) BlockSize() i64 {
     return BlockSize
 }
 
@@ -97,7 +97,7 @@ func rotr(x u64, n u64) u64 {
 }
 
 // block hashes the 128-byte blocks of p[from:to] into h.
-func block(h mut [8]u64, p []u8, from int, to int) {
+func block(h mut [8]u64, p []u8, from i64, to i64) {
     let mut w [80]u64
     for let mut at = from; at + 128 <= to; at += 128 {
         for i in 0..16 {
@@ -147,7 +147,7 @@ func block(h mut [8]u64, p []u8, from int, to int) {
 }
 
 // Write adds p to the hash.
-func (d mut Digest) Write(p []u8) (int, error) {
+func (d mut Digest) Write(p []u8) (i64, error) {
     d.len = wrapAdd(d.len, u64(len(p)))
     let mut at = 0
     if d.nx > 0 {
@@ -190,7 +190,7 @@ func (d mut Digest) finish() [64]u8 {
     let bits = d.len << 3
     let mut pad [144]u8
     pad[0] = 128
-    let mut n = 112 - int(d.len % 128)
+    let mut n = 112 - i64(d.len % 128)
     if n <= 0 {
         n += 128
     }

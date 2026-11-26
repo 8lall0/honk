@@ -23,13 +23,13 @@ struct jarEntry {
     hostOnly   bool
     expires    time.Time
     creation   time.Time
-    seq        int
+    seq        i64
 }
 
 struct jarState {
     keys    []string // by jarKey (the host's registrable domain)
     entries [][]jarEntry
-    nextSeq int
+    nextSeq i64
 }
 
 // CookieJar keeps cookies for a Client (its Jar field); the zero one
@@ -333,7 +333,7 @@ func jarBefore(a jarEntry, b jarEntry) bool {
 
 // ---------- punycode (RFC 3492), for IDN hosts ----------
 
-func punyAdapt(delta0 int, numPoints int, firstTime bool) int {
+func punyAdapt(delta0 i64, numPoints i64, firstTime bool) i64 {
     let mut delta = delta0
     if firstTime {
         delta /= 700
@@ -349,7 +349,7 @@ func punyAdapt(delta0 int, numPoints int, firstTime bool) int {
     return k + (36 - 1 + 1) * delta / (delta + 38)
 }
 
-func punyDigit(d int) u8 {
+func punyDigit(d i64) u8 {
     if d < 26 {
         return u8(d) + 'a'
     }
@@ -357,10 +357,10 @@ func punyDigit(d int) u8 {
 }
 
 func punyEncode(prefix string, s string) (string, bool) {
-    let mut runes []int
+    let mut runes []i64
     for let mut i = 0; i < len(s); {
         let r, size = decode_rune(s, i)
-        append(mut runes, int(r))
+        append(mut runes, i64(r))
         i += size
     }
     let mut out = []u8(prefix)

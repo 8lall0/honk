@@ -9,10 +9,10 @@ struct rfCtx {
     returns bool     // the body returns
     flags   []string // .bk_L / .ct_L flags for jumps to outer loops
     jumps   []syntax.Stmt
-    nres    int
+    nres    i64
     pos     syntax.Pos
     handler bool // in a ?err handler's copy: return v is the error alone
-    checks  int  // .e<n> names of the ?err lets
+    checks  i64  // .e<n> names of the ?err lets
 }
 
 // rangeFunc expands a loop over a function (Go 1.23's range over func):
@@ -29,7 +29,7 @@ struct rfCtx {
 // false, continue → return true, return x → .ret = true; .rv0 = x;
 // return false, and a break or continue of an outer loop → its flag, then
 // return false. The body is a closure that borrows what it uses.
-func (c mut Checker) rangeFunc(f syntax.ForStmt, t int, method bool) syntax.Stmt {
+func (c mut Checker) rangeFunc(f syntax.ForStmt, t i64, method bool) syntax.Stmt {
     let pos = f.Pos
     let ps = clone(c.ts.list[t].Params)
     if len(ps) != 1 || len(c.ts.list[t].Results) != 0 || ps[0].Mode != syntax.ModeRead || c.ts.kind(ps[0].T) != KFunc {
@@ -140,7 +140,7 @@ func (c mut Checker) rangeFunc(f syntax.ForStmt, t int, method bool) syntax.Stmt
 }
 
 // rfType is a type expression standing for type t (c.directTypes).
-func (c mut Checker) rfType(t int, pos syntax.Pos) syntax.TypeExpr {
+func (c mut Checker) rfType(t i64, pos syntax.Pos) syntax.TypeExpr {
     let tid = c.freshId()
     c.directTypes.set(tid, t)
     return syntax.TNamed(syntax.NamedType{ Id: tid, Pos: pos, Name: ".t" })
@@ -163,7 +163,7 @@ func (c mut Checker) rfSet(name string, pos syntax.Pos) syntax.Stmt {
 // rfStmts rewrites the jumps and returns of a loop body: depth counts the
 // loops nested in it (an unlabeled jump there is theirs), inner holds
 // their labels.
-func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) {
+func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth i64, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) {
     // a handler applies to the rest of its block: kept here, not in the
     // closure (whose result is bool), and copied at each ?err below it
     let mut local = clone(hs)
@@ -190,7 +190,7 @@ func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth int, inner []string,
 //     let a, .e<n> = v
 //     if .e<n> != error.No { let e = .e<n>; handler }   (a handler for e)
 //     if .e<n> != error.No { .ret = true; .rv<last> = .e<n>; return false }
-func (c mut Checker) rfCheck(l syntax.LetStmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block, out mut []syntax.Stmt) {
+func (c mut Checker) rfCheck(l syntax.LetStmt, depth i64, inner []string, ctx mut rfCtx, hs map[string]syntax.Block, out mut []syntax.Stmt) {
     let pos = l.Pos
     let last = len(l.Names) - 1
     let name = clone(l.Names[last].Name)
@@ -226,7 +226,7 @@ func (c mut Checker) rfCheck(l syntax.LetStmt, depth int, inner []string, ctx mu
     append(mut out, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: cond, Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: then }, Else: new(syntax.SNone) }))
 }
 
-func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) syntax.Stmt {
+func (c mut Checker) rfStmt(s own syntax.Stmt, depth i64, inner []string, ctx mut rfCtx, hs map[string]syntax.Block) syntax.Stmt {
     let mut x = s
     match x {
         syntax.SBreak(b) {
@@ -294,7 +294,7 @@ func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mu
 
 // rfJump rewrites break (brk) or continue: this loop's ends the closure
 // (false) or the call (true); an outer loop's sets its flag.
-func (c mut Checker) rfJump(b syntax.BranchStmt, brk bool, depth int, inner []string, ctx mut rfCtx) syntax.Stmt {
+func (c mut Checker) rfJump(b syntax.BranchStmt, brk bool, depth i64, inner []string, ctx mut rfCtx) syntax.Stmt {
     let mine = b.Label == "" && depth == 0 || b.Label != "" && b.Label == ctx.label
     let nested = b.Label == "" && depth > 0 || b.Label != "" && labelIn(inner, b.Label)
     if nested {

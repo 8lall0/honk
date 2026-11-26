@@ -21,7 +21,7 @@ struct Require {
     Path     string
     Version  string
     Indirect bool // '// indirect': needed by a dependency, not imported
-    Line     int
+    Line     i64
 }
 
 // Replace is a 'replace <path> => <dir>' line of honk.mod: the required
@@ -31,7 +31,7 @@ struct Require {
 struct Replace {
     Path string
     Dir  string
-    Line int
+    Line i64
 }
 
 // ModFile is a parsed honk.mod.
@@ -61,7 +61,7 @@ func ReplaceDir(m ModFile, root string, modPath string) (string, bool) {
 // <path> <version>' (optionally '// indirect'), 'replace <path> => <dir>',
 // 'link <library>', blank lines and // comments. An error comes with its
 // line (0: none).
-func ParseMod(src string) (ModFile, int, string) {
+func ParseMod(src string) (ModFile, i64, string) {
     let mut m ModFile
     let lines = strings.Split(src, "\n")
     m.Lines = clone(lines)
@@ -223,7 +223,7 @@ func ValidVersion(v string) bool {
 
 // CompareVersions orders two valid versions (-1, 0, 1): by number, a
 // prerelease before its release, prereleases by text.
-func CompareVersions(a string, b string) int {
+func CompareVersions(a string, b string) i64 {
     let pa, ra = splitVersion(a)
     let pb, rb = splitVersion(b)
     for i in 0..3 {
@@ -249,8 +249,8 @@ func CompareVersions(a string, b string) int {
     return 1
 }
 
-func splitVersion(v string) ([3]int, string) {
-    let mut nums [3]int
+func splitVersion(v string) ([3]i64, string) {
+    let mut nums [3]i64
     let mut core = clone(v[1:])
     let mut pre = ""
     let dash = strings.Index(core, "-")
@@ -410,13 +410,13 @@ func depDirsUnder(dir string, imp string, owner string, out mut [][]string) {
 }
 
 // OwnerOf is ownerOf for honk's commands.
-func OwnerOf(reqs []Require, p string) int {
+func OwnerOf(reqs []Require, p string) i64 {
     return ownerOf(reqs, p)
 }
 
 // ownerOf is the require whose module provides import path p (the
 // longest path that is p or a prefix of it at a '/'), or -1.
-func ownerOf(reqs []Require, p string) int {
+func ownerOf(reqs []Require, p string) i64 {
     let mut best = -1
     for i in 0..len(reqs) {
         let r = reqs[i].Path

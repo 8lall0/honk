@@ -33,7 +33,7 @@ func echo(c own net.Conn) {
     }
 }
 
-func server(l own net.Listener, n int) error {
+func server(l own net.Listener, n i64) error {
     let gp = thread.NewPool(routine.NumCPU())
     let mut ln = l
     for _ in 0..n {
@@ -43,7 +43,7 @@ func server(l own net.Listener, n int) error {
     return error.No
 }
 
-func client(addr string, k int) (int, error) {
+func client(addr string, k i64) (i64, error) {
     let mut c, ?err = net.Dial("tcp", addr)
     let _, ?werr = c.Write([]u8(fmt.Sprintf("%v\n%v\n", k, k + 1)))
     let ?cerr = c.CloseWrite()
@@ -63,7 +63,7 @@ func main() error {
     let _, port, ?serr = net.SplitHostPort(addr)
     let clients = 40
     let srv = gp.Go(server(l, clients))
-    let mut results []chan int
+    let mut results []chan i64
     for k in 0..clients {
         let mut target = net.JoinHostPort("localhost", port)
         if k % 3 == 1 {
@@ -71,7 +71,7 @@ func main() error {
         } else if k % 3 == 2 {
             target = net.JoinHostPort("::1", port)
         }
-        let ch = make(chan int, 1)
+        let ch = make(chan i64, 1)
         append(mut results, ch)
         gp.Go(run(target, k, ch))
     }
@@ -88,7 +88,7 @@ func main() error {
     return error.No
 }
 
-func run(addr own string, k int, out chan int) {
+func run(addr own string, k i64, out chan i64) {
     let v, err = client(addr, k)
     if err != error.No {
         fmt.Println("client", k, err)

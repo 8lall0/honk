@@ -17,21 +17,21 @@ let ErrCorrupt = error("brotli: corrupt input")
 
 // the static dictionary's words of each length: bits of the index and
 // offset (RFC 7932 Appendix A)
-let ndBits = [25]int{0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5}
-let dOffset = [25]int{0, 0, 0, 0, 0, 4096, 9216, 21504, 35840, 44032, 53248, 63488, 74752, 87040, 93696, 100864, 104704, 106752, 108928, 113536, 115968, 118528, 119872, 121280, 122016}
+let ndBits = [25]i64{0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5}
+let dOffset = [25]i64{0, 0, 0, 0, 0, 4096, 9216, 21504, 35840, 44032, 53248, 63488, 74752, 87040, 93696, 100864, 104704, 106752, 108928, 113536, 115968, 118528, 119872, 121280, 122016}
 
-let insBase = [24]int{0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594}
-let insExtra = [24]int{0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24}
-let copyBase = [24]int{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118}
-let copyExtra = [24]int{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24}
+let insBase = [24]i64{0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594}
+let insExtra = [24]i64{0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24}
+let copyBase = [24]i64{2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118}
+let copyExtra = [24]i64{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24}
 // the cells of insert-and-copy codes: insert code base, copy code base
-let cellIns = [11]int{0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16}
-let cellCopy = [11]int{0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16}
-let blenBase = [26]int{1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625}
-let blenExtra = [26]int{2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24}
-let clOrder = [18]int{1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-let clPrefLen = [16]int{2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4}
-let clPrefVal = [16]int{0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5}
+let cellIns = [11]i64{0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16}
+let cellCopy = [11]i64{0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16}
+let blenBase = [26]i64{1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625}
+let blenExtra = [26]i64{2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24}
+let clOrder = [18]i64{1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+let clPrefLen = [16]i64{2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4}
+let clPrefVal = [16]i64{0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5}
 
 let fastBits = 8
 
@@ -44,14 +44,14 @@ func dictionary() []u8 {
 
 // code is a canonical prefix code (puff's form with a fast table).
 struct code {
-    count [16]int
-    syms  []int
-    fast  []int // next fastBits bits → symbol << 4 | length; 0: longer
-    one   int   // the symbol of a one-symbol code (no bits), else -1
+    count [16]i64
+    syms  []i64
+    fast  []i64 // next fastBits bits → symbol << 4 | length; 0: longer
+    one   i64   // the symbol of a one-symbol code (no bits), else -1
 }
 
-func buildCode(lens []int) code {
-    let mut h = code{ fast: make([]int, 1 << fastBits), one: -1 }
+func buildCode(lens []i64) code {
+    let mut h = code{ fast: make([]i64, 1 << fastBits), one: -1 }
     let mut nonzero = 0
     let mut last = 0
     for s in 0..len(lens) {
@@ -65,11 +65,11 @@ func buildCode(lens []int) code {
     if nonzero == 1 && lens[last] == 0 {
         h.one = last
     }
-    let mut offs [16]int
+    let mut offs [16]i64
     for l in 1..15 {
         offs[l + 1] = offs[l] + h.count[l]
     }
-    h.syms = make([]int, len(lens))
+    h.syms = make([]i64, len(lens))
     for s in 0..len(lens) {
         if lens[s] != 0 {
             h.syms[offs[lens[s]]] = s
@@ -97,7 +97,7 @@ func buildCode(lens []int) code {
     return h
 }
 
-func reverse(c0 int, n int) int {
+func reverse(c0 i64, n i64) i64 {
     let mut r = 0
     let mut c = c0
     for _ in 0..n {
@@ -111,24 +111,24 @@ func reverse(c0 int, n int) int {
 struct Reader {
     r       io.Reader
     in      []u8
-    inPos   int
+    inPos   i64
     bits    u64
-    nbits   int
+    nbits   i64
     eof     bool
     err     error
     started bool
-    window  int  // (1 << WBITS) - 16
+    window  i64  // (1 << WBITS) - 16
     win     []u8 // history (window bytes at least) and output not read
-    total   int  // bytes produced so far
-    rd      int
+    total   i64  // bytes produced so far
+    rd      i64
     done    bool
-    dist    [4]int // the last distances, dist[3] the last
+    dist    [4]i64 // the last distances, dist[3] the last
     dict    []u8
 }
 
 // NewReader decompresses r.
 func NewReader(r own io.Reader) Reader {
-    return Reader{ r: r, dist: [4]int{16, 15, 11, 4} }
+    return Reader{ r: r, dist: [4]i64{16, 15, 11, 4} }
 }
 
 func (b mut Reader) more() bool {
@@ -156,7 +156,7 @@ func (b mut Reader) more() bool {
     return false
 }
 
-func (b mut Reader) need(n int) bool {
+func (b mut Reader) need(n i64) bool {
     for b.nbits < n {
         if b.inPos >= len(b.in) && !b.more() {
             if b.err == error.No {
@@ -171,8 +171,8 @@ func (b mut Reader) need(n int) bool {
     return true
 }
 
-func (b mut Reader) take(n int) int {
-    let v = int(b.bits & ((u64(1) << u64(n)) - 1))
+func (b mut Reader) take(n i64) i64 {
+    let v = i64(b.bits & ((u64(1) << u64(n)) - 1))
     b.bits = b.bits >> u64(n)
     b.nbits -= n
     return v
@@ -180,7 +180,7 @@ func (b mut Reader) take(n int) int {
 
 // get reads n bits (0 on an error, which stays set: callers check
 // b.err where it matters, and a 0 never makes a bad shift or index).
-func (b mut Reader) get(n int) int {
+func (b mut Reader) get(n i64) i64 {
     if n == 0 || b.err != error.No {
         return 0
     }
@@ -190,7 +190,7 @@ func (b mut Reader) get(n int) int {
     return b.take(n)
 }
 
-func (b mut Reader) corrupt() int {
+func (b mut Reader) corrupt() i64 {
     if b.err == error.No {
         b.err = ErrCorrupt
     }
@@ -198,7 +198,7 @@ func (b mut Reader) corrupt() int {
 }
 
 // sym reads a symbol of h (-1: error).
-func (b mut Reader) sym(h code) int {
+func (b mut Reader) sym(h code) i64 {
     if b.err != error.No {
         return -1
     }
@@ -207,7 +207,7 @@ func (b mut Reader) sym(h code) int {
     }
     let have = b.nbits >= fastBits || b.need(fastBits)
     if have {
-        let e = h.fast[int(b.bits & u64((1 << fastBits) - 1))]
+        let e = h.fast[i64(b.bits & u64((1 << fastBits) - 1))]
         if e != 0 {
             b.take(e & 15)
             return e >> 4
@@ -237,7 +237,7 @@ func (b mut Reader) sym(h code) int {
 }
 
 // varLen8 reads RFC 7932's VarLenUint8 (0-255).
-func (b mut Reader) varLen8() int {
+func (b mut Reader) varLen8() i64 {
     if b.get(1) == 0 {
         return 0
     }
@@ -249,8 +249,8 @@ func (b mut Reader) varLen8() int {
 }
 
 // prefixCode reads a prefix code over an alphabet of size n.
-func (b mut Reader) prefixCode(n int) code {
-    let mut lens = make([]int, n)
+func (b mut Reader) prefixCode(n i64) code {
+    let mut lens = make([]i64, n)
     let hskip = b.get(2)
     if hskip < 0 {
         return code{}
@@ -262,7 +262,7 @@ func (b mut Reader) prefixCode(n int) code {
         for (1 << abits) < n {
             abits++
         }
-        let mut syms []int
+        let mut syms []i64
         for _ in 0..nsym {
             let s = b.get(abits)
             if s < 0 || s >= n {
@@ -302,7 +302,7 @@ func (b mut Reader) prefixCode(n int) code {
         return buildCode(lens)
     }
     // complex: the code length code's lengths, then the lengths
-    let mut cl = make([]int, 18)
+    let mut cl = make([]i64, 18)
     let mut space = 32
     let mut num = 0
     for i in hskip..18 {
@@ -315,7 +315,7 @@ func (b mut Reader) prefixCode(n int) code {
             }
             b.err = error.No // the last bits: what is missing reads as zeros
         }
-        let peek = int(b.bits & 15)
+        let peek = i64(b.bits & 15)
         let v = clPrefVal[peek]
         if b.nbits < clPrefLen[peek] {
             b.corrupt()
@@ -391,7 +391,7 @@ func (b mut Reader) prefixCode(n int) code {
     return buildCode(lens)
 }
 
-func if16(c bool, a int, d int) int {
+func if16(c bool, a i64, d i64) i64 {
     if c {
         return a
     }
@@ -399,7 +399,7 @@ func if16(c bool, a int, d int) int {
 }
 
 // blockLen reads a block count with the count code.
-func (b mut Reader) blockLen(h code) int {
+func (b mut Reader) blockLen(h code) i64 {
     let s = b.sym(h)
     if s < 0 || s >= 26 {
         return b.corrupt()
@@ -412,8 +412,8 @@ func (b mut Reader) blockLen(h code) int {
 }
 
 // contextMap reads a context map of size n over ntrees trees.
-func (b mut Reader) contextMap(n int, ntrees int) []int {
-    let mut m = make([]int, n)
+func (b mut Reader) contextMap(n i64, ntrees i64) []i64 {
+    let mut m = make([]i64, n)
     if ntrees < 2 {
         return m
     }
@@ -451,7 +451,7 @@ func (b mut Reader) contextMap(n int, ntrees int) []int {
     }
     if b.get(1) == 1 {
         // inverse move-to-front
-        let mut mtf = make([]int, 256)
+        let mut mtf = make([]i64, 256)
         for k in 0..256 {
             mtf[k] = k
         }
@@ -470,13 +470,13 @@ func (b mut Reader) contextMap(n int, ntrees int) []int {
 
 // category is one of the three block-switched categories.
 struct category {
-    n      int // block types
+    n      i64 // block types
     types  code
     counts code
-    left   int // of the current block
-    btype  int
-    rb0    int // second-to-last type
-    rb1    int // last type
+    left   i64 // of the current block
+    btype  i64
+    rb0    i64 // second-to-last type
+    rb1    i64 // last type
 }
 
 func (b mut Reader) readCategory() category {
@@ -630,7 +630,7 @@ func (b mut Reader) metaBlock() {
     }
 }
 
-func (b mut Reader) compressed(mlen int) {
+func (b mut Reader) compressed(mlen i64) {
     let mut cl = b.readCategory()
     let mut ci = b.readCategory()
     let mut cd = b.readCategory()
@@ -642,7 +642,7 @@ func (b mut Reader) compressed(mlen int) {
     if b.err != error.No {
         return
     }
-    let mut modes = make([]int, cl.n)
+    let mut modes = make([]i64, cl.n)
     for i in 0..cl.n {
         modes[i] = b.get(2)
     }
@@ -699,13 +699,13 @@ func (b mut Reader) compressed(mlen int) {
             let mut p1 = 0
             let mut p2 = 0
             if b.total + produced >= 1 {
-                p1 = int(b.win[n - 1])
+                p1 = i64(b.win[n - 1])
             }
             if b.total + produced >= 2 {
-                p2 = int(b.win[n - 2])
+                p2 = i64(b.win[n - 2])
             }
             let mode = modes[cl.btype]
-            let ctx = int(ctxLut[mode * 512 + p1] | ctxLut[mode * 512 + 256 + p2])
+            let ctx = i64(ctxLut[mode * 512 + p1] | ctxLut[mode * 512 + 256 + p2])
             let tree = cmapl[cl.btype * 64 + ctx]
             let v = b.sym(lit[tree])
             if v < 0 {
@@ -811,24 +811,24 @@ func (b mut Reader) compressed(mlen int) {
 }
 
 // special: the 16 distance codes relative to the last distances.
-func special(dist [4]int, c int) int {
+func special(dist [4]i64, c i64) i64 {
     if c < 4 {
         return dist[3 - c]
     }
     let base = if16(c < 10, dist[3], dist[2])
     let k = (c - 4) % 6
-    let deltas = [6]int{-1, 1, -2, 2, -3, 3}
+    let deltas = [6]i64{-1, 1, -2, 2, -3, 3}
     return base + deltas[k]
 }
 
 // transform applies transform tid to a dictionary word (RFC 7932
 // Appendix B).
-func transform(word []u8, tid int) []u8 {
+func transform(word []u8, tid i64) []u8 {
     let pre = tfTable[3 * tid]
     let typ = tfTable[3 * tid + 1]
     let suf = tfTable[3 * tid + 2]
     let mut out []u8
-    let pl = int(tfBytes[pre])
+    let pl = i64(tfBytes[pre])
     for i in 0..pl {
         append(mut out, tfBytes[pre + 1 + i])
     }
@@ -858,7 +858,7 @@ func transform(word []u8, tid int) []u8 {
         }
     }
     append(mut out, w...)
-    let sl = int(tfBytes[suf])
+    let sl = i64(tfBytes[suf])
     for i in 0..sl {
         append(mut out, tfBytes[suf + 1 + i])
     }
@@ -867,7 +867,7 @@ func transform(word []u8, tid int) []u8 {
 
 // upper is RFC 7932's ToUpperCase of the character at i: the bytes it
 // took.
-func upper(w mut []u8, i int) int {
+func upper(w mut []u8, i i64) i64 {
     if w[i] < 0xc0 {
         if w[i] >= 'a' && w[i] <= 'z' {
             w[i] ^= 32
@@ -888,7 +888,7 @@ func upper(w mut []u8, i int) int {
 
 // fill decodes meta-blocks until want bytes wait (or the end, or an
 // error).
-func (b mut Reader) fill(want int) {
+func (b mut Reader) fill(want i64) {
     if !b.started {
         b.started = true
         if !b.streamHeader() {
@@ -901,7 +901,7 @@ func (b mut Reader) fill(want int) {
 }
 
 // Read decompresses into p.
-func (b mut Reader) Read(p mut []u8) (int, error) {
+func (b mut Reader) Read(p mut []u8) (i64, error) {
     if len(p) == 0 {
         return 0, error.No
     }

@@ -16,11 +16,11 @@ struct Cipher {
     nonce   [3]u32
     counter u32
     buf     [64]u8 // the key stream of the current block
-    used    int    // bytes of buf used (64: none left)
+    used    i64    // bytes of buf used (64: none left)
     hw      bool   // xor4: std/simd (HONK_CRYPTO=generic: one block at a time)
 }
 
-func le32(p []u8, at int) u32 {
+func le32(p []u8, at i64) u32 {
     return u32(p[at]) | (u32(p[at + 1]) << 8) | (u32(p[at + 2]) << 16) | (u32(p[at + 3]) << 24)
 }
 
@@ -51,10 +51,10 @@ func (c mut Cipher) SetCounter(counter u32) {
 }
 
 func rotl(x u32, n u32) u32 {
-    return bits.RotateLeft32(x, int(n))
+    return bits.RotateLeft32(x, i64(n))
 }
 
-func quarter(x mut [16]u32, a int, b int, c int, d int) {
+func quarter(x mut [16]u32, a i64, b i64, c i64, d i64) {
     x[a] = wrapAdd(x[a], x[b])
     x[d] = rotl(x[d] ^ x[a], 16)
     x[c] = wrapAdd(x[c], x[d])
@@ -104,7 +104,7 @@ func Block(key [8]u32, counter u32, nonce [3]u32) [64]u8 {
 
 // quarter4 is the quarter round on words a, b, c and d of four blocks
 // (lane j: block j).
-func quarter4(s mut [16]simd.U32x4, a int, b int, c int, d int) {
+func quarter4(s mut [16]simd.U32x4, a i64, b i64, c i64, d i64) {
     s[a] = s[a].Add(s[b])
     s[d] = s[d].Xor(s[a]).RotateLeft(16)
     s[c] = s[c].Add(s[d])
@@ -118,7 +118,7 @@ func quarter4(s mut [16]simd.U32x4, a int, b int, c int, d int) {
 // xor4 XORs src[from:from + 256] with four blocks of key stream (from
 // the counter on) into dst[at:]: each vector holds one word of the four
 // blocks, transposed back to block order at the end.
-func (c Cipher) xor4(dst mut []u8, at int, src []u8, from int) {
+func (c Cipher) xor4(dst mut []u8, at i64, src []u8, from i64) {
     let mut init [16]simd.U32x4
     init[0] = simd.SplatU32x4(0x61707865)
     init[1] = simd.SplatU32x4(0x3320646e)
@@ -180,7 +180,7 @@ func (c mut Cipher) XORKeyStream(dst mut []u8, src []u8) {
 
 // XORKeyStreamAt writes src XORed with the key stream to dst[at:] (which
 // must hold len(src) bytes).
-func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at int, src []u8) {
+func (c mut Cipher) XORKeyStreamAt(dst mut []u8, at i64, src []u8) {
     if at < 0 || len(dst) - at < len(src) {
         panic("chacha20: output smaller than input")
     }

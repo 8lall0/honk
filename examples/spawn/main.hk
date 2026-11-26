@@ -6,7 +6,7 @@ import "fmt"
 import "thread"
 import "time"
 
-func square(x int, out chan int) {
+func square(x i64, out chan i64) {
     time.Sleep(time.Duration(20000000))
     send(out, x * x)
 }
@@ -15,19 +15,19 @@ func fails(msg own string) error {
     return errors.New(msg)
 }
 
-func forever(c chan int) {
+func forever(c chan i64) {
     let _v, _ok = recv(c)
 }
 
 func main() {
-    let out = make(chan int, 0)
+    let out = make(chan i64, 0)
     thread.Spawn(square(7, out))
     let v, _ = recv(out)
     fmt.Println("square", v)
     let e = thread.Spawn(fails("boom"))
     let err, _ = recv(e)
     fmt.Println("error", err)
-    let never = make(chan int, 0)
+    let never = make(chan i64, 0)
     thread.Spawn(forever(never))
     fmt.Println("main returns")
 }

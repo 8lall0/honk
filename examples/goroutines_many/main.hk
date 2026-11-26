@@ -8,12 +8,12 @@ import "routine"
 import "thread"
 import "time"
 
-func count(id int, done chan int) {
+func count(id i64, done chan i64) {
     send(done, id)
 }
 
 // spin computes for a long time without blocking
-func spin(stop chan bool, done chan int) {
+func spin(stop chan bool, done chan i64) {
     let mut n = 0
     for {
         n++
@@ -24,7 +24,7 @@ func spin(stop chan bool, done chan int) {
     }
 }
 
-func tick(times int, done chan int) {
+func tick(times i64, done chan i64) {
     for _ in 0..times {
         time.Sleep(time.Millisecond)
     }
@@ -35,7 +35,7 @@ func main() {
     let gp = thread.NewPool(routine.NumCPU())
     // 20000 goroutines at once
     let n = 20000
-    let done = make(chan int, n)
+    let done = make(chan i64, n)
     for i in 0..n {
         gp.Go(count(i, done))
     }
@@ -49,7 +49,7 @@ func main() {
     // a pool of one thread: the spinning goroutine is preempted, so tick runs
     let one = thread.NewPool(1)
     let stop = make(chan bool, 1)
-    let out = make(chan int, 2)
+    let out = make(chan i64, 2)
     one.Go(spin(stop, out))
     one.Go(tick(20, out))
     let t, _ = recv(out)

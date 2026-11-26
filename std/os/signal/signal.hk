@@ -35,12 +35,12 @@ let (
     SIGTERM os.Signal = 15
 )
 
-func enable(sig int)
-func disable(sig int)
-func ignore(sig int)
-func reset(sig int)
-func snapshot(last mut []int)
-func wait(mask int, last mut []int) int
+func enable(sig i64)
+func disable(sig i64)
+func ignore(sig i64)
+func reset(sig i64)
+func snapshot(last mut []i64)
+func wait(mask i64, last mut []i64) i64
 func bump()
 
 // A Relay delivers signals to one channel until Stop.
@@ -62,21 +62,21 @@ func Notify(c chan os.Signal, sigs ...os.Signal) Relay {
     }
     let mut mask = 0
     for s in list {
-        let n = int(s)
+        let n = i64(s)
         if n <= 0 || n >= 64 || n == 9 {
             continue // SIGKILL (and SIGSTOP) cannot be caught
         }
         mask |= 1 << n
         enable(n)
     }
-    let mut last = make([]int, 65)
+    let mut last = make([]i64, 65)
     snapshot(mut last)
     let quit = make(chan bool, 1)
     thread.Spawn(relay(c, mask, last, quit))
     return Relay{ sigs: list, quit: quit, once: make(chan bool, 1) }
 }
 
-func relay(c chan os.Signal, mask int, last own []int, quit chan bool) {
+func relay(c chan os.Signal, mask i64, last own []i64, quit chan bool) {
     let mut seen = last
     for {
         let s = wait(mask, mut seen)
@@ -115,7 +115,7 @@ func (r Relay) Stop() {
         }
     }
     for s in r.sigs {
-        let n = int(s)
+        let n = i64(s)
         if n > 0 && n < 64 && n != 9 {
             disable(n)
         }
@@ -156,7 +156,7 @@ func watch(c chan os.Signal, ctx context.Context, cancel own func(), r own Relay
 // Ignore makes the signals do nothing at all (not even end the program).
 func Ignore(sigs ...os.Signal) {
     for s in sigs {
-        ignore(int(s))
+        ignore(i64(s))
     }
 }
 
@@ -164,6 +164,6 @@ func Ignore(sigs ...os.Signal) {
 // want them.
 func Reset(sigs ...os.Signal) {
     for s in sigs {
-        reset(int(s))
+        reset(i64(s))
     }
 }

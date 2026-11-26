@@ -7,15 +7,15 @@ import "fmt"
 import "strings"
 
 struct Counter {
-    n    int
+    n    i64
     name string
 }
 
-func (c mut Counter) Add(k int) {
+func (c mut Counter) Add(k i64) {
     c.n += k
 }
 
-func (c Counter) Get() int {
+func (c Counter) Get() i64 {
     return c.n
 }
 
@@ -24,26 +24,26 @@ func (c Counter) Label(prefix string, parts ...string) string {
 }
 
 interface Getter {
-    Get() int
+    Get() i64
 }
 
-func apply(f func(int), xs []int) {
+func apply(f func(i64), xs []i64) {
     for x in xs {
         f(x)
     }
 }
 
-func getter(c own Counter) func() int {
+func getter(c own Counter) func() i64 {
     return c.Get
 }
 
 struct Holder {
-    f func() int
+    f func() i64
 }
 
 func main() {
     let mut c = Counter{ name: "c" }
-    apply(c.Add, []int{1, 2, 3})
+    apply(c.Add, []i64{1, 2, 3})
     fmt.Println(c.n)
     let get = c.Get
     fmt.Println(get())
@@ -55,6 +55,6 @@ func main() {
     fmt.Println(ig())
     let h = Holder{ f: c.Get }
     fmt.Println(h.f())
-    let fs = []func() int{g, h.f}
+    let fs = []func() i64{g, h.f}
     fmt.Println(len(fs))
 }

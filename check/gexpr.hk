@@ -9,7 +9,7 @@ import "strconv"
 import "strings"
 import "syntax"
 
-func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, int, bool) {
+func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
     let lv, isLit = g.c.litVal(e)
     if isLit {
         let s, t = g.constText(lv, exprPos(e))
@@ -163,7 +163,7 @@ func (g mut Gen) value(p load.Program, e syntax.Expr) string {
 }
 
 // knownType is the checked type of e, or -1 (Go's nil).
-func (g Gen) knownType(e syntax.Expr) int {
+func (g Gen) knownType(e syntax.Expr) i64 {
     let id = exprId(e)
     if g.c.info.Types.has(id) {
         let t, _ = g.c.info.Types.get(id)
@@ -173,7 +173,7 @@ func (g Gen) knownType(e syntax.Expr) int {
 }
 
 // move evaluates e in a consuming position.
-func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
+func (g mut Gen) move(p load.Program, e syntax.Expr) (string, i64) {
     let kt = g.knownType(e)
     if kt >= 0 && g.c.isCopy(kt) && !g.plainCopy(kt) && !g.c.info.SpecMoves.has(exprId(e)) {
         // a copy of chan handles held by a variable, field or element counts
@@ -251,8 +251,8 @@ func (g mut Gen) move(p load.Program, e syntax.Expr) (string, int) {
 }
 
 // constTypeOf is constant k's type: t (from its value), or its defined
-// type (time.Second is a Duration, not an int).
-func (g Gen) constTypeOf(k int, t int) int {
+// type (time.Second is a Duration, not an i64).
+func (g Gen) constTypeOf(k i64, t i64) i64 {
     if g.c.info.ConstTypes.has(k) {
         let ct, _ = g.c.info.ConstTypes.get(k)
         if ct >= 0 && g.c.ts.list[ct].Defined {
@@ -310,7 +310,7 @@ func (g Gen) rootIsTemp(e syntax.Expr) bool {
 // tempField returns the address of field sel of a temporary (see
 // rootIsTemp). The temporary is not dropped as a whole: its other fields
 // become temporaries of the statement.
-func (g mut Gen) tempField(p load.Program, sel syntax.SelectorExpr) (string, int) {
+func (g mut Gen) tempField(p load.Program, sel syntax.SelectorExpr) (string, i64) {
     let mut base = ""
     let mut bt = 0
     if sel.X is syntax.ESelector(inner) {
@@ -345,7 +345,7 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
             return !g.c.info.Sels.has(s.Id)
         }
         syntax.EIndex(x) {
-            return !g.c.info.Insts.has(x.Id) && !g.c.info.GenVariants.has(x.Id) // Max[int], None[int] are values
+            return !g.c.info.Insts.has(x.Id) && !g.c.info.GenVariants.has(x.Id) // Max[i64], None[i64] are values
         }
         syntax.ECall(call) {
             return isEntryCall(call) // a range loop's map entry
@@ -367,7 +367,7 @@ func isEntryCall(call syntax.CallExpr) bool {
 // entryPlace is the address of map entry i's key or value, .key(m, i) or
 // .val(m, i), and its type. An integer-like key is stored as an i64: its
 // address is the i64's (read it with keyFrom).
-func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, int, bool) {
+func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, i64, bool) {
     let addr, mt = g.subject(p, call.Args[0].X)
     let idx = g.value(p, call.Args[1].X)
     let es, _ = g.mapArgs(mt)
@@ -394,14 +394,14 @@ func (g mut Gen) entryPlace(p load.Program, call syntax.CallExpr) (string, int, 
     return e, key, g.c.ts.u(key) != TString
 }
 
-// genVariant is a generic enum's variant used as a value (None, None[int]).
-func (g mut Gen) genVariant(p load.Program, id int, pos syntax.Pos) (string, int, bool) {
+// genVariant is a generic enum's variant used as a value (None, None[i64]).
+func (g mut Gen) genVariant(p load.Program, id i64, pos syntax.Pos) (string, i64, bool) {
     let vr, _ = g.c.info.GenVariants.get(id)
     return g.variant(p, vr.Named, vr.Index, -1, pos), g.c.ts.named[vr.Named].T, true
 }
 
 // place returns the address of a variable, field or element.
-func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
+func (g mut Gen) place(p load.Program, e syntax.Expr) (string, i64, bool) {
     if !g.isPlaceExpr(e) && !isIdent(e) {
         return "", 0, false
     }
@@ -497,7 +497,7 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, int, bool) {
 
 // view makes the header of x[lo:hi] (a []T, or a string with cap -1: a
 // view is never dropped, and clone copies it) and returns its address.
-func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
+func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, i64, bool) {
     let base, bt = g.subject(p, x.X)
     let k = g.c.ts.kind(bt)
     let mut buf = base
@@ -560,7 +560,7 @@ func (g mut Gen) view(p load.Program, x syntax.IndexExpr) (string, int, bool) {
 // subject returns the address of what a field, index, method or is
 // applies to: a place, or a temporary. Pointers are dereferenced (and a
 // zero *T is allocated on first use).
-func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, int) {
+func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, i64) {
     let mut addr, t, ok = g.place(p, e)
     if !ok {
         let v, vt, owned = g.expr(p, e)
@@ -579,7 +579,7 @@ func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, int) {
 // the box was never used. A read can be shared (rc.read's readers run at
 // once), so the new box is installed by a compare-and-swap: a reader that
 // loses frees its box and takes the winner's.
-func (g mut Gen) derefBox(addr string, elem int, pos syntax.Pos) string {
+func (g mut Gen) derefBox(addr string, elem i64, pos syntax.Pos) string {
     let q = g.newTmp()
     let null = g.newTmp()
     g.emit(sp("%s = load atomic ptr, ptr %s acquire, align 8", q, addr))
@@ -609,7 +609,7 @@ func (g mut Gen) derefBox(addr string, elem int, pos syntax.Pos) string {
     return r
 }
 
-// indexInt evaluates an index as an i64 (a u64 above the int range is
+// indexInt evaluates an index as an i64 (a u64 above the i64 range is
 // negative, so it fails the unsigned bounds check).
 func (g mut Gen) indexInt(p load.Program, e syntax.Expr) string {
     let v, t, _ = g.expr(p, e)
@@ -678,7 +678,7 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
 // that (in a later argument's call), the unwind drops it. It returns the
 // flag that unpend clears ("" if there is nothing to do: no goroutines,
 // or nothing to drop).
-func (g mut Gen) pend(v string, t int, pos syntax.Pos) string {
+func (g mut Gen) pend(v string, t i64, pos syntax.Pos) string {
     if !g.usesGo || !g.needsDrop(t) {
         return ""
     }
@@ -749,7 +749,7 @@ func (g mut Gen) plusParts(p load.Program, e syntax.Expr, parts mut []string) {
 }
 
 // variant builds an enum value; call is the CallExpr of its payload, or -1.
-func (g mut Gen) variant(p load.Program, n int, idx int, call int, pos syntax.Pos) string {
+func (g mut Gen) variant(p load.Program, n i64, idx i64, call i64, pos syntax.Pos) string {
     let t = g.c.ts.named[n].T
     let lt = g.typeOf(t, pos)
     let addr = g.alloca(lt)
@@ -758,14 +758,14 @@ func (g mut Gen) variant(p load.Program, n int, idx int, call int, pos syntax.Po
     return g.variantRest(p, n, idx, addr, lt, pos)
 }
 
-func (g mut Gen) variantRest(p load.Program, n int, idx int, addr string, lt string, pos syntax.Pos) string {
+func (g mut Gen) variantRest(p load.Program, n i64, idx i64, addr string, lt string, pos syntax.Pos) string {
     let v = g.newTmp()
     g.emit(sp("%s = load %s, ptr %s", v, lt, addr))
     return v
 }
 
 // variantCall builds an enum value from a call's arguments.
-func (g mut Gen) variantCall(p load.Program, n int, idx int, call syntax.CallExpr) string {
+func (g mut Gen) variantCall(p load.Program, n i64, idx i64, call syntax.CallExpr) string {
     let t = g.c.ts.named[n].T
     let pos = call.Pos
     let lt = g.typeOf(t, pos)
@@ -819,7 +819,7 @@ func (g mut Gen) arrayLit(p load.Program, e syntax.ArrayLit) string {
 }
 
 // fixedLit builds [N]T{...}: the elements given, then zeros.
-func (g mut Gen) fixedLit(p load.Program, e syntax.ArrayLit, at int) string {
+func (g mut Gen) fixedLit(p load.Program, e syntax.ArrayLit, at i64) string {
     let elem = g.c.ts.elem(at)
     let lt = g.typeOf(at, e.Pos)
     let mut acc = "zeroinitializer"
@@ -880,7 +880,7 @@ func (g mut Gen) isExpr(p load.Program, e syntax.IsExpr) string {
 
 // ---------- operators ----------
 
-func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, int) {
+func (g mut Gen) binary(p load.Program, e syntax.BinaryExpr) (string, i64) {
     if e.Op == "&&" || e.Op == "||" {
         return g.logical(p, e)
     }
@@ -982,7 +982,7 @@ func eqPred(op string) string {
     return ""
 }
 
-func (g mut Gen) stringCmp(e syntax.BinaryExpr, l string, r string) (string, int) {
+func (g mut Gen) stringCmp(e syntax.BinaryExpr, l string, r string) (string, i64) {
     let v = g.newTmp()
     if e.Op == "==" || e.Op == "!=" {
         let eq = g.newTmp()
@@ -1015,7 +1015,7 @@ func relPred(op string) string {
     return "sge"
 }
 
-func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
+func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, i64) {
     let l = g.value(p, e.L)
     let start = g.curLabel()
     let rhs = g.newLabel("rhs")
@@ -1055,7 +1055,7 @@ func (g mut Gen) logical(p load.Program, e syntax.BinaryExpr) (string, int) {
 
 // signed is Go's signedness: runes and the signed kinds (and, after an
 // error, anything else) are signed.
-func (g Gen) signed(t int) bool {
+func (g Gen) signed(t i64) bool {
     if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && g.c.ts.u(t) != TRune) {
         return true
     }
@@ -1066,7 +1066,7 @@ func (g Gen) signed(t int) bool {
 }
 
 // basicName is the name signedness reports a type under.
-func (g Gen) basicName(t int) string {
+func (g Gen) basicName(t i64) string {
     if g.c.ts.kind(t) != KBasic || (!g.c.ts.list[t].IsInt && g.c.ts.u(t) != TRune) {
         return "int"
     }
@@ -1074,7 +1074,7 @@ func (g Gen) basicName(t int) string {
 }
 
 // kindMin is the minimum of the integer kind of t (Go's kindMin[b.Int]).
-func (g Gen) kindMin(t int) string {
+func (g Gen) kindMin(t i64) string {
     let mut k = IKInt
     if g.c.ts.kind(t) == KBasic && g.c.ts.list[t].IsInt {
         k = g.c.ts.list[t].Int
@@ -1082,7 +1082,7 @@ func (g Gen) kindMin(t int) string {
     return kindMinText(k)
 }
 
-func kindMinText(k int) string {
+func kindMinText(k i64) string {
     if k == IKI8 {
         return "-128"
     } else if k == IKI16 {
@@ -1095,7 +1095,7 @@ func kindMinText(k int) string {
     return "0"
 }
 
-func kindMaxText(k int) string {
+func kindMaxText(k i64) string {
     if k == IKI8 {
         return "127"
     } else if k == IKI16 {
@@ -1112,7 +1112,7 @@ func kindMaxText(k int) string {
     return "9223372036854775807"
 }
 
-func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string, t int) (string, int) {
+func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string, t i64) (string, i64) {
     let l = l0
     let mut r = r0
     let lt = g.typeOf(t, e.Pos)
@@ -1249,7 +1249,7 @@ func (g mut Gen) intOp(p load.Program, e syntax.BinaryExpr, l0 string, r0 string
 
 // shift follows Honk: a negative count panics; a count of the width or
 // more gives 0 (or -1 for a negative signed value under >>).
-func (g mut Gen) shift(e syntax.BinaryExpr, l string, r string, t int) (string, int) {
+func (g mut Gen) shift(e syntax.BinaryExpr, l string, r string, t i64) (string, i64) {
     let lt = g.typeOf(t, e.Pos)
     let signed = g.signed(t)
     let ct = g.c.typeOf(e.R)
@@ -1290,12 +1290,12 @@ func (g mut Gen) shift(e syntax.BinaryExpr, l string, r string, t int) (string, 
     return v, t
 }
 
-func llBits(lt string) int {
+func llBits(lt string) i64 {
     let n, _ = strconv.Atoi(strings.TrimPrefix(lt, "i"))
     return n
 }
 
-func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string, t int) (string, int) {
+func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string, t i64) (string, i64) {
     let v = g.newTmp()
     let lt = g.llType(t)
     let op = e.Op
@@ -1343,7 +1343,7 @@ func (g mut Gen) floatOp(e syntax.BinaryExpr, l string, r string, t int) (string
     return v, TBool
 }
 
-func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, int) {
+func (g mut Gen) unary(p load.Program, e syntax.UnaryExpr) (string, i64) {
     let x = g.value(p, e.X)
     let t = g.c.typeOf(e.X)
     let v = g.newTmp()
@@ -1456,7 +1456,7 @@ func (g mut Gen) panicCall(call string) {
 
 // call emits a call and returns its result: a value, an aggregate for
 // several results, or "" for none.
-func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
+func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []i64) {
     if g.c.info.Embeds.has(call.Id) {
         // embed.File: the contents, read when compiling, as a static string
         let mut text, _ = g.c.info.Embeds.getClone(call.Id)
@@ -1483,7 +1483,7 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
     if k == CallFunc || k == CallMethod || k == CallTypeMethod || k == CallValue {
         return g.userCall(p, call, ci)
     } else if k == CallVariant {
-        let mut rs []int
+        let mut rs []i64
         append(mut rs, g.c.ts.named[ci.VNamed].T)
         return g.variantCall(p, ci.VNamed, ci.VIndex, call), rs
     } else if k == CallBuiltin {
@@ -1506,7 +1506,7 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         let ge, _ = g.c.info.PoolGos.get(call.Id)
         if call.Args[0].X is syntax.ECall(inner) {
             let v, t = g.goStart(p, ge, call.Pos, inner, "-1")
-            let mut rs []int
+            let mut rs []i64
             if v == "" {
                 return "", rs
             }
@@ -1526,7 +1526,7 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
             let ge, _ = g.c.info.PoolGos.get(call.Id)
             if call.Args[0].X is syntax.ECall(inner) {
                 let v, t = g.goStart(p, ge, call.Pos, inner, id)
-                let mut rs []int
+                let mut rs []i64
                 if v == "" {
                     return "", rs
                 }
@@ -1536,7 +1536,7 @@ func (g mut Gen) call(p load.Program, call syntax.CallExpr) (string, []int) {
         }
     }
     g.errorf(call.Pos, sp("calling %s", exprString(call.Fun)))
-    let mut rs []int
+    let mut rs []i64
     append(mut rs, TInt)
     return "0", rs
 }
@@ -1592,7 +1592,7 @@ func (g mut Gen) arg(p load.Program, x syntax.Expr, pt PType) string {
 
 // readArg evaluates a by-value read argument; a *T passed as a T is read
 // through its box.
-func (g mut Gen) readArg(p load.Program, x syntax.Expr, t int) string {
+func (g mut Gen) readArg(p load.Program, x syntax.Expr, t i64) string {
     if !g.c.info.DerefArgs.has(exprId(x)) && g.c.ts.kind(t) == KPointer {
         // a box passed to read: a never-used one gets its box now, in the
         // argument's place (or temporary), so that a read through the
@@ -1618,7 +1618,7 @@ func (g mut Gen) readArg(p load.Program, x syntax.Expr, t int) string {
 
 // throughBoxes follows the boxes of the *T (or **T...) stored at addr to
 // the value, allocating a never-used one.
-func (g mut Gen) throughBoxes(addr0 string, t0 int, pos syntax.Pos) string {
+func (g mut Gen) throughBoxes(addr0 string, t0 i64, pos syntax.Pos) string {
     let mut addr = addr0
     let mut t = t0
     for g.c.ts.kind(t) == KPointer {
@@ -1633,7 +1633,7 @@ func (g mut Gen) throughBoxes(addr0 string, t0 int, pos syntax.Pos) string {
 // std/simd native's result on its parameters (simd's methods): it can
 // neither panic nor block, so a call to it needs no call mark or stop
 // check, and calling it keeps a function a leaf.
-func (g mut Gen) pureFunc(p load.Program, fd int) bool {
+func (g mut Gen) pureFunc(p load.Program, fd i64) bool {
     if g.pureMemo.has(fd) {
         let r, _ = g.pureMemo.get(fd)
         return r
@@ -1702,7 +1702,7 @@ func plainArg(x syntax.Expr) bool {
 // by the address of the original.
 // callRoots notes what the call's mut arguments may change (unreachedByCall).
 func (g mut Gen) callRoots(call syntax.CallExpr, ci CallInfo) {
-    g.mutRoots = map[int]bool{}
+    g.mutRoots = map[i64]bool{}
     g.aliasAll = false
     g.rootsKnown = true
     let rf = recvFun(call.Fun)
@@ -1737,7 +1737,7 @@ func (g mut Gen) noteMutRoot(x syntax.Expr) {
 
 // ownedRoot: sym is storage of this function's own (an owning local, or
 // a parameter), not a binding into something else.
-func (g Gen) ownedRoot(sym int) bool {
+func (g Gen) ownedRoot(sym i64) bool {
     let ps, ok = g.c.info.Params.get(g.fd)
     if ok {
         for s in ps {
@@ -1768,7 +1768,7 @@ func (g mut Gen) unreachedByCall(x syntax.Expr) bool {
 }
 
 // impureFrom: an argument of call from index k on runs code.
-func (g Gen) impureFrom(call syntax.CallExpr, k int) bool {
+func (g Gen) impureFrom(call syntax.CallExpr, k i64) bool {
     for j in k..len(call.Args) {
         if !g.c.pureExpr(call.Args[j].X) {
             return true
@@ -1789,7 +1789,7 @@ func (g mut Gen) callMayAlias(ci CallInfo) bool {
     return false
 }
 
-func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let mut args []string
     let mut pending []string // flags of owned arguments not passed yet (see pend)
     let mut callee = ""
@@ -1915,7 +1915,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         g.stopCheckResult(v, rt, results)
     }
     if v == "" {
-        let mut none []int
+        let mut none []i64
         return "", none
     }
     return v, results
@@ -1988,7 +1988,7 @@ func (g mut Gen) varArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos 
 
 // mapKey evaluates a key for the runtime: an i64 (integer kinds, bool,
 // rune, an enum's tag) or a %str. A string key is moved if own is set.
-func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (string, string) {
+func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt i64, own_ bool) (string, string) {
     let key = g.c.ts.list[mt].Elem
     if g.c.ts.u(key) == TString {
         let mut sk = ""
@@ -2026,7 +2026,7 @@ func (g mut Gen) mapKey(p load.Program, x syntax.Expr, mt int, own_ bool) (strin
 
 // encodeKey returns the encoding of the key of type key at addr: a new
 // string (keyEncFn).
-func (g mut Gen) encodeKey(addr string, key int) string {
+func (g mut Gen) encodeKey(addr string, key i64) string {
     let sp_ = g.alloca("%str")
     g.emit(sp("store %%str zeroinitializer, ptr %s", sp_))
     g.emit(sp("call void %s(ptr %s, ptr %s)", g.keyEncFn(key), sp_, addr))
@@ -2037,7 +2037,7 @@ func (g mut Gen) encodeKey(addr string, key int) string {
 
 // lookupKey evaluates a key for a lookup (has, get, del) and finds it; an
 // encoded key's string is freed once found.
-func (g mut Gen) lookupKey(p load.Program, x syntax.Expr, mt int, addr string, isStr string, es string) (string, string, string) {
+func (g mut Gen) lookupKey(p load.Program, x syntax.Expr, mt i64, addr string, isStr string, es string) (string, string, string) {
     let ik, sk = g.mapKey(p, x, mt, false)
     let m, idx, found = g.mapFind(addr, ik, sk, isStr, es)
     if g.encodedKey(mt) {
@@ -2047,7 +2047,7 @@ func (g mut Gen) lookupKey(p load.Program, x syntax.Expr, mt int, addr string, i
 }
 
 // keyFrom turns a key stored as an i64 back into a value of type k.
-func (g mut Gen) keyFrom(v string, k int, pos syntax.Pos) string {
+func (g mut Gen) keyFrom(v string, k i64, pos syntax.Pos) string {
     let lt = g.typeOf(k, pos)
     let r = g.newTmp()
     if lt == "i64" {
@@ -2092,7 +2092,7 @@ func (g mut Gen) mapValueOrStart(found string, vt string) (string, string) {
 }
 
 // mapValueOrEnd stores hit's value and builds { V, i1 }.
-func (g mut Gen) mapValueOrEnd(out string, end string, hit string, found string, vt string, results []int, pos syntax.Pos) string {
+func (g mut Gen) mapValueOrEnd(out string, end string, hit string, found string, vt string, results []i64, pos syntax.Pos) string {
     g.emit(sp("store %s %s, ptr %s", vt, hit, out))
     g.terminate(sp("br label %%%s", end))
     g.startBlock(end)
@@ -2137,7 +2137,7 @@ func (g mut Gen) mapBorrow(p load.Program, call syntax.CallExpr) (string, string
 
 // mapMethod compiles m.has, get, set, del and keys.
 // rcMethod compiles r.read(f), r.update(f), r.get(), r.set(v), r.count().
-func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let mut rt = 0
     let mut q = ""
@@ -2151,7 +2151,7 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let et = g.typeOf(elem, pos)
     let at = g.strConst(g.c.posText(pos))
     let name = ci.Name
-    let mut rs []int
+    let mut rs []i64
     if name == "weak" {
         g.emit(sp("call void @honk_rc_weak_retain(ptr %s)", q))
         append(mut rs, g.c.ts.weakOf(elem))
@@ -2232,7 +2232,7 @@ func (g mut Gen) rcMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (st
 
 // mapSet stores key keyX and value valX (moved) in the map at addr of
 // type mt (m.set, map literals).
-func (g mut Gen) mapSet(p load.Program, addr string, mt int, keyX syntax.Expr, valX syntax.Expr, pos syntax.Pos) {
+func (g mut Gen) mapSet(p load.Program, addr string, mt i64, keyX syntax.Expr, valX syntax.Expr, pos syntax.Pos) {
     let es, isStr = g.mapArgs(mt)
     let et = g.mapEntryType(mt)
     let key = g.c.ts.list[mt].Elem
@@ -2289,7 +2289,7 @@ func (g mut Gen) mapSet(p load.Program, addr string, mt int, keyX syntax.Expr, v
     g.startBlock(end)
 }
 
-func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let mut addr = ""
     let mut mt = 0
@@ -2320,7 +2320,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         }
         "set" {
             g.mapSet(p, addr, mt, call.Args[0].X, call.Args[1].X, pos)
-            let mut none []int
+            let mut none []i64
             return "", none
         }
         "del" {
@@ -2393,7 +2393,7 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
 }
 
 // convertInt converts to kind k, panicking when the value does not fit.
-func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k int) string {
+func (g mut Gen) convertInt(p load.Program, call syntax.CallExpr, k i64) string {
     let mut v, t, _ = g.expr(p, call.Args[0].X)
     let to = intType(k)
     let tlt = g.typeOf(to, call.Pos)

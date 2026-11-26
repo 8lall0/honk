@@ -16,11 +16,11 @@ struct QUICServer {
     params     []u8
     inbuf      [4][]u8
     out        [4][]u8
-    state      int // 0 ClientHello, 1 the second ClientHello (after a retry), 2 client Finished, 3 done
+    state      i64 // 0 ClientHello, 1 the second ClientHello (after a retry), 2 client Finished, 3 done
     st         suite
-    suiteId    int
+    suiteId    i64
     transcript []u8
-    retryGroup int
+    retryGroup i64
     cHS        []u8
     sHS        []u8
     cAP        []u8
@@ -28,7 +28,7 @@ struct QUICServer {
     peerParams []u8
     alpn       string
     serverName string
-    alert      int // the alert of a failure (QUIC sends it as CRYPTO_ERROR 0x100 + alert)
+    alert      i64 // the alert of a failure (QUIC sends it as CRYPTO_ERROR 0x100 + alert)
 }
 
 // NewQUICServer starts a handshake that answers with transport
@@ -41,7 +41,7 @@ func NewQUICServer(config Config, params []u8) QUICServer {
     return QUICServer{ config: clone(config), params: clone(params) }
 }
 
-func (q mut QUICServer) Out(level int) []u8 {
+func (q mut QUICServer) Out(level i64) []u8 {
     return take(mut q.out[level])
 }
 
@@ -60,7 +60,7 @@ func (q QUICServer) ApplicationSecrets() ([]u8, []u8, bool) {
     return clone(q.cAP), clone(q.sAP), len(q.sAP) > 0
 }
 
-func (q QUICServer) CipherSuite() int {
+func (q QUICServer) CipherSuite() i64 {
     return q.suiteId
 }
 
@@ -79,16 +79,16 @@ func (q QUICServer) ServerName() string {
 }
 
 // Alert is the TLS alert of a failed handshake (0: none).
-func (q QUICServer) Alert() int {
+func (q QUICServer) Alert() i64 {
     return q.alert
 }
 
-func (q mut QUICServer) next(level int) ([]u8, bool) {
+func (q mut QUICServer) next(level i64) ([]u8, bool) {
     let b = q.inbuf[level]
     if len(b) < 4 {
         return []u8{}, false
     }
-    let n = 4 + ((int(b[1]) << 16) | (int(b[2]) << 8) | int(b[3]))
+    let n = 4 + ((i64(b[1]) << 16) | (i64(b[2]) << 8) | i64(b[3]))
     if len(b) < n {
         return []u8{}, false
     }
@@ -98,13 +98,13 @@ func (q mut QUICServer) next(level int) ([]u8, bool) {
     return msg, true
 }
 
-func (q mut QUICServer) fail(alert int, err own error) error {
+func (q mut QUICServer) fail(alert i64, err own error) error {
     q.alert = alert
     return err
 }
 
 // Feed adds CRYPTO data the client sent at level and advances.
-func (q mut QUICServer) Feed(level int, data []u8) error {
+func (q mut QUICServer) Feed(level i64, data []u8) error {
     putBytes(mut q.inbuf[level], data)
     for {
         let mut lv = QUICInitial
@@ -130,7 +130,7 @@ func (q mut QUICServer) Feed(level int, data []u8) error {
 
 // hello answers a ClientHello: a HelloRetryRequest, or the whole flight.
 func (q mut QUICServer) hello(msg []u8) error {
-    if int(msg[0]) != typeClientHello {
+    if i64(msg[0]) != typeClientHello {
         return q.fail(alertUnexpectedMessage, error("tls: unexpected message; expected ClientHello"))
     }
     let ch, ok = parseClientHello(msg)
@@ -144,7 +144,7 @@ func (q mut QUICServer) hello(msg []u8) error {
         return q.fail(alertMissingExtension, error("tls: client did not send QUIC transport parameters"))
     }
     if q.state == 0 {
-        let prefs = []int{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
+        let prefs = []i64{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
         for let mut i = 0; i < len(prefs) && q.suiteId == 0; i++ {
             if hasInt(ch.suites, prefs[i]) {
                 q.suiteId = prefs[i]
@@ -168,7 +168,7 @@ func (q mut QUICServer) hello(msg []u8) error {
         if q.state == 1 {
             return q.fail(alertIllegalParameter, error("tls: client sent invalid key share in second ClientHello"))
         }
-        let wants = []int{X25519, CurveP256, CurveP384}
+        let wants = []i64{X25519, CurveP256, CurveP384}
         for let mut i = 0; i < len(wants) && q.retryGroup == 0; i++ {
             if hasInt(ch.groups, wants[i]) {
                 q.retryGroup = wants[i]
@@ -253,7 +253,7 @@ func (q mut QUICServer) hello(msg []u8) error {
 
 func (q mut QUICServer) clientFinished(msg []u8) error {
     let s = q.st
-    if int(msg[0]) != typeFinished {
+    if i64(msg[0]) != typeFinished {
         return q.fail(alertUnexpectedMessage, error("tls: unexpected message; expected client Finished"))
     }
     if len(msg) != 4 + s.hashLen() || !sameBytes(msg[4:], s.finished(q.cHS, q.transcript)) {

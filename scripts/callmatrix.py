@@ -26,7 +26,7 @@ PRELUDE = '''module main
 import "fmt"
 struct S { name string, items []string }
 let C1 = 1
-func at(n int) int { return n }
+func at(n i64) i64 { return n }
 func mk() []S {
     let mut xs []S
     for n in 0..4 {

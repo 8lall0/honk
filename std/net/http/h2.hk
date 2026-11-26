@@ -36,17 +36,17 @@ let h2Window = 16777216
 // h2conn is the state of an HTTP/2 client connection.
 struct h2conn {
     dec        hpack.Decoder
-    nextStream int
-    maxFrame   int // the server's SETTINGS_MAX_FRAME_SIZE
-    sendWindow int // the connection's send window
-    initWindow int // the server's SETTINGS_INITIAL_WINDOW_SIZE
-    recvd      int // bytes received since the last connection WINDOW_UPDATE
+    nextStream i64
+    maxFrame   i64 // the server's SETTINGS_MAX_FRAME_SIZE
+    sendWindow i64 // the connection's send window
+    initWindow i64 // the server's SETTINGS_INITIAL_WINDOW_SIZE
+    recvd      i64 // bytes received since the last connection WINDOW_UPDATE
     goaway     bool
-    maxStreams int // the server's SETTINGS_MAX_CONCURRENT_STREAMS
+    maxStreams i64 // the server's SETTINGS_MAX_CONCURRENT_STREAMS
 }
 
 // h2ErrorName is an error code's name (RFC 9113 §7).
-func h2ErrorName(code int) string {
+func h2ErrorName(code i64) string {
     let names = []string{"NO_ERROR", "PROTOCOL_ERROR", "INTERNAL_ERROR", "FLOW_CONTROL_ERROR", "SETTINGS_TIMEOUT", "STREAM_CLOSED",
         "FRAME_SIZE_ERROR", "REFUSED_STREAM", "CANCEL", "COMPRESSION_ERROR", "CONNECT_ERROR", "ENHANCE_YOUR_CALM", "INADEQUATE_SECURITY",
         "HTTP_1_1_REQUIRED"}
@@ -56,11 +56,11 @@ func h2ErrorName(code int) string {
     return format("unknown error code 0x%v", strconv.FormatInt(code, 16))
 }
 
-func be32(p []u8, at int) int {
-    return (int(p[at]) << 24) | (int(p[at + 1]) << 16) | (int(p[at + 2]) << 8) | int(p[at + 3])
+func be32(p []u8, at i64) i64 {
+    return (i64(p[at]) << 24) | (i64(p[at + 1]) << 16) | (i64(p[at + 2]) << 8) | i64(p[at + 3])
 }
 
-func writeFrame(c mut transport, typ int, flags int, stream int, payload []u8) error {
+func writeFrame(c mut transport, typ i64, flags i64, stream i64, payload []u8) error {
     let mut f []u8
     let n = len(payload)
     append(mut f, u8((n >> 16) & 255))
@@ -79,7 +79,7 @@ func writeFrame(c mut transport, typ int, flags int, stream int, payload []u8) e
     return error.No
 }
 
-func u32be(v int) []u8 {
+func u32be(v i64) []u8 {
     return []u8{u8((v >> 24) & 255), u8((v >> 16) & 255), u8((v >> 8) & 255), u8(v & 255)}
 }
 
@@ -89,28 +89,28 @@ func h2Start(c mut transport) (h2conn, error) {
         maxStreams: 1000 }
     let _, ?perr = c.Write([]u8(h2Preface))
     // ENABLE_PUSH = 0, INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE = 10 MB
-    let ?serr = writeFrame(mut c, frameSettings, 0, 0, settingsPayload([]int{2, 0, 4, h2StreamWindow, 6, 10485760}))
+    let ?serr = writeFrame(mut c, frameSettings, 0, 0, settingsPayload([]i64{2, 0, 4, h2StreamWindow, 6, 10485760}))
     let ?werr = writeFrame(mut c, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
     return st, error.No
 }
 
 // h2Frame is a frame read from the server.
 struct h2Frame {
-    typ     int
-    flags   int
-    stream  int
+    typ     i64
+    flags   i64
+    stream  i64
     payload []u8
 }
 
 // readFrameWithin is the next frame, waiting for it up to wait ns (< 0:
 // as long as it takes); false if none came in time. Nothing is consumed
 // until a whole frame is buffered, so a timeout loses nothing.
-func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait time.Duration) (h2Frame, bool, error) {
+func readFrameWithin(rd mut reader, c mut transport, maxSize i64, wait time.Duration) (h2Frame, bool, error) {
     for {
         let have = rd.buffered()
         if have >= 9 {
             let at = rd.start
-            let n = (int(rd.buf[at]) << 16) | (int(rd.buf[at + 1]) << 8) | int(rd.buf[at + 2])
+            let n = (i64(rd.buf[at]) << 16) | (i64(rd.buf[at + 1]) << 8) | i64(rd.buf[at + 2])
             if n > maxSize {
                 return h2Frame{}, false, errFrameTooLarge
             }
@@ -139,7 +139,7 @@ func readFrameWithin(rd mut reader, c mut transport, maxSize int, wait time.Dura
 let errFrameTooLarge = error("http2: frame too large")
 
 // settingsPayload is a SETTINGS frame's payload of (id, value) pairs.
-func settingsPayload(pairs []int) []u8 {
+func settingsPayload(pairs []i64) []u8 {
     let mut settings []u8
     for let mut i = 0; i + 1 < len(pairs); i += 2 {
         append(mut settings, u8(pairs[i] >> 8))
@@ -154,7 +154,7 @@ func settingsPayload(pairs []int) []u8 {
 
 // writeHeaderBlock sends block as HEADERS (+ CONTINUATION) frames of at
 // most maxFrame bytes; endStream sets END_STREAM on the HEADERS frame.
-func writeHeaderBlock(c mut transport, stream int, block []u8, maxFrame int, endStream bool) error {
+func writeHeaderBlock(c mut transport, stream i64, block []u8, maxFrame i64, endStream bool) error {
     let mut at = 0
     let mut first = true
     for first || at < len(block) {
@@ -180,14 +180,14 @@ func writeHeaderBlock(c mut transport, stream int, block []u8, maxFrame int, end
     return error.No
 }
 
-func readFrame(rd mut reader, c mut transport, maxSize int) (h2Frame, error) {
+func readFrame(rd mut reader, c mut transport, maxSize i64) (h2Frame, error) {
     let mut head []u8
     let ?herr = rd.take(mut c, 9, mut head)
-    let n = (int(head[0]) << 16) | (int(head[1]) << 8) | int(head[2])
+    let n = (i64(head[0]) << 16) | (i64(head[1]) << 8) | i64(head[2])
     if n > maxSize {
         return h2Frame{}, error(format("http2: frame too large (%v bytes)", n))
     }
-    let mut f = h2Frame{ typ: int(head[3]), flags: int(head[4]), stream: be32(head, 5) & 0x7fffffff }
+    let mut f = h2Frame{ typ: i64(head[3]), flags: i64(head[4]), stream: be32(head, 5) & 0x7fffffff }
     let ?perr = rd.take(mut c, n, mut f.payload)
     return f, error.No
 }
@@ -201,7 +201,7 @@ func unpad(f h2Frame, priority bool) ([]u8, bool) {
         if len(f.payload) < 1 {
             return []u8{}, false
         }
-        let pad = int(f.payload[0])
+        let pad = i64(f.payload[0])
         start = 1
         end -= pad
     }

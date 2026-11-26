@@ -11,7 +11,7 @@ import "strings"
 import "syntax"
 
 // fnValue is the named function fd as a value.
-func (g mut Gen) fnValue(fd int, sig int) string {
+func (g mut Gen) fnValue(fd i64, sig i64) string {
     let name = g.fnNameById(fd)
     let thunk = clone(name[0:len(name) - 1]) + ".fv\""
     if !g.helpers.has(thunk) {
@@ -74,11 +74,11 @@ none:
 // genFn is the state of the function being emitted, saved while a
 // literal's own function is emitted.
 struct genFn {
-    fd        int
-    results   []int
-    tmp       int
-    label     int
-    locals    map[int]cvar
+    fd        i64
+    results   []i64
+    tmp       i64
+    label     i64
+    locals    map[i64]cvar
     scopes    [][]cvar
     temps     []cvar
     loops     []genLoop
@@ -86,8 +86,8 @@ struct genFn {
     cur       string
     body      string
     allocas   string
-    condDepth int
-    dbgSP     int
+    condDepth i64
+    dbgSP     i64
     exitVars  []cvar
     retSlot   string
     retExit   bool
@@ -126,7 +126,7 @@ func (g mut Gen) restoreFn(s own genFn) {
 // funcLit emits a function literal: its environment here, its code as a
 // function of its own. An own closure's value is owned (dropping it
 // releases the env); a borrowing one's is not.
-func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) {
+func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, i64, bool) {
     let sig, _ = g.c.info.Sigs.get(fl.Id)
     let mut caps, _ = g.c.info.Captures.getClone(fl.Id)
     g.lits++
@@ -287,7 +287,7 @@ func (g mut Gen) funcLit(p load.Program, fl syntax.FuncLit) (string, int, bool) 
 
 // envDrop emits the drop function of an own closure's env: it drops the
 // captures that need it (honk_fn_release frees the env).
-func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
+func (g mut Gen) envDrop(name string, envT string, caps []i64, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private void %s(ptr %%p) {\nentry:\n", name))
     for i in 0..len(caps) {
@@ -309,7 +309,7 @@ func (g mut Gen) envDrop(name string, envT string, caps []int, pos syntax.Pos) {
 // of its own. A closure may own a capture that cannot be cloned (a file, a
 // value with a drop method and no clone): cloning that closure panics,
 // naming it (std shares function values instead of cloning them).
-func (g mut Gen) envClone(name string, envT string, caps []int, pos syntax.Pos) {
+func (g mut Gen) envClone(name string, envT string, caps []i64, pos syntax.Pos) {
     let mut h = Helper{}
     h.put(sp("define private ptr %s(ptr %%p) {\nentry:\n", name))
     let n = h.t()

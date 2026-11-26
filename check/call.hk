@@ -10,11 +10,11 @@ import "strconv"
 import "strings"
 import "syntax"
 
-func newCallInfo(kind int) CallInfo {
+func newCallInfo(kind i64) CallInfo {
     return CallInfo{ Kind: kind, Func: -1, VNamed: -1 }
 }
 
-func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
+func (c mut Checker) call(p load.Program, call syntax.CallExpr) i64 {
     // f[T](...): a generic function with explicit type arguments
     match call.Fun {
         syntax.EInst(x) {
@@ -30,7 +30,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             }
             let sym = c.genericSym(x.X)
             if sym >= 0 {
-                let mut targs []int
+                let mut targs []i64
                 for i in 0..len(x.Args) {
                     append(mut targs, c.resolveType(p, x.Args[i], c.mod, c.file))
                 }
@@ -58,7 +58,7 @@ func (c mut Checker) call(p load.Program, call syntax.CallExpr) int {
             if sym >= 0 {
                 let args, ok = indexAsType(x.Index)
                 if ok {
-                    let mut targs []int
+                    let mut targs []i64
                     for i in 0..len(args) {
                         append(mut targs, c.resolveType(p, args[i], c.mod, c.file))
                     }
@@ -182,10 +182,10 @@ func isTypeArg(e syntax.Expr) bool {
     return false
 }
 
-func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name string) int {
+func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym i64, name string) i64 {
     let k = c.syms[sym].Kind
     if k == SymFunc && c.isGeneric(c.syms[sym].Func) {
-        let none []int
+        let none []i64
         return c.genericCall(p, call, c.syms[sym].Func, none, false, name)
     }
     if k == SymFunc {
@@ -199,7 +199,7 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
         return t
     } else if k == SymVariant {
         if c.genVariantOf.has(sym) {
-            let none []int
+            let none []i64
             return c.genVariantCall(p, call, sym, none, false, name)
         }
         return c.variantCall(p, call, c.syms[sym].VNamed, c.syms[sym].VIndex, name)
@@ -225,7 +225,7 @@ func (c mut Checker) callSym(p load.Program, call syntax.CallExpr, sym int, name
 
 // typeParamConversion checks T(x) for a type parameter T: the conversion
 // to the type it stands for in this instance (a basic or defined type).
-func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t int, name string) int {
+func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t i64, name string) i64 {
     if t >= 0 && c.ts.list[t].Defined {
         return c.definedConversion(p, call, t)
     }
@@ -259,9 +259,9 @@ func (c mut Checker) typeParamConversion(p load.Program, call syntax.CallExpr, t
 }
 
 // definedConversion checks Duration(x), a conversion to a defined type:
-// as one to its base (int(x), f64(x), bool(x); a string moved as is), the
+// as one to its base (i64(x), f64(x), bool(x); a string moved as is), the
 // result typed Duration.
-func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t int) int {
+func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i64) i64 {
     let base = c.ts.list[t].Base
     if c.ts.isDefinedComposite(t) {
         // Name(xs) of a slice, array or map: the value, retyped (moved, as own)
@@ -288,7 +288,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
     } else if base == TBool {
         r = c.builtin(p, "bool", call)
     } else {
-        r = c.builtin(p, c.ts.str(base), call) // as int(x), f64(x), rune(x)
+        r = c.builtin(p, c.ts.str(base), call) // as i64(x), f64(x), rune(x)
     }
     if r == TInvalid {
         return TInvalid
@@ -299,7 +299,7 @@ func (c mut Checker) definedConversion(p load.Program, call syntax.CallExpr, t i
     return t
 }
 
-func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 own CallInfo, name string) int {
+func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig i64, ci0 own CallInfo, name string) i64 {
     let mut ci = ci0
     let mut params []PType
     let mut first = 0
@@ -336,7 +336,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig int, ci0 
 // variadicCall checks a call of a function whose last parameter is ...T:
 // the extra arguments are each checked as a T (read or own, like the
 // parameter), or a single xs... passes a []T.
-func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int, params []PType, ci0 own CallInfo, name string) int {
+func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig i64, params []PType, ci0 own CallInfo, name string) i64 {
     let mut ci = ci0
     let fixed = len(params) - 1
     let vp = params[fixed]
@@ -392,7 +392,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig int,
 
 // checkArg checks one argument against a parameter: its mode marker, its
 // type, and that a mut argument is a mutable place. want -1: any type.
-func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname string, i int) int {
+func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname string, i i64) i64 {
     let pos = exprPos(a.X)
     let callee = c.argCallee // before nested calls change it
     let builtin = c.argBuiltin
@@ -478,7 +478,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
 // derefArg reports whether an argument of type t (a *T, or **T...) is
 // passed to a read or mut parameter of type want by borrowing through the
 // box, and records it.
-func (c mut Checker) derefArg(x syntax.Expr, t int, want int) bool {
+func (c mut Checker) derefArg(x syntax.Expr, t i64, want i64) bool {
     if c.ts.kind(t) != KPointer || want < 0 || want == TInvalid || c.ts.assignable(t, want) {
         return false
     }
@@ -494,7 +494,7 @@ func (c mut Checker) derefArg(x syntax.Expr, t int, want int) bool {
     return ok
 }
 
-func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr) int {
+func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr) i64 {
     let xt = c.expr(p, f.X)
     if xt == TInvalid {
         c.argsOnly(p, call)
@@ -517,7 +517,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
         return c.ifaceCall(p, call, f, base)
     }
     if !c.ts.named[n].Methods.has(f.Name) && c.genMethodTmpls.has(fmt.Sprintf("%v.%v", n, f.Name)) {
-        let none []int
+        let none []i64
         return c.genericMethodCall(p, call, f, n, none, false)
     }
     if !c.ts.named[n].Methods.has(f.Name) {
@@ -565,7 +565,7 @@ func (c mut Checker) methodCall(p load.Program, call syntax.CallExpr, f syntax.S
 // genMethodOn is the named type whose generic method sel names (x.M
 // with M declared with type parameters), or -1. A module or type
 // qualifier (mod.F[T], Shape.Circle) is not a receiver.
-func (c mut Checker) genMethodOn(p load.Program, sel syntax.SelectorExpr) int {
+func (c mut Checker) genMethodOn(p load.Program, sel syntax.SelectorExpr) i64 {
     if sel.X is syntax.EIdent(id) {
         let s = c.lookup(id.Name, true)
         if s >= 0 && (c.syms[s].Kind == SymModule || c.syms[s].Kind == SymType) {
@@ -583,7 +583,7 @@ func (c mut Checker) genMethodOn(p load.Program, sel syntax.SelectorExpr) int {
 // genericMethodCall calls a method with type parameters of its own:
 // they are inferred from the arguments (or given: x.M[T](...)), and the
 // instance is called as a method.
-func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, n int, explicit []int, hasExplicit bool) int {
+func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, n i64, explicit []i64, hasExplicit bool) i64 {
     let tmpl, _ = c.genMethodTmpls.get(fmt.Sprintf("%v.%v", n, f.Name))
     let name = fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name)
     if c.ts.named[n].Mod != c.mod && !exported(f.Name) {
@@ -621,7 +621,7 @@ func (c mut Checker) genericMethodCall(p load.Program, call syntax.CallExpr, f s
 
 // typeParamAt reports whether parameter i of function fn (an instance)
 // is declared with a bare type parameter (v mut T).
-func (c Checker) typeParamAt(fn int, i int) bool {
+func (c Checker) typeParamAt(fn i64, i i64) bool {
     if !c.funcLoc.has(fn) {
         return false
     }
@@ -639,12 +639,12 @@ func (c Checker) typeParamAt(fn int, i int) bool {
     return false
 }
 
-func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt int) int {
+func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, mt i64) i64 {
     let key = c.ts.list[mt].Elem
     let val = c.ts.list[mt].Val
     let mut recvMode = syntax.ModeRead
     let mut ps []PType
-    let mut rs []int
+    let mut rs []i64
     append(mut ps, PType{ Mode: syntax.ModeRead, T: mt }) // the receiver, replaced below
     match f.Name {
         "has" {
@@ -741,11 +741,11 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
 
 // rcMethod checks a method of an rc T: read(f func(T)), update(f
 // func(mut T)) lend the value; get() T clones it; set(own v) replaces it;
-// count() int is the number of handles.
-func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, rt int) int {
+// count() i64 is the number of handles.
+func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, rt i64) i64 {
     let elem = c.ts.elem(rt)
     let mut ps []PType
-    let mut rs []int
+    let mut rs []i64
     append(mut ps, PType{ Mode: syntax.ModeRead, T: rt })
     if c.ts.kind(rt) == KWeak {
         if f.Name != "upgrade" {
@@ -764,7 +764,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
             mode = syntax.ModeMut
         }
         append(mut fp, PType{ Mode: mode, T: elem })
-        let none []int
+        let none []i64
         append(mut ps, PType{ Mode: syntax.ModeRead, T: c.ts.function(fp, none, false) })
     } else if f.Name == "get" {
         let r = c.clonable(elem)
@@ -792,7 +792,7 @@ func (c mut Checker) rcMethod(p load.Program, call syntax.CallExpr, f syntax.Sel
 
 // ifaceCall checks x.M(args) on an interface value; the method is found
 // at run time from the concrete value.
-func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, it int) int {
+func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.SelectorExpr, it i64) i64 {
     let n = c.ts.namedOf(it)
     if !c.ts.named[n].IMSigs.has(f.Name) {
         c.errorf(f.Pos, fmt.Sprintf("interface %v has no method %v", c.ts.str(it), f.Name))
@@ -815,13 +815,13 @@ func (c mut Checker) ifaceCall(p load.Program, call syntax.CallExpr, f syntax.Se
     return c.callSig(p, call, sig, ci, fmt.Sprintf("%v.%v", c.ts.named[n].Name, f.Name))
 }
 
-func (c Checker) isThreadPool(n int) bool {
+func (c Checker) isThreadPool(n i64) bool {
     let m = c.ts.named[n].Mod
     return m >= 0 && c.modPaths[m] == "std/thread" && c.ts.named[n].Name == "Pool"
 }
 
 // poolGo checks p.Go(f(args)): a go statement that runs f on pool p.
-func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int {
+func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool i64) i64 {
     let mut ok = len(call.Args) == 1 && call.Args[0].Mode == syntax.ModeRead
     if ok {
         if call.Args[0].X is syntax.ECall(inner) {
@@ -846,7 +846,7 @@ func (c mut Checker) poolGo(p load.Program, call syntax.CallExpr, pool int) int 
 // threadSpawn checks thread.Spawn(f(args)): f runs on a new OS thread,
 // with go's rules (copy or own arguments; a chan error if f returns error).
 // Threads are not goroutines: they do not make the program use them.
-func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) int {
+func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) i64 {
     if len(call.Args) == 1 && call.Args[0].Mode == syntax.ModeRead {
         if call.Args[0].X is syntax.ECall(inner) {
             let ge = c.freshId()
@@ -865,7 +865,7 @@ func (c mut Checker) threadSpawn(p load.Program, call syntax.CallExpr) int {
     return TInvalid
 }
 
-func (c mut Checker) goExpr(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr, thread bool) int {
+func (c mut Checker) goExpr(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, thread bool) i64 {
     if call.Fun is syntax.EFunc(fl) {
         c.goLits.set(fl.Id, true) // run once, never cloned: any captures
     }

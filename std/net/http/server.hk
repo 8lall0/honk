@@ -37,11 +37,11 @@ struct Request {
     Method           string
     URL              url.URL
     Proto            string // "HTTP/1.1"
-    ProtoMajor       int
-    ProtoMinor       int
+    ProtoMajor       i64
+    ProtoMinor       i64
     Header           Header
     Body             Body // read as it arrives (an io.Reader)
-    ContentLength    int  // the declared length; -1 if unknown (chunked)
+    ContentLength    i64  // the declared length; -1 if unknown (chunked)
     TransferEncoding []string
     Close            bool                // the connection ends after this exchange
     Host             string              // the Host header, or the URL's host
@@ -93,7 +93,7 @@ func (r mut Request) SetPathValue(name string, value string) {
 }
 
 // ProtoAtLeast reports whether the request is at least HTTP/major.minor.
-func (r Request) ProtoAtLeast(major int, minor int) bool {
+func (r Request) ProtoAtLeast(major i64, minor i64) bool {
     return r.ProtoMajor > major || (r.ProtoMajor == major && r.ProtoMinor >= minor)
 }
 
@@ -215,19 +215,19 @@ struct ResponseWriter {
     keep10     bool // an HTTP/1.0 client asked for keep-alive
     wantsClose bool
     closeAfter bool
-    status     int
+    status     i64
     sent       bool
     chunking   bool
-    clen       int // the declared Content-Length, or -1
-    written    int
+    clen       i64 // the declared Content-Length, or -1
+    written    i64
     buf        []u8
     head       []u8 // the header, not written yet
     err        error
     done       bool
     h2         bool // HTTP/2 and HTTP/3: the response goes to the connection's loop
     h2ch       chan h2result
-    h2conn     int
-    h2id       int
+    h2conn     i64
+    h2id       i64
     gate       sendGate // HTTP/2 and HTTP/3: holds writes back for a slow client
     gated      bool
     deadline   time.Time // HTTP/2 and HTTP/3: WriteTimeout's (zero: none)
@@ -237,7 +237,7 @@ struct ResponseWriter {
 }
 
 // WriteHeader sends the status code (once: later calls are ignored).
-func (w mut ResponseWriter) WriteHeader(code int) {
+func (w mut ResponseWriter) WriteHeader(code i64) {
     if w.status != 0 || w.sent {
         return
     }
@@ -253,7 +253,7 @@ func (w mut ResponseWriter) WriteHeader(code int) {
 }
 
 // Write adds data to the body (implicitly WriteHeader(200) first).
-func (w mut ResponseWriter) Write(data []u8) (int, error) {
+func (w mut ResponseWriter) Write(data []u8) (i64, error) {
     if w.status == 0 {
         w.WriteHeader(200)
     }
@@ -587,7 +587,7 @@ func (w mut ResponseWriter) finish() {
 }
 
 // Error replies with code and msg as plain text (Go's http.Error).
-func Error(w mut ResponseWriter, msg string, code int) {
+func Error(w mut ResponseWriter, msg string, code i64) {
     w.Header.Del("Content-Length")
     w.Header.Set("Content-Type", "text/plain; charset=utf-8")
     w.Header.Set("X-Content-Type-Options", "nosniff")
@@ -611,8 +611,8 @@ func hexEscapeNonASCII(s string) string {
     for let mut i = 0; i < len(s); i++ {
         if s[i] >= 128 {
             append(mut out, "%")
-            append(mut out, clone(hex[int(s[i] >> 4):int(s[i] >> 4) + 1]))
-            append(mut out, clone(hex[int(s[i] & 15):int(s[i] & 15) + 1]))
+            append(mut out, clone(hex[i64(s[i] >> 4):i64(s[i] >> 4) + 1]))
+            append(mut out, clone(hex[i64(s[i] & 15):i64(s[i] & 15) + 1]))
         } else {
             append(mut out, clone(s[i:i + 1]))
         }
@@ -622,7 +622,7 @@ func hexEscapeNonASCII(s string) string {
 
 // Redirect replies with a redirect to target (relative to the request's
 // path if it is one), code being 301, 302, 303, 307 or 308.
-func Redirect(w mut ResponseWriter, r Request, target string, code int) {
+func Redirect(w mut ResponseWriter, r Request, target string, code i64) {
     let mut to = target
     let u, err = url.Parse(target)
     if err == error.No && u.Scheme == "" && u.Host == "" {
@@ -673,8 +673,8 @@ struct Server {
     ReadTimeout    time.Duration
     WriteTimeout   time.Duration
     IdleTimeout    time.Duration
-    MaxHeaderBytes int        // 0: 1 MB
-    MaxBodyBytes   int        // a request body's limit (0: none): 413 if declared longer, else a Read error
+    MaxHeaderBytes i64        // 0: 1 MB
+    MaxBodyBytes   i64        // a request body's limit (0: none): 413 if declared longer, else a Read error
     TLSConfig      tls.Config // for ServeTLS: client certificates, versions, tickets...
     // When Context is done, the server shuts down gracefully (Go's
     // Shutdown): it stops accepting, lets each connection finish the
@@ -700,8 +700,8 @@ struct limits {
     read      time.Duration
     write     time.Duration
     idle      time.Duration
-    maxHeader int
-    maxBody   int
+    maxHeader i64
+    maxBody   i64
     ctx       context.Context
     conns     sync.WaitGroup // the server's open connections
     pool      thread.Pool    // runs connections and handlers
@@ -1039,7 +1039,7 @@ func respond(c own transport, rd own reader, fr own framing, expect bool, req ow
 }
 
 // errorResponse is Go's reply to a request it could not read.
-func errorResponse(code int, text string) string {
+func errorResponse(code i64, text string) string {
     let headers = "\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
     if code == 431 {
         return format("HTTP/1.1 431 Request Header Fields Too Large%v431 Request Header Fields Too Large", headers)
@@ -1053,7 +1053,7 @@ func errorResponse(code int, text string) string {
 
 // readRequest reads the next request; (request, 0, "") when it could, else
 // the status to answer with and its text (-1: close without answering).
-func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, bool, int, string) {
+func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, bool, i64, string) {
     let mut req Request
     let mut fr framing
     let mut budget = lim.maxHeader + 4096
@@ -1149,7 +1149,7 @@ func readRequest(rd mut reader, c mut transport, lim limits) (Request, framing, 
 
 // readFailure is how the server answers a failed read: silence for the
 // connection closing or timing out, else 400.
-func readFailure(err error) int {
+func readFailure(err error) i64 {
     if errors.Is(err, io.EOF) || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, net.ErrClosed) || strings.HasPrefix(str(err), "read ") {
         return -1
     }

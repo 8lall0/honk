@@ -22,7 +22,7 @@ func Extract(h func() hash.Hash, secret []u8, salt []u8) ([]u8, error) {
 }
 
 // Expand derives keyLength bytes from the pseudorandom key and info.
-func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength int) ([]u8, error) {
+func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength i64) ([]u8, error) {
     let size = h().Size()
     let mut out []u8
     if keyLength > 255 * size {
@@ -47,7 +47,7 @@ func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength int) 
 }
 
 // Key is Expand(h, Extract(h, secret, salt), info, keyLength).
-func Key(h func() hash.Hash, secret []u8, salt []u8, info []u8, keyLength int) ([]u8, error) {
+func Key(h func() hash.Hash, secret []u8, salt []u8, info []u8, keyLength i64) ([]u8, error) {
     let prk, ?err = Extract(h, secret, salt)
     return Expand(h, prk, info, keyLength)
 }

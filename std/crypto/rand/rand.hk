@@ -3,10 +3,10 @@
 // on macOS, BCryptGenRandom on Windows.
 module rand
 
-func fill(b mut []u8) int // the system's error code, 0 if b is filled
+func fill(b mut []u8) i64 // the system's error code, 0 if b is filled
 
 // Read fills b with random bytes.
-func Read(b mut []u8) (int, error) {
+func Read(b mut []u8) (i64, error) {
     let code = fill(mut b)
     if code != 0 {
         return 0, error(format("crypto/rand: the system's generator failed (%v)", code))
@@ -15,7 +15,7 @@ func Read(b mut []u8) (int, error) {
 }
 
 // Bytes is n random bytes.
-func Bytes(n int) []u8 {
+func Bytes(n i64) []u8 {
     let mut b []u8
     for _ in 0..n {
         append(mut b, 0)
@@ -30,7 +30,7 @@ func Text() string {
     let src = Bytes(26)
     let mut out []u8
     for i in 0..26 {
-        append(mut out, alphabet[int(src[i] & 31)])
+        append(mut out, alphabet[i64(src[i] & 31)])
     }
     let s, _ = string(out)
     return s

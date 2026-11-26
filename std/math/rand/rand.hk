@@ -78,13 +78,13 @@ func (r mut Rand) Uint32() u32 {
     return u32(r.Uint64() >> 32)
 }
 
-// Int64 returns a non-negative int.
-func (r mut Rand) Int64() int {
-    return int(r.Uint64() & 9223372036854775807)
+// Int64 returns a non-negative i64.
+func (r mut Rand) Int64() i64 {
+    return i64(r.Uint64() & 9223372036854775807)
 }
 
-// Int is Int64 (int is 64 bits).
-func (r mut Rand) Int() int {
+// Int is Int64 (i64 is 64 bits).
+func (r mut Rand) Int() i64 {
     return r.Int64()
 }
 
@@ -110,19 +110,19 @@ func (r mut Rand) uint64n(n u64) u64 {
     return hi
 }
 
-// IntN returns an int in [0, n); it panics if n <= 0.
-func (r mut Rand) IntN(n int) int {
-    return int(r.uint64n(positive(n, "IntN")))
+// IntN returns an i64 in [0, n); it panics if n <= 0.
+func (r mut Rand) IntN(n i64) i64 {
+    return i64(r.uint64n(positive(n, "IntN")))
 }
 
 // Int64N is IntN.
-func (r mut Rand) Int64N(n int) int {
-    return int(r.uint64n(positive(n, "Int64N")))
+func (r mut Rand) Int64N(n i64) i64 {
+    return i64(r.uint64n(positive(n, "Int64N")))
 }
 
 // Int32N returns an i32 in [0, n); it panics if n <= 0.
 func (r mut Rand) Int32N(n i32) i32 {
-    return i32(r.uint64n(positive(int(n), "Int32N")))
+    return i32(r.uint64n(positive(i64(n), "Int32N")))
 }
 
 // Uint64N returns a u64 in [0, n); it panics if n is 0.
@@ -142,7 +142,7 @@ func (r mut Rand) Uint32N(n u32) u32 {
 }
 
 // positive is n as a u64, panicking unless n > 0 (Go's message).
-func positive(n int, name string) u64 {
+func positive(n i64, name string) u64 {
     if n <= 0 {
         panic("invalid argument to " + name)
     }
@@ -160,22 +160,22 @@ func (r mut Rand) Float32() f32 {
 }
 
 // Perm returns a random permutation of 0, 1, ..., n-1.
-func (r mut Rand) Perm(n int) []int {
-    let mut p = make([]int, n)
+func (r mut Rand) Perm(n i64) []i64 {
+    let mut p = make([]i64, n)
     for i in 0..n {
         p[i] = i
     }
     for let mut i = n - 1; i > 0; i-- {
-        let j = int(r.uint64n(u64(i + 1)))
+        let j = i64(r.uint64n(u64(i + 1)))
         swap(mut p, i, j)
     }
     return p
 }
 
 // Shuffle shuffles n elements by calling swap(i, j) (Fisher-Yates, as Go's).
-func (r mut Rand) Shuffle(n int, swap_ func(int, int)) {
+func (r mut Rand) Shuffle(n i64, swap_ func(i64, i64)) {
     for let mut i = n - 1; i > 0; i-- {
-        let j = int(r.uint64n(u64(i + 1)))
+        let j = i64(r.uint64n(u64(i + 1)))
         swap_(i, j)
     }
 }

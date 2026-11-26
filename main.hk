@@ -195,7 +195,7 @@ func programCommand(exe string, args []string, argv0 string) exec.Cmd {
 }
 
 // checkCmd is honk check: errors on stderr, exit 1 if there are any.
-func checkCmd(args []string) int {
+func checkCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("check")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.Bool("verify", false, "judge each function's ownership again with the checker written in Lean (honkverify)")
@@ -227,7 +227,7 @@ func checkCmd(args []string) int {
 // Lean (proof/HonkProof/Verify.lean: `lake build honkverify` in proof/,
 // found as $HONK_VERIFIER or honkverify on PATH). -verify-ir writes the IR
 // to a file instead.
-func verifyCheck(dir string, arch string, irOut string) int {
+func verifyCheck(dir string, arch string, irOut string) i64 {
     let p, errs = loadFor(dir, arch, false)
     if len(errs) > 0 {
         for e in errs {
@@ -299,7 +299,7 @@ func verifyCheck(dir string, arch string, irOut string) int {
 
 // build compiles the main module of a directory to a native executable
 // with clang and returns the exit code.
-func build(args []string) int {
+func build(args []string) i64 {
     let mut fs = flag.NewFlagSet("build")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("o", "", "the executable to write (default: the directory's name)")
@@ -372,7 +372,7 @@ func optLevel(debug bool, noopt bool) string {
 // san is a sanitizer build: "address" (AddressSanitizer) or "fuzzer"
 // (ASan and libFuzzer's coverage, for honk test -fuzz), on Linux; one
 // module (no parallel units: build speed is not the point).
-func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units int, san string) int {
+func clang(ir string, out string, goos string, arch string, explicit string, links []string, opt string, cpu string, units i64, san string) i64 {
     let mut cc = explicit
     if cc == "" {
         cc = os.Getenv("HONK_CC")
@@ -485,7 +485,7 @@ func clang(ir string, out string, goos string, arch string, explicit string, lin
 
 // compileUnits compiles the units numbered in todo (lls[i] to objs[i]),
 // sending whether each worked.
-func compileUnits(todo chan int, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
+func compileUnits(todo chan i64, results chan bool, cc own string, target own []string, lls own []string, objs own []string) {
     for i in todo {
         let mut args = clone(target)
         append(mut args, "-flto=thin")
@@ -509,7 +509,7 @@ func compileUnits(todo chan int, results chan bool, cc own string, target own []
 // clangUnits compiles the units of a split module (check.SplitIR) in
 // parallel, as ThinLTO bitcode, and links them with lld, which optimizes
 // them in parallel too, inlining across them.
-func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) int {
+func clangUnits(parts []string, out string, cc string, target []string, linkFlags []string, libs []string) i64 {
     let gp = thread.NewPool(routine.NumCPU())
     let jobs = routine.NumCPU()
     let mut objs []string
@@ -525,12 +525,12 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
         append(mut objs, fmt.Sprintf("%v.honk.%v.o", out, i))
     }
     // a pool of jobs workers, the biggest units first
-    let todo = make(chan int, len(parts))
-    let mut order []int
+    let todo = make(chan i64, len(parts))
+    let mut order []i64
     for i in 0..len(parts) {
         append(mut order, i)
     }
-    slices.SortFunc(mut order, func(a int, b int) int {
+    slices.SortFunc(mut order, func(a i64, b i64) i64 {
         return len(parts[b]) - len(parts[a])
     })
     for i in order {
@@ -584,7 +584,7 @@ func clangUnits(parts []string, out string, cc string, target []string, linkFlag
 // run builds the program in dir to a temporary executable and runs it with
 // the arguments after dir; os.Args() in the program is [dir, args...]. It
 // returns the program's exit code.
-func run(args []string) int {
+func run(args []string) i64 {
     let mut fs = flag.NewFlagSet("run")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     fs.String("cc", "", "the clang to use (default: $HONK_CC, then clang on PATH)")
@@ -659,7 +659,7 @@ func defaultClang() string {
 }
 
 // clangMajor is the major version of a clang, or 0 if it does not run.
-func clangMajor(cc string) int {
+func clangMajor(cc string) i64 {
     let mut cmd = exec.Command(cc, "--version")
     let out, err = cmd.Output()
     if err != error.No {
@@ -672,7 +672,7 @@ func clangMajor(cc string) int {
     }
     let mut n = 0
     for let mut i = at + 8; i < len(text) && text[i] >= '0' && text[i] <= '9'; i++ {
-        n = n * 10 + int(text[i] - '0')
+        n = n * 10 + i64(text[i] - '0')
     }
     return n
 }
@@ -708,7 +708,7 @@ func dirName(dir string) string {
 
 // initCmd is honk init: a new project in dir (made if missing), with a
 // honk.mod and, if dir has no .hk files, a main.hk to start from.
-func initCmd(args []string) int {
+func initCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("init")
     fs.String("name", "", "the project's name (default: the directory's name)")
     let pe = parseFlags("init", mut fs, args)
@@ -772,7 +772,7 @@ func initCmd(args []string) int {
 
 // symbolsCmd prints what the checker knows about the module in dir, for
 // editors (see check/symbols.hk); type errors do not stop it.
-func symbolsCmd(args []string) int {
+func symbolsCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("symbols")
     fs.String("arch", hostArch(), "target architecture: amd64 or arm64")
     let pe = parseFlags("symbols", mut fs, args)
@@ -809,7 +809,7 @@ func symbolsCmd(args []string) int {
 
 // fmtCmd is honk fmt: -l lists the files whose formatting differs, -w
 // rewrites them; otherwise the formatted source goes to stdout.
-func fmtCmd(args []string) int {
+func fmtCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("fmt")
     fs.Bool("l", false, "list the files whose formatting differs")
     fs.Bool("w", false, "write the result to the files")
@@ -915,7 +915,7 @@ func dumpTokens(file string) {
         sb.WriteString(fmt.Sprintf("error: %v:%v: %v\n", diag.Pos.Line, diag.Pos.Col, diag.Msg))
     }
     for i in 0..len(toks) {
-        sb.WriteString(fmt.Sprintf("%v:%v %v %v %v %v\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text), strconv.Quote(toks[i].Str), int(toks[i].Rune)))
+        sb.WriteString(fmt.Sprintf("%v:%v %v %v %v %v\n", toks[i].Pos.Line, toks[i].Pos.Col, toks[i].Kind, strconv.Quote(toks[i].Text), strconv.Quote(toks[i].Str), i64(toks[i].Rune)))
     }
     fmt.Print(sb.String())
 }

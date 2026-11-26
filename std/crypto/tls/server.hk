@@ -9,26 +9,26 @@ import "time"
 
 // clientHello is a parsed ClientHello.
 struct clientHello {
-    legacyVersion int
+    legacyVersion i64
     random        []u8
     sessionId     []u8
-    suites        []int
+    suites        []i64
     serverName    string
-    groups        []int
-    schemes       []int
+    groups        []i64
+    schemes       []i64
     alpn          []string
-    versions      []int
-    shareGroup    []int
+    versions      []i64
+    shareGroup    []i64
     shareKey      [][]u8
     ems           bool
     reneg         bool // renegotiation_info or the SCSV
     ticketExt     bool // session_ticket (TLS 1.2)
     ticket        []u8
-    pskModes      []int
+    pskModes      []i64
     pskIds        [][]u8
-    pskAges       []int
+    pskAges       []i64
     binders       [][]u8
-    bindersAt     int  // where the binders start in the message
+    bindersAt     i64  // where the binders start in the message
     quicParams    []u8 // QUIC's transport parameters (extension 57)
     sawQUIC       bool
 }
@@ -150,7 +150,7 @@ func parseClientHello(msg []u8) (clientHello, bool) {
 
 // serverHello13 is a TLS 1.3 ServerHello (or, with retry, a
 // HelloRetryRequest naming group); psk: the pre_shared_key extension.
-func serverHello13(random []u8, sessionId []u8, suiteId int, group int, key []u8, retry bool, psk bool) []u8 {
+func serverHello13(random []u8, sessionId []u8, suiteId i64, group i64, key []u8, retry bool, psk bool) []u8 {
     let mut b []u8
     put16(mut b, VersionTLS12)
     if retry {
@@ -187,7 +187,7 @@ func (c mut Conn) serverHandshake() error {
         return c.sendAlert(alertInternalError, error("tls: no certificates configured"))
     }
     let msg, ?rerr = c.readMessage()
-    if int(msg[0]) != typeClientHello {
+    if i64(msg[0]) != typeClientHello {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected ClientHello"))
     }
     let ch, ok = parseClientHello(msg)
@@ -260,7 +260,7 @@ func (c mut Conn) verifyClientChain(ders [][]u8, tls13 bool) error {
         append(mut certs, cert)
     }
     if c.config.ClientAuth >= VerifyClientCertIfGiven {
-        let mut opts = x509.VerifyOptions{ Roots: clone(c.config.ClientCAs), KeyUsages: []int{x509.ExtKeyUsageClientAuth} }
+        let mut opts = x509.VerifyOptions{ Roots: clone(c.config.ClientCAs), KeyUsages: []i64{x509.ExtKeyUsageClientAuth} }
         for i in 1..len(certs) {
             opts.Intermediates.AddCert(certs[i])
         }
@@ -307,7 +307,7 @@ func (c Conn) resumable13(ch clientHello, s suite) (session, bool) {
 func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     let mut ch = clone(ch0)
     let mut msg = clone(msg0)
-    let prefs = []int{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
+    let prefs = []i64{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
     let mut suiteId = 0
     for let mut i = 0; i < len(prefs) && suiteId == 0; i++ {
         if hasInt(ch.suites, prefs[i]) {
@@ -334,7 +334,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     }
     if pick < 0 {
         let mut group = 0
-        let wants = []int{X25519, CurveP256, CurveP384}
+        let wants = []i64{X25519, CurveP256, CurveP384}
         for let mut i = 0; i < len(wants) && group == 0; i++ {
             if hasInt(ch.groups, wants[i]) {
                 group = wants[i]
@@ -353,7 +353,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
         let m2, ?r2 = c.readMessage()
         msg = m2
         let ch2, ok2 = parseClientHello(msg)
-        if int(msg[0]) != typeClientHello || !ok2 {
+        if i64(msg[0]) != typeClientHello || !ok2 {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid second ClientHello"))
         }
         ch = ch2
@@ -457,7 +457,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     c.out.set13(s, sAP)
     if askCert {
         let cm, ?cmerr = c.readMessage()
-        if int(cm[0]) != typeCertificate {
+        if i64(cm[0]) != typeCertificate {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client Certificate"))
         }
         let _, ders, cok = parseCert13(cm)
@@ -468,7 +468,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
         putBytes(mut transcript, cm)
         if len(ders) > 0 {
             let cv, ?cverr = c.readMessage()
-            if int(cv[0]) != typeCertificateVerify {
+            if i64(cv[0]) != typeCertificateVerify {
                 return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client CertificateVerify"))
             }
             let mut vp = newParser(cv[4:])
@@ -490,7 +490,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
         }
     }
     let cf, ?cferr = c.readMessage()
-    if int(cf[0]) != typeFinished {
+    if i64(cf[0]) != typeFinished {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client Finished"))
     }
     if len(cf) != 4 + s.hashLen() || !sameBytes(cf[4:], s.finished(cHS, transcript)) {
@@ -505,7 +505,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
         let ageAdd = rand.Bytes(4)
         let mut next = session{ vers: VersionTLS13, suiteId: suiteId, secret: s.expandLabel(rms, "resumption", nonce, s.hashLen()),
             created: time.Now().Unix(), lifetime: maxTicketLifetime, alpn: c.alpn, certs: clone(c.peerDER) }
-        next.ageAdd = (int(ageAdd[0]) << 24) | (int(ageAdd[1]) << 16) | (int(ageAdd[2]) << 8) | int(ageAdd[3])
+        next.ageAdd = (i64(ageAdd[0]) << 24) | (i64(ageAdd[1]) << 16) | (i64(ageAdd[2]) << 8) | i64(ageAdd[3])
         let mut nst []u8
         put32(mut nst, next.lifetime)
         put32(mut nst, next.ageAdd)
@@ -518,7 +518,7 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
 }
 
 // serverHello12 is a TLS 1.2 ServerHello.
-func (c Conn) serverHello12(ch clientHello, random []u8, sessionId []u8, suiteId int, ticket bool) []u8 {
+func (c Conn) serverHello12(ch clientHello, random []u8, sessionId []u8, suiteId i64, ticket bool) []u8 {
     let mut b []u8
     put16(mut b, VersionTLS12)
     putBytes(mut b, random)
@@ -554,7 +554,7 @@ func (c Conn) serverHello12(ch clientHello, random []u8, sessionId []u8, suiteId
 
 // serverRandom12 is a TLS 1.2 server's random: when it could have spoken
 // TLS 1.3, its last 8 bytes say it settled for 1.2 (RFC 8446 §4.1.3).
-func serverRandom12(maxV int) []u8 {
+func serverRandom12(maxV i64) []u8 {
     let mut r = rand.Bytes(32)
     if maxV >= VersionTLS13 {
         for i in 0..8 {
@@ -565,7 +565,7 @@ func serverRandom12(maxV int) []u8 {
 }
 
 // writeTicket12 sends a TLS 1.2 NewSessionTicket for master.
-func (c mut Conn) writeTicket12(transcript mut []u8, suiteId int, master []u8, ems bool) error {
+func (c mut Conn) writeTicket12(transcript mut []u8, suiteId i64, master []u8, ems bool) error {
     let next = session{ vers: VersionTLS12, suiteId: suiteId, secret: clone(master), created: time.Now().Unix(), lifetime: maxTicketLifetime,
         ems: ems, alpn: c.alpn, certs: clone(c.peerDER) }
     let mut nst []u8
@@ -584,7 +584,7 @@ func (c mut Conn) readFinished12(transcript mut []u8, s suite, master []u8, ck [
     c.peerKey12 = clone(ck)
     c.peerIV12 = clone(civ)
     let cf, ?err = c.readMessage()
-    if c.pending12 || int(cf[0]) != typeFinished || len(cf) != 16 {
+    if c.pending12 || i64(cf[0]) != typeFinished || len(cf) != 16 {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client Finished"))
     }
     if !sameBytes(cf[4:], s.prf12(master, "client finished", s.digest(transcript), 12)) {
@@ -604,7 +604,7 @@ func (c mut Conn) writeFinished12(transcript mut []u8, s suite, master []u8, sk 
 }
 
 // server12 runs a TLS 1.2 server's side: full, or resuming a ticket.
-func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
+func (c mut Conn) server12(ch clientHello, msg []u8, maxV i64) error {
     let mut transcript = clone(msg)
     let ?aerr = c.pickALPN(ch.alpn)
     c.vers = VersionTLS12
@@ -633,10 +633,10 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     }
     let cert = clone(c.config.Certificates[idx])
     let scheme, _ = pickScheme(cert, ch.schemes, false)
-    let mut prefs = []int{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    let mut prefs = []i64{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
         TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384}
     if cert.isRSA() {
-        prefs = []int{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384}
+        prefs = []i64{TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384}
     }
     if len(c.config.CipherSuites) > 0 {
         prefs = clone(c.config.CipherSuites)
@@ -654,7 +654,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     let s, _ = suiteOf(suiteId)
     c.suiteId = suiteId
     let mut group = 0
-    let wants = []int{X25519, CurveP256, CurveP384}
+    let wants = []i64{X25519, CurveP256, CurveP384}
     for let mut i = 0; i < len(wants) && group == 0; i++ {
         if hasInt(ch.groups, wants[i]) {
             group = wants[i]
@@ -702,7 +702,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     let mut clientCerts [][]u8
     if askCert {
         let cm, ?cmerr = c.readMessage()
-        if int(cm[0]) != typeCertificate {
+        if i64(cm[0]) != typeCertificate {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client Certificate"))
         }
         let ders, cok = parseCert12(cm)
@@ -714,7 +714,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
         putBytes(mut transcript, cm)
     }
     let cke, ?ckerr = c.readMessage()
-    if int(cke[0]) != typeClientKeyExchange {
+    if i64(cke[0]) != typeClientKeyExchange {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected ClientKeyExchange"))
     }
     let mut kp = newParser(cke[4:])
@@ -731,7 +731,7 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV int) error {
     if len(clientCerts) > 0 {
         // CertificateVerify signs the messages before it
         let cv, ?cverr = c.readMessage()
-        if int(cv[0]) != typeCertificateVerify {
+        if i64(cv[0]) != typeCertificateVerify {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected client CertificateVerify"))
         }
         let mut vp = newParser(cv[4:])

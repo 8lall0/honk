@@ -49,7 +49,7 @@ func EqualFold(a string, b string) bool {
         }
         if tr < '\u{80}' {
             // ASCII: only the two cases of a letter
-            if sr >= 'A' && sr <= 'Z' && int(tr) == int(sr) + 32 {
+            if sr >= 'A' && sr <= 'Z' && i64(tr) == i64(sr) + 32 {
                 continue
             }
             return false
@@ -88,7 +88,7 @@ func ContainsAny(s string, chars string) bool {
 
 // IndexAny returns the byte offset of the first rune of s that is in
 // chars, or -1.
-func IndexAny(s string, chars string) int {
+func IndexAny(s string, chars string) i64 {
     for let mut i = 0; i < len(s); {
         let r, size = decode_rune(s, i)
         if ContainsRune(chars, r) {
@@ -100,7 +100,7 @@ func IndexAny(s string, chars string) int {
 }
 
 // Index returns the byte offset of the first sub in s, or -1.
-func Index(s string, sub string) int {
+func Index(s string, sub string) i64 {
     return index(s, sub)
 }
 
@@ -135,7 +135,7 @@ func CutSuffix(s string, suffix string) (string, bool) {
 
 // Compare is -1, 0 or 1 as a sorts before, equal to or after b (bytewise),
 // as Go's Compare; a cmp function for slices.SortFunc.
-func Compare(a string, b string) int {
+func Compare(a string, b string) i64 {
     if a < b {
         return -1
     }
@@ -147,7 +147,7 @@ func Compare(a string, b string) int {
 
 // IndexFunc is the byte offset of the first rune of s for which f is
 // true, or -1.
-func IndexFunc(s string, f func(rune) bool) int {
+func IndexFunc(s string, f func(rune) bool) i64 {
     for i, r in s {
         if f(r) {
             return i
@@ -162,7 +162,7 @@ func ContainsFunc(s string, f func(rune) bool) bool {
 }
 
 // LastIndexByte is the byte offset of the last c in s, or -1.
-func LastIndexByte(s string, c u8) int {
+func LastIndexByte(s string, c u8) i64 {
     for let mut i = len(s) - 1; i >= 0; i-- {
         if s[i] == c {
             return i
@@ -193,7 +193,7 @@ func FieldsFunc(s string, f func(rune) bool) []string {
 }
 
 // LastIndex returns the byte offset of the last sub in s, or -1.
-func LastIndex(s string, sub string) int {
+func LastIndex(s string, sub string) i64 {
     for let mut i = len(s) - len(sub); i >= 0; i-- {
         if hasAt(s, sub, i) {
             return i
@@ -203,7 +203,7 @@ func LastIndex(s string, sub string) int {
 }
 
 // IndexRune returns the byte offset of the first r in s, or -1.
-func IndexRune(s string, r rune) int {
+func IndexRune(s string, r rune) i64 {
     for let mut i = 0; i < len(s); {
         let c, size = decode_rune(s, i)
         if c == r {
@@ -215,7 +215,7 @@ func IndexRune(s string, r rune) int {
 }
 
 // IndexByte returns the offset of the first byte c in s, or -1.
-func IndexByte(s string, c u8) int {
+func IndexByte(s string, c u8) i64 {
     for i in 0..len(s) {
         if s[i] == c {
             return i
@@ -326,7 +326,7 @@ func Split(s string, sep string) []string {
 
 // SplitN is Split returning at most n parts (all of them if n < 0); the
 // last part holds the rest of s.
-func SplitN(s string, sep string, n int) []string {
+func SplitN(s string, sep string, n i64) []string {
     let mut parts []string
     if n == 0 {
         return parts
@@ -392,11 +392,11 @@ func Join(elems []string, sep string) string {
 }
 
 // Repeat returns n copies of s; a negative n panics.
-func Repeat(s string, n int) string
+func Repeat(s string, n i64) string
 
 // Count counts the non-overlapping sub in s; an empty sub counts the
 // rune boundaries (runes + 1).
-func Count(s string, sub string) int {
+func Count(s string, sub string) i64 {
     if len(sub) == 0 {
         let mut n = 1
         for let mut i = 0; i < len(s); n++ {
@@ -419,7 +419,7 @@ func Count(s string, sub string) int {
 
 // Replace replaces the first n non-overlapping old in s with repl (all of
 // them if n < 0). An empty old matches at every rune boundary.
-func Replace(s string, old string, repl string, n int) string {
+func Replace(s string, old string, repl string, n i64) string {
     let mut out = ""
     let mut done = 0
     if len(old) == 0 {
@@ -458,7 +458,7 @@ func ReplaceAll(s string, old string, repl string) string {
 }
 
 // hasAt reports whether sub occurs in s at byte offset at.
-func hasAt(s string, sub string, at int) bool {
+func hasAt(s string, sub string, at i64) bool {
     if at < 0 || at + len(sub) > len(s) {
         return false
     }
@@ -473,14 +473,14 @@ func hasAt(s string, sub string, at int) bool {
 // Reader reads from a string: an io.Reader.
 struct Reader {
     s   string
-    pos int
+    pos i64
 }
 
 func NewReader(s string) Reader {
     return Reader{ s: s }
 }
 
-func (r mut Reader) Read(buf mut []u8) (int, error) {
+func (r mut Reader) Read(buf mut []u8) (i64, error) {
     if r.pos >= len(r.s) {
         return 0, io.EOF
     }
@@ -494,7 +494,7 @@ func (r mut Reader) Read(buf mut []u8) (int, error) {
 }
 
 // Len returns how many bytes are left to read.
-func (r Reader) Len() int {
+func (r Reader) Len() i64 {
     return len(r.s) - r.pos
 }
 
@@ -506,7 +506,7 @@ struct Builder {
 }
 
 // Write appends data, which must be valid UTF-8.
-func (b mut Builder) Write(data []u8) (int, error) {
+func (b mut Builder) Write(data []u8) (i64, error) {
     let s, ?err = string(data)
     append(mut b.buf, s)
     return len(data), error.No
@@ -524,7 +524,7 @@ func (b Builder) String() string {
     return b.buf
 }
 
-func (b Builder) Len() int {
+func (b Builder) Len() i64 {
     return len(b.buf)
 }
 

@@ -33,13 +33,13 @@ let (
 struct Logger {
     out    sync.Mutex[io.Writer]
     prefix string
-    flags  int
+    flags  i64
 }
 
 // New makes a Logger writing to out, each line starting with prefix (or
 // with prefix before the message, with Lmsgprefix) and the parts flags
 // asks for.
-func New(out own io.Writer, prefix string, flags int) Logger {
+func New(out own io.Writer, prefix string, flags i64) Logger {
     return Logger{ out: sync.NewMutex[io.Writer](out), prefix: prefix, flags: flags }
 }
 
@@ -49,7 +49,7 @@ func Default() Logger {
     return New(os.Stderr(), "", LstdFlags)
 }
 
-func (l Logger) Flags() int {
+func (l Logger) Flags() i64 {
     return l.flags
 }
 
@@ -57,7 +57,7 @@ func (l Logger) Prefix() string {
     return l.prefix
 }
 
-func (l mut Logger) SetFlags(flags int) {
+func (l mut Logger) SetFlags(flags i64) {
     l.flags = flags
 }
 
@@ -128,7 +128,7 @@ func (l Logger) output(s string) {
 }
 
 // header is the start of a line, as Go's formatHeader.
-func header(prefix string, flags int, now time.Time) string {
+func header(prefix string, flags i64, now time.Time) string {
     let mut h = ""
     if flags & Lmsgprefix == 0 {
         h += prefix

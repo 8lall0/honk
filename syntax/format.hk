@@ -38,7 +38,7 @@ func Format(src string) (string, Diag, bool) {
 }
 
 // sameTokens returns the index of the first token that differs, or -1.
-func sameTokens(a []Token, b []Token) int {
+func sameTokens(a []Token, b []Token) i64 {
     let mut i = 0
     for i < len(a) && i < len(b) {
         if a[i].Kind != b[i].Kind || a[i].Text != b[i].Text || a[i].Str != b[i].Str {
@@ -57,37 +57,37 @@ func sameTokens(a []Token, b []Token) int {
 
 let openBlock = 0
 let openKeyed = 1 // a struct literal: Point{ x: 1 }
-let openPlain = 2 // a list literal: []int{1, 2}
+let openPlain = 2 // a list literal: []i64{1, 2}
 
 struct formatter {
     toks     []Token
-    match    []int  // the matching bracket, or -1
+    match    []i64  // the matching bracket, or -1
     unary    []bool // an operator used as a prefix
     typeBr   []bool // a ']' ending [] or map[K]: a type follows
     viewCol  []bool // a ':' of a view x[lo:hi]: no spaces
-    openKind []int  // for '{'
+    openKind []i64  // for '{'
     spaced   []bool // the source has a space before the token (same line)
-    endLine  []int
+    endLine  []i64
     lines    []fline
 }
 
 struct fline {
     blank    bool // a blank line before it
-    indent   int
+    indent   i64
     code     string
     comment  string // a trailing comment
     multi    bool   // ends inside a multi-line token: not aligned
     field    bool   // a struct field: name, then the rest
-    nameLen  int
-    structId int // which struct body (for alignment runs)
-    tagLen   int // a field's tag (the line's last token): its length, 0 for none
+    nameLen  i64
+    structId i64 // which struct body (for alignment runs)
+    tagLen   i64 // a field's tag (the line's last token): its length, 0 for none
 }
 
 func (t Token) isOp(s string) bool {
     return t.Kind == TokOp && t.Text == s
 }
 
-func runeLen(s string) int {
+func runeLen(s string) i64 {
     let mut n = 0
     let mut i = 0
     for i < len(s) {
@@ -98,7 +98,7 @@ func runeLen(s string) int {
     return n
 }
 
-func newlines(s string) int {
+func newlines(s string) i64 {
     let mut n = 0
     for i in 0..len(s) {
         if s[i] == '\n' {
@@ -108,7 +108,7 @@ func newlines(s string) int {
     return n
 }
 
-func (f formatter) operand(i int) bool {
+func (f formatter) operand(i i64) bool {
     if i < 0 {
         return false
     }
@@ -147,7 +147,7 @@ func binaryOp(t Token) bool {
 // analyze computes brackets, operator kinds and the source spacing.
 func (f mut formatter) analyze() {
     let n = len(f.toks)
-    let mut stack []int
+    let mut stack []i64
     for i in 0..n {
         append(mut f.match, -1)
         append(mut f.unary, false)
@@ -207,7 +207,7 @@ func (f mut formatter) analyze() {
 
 // braceKind tells a block from a literal: a block's '{' follows ')', a
 // keyword, or a space in the source.
-func (f formatter) braceKind(i int) int {
+func (f formatter) braceKind(i i64) i64 {
     if i == 0 {
         return openBlock
     }
@@ -234,7 +234,7 @@ func (f formatter) braceKind(i int) int {
 }
 
 // space reports whether a space separates tokens a and b = a + 1 on a line.
-func (f formatter) space(b int) bool {
+func (f formatter) space(b i64) bool {
     let a = b - 1
     let ta = f.toks[a]
     let tb = f.toks[b]
@@ -302,7 +302,7 @@ func (f formatter) space(b int) bool {
             return true
         }
         if ta.isOp(")") || ta.isOp("}") {
-            return src // f()(x), or func f() (int, error)
+            return src // f()(x), or func f() (i64, error)
         }
         if f.operand(a) {
             return false
@@ -330,12 +330,12 @@ func (f formatter) space(b int) bool {
 // print lays the tokens out line by line, then aligns.
 func (f mut formatter) print() string {
     let n = len(f.toks)
-    let mut open []int // open brackets: token index
+    let mut open []i64 // open brackets: token index
     let mut cur = fline{}
     let mut have = false
     let mut prevEnd = 0
     let mut structs = 0
-    let mut structOf []int // per open bracket: struct body id, or 0
+    let mut structOf []i64 // per open bracket: struct body id, or 0
     let mut contOp = false // the last line ended with a binary operator
     for i in 0..n {
         let t = f.toks[i]
@@ -479,14 +479,14 @@ func (f mut formatter) alignFields() {
 }
 
 // embeddedLine: a struct field line that is a type alone (Logger,
-// log.Logger, Stack[int], maybe with a tag): no name column to align.
-func embeddedLine(code string, nameLen int) bool {
+// log.Logger, Stack[i64], maybe with a tag): no name column to align.
+func embeddedLine(code string, nameLen i64) bool {
     let name = substrRunes(code, nameLen)
     if len(name) >= len(code) {
         return true
     }
     if code[len(name)] != ' ' {
-        return true // Stack[int], log.Logger
+        return true // Stack[i64], log.Logger
     }
     let rest = strings.TrimLeft(clone(code[len(name):len(code)]), " ")
     return rest == "" || rest[0] == '`' || rest[0] == '"'
@@ -522,7 +522,7 @@ func (f mut formatter) alignTags() {
 }
 
 // substrRunes is the prefix of s with n runes.
-func substrRunes(s string, n int) string {
+func substrRunes(s string, n i64) string {
     let mut i = 0
     let mut k = 0
     for i < len(s) && k < n {

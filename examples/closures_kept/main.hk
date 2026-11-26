@@ -19,16 +19,16 @@ enum Action {
     Idle
 }
 
-func counter() func() int {
+func counter() func() i64 {
     let mut n = 0
-    return func() int {
+    return func() i64 {
         n++
         return n
     }
 }
 
-func adder(k int) func(int) int {
-    return func(x int) int {
+func adder(k i64) func(i64) i64 {
+    return func(x i64) i64 {
         return x + k
     }
 }
@@ -81,14 +81,14 @@ func main() {
     for i in 1..4 {
         wg.Add(1)
         p.Go(func() {
-            total.Lock(func(v mut int) {
+            total.Lock(func(v mut i64) {
                 v += i
             })
             wg.Done()
         }())
     }
     wg.Wait()
-    total.Lock(func(v mut int) {
+    total.Lock(func(v mut i64) {
         fmt.Println("total", v)
     })
 }

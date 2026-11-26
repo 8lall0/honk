@@ -48,21 +48,21 @@ struct genLoop {
     label      string
     brk        string
     cont       string
-    scopeDepth int
-    tempMark   int
+    scopeDepth i64
+    tempMark   i64
 }
 
 // cvar is a variable: where it lives, and (if it owns memory) its drop flag.
 struct cvar {
     addr  string
-    t     int
+    t     i64
     flag  string
-    depth int // a temporary: len(g.scopes) when it was made (dropJump)
+    depth i64 // a temporary: len(g.scopes) when it was made (dropJump)
 }
 
 struct Gen {
     externs       map[string]string // C function name → its declare line (ffi.hk)
-    cbThunks      map[int]string    // FuncDecl → its C thunk, for C callbacks
+    cbThunks      map[i64]string    // FuncDecl → its C thunk, for C callbacks
     cvarFns       map[string]string // C variadic function + its call's argument types → the wrapper
     cbTable       []string          // { value code, C thunk } entries
     cbUsed        bool              // a C function takes a callback
@@ -75,11 +75,11 @@ struct Gen {
     leafs         map[string]bool // the leaf functions compiled (by symbol)
     knownLeafs    map[string]bool // those of an earlier pass: no stop check after calling them
     noAlias       bool            // the next arg needs no copy of a large copy value (callMayAlias)
-    mutRoots      map[int]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
+    mutRoots      map[i64]bool    // the call being compiled: variables its mut arguments (or mut receiver) name
     aliasAll      bool            // ... or it passes a function, or a mut argument through a borrow: anything may change
     rootsKnown    bool            // mutRoots/aliasAll describe the call whose arguments are being compiled
     laterImpure   bool            // a later argument of the call runs code (a call): it may change this one's storage
-    pureMemo      map[int]bool    // pureFunc's answers, by FuncDecl id
+    pureMemo      map[i64]bool    // pureFunc's answers, by FuncDecl id
     pureNames     map[string]bool // the pure functions called (by symbol), for isLeaf
     typeDefs      string
     globals       string
@@ -87,60 +87,60 @@ struct Gen {
     body          string
     allocas       string
     strs          map[string]string
-    types         map[int]string // named index → LLVM type name
+    types         map[i64]string // named index → LLVM type name
     helpers       map[string]bool
-    dropMemo      map[int]bool
+    dropMemo      map[i64]bool
     errs          []string
     intrinsics    map[string]bool
-    stdUsed       map[int]bool
-    stdQueue      []int
-    sentinels     map[int]int // sentinel constant → its bit
-    sentinelN     int
-    utabs         map[string]int
-    methodIDs     map[string]int
+    stdUsed       map[i64]bool
+    stdQueue      []i64
+    sentinels     map[i64]i64 // sentinel constant → its bit
+    sentinelN     i64
+    utabs         map[string]i64
+    methodIDs     map[string]i64
     ifaceKeys     map[string]bool
     ifaceDone     bool
     usesGo        bool
     debug         bool   // -g: DWARF line tables (gdebug.hk)
     lines         bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
     tracePrint    string // std/internal/trace's Print, which honk_trace calls (trace)
-    isBound       []int  // the symbols of is bindings made so far (logical)
+    isBound       []i64  // the symbols of is bindings made so far (logical)
     traceOverflow string // and its Overflow, which honk_overflow calls
     dbg           string
-    dbgId         int
-    dbgCU         int
-    dbgType       int
+    dbgId         i64
+    dbgCU         i64
+    dbgType       i64
     dbgRoot       string
-    dbgFiles      map[int]int
-    dbgTypes      map[int]int // type → its debug type
-    dbgVoid       int
-    dbgDesc       int   // an interface's descriptor
-    dbgKept       []int // typedefs naming the types interfaces hold (retainedTypes)
-    dbgKeptId     int
-    dbgSP         int  // the subprogram of the function being emitted (0: none)
-    dbgArg        int  // the parameter being declared (1-based), or 0
+    dbgFiles      map[i64]i64
+    dbgTypes      map[i64]i64 // type → its debug type
+    dbgVoid       i64
+    dbgDesc       i64   // an interface's descriptor
+    dbgKept       []i64 // typedefs naming the types interfaces hold (retainedTypes)
+    dbgKeptId     i64
+    dbgSP         i64  // the subprogram of the function being emitted (0: none)
+    dbgArg        i64  // the parameter being declared (1-based), or 0
     sawGo         bool // a go was compiled with usesGo off (see generate)
     schedUsed     bool
     netUsed       bool           // a std/net native was compiled (netRuntime)
     sigUsed       bool           // a std/os/signal native was compiled (sigRuntime)
     fuzzUsed      bool           // a std/testing fuzz native was compiled (fuzzRuntime)
-    constArrays   map[int]string // array constant → its global
+    constArrays   map[i64]string // array constant → its global
     exitVars      []cvar         // the function's flagged variables, in declaration order
     retSlot       string         // the result's storage on the way to ret.exit ("" unused)
     retExit       bool           // a return jumps to ret.exit
     stopExit      bool           // a stop check jumps to stop.exit
-    goSites       int
-    fnNames       map[int]string // FuncDecl id → funcName
-    lits          int            // function literals emitted
+    goSites       i64
+    fnNames       map[i64]string // FuncDecl id → funcName
+    lits          i64            // function literals emitted
     litBodies     []syntax.Block // the bodies of the literals being emitted (for ?err handlers)
-    condDepth     int
+    condDepth     i64
 
     // the function being emitted
-    fd      int
-    results []int
-    tmp     int
-    label   int
-    locals  map[int]cvar
+    fd      i64
+    results []i64
+    tmp     i64
+    label   i64
+    locals  map[i64]cvar
     scopes  [][]cvar
     temps   []cvar
     loops   []genLoop
@@ -219,7 +219,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     for len(g.stdQueue) > 0 {
         let fd = g.stdQueue[0]
-        let mut rest []int
+        let mut rest []i64
         for i in 1..len(g.stdQueue) {
             append(mut rest, g.stdQueue[i])
         }
@@ -487,13 +487,13 @@ func (g mut Gen) curLabel() string {
     return g.cur
 }
 
-func (g mut Gen) fnName(p load.Program, fd int) string {
+func (g mut Gen) fnName(p load.Program, fd i64) string {
     return g.fnNameById(fd)
 }
 
 // fnNameById is a function's LLVM name; a standard library function is
 // queued for compiling the first time.
-func (g mut Gen) fnNameById(fd int) string {
+func (g mut Gen) fnNameById(fd i64) string {
     let loc, _ = g.c.funcLoc.get(fd)
     let path = g.c.modPaths[loc.Mod]
     let inst = loc.Idx < 0
@@ -516,7 +516,7 @@ func (g mut Gen) useIntrinsic(decl string) {
     g.intrinsics.set(decl, true)
 }
 
-func (g mut Gen) resultTypeOf(results []int, pos syntax.Pos) string {
+func (g mut Gen) resultTypeOf(results []i64, pos syntax.Pos) string {
     if len(results) == 0 {
         return "void"
     }
@@ -555,8 +555,8 @@ func llEscape(s string) string {
             append(mut out, c)
         } else {
             append(mut out, '\\')
-            append(mut out, hex[int(c >> 4)])
-            append(mut out, hex[int(c & 15)])
+            append(mut out, hex[i64(c >> 4)])
+            append(mut out, hex[i64(c & 15)])
         }
     }
     let r, _ = string(out)
@@ -568,14 +568,14 @@ func hex16(v u64) string {
     let hex = "0123456789ABCDEF"
     let mut out []u8
     for let mut i = 15; i >= 0; i-- {
-        append(mut out, hex[int((v >> u64(i * 4)) & 15)])
+        append(mut out, hex[i64((v >> u64(i * 4)) & 15)])
     }
     let r, _ = string(out)
     return r
 }
 
 // constText is a constant value as LLVM constant text, and its type.
-func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
+func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, i64) {
     if v.Kind == CInt {
         return str(v.I), intType(v.IK)
     } else if v.Kind == CRune {
@@ -602,12 +602,12 @@ func (g mut Gen) constText(v CVal, pos syntax.Pos) (string, int) {
 
 // isArrayConst reports whether constant declaration k is an array or a
 // struct (a global read in place).
-func (g mut Gen) isArrayConst(k int) bool {
+func (g mut Gen) isArrayConst(k i64) bool {
     let t, _ = g.c.info.ConstTypes.get(k)
     return g.isAggConstType(t)
 }
 
-func (g Gen) isAggConstType(t int) bool {
+func (g Gen) isAggConstType(t i64) bool {
     if g.c.ts.kind(t) == KArray {
         return true
     }
@@ -617,7 +617,7 @@ func (g Gen) isAggConstType(t int) bool {
 
 // constArray is the global holding array constant k (emitted once):
 // constants are read in place, never copied for an index.
-func (g mut Gen) constArray(p load.Program, k int) (string, int) {
+func (g mut Gen) constArray(p load.Program, k i64) (string, i64) {
     let t, _ = g.c.info.ConstTypes.get(k)
     if g.constArrays.has(k) {
         let mut name, _ = g.constArrays.getClone(k)
@@ -634,7 +634,7 @@ func (g mut Gen) constArray(p load.Program, k int) (string, int) {
 // constArrayText is the LLVM constant of array or struct expression e of
 // type t: a [N]T{...} literal (missing elements zero), a T{...} literal
 // (missing fields zero), or another such constant.
-func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
+func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t i64) string {
     let mut sym = -1
     match e {
         syntax.EIdent(id) {
@@ -698,7 +698,7 @@ func (g mut Gen) constArrayText(p load.Program, e syntax.Expr, t int) string {
 }
 
 // scalarConstText is constant v as a value of copy type t.
-func scalarConstText(v CVal, t int) string {
+func scalarConstText(v CVal, t i64) string {
     if t == TBool {
         return boolStr(v.B)
     }
@@ -717,7 +717,7 @@ func scalarConstText(v CVal, t int) string {
 
 // kindBits returns the sentinel bits of an error constant: one bit per
 // sentinel (error constant) of the program, assigned on first use.
-func (g mut Gen) kindBits(kinds []int, pos syntax.Pos) u64 {
+func (g mut Gen) kindBits(kinds []i64, pos syntax.Pos) u64 {
     let mut bits = u64(0)
     for i in 0..len(kinds) {
         let k = kinds[i]
@@ -870,7 +870,7 @@ func traceName(symbol string) string {
 // arrays (16 elements or more): zeroing (store [N x T] zeroinitializer)
 // becomes a memset, and a load whose only use is the store right after
 // it (a copy) a memcpy. LLVM handles such first-class values badly (a
-// [131072]int local took clang over ten minutes).
+// [131072]i64 local took clang over ten minutes).
 func bigAggregates(body string) string {
     if !strings.Contains(body, " x ") {
         return body
@@ -946,7 +946,7 @@ func sizeText(lt string) string {
 }
 
 // useCount is how many times SSA value x occurs in body as a whole name.
-func useCount(body string, x string) int {
+func useCount(body string, x string) i64 {
     return strings.Count(body, x + " ") + strings.Count(body, x + ",") + strings.Count(body, x + ")") + strings.Count(body, x + "\n")
 }
 
@@ -978,7 +978,7 @@ func (g mut Gen) alloca(lt string) string {
 
 // declare stores v in a new variable of the current scope. An owning
 // variable of a type that needs dropping gets a drop flag.
-func (g mut Gen) declare(sym int, v string, t int, pos syntax.Pos, owned bool) cvar {
+func (g mut Gen) declare(sym i64, v string, t i64, pos syntax.Pos, owned bool) cvar {
     let lt = g.typeOf(t, pos)
     let mut c = cvar{ addr: g.alloca(lt), t: t }
     g.emit(sp("store %s %s, ptr %s", lt, v, c.addr))
@@ -1015,13 +1015,13 @@ func (g mut Gen) dropVar(c cvar) {
     g.startBlock(no)
 }
 
-func (g mut Gen) dropTemps(mark int) {
+func (g mut Gen) dropTemps(mark i64) {
     for let mut i = len(g.temps) - 1; i >= mark; i-- {
         g.dropTemp(i)
     }
 }
 
-func (g mut Gen) dropTemp(i int) {
+func (g mut Gen) dropTemp(i i64) {
     let c = clone(g.temps[i])
     if c.flag != "" {
         g.dropVar(c) // only if it was created; clears the flag
@@ -1036,7 +1036,7 @@ func (g mut Gen) dropTemp(i int) {
 // statement (an if's condition) goes after the scopes nested in that
 // statement. A return (ret) leaves the scopes no temporary encloses to
 // the shared exit, which drops them last declared first.
-func (g mut Gen) dropJump(mark int, depth int, ret bool) {
+func (g mut Gen) dropJump(mark i64, depth i64, ret bool) {
     let mut open = len(g.scopes)
     for let mut i = len(g.temps) - 1; i >= mark; i-- {
         for open > g.temps[i].depth && open > depth {
@@ -1053,7 +1053,7 @@ func (g mut Gen) dropJump(mark int, depth int, ret bool) {
     }
 }
 
-func (g mut Gen) dropScope(i int) {
+func (g mut Gen) dropScope(i i64) {
     for let mut j = len(g.scopes[i]) - 1; j >= 0; j-- {
         let c = clone(g.scopes[i][j])
         g.dropVar(c)
@@ -1062,7 +1062,7 @@ func (g mut Gen) dropScope(i int) {
 
 // spill stores a value in fresh storage; an owned value there becomes a
 // temporary of the current statement.
-func (g mut Gen) spill(v string, t int, owned bool, pos syntax.Pos) string {
+func (g mut Gen) spill(v string, t i64, owned bool, pos syntax.Pos) string {
     let lt = g.typeOf(t, pos)
     let addr = g.alloca(lt)
     g.emit(sp("store %s %s, ptr %s", lt, v, addr))
@@ -1073,7 +1073,7 @@ func (g mut Gen) spill(v string, t int, owned bool, pos syntax.Pos) string {
 }
 
 // addTemp makes the value at addr a temporary of the current statement.
-func (g mut Gen) addTemp(addr string, t int) {
+func (g mut Gen) addTemp(addr string, t i64) {
     let mut c = cvar{ addr: addr, t: t, depth: len(g.scopes) }
     if g.condDepth > 0 {
         // created only if the right operand of && or || runs: a flag,
@@ -1252,7 +1252,7 @@ func asmText(text string, local string) string {
         } else if c == '\\' {
             append(mut out, "\\5C")
         } else if c < 32 || c >= 127 {
-            append(mut out, sp("\\%s", hex2(int(c))))
+            append(mut out, sp("\\%s", hex2(i64(c))))
         } else {
             append(mut out, clone(text[i:i + 1]))
         }
@@ -1260,7 +1260,7 @@ func asmText(text string, local string) string {
     return out
 }
 
-func hex2(n int) string {
+func hex2(n i64) string {
     let digits = "0123456789ABCDEF"
     return clone(digits[n / 16:n / 16 + 1]) + clone(digits[n % 16:n % 16 + 1])
 }
@@ -1568,7 +1568,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         let v, t = g.move(p, s.Value)
         let mut vals []string
         append(mut vals, v)
-        let mut types []int
+        let mut types []i64
         append(mut types, t)
         g.checkErr(p, s.Names[0], vals, types, 0, s.Pos)
         return
@@ -1578,7 +1578,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
 
 // checkErr implements ?err: if the error is not error.No, drop the other
 // results and run the handler (or return the error).
-func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types []int, idx int, pos syntax.Pos) {
+func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types []i64, idx i64, pos syntax.Pos) {
     let ptr = g.newTmp()
     let isErr = g.newTmp()
     g.emit(sp("%s = extractvalue %%err %s, 0, 0", ptr, vals[idx]))
@@ -1619,7 +1619,7 @@ func (g mut Gen) checkErr(p load.Program, b syntax.Binding, vals []string, types
 
 // handlerBody finds handler h in b (nested blocks included) and emits its
 // statements.
-func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h int) bool {
+func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h i64) bool {
     for i in 0..len(b.Stmts) {
         if g.handlerIn(p, b.Stmts[i], h) {
             return true
@@ -1628,7 +1628,7 @@ func (g mut Gen) handlerBody(p load.Program, b syntax.Block, h int) bool {
     return false
 }
 
-func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h int) bool {
+func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h i64) bool {
     match s {
         syntax.SHandler(x) {
             if x.Id == h {
@@ -1670,7 +1670,7 @@ func (g mut Gen) handlerIn(p load.Program, s syntax.Stmt, h int) bool {
     }
 }
 
-func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h int) bool {
+func (g mut Gen) handlerInIf(p load.Program, s syntax.IfStmt, h i64) bool {
     if g.handlerBody(p, s.Then, h) {
         return true
     }
@@ -1781,7 +1781,7 @@ func (g mut Gen) assign(p load.Program, s syntax.AssignStmt) {
 // targets in order; a _ target's value is dropped.
 func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
     let mut vals []string
-    let mut types []int
+    let mut types []i64
     let mut pending []string // values not stored yet (a later value's call may stop the goroutine)
     if len(s.Values) == 1 && len(s.Targets) > 1 {
         if s.Values[0] is syntax.ECall(call) {
@@ -1817,7 +1817,7 @@ func (g mut Gen) multiAssign(p load.Program, s syntax.MultiAssignStmt) {
 
 // storeTo assigns v (of type t, already moved) to target, dropping the
 // value it replaces.
-func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t int, pos syntax.Pos) {
+func (g mut Gen) storeTo(p load.Program, target syntax.Expr, v string, t i64, pos syntax.Pos) {
     let s = syntax.AssignStmt{ Pos: pos, Target: clone(target) }
     if s.Target is syntax.EIdent(id) {
         let sym = g.c.useOf(id.Id)
@@ -1918,7 +1918,7 @@ func (g mut Gen) forStmt(p load.Program, s syntax.ForStmt) {
 
 // loopOf is the index of the loop a break or continue leaves: the
 // innermost, or the one with its label.
-func (g Gen) loopOf(label string) int {
+func (g Gen) loopOf(label string) i64 {
     for let mut i = len(g.loops) - 1; i > 0; i-- {
         if label == "" || g.loops[i].label == label {
             return i
@@ -1981,7 +1981,7 @@ func (g Gen) boundedLoop(s syntax.ForStmt) bool {
 }
 
 // constInt is e's value if it is an integer constant (of the checker's).
-func (g Gen) constInt(e syntax.Expr) (int, bool) {
+func (g Gen) constInt(e syntax.Expr) (i64, bool) {
     let id = exprId(e)
     if !g.c.info.ConstVals.has(id) {
         return 0, false

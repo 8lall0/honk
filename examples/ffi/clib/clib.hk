@@ -12,10 +12,10 @@ func frexp(x f64, exp mut i32) f64
 func modf(x f64, whole mut f64) f64
 func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
-func memmove(dst mut i32, src int, n u64) int
-func qsort(base mut [8]i32, n u64, size u64, cmp func(int, int) i32)
+func memmove(dst mut i32, src i64, n u64) i64
+func qsort(base mut [8]i32, n u64, size u64, cmp func(i64, i64) i32)
 func div(n i32, d i32) DivT
-func lldiv(n int, d int) LLDivT
+func lldiv(n i64, d i64) LLDivT
 func cabs(z own Complex) f64
 func conj(z own Complex) Complex
 func snprintf(buf mut []u8, n u64, format string, args ...any) i32
@@ -27,7 +27,7 @@ struct Pair {
     b i32
 }
 
-// DivT is C's div_t, returned by value: struct { int quot; int rem; }.
+// DivT is C's div_t, returned by value: struct { i64 quot; i64 rem; }.
 struct DivT {
     quot i32
     rem  i32
@@ -35,8 +35,8 @@ struct DivT {
 
 // LLDivT is C's lldiv_t: struct { long long quot; long long rem; }.
 struct LLDivT {
-    quot int
-    rem  int
+    quot i64
+    rem  i64
 }
 
 // Complex is laid out as C's double complex: { re, im }. An own
@@ -52,8 +52,8 @@ func Abs(x i32) i32 {
 }
 
 // Len is the length C sees: the bytes up to a NUL.
-func Len(s string) int {
-    return int(strlen(s))
+func Len(s string) i64 {
+    return i64(strlen(s))
 }
 
 // Upper uppercases ASCII letters with C's toupper.
@@ -116,7 +116,7 @@ func (p Pair) Sum() i32 {
 
 // byValue is qsort's comparison: C passes the addresses of two elements,
 // read into Honk with memmove. A named function can be a C callback.
-func byValue(a int, b int) i32 {
+func byValue(a i64, b i64) i32 {
     let mut x i32
     let mut y i32
     let _ = memmove(mut x, a, 4)
@@ -142,7 +142,7 @@ func DivMod(n i32, d i32) (i32, i32) {
 }
 
 // LongDivMod is lldiv: a 16-byte struct result.
-func LongDivMod(n int, d int) (int, int) {
+func LongDivMod(n i64, d i64) (i64, i64) {
     let r = lldiv(n, d)
     return r.quot, r.rem
 }
@@ -159,11 +159,11 @@ func Conjugate(re f64, im f64) (f64, f64) {
 }
 
 // Report formats with C's snprintf: a variadic C function gets each
-// argument as its own C type (an untyped constant is an int).
-func Report(name string, n int, ratio f64) string {
+// argument as its own C type (an untyped constant is an i64).
+func Report(name string, n i64, ratio f64) string {
     let mut buf = make([]u8, 64)
     let k = snprintf(mut buf, 64, "%s: %lld items, %.3f, %c%c %x", name, n, ratio, 'o', 'k', 255)
-    let s, _ = string(clone(buf[:int(k)]))
+    let s, _ = string(clone(buf[:i64(k)]))
     return s
 }
 

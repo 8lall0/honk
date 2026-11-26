@@ -22,14 +22,14 @@ let TokComment = 10 // a comment (only from LexComments, for the formatter)
 
 // Pos is a source position; File indexes the program's file names.
 struct Pos {
-    File int
-    Line int
-    Col  int
+    File i64
+    Line i64
+    Col  i64
 }
 
 // Token is one lexical token.
 struct Token {
-    Kind int
+    Kind i64
     Text string // identifier, keyword, operator, or raw literal text
     Str  string // decoded value for string literals (and asm text)
     Rune rune   // decoded value for rune literals
@@ -73,18 +73,18 @@ func operators() []string {
 }
 
 struct lexer {
-    file int
+    file i64
     src  string
-    off  int
-    line int
-    col  int
+    off  i64
+    line i64
+    col  i64
     toks []Token
     ops  []string
 
     // asm blocks: 1 after 'asm' (in its operand list while depth > 0),
     // 2 after the operand list's ')': the next '{' starts verbatim text
-    asmState int
-    asmDepth int
+    asmState i64
+    asmDepth i64
 
     failed bool
     diag   Diag
@@ -96,7 +96,7 @@ struct lexer {
 // newlines with Go's rule: after an identifier, literal, one of the
 // keywords break/continue/return/true/false/nil (reserved), or a closing ) ] }.
 // It stops at the first error.
-func Lex(file int, src string) ([]Token, Diag, bool) {
+func Lex(file i64, src string) ([]Token, Diag, bool) {
     let mut l = lexer{ file: file, src: src, line: 1, col: 1, ops: operators() }
     if !l.run() {
         let mut none []Token
@@ -107,7 +107,7 @@ func Lex(file int, src string) ([]Token, Diag, bool) {
 
 // LexComments is Lex that also returns the comments, as TokComment tokens
 // (they do not change where terminators go).
-func LexComments(file int, src string) ([]Token, Diag, bool) {
+func LexComments(file i64, src string) ([]Token, Diag, bool) {
     let mut l = lexer{ file: file, src: src, line: 1, col: 1, ops: operators(), comments: true }
     if !l.run() {
         let mut none []Token
@@ -130,7 +130,7 @@ func (l lexer) peek() rune {
     return r
 }
 
-func (l lexer) peekAt(n int) u8 {
+func (l lexer) peekAt(n i64) u8 {
     if l.off + n >= len(l.src) {
         return 0
     }
@@ -182,7 +182,7 @@ func (l lexer) here() Pos {
     return Pos{ File: l.file, Line: l.line, Col: l.col }
 }
 
-func (l mut lexer) emit(kind int, text own string, p Pos) {
+func (l mut lexer) emit(kind i64, text own string, p Pos) {
     append(mut l.toks, Token{ Kind: kind, Text: text, Pos: p })
 }
 
@@ -320,7 +320,7 @@ func (l lexer) operatorAt() string {
     return ""
 }
 
-func hasAt(s string, at int, sub string) bool {
+func hasAt(s string, at i64, sub string) bool {
     if at + len(sub) > len(s) {
         return false
     }
@@ -440,7 +440,7 @@ func (l mut lexer) number(pos Pos) {
     l.emit(kind, clone(l.src[start:l.off]), pos)
 }
 
-func validRune(v int) bool {
+func validRune(v i64) bool {
     return v >= 0 && v <= 1114111 && !(v >= 55296 && v <= 57343)
 }
 
@@ -477,11 +477,11 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
                 let d = l.next()
                 let mut n = 0
                 if d >= '0' && d <= '9' {
-                    n = int(d) - int('0')
+                    n = i64(d) - i64('0')
                 } else if d >= 'a' && d <= 'f' {
-                    n = int(d) - int('a') + 10
+                    n = i64(d) - i64('a') + 10
                 } else if d >= 'A' && d <= 'F' {
-                    n = int(d) - int('A') + 10
+                    n = i64(d) - i64('A') + 10
                 } else {
                     return rune(0), l.fail(pos, "invalid hex digit " + strconv.QuoteRune(d) + " in \\u{...}")
                 }
@@ -492,10 +492,10 @@ func (l mut lexer) escape(pos Pos) (rune, bool) {
                 return rune(0), l.fail(pos, "malformed \\u{...} escape")
             }
             l.next()
-            if !validRune(int(v)) {
+            if !validRune(i64(v)) {
                 return rune(0), l.fail(pos, "invalid code point in \\u{...}")
             }
-            return rune(int(v)), true
+            return rune(i64(v)), true
         }
     }
     return rune(0), l.fail(pos, "unknown escape \\" + str(c))

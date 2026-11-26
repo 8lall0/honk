@@ -8,14 +8,14 @@ import "sort"
 import "sync"
 import "thread"
 
-func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.WaitGroup) {
+func work(id i64, counter sync.Mutex[i64], words sync.Map[string, i64], wg sync.WaitGroup) {
     for _ in 0..1000 {
-        counter.Lock(func(n mut int) {
+        counter.Lock(func(n mut i64) {
             n++
         })
     }
     let name = fmt.Sprintf("worker%v", id % 3)
-    words.Update(name, func(n mut int) {
+    words.Update(name, func(n mut i64) {
         n++
     })
     wg.Done()
@@ -24,14 +24,14 @@ func work(id int, counter sync.Mutex[int], words sync.Map[string, int], wg sync.
 func main() {
     let gp = thread.NewPool(routine.NumCPU())
     let counter = sync.NewMutex(0)
-    let words = sync.NewMap[string, int]()
+    let words = sync.NewMap[string, i64]()
     let wg = sync.NewWaitGroup()
     wg.Add(8)
     for id in 0..8 {
         gp.Go(work(id, counter, words, wg))
     }
     wg.Wait()
-    counter.Lock(func(n mut int) {
+    counter.Lock(func(n mut i64) {
         fmt.Println("counter", n)
     })
     let mut keys = words.Keys()

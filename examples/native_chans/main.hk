@@ -18,7 +18,7 @@ func (r mut Res) drop() {
 
 // waiter holds a Res while it blocks forever: when main ends it is stopped
 // and its Res is dropped.
-func waiter(ready chan bool, never chan int) {
+func waiter(ready chan bool, never chan i64) {
     let r = Res{ name: "held by a blocked goroutine" }
     send(ready, true)
     let _, _ = recv(never)
@@ -35,14 +35,14 @@ func spinner(ready chan bool) {
 }
 
 struct Counter {
-    base int
+    base i64
 }
 
-func (c Counter) add(n int, out chan int) {
+func (c Counter) add(n i64, out chan i64) {
     send(out, c.base + n)
 }
 
-func double(n int, out chan int) {
+func double(n i64, out chan i64) {
     send(out, n * 2)
 }
 
@@ -82,7 +82,7 @@ func closedArms() {
 
 func main() {
     let gp = thread.NewPool(routine.NumCPU())
-    let out = make(chan int)
+    let out = make(chan i64)
     let c = Counter{ base: 100 }
     gp.Go(c.add(5, out))
     let v, _ = recv(out)
@@ -104,7 +104,7 @@ func main() {
     routine.Yield()
 
     let ready = make(chan bool)
-    let never = make(chan int)
+    let never = make(chan i64)
     gp.Go(waiter(ready, never))
     let _, _ = recv(ready)
     gp.Go(spinner(ready))

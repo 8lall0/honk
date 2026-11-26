@@ -19,7 +19,7 @@ func (l mut Logger) Log(msg string) {
     append(mut l.lines, l.prefix + msg)
 }
 
-func (l Logger) Count() int {
+func (l Logger) Count() i64 {
     return len(l.lines)
 }
 
@@ -28,15 +28,15 @@ func (l Logger) Dump(sep string, extra ...string) string {
 }
 
 struct Stats {
-    hits int
+    hits i64
 }
 
-func (s Stats) Count() int {
+func (s Stats) Count() i64 {
     return s.hits
 }
 
 interface Counter {
-    Count() int
+    Count() i64
 }
 
 struct Server {
@@ -51,10 +51,10 @@ struct Both {
 
 struct Deep {
     Server
-    id int
+    id i64
 }
 
-func count(c Counter) int {
+func count(c Counter) i64 {
     return c.Count()
 }
 
@@ -66,7 +66,7 @@ func (s mut Stack[T]) Push(v own T) {
     append(mut s.items, v)
 }
 
-func (s Stack[T]) Len() int {
+func (s Stack[T]) Len() i64 {
     return len(s.items)
 }
 
@@ -82,11 +82,11 @@ struct Box[T any] {
 
 struct Out {
     io.Writer
-    n int
+    n i64
 }
 
 struct Base {
-    ID   int    `json:"id"`
+    ID   i64    `json:"id"`
     Kind string `json:"kind"`
 }
 
@@ -129,7 +129,7 @@ func main() {
     n.Push("a")
     n.Push("b")
     fmt.Println(n.Len(), n.items, n.name)
-    let mut bx = Box[int]{ label: "ints" }
+    let mut bx = Box[i64]{ label: "ints" }
     bx.Push(1)
     fmt.Println(bx.Len(), bx.items[0], bx.label)
     let mut o = Out{ Writer: strings.Builder{} }

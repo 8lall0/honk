@@ -20,7 +20,7 @@ func main() error {
     let hits = sync.NewMutex(0)
     let mut mux = http.NewServeMux()
     mux.HandleFunc("GET /hello/{name}", func(w mut http.ResponseWriter, r mut http.Request) {
-        hits.Lock(func(n mut int) { n = n + 1 })
+        hits.Lock(func(n mut i64) { n = n + 1 })
         let _, _ = fmt.Fprintln(mut w, "hello,", r.PathValue("name"))
     })
     mux.HandleFunc("POST /echo", func(w mut http.ResponseWriter, r mut http.Request) {
@@ -118,12 +118,12 @@ func main() error {
     let _, perr = http.Get("http://[::1/")
     fmt.Println(perr)
 
-    hits.Lock(func(n mut int) { fmt.Println("hits", n) })
+    hits.Lock(func(n mut i64) { fmt.Println("hits", n) })
     return error.No
 }
 
 // size reads a body to its end and is its length.
-func size(b mut http.Body) int {
+func size(b mut http.Body) i64 {
     let data, _ = io.ReadAll(mut b)
     return len(data)
 }

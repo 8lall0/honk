@@ -27,10 +27,10 @@ struct Program {
     Root      string
     Name      string // from honk.mod
     Arch      string
-    Main      int // index of the main module in Modules (the last)
+    Main      i64 // index of the main module in Modules (the last)
     Modules   []Module
     FileNames []string // positions' File index → display path; 0 is ""
-    NextId    int      // the next free syntax node id
+    NextId    i64      // the next free syntax node id
     Entry     string   // the function the program starts at, in the main module: main (honkTestMain for honk test)
 }
 
@@ -53,14 +53,14 @@ struct loader {
     tests     bool   // keep the main module's _test.hk files
     stdTest   string // honk test of a std module (std/x): its import path
     trusted   map[string]bool
-    byPath    map[string]int // import path → index in mods
-    state     map[string]int // 1 loading, 2 done
+    byPath    map[string]i64 // import path → index in mods
+    state     map[string]i64 // 1 loading, 2 done
     stack     []string
     mods      []Module
-    order     []int
+    order     []i64
     errs      []syntax.Diag
     fileNames []string
-    nextId    int
+    nextId    i64
     std       []embed.Entry        // the standard library's files
     mod       ModFile              // the root's honk.mod
     depDirs   map[string]string    // required module path → its directory
@@ -74,7 +74,7 @@ func (l mut loader) errorf(pos syntax.Pos, msg own string) {
 }
 
 // fileIndex records a display path for positions.
-func (l mut loader) fileIndex(name string) int {
+func (l mut loader) fileIndex(name string) i64 {
     append(mut l.fileNames, name)
     return len(l.fileNames) - 1
 }
@@ -97,7 +97,7 @@ func LoadModule(dir string, arch string) (Program, []syntax.Diag) {
 // those files, in file order, with
 // the standard library's testing.M (honk test). It returns the number of
 // tests too.
-func LoadTest(dir string, arch string) (Program, []syntax.Diag, int) {
+func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
     let mut p, errs = loadDir(dir, arch, false, true)
     if len(errs) > 0 {
         return p, errs, 0
@@ -508,7 +508,7 @@ func (l mut loader) readMod() bool {
 // depCheck checks, the first time a module of required module dep is
 // loaded, that its own honk.mod's requirements are met by the root's
 // (which lists every module of the build, as honk get writes it).
-func (l mut loader) depCheck(dep int, from syntax.Pos) {
+func (l mut loader) depCheck(dep i64, from syntax.Pos) {
     let r = clone(l.mod.Requires[dep])
     if l.depSeen.has(r.Path) {
         return
@@ -707,7 +707,7 @@ func (l loader) hasProjectModule(p string) bool {
     return err == error.No && st.IsDir()
 }
 
-func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
+func (l mut loader) load(importPath string, dir string, from syntax.Pos) i64 {
     if l.byPath.has(importPath) {
         let idx, _ = l.byPath.get(importPath)
         let st, _ = l.state.get(importPath)
@@ -741,7 +741,7 @@ func (l mut loader) load(importPath string, dir string, from syntax.Pos) int {
 
 // fill reads, parses and checks the files of module idx, then loads its
 // imports.
-func (l mut loader) fill(idx int, importPath string, dir0 string, from syntax.Pos) {
+func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Pos) {
     // the standard library is built in; everything else is on disk
     let std = isStd(importPath)
     let mut dir = dir0

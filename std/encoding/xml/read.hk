@@ -58,7 +58,7 @@ func (d mut Decoder) Skip() error {
     }
 }
 
-func (d Decoder) savedOffset() int {
+func (d Decoder) savedOffset() i64 {
     let mut n = len(d.saved)
     if d.nextByte >= 0 {
         n--
@@ -115,7 +115,7 @@ func decodeElement[T any](d mut Decoder, v mut T, start StartElement) error {
         struct {
             return decodeStruct(mut d, mut v, start)
         }
-        bool, int, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, string {
+        bool, i64, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, string {
             let text, ?err = d.collectText()
             return copyValue(mut v, text)
         }
@@ -222,7 +222,7 @@ func copyValue[T any](v mut T, src []u8) error {
                 }
             }
         }
-        int, i8, i16, i32, rune {
+        i64, i8, i16, i32, rune {
             if len(src) == 0 {
                 v = 0
                 return error.No

@@ -11,14 +11,14 @@ import "syntax"
 // channel operations and at the end of each loop iteration, only in
 // programs that start goroutines.
 func (g mut Gen) stopCheck() {
-    let none []int
+    let none []i64
     g.stopCheckResult("", "", none)
 }
 
 // stopCheckResult is stopCheck after a call whose result v (LLVM type rt,
 // of the types results) the stop path drops: the callee finished and
 // gave it, but nothing will take it.
-func (g mut Gen) stopCheckResult(v string, rt string, results []int) {
+func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
     if !g.usesGo {
         return
     }
@@ -84,7 +84,7 @@ func (g mut Gen) ifThenEnd(done string) {
 }
 
 struct goArg {
-    t     int
+    t     i64
     v     string
     drop  bool // a copy the goroutine owns but the callee only reads
     byRef bool // passed as the address of its slot (a read []T: variadic arguments)
@@ -96,7 +96,7 @@ struct goArg {
 // new thread; read arguments (copy types) are copies, dropped after the
 // call. If f returns error, the result is a chan error (buffered, one
 // handle for each side) that receives it.
-func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.CallExpr, pool string) (string, int) {
+func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
     g.schedUsed = true
     if !g.usesGo && pool != "-1" {
         g.sawGo = true // a std function's go: generate again with stop checks
@@ -361,7 +361,7 @@ func (g mut Gen) goStart(p load.Program, id int, pos syntax.Pos, call syntax.Cal
 
 // goVarArgs collects a go call's variadic arguments into a new slice that
 // the goroutine owns: its type and value.
-func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (int, string) {
+func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, pos syntax.Pos) (i64, string) {
     let start = ci.VarStart
     let n = len(call.Args) - start
     if n == 0 {
@@ -385,7 +385,7 @@ func (g mut Gen) goVarArgs(p load.Program, call syntax.CallExpr, ci CallInfo, po
 }
 
 // chanBuiltin compiles make(chan T, n), send, recv and close.
-func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     g.schedUsed = true
     let pos = call.Pos
     let ps = g.strConst(g.c.posText(pos))
@@ -448,7 +448,7 @@ func (g mut Gen) chanBuiltin(p load.Program, call syntax.CallExpr, ci CallInfo) 
 }
 
 // elemDrop is the drop function of a channel's elements, or null.
-func (g mut Gen) elemDrop(t int) string {
+func (g mut Gen) elemDrop(t i64) string {
     if g.needsDrop(t) {
         return g.dropFn(t)
     }
@@ -461,13 +461,13 @@ struct sendVal {
     has   bool
     addr  string
     flag  string
-    t     int
+    t     i64
     owned bool
 }
 
 // selectArm evaluates the channel and the value or result slot of one
 // arm, and stores the arm's descriptor.
-func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, pos syntax.Pos, i int, n int, arms string, sv mut sendVal, out mut string) int {
+func (g mut Gen) selectArm(p load.Program, call syntax.CallExpr, isSend bool, pos syntax.Pos, i i64, n i64, arms string, sv mut sendVal, out mut string) i64 {
     let armT = "{ ptr, ptr, i64, i64 }"
     let ch = g.value(p, call.Args[0].X)
     let elem = g.c.ts.elem(g.c.typeOf(call.Args[0].X))
@@ -525,7 +525,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
     let arms = g.alloca(sp("[%d x %s]", str(n), armT))
     let mut sends []sendVal
     let mut outs []string
-    let mut elems []int
+    let mut elems []i64
     for i in 0..n {
         let mut sv = sendVal{}
         let mut out = ""
@@ -594,7 +594,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
                         g.emit(sp("%s = load %s, ptr %s", v, et, outs[i]))
                         let mut vals []string
                         append(mut vals, v)
-                        let mut types []int
+                        let mut types []i64
                         append(mut types, elems[i])
                         g.checkErr(p, s.Arms[i].Recv.Names[j], vals, types, 0, pos)
                     } else {

@@ -2,7 +2,7 @@ module aes
 
 // encryptHW encrypts the block at src into dst with AES-NI; keys holds
 // the rounds + 1 round keys as bytes.
-func encryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
+func encryptHW(keys []u8, rounds i64, dst mut []u8, src []u8) {
     let last = rounds * 16
     asm(in keys: "rsi", in last: "rcx", mut dst: "rdi", in src: "rdx", clobber "r10", clobber "xmm0", clobber "xmm1") {
         movdqu xmm0, xmmword ptr [rdx]
@@ -22,7 +22,7 @@ func encryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
 }
 
 // decryptHW decrypts with the equivalent inverse cipher's keys.
-func decryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
+func decryptHW(keys []u8, rounds i64, dst mut []u8, src []u8) {
     let last = rounds * 16
     asm(in keys: "rsi", in last: "rcx", mut dst: "rdi", in src: "rdx", clobber "r10", clobber "xmm0", clobber "xmm1") {
         movdqu xmm0, xmmword ptr [rdx]
@@ -45,7 +45,7 @@ func decryptHW(keys []u8, rounds int, dst mut []u8, src []u8) {
 // stream E(ctr), E(ctr + 1)... into out from at; the counter is ctr's
 // last 4 bytes (big-endian), left at the next block. Four blocks go
 // through each round together (aesenc pipelines), then one at a time.
-func ctrHW(keys []u8, rounds int, out mut []u8, at int, src []u8, n int, ctr mut [16]u8) {
+func ctrHW(keys []u8, rounds i64, out mut []u8, at i64, src []u8, n i64, ctr mut [16]u8) {
     let last = rounds * 16
     asm(in keys: "rsi", in last: "rcx", mut out: "rdi", in at: "r8", in src: "rdx", in n: "r9", mut ctr: "r11", clobber "rax",
         clobber "r10", clobber "r12", clobber "r13", clobber "xmm0", clobber "xmm1", clobber "xmm2", clobber "xmm3", clobber "xmm4",

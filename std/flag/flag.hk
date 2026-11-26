@@ -30,7 +30,7 @@ let ErrHelp = error("flag: help requested")
 enum value {
     stringV(string)
     boolV(bool)
-    intV(int)
+    intV(i64)
     floatV(f64)
     durationV(time.Duration)
 }
@@ -72,7 +72,7 @@ func (f mut FlagSet) Bool(name string, def bool, usage string) {
 }
 
 // Int defines an integer flag; values take Go's prefixes (0x1f, 0o17, 0b101).
-func (f mut FlagSet) Int(name string, def int, usage string) {
+func (f mut FlagSet) Int(name string, def i64, usage string) {
     f.define(name, intV(def), usage)
 }
 
@@ -97,7 +97,7 @@ func (f mut FlagSet) define(name string, v own value, usage string) {
     append(mut f.flags, d)
 }
 
-func (f FlagSet) find(name string) int {
+func (f FlagSet) find(name string) i64 {
     for i in 0..len(f.flags) {
         if f.flags[i].name == name {
             return i
@@ -133,7 +133,7 @@ func (f FlagSet) GetBool(name string) bool {
 }
 
 // GetInt returns the value of an integer flag.
-func (f FlagSet) GetInt(name string) int {
+func (f FlagSet) GetInt(name string) i64 {
     let i = f.find(name)
     if i >= 0 {
         if f.flags[i].val is intV(n) {
@@ -178,7 +178,7 @@ func (f FlagSet) IsSet(name string) bool {
 }
 
 // NFlag returns how many flags were set.
-func (f FlagSet) NFlag() int {
+func (f FlagSet) NFlag() i64 {
     let mut n = 0
     for i in 0..len(f.flags) {
         if f.flags[i].set {
@@ -199,12 +199,12 @@ func (f FlagSet) Args() []string {
 }
 
 // NArg returns how many arguments are left after the flags.
-func (f FlagSet) NArg() int {
+func (f FlagSet) NArg() i64 {
     return len(f.args)
 }
 
 // Arg returns argument i left after the flags, or "" if there is none.
-func (f FlagSet) Arg(i int) string {
+func (f FlagSet) Arg(i i64) string {
     if i < 0 || i >= len(f.args) {
         return ""
     }
@@ -372,7 +372,7 @@ func (f FlagSet) Usage(w mut io.Writer) {
 //     -o file
 //         the file to write (default "a.out")
 func (f FlagSet) PrintDefaults(w mut io.Writer) {
-    let mut order []int
+    let mut order []i64
     for i in 0..len(f.flags) {
         let mut j = len(order)
         append(mut order, i)

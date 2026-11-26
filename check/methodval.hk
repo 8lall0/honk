@@ -56,7 +56,7 @@ func (c mut Checker) methodValueStmt(p load.Program, s syntax.Stmt) (syntax.Stmt
     if len(cands) == 0 {
         return syntax.SNone, false
     }
-    let mut repl map[int]syntax.Expr
+    let mut repl map[i64]syntax.Expr
     for sel in cands {
         let sig = c.methodSigOf(p, sel)
         if sig < 0 || c.ts.list[sig].Variadic {
@@ -147,7 +147,7 @@ func (c mut Checker) mvExpr(e syntax.Expr, out mut []syntax.SelectorExpr) {
 // methodSigOf is the signature (receiver first) of method sel.Name of
 // sel.X's type, or -1: sel names a field, a module member, a variant...
 // Typing sel.X here leaves no errors (the statement is checked after).
-func (c mut Checker) methodSigOf(p load.Program, sel syntax.SelectorExpr) int {
+func (c mut Checker) methodSigOf(p load.Program, sel syntax.SelectorExpr) i64 {
     if sel.X is syntax.EIdent(id) {
         let s = c.lookup(id.Name, true)
         if s < 0 || c.syms[s].Kind != SymVar {
@@ -182,7 +182,7 @@ func (c mut Checker) methodSigOf(p load.Program, sel syntax.SelectorExpr) int {
 }
 
 // methodLit is the closure standing for sel, a method of signature sig.
-func (c mut Checker) methodLit(sel syntax.SelectorExpr, sig int) syntax.Expr {
+func (c mut Checker) methodLit(sel syntax.SelectorExpr, sig i64) syntax.Expr {
     let pos = sel.Pos
     let fid = c.freshId()
     let ps = clone(c.ts.list[sig].Params)

@@ -398,7 +398,7 @@ inductive Ty where
   deriving BEq
 
 def Ty.name : Ty → String
-  | .int => "int" | .k t => t.name | .f t => t.name
+  | .int => "i64" | .k t => t.name | .f t => t.name
 
 /-- a generic function's body: its parameters a (0) and b (1), locals -/
 inductive GExpr where
@@ -650,7 +650,7 @@ def getInt (env : Env) (x : String) : M Int :=
   match lookup env x with
   | some (.int n) => pure n
   | some (.ref l) => do pure ((← get).heap.getD l 0)
-  | _ => stop (.stuck s!"no int {x}")
+  | _ => stop (.stuck s!"no i64 {x}")
 
 /-- a new cell holding n -/
 def alloc (n : Int) : M Val := do
@@ -664,7 +664,7 @@ def setInt (env : Env) (x : String) (n : Int) : M Env := do
   | some (.ref l) => do
     modify fun o => { o with heap := o.heap.set! l n }
     pure env
-  | _ => stop (.stuck s!"{x} is not a mutable int")
+  | _ => stop (.stuck s!"{x} is not a mutable i64")
 
 /-- an environment with fresh cells holding the current values (an own
 closure's captures, or a clone's) -/
@@ -845,12 +845,12 @@ def getD (env : Env) (x : String) : M Int :=
 def getMapP (env : Env) (x : String) : M (List ((Int × Int) × Int)) :=
   match lookup env x with
   | some (.mapP es) => pure es
-  | _ => stop (.stuck s!"no map[P]int {x}")
+  | _ => stop (.stuck s!"no map[P]i64 {x}")
 
 def getMapD (env : Env) (x : String) : M (List (Int × Int)) :=
   match lookup env x with
   | some (.mapD es) => pure es
-  | _ => stop (.stuck s!"no map[int]D {x}")
+  | _ => stop (.stuck s!"no map[i64]D {x}")
 
 def getRc (env : Env) (x : String) : M Nat :=
   match lookup env x with
@@ -1470,7 +1470,7 @@ mutual
       else emit "false"
       pure (.normal env)
     | .printBoxI e => do
-      emit s!"Box[int]\{v: {← evalE fns fuel env e}}"
+      emit s!"Box[i64]\{v: {← evalE fns fuel env e}}"
       pure (.normal env)
     | .printBoxK t e => do
       emit s!"Box[{t.name}]\{v: {← evalK fns fuel env t e}}"
@@ -1571,7 +1571,7 @@ example : panic? (arith .add maxI 1) = some .overflow := by native_decide
 example : (run [] [.letI "m" minI, .letS "s", .store "s" (.var "m") (.neg (.var "m"))]).2 = "panic overflow" := by native_decide
 
 -- strings, structs and slices as fmt.Println shows them (observed)
-example : (run [] [.letT "t" (.cat (.slit "hello!") (.ofInt (.neg (.var "n")))), .printS (.svar "t")]).2 = "stuck no int n" := by native_decide
+example : (run [] [.letT "t" (.cat (.slit "hello!") (.ofInt (.neg (.var "n")))), .printS (.svar "t")]).2 = "stuck no i64 n" := by native_decide
 example : (run [] [.letI "n" 42, .letT "t" (.cat (.slit "hello!") (.ofInt (.neg (.var "n")))), .printS (.svar "t"),
     .print (.slen (.svar "t")), .print (.byte "t" (.lit 1)), .letP "p" (.plit (.lit 1) (.lit (-2))), .printP "p",
     .letS "s", .printL "s", .printS (.sub "t" (.lit 1) (.lit 3))]).1

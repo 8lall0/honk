@@ -589,6 +589,17 @@ changed) before committing.
   `c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
   encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
   embedded lines take no part in field alignment. examples/embedding.
+- **No int, no byte** (2026-11-26, user's call, from the bare-metal plan's
+  D3): every integer type names its width. `int` and `byte` are errors naming
+  the replacement (resolveNamedType; retiredBuiltin for `int(x)`/`byte(x)`);
+  they were already the same types as i64/u8 (TInt, TU8), so nothing changed
+  meaning: TInt prints `i64`, the untyped constant type prints `untyped
+  integer`; lengths, indexes and untyped constants are i64; constant
+  parameters are `[N i64]` (isConstParam). The repository was renamed by
+  token (identifiers only, not strings, comments or asm text; methods named
+  int kept: gob's Decoder.int), comments after. gob still names i64 Go's
+  `int` (and reads Go's `int64` as it). Generators (progen, matrices,
+  gen_simd, InterpGen.lean) emit i64/u8.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -785,7 +796,7 @@ changed) before committing.
   map key, no struct ordering (like float). FFI: a C float; SysV packs
   two in an eightbyte as `<2 x float>`, arm64 HFAs of floats are
   `[N x float]`, varargs promote to double.
-- **Integers**: int (=i64), i8..i64, u8..u64 (byte=u8), no implicit
+- **Integers**: i8..i64, u8..u64 (no int, no byte since 2026-11-26), no implicit
   conversions, shifts never overflow, division truncates. Untyped constants
   are folded before range checks (`i8(-128)` is fine).
 - **Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,

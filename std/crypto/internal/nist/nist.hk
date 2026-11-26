@@ -18,11 +18,11 @@ struct Elem {
 // Field is arithmetic modulo an odd prime p of n 64-bit limbs.
 struct Field {
     p    Elem
-    n    int
+    n    i64
     np   u64  // -p⁻¹ mod 2⁶⁴
     rr   Elem // R² mod p, R = 2^(64n)
     one  Elem // R mod p: 1 in Montgomery form
-    size int  // bytes of an element
+    size i64  // bytes of an element
     p256 bool // P-256's prime: the specialized arithmetic
     p384 bool // P-384's
 }
@@ -48,7 +48,7 @@ func parseHex(h string) Elem {
 }
 
 // NewField is the field of the prime given in hex, of size bytes.
-func NewField(pHex string, size int) Field {
+func NewField(pHex string, size i64) Field {
     let mut f = Field{ p: parseHex(pHex), n: (size + 7) / 8, size: size }
     f.p256 = size == 32 && f.p.l[0] == p256P[0] && f.p.l[1] == p256P[1] && f.p.l[2] == p256P[2] && f.p.l[3] == p256P[3]
     f.p384 = size == 48
@@ -77,7 +77,7 @@ func NewField(pHex string, size int) Field {
 }
 
 // Size is the bytes of an element.
-func (f Field) Size() int {
+func (f Field) Size() i64 {
     return f.size
 }
 
@@ -96,7 +96,7 @@ func (f Field) Add(a Elem, b Elem) Elem {
 }
 
 // addN is Add for N limbs (4 or 6) (constant loops, a leaf).
-func addN[N int](f Field, a Elem, b Elem) Elem {
+func addN[N i64](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut carry = u64(0)
     for i in 0..N {
@@ -148,7 +148,7 @@ func (f Field) Sub(a Elem, b Elem) Elem {
 }
 
 // subN is Sub for N limbs (4 or 6).
-func subN[N int](f Field, a Elem, b Elem) Elem {
+func subN[N i64](f Field, a Elem, b Elem) Elem {
     let mut t Elem
     let mut borrow = u64(0)
     for i in 0..N {
@@ -168,7 +168,7 @@ func subN[N int](f Field, a Elem, b Elem) Elem {
 }
 
 // selectElem is a if cond is 1, b if it is 0, in constant time.
-func selectElem(cond u64, a Elem, b Elem, n int) Elem {
+func selectElem(cond u64, a Elem, b Elem, n i64) Elem {
     let mask = wrapSub(u64(0), cond)
     let mut out Elem
     for i in 0..n {
@@ -193,7 +193,7 @@ func (f Field) Mul(a Elem, b Elem) Elem {
 
 // mulN is Mul for N limbs (4 or 6): loops of constant length, which LLVM unrolls
 // (no bounds checks), and no calls (a leaf).
-func mulN[N int](f Field, a Elem, b Elem) Elem {
+func mulN[N i64](f Field, a Elem, b Elem) Elem {
     let mut t [N + 2]u64
     for i in 0..N {
         // t += a·b[i]
@@ -1284,7 +1284,7 @@ struct Point {
     z Elem
 }
 
-func newCurve(name string, p string, b string, gx string, gy string, n string, size int) Curve {
+func newCurve(name string, p string, b string, gx string, gy string, n string, size i64) Curve {
     let f = NewField(p, size)
     let bv, _ = f.FromBytes(hexBytes(b, size))
     let x, _ = f.FromBytes(hexBytes(gx, size))
@@ -1293,7 +1293,7 @@ func newCurve(name string, p string, b string, gx string, gy string, n string, s
 }
 
 // hexBytes is hex digits as size big-endian bytes.
-func hexBytes(h string, size int) []u8 {
+func hexBytes(h string, size i64) []u8 {
     let mut out []u8
     for i in 0..size {
         append(mut out, u8(hexVal(h[i * 2]) * 16 + hexVal(h[i * 2 + 1])))
@@ -1334,7 +1334,7 @@ func (c Curve) Order() Field {
 }
 
 // ElemSize is the bytes of a coordinate (and of a scalar).
-func (c Curve) ElemSize() int {
+func (c Curve) ElemSize() i64 {
     return c.f.size
 }
 
@@ -1499,7 +1499,7 @@ func (c Curve) Double(p Point) Point {
     return Point{ x: x3, y: y3, z: z3 }
 }
 
-func selectPoint(cond u64, a Point, b Point, n int) Point {
+func selectPoint(cond u64, a Point, b Point, n i64) Point {
     return Point{ x: selectElem(cond, a.x, b.x, n), y: selectElem(cond, a.y, b.y, n), z: selectElem(cond, a.z, b.z, n) }
 }
 
@@ -1526,7 +1526,7 @@ func (c Curve) ScalarMult(q Point, k []u8) Point {
 }
 
 // pick is table[w - 1], or the identity for 0, reading every entry.
-func (c Curve) pick(table [15]Point, w u32, n int) Point {
+func (c Curve) pick(table [15]Point, w u32, n i64) Point {
     let mut p = c.Identity()
     for i in 1..16 {
         let eq = wrapSub(u64(u32(i) ^ w), 1) >> 63

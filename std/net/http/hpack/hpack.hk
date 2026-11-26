@@ -13,7 +13,7 @@ struct HeaderField {
 }
 
 // Size is the field's size for the dynamic table.
-func (f HeaderField) Size() int {
+func (f HeaderField) Size() i64 {
     return len(f.Name) + len(f.Value) + 32
 }
 
@@ -21,28 +21,28 @@ func (f HeaderField) Size() int {
 // lives across them).
 struct Decoder {
     dyn     []HeaderField // newest first
-    size    int
-    maxSize int         // the table size the encoder may use
-    allowed int         // the most it may set (our SETTINGS_HEADER_TABLE_SIZE)
-    huff    map[int]int // (length << 32 | code) → symbol
+    size    i64
+    maxSize i64         // the table size the encoder may use
+    allowed i64         // the most it may set (our SETTINGS_HEADER_TABLE_SIZE)
+    huff    map[i64]i64 // (length << 32 | code) → symbol
 }
 
 // NewDecoder is a decoder whose table holds maxSize bytes at most.
-func NewDecoder(maxSize int) Decoder {
+func NewDecoder(maxSize i64) Decoder {
     let mut d = Decoder{ maxSize: maxSize, allowed: maxSize }
     for s in 0..256 {
-        d.huff.set((int(huffmanCodeLen[s]) << 32) | int(huffmanCodes[s]), s)
+        d.huff.set((i64(huffmanCodeLen[s]) << 32) | i64(huffmanCodes[s]), s)
     }
     return d
 }
 
-func invalidIndex(i int) error {
+func invalidIndex(i i64) error {
     return error(format("decoding error: invalid indexed representation index %v", i))
 }
 
 // at is table entry i (1..61 static, then the dynamic table, newest
 // first).
-func (d Decoder) at(i int) (HeaderField, bool) {
+func (d Decoder) at(i i64) (HeaderField, bool) {
     let names = staticNames()
     if i >= 1 && i <= len(names) {
         let values = staticValues()
@@ -82,17 +82,17 @@ func (d mut Decoder) add(f HeaderField) {
 
 // SetAllowedMaxDynamicTableSize sets the largest size update the encoder
 // may send.
-func (d mut Decoder) SetAllowedMaxDynamicTableSize(v int) {
+func (d mut Decoder) SetAllowedMaxDynamicTableSize(v i64) {
     d.allowed = v
 }
 
 // readInt reads an integer with an n-bit prefix at b[at]: (value, next).
-func readInt(b []u8, at int, n int) (int, int, bool) {
+func readInt(b []u8, at i64, n i64) (i64, i64, bool) {
     if at >= len(b) {
         return 0, at, false
     }
     let mask = (1 << n) - 1
-    let mut v = int(b[at]) & mask
+    let mut v = i64(b[at]) & mask
     let mut i = at + 1
     if v < mask {
         return v, i, true
@@ -102,7 +102,7 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
         if i >= len(b) || m > 28 {
             return 0, i, false
         }
-        let c = int(b[i])
+        let c = i64(b[i])
         i++
         v += (c & 127) << m
         m += 7
@@ -113,7 +113,7 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
 }
 
 // readString reads a string literal (Huffman-coded if its H bit is set).
-func (d Decoder) readString(b []u8, at int) (string, int, error) {
+func (d Decoder) readString(b []u8, at i64) (string, i64, error) {
     if at >= len(b) {
         return "", at, error("hpack: truncated headers")
     }
@@ -134,7 +134,7 @@ func (d Decoder) readString(b []u8, at int) (string, int, error) {
     let mut bits = 0
     for let mut k = i; k < i + n; k++ {
         for let mut bit = 7; bit >= 0; bit-- {
-            code = (code << 1) | ((int(b[k]) >> bit) & 1)
+            code = (code << 1) | ((i64(b[k]) >> bit) & 1)
             bits++
             if bits > 30 {
                 return "", i, error("hpack: invalid Huffman-encoded data")
@@ -233,7 +233,7 @@ func (d mut Decoder) Decode(block []u8) ([]HeaderField, error) {
 
 // ---------- encoding ----------
 
-func putInt(out mut []u8, first u8, n int, v int) {
+func putInt(out mut []u8, first u8, n i64, v i64) {
     let mask = (1 << n) - 1
     if v < mask {
         append(mut out, first | u8(v))
@@ -289,7 +289,7 @@ func EncodeAll(fields []HeaderField) []u8 {
     return out
 }
 
-func itoa(n int) string {
+func itoa(n i64) string {
     return strconv.Itoa(n)
 }
 

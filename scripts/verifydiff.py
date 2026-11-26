@@ -36,7 +36,7 @@ struct S {
     ab string
     b  []string
     c  T2
-    n  int
+    n  i64
 }
 
 enum E {
@@ -52,7 +52,7 @@ func use1(t string) {
     fmt.Println(t)
 }
 
-func use2(t string, n int) {
+func use2(t string, n i64) {
     fmt.Println(t, n)
 }
 
@@ -64,7 +64,7 @@ func gmut(v mut []string) {
     truncate(mut v, 0)
 }
 
-func gi(v mut []string) int {
+func gi(v mut []string) i64 {
     truncate(mut v, 0)
     return 1
 }
@@ -276,7 +276,7 @@ class Gen:
         if k == 28:  # a map entry borrow
             m = self.fresh("m")
             t = self.fresh("t")
-            out = [f"{I}let mut {m} map[int]string", f"{I}{m}.set(1, {self.newStr(sc)})", f"{I}let {t}, _ = {m}.get(1)"]
+            out = [f"{I}let mut {m} map[i64]string", f"{I}{m}.set(1, {self.newStr(sc)})", f"{I}let {t}, _ = {m}.get(1)"]
             if r.random() < 0.25:
                 out.append(f"{I}" + self.pick([f'{m}.set(2, "z")', f"let _d, _ = {m}.del(1)", f'{m}.set(1, "y")']))
             out.append(f"{I}use1({t})")

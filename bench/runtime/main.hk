@@ -19,14 +19,14 @@ func ms(d time.Duration) f64 {
     return f64(d.Microseconds()) / 1000.0
 }
 
-func pingpong(in chan int, out chan int) {
+func pingpong(in chan i64, out chan i64) {
     for v in in {
         send(out, v + 1)
     }
     close(out)
 }
 
-func worker(n int, done chan bool) {
+func worker(n i64, done chan bool) {
     let mut s = 0
     for i in 0..n {
         s += i
@@ -36,7 +36,7 @@ func worker(n int, done chan bool) {
 
 func main() {
     let mut r = rand.New(1, 2)
-    let mut xs []int
+    let mut xs []i64
     for _ in 0..5000000 {
         append(mut xs, r.Int())
     }
@@ -45,7 +45,7 @@ func main() {
     report("sort5M", ms(time.Since(t)), "ms", "lower")
 
     t = time.Now()
-    let mut m map[int]int
+    let mut m map[i64]i64
     for i in 0..1000000 {
         m.set(i * 7, i)
     }
@@ -67,8 +67,8 @@ func main() {
     report("strings1M", ms(time.Since(t)), "ms", "lower")
 
     let gp = thread.NewPool(routine.NumCPU())
-    let in = make(chan int, 0)
-    let out = make(chan int, 0)
+    let in = make(chan i64, 0)
+    let out = make(chan i64, 0)
     gp.Go(pingpong(in, out))
     let rounds = 200000
     t = time.Now()

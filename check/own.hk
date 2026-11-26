@@ -16,11 +16,11 @@ let sMaybe = 2
 
 // OState is the move state at one point of a function.
 struct OState {
-    st   map[int]int           // symbol → sOwned, sMoved or sMaybe
-    at   map[int]syntax.Pos    // where it was moved
-    pm   map[string]int        // "sym|path" of a field moved out → sMoved or sMaybe
+    st   map[i64]i64           // symbol → sOwned, sMoved or sMaybe
+    at   map[i64]syntax.Pos    // where it was moved
+    pm   map[string]i64        // "sym|path" of a field moved out → sMoved or sMaybe
     pat  map[string]syntax.Pos // where
-    dv   map[int]syntax.Pos    // a copy an own closure changes its own copy of (at the closure): reading it here is an error
+    dv   map[i64]syntax.Pos    // a copy an own closure changes its own copy of (at the closure): reading it here is an error
     dead bool                  // unreachable (after return, break, continue)
 }
 
@@ -32,7 +32,7 @@ struct LoopCtx {
 
 // ownLoopOf is the index of the loop a break or continue leaves (the
 // innermost, or the one with its label), or -1.
-func (c Checker) ownLoopOf(label string) int {
+func (c Checker) ownLoopOf(label string) i64 {
     for let mut i = len(c.ownLoops) - 1; i >= 0; i-- {
         if label == "" || c.ownLoops[i].label == label {
             return i
@@ -146,7 +146,7 @@ func sameState(a OState, b OState) bool {
     return true
 }
 
-func (c mut Checker) tracked(sym int) bool {
+func (c mut Checker) tracked(sym i64) bool {
     return sym >= 0 && c.syms[sym].Kind == SymVar && c.syms[sym].Owned && !c.isCopy(c.syms[sym].Type)
 }
 
@@ -186,13 +186,13 @@ func (c mut Checker) ownFuncSpec(p load.Program, fd syntax.FuncDecl) {
     }
     // the last run's moves stay (SpecMoves): the backend moves there
     truncate(mut c.specRunMoves, 0)
-    c.specLetSym = map[int]int{}
-    c.specMoveSyms = map[int][]int{}
+    c.specLetSym = map[i64]i64{}
+    c.specMoveSyms = map[i64][]i64{}
 }
 
 // dropErrs forgets the errors of a run that is done again (they may be
 // reported again, so they leave errSeen too)
-func (c mut Checker) dropErrs(mark int) {
+func (c mut Checker) dropErrs(mark i64) {
     for i in mark..len(c.errs) {
         let e = c.errs[i]
         let key = fmt.Sprintf("%v:%v:%v|%v", e.Pos.File, e.Pos.Line, e.Pos.Col, e.Msg)
@@ -204,7 +204,7 @@ func (c mut Checker) dropErrs(mark int) {
 // promoteClosure: a let-bound borrowing closure that is kept (stored,
 // returned, passed own) becomes an own one, and the function is checked
 // again (it moves its captures in from the let on).
-func (c mut Checker) promoteClosure(sym int) bool {
+func (c mut Checker) promoteClosure(sym i64) bool {
     if c.specOff || !c.closureSyms.has(sym) {
         return false
     }
@@ -245,13 +245,13 @@ func (c mut Checker) specReset() {
         let _, _ = c.info.SpecMoves.del(id)
     }
     truncate(mut c.specRunMoves, 0)
-    c.specLetSym = map[int]int{}
-    c.specMoveSyms = map[int][]int{}
+    c.specLetSym = map[i64]i64{}
+    c.specMoveSyms = map[i64][]i64{}
     c.specChanged = false
     c.specSeen = false
 }
 
-func (c mut Checker) specDemote(id int) {
+func (c mut Checker) specDemote(id i64) {
     if !c.specDemoted.has(id) {
         c.specDemoted.set(id, true)
         c.specChanged = true
@@ -260,17 +260,17 @@ func (c mut Checker) specDemote(id int) {
 
 // countedCopy: a copy type that holds counted handles (strings, chans,
 // rc): copying it counts, dropping it uncounts.
-func (c mut Checker) countedCopy(t int) bool {
+func (c mut Checker) countedCopy(t i64) bool {
     if !c.isCopy(t) {
         return false
     }
-    let mut busy map[int]bool
+    let mut busy map[i64]bool
     return c.ts.holdsCounted(t, mut busy)
 }
 
 // specMoveOK: e (a variable, in a consuming position) may move instead of
 // being copied, if nothing uses it later (checked as the walk goes on).
-func (c mut Checker) specMoveOK(root int, id int, t int) bool {
+func (c mut Checker) specMoveOK(root i64, id i64, t i64) bool {
     if c.specOff || c.specDemoted.has(id) || root < 0 || c.syms[root].Kind != SymVar || !c.syms[root].Owned || c.syms[root].Borrow {
         return false
     }
@@ -278,7 +278,7 @@ func (c mut Checker) specMoveOK(root int, id int, t int) bool {
         return false
     }
     for i in 0..len(c.ownLocks) {
-        let mut chain []int
+        let mut chain []i64
         let r, _ = c.resolve(c.ownLocks[i].root, "", mut chain)
         if r == root || c.ownLocks[i].root == root {
             return false // something borrows it
@@ -535,7 +535,7 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
 
 // ohandler checks the body of handler h (found by its id in the function
 // being checked).
-func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
+func (c mut Checker) ohandler(p load.Program, h i64, st own OState) {
     let n = len(c.ownLitBodies)
     if n > 0 {
         let b = clone(c.ownLitBodies[n - 1])
@@ -549,7 +549,7 @@ func (c mut Checker) ohandler(p load.Program, h int, st own OState) {
 
 // findHandler looks for handler h among b's statements (nested blocks
 // included) and checks its body.
-func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own OState) bool {
+func (c mut Checker) findHandler(p load.Program, b syntax.Block, h i64, st own OState) bool {
     for i in 0..len(b.Stmts) {
         if c.handlerIn(p, b.Stmts[i], h, clone(st)) {
             return true
@@ -558,7 +558,7 @@ func (c mut Checker) findHandler(p load.Program, b syntax.Block, h int, st own O
     return false
 }
 
-func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OState) bool {
+func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h i64, st own OState) bool {
     let sid = stmtId(s)
     if sid >= 0 && c.info.Ranges.has(sid) {
         let mut x, _ = c.info.Ranges.getClone(sid)
@@ -603,7 +603,7 @@ func (c mut Checker) handlerIn(p load.Program, s syntax.Stmt, h int, st own OSta
     }
 }
 
-func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h int, st own OState) bool {
+func (c mut Checker) handlerInIf(p load.Program, s syntax.IfStmt, h i64, st own OState) bool {
     if c.findHandler(p, s.Then, h, clone(st)) {
         return true
     }
@@ -668,7 +668,7 @@ func isNoStmt(s syntax.Stmt) bool {
     return false
 }
 
-func (c Checker) useOf(id int) int {
+func (c Checker) useOf(id i64) i64 {
     if c.info.Uses.has(id) {
         let s, _ = c.info.Uses.get(id)
         return s
@@ -676,7 +676,7 @@ func (c Checker) useOf(id int) int {
     return -1
 }
 
-func (c Checker) defOf(id int) int {
+func (c Checker) defOf(id i64) i64 {
     if c.info.Defs.has(id) {
         let s, _ = c.info.Defs.get(id)
         return s
@@ -686,7 +686,7 @@ func (c Checker) defOf(id int) int {
 
 // ---------- expressions ----------
 
-func (c mut Checker) ouse(sym int, pos syntax.Pos, st mut OState) {
+func (c mut Checker) ouse(sym i64, pos syntax.Pos, st mut OState) {
     if sym >= 0 && c.specLetSym.has(sym) {
         // a speculative borrow: invalidated, it copies instead
         let s, _ = st.st.get(sym)
@@ -818,7 +818,7 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
             st.at.set(s, fl.Pos)
         }
     }
-    let mut set map[int]bool
+    let mut set map[i64]bool
     for i in 0..len(caps) {
         set.set(caps[i], true)
     }
@@ -844,11 +844,11 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
 }
 
 // olockSym starts a borrow of variable target by binding sym (a closure).
-func (c mut Checker) olockSym(sym int, target int, st mut OState) {
+func (c mut Checker) olockSym(sym i64, target i64, st mut OState) {
     if sym < 0 || target < 0 {
         return
     }
-    let mut chain []int
+    let mut chain []i64
     let root, path = c.resolve(target, "", mut chain)
     append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: c.syms[target].Name })
     let _, _ = c.lockWhy.del(sym)
@@ -857,8 +857,8 @@ func (c mut Checker) olockSym(sym int, target int, st mut OState) {
 }
 
 // ochangeSym is ochange for a whole variable; the borrow by except stays.
-func (c mut Checker) ochangeSym(target int, pos syntax.Pos, except int, st mut OState) {
-    let mut chain []int
+func (c mut Checker) ochangeSym(target i64, pos syntax.Pos, except i64, st mut OState) {
+    let mut chain []i64
     let root, path = c.resolve(target, "", mut chain)
     for let mut i = 0; i < len(c.ownLocks); i++ {
         let l = c.ownLocks[i].sym
@@ -871,7 +871,7 @@ func (c mut Checker) ochangeSym(target int, pos syntax.Pos, except int, st mut O
 }
 
 // closureChanges: calling a closure that changes its captures changes them.
-func (c mut Checker) closureChanges(lit int, pos syntax.Pos, except int, st mut OState) {
+func (c mut Checker) closureChanges(lit i64, pos syntax.Pos, except i64, st mut OState) {
     if !c.info.MutCaptures.has(lit) {
         return
     }
@@ -978,11 +978,11 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
 }
 
 struct BRec {
-    root int
+    root i64
     path string
     mut_ bool
     desc string
-    var  int    // the variable named (before resolving borrows), or -1
+    var  i64    // the variable named (before resolving borrows), or -1
     own_ string // its path from there
 }
 
@@ -992,11 +992,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     let mut borrows []BRec
-    let mut temps []int
+    let mut temps []i64
     let errs0 = len(c.errs)
     // the variables read arguments name: an own argument of the same call
     // must not move one (the callee would see it twice, uncounted once)
-    let mut reads map[int]bool
+    let mut reads map[i64]bool
     for i in 0..len(call.Args) {
         let apl = c.placeOf(call.Args[i].X)
         if apl.isPlace && apl.root >= 0 && (i >= len(ci.Params) || ci.Params[i].Mode != syntax.ModeOwn) {
@@ -1072,13 +1072,13 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     truncate(mut c.callReads, len(c.callReads) - 1)
 }
 
-func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode int, borrows mut []BRec, st mut OState, fname string) {
+func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string) {
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
     // the storage x names: through borrows to what they borrow (a borrow
     // of xs[0] and xs itself overlap)
-    let mut chain []int
+    let mut chain []i64
     let root, path = c.resolve(pl.root, pl.path, mut chain)
     if mode == syntax.ModeOwn {
         if x is syntax.EFunc(fl) {
@@ -1127,7 +1127,7 @@ func stablePath(path string) bool {
 }
 
 // movedOut: root, or a part of it overlapping path, is (maybe) moved.
-func (c mut Checker) movedOut(root int, path string, st OState) bool {
+func (c mut Checker) movedOut(root i64, path string, st OState) bool {
     if !c.tracked(root) {
         return false
     }
@@ -1147,7 +1147,7 @@ func (c mut Checker) movedOut(root int, path string, st OState) bool {
 // otempLocks locks the places borrowed by a call's arguments since the
 // last call (temps[k] is borrows[k]'s lock), so that a later argument
 // changing one invalidates it.
-func (c mut Checker) otempLocks(borrows []BRec, temps mut []int, st mut OState) {
+func (c mut Checker) otempLocks(borrows []BRec, temps mut []i64, st mut OState) {
     for k in len(temps)..len(borrows) {
         if c.ownTemp > -2 {
             c.ownTemp = -2
@@ -1183,7 +1183,7 @@ func (c mut Checker) oborrowArg(b own BRec, pos syntax.Pos, borrows mut []BRec, 
 
 // closureLit is the literal of a closure that borrows: a borrowing literal
 // or a let-bound one; -1 otherwise.
-func (c Checker) closureLit(e syntax.Expr) int {
+func (c Checker) closureLit(e syntax.Expr) i64 {
     match e {
         syntax.EFunc(fl) {
             if !c.ownLit(fl) {
@@ -1205,7 +1205,7 @@ func (c Checker) closureLit(e syntax.Expr) int {
 
 // closureCaps lists what the closure lit reaches: its captures and what
 // the closures it calls change.
-func (c Checker) closureCaps(lit int) []int {
+func (c Checker) closureCaps(lit i64) []i64 {
     let mut caps, _ = c.info.Captures.getClone(lit)
     let changed, _ = c.info.MutCaptures.get(lit)
     for s in changed {
@@ -1243,7 +1243,7 @@ func (c mut Checker) oclosureArg(x syntax.Expr, borrows mut []BRec, fname string
         if !isMut && c.isCopy(c.syms[s].Type) {
             continue
         }
-        let mut chain []int
+        let mut chain []i64
         let root, path = c.resolve(s, "", mut chain)
         let desc = fmt.Sprintf("%v (captured by %v)", c.syms[s].Name, closureName(x))
         let mut word = "read"
@@ -1277,7 +1277,7 @@ func (c mut Checker) oownLitArg(fl syntax.FuncLit, borrows []BRec, fname string)
         if c.isCopy(c.syms[s].Type) {
             continue
         }
-        let mut chain []int
+        let mut chain []i64
         let root, path = c.resolve(s, "", mut chain)
         for i in 0..len(borrows) {
             if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
@@ -1319,13 +1319,13 @@ func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Po
 // drop or reallocate what it points to. Using it afterwards is an error.
 // The invalid state lives in OState like a move, so it follows branches.
 struct OLock {
-    sym  int
-    root int
+    sym  i64
+    root i64
     path string
     desc string
 }
 
-func (c Checker) lockOf(sym int) int {
+func (c Checker) lockOf(sym i64) i64 {
     for let mut i = len(c.ownLocks) - 1; i >= 0; i-- {
         if c.ownLocks[i].sym == sym {
             return i
@@ -1336,7 +1336,7 @@ func (c Checker) lockOf(sym int) int {
 
 // resolve maps a place to the storage it names: through borrows to their
 // roots. chain receives the borrows it went through.
-func (c Checker) resolve(root0 int, path0 string, chain mut []int) (int, string) {
+func (c Checker) resolve(root0 i64, path0 string, chain mut []i64) (i64, string) {
     let mut root = root0
     let mut path = path0
     for {
@@ -1351,12 +1351,12 @@ func (c Checker) resolve(root0 int, path0 string, chain mut []int) (int, string)
 }
 
 // olock starts a borrow: binding sym of the place e, plus sub (a payload).
-func (c mut Checker) olock(sym int, e syntax.Expr, sub string, st mut OState) {
+func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
     let pl = c.placeOf(e)
     if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    let mut chain []int
+    let mut chain []i64
     let root, path = c.resolve(pl.root, pl.path + sub, mut chain)
     append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: exprString(e) })
     st.st.set(sym, sOwned)
@@ -1371,7 +1371,7 @@ func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
         return
     }
     c.noteMutCapture(pl.root)
-    let mut chain []int
+    let mut chain []i64
     let root, path = c.resolve(pl.root, pl.path, mut chain)
     for i in 0..len(c.ownLocks) {
         let l = c.ownLocks[i].sym
@@ -1389,7 +1389,7 @@ func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
 }
 
 // oborrowUse checks a use of a borrow binding.
-func (c mut Checker) oborrowUse(sym int, pos syntax.Pos, st mut OState) {
+func (c mut Checker) oborrowUse(sym i64, pos syntax.Pos, st mut OState) {
     let k = c.lockOf(sym)
     if k < 0 || !st.st.has(sym) {
         return
@@ -1454,14 +1454,14 @@ func (c Checker) tempFieldOf(e syntax.Expr) bool {
     return false
 }
 
-func (c Checker) userDrop(t int) bool {
+func (c Checker) userDrop(t i64) bool {
     let n = c.ts.namedOf(t)
     return n >= 0 && c.ts.named[n].Methods.has("drop")
 }
 
 // opartUse reports a use of sym at path (whole value: "") overlapping a
 // field moved out of it.
-func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OState) {
+func (c mut Checker) opartUse(sym i64, path string, pos syntax.Pos, st mut OState) {
     if len(st.pm) == 0 {
         return
     }
@@ -1490,7 +1490,7 @@ func (c mut Checker) opartUse(sym int, path string, pos syntax.Pos, st mut OStat
 // orestore marks sym's fields at or below path as owned again (assigned).
 // Below by segments: assigning p.a restores p.a.x, not p.ab (found by
 // honk check -verify).
-func (c mut Checker) orestore(sym int, path string, st mut OState) {
+func (c mut Checker) orestore(sym i64, path string, st mut OState) {
     let prefix = fmt.Sprintf("%v|%v", sym, path)
     let keys = st.pm.keys()
     for i in 0..len(keys) {
@@ -1553,7 +1553,7 @@ func (c mut Checker) oassignField(p load.Program, target syntax.Expr, st mut OSt
 }
 
 // capturedHere reports whether sym is captured by a closure being walked.
-func (c Checker) capturedHere(sym int) bool {
+func (c Checker) capturedHere(sym i64) bool {
     for i in 0..len(c.ownCaps) {
         if c.ownCaps[i].has(sym) {
             return true
@@ -1564,13 +1564,13 @@ func (c Checker) capturedHere(sym int) bool {
 
 // noteMutCapture records that the closures being walked change sym, if
 // they capture it.
-func (c mut Checker) noteMutCapture(sym int) {
+func (c mut Checker) noteMutCapture(sym i64) {
     c.noteMutVia(sym, -1)
 }
 
 // noteMutVia records that the closures being walked change sym, if they
 // capture it or capture via (a closure that changes it).
-func (c mut Checker) noteMutVia(sym int, via int) {
+func (c mut Checker) noteMutVia(sym i64, via i64) {
     for let mut i = 0; i < len(c.ownCaps); i++ {
         if !c.ownCaps[i].has(sym) && (via < 0 || !c.ownCaps[i].has(via)) {
             continue
@@ -1590,7 +1590,7 @@ func (c mut Checker) noteMutVia(sym int, via int) {
     }
 }
 
-func (c Checker) names(syms []int) string {
+func (c Checker) names(syms []i64) string {
     let mut out []string
     for i in 0..len(syms) {
         append(mut out, c.syms[syms[i]].Name)

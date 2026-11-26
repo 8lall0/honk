@@ -88,7 +88,7 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
         return
     }
-    let mut none map[int]int
+    let mut none map[i64]i64
     c.vclos = none
     truncate(mut c.vlitBodies, 0)
     c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
@@ -133,7 +133,7 @@ func vpath(path string) string {
 }
 
 // vsym writes a symbol with its kind letter.
-func (c mut Checker) vsym(s int) string {
+func (c mut Checker) vsym(s i64) string {
     if c.tracked(s) || c.specMovedSym.has(s) {
         return fmt.Sprintf("%vo", s)
     }
@@ -143,7 +143,7 @@ func (c mut Checker) vsym(s int) string {
     return fmt.Sprintf("%vc", s)
 }
 
-func (c Checker) visVar(s int) bool {
+func (c Checker) visVar(s i64) bool {
     return s >= 0 && c.syms[s].Kind == SymVar
 }
 
@@ -377,7 +377,7 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
 }
 
 // vlockPlace: sym borrows the place e (plus sub, a payload or an entry).
-func (c mut Checker) vlockPlace(sym int, e syntax.Expr, sub string, pos syntax.Pos) {
+func (c mut Checker) vlockPlace(sym i64, e syntax.Expr, sub string, pos syntax.Pos) {
     let pl = c.placeOf(e)
     if sym < 0 || !pl.isPlace || pl.root < 0 || pl.constant {
         return
@@ -387,7 +387,7 @@ func (c mut Checker) vlockPlace(sym int, e syntax.Expr, sub string, pos syntax.P
 
 // vfindHandlerAll finds handler h's body: in the closure being walked,
 // else in the function.
-func (c mut Checker) vfindHandlerAll(p load.Program, h int) (syntax.Block, bool) {
+func (c mut Checker) vfindHandlerAll(p load.Program, h i64) (syntax.Block, bool) {
     let n = len(c.vlitBodies)
     if n > 0 {
         let b = clone(c.vlitBodies[n - 1])
@@ -400,7 +400,7 @@ func (c mut Checker) vfindHandlerAll(p load.Program, h int) (syntax.Block, bool)
     return c.vfindHandler(fd.Body, h)
 }
 
-func (c Checker) vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
+func (c Checker) vfindHandler(b syntax.Block, h i64) (syntax.Block, bool) {
     for s in b.Stmts {
         let hb, ok = c.vhandlerIn(s, h)
         if ok {
@@ -410,7 +410,7 @@ func (c Checker) vfindHandler(b syntax.Block, h int) (syntax.Block, bool) {
     return syntax.Block{}, false
 }
 
-func (c Checker) vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
+func (c Checker) vhandlerIn(s syntax.Stmt, h i64) (syntax.Block, bool) {
     let sid = stmtId(s)
     if sid >= 0 && c.info.Ranges.has(sid) {
         // an expansion (range loop, match, fields): its statements
@@ -461,7 +461,7 @@ func (c Checker) vhandlerIn(s syntax.Stmt, h int) (syntax.Block, bool) {
     return syntax.Block{}, false
 }
 
-func (c Checker) vhandlerInIf(s syntax.IfStmt, h int) (syntax.Block, bool) {
+func (c Checker) vhandlerInIf(s syntax.IfStmt, h i64) (syntax.Block, bool) {
     let hb, ok = c.vfindHandler(s.Then, h)
     if ok {
         return hb, true
@@ -736,7 +736,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
     }
 }
 
-func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
+func (c mut Checker) varg(p load.Program, x syntax.Expr, mode i64, idx string) {
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
@@ -784,7 +784,7 @@ func (c mut Checker) varg(p load.Program, x syntax.Expr, mode int, idx string) {
 
 // vclosureLit: the literal of a closure that borrows (a literal, or a
 // let-bound one), or -1.
-func (c Checker) vclosureLit(e syntax.Expr) int {
+func (c Checker) vclosureLit(e syntax.Expr) i64 {
     match e {
         syntax.EFunc(fl) {
             if !c.ownLit(fl) {

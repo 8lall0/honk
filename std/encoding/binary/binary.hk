@@ -10,7 +10,7 @@
 // fields included) without reflection: compile-time walks.
 //
 // Deviations from Go: AppendX appends in place (mut) instead of returning
-// a slice; int is i64 (8 bytes; Go refuses int as not fixed-size).
+// a slice; i64 is i64 (8 bytes; Go refuses i64 as not fixed-size).
 module binary
 
 // ByteOrder reads and writes unsigned integers in some byte order.
@@ -157,7 +157,7 @@ func (o littleEndian) String() string {
 
 // PutUvarint writes x as a varint into b (room for MaxVarintLen64) and
 // returns how many bytes it took.
-func PutUvarint(b mut []u8, x u64) int {
+func PutUvarint(b mut []u8, x u64) i64 {
     let mut v = x
     let mut i = 0
     for v >= 0x80 {
@@ -181,7 +181,7 @@ func AppendUvarint(b mut []u8, x u64) {
 
 // Uvarint reads a varint from b: the value and its length; 0 if b is too
 // short, -n if the value overflows 64 bits (after n bytes), as Go's.
-func Uvarint(b []u8) (u64, int) {
+func Uvarint(b []u8) (u64, i64) {
     let mut x = u64(0)
     let mut s = u64(0)
     for i in 0..len(b) {
@@ -202,19 +202,19 @@ func Uvarint(b []u8) (u64, int) {
 }
 
 // PutVarint writes x zig-zag encoded as a varint.
-func PutVarint(b mut []u8, x int) int {
+func PutVarint(b mut []u8, x i64) i64 {
     return PutUvarint(mut b, zig(x))
 }
 
 // AppendVarint appends x zig-zag encoded as a varint.
-func AppendVarint(b mut []u8, x int) {
+func AppendVarint(b mut []u8, x i64) {
     AppendUvarint(mut b, zig(x))
 }
 
 // Varint reads a zig-zag varint (as Uvarint for the length).
-func Varint(b []u8) (int, int) {
+func Varint(b []u8) (i64, i64) {
     let ux, n = Uvarint(b)
-    let mut x = int(ux >> 1)
+    let mut x = i64(ux >> 1)
     if ux & 1 != 0 {
         x = ^x
     }
@@ -222,7 +222,7 @@ func Varint(b []u8) (int, int) {
 }
 
 // zig is x zig-zag encoded: 0, -1, 1, -2... as 0, 1, 2, 3...
-func zig(x int) u64 {
+func zig(x i64) u64 {
     if x < 0 {
         return u64(^x) << 1 | 1
     }

@@ -32,7 +32,7 @@ func serve(l own net.Listener, p thread.Pool) {
 }
 
 // status reads a field of /proc/self/status (Linux).
-func status(field string) int {
+func status(field string) i64 {
     let data, err = os.ReadFile("/proc/self/status")
     if err != error.No {
         return -1
@@ -48,7 +48,7 @@ func status(field string) int {
     return -1
 }
 
-func clients(addr own string, n int, done chan int) {
+func clients(addr own string, n i64, done chan i64) {
     let mut conns []net.Conn
     for _ in 0..n {
         let c, err = net.Dial("tcp", addr)
@@ -79,7 +79,7 @@ func main() error {
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let addr = l.Addr()
     p.Go(serve(own l, p))
-    let done = make(chan int, 1)
+    let done = make(chan i64, 1)
     thread.Spawn(clients(clone(addr), n, done))
     let r, _ = recv(done)
     if r != 0 {

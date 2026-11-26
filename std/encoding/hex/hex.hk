@@ -12,8 +12,8 @@ func EncodeToString(src []u8) string {
     let digits = "0123456789abcdef"
     let mut out []u8
     for i in 0..len(src) {
-        append(mut out, digits[int(src[i] >> 4)])
-        append(mut out, digits[int(src[i] & 15)])
+        append(mut out, digits[i64(src[i] >> 4)])
+        append(mut out, digits[i64(src[i] & 15)])
     }
     let s, _ = string(out)
     return s
@@ -34,7 +34,7 @@ func fromHex(c u8) (u8, bool) {
 // (the character shown if printable, as %#U does).
 func invalidByte(c u8) error {
     let upper = "0123456789ABCDEF"
-    let code = format("U+00%v%v", clone(upper[int(c >> 4):int(c >> 4) + 1]), clone(upper[int(c & 15):int(c & 15) + 1]))
+    let code = format("U+00%v%v", clone(upper[i64(c >> 4):i64(c >> 4) + 1]), clone(upper[i64(c & 15):i64(c & 15) + 1]))
     if unicode.IsPrint(rune(c)) {
         return error(format("encoding/hex: invalid byte: %v %v", code, strconv.QuoteRune(rune(c))))
     }

@@ -6,19 +6,19 @@ import "load"
 import "strings"
 import "syntax"
 
-func oneT(t int) []int {
-    let mut r []int
+func oneT(t i64) []i64 {
+    let mut r []i64
     append(mut r, t)
     return r
 }
 
-func noTypes() []int {
-    let mut r []int
+func noTypes() []i64 {
+    let mut r []i64
     return r
 }
 
 // intKindOf is the kind a conversion name stands for, or -1.
-func intKindOf(name string) int {
+func intKindOf(name string) i64 {
     match name {
         "int", "i64" {
             return IKInt
@@ -50,7 +50,7 @@ func intKindOf(name string) int {
 
 // unboxValue consumes the box v (of type t, a *T): its value, a zero T if
 // the box was never used, and T; the box is freed.
-func (g mut Gen) unboxValue(v string, t int, pos syntax.Pos) (string, int) {
+func (g mut Gen) unboxValue(v string, t i64, pos syntax.Pos) (string, i64) {
     let elem = g.c.ts.elem(t)
     let et = g.typeOf(elem, pos)
     let out = g.alloca(et)
@@ -74,7 +74,7 @@ func (g mut Gen) unboxValue(v string, t int, pos syntax.Pos) (string, int) {
     return r, elem
 }
 
-func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == ".zero" {
@@ -255,7 +255,7 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
 
 // builtinMore is builtin's second part (one function would be big enough
 // to slow clang down noticeably).
-func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == "append" {
@@ -370,7 +370,7 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
 }
 
 // builtinRest is builtin's third part.
-func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let pos = call.Pos
     let name = ci.Name
     if name == "unbox" {
@@ -481,7 +481,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
             let b = g.value(p, call.Args[0].X)
             let v = g.newTmp()
             g.emit(sp("%s = call { %%str, %%err } @honk_bytes_str(%%slice %s)", v, b))
-            let mut rs []int
+            let mut rs []i64
             append(mut rs, TString)
             append(mut rs, TError)
             return v, rs
@@ -507,7 +507,7 @@ func (g mut Gen) builtinRest(p load.Program, call syntax.CallExpr, ci CallInfo) 
         let i = g.indexInt(p, call.Args[1].X)
         let v = g.newTmp()
         g.emit(sp("%s = call { i32, i64 } @honk_decode_rune(%%str %s, i64 %s, %%str %s)", v, s, i, g.strConst(g.c.posText(pos))))
-        let mut rs []int
+        let mut rs []i64
         append(mut rs, TRune)
         append(mut rs, TInt)
         return v, rs
@@ -622,7 +622,7 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
 
 // stringMethod is the FuncDecl of t's String() string method with a read
 // receiver, or -1.
-func (g Gen) stringMethod(t int) int {
+func (g Gen) stringMethod(t i64) i64 {
     let n = g.c.ts.methodsOf(t)
     if n < 0 || g.c.ts.named[n].Kind == NIface || !g.c.ts.named[n].Methods.has("String") {
         return -1
@@ -720,7 +720,7 @@ func (g mut Gen) bulkSource(p load.Program, x syntax.Expr, pos syntax.Pos) (stri
 // memmove copies n elements of size bytes from src to dst.
 // eachElem counts once more (retain) or drops each of the n elements of
 // type elem at p.
-func (g mut Gen) eachElem(p string, n string, elem int, retain bool, pos syntax.Pos) {
+func (g mut Gen) eachElem(p string, n string, elem i64, retain bool, pos syntax.Pos) {
     let et = g.typeOf(elem, pos)
     let entry = g.curLabel()
     let loop = g.newLabel("each")

@@ -8,11 +8,11 @@ import "strings"
 import "syntax"
 
 // methodKey identifies a method by name and signature (without receiver).
-func (g Gen) methodKey(name string, sig int) string {
+func (g Gen) methodKey(name string, sig i64) string {
     return name + g.c.ts.funcString(sig, 1)
 }
 
-func (g mut Gen) methodID(key string) int {
+func (g mut Gen) methodID(key string) i64 {
     if g.methodIDs.has(key) {
         let id, _ = g.methodIDs.get(key)
         return id
@@ -41,7 +41,7 @@ func (g mut Gen) ifaceKeysHas(key string) bool {
 }
 
 // typeDesc returns the descriptor of concrete type t, emitting it once.
-func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
+func (g mut Gen) typeDesc(t i64, pos syntax.Pos) string {
     let name = sp("@\"desc.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -98,7 +98,7 @@ func (g mut Gen) typeDesc(t int, pos syntax.Pos) string {
 
 // thunk returns a function that calls method fd of t with the receiver
 // passed as a ptr, whatever fd's receiver mode.
-func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) string {
+func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) string {
     let fname, _ = g.fnNames.get(fd)
     let name = sp("@\"thunk.%s.%s\"", mangle(g.c.ts.str(t)), fname)
     if g.helpers.has(name) {
@@ -139,7 +139,7 @@ func (g mut Gen) thunk(t int, fd int, mname string, sig int, pos syntax.Pos) str
 
 // moveTo evaluates e in a consuming position whose type is to: a concrete
 // value going into an interface is boxed.
-func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to int) (string, int) {
+func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to i64) (string, i64) {
     let v, t = g.move(p, e)
     if t != to && to > 0 && (g.c.ts.isDefinedComposite(t) || g.c.ts.isDefinedComposite(to)) && !g.c.ts.isIface(to) {
         return v, to // a defined slice, array or map and its underlying type: one representation
@@ -151,7 +151,7 @@ func (g mut Gen) moveTo(p load.Program, e syntax.Expr, to int) (string, int) {
 }
 
 // box moves the concrete value v into a new owned interface value.
-func (g mut Gen) box(v string, t int, pos syntax.Pos) string {
+func (g mut Gen) box(v string, t i64, pos syntax.Pos) string {
     let lt = g.typeOf(t, pos)
     let b = g.newTmp()
     g.emit(sp("%s = call ptr @honk_alloc(i64 %s)", b, g.sizeOf(lt)))
@@ -191,7 +191,7 @@ func (g mut Gen) ifaceParts(addr string) (string, string) {
 }
 
 // ifaceCall calls x.M(args) on an interface value through its thunk.
-func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let mut addr = ""
     let mut t = 0
     let owning = ci.Recv.Mode == syntax.ModeOwn
@@ -247,7 +247,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
         g.emit(sp("call void @free(ptr %s)", data))
     }
     if v == "" {
-        let mut none []int
+        let mut none []i64
         return "", none
     }
     return v, results
@@ -255,7 +255,7 @@ func (g mut Gen) ifaceCall(p load.Program, call syntax.CallExpr, ci CallInfo) (s
 
 // isType compiles a type test on an interface value: x is T(v) or x is I(v).
 // The binding borrows the concrete value (or, for I, the same value as I).
-func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target int) string {
+func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target i64) string {
     let addr, _ = g.subject(p, e.X)
     let data, desc = g.ifaceParts(addr)
     let mut ok = g.newTmp()
@@ -298,7 +298,7 @@ func (g mut Gen) isType(p load.Program, e syntax.IsExpr, target int) string {
 // textFn returns the function that appends the text of the value of type t
 // stored at its second argument to the string at its first. Strings and
 // runes are quoted when the third argument (nested) is true.
-func (g mut Gen) textFn(t int) string {
+func (g mut Gen) textFn(t i64) string {
     let name = sp("@\"text.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -438,7 +438,7 @@ func (g mut Gen) text(h mut Helper, s string) {
 }
 
 // child appends the text of the value of type ct at addr, nested.
-func (g mut Gen) child(h mut Helper, addr string, ct int) {
+func (g mut Gen) child(h mut Helper, addr string, ct i64) {
     h.line(sp("call void %s(ptr %%out, ptr %s, i1 true)", g.textFn(ct), addr))
 }
 
@@ -450,7 +450,7 @@ func appendOwned(h mut Helper, s string) {
 
 // elemsText appends [e0 e1 ...] for the n elements of type elemT at buf
 // (a slice's buffer or an array).
-func (g mut Gen) elemsText(h mut Helper, elemT int, buf string, n string) {
+func (g mut Gen) elemsText(h mut Helper, elemT i64, buf string, n string) {
     let et = g.llType(elemT)
     g.text(mut h, "[")
     let pre = h.label("pre")
@@ -486,7 +486,7 @@ func (g mut Gen) elemsText(h mut Helper, elemT int, buf string, n string) {
     g.text(mut h, "]")
 }
 
-func (g mut Gen) mapText(h mut Helper, t int) {
+func (g mut Gen) mapText(h mut Helper, t i64) {
     let keyT = g.c.ts.list[t].Elem
     let valT = g.c.ts.list[t].Val
     let m = h.t()
@@ -558,7 +558,7 @@ func (g mut Gen) mapText(h mut Helper, t int) {
 }
 
 // namedText emits the body of textFn for a struct, an enum or an interface.
-func (g mut Gen) namedText(h mut Helper, t int) {
+func (g mut Gen) namedText(h mut Helper, t i64) {
     let n = g.c.ts.namedOf(t)
     if g.c.ts.named[n].Kind == NIface {
         // the held value formats itself through its type's descriptor

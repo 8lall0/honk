@@ -7,9 +7,9 @@ import "io"
 // the other side of a connection. It is safe to use from one goroutine.
 struct Encoder {
     w     io.Writer
-    ids   map[string]int    // types sent: Honk type name → id
+    ids   map[string]i64    // types sent: Honk type name → id
     names map[string]string // interface names given by RegisterName
-    next  int
+    next  i64
 }
 
 // NewEncoder returns a new encoder that will transmit on the io.Writer.
@@ -24,7 +24,7 @@ func (e own Encoder) Finish() io.Writer {
 }
 
 // RegisterName sends the values of type T held in interfaces under name
-// (by default Go's name for the type: "main.Point", "*main.Point", "int").
+// (by default Go's name for the type: "main.Point", "*main.Point", "i64").
 func (e mut Encoder) RegisterName[T any](name string) {
     e.names.set(typeName(T), clone(name))
 }
@@ -91,8 +91,8 @@ func (e mut Encoder) encodeValue[T any](out mut []u8, b mut []u8, v T) error {
                 appendUint(mut b, 0)
             }
         }
-        ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
-            appendInt(mut b, int(v))
+        ~i64, ~i8, ~i16, ~i32, ~i64, ~rune {
+            appendInt(mut b, i64(v))
         }
         ~u8, ~u16, ~u32, ~u64 {
             appendUint(mut b, u64(v))
@@ -176,8 +176,8 @@ func omit[F any](f F) bool {
         ~bool {
             return !bool(f)
         }
-        ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
-            return int(f) == 0
+        ~i64, ~i8, ~i16, ~i32, ~i64, ~rune {
+            return i64(f) == 0
         }
         ~u8, ~u16, ~u32, ~u64 {
             return u64(f) == 0
@@ -241,7 +241,7 @@ func (e Encoder) nameOf[X any]() string {
     return goName(k)
 }
 
-func appendCommon(b mut []u8, name string, id int) {
+func appendCommon(b mut []u8, name string, id i64) {
     if name != "" {
         appendUint(mut b, 1)
         appendStr(mut b, name)
@@ -255,14 +255,14 @@ func appendCommon(b mut []u8, name string, id int) {
 
 // define returns T's type id, sending T's definition (after those of the
 // types it holds) the first time.
-func (e mut Encoder) define[T any](out mut []u8) (int, error) {
+func (e mut Encoder) define[T any](out mut []u8) (i64, error) {
     let mk = marshalerKind[T]()
     if mk < 0 {
         match type T {
             ~bool {
                 return tBool, error.No
             }
-            ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
+            ~i64, ~i8, ~i16, ~i32, ~i64, ~rune {
                 return tInt, error.No
             }
             ~u8, ~u16, ~u32, ~u64 {
@@ -341,7 +341,7 @@ func (e mut Encoder) define[T any](out mut []u8) (int, error) {
             struct {
                 let z T
                 let mut names []string
-                let mut fids []int
+                let mut fids []i64
                 for name, f in fields(z) {
                     if isSendable(f) {
                         let fid, ?ferr = e.defineOf(mut out, f)
@@ -378,6 +378,6 @@ func (e mut Encoder) define[T any](out mut []u8) (int, error) {
     return id, error.No
 }
 
-func (e mut Encoder) defineOf[F any](out mut []u8, _f F) (int, error) {
+func (e mut Encoder) defineOf[F any](out mut []u8, _f F) (i64, error) {
     return e.define[F](mut out)
 }

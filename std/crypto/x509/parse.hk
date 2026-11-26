@@ -76,25 +76,25 @@ struct Certificate {
     RawTBSCertificate     []u8
     RawSubject            []u8
     RawIssuer             []u8
-    Version               int
+    Version               i64
     SerialNumber          []u8
-    SignatureAlgorithm    int
+    SignatureAlgorithm    i64
     Signature             []u8
-    PublicKeyAlgorithm    int
+    PublicKeyAlgorithm    i64
     RSAModulus            []u8 // RSA keys
-    RSAExponent           int
+    RSAExponent           i64
     ECDSACurve            string // "P-256", "P-384", "P-521"
     ECDSAPoint            []u8   // uncompressed
     Subject               Name
     Issuer                Name
     NotBefore             time.Time
     NotAfter              time.Time
-    KeyUsage              int
-    ExtKeyUsage           []int
+    KeyUsage              i64
+    ExtKeyUsage           []i64
     UnknownExtKeyUsage    []string
     BasicConstraintsValid bool
     IsCA                  bool
-    MaxPathLen            int // -1: no limit (with BasicConstraintsValid)
+    MaxPathLen            i64 // -1: no limit (with BasicConstraintsValid)
     DNSNames              []string
     IPAddresses           []string
     EmailAddresses        []string
@@ -105,7 +105,7 @@ struct Certificate {
     PermittedIPRanges     []string // "ip/mask" in CIDR form
     ExcludedIPRanges      []string
     unhandledCritical     []string
-    pssHash               int
+    pssHash               i64
 }
 
 // ---------- DER ----------
@@ -114,14 +114,14 @@ struct Certificate {
 // one starts.
 struct elem {
     tag   u8
-    start int
-    end   int
-    next  int
+    start i64
+    end   i64
+    next  i64
     ok    bool
 }
 
 // read reads the TLV at b[at:limit] (DER: definite, minimal lengths).
-func read(b []u8, at int, limit int) elem {
+func read(b []u8, at i64, limit i64) elem {
     let mut e elem
     if at + 2 > limit {
         return e
@@ -130,7 +130,7 @@ func read(b []u8, at int, limit int) elem {
     if e.tag & 0x1f == 0x1f {
         return e // multi-byte tags: unused by certificates
     }
-    let l0 = int(b[at + 1])
+    let l0 = i64(b[at + 1])
     let mut n = 0
     let mut start = at + 2
     if l0 < 128 {
@@ -141,7 +141,7 @@ func read(b []u8, at int, limit int) elem {
             return e
         }
         for i in 0..count {
-            n = (n << 8) | int(b[at + 2 + i])
+            n = (n << 8) | i64(b[at + 2 + i])
         }
         if n < 128 || (count > 1 && b[at + 2] == 0) {
             return e // not minimal
@@ -159,16 +159,16 @@ func read(b []u8, at int, limit int) elem {
 }
 
 // oid is the dotted form of the OBJECT IDENTIFIER content b[start:end].
-func oid(b []u8, start int, end int) string {
+func oid(b []u8, start i64, end i64) string {
     if start >= end {
         return ""
     }
     let mut parts []string
-    let first = int(b[start])
+    let first = i64(b[start])
     let mut v = 0
     let mut started = false
     for i in start..end {
-        v = (v << 7) | int(b[i] & 0x7f)
+        v = (v << 7) | i64(b[i] & 0x7f)
         if b[i] & 0x80 == 0 {
             if !started {
                 // the first value packs two arcs
@@ -206,7 +206,7 @@ func text(b []u8, e elem) string {
     if e.tag == 0x1e {
         let mut out = ""
         for let mut i = e.start; i + 1 < e.end; i += 2 {
-            append(mut out, str(rune((int(b[i]) << 8) | int(b[i + 1]))))
+            append(mut out, str(rune((i64(b[i]) << 8) | i64(b[i + 1]))))
         }
         return out
     }
@@ -266,20 +266,20 @@ func parseName(b []u8, e elem) Name {
     return n
 }
 
-func digits(b []u8, at int, n int) (int, bool) {
+func digits(b []u8, at i64, n i64) (i64, bool) {
     let mut v = 0
     for i in 0..n {
         let c = b[at + i]
         if c < '0' || c > '9' {
             return 0, false
         }
-        v = v * 10 + int(c - '0')
+        v = v * 10 + i64(c - '0')
     }
     return v, true
 }
 
 // daysFromCivil is the days from 1970-01-01 to y-m-d (Hinnant).
-func daysFromCivil(y0 int, m int, d int) int {
+func daysFromCivil(y0 i64, m i64, d i64) i64 {
     let mut y = y0
     if m <= 2 {
         y--
@@ -350,7 +350,7 @@ func parseTime(b []u8, e elem) (time.Time, bool) {
 
 // signatureAlgorithm is the algorithm an AlgorithmIdentifier names (and,
 // for PSS, its hash).
-func signatureAlgorithm(b []u8, e elem) (int, int) {
+func signatureAlgorithm(b []u8, e elem) (i64, i64) {
     let id = read(b, e.start, e.end)
     if !id.ok || id.tag != 6 {
         return UnknownSignatureAlgorithm, 0
@@ -451,7 +451,7 @@ func parsePublicKey(b []u8, e elem, c mut Certificate) error {
             c.RSAModulus = integerBytes(b, n)
             let mut v = 0
             for i in ex.start..ex.end {
-                v = (v << 8) | int(b[i])
+                v = (v << 8) | i64(b[i])
             }
             c.RSAExponent = v
         }
@@ -514,7 +514,7 @@ func ParseCertificate(b []u8) (Certificate, error) {
         if !v.ok || v.tag != 2 || v.end - v.start != 1 {
             return c, malformed("version")
         }
-        c.Version = int(b[v.start]) + 1
+        c.Version = i64(b[v.start]) + 1
         at = e.next
         e = read(b, at, tbs.end)
     }
@@ -559,7 +559,7 @@ func ParseCertificate(b []u8) (Certificate, error) {
 }
 
 // elemStart is where e's TLV begins (its header before e.start).
-func elemStart(b []u8, e elem) int {
+func elemStart(b []u8, e elem) i64 {
     let n = e.end - e.start
     if n < 128 {
         return e.start - 2
@@ -624,7 +624,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
             if e.ok && e.tag == 2 && e.end - e.start <= 4 {
                 let mut n = 0
                 for i in e.start..e.end {
-                    n = (n << 8) | int(b[i])
+                    n = (n << 8) | i64(b[i])
                 }
                 c.MaxPathLen = n
             }
@@ -752,7 +752,7 @@ func parseExtension(b []u8, o string, v elem, c mut Certificate) bool {
 }
 
 // ipText is an address's bytes (4 or 16) as text.
-func ipText(b []u8, start int, end int) string {
+func ipText(b []u8, start i64, end i64) string {
     if end - start == 4 {
         return net.IPv4(b[start], b[start + 1], b[start + 2], b[start + 3]).String()
     }
@@ -762,7 +762,7 @@ func ipText(b []u8, start int, end int) string {
             if i > 0 {
                 append(mut t, ":")
             }
-            append(mut t, strconv.FormatInt(int(b[start + i]) * 256 + int(b[start + i + 1]), 16))
+            append(mut t, strconv.FormatInt(i64(b[start + i]) * 256 + i64(b[start + i + 1]), 16))
         }
         let ip, ok = net.ParseIP(t)
         if ok {
@@ -774,7 +774,7 @@ func ipText(b []u8, start int, end int) string {
 }
 
 // maskBits is the prefix length of a netmask's bytes.
-func maskBits(b []u8, start int, end int) int {
+func maskBits(b []u8, start i64, end i64) i64 {
     let mut n = 0
     for i in start..end {
         let mut v = b[i]

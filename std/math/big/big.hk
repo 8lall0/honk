@@ -28,7 +28,7 @@ struct Int {
 }
 
 // NewInt returns x as an Int.
-func NewInt(x int) Int {
+func NewInt(x i64) Int {
     if x < 0 {
         return mk(true, fromU64(u64(-(x + 1)) + 1))
     }
@@ -59,7 +59,7 @@ func mk(neg bool, abs own []u32) Int {
 
 // ---------- magnitudes ----------
 
-func cmpAbs(a []u32, b []u32) int {
+func cmpAbs(a []u32, b []u32) i64 {
     if len(a) != len(b) {
         if len(a) < len(b) {
             return -1
@@ -77,7 +77,7 @@ func cmpAbs(a []u32, b []u32) int {
     return 0
 }
 
-func limb(a []u32, i int) u64 {
+func limb(a []u32, i i64) u64 {
     if i < len(a) {
         return u64(a[i])
     }
@@ -156,7 +156,7 @@ func divSmall(a []u32, d u32) ([]u32, u32) {
     return q, u32(rem)
 }
 
-func bitLenAbs(a []u32) int {
+func bitLenAbs(a []u32) i64 {
     if len(a) == 0 {
         return 0
     }
@@ -169,11 +169,11 @@ func bitLenAbs(a []u32) int {
     return (len(a) - 1) * 32 + n
 }
 
-func bitAt(a []u32, i int) bool {
+func bitAt(a []u32, i i64) bool {
     return (a[i / 32] >> u32(i % 32)) & 1 == 1
 }
 
-func lshAbs(a []u32, n int) []u32 {
+func lshAbs(a []u32, n i64) []u32 {
     let mut r []u32
     if len(a) == 0 {
         return r
@@ -193,7 +193,7 @@ func lshAbs(a []u32, n int) []u32 {
     return r
 }
 
-func rshAbs(a []u32, n int) []u32 {
+func rshAbs(a []u32, n i64) []u32 {
     let mut r []u32
     let limbs = n / 32
     let bits = u64(n % 32)
@@ -257,7 +257,7 @@ func divZero() {
 // ---------- arithmetic ----------
 
 // Sign returns -1, 0 or 1.
-func (x Int) Sign() int {
+func (x Int) Sign() i64 {
     if len(x.abs) == 0 {
         return 0
     }
@@ -268,7 +268,7 @@ func (x Int) Sign() int {
 }
 
 // Cmp returns -1, 0 or 1 as x is less than, equal to or greater than y.
-func (x Int) Cmp(y Int) int {
+func (x Int) Cmp(y Int) i64 {
     if x.neg != y.neg {
         if x.neg {
             return -1
@@ -283,7 +283,7 @@ func (x Int) Cmp(y Int) int {
 }
 
 // CmpAbs compares the absolute values.
-func (x Int) CmpAbs(y Int) int {
+func (x Int) CmpAbs(y Int) i64 {
     return cmpAbs(x.abs, y.abs)
 }
 
@@ -388,7 +388,7 @@ func (z mut Int) GobDecode(buf []u8) error {
 }
 
 // SetInt64 makes z equal to x.
-func (z mut Int) SetInt64(x int) {
+func (z mut Int) SetInt64(x i64) {
     truncate(mut z.abs, 0)
     z.neg = x < 0
     let mut u = u64(0)
@@ -420,7 +420,7 @@ func (z mut Int) MulAssign(y Int) {
 }
 
 // LshAssign sets z = z << n.
-func (z mut Int) LshAssign(n int) {
+func (z mut Int) LshAssign(n i64) {
     if len(z.abs) == 0 || n == 0 {
         return
     }
@@ -445,7 +445,7 @@ func (z mut Int) LshAssign(n int) {
 }
 
 // RshAssign sets z = z >> n (rounding toward negative infinity, as Rsh).
-func (z mut Int) RshAssign(n int) {
+func (z mut Int) RshAssign(n i64) {
     if z.neg {
         z.Set(z.Rsh(n))
         return
@@ -570,13 +570,13 @@ func (x Int) Mod(y Int) Int {
 }
 
 // Lsh returns x << n.
-func (x Int) Lsh(n int) Int {
+func (x Int) Lsh(n i64) Int {
     return mk(x.neg, lshAbs(x.abs, n))
 }
 
 // Rsh returns x >> n, rounding toward negative infinity like an
 // arithmetic shift.
-func (x Int) Rsh(n int) Int {
+func (x Int) Rsh(n i64) Int {
     if !x.neg {
         return mk(false, rshAbs(x.abs, n))
     }
@@ -590,7 +590,7 @@ func (x Int) Rsh(n int) Int {
 // ---------- bits ----------
 
 // twos returns x as n limbs of two's complement.
-func twos(x Int, n int) []u32 {
+func twos(x Int, n i64) []u32 {
     let mut r []u32
     if !x.neg {
         for i in 0..n {
@@ -621,7 +621,7 @@ func fromTwos(t own []u32) Int {
     return mk(true, addAbs(m, one))
 }
 
-func width(x Int, y Int) int {
+func width(x Int, y Int) i64 {
     if len(x.abs) > len(y.abs) {
         return len(x.abs) + 1
     }
@@ -672,7 +672,7 @@ func (x Int) Not() Int {
 }
 
 // BitLen returns the length of |x| in bits (0 for 0).
-func (x Int) BitLen() int {
+func (x Int) BitLen() i64 {
     return bitLenAbs(x.abs)
 }
 
@@ -683,7 +683,7 @@ func low64(a []u32) u64 {
     return limb(a, 0) | (limb(a, 1) << 32)
 }
 
-// IsInt64 reports whether x fits in an int.
+// IsInt64 reports whether x fits in an i64.
 func (x Int) IsInt64() bool {
     if len(x.abs) > 2 {
         return false
@@ -706,16 +706,16 @@ func (x Int) Uint64() u64 {
     return low64(x.abs)
 }
 
-// Int64 returns the low 64 bits of x in two's complement, as an int.
-func (x Int) Int64() int {
+// Int64 returns the low 64 bits of x in two's complement, as an i64.
+func (x Int) Int64() i64 {
     let mut u = low64(x.abs)
     if x.neg {
         u = wrapSub(u64(0), u)
     }
     if u < u64(9223372036854775808) {
-        return int(u)
+        return i64(u)
     }
-    return int(u - u64(9223372036854775808)) + (-9223372036854775807 - 1)
+    return i64(u - u64(9223372036854775808)) + (-9223372036854775807 - 1)
 }
 
 // String returns x in base 10.
@@ -724,7 +724,7 @@ func (x Int) String() string {
 }
 
 // Text returns x in a base from 2 to 36, with lower-case letters.
-func (x Int) Text(base int) string {
+func (x Int) Text(base i64) string {
     if len(x.abs) == 0 {
         return "0"
     }
@@ -733,7 +733,7 @@ func (x Int) Text(base int) string {
     let mut m = clone(x.abs)
     for len(m) > 0 {
         let q, r = divSmall(m, u32(base))
-        append(mut rev, digits[int(r)])
+        append(mut rev, digits[i64(r)])
         m = trim(q)
     }
     let mut out []u8
@@ -750,7 +750,7 @@ func (x Int) Text(base int) string {
 // Parse reads an integer in a base from 2 to 36, with an optional sign.
 // Base 0 reads Go's literal syntax: 0x, 0o, 0b and 0 (octal) prefixes,
 // and underscores between digits. It reports false for anything else.
-func Parse(s string, base0 int) (Int, bool) {
+func Parse(s string, base0 i64) (Int, bool) {
     let mut base = base0
     if base != 0 && (base < 2 || base > 36) {
         return Int{}, false
@@ -799,9 +799,9 @@ func Parse(s string, base0 int) (Int, bool) {
         }
         let mut d = 99
         if c >= '0' && c <= '9' {
-            d = int(c - '0')
+            d = i64(c - '0')
         } else if lower(c) >= 'a' && lower(c) <= 'z' {
-            d = int(lower(c) - 'a') + 10
+            d = i64(lower(c) - 'a') + 10
         }
         if d >= base {
             return Int{}, false

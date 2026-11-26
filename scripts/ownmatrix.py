@@ -24,14 +24,14 @@ func (s mut S) clear() { truncate(mut s.items, 0) }
 func (s mut S) rename() { s.name = mk("r") }
 enum E { A(Val), B }
 func gmut(v mut []Val) { truncate(mut v, 0) }
-func gi(v mut []Val) int { truncate(mut v, 0); return 1 }
+func gi(v mut []Val) i64 { truncate(mut v, 0); return 1 }
 func gs(v mut S) { v.items = []Val{} }
 func ge(v mut E) { v = B }
-func gm(v mut map[int]Val) { v.del(1) }
+func gm(v mut map[i64]Val) { v.del(1) }
 func sink[T any](v own T) { let _x = v }
-func sinki[T any](v own T) int { let _x = v; return 1 }
+func sinki[T any](v own T) i64 { let _x = v; return 1 }
 func use1(t Val) { fmt.Println(t) }
-func use2(t Val, n int) { fmt.Println(t, n) }
+func use2(t Val, n i64) { fmt.Println(t, n) }
 func usev(t []Val) { fmt.Println(t) }
 func usef(f func()) { f() }
 '''
@@ -97,7 +97,7 @@ BASES = {
         },
     ),
     "map": (
-        'let mut m map[int]Val\n    m.set(1, mk("a" + "b"))\n    let mut _m2 map[int]Val\n',
+        'let mut m map[i64]Val\n    m.set(1, mk("a" + "b"))\n    let mut _m2 map[i64]Val\n',
         {"get": ("let t, _ = m.get(1)", "str", "m")},
         {
             "set": ('m.set(2, mk("z"))', "m"),

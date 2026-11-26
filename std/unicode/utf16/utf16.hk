@@ -14,8 +14,8 @@ func IsSurrogate(w u16) bool {
 // DecodeRune is the rune of the surrogate pair r1, r2 (U+FFFD if they
 // are not one).
 func DecodeRune(r1 u16, r2 u16) rune {
-    let a = int(r1)
-    let b = int(r2)
+    let a = i64(r1)
+    let b = i64(r2)
     if a >= 0xD800 && a < 0xDC00 && b >= 0xDC00 && b < 0xE000 {
         return rune(((a - 0xD800) << 10 | (b - 0xDC00)) + 0x10000)
     }
@@ -25,7 +25,7 @@ func DecodeRune(r1 u16, r2 u16) rune {
 // EncodeRune is r's surrogate pair (0xFFFD twice if r needs none or is
 // not a valid rune).
 func EncodeRune(r rune) (u16, u16) {
-    let c = int(r)
+    let c = i64(r)
     if c < 0x10000 || c > 0x10FFFF {
         return u16(0xFFFD), u16(0xFFFD)
     }
@@ -35,8 +35,8 @@ func EncodeRune(r rune) (u16, u16) {
 
 // RuneLen is the number of 16-bit words r takes (-1 if it is not
 // encodable: a surrogate, or past U+10FFFF).
-func RuneLen(r rune) int {
-    let c = int(r)
+func RuneLen(r rune) i64 {
+    let c = i64(r)
     if c >= 0 && c < 0xD800 || c >= 0xE000 && c < 0x10000 {
         return 1
     }
@@ -48,7 +48,7 @@ func RuneLen(r rune) int {
 
 // AppendRune appends r's encoding to a (U+FFFD for an invalid r).
 func AppendRune(a mut []u16, r rune) {
-    let c = int(r)
+    let c = i64(r)
     if c >= 0 && c < 0xD800 || c >= 0xE000 && c < 0x10000 {
         append(mut a, u16(c))
     } else if c >= 0x10000 && c <= 0x10FFFF {
@@ -74,8 +74,8 @@ func Decode(s []u16) []rune {
     let mut out []rune
     let mut i = 0
     for i < len(s) {
-        let c = int(s[i])
-        if c >= 0xD800 && c < 0xDC00 && i + 1 < len(s) && int(s[i + 1]) >= 0xDC00 && int(s[i + 1]) < 0xE000 {
+        let c = i64(s[i])
+        if c >= 0xD800 && c < 0xDC00 && i + 1 < len(s) && i64(s[i + 1]) >= 0xDC00 && i64(s[i + 1]) < 0xE000 {
             append(mut out, DecodeRune(s[i], s[i + 1]))
             i += 2
             continue

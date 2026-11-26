@@ -9,16 +9,16 @@ import "unicode/utf8"
 
 // queue is a sparse set of program counters with their threads.
 struct queue {
-    sparse []int
-    pcs    []int
-    ts     []int // the thread of each entry (-1: none)
+    sparse []i64
+    pcs    []i64
+    ts     []i64 // the thread of each entry (-1: none)
 }
 
-func newQueue(n int) queue {
-    return queue{ sparse: make([]int, n) }
+func newQueue(n i64) queue {
+    return queue{ sparse: make([]i64, n) }
 }
 
-func (q queue) contains(pc int) bool {
+func (q queue) contains(pc i64) bool {
     let j = q.sparse[pc]
     return j < len(q.pcs) && q.pcs[j] == pc
 }
@@ -32,26 +32,26 @@ func (q mut queue) clear() {
 struct machine {
     q0       queue
     q1       queue
-    caps     [][]int // threads' capture slots
-    free     []int   // threads not in use
+    caps     [][]i64 // threads' capture slots
+    free     []i64   // threads not in use
     matched  bool
-    matchcap []int
-    scratch  []int
+    matchcap []i64
+    scratch  []i64
     longest  bool
 }
 
-func newMachine(p prog, ncap int, longest bool) machine {
-    return machine{ q0: newQueue(len(p.insts)), q1: newQueue(len(p.insts)), matchcap: make([]int, ncap), scratch: make([]int, ncap), longest: longest }
+func newMachine(p prog, ncap i64, longest bool) machine {
+    return machine{ q0: newQueue(len(p.insts)), q1: newQueue(len(p.insts)), matchcap: make([]i64, ncap), scratch: make([]i64, ncap), longest: longest }
 }
 
-func alloc(caps mut [][]int, free mut []int, ncap int) int {
+func alloc(caps mut [][]i64, free mut []i64, ncap i64) i64 {
     let n = len(free)
     if n > 0 {
         let t = free[n - 1]
         truncate(mut free, n - 1)
         return t
     }
-    append(mut caps, make([]int, ncap))
+    append(mut caps, make([]i64, ncap))
     return len(caps) - 1
 }
 
@@ -59,7 +59,7 @@ func alloc(caps mut [][]int, free mut []int, ncap int) int {
 // satisfied empty-width conditions) on q, threads at the instructions
 // that consume input or match getting a copy of cap. t is a thread to
 // reuse (or -1); add returns the one it did not use.
-func add(p prog, q mut queue, caps mut [][]int, free mut []int, pc int, pos int, cap mut []int, cond int, t0 int) int {
+func add(p prog, q mut queue, caps mut [][]i64, free mut []i64, pc i64, pos i64, cap mut []i64, cond i64, t0 i64) i64 {
     let mut t = t0
     if pc == 0 || q.contains(pc) {
         return t
@@ -107,13 +107,13 @@ func add(p prog, q mut queue, caps mut [][]int, free mut []int, pc int, pos int,
     return t
 }
 
-func isWordChar(r int) bool {
+func isWordChar(r i64) bool {
     return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_'
 }
 
 // emptyCond is the empty-width conditions between runes r1 and r2 (-1:
 // the start or end of the text).
-func emptyCond(r1 int, r2 int) int {
+func emptyCond(r1 i64, r2 i64) i64 {
     let mut op = eNoWordB
     let mut boundary = 0
     if isWordChar(r1) {
@@ -137,26 +137,26 @@ func emptyCond(r1 int, r2 int) int {
 }
 
 // step decodes the rune at pos: (-1, 0) at the end.
-func step(b []u8, pos int) (int, int) {
+func step(b []u8, pos i64) (i64, i64) {
     if pos >= len(b) {
         return -1, 0
     }
     if b[pos] < 128 {
-        return int(b[pos]), 1
+        return i64(b[pos]), 1
     }
     let r, n = utf8.DecodeRune(b[pos:])
-    return int(r), n
+    return i64(r), n
 }
 
-func before(b []u8, pos int) int {
+func before(b []u8, pos i64) i64 {
     if pos <= 0 {
         return -1
     }
     let r, _ = utf8.DecodeLastRune(b[0:pos])
-    return int(r)
+    return i64(r)
 }
 
-func runeMatches(rs []int, c int) bool {
+func runeMatches(rs []i64, c i64) bool {
     // binary search over the lo, hi pairs
     let mut lo = 0
     let mut hi = len(rs) / 2
@@ -176,7 +176,7 @@ func runeMatches(rs []int, c int) bool {
 // match runs the machine on b from pos (the text before pos counts for
 // ^ and \b): whether it matched, the slots in m.matchcap. A literal
 // prefix lets it skip ahead while no thread is alive.
-func (m mut machine) match(p prog, b []u8, pos0 int, anchored bool, prefix []u8) bool {
+func (m mut machine) match(p prog, b []u8, pos0 i64, anchored bool, prefix []u8) bool {
     m.matched = false
     for k in 0..len(m.matchcap) {
         m.matchcap[k] = -1
@@ -264,7 +264,7 @@ func (m mut machine) match(p prog, b []u8, pos0 int, anchored bool, prefix []u8)
 }
 
 // drainQ returns a queue's threads to the pool.
-func drainQ(q mut queue, free mut []int) {
+func drainQ(q mut queue, free mut []i64) {
     for t in q.ts {
         if t >= 0 {
             append(mut free, t)
@@ -275,7 +275,7 @@ func drainQ(q mut queue, free mut []int) {
 
 // stepQ advances the threads of one queue (q1 if fromOne) over rune c to
 // the other.
-func (m mut machine) stepQ(p prog, fromOne bool, pos int, nextPos int, c int, nextCond int) {
+func (m mut machine) stepQ(p prog, fromOne bool, pos i64, nextPos i64, c i64, nextCond i64) {
     let mut run = take(mut m.q0)
     let mut nxt = take(mut m.q1)
     if fromOne {
@@ -343,7 +343,7 @@ func (m mut machine) stepQ(p prog, fromOne bool, pos int, nextPos int, c int, ne
 
 // indexBytes is the first position at or after from where sub starts in
 // b, or -1.
-func indexBytes(b []u8, from int, sub []u8) int {
+func indexBytes(b []u8, from i64, sub []u8) i64 {
     let n = len(sub)
     let last = len(b) - n
     let c0 = sub[0]

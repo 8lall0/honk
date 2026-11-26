@@ -779,7 +779,9 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
       let outer := sc.ints
       let caps := (body.flatMap readsS).filter outer.contains
       let ch := (body.flatMap assignsS).filter outer.contains
-      let sc' := if own then sc else
+      -- an own closure changes its own copies: Honk refuses reading such a
+      -- variable outside afterwards (the closure's copy diverged)
+      let sc' := if own then { sc with mv := sc.mv.filter (!ch.contains ·), rv := sc.rv.filter (!ch.contains ·) } else
         let gone := sc.mv.filter fun x => caps.contains x || ch.contains x
         -- still readable, no longer assignable
         { sc with mv := sc.mv.filter (!gone.contains ·), rv := gone ++ sc.rv, locked := ch ++ sc.locked }
@@ -791,7 +793,8 @@ partial def genBlock (sc : Scope) (inFn : Bool) (depth : Nat) : Nat → Gen (Lis
       if owns.isEmpty then rest sc else do
         let c ← pickFrom owns
         let (p, body) ← clo sc true n
-        pure (.setC c p body :: (← rest sc))
+        let ch := (body.flatMap assignsS).filter sc.ints.contains
+        pure (.setC c p body :: (← rest { sc with mv := sc.mv.filter (!ch.contains ·), rv := sc.rv.filter (!ch.contains ·) }))
     | 56 | 58 =>
       let owns := (sc.cs.filter (·.2)).map (·.1)
       if owns.isEmpty then rest sc else do
@@ -1041,14 +1044,16 @@ where
     let els ← if (← rand 3) == 0 then pure [] else genBlock sc inFn (depth - 1) n
     pure (arms, els)
   /-- a closure literal's parameter and body, over ints only: a borrowing
-  one changes the outer ints it may, an own one its copies -/
+  one changes the outer ints it may, an own one only its own locals -/
   clo (sc : Scope) (own : Bool) (n : Nat) : Gen (String × List Stmt) := do
     let p ← fresh "y"
     let rv := if own then sc.rv else sc.rv.filter (!sc.locked.contains ·)
-    let inner : Scope := { mv := sc.mv, rv := p :: rv, rw := [], ro := [], fns := sc.fns, ngen := sc.ngen }
+    -- an own closure changes no outer int: its copy would diverge, and
+    -- Honk refuses reading the variable outside afterwards
+    let inner : Scope := { mv := if own then [] else sc.mv, rv := p :: rv, rw := [], ro := [], fns := sc.fns, ngen := sc.ngen }
     let body ← genBlock inner true 1 (n / 3)
-    -- half start by changing an outer int (the closure's own, if own)
-    let first ← if sc.mv.isEmpty || (← rand 2) == 0 then pure [] else do
+    -- half start by changing an outer int (borrowing closures)
+    let first ← if own || sc.mv.isEmpty || (← rand 2) == 0 then pure [] else do
       pure [Stmt.set (← pickFrom sc.mv) (← genE inner none 2)]
     pure (p, first ++ body ++ [.ret (← genE inner none 2)])
   /-- prints (in main) or folds into a return what a block declared and
@@ -1097,25 +1102,25 @@ partial def eSrc : Expr → String
   | .idx xs i => s!"{xs}[{eSrc i}]"
   | .call k args xs => s!"f{k}(" ++ ", ".intercalate (args.map eSrc ++ xs.toList) ++ ")"
   | .slen e => s!"len({sSrcE e})"
-  | .byte t i => s!"int({t}[{eSrc i}])"
+  | .byte t i => s!"i64({t}[{eSrc i}])"
   | .field p f => s!"{p}." ++ (if f = 0 then "x" else "y")
   | .mlen m => s!"len({m})"
   | .did d => s!"{d}.id"
   | .tmp e false => s!"mk({eSrc e}).id"
   | .tmp e true => s!"D\{ id: {eSrc e} }.id"
-  | .ofK t k => s!"int({kSrcE t k})"
-  | .ofF t f => s!"int({fSrcE t f})"
+  | .ofK t k => s!"i64({kSrcE t k})"
+  | .ofF t f => s!"i64({fSrcE t f})"
   | .callC c a => s!"{c}({eSrc a})"
   | .callG k args xs g => s!"f{k}(" ++ ", ".intercalate (args.map eSrc ++ xs.toList ++ [g]) ++ ")"
   | .areaI x => s!"{x}.Area()"
   | .areaS xs i => s!"{xs}[{eSrc i}].Area()"
   | .twiceI x => s!"twice({x})"
   | .qf j i => s!"{j}." ++ (match i with | 0 => "s" | 1 => "w" | 2 => "h" | _ => "id")
-  | .ofDm x => s!"int({x})"
-  | .runeI r => s!"int({r})"
+  | .ofDm x => s!"i64({x})"
+  | .runeI r => s!"i64({r})"
   | .aidx x i => s!"{x}[{eSrc i}]"
-  | .igen g ex a b => s!"g{g}" ++ (if ex then "[int]" else "") ++ s!"({eSrc a}, {eSrc b})"
-  | .ibox a b => s!"Box[int]\{ v: {eSrc a} }.Sum({eSrc b})"
+  | .igen g ex a b => s!"g{g}" ++ (if ex then "[i64]" else "") ++ s!"({eSrc a}, {eSrc b})"
+  | .ibox a b => s!"Box[i64]\{ v: {eSrc a} }.Sum({eSrc b})"
 where
   sSrcE : SExpr → String
     | .svar t => t
@@ -1194,7 +1199,7 @@ def cSrc : Cond → String
 partial def sSrc (d : Nat) : Stmt → List String
   | .letI x n => [ind d ++ s!"let mut {x} = {n}"]
   | .letE x e => [ind d ++ s!"let mut {x} = {eSrc e}"]
-  | .letS xs => [ind d ++ s!"let mut {xs} []int"]
+  | .letS xs => [ind d ++ s!"let mut {xs} []i64"]
   | .setI x n => [ind d ++ s!"{x} = {n}"]
   | .set x e => [ind d ++ s!"{x} = {eSrc e}"]
   | .push xs e => [ind d ++ s!"append(mut {xs}, {eSrc e})"]
@@ -1209,7 +1214,7 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .printS e => [ind d ++ s!"fmt.Println({eSrc.sSrcE e})"]
   | .printP p => [ind d ++ s!"fmt.Println({p})"]
   | .printL xs => [ind d ++ s!"fmt.Println({xs})"]
-  | .letM m => [ind d ++ s!"let mut {m} map[int]int"]
+  | .letM m => [ind d ++ s!"let mut {m} map[i64]i64"]
   | .letN x e => [ind d ++ s!"let mut {x} = {nSrc e}"]
   | .setN x e => [ind d ++ s!"{x} = {nSrc e}"]
   | .printN x => [ind d ++ s!"fmt.Println({x})"]
@@ -1235,9 +1240,9 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .setFl t x f => [ind d ++ s!"{x} = {eSrc.fSrcE t f}"]
   | .printF t f => [ind d ++ s!"fmt.Println({eSrc.fSrcE t f})"]
   | .letC c own p body =>
-    [ind d ++ (if own then s!"let mut {c} = own func(" else s!"let {c} = func(") ++ s!"{p} int) int \{"] ++
+    [ind d ++ (if own then s!"let mut {c} = own func(" else s!"let {c} = func(") ++ s!"{p} i64) i64 \{"] ++
       body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
-  | .setC c p body => [ind d ++ s!"{c} = own func({p} int) int \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
+  | .setC c p body => [ind d ++ s!"{c} = own func({p} i64) i64 \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
   | .cloneC c src => [ind d ++ s!"let mut {c} = clone({src})"]
   | .letIf x none => [ind d ++ s!"let mut {x} Sh"]
   | .letIf x (some e) => [ind d ++ s!"let mut {x} Sh = {iSrc e}"]
@@ -1273,8 +1278,8 @@ partial def sSrc (d : Nat) : Stmt → List String
     let rv := if used.contains r then r else "_"
     [ind d ++ s!"for {iv}, {rv} in {eSrc.sSrcE e} \{"] ++ body.flatMap (sSrc (d + 1)) ++ [ind d ++ "}"]
   | .letA x vs =>
-    if vs.isEmpty then [ind d ++ s!"let mut {x} [4]int"]
-    else [ind d ++ s!"let mut {x} = [4]int\{" ++ ", ".intercalate (vs.map eSrc) ++ "}"]
+    if vs.isEmpty then [ind d ++ s!"let mut {x} [4]i64"]
+    else [ind d ++ s!"let mut {x} = [4]i64\{" ++ ", ".intercalate (vs.map eSrc) ++ "}"]
   | .storeA x i e => [ind d ++ s!"{x}[{eSrc i}] = {eSrc e}"]
   | .copyA y x => [ind d ++ s!"let mut {y} = {x}"]
   | .setA x y => [ind d ++ s!"{x} = {y}"]
@@ -1282,12 +1287,12 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .letDm x e => [ind d ++ s!"let mut {x} Meters = Meters({eSrc e})"]
   | .setDm x o e => [ind d ++ s!"{x} = {x} {o.sym} Meters({eSrc e})"]
   | .printDm x => [ind d ++ s!"fmt.Println({x})"]
-  | .letMP m => [ind d ++ s!"let mut {m} map[P]int"]
+  | .letMP m => [ind d ++ s!"let mut {m} map[P]i64"]
   | .msetP m k v => [ind d ++ s!"{m}.set({pSrc k}, {eSrc v})"]
   | .mdelP m k => [ind d ++ s!"{m}.del({pSrc k})"]
   | .mgetP x m k => [ind d ++ s!"let {x}, _ = {m}.get({pSrc k})"]
   | .printMP m | .printMD m => [ind d ++ s!"fmt.Println({m})"]
-  | .letMD m => [ind d ++ s!"let mut {m} map[int]D"]
+  | .letMD m => [ind d ++ s!"let mut {m} map[i64]D"]
   | .msetD m k v => [ind d ++ s!"{m}.set({eSrc k}, {dArg v})"]
   | .mdelD m k => [ind d ++ s!"{m}.del({eSrc k})"]
   | .letR x e => [ind d ++ s!"let mut {x} = rc({dArg e})"]
@@ -1301,7 +1306,7 @@ partial def sSrc (d : Nat) : Stmt → List String
   | .setW w x => [ind d ++ s!"{w} = {x}.weak()"]
   | .upW w => [ind d ++ "{", ind (d + 1) ++ s!"let u, ok = {w}.upgrade()", ind (d + 1) ++ "fmt.Println(ok)",
       ind (d + 1) ++ "if ok {", ind (d + 2) ++ "fmt.Println(u.count())", ind (d + 1) ++ "}", ind d ++ "}"]
-  | .printBoxI e => [ind d ++ s!"fmt.Println(Box[int]\{ v: {eSrc e} })"]
+  | .printBoxI e => [ind d ++ s!"fmt.Println(Box[i64]\{ v: {eSrc e} })"]
   | .printBoxK t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.kSrcE t e} })"]
   | .printBoxF t e => [ind d ++ s!"fmt.Println(Box[{t.name}]\{ v: {eSrc.fSrcE t e} })"]
   | .mloop k v m body =>
@@ -1334,8 +1339,8 @@ def gfnSrc (k : Nat) (f : GFn) : List String :=
   [s!"func g{k}[T number](a T, b T) T \{"] ++ f.body.flatMap (gsSrc 1) ++ ["}", ""]
 
 def fnSrc (k : Nat) (f : Fn) : List String :=
-  let ps := f.params.map (· ++ " int") ++ (f.slice.toList.map (· ++ " []int")) ++ (f.clo.toList.map (· ++ " func(int) int"))
-  [s!"func f{k}(" ++ ", ".intercalate ps ++ ") int {"] ++ f.body.flatMap (sSrc 1) ++ ["}", ""]
+  let ps := f.params.map (· ++ " i64") ++ (f.slice.toList.map (· ++ " []i64")) ++ (f.clo.toList.map (· ++ " func(i64) i64"))
+  [s!"func f{k}(" ++ ", ".intercalate ps ++ ") i64 {"] ++ f.body.flatMap (sSrc 1) ++ ["}", ""]
 
 /-- A program: some functions, then main; its source and the
 interpreter's output (lines, then the ending). -/
@@ -1354,18 +1359,18 @@ partial def genProgram (size : Nat) : Gen (String × List String × String) := d
   let main := [Stmt.letI "a" (← lit), .letI "b" (← lit)] ++ body ++ [.print (.var "a"), .print (.var "b")]
   let (lines, ending) := run (fns.map (·.2)) main gens
   let src := "\n".intercalate (["// generated by proof/HonkProof/InterpGen.lean", "module main", "", "import \"fmt\"", "",
-    "struct P {", "    x int", "    y int", "}", "", "enum E {", "    C", "    A(int)", "    B(int, int)", "}", "",
-    "struct D {", "    id int", "}", "", "func (d mut D) drop() {", "    fmt.Println(\"drop \" + str(d.id))", "}", "",
-    "func mk(n int) D {", "    return D{ id: n }", "}", "", "func sink(d own D) {", "}", "",
+    "struct P {", "    x i64", "    y i64", "}", "", "enum E {", "    C", "    A(i64)", "    B(i64, i64)", "}", "",
+    "struct D {", "    id i64", "}", "", "func (d mut D) drop() {", "    fmt.Println(\"drop \" + str(d.id))", "}", "",
+    "func mk(n i64) D {", "    return D{ id: n }", "}", "", "func sink(d own D) {", "}", "",
     "func pass(d own D) D {", "    return d", "}", "",
-    "interface Sh {", "    Area() int", "    mut Grow(d int)", "}", "",
-    "struct Sq {", "    s int", "}", "", "func (q Sq) Area() int {", "    return q.s * q.s", "}", "",
-    "func (q mut Sq) Grow(d int) {", "    q.s = q.s + d", "}", "",
-    "struct Rc {", "    w int", "    h int", "}", "", "func (r Rc) Area() int {", "    return r.w * r.h", "}", "",
-    "func (r mut Rc) Grow(d int) {", "    r.w = r.w + d", "}", "",
-    "func (d D) Area() int {", "    return d.id", "}", "", "func (d mut D) Grow(n int) {", "    d.id = d.id + n", "}", "",
-    "func twice(x Sh) int {", "    return x.Area() * 2", "}", "",
-    "type Meters int", "", "func (m Meters) String() string {", "    return str(int(m)) + \"m\"", "}", "",
+    "interface Sh {", "    Area() i64", "    mut Grow(d i64)", "}", "",
+    "struct Sq {", "    s i64", "}", "", "func (q Sq) Area() i64 {", "    return q.s * q.s", "}", "",
+    "func (q mut Sq) Grow(d i64) {", "    q.s = q.s + d", "}", "",
+    "struct Rc {", "    w i64", "    h i64", "}", "", "func (r Rc) Area() i64 {", "    return r.w * r.h", "}", "",
+    "func (r mut Rc) Grow(d i64) {", "    r.w = r.w + d", "}", "",
+    "func (d D) Area() i64 {", "    return d.id", "}", "", "func (d mut D) Grow(n i64) {", "    d.id = d.id + n", "}", "",
+    "func twice(x Sh) i64 {", "    return x.Area() * 2", "}", "",
+    "type Meters i64", "", "func (m Meters) String() string {", "    return str(i64(m)) + \"m\"", "}", "",
     "struct Box[T number] {", "    v T", "}", "", "func (x Box[T]) Sum(y T) T {", "    return x.v + y", "}", ""] ++
     (List.range gens.length).flatMap (fun k => gfnSrc k (gens.getD k ⟨[]⟩)) ++
     fns.flatMap (fun (k, f) => fnSrc k f) ++ ["func main() {"] ++ main.flatMap (sSrc 1) ++ ["}", ""])

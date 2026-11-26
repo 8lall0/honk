@@ -15,12 +15,12 @@ struct HeaderField {
 }
 
 // readInt reads an integer with an n-bit prefix at b[at].
-func readInt(b []u8, at int, n int) (int, int, bool) {
+func readInt(b []u8, at i64, n i64) (i64, i64, bool) {
     if at >= len(b) {
         return 0, at, false
     }
     let mask = (1 << n) - 1
-    let mut v = int(b[at]) & mask
+    let mut v = i64(b[at]) & mask
     let mut i = at + 1
     if v < mask {
         return v, i, true
@@ -30,7 +30,7 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
         if i >= len(b) || m > 28 {
             return 0, i, false
         }
-        let c = int(b[i])
+        let c = i64(b[i])
         i++
         v += (c & 127) << m
         m += 7
@@ -42,11 +42,11 @@ func readInt(b []u8, at int, n int) (int, int, bool) {
 
 // readString reads a string with an n-bit length prefix whose H bit is
 // the bit above the prefix.
-func readString(b []u8, at int, n int) (string, int, error) {
+func readString(b []u8, at i64, n i64) (string, i64, error) {
     if at >= len(b) {
         return "", at, error("qpack: truncated field section")
     }
-    let huff = (int(b[at]) >> n) & 1 == 1
+    let huff = (i64(b[at]) >> n) & 1 == 1
     let l, i, ok = readInt(b, at, n)
     if !ok || i + l > len(b) {
         return "", at, error("qpack: truncated field section")
@@ -62,7 +62,7 @@ func readString(b []u8, at int, n int) (string, int, error) {
     return s, i + l, error.No
 }
 
-func static(i int) (HeaderField, bool) {
+func static(i i64) (HeaderField, bool) {
     let names = staticNames()
     if i < 0 || i >= len(names) {
         return HeaderField{}, false
@@ -132,7 +132,7 @@ func Decode(b []u8) ([]HeaderField, error) {
     return out, error.No
 }
 
-func putInt(out mut []u8, first u8, n int, v int) {
+func putInt(out mut []u8, first u8, n i64, v i64) {
     let mask = (1 << n) - 1
     if v < mask {
         append(mut out, first | u8(v))
@@ -147,7 +147,7 @@ func putInt(out mut []u8, first u8, n int, v int) {
     append(mut out, u8(rest))
 }
 
-func putString(out mut []u8, first u8, n int, s string) {
+func putString(out mut []u8, first u8, n i64, s string) {
     putInt(mut out, first, n, len(s))
     for i in 0..len(s) {
         append(mut out, s[i])

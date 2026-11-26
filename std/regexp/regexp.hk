@@ -26,7 +26,7 @@ import "strings"
 struct Regexp {
     expr    string
     p       prog
-    ncap    int // number of groups
+    ncap    i64 // number of groups
     names   []string
     longest bool
     prefix  []u8 // a literal every match starts with (case-sensitive)
@@ -125,7 +125,7 @@ func (re Regexp) String() string {
 }
 
 // NumSubexp is the number of parenthesized groups.
-func (re Regexp) NumSubexp() int {
+func (re Regexp) NumSubexp() i64 {
     return re.ncap
 }
 
@@ -136,7 +136,7 @@ func (re Regexp) SubexpNames() []string {
 }
 
 // SubexpIndex is the index of the group of that name, or -1.
-func (re Regexp) SubexpIndex(name string) int {
+func (re Regexp) SubexpIndex(name string) i64 {
     if name != "" {
         for i in 1..len(re.names) {
             if re.names[i] == name {
@@ -161,14 +161,14 @@ func (re Regexp) LiteralPrefix() (string, bool) {
 
 // exec searches b from pos: the slots of the match (ncap of them: 0 for
 // whether, 2 for where, all for the groups), or an empty slice.
-func (re Regexp) exec(b []u8, pos int, ncap int) []int {
+func (re Regexp) exec(b []u8, pos i64, ncap i64) []i64 {
     let mut m = newMachine(re.p, ncap, re.longest)
     if !m.match(re.p, b, pos, re.anchor, re.prefix) {
-        let none []int
+        let none []i64
         return none
     }
     if ncap == 0 {
-        return []int{0}
+        return []i64{0}
     }
     return clone(m.matchcap)
 }
@@ -182,11 +182,11 @@ func (re Regexp) Match(b []u8) bool {
 }
 
 // FindStringIndex is where the first match is ([start, end]), or empty.
-func (re Regexp) FindStringIndex(s string) []int {
+func (re Regexp) FindStringIndex(s string) []i64 {
     return re.exec([]u8(s), 0, 2)
 }
 
-func (re Regexp) FindIndex(b []u8) []int {
+func (re Regexp) FindIndex(b []u8) []i64 {
     return re.exec(b, 0, 2)
 }
 
@@ -211,11 +211,11 @@ func (re Regexp) Find(b []u8) []u8 {
 
 // FindStringSubmatchIndex is the start and end of the match and of each
 // group (-1 for a group that did not take part), or empty.
-func (re Regexp) FindStringSubmatchIndex(s string) []int {
+func (re Regexp) FindStringSubmatchIndex(s string) []i64 {
     return re.exec([]u8(s), 0, re.p.ncap)
 }
 
-func (re Regexp) FindSubmatchIndex(b []u8) []int {
+func (re Regexp) FindSubmatchIndex(b []u8) []i64 {
     return re.exec(b, 0, re.p.ncap)
 }
 
@@ -257,8 +257,8 @@ func (re Regexp) FindSubmatch(b []u8) [][]u8 {
 
 // all is Go's allMatches: up to n matches (all if n < 0), an empty match
 // right after a previous match skipped.
-func (re Regexp) all(b []u8, n int, ncap int) [][]int {
-    let mut out [][]int
+func (re Regexp) all(b []u8, n i64, ncap i64) [][]i64 {
+    let mut out [][]i64
     let mut limit = n
     if limit < 0 {
         limit = len(b) + 1
@@ -292,16 +292,16 @@ func (re Regexp) all(b []u8, n int, ncap int) [][]int {
     return out
 }
 
-func (re Regexp) FindAllStringIndex(s string, n int) [][]int {
+func (re Regexp) FindAllStringIndex(s string, n i64) [][]i64 {
     return re.all([]u8(s), n, 2)
 }
 
-func (re Regexp) FindAllIndex(b []u8, n int) [][]int {
+func (re Regexp) FindAllIndex(b []u8, n i64) [][]i64 {
     return re.all(b, n, 2)
 }
 
 // FindAllString is the successive matches (up to n; all if n < 0).
-func (re Regexp) FindAllString(s string, n int) []string {
+func (re Regexp) FindAllString(s string, n i64) []string {
     let mut out []string
     for a in re.all([]u8(s), n, 2) {
         append(mut out, clone(s[a[0]:a[1]]))
@@ -309,7 +309,7 @@ func (re Regexp) FindAllString(s string, n int) []string {
     return out
 }
 
-func (re Regexp) FindAll(b []u8, n int) [][]u8 {
+func (re Regexp) FindAll(b []u8, n i64) [][]u8 {
     let mut out [][]u8
     for a in re.all(b, n, 2) {
         append(mut out, clone(b[a[0]:a[1]]))
@@ -317,15 +317,15 @@ func (re Regexp) FindAll(b []u8, n int) [][]u8 {
     return out
 }
 
-func (re Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
+func (re Regexp) FindAllStringSubmatchIndex(s string, n i64) [][]i64 {
     return re.all([]u8(s), n, re.p.ncap)
 }
 
-func (re Regexp) FindAllSubmatchIndex(b []u8, n int) [][]int {
+func (re Regexp) FindAllSubmatchIndex(b []u8, n i64) [][]i64 {
     return re.all(b, n, re.p.ncap)
 }
 
-func (re Regexp) FindAllStringSubmatch(s string, n int) [][]string {
+func (re Regexp) FindAllStringSubmatch(s string, n i64) [][]string {
     let mut out [][]string
     for a in re.all([]u8(s), n, re.p.ncap) {
         let mut one []string
@@ -345,7 +345,7 @@ func (re Regexp) FindAllStringSubmatch(s string, n int) [][]string {
 
 // replace is Go's replaceAll: each match replaced by repl's text (an
 // empty match right after a match is left alone).
-func (re Regexp) replace(src []u8, ncap int, repl func([]int) string) string {
+func (re Regexp) replace(src []u8, ncap i64, repl func([]i64) string) string {
     let mut out = ""
     let mut lastEnd = 0
     let mut searchPos = 0
@@ -396,21 +396,21 @@ func (re Regexp) ReplaceAllString(src string, repl string) string {
     if strings.Contains(repl, "$") {
         n = re.p.ncap
     }
-    return re.replace(b, n, func(a []int) string {
+    return re.replace(b, n, func(a []i64) string {
         return re.expand(repl, src, a)
     })
 }
 
 // ReplaceAllLiteralString replaces each match with repl as it is.
 func (re Regexp) ReplaceAllLiteralString(src string, repl string) string {
-    return re.replace([]u8(src), 2, func(a []int) string {
+    return re.replace([]u8(src), 2, func(a []i64) string {
         return repl
     })
 }
 
 // ReplaceAllStringFunc replaces each match with f of its text.
 func (re Regexp) ReplaceAllStringFunc(src string, f func(string) string) string {
-    return re.replace([]u8(src), 2, func(a []int) string {
+    return re.replace([]u8(src), 2, func(a []i64) string {
         return f(src[a[0]:a[1]])
     })
 }
@@ -428,11 +428,11 @@ func (re Regexp) ReplaceAllLiteral(src []u8, repl []u8) []u8 {
 
 // Expand is template with $n/${name} filled from match (slots, as
 // FindStringSubmatchIndex gives them) in src.
-func (re Regexp) Expand(template string, src string, match []int) string {
+func (re Regexp) Expand(template string, src string, match []i64) string {
     return re.expand(template, src, match)
 }
 
-func (re Regexp) expand(template string, src string, match []int) string {
+func (re Regexp) expand(template string, src string, match []i64) string {
     let mut out = ""
     let mut i = 0
     for i < len(template) {
@@ -468,7 +468,7 @@ func (re Regexp) expand(template string, src string, match []int) string {
 
 // extract reads $name or ${name} at i (Go's extract): the name, its
 // number (-1 if not one), where it ends, and whether it is one.
-func extract(s string, at int) (string, int, int, bool) {
+func extract(s string, at i64) (string, i64, i64, bool) {
     let mut i = at + 1
     if i >= len(s) {
         return "", -1, at, false
@@ -502,7 +502,7 @@ func extract(s string, at int) (string, int, int, bool) {
             num = -1
             break
         }
-        num = num * 10 + int(name[k] - '0')
+        num = num * 10 + i64(name[k] - '0')
     }
     if len(name) > 1 && name[0] == '0' {
         num = -1
@@ -512,7 +512,7 @@ func extract(s string, at int) (string, int, int, bool) {
 
 // Split slices s around the matches (at most n pieces; all if n < 0;
 // none if n is 0), as Go's.
-func (re Regexp) Split(s string, n int) []string {
+func (re Regexp) Split(s string, n i64) []string {
     let mut out []string
     if n == 0 {
         return out

@@ -23,15 +23,15 @@ let CError = 6
 // float, a bool, a string, a rune, or an error (error.No, or a message and the
 // sentinel constants it carries).
 struct CVal {
-    Kind  int
-    I     int
-    IK    int
+    Kind  i64
+    I     i64
+    IK    i64
     F     f64
     F32   bool // F is an f32: rounded to its precision (roundF32)
     B     bool
     S     string
     Nil   bool
-    Kinds []int // an error's sentinels: ConstDecl ids
+    Kinds []i64 // an error's sentinels: ConstDecl ids
 }
 
 // floatConst is a float constant; an f32 one is rounded to its precision
@@ -49,7 +49,7 @@ func floatConst(f f64, f32 bool) CVal {
 func roundF32(f f64) f64 {
     let b = math.Float64bits(f)
     let neg = b >> 63 == 1
-    let exp = int((b >> 52) & 2047)
+    let exp = i64((b >> 52) & 2047)
     if exp == 2047 || f == 0.0 {
         return f // NaN, infinities, zeros
     }
@@ -82,25 +82,25 @@ func roundF32(f f64) f64 {
     return sign * v
 }
 
-func intConst(v int, k int) CVal {
+func intConst(v i64, k i64) CVal {
     return CVal{ Kind: CInt, I: v, IK: k }
 }
 
 // fitInt converts a big integer to kind k (its bits), reporting false when
 // it does not fit.
-func fitInt(n big.Int, k int) (CVal, bool) {
+func fitInt(n big.Int, k i64) (CVal, bool) {
     if !fits(n, k) {
         return CVal{}, false
     }
     if intSigned(k) {
         return intConst(n.Int64(), k), true
     }
-    // u64 above the int range: the same bits
+    // u64 above the i64 range: the same bits
     return intConst(n.Int64(), k), true
 }
 
 // constOf is Go's constValue: a folded integer as a value of type t.
-func (c Checker) constOf(n big.Int, t int) (CVal, bool) {
+func (c Checker) constOf(n big.Int, t i64) (CVal, bool) {
     if c.ts.u(t) == TFloat || c.ts.u(t) == TF32 {
         let f, _ = strconv.ParseFloat(n.String())
         return floatConst(f, c.ts.u(t) == TF32), true
@@ -136,7 +136,7 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
             return c.constOf(n, t)
         }
         syntax.ERune(r) {
-            return c.constOf(big.NewInt(int(r.Val)), t)
+            return c.constOf(big.NewInt(i64(r.Val)), t)
         }
         syntax.EFloat(f) {
             let v, _ = strconv.ParseFloat(strings.ReplaceAll(f.Text, "_", ""))
@@ -150,7 +150,7 @@ func (c Checker) litVal(e syntax.Expr) (CVal, bool) {
 
 // ConstValue is the value of constant declaration k (memoized). An error
 // constant is a sentinel: its own kind.
-func (c mut Checker) ConstValue(p load.Program, k int) CVal {
+func (c mut Checker) ConstValue(p load.Program, k i64) CVal {
     if c.constVals.has(k) {
         let mut v, _ = c.constVals.getClone(k)
         return v
@@ -272,7 +272,7 @@ func (c mut Checker) evalConst(p load.Program, e syntax.Expr) CVal {
 }
 
 // normInt truncates bits to kind k, sign-extending the signed kinds.
-func normInt(v int, k int) CVal {
+func normInt(v i64, k i64) CVal {
     let bits = intBits(k)
     if bits == 64 {
         return intConst(v, k)
@@ -383,7 +383,7 @@ func (c mut Checker) evalBinary(p load.Program, b syntax.BinaryExpr) CVal {
 }
 
 // compareConst orders two constants of one kind: -1, 0 or 1.
-func compareConst(a CVal, b CVal) int {
+func compareConst(a CVal, b CVal) i64 {
     if a.Kind == CFloat {
         if a.F < b.F {
             return -1
@@ -445,7 +445,7 @@ func (c mut Checker) evalConvert(p load.Program, call syntax.CallExpr) CVal {
     }
     let k = c.ts.list[to].Int
     if x.Kind == CFloat {
-        return normInt(int(x.F), k)
+        return normInt(i64(x.F), k)
     }
     return normInt(x.I, k)
 }

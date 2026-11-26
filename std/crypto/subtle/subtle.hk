@@ -4,7 +4,7 @@ module subtle
 
 // ConstantTimeCompare is 1 if x and y are equal, else 0, in a time that
 // depends only on their lengths.
-func ConstantTimeCompare(x []u8, y []u8) int {
+func ConstantTimeCompare(x []u8, y []u8) i64 {
     if len(x) != len(y) {
         return 0
     }
@@ -16,23 +16,23 @@ func ConstantTimeCompare(x []u8, y []u8) int {
 }
 
 // ConstantTimeByteEq is 1 if x == y, else 0.
-func ConstantTimeByteEq(x u8, y u8) int {
-    return int(wrapSub(u32(x ^ y), 1) >> 31)
+func ConstantTimeByteEq(x u8, y u8) i64 {
+    return i64(wrapSub(u32(x ^ y), 1) >> 31)
 }
 
 // ConstantTimeEq is 1 if x == y, else 0.
-func ConstantTimeEq(x i32, y i32) int {
-    return int(wrapSub(u64(u32(x ^ y)), 1) >> 63)
+func ConstantTimeEq(x i32, y i32) i64 {
+    return i64(wrapSub(u64(u32(x ^ y)), 1) >> 63)
 }
 
 // ConstantTimeSelect is x if v is 1, y if v is 0.
-func ConstantTimeSelect(v int, x int, y int) int {
+func ConstantTimeSelect(v i64, x i64, y i64) i64 {
     return (^(v - 1) & x) | ((v - 1) & y)
 }
 
 // XORBytes sets dst[i] = x[i] ^ y[i] for the shorter of x and y, and
 // returns how many it set (dst must be at least that long).
-func XORBytes(dst mut []u8, x []u8, y []u8) int {
+func XORBytes(dst mut []u8, x []u8, y []u8) i64 {
     let mut n = len(x)
     if len(y) < n {
         n = len(y)

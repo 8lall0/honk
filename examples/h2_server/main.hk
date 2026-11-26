@@ -19,11 +19,11 @@ import "sync"
 import "thread"
 import "time"
 
-func beInt(v int) []u8 {
+func beInt(v i64) []u8 {
     return []u8{u8((v >> 24) & 255), u8((v >> 16) & 255), u8((v >> 8) & 255), u8(v & 255)}
 }
 
-func frame(typ int, flags int, stream int, payload []u8) []u8 {
+func frame(typ i64, flags i64, stream i64, payload []u8) []u8 {
     let n = len(payload)
     let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
     let s = beInt(stream)
@@ -43,7 +43,7 @@ struct raw {
     dec hpack.Decoder
 }
 
-func (r mut raw) need(n int) error {
+func (r mut raw) need(n i64) error {
     let mut tmp [4096]u8
     for len(r.buf) < n {
         let k, ?err = r.c.Read(mut tmp[:])
@@ -55,13 +55,13 @@ func (r mut raw) need(n int) error {
 }
 
 // next is the next frame: (type, flags, stream, payload).
-func (r mut raw) next() (int, int, int, []u8, error) {
+func (r mut raw) next() (i64, i64, i64, []u8, error) {
     let ?herr = r.need(9)
-    let n = (int(r.buf[0]) << 16) | (int(r.buf[1]) << 8) | int(r.buf[2])
+    let n = (i64(r.buf[0]) << 16) | (i64(r.buf[1]) << 8) | i64(r.buf[2])
     let ?perr = r.need(9 + n)
-    let typ = int(r.buf[3])
-    let flags = int(r.buf[4])
-    let s = ((int(r.buf[5]) & 127) << 24) | (int(r.buf[6]) << 16) | (int(r.buf[7]) << 8) | int(r.buf[8])
+    let typ = i64(r.buf[3])
+    let flags = i64(r.buf[4])
+    let s = ((i64(r.buf[5]) & 127) << 24) | (i64(r.buf[6]) << 16) | (i64(r.buf[7]) << 8) | i64(r.buf[8])
     let p = clone(r.buf[9:9 + n])
     let mut rest []u8
     for i in 9 + n..len(r.buf) {
@@ -77,7 +77,7 @@ func (r mut raw) send(f []u8) {
 
 // response reads frames until stream's END_STREAM (or its RST_STREAM, or
 // a GOAWAY), acking SETTINGS; it describes what came.
-func (r mut raw) response(stream int, autoWindow bool) string {
+func (r mut raw) response(stream i64, autoWindow bool) string {
     let mut status = ""
     let mut data = 0
     for {
@@ -90,14 +90,14 @@ func (r mut raw) response(stream int, autoWindow bool) string {
             continue
         }
         if typ == 7 {
-            let code = (int(p[4]) << 24) | (int(p[5]) << 16) | (int(p[6]) << 8) | int(p[7])
+            let code = (i64(p[4]) << 24) | (i64(p[5]) << 16) | (i64(p[6]) << 8) | i64(p[7])
             return fmt.Sprintf("GOAWAY code %v", code)
         }
         if s != stream {
             continue
         }
         if typ == 3 {
-            return fmt.Sprintf("RST_STREAM code %v", int(p[3]))
+            return fmt.Sprintf("RST_STREAM code %v", i64(p[3]))
         }
         match typ {
             1 {
@@ -137,7 +137,7 @@ func request(method string, path string, extra []hpack.HeaderField) []u8 {
     return hpack.EncodeAll(fs)
 }
 
-func dialRaw(addr string, pool x509.CertPool, window int) (raw, error) {
+func dialRaw(addr string, pool x509.CertPool, window i64) (raw, error) {
     let c, ?err = tls.Dial("tcp", addr, tls.Config{ ServerName: "localhost", RootCAs: clone(pool), NextProtos: []string{"h2"} })
     let mut r = raw{ c: c, dec: hpack.NewDecoder(4096) }
     r.send([]u8("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
@@ -312,7 +312,7 @@ func main() error {
 }
 
 // size reads a body to its end and is its length.
-func size(b mut http.Body) int {
+func size(b mut http.Body) i64 {
     let data, _ = io.ReadAll(mut b)
     return len(data)
 }

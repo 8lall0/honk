@@ -21,7 +21,7 @@ let ErrDeadlineExceeded = error("i/o timeout")
 // File is an open file. Dropping it closes it, ignoring errors; call Close
 // to see them. Stdin, Stdout and Stderr are never closed.
 struct File {
-    fd   int
+    fd   i64
     name string
     open bool
 }
@@ -36,12 +36,12 @@ func (f mut File) drop() {
 func args() []string
 func lookup_env(key string) (string, bool)
 func environ() []string
-func exit(code int)
-func open_fd(name string, mode int) (int, error)
-func read_fd(fd int, buf mut []u8) (int, error)
-func write_fd(fd int, data []u8) (int, error)
-func write_str(fd int, s string) (int, error)
-func close_fd(fd int) error
+func exit(code i64)
+func open_fd(name string, mode i64) (i64, error)
+func read_fd(fd i64, buf mut []u8) (i64, error)
+func write_fd(fd i64, data []u8) (i64, error)
+func write_str(fd i64, s string) (i64, error)
+func close_fd(fd i64) error
 
 // Args returns the program's name followed by its arguments
 // (honk run dir a b gives ["dir", "a", "b"]).
@@ -88,7 +88,7 @@ func Environ() []string {
 
 // Exit ends the program at once with the given status. No drops run, and
 // buffered output that was not flushed is lost.
-func Exit(code int) {
+func Exit(code i64) {
     exit(code)
 }
 
@@ -119,7 +119,7 @@ func OpenAppend(name string) (File, error) {
     return openMode(name, 2)
 }
 
-func openMode(name string, mode int) (File, error) {
+func openMode(name string, mode i64) (File, error) {
     let fd, ?err = open_fd(name, mode)
     return File{ fd: fd, name: name, open: true }, error.No
 }
@@ -128,14 +128,14 @@ func (f File) Name() string {
     return f.name
 }
 
-func (f File) Fd() int {
+func (f File) Fd() i64 {
     return f.fd
 }
 
 // Seek sets the offset of the next Read or Write: offset from the start
 // (io.SeekStart), the current offset (io.SeekCurrent) or the end
 // (io.SeekEnd). It returns the new offset from the start.
-func (f mut File) Seek(offset int, whence int) (int, error) {
+func (f mut File) Seek(offset i64, whence i64) (i64, error) {
     if !f.open {
         return 0, wrap(ErrClosed, format("seek %v", f.name))
     }
@@ -144,7 +144,7 @@ func (f mut File) Seek(offset int, whence int) (int, error) {
 
 // Read reads up to len(buf) bytes into buf and returns how many it read.
 // At the end of the file it returns 0 and io.EOF.
-func (f mut File) Read(buf mut []u8) (int, error) {
+func (f mut File) Read(buf mut []u8) (i64, error) {
     if !f.open {
         return 0, wrap(ErrClosed, format("read %v", f.name))
     }
@@ -153,7 +153,7 @@ func (f mut File) Read(buf mut []u8) (int, error) {
 }
 
 // Write writes data and returns how many bytes it wrote.
-func (f mut File) Write(data []u8) (int, error) {
+func (f mut File) Write(data []u8) (i64, error) {
     if !f.open {
         return 0, wrap(ErrClosed, format("write %v", f.name))
     }
@@ -162,7 +162,7 @@ func (f mut File) Write(data []u8) (int, error) {
 }
 
 // WriteString writes s and returns how many bytes it wrote.
-func (f mut File) WriteString(s string) (int, error) {
+func (f mut File) WriteString(s string) (i64, error) {
     if !f.open {
         return 0, wrap(ErrClosed, format("write %v", f.name))
     }
@@ -215,7 +215,7 @@ func read_dir(name string) ([]string, error)
 // FileInfo describes a file (a subset of Go's fs.FileInfo).
 struct FileInfo {
     name  string
-    size  int
+    size  i64
     mode  FileMode
     mtime time.Time
 }
@@ -227,7 +227,7 @@ func (fi FileInfo) Name() string {
 
 // Size is the length in bytes of a regular file (system-dependent for
 // others).
-func (fi FileInfo) Size() int {
+func (fi FileInfo) Size() i64 {
     return fi.size
 }
 
@@ -246,7 +246,7 @@ func (fi FileInfo) IsDir() bool {
     return fi.mode.IsDir()
 }
 
-func stat_info(name string, follow bool) (int, int, int, int, error)
+func stat_info(name string, follow bool) (i64, i64, i64, i64, error)
 
 // Stat describes the named file (following symbolic links). Errors wrap
 // ErrNotExist or ErrPermission.
@@ -286,7 +286,7 @@ let (
 )
 
 // modeOf turns a POSIX st_mode into a FileMode, as Go's fillFileStatFromSys.
-func modeOf(st int) FileMode {
+func modeOf(st i64) FileMode {
     let mut m = FileMode(u32(st & 511))
     let kind = st & 61440 // S_IFMT
     if kind == 16384 {
@@ -420,13 +420,13 @@ func rename(oldpath string, newpath string, both string) error
 // Chmod sets the permission bits of a file (0o644, ...). On Windows only
 // the read-only attribute changes: set when the owner's write bit (0o200)
 // is not.
-func Chmod(name string, mode int) error {
+func Chmod(name string, mode i64) error {
     return chmod(name, mode)
 }
 
-func chmod(name string, mode int) error
+func chmod(name string, mode i64) error
 
-func seek_fd(fd int, offset int, whence int, name string) (int, error)
+func seek_fd(fd i64, offset i64, whence i64, name string) (i64, error)
 
 func mkdir(name string) error
 
@@ -481,7 +481,7 @@ func RemoveAll(path string) error {
 // A Signal is a signal number (os/signal delivers them): os.Interrupt
 // (SIGINT, Ctrl+C), os.Kill (SIGKILL, which cannot be caught); os/signal
 // names the others (signal.SIGTERM...).
-type Signal int
+type Signal i64
 
 let (
     Interrupt Signal = 2
@@ -490,7 +490,7 @@ let (
 
 // String is the signal's name as Go prints it ("interrupt", "terminated").
 func (s Signal) String() string {
-    match int(s) {
+    match i64(s) {
         1 {
             return "hangup"
         }
@@ -515,7 +515,7 @@ func (s Signal) String() string {
         else {
         }
     }
-    return "signal " + str(int(s))
+    return "signal " + str(i64(s))
 }
 
 // Getwd returns the current directory.
@@ -523,7 +523,7 @@ func Getwd() (string, error)
 
 func chdir(dir string) error
 func hostname() string
-func getpid() int
+func getpid() i64
 
 // Chdir makes dir the current directory.
 func Chdir(dir string) error {
@@ -546,7 +546,7 @@ func Hostname() (string, error) {
 }
 
 // Getpid is the process id.
-func Getpid() int {
+func Getpid() i64 {
     return getpid()
 }
 

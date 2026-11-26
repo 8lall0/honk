@@ -36,7 +36,7 @@ func hasEmbedded(n Named) bool {
     return false
 }
 
-func (c mut Checker) promoteNamed(p load.Program, n int) {
+func (c mut Checker) promoteNamed(p load.Program, n i64) {
     if c.promoDone.has(n) {
         return
     }
@@ -45,9 +45,9 @@ func (c mut Checker) promoteNamed(p load.Program, n int) {
         return
     }
     // the methods each embedded field brings, at their depth
-    let mut best map[string]int // name → depth
-    let mut from map[string]int // name → field index
-    let mut sigs map[string]int // name → signature (receiver first)
+    let mut best map[string]i64 // name → depth
+    let mut from map[string]i64 // name → field index
+    let mut sigs map[string]i64 // name → signature (receiver first)
     let mut ambig map[string]bool
     for j in 0..len(c.ts.named[n].Fields) {
         if !c.ts.named[n].Embedded[j] {
@@ -74,7 +74,7 @@ func (c mut Checker) promoteNamed(p load.Program, n int) {
                 c.promoFields.set(clone(fname), true)
             }
         }
-        let mut ms map[string]int
+        let mut ms map[string]i64
         if c.ts.named[m].Kind == NIface {
             ms = clone(c.ts.named[m].IMSigs)
         } else {
@@ -124,7 +124,7 @@ func (c mut Checker) promoteNamed(p load.Program, n int) {
 
 // promoteMethod makes the wrapper of method name (signature sig, receiver
 // first) of embedded field j of n, a method of n.
-func (c mut Checker) promoteMethod(p load.Program, n int, j int, name string, sig int) {
+func (c mut Checker) promoteMethod(p load.Program, n i64, j i64, name string, sig i64) {
     let pos = c.ts.named[n].Pos
     let ps = clone(c.ts.list[sig].Params)
     let variadic = c.ts.list[sig].Variadic
@@ -161,7 +161,7 @@ func (c mut Checker) promoteMethod(p load.Program, n int, j int, name string, si
     let f = c.ts.named[n].File
     let k = len(c.insts)
     c.funcLoc.set(fd.Id, Loc{ Mod: m, File: f, Idx: -1 - k })
-    let empty map[string]int
+    let empty map[string]i64
     append(mut c.instInfo, InstInfo{ Tmpl: -1, Mod: m, File: f, Binds: empty, Name: fmt.Sprintf("%v.%v", c.ts.named[n].Name, name) })
     append(mut c.insts, clone(fd))
     let savedMod = c.mod
@@ -174,14 +174,14 @@ func (c mut Checker) promoteMethod(p load.Program, n int, j int, name string, si
 
 // promoChain is the path of embedded fields through which n reaches field
 // name (Go's depth rule), and whether two reach it at the same depth.
-func (c Checker) promoChain(n int, name string) ([]string, bool) {
-    let mut level []int
+func (c Checker) promoChain(n i64, name string) ([]string, bool) {
+    let mut level []i64
     let mut paths [][]string
     append(mut level, n)
     let start []string
     append(mut paths, start)
     for depth in 0..8 {
-        let mut next []int
+        let mut next []i64
         let mut nextPaths [][]string
         let mut found [][]string
         for i in 0..len(level) {
@@ -224,7 +224,7 @@ func (c Checker) promoChain(n int, name string) ([]string, bool) {
 }
 
 // promoFieldType is the type of field name reached from n through chain.
-func (c Checker) promoFieldType(n int, chain []string, name string) int {
+func (c Checker) promoFieldType(n i64, chain []string, name string) i64 {
     let mut t = n
     for step in chain {
         let j = fieldIndex(c.ts.named[t].FieldNames, step)
@@ -246,7 +246,7 @@ func (c mut Checker) promoStmt(p load.Program, s syntax.Stmt) (syntax.Stmt, bool
     if len(cands) == 0 {
         return syntax.SNone, false
     }
-    let mut repl map[int]syntax.Expr
+    let mut repl map[i64]syntax.Expr
     for sel in cands {
         if hasFuncLit(sel.X) {
             continue

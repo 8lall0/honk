@@ -7,7 +7,7 @@ module syntax
 // Renumber gives every node of fd a fresh id from next.
 // RenumberExpr gives e and its children fresh ids (a copy used as a node of
 // its own).
-func RenumberExpr(e mut Expr, next mut int) {
+func RenumberExpr(e mut Expr, next mut i64) {
     let mut r = renum{ next: next }
     rnExpr(mut e, mut r)
     next = r.next
@@ -15,14 +15,14 @@ func RenumberExpr(e mut Expr, next mut int) {
 
 // RenumberExprWith is RenumberExpr that also replaces each name in consts
 // by its literal (iota in a let group).
-func RenumberExprWith(e mut Expr, next mut int, consts map[string]string) {
+func RenumberExprWith(e mut Expr, next mut i64, consts map[string]string) {
     let mut r = renum{ next: next, consts: clone(consts) }
     rnExpr(mut e, mut r)
     next = r.next
 }
 
 // RenumberType gives t and its children fresh ids.
-func RenumberType(t mut TypeExpr, next mut int) {
+func RenumberType(t mut TypeExpr, next mut i64) {
     let mut r = renum{ next: next }
     rnType(mut t, mut r)
     next = r.next
@@ -30,7 +30,7 @@ func RenumberType(t mut TypeExpr, next mut int) {
 
 // RenumberBlock gives b and its statements fresh ids (a copy checked
 // again: each field's copy of a fields(v) loop body).
-func RenumberBlock(b mut Block, next mut int) {
+func RenumberBlock(b mut Block, next mut i64) {
     let mut r = renum{ next: next }
     rnBlock(mut b, mut r)
     next = r.next
@@ -39,7 +39,7 @@ func RenumberBlock(b mut Block, next mut int) {
 // RenumberBlockWith is RenumberBlock that also replaces each use of a
 // name in consts by its literal (match type's [N]E: N in the arm); it
 // returns the names some declaration in b hides.
-func RenumberBlockWith(b mut Block, next mut int, consts map[string]string) []string {
+func RenumberBlockWith(b mut Block, next mut i64, consts map[string]string) []string {
     let mut r = renum{ next: next, consts: clone(consts) }
     rnBlock(mut b, mut r)
     next = r.next
@@ -47,19 +47,19 @@ func RenumberBlockWith(b mut Block, next mut int, consts map[string]string) []st
 }
 
 // renum is the next id, and the constant parameters to replace by their
-// values (an instance of func f[N int]: each use of N becomes the literal).
+// values (an instance of func f[N i64]: each use of N becomes the literal).
 struct renum {
-    next    int
+    next    i64
     consts  map[string]string
     shadows []string        // the constant parameters a declaration hides
     names   map[string]bool // with collect: every identifier seen
     collect bool
-    repl    map[int]Expr // selector id → the expression put in its place (not renumbered)
+    repl    map[i64]Expr // selector id → the expression put in its place (not renumbered)
 }
 
 // RenumberStmtReplacing renumbers s, putting repl[id] in place of the
 // selectors with those ids (the checker's method values).
-func RenumberStmtReplacing(s mut Stmt, next mut int, repl map[int]Expr) {
+func RenumberStmtReplacing(s mut Stmt, next mut i64, repl map[i64]Expr) {
     let mut r = renum{ next: next, repl: clone(repl) }
     rnStmt(mut s, mut r)
     next = r.next
@@ -74,7 +74,7 @@ func NamesIn(b Block) map[string]bool {
     return take(mut r.names)
 }
 
-func Renumber(fd mut FuncDecl, next mut int) {
+func Renumber(fd mut FuncDecl, next mut i64) {
     let none map[string]string
     let _ = RenumberWith(mut fd, mut next, none)
 }
@@ -83,7 +83,7 @@ func Renumber(fd mut FuncDecl, next mut int) {
 // parameter (consts: name → literal) by its value; it returns the
 // constant parameters some declaration of fd hides (a parameter, let or
 // loop variable of the same name), which must be refused.
-func RenumberWith(fd mut FuncDecl, next mut int, consts map[string]string) []string {
+func RenumberWith(fd mut FuncDecl, next mut i64, consts map[string]string) []string {
     let mut r = renum{ next: next, consts: clone(consts) }
     rnFunc(mut fd, mut r)
     next = r.next
@@ -108,7 +108,7 @@ func rnFunc(fd mut FuncDecl, r mut renum) {
     rnBlock(mut fd.Body, mut r)
 }
 
-func nid(r mut renum) int {
+func nid(r mut renum) i64 {
     let i = r.next
     r.next++
     return i

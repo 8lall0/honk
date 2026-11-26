@@ -6,11 +6,11 @@ import "routine"
 import "thread"
 import "fmt"
 
-func square(n int, out chan int) {
+func square(n i64, out chan i64) {
     send(out, n * n)
 }
 
-func check(n int) error {
+func check(n i64) error {
     if n == 3 {
         return error("three is not allowed")
     }
@@ -27,7 +27,7 @@ func main() {
     // five goroutines, at most two running at a time
     let workers = thread.NewPool(2)
     fmt.Println(workers.Size())
-    let results = make(chan int, 5)
+    let results = make(chan i64, 5)
     for let mut i = 1; i <= 5; i++ {
         workers.Go(square(i, results))
     }
@@ -57,7 +57,7 @@ func main() {
     fmt.Println(none.IsZero(), workers.IsZero())
 
     // a thread of its own, outside any pool
-    let out = make(chan int, 1)
+    let out = make(chan i64, 1)
     thread.Spawn(square(9, out))
     let sq, _ = recv(out)
     fmt.Println(sq)

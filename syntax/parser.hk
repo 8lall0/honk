@@ -8,10 +8,10 @@ import "fmt"
 
 struct parser {
     toks   []Token
-    p      int
-    noLit  int // >0 while parsing an if/for/match header: Ident{ is a literal only if it looks like one
-    tmatch int // match type statements parsed so far
-    nextId int
+    p      i64
+    noLit  i64 // >0 while parsing an if/for/match header: Ident{ is a literal only if it looks like one
+    tmatch i64 // match type statements parsed so far
+    nextId i64
     failed bool
     diag   Diag
     eof    Token
@@ -19,7 +19,7 @@ struct parser {
 
 // Parse parses a whole .hk file. Node ids start at firstId; the next free
 // id is returned with the file.
-func Parse(file int, path string, src string, firstId int) (File, int, Diag, bool) {
+func Parse(file i64, path string, src string, firstId i64) (File, i64, Diag, bool) {
     let toks, ldiag, ok = Lex(file, src)
     if !ok {
         return File{}, firstId, ldiag, false
@@ -35,7 +35,7 @@ func Parse(file int, path string, src string, firstId int) (File, int, Diag, boo
 
 // ---------- token helpers ----------
 
-func (ps mut parser) id() int {
+func (ps mut parser) id() i64 {
     let i = ps.nextId
     ps.nextId++
     return i
@@ -43,14 +43,14 @@ func (ps mut parser) id() int {
 
 // cur is the index of the current token; after an error, the last one
 // (always end of file).
-func (ps parser) cur() int {
+func (ps parser) cur() i64 {
     if ps.failed {
         return len(ps.toks) - 1
     }
     return ps.p
 }
 
-func (ps parser) kind() int {
+func (ps parser) kind() i64 {
     return ps.toks[ps.cur()].Kind
 }
 
@@ -66,7 +66,7 @@ func (ps parser) describe() string {
     return ps.toks[ps.cur()].Describe()
 }
 
-func (ps parser) kindAt(k int) int {
+func (ps parser) kindAt(k i64) i64 {
     let mut i = ps.cur() + k
     if i > len(ps.toks) - 1 {
         i = len(ps.toks) - 1
@@ -74,7 +74,7 @@ func (ps parser) kindAt(k int) int {
     return ps.toks[i].Kind
 }
 
-func (ps parser) isOpAt(k int, text string) bool {
+func (ps parser) isOpAt(k i64, text string) bool {
     let mut i = ps.cur() + k
     if i > len(ps.toks) - 1 {
         i = len(ps.toks) - 1
@@ -238,7 +238,7 @@ func (ps mut parser) importDecl() ImportDecl {
     return imp
 }
 
-func (ps mut parser) mode() int {
+func (ps mut parser) mode() i64 {
     if ps.isKw("mut") {
         ps.advance()
         return ModeMut
@@ -406,7 +406,7 @@ func (ps mut parser) structDecl() StructDecl {
 }
 
 // embeddedName: at a struct field that is a type alone (Logger, log.Logger,
-// Stack[int], log.Ring[u8], before a newline, }, a tag or a comma), the
+// Stack[i64], log.Ring[u8], before a newline, }, a tag or a comma), the
 // field's name (the type's last name), else "".
 func (ps parser) embeddedName() string {
     if ps.kind() != TokIdent {
@@ -1066,7 +1066,7 @@ func (ps parser) isPatternShape() bool {
     return ps.isOpAt(k, ",") || ps.isOpAt(k, "{")
 }
 
-func (ps parser) isKwAt(k int, word string) bool {
+func (ps parser) isKwAt(k i64, word string) bool {
     let mut i = ps.cur() + k
     if i > len(ps.toks) - 1 {
         i = len(ps.toks) - 1
@@ -1307,7 +1307,7 @@ func (ps parser) isRangeHeader() bool {
         ps.isOpAt(3, ",") && ps.kindAt(4) == TokIdent && ps.isWordAt(5, "in"))
 }
 
-func (ps parser) isWordAt(k int, word string) bool {
+func (ps parser) isWordAt(k i64, word string) bool {
     let mut i = ps.cur() + k
     if i > len(ps.toks) - 1 {
         i = len(ps.toks) - 1
@@ -1496,7 +1496,7 @@ func (ps mut parser) postfixExpr() Expr {
                 continue
             }
             if ps.isOp("[") || ps.isOp("*") || ps.isKw("func") || ps.isTypeWord() {
-                // type arguments: f[[]int], f[*T], f[map[K]V]
+                // type arguments: f[[]i64], f[*T], f[map[K]V]
                 let args = ps.typeList()
                 ps.noLit = saved
                 x = EInst(InstExpr{ Id: ps.id(), Pos: p, X: new(x), Args: args })
@@ -1627,8 +1627,8 @@ func litTarget(x Expr) (bool, Pos, string, string) {
     }
 }
 
-// litTargetArgs is litTarget that also accepts type arguments: Stack[int]
-// or Pair[int, string] before a struct literal.
+// litTargetArgs is litTarget that also accepts type arguments: Stack[i64]
+// or Pair[i64, string] before a struct literal.
 func litTargetArgs(x Expr) (bool, Pos, string, string, []TypeExpr) {
     let mut none []TypeExpr
     match x {
@@ -1669,7 +1669,7 @@ func (ps parser) looksLikeStructLit(x Expr) bool {
             }
         }
         EIndex(ix) {
-            // a generic struct's type arguments: Box[int] { v: ... }
+            // a generic struct's type arguments: Box[i64] { v: ... }
             let mut named = ix.X is EIdent(_)
             if ix.X is ESelector(v) {
                 named = v.X is EIdent(_)
@@ -1754,7 +1754,7 @@ func (ps mut parser) args() []Arg {
     return args
 }
 
-// argExpr parses an argument, which may also be a bare type (make([]int, 3)).
+// argExpr parses an argument, which may also be a bare type (make([]i64, 3)).
 func (ps mut parser) argExpr() Expr {
     let p = ps.pos()
     let conversion = ps.kindAt(2) == TokIdent && (ps.toks[ps.cur() + 2].Text == "u8" || ps.toks[ps.cur() + 2].Text == "byte") && ps.isOpAt(3, "(")

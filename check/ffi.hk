@@ -72,13 +72,13 @@ func (c mut Checker) externDecl(fd syntax.FuncDecl) {
     c.info.Externs.set(fd.Id, true)
 }
 
-func (c Checker) ffiScalar(t int) bool {
+func (c Checker) ffiScalar(t i64) bool {
     return c.ts.isTypedInt(t) || c.ts.u(t) == TFloat || c.ts.u(t) == TF32 || c.ts.u(t) == TBool || c.ts.u(t) == TRune
 }
 
 // ffiCallback reports whether function type t can be a C callback: read
 // scalar parameters and at most one scalar result.
-func (c Checker) ffiCallback(t int) bool {
+func (c Checker) ffiCallback(t i64) bool {
     let ps = c.ts.list[t].Params
     for let mut i = 0; i < len(ps); i++ {
         if ps[i].Mode != syntax.ModeRead || !c.ffiScalar(ps[i].T) {
@@ -92,19 +92,19 @@ func (c Checker) ffiCallback(t int) bool {
 // CallbackArg is a function-typed argument of a call to a FuncDecl,
 // checked once every C function is known (checkCallbackArgs).
 struct CallbackArg {
-    Fn    int
+    Fn    i64
     Pos   syntax.Pos
-    Named int // the named function passed, or -1
+    Named i64 // the named function passed, or -1
 }
 
 // callbackArg records a function argument a.X to function callee.
-func (c mut Checker) callbackArg(x syntax.Expr, callee int, pos syntax.Pos) {
+func (c mut Checker) callbackArg(x syntax.Expr, callee i64, pos syntax.Pos) {
     append(mut c.cbArgs, CallbackArg{ Fn: callee, Pos: pos, Named: c.namedFunc(x) })
 }
 
 // namedFunc is the FuncDecl id of a top-level function named by x (f or
 // mod.F), or -1.
-func (c Checker) namedFunc(x syntax.Expr) int {
+func (c Checker) namedFunc(x syntax.Expr) i64 {
     let mut sym = -1
     match x {
         syntax.EIdent(id) {
@@ -138,17 +138,17 @@ func (c mut Checker) checkCallbackArgs() {
 // CVarArg is an argument in the variadic part of a call to a FuncDecl,
 // checked once every C function is known (checkCVarArgs).
 struct CVarArg {
-    Fn     int
-    Call   int
+    Fn     i64
+    Call   i64
     Pos    syntax.Pos
-    T      int // the type it travels as
+    T      i64 // the type it travels as
     Spread bool
 }
 
 // cVarType is the type variadic argument x of type t travels to C as:
 // its own, except that an untyped integer constant is a C int when it
-// fits (as a C literal is), and a rune constant an int.
-func (c mut Checker) cVarType(x syntax.Expr, t int) int {
+// fits (as a C literal is), and a rune constant an i64.
+func (c mut Checker) cVarType(x syntax.Expr, t i64) i64 {
     if t == TUntypedRune {
         return TI32
     }
@@ -166,7 +166,7 @@ func (c mut Checker) cVarType(x syntax.Expr, t int) int {
 }
 
 // cVarOK reports whether a value of type t can be a C variadic argument.
-func (c Checker) cVarOK(t int) bool {
+func (c Checker) cVarOK(t i64) bool {
     return c.ffiScalar(t) || c.ts.u(t) == TString || (c.ts.kind(t) == KSlice && c.ts.elem(t) == TU8)
 }
 
@@ -186,7 +186,7 @@ func (c mut Checker) checkCVarArgs() {
             c.errorf(a.Pos, fmt.Sprintf("%v cannot be passed to a C variadic function (integers, float, bool, rune, string or []u8)", c.ts.str(a.T)))
             continue
         }
-        let mut ts []int
+        let mut ts []i64
         if c.info.CVarArgs.has(a.Call) {
             let mut prev, _ = c.info.CVarArgs.getClone(a.Call)
             ts = prev
@@ -198,7 +198,7 @@ func (c mut Checker) checkCVarArgs() {
 
 // ffiPlain reports whether t is laid out as in C: a scalar, or a struct
 // or array of those.
-func (c Checker) ffiPlain(t int) bool {
+func (c Checker) ffiPlain(t i64) bool {
     if c.ffiScalar(t) {
         return true
     }
@@ -220,7 +220,7 @@ func (c Checker) ffiPlain(t int) bool {
 // ffiByValue reports whether t can travel to or from C by value: a
 // struct made only of scalars (arrays of them included), with no drop
 // method and not empty (C has no empty structs).
-func (c Checker) ffiByValue(t int) bool {
+func (c Checker) ffiByValue(t i64) bool {
     if c.ffiScalar(t) || c.ts.kind(t) == KArray || !c.ffiPlain(t) || c.hasDrop(t) {
         return false
     }
@@ -230,7 +230,7 @@ func (c Checker) ffiByValue(t int) bool {
 
 // hasDrop reports whether plain type t, or a struct inside it, has a
 // drop method (so it is not a copy type).
-func (c Checker) hasDrop(t int) bool {
+func (c Checker) hasDrop(t i64) bool {
     if c.ts.kind(t) == KArray {
         return c.hasDrop(c.ts.elem(t))
     }
@@ -250,7 +250,7 @@ func (c Checker) hasDrop(t int) bool {
 }
 
 // cSize is the size and alignment C gives plain type t.
-func (c Checker) cSize(t int) (int, int) {
+func (c Checker) cSize(t i64) (i64, i64) {
     if c.ts.u(t) == TBool {
         return 1, 1
     }
@@ -284,19 +284,19 @@ func (c Checker) cSize(t int) (int, int) {
     return alignUp(off, al), al
 }
 
-func alignUp(n int, a int) int {
+func alignUp(n i64, a i64) i64 {
     return (n + a - 1) / a * a
 }
 
 // CField is a scalar inside a plain type, at its offset.
 struct CField {
-    Off   int
-    Size  int
+    Off   i64
+    Size  i64
     Float bool
 }
 
 // cFields appends the scalars of plain type t, placed at offset off.
-func (c Checker) cFields(t int, off int, out mut []CField) {
+func (c Checker) cFields(t i64, off i64, out mut []CField) {
     if c.ffiScalar(t) {
         let size, _ = c.cSize(t)
         append(mut out, CField{ Off: off, Size: size, Float: c.ts.u(t) == TFloat || c.ts.u(t) == TF32 })
@@ -320,7 +320,7 @@ func (c Checker) cFields(t int, off int, out mut []CField) {
     }
 }
 
-func modePrefix(m int) string {
+func modePrefix(m i64) string {
     if m == syntax.ModeMut {
         return "mut "
     }
@@ -332,7 +332,7 @@ func modePrefix(m int) string {
 
 // cType is how a scalar travels to C: its LLVM type with the extension C
 // expects of small integers.
-func (g mut Gen) cType(t int) string {
+func (g mut Gen) cType(t i64) string {
     let lt = g.llType(t)
     if g.c.ts.u(t) == TBool {
         return "i1 zeroext"
@@ -348,7 +348,7 @@ func (g mut Gen) cType(t int) string {
 
 // cRetType is cType for a result: a return attribute comes before the
 // type (`zeroext i1`), where a parameter's follows it.
-func (g mut Gen) cRetType(t int) string {
+func (g mut Gen) cRetType(t i64) string {
     let ct = g.cType(t)
     let sp1 = strings.Index(ct, " ")
     if sp1 < 0 {
@@ -364,7 +364,7 @@ let cMemory = 2 // in memory: a copy's address (byval on SysV), or sret
 
 // CPass is how struct t is passed to or returned from C on the target.
 struct CPass {
-    Kind  int
+    Kind  i64
     Types []string
 }
 
@@ -374,7 +374,7 @@ struct CPass {
 // bytes in one or two integer registers, more by address; x86-64 SysV
 // classifies up to 16 bytes per eightbyte (all doubles: SSE, else
 // INTEGER) and passes more in memory.
-func (g mut Gen) cPass(t int) CPass {
+func (g mut Gen) cPass(t i64) CPass {
     let size, _ = g.c.cSize(t)
     let mut p CPass
     if g.goos == "windows" {
@@ -446,7 +446,7 @@ func (g mut Gen) cPass(t int) CPass {
 
 // cBuf is the size of the scratch a struct by value is copied through:
 // room for the struct and for any type cPass coerces it to.
-func (g Gen) cBuf(t int) int {
+func (g Gen) cBuf(t i64) i64 {
     let size, _ = g.c.cSize(t)
     let n = alignUp(size, 8)
     if n < 32 {
@@ -456,7 +456,7 @@ func (g Gen) cBuf(t int) int {
 }
 
 // externFunction is the IR of Honk function fd calling C function fd.Name.
-func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) string {
+func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig i64) string {
     let ps = clone(g.c.ts.list[sig].Params)
     let results = clone(g.c.ts.list[sig].Results)
     if g.c.ts.list[sig].Variadic {
@@ -476,8 +476,8 @@ func (g mut Gen) externFunction(p load.Program, fd syntax.FuncDecl, sig int) str
 // externBody is the IR of Honk function name calling C function cname
 // with parameters ps. With nfixed >= 0, cname is variadic: ps[nfixed:]
 // are the extra arguments of one call (cVarCall), passed with C's default
-// promotions (bool and small integers become int, f32 a double).
-func (g mut Gen) externBody(name string, cname string, ps []PType, results []int, nfixed int, pos syntax.Pos) string {
+// promotions (bool and small integers become i64, f32 a double).
+func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64, nfixed i64, pos syntax.Pos) string {
     let mut params []string
     let mut cparams []string
     let mut args []string
@@ -641,7 +641,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []int
 
 // cVarCall calls variadic C function ci.Func through a wrapper made for
 // the types of this call's extra arguments (one per distinct list).
-func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []int) {
+func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (string, []i64) {
     let sig, _ = g.c.info.Sigs.get(ci.Func)
     let mut ps []PType
     for i in 0..ci.VarStart {
@@ -682,7 +682,7 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     if len(results) == 0 {
         g.emit(sp("call void %s(%s)", wrapper, strings.Join(args, ", ")))
         g.stopCheck()
-        let mut none []int
+        let mut none []i64
         return "", none
     }
     let v = g.newTmp()
@@ -697,7 +697,7 @@ func (g mut Gen) cVarCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
 // a C call Honk made on that goroutine (honk_cb_enter): from a thread
 // Honk did not start, a signal handler, or after the C function
 // returned, the program stops with a message.
-func (g mut Gen) cThunk(fd int) {
+func (g mut Gen) cThunk(fd i64) {
     if g.cbThunks.has(fd) {
         return
     }

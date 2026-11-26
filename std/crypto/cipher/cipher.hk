@@ -7,7 +7,7 @@ import "crypto/subtle"
 
 // Block is a block cipher: Encrypt and Decrypt one BlockSize block.
 interface Block {
-    BlockSize() int
+    BlockSize() i64
     Encrypt(dst mut []u8, src []u8)
     Decrypt(dst mut []u8, src []u8)
 }
@@ -15,8 +15,8 @@ interface Block {
 // AEAD is authenticated encryption with associated data: Seal appends the
 // encrypted and authenticated plaintext to dst; Open checks and decrypts.
 interface AEAD {
-    NonceSize() int
-    Overhead() int
+    NonceSize() i64
+    Overhead() i64
     Seal(dst []u8, nonce []u8, plaintext []u8, additionalData []u8) []u8
     Open(dst []u8, nonce []u8, ciphertext []u8, additionalData []u8) ([]u8, error)
 }
@@ -31,8 +31,8 @@ let ErrOpen = error("cipher: message authentication failed")
 struct GCM {
     b         Block
     h         [16]u8 // the hash key: E(K, 0)
-    nonceSize int
-    tagSize   int
+    nonceSize i64
+    tagSize   i64
     hw        bool   // PCLMULQDQ / PMULL
     hp        [64]u8 // H, H², H³, H⁴ for ghashHW
 }
@@ -40,7 +40,7 @@ struct GCM {
 // ctrAble is a Block with its own counter mode (GCM's: the last 4 bytes
 // of ctr count, big-endian), writing out[at:at + len(src)].
 interface ctrAble {
-    CTR32(out mut []u8, at int, src []u8, ctr mut [16]u8)
+    CTR32(out mut []u8, at i64, src []u8, ctr mut [16]u8)
 }
 
 // NewGCM is GCM with the standard 12-byte nonce and 16-byte tag.
@@ -50,7 +50,7 @@ func NewGCM(b own Block) (GCM, error) {
 
 // NewGCMWithSize is GCM with another nonce or tag size (tags of 12 to 16
 // bytes).
-func NewGCMWithSize(b own Block, nonceSize int, tagSize int) (GCM, error) {
+func NewGCMWithSize(b own Block, nonceSize i64, tagSize i64) (GCM, error) {
     if tagSize < 12 || tagSize > 16 {
         return GCM{}, error("cipher: incorrect tag size given to GCM")
     }
@@ -69,26 +69,26 @@ func NewGCMWithSize(b own Block, nonceSize int, tagSize int) (GCM, error) {
     return g, error.No
 }
 
-func (g GCM) NonceSize() int {
+func (g GCM) NonceSize() i64 {
     return g.nonceSize
 }
 
-func (g GCM) Overhead() int {
+func (g GCM) Overhead() i64 {
     return g.tagSize
 }
 
-func be32(p []u8, at int) u32 {
+func be32(p []u8, at i64) u32 {
     return (u32(p[at]) << 24) | (u32(p[at + 1]) << 16) | (u32(p[at + 2]) << 8) | u32(p[at + 3])
 }
 
-func put32(p mut []u8, at int, v u32) {
+func put32(p mut []u8, at i64, v u32) {
     p[at] = u8(v >> 24)
     p[at + 1] = u8((v >> 16) & 255)
     p[at + 2] = u8((v >> 8) & 255)
     p[at + 3] = u8(v & 255)
 }
 
-func put64(p mut []u8, at int, v u64) {
+func put64(p mut []u8, at i64, v u64) {
     put32(mut p, at, u32(v >> 32))
     put32(mut p, at + 4, u32(v & 0xffffffff))
 }
@@ -114,7 +114,7 @@ func ghashMul(x u32, y u32) u64 {
 
 // ghashBlock folds one 16-byte block of p (from at; zero-padded past
 // end) into y, under the key h.
-func ghashBlock(y mut [4]u32, h [4]u32, p []u8, at int, end int) {
+func ghashBlock(y mut [4]u32, h [4]u32, p []u8, at i64, end i64) {
     let mut blk [16]u8
     for let mut i = 0; i < 16 && at + i < end; i++ {
         blk[i] = p[at + i]
@@ -245,7 +245,7 @@ func inc32(ctr mut [16]u8) {
 }
 
 // crypt XORs src with the key stream from ctr into out from at.
-func (g GCM) crypt(out mut []u8, at int, src []u8, ctr mut [16]u8) {
+func (g GCM) crypt(out mut []u8, at i64, src []u8, ctr mut [16]u8) {
     if g.b is ctrAble(cb) {
         cb.CTR32(mut out, at, src, mut ctr)
         return
@@ -261,7 +261,7 @@ func (g GCM) crypt(out mut []u8, at int, src []u8, ctr mut [16]u8) {
 }
 
 // withRoom is a copy of dst with n zero bytes after it.
-func withRoom(dst []u8, n int) []u8 {
+func withRoom(dst []u8, n i64) []u8 {
     let mut out = make([]u8, len(dst) + n)
     for i in 0..len(dst) {
         out[i] = dst[i]

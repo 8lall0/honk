@@ -6,17 +6,17 @@ module sdl
 // travel as ints (opaque handles); nothing outside this module sees them.
 func SDL_Init(flags u32) bool
 func SDL_Quit()
-func SDL_CreateWindow(title string, w i32, h i32, flags u64) int
-func SDL_DestroyWindow(win int)
-func SDL_CreateRenderer(win int, name int) int
-func SDL_DestroyRenderer(ren int)
-func SDL_SetRenderDrawColor(ren int, r u8, g u8, b u8, a u8) bool
-func SDL_RenderClear(ren int) bool
-func SDL_RenderFillRect(ren int, rect FRect) bool
-func SDL_RenderPresent(ren int) bool
-func SDL_RenderReadPixels(ren int, rect int) int
-func SDL_SaveBMP(surface int, file string) bool
-func SDL_DestroySurface(surface int)
+func SDL_CreateWindow(title string, w i32, h i32, flags u64) i64
+func SDL_DestroyWindow(win i64)
+func SDL_CreateRenderer(win i64, name i64) i64
+func SDL_DestroyRenderer(ren i64)
+func SDL_SetRenderDrawColor(ren i64, r u8, g u8, b u8, a u8) bool
+func SDL_RenderClear(ren i64) bool
+func SDL_RenderFillRect(ren i64, rect FRect) bool
+func SDL_RenderPresent(ren i64) bool
+func SDL_RenderReadPixels(ren i64, rect i64) i64
+func SDL_SaveBMP(surface i64, file string) bool
+func SDL_DestroySurface(surface i64)
 func SDL_PollEvent(event mut [128]u8) bool
 func SDL_Delay(ms u32)
 
@@ -39,22 +39,22 @@ struct FRect {
 enum Event {
     None     // no event waiting
     Quit     // the window was closed
-    Key(int) // a key went down: its code (KeyEscape...)
+    Key(i64) // a key went down: its code (KeyEscape...)
     Other    // anything else
 }
 
 // Window is an SDL window with a renderer; dropping it closes both and
 // shuts SDL down.
 struct Window {
-    win int
-    ren int
+    win i64
+    ren i64
 }
 
 let ErrInit = error("sdl: SDL_Init failed (no display?)")
 let ErrWindow = error("sdl: could not create the window")
 
 // Open opens a window of w x h pixels.
-func Open(title string, w int, h int) (Window, error) {
+func Open(title string, w i64, h i64) (Window, error) {
     let mut none Window
     if !SDL_Init(initVideo) {
         return none, ErrInit
@@ -134,11 +134,11 @@ func (w Window) Poll() Event {
 }
 
 // Delay waits ms milliseconds.
-func Delay(ms int) {
+func Delay(ms i64) {
     SDL_Delay(u32(ms))
 }
 
 // u32le reads a little-endian u32 at b[at].
-func u32le(b [128]u8, at int) int {
-    return int(b[at]) | int(b[at + 1]) << 8 | int(b[at + 2]) << 16 | int(b[at + 3]) << 24
+func u32le(b [128]u8, at i64) i64 {
+    return i64(b[at]) | i64(b[at + 1]) << 8 | i64(b[at + 2]) << 16 | i64(b[at + 3]) << 24
 }

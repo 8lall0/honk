@@ -95,14 +95,14 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
                 appendQuoted(mut e, "false", quoted)
             }
         }
-        int, i8, i16, i32 {
-            appendQuoted(mut e, strconv.Itoa(int(v)), quoted)
+        i64, i8, i16, i32 {
+            appendQuoted(mut e, strconv.Itoa(i64(v)), quoted)
         }
         u8, u16, u32, u64 {
             appendQuoted(mut e, strconv.FormatUint(u64(v), 10), quoted)
         }
         rune {
-            appendQuoted(mut e, strconv.Itoa(int(v)), quoted)
+            appendQuoted(mut e, strconv.Itoa(i64(v)), quoted)
         }
         f64 {
             let s, ?err = floatText(v, false)
@@ -247,8 +247,8 @@ func keyText[K any](k K) (string, error) {
             }
             return textOf(b), error.No
         }
-        int, i8, i16, i32 {
-            return strconv.Itoa(int(k)), error.No
+        i64, i8, i16, i32 {
+            return strconv.Itoa(i64(k)), error.No
         }
         u8, u16, u32, u64 {
             return strconv.FormatUint(u64(k), 10), error.No
@@ -373,7 +373,7 @@ func isEmpty[F any](f F) bool {
         bool {
             return !f
         }
-        int, i8, i16, i32, u8, u16, u32, u64, rune {
+        i64, i8, i16, i32, u8, u16, u32, u64, rune {
             return f == 0
         }
         f64, f32 {
@@ -413,7 +413,7 @@ interface zeroer {
 // quotable: the string option applies to strings, numbers and bools.
 func quotable[F any](f F) bool {
     match type F {
-        string, bool, int, i8, i16, i32, u8, u16, u32, u64, rune, f64, f32 {
+        string, bool, i64, i8, i16, i32, u8, u16, u32, u64, rune, f64, f32 {
             return true
         }
         else {
@@ -524,6 +524,6 @@ func (n Number) Float64() (f64, error) {
 }
 
 // Int64 is the number as an integer.
-func (n Number) Int64() (int, error) {
+func (n Number) Int64() (i64, error) {
     return strconv.ParseInt(str(n), 10)
 }

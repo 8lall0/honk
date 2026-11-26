@@ -25,13 +25,13 @@ let ErrBufferFull = error("bufio: buffer full")
 struct Scanner {
     r     io.Reader
     buf   []u8
-    start int // unread bytes are buf[start:end]
-    end   int
+    start i64 // unread bytes are buf[start:end]
+    end   i64
     eof   bool
-    mode  int
+    mode  i64
     token string
     words []string
-    next  int
+    next  i64
     err   error
 }
 
@@ -40,7 +40,7 @@ func NewScanner(r own io.Reader) Scanner {
 }
 
 // Split sets how Scan cuts the input: ScanLines (the default) or ScanWords.
-func (s mut Scanner) Split(mode int) {
+func (s mut Scanner) Split(mode i64) {
     s.mode = mode
 }
 
@@ -103,7 +103,7 @@ func (s mut Scanner) scanWord() bool {
 }
 
 // text returns buf[from:to] as a string, without a trailing "\r".
-func (s mut Scanner) text(from int, to int) string {
+func (s mut Scanner) text(from i64, to i64) string {
     let mut end = to
     if end > from && s.buf[end - 1] == '\r' {
         end--
@@ -154,8 +154,8 @@ func (s mut Scanner) fill() {
 struct Reader {
     r     io.Reader
     buf   []u8
-    start int // unread bytes are buf[start:end]
-    end   int
+    start i64 // unread bytes are buf[start:end]
+    end   i64
     err   error
 }
 
@@ -165,7 +165,7 @@ func NewReader(r own io.Reader) Reader {
 }
 
 // NewReaderSize buffers r with size bytes (at least 16).
-func NewReaderSize(r own io.Reader, size int) Reader {
+func NewReaderSize(r own io.Reader, size i64) Reader {
     let mut n = size
     if n < 16 {
         n = 16
@@ -209,13 +209,13 @@ func (b mut Reader) readErr() error {
 }
 
 // Buffered is the number of bytes read in and not yet handed out.
-func (b Reader) Buffered() int {
+func (b Reader) Buffered() i64 {
     return b.end - b.start
 }
 
 // Read reads up to len(p) bytes into p: what is buffered, else straight
 // from the underlying reader when p is at least as big as the buffer.
-func (b mut Reader) Read(p mut []u8) (int, error) {
+func (b mut Reader) Read(p mut []u8) (i64, error) {
     if len(p) == 0 {
         if b.Buffered() > 0 {
             return 0, error.No
@@ -265,7 +265,7 @@ func (b mut Reader) UnreadByte() error {
 
 // ReadRune reads one UTF-8 rune: the rune and its size (RuneError and 1
 // for a byte that is not UTF-8).
-func (b mut Reader) ReadRune() (rune, int, error) {
+func (b mut Reader) ReadRune() (rune, i64, error) {
     for b.end - b.start < utf8.UTFMax && !utf8.FullRune(b.buf[b.start:b.end]) && b.err == error.No && b.end - b.start < len(b.buf) {
         b.fill()
     }
@@ -310,7 +310,7 @@ func (b mut Reader) ReadString(delim u8) (string, error) {
 
 // Peek is a copy of the next n bytes, without reading them (fewer, with
 // the error, if the input ends first; ErrBufferFull past the buffer).
-func (b mut Reader) Peek(n int) ([]u8, error) {
+func (b mut Reader) Peek(n i64) ([]u8, error) {
     if n > len(b.buf) {
         return clone(b.buf[b.start:b.end]), ErrBufferFull
     }
@@ -325,7 +325,7 @@ func (b mut Reader) Peek(n int) ([]u8, error) {
 
 // Discard skips the next n bytes: how many it skipped, and the error if
 // the input ended first.
-func (b mut Reader) Discard(n int) (int, error) {
+func (b mut Reader) Discard(n i64) (i64, error) {
     let mut done = 0
     for done < n {
         if b.start == b.end {
@@ -362,7 +362,7 @@ func (w mut Writer) drop() {
     let _ = w.Flush()
 }
 
-func (w mut Writer) Write(data []u8) (int, error) {
+func (w mut Writer) Write(data []u8) (i64, error) {
     for i in 0..len(data) {
         append(mut w.buf, data[i])
     }
@@ -372,18 +372,18 @@ func (w mut Writer) Write(data []u8) (int, error) {
     return len(data), error.No
 }
 
-func (w mut Writer) WriteString(s string) (int, error) {
+func (w mut Writer) WriteString(s string) (i64, error) {
     return w.Write([]u8(s))
 }
 
-func (w mut Writer) WriteRune(r rune) (int, error) {
+func (w mut Writer) WriteRune(r rune) (i64, error) {
     let mut s = ""
     append_rune(mut s, r)
     return w.Write([]u8(s))
 }
 
 // Buffered returns how many bytes wait to be flushed.
-func (w Writer) Buffered() int {
+func (w Writer) Buffered() i64 {
     return len(w.buf)
 }
 

@@ -37,7 +37,7 @@ func match(s1 string, s2 string) bool {
 // cut is value[a:b], or "\u{FFFD}" if either end falls inside a character:
 // an element that parses consumes ASCII, so such a cut only happens on a
 // way to an error (Go's byte slice would fail to parse there too).
-func cut(value string, a int, b int) string {
+func cut(value string, a i64, b i64) string {
     let bad = a > 0 && a < len(value) && value[a] & 0xC0 == 0x80 || b > 0 && b < len(value) && value[b] & 0xC0 == 0x80
     if bad {
         return "\u{FFFD}"
@@ -46,7 +46,7 @@ func cut(value string, a int, b int) string {
 }
 
 // lookup finds which of tab starts val: (index, rest, ok).
-func lookup(tab []string, val string) (int, string, bool) {
+func lookup(tab []string, val string) (i64, string, bool) {
     for i in 0..len(tab) {
         let v = tab[i]
         // (the names are ASCII: a prefix ending inside a character cannot match)
@@ -58,7 +58,7 @@ func lookup(tab []string, val string) (int, string, bool) {
 }
 
 // getnum parses 1 or 2 digits (fixed: exactly 2).
-func getnum(s string, fixed bool) (int, string, bool) {
+func getnum(s string, fixed bool) (i64, string, bool) {
     if !isDigitAt(s, 0) {
         return 0, s, false
     }
@@ -66,17 +66,17 @@ func getnum(s string, fixed bool) (int, string, bool) {
         if fixed {
             return 0, s, false
         }
-        return int(s[0] - '0'), clone(s[1:len(s)]), true
+        return i64(s[0] - '0'), clone(s[1:len(s)]), true
     }
-    return int(s[0] - '0') * 10 + int(s[1] - '0'), clone(s[2:len(s)]), true
+    return i64(s[0] - '0') * 10 + i64(s[1] - '0'), clone(s[2:len(s)]), true
 }
 
 // getnum3 parses 1 to 3 digits (fixed: exactly 3).
-func getnum3(s string, fixed bool) (int, string, bool) {
+func getnum3(s string, fixed bool) (i64, string, bool) {
     let mut n = 0
     let mut i = 0
     for i < 3 && isDigitAt(s, i) {
-        n = n * 10 + int(s[i] - '0')
+        n = n * 10 + i64(s[i] - '0')
         i++
     }
     if i == 0 || (fixed && i != 3) {
@@ -116,7 +116,7 @@ func skip(value0 string, prefix0 string) (string, bool) {
 }
 
 // atoi parses an optionally signed decimal integer (all of s).
-func atoi(s string) (int, bool) {
+func atoi(s string) (i64, bool) {
     let mut neg = false
     let mut t = s
     if len(t) > 0 && (t[0] == '-' || t[0] == '+') {
@@ -131,7 +131,7 @@ func atoi(s string) (int, bool) {
         if t[i] < '0' || t[i] > '9' {
             return 0, false
         }
-        x = x * 10 + int(t[i] - '0')
+        x = x * 10 + i64(t[i] - '0')
     }
     if neg {
         x = -x
@@ -140,7 +140,7 @@ func atoi(s string) (int, bool) {
 }
 
 // leadingDigits is how many digits start s.
-func leadingDigits(s string) int {
+func leadingDigits(s string) i64 {
     let mut i = 0
     for i < len(s) && s[i] >= '0' && s[i] <= '9' {
         i++
@@ -154,7 +154,7 @@ func commaOrPeriod(b u8) bool {
 
 // parseNanoseconds parses value[0:nbytes], a separator then digits:
 // (nanoseconds, range error, ok).
-func parseNanoseconds(value string, nbytes0 int) (int, string, bool) {
+func parseNanoseconds(value string, nbytes0 i64) (i64, string, bool) {
     if !commaOrPeriod(value[0]) {
         return 0, "", false
     }
@@ -178,7 +178,7 @@ func parseNanoseconds(value string, nbytes0 int) (int, string, bool) {
 
 // parseSignedOffset is the length of a "+03" or "-04" offset (-23..+23)
 // starting value, or 0.
-func parseSignedOffset(value string) int {
+func parseSignedOffset(value string) i64 {
     if len(value) == 0 || (value[0] != '-' && value[0] != '+') {
         return 0
     }
@@ -193,7 +193,7 @@ func parseSignedOffset(value string) int {
     return 1 + n
 }
 
-func parseGMT(value string) int {
+func parseGMT(value string) i64 {
     let rest = cut(value, 3, len(value))
     if len(rest) == 0 {
         return 3
@@ -203,7 +203,7 @@ func parseGMT(value string) int {
 
 // parseTimeZone is the length of the zone name starting value (Go's
 // heuristic: 3 upper-case letters, 4 or 5 ending in T, GMT+n, +nn...).
-func parseTimeZone(value string) (int, bool) {
+func parseTimeZone(value string) (i64, bool) {
     if len(value) < 3 {
         return 0, false
     }
@@ -233,12 +233,12 @@ func parseTimeZone(value string) (int, bool) {
     return 0, false
 }
 
-func isLeap(year int) bool {
+func isLeap(year i64) bool {
     return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-func daysIn(month int, year int) int {
-    let days = []int{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
+func daysIn(month i64, year i64) i64 {
+    let days = []i64{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}
     if month == 2 && isLeap(year) {
         return 29
     }
@@ -247,8 +247,8 @@ func daysIn(month int, year int) int {
 
 // daysBefore is the number of days before month m (1-13) in a non-leap
 // year.
-func daysBefore(m int) int {
-    let before = []int{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365}
+func daysBefore(m i64) i64 {
+    let before = []i64{0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365}
     return before[m - 1]
 }
 
@@ -276,7 +276,7 @@ func ParseInLocation(layout string, value string, loc Location) (Time, error) {
 }
 
 // zoneAt is loc's zone name and offset at Unix time unix.
-func zoneAt(loc Location, unix int) (string, int) {
+func zoneAt(loc Location, unix i64) (string, i64) {
     match loc.kind {
         1 {
             return "UTC", 0

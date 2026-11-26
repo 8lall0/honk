@@ -22,17 +22,18 @@ func isBuiltinFunc(name string) bool {
 }
 
 func isIntKindName(name string) bool {
-    return name == "int" || name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "u8" || name == "u16" ||
-        name == "u32" || name == "u64" || name == "byte"
+    return name == "i8" || name == "i16" || name == "i32" || name == "i64" || name == "u8" || name == "u16" || name == "u32" ||
+        name == "u64"
 }
 
 func isConversion(name string) bool {
-    return isIntKindName(name) || name == "f64" || name == "float" || name == "f32" || name == "rune" || name == "string" || name == "bool"
+    return isIntKindName(name) || name == "f64" || name == "float" || name == "int" || name == "byte" || name == "f32" || name == "rune" || name == "string" ||
+        name == "bool"
 }
 
 // builtin type-checks a call to a built-in function or conversion and
 // records its parameter modes (for the ownership checker) and results.
-func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr) int {
+func (c mut Checker) builtin(p load.Program, name0 string, call syntax.CallExpr) i64 {
     let instead = retiredBuiltin(name0)
     let inStd = strings.HasPrefix(c.modPaths[c.mod], "std/")
     if instead != "" && (!inStd || !stdPrimitive(name0)) {
@@ -56,6 +57,12 @@ func retiredBuiltin(name string) string {
         }
         "float" {
             return "the type is f64 now: write f64(x)"
+        }
+        "int" {
+            return "integers name their width: write i64(x) (or another sized type)"
+        }
+        "byte" {
+            return "the type is u8: write u8(x)"
         }
         "substr" {
             return "a view s[i:j] borrows the bytes (clone(s[i:j]) is a string of its own)"
@@ -126,7 +133,7 @@ func builtinCore(name string) string {
 
 // arity checks the number of arguments; on a mismatch the arguments are
 // still checked.
-func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, min int, max int) bool {
+func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, min i64, max i64) bool {
     let n = len(call.Args)
     if n < min || n > max {
         if min == max {
@@ -141,7 +148,7 @@ func (c mut Checker) arity(p load.Program, name string, call syntax.CallExpr, mi
 }
 
 // barg checks argument i in a mode, recording it; want -1: any type.
-func (c mut Checker) barg(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo, i int, mode int, want int) int {
+func (c mut Checker) barg(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo, i i64, mode i64, want i64) i64 {
     c.argCallee = -2
     c.argBuiltin = name
     let saved = c.loose
@@ -152,26 +159,26 @@ func (c mut Checker) barg(p load.Program, name string, call syntax.CallExpr, ci 
     return t
 }
 
-func done(ci mut CallInfo, ts mut Types, results own []int) int {
+func done(ci mut CallInfo, ts mut Types, results own []i64) i64 {
     let r = ts.resultType(results)
     ci.Results = results
     return r
 }
 
-func one(t int) []int {
-    let mut r []int
+func one(t i64) []i64 {
+    let mut r []i64
     append(mut r, t)
     return r
 }
 
-func two(a int, b int) []int {
-    let mut r []int
+func two(a i64, b i64) []i64 {
+    let mut r []i64
     append(mut r, a)
     append(mut r, b)
     return r
 }
 
-func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
+func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) i64 {
     for i in 0..len(call.Args) {
         if call.Args[i].Spread && !(name == "append" && i == 1) {
             c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v is a built-in: %v... cannot be spread into it", name, exprString(call.Args[i].X)))
@@ -189,7 +196,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         "new" {
             if c.arity(p, name, call, 1, 1) {
                 if c.ts.kind(c.want) == KPointer {
-                    c.hint = c.ts.elem(c.want) // new(None) for a *Option[int]
+                    c.hint = c.ts.elem(c.want) // new(None) for a *Option[i64]
                 }
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
                 return done(mut ci, mut c.ts, one(c.ts.pointer(t)))
@@ -232,7 +239,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 }
                 return done(mut ci, mut c.ts, one(t))
             } else {
-                c.errorf(call.Pos, "the first argument to make must be a type, like []int")
+                c.errorf(call.Pos, "the first argument to make must be a type, like []i64")
                 c.argsOnly(p, call)
                 return TInvalid
             }
@@ -407,7 +414,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 ci.Spread = true
                 let st = c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
                 c.bulkCheck(name, call, t, st)
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
             if len(call.Args) == 2 {
@@ -422,7 +429,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     }
                     c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
                 }
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -439,7 +446,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 2, 2) {
                 c.wantSlice(call, c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1))
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -448,7 +455,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.wantSlice(call, c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1))
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
                 c.barg(p, name, call, mut ci, 2, syntax.ModeRead, TInt)
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -460,7 +467,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         "unbox" {
             if c.arity(p, name, call, 1, 1) {
                 if c.ts.kind(c.want) == KPointer {
-                    c.hint = c.ts.elem(c.want) // new(None) for a *Option[int]
+                    c.hint = c.ts.elem(c.want) // new(None) for a *Option[i64]
                 }
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeOwn, -1)
                 if c.ts.kind(t) != KPointer {
@@ -546,7 +553,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 2, 2) {
                 c.barg(p, name, call, mut ci, 0, syntax.ModeMut, TString)
                 c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TRune)
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -604,7 +611,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 if t != TError {
                     c.wantFormattable(call, t)
                 }
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -612,7 +619,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             // a broken invariant (a bug): expected failures are errors
             if c.arity(p, name, call, 1, 1) {
                 c.barg(p, name, call, mut ci, 0, syntax.ModeRead, TString)
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -624,11 +631,11 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                         c.errorf(call.Pos, fmt.Sprintf("send needs a chan, not %v", c.ts.str(t)))
                     }
                     c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, -1)
-                    let mut empty []int
+                    let mut empty []i64
                     return done(mut ci, mut c.ts, empty)
                 }
                 c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, c.ts.elem(t))
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -650,7 +657,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 if c.ts.kind(t) != KChan && t != TInvalid {
                     c.errorf(call.Pos, fmt.Sprintf("close needs a chan, not %v", c.ts.str(t)))
                 }
-                let mut empty []int
+                let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
         }
@@ -689,7 +696,7 @@ func (c mut Checker) checkTemplate(call syntax.CallExpr, lit syntax.Expr) {
     }
 }
 
-func (c mut Checker) wantSlice(call syntax.CallExpr, t int) {
+func (c mut Checker) wantSlice(call syntax.CallExpr, t i64) {
     if c.ts.kind(t) != KSlice && t != TInvalid {
         c.errorf(call.Pos, fmt.Sprintf("%v needs a []T, not %v", exprString(call.Fun), c.ts.str(t)))
     }
@@ -697,16 +704,16 @@ func (c mut Checker) wantSlice(call syntax.CallExpr, t int) {
 
 // wantFormattable checks a value given to str, format or print: any value
 // formats, as fmt prints it.
-func (c mut Checker) wantFormattable(call syntax.CallExpr, t int) {
+func (c mut Checker) wantFormattable(call syntax.CallExpr, t i64) {
     if t == TVoid {
         c.errorf(call.Pos, fmt.Sprintf("%v needs a value", exprString(call.Fun)))
     }
 }
 
 // wrapArith checks wrapAdd/Sub/Mul(a, b): two integers of one type, where an
-// untyped constant takes the other operand's type (int if both are untyped).
-func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) int {
-    let mut ts []int
+// untyped constant takes the other operand's type (i64 if both are untyped).
+func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr, ci mut CallInfo) i64 {
+    let mut ts []i64
     for let mut i = 0; i < len(call.Args); i++ {
         if call.Args[i].Mode != syntax.ModeRead {
             c.errorf(exprPos(call.Args[i].X), fmt.Sprintf("%v: remove '%v'", name, modeName(call.Args[i].Mode)))
@@ -744,13 +751,13 @@ func (c mut Checker) wrapArith(p load.Program, name string, call syntax.CallExpr
 }
 
 // conversion checks T(x) for integer kinds, float and rune.
-func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut CallInfo) int {
+func (c mut Checker) conversion(p load.Program, to i64, a syntax.Arg, ci mut CallInfo) i64 {
     if a.Mode != syntax.ModeRead {
         c.errorf(exprPos(a.X), fmt.Sprintf("%v: remove '%v'", c.ts.str(to), modeName(a.Mode)))
     }
     let mut t = c.expr(p, a.X)
     if t == TUntypedFloat && c.ts.u(to) != TFloat && c.ts.u(to) != TF32 {
-        // int(2.5): the constant is a float, converted (truncated) as one
+        // i64(2.5): the constant is a float, converted (truncated) as one
         c.convert(a.X, TFloat)
         t = TFloat
     }
@@ -788,7 +795,7 @@ func (c mut Checker) conversion(p load.Program, to int, a syntax.Arg, ci mut Cal
 // bulkCheck checks the slices of copy and append(xs, ys...): a []T
 // destination, a []T source (or a string for a []u8), and T a copy type
 // (the elements are copied as bytes: owned ones would need clones).
-func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t int, st int) {
+func (c mut Checker) bulkCheck(name string, call syntax.CallExpr, t i64, st i64) {
     if t == TInvalid || st == TInvalid {
         return
     }

@@ -25,12 +25,12 @@ let ErrShortWrite = error("short write")
 // Reader reads up to len(buf) bytes into buf. At the end of the input it
 // returns 0 and EOF.
 interface Reader {
-    mut Read(buf mut []u8) (int, error)
+    mut Read(buf mut []u8) (i64, error)
 }
 
 // Writer writes data and returns how many bytes it wrote.
 interface Writer {
-    mut Write(data []u8) (int, error)
+    mut Write(data []u8) (i64, error)
 }
 
 interface Closer {
@@ -39,13 +39,13 @@ interface Closer {
 
 // StringWriter is a Writer that can write a string without converting it.
 interface StringWriter {
-    mut WriteString(s string) (int, error)
+    mut WriteString(s string) (i64, error)
 }
 
 // Seeker moves the offset of the next Read or Write (whence: SeekStart,
 // SeekCurrent or SeekEnd) and returns the new offset.
 interface Seeker {
-    mut Seek(offset int, whence int) (int, error)
+    mut Seek(offset i64, whence i64) (i64, error)
 }
 
 interface ReadSeeker {
@@ -69,7 +69,7 @@ interface WriteCloser {
 }
 
 // Copy copies src to dst until EOF and returns how many bytes it copied.
-func Copy(dst mut Writer, src mut Reader) (int, error) {
+func Copy(dst mut Writer, src mut Reader) (i64, error) {
     let mut buf = make([]u8, 8192)
     let mut total = 0
     for {
@@ -116,7 +116,7 @@ func ReadAll(r mut Reader) ([]u8, error) {
 }
 
 // WriteString writes s to w, without a conversion when w is a StringWriter.
-func WriteString(w mut Writer, s string) (int, error) {
+func WriteString(w mut Writer, s string) (i64, error) {
     if w is StringWriter(sw) {
         return sw.WriteString(s)
     }
@@ -126,7 +126,7 @@ func WriteString(w mut Writer, s string) (int, error) {
 // ReadAtLeast reads into buf until it holds at least min bytes: the count
 // read, and ErrUnexpectedEOF if the input ended after some bytes but
 // before min (EOF if none), as Go's.
-func ReadAtLeast(r mut Reader, buf mut []u8, min int) (int, error) {
+func ReadAtLeast(r mut Reader, buf mut []u8, min i64) (i64, error) {
     if len(buf) < min {
         return 0, ErrShortBuffer
     }
@@ -148,22 +148,22 @@ func ReadAtLeast(r mut Reader, buf mut []u8, min int) (int, error) {
 
 // ReadFull reads exactly len(buf) bytes into buf (ErrUnexpectedEOF if the
 // input ends partway, EOF if it was already at its end).
-func ReadFull(r mut Reader, buf mut []u8) (int, error) {
+func ReadFull(r mut Reader, buf mut []u8) (i64, error) {
     return ReadAtLeast(mut r, mut buf, len(buf))
 }
 
 // LimitedReader reads from R at most N more bytes, then EOF.
 struct LimitedReader {
     R Reader
-    N int
+    N i64
 }
 
 // LimitReader is a Reader of r's first n bytes.
-func LimitReader(r own Reader, n int) LimitedReader {
+func LimitReader(r own Reader, n i64) LimitedReader {
     return LimitedReader{ R: r, N: n }
 }
 
-func (l mut LimitedReader) Read(buf mut []u8) (int, error) {
+func (l mut LimitedReader) Read(buf mut []u8) (i64, error) {
     if l.N <= 0 {
         return 0, EOF
     }
@@ -181,10 +181,10 @@ func (l mut LimitedReader) Read(buf mut []u8) (int, error) {
 struct Discard {
 }
 
-func (d mut Discard) Write(data []u8) (int, error) {
+func (d mut Discard) Write(data []u8) (i64, error) {
     return len(data), error.No
 }
 
-func (d mut Discard) WriteString(s string) (int, error) {
+func (d mut Discard) WriteString(s string) (i64, error) {
     return len(s), error.No
 }

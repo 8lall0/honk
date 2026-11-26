@@ -30,15 +30,15 @@ import "strings"
 // tally counts one file's vectors.
 struct tally {
     file       string
-    passed     int
-    failed     int
-    acceptable int // "acceptable" vectors (either outcome is fine)
-    accepted   int // of which Honk accepted
-    skipped    int // parameters Honk does not offer
+    passed     i64
+    failed     i64
+    acceptable i64 // "acceptable" vectors (either outcome is fine)
+    accepted   i64 // of which Honk accepted
+    skipped    i64 // parameters Honk does not offer
     notes      []string
 }
 
-func (t mut tally) check(id int, want string, ok bool, why string) {
+func (t mut tally) check(id i64, want string, ok bool, why string) {
     if want == "acceptable" {
         t.acceptable++
         if ok {
@@ -71,7 +71,7 @@ func field(v json.Value, key string) string {
     return ""
 }
 
-func num(v json.Value, key string) int {
+func num(v json.Value, key string) i64 {
     let n, _ = strconv.Atoi(field(v, key))
     return n
 }
@@ -82,7 +82,7 @@ func bytes(v json.Value, key string) []u8 {
 }
 
 // hashID is a Wycheproof hash name as a crypto id (-1: not offered).
-func hashID(name string) int {
+func hashID(name string) i64 {
     match name {
         "SHA-224" {
             return crypto.SHA224
@@ -100,7 +100,7 @@ func hashID(name string) int {
     return -1
 }
 
-func digest(h int, msg []u8) []u8 {
+func digest(h i64, msg []u8) []u8 {
     let mut d = crypto.NewHash(h)
     let _, _ = d.Write(msg)
     return d.Sum([]u8{})
@@ -108,7 +108,7 @@ func digest(h int, msg []u8) []u8 {
 
 // fixed is a big-endian integer as exactly n bytes (leading zeros dropped
 // or added; false if it does not fit).
-func fixed(b []u8, n int) ([]u8, bool) {
+func fixed(b []u8, n i64) ([]u8, bool) {
     let mut at = 0
     for at < len(b) && b[at] == 0 {
         at++
@@ -206,7 +206,7 @@ func aead(dir string, name string, gcm bool) tally {
 
 // aeadCheck: a valid vector seals to ct||tag and opens back; an invalid
 // one must not open (sealing it is not checked: its ct or tag was altered).
-func aeadCheck(t mut tally, id int, want string, sealed []u8, expected []u8, plain []u8, oerr error, msg []u8) {
+func aeadCheck(t mut tally, id i64, want string, sealed []u8, expected []u8, plain []u8, oerr error, msg []u8) {
     if want == "valid" {
         let ok = oerr == error.No && hex.EncodeToString(plain) == hex.EncodeToString(msg) && hex.EncodeToString(sealed) == hex.EncodeToString(expected)
         t.check(id, want, ok, str(oerr))
@@ -340,7 +340,7 @@ func rsaFile(dir string, name string, pss bool) tally {
         let e = bytes(pk, "publicExponent")
         let mut ev = 0
         for b in e {
-            ev = (ev << 8) | int(b)
+            ev = (ev << 8) | i64(b)
         }
         let pub = rsa.PublicKey{ N: n, E: ev }
         let sLen = num(g, "sLen")

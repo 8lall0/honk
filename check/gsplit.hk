@@ -14,9 +14,9 @@ import "strings"
 // a function's text: lines first..last (its header to its closing brace)
 struct irFunc {
     name  string
-    first int
-    last  int
-    unit  int
+    first i64
+    last  i64
+    unit  i64
 }
 
 // a global's line; dup: a constant without identity, copied into each
@@ -34,11 +34,11 @@ func SplitIR(ir string) []string {
     let mut decls []string
     let mut asmLines []string
     let mut named []string
-    let mut meta map[int]string
+    let mut meta map[i64]string
     let mut globals map[string]irGlobal
     let mut globalOrder []string
     let mut funcs []irFunc
-    let mut fnAt map[string]int
+    let mut fnAt map[string]i64
     let mut i = 0
     for i < len(lines) {
         let l = lines[i]
@@ -89,7 +89,7 @@ func SplitIR(ir string) []string {
     // the units: by module (sizes in bytes); a big module is cut into
     // consecutive chunks, small ones share a unit (by a stable hash of the
     // name), so that units come out about the same size
-    let mut size map[string]int
+    let mut size map[string]i64
     for f in funcs {
         let k = unitKey(f.name)
         let mut n = 0
@@ -99,7 +99,7 @@ func SplitIR(ir string) []string {
         }
         size.set(k, n + funcBytes(lines, f))
     }
-    let mut unitOf map[string]int
+    let mut unitOf map[string]i64
     unitOf.set("rt", 0)
     let mut nunits = 1
     let mut keys = size.keys()
@@ -111,7 +111,7 @@ func SplitIR(ir string) []string {
         let s, _ = size.get(k)
         let mut u = k
         if s < smallUnit {
-            u = "misc." + str(int(fnv(k) % 4))
+            u = "misc." + str(i64(fnv(k) % 4))
         }
         if !unitOf.has(u) {
             unitOf.set(u, nunits)
@@ -121,8 +121,8 @@ func SplitIR(ir string) []string {
         unitOf.set(k, n)
     }
     // chunks of the big ones
-    let mut filled map[int]int
-    let mut chunkOf map[int]int // a unit's current chunk
+    let mut filled map[i64]i64
+    let mut chunkOf map[i64]i64 // a unit's current chunk
     for let mut j = 0; j < len(funcs); j++ {
         let k = unitKey(funcs[j].name)
         let base, _ = unitOf.get(k)
@@ -151,7 +151,7 @@ func SplitIR(ir string) []string {
     let mut exported map[string]bool
     for f in funcs {
         let mut refs map[string]bool
-        let mut none map[int]bool
+        let mut none map[i64]bool
         for k in f.first..f.last + 1 {
             scanRefs(lines[k], mut refs, mut none)
         }
@@ -170,7 +170,7 @@ func SplitIR(ir string) []string {
             continue
         }
         let mut refs map[string]bool
-        let mut none map[int]bool
+        let mut none map[i64]bool
         scanRefs(g.line, mut refs, mut none)
         for r in refs.keys() {
             if fnAt.has(r) {
@@ -207,7 +207,7 @@ let smallUnit = 150000
 let bigUnit = 600000
 
 // funcBytes is the size of a function's text.
-func funcBytes(lines []string, f irFunc) int {
+func funcBytes(lines []string, f irFunc) i64 {
     let mut n = 0
     for k in f.first..f.last + 1 {
         n += len(lines[k]) + 1
@@ -216,11 +216,11 @@ func funcBytes(lines []string, f irFunc) int {
 }
 
 // unitText is the text of unit u ("" if it has no function).
-func unitText(lines []string, u int, types []string, decls []string, named []string, meta map[int]string, globals map[string]irGlobal,
-    globalOrder []string, funcs []irFunc, fnAt map[string]int, exported map[string]bool) string {
+func unitText(lines []string, u i64, types []string, decls []string, named []string, meta map[i64]string, globals map[string]irGlobal,
+    globalOrder []string, funcs []irFunc, fnAt map[string]i64, exported map[string]bool) string {
     let mut body = ""
     let mut refs map[string]bool
-    let mut mds map[int]bool
+    let mut mds map[i64]bool
     let mut any = false
     for f in funcs {
         if f.unit != u {
@@ -306,7 +306,7 @@ func unitText(lines []string, u int, types []string, decls []string, named []str
         scanRefs(l, mut none, mut mds)
     }
     let mut mtext = ""
-    let mut seen map[int]bool
+    let mut seen map[i64]bool
     let mut mwork = mds.keys()
     for len(mwork) > 0 {
         let n = mwork[len(mwork) - 1]
@@ -319,7 +319,7 @@ func unitText(lines []string, u int, types []string, decls []string, named []str
         append(mut mtext, l)
         append(mut mtext, "\n")
         let mut none map[string]bool
-        let mut more map[int]bool
+        let mut more map[i64]bool
         scanRefs(l, mut none, mut more)
         for m in more.keys() {
             append(mut mwork, m)
@@ -469,7 +469,7 @@ func hiddenGlobal(l string) string {
 
 // scanRefs adds the globals (@name, @"name") and metadata (!N) a line
 // refers to.
-func scanRefs(l string, globals mut map[string]bool, mds mut map[int]bool) {
+func scanRefs(l string, globals mut map[string]bool, mds mut map[i64]bool) {
     let n = len(l)
     let mut k = 0
     let mut inStr = false
@@ -523,11 +523,11 @@ func isSymChar(c u8) bool {
 }
 
 // mdNumber is the number starting at l[at] (-1 if none).
-func mdNumber(l string, at int) int {
+func mdNumber(l string, at i64) i64 {
     let mut v = 0
     let mut k = at
     for k < len(l) && l[k] >= '0' && l[k] <= '9' {
-        v = v * 10 + int(l[k] - '0')
+        v = v * 10 + i64(l[k] - '0')
         k++
     }
     if k == at {

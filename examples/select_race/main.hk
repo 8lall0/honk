@@ -12,7 +12,7 @@ module main
 import "fmt"
 import "thread"
 
-func sender(c chan int, v int, start chan bool, n int) {
+func sender(c chan i64, v i64, start chan bool, n i64) {
     for _ in 0..n {
         let _, _ = recv(start)
         send(c, v)
@@ -21,7 +21,7 @@ func sender(c chan int, v int, start chan bool, n int) {
 
 // offer sends each value on c or d, whichever takes it first, then
 // closes d and tells fin
-func offer(c chan int, d chan int, fin chan bool, n int) {
+func offer(c chan i64, d chan i64, fin chan bool, n i64) {
     for i in 0..n {
         select {
             send(c, i) {}
@@ -32,7 +32,7 @@ func offer(c chan int, d chan int, fin chan bool, n int) {
     send(fin, true)
 }
 
-func drain(d chan int, out chan int) {
+func drain(d chan i64, out chan i64) {
     let mut k = 0
     for {
         let _, ok = recv(d)
@@ -46,8 +46,8 @@ func drain(d chan int, out chan int) {
 
 func main() error {
     let n = 30000
-    let a = make(chan int, 0)
-    let b = make(chan int, 0)
+    let a = make(chan i64, 0)
+    let b = make(chan i64, 0)
     let ga = make(chan bool, 1)
     let gb = make(chan bool, 1)
     thread.Spawn(sender(a, 1, ga, n))
@@ -69,10 +69,10 @@ func main() error {
     }
     fmt.Println("two senders, one select:", sum == 3 * n)
 
-    let c = make(chan int, 0)
-    let d = make(chan int, 0)
+    let c = make(chan i64, 0)
+    let d = make(chan i64, 0)
     let fin = make(chan bool, 1)
-    let out = make(chan int, 1)
+    let out = make(chan i64, 1)
     thread.Spawn(offer(c, d, fin, n))
     thread.Spawn(drain(d, out))
     let mut viaC = 0

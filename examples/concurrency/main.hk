@@ -6,7 +6,7 @@ import "fmt"
 import "routine"
 import "thread"
 
-func worker(jobs chan int, results chan int) {
+func worker(jobs chan i64, results chan i64) {
     for {
         let j, ok = recv(jobs)
         if !ok {
@@ -18,8 +18,8 @@ func worker(jobs chan int, results chan int) {
 
 func pool() {
     let gp = thread.NewPool(routine.NumCPU())
-    let jobs = make(chan int, 10)
-    let results = make(chan int, 10)
+    let jobs = make(chan i64, 10)
+    let results = make(chan i64, 10)
     for _ in 0..3 {
         gp.Go(worker(jobs, results))
     }
@@ -35,7 +35,7 @@ func pool() {
     fmt.Println(fmt.Sprintf("pool total %v", total)) // 55
 }
 
-func fetch(id int) error {
+func fetch(id i64) error {
     if id == 3 {
         return error(fmt.Sprintf("fetch %v failed", id))
     }
@@ -59,7 +59,7 @@ struct Msg {
     body string
 }
 
-func producer(out chan Msg, name own string, n int) {
+func producer(out chan Msg, name own string, n i64) {
     for i in 0..n {
         let m = Msg{ from: name, body: fmt.Sprintf("message %v", i) }
         send(out, m) // m is moved into the channel
@@ -76,7 +76,7 @@ func relay() {
     }
 }
 
-func pinger(ch chan string, n int) {
+func pinger(ch chan string, n i64) {
     for _ in 0..n {
         send(ch, "ping")
     }
@@ -85,7 +85,7 @@ func pinger(ch chan string, n int) {
 
 func selects() {
     let gp = thread.NewPool(routine.NumCPU())
-    let quiet = make(chan int)
+    let quiet = make(chan i64)
     select {
         let v, _ = recv(quiet) {
             fmt.Println(v)

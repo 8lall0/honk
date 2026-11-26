@@ -8,8 +8,8 @@ import "routine"
 import "thread"
 
 struct Point {
-    x int
-    y int
+    x i64
+    y i64
 }
 
 struct Item {
@@ -17,15 +17,15 @@ struct Item {
     tags []string
 }
 
-func squares(n int) []int {
-    let mut out []int
+func squares(n i64) []i64 {
+    let mut out []i64
     for i in 0..n {
         append(mut out, i * i)
     }
     return out
 }
 
-func producer(n int, out chan int) {
+func producer(n i64, out chan i64) {
     for let mut i = 1; i <= n; i++ {
         send(out, i * 10)
     }
@@ -44,7 +44,7 @@ func main() {
     }
 
     // mut: change the elements in place
-    let mut nums = []int{1, 2, 3}
+    let mut nums = []i64{1, 2, 3}
     for n in mut nums {
         n *= 10
     }
@@ -69,7 +69,7 @@ func main() {
     fmt.Println()
 
     // maps: insertion order
-    let mut ages map[string]int
+    let mut ages map[string]i64
     ages.set("ada", 36)
     ages.set("alan", 41)
     for k in ages {
@@ -90,7 +90,7 @@ func main() {
     }
 
     // channels: until closed
-    let ch = make(chan int, 2)
+    let ch = make(chan i64, 2)
     gp.Go(producer(4, ch))
     for v in ch {
         fmt.Print(v, " ")
@@ -98,14 +98,14 @@ func main() {
     fmt.Println()
 
     // break, continue, nesting
-    for i, x in []int{5, 6, 7, 8, 9} {
+    for i, x in []i64{5, 6, 7, 8, 9} {
         if x == 6 {
             continue
         }
         if x == 9 {
             break
         }
-        for j, y in []int{100, 200} {
+        for j, y in []i64{100, 200} {
             if j > 0 {
                 fmt.Println(i, x, y)
             }
@@ -113,7 +113,7 @@ func main() {
     }
 
     // the length is read once; shrinking stops the loop
-    let mut xs = []int{1, 2, 3, 4, 5}
+    let mut xs = []i64{1, 2, 3, 4, 5}
     for i, x in xs {
         if i == 1 {
             truncate(mut xs, 3)

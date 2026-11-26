@@ -11,7 +11,7 @@ import "strconv"
 import "sync"
 import "thread"
 
-func client(base own string, k int, out chan int) {
+func client(base own string, k i64, out chan i64) {
     let mut sum = 0
     for i in 0..5 {
         let mut resp, err = http.Get(fmt.Sprintf("%v/sq/%v?from=%v", base, k * 5 + i, k))
@@ -30,19 +30,19 @@ func client(base own string, k int, out chan int) {
 
 func main() error {
     let gp = thread.NewPool(routine.NumCPU())
-    let counts = sync.NewMap[string, int]()
+    let counts = sync.NewMap[string, i64]()
     let greeting = "squares"
     let mut mux = http.NewServeMux()
     mux.HandleFunc("GET /sq/{n}", func(w mut http.ResponseWriter, r mut http.Request) {
         let n, _ = strconv.Atoi(r.PathValue("n"))
-        counts.Update(greeting, func(c mut int) { c = c + 1 })
+        counts.Update(greeting, func(c mut i64) { c = c + 1 })
         let _, _ = fmt.Fprint(mut w, n * n)
     })
     let l, ?err = net.Listen("tcp", "127.0.0.1:0")
     let base = fmt.Sprintf("http://%v", l.Addr())
     let _ = gp.Go(http.Serve(l, mux))
     let clients = 30
-    let out = make(chan int, clients)
+    let out = make(chan i64, clients)
     for k in 0..clients {
         gp.Go(client(base, k, out))
     }

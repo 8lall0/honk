@@ -10,7 +10,7 @@ import "routine"
 import "thread"
 
 interface Logger {
-    Log(prefix string, parts ...string) int
+    Log(prefix string, parts ...string) i64
     mut Collect(items own ...string)
 }
 
@@ -18,7 +18,7 @@ struct Console {
     lines []string
 }
 
-func (c Console) Log(prefix string, parts ...string) int {
+func (c Console) Log(prefix string, parts ...string) i64 {
     fmt.Println(prefix, parts)
     return len(parts)
 }
@@ -38,7 +38,7 @@ func use(l mut Logger) {
     l.Collect("one", "two")
 }
 
-func sum(done chan int, xs ...int) {
+func sum(done chan i64, xs ...i64) {
     let mut t = 0
     for i in 0..len(xs) {
         t += xs[i]
@@ -55,22 +55,22 @@ func join(done chan string, parts own ...string) {
 }
 
 struct Counter {
-    n int
+    n i64
 }
 
-func (c Counter) report(done chan int) {
+func (c Counter) report(done chan i64) {
     send(done, c.n * 10)
 }
 
 interface Job {
-    own Run(done chan string, times int)
+    own Run(done chan string, times i64)
 }
 
 struct Task {
     label string
 }
 
-func (t own Task) Run(done chan string, times int) {
+func (t own Task) Run(done chan string, times i64) {
     let mut s = ""
     for _ in 0..times {
         append(mut s, t.label)
@@ -124,7 +124,7 @@ func main() {
     use(mut c)
     fmt.Println(c.lines)
 
-    let ints = make(chan int, 4)
+    let ints = make(chan i64, 4)
     gp.Go(sum(ints))
     gp.Go(sum(ints, 1, 2, 3))
     let a, _ = recv(ints)

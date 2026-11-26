@@ -28,19 +28,19 @@ func New(key []u8) (AEAD, error) {
     return AEAD{ key: clone(key) }, error.No
 }
 
-func (a AEAD) NonceSize() int {
+func (a AEAD) NonceSize() i64 {
     return NonceSize
 }
 
-func (a AEAD) Overhead() int {
+func (a AEAD) Overhead() i64 {
     return Overhead
 }
 
-func le32(p []u8, at int) u32 {
+func le32(p []u8, at i64) u32 {
     return u32(p[at]) | (u32(p[at + 1]) << 8) | (u32(p[at + 2]) << 16) | (u32(p[at + 3]) << 24)
 }
 
-func le64(p []u8, at int) u64 {
+func le64(p []u8, at i64) u64 {
     return u64(le32(p, at)) | (u64(le32(p, at + 4)) << 32)
 }
 
@@ -71,7 +71,7 @@ func newPoly(key [64]u8) poly {
 
 // block adds the 16 bytes at m[at:] plus 2¹²⁸ and multiplies by r, mod
 // 2¹³⁰ - 5 (partly reduced).
-func (p mut poly) block(m []u8, at int) {
+func (p mut poly) block(m []u8, at i64) {
     let a0, c0 = bits.Add64(p.h0, le64(m, at), 0)
     let a1, c1 = bits.Add64(p.h1, le64(m, at + 8), c0)
     let h2 = wrapAdd(wrapAdd(p.h2, c1), 1)
@@ -169,7 +169,7 @@ func (a AEAD) tag(nonce []u8, ciphertext []u8, additionalData []u8) [16]u8 {
 }
 
 // withRoom is a copy of dst with n zero bytes after it.
-func withRoom(dst []u8, n int) []u8 {
+func withRoom(dst []u8, n i64) []u8 {
     let mut out = make([]u8, len(dst) + n)
     for i in 0..len(dst) {
         out[i] = dst[i]

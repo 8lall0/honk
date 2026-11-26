@@ -8,7 +8,7 @@ thing and end the same way (Honk has no undefined behavior: overflow,
 division by zero and bad indexes are defined panics)."""
 import random, sys
 
-INTS = ["int", "i32", "u8", "i64", "u32"]
+INTS = ["i64", "i32", "u8", "u16", "u32"]
 
 
 class Gen:
@@ -39,6 +39,8 @@ class Gen:
             v = r.choice([65535, 4000000000] if extreme else [0, 1, 9, 300])
         elif t == "i32":
             v = r.choice([-70000, 2147483647] if extreme else [0, 1, -1, 3, 1000])
+        elif t == "u16":
+            v = r.choice([60000, 65535] if extreme else [0, 1, 5, 300])
         else:
             v = r.choice([1 << 40, 9223372036854775807] if extreme else [0, 1, -1, 2, 7, 13, 100, -100, 12345])
         return f"(z{t} + {v})"
@@ -70,22 +72,22 @@ class Gen:
                 # masked into every type's range: no panic
                 return f"{t}({self.int_expr(sc, u, d + 1)} & 127)"
             return f"{t}({self.int_expr(sc, u, d + 1)})"
-        if k == 9 and t == "int":
+        if k == 9 and t == "i64":
             choices = []
             for v, vt in sc:
-                if vt == "[]int":
+                if vt == "[]i64":
                     choices.append(f"len({v})")
-                    choices.append(f"{v}[({self.int_expr(sc, 'int', d + 1)} & 1023) % (len({v}) | 1)]")
+                    choices.append(f"{v}[({self.int_expr(sc, 'i64', d + 1)} & 1023) % (len({v}) | 1)]")
                 if vt == "string":
                     choices.append(f"len({v})")
-                if vt == "map[int]int":
+                if vt == "map[i64]i64":
                     choices.append(f"len({v})")
                 if vt == "P":
                     choices.append(f"{v}.x")
                     choices.append(f"({v}.x + {v}.y)")
             if self.funcs:
                 f, ar = r.choice(self.funcs)
-                choices.append(f"{f}(" + ", ".join(self.int_expr(sc, "int", d + 1) for _ in range(ar)) + ")")
+                choices.append(f"{f}(" + ", ".join(self.int_expr(sc, "i64", d + 1) for _ in range(ar)) + ")")
             if choices:
                 return r.choice(choices)
         if k == 10:
@@ -159,50 +161,50 @@ class Gen:
             i = self.name("i")
             self.emit(depth, f"for {i} in 0..{r.randrange(1, 6)} {{")
             self.emit(depth + 1, f"fmt.Println(\"i\", {i})")
-            self.block(sc + [(i, "int")], depth + 1, r.randrange(1, 3), depth < 3)
+            self.block(sc + [(i, "i64")], depth + 1, r.randrange(1, 3), depth < 3)
             self.emit(depth, "}")
         elif k == 6:
             xs = self.name("xs")
-            self.emit(depth, f"let mut {xs} = []int{{{', '.join(self.int_expr(sc, 'int') for _ in range(r.randrange(0, 4)))}}}")
+            self.emit(depth, f"let mut {xs} = []i64{{{', '.join(self.int_expr(sc, 'i64') for _ in range(r.randrange(0, 4)))}}}")
             for _ in range(r.randrange(0, 3)):
-                self.emit(depth, f"append(mut {xs}, {self.int_expr(sc, 'int')})")
-            sc.append((xs, "[]int")); declared.append((xs, "[]int"))
+                self.emit(depth, f"append(mut {xs}, {self.int_expr(sc, 'i64')})")
+            sc.append((xs, "[]i64")); declared.append((xs, "[]i64"))
         elif k == 7:
-            sl = [v for v, t in sc if t == "[]int"]
+            sl = [v for v, t in sc if t == "[]i64"]
             if sl:
                 xs = r.choice(sl)
                 self.emit(depth, f"if len({xs}) > 0 {{")
-                self.emit(depth + 1, f"{xs}[({self.int_expr(sc, 'int')} & 1023) % len({xs})] = {self.int_expr(sc, 'int')}")
+                self.emit(depth + 1, f"{xs}[({self.int_expr(sc, 'i64')} & 1023) % len({xs})] = {self.int_expr(sc, 'i64')}")
                 self.emit(depth, "}")
                 self.emit(depth, f"for x in {xs} {{")
                 self.emit(depth + 1, f"fmt.Println(\"elem\", x)")
                 self.emit(depth, "}")
         elif k == 8:
             m = self.name("m")
-            self.emit(depth, f"let mut {m} map[int]int")
+            self.emit(depth, f"let mut {m} map[i64]i64")
             for _ in range(r.randrange(1, 4)):
-                self.emit(depth, f"{m}.set({self.int_expr(sc, 'int')}, {self.int_expr(sc, 'int')})")
-            sc.append((m, "map[int]int")); declared.append((m, "map[int]int"))
+                self.emit(depth, f"{m}.set({self.int_expr(sc, 'i64')}, {self.int_expr(sc, 'i64')})")
+            sc.append((m, "map[i64]i64")); declared.append((m, "map[i64]i64"))
         elif k == 9:
-            ms = [v for v, t in sc if t == "map[int]int"]
+            ms = [v for v, t in sc if t == "map[i64]i64"]
             if ms:
                 m = r.choice(ms)
                 g, ok = self.name("g"), self.name("ok")
-                self.emit(depth, f"let {g}, {ok} = {m}.get({self.int_expr(sc, 'int')})")
-                self.emit(depth, f"fmt.Println(\"get\", {g}, {ok}, {m}.has({self.int_expr(sc, 'int')}))")
+                self.emit(depth, f"let {g}, {ok} = {m}.get({self.int_expr(sc, 'i64')})")
+                self.emit(depth, f"fmt.Println(\"get\", {g}, {ok}, {m}.has({self.int_expr(sc, 'i64')}))")
                 if r.random() < 0.5:
                     d1, d2 = self.name("_d"), self.name("_d")
-                    self.emit(depth, f"let {d1}, {d2} = {m}.del({self.int_expr(sc, 'int')})")
+                    self.emit(depth, f"let {d1}, {d2} = {m}.del({self.int_expr(sc, 'i64')})")
         elif k == 10:
             p = self.name("p")
-            self.emit(depth, f"let mut {p} = P{{ x: {self.int_expr(sc, 'int')}, y: {self.int_expr(sc, 'int')} }}")
-            self.emit(depth, f"{p}.y = {p}.x - {self.int_expr(sc, 'int')}")
+            self.emit(depth, f"let mut {p} = P{{ x: {self.int_expr(sc, 'i64')}, y: {self.int_expr(sc, 'i64')} }}")
+            self.emit(depth, f"{p}.y = {p}.x - {self.int_expr(sc, 'i64')}")
             sc.append((p, "P")); declared.append((p, "P"))
         elif k == 11:
             s = self.name("s")
             c = r.randrange(3)
-            e = [f"Circle({self.int_expr(sc, 'int')})",
-                 f"Rect({self.int_expr(sc, 'int')}, {self.int_expr(sc, 'int')})", "Empty"][c]
+            e = [f"Circle({self.int_expr(sc, 'i64')})",
+                 f"Rect({self.int_expr(sc, 'i64')}, {self.int_expr(sc, 'i64')})", "Empty"][c]
             self.emit(depth, f"let {s} Sh = {e}")
             w, h, rr = self.name("w"), self.name("h"), self.name("r")
             self.emit(depth, f"match {s} {{")
@@ -219,10 +221,10 @@ class Gen:
             sc.append((s, "Sh")); declared.append((s, "Sh"))
         elif k == 12:
             f, a = self.name("f"), self.name("q")
-            self.emit(depth, f"let {f} = func({a} int) int {{")
-            self.emit(depth + 1, f"return {self.int_expr(sc + [(a, 'int')], 'int')}")
+            self.emit(depth, f"let {f} = func({a} i64) i64 {{")
+            self.emit(depth + 1, f"return {self.int_expr(sc + [(a, 'i64')], 'i64')}")
             self.emit(depth, "}")
-            self.emit(depth, f"fmt.Println(\"call\", {f}({self.int_expr(sc, 'int')}))")
+            self.emit(depth, f"fmt.Println(\"call\", {f}({self.int_expr(sc, 'i64')}))")
         elif k == 13 and loop_ok and depth < 4:
             c = self.name("c")
             self.emit(depth, f"let mut {c} = 0")
@@ -230,7 +232,7 @@ class Gen:
             self.emit(depth + 1, f"{c}++")
             self.block(sc, depth + 1, 1, False)
             self.emit(depth, "}")
-            sc.append((c, "int")); declared.append((c, "int"))
+            sc.append((c, "i64")); declared.append((c, "i64"))
         elif k == 16:
             # a generic function, instantiated at a type
             t = r.choice(INTS + ["string"])
@@ -243,9 +245,9 @@ class Gen:
             self.emit(depth, f"let mut {ms} []Measure")
             for _ in range(r.randrange(1, 4)):
                 if r.random() < 0.5:
-                    self.emit(depth, f"append(mut {ms}, P{{ x: {self.int_expr(sc, 'int')}, y: {self.int_expr(sc, 'int')} }})")
+                    self.emit(depth, f"append(mut {ms}, P{{ x: {self.int_expr(sc, 'i64')}, y: {self.int_expr(sc, 'i64')} }})")
                 else:
-                    self.emit(depth, f"append(mut {ms}, Sq{{ n: {self.int_expr(sc, 'int')} }})")
+                    self.emit(depth, f"append(mut {ms}, Sq{{ n: {self.int_expr(sc, 'i64')} }})")
             self.emit(depth, f"for m in {ms} {{")
             self.emit(depth + 1, "fmt.Println(\"size\", m.Size(), m)")
             self.emit(depth, "}")
@@ -260,13 +262,13 @@ class Gen:
             # an own closure, moved into a variable, called twice
             oc, x = self.name("oc"), self.name("x")
             # captures move in: only copy values (integers)
-            body = self.int_expr([(v, t) for v, t in sc if t in INTS] + [(x, "int")], "int")
-            self.emit(depth, f"let {oc} = own func({x} int) int {{")
+            body = self.int_expr([(v, t) for v, t in sc if t in INTS] + [(x, "i64")], "i64")
+            self.emit(depth, f"let {oc} = own func({x} i64) i64 {{")
             self.emit(depth + 1, f"return {body}")
             self.emit(depth, "}")
-            self.emit(depth, f"fmt.Println(\"own\", {oc}({self.int_expr(sc, 'int')}), {oc}({self.int_expr(sc, 'int')}))")
+            self.emit(depth, f"fmt.Println(\"own\", {oc}({self.int_expr(sc, 'i64')}), {oc}({self.int_expr(sc, 'i64')}))")
         elif k == 20:
-            sl = [v for v, t in sc if t == "[]int"]
+            sl = [v for v, t in sc if t == "[]i64"]
             if sl:
                 xs = r.choice(sl)
                 self.emit(depth, f"sort.Ints(mut {xs})")
@@ -284,29 +286,29 @@ class Gen:
 
     def program(self):
         self.lines += ["module main", "", "import \"fmt\"", "import \"sort\"", "",
-                       "struct P {", "    x int", "    y int", "}", "",
-                       "struct Sq {", "    n int", "}", "",
-                       "interface Measure {", "    Size() int", "}", "",
-                       "func (p P) Size() int {", "    return p.x / 2 + p.y / 2", "}", "",
-                       "func (s Sq) Size() int {", "    return s.n / 4", "}", "",
+                       "struct P {", "    x i64", "    y i64", "}", "",
+                       "struct Sq {", "    n i64", "}", "",
+                       "interface Measure {", "    Size() i64", "}", "",
+                       "func (p P) Size() i64 {", "    return p.x / 2 + p.y / 2", "}", "",
+                       "func (s Sq) Size() i64 {", "    return s.n / 4", "}", "",
                        "func pick[T clonable](a T, b T, first bool) T {", "    if first {", "        return clone(a)", "    }", "    return clone(b)", "}", "",
                        "func larger[T ordered](a T, b T) T {", "    if a < b {", "        return clone(b)", "    }", "    return clone(a)", "}", "",
-                       "enum Sh {", "    Circle(int)", "    Rect(int, int)", "    Empty", "}", ""]
+                       "enum Sh {", "    Circle(i64)", "    Rect(i64, i64)", "    Empty", "}", ""]
         for _ in range(self.r.randrange(0, 4)):
             f = self.name("h")
             ar = self.r.randrange(1, 3)
-            params = [(f"a{j}", "int") for j in range(ar)]
-            self.emit(0, f"func {f}(" + ", ".join(f"{p} int" for p, _ in params) + ") int {")
+            params = [(f"a{j}", "i64") for j in range(ar)]
+            self.emit(0, f"func {f}(" + ", ".join(f"{p} i64" for p, _ in params) + ") i64 {")
             self.zeros(1)
             self.block(params, 1, self.r.randrange(1, 4))
-            self.emit(1, f"return {self.int_expr(params, 'int')}")
+            self.emit(1, f"return {self.int_expr(params, 'i64')}")
             self.emit(0, "}")
             self.emit(0, "")
             self.funcs.append((f, ar))
         self.emit(0, "func main() {")
         self.zeros(1)
         # sort is always used
-        self.emit(1, "let mut sorted = []int{3, 1, 2}")
+        self.emit(1, "let mut sorted = []i64{3, 1, 2}")
         self.emit(1, "sort.Ints(mut sorted)")
         self.emit(1, "fmt.Println(sorted)")
         self.block([], 1, self.size)

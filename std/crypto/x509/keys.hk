@@ -31,7 +31,7 @@ func ParsePKCS1PrivateKey(der []u8) (rsa.PrivateKey, error) {
     }
     let mut ex = 0
     for let mut i = 0; i < len(ints[2]); i++ {
-        ex = (ex << 8) | int(ints[2][i])
+        ex = (ex << 8) | i64(ints[2][i])
     }
     key.PublicKey = rsa.PublicKey{ N: clone(ints[1]), E: ex }
     key.D = clone(ints[3])
@@ -69,7 +69,7 @@ func parseEC(der []u8, curve string) (ecdsa.PrivateKey, error) {
         return ecdsa.PrivateKey{}, error("x509: failed to parse EC private key")
     }
     if ver.end - ver.start != 1 || der[ver.start] != 1 {
-        return ecdsa.PrivateKey{}, error(format("x509: unknown EC private key version %v", int(der[ver.start])))
+        return ecdsa.PrivateKey{}, error(format("x509: unknown EC private key version %v", i64(der[ver.start])))
     }
     let mut name = curve
     let params = read(der, priv.next, seq.end)

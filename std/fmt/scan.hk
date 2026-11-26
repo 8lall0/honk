@@ -15,11 +15,11 @@ interface Scanner {
 
 // ScanState is what a Scanner reads from.
 interface ScanState {
-    mut ReadRune() (rune, int, error)
+    mut ReadRune() (rune, i64, error)
     mut UnreadRune() error
     mut SkipSpace()
     mut Token(skipSpace bool, f func(rune) bool) ([]u8, error)
-    Width() (int, bool)
+    Width() (i64, bool)
 }
 
 let hugeWid = 1 << 30
@@ -29,15 +29,15 @@ let hugeWid = 1 << 30
 // of unread, and the newline rules of the function scanning.
 struct ss {
     last      rune // the last rune read (UnreadRune gives it back)
-    lastSize  int
+    lastSize  i64
     unread    bool
-    count     int // runes consumed
+    count     i64 // runes consumed
     atEOF     bool
     nlIsSpace bool // a newline counts as space (Scan, Sscan, Fscan)
     nlIsEnd   bool // a newline ends the input (the ln forms)
-    argLimit  int  // runes the current operand may read (a width)
-    limit     int
-    maxWid    int
+    argLimit  i64  // runes the current operand may read (a width)
+    limit     i64
+    maxWid    i64
     widSet    bool
     buf       string
     err       error
@@ -50,7 +50,7 @@ func newSS(nlIsSpace bool, nlIsEnd bool) ss {
 
 // rawRune reads the next rune (size 0 at the end): a byte at a time,
 // so that nothing past it is consumed.
-func (s mut ss) rawRune(rd mut io.Reader) (rune, int) {
+func (s mut ss) rawRune(rd mut io.Reader) (rune, i64) {
     if s.unread {
         s.unread = false
         return s.last, s.lastSize
@@ -84,7 +84,7 @@ func (s mut ss) rawRune(rd mut io.Reader) (rune, int) {
 
 // readRune is Go's ss.ReadRune: io.EOF past the operand's limit, at the
 // end, or after a newline that ends the input.
-func (s mut ss) readRune(rd mut io.Reader) (rune, int, error) {
+func (s mut ss) readRune(rd mut io.Reader) (rune, i64, error) {
     if s.atEOF || s.count >= s.argLimit {
         return rune(0), 0, io.EOF
     }
@@ -131,7 +131,7 @@ func (s mut ss) failWith(err error) {
 
 // isSpace is Go's scan isSpace (Unicode white space).
 func isSpace(r rune) bool {
-    let c = int(r)
+    let c = i64(r)
     return c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a ||
         c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
 }
@@ -275,7 +275,7 @@ let decimalDigits = "0123456789"
 let hexDigits = "0123456789aAbBcCdDeEfF"
 let signChars = "+-"
 
-func (s mut ss) getBase(rd mut io.Reader, verb rune) (int, string) {
+func (s mut ss) getBase(rd mut io.Reader, verb rune) (i64, string) {
     s.okVerb(verb, "bdoUxXv", "integer")
     if verb == 'b' {
         return 2, binaryDigits
@@ -305,20 +305,20 @@ func (s mut ss) scanNumber(rd mut io.Reader, digits string, haveDigits bool) str
     return s.buf
 }
 
-func (s mut ss) scanRune(rd mut io.Reader, bits int) int {
+func (s mut ss) scanRune(rd mut io.Reader, bits i64) i64 {
     s.notEOF(mut rd)
     if s.err != error.No {
         return 0
     }
     let r = s.getRune(mut rd)
-    let x = int(r)
+    let x = i64(r)
     if bits < 64 && (x >= (1 << (bits - 1)) || x < -(1 << (bits - 1))) {
         s.fail("overflow on character value " + str(r))
     }
     return x
 }
 
-func (s mut ss) scanBasePrefix(rd mut io.Reader) (int, string, bool) {
+func (s mut ss) scanBasePrefix(rd mut io.Reader) (i64, string, bool) {
     if !s.peek(mut rd, "0") {
         return 0, decimalDigits + "_", false
     }
@@ -338,7 +338,7 @@ func (s mut ss) scanBasePrefix(rd mut io.Reader) (int, string, bool) {
     return 0, octalDigits + "_", true
 }
 
-func (s mut ss) scanInt(rd mut io.Reader, verb rune, bits int) int {
+func (s mut ss) scanInt(rd mut io.Reader, verb rune, bits i64) i64 {
     if verb == 'c' {
         return s.scanRune(mut rd, bits)
     }
@@ -377,7 +377,7 @@ func (s mut ss) scanInt(rd mut io.Reader, verb rune, bits int) int {
     return i
 }
 
-func (s mut ss) scanUint(rd mut io.Reader, verb rune, bits int) u64 {
+func (s mut ss) scanUint(rd mut io.Reader, verb rune, bits i64) u64 {
     if verb == 'c' {
         return u64(s.scanRune(mut rd, bits))
     }
@@ -536,15 +536,15 @@ func (s mut ss) quotedString(rd mut io.Reader) string {
     return ""
 }
 
-func hexVal(r rune) int {
+func hexVal(r rune) i64 {
     if r >= '0' && r <= '9' {
-        return int(r - '0')
+        return i64(r - '0')
     }
     if r >= 'a' && r <= 'f' {
-        return int(r - 'a') + 10
+        return i64(r - 'a') + 10
     }
     if r >= 'A' && r <= 'F' {
-        return int(r - 'A') + 10
+        return i64(r - 'A') + 10
     }
     return -1
 }
@@ -594,7 +594,7 @@ func (s mut ss) scanOne(rd mut io.Reader, verb rune, arg mut any) {
         }
     } else if arg is bool(b) {
         b = s.scanBool(mut rd, verb)
-    } else if arg is int(n) {
+    } else if arg is i64(n) {
         n = s.scanInt(mut rd, verb, 64)
     } else if arg is i8(n) {
         let x = s.scanInt(mut rd, verb, 8)
@@ -650,7 +650,7 @@ func (s mut ss) scanOne(rd mut io.Reader, verb rune, arg mut any) {
 }
 
 // doScan scans each operand with %v (Go's doScan).
-func (s mut ss) doScan(rd mut io.Reader, a mut ...any) int {
+func (s mut ss) doScan(rd mut io.Reader, a mut ...any) i64 {
     let mut n = 0
     for i in 0..len(a) {
         s.scanOne(mut rd, 'v', mut a[i])
@@ -677,7 +677,7 @@ func (s mut ss) doScan(rd mut io.Reader, a mut ...any) int {
 // advance matches the format's text and spaces against the input (Go's
 // advance): >0 the format bytes consumed, 0 at a verb (or the end of the
 // input), -1 on a mismatch.
-func (s mut ss) advance(rd mut io.Reader, format string) int {
+func (s mut ss) advance(rd mut io.Reader, format string) i64 {
     let mut i = 0
     for i < len(format) && s.err == error.No {
         let mut fc, w = utf8.DecodeRuneInString(format[i:])
@@ -760,7 +760,7 @@ func (s mut ss) advance(rd mut io.Reader, format string) int {
 }
 
 // doScanf scans with a format (Go's doScanf).
-func (s mut ss) doScanf(rd mut io.Reader, format string, a mut ...any) int {
+func (s mut ss) doScanf(rd mut io.Reader, format string, a mut ...any) i64 {
     let mut n = 0
     let end = len(format) - 1
     let mut i = 0
@@ -784,7 +784,7 @@ func (s mut ss) doScanf(rd mut io.Reader, format string, a mut ...any) int {
         let mut wid = 0
         let mut hasWid = false
         for i <= end && format[i] >= '0' && format[i] <= '9' {
-            wid = wid * 10 + int(format[i] - '0')
+            wid = wid * 10 + i64(format[i] - '0')
             hasWid = true
             i++
         }
@@ -838,7 +838,7 @@ func (s mut ss) scanPercent(rd mut io.Reader) {
 // Sscan scans space-separated values from str into the operands, by
 // their types (newlines count as space): the number scanned and the
 // first error (io.EOF if the input ends first).
-func Sscan(str string, a mut ...any) (int, error) {
+func Sscan(str string, a mut ...any) (i64, error) {
     let mut rd io.Reader = bytes.NewBufferString(str)
     let mut s = newSS(true, false)
     let n = s.doScan(mut rd, mut a...)
@@ -847,7 +847,7 @@ func Sscan(str string, a mut ...any) (int, error) {
 
 // Sscanln is Sscan that stops at a newline, which must follow the last
 // operand.
-func Sscanln(str string, a mut ...any) (int, error) {
+func Sscanln(str string, a mut ...any) (i64, error) {
     let mut rd io.Reader = bytes.NewBufferString(str)
     let mut s = newSS(false, true)
     let n = s.doScan(mut rd, mut a...)
@@ -856,7 +856,7 @@ func Sscanln(str string, a mut ...any) (int, error) {
 
 // Sscanf scans with a format: its text must match the input, its verbs
 // (%v %d %b %o %x %c %s %q %f %e %g %t, with widths) read the operands.
-func Sscanf(str string, format string, a mut ...any) (int, error) {
+func Sscanf(str string, format string, a mut ...any) (i64, error) {
     let mut rd io.Reader = bytes.NewBufferString(str)
     let mut s = newSS(false, false)
     let n = s.doScanf(mut rd, format, mut a...)
@@ -865,40 +865,40 @@ func Sscanf(str string, format string, a mut ...any) (int, error) {
 
 // Fscan is Sscan from r (read a byte at a time: nothing past the input
 // scanned is consumed, but for one rune that ends a value).
-func Fscan(rd mut io.Reader, a mut ...any) (int, error) {
+func Fscan(rd mut io.Reader, a mut ...any) (i64, error) {
     let mut s = newSS(true, false)
     let n = s.doScan(mut rd, mut a...)
     return n, clone(s.err)
 }
 
 // Fscanln is Sscanln from r.
-func Fscanln(rd mut io.Reader, a mut ...any) (int, error) {
+func Fscanln(rd mut io.Reader, a mut ...any) (i64, error) {
     let mut s = newSS(false, true)
     let n = s.doScan(mut rd, mut a...)
     return n, clone(s.err)
 }
 
 // Fscanf is Sscanf from r.
-func Fscanf(rd mut io.Reader, format string, a mut ...any) (int, error) {
+func Fscanf(rd mut io.Reader, format string, a mut ...any) (i64, error) {
     let mut s = newSS(false, false)
     let n = s.doScanf(mut rd, format, mut a...)
     return n, clone(s.err)
 }
 
 // Scan is Fscan from standard input.
-func Scan(a mut ...any) (int, error) {
+func Scan(a mut ...any) (i64, error) {
     let mut in = os.Stdin()
     return Fscan(mut in, mut a...)
 }
 
 // Scanln is Fscanln from standard input.
-func Scanln(a mut ...any) (int, error) {
+func Scanln(a mut ...any) (i64, error) {
     let mut in = os.Stdin()
     return Fscanln(mut in, mut a...)
 }
 
 // Scanf is Fscanf from standard input.
-func Scanf(format string, a mut ...any) (int, error) {
+func Scanf(format string, a mut ...any) (i64, error) {
     let mut in = os.Stdin()
     return Fscanf(mut in, format, mut a...)
 }
@@ -910,13 +910,13 @@ func anyRune(c rune) bool {
 // tokenState is the ScanState a Scanner reads: the operand's token.
 struct tokenState {
     text   string
-    pos    int
-    last   int // the size of the last rune read
-    wid    int
+    pos    i64
+    last   i64 // the size of the last rune read
+    wid    i64
     widSet bool
 }
 
-func (t mut tokenState) ReadRune() (rune, int, error) {
+func (t mut tokenState) ReadRune() (rune, i64, error) {
     if t.pos >= len(t.text) {
         return rune(0), 0, io.EOF
     }
@@ -953,6 +953,6 @@ func (t mut tokenState) Token(skipSpace bool, f func(rune) bool) ([]u8, error) {
     return []u8(t.text[start:t.pos]), error.No
 }
 
-func (t tokenState) Width() (int, bool) {
+func (t tokenState) Width() (i64, bool) {
     return t.wid, t.widSet
 }

@@ -37,26 +37,26 @@ let ErrClosed = error("use of closed network connection")
 
 // the runtime (check/gnet.hk): handles are ints, failures an errno or
 // WSA code (0: none); an ip is 4 or 16 bytes
-func sock_open(mode int) (int, int) // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
-func sock_open_udp(mode int) (int, int)
-func sock_bind(fd int, ip []u8, port int) int
-func sock_listen(fd int) int
-func sock_connect(fd int, ip []u8, port int, ms int) int // ms < 0: no limit; -1 on timeout
-func sock_wait(fd int, write int, ms int) (int, int)     // 1 ready, 0 timed out
-func sock_accept(fd int) (int, int)
-func sock_open_unix() (int, int) // a Unix domain stream socket
-func sock_bind_unix(fd int, path string) int
-func sock_connect_unix(fd int, path string) int
-func sock_name(fd int, peer int, ip mut []u8) (int, int) // the ip's length, port
-func sock_recv(fd int, buf mut []u8) (int, int)
-func sock_send(fd int, data []u8) (int, int)
-func sock_recvfrom(fd int, buf mut []u8, from mut []u8) (int, int) // from: ip length, 16 bytes of ip, port (2)
-func sock_sendto(fd int, data []u8, ip []u8, port int) (int, int)
-func sock_close(fd int) int
-func sock_shutdown(fd int, how int) int
-func lookup(host string, out mut []u8) (int, int) // 17-byte records: 4 or 6, 16 bytes of ip
-func error_text(code int) string
-func lookup_error_text(code int) string
+func sock_open(mode i64) (i64, i64) // 0 IPv4, 1 IPv6 with IPv4, 2 IPv6 only
+func sock_open_udp(mode i64) (i64, i64)
+func sock_bind(fd i64, ip []u8, port i64) i64
+func sock_listen(fd i64) i64
+func sock_connect(fd i64, ip []u8, port i64, ms i64) i64 // ms < 0: no limit; -1 on timeout
+func sock_wait(fd i64, write i64, ms i64) (i64, i64)     // 1 ready, 0 timed out
+func sock_accept(fd i64) (i64, i64)
+func sock_open_unix() (i64, i64) // a Unix domain stream socket
+func sock_bind_unix(fd i64, path string) i64
+func sock_connect_unix(fd i64, path string) i64
+func sock_name(fd i64, peer i64, ip mut []u8) (i64, i64) // the ip's length, port
+func sock_recv(fd i64, buf mut []u8) (i64, i64)
+func sock_send(fd i64, data []u8) (i64, i64)
+func sock_recvfrom(fd i64, buf mut []u8, from mut []u8) (i64, i64) // from: ip length, 16 bytes of ip, port (2)
+func sock_sendto(fd i64, data []u8, ip []u8, port i64) (i64, i64)
+func sock_close(fd i64) i64
+func sock_shutdown(fd i64, how i64) i64
+func lookup(host string, out mut []u8) (i64, i64) // 17-byte records: 4 or 6, 16 bytes of ip
+func error_text(code i64) string
+func lookup_error_text(code i64) string
 
 // IP is an IPv4 or IPv6 address (Go's net.IP); IPv4 is held as an
 // IPv4-mapped IPv6 address, as Go's ParseIP returns it. The zero IP is
@@ -90,7 +90,7 @@ func mapped(v4 []u8) IP {
 }
 
 // parseIPv4 parses s[lo:hi] as four decimal bytes (no leading zeros).
-func parseIPv4(s string, lo int, hi int) ([]u8, bool) {
+func parseIPv4(s string, lo i64, hi i64) ([]u8, bool) {
     let mut out []u8
     let mut i = lo
     for k in 0..4 {
@@ -103,7 +103,7 @@ func parseIPv4(s string, lo int, hi int) ([]u8, bool) {
         let start = i
         let mut n = 0
         for i < hi && s[i] >= '0' && s[i] <= '9' {
-            n = n * 10 + int(s[i] - '0')
+            n = n * 10 + i64(s[i] - '0')
             i++
             if i - start > 3 || n > 255 {
                 return out, false
@@ -117,13 +117,13 @@ func parseIPv4(s string, lo int, hi int) ([]u8, bool) {
     return out, i == hi
 }
 
-func hexDigit(c u8) int {
+func hexDigit(c u8) i64 {
     if c >= '0' && c <= '9' {
-        return int(c - '0')
+        return i64(c - '0')
     } else if c >= 'a' && c <= 'f' {
-        return int(c - 'a') + 10
+        return i64(c - 'a') + 10
     } else if c >= 'A' && c <= 'F' {
-        return int(c - 'A') + 10
+        return i64(c - 'A') + 10
     }
     return -1
 }
@@ -277,7 +277,7 @@ func (ip IP) String() string {
         } else if i > 0 {
             append(mut out, ":")
         }
-        append(mut out, strconv.FormatInt(int(ip[i]) * 256 + int(ip[i + 1]), 16))
+        append(mut out, strconv.FormatInt(i64(ip[i]) * 256 + i64(ip[i + 1]), 16))
     }
     return out
 }
@@ -328,7 +328,7 @@ func (ip IP) IsUnspecified() bool {
     return true
 }
 
-func ipOf(b []u8, n int) IP {
+func ipOf(b []u8, n i64) IP {
     if n == 4 {
         return IPv4(b[0], b[1], b[2], b[3])
     }
@@ -393,12 +393,12 @@ func JoinHostPort(host string, port string) string {
 
 // LookupPort is the port number of service on network (a number, or one
 // of Go's built-in TCP service names).
-func LookupPort(network string, service string) (int, error) {
+func LookupPort(network string, service string) (i64, error) {
     let port, lookupIt = parsePort(service)
     if lookupIt {
         let names = []string{"ftp", "ftps", "gopher", "http", "https", "imap2", "imap3", "imaps", "pop3", "pop3s", "smtp", "submissions", "ssh",
             "telnet"}
-        let ports = []int{21, 990, 70, 80, 443, 143, 220, 993, 110, 995, 25, 465, 22, 23}
+        let ports = []i64{21, 990, 70, 80, 443, 143, 220, 993, 110, 995, 25, 465, 22, 23}
         let name = strings.ToLower(service)
         for i in 0..len(names) {
             if names[i] == name {
@@ -415,7 +415,7 @@ func LookupPort(network string, service string) (int, error) {
 
 // parsePort is Go's: a decimal port (saturating), or true if service
 // needs a lookup.
-func parsePort(service string) (int, bool) {
+func parsePort(service string) (i64, bool) {
     if service == "" {
         return 0, false
     }
@@ -442,7 +442,7 @@ func parsePort(service string) (int, bool) {
             n = max
             break
         }
-        n = n * 10 + int(d - '0')
+        n = n * 10 + i64(d - '0')
         if n > max {
             n = max
             break
@@ -508,7 +508,7 @@ func resolveHost(host string) ([]IP, error) {
     return ips, error.No
 }
 
-func lookupErrorText(code int) string {
+func lookupErrorText(code i64) string {
     let goos = os.GOOS()
     // EAI_NONAME, EAI_NODATA, WSAHOST_NOT_FOUND, WSANO_DATA: Go's text
     if (goos == "linux" && (code == -2 || code == -5)) || (goos == "darwin" && code == 8) || (goos == "windows" && (code == 11001 || code == 11004)) {
@@ -522,7 +522,7 @@ func lookupErrorText(code int) string {
 
 // errorText is the system's text of errno or WSA code (POSIX: lowered, as
 // Go's: "connection refused").
-func errorText(code int) string {
+func errorText(code i64) string {
     let t = error_text(code)
     if os.GOOS() == "windows" {
         let s = strings.TrimRight(t, " \r\n")
@@ -542,7 +542,7 @@ func lowerFirst(t string) string {
 }
 
 // sysError is a failed system call's error: "call: text".
-func sysError(call string, code int) error {
+func sysError(call string, code i64) error {
     return error(format("%v: %v", callName(call), errorText(code)))
 }
 
@@ -596,7 +596,7 @@ func suits(network string, ip IP) bool {
 }
 
 // sockAddr is fd's local (peer 0) or remote address, "ip:port".
-func sockAddr(fd int, peer int) string {
+func sockAddr(fd i64, peer i64) string {
     let mut b [16]u8
     let n, port = sock_name(fd, peer, mut b[:])
     if n == 0 {
@@ -609,7 +609,7 @@ func sockAddr(fd int, peer int) string {
 
 // Listener is a TCP listener (Go's net.Listener). Dropping it closes it.
 struct Listener {
-    fd   int
+    fd   i64
     open bool
     net  string
     addr string
@@ -757,7 +757,7 @@ let wouldBlock = -1
 
 // readyWait is wait after a call that would block: until fd is ready,
 // with no limit when dl is zero.
-func readyWait(fd int, write int, dl time.Time) (bool, int) {
+func readyWait(fd i64, write i64, dl time.Time) (bool, i64) {
     if dl.IsZero() {
         let _ready, code = sock_wait(fd, write, -1)
         return false, code
@@ -768,7 +768,7 @@ func readyWait(fd int, write int, dl time.Time) (bool, int) {
 // wait waits until fd is ready (write 0: to read or accept), unless
 // deadline dl (if not zero) passes first: (true if it passed, an error
 // code).
-func wait(fd int, write int, dl time.Time) (bool, int) {
+func wait(fd i64, write i64, dl time.Time) (bool, i64) {
     if dl.IsZero() {
         return false, 0
     }
@@ -778,7 +778,7 @@ func wait(fd int, write int, dl time.Time) (bool, int) {
         let left = time.Until(dl)
         let mut ms = 0
         if left > 0 {
-            ms = (int(left) + 999999) / 1000000
+            ms = (i64(left) + 999999) / 1000000
         }
         let ready, code = sock_wait(fd, write, ms)
         if code != 0 || ready != 0 {
@@ -860,7 +860,7 @@ func (l mut Listener) drop() {
 // Conn is a TCP connection (Go's net.Conn): an io.Reader and io.Writer.
 // Dropping it closes it.
 struct Conn {
-    fd     int
+    fd     i64
     open   bool
     net    string
     local  string
@@ -869,7 +869,7 @@ struct Conn {
     wdl    time.Time
 }
 
-func newConn(fd int, network string) Conn {
+func newConn(fd i64, network string) Conn {
     return Conn{ fd: fd, open: true, net: network, local: sockAddr(fd, 0), remote: sockAddr(fd, 1) }
 }
 
@@ -938,7 +938,7 @@ func dial(network string, address string, dl time.Time) (Conn, error) {
     return Conn{}, first
 }
 
-func dialOne(network string, ip IP, port int, dl time.Time) (Conn, error) {
+func dialOne(network string, ip IP, port i64, dl time.Time) (Conn, error) {
     let at = JoinHostPort(ip.String(), strconv.Itoa(port))
     let mut ms = -1
     if !dl.IsZero() {
@@ -946,7 +946,7 @@ func dialOne(network string, ip IP, port int, dl time.Time) (Conn, error) {
         if left <= 0 {
             return Conn{}, opError("dial", network, "", at, os.ErrDeadlineExceeded)
         }
-        ms = (int(left) + 999999) / 1000000
+        ms = (i64(left) + 999999) / 1000000
     }
     let b = ip.sock()
     let mut mode = 0
@@ -971,7 +971,7 @@ func dialOne(network string, ip IP, port int, dl time.Time) (Conn, error) {
 
 // Read reads what has arrived, up to len(buf) bytes, waiting for some;
 // io.EOF once the other side has closed its end.
-func (c mut Conn) Read(buf mut []u8) (int, error) {
+func (c mut Conn) Read(buf mut []u8) (i64, error) {
     if !c.open {
         return 0, opError("read", c.net, c.local, c.remote, ErrClosed)
     }
@@ -1008,7 +1008,7 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
 }
 
 // Write sends all of data (or fails, with the count sent).
-func (c mut Conn) Write(data []u8) (int, error) {
+func (c mut Conn) Write(data []u8) (i64, error) {
     if !c.open {
         return 0, opError("write", c.net, c.local, c.remote, ErrClosed)
     }
@@ -1119,7 +1119,7 @@ func (c mut Conn) drop() {
 // one, truncated to len(buf)), or bound by ListenUDP (ReadFrom and
 // WriteTo, with "ip:port" addresses). Dropping it closes it.
 struct UDPConn {
-    fd     int
+    fd     i64
     open   bool
     net    string
     local  string
@@ -1268,7 +1268,7 @@ func ListenUDP(network string, address string) (UDPConn, error) {
 
 // ReadFrom receives a datagram into buf: its length and its sender's
 // "ip:port".
-func (c mut UDPConn) ReadFrom(buf mut []u8) (int, string, error) {
+func (c mut UDPConn) ReadFrom(buf mut []u8) (i64, string, error) {
     if !c.open {
         return 0, "", opError("read", c.net, "", c.local, ErrClosed)
     }
@@ -1299,13 +1299,13 @@ func (c mut UDPConn) ReadFrom(buf mut []u8) (int, string, error) {
         if code != 0 {
             return 0, "", opError("read", c.net, "", c.local, sysError("read", code))
         }
-        let port = (int(from[17]) << 8) | int(from[18])
-        return n, JoinHostPort(ipOf(from[1:17], int(from[0])).String(), strconv.Itoa(port)), error.No
+        let port = (i64(from[17]) << 8) | i64(from[18])
+        return n, JoinHostPort(ipOf(from[1:17], i64(from[0])).String(), strconv.Itoa(port)), error.No
     }
 }
 
 // WriteTo sends data as one datagram to addr ("ip:port").
-func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
+func (c mut UDPConn) WriteTo(data []u8, addr string) (i64, error) {
     if !c.open {
         return 0, opError("write", c.net, c.local, addr, ErrClosed)
     }
@@ -1346,7 +1346,7 @@ func (c mut UDPConn) WriteTo(data []u8, addr string) (int, error) {
 }
 
 // Read receives a datagram into buf (its length; 0 for an empty one).
-func (c mut UDPConn) Read(buf mut []u8) (int, error) {
+func (c mut UDPConn) Read(buf mut []u8) (i64, error) {
     if !c.open {
         return 0, opError("read", c.net, c.local, c.remote, ErrClosed)
     }
@@ -1377,7 +1377,7 @@ func (c mut UDPConn) Read(buf mut []u8) (int, error) {
 }
 
 // Write sends data as one datagram.
-func (c mut UDPConn) Write(data []u8) (int, error) {
+func (c mut UDPConn) Write(data []u8) (i64, error) {
     if !c.open {
         return 0, opError("write", c.net, c.local, c.remote, ErrClosed)
     }

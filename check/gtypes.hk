@@ -8,7 +8,7 @@ import "syntax"
 import "unicode/utf8"
 
 // llType returns the LLVM type of t, or "" if not supported yet.
-func (g mut Gen) llType(t int) string {
+func (g mut Gen) llType(t i64) string {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         if g.c.ts.list[t].IsInt {
@@ -59,7 +59,7 @@ func (g mut Gen) llType(t int) string {
 
 // mapEntryType is the LLVM type of one entry: the key (as an i64, or a
 // %str for string keys), then the value.
-func (g mut Gen) mapEntryType(mt int) string {
+func (g mut Gen) mapEntryType(mt i64) string {
     let mut k = "i64"
     if g.c.ts.u(g.c.ts.list[mt].Elem) == TString {
         k = "%str"
@@ -75,7 +75,7 @@ func (g mut Gen) mapEntryType(mt int) string {
 // encodedKey reports whether map mt's keys are structs, arrays or enums
 // with payloads: the runtime keys them by their encoding (keyEncFn), a
 // string.
-func (g Gen) encodedKey(mt int) bool {
+func (g Gen) encodedKey(mt i64) bool {
     if g.c.ts.kind(g.c.ts.list[mt].Elem) == KArray {
         return true
     }
@@ -87,12 +87,12 @@ func (g Gen) encodedKey(mt int) bool {
 }
 
 // mapArgs are the entry size (a constant) and whether keys are strings.
-func (g mut Gen) mapArgs(mt int) (string, string) {
+func (g mut Gen) mapArgs(mt i64) (string, string) {
     let es = sp("ptrtoint (ptr getelementptr (%s, ptr null, i64 1) to i64)", g.mapEntryType(mt))
     return es, boolStr(g.c.ts.u(g.c.ts.list[mt].Elem) == TString || g.encodedKey(mt))
 }
 
-func (g mut Gen) typeOf(t int, pos syntax.Pos) string {
+func (g mut Gen) typeOf(t i64, pos syntax.Pos) string {
     let lt = g.llType(t)
     if lt == "" {
         g.errorf(pos, sp("values of type %s", g.c.ts.str(t)))
@@ -102,7 +102,7 @@ func (g mut Gen) typeOf(t int, pos syntax.Pos) string {
 }
 
 // modDotted is a module's path as written in LLVM names.
-func (g Gen) modDotted(m int) string {
+func (g Gen) modDotted(m i64) string {
     if m < 0 || g.c.modPaths[m] == "" {
         return "main"
     }
@@ -111,7 +111,7 @@ func (g Gen) modDotted(m int) string {
 
 // namedType declares a struct or enum type once and returns its name; a
 // std/simd vector is an LLVM vector type.
-func (g mut Gen) namedType(t int) string {
+func (g mut Gen) namedType(t i64) string {
     let n = g.c.ts.namedOf(t)
     if g.c.ts.named[n].Vector {
         let at = g.c.ts.named[n].Fields[0]
@@ -142,7 +142,7 @@ func (g mut Gen) namedType(t int) string {
 
 // payloadWords bounds the size of an enum's largest payload, in 8-byte
 // words (each field rounded up to a word).
-func (g Gen) payloadWords(n int) int {
+func (g Gen) payloadWords(n i64) i64 {
     let mut max = 0
     for let mut i = 0; i < len(g.c.ts.named[n].VFields); i++ {
         let mut w = 0
@@ -157,7 +157,7 @@ func (g Gen) payloadWords(n int) int {
 }
 
 // words is an upper bound of t's size in 8-byte words.
-func (g Gen) words(t int) int {
+func (g Gen) words(t i64) i64 {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         if g.c.ts.u(t) == TString {
@@ -197,7 +197,7 @@ func (g Gen) words(t int) int {
 }
 
 // variantType is the LLVM struct of one variant's payload.
-func (g mut Gen) variantType(n int, idx int) string {
+func (g mut Gen) variantType(n i64, idx i64) string {
     let pos = g.c.ts.named[n].Pos
     let mut fs []string
     for let mut i = 0; i < len(g.c.ts.named[n].VFields[idx]); i++ {
@@ -208,7 +208,7 @@ func (g mut Gen) variantType(n int, idx int) string {
 
 // byPtr reports whether a read parameter of type t is passed as a pointer
 // (a borrow) rather than by value: values that own memory are.
-func (g mut Gen) byPtr(t int) bool {
+func (g mut Gen) byPtr(t i64) bool {
     let k = g.c.ts.kind(t)
     if k == KBasic {
         return g.c.ts.u(t) == TString || t == TError
@@ -234,7 +234,7 @@ func (g mut Gen) paramType(pt PType, pos syntax.Pos) string {
 }
 
 // needsDrop reports whether dropping a value of type t does anything.
-func (g mut Gen) needsDrop(t int) bool {
+func (g mut Gen) needsDrop(t i64) bool {
     if g.dropMemo.has(t) {
         let v, _ = g.dropMemo.get(t)
         return v
@@ -266,13 +266,13 @@ func (g mut Gen) needsDrop(t int) bool {
 
 // plainCopy reports whether a t is copied by copying its bits: a copy type
 // holding no chan handles (copying those retains them).
-func (g mut Gen) plainCopy(t int) bool {
+func (g mut Gen) plainCopy(t i64) bool {
     return g.c.isCopy(t) && !g.needsDrop(t)
 }
 
 // hasUserDrop reports whether t or something it holds by value has a drop
 // method (a zero value of it still needs dropping).
-func (g Gen) hasUserDrop(t int) bool {
+func (g Gen) hasUserDrop(t i64) bool {
     if g.c.ts.kind(t) == KArray {
         return g.hasUserDrop(g.c.ts.elem(t))
     }
@@ -308,7 +308,7 @@ func mangle(s string) string {
         if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' {
             out += str(r)
         } else {
-            append(mut out, "_" + strconv.FormatInt(int(r), 16) + "_")
+            append(mut out, "_" + strconv.FormatInt(i64(r), 16) + "_")
         }
     }
     return out
@@ -328,7 +328,7 @@ func (g mut Gen) sizeOf(lt string) string {
 // Helper writes a self-contained helper function; it has its own counter.
 struct Helper {
     sb  string
-    tmp int
+    tmp i64
 }
 
 func (h mut Helper) t() string {
@@ -353,7 +353,7 @@ func (h mut Helper) put(s string) {
 
 // arrayLoop emits, in helper h, the head of a loop over the n elements of
 // an array: it returns the index and the labels arrayEnd needs.
-func arrayLoop(h mut Helper, n int) (string, string, string, string, string) {
+func arrayLoop(h mut Helper, n i64) (string, string, string, string, string) {
     let pre = h.label("pre")
     let loop = h.label("loop")
     let body = h.label("body")
@@ -385,7 +385,7 @@ func arrayEnd(h mut Helper, i string, i1 string, loop string, step string, done 
 // eachEntry emits, in helper h, the head of a loop over the entries of map
 // m (a ptr, possibly null): it returns the entry's address and the labels
 // eachEnd needs.
-func (g mut Gen) eachEntry(h mut Helper, mt int, m string) (string, string, string, string, string) {
+func (g mut Gen) eachEntry(h mut Helper, mt i64, m string) (string, string, string, string, string) {
     let es, _ = g.mapArgs(mt)
     let n = h.t()
     h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
@@ -411,7 +411,7 @@ func (g mut Gen) eachEntry(h mut Helper, mt int, m string) (string, string, stri
 
 // eachEntryBack is eachEntry from the last entry to the first (closed by
 // eachEnd too).
-func (g mut Gen) eachEntryBack(h mut Helper, mt int, m string) (string, string, string, string, string) {
+func (g mut Gen) eachEntryBack(h mut Helper, mt i64, m string) (string, string, string, string, string) {
     let es, _ = g.mapArgs(mt)
     let n = h.t()
     h.line(sp("%s = call i64 @honk_map_len(ptr %s)", n, m))
@@ -447,7 +447,7 @@ func eachEnd(h mut Helper, i string, i1 string, loop string, done string) {
 }
 
 // emitDrop drops the value stored at addr.
-func (g mut Gen) emitDrop(addr string, t int) {
+func (g mut Gen) emitDrop(addr string, t i64) {
     if t == -1 {
         // a raw buffer (variadic arguments being collected): freed
         let b = g.newTmp()
@@ -462,7 +462,7 @@ func (g mut Gen) emitDrop(addr string, t int) {
 }
 
 // dropFn returns the function that drops a t stored at its argument.
-func (g mut Gen) dropFn(t int) string {
+func (g mut Gen) dropFn(t i64) string {
     if g.c.ts.u(t) == TString {
         return "@honk_str_free"
     }
@@ -607,7 +607,7 @@ func (g mut Gen) dropFn(t int) string {
     return name
 }
 
-func (g mut Gen) dropNamed(h mut Helper, t int) {
+func (g mut Gen) dropNamed(h mut Helper, t i64) {
     if g.c.ts.isIface(t) {
         // an owned interface: drop the boxed value with its type's drop
         h.line("call void @honk_iface_drop(ptr %p)")
@@ -638,7 +638,7 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
     let mut cases []string
     let mut bodies = ""
     for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
-        let mut drops []int
+        let mut drops []i64
         for let mut fi = len(g.c.ts.named[n].VFields[vi]) - 1; fi >= 0; fi-- {
             if g.needsDrop(g.c.ts.named[n].VFields[vi][fi]) {
                 append(mut drops, fi)
@@ -667,7 +667,7 @@ func (g mut Gen) dropNamed(h mut Helper, t int) {
 // eqFn returns the function that compares two structs or enums of type t
 // stored at its arguments: field by field; for enums the variant, then its
 // payload. Floats compare as IEEE (NaN != NaN).
-func (g mut Gen) eqFn(t int) string {
+func (g mut Gen) eqFn(t i64) string {
     let name = sp("@\"eq.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -770,7 +770,7 @@ func (g mut Gen) eqFn(t int) string {
 // order; for enums the variant's order, then its payload. Fields are
 // integers, runes, strings or such structs and enums (the checker's
 // unordered).
-func (g mut Gen) cmpFn(t int) string {
+func (g mut Gen) cmpFn(t i64) string {
     let name = sp("@\"cmp.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -845,7 +845,7 @@ func (g mut Gen) cmpFn(t int) string {
 
 // cmpFields orders the fields at two addresses, branching to lo or hi on
 // the first difference.
-func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []int, lo string, hi string) {
+func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []i64, lo string, hi string) {
     for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
@@ -857,7 +857,7 @@ func (g mut Gen) cmpFields(h mut Helper, st string, a string, b string, types []
 
 // cmpOne orders the values of type ft at ap and bp, branching to lo or hi
 // if they differ.
-func (g mut Gen) cmpOne(h mut Helper, ft int, ap string, bp string, lo string, hi string) {
+func (g mut Gen) cmpOne(h mut Helper, ft i64, ap string, bp string, lo string, hi string) {
     let c = h.t()
     if g.c.ts.u(ft) == TString {
         let x = h.t()
@@ -901,7 +901,7 @@ func (g mut Gen) cmpScalar(h mut Helper, lt string, signed bool, x string, y str
 
 // eqFields compares the fields at two addresses, branching to no on the
 // first difference.
-func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []int, no string) {
+func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []i64, no string) {
     for i in 0..len(types) {
         let ap = h.t()
         let bp = h.t()
@@ -913,7 +913,7 @@ func (g mut Gen) eqFields(h mut Helper, st string, a string, b string, types []i
 
 // eqOne compares the values of type ft at ap and bp, branching to no if
 // they differ.
-func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
+func (g mut Gen) eqOne(h mut Helper, ft i64, ap string, bp string, no string) {
     let eq = h.t()
     if g.c.ts.u(ft) == TString {
         let x = h.t()
@@ -965,7 +965,7 @@ func (g mut Gen) eqOne(h mut Helper, ft int, ap string, bp string, no string) {
 // their bytes, structs field by field, enums as their tag then the
 // variant's fields. Two keys are == exactly when their encodings are
 // equal (keys hold no floats).
-func (g mut Gen) keyEncFn(t int) string {
+func (g mut Gen) keyEncFn(t i64) string {
     let name = sp("@\"key.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -1040,7 +1040,7 @@ func (g mut Gen) keyEncFn(t int) string {
 
 // keyEncFields encodes the fields of the struct (or variant) of LLVM type
 // st at address a.
-func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
+func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []i64) {
     for i in 0..len(types) {
         let fp = h.t()
         h.line(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, st, a, str(i)))
@@ -1051,25 +1051,25 @@ func (g mut Gen) keyEncFields(h mut Helper, st string, a string, types []int) {
 // rcBlock is the LLVM type of the block an rc T (or weak T) points to:
 // the count of handles, the borrow state, the weak count (+1 for all the
 // handles), the value.
-func (g mut Gen) rcBlock(t int) string {
+func (g mut Gen) rcBlock(t i64) string {
     return sp("{ i64, i64, i64, %s }", g.llType(g.c.ts.elem(t)))
 }
 
 // isNamedValue reports whether t is a struct or enum (not an interface).
-func (g Gen) isNamedValue(t int) bool {
+func (g Gen) isNamedValue(t i64) bool {
     let n = g.c.ts.namedOf(t)
     return n >= 0 && g.c.ts.named[n].Kind != NIface
 }
 
 // isAggr reports whether t is a struct, enum or array: compared by its
 // eqFn and cmpFn.
-func (g Gen) isAggr(t int) bool {
+func (g Gen) isAggr(t i64) bool {
     return g.isNamedValue(t) || g.c.ts.kind(t) == KArray
 }
 
 // cloneFn returns the function that deep-copies the t stored at its
 // argument and returns the copy.
-func (g mut Gen) cloneFn(t int) string {
+func (g mut Gen) cloneFn(t i64) string {
     if g.c.ts.u(t) == TString {
         return "@honk_str_clone_at"
     }
@@ -1242,7 +1242,7 @@ func (g mut Gen) cloneFn(t int) string {
     return name
 }
 
-func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
+func (g mut Gen) cloneNamed(h mut Helper, t i64, lt string) {
     let n = g.c.ts.namedOf(t)
     if g.c.ts.named[n].Methods.has("clone") {
         let fd, _ = g.c.ts.named[n].Methods.get("clone")
@@ -1327,7 +1327,7 @@ func (g mut Gen) cloneNamed(h mut Helper, t int, lt string) {
 // a zero, chans/rc/weak/funcs absent, interfaces empty, errors error.No,
 // structs and arrays field by field (private fields too), enums their
 // first variant with a zero payload.
-func (g mut Gen) zeroFn(t int) string {
+func (g mut Gen) zeroFn(t i64) string {
     let name = sp("@\"zero.%s\"", mangle(g.c.ts.str(t)))
     if g.helpers.has(name) {
         return name
@@ -1395,7 +1395,7 @@ func (g mut Gen) zeroFn(t int) string {
 }
 
 // zeroOne branches to no unless the value of type t at p is zero.
-func (g mut Gen) zeroOne(h mut Helper, t int, p string, no string) {
+func (g mut Gen) zeroOne(h mut Helper, t i64, p string, no string) {
     let k = g.c.ts.kind(t)
     let ok = h.label("z")
     let c = h.t()

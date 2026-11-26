@@ -93,7 +93,7 @@ func (k PrivateKey) Bytes() []u8 {
 
 // truncated is hash cut to the order's size (its leftmost bytes; the
 // orders of P-256 and P-384 fill whole bytes).
-func truncated(hash []u8, size int) []u8 {
+func truncated(hash []u8, size i64) []u8 {
     if len(hash) > size {
         return clone(hash[0:size])
     }
@@ -139,7 +139,7 @@ func VerifyASN1(pub PublicKey, hash []u8, sig []u8) bool {
 
 // fixed is the big-endian integer b as exactly size bytes; false if it
 // does not fit.
-func fixed(b []u8, size int) ([]u8, bool) {
+func fixed(b []u8, size i64) ([]u8, bool) {
     let mut start = 0
     for start < len(b) && b[start] == 0 {
         start++
@@ -232,15 +232,15 @@ func encodeSig(r []u8, s []u8) []u8 {
 }
 
 // derLen reads a DER length at sig[at:]: (length, its bytes, ok).
-func derLen(sig []u8, at int) (int, int, bool) {
+func derLen(sig []u8, at i64) (i64, i64, bool) {
     if at >= len(sig) {
         return 0, 0, false
     }
     if sig[at] < 128 {
-        return int(sig[at]), 1, true
+        return i64(sig[at]), 1, true
     }
     if sig[at] == 0x81 && at + 1 < len(sig) && sig[at + 1] >= 128 {
-        return int(sig[at + 1]), 2, true
+        return i64(sig[at + 1]), 2, true
     }
     return 0, 0, false
 }

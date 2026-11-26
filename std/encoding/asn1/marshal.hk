@@ -6,7 +6,7 @@ import "slices"
 import "time"
 
 // int64Bytes is i as a minimal two's complement big-endian INTEGER body.
-func appendInt64(dst mut []u8, i int) {
+func appendInt64(dst mut []u8, i i64) {
     let mut n = 1
     let mut x = i
     for x > 127 {
@@ -22,7 +22,7 @@ func appendInt64(dst mut []u8, i int) {
     }
 }
 
-func base128IntLength(n int) int {
+func base128IntLength(n i64) i64 {
     if n == 0 {
         return 1
     }
@@ -33,7 +33,7 @@ func base128IntLength(n int) int {
     return l
 }
 
-func appendBase128Int(dst mut []u8, n int) {
+func appendBase128Int(dst mut []u8, n i64) {
     let l = base128IntLength(n)
     for let mut i = l - 1; i >= 0; i-- {
         let mut o = u8((n >> (i * 7)) & 0x7f)
@@ -74,7 +74,7 @@ func appendBigInt(dst mut []u8, n big.Int) {
     }
 }
 
-func appendLength(dst mut []u8, i int) {
+func appendLength(dst mut []u8, i i64) {
     let mut n = lengthLength(i)
     for n > 0 {
         append(mut dst, u8((i >> ((n - 1) * 8)) & 255))
@@ -82,7 +82,7 @@ func appendLength(dst mut []u8, i int) {
     }
 }
 
-func lengthLength(i0 int) int {
+func lengthLength(i0 i64) i64 {
     let mut numBytes = 1
     let mut i = i0
     for i > 255 {
@@ -114,7 +114,7 @@ func appendTagAndLength(dst mut []u8, t tagAndLength) {
     }
 }
 
-func appendObjectIdentifier(dst mut []u8, oid []int) error {
+func appendObjectIdentifier(dst mut []u8, oid []i64) error {
     if len(oid) < 2 || oid[0] > 2 || oid[0] < 2 && oid[1] >= 40 {
         return structural("invalid object identifier")
     }
@@ -160,12 +160,12 @@ func appendNumericString(dst mut []u8, s string) error {
     return error.No
 }
 
-func appendTwoDigits(dst mut []u8, v int) {
+func appendTwoDigits(dst mut []u8, v i64) {
     append(mut dst, u8('0' + (v / 10) % 10))
     append(mut dst, u8('0' + v % 10))
 }
 
-func appendFourDigits(dst mut []u8, v int) {
+func appendFourDigits(dst mut []u8, v i64) {
     append(mut dst, u8('0' + (v / 1000) % 10))
     append(mut dst, u8('0' + (v / 100) % 10))
     append(mut dst, u8('0' + (v / 10) % 10))
@@ -202,7 +202,7 @@ func appendGeneralizedTime(dst mut []u8, t time.Time) error {
 
 func appendTimeCommon(dst mut []u8, t time.Time) {
     let _y, month, day = t.Date()
-    appendTwoDigits(mut dst, int(month))
+    appendTwoDigits(mut dst, i64(month))
     appendTwoDigits(mut dst, day)
     let hour, min, sec = t.Clock()
     appendTwoDigits(mut dst, hour)
@@ -265,8 +265,8 @@ func makeBody[T any](dst mut []u8, v T, params fieldParameters) error {
                 append(mut dst, 0x00)
             }
         }
-        ~int, ~i8, ~i16, ~i32, ~i64 {
-            appendInt64(mut dst, int(v))
+        ~i64, ~i8, ~i16, ~i32, ~i64 {
+            appendInt64(mut dst, i64(v))
         }
         struct {
             return structBody(mut dst, v)
@@ -290,7 +290,7 @@ func makeBody[T any](dst mut []u8, v T, params fieldParameters) error {
                 let ?err = makeField(mut e, v[i], fp)
                 append(mut l, e)
             }
-            slices.SortFunc(mut l, func(a []u8, b []u8) int {
+            slices.SortFunc(mut l, func(a []u8, b []u8) i64 {
                 return bytes.Compare(a, b)
             })
             for b in l {
@@ -373,10 +373,10 @@ func isEmptySlice[T any](v T) bool {
 }
 
 // equalsDefault: an integer equal to the field's default value.
-func equalsDefault[T any](v T, d int) (bool, bool) {
+func equalsDefault[T any](v T, d i64) (bool, bool) {
     match type T {
-        ~int, ~i8, ~i16, ~i32, ~i64 {
-            return int(v) == d, true
+        ~i64, ~i8, ~i16, ~i32, ~i64 {
+            return i64(v) == d, true
         }
         else {
             return false, false

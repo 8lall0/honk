@@ -34,7 +34,7 @@ struct Cmd {
     Stdout io.Writer
     Stderr io.Writer
     err    error // LookPath's, reported by Run
-    status int
+    status i64
     done   bool
     wait   chan result // the running command's, after Start
     waited bool
@@ -48,13 +48,13 @@ struct job {
     dir     string
     env     []string
     inherit bool
-    fds     []int
+    fds     []i64
     input   []u8
 }
 
 // result is what run returned.
 struct result {
-    status int
+    status i64
     out    []u8
     errOut []u8
     err    error
@@ -65,7 +65,7 @@ struct result {
 // -2 (the null device) or, for stderr, -3 (stdout's pipe). It returns the
 // exit status (-N for a signal N), the captured output and error output,
 // and the error that kept the command from starting.
-func run(path string, cmdline string, args []string, dir string, env []string, inherit bool, fds []int, input []u8) (int, []u8, []u8, error)
+func run(path string, cmdline string, args []string, dir string, env []string, inherit bool, fds []i64, input []u8) (i64, []u8, []u8, error)
 func is_executable(path string) bool
 func windows() bool
 
@@ -117,7 +117,7 @@ func (c mut Cmd) CombinedOutput() ([]u8, error) {
 
 // ExitCode returns the exit status of the command, or -1 if it has not
 // exited (not run, failed to start, or killed by a signal).
-func (c Cmd) ExitCode() int {
+func (c Cmd) ExitCode() i64 {
     if !c.done || c.status < 0 {
         return -1
     }
@@ -171,7 +171,7 @@ func runJob(j own job, done chan result) {
 
 // execute runs the command; capture 1 captures stdout, 2 stdout and
 // stderr together.
-func (c mut Cmd) execute(capture int) ([]u8, error) {
+func (c mut Cmd) execute(capture i64) ([]u8, error) {
     let j, ?err = c.prepare(capture)
     let status, out, errOut, err = run(j.path, j.cmdline, j.args, j.dir, j.env, j.inherit, j.fds, j.input)
     c.waited = true
@@ -180,7 +180,7 @@ func (c mut Cmd) execute(capture int) ([]u8, error) {
 
 // prepare checks the command and gathers what run needs (reading a
 // Stdin that is not a file).
-func (c mut Cmd) prepare(capture int) (job, error) {
+func (c mut Cmd) prepare(capture i64) (job, error) {
     if c.done {
         return job{}, error("exec: already started")
     }
@@ -199,7 +199,7 @@ func (c mut Cmd) prepare(capture int) (job, error) {
             return job{}, error(format("chdir %v: not a directory", c.Dir))
         }
     }
-    let mut fds = make([]int, 3)
+    let mut fds = make([]i64, 3)
     let mut input []u8
     fds[0] = -2
     match c.Stdin {
@@ -227,7 +227,7 @@ func (c mut Cmd) prepare(capture int) (job, error) {
 // finish records how the command ended and hands its captured output to
 // the Writers that are not files; it returns the output (for Output) and
 // the command's error.
-func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
+func (c mut Cmd) finish(r own result, capture i64) ([]u8, error) {
     if r.err != error.No {
         return make([]u8, 0), take(mut r.err)
     }
@@ -253,7 +253,7 @@ func (c mut Cmd) finish(r own result, capture int) ([]u8, error) {
 
 // stream is how an output stream is passed: a file as it is, another
 // Writer through a pipe, nothing as the null device.
-func stream(w io.Writer) int {
+func stream(w io.Writer) i64 {
     if w is os.File(f) {
         return f.Fd()
     }

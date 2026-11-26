@@ -16,32 +16,32 @@ import "time"
 
 struct Addr {
     Street string `json:"street"`
-    Zip    int    `json:"zip,omitempty"`
+    Zip    i64    `json:"zip,omitempty"`
 }
 
 struct User {
-    ID      int            `json:"id"`
+    ID      i64            `json:"id"`
     Name    string         `json:"name"`
     Email   string         `json:"email,omitempty"`
-    Age     int            `json:"age,string"`
+    Age     i64            `json:"age,string"`
     Score   f64            `json:"score"`
     Small   f32            `json:"small"`
     Admin   bool           `json:"admin"`
     Tags    []string       `json:"tags"`
-    Meta    map[string]int `json:"meta"`
+    Meta    map[string]i64 `json:"meta"`
     Addr    Addr           `json:"addr"`
     Raw     []u8           `json:"raw"`
     Skip    string         `json:"-"`
     Dash    string         `json:"-,"`
-    Plain   int
-    Arr     [3]int         `json:"arr"`
+    Plain   i64
+    Arr     [3]i64         `json:"arr"`
     Zero    Addr           `json:"zero,omitzero"`
     When    time.Time      `json:"when"`
     Any     any            `json:"any"`
     Html    string         `json:"html"`
-    IntKeys map[int]string `json:"intkeys"`
+    IntKeys map[i64]string `json:"intkeys"`
     Nested  [][]f64        `json:"nested"`
-    unexp   int
+    unexp   i64
 }
 
 func show[T any](v T) {
@@ -55,10 +55,10 @@ func show[T any](v T) {
 }
 
 func encodeDemo() {
-    let mut meta map[string]int
+    let mut meta map[string]i64
     meta.set("z", 1)
     meta.set("a", 2)
-    let mut ik map[int]string
+    let mut ik map[i64]string
     ik.set(10, "ten")
     ik.set(2, "two")
     let mut inner []any
@@ -70,7 +70,7 @@ func encodeDemo() {
     let mut am map[string]any
     am.set("k", inner)
     let u = User{ ID: 1, Name: "Ada", Age: 36, Score: 1.5, Small: f32(0.1), Admin: true, Tags: []string{"a", "b"}, Meta: meta,
-        Addr: Addr{ Street: "Main", Zip: 123 }, Raw: []u8("hi!"), Skip: "x", Dash: "d", Plain: 7, Arr: [3]int{1, 2, 3},
+        Addr: Addr{ Street: "Main", Zip: 123 }, Raw: []u8("hi!"), Skip: "x", Dash: "d", Plain: 7, Arr: [3]i64{1, 2, 3},
         When: time.Date(2026, time.November, 20, 10, 30, 0, 500, time.UTC), Any: am, Html: "<a&b>", IntKeys: ik,
         Nested: [][]f64{[]f64{1e21, 1e-7}, []f64{0.000001, 123456789.0}} }
     show(u)
@@ -78,7 +78,7 @@ func encodeDemo() {
     let s, _ = string(b)
     fmt.Println(s)
     show(math.NaN())
-    let empty []int
+    let empty []i64
     show(empty)
     let em map[string]bool
     show(em)
@@ -91,7 +91,7 @@ func encodeDemo() {
 }
 
 struct In {
-    Zip int `json:"zip"`
+    Zip i64 `json:"zip"`
     N   u8
 }
 
@@ -99,8 +99,8 @@ struct T {
     A   string `json:"a"`
     In  In     `json:"in"`
     Arr []In
-    Q   int `json:"q,string"`
-    M   map[int]string
+    Q   i64 `json:"q,string"`
+    M   map[i64]string
 }
 
 func try(s string) {
@@ -122,7 +122,7 @@ func decodeDemo() {
     try(`{"a": "x", "in": 5, "q": "1"}`)
     try(`[1]`)
     try(`{"a": "x"`)
-    let mut n int
+    let mut n i64
     fmt.Println(json.Unmarshal([]u8(`1.5`), mut n), json.Unmarshal([]u8(`"s"`), mut n))
     let mut b []u8
     fmt.Println(json.Unmarshal([]u8(`"!!"`), mut b))
@@ -143,7 +143,7 @@ struct Doc {
 
 struct Ev {
     Kind string `json:"kind"`
-    N    int    `json:"n"`
+    N    i64    `json:"n"`
 }
 
 func streamDemo() {
@@ -213,7 +213,7 @@ func streamDemo() {
 
 struct Person {
     Name string `json:"name"`
-    Age  int    `json:"age"`
+    Age  i64    `json:"age"`
 }
 
 enum Color {
@@ -233,7 +233,7 @@ func heldDemo() {
     let b, err = json.Marshal(m)
     let s, _ = string(b)
     fmt.Println(s, err)
-    let ch = make(chan int, 1)
+    let ch = make(chan i64, 1)
     let mut bad map[string]any
     bad.set("c", ch)
     let _b2, err2 = json.Marshal(bad)

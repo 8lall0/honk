@@ -11,8 +11,8 @@ import "routine"
 import "strconv"
 import "thread"
 
-func apply(xs []int, f func(int) int) []int {
-    let mut out []int
+func apply(xs []i64, f func(i64) i64) []i64 {
+    let mut out []i64
     for i in 0..len(xs) {
         append(mut out, f(xs[i]))
     }
@@ -26,9 +26,9 @@ func each(names []string, f func(string)) {
 }
 
 // counter returns a function with its own state.
-func counter() func() int {
+func counter() func() i64 {
     let mut n = 0
-    return func() int {
+    return func() i64 {
         n++
         return n
     }
@@ -41,7 +41,7 @@ func greeter(greeting own string) func(string) string {
     }
 }
 
-func parseAll(xs []string, parse func(string) (int, error)) error {
+func parseAll(xs []string, parse func(string) (i64, error)) error {
     for i in 0..len(xs) {
         let n, ?err = parse(xs[i])
         fmt.Println("parsed", n)
@@ -52,7 +52,7 @@ func parseAll(xs []string, parse func(string) (int, error)) error {
 func main() {
     let gp = thread.NewPool(routine.NumCPU())
     let factor = 3
-    fmt.Println(apply([]int{1, 2, 3, 4}, func(x int) int {
+    fmt.Println(apply([]i64{1, 2, 3, 4}, func(x i64) i64 {
         return x * factor
     }))
 
@@ -70,7 +70,7 @@ func main() {
 
     // bound to a name, still a borrow
     let offset = 100
-    let add = func(x int) int {
+    let add = func(x i64) i64 {
         return x + offset
     }
     fmt.Println(add(1), add(2))
@@ -100,14 +100,14 @@ func main() {
 
     // ?err inside a closure
     let base = 10
-    let err = parseAll([]string{"1", "2", "x"}, func(s string) (int, error) {
+    let err = parseAll([]string{"1", "2", "x"}, func(s string) (i64, error) {
         let n, ?err = strconv.Atoi(s)
         return n * base, error.No
     })
     fmt.Println("error:", err)
 
     // a goroutine runs an own closure, which owns msg
-    let ch = make(chan int, 1)
+    let ch = make(chan i64, 1)
     let msg = "from a goroutine"
     gp.Go(func() {
         send(ch, len(msg))

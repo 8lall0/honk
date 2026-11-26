@@ -20,33 +20,33 @@ struct span {
 // a function (subprogram) or a function inlined into one, from .debug_info
 struct scope {
     spans      []span
-    origin     int // .debug_info offset of the DIE with the name (or -1)
+    origin     i64 // .debug_info offset of the DIE with the name (or -1)
     name       string
     artificial bool
-    parent     int // the enclosing scope (-1 for a subprogram)
-    callFile   int // where an inlined one was called (files index, -1: none)
-    callLine   int
-    callCol    int
+    parent     i64 // the enclosing scope (-1 for a subprogram)
+    callFile   i64 // where an inlined one was called (files index, -1: none)
+    callLine   i64
+    callCol    i64
 }
 
 // a line table row: from addr on, file:line:col (end: the sequence's end)
 struct row {
     addr u64
-    file int
-    line int
-    col  int
+    file i64
+    line i64
+    col  i64
     end  bool
 }
 
 // an attribute's specification in an abbreviation
 struct attrSpec {
-    name int
-    form int
+    name i64
+    form i64
     imp  i64 // DW_FORM_implicit_const's value
 }
 
 struct abbrev {
-    tag      int
+    tag      i64
     children bool
     attrs    []attrSpec
 }
@@ -56,15 +56,15 @@ struct dwarf {
     scopes []scope
     rows   []row
     files  []string
-    names  map[int]string // DIE offset → name
-    art    map[int]bool   // DIE offset → artificial
-    origin map[int]int    // DIE offset → its abstract origin
+    names  map[i64]string // DIE offset → name
+    art    map[i64]bool   // DIE offset → artificial
+    origin map[i64]i64    // DIE offset → its abstract origin
 }
 
 // a section's place in the file
 struct section {
-    off  int
-    size int
+    off  i64
+    size i64
 }
 
 // Print prints the trace of the return addresses in pcs (innermost
@@ -145,7 +145,7 @@ func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, po
             append(mut addrs, wrapSub(wrapSub(pc, bias), 1))
         }
     }
-    let mut chains [][]int
+    let mut chains [][]i64
     for a in addrs {
         append(mut chains, chainAt(d, a))
     }
@@ -188,7 +188,7 @@ func isGo(name string) bool {
 // callerPos is where the function of a frame was called: the first frame
 // from start on that is Honk code (artificial ones, thunks and helpers,
 // are skipped; a go statement's trampoline says "go at").
-func callerPos(d dwarf, chains [][]int, addrs []u64, start int) string {
+func callerPos(d dwarf, chains [][]i64, addrs []u64, start i64) string {
     for m in start..len(chains) {
         let ch = chains[m]
         if len(ch) == 0 {
@@ -256,7 +256,7 @@ func printFrames(names []string, poss []string, full bool) {
 }
 
 // chainAt is the scopes holding addr, outermost (the function) first.
-func chainAt(d dwarf, addr u64) []int {
+func chainAt(d dwarf, addr u64) []i64 {
     let mut inner = -1
     for i in 0..len(d.scopes) {
         if covers(d.scopes[i], addr) {
@@ -264,11 +264,11 @@ func chainAt(d dwarf, addr u64) []int {
             inner = i
         }
     }
-    let mut rev []int
+    let mut rev []i64
     for let mut s = inner; s >= 0; s = d.scopes[s].parent {
         append(mut rev, s)
     }
-    let mut ch []int
+    let mut ch []i64
     for let mut k = len(rev) - 1; k >= 0; k-- {
         append(mut ch, rev[k])
     }
@@ -307,7 +307,7 @@ func rowPos(d dwarf, addr u64) string {
     return "?"
 }
 
-func posText(file string, line int, col int) string {
+func posText(file string, line i64, col i64) string {
     if col == 0 {
         return file + ":" + str(line)
     }
@@ -322,19 +322,19 @@ func sections(b []u8, secs mut map[string]section) bool {
         if b[4] != 2 {
             return false // 32-bit
         }
-        let shoff = int(rd64(b, 0x28))
+        let shoff = i64(rd64(b, 0x28))
         let shentsize = rd16(b, 0x3a)
         let shnum = rd16(b, 0x3c)
         let shstrndx = rd16(b, 0x3e)
         if shoff <= 0 || shentsize < 0x40 || shoff + shnum * shentsize > len(b) || shstrndx >= shnum {
             return false
         }
-        let strOff = int(rd64(b, shoff + shstrndx * shentsize + 0x18))
+        let strOff = i64(rd64(b, shoff + shstrndx * shentsize + 0x18))
         for i in 0..shnum {
             let h = shoff + i * shentsize
             let name = cstr(b, strOff + rd32(b, h))
-            let off = int(rd64(b, h + 0x18))
-            let size = int(rd64(b, h + 0x20))
+            let off = i64(rd64(b, h + 0x18))
+            let size = i64(rd64(b, h + 0x20))
             if off >= 0 && size >= 0 && off + size <= len(b) {
                 secs.set(name, section{ off: off, size: size })
             }
@@ -366,7 +366,7 @@ func sections(b []u8, secs mut map[string]section) bool {
                 // a long name, in the COFF string table
                 let mut n = 0
                 for k in 1..len(name) {
-                    n = n * 10 + int(name[k] - '0')
+                    n = n * 10 + i64(name[k] - '0')
                 }
                 name = cstr(b, strtab + n)
             }
@@ -385,21 +385,21 @@ func sections(b []u8, secs mut map[string]section) bool {
     return false
 }
 
-func rd16(b []u8, at int) int {
+func rd16(b []u8, at i64) i64 {
     if at < 0 || at + 2 > len(b) {
         return 0
     }
-    return int(b[at]) | int(b[at + 1]) << 8
+    return i64(b[at]) | i64(b[at + 1]) << 8
 }
 
-func rd32(b []u8, at int) int {
+func rd32(b []u8, at i64) i64 {
     if at < 0 || at + 4 > len(b) {
         return 0
     }
-    return int(b[at]) | int(b[at + 1]) << 8 | int(b[at + 2]) << 16 | int(b[at + 3]) << 24
+    return i64(b[at]) | i64(b[at + 1]) << 8 | i64(b[at + 2]) << 16 | i64(b[at + 3]) << 24
 }
 
-func rd64(b []u8, at int) u64 {
+func rd64(b []u8, at i64) u64 {
     if at < 0 || at + 8 > len(b) {
         return 0
     }
@@ -412,7 +412,7 @@ func rd64(b []u8, at int) u64 {
 
 // cstr is the NUL-terminated string at at (empty if out of range or not
 // UTF-8).
-func cstr(b []u8, at int) string {
+func cstr(b []u8, at i64) string {
     if at < 0 || at >= len(b) {
         return ""
     }
@@ -435,21 +435,21 @@ func cstr(b []u8, at int) string {
 
 // a cursor over a section: past its end, every read gives 0
 struct cur {
-    at  int
-    end int
+    at  i64
+    end i64
 }
 
-func u8at(b []u8, c mut cur) int {
+func u8at(b []u8, c mut cur) i64 {
     if c.at >= c.end {
         c.at = c.end + 1
         return 0
     }
-    let v = int(b[c.at])
+    let v = i64(b[c.at])
     c.at++
     return v
 }
 
-func fixed(b []u8, c mut cur, n int) u64 {
+func fixed(b []u8, c mut cur, n i64) u64 {
     if c.at + n > c.end {
         c.at = c.end + 1
         return 0
@@ -527,14 +527,14 @@ func load(b []u8, secs map[string]section, d mut dwarf) bool {
     let mut c = cur{ at: info.off, end: info.off + info.size }
     for c.at + 11 <= c.end {
         let start = c.at
-        let length = int(fixed(b, mut c, 4))
+        let length = i64(fixed(b, mut c, 4))
         if length == 0xffffffff || length < 7 {
             return len(d.scopes) > 0 // 64-bit DWARF: not ours
         }
         let next = c.at + length
-        let version = int(fixed(b, mut c, 2))
+        let version = i64(fixed(b, mut c, 2))
         if version == 4 && next <= c.end {
-            let abbrOff = int(fixed(b, mut c, 4))
+            let abbrOff = i64(fixed(b, mut c, 4))
             let addrSize = u8at(b, mut c)
             let mut u = cur{ at: c.at, end: next }
             unit(b, secs, info.off, start, abbrOff, addrSize, mut u, mut d)
@@ -567,7 +567,7 @@ func load(b []u8, secs map[string]section, d mut dwarf) bool {
 }
 
 // abbrevs reads the abbreviation table at off.
-func abbrevs(b []u8, secs map[string]section, off int) map[u64]abbrev {
+func abbrevs(b []u8, secs map[string]section, off i64) map[u64]abbrev {
     let mut m map[u64]abbrev
     let sec, _ = secs.get(".debug_abbrev")
     let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
@@ -576,11 +576,11 @@ func abbrevs(b []u8, secs map[string]section, off int) map[u64]abbrev {
         if code == 0 {
             break
         }
-        let mut a = abbrev{ tag: int(uleb(b, mut c)) }
+        let mut a = abbrev{ tag: i64(uleb(b, mut c)) }
         a.children = u8at(b, mut c) != 0
         for c.at < c.end {
-            let name = int(uleb(b, mut c))
-            let form = int(uleb(b, mut c))
+            let name = i64(uleb(b, mut c))
+            let form = i64(uleb(b, mut c))
             if name == 0 && form == 0 {
                 break
             }
@@ -603,7 +603,7 @@ struct value {
 }
 
 // readForm reads a value of form at the cursor.
-func readForm(b []u8, secs map[string]section, form int, addrSize int, imp i64, c mut cur) value {
+func readForm(b []u8, secs map[string]section, form i64, addrSize i64, imp i64, c mut cur) value {
     match form {
         0x01 {
             return value{ n: fixed(b, mut c, addrSize) }
@@ -636,7 +636,7 @@ func readForm(b []u8, secs map[string]section, form int, addrSize int, imp i64, 
             return value{ s: readStr(b, mut c), str: true }
         }
         0x0e {
-            let off = int(fixed(b, mut c, 4))
+            let off = i64(fixed(b, mut c, 4))
             if !secs.has(".debug_str") {
                 return value{ str: true }
             }
@@ -649,23 +649,23 @@ func readForm(b []u8, secs map[string]section, form int, addrSize int, imp i64, 
         // blocks: a length, then the bytes (the length is read before
         // the cursor moves past it)
         0x0a {
-            let n = int(fixed(b, mut c, 1))
+            let n = i64(fixed(b, mut c, 1))
             c.at += n
         }
         0x03 {
-            let n = int(fixed(b, mut c, 2))
+            let n = i64(fixed(b, mut c, 2))
             c.at += n
         }
         0x04 {
-            let n = int(fixed(b, mut c, 4))
+            let n = i64(fixed(b, mut c, 4))
             c.at += n
         }
         0x09, 0x18 {
-            let n = int(uleb(b, mut c))
+            let n = i64(uleb(b, mut c))
             c.at += n
         }
         0x16 {
-            let f = int(uleb(b, mut c))
+            let f = i64(uleb(b, mut c))
             return readForm(b, secs, f, addrSize, imp, mut c)
         }
         0x21 {
@@ -680,9 +680,9 @@ func readForm(b []u8, secs map[string]section, form int, addrSize int, imp i64, 
 
 // unit reads the DIEs of a unit (u: after its header): its line table,
 // then its functions and the functions inlined in them.
-func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, addrSize int, u mut cur, d mut dwarf) {
+func unit(b []u8, secs map[string]section, infoOff i64, start i64, abbrOff i64, addrSize i64, u mut cur, d mut dwarf) {
     let abbrs = abbrevs(b, secs, abbrOff)
-    let mut stack []int // the scope open at each DIE depth (-1: none)
+    let mut stack []i64 // the scope open at each DIE depth (-1: none)
     let mut fileBase = len(d.files)
     let mut base = u64(0) // the unit's base address (its low_pc)
     let mut first = true
@@ -727,29 +727,29 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
                     hiOff = at.form != 0x01
                 }
                 0x55 {
-                    ranges = int(v.n)
+                    ranges = i64(v.n)
                 }
                 0x31, 0x47 {
                     if at.form == 0x10 {
-                        origin = int(v.n)
+                        origin = i64(v.n)
                     } else {
-                        origin = start - infoOff + int(v.n)
+                        origin = start - infoOff + i64(v.n)
                     }
                 }
                 0x34 {
                     art = v.n != 0
                 }
                 0x10 {
-                    stmt = int(v.n)
+                    stmt = i64(v.n)
                 }
                 0x58 {
-                    cfile = int(v.n)
+                    cfile = i64(v.n)
                 }
                 0x59 {
-                    cline = int(v.n)
+                    cline = i64(v.n)
                 }
                 0x57 {
-                    ccol = int(v.n)
+                    ccol = i64(v.n)
                 }
                 0x1b {
                     compDir = v.s
@@ -816,7 +816,7 @@ func unit(b []u8, secs map[string]section, infoOff int, start int, abbrOff int, 
 }
 
 // rangeList reads a .debug_ranges list (DWARF 4).
-func rangeList(b []u8, secs map[string]section, off int, base u64, spans mut []span) {
+func rangeList(b []u8, secs map[string]section, off i64, base u64, spans mut []span) {
     if !secs.has(".debug_ranges") {
         return
     }
@@ -840,10 +840,10 @@ func rangeList(b []u8, secs map[string]section, off int, base u64, spans mut []s
 // lines reads the line table at off (DWARF 2-4) into d's rows and files
 // (directory/name, relative to compDir, the unit's directory, as
 // positions are).
-func lines(b []u8, secs map[string]section, off int, addrSize int, compDir string, d mut dwarf) {
+func lines(b []u8, secs map[string]section, off i64, addrSize i64, compDir string, d mut dwarf) {
     let sec, _ = secs.get(".debug_line")
     let mut c = cur{ at: sec.off + off, end: sec.off + sec.size }
-    let length = int(fixed(b, mut c, 4))
+    let length = i64(fixed(b, mut c, 4))
     if length == 0xffffffff {
         return
     }
@@ -852,11 +852,11 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
         return
     }
     c.end = end
-    let version = int(fixed(b, mut c, 2))
+    let version = i64(fixed(b, mut c, 2))
     if version < 2 || version > 4 {
         return
     }
-    let hlen = int(fixed(b, mut c, 4))
+    let hlen = i64(fixed(b, mut c, 4))
     let prog = c.at + hlen
     let minInst = u64(u8at(b, mut c))
     if version >= 4 {
@@ -869,7 +869,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
     }
     let lineRange = u8at(b, mut c)
     let opBase = u8at(b, mut c)
-    let mut opLens []int
+    let mut opLens []i64
     for let mut k = 1; k < opBase; k++ {
         append(mut opLens, u8at(b, mut c))
     }
@@ -881,7 +881,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
     let fileBase = len(d.files)
     for c.at < c.end && b[c.at] != 0 {
         let mut name = readStr(b, mut c)
-        let dir = int(uleb(b, mut c))
+        let dir = i64(uleb(b, mut c))
         let _ = uleb(b, mut c) // time, size
         let _ = uleb(b, mut c)
         if dir > 0 && dir <= len(dirs) && (len(name) == 0 || name[0] != '/') {
@@ -912,7 +912,7 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
         }
         match op {
             0 {
-                let n = int(uleb(b, mut c))
+                let n = i64(uleb(b, mut c))
                 let next = c.at + n
                 let sub = u8at(b, mut c)
                 match sub {
@@ -938,13 +938,13 @@ func lines(b []u8, secs map[string]section, off int, addrSize int, compDir strin
                 addr = wrapAdd(addr, uleb(b, mut c) * minInst)
             }
             3 {
-                line += int(sleb(b, mut c))
+                line += i64(sleb(b, mut c))
             }
             4 {
-                file = int(uleb(b, mut c))
+                file = i64(uleb(b, mut c))
             }
             5 {
-                col = int(uleb(b, mut c))
+                col = i64(uleb(b, mut c))
             }
             8 {
                 addr = wrapAdd(addr, u64((255 - opBase) / lineRange) * minInst)

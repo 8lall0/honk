@@ -28,25 +28,25 @@ func pair() Pair {
 // Num has a drop method: a copy field read out of a temporary Num leaves
 // the temporary whole, dropped by its method (it was skipped once)
 struct Num {
-    n int
+    n i64
 }
 
 func (x mut Num) drop() {
     fmt.Println(fmt.Sprintf("drop num %v", x.n))
 }
 
-func num(n int) Num {
+func num(n i64) Num {
     return Num{ n: n }
 }
 
-func numField(n int) int {
+func numField(n i64) i64 {
     return num(n).n
 }
 
 // a return (or break, continue) inside an if drops what it leaves in
 // order, innermost first: the body's locals, then the condition's
 // temporary, then the function's locals
-func early() int {
+func early() i64 {
     let _outer = res("outer local")
     if res("early condition").name != "" {
         let _inner = res("inner local")
@@ -75,7 +75,7 @@ func main() {
     }
     // an element of a temporary moves out as a copy; the slice drops its own
     let second = []string{"zero", "one"}[1]
-    let third = [][]int{[]int{1}, []int{2, 3}}[1]
+    let third = [][]i64{[]i64{1}, []i64{2, 3}}[1]
     fmt.Println(second, len(third))
     // the right operand of && and || may not run, nor create its temporaries
     for k in 0..3 {

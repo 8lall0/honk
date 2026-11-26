@@ -16,8 +16,8 @@ let errUnsupportedTE = error("unsupported transfer encoding")
 
 // transport is a connection HTTP runs over: a net.Conn, or a tls.Conn.
 interface transport {
-    mut Read(buf mut []u8) (int, error)
-    mut Write(data []u8) (int, error)
+    mut Read(buf mut []u8) (i64, error)
+    mut Write(data []u8) (i64, error)
     mut Close() error
     mut CloseWrite() error
     mut SetDeadline(t time.Time) error
@@ -30,13 +30,13 @@ interface transport {
 // call (a reader cannot hold the borrow).
 struct reader {
     buf   []u8
-    start int // the unread bytes are buf[start:]
+    start i64 // the unread bytes are buf[start:]
 }
 
 // readRoom is what fill adds to the buffer for one read.
 let readRoom = [4096]u8{}
 
-func (r reader) buffered() int {
+func (r reader) buffered() i64 {
     return len(r.buf) - r.start
 }
 
@@ -58,7 +58,7 @@ func (r mut reader) fill(c mut transport) error {
 
 // line is the next line without its "\r\n" (or "\n"); errTooLarge past
 // limit bytes, io.ErrUnexpectedEOF (io.EOF before any byte) at the end.
-func (r mut reader) line(c mut transport, limit int) (string, error) {
+func (r mut reader) line(c mut transport, limit i64) (string, error) {
     let mut scanned = 0 // bytes after start known to hold no newline
     for {
         for let mut i = r.start + scanned; i < len(r.buf); i++ {
@@ -90,7 +90,7 @@ func (r mut reader) line(c mut transport, limit int) (string, error) {
 }
 
 // take appends the next n bytes to out.
-func (r mut reader) take(c mut transport, n int, out mut []u8) error {
+func (r mut reader) take(c mut transport, n i64, out mut []u8) error {
     let mut left = n
     for left > 0 {
         if r.buffered() == 0 {
@@ -117,7 +117,7 @@ func (r mut reader) take(c mut transport, n int, out mut []u8) error {
 
 // rest appends all that c sends until it closes (errBodyTooLarge past
 // limit bytes).
-func (r mut reader) rest(c mut transport, out mut []u8, limit int) error {
+func (r mut reader) rest(c mut transport, out mut []u8, limit i64) error {
     for {
         for i in r.start..len(r.buf) {
             append(mut out, r.buf[i])
@@ -140,7 +140,7 @@ func (r mut reader) rest(c mut transport, out mut []u8, limit int) error {
 // textproto.ReadMIMEHeader: "Key: value", keys canonical unless they hold
 // a space, values trimmed, lines starting with a space or tab continuing
 // the previous one). budget is what the header may take in all.
-func (r mut reader) header(c mut transport, h mut Header, budget mut int) error {
+func (r mut reader) header(c mut transport, h mut Header, budget mut i64) error {
     let mut first = true
     for {
         let mut line, ?err = r.line(mut c, budget)
@@ -200,14 +200,14 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut int) error 
 }
 
 // parseVersion parses "HTTP/x.y" (one digit each).
-func parseVersion(v string) (int, int, bool) {
+func parseVersion(v string) (i64, i64, bool) {
     if len(v) != 8 || !strings.HasPrefix(v, "HTTP/") || v[6] != '.' {
         return 0, 0, false
     }
     if v[5] < '0' || v[5] > '9' || v[7] < '0' || v[7] > '9' {
         return 0, 0, false
     }
-    return int(v[5] - '0'), int(v[7] - '0'), true
+    return i64(v[5] - '0'), i64(v[7] - '0'), true
 }
 
 func validMethod(m string) bool {
@@ -225,7 +225,7 @@ func validMethod(m string) bool {
 // body reads a message's body as h frames it, appending to out:
 // chunked, Content-Length, or (untilClose) up to the end; limit bounds
 // it (errBodyTooLarge).
-func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit int, untilClose bool) error {
+func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit i64, untilClose bool) error {
     let te = h.Values("Transfer-Encoding")
     if len(te) > 0 {
         if len(te) != 1 || !strings.EqualFold(strings.TrimSpace(te[0]), "chunked") {
@@ -251,7 +251,7 @@ func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit int,
 
 // contentLength is the Content-Length the values give (Go's: all equal,
 // digits only).
-func contentLength(cls []string) (int, error) {
+func contentLength(cls []string) (i64, error) {
     let first = strings.TrimSpace(cls[0])
     for let mut i = 1; i < len(cls); i++ {
         if strings.TrimSpace(cls[i]) != first {
@@ -266,14 +266,14 @@ func contentLength(cls []string) (int, error) {
         if first[i] < '0' || first[i] > '9' || n > 1000000000000000 {
             return 0, error(format("bad Content-Length %v", strconv.Quote(first)))
         }
-        n = n * 10 + int(first[i] - '0')
+        n = n * 10 + i64(first[i] - '0')
     }
     return n, error.No
 }
 
 // chunked decodes a chunked body: hex size lines (extensions after ';'
 // ignored), the data, then trailer lines (added to h) up to an empty line.
-func (r mut reader) chunked(c mut transport, h mut Header, out mut []u8, limit int) error {
+func (r mut reader) chunked(c mut transport, h mut Header, out mut []u8, limit i64) error {
     for {
         let line, ?err = r.line(mut c, 4096)
         let mut size = strings.TrimSpace(line)

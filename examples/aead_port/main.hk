@@ -16,7 +16,7 @@ import "os"
 import "os/exec"
 import "strings"
 
-func gen(n int, seed int) []u8 {
+func gen(n i64, seed i64) []u8 {
     let mut out = make([]u8, n)
     let mut x = seed
     for i in 0..n {
@@ -26,7 +26,7 @@ func gen(n int, seed int) []u8 {
     return out
 }
 
-func tail(n int) int {
+func tail(n i64) i64 {
     if n > 40 {
         return n - 40
     }
@@ -35,9 +35,9 @@ func tail(n int) int {
 
 func results() string {
     let mut b = strings.Builder{}
-    let lens = []int{0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 1000, 4096, 4099}
-    for ks in []int{16, 24, 32} {
-        for ns in []int{12, 8} {
+    let lens = []i64{0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 1000, 4096, 4099}
+    for ks in []i64{16, 24, 32} {
+        for ns in []i64{12, 8} {
             for n in lens {
                 let key = gen(ks, n + ks)
                 let blk, _ = aes.NewCipher(key)
@@ -84,7 +84,7 @@ func results() string {
     ab.Encrypt(mut enc, gen(16, 6))
     ab.Decrypt(mut dec, enc)
     b.WriteString(fmt.Sprintf("block %v %v\n", hex.EncodeToString(enc), hex.EncodeToString(dec) == hex.EncodeToString(gen(16, 6))))
-    for n in []int{0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 4096, 100000} {
+    for n in []i64{0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1000, 4096, 100000} {
         let d = gen(n, n)
         let a = sha256.Sum256(d)
         let s224 = sha256.Sum224(d)

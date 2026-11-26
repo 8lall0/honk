@@ -8,7 +8,7 @@ let ModeRead = 0
 let ModeMut = 1
 let ModeOwn = 2
 
-func ModeName(m int) string {
+func ModeName(m i64) string {
     if m == ModeMut {
         return "mut"
     }
@@ -34,35 +34,35 @@ enum TypeExpr {
 }
 
 struct NamedType {
-    Id   int
+    Id   i64
     Pos  Pos
     Mod  string // import name for mod.Type, else ""
     Name string
-    Args []TypeExpr // type arguments: Stack[int]
+    Args []TypeExpr // type arguments: Stack[i64]
 }
 
 struct PtrType {
-    Id   int
+    Id   i64
     Pos  Pos
     Elem *TypeExpr
 }
 
 struct SliceType {
-    Id   int
+    Id   i64
     Pos  Pos
     Elem *TypeExpr
 }
 
 // ArrayType is [N]T: N is a constant expression.
 struct ArrayType {
-    Id   int
+    Id   i64
     Pos  Pos
     Len  *Expr
     Elem *TypeExpr
 }
 
 struct MapType {
-    Id  int
+    Id  i64
     Pos Pos
     Key *TypeExpr
     Val *TypeExpr
@@ -70,27 +70,27 @@ struct MapType {
 
 // RcType is rc T: a shared, counted handle to a T.
 struct RcType {
-    Id   int
+    Id   i64
     Pos  Pos
     Elem *TypeExpr
 }
 
 struct ChanType {
-    Id   int
+    Id   i64
     Pos  Pos
     Elem *TypeExpr
 }
 
 struct FuncType {
-    Id      int
+    Id      i64
     Pos     Pos
     Params  []ParamType
     Results []TypeExpr
 }
 
-// ParamType is a parameter mode plus type, as in func(mut []int, own string).
+// ParamType is a parameter mode plus type, as in func(mut []i64, own string).
 struct ParamType {
-    Mode     int
+    Mode     i64
     Type     TypeExpr
     Variadic bool
 }
@@ -98,23 +98,23 @@ struct ParamType {
 // ---------- declarations ----------
 
 struct ImportDecl {
-    Id    int
+    Id    i64
     Pos   Pos
     Alias string // "" means the last path segment
     Path  string
 }
 
 struct Param {
-    Id       int
+    Id       i64
     Pos      Pos
     Name     string
-    Mode     int
+    Mode     i64
     Type     TypeExpr // the element type when Variadic
     Variadic bool
 }
 
 struct FuncDecl {
-    Id         int
+    Id         i64
     Pos        Pos
     HasRecv    bool
     Recv       Param
@@ -129,14 +129,14 @@ struct FuncDecl {
 
 // TypeParam is a type parameter of a generic declaration: T any.
 struct TypeParam {
-    Id         int
+    Id         i64
     Pos        Pos
     Name       string
     Constraint TypeExpr // any, copy, comparable, ordered, number, clonable, or an interface
 }
 
 struct Field {
-    Id     int
+    Id     i64
     Pos    Pos
     Name   string
     Type   TypeExpr
@@ -148,7 +148,7 @@ struct Field {
 }
 
 struct StructDecl {
-    Id         int
+    Id         i64
     Pos        Pos
     Name       string
     Fields     []Field
@@ -156,14 +156,14 @@ struct StructDecl {
 }
 
 struct Variant {
-    Id     int
+    Id     i64
     Pos    Pos
     Name   string
     Fields []TypeExpr
 }
 
 struct EnumDecl {
-    Id         int
+    Id         i64
     Pos        Pos
     Name       string
     Variants   []Variant
@@ -171,7 +171,7 @@ struct EnumDecl {
 }
 
 struct InterfaceDecl {
-    Id      int
+    Id      i64
     Pos     Pos
     Name    string
     Methods []IfaceMethod
@@ -179,26 +179,26 @@ struct InterfaceDecl {
 }
 
 struct IfaceMethod {
-    Id      int
+    Id      i64
     Pos     Pos
     Name    string
-    Recv    int // the receiver mode
+    Recv    i64 // the receiver mode
     Params  []Param
     Results []TypeExpr
 }
 
 struct ConstDecl {
-    Id    int
+    Id    i64
     Pos   Pos
     Name  string
     Type  TypeExpr
     Value Expr
 }
 
-// TypeDecl is a defined type: type Duration int (a basic integer type of
+// TypeDecl is a defined type: type Duration i64 (a basic integer type of
 // its own).
 struct TypeDecl {
-    Id    int
+    Id    i64
     Pos   Pos
     Name  string
     Under TypeExpr
@@ -238,14 +238,14 @@ enum Stmt {
 }
 
 struct Block {
-    Id    int
+    Id    i64
     Pos   Pos
     Stmts []Stmt
 }
 
 // Binding is one name on the left of a let: x, _, or ?err.
 struct Binding {
-    Id    int
+    Id    i64
     Pos   Pos
     Name  string
     Check bool
@@ -253,7 +253,7 @@ struct Binding {
 }
 
 struct LetStmt {
-    Id        int
+    Id        i64
     Pos       Pos
     Mut       bool
     Names     []Binding
@@ -263,7 +263,7 @@ struct LetStmt {
 }
 
 struct AssignStmt {
-    Id       int
+    Id       i64
     Pos      Pos
     Target   Expr
     Value    Expr
@@ -273,14 +273,14 @@ struct AssignStmt {
 // MultiAssignStmt is a, b = f() or a, b = x, y: every value first (moved
 // as by =), then the targets in order; _ discards a value.
 struct MultiAssignStmt {
-    Id      int
+    Id      i64
     Pos     Pos
     Targets []Expr
     Values  []Expr
 }
 
 struct IfStmt {
-    Id   int
+    Id   i64
     Pos  Pos
     Cond Expr
     Then Block
@@ -288,7 +288,7 @@ struct IfStmt {
 }
 
 struct ForStmt {
-    Id      int
+    Id      i64
     Pos     Pos
     HasInit bool
     Init    LetStmt
@@ -311,26 +311,26 @@ struct ForStmt {
 }
 
 struct BranchStmt {
-    Id    int
+    Id    i64
     Pos   Pos
     Label string // break outer: the loop labeled outer, else the innermost
 }
 
 struct ReturnStmt {
-    Id     int
+    Id     i64
     Pos    Pos
     Values []Expr
 }
 
 struct ExprStmt {
-    Id  int
+    Id  i64
     Pos Pos
     X   Expr
 }
 
 // HandlerStmt is ?err { ... }.
 struct HandlerStmt {
-    Id   int
+    Id   i64
     Pos  Pos
     Name string
     Body Block
@@ -338,7 +338,7 @@ struct HandlerStmt {
 
 // SelectArm is a receive (let v, ok = recv(ch)) or a send (send(ch, own v)).
 struct SelectArm {
-    Id     int
+    Id     i64
     Pos    Pos
     IsRecv bool
     Recv   LetStmt
@@ -347,7 +347,7 @@ struct SelectArm {
 }
 
 struct SelectStmt {
-    Id      int
+    Id      i64
     Pos     Pos
     Arms    []SelectArm
     HasElse bool
@@ -360,7 +360,7 @@ struct SelectStmt {
 // type for interface subjects); the checker expands the statement into
 // an if chain (Info.Ranges).
 struct MatchStmt {
-    Id      int
+    Id      i64
     Pos     Pos
     Subject Expr
     Arms    []MatchArm
@@ -384,7 +384,7 @@ struct MatchStmt {
 }
 
 struct MatchArm {
-    Id       int
+    Id       i64
     Pos      Pos
     Patterns []Expr
     Body     Block
@@ -394,9 +394,9 @@ struct MatchArm {
 // TypePattern is one pattern of a match type arm: a type (names that are
 // not types bind to the matching part: []E), or a kind of type.
 struct TypePattern {
-    Id    int
+    Id    i64
     Pos   Pos
-    Kind  int      // TPType, TPStruct, TPEnum, TPInterface, TPImplements
+    Kind  i64      // TPType, TPStruct, TPEnum, TPInterface, TPImplements
     Type  TypeExpr // TPType: the pattern; TPImplements: the interface
     Tilde bool     // ~T: T or a defined type over T
 }
@@ -411,7 +411,7 @@ let (
 
 // AsmStmt is asm(operands) { text }.
 struct AsmStmt {
-    Id       int
+    Id       i64
     Pos      Pos
     Operands []AsmOperand
     Text     string
@@ -421,7 +421,7 @@ struct AsmStmt {
 // AsmOperand is in x: "reg", mut x: "reg" (a slice or array's memory,
 // writable), out x: "reg" or clobber "reg" (no Var).
 struct AsmOperand {
-    Id     int
+    Id     i64
     Pos    Pos
     Kind   string
     HasVar bool
@@ -455,43 +455,43 @@ enum Expr {
 }
 
 struct Ident {
-    Id   int
+    Id   i64
     Pos  Pos
     Name string
 }
 
 // BasicLit is an integer or float literal, as written.
 struct BasicLit {
-    Id   int
+    Id   i64
     Pos  Pos
     Text string
 }
 
 struct StringLit {
-    Id  int
+    Id  i64
     Pos Pos
     Val string
 }
 
 struct RuneLit {
-    Id  int
+    Id  i64
     Pos Pos
     Val rune
 }
 
 struct BoolLit {
-    Id  int
+    Id  i64
     Pos Pos
     Val bool
 }
 
 struct NilLit {
-    Id  int
+    Id  i64
     Pos Pos
 }
 
 struct BinaryExpr {
-    Id  int
+    Id  i64
     Pos Pos
     Op  string
     L   *Expr
@@ -499,7 +499,7 @@ struct BinaryExpr {
 }
 
 struct UnaryExpr {
-    Id  int
+    Id  i64
     Pos Pos
     Op  string
     X   *Expr
@@ -507,20 +507,20 @@ struct UnaryExpr {
 
 // Arg is a call argument with its call-site mode marker.
 struct Arg {
-    Mode   int
+    Mode   i64
     X      Expr
     Spread bool // xs...: a slice passed as the variadic arguments
 }
 
 struct CallExpr {
-    Id   int
+    Id   i64
     Pos  Pos
     Fun  *Expr
     Args []Arg
 }
 
 struct SelectorExpr {
-    Id   int
+    Id   i64
     Pos  Pos
     X    *Expr
     Name string
@@ -529,7 +529,7 @@ struct SelectorExpr {
 // IndexExpr is x[i], or the view x[lo:hi] (Slice; lo and hi may be
 // ENone).
 struct IndexExpr {
-    Id    int
+    Id    i64
     Pos   Pos
     X     *Expr
     Index *Expr
@@ -538,7 +538,7 @@ struct IndexExpr {
 }
 
 struct FieldInit {
-    Id     int
+    Id     i64
     Pos    Pos
     Name   string
     Value  Expr // the field's value; a defined map literal's key when HasKey
@@ -547,16 +547,16 @@ struct FieldInit {
 }
 
 struct StructLit {
-    Id     int
+    Id     i64
     Pos    Pos
     Mod    string // import name for mod.Type{...}
     Type   string
     Fields []FieldInit
-    Args   []TypeExpr // Stack[int]{...}
+    Args   []TypeExpr // Stack[i64]{...}
 }
 
 struct ArrayLit {
-    Id    int
+    Id    i64
     Pos   Pos
     Elem  *TypeExpr
     Elems []Expr
@@ -564,16 +564,16 @@ struct ArrayLit {
     Len   *Expr // N, if Fixed
 }
 
-// TypeArg is a type used as a call argument, as in make([]int, 3).
+// TypeArg is a type used as a call argument, as in make([]i64, 3).
 struct TypeArg {
-    Id   int
+    Id   i64
     Pos  Pos
     Type TypeExpr
 }
 
 // IsExpr is v is Variant(a, b), or v is mod.Variant(a, b).
 struct IsExpr {
-    Id       int
+    Id       i64
     Pos      Pos
     X        *Expr
     Mod      string
@@ -581,7 +581,7 @@ struct IsExpr {
     Variant  string
     Bindings []Binding // "_" ignores a field
     HasParen bool
-    HasType  bool     // a composite type test: x is []int(v)
+    HasType  bool     // a composite type test: x is []i64(v)
     Type     TypeExpr // if HasType
 }
 
@@ -589,25 +589,25 @@ struct IsExpr {
 // FuncLit is a function literal (a closure): func(params) results { body },
 // or own func(...) to move its captures in.
 struct FuncLit {
-    Id      int
+    Id      i64
     Pos     Pos
     Own     bool
     Params  []Param
     Results []TypeExpr
     Body    Block
-    End     int // the last node id inside it (its nodes are Id..End)
+    End     i64 // the last node id inside it (its nodes are Id..End)
 }
 
-// InstExpr is an explicit instantiation of a generic function: Max[int].
+// InstExpr is an explicit instantiation of a generic function: Max[i64].
 struct InstExpr {
-    Id   int
+    Id   i64
     Pos  Pos
     X    *Expr
     Args []TypeExpr
 }
 
 struct GoExpr {
-    Id   int
+    Id   i64
     Pos  Pos
     Call CallExpr
 }

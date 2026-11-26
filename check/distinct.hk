@@ -17,11 +17,11 @@ struct DCheck {
 
 struct DArg {
     x     syntax.Expr
-    root  int
+    root  i64
     segs  []string
     mut_  bool
-    group int
-    at    int // the position of the index the checks compare, or -1
+    group i64
+    at    i64 // the position of the index the checks compare, or -1
 }
 
 // distinctPlan runs before a call's arguments are walked (own.hk). Two
@@ -41,7 +41,7 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
     let mut xs []syntax.Expr
-    let mut modes []int
+    let mut modes []i64
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
@@ -81,7 +81,7 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     }
     // union the pairs a check tells apart; a pair that no check can is
     // left to own.hk's error
-    let mut parent []int
+    let mut parent []i64
     for i in 0..len(args) {
         append(mut parent, i)
     }
@@ -105,13 +105,13 @@ func (c mut Checker) distinctPlan(call syntax.CallExpr) {
     }
     // a group holds when every conflicting pair in it can be checked
     let mut checks []DCheck
-    let mut paths map[int]string
-    let mut ok map[int]bool
+    let mut paths map[i64]string
+    let mut ok map[i64]bool
     for a in 0..len(args) {
         if args[a].at < 0 || findRoot(parent, a) != a {
             continue
         }
-        let mut members []int
+        let mut members []i64
         for b in 0..len(args) {
             if args[b].at >= 0 && findRoot(parent, b) == a {
                 append(mut members, b)
@@ -181,7 +181,7 @@ func indexApart(a string, b string) bool {
     return false
 }
 
-func findRoot(parent []int, i int) int {
+func findRoot(parent []i64, i i64) i64 {
     let mut r = i
     for parent[r] != r {
         r = parent[r]
@@ -212,7 +212,7 @@ func conflicting(a DArg, b DArg) bool {
 // distinctAt: where a check tells a and b apart (the first index
 // segment where they may differ: one of the two is not a constant, both
 // indexes pure), or -1 when they do not conflict or no check can.
-func (c Checker) distinctAt(a DArg, b DArg) int {
+func (c Checker) distinctAt(a DArg, b DArg) i64 {
     if !conflicting(a, b) {
         return -1
     }
@@ -239,7 +239,7 @@ func (c Checker) distinctAt(a DArg, b DArg) int {
 
 // indexAt is the index expression of the element segment at position k
 // of e's path (as placeOf writes it).
-func indexAt(c Checker, e syntax.Expr, k int) (syntax.Expr, bool) {
+func indexAt(c Checker, e syntax.Expr, k i64) (syntax.Expr, bool) {
     match e {
         syntax.EIndex(x) {
             if x.Slice {

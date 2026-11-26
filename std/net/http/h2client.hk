@@ -42,7 +42,7 @@ struct h2reply {
 
 struct h2shared {
     dead      bool
-    active    int // requests sent to the loop and not answered
+    active    i64 // requests sent to the loop and not answered
     idleSince time.Time
     idleLimit time.Duration // how long the connection may stay idle (QUIC's timeout; 0: the pool's)
 }
@@ -133,15 +133,15 @@ func (h h2handle) die() {
 
 // h2stream is a request in flight on the connection.
 struct h2stream {
-    id         int
+    id         i64
     call       h2call
     resp       Response
     gotHeaders bool
     hblock     []u8
     hEnd       bool
-    window     int       // our send window on the stream
-    sent       int       // body bytes sent
-    unacked    int       // body bytes read by the caller and not credited yet
+    window     i64       // our send window on the stream
+    sent       i64       // body bytes sent
+    unacked    i64       // body bytes read by the caller and not credited yet
     answered   bool      // something came for it
     replied    bool      // the caller has the response; its body follows
     body       pipeEnd   // where the body goes
@@ -196,7 +196,7 @@ struct h2Client {
     h       h2handle
     streams []h2stream
     queue   []h2call // over the server's limit: waiting for a stream
-    started int      // streams opened
+    started i64      // streams opened
 }
 
 // h2Loop serves the connection's requests until it fails, the server
@@ -448,7 +448,7 @@ func (lp h2Client) answer(call h2call, resp own Response, err own error, unproce
 
 // reply hands stream i's response to the caller, its body to follow
 // through a pipe (none for a HEAD).
-func (lp mut h2Client) reply(i int) {
+func (lp mut h2Client) reply(i i64) {
     let mut resp = take(mut lp.streams[i].resp)
     if lp.streams[i].call.req.Method != "HEAD" {
         let p = newPipe()
@@ -481,7 +481,7 @@ func (lp mut h2Client) failAll(err error) {
 }
 
 // streamIndex is the index of stream id, or -1.
-func (lp h2Client) streamIndex(id int) int {
+func (lp h2Client) streamIndex(id i64) i64 {
     for i in 0..len(lp.streams) {
         if lp.streams[i].id == id {
             return i
@@ -492,7 +492,7 @@ func (lp h2Client) streamIndex(id int) int {
 
 // finish ends stream i and drops it: err error.No, its response (or its
 // body, if the caller has the response) ends well; else that fails.
-func (lp mut h2Client) finish(i int, err own error, unprocessed bool) {
+func (lp mut h2Client) finish(i i64, err own error, unprocessed bool) {
     let mut keep []h2stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
@@ -524,7 +524,7 @@ func (lp mut h2Client) frame(f h2Frame) bool {
     if f.typ == frameSettings {
         if f.flags & flagAck == 0 {
             for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
-                let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
+                let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
                 match id {
                     3 {

@@ -17,7 +17,7 @@ import "strings"
 import "thread"
 import "time"
 
-func h3Frame(typ int, payload []u8) []u8 {
+func h3Frame(typ i64, payload []u8) []u8 {
     let mut f []u8
     quic.PutVarint(mut f, typ)
     quic.PutVarint(mut f, len(payload))
@@ -41,7 +41,7 @@ func h3Control() []u8 {
 
 // nextH3Frame takes a whole frame off buf: (type, payload, true), or
 // false if buf holds no whole frame yet.
-func nextH3Frame(buf mut []u8) (int, []u8, bool) {
+func nextH3Frame(buf mut []u8) (i64, []u8, bool) {
     let typ, a1, ok1 = quic.ReadVarint(buf, 0)
     let n, a2, ok2 = quic.ReadVarint(buf, a1)
     if !ok1 || !ok2 || a2 + n > len(buf) {
@@ -124,7 +124,7 @@ func h3Request(req Request) []u8 {
 
 // h3stream is a request in flight on a QUIC connection.
 struct h3stream {
-    id       int
+    id       i64
     call     h2call
     buf      []u8
     resp     Response
@@ -146,7 +146,7 @@ struct h3Client {
     h       h2handle
     streams []h3stream
     queue   []h2call
-    started int
+    started i64
     pinged  time.Time
 }
 
@@ -367,7 +367,7 @@ func (lp mut h3Client) collect() {
 }
 
 // parse takes the whole frames off stream i's buffer.
-func (lp mut h3Client) parse(i int) error {
+func (lp mut h3Client) parse(i i64) error {
     for {
         let typ, payload, ok = nextH3Frame(mut lp.streams[i].buf)
         if !ok {
@@ -424,7 +424,7 @@ func (lp mut h3Client) parse(i int) error {
 
 // reply hands stream i's response to the caller, its body to follow
 // through a pipe (none for a HEAD).
-func (lp mut h3Client) reply(i int) {
+func (lp mut h3Client) reply(i i64) {
     let mut resp = take(mut lp.streams[i].resp)
     if lp.streams[i].call.req.Method != "HEAD" {
         let p = newPipe()
@@ -439,7 +439,7 @@ func (lp mut h3Client) reply(i int) {
 
 // finish ends stream i and drops it: err error.No, its body ends well;
 // else the request (or its body, if the caller has the response) fails.
-func (lp mut h3Client) finish(i int, err own error) {
+func (lp mut h3Client) finish(i i64, err own error) {
     let mut keep []h3stream
     let mut list = take(mut lp.streams)
     for let mut j = 0; j < len(list); j++ {
@@ -524,22 +524,22 @@ func (c Client) h3RoundTrip(req Request, addr string, dl time.Time) (Response, e
 
 // h3req is a request stream the server is reading.
 struct h3req {
-    conn       int
-    id         int
+    conn       i64
+    id         i64
     buf        []u8
     dispatched bool
     body       pipeEnd
-    declared   int // the content-length, or -1
-    received   int
+    declared   i64 // the content-length, or -1
+    received   i64
     trailer    Header
 }
 
 // h3Server is the server loop's state.
 struct h3Server {
     ln      quic.Listener
-    conns   []int
+    conns   []i64
     reqs    []h3req
-    running int
+    running i64
     results chan h2result
     lim     limits
     outs    []h3out // the responses of running handlers
@@ -548,10 +548,10 @@ struct h3Server {
 // h3out is a handler's response on its way: its gate is credited as QUIC
 // sends what the loop handed it.
 struct h3out {
-    conn    int
-    id      int
+    conn    i64
+    id      i64
     started bool // its HEADERS went out (a streamed response)
-    pending int  // handed to QUIC, not yet credited
+    pending i64  // handed to QUIC, not yet credited
     gate    gateEnd
 }
 
@@ -661,7 +661,7 @@ func (sv mut h3Server) credit() {
     }
 }
 
-func (sv h3Server) outIndex(h int, id int) int {
+func (sv h3Server) outIndex(h i64, id i64) i64 {
     for j in 0..len(sv.outs) {
         if sv.outs[j].conn == h && sv.outs[j].id == id {
             return j
@@ -671,7 +671,7 @@ func (sv h3Server) outIndex(h int, id int) int {
 }
 
 // forgetOut drops response i (its gate closes).
-func (sv mut h3Server) forgetOut(i int) {
+func (sv mut h3Server) forgetOut(i i64) {
     let mut keep []h3out
     let mut list = take(mut sv.outs)
     for let mut j = 0; j < len(list); j++ {
@@ -687,7 +687,7 @@ func (sv mut h3Server) forgetOut(i int) {
 // through a pipe (not taken from QUIC while 1 MB of it is unread, so its
 // flow control holds the client back).
 func (sv mut h3Server) read(mux ServeMux) {
-    let mut alive []int
+    let mut alive []i64
     for let mut ci = 0; ci < len(sv.conns); ci++ {
         let h = sv.conns[ci]
         if !sv.ln.Alive(h) {
@@ -727,7 +727,7 @@ func (sv mut h3Server) read(mux ServeMux) {
     sv.conns = alive
 }
 
-func (sv h3Server) reqIndex(h int, id int) int {
+func (sv h3Server) reqIndex(h i64, id i64) i64 {
     for j in 0..len(sv.reqs) {
         if sv.reqs[j].conn == h && sv.reqs[j].id == id {
             return j
@@ -737,7 +737,7 @@ func (sv h3Server) reqIndex(h int, id int) int {
 }
 
 // frames handles the whole frames of request i (fin: the stream ended).
-func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
+func (sv mut h3Server) frames(i i64, fin bool, mux ServeMux) {
     let h = sv.reqs[i].conn
     let id = sv.reqs[i].id
     for {
@@ -840,7 +840,7 @@ func (sv mut h3Server) frames(i int, fin bool, mux ServeMux) {
 
 // abort ends request i: before its handler, with a plain answer; after,
 // its body fails (the handler answers).
-func (sv mut h3Server) abort(i int, code int, text string) {
+func (sv mut h3Server) abort(i i64, code i64, text string) {
     let h = sv.reqs[i].conn
     let id = sv.reqs[i].id
     let started = sv.reqs[i].dispatched
@@ -854,7 +854,7 @@ func (sv mut h3Server) abort(i int, code int, text string) {
     }
 }
 
-func (sv mut h3Server) forget(i int) {
+func (sv mut h3Server) forget(i i64) {
     let mut keep []h3req
     let mut list = take(mut sv.reqs)
     for let mut j = 0; j < len(list); j++ {
@@ -867,7 +867,7 @@ func (sv mut h3Server) forget(i int) {
 
 // forgetConn drops the requests of connection h (gone: their bodies
 // fail, their handlers' writes too).
-func (sv mut h3Server) forgetConn(h int) {
+func (sv mut h3Server) forgetConn(h i64) {
     let mut keep []h3req
     let mut list = take(mut sv.reqs)
     for let mut j = 0; j < len(list); j++ {
@@ -887,7 +887,7 @@ func (sv mut h3Server) forgetConn(h int) {
 }
 
 // plain answers stream id of connection h without a handler.
-func (sv mut h3Server) plain(h int, id int, code int, text string) {
+func (sv mut h3Server) plain(h i64, id i64, code i64, text string) {
     let mut hd Header
     hd.Set("Content-Type", "text/plain; charset=utf-8")
     hd.Set("X-Content-Type-Options", "nosniff")

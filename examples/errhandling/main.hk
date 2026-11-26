@@ -6,11 +6,11 @@ import "fmt"
 import "strconv"
 
 struct Config {
-    port int
+    port i64
     name string
 }
 
-func parse_port(s string) (int, error) {
+func parse_port(s string) (i64, error) {
     let n, ?err = strconv.Atoi(s)
     if n < 1 || n > 65535 {
         return 0, error(fmt.Sprintf("port %v out of range", n))
@@ -36,14 +36,14 @@ func check_all(ports []string) error {
     return error.No
 }
 
-func must_be_even(n int) error {
+func must_be_even(n i64) error {
     if n % 2 != 0 {
         return error(fmt.Sprintf("%v is odd", n))
     }
     return error.No
 }
 
-func evens(xs []int) (int, error) {
+func evens(xs []i64) (i64, error) {
     let mut count = 0
     for i in 0..len(xs) {
         let ?err = must_be_even(xs[i])
@@ -75,11 +75,11 @@ func main() error {
     let e4 = check_all([]string{"80", "443", "0", "22"})
     report("check_all", e4)
 
-    let n, e5 = evens([]int{2, 4, 6})
+    let n, e5 = evens([]i64{2, 4, 6})
     report("evens", e5)
     fmt.Println(n)
 
-    let _, e6 = evens([]int{2, 5, 6})
+    let _, e6 = evens([]i64{2, 5, 6})
     report("evens odd", e6)
 
     let _, ?err = load("final", "-1")

@@ -30,7 +30,7 @@ struct docModule {
     items []docItem
 }
 
-func docCmd(args []string) int {
+func docCmd(args []string) i64 {
     let mut fs = flag.NewFlagSet("doc")
     fs.Bool("all", false, "every exported declaration with its documentation")
     let pe = parseFlags("doc", mut fs, args)
@@ -175,7 +175,7 @@ func isUpper(c u8) bool {
 
 // docAbove is the comment block right above line (1-based), without the
 // comment markers.
-func docAbove(lines []string, line int) []string {
+func docAbove(lines []string, line i64) []string {
     let mut out []string
     let mut i = line - 2
     for i >= 0 && strings.HasPrefix(strings.TrimSpace(lines[i]), "//") {
@@ -191,7 +191,7 @@ func docAbove(lines []string, line int) []string {
 }
 
 // signature is a function's header: from its line to its body's '{'.
-func signature(lines []string, line int, body bool) string {
+func signature(lines []string, line i64, body bool) string {
     let mut s = ""
     for let mut i = line - 1; i < len(lines); i++ {
         let t = strings.TrimSpace(lines[i])
@@ -208,7 +208,7 @@ func signature(lines []string, line int, body bool) string {
 
 // block is a struct, enum or interface declaration up to its closing
 // brace, without unexported fields and methods.
-func block(lines []string, line int) string {
+func block(lines []string, line i64) string {
     let first = strings.TrimRight(lines[line - 1], " \t")
     if strings.HasSuffix(first, "}") {
         return first
@@ -351,7 +351,7 @@ func printModule(m docModule, all bool) {
     }
 }
 
-func printSymbol(m docModule, sym string) int {
+func printSymbol(m docModule, sym string) i64 {
     let dot = strings.Index(sym, ".")
     let mut found = false
     for it in m.items {
@@ -392,7 +392,7 @@ func printSymbol(m docModule, sym string) int {
 
 // docStd lists the standard library: each module's first sentence, and
 // which are experimental.
-func docStd() int {
+func docStd() i64 {
     for p in load.StdModules() {
         if strings.Contains("/" + p + "/", "/internal/") {
             continue

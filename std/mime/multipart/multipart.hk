@@ -55,7 +55,7 @@ func canonical(key string) string {
     return s
 }
 
-func (h Header) index(key string) int {
+func (h Header) index(key string) i64 {
     let k = canonical(key)
     for i in 0..len(h.keys) {
         if h.keys[i] == k {
@@ -157,8 +157,8 @@ func (p Part) FileName() string {
 // Reader reads the parts of a multipart body.
 struct Reader {
     data         []u8
-    at           int
-    partsRead    int
+    at           i64
+    partsRead    i64
     nl           string // "\r\n", or "\n" once the first boundary line shows it
     dashBoundary string // "--boundary"
 }
@@ -215,7 +215,7 @@ func (r mut Reader) isBoundaryDelimiterLine(line string) bool {
 // matchAfterPrefix says what follows a boundary found at buf[at:at+n]:
 // -1 not a boundary (part of the data), +1 a boundary (the data is
 // whole: nothing is read later).
-func matchAfterPrefix(buf []u8, at int, n int) int {
+func matchAfterPrefix(buf []u8, at i64, n i64) i64 {
     if at + n == len(buf) {
         return 1
     }
@@ -234,7 +234,7 @@ func matchAfterPrefix(buf []u8, at int, n int) int {
     return -1
 }
 
-func hasPrefixAt(buf []u8, at int, p string) bool {
+func hasPrefixAt(buf []u8, at i64, p string) bool {
     if at + len(p) > len(buf) {
         return false
     }
@@ -415,13 +415,13 @@ func decodeQP(data []u8) ([]u8, error) {
     return out, error.No
 }
 
-func hexVal(c u8) int {
+func hexVal(c u8) i64 {
     if c >= '0' && c <= '9' {
-        return int(c - '0')
+        return i64(c - '0')
     } else if c >= 'a' && c <= 'f' {
-        return int(c - 'a') + 10
+        return i64(c - 'a') + 10
     } else if c >= 'A' && c <= 'F' {
-        return int(c - 'A') + 10
+        return i64(c - 'A') + 10
     }
     return -1
 }
@@ -432,7 +432,7 @@ func hexVal(c u8) int {
 struct FileHeader {
     Filename string
     Header   Header
-    Size     int
+    Size     i64
     Content  []u8
 }
 
@@ -492,7 +492,7 @@ func (r mut Reader) ReadForm() (Form, error) {
 struct Writer {
     boundary string
     out      []u8
-    parts    int
+    parts    i64
     closed   bool
 }
 

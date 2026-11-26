@@ -92,7 +92,7 @@ let stkNs = 1
 let stkEOF = 2
 
 struct stackEntry {
-    kind int
+    kind i64
     name Name
     ok   bool
 }
@@ -113,19 +113,19 @@ struct Decoder {
     DefaultSpace string
     r            io.Reader
     in           []u8
-    inPos        int
+    inPos        i64
     rerr         error
     stk          []stackEntry
-    stkDepth     int
+    stkDepth     i64
     needClose    bool
     toClose      Name
     next         []any // a token to give before reading (autoClose, Decode)
-    nextByte     int
+    nextByte     i64
     ns           map[string]string
     err          error
-    line         int
-    linestart    int
-    offset       int
+    line         i64
+    linestart    i64
+    offset       i64
     saving       bool
     saved        []u8
     unmarshalXML bool
@@ -246,7 +246,7 @@ func (d mut Decoder) translate(n mut Name, isElementName bool) {
     }
 }
 
-func (d mut Decoder) push(kind int, name Name, ok bool) {
+func (d mut Decoder) push(kind i64, name Name, ok bool) {
     if kind == stkStart {
         d.stkDepth++
     }
@@ -663,7 +663,7 @@ func (d mut Decoder) attrval() ([]u8, bool) {
         return []u8(""), false
     }
     if b == '"' || b == '\'' {
-        return d.text(int(b), false)
+        return d.text(i64(b), false)
     }
     if d.Strict {
         d.err = d.syntaxError("unquoted or missing attribute value in element")
@@ -753,12 +753,12 @@ func (d mut Decoder) getc() (u8, bool) {
 }
 
 // InputOffset is how many bytes have been read.
-func (d Decoder) InputOffset() int {
+func (d Decoder) InputOffset() i64 {
     return d.offset
 }
 
 // InputPos is the line and column (1-based) of the next byte.
-func (d Decoder) InputPos() (int, int) {
+func (d Decoder) InputPos() (i64, i64) {
     return d.line, d.offset - d.linestart + 1
 }
 
@@ -774,7 +774,7 @@ func (d mut Decoder) ungetc(b u8) {
     if b == '\n' {
         d.line--
     }
-    d.nextByte = int(b)
+    d.nextByte = i64(b)
     d.offset--
 }
 
@@ -803,7 +803,7 @@ func entityText(name string) (string, bool) {
 
 // text reads text up to the quote (-1: up to <), or a CDATA section's
 // end, decoding entities (Go's text).
-func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
+func (d mut Decoder) text(quote i64, cdata bool) ([]u8, bool) {
     let mut b0 = u8(0)
     let mut b1 = u8(0)
     let mut trunc = 0
@@ -835,7 +835,7 @@ func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
             d.ungetc('<')
             break
         }
-        if quote >= 0 && int(b) == quote {
+        if quote >= 0 && i64(b) == quote {
             break
         }
         if b == '&' && !cdata {
@@ -880,7 +880,7 @@ func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
                     append(mut buf, ';')
                     let n, err = strconv.ParseUint(s, base)
                     if err == error.No && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) {
-                        text = str(rune(int(n)))
+                        text = str(rune(i64(n)))
                         haveText = true
                     }
                 }
@@ -959,7 +959,7 @@ func (d mut Decoder) text(quote int, cdata bool) ([]u8, bool) {
 }
 
 func unicodeU(r rune) string {
-    let mut h = strconv.FormatInt(int(r), 16)
+    let mut h = strconv.FormatInt(i64(r), 16)
     h = strings.ToUpper(h)
     for len(h) < 4 {
         h = "0" + h
@@ -968,7 +968,7 @@ func unicodeU(r rune) string {
 }
 
 func inCharacterRange(r rune) bool {
-    let c = int(r)
+    let c = i64(r)
     return c == 0x09 || c == 0x0a || c == 0x0d || c >= 0x20 && c <= 0xd7ff || c >= 0xe000 && c <= 0xfffd || c >= 0x10000 && c <= 0x10ffff
 }
 
@@ -1027,8 +1027,8 @@ func isNameByte(c u8) bool {
     return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == ':' || c == '.' || c == '-'
 }
 
-func inRanges[N int](r rune, table [N]int) bool {
-    let c = int(r)
+func inRanges[N i64](r rune, table [N]i64) bool {
+    let c = i64(r)
     let mut i = 0
     for i < N {
         if c < table[i] {

@@ -18,18 +18,18 @@ let helloRetryRandom = [32]u8{0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0x
 // the last 8 bytes of a TLS 1.3 server's random when it settles for 1.2
 let downgradeTLS12 = [8]u8{0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01}
 
-func supportedSchemes() []int {
-    return []int{ECDSAWithP256AndSHA256, ECDSAWithP384AndSHA384, PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256,
+func supportedSchemes() []i64 {
+    return []i64{ECDSAWithP256AndSHA256, ECDSAWithP384AndSHA384, PSSWithSHA256, PSSWithSHA384, PSSWithSHA512, PKCS1WithSHA256,
         PKCS1WithSHA384, PKCS1WithSHA512}
 }
 
 // keyShare is a client's ephemeral key for a group.
 struct keyShare {
-    group int
+    group i64
     key   ecdh.PrivateKey
 }
 
-func newKeyShare(group int) (keyShare, error) {
+func newKeyShare(group i64) (keyShare, error) {
     let mut curve = ecdh.X25519()
     if group == CurveP256 {
         curve = ecdh.P256()
@@ -51,13 +51,13 @@ struct helloParams {
     random        []u8
     sessionId     []u8
     cookie        []u8
-    minV          int
-    maxV          int
+    minV          i64
+    maxV          i64
     offerTicket12 bool // the session_ticket extension (TLS 1.2)
     ticket12      []u8 // the ticket in it: a session to resume
     identity      []u8 // a TLS 1.3 ticket offered as a PSK
-    age           int  // its obfuscated age
-    binderLen     int
+    age           i64  // its obfuscated age
+    binderLen     i64
 }
 
 // clientHello is the ClientHello message; a PSK's binder is left zero
@@ -76,7 +76,7 @@ func (c Conn) clientHello(hp helloParams, share keyShare) []u8 {
         put16(mut suites, TLS_AES_256_GCM_SHA384)
     }
     if minV <= VersionTLS12 {
-        let list = []int{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        let list = []i64{TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
             TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256}
         for i in 0..len(list) {
             if len(c.config.CipherSuites) == 0 || hasInt(c.config.CipherSuites, list[i]) {
@@ -200,16 +200,16 @@ func setBinder(hello mut []u8, binder []u8) {
 struct serverHello {
     random    []u8
     sessionId []u8
-    suite     int
-    version   int // supported_versions, or the legacy version
-    group     int
+    suite     i64
+    version   i64 // supported_versions, or the legacy version
+    group     i64
     key       []u8
     cookie    []u8
     alpn      string
     ems       bool
     retry     bool
     psk       bool // pre_shared_key: the server accepted a PSK
-    pskId     int
+    pskId     i64
     ticket    bool // session_ticket: a TLS 1.2 NewSessionTicket follows
 }
 
@@ -323,7 +323,7 @@ func (c mut Conn) clientHandshake() error {
     let mut transcript = clone(hello)
     let ?werr = c.writeRecord(recordHandshake, hello)
     let mut msg, ?rerr = c.readMessage()
-    if int(msg[0]) != typeServerHello {
+    if i64(msg[0]) != typeServerHello {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected ServerHello"))
     }
     let mut sh, ok = parseServerHello(msg)
@@ -359,7 +359,7 @@ func (c mut Conn) clientHandshake() error {
         let m2, ?r2 = c.readMessage()
         msg = m2
         let sh2, ok2 = parseServerHello(msg)
-        if int(msg[0]) != typeServerHello || !ok2 || sh2.retry {
+        if i64(msg[0]) != typeServerHello || !ok2 || sh2.retry {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid ServerHello after HelloRetryRequest"))
         }
         sh = sh2
@@ -429,7 +429,7 @@ func (c mut Conn) verifyChain(ders [][]u8) error {
 }
 
 // verifyAlert is the alert for a chain x509 refused.
-func verifyAlert(verr error) int {
+func verifyAlert(verr error) i64 {
     let text = str(verr)
     if strings.Contains(text, "unknown authority") {
         return alertUnknownCA
@@ -492,7 +492,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
     c.out.set13(s, cHS)
     // EncryptedExtensions
     let ee, ?eerr = c.readMessage()
-    if int(ee[0]) != typeEncryptedExtensions {
+    if i64(ee[0]) != typeEncryptedExtensions {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected EncryptedExtensions"))
     }
     let mut p = newParser(ee[4:])
@@ -512,12 +512,12 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
     putBytes(mut transcript, ee)
     let mut certRequested = false
     let mut crContext []u8
-    let mut crSchemes []int
+    let mut crSchemes []i64
     if sh.psk {
         c.restorePeer(sess)
     } else {
         let mut m, ?merr = c.readMessage()
-        if int(m[0]) == typeCertificateRequest {
+        if i64(m[0]) == typeCertificateRequest {
             certRequested = true
             let mut rp = newParser(m[4:])
             crContext = rp.vec(1)
@@ -533,7 +533,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
             let m2, ?m2err = c.readMessage()
             m = m2
         }
-        if int(m[0]) != typeCertificate {
+        if i64(m[0]) != typeCertificate {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected Certificate"))
         }
         let _, ders, cok = parseCert13(m)
@@ -544,7 +544,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
         putBytes(mut transcript, m)
         // CertificateVerify: the server owns the key
         let cv, ?cverr = c.readMessage()
-        if int(cv[0]) != typeCertificateVerify {
+        if i64(cv[0]) != typeCertificateVerify {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected CertificateVerify"))
         }
         let mut vp = newParser(cv[4:])
@@ -563,7 +563,7 @@ func (c mut Conn) client13(sh serverHello, share keyShare, transcript0 []u8, ses
     }
     // Finished
     let fin, ?ferr = c.readMessage()
-    if int(fin[0]) != typeFinished || len(fin) != 4 + s.hashLen() {
+    if i64(fin[0]) != typeFinished || len(fin) != 4 + s.hashLen() {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected Finished"))
     }
     let want = s.finished(sHS, transcript)
@@ -645,7 +645,7 @@ func masterSecret12(s suite, pms []u8, ems bool, transcript []u8, clientRandom [
 // readTicket12 reads a TLS 1.2 NewSessionTicket into the session cache.
 func (c mut Conn) readTicket12(transcript mut []u8, s suite, master []u8, ems bool) error {
     let nst, ?err = c.readMessage()
-    if int(nst[0]) != typeNewSessionTicket {
+    if i64(nst[0]) != typeNewSessionTicket {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected NewSessionTicket"))
     }
     let mut p = newParser(nst[4:])
@@ -694,7 +694,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
             let ?terr = c.readTicket12(mut transcript, s, sess.secret, sess.ems)
         }
         let sf, ?sferr = c.readMessage()
-        if c.pending12 || int(sf[0]) != typeFinished || len(sf) != 16 {
+        if c.pending12 || i64(sf[0]) != typeFinished || len(sf) != 16 {
             return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected server Finished"))
         }
         if !sameBytes(sf[4:], s.prf12(sess.secret, "server finished", s.digest(transcript), 12)) {
@@ -707,7 +707,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
         return c.writeRecord(recordHandshake, fin)
     }
     let cert, ?cerr = c.readMessage()
-    if int(cert[0]) != typeCertificate {
+    if i64(cert[0]) != typeCertificate {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected Certificate"))
     }
     let ders, cok = parseCert12(cert)
@@ -724,7 +724,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
         return c.sendAlert(alertUnsupportedCertificate, error("tls: server's certificate contains an unsupported type of public key"))
     }
     let ske, ?skerr = c.readMessage()
-    if int(ske[0]) != typeServerKeyExchange {
+    if i64(ske[0]) != typeServerKeyExchange {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected ServerKeyExchange"))
     }
     let mut kp = newParser(ske[4:])
@@ -747,8 +747,8 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
     putBytes(mut transcript, ske)
     let mut m, ?merr = c.readMessage()
     let mut certRequested = false
-    let mut crSchemes []int
-    if int(m[0]) == typeCertificateRequest {
+    let mut crSchemes []i64
+    if i64(m[0]) == typeCertificateRequest {
         certRequested = true
         let mut rp = newParser(m[4:])
         let _ = rp.vec(1)
@@ -760,7 +760,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
         let m2, ?m2err = c.readMessage()
         m = m2
     }
-    if int(m[0]) != typeServerHelloDone {
+    if i64(m[0]) != typeServerHelloDone {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected ServerHelloDone"))
     }
     putBytes(mut transcript, m)
@@ -813,7 +813,7 @@ func (c mut Conn) client12(sh serverHello, clientRandom []u8, transcript0 []u8, 
         let ?terr = c.readTicket12(mut transcript, s, master, sh.ems)
     }
     let sf, ?sferr = c.readMessage()
-    if c.pending12 || int(sf[0]) != typeFinished || len(sf) != 16 {
+    if c.pending12 || i64(sf[0]) != typeFinished || len(sf) != 16 {
         return c.sendAlert(alertUnexpectedMessage, error("tls: unexpected message; expected server Finished"))
     }
     if !sameBytes(sf[4:], s.prf12(master, "server finished", s.digest(transcript), 12)) {

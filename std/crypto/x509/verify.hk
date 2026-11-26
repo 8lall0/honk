@@ -19,13 +19,13 @@ struct VerifyOptions {
     Intermediates CertPool
     Roots         CertPool
     CurrentTime   time.Time
-    KeyUsages     []int
+    KeyUsages     []i64
 }
 
 // CertPool is a set of certificates.
 struct CertPool {
     certs     []Certificate
-    bySubject map[string][]int
+    bySubject map[string][]i64
 }
 
 func NewCertPool() CertPool {
@@ -43,7 +43,7 @@ func (p mut CertPool) AddCert(c Certificate) {
             }
         }
     }
-    let mut list []int
+    let mut list []i64
     if p.bySubject.has(key) {
         let mut old, _ = p.bySubject.getClone(key)
         list = old
@@ -102,7 +102,7 @@ func (p CertPool) Subjects() [][]u8 {
 }
 
 // Len is the number of certificates.
-func (p CertPool) Len() int {
+func (p CertPool) Len() i64 {
     return len(p.certs)
 }
 
@@ -119,10 +119,10 @@ func bytesEqual(a []u8, b []u8) bool {
 }
 
 // parents is the indexes of the certificates that may have issued c.
-func (p CertPool) parents(c Certificate) []int {
+func (p CertPool) parents(c Certificate) []i64 {
     let key = hex.EncodeToString(c.RawIssuer)
     if !p.bySubject.has(key) {
-        let none []int
+        let none []i64
         return none
     }
     let mut list, _ = p.bySubject.getClone(key)
@@ -143,11 +143,11 @@ func (c Certificate) CheckSignatureFrom(parent Certificate) error {
 }
 
 // CheckSignature verifies signature over signed by c's public key.
-func (c Certificate) CheckSignature(algo int, signed []u8, signature []u8) error {
+func (c Certificate) CheckSignature(algo i64, signed []u8, signature []u8) error {
     return checkSignature(algo, 0, signed, signature, c)
 }
 
-func digest(h int, data []u8) []u8 {
+func digest(h i64, data []u8) []u8 {
     if h == crypto.SHA384 {
         let s = sha512.Sum384(data)
         return clone(s[:])
@@ -159,7 +159,7 @@ func digest(h int, data []u8) []u8 {
     return clone(s[:])
 }
 
-func checkSignature(algo int, pssHash int, signed []u8, signature []u8, key Certificate) error {
+func checkSignature(algo i64, pssHash i64, signed []u8, signature []u8, key Certificate) error {
     let mut h = crypto.SHA256
     let mut rsaKey = false
     let mut pss = false
@@ -273,7 +273,7 @@ func rfc3339(t time.Time) string {
 
 // isValid checks c's own constraints as a chain member (kind 0 leaf, 1
 // intermediate, 2 root), chain being the certificates below it.
-func (c Certificate) isValid(kind int, chain []Certificate, now time.Time) error {
+func (c Certificate) isValid(kind i64, chain []Certificate, now time.Time) error {
     if len(c.unhandledCritical) > 0 {
         return error("x509: unhandled critical extension")
     }
@@ -343,13 +343,13 @@ func ipWithin(ip string, cidr string) bool {
     return true
 }
 
-func strconvAtoi(s string) (int, bool) {
+func strconvAtoi(s string) (i64, bool) {
     let mut n = 0
     for i in 0..len(s) {
         if s[i] < '0' || s[i] > '9' {
             return 0, false
         }
-        n = n * 10 + int(s[i] - '0')
+        n = n * 10 + i64(s[i] - '0')
     }
     return n, true
 }
@@ -391,11 +391,11 @@ func ipBytes(ip net.IP) []u8 {
             let c = groups[i][j]
             let mut d = 0
             if c >= '0' && c <= '9' {
-                d = int(c - '0')
+                d = i64(c - '0')
             } else if c >= 'a' && c <= 'f' {
-                d = int(c - 'a') + 10
+                d = i64(c - 'a') + 10
             } else {
-                d = int(c - 'A') + 10
+                d = i64(c - 'A') + 10
             }
             v = v * 16 + d
         }
@@ -502,7 +502,7 @@ func (c Certificate) Verify(opts VerifyOptions) ([][]Certificate, error) {
 
 // chainAllows reports whether every certificate of chain permits one of
 // the wanted usages (no EKU or ExtKeyUsageAny permits all).
-func chainAllows(chain []Certificate, wanted []int) bool {
+func chainAllows(chain []Certificate, wanted []i64) bool {
     for w in 0..len(wanted) {
         if wanted[w] == ExtKeyUsageAny {
             return true
@@ -535,7 +535,7 @@ func chainAllows(chain []Certificate, wanted []int) bool {
 // buildChains extends chain (its last certificate's issuer still to
 // find) with a root (a complete chain) or an intermediate (recursively).
 func buildChains(chain []Certificate, roots CertPool, inter CertPool, now time.Time, out mut [][]Certificate, hint mut error,
-    checks mut int) {
+    checks mut i64) {
     let cert = chain[len(chain) - 1]
     if len(chain) > 10 {
         return

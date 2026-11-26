@@ -139,7 +139,7 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
                 d.typeError(kindOf(val), typeName(T))
             }
         }
-        int, i8, i16, i32, u8, u16, u32, u64, rune {
+        i64, i8, i16, i32, u8, u16, u32, u64, rune {
             if val is Num(n) {
                 if !setInt(mut v, n) {
                     d.typeError("number " + n, typeName(T))
@@ -300,7 +300,7 @@ func setInt[T any](v mut T, n string) bool {
                 rune {
                     v = rune(x)
                 }
-                int {
+                i64 {
                     v = x
                 }
                 else {
@@ -328,7 +328,7 @@ func maxUint[T any](v T) u64 {
     }
 }
 
-func minInt[T any](v T) int {
+func minInt[T any](v T) i64 {
     match type T {
         i8 {
             return -128
@@ -345,7 +345,7 @@ func minInt[T any](v T) int {
     }
 }
 
-func maxInt[T any](v T) int {
+func maxInt[T any](v T) i64 {
     match type T {
         i8 {
             return 127
@@ -440,7 +440,7 @@ func mapKey[K any](d mut decState, key string, k mut K) bool {
                 return false
             }
         }
-        int, i8, i16, i32, u8, u16, u32, u64 {
+        i64, i8, i16, i32, u8, u16, u32, u64 {
             if !setInt(mut k, key) {
                 d.typeError("number " + key, typeName(K))
                 return false
@@ -457,7 +457,7 @@ func mapKey[K any](d mut decState, key string, k mut K) bool {
 // decodeMember decodes member mem into the field of v it names (pass 0:
 // exactly, 1: ignoring case), the fields of v before those of its
 // embedded structs (flattened, as encodeMembers writes them).
-func decodeMember[T any](mem Member, v mut T, d mut decState, pass int) (bool, error) {
+func decodeMember[T any](mem Member, v mut T, d mut decState, pass i64) (bool, error) {
     for name, f in fields(mut v, "json", "omitempty omitzero string") {
         if embedded(f) && tag(f, "json") == "" && isStructType(f) {
             continue
@@ -478,7 +478,7 @@ func decodeMember[T any](mem Member, v mut T, d mut decState, pass int) (bool, e
     return false, error.No
 }
 
-func decodeEmbedded[F any](mem Member, f mut F, d mut decState, pass int) (bool, error) {
+func decodeEmbedded[F any](mem Member, f mut F, d mut decState, pass i64) (bool, error) {
     match type F {
         struct {
             return decodeMember(mem, mut f, mut d, pass)

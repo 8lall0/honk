@@ -90,11 +90,11 @@ func firstLine(s string) string {
 // slowReader gives its data a few bytes at a time.
 struct slowReader {
     data []u8
-    at   int
-    step int
+    at   i64
+    step i64
 }
 
-func (r mut slowReader) Read(buf mut []u8) (int, error) {
+func (r mut slowReader) Read(buf mut []u8) (i64, error) {
     if r.at >= len(r.data) {
         return 0, io.EOF
     }
@@ -112,7 +112,7 @@ struct chanReader {
     ch chan string
 }
 
-func (r mut chanReader) Read(buf mut []u8) (int, error) {
+func (r mut chanReader) Read(buf mut []u8) (i64, error) {
     let piece, ok = recv(r.ch)
     if !ok {
         return 0, io.EOF
@@ -122,7 +122,7 @@ func (r mut chanReader) Read(buf mut []u8) (int, error) {
 
 // upload posts data through a reader (length: the declared length, 0
 // for none).
-func upload(c mut http.Client, target string, data []u8, length int) string {
+func upload(c mut http.Client, target string, data []u8, length i64) string {
     let mut req, _ = http.NewRequest("POST", target, []u8{})
     req.Body = http.NewBodyReader(slowReader{ data: clone(data), step: 7000 })
     req.ContentLength = length
@@ -167,7 +167,7 @@ func duplex(c mut http.Client, target string) string {
 }
 
 // pattern is n bytes the server sends and the client checks.
-func pattern(n int) []u8 {
+func pattern(n i64) []u8 {
     let mut out = make([]u8, n)
     for i in 0..n {
         out[i] = u8(i % 251)
@@ -233,7 +233,7 @@ func download(c mut http.Client, target string) string {
 // handler must come to a stop (its progress is in written) within bound,
 // then fail with http.ErrStreamClosed (sent on outcome) once the body is
 // dropped.
-func stalled(c mut http.Client, target string, written rc int, outcome chan string, bound int) string {
+func stalled(c mut http.Client, target string, written rc i64, outcome chan string, bound i64) string {
     written.set(0)
     let mut r, err = c.Get(target)
     if err != error.No {

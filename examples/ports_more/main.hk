@@ -16,10 +16,10 @@ import "strings"
 import "unicode/utf16"
 
 // ints shows runes as Go prints them in a slice (Honk quotes them)
-func ints(rs []rune) []int {
-    let mut out []int
+func ints(rs []rune) []i64 {
+    let mut out []i64
     for r in rs {
-        append(mut out, int(r))
+        append(mut out, i64(r))
     }
     return out
 }
@@ -62,7 +62,7 @@ func main() {
     let u = utf16.Encode(rs)
     fmt.Println(u, ints(utf16.Decode(u)), ints(utf16.Decode([]u16{0x61, 0xD800, 0x62, 0xDC00})))
     let r1, r2 = utf16.EncodeRune('\u{1F600}')
-    fmt.Println(int(r1), int(r2), int(utf16.DecodeRune(r1, r2)), utf16.IsSurrogate(r1), utf16.RuneLen('\u{1F600}'), utf16.RuneLen('a'))
+    fmt.Println(i64(r1), i64(r2), i64(utf16.DecodeRune(r1, r2)), utf16.IsSurrogate(r1), utf16.RuneLen('\u{1F600}'), utf16.RuneLen('a'))
 
     fmt.Println(cmp.Compare(1, 2), cmp.Compare("b", "a"), cmp.Compare(math.NaN(), 1.0), cmp.Compare(math.NaN(), math.NaN()), cmp.Less(math.NaN(), -1.0), cmp.Or("", "", "x", "y"), cmp.Or(0, 0))
 
@@ -74,7 +74,7 @@ func main() {
     binary.BigEndian.AppendUint16(mut out, 0xABCD)
     binary.LittleEndian.AppendUint64(mut out, 1)
     fmt.Println(out, binary.BigEndian, binary.LittleEndian)
-    let vals = []int{0, 1, -1, 63, -64, 300, -300, 9223372036854775807, -9223372036854775807 - 1}
+    let vals = []i64{0, 1, -1, 63, -64, 300, -300, 9223372036854775807, -9223372036854775807 - 1}
     for v in vals {
         let mut vb []u8
         binary.AppendVarint(mut vb, v)

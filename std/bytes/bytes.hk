@@ -18,7 +18,7 @@ func Equal(a []u8, b []u8) bool {
 
 // Compare returns an integer comparing two byte slices
 // lexicographically: 0 if a == b, -1 if a < b, and +1 if a > b.
-func Compare(a []u8, b []u8) int {
+func Compare(a []u8, b []u8) i64 {
     let mut n = len(a)
     if len(b) < n {
         n = len(b)
@@ -41,7 +41,7 @@ func Compare(a []u8, b []u8) int {
 }
 
 // Index returns the offset of the first sub in s, or -1.
-func Index(s []u8, sub []u8) int {
+func Index(s []u8, sub []u8) i64 {
     for let mut i = 0; i + len(sub) <= len(s); i++ {
         if hasAt(s, sub, i) {
             return i
@@ -62,7 +62,7 @@ func HasSuffix(s []u8, suffix []u8) bool {
     return len(s) >= len(suffix) && hasAt(s, suffix, len(s) - len(suffix))
 }
 
-func hasAt(s []u8, sub []u8, at int) bool {
+func hasAt(s []u8, sub []u8, at i64) bool {
     for j in 0..len(sub) {
         if s[at + j] != sub[j] {
             return false
@@ -75,7 +75,7 @@ func hasAt(s []u8, sub []u8, at int) bool {
 // io.Reader and an io.Writer. The zero Buffer is empty and ready to use.
 struct Buffer {
     data []u8
-    pos  int // bytes before pos have been read
+    pos  i64 // bytes before pos have been read
 }
 
 func NewBuffer(data own []u8) Buffer {
@@ -86,18 +86,18 @@ func NewBufferString(s string) Buffer {
     return Buffer{ data: []u8(s) }
 }
 
-func (b mut Buffer) Write(data []u8) (int, error) {
+func (b mut Buffer) Write(data []u8) (i64, error) {
     for i in 0..len(data) {
         append(mut b.data, data[i])
     }
     return len(data), error.No
 }
 
-func (b mut Buffer) WriteString(s string) (int, error) {
+func (b mut Buffer) WriteString(s string) (i64, error) {
     return b.Write([]u8(s))
 }
 
-func (b mut Buffer) Read(buf mut []u8) (int, error) {
+func (b mut Buffer) Read(buf mut []u8) (i64, error) {
     if b.pos >= len(b.data) {
         return 0, io.EOF
     }
@@ -111,7 +111,7 @@ func (b mut Buffer) Read(buf mut []u8) (int, error) {
 }
 
 // Len returns how many unread bytes the buffer holds.
-func (b Buffer) Len() int {
+func (b Buffer) Len() i64 {
     return len(b.data) - b.pos
 }
 

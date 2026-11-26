@@ -16,13 +16,13 @@ let errRange = error("gob: bad data: field numbers out of bounds")
 struct Decoder {
     r       io.Reader
     rbuf    []u8 // read from r, not yet taken
-    rpos    int
+    rpos    i64
     msg     []u8 // the message being decoded
-    pos     int
-    wire    map[int]wireType
-    reg     map[string]func(mut Decoder, int) (any, error)
+    pos     i64
+    wire    map[i64]wireType
+    reg     map[string]func(mut Decoder, i64) (any, error)
     checked map[string]bool // struct type + remote id pairs found compatible
-    depth   int
+    depth   i64
 }
 
 // NewDecoder returns a new decoder that reads from the io.Reader.
@@ -38,7 +38,7 @@ func (d own Decoder) Finish() io.Reader {
 }
 
 // Register makes this Decoder decode interface values holding a T sent
-// under Go's name for T ("main.Point", "*main.Point", "int").
+// under Go's name for T ("main.Point", "*main.Point", "i64").
 func (d mut Decoder) Register[T any]() {
     d.RegisterName[T](goName(typeName(T)))
 }
@@ -46,7 +46,7 @@ func (d mut Decoder) Register[T any]() {
 // RegisterName makes this Decoder decode interface values sent under
 // name as T.
 func (d mut Decoder) RegisterName[T any](name string) {
-    d.reg.set(clone(name), func(dd mut Decoder, id int) (any, error) {
+    d.reg.set(clone(name), func(dd mut Decoder, id i64) (any, error) {
         let mut x T
         let ?err = dd.decodeTop(mut x, id)
         return x, error.No
@@ -87,7 +87,7 @@ func (d mut Decoder) recvMessage() error {
     let b, ?err = d.readByte()
     let mut n = u64(b)
     if b > 0x7f {
-        let k = 256 - int(b)
+        let k = 256 - i64(b)
         if k > 8 {
             return errBadUint
         }
@@ -112,7 +112,7 @@ func (d mut Decoder) recvMessage() error {
                 return unexpected(err3)
             }
         }
-        let want = int(n) - len(d.msg)
+        let want = i64(n) - len(d.msg)
         let mut take = len(d.rbuf) - d.rpos
         if take > want {
             take = want
@@ -130,7 +130,7 @@ func unexpected(err own error) error {
     return err
 }
 
-func (d Decoder) left() int {
+func (d Decoder) left() i64 {
     return len(d.msg) - d.pos
 }
 
@@ -144,7 +144,7 @@ func (d mut Decoder) uint() (u64, error) {
     if b <= 0x7f {
         return u64(b), error.No
     }
-    let n = 256 - int(b)
+    let n = 256 - i64(b)
     if n > 8 {
         return 0, errBadUint
     }
@@ -159,28 +159,28 @@ func (d mut Decoder) uint() (u64, error) {
     return x, error.No
 }
 
-func (d mut Decoder) int() (int, error) {
+func (d mut Decoder) int() (i64, error) {
     let u, ?err = d.uint()
     return toInt(u), error.No
 }
 
 // delta reads a field delta (Go's int conversion: a huge one is
 // negative).
-func (d mut Decoder) delta() (int, error) {
+func (d mut Decoder) delta() (i64, error) {
     let u, ?err = d.uint()
     if u > u64(9223372036854775807) {
         return 0, error("gob: decode: corrupted data: negative delta")
     }
-    return int(u), error.No
+    return i64(u), error.No
 }
 
 // length reads a byte count that the message holds (Go's getLength).
-func (d mut Decoder) length() (int, bool, error) {
+func (d mut Decoder) length() (i64, bool, error) {
     let u, ?err = d.uint()
     if u > u64(d.left()) || u >= u64(tooBig) {
         return 0, false, error.No
     }
-    return int(u), true, error.No
+    return i64(u), true, error.No
 }
 
 func (d mut Decoder) bytes(what string) ([]u8, error) {
@@ -196,7 +196,7 @@ func (d mut Decoder) bytes(what string) ([]u8, error) {
 // ---------- types ----------
 
 // typeSequence reads type definitions up to a value's type id.
-func (d mut Decoder) typeSequence(isIface bool) (int, error) {
+func (d mut Decoder) typeSequence(isIface bool) (i64, error) {
     let mut first = true
     for {
         if d.pos == len(d.msg) {
@@ -223,7 +223,7 @@ func (d mut Decoder) typeSequence(isIface bool) (int, error) {
     }
 }
 
-func (d mut Decoder) recvType(id int) error {
+func (d mut Decoder) recvType(id i64) error {
     if id < firstUser || d.wire.has(id) {
         return error("gob: duplicate type received")
     }
@@ -265,7 +265,7 @@ func (d mut Decoder) readKind(w mut wireType) error {
             if n > u64(d.left()) {
                 return errRange
             }
-            for _ in 0..int(n) {
+            for _ in 0..i64(n) {
                 let ?ferr = d.readField(mut w)
             }
         } else if f == 1 && (w.kind == wArray || w.kind == wSlice) {
@@ -349,7 +349,7 @@ func textOf(b []u8) string {
 }
 
 // typeString names a remote type, as Go's errors do.
-func (d Decoder) typeString(id int) string {
+func (d Decoder) typeString(id i64) string {
     let b = builtinName(id)
     if b != "" {
         return b
@@ -362,7 +362,7 @@ func (d Decoder) typeString(id int) string {
 }
 
 // compatible reports whether a remote type can be received into a T.
-func (d Decoder) compatible[T any](id int, depth int) bool {
+func (d Decoder) compatible[T any](id i64, depth i64) bool {
     if depth > 100 {
         return true // a recursive type: checked as far as it goes
     }
@@ -373,7 +373,7 @@ func (d Decoder) compatible[T any](id int, depth int) bool {
         ~bool {
             return id == tBool
         }
-        ~int, ~i8, ~i16, ~i32, ~i64, ~rune {
+        ~i64, ~i8, ~i16, ~i32, ~i64, ~rune {
             return id == tInt
         }
         ~u8, ~u16, ~u32, ~u64 {
@@ -415,7 +415,7 @@ func (d Decoder) compatible[T any](id int, depth int) bool {
     }
 }
 
-func (d Decoder) compatibleOf[F any](_f F, id int) bool {
+func (d Decoder) compatibleOf[F any](_f F, id i64) bool {
     return d.compatible[F](id, 0)
 }
 
@@ -449,7 +449,7 @@ func (d mut Decoder) Skip() error {
 }
 
 // decodeTop reads a value encoded as a message's body.
-func (d mut Decoder) decodeTop[T any](v mut T, id int) error {
+func (d mut Decoder) decodeTop[T any](v mut T, id i64) error {
     match type T {
         *E {
             return d.decodeTop[E](mut v, id)
@@ -493,7 +493,7 @@ func ovfl(name string) error {
 
 // decodeValue reads a value of remote type id (compatible with T) into
 // v; name is the field (or type) named by an overflow error.
-func (d mut Decoder) decodeValue[T any](v mut T, id int, name string) error {
+func (d mut Decoder) decodeValue[T any](v mut T, id i64, name string) error {
     d.depth++
     if d.depth > 10000 {
         return error("invalid nesting depth")
@@ -503,7 +503,7 @@ func (d mut Decoder) decodeValue[T any](v mut T, id int, name string) error {
     return error.No
 }
 
-func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
+func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
     match type T {
         implements GobDecoder {
             let b, ?err = d.bytes(typeName(T))
@@ -521,7 +521,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
             let u, ?err = d.uint()
             v = T(u != 0)
         }
-        ~int, ~i64 {
+        ~i64, ~i64 {
             let x, ?err = d.int()
             v = T(x)
         }
@@ -611,7 +611,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
                 return fmt.Errorf("gob: decoding array or slice: length exceeds input size (%d elements)", n)
             }
             let mut out []E
-            for i in 0..int(n) {
+            for i in 0..i64(n) {
                 let mut z E
                 append(mut out, z)
                 let ?eerr = d.decodeValue(mut out[i], w.elem, name)
@@ -634,7 +634,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
             if n > u64(d.left()) {
                 return fmt.Errorf("gob: decoding array or slice: length exceeds input size (%d elements)", n)
             }
-            for _ in 0..int(n) {
+            for _ in 0..i64(n) {
                 let mut k K
                 let ?kerr = d.decodeValue(mut k, w.key, name)
                 let mut x V
@@ -660,7 +660,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id int, name string) error {
 
 // decodeStruct reads (delta, value) pairs into the fields of the same
 // names, skipping the others.
-func (d mut Decoder) decodeStruct[T any](v mut T, id int) error {
+func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
     let sname = goName(typeName(T))
     if id < firstUser && builtinName(id) != "" {
         return error("gob: type mismatch in decoder: want struct type " + sname + "; got non-struct")
@@ -739,8 +739,11 @@ func (d mut Decoder) decodeIface[T any](v mut T) error {
     if nr > u64(d.left()) {
         return fmt.Errorf("gob: invalid type name length %d: exceeds input size", nr)
     }
-    let n = int(nr)
-    let name = textOf(d.msg[d.pos:d.pos + n])
+    let n = i64(nr)
+    let mut name = textOf(d.msg[d.pos:d.pos + n])
+    if name == "int64" {
+        name = "int" // Go's int64 is Honk's i64 too
+    }
     d.pos += n
     if name == "" {
         let z T
@@ -790,7 +793,7 @@ func assignIface[I any, X any](v mut I, x mut X) bool {
 // ---------- skipping ----------
 
 // ignore skips a value of remote type id.
-func (d mut Decoder) ignore(id int) error {
+func (d mut Decoder) ignore(id i64) error {
     d.depth++
     if d.depth > 10000 {
         return error("invalid nesting depth")
@@ -800,7 +803,7 @@ func (d mut Decoder) ignore(id int) error {
     return error.No
 }
 
-func (d mut Decoder) ignore1(id int) error {
+func (d mut Decoder) ignore1(id i64) error {
     if id == tBool || id == tInt || id == tUint || id == tFloat {
         let _u, ?err = d.uint()
         return error.No
@@ -834,7 +837,7 @@ func (d mut Decoder) ignore1(id int) error {
             if n > u64(d.left()) {
                 return fmt.Errorf("gob: decoding array or slice: length exceeds input size (%d elements)", n)
             }
-            for _ in 0..int(n) {
+            for _ in 0..i64(n) {
                 let ?eerr = d.ignore(w.elem)
             }
         }
@@ -843,7 +846,7 @@ func (d mut Decoder) ignore1(id int) error {
             if n > u64(d.left()) {
                 return fmt.Errorf("gob: decoding array or slice: length exceeds input size (%d elements)", n)
             }
-            for _ in 0..int(n) {
+            for _ in 0..i64(n) {
                 let ?kerr = d.ignore(w.key)
                 let ?verr = d.ignore(w.elem)
             }
@@ -862,7 +865,7 @@ func (d mut Decoder) ignore1(id int) error {
     return error.No
 }
 
-func (d mut Decoder) ignoreStruct(id int) error {
+func (d mut Decoder) ignoreStruct(id i64) error {
     let w, _ = d.wire.getClone(id)
     let mut fieldnum = -1
     for d.pos < len(d.msg) {

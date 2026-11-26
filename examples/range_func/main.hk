@@ -7,7 +7,7 @@ import "fmt"
 struct Bag {
     items []string
 }
-func (b Bag) All(yield func(int, string) bool) {
+func (b Bag) All(yield func(i64, string) bool) {
     for i, x in b.items {
         if !yield(i, x) {
             return
@@ -16,18 +16,18 @@ func (b Bag) All(yield func(int, string) bool) {
 }
 enum Tree {
     Leaf
-    Node(*Tree, int, *Tree)
+    Node(*Tree, i64, *Tree)
 }
-func (t Tree) walk(yield func(int) bool) bool {
+func (t Tree) walk(yield func(i64) bool) bool {
     if t is Node(l, v, r) {
         return l.walk(yield) && yield(v) && r.walk(yield)
     }
     return true
 }
-func (t Tree) All(yield func(int) bool) {
+func (t Tree) All(yield func(i64) bool) {
     let _ = t.walk(yield)
 }
-func insert(t own Tree, v int) Tree {
+func insert(t own Tree, v i64) Tree {
     let mut x = t
     if x is Node(l, n, r) {
         if v < n {
@@ -39,8 +39,8 @@ func insert(t own Tree, v int) Tree {
     }
     return Node(new(Leaf), v, new(Leaf))
 }
-func pairs(xs own []string) func(func(int, string) bool) {
-    return func(yield func(int, string) bool) {
+func pairs(xs own []string) func(func(i64, string) bool) {
+    return func(yield func(i64, string) bool) {
         for i, x in xs {
             if !yield(i, x) {
                 return
@@ -48,7 +48,7 @@ func pairs(xs own []string) func(func(int, string) bool) {
         }
     }
 }
-func firstOver(t Tree, k int) (int, bool) {
+func firstOver(t Tree, k i64) (i64, bool) {
     for v in t.All {
         if v > k {
             return v, true
@@ -66,7 +66,7 @@ func main() {
     }
 
     let mut t = Tree.Leaf
-    for v in []int{5, 2, 8, 1, 9, 3} {
+    for v in []i64{5, 2, 8, 1, 9, 3} {
         t = insert(own t, v)
     }
     let mut sum = 0

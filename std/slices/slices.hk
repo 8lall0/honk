@@ -5,12 +5,12 @@
 // a comes before b, zero when they are equal, positive after.
 //
 //     slices.Sort(mut names)
-//     slices.SortFunc(mut people, func(a Person, b Person) int { return a.age - b.age })
+//     slices.SortFunc(mut people, func(a Person, b Person) i64 { return a.age - b.age })
 //     let i, found = slices.BinarySearch(names, "honk")
 module slices
 
 // compare is the natural order as a cmp function.
-func compare[T ordered](a T, b T) int {
+func compare[T ordered](a T, b T) i64 {
     if a < b || (a != a && b == b) {
         return -1
     }
@@ -28,7 +28,7 @@ func Sort[T ordered](xs mut []T) {
 }
 
 // SortFunc sorts xs by cmp. Not stable.
-func SortFunc[T any](xs mut []T, cmp func(T, T) int) {
+func SortFunc[T any](xs mut []T, cmp func(T, T) i64) {
     let n = len(xs)
     for let mut i = n / 2 - 1; i >= 0; i-- {
         sift(mut xs, i, n, cmp)
@@ -39,7 +39,7 @@ func SortFunc[T any](xs mut []T, cmp func(T, T) int) {
     }
 }
 
-func sift[T any](xs mut []T, root int, n int, cmp func(T, T) int) {
+func sift[T any](xs mut []T, root i64, n i64, cmp func(T, T) i64) {
     let mut r = root
     for {
         let mut child = 2 * r + 1
@@ -59,7 +59,7 @@ func sift[T any](xs mut []T, root int, n int, cmp func(T, T) int) {
 
 // SortStableFunc sorts xs by cmp, keeping equal elements in their order.
 // It is a merge sort: O(n log n), with a buffer of len(xs).
-func SortStableFunc[T any](xs mut []T, cmp func(T, T) int) {
+func SortStableFunc[T any](xs mut []T, cmp func(T, T) i64) {
     let n = len(xs)
     let mut buf []T
     for let mut width = 1; width < n; width *= 2 {
@@ -75,7 +75,7 @@ func SortStableFunc[T any](xs mut []T, cmp func(T, T) int) {
 }
 
 // merge merges the sorted runs xs[lo:mid] and xs[mid:hi].
-func merge[T any](xs mut []T, buf mut []T, lo int, mid int, hi int, cmp func(T, T) int) {
+func merge[T any](xs mut []T, buf mut []T, lo i64, mid i64, hi i64, cmp func(T, T) i64) {
     if cmp(xs[mid], xs[mid - 1]) >= 0 {
         return // already in order
     }
@@ -110,7 +110,7 @@ func IsSorted[T ordered](xs []T) bool {
 }
 
 // IsSortedFunc reports whether xs is sorted by cmp.
-func IsSortedFunc[T any](xs []T, cmp func(T, T) int) bool {
+func IsSortedFunc[T any](xs []T, cmp func(T, T) i64) bool {
     for i in 1..len(xs) {
         if cmp(xs[i], xs[i - 1]) < 0 {
             return false
@@ -121,12 +121,12 @@ func IsSortedFunc[T any](xs []T, cmp func(T, T) int) bool {
 
 // BinarySearch finds x in sorted xs: the index of the first element >= x
 // (len(xs) if there is none), and whether it is x.
-func BinarySearch[T ordered](xs []T, x T) (int, bool) {
+func BinarySearch[T ordered](xs []T, x T) (i64, bool) {
     return BinarySearchFunc(xs, x, compare[T])
 }
 
 // BinarySearchFunc is BinarySearch for xs sorted by cmp.
-func BinarySearchFunc[T any](xs []T, x T, cmp func(T, T) int) (int, bool) {
+func BinarySearchFunc[T any](xs []T, x T, cmp func(T, T) i64) (i64, bool) {
     let mut lo = 0
     let mut hi = len(xs)
     for lo < hi {
@@ -141,7 +141,7 @@ func BinarySearchFunc[T any](xs []T, x T, cmp func(T, T) int) (int, bool) {
 }
 
 // Index is the index of the first element equal to v, or -1.
-func Index[T comparable](xs []T, v T) int {
+func Index[T comparable](xs []T, v T) i64 {
     for i in 0..len(xs) {
         if xs[i] == v {
             return i
@@ -151,7 +151,7 @@ func Index[T comparable](xs []T, v T) int {
 }
 
 // IndexFunc is the index of the first element for which f is true, or -1.
-func IndexFunc[T any](xs []T, f func(T) bool) int {
+func IndexFunc[T any](xs []T, f func(T) bool) i64 {
     for i in 0..len(xs) {
         if f(xs[i]) {
             return i

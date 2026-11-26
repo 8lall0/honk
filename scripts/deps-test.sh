@@ -62,7 +62,7 @@ import "example.org/units"
 import "internal/calc"
 
 // Area is a w by h rectangle's area.
-func Area(w int, h int) int {
+func Area(w i64, h i64) i64 {
     return calc.Mul(w, h)
 }
 
@@ -74,7 +74,7 @@ EOF
 cat > "$G/internal/calc/calc.hk" <<'EOF'
 module calc
 
-func Mul(a int, b int) int {
+func Mul(a i64, b i64) i64 {
     return a * b
 }
 EOF
@@ -84,7 +84,7 @@ module shapes
 import "example.org/geo"
 
 // Square is a side by side square's area.
-func Square(side int) int {
+func Square(side i64) i64 {
     return geo.Area(side, side)
 }
 EOF
@@ -146,7 +146,7 @@ X=$T/repos/example.org/extra
 mkdir -p "$X"
 (cd "$X" && git init -q)
 printf 'module extra\n' > "$X/honk.mod"
-printf 'module extra\n\n// F is nothing.\nfunc F() int {\n    return 1\n}\n' > "$X/extra.hk"
+printf 'module extra\n\n// F is nothing.\nfunc F() i64 {\n    return 1\n}\n' > "$X/extra.hk"
 commit "$X" v1.0.0
 (cd "$A" && "$HONK" get example.org/extra@v1.0.0 > /dev/null 2>&1)
 check "tidy: before" "example.org/extra v1.0.0" cat "$A/honk.mod"

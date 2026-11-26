@@ -12,7 +12,7 @@ let BlockSize = 64
 struct Digest {
     h   [5]u32
     x   [64]u8
-    nx  int
+    nx  i64
     len u64
 }
 
@@ -39,7 +39,7 @@ func rotl(x u32, n u32) u32 {
 }
 
 // block hashes the 64-byte blocks of p[from:to] (Go's blockGeneric).
-func block(h mut [5]u32, p []u8, from int, to int) {
+func block(h mut [5]u32, p []u8, from i64, to i64) {
     let mut w [16]u32
     for let mut at = from; at < to; at += 64 {
         for i in 0..16 {
@@ -87,7 +87,7 @@ func block(h mut [5]u32, p []u8, from int, to int) {
 }
 
 // Write adds p to the hash.
-func (d mut Digest) Write(p []u8) (int, error) {
+func (d mut Digest) Write(p []u8) (i64, error) {
     d.len = wrapAdd(d.len, u64(len(p)))
     let mut at = 0
     if d.nx > 0 {
@@ -124,11 +124,11 @@ func (d Digest) Sum(b []u8) []u8 {
     return out
 }
 
-func (d Digest) Size() int {
+func (d Digest) Size() i64 {
     return Size
 }
 
-func (d Digest) BlockSize() int {
+func (d Digest) BlockSize() i64 {
     return BlockSize
 }
 
@@ -137,7 +137,7 @@ func (d mut Digest) finish() [20]u8 {
     let bits = d.len << 3
     let mut pad [72]u8
     pad[0] = 128
-    let mut n = 56 - int(d.len % 64)
+    let mut n = 56 - i64(d.len % 64)
     if n <= 0 {
         n += 64
     }

@@ -20,25 +20,25 @@ import "syntax"
 // body needs to be checked later.
 struct heldCtx {
     m           syntax.MatchStmt
-    mod         int
-    file        int
-    fn          int
-    results     []int
+    mod         i64
+    file        i64
+    fn          i64
+    results     []i64
     lastIsError bool
-    inHandler   int
+    inHandler   i64
     loops       []string
-    handlers    []map[string]int
-    scopes      []map[string]int
-    binds       []map[string]int
+    handlers    []map[string]i64
+    scopes      []map[string]i64
+    binds       []map[string]i64
     payloads    []payloadCtx
     tagStack    []tagCtx
-    iface       int // the subject's interface: only types implementing it get an arm
-    done        map[int]bool
+    iface       i64 // the subject's interface: only types implementing it get an arm
+    done        map[i64]bool
     arms        []syntax.Stmt // if v is T(x) { body }, one per type, in order
 }
 
 // noteHeld records a concrete type converted to an interface.
-func (c mut Checker) noteHeld(t int) {
+func (c mut Checker) noteHeld(t i64) {
     if t <= 0 || t == TInvalid || c.ts.isIface(t) || c.ts.isUntyped(t) || c.heldSet.has(t) || c.hasArchetype(t, 0) {
         return
     }
@@ -75,7 +75,7 @@ func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
         // checked now: it runs when v is empty or holds a type no arm takes
         c.block(p, m.Else)
     }
-    let mut binds []map[string]int
+    let mut binds []map[string]i64
     if len(c.binds) > 0 {
         append(mut binds, clone(c.binds[len(c.binds) - 1]))
     }
@@ -137,7 +137,7 @@ func (c mut Checker) expandHeld(p load.Program) {
 
 // heldArm checks `if v is T(x) { body }` for type t in statement k's
 // saved context.
-func (c mut Checker) heldArm(p load.Program, k int, t int) {
+func (c mut Checker) heldArm(p load.Program, k i64, t i64) {
     let h = clone(c.heldPending[k])
     let pos = h.m.Pos
     let tid = c.freshId()

@@ -34,10 +34,10 @@ struct QUICClient {
     share      keyShare
     transcript []u8
     st         suite
-    suiteId    int
+    suiteId    i64
     inbuf      [4][]u8 // CRYPTO bytes per level not yet a message
     out        [4][]u8 // handshake bytes to send per level
-    state      int     // 0 ServerHello, 1 EncryptedExtensions, 2 Certificate, 3 CertificateVerify, 4 Finished, 5 done
+    state      i64     // 0 ServerHello, 1 EncryptedExtensions, 2 Certificate, 3 CertificateVerify, 4 Finished, 5 done
     hsSecret   []u8
     cHS        []u8
     sHS        []u8
@@ -137,7 +137,7 @@ func (q QUICClient) hello(cookie []u8) []u8 {
 }
 
 // Out takes the handshake bytes to send at level.
-func (q mut QUICClient) Out(level int) []u8 {
+func (q mut QUICClient) Out(level i64) []u8 {
     return take(mut q.out[level])
 }
 
@@ -159,11 +159,11 @@ func (q QUICClient) ApplicationSecrets() ([]u8, []u8, bool) {
 }
 
 // Alert is 0: a client's failures are reported as errors only.
-func (q QUICClient) Alert() int {
+func (q QUICClient) Alert() i64 {
     return 0
 }
 
-func (q QUICClient) CipherSuite() int {
+func (q QUICClient) CipherSuite() i64 {
     return q.suiteId
 }
 
@@ -181,12 +181,12 @@ func (q QUICClient) PeerCertificates() []x509.Certificate {
 }
 
 // next takes one whole message from level's buffer.
-func (q mut QUICClient) next(level int) ([]u8, bool) {
+func (q mut QUICClient) next(level i64) ([]u8, bool) {
     let b = q.inbuf[level]
     if len(b) < 4 {
         return []u8{}, false
     }
-    let n = 4 + ((int(b[1]) << 16) | (int(b[2]) << 8) | int(b[3]))
+    let n = 4 + ((i64(b[1]) << 16) | (i64(b[2]) << 8) | i64(b[3]))
     if len(b) < n {
         return []u8{}, false
     }
@@ -197,7 +197,7 @@ func (q mut QUICClient) next(level int) ([]u8, bool) {
 }
 
 // Feed adds CRYPTO data received at level and advances the handshake.
-func (q mut QUICClient) Feed(level int, data []u8) error {
+func (q mut QUICClient) Feed(level i64, data []u8) error {
     putBytes(mut q.inbuf[level], data)
     for {
         let mut lv = QUICHandshake
@@ -218,7 +218,7 @@ func (q mut QUICClient) Feed(level int, data []u8) error {
 }
 
 func (q mut QUICClient) handle(msg []u8) error {
-    let typ = int(msg[0])
+    let typ = i64(msg[0])
     if q.state == 0 {
         if typ != typeServerHello {
             return error("tls: unexpected message; expected ServerHello")
@@ -399,7 +399,7 @@ func (q mut QUICClient) verify(ders [][]u8) error {
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-func QUICKeys(id int, secret []u8) ([]u8, []u8, []u8) {
+func QUICKeys(id i64, secret []u8) ([]u8, []u8, []u8) {
     let s, _ = suiteOf(id)
     return s.expandLabel(secret, "quic key", []u8{}, s.keyLen), s.expandLabel(secret, "quic iv", []u8{}, 12),
     s.expandLabel(secret, "quic hp", []u8{}, s.keyLen)
@@ -421,7 +421,7 @@ func QUICInitialSecrets(dcid []u8) ([]u8, []u8) {
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-func QUICAEAD(id int, key []u8) cipher.AEAD {
+func QUICAEAD(id i64, key []u8) cipher.AEAD {
     let s, _ = suiteOf(id)
     return s.aead(key)
 }
@@ -432,7 +432,7 @@ func QUICAEAD(id int, key []u8) cipher.AEAD {
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
+func QUICHeaderMask(id i64, hp []u8, sample []u8) []u8 {
     let s, _ = suiteOf(id)
     if s.chacha {
         let counter = u32(sample[0]) | (u32(sample[1]) << 8) | (u32(sample[2]) << 16) | (u32(sample[3]) << 24)
@@ -454,7 +454,7 @@ func QUICHeaderMask(id int, hp []u8, sample []u8) []u8 {
 //
 // Experimental: for net/quic (QUIC's TLS without records), which may
 // still change in incompatible ways.
-func QUICNextSecret(id int, secret []u8) []u8 {
+func QUICNextSecret(id i64, secret []u8) []u8 {
     let s, _ = suiteOf(id)
     return s.expandLabel(secret, "quic ku", []u8{}, s.hashLen())
 }

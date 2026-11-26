@@ -68,11 +68,11 @@ struct Conn {
     raw         []u8 // bytes read from conn, not yet a record
     hs          []u8 // handshake bytes not yet a message
     app         []u8 // decrypted application data not yet read
-    appAt       int
+    appAt       i64
     done        bool  // handshake complete
     hsErr       error // the handshake's failure, for good
-    vers        int
-    suiteId     int
+    vers        i64
+    suiteId     i64
     alpn        string
     peer        []x509.Certificate
     eof         bool // close_notify received
@@ -131,13 +131,13 @@ func DialTimeout(network string, address string, config Config, timeout time.Dur
 }
 
 // alertError is Go's text of an alert the peer sent.
-func alertError(a int) error {
+func alertError(a i64) error {
     return error(format("remote error: tls: %v", alertText(a)))
 }
 
 // sendAlert tells the peer why the handshake or the connection fails,
 // and returns err.
-func (c mut Conn) sendAlert(a int, err own error) error {
+func (c mut Conn) sendAlert(a i64, err own error) error {
     let level = 2
     if a == alertCloseNotify {
         let _ = c.writeRecord(recordAlert, []u8{1, 0})
@@ -185,8 +185,8 @@ func (c mut Conn) readRecord() error {
             return ferr
         }
     }
-    let typ = int(c.raw[0])
-    let n = (int(c.raw[3]) << 8) | int(c.raw[4])
+    let typ = i64(c.raw[0])
+    let n = (i64(c.raw[3]) << 8) | i64(c.raw[4])
     if n > 16384 + 2048 {
         return c.sendAlert(alertRecordOverflow, error("tls: oversized record received"))
     }
@@ -229,7 +229,7 @@ func (c mut Conn) readRecord() error {
             if end == 0 {
                 return c.sendAlert(alertUnexpectedMessage, error("tls: invalid record (no content type)"))
             }
-            ctype = int(pt[end - 1])
+            ctype = i64(pt[end - 1])
             content = clone(pt[0:end - 1])
         } else {
             let mut nonce []u8
@@ -262,11 +262,11 @@ func (c mut Conn) readRecord() error {
         if len(content) != 2 {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid alert"))
         }
-        if int(content[1]) == alertCloseNotify {
+        if i64(content[1]) == alertCloseNotify {
             c.eof = true
             return io.EOF
         }
-        return alertError(int(content[1]))
+        return alertError(i64(content[1]))
     }
     if ctype == recordChangeCipherSpec {
         // middlebox compatibility (TLS 1.3) or the switch to keys (1.2)
@@ -292,7 +292,7 @@ func (c mut Conn) readRecord() error {
 
 // readMessage is the next handshake message (header included).
 func (c mut Conn) readMessage() ([]u8, error) {
-    for len(c.hs) < 4 || len(c.hs) < 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3])) {
+    for len(c.hs) < 4 || len(c.hs) < 4 + ((i64(c.hs[1]) << 16) | (i64(c.hs[2]) << 8) | i64(c.hs[3])) {
         let err = c.readRecord()
         if err != error.No {
             return []u8{}, err
@@ -301,7 +301,7 @@ func (c mut Conn) readMessage() ([]u8, error) {
             return []u8{}, c.sendAlert(alertUnexpectedMessage, error("tls: unexpected application data during the handshake"))
         }
     }
-    let n = 4 + ((int(c.hs[1]) << 16) | (int(c.hs[2]) << 8) | int(c.hs[3]))
+    let n = 4 + ((i64(c.hs[1]) << 16) | (i64(c.hs[2]) << 8) | i64(c.hs[3]))
     let msg = clone(c.hs[0:n])
     let mut rest []u8
     for i in n..len(c.hs) {
@@ -313,7 +313,7 @@ func (c mut Conn) readMessage() ([]u8, error) {
 
 // writeRecord sends data as records of type typ (protected if keys are
 // set), at most 16 KB each.
-func (c mut Conn) writeRecord(typ int, data []u8) error {
+func (c mut Conn) writeRecord(typ i64, data []u8) error {
     let mut at = 0
     for at < len(data) || (len(data) == 0 && at == 0) {
         let mut end = at + 16384
@@ -420,7 +420,7 @@ func (c mut Conn) drainAfterAlert() {
 
 // Read reads application data (running the handshake first);
 // io.EOF after the peer's close_notify.
-func (c mut Conn) Read(buf mut []u8) (int, error) {
+func (c mut Conn) Read(buf mut []u8) (i64, error) {
     let ?herr = c.Handshake()
     if len(buf) == 0 {
         return 0, error.No
@@ -456,7 +456,7 @@ func (c mut Conn) Read(buf mut []u8) (int, error) {
 // postHandshake handles a TLS 1.3 NewSessionTicket (kept in the
 // client's session cache) or KeyUpdate.
 func (c mut Conn) postHandshake(msg []u8) error {
-    if int(msg[0]) == typeNewSessionTicket && c.isClient && c.vers == VersionTLS13 {
+    if i64(msg[0]) == typeNewSessionTicket && c.isClient && c.vers == VersionTLS13 {
         let mut p = newParser(msg[4:])
         let lifetime = p.u32()
         let ageAdd = p.u32()
@@ -480,7 +480,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
         c.config.ClientSessionCache.put(c.cacheKey, sess)
         return error.No
     }
-    if int(msg[0]) == typeKeyUpdate && c.vers == VersionTLS13 && len(msg) == 5 {
+    if i64(msg[0]) == typeKeyUpdate && c.vers == VersionTLS13 && len(msg) == 5 {
         let s = c.suite13
         let next = s.expandLabel(c.in.secret, "traffic upd", []u8{}, s.hashLen())
         c.in.set13(s, next)
@@ -496,7 +496,7 @@ func (c mut Conn) postHandshake(msg []u8) error {
 }
 
 // Write sends data as application data (running the handshake first).
-func (c mut Conn) Write(data []u8) (int, error) {
+func (c mut Conn) Write(data []u8) (i64, error) {
     let ?herr = c.Handshake()
     if c.closed {
         return 0, error("tls: use of closed connection")

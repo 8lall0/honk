@@ -278,7 +278,7 @@ func if8s(c bool, a string, b string) string {
 }
 
 // stmtId is the id of a statement that may have an expansion.
-func stmtId(s syntax.Stmt) int {
+func stmtId(s syntax.Stmt) i64 {
     match s {
         syntax.SFor(f) {
             return f.Id
@@ -320,9 +320,9 @@ func stmtId(s syntax.Stmt) int {
 struct payloadCtx {
     name  string
     subj  syntax.Expr
-    named int
-    index int
-    sym   int  // the variant's symbol
+    named i64
+    index i64
+    sym   i64  // the variant's symbol
     has2  bool // match variant a, b: the second value's payload
     name2 string
     subj2 syntax.Expr
@@ -330,7 +330,7 @@ struct payloadCtx {
 
 // enumSymOf is the type symbol of enum t (a generic one's for an
 // instance), or -1.
-func (c Checker) enumSymOf(t int) int {
+func (c Checker) enumSymOf(t i64) i64 {
     let n = c.ts.namedOf(t)
     if n < 0 {
         return -1
@@ -443,7 +443,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
 // subjType is the type of a walk's subject: a place, checked here, or
 // the hidden local .w holding a computed value (typed already; it is
 // declared when the expansion is checked).
-func (c mut Checker) subjType(p load.Program, subj syntax.Expr) int {
+func (c mut Checker) subjType(p load.Program, subj syntax.Expr) i64 {
     let id = exprId(subj)
     if c.wTypes.has(id) {
         let t, _ = c.wTypes.get(id)
@@ -455,14 +455,14 @@ func (c mut Checker) subjType(p load.Program, subj syntax.Expr) int {
 // isVariantExpr is subj is V(bindings...) naming the variant symbol
 // directly (the enum's module may not be imported here); no bindings
 // and no parentheses when binds is empty.
-func (c mut Checker) isVariantExpr(subj syntax.Expr, vname string, sym int, binds []syntax.Binding, pos syntax.Pos) syntax.Expr {
+func (c mut Checker) isVariantExpr(subj syntax.Expr, vname string, sym i64, binds []syntax.Binding, pos syntax.Pos) syntax.Expr {
     let id = c.freshId()
     c.directSyms.set(id, sym)
     return syntax.EIs(syntax.IsExpr{ Id: id, Pos: pos, X: new(c.rCopy(subj)), Variant: vname, Bindings: clone(binds), HasParen: len(binds) > 0 })
 }
 
 // payloadOf finds the match variant payload a fields(...) argument names.
-func (c Checker) payloadOf(e syntax.Expr) int {
+func (c Checker) payloadOf(e syntax.Expr) i64 {
     if e is syntax.EIdent(id) {
         if c.lookup(id.Name, true) >= 0 {
             return -1
@@ -481,7 +481,7 @@ func (c Checker) payloadOf(e syntax.Expr) int {
 //
 //     for let mut .i = 0; .i < N; .i = .i + 1 {
 //         if .i == 0 { let k = "0"; if v is V(f, _, _) { body } } ... }
-func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
+func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k i64) {
     let pos = f.Pos
     let pc = clone(c.payloads[k])
     if f.HasVal2 {
@@ -553,7 +553,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k int) {
 
 // countedLoop wraps chain (an if chain on .i) in for .i in 0..n, as f's
 // expansion, and checks it.
-func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n int, chain own syntax.Stmt, prefix own []syntax.Stmt) {
+func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n i64, chain own syntax.Stmt, prefix own []syntax.Stmt) {
     let pos = f.Pos
     let cond = c.rBin("<", c.rId(".i", pos), c.rInt(str(n), pos), pos)
     let post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),

@@ -26,11 +26,11 @@ let ErrFieldCount = error("wrong number of fields")
 struct Reader {
     Comma            rune // the field delimiter (',')
     Comment          rune // lines starting with it are skipped (0: none)
-    FieldsPerRecord  int  // > 0: each record has so many; 0: as many as the first; < 0: any
+    FieldsPerRecord  i64  // > 0: each record has so many; 0: as many as the first; < 0: any
     LazyQuotes       bool // a quote may appear in an unquoted field, a bare quote in a quoted one
     TrimLeadingSpace bool // leading white space in a field is dropped
     r                bufio.Reader
-    numLine          int
+    numLine          i64
 }
 
 // NewReader reads from r.
@@ -63,7 +63,7 @@ func (r mut Reader) ReadAll() ([][]string, error) {
     }
 }
 
-func lengthNL(b []u8) int {
+func lengthNL(b []u8) i64 {
     if len(b) > 0 && b[len(b) - 1] == '\n' {
         return 1
     }
@@ -91,7 +91,7 @@ func (r mut Reader) readLine() ([]u8, error) {
     return line, e
 }
 
-func indexByte(b []u8, c u8) int {
+func indexByte(b []u8, c u8) i64 {
     for i in 0..len(b) {
         if b[i] == c {
             return i
@@ -100,7 +100,7 @@ func indexByte(b []u8, c u8) int {
     return -1
 }
 
-func indexRune(b []u8, c rune) int {
+func indexRune(b []u8, c rune) i64 {
     let mut i = 0
     for i < len(b) {
         let r, n = utf8.DecodeRune(b[i:])
@@ -117,7 +117,7 @@ func nextRune(b []u8) rune {
     return r
 }
 
-func parseError(start int, line int, col int, err own error) error {
+func parseError(start i64, line i64, col i64, err own error) error {
     if errors.Is(err, ErrFieldCount) {
         return errors.Wrap(ErrFieldCount, fmt.Sprintf("record on line %d", line))
     }
@@ -154,7 +154,7 @@ func (r mut Reader) readRecord() ([]string, error) {
     let commaLen = utf8.RuneLen(r.Comma)
     let recLine = r.numLine
     let mut buf []u8
-    let mut ends []int
+    let mut ends []i64
     let mut err error = error.No
     let mut at = 0
     let mut posLine = r.numLine

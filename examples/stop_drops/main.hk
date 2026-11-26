@@ -18,19 +18,19 @@ func (l mut Loud) drop() {
 
 struct Pair {
     a Loud
-    b int
+    b i64
 }
 
-func block(ch chan int) int {
+func block(ch chan i64) i64 {
     let v, _ = recv(ch)
     return v
 }
 
-func consume(l own Loud, n int) {
+func consume(l own Loud, n i64) {
     fmt.Println("consumed", l.name, n)
 }
 
-func worker(ch chan int) {
+func worker(ch chan i64) {
     let held = Loud{ name: "variable" }
     consume(Loud{ name: "argument" }, Pair{ a: Loud{ name: "field" }, b: block(ch) }.b)
     fmt.Println(held.name)
@@ -38,7 +38,7 @@ func worker(ch chan int) {
 
 func main() {
     let gp = thread.NewPool(routine.NumCPU())
-    gp.Go(worker(make(chan int)))
+    gp.Go(worker(make(chan i64)))
     time.Sleep(50 * time.Millisecond)
     fmt.Println("main returns")
 }

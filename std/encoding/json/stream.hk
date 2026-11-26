@@ -66,12 +66,12 @@ struct Decoder {
     buf       []u8 // read, not yet consumed
     eof       bool
     rerr      error // a read error (not io.EOF)
-    offset    int   // input consumed before buf
+    offset    i64   // input consumed before buf
     useNumber bool
     disallow  bool
     // Token's place: the open delimiters and what comes next
     stack []u8
-    state int
+    state i64
 }
 
 // token states (Go's tokenState)
@@ -105,7 +105,7 @@ func (d mut Decoder) DisallowUnknownFields() {
 }
 
 // InputOffset is how much of the input has been consumed.
-func (d Decoder) InputOffset() int {
+func (d Decoder) InputOffset() i64 {
     return d.offset
 }
 
@@ -141,7 +141,7 @@ func isSpace(c u8) bool {
 }
 
 // skipSpace drops leading space; the next byte, or -1 at the end.
-func (d mut Decoder) peek() int {
+func (d mut Decoder) peek() i64 {
     for {
         let mut i = 0
         for i < len(d.buf) && isSpace(d.buf[i]) {
@@ -149,7 +149,7 @@ func (d mut Decoder) peek() int {
         }
         d.consume(i)
         if len(d.buf) > 0 {
-            return int(d.buf[0])
+            return i64(d.buf[0])
         }
         if !d.fill() {
             return -1
@@ -157,7 +157,7 @@ func (d mut Decoder) peek() int {
     }
 }
 
-func (d mut Decoder) consume(n int) {
+func (d mut Decoder) consume(n i64) {
     if n == 0 {
         return
     }
@@ -169,7 +169,7 @@ func (d mut Decoder) consume(n int) {
 
 // valueEnd is the end of the value starting at buf[0], -1 if more input
 // is needed, or the place of a syntax error (Parse then reports it).
-func valueEnd(b []u8, atEOF bool) int {
+func valueEnd(b []u8, atEOF bool) i64 {
     let mut depth = 0
     let mut i = 0
     for i < len(b) {
@@ -276,7 +276,7 @@ func (d mut Decoder) beforeValue() error {
     if d.state == tokArrayComma || d.state == tokObjectComma || d.state == tokObjectColon {
         let c = d.peek()
         let want = if8(d.state == tokObjectColon, ':', ',')
-        if c != int(want) {
+        if c != i64(want) {
             return d.syntaxAt(c, "after value")
         }
         d.consume(1)
@@ -309,7 +309,7 @@ func if8(c bool, a u8, b u8) u8 {
     return b
 }
 
-func (d Decoder) syntaxAt(c int, ctx string) error {
+func (d Decoder) syntaxAt(c i64, ctx string) error {
     if c < 0 {
         return io.ErrUnexpectedEOF
     }

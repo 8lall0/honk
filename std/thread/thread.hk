@@ -18,15 +18,15 @@
 module thread
 
 struct Pool {
-    id int // the runtime's pool id + 1: the zero Pool holds none
+    id i64 // the runtime's pool id + 1: the zero Pool holds none
 }
 
-func new_pool(threads int) int
-func pool_size(id int) int
-func pool_resize(id int, threads int)
+func new_pool(threads i64) i64
+func pool_size(id i64) i64
+func pool_resize(id i64, threads i64)
 
 // NewPool creates a pool of threads (1 to 4096).
-func NewPool(threads int) Pool {
+func NewPool(threads i64) Pool {
     return Pool{ id: new_pool(threads) + 1 }
 }
 
@@ -36,18 +36,18 @@ func (p Pool) IsZero() bool {
 }
 
 // Size returns how many threads the pool has.
-func (p Pool) Size() int {
+func (p Pool) Size() i64 {
     return pool_size(p.must())
 }
 
 // Resize changes the number of threads (1 to 4096). Goroutines already
 // running keep running; the new limit applies as they wait and resume.
-func (p Pool) Resize(threads int) {
+func (p Pool) Resize(threads i64) {
     pool_resize(p.must(), threads)
 }
 
 // must is p's runtime id; the zero Pool panics.
-func (p Pool) must() int {
+func (p Pool) must() i64 {
     if p.id == 0 {
         panic("thread: the zero Pool holds no threads (create one with thread.NewPool)")
     }

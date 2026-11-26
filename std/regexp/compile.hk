@@ -25,23 +25,23 @@ let (
 )
 
 struct inst {
-    op    int
-    out   int
-    arg   int
-    runes []int
+    op    i64
+    out   i64
+    arg   i64
+    runes []i64
 }
 
 struct prog {
     insts []inst
-    start int
-    ncap  int // capture slots: 2 per group, the whole match included
+    start i64
+    ncap  i64 // capture slots: 2 per group, the whole match included
 }
 
 // frag is a compiled piece: its first instruction and the holes to patch
 // to what follows (pc * 2, + 1 for arg).
 struct frag {
-    i        int
-    out      []int
+    i        i64
+    out      []i64
     nullable bool
 }
 
@@ -49,7 +49,7 @@ struct compiler {
     p prog
 }
 
-func compile(re node, ncap int) prog {
+func compile(re node, ncap i64) prog {
     let mut c = compiler{}
     c.emit(inst{ op: iFail }) // pc 0: fail
     let f = c.comp(re)
@@ -60,12 +60,12 @@ func compile(re node, ncap int) prog {
     return take(mut c.p)
 }
 
-func (c mut compiler) emit(i own inst) int {
+func (c mut compiler) emit(i own inst) i64 {
     append(mut c.p.insts, i)
     return len(c.p.insts) - 1
 }
 
-func (c mut compiler) patch(holes []int, to int) {
+func (c mut compiler) patch(holes []i64, to i64) {
     for h in holes {
         if h % 2 == 0 {
             c.p.insts[h / 2].out = to
@@ -75,15 +75,15 @@ func (c mut compiler) patch(holes []int, to int) {
     }
 }
 
-func one(pc int) []int {
-    return []int{pc * 2}
+func one(pc i64) []i64 {
+    return []i64{pc * 2}
 }
 
 func (c mut compiler) comp(re node) frag {
     match re.op {
         opNoMatch {
             let pc = c.emit(inst{ op: iFail })
-            let none []int
+            let none []i64
             return frag{ i: pc, out: none }
         }
         opEmpty {
@@ -96,9 +96,9 @@ func (c mut compiler) comp(re node) frag {
             let mut f = frag{}
             for k in 0..len(re.runes) {
                 let r = re.runes[k]
-                let mut rs = []int{r, r}
+                let mut rs = []i64{r, r}
                 if re.flags & fFold != 0 {
-                    let mut fs []int
+                    let mut fs []i64
                     appendFoldedRange(mut fs, r, r)
                     rs = cleanClass(fs)
                 }
@@ -115,7 +115,7 @@ func (c mut compiler) comp(re node) frag {
         opClass {
             if len(re.runes) == 0 {
                 let pc = c.emit(inst{ op: iFail })
-                let none []int
+                let none []i64
                 return frag{ i: pc, out: none }
             }
             let pc = c.emit(inst{ op: iRune, runes: clone(re.runes) })
@@ -197,7 +197,7 @@ func (c mut compiler) nop() frag {
     return frag{ i: pc, out: one(pc), nullable: true }
 }
 
-func (c mut compiler) empty(cond int) frag {
+func (c mut compiler) empty(cond i64) frag {
     let pc = c.emit(inst{ op: iEmpty, arg: cond })
     return frag{ i: pc, out: one(pc), nullable: true }
 }
@@ -231,13 +231,13 @@ func (c mut compiler) quest(a own frag, nongreedy bool) frag {
 // exit.
 func (c mut compiler) loop(a own frag, nongreedy bool) frag {
     let pc = c.emit(inst{ op: iAlt })
-    let mut out []int
+    let mut out []i64
     if nongreedy {
         c.p.insts[pc].arg = a.i
-        out = []int{pc * 2}
+        out = []i64{pc * 2}
     } else {
         c.p.insts[pc].out = a.i
-        out = []int{pc * 2 + 1}
+        out = []i64{pc * 2 + 1}
     }
     c.patch(a.out, pc)
     return frag{ i: pc, out: out, nullable: true }
@@ -314,7 +314,7 @@ func (c mut compiler) repeat(re node) frag {
 
 // startCond is the empty-width conditions every match starts with (Go's
 // StartCond): eBeginText means the regexp is anchored.
-func (p prog) startCond() int {
+func (p prog) startCond() i64 {
     let mut flag = 0
     let mut pc = p.start
     for {

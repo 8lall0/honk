@@ -21,11 +21,11 @@ let PSSSaltLengthEqualsHash = -1
 // PublicKey is a modulus (big-endian bytes) and exponent.
 struct PublicKey {
     N []u8
-    E int
+    E i64
 }
 
 // Size is the modulus's size in bytes.
-func (k PublicKey) Size() int {
+func (k PublicKey) Size() i64 {
     let mut i = 0
     for i < len(k.N) && k.N[i] == 0 {
         i++
@@ -42,7 +42,7 @@ struct mont {
     hw bool  // montHW (mont_amd64.hk, mont_arm64.hk)
 }
 
-func limbs(be []u8, count int) []u64 {
+func limbs(be []u8, count i64) []u64 {
     let mut out = make([]u64, count)
     for i in 0..len(be) {
         let bit = (len(be) - 1 - i) * 8
@@ -177,7 +177,7 @@ func (m mont) mul(a []u64, b []u64) []u64 {
 }
 
 // expPublic is x^e mod n (x < n), as big-endian bytes of size k.
-func (m mont) expPublic(x []u64, e int, k int) []u8 {
+func (m mont) expPublic(x []u64, e i64, k i64) []u8 {
     let xm = m.mul(x, m.rr)
     let mut acc = clone(xm)
     let mut top = 30
@@ -221,7 +221,7 @@ func encrypt(pub PublicKey, sig []u8) ([]u8, bool) {
 }
 
 // the DER DigestInfo prefixes of PKCS #1 v1.5 (RFC 8017 §9.2)
-func digestInfo(h int) []u8 {
+func digestInfo(h i64) []u8 {
     if h == crypto.SHA224 {
         return []u8{0x30, 0x2d, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04, 0x05, 0x00, 0x04, 0x1c}
     } else if h == crypto.SHA256 {
@@ -234,7 +234,7 @@ func digestInfo(h int) []u8 {
 
 // VerifyPKCS1v15 checks a PKCS #1 v1.5 signature of hashed (a digest of
 // kind h: crypto.SHA256...).
-func VerifyPKCS1v15(pub PublicKey, h int, hashed []u8, sig []u8) error {
+func VerifyPKCS1v15(pub PublicKey, h i64, hashed []u8, sig []u8) error {
     if crypto.HashSize(h) == 0 || len(hashed) != crypto.HashSize(h) {
         return ErrVerification
     }
@@ -267,7 +267,7 @@ func VerifyPKCS1v15(pub PublicKey, h int, hashed []u8, sig []u8) error {
 }
 
 // mgf1 is MGF1 with hash h: n bytes from seed.
-func mgf1(h int, seed []u8, n int) []u8 {
+func mgf1(h i64, seed []u8, n i64) []u8 {
     let mut out []u8
     let mut counter = u32(0)
     for len(out) < n {
@@ -286,7 +286,7 @@ func mgf1(h int, seed []u8, n int) []u8 {
 // VerifyPSS checks a PSS signature of digest (of kind h), MGF1 with the
 // same hash; saltLength is PSSSaltLengthAuto, PSSSaltLengthEqualsHash or
 // a length.
-func VerifyPSS(pub PublicKey, h int, digest []u8, sig []u8, saltLength int) error {
+func VerifyPSS(pub PublicKey, h i64, digest []u8, sig []u8, saltLength i64) error {
     let hLen = crypto.HashSize(h)
     if hLen == 0 || len(digest) != hLen {
         return ErrVerification

@@ -26,7 +26,7 @@ func (c mut Checker) escapeLit(e syntax.Expr) {
     }
 }
 
-func (c mut Checker) valueOf(p load.Program, e syntax.Expr, want int, ctx string) int {
+func (c mut Checker) valueOf(p load.Program, e syntax.Expr, want i64, ctx string) i64 {
     if ctx == "return" || ctx == "assignment" || ctx == "array literal" || strings.HasPrefix(ctx, "field ") {
         c.escapeLit(e) // the value is kept: a closure here owns its captures
     }
@@ -38,7 +38,7 @@ func (c mut Checker) valueOf(p load.Program, e syntax.Expr, want int, ctx string
 }
 
 // valueOfType is valueOf for an expression already checked as type t.
-func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int {
+func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64 {
     if t == TInvalid || want == TInvalid {
         if want >= 0 {
             return want
@@ -71,7 +71,7 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
         }
         if c.ts.isUntyped(t) {
             if c.ts.isIface(want) {
-                c.convert(e, defaultType(t)) // the interface holds an int, a rune, ...
+                c.convert(e, defaultType(t)) // the interface holds an i64, a rune, ...
                 c.noteHeld(defaultType(t))
             } else {
                 c.convert(e, want)
@@ -93,7 +93,7 @@ func (c mut Checker) valueOfType(e syntax.Expr, t int, want int, ctx string) int
     return t
 }
 
-func (c Checker) typeOf(e syntax.Expr) int {
+func (c Checker) typeOf(e syntax.Expr) i64 {
     let id = exprId(e)
     if c.info.Types.has(id) {
         let t, _ = c.info.Types.get(id)
@@ -104,7 +104,7 @@ func (c Checker) typeOf(e syntax.Expr) int {
 
 // convert gives an untyped expression its final type. Constant expressions
 // are folded and range-checked as a whole (so i8(-128) is fine).
-func (c mut Checker) convert(e syntax.Expr, to int) {
+func (c mut Checker) convert(e syntax.Expr, to i64) {
     if !c.ts.isUntyped(c.typeOf(e)) {
         return
     }
@@ -124,7 +124,7 @@ func (c mut Checker) convert(e syntax.Expr, to int) {
 }
 
 // fits reports whether v is in the range of integer kind k.
-func fits(v big.Int, k int) bool {
+func fits(v big.Int, k i64) bool {
     let bits = intBits(k)
     if intSigned(k) {
         let max = big.NewInt(1).Lsh(bits - 1)
@@ -134,7 +134,7 @@ func fits(v big.Int, k int) bool {
     return v.Sign() >= 0 && v.Cmp(max.Sub(big.NewInt(1))) <= 0
 }
 
-func (c mut Checker) setTypes(e syntax.Expr, to int) {
+func (c mut Checker) setTypes(e syntax.Expr, to i64) {
     if !c.ts.isUntyped(c.typeOf(e)) {
         return
     }
@@ -162,9 +162,9 @@ func (c mut Checker) setTypes(e syntax.Expr, to int) {
 
 // view checks x[lo:hi]: a borrowed part of a []T, a [N]T (both give a
 // []T) or a string.
-func (c mut Checker) view(p load.Program, x syntax.IndexExpr) int {
+func (c mut Checker) view(p load.Program, x syntax.IndexExpr) i64 {
     let xt = c.ts.derefAll(c.expr(p, x.X))
-    let mut bounds []int
+    let mut bounds []i64
     for k in 0..2 {
         let mut b = clone(x.Index)
         if k == 1 {
@@ -225,7 +225,7 @@ func (c mut Checker) noteIndexConst(p load.Program, e syntax.Expr) {
     }
 }
 
-func (c mut Checker) indexConst(p load.Program, e syntax.Expr, depth int) (big.Int, bool) {
+func (c mut Checker) indexConst(p load.Program, e syntax.Expr, depth i64) (big.Int, bool) {
     if depth > 50 {
         return big.Int{}, false
     }
@@ -284,7 +284,7 @@ func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
             return big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
         }
         syntax.ERune(r) {
-            return big.NewInt(int(r.Val)), true
+            return big.NewInt(i64(r.Val)), true
         }
         syntax.EUnary(u) {
             let x, ok = c.constValue(u.X)
@@ -354,7 +354,7 @@ func (c mut Checker) constValue(e syntax.Expr) (big.Int, bool) {
 
 // expr checks an expression and records its type; a call with zero or
 // several results is not a value.
-func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
+func (c mut Checker) expr(p load.Program, e syntax.Expr) i64 {
     let savedWant = c.want
     c.want = c.hint
     c.hint = TInvalid
@@ -381,7 +381,7 @@ func (c mut Checker) expr(p load.Program, e syntax.Expr) int {
     return t
 }
 
-func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
+func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
     match e {
         syntax.EInt(l) {
             let _, ok = big.Parse(strings.ReplaceAll(l.Text, "_", ""), 0)
@@ -444,14 +444,14 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
                 return c.view(p, x)
             }
             if c.genVariantSym(x.X) >= 0 {
-                // None[int]: a generic enum's variant with its type arguments
+                // None[i64]: a generic enum's variant with its type arguments
                 let args, ok = indexAsType(x.Index)
                 if ok {
                     return c.variantValue(p, c.genVariantSym(x.X), c.typeArgs(p, args), true, x.Pos, x.Id)
                 }
             }
             if c.genericSym(x.X) >= 0 {
-                // Max[int]: a generic function's instance as a value
+                // Max[i64]: a generic function's instance as a value
                 let args, ok = indexAsType(x.Index)
                 if ok {
                     let inst = c.explicitInst(p, x.X, args, x.Pos)
@@ -558,7 +558,7 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) int {
     return TInvalid
 }
 
-func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) int {
+func (c mut Checker) symValue(p load.Program, sym i64, pos syntax.Pos, id i64) i64 {
     let k = c.syms[sym].Kind
     if k == SymVar {
         return c.syms[sym].Type
@@ -569,7 +569,7 @@ func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) i
         let t, _ = c.info.Sigs.get(c.syms[sym].Func)
         return t
     } else if k == SymVariant {
-        let none []int
+        let none []i64
         return c.variantValue(p, sym, none, false, pos, id)
     } else if k == SymType {
         c.errorf(pos, fmt.Sprintf("%v is a type, not a value", c.syms[sym].Name))
@@ -579,7 +579,7 @@ func (c mut Checker) symValue(p load.Program, sym int, pos syntax.Pos, id int) i
     return TInvalid
 }
 
-func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) int {
+func (c mut Checker) selector(p load.Program, e syntax.SelectorExpr) i64 {
     // Shape.Circle, mod.Shape.Circle: a variant named through its enum
     let qv = c.qualifiedVariant(e)
     if qv >= 0 {
@@ -693,7 +693,7 @@ func (c Checker) selString(e syntax.SelectorExpr) string {
 // definedLit checks Name{a, b, c} of a defined slice or array type: an
 // array literal of its element type (Info.LitArrays, for the backend),
 // typed as the defined type.
-func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
+func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t i64) i64 {
     if c.ts.kind(t) == KMap {
         // Values{"a": xs}: .maplit(Values, k, v, ...)
         let tid = c.freshId()
@@ -744,7 +744,7 @@ func (c mut Checker) definedLit(p load.Program, e syntax.StructLit, t int) int {
     return t
 }
 
-func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
+func (c mut Checker) structLit(p load.Program, e syntax.StructLit) i64 {
     if e.Type == "" && e.Mod == "" {
         // {...} with its type elided (Go's): an element of a slice, array
         // or map literal takes the element (key, value) type
@@ -808,7 +808,7 @@ func (c mut Checker) structLit(p load.Program, e syntax.StructLit) int {
 }
 
 // structLitOf checks the fields of a struct literal of type t.
-func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t int) int {
+func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t i64) i64 {
     let n = c.ts.namedOf(t)
     c.info.StructLits.set(e.Id, t)
     let mut set map[string]bool
@@ -832,7 +832,7 @@ func (c mut Checker) structLitOf(p load.Program, e syntax.StructLit, t int) int 
     return t
 }
 
-func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) int {
+func (c mut Checker) isExpr(p load.Program, e syntax.IsExpr) i64 {
     let xt = c.ts.derefAll(c.expr(p, e.X))
     if c.ts.isIface(xt) {
         return c.isType(p, e, xt)
@@ -954,7 +954,7 @@ func hasOwnBinding(e syntax.IsExpr) bool {
 
 // declareBindings declares an is pattern's bindings: borrows of variant
 // vi's fields of enum vn (TInvalid if vn < 0).
-func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool) {
+func (c mut Checker) declareBindings(e syntax.IsExpr, vn i64, vi i64, mut_ bool) {
     for i in 0..len(e.Bindings) {
         if e.Bindings[i].Name == "_" {
             continue
@@ -977,7 +977,7 @@ func (c mut Checker) declareBindings(e syntax.IsExpr, vn int, vi int, mut_ bool)
 
 // isType checks a type test on an interface value: w is os.File(f). The
 // binding, if any, borrows the concrete value (mut if w is mutable).
-func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
+func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface i64) i64 {
     let mut target = TInvalid
     if e.HasType {
         target = c.resolveType(p, e.Type, c.mod, c.file)
@@ -1019,7 +1019,7 @@ func (c mut Checker) isType(p load.Program, e syntax.IsExpr, iface int) int {
 
 // ---------- operators ----------
 
-func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
+func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) i64 {
     let op = e.Op
     if op == "&&" || op == "||" {
         let saved = c.loose
@@ -1114,17 +1114,17 @@ func (c mut Checker) binary(p load.Program, e syntax.BinaryExpr) int {
 }
 
 // unify finds the common type of two operands, converting an untyped side.
-func (c mut Checker) unify(e syntax.BinaryExpr, lt int, rt int) int {
+func (c mut Checker) unify(e syntax.BinaryExpr, lt i64, rt i64) i64 {
     if lt == rt {
         return lt
     }
     if c.ts.isUntyped(lt) && c.ts.isUntyped(rt) {
         if lt == TUntypedFloat || rt == TUntypedFloat {
             if lt != TUntypedNil && rt != TUntypedNil && lt != TUntypedRune && rt != TUntypedRune {
-                return TUntypedFloat // untyped int with untyped float
+                return TUntypedFloat // untyped i64 with untyped float
             }
         } else if lt != TUntypedNil && rt != TUntypedNil {
-            return TUntypedRune // untyped int with untyped rune
+            return TUntypedRune // untyped i64 with untyped rune
         }
     } else if c.ts.isUntyped(lt) {
         if c.ts.assignable(lt, rt) {
@@ -1141,7 +1141,7 @@ func (c mut Checker) unify(e syntax.BinaryExpr, lt int, rt int) int {
     return TInvalid
 }
 
-func (c mut Checker) defaultOperands(e syntax.BinaryExpr, t int) {
+func (c mut Checker) defaultOperands(e syntax.BinaryExpr, t i64) {
     if c.ts.isUntyped(t) && t != TUntypedNil {
         let d = defaultType(t)
         c.convert(e.L, d)
@@ -1149,7 +1149,7 @@ func (c mut Checker) defaultOperands(e syntax.BinaryExpr, t int) {
     }
 }
 
-func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
+func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) i64 {
     let t = c.expr(p, e.X)
     if t == TInvalid {
         return t
@@ -1181,7 +1181,7 @@ func (c mut Checker) unary(p load.Program, e syntax.UnaryExpr) int {
 // funcLit checks a function literal: its body is checked like a function's
 // (its own results, no outer handlers or loops), with the outer scopes
 // visible; the outer variables it uses are its captures.
-func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
+func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     let mut ps []PType
     for i in 0..len(fl.Params) {
         if fl.Params[i].Variadic {
@@ -1190,7 +1190,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
         let t = c.resolveType(p, fl.Params[i].Type, c.mod, c.file)
         append(mut ps, PType{ Mode: fl.Params[i].Mode, T: t })
     }
-    let mut rs []int
+    let mut rs []i64
     for i in 0..len(fl.Results) {
         append(mut rs, c.resolveType(p, fl.Results[i], c.mod, c.file))
     }
@@ -1208,7 +1208,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     c.inHandler = 0
     let symStart = len(c.syms)
     c.push()
-    let mut syms []int
+    let mut syms []i64
     for i in 0..len(fl.Params) {
         append(mut syms, c.addParam(fl.Params[i].Name, fl.Params[i].Pos, ps[i]))
     }
@@ -1226,8 +1226,8 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) int {
     // captures: uses inside the literal of variables declared before it
     let mut ids = c.info.Uses.keys()
     sort.Ints(mut ids)
-    let mut caps []int
-    let mut seen map[int]bool
+    let mut caps []i64
+    let mut seen map[i64]bool
     for let mut i = 0; i < len(ids); i++ {
         if ids[i] <= fl.Id || ids[i] > fl.End {
             continue

@@ -70,8 +70,8 @@ let StatusHTTPVersionNotSupported = 505
 let TimeFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
 
 // StatusText is the text of status code code (Go's), or "".
-func StatusText(code int) string {
-    let codes = []int{100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207, 208, 226, 300, 301, 302, 303, 304, 305, 307, 308, 400,
+func StatusText(code i64) string {
+    let codes = []i64{100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207, 208, 226, 300, 301, 302, 303, 304, 305, 307, 308, 400,
         401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 421, 422, 423, 424, 425, 426, 428, 429,
         431, 451, 500, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511}
     let texts = []string{"Continue", "Switching Protocols", "Processing", "Early Hints", "OK", "Created", "Accepted",
@@ -94,7 +94,7 @@ func StatusText(code int) string {
 }
 
 // statusLine is "HTTP/1.x code text".
-func statusLine(is11 bool, code int) string {
+func statusLine(is11 bool, code i64) string {
     let mut proto = "HTTP/1.0"
     if is11 {
         proto = "HTTP/1.1"
@@ -106,7 +106,7 @@ func statusLine(is11 bool, code int) string {
     return format("%v %v %v", proto, code, text)
 }
 
-func bodyAllowedForStatus(code int) bool {
+func bodyAllowedForStatus(code i64) bool {
     return !((code >= 100 && code <= 199) || code == 204 || code == 304)
 }
 
@@ -202,7 +202,7 @@ func (h Header) Keys() []string {
 }
 
 // Len is the number of keys.
-func (h Header) Len() int {
+func (h Header) Len() i64 {
     return len(h)
 }
 
@@ -334,13 +334,13 @@ func hexBytes(h string) []u8 {
 }
 
 // hexVal is the value of hex digit c, or -1.
-func hexVal(c u8) int {
+func hexVal(c u8) i64 {
     if c >= '0' && c <= '9' {
-        return int(c - '0')
+        return i64(c - '0')
     } else if c >= 'a' && c <= 'f' {
-        return int(c - 'a') + 10
+        return i64(c - 'a') + 10
     } else if c >= 'A' && c <= 'F' {
-        return int(c - 'A') + 10
+        return i64(c - 'A') + 10
     }
     return -1
 }
@@ -375,7 +375,7 @@ func masked(d []u8, mask string, pat string) bool {
     return true
 }
 
-func htmlSig(d []u8, ws int, sig string) bool {
+func htmlSig(d []u8, ws i64, sig string) bool {
     if len(d) - ws < len(sig) + 1 {
         return false
     }
@@ -397,7 +397,7 @@ func mp4Sig(d []u8) bool {
     if len(d) < 12 {
         return false
     }
-    let box = int(d[0]) << 24 | int(d[1]) << 16 | int(d[2]) << 8 | int(d[3])
+    let box = i64(d[0]) << 24 | i64(d[1]) << 16 | i64(d[2]) << 8 | i64(d[3])
     if len(d) < box || box % 4 != 0 {
         return false
     }

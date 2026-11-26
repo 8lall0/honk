@@ -10,7 +10,7 @@ import "syntax"
 struct FVerb {
     verb   rune
     flags  string
-    wstar  bool // width *: takes an int argument
+    wstar  bool // width *: takes an i64 argument
     pstar  bool // precision *
     simple bool // no flags, width or precision
 }
@@ -97,7 +97,7 @@ func isVerb(r rune) bool {
 // oldLooking: a template written before Go's verbs (2026-11-19): {} and
 // arguments, no verb. An error for a while, so that such a template is
 // not printed as text unnoticed.
-func oldLooking(t string, nargs int) bool {
+func oldLooking(t string, nargs i64) bool {
     if nargs == 0 || !strings.Contains(t, "{}") {
         return false
     }
@@ -119,7 +119,7 @@ func (c Checker) printfLike(name string, params []PType) bool {
 
 // checkPrintf checks a literal template (argument ti of call) against the
 // arguments after it.
-func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
+func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti i64) {
     if ti >= len(call.Args) {
         return
     }
@@ -155,13 +155,13 @@ func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
         }
         if v.wstar {
             if k < len(call.Args) && !c.ts.isIntType(c.typeOf(call.Args[k].X)) && !c.ts.isIface(c.typeOf(call.Args[k].X)) {
-                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * width takes an int, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
+                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * width takes an integer, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
             }
             k++
         }
         if v.pstar {
             if k < len(call.Args) && !c.ts.isIntType(c.typeOf(call.Args[k].X)) && !c.ts.isIface(c.typeOf(call.Args[k].X)) {
-                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * precision takes an int, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
+                c.errorf(exprPos(call.Args[k].X), fmt.Sprintf("%v: a * precision takes an integer, not %v", name, c.ts.str(c.typeOf(call.Args[k].X))))
             }
             k++
         }
@@ -184,7 +184,7 @@ func (c mut Checker) checkPrintf(name string, call syntax.CallExpr, ti int) {
 }
 
 // verbFits: "" when verb r can format a t, else what it needs.
-func (c mut Checker) verbFits(r rune, t int) string {
+func (c mut Checker) verbFits(r rune, t i64) string {
     if r == 'w' {
         if t == TError || t == TInvalid {
             return ""
@@ -251,7 +251,7 @@ func (c mut Checker) verbFits(r rune, t int) string {
 }
 
 // stringSlices: t is []string or [][]string (fmt's %q and %s go into them).
-func (c Checker) stringSlices(t int) bool {
+func (c Checker) stringSlices(t i64) bool {
     if c.ts.kind(t) != KSlice {
         return false
     }
@@ -263,7 +263,7 @@ func (c Checker) stringSlices(t int) bool {
 }
 
 // hasStringMethod: t has a String() string method (fmt prints it so).
-func (c Checker) hasStringMethod(t int) bool {
+func (c Checker) hasStringMethod(t i64) bool {
     let n = c.ts.methodsOf(t)
     return n >= 0 && c.ts.named[n].Kind != NIface && c.ts.named[n].Methods.has("String")
 }

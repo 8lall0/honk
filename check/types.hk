@@ -23,7 +23,7 @@ let KTuple = 7
 let KArray = 8  // [N]T: N elements stored in place
 let KRc = 9     // rc T: a shared handle to a counted T
 let KWeak = 10  // weak T: an rc T's value, if it is still there
-let KConst = 11 // a constant argument of a [N int] parameter (its value in Len)
+let KConst = 11 // a constant argument of a [N i64] parameter (its value in Len)
 
 // the predeclared types, at fixed indexes
 let TInvalid = 0
@@ -59,25 +59,25 @@ let IKU32 = 6
 let IKU64 = 7
 
 struct PType {
-    Mode int
-    T    int
+    Mode i64
+    T    i64
 }
 
 struct TypeInfo {
-    Kind     int
+    Kind     i64
     Name     string // a basic type's name
     IsInt    bool
-    Int      int // the integer kind
+    Int      i64 // the integer kind
     Untyped  bool
-    Elem     int // pointer, slice, array and chan element; map key
-    Len      int // an array's length
-    Val      int // map value
+    Elem     i64 // pointer, slice, array and chan element; map key
+    Len      i64 // an array's length
+    Val      i64 // map value
     Params   []PType
-    Results  []int // function results; tuple elements
+    Results  []i64 // function results; tuple elements
     Variadic bool
-    Named    int  // index in Types.named
-    Defined  bool // a defined type (type Duration int): a basic type of its own, Named its methods
-    Base     int  // a defined type's underlying basic type
+    Named    i64  // index in Types.named
+    Defined  bool // a defined type (type Duration i64): a basic type of its own, Named its methods
+    Base     i64  // a defined type's underlying basic type
 }
 
 // named kinds
@@ -88,23 +88,23 @@ let NDefined = 3 // type Name Int: a basic integer type of its own (TypeInfo.Def
 
 // Named is a struct, enum, interface or defined type declared in a module.
 struct Named {
-    Kind         int
-    Mod          int // module index; -1 for any
+    Kind         i64
+    Mod          i64 // module index; -1 for any
     Name         string
-    File         int // file index in the module
-    Decl         int // the declaration's node id
+    File         i64 // file index in the module
+    Decl         i64 // the declaration's node id
     Pos          syntax.Pos
-    T            int   // its type
-    Fields       []int // struct field types
+    T            i64   // its type
+    Fields       []i64 // struct field types
     FieldNames   []string
     FieldTags    []string     // struct field tags ("" for none)
     Embedded     []bool       // struct fields embedded (struct { Logger }): promoted
     FieldPos     []syntax.Pos // where each field's tag is (errors about it)
-    VFields      [][]int      // enum variant field types
+    VFields      [][]i64      // enum variant field types
     VariantNames []string
-    Methods      map[string]int // method name → FuncDecl id
-    MSigs        map[string]int // method signatures (func types), receiver first
-    IMSigs       map[string]int // an interface's method set, receiver first
+    Methods      map[string]i64 // method name → FuncDecl id
+    MSigs        map[string]i64 // method signatures (func types), receiver first
+    IMSigs       map[string]i64 // an interface's method set, receiver first
     IMDone       bool
     Vector       bool // a std/simd type: one array field, an LLVM vector to the backend
 }
@@ -112,15 +112,15 @@ struct Named {
 // Types is the type table.
 struct Types {
     list     []TypeInfo
-    intern   map[string]int
+    intern   map[string]i64
     named    []Named
     modNames []string
 }
 
 func newTypes() Types {
     let mut ts = Types{}
-    let names = []string{"invalid", "int", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f64", "bool", "rune",
-        "string", "error", "untyped int", "untyped rune", "error.No", "f32", "untyped float"}
+    let names = []string{"invalid", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f64", "bool", "rune",
+        "string", "error", "untyped integer", "untyped rune", "error.No", "f32", "untyped float"}
     for i in 0..len(names) {
         let mut b = TypeInfo{ Kind: KBasic, Name: names[i] }
         if i >= TInt && i <= TU64 {
@@ -136,16 +136,16 @@ func newTypes() Types {
         }
         append(mut ts.list, b)
     }
-    let mut none []int
+    let mut none []i64
     let _void = ts.tuple(none)
     let _anyT = ts.newNamed(Named{ Kind: NIface, Mod: -1, Name: "any", Decl: -1, IMDone: true })
     return ts
 }
 
 // basicByName is the predeclared type of a name, or -1.
-func basicByName(name string) int {
+func basicByName(name string) i64 {
     match name {
-        "int", "i64" {
+        "i64" {
             return TInt
         }
         "i8" {
@@ -157,7 +157,7 @@ func basicByName(name string) int {
         "i32" {
             return TI32
         }
-        "u8", "byte" {
+        "u8" {
             return TU8
         }
         "u16" {
@@ -191,11 +191,11 @@ func basicByName(name string) int {
     return -1
 }
 
-func intType(k int) int {
+func intType(k i64) i64 {
     return TInt + k
 }
 
-func intBits(k int) int {
+func intBits(k i64) i64 {
     if k == IKI8 || k == IKU8 {
         return 8
     } else if k == IKI16 || k == IKU16 {
@@ -206,13 +206,13 @@ func intBits(k int) int {
     return 64
 }
 
-func intSigned(k int) bool {
+func intSigned(k i64) bool {
     return k <= IKI32
 }
 
 // ---------- construction ----------
 
-func (ts mut Types) add(key own string, t own TypeInfo) int {
+func (ts mut Types) add(key own string, t own TypeInfo) i64 {
     if ts.intern.has(key) {
         let id, _ = ts.intern.get(key)
         return id
@@ -223,40 +223,40 @@ func (ts mut Types) add(key own string, t own TypeInfo) int {
     return id
 }
 
-func (ts mut Types) pointer(elem int) int {
+func (ts mut Types) pointer(elem i64) i64 {
     return ts.add(fmt.Sprintf("p%v", elem), TypeInfo{ Kind: KPointer, Elem: elem })
 }
 
-func (ts mut Types) slice(elem int) int {
+func (ts mut Types) slice(elem i64) i64 {
     return ts.add(fmt.Sprintf("s%v", elem), TypeInfo{ Kind: KSlice, Elem: elem })
 }
 
 // constArg is the type standing for constant argument v of a generic.
-func (ts mut Types) constArg(v int) int {
+func (ts mut Types) constArg(v i64) i64 {
     return ts.add(fmt.Sprintf("k%v", v), TypeInfo{ Kind: KConst, Len: v })
 }
 
-func (ts mut Types) array(n int, elem int) int {
+func (ts mut Types) array(n i64, elem i64) i64 {
     return ts.add(fmt.Sprintf("a%vx%v", n, elem), TypeInfo{ Kind: KArray, Elem: elem, Len: n })
 }
 
-func (ts mut Types) mapOf(key int, val int) int {
+func (ts mut Types) mapOf(key i64, val i64) i64 {
     return ts.add(fmt.Sprintf("m%v,%v", key, val), TypeInfo{ Kind: KMap, Elem: key, Val: val })
 }
 
-func (ts mut Types) rcOf(elem int) int {
+func (ts mut Types) rcOf(elem i64) i64 {
     return ts.add(fmt.Sprintf("r%v", elem), TypeInfo{ Kind: KRc, Elem: elem })
 }
 
-func (ts mut Types) weakOf(elem int) int {
+func (ts mut Types) weakOf(elem i64) i64 {
     return ts.add(fmt.Sprintf("w%v", elem), TypeInfo{ Kind: KWeak, Elem: elem })
 }
 
-func (ts mut Types) chanOf(elem int) int {
+func (ts mut Types) chanOf(elem i64) i64 {
     return ts.add(fmt.Sprintf("c%v", elem), TypeInfo{ Kind: KChan, Elem: elem })
 }
 
-func intsKey(xs []int) string {
+func intsKey(xs []i64) string {
     let mut s = ""
     for i in 0..len(xs) {
         if i > 0 {
@@ -267,7 +267,7 @@ func intsKey(xs []int) string {
     return s
 }
 
-func (ts mut Types) function(params own []PType, results own []int, variadic bool) int {
+func (ts mut Types) function(params own []PType, results own []i64, variadic bool) i64 {
     let mut key = "f"
     for i in 0..len(params) {
         append(mut key, fmt.Sprintf("%v:%v,", params[i].Mode, params[i].T))
@@ -279,19 +279,19 @@ func (ts mut Types) function(params own []PType, results own []int, variadic boo
     return ts.add(key, TypeInfo{ Kind: KFunc, Params: params, Results: results, Variadic: variadic })
 }
 
-func (ts mut Types) tuple(elems own []int) int {
+func (ts mut Types) tuple(elems own []i64) i64 {
     return ts.add("t" + intsKey(elems), TypeInfo{ Kind: KTuple, Results: elems })
 }
 
 // resultType is a function's results as one type: the single result, or a tuple.
-func (ts mut Types) resultType(rs []int) int {
+func (ts mut Types) resultType(rs []i64) i64 {
     if len(rs) == 1 {
         return rs[0]
     }
     return ts.tuple(clone(rs))
 }
 
-func (ts mut Types) newNamed(n own Named) int {
+func (ts mut Types) newNamed(n own Named) i64 {
     let idx = len(ts.named)
     let t = len(ts.list)
     append(mut ts.list, TypeInfo{ Kind: KNamed, Named: idx })
@@ -300,10 +300,10 @@ func (ts mut Types) newNamed(n own Named) int {
     return t
 }
 
-// newDefined adds defined type n (type Duration int) over basic integer
+// newDefined adds defined type n (type Duration i64) over basic integer
 // type base: a basic type with base's properties, its own identity and
 // name, and n for its methods.
-func (ts mut Types) newDefined(n own Named, base int) int {
+func (ts mut Types) newDefined(n own Named, base i64) i64 {
     let idx = len(ts.named)
     let t = len(ts.list)
     let mut info = clone(ts.list[base])
@@ -318,9 +318,9 @@ func (ts mut Types) newDefined(n own Named, base int) int {
 }
 
 // newDefinedComposite adds defined type n over a slice, array or map
-// type not resolved yet (type ObjectIdentifier []int): its kind now,
+// type not resolved yet (type ObjectIdentifier []i64): its kind now,
 // the rest from fillDefined once its underlying type is known.
-func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
+func (ts mut Types) newDefinedComposite(n own Named, kind i64) i64 {
     let idx = len(ts.named)
     let t = len(ts.list)
     append(mut ts.list, TypeInfo{ Kind: kind, Name: n.Name, Defined: true, Base: -1, Named: idx })
@@ -330,7 +330,7 @@ func (ts mut Types) newDefinedComposite(n own Named, kind int) int {
 }
 
 // fillDefined gives defined type t its underlying type's shape.
-func (ts mut Types) fillDefined(t int, under int) {
+func (ts mut Types) fillDefined(t i64, under i64) {
     let mut info = clone(ts.list[under])
     info.Name = ts.list[t].Name
     info.Defined = true
@@ -340,7 +340,7 @@ func (ts mut Types) fillDefined(t int, under int) {
 }
 
 // isDefinedComposite reports a defined type over a slice, array or map.
-func (ts Types) isDefinedComposite(t int) bool {
+func (ts Types) isDefinedComposite(t i64) bool {
     if t < 0 || t >= len(ts.list) || !ts.list[t].Defined {
         return false
     }
@@ -350,7 +350,7 @@ func (ts Types) isDefinedComposite(t int) bool {
 
 // u is t's underlying basic type: t, or a defined type's base (where a
 // rule is about strings, floats, bools or runes, a defined one follows it).
-func (ts Types) u(t int) int {
+func (ts Types) u(t i64) i64 {
     if t >= 0 && t < len(ts.list) && ts.list[t].Defined {
         return ts.list[t].Base
     }
@@ -359,7 +359,7 @@ func (ts Types) u(t int) int {
 
 // methodsOf is the Named holding t's methods: a struct's, enum's or
 // interface's (namedOf), or a defined type's; -1 for none.
-func (ts Types) methodsOf(t int) int {
+func (ts Types) methodsOf(t i64) i64 {
     if ts.list[t].Defined {
         return ts.list[t].Named
     }
@@ -368,59 +368,59 @@ func (ts Types) methodsOf(t int) int {
 
 // ---------- queries ----------
 
-func (ts Types) kind(t int) int {
+func (ts Types) kind(t i64) i64 {
     return ts.list[t].Kind
 }
 
 // namedOf returns the Named index of t, or -1.
-func (ts Types) namedOf(t int) int {
+func (ts Types) namedOf(t i64) i64 {
     if ts.list[t].Kind != KNamed {
         return -1
     }
     return ts.list[t].Named
 }
 
-func (ts Types) isIface(t int) bool {
+func (ts Types) isIface(t i64) bool {
     let n = ts.namedOf(t)
     return n >= 0 && ts.named[n].Kind == NIface
 }
 
-func (ts Types) isStruct(t int) bool {
+func (ts Types) isStruct(t i64) bool {
     let n = ts.namedOf(t)
     return n >= 0 && ts.named[n].Kind == NStruct
 }
 
-func (ts Types) isEnum(t int) bool {
+func (ts Types) isEnum(t i64) bool {
     let n = ts.namedOf(t)
     return n >= 0 && ts.named[n].Kind == NEnum
 }
 
-func (ts Types) isIntType(t int) bool {
+func (ts Types) isIntType(t i64) bool {
     return ts.list[t].Kind == KBasic && ts.list[t].IsInt
 }
 
-func (ts Types) isTypedInt(t int) bool {
+func (ts Types) isTypedInt(t i64) bool {
     return ts.isIntType(t) && !ts.list[t].Untyped
 }
 
-func (ts Types) isUntyped(t int) bool {
+func (ts Types) isUntyped(t i64) bool {
     return ts.list[t].Kind == KBasic && ts.list[t].Untyped
 }
 
-func (ts Types) isNumeric(t int) bool {
+func (ts Types) isNumeric(t i64) bool {
     return ts.isIntType(t) || ts.isFloat(t) || ts.u(t) == TRune || t == TUntypedRune
 }
 
 // isFloat reports whether t is float, f32 or an untyped float constant.
-func (ts Types) isFloat(t int) bool {
+func (ts Types) isFloat(t i64) bool {
     return ts.u(t) == TFloat || ts.u(t) == TF32 || t == TUntypedFloat
 }
 
-func (ts Types) elem(t int) int {
+func (ts Types) elem(t i64) i64 {
     return ts.list[t].Elem
 }
 
-func (ts Types) derefAll(t0 int) int {
+func (ts Types) derefAll(t0 i64) i64 {
     let mut t = t0
     for ts.list[t].Kind == KPointer {
         t = ts.list[t].Elem
@@ -428,7 +428,7 @@ func (ts Types) derefAll(t0 int) int {
     return t
 }
 
-func defaultType(t int) int {
+func defaultType(t i64) i64 {
     if t == TUntypedInt {
         return TInt
     }
@@ -443,7 +443,7 @@ func defaultType(t int) int {
 
 // ---------- strings ----------
 
-func (ts Types) str(t int) string {
+func (ts Types) str(t i64) string {
     let k = ts.list[t].Kind
     if k == KConst {
         return str(ts.list[t].Len)
@@ -480,7 +480,7 @@ func (ts Types) str(t int) string {
     return fmt.Sprintf("(%v)", ts.typesString(ts.list[t].Results))
 }
 
-func modeName(m int) string {
+func modeName(m i64) string {
     if m == 1 {
         return "mut"
     }
@@ -491,7 +491,7 @@ func modeName(m int) string {
 }
 
 // funcString writes a function type, leaving out its first skip parameters.
-func (ts Types) funcString(t int, skip int) string {
+func (ts Types) funcString(t i64, skip i64) string {
     let mut ps []string
     let n = len(ts.list[t].Params)
     for i in skip..n {
@@ -509,7 +509,7 @@ func (ts Types) funcString(t int, skip int) string {
     return fmt.Sprintf("func(%v)%v", strings.Join(ps, ", "), ts.resultsString(ts.list[t].Results))
 }
 
-func (ts Types) typesString(xs []int) string {
+func (ts Types) typesString(xs []i64) string {
     let mut s []string
     for i in 0..len(xs) {
         append(mut s, ts.str(xs[i]))
@@ -517,7 +517,7 @@ func (ts Types) typesString(xs []int) string {
     return strings.Join(s, ", ")
 }
 
-func (ts Types) resultsString(rs []int) string {
+func (ts Types) resultsString(rs []i64) string {
     if len(rs) == 0 {
         return ""
     }
@@ -527,8 +527,8 @@ func (ts Types) resultsString(rs []int) string {
     return fmt.Sprintf(" (%v)", ts.typesString(rs))
 }
 
-// methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (int, error)".
-func (ts Types) methodString(f int) string {
+// methodString shows a method signature with its receiver mode: "mut (buf mut []u8) (i64, error)".
+func (ts Types) methodString(f i64) string {
     let s = strings.TrimPrefix(ts.funcString(f, 1), "func")
     let m = ts.list[f].Params[0].Mode
     if m != 0 {
@@ -540,7 +540,7 @@ func (ts Types) methodString(f int) string {
 // ---------- relations ----------
 
 // assignable reports whether a value of type from can be used as type to.
-func (ts Types) assignable(from0 int, to int) bool {
+func (ts Types) assignable(from0 i64, to i64) bool {
     let mut from = from0
     if from == to {
         return true
@@ -564,7 +564,7 @@ func (ts Types) assignable(from0 int, to int) bool {
         return to == TError
     }
     // Go's rule: a defined slice, array or map type and its unnamed
-    // underlying type go into each other ([]int{1, 2} as an ObjectIdentifier)
+    // underlying type go into each other ([]i64{1, 2} as an ObjectIdentifier)
     if ts.isDefinedComposite(to) && !ts.list[from].Defined && ts.list[to].Base == from {
         return true
     }
@@ -576,7 +576,7 @@ func (ts Types) assignable(from0 int, to int) bool {
 
 // implements returns "" if a value of type t can be used as interface
 // iface, or why not.
-func (ts Types) implements(t int, iface int) string {
+func (ts Types) implements(t i64, iface i64) string {
     if t == iface {
         return ""
     }
@@ -608,7 +608,7 @@ func (ts Types) implements(t int, iface int) string {
     return ""
 }
 
-func (ts Types) sameMethod(have int, want int) bool {
+func (ts Types) sameMethod(have i64, want i64) bool {
     let hr = ts.list[have].Params[0].Mode
     let wr = ts.list[want].Params[0].Mode
     if hr != wr && !(hr == 0 && wr == 1) {
@@ -631,7 +631,7 @@ func (ts Types) sameMethod(have int, want int) bool {
     return true
 }
 
-func (ts Types) payloadFree(n int) bool {
+func (ts Types) payloadFree(n i64) bool {
     for let mut i = 0; i < len(ts.named[n].VFields); i++ {
         if len(ts.named[n].VFields[i]) > 0 {
             return false
@@ -643,7 +643,7 @@ func (ts Types) payloadFree(n int) bool {
 // mapKeyOK reports whether t can be a map key: an integer, bool, rune or
 // string, or a struct or enum made only of those (no floats, so == is
 // equality of the bits, which the backend's key encoding relies on).
-func (ts Types) mapKeyOK(t int) bool {
+func (ts Types) mapKeyOK(t i64) bool {
     if ts.list[t].Kind == KBasic {
         return ts.list[t].IsInt || ts.u(t) == TBool || ts.u(t) == TRune || ts.u(t) == TString
     }
@@ -678,7 +678,7 @@ func (ts Types) mapKeyOK(t int) bool {
     return true
 }
 
-func (ts Types) ordered(t int) bool {
+func (ts Types) ordered(t i64) bool {
     return ts.isIntType(t) || ts.isFloat(t) || ts.u(t) == TRune || t == TUntypedRune || ts.u(t) == TString
 }
 
@@ -686,7 +686,7 @@ func (ts Types) ordered(t int) bool {
 
 // isCopy reports whether values of t are copied rather than moved. memo:
 // 1 copy, 2 not, 3 being computed (a cycle: not decided here).
-func (ts Types) isCopy(t int, memo mut map[int]int) bool {
+func (ts Types) isCopy(t i64, memo mut map[i64]i64) bool {
     let k = ts.list[t].Kind
     if k == KBasic {
         return t != TError && t != TUntypedNil // strings: shared, counted (a copy is a count)
@@ -730,7 +730,7 @@ func (ts Types) isCopy(t int, memo mut map[int]int) bool {
 
 // holdsCounted: t holds a counted handle by value (a string, chan, rc or
 // weak), so copying it counts.
-func (ts Types) holdsCounted(t int, busy mut map[int]bool) bool {
+func (ts Types) holdsCounted(t i64, busy mut map[i64]bool) bool {
     let k = ts.list[t].Kind
     if k == KBasic {
         return ts.u(t) == TString
@@ -762,7 +762,7 @@ func (ts Types) holdsCounted(t int, busy mut map[int]bool) bool {
 }
 
 // clonable returns "" if t can be cloned, else why not.
-func (ts Types) clonable(t int, busy mut map[int]bool) string {
+func (ts Types) clonable(t i64, busy mut map[i64]bool) string {
     let k = ts.list[t].Kind
     if k == KBasic || k == KFunc || k == KChan || k == KRc || k == KWeak {
         return "" // clone of an rc T is another handle to the same value
@@ -817,7 +817,7 @@ func (ts Types) clonable(t int, busy mut map[int]bool) string {
 // badPart returns the first type inside t (t itself, or a field or payload
 // of a struct or enum, recursively) that a test rejects, or -1. test 0:
 // comparable with ==; 2: ordered by <.
-func (ts Types) badPart(t int, test int, seen mut map[int]bool) int {
+func (ts Types) badPart(t i64, test i64, seen mut map[i64]bool) i64 {
     if ts.list[t].Kind == KArray {
         return ts.badPart(ts.list[t].Elem, test, mut seen)
     }
@@ -849,7 +849,7 @@ func (ts Types) badPart(t int, test int, seen mut map[int]bool) int {
     return -1
 }
 
-func (ts Types) passes(t int, test int) bool {
+func (ts Types) passes(t i64, test i64) bool {
     if test == 0 {
         if ts.list[t].Kind == KBasic {
             return t != TError && t != TUntypedNil
@@ -864,23 +864,23 @@ func (ts Types) passes(t int, test int) bool {
 
 // unordered returns the part of struct or enum t that has no <, or -1:
 // structs and enums are ordered when made of integers, runes and strings.
-func (ts Types) unordered(t int) int {
+func (ts Types) unordered(t i64) i64 {
     let vn = ts.namedOf(t)
     if vn >= 0 && ts.named[vn].Vector {
         return t // a vector has no order (Less is lane by lane)
     }
-    let mut seen map[int]bool
+    let mut seen map[i64]bool
     return ts.badPart(t, 2, mut seen)
 }
 
 // orderedNamed reports whether t is a struct, enum or array ordered by <.
-func (ts Types) orderedNamed(t int) bool {
+func (ts Types) orderedNamed(t i64) bool {
     return ts.isAggregate(t) && ts.unordered(t) < 0
 }
 
 // isAggregate reports whether t is a declared struct or enum, or an
 // array: compared and ordered part by part.
-func (ts Types) isAggregate(t int) bool {
+func (ts Types) isAggregate(t i64) bool {
     if ts.list[t].Kind == KArray {
         return true
     }
@@ -889,7 +889,7 @@ func (ts Types) isAggregate(t int) bool {
 }
 
 // uncomparable returns the part of t that has no ==, or -1.
-func (ts Types) uncomparable(t int) int {
-    let mut seen map[int]bool
+func (ts Types) uncomparable(t i64) i64 {
+    let mut seen map[i64]bool
     return ts.badPart(t, 0, mut seen)
 }

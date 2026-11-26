@@ -1,8 +1,8 @@
 module cpu
 
 // Add is part of cpu only when the target is amd64.
-func Add(a int, b int) int {
-    let mut r int
+func Add(a i64, b i64) i64 {
+    let mut r i64
     asm(in a: "rdi", in b: "rsi", out r: "rax") {
         mov rax, rdi
         add rax, rsi
@@ -11,8 +11,8 @@ func Add(a int, b int) int {
 }
 
 // Cycles reads the time-stamp counter: rdtsc sets edx:eax.
-func Cycles() int {
-    let mut t int
+func Cycles() i64 {
+    let mut t i64
     asm(out t: "rax", clobber "rdx") {
         rdtsc
         shl rdx, 32
@@ -41,9 +41,9 @@ func Not(b bool) bool {
 }
 
 // DivMod gives two results: the quotient and the remainder.
-func DivMod(a int, b int) (int, int) {
-    let mut q int
-    let mut r int
+func DivMod(a i64, b i64) (i64, i64) {
+    let mut q i64
+    let mut r i64
     asm(in a: "rax", in b: "rcx", out q: "rax", out r: "rdx") {
         cqo
         idiv rcx
@@ -95,9 +95,9 @@ func Fill(xs mut []u32, v u32) {
 }
 
 // Count is the number of bytes b in s (a string's bytes, read only).
-func Count(s string, b u8) int {
+func Count(s string, b u8) i64 {
     let n = len(s)
-    let mut r int
+    let mut r i64
     asm(in s: "rsi", in n: "rcx", in b: "rdi", out r: "rax", clobber "rdx", clobber "r8") {
         xor eax, eax
         xor edx, edx

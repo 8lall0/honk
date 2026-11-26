@@ -6,7 +6,7 @@ import "time"
 // Bind defines a flag for each field of cfg, a struct: its name from the
 // field's `flag:"name"` tag (else the field name in lower case; "-"
 // skips it), its usage from a `usage:"..."` tag, its default the field's
-// current value. Fields: string, bool, int, f64, time.Duration. From
+// current value. Fields: string, bool, i64, f64, time.Duration. From
 // another module, exported fields and those tagged flag are bound.
 //
 //     struct Config {
@@ -63,7 +63,7 @@ func defineFor[F any](f mut FlagSet, name string, v F, usage string) {
         bool {
             f.Bool(name, v, usage)
         }
-        int {
+        i64 {
             f.Int(name, v, usage)
         }
         f64 {
@@ -73,7 +73,7 @@ func defineFor[F any](f mut FlagSet, name string, v F, usage string) {
             f.Duration(name, v, usage)
         }
         else {
-            panic("flag.Bind: field " + name + " has type " + typeName(F) + ": not a string, bool, int, f64 or time.Duration")
+            panic("flag.Bind: field " + name + " has type " + typeName(F) + ": not a string, bool, i64, f64 or time.Duration")
         }
     }
 }
@@ -86,7 +86,7 @@ func getFor[F any](f FlagSet, name string, v mut F) {
         bool {
             v = f.GetBool(name)
         }
-        int {
+        i64 {
             v = f.GetInt(name)
         }
         f64 {

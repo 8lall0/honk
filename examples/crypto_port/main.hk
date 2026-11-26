@@ -11,7 +11,7 @@ import "encoding/hex"
 import "fmt"
 import "hash"
 
-func data(n int) []u8 {
+func data(n i64) []u8 {
     let mut b []u8
     for i in 0..n {
         append(mut b, u8((i * 7 + n) % 256))
@@ -32,7 +32,7 @@ func pieces(h own hash.Hash, d []u8) []u8 {
 }
 
 func main() {
-    let sizes = []int{0, 1, 3, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 200, 300}
+    let sizes = []i64{0, 1, 3, 55, 56, 57, 63, 64, 65, 111, 112, 113, 127, 128, 129, 200, 300}
     for n in sizes {
         let d = data(n)
         let a = sha256.Sum256(d)
@@ -45,7 +45,7 @@ func main() {
         fmt.Println(" ", hex.EncodeToString(pieces(sha256.New(), d)) == hex.EncodeToString(a[:]),
             hex.EncodeToString(pieces(sha512.New384(), d)) == hex.EncodeToString(e[:]), hex.EncodeToString(pieces(sha512.New512_256(), d)))
     }
-    let keys = []int{0, 5, 32, 64, 65, 128, 129, 200}
+    let keys = []i64{0, 5, 32, 64, 65, 128, 129, 200}
     for kn in keys {
         let k = data(kn)
         let mut m = hmac.New(sha256.New, k)

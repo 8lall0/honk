@@ -22,13 +22,13 @@ let h2StreamWindow = 1 << 20
 
 // a handler's finished response
 struct h2result {
-    conn   int // HTTP/3: the QUIC connection's handle
-    id     int
-    status int
+    conn   i64 // HTTP/3: the QUIC connection's handle
+    id     i64
+    status i64
     header Header
     body   []u8
     head   bool // a HEAD request: no body
-    size   int  // what the handler wrote (a HEAD's length)
+    size   i64  // what the handler wrote (a HEAD's length)
     part   bool // more follows: a Flush (the header comes with the first)
     abort  bool // the stream is reset instead (WriteTimeout passed)
 }
@@ -36,22 +36,22 @@ struct h2result {
 // h2sstream is a stream of the server's connection: the request coming
 // in, then the response going out.
 struct h2sstream {
-    id          int
+    id          i64
     hblock      []u8
     gotHeaders  bool
-    declared    int // the request's content-length, or -1
-    received    int // the body's bytes so far
-    inWindow    int // what the client may still send on the stream
-    unacked     int // read by the handler, not yet credited
+    declared    i64 // the request's content-length, or -1
+    received    i64 // the body's bytes so far
+    inWindow    i64 // what the client may still send on the stream
+    unacked     i64 // read by the handler, not yet credited
     body        pipeEnd
     reqEnded    bool // the request's END_STREAM came
     dispatched  bool
-    window      int // our send window on the stream
+    window      i64 // our send window on the stream
     ready       bool
     block       []u8 // the response's HPACK block
     headersSent bool
     data        []u8
-    at          int
+    at          i64
     final       bool    // the handler is done: the data ends the stream
     gate        gateEnd // credited as the response's data goes out
     hEnd        bool    // the HEADERS frame had END_STREAM (CONTINUATION follows)
@@ -65,17 +65,17 @@ struct h2Server {
     lim        limits
     remote     string
     tlsState   tls.ConnectionState
-    maxFrame   int // the client's SETTINGS_MAX_FRAME_SIZE
-    initWindow int // the client's SETTINGS_INITIAL_WINDOW_SIZE
-    sendWindow int
-    recvd      int
-    lastStream int
+    maxFrame   i64 // the client's SETTINGS_MAX_FRAME_SIZE
+    initWindow i64 // the client's SETTINGS_INITIAL_WINDOW_SIZE
+    sendWindow i64
+    recvd      i64
+    lastStream i64
     streams    []h2sstream
-    running    int // handlers not yet answered
+    running    i64 // handlers not yet answered
     results    chan h2result
     goaway     bool
     lastActive time.Time
-    cont       int // the stream whose header block awaits CONTINUATION (0: none)
+    cont       i64 // the stream whose header block awaits CONTINUATION (0: none)
 }
 
 // serveH2 serves an HTTP/2 connection until the client closes it, it
@@ -98,7 +98,7 @@ func serveH2(c own transport, rd own reader, mux own ServeMux, lim limits, st ow
     if maxHeader <= 0 {
         maxHeader = 1 << 20
     }
-    let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]int{3, h2ServerStreams, 4, h2StreamWindow, 6, maxHeader}))
+    let serr = writeFrame(mut sv.conn, frameSettings, 0, 0, settingsPayload([]i64{3, h2ServerStreams, 4, h2StreamWindow, 6, maxHeader}))
     let werr = writeFrame(mut sv.conn, frameWindowUpdate, 0, 0, u32be(h2Window - 65535))
     if serr != error.No || werr != error.No {
         return
@@ -198,7 +198,7 @@ func (sv mut h2Server) linger() {
 }
 
 // goAway tells the client the connection ends after lastStream.
-func (sv mut h2Server) goAway(code int) error {
+func (sv mut h2Server) goAway(code i64) error {
     let mut p = u32be(sv.lastStream)
     let c = u32be(code)
     for i in 0..4 {
@@ -208,7 +208,7 @@ func (sv mut h2Server) goAway(code int) error {
     return writeFrame(mut sv.conn, frameGoAway, 0, 0, p)
 }
 
-func (sv h2Server) index(id int) int {
+func (sv h2Server) index(id i64) i64 {
     for i in 0..len(sv.streams) {
         if sv.streams[i].id == id {
             return i
@@ -218,7 +218,7 @@ func (sv h2Server) index(id int) int {
 }
 
 // forget drops stream i.
-func (sv mut h2Server) forget(i int) {
+func (sv mut h2Server) forget(i i64) {
     let mut keep []h2sstream
     let mut list = take(mut sv.streams)
     for let mut j = 0; j < len(list); j++ {
@@ -230,7 +230,7 @@ func (sv mut h2Server) forget(i int) {
 }
 
 // reset ends stream id with an error code.
-func (sv mut h2Server) reset(id int, code int) error {
+func (sv mut h2Server) reset(id i64, code i64) error {
     let i = sv.index(id)
     if i >= 0 {
         sv.forget(i)
@@ -239,7 +239,7 @@ func (sv mut h2Server) reset(id int, code int) error {
 }
 
 // fail ends the connection with a GOAWAY: false, for frame's caller.
-func (sv mut h2Server) fail(code int) bool {
+func (sv mut h2Server) fail(code i64) bool {
     let _ = sv.goAway(code)
     return false
 }
@@ -247,7 +247,7 @@ func (sv mut h2Server) fail(code int) bool {
 // pseudoRequest is the request of an HTTP/2 or HTTP/3 header block
 // (major: 2 or 3): pseudo-headers checked, connection-specific fields
 // refused; false if malformed.
-func pseudoRequest(hs []hpack.HeaderField, major int) (Request, bool) {
+func pseudoRequest(hs []hpack.HeaderField, major i64) (Request, bool) {
     let mut req = Request{ Proto: format("HTTP/%v.0", major), ProtoMajor: major, ContentLength: -1 }
     let mut path = ""
     let mut authority = ""
@@ -447,7 +447,7 @@ func (sv mut h2Server) pump() error {
 
 // done forgets stream i, its response sent; a request body still coming
 // is refused (RST_STREAM NO_ERROR, as Go).
-func (sv mut h2Server) done(i int) error {
+func (sv mut h2Server) done(i i64) error {
     let id = sv.streams[i].id
     let open = !sv.streams[i].reqEnded
     sv.forget(i)
@@ -490,7 +490,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
         }
         if f.flags & flagAck == 0 {
             for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
-                let id = (int(f.payload[i]) << 8) | int(f.payload[i + 1])
+                let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
                 let v = be32(f.payload, i + 2)
                 match id {
                     2 {
@@ -678,7 +678,7 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
 }
 
 // respondNow answers stream i without a handler.
-func (sv mut h2Server) respondNow(i int, code int, text string) {
+func (sv mut h2Server) respondNow(i i64, code i64, text string) {
     sv.streams[i].dispatched = true
     let mut h Header
     h.Set("Content-Type", "text/plain; charset=utf-8")
@@ -814,7 +814,7 @@ func (sv mut h2Server) headers(f h2Frame, mux ServeMux) bool {
 }
 
 // dispatch runs the handler of stream i's request (its body follows).
-func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
+func (sv mut h2Server) dispatch(i i64, req own Request, mux ServeMux) {
     sv.streams[i].dispatched = true
     sv.running++
     let g = newGate()
@@ -827,8 +827,8 @@ func (sv mut h2Server) dispatch(i int, req own Request, mux ServeMux) {
 // it stops), and the drop sends the stream a 500 in place of the result.
 struct h2guard {
     results chan h2result
-    conn    int
-    id      int
+    conn    i64
+    id      i64
     done    bool
 }
 
@@ -840,7 +840,7 @@ func (g mut h2guard) drop() {
     }
 }
 
-func h2Handle(mux own ServeMux, req own Request, conn int, id int, results chan h2result, gate sendGate, write time.Duration) {
+func h2Handle(mux own ServeMux, req own Request, conn i64, id i64, results chan h2result, gate sendGate, write time.Duration) {
     let mut guard = h2guard{ results: results, conn: conn, id: id }
     let mut w = ResponseWriter{ method: req.Method, is11: true, clen: -1, h2: true, h2ch: results, h2conn: conn, h2id: id, gate: gate,
         gated: true }

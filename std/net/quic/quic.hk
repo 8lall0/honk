@@ -26,7 +26,7 @@ import "time"
 
 // ---------- variable-length integers ----------
 
-func putVarint(b mut []u8, v int) {
+func putVarint(b mut []u8, v i64) {
     if v < 64 {
         append(mut b, u8(v))
     } else if v < 16384 {
@@ -46,17 +46,17 @@ func putVarint(b mut []u8, v int) {
 }
 
 // readVarint reads a varint at b[at]: (value, next, ok).
-func readVarint(b []u8, at int) (int, int, bool) {
+func readVarint(b []u8, at i64) (i64, i64, bool) {
     if at >= len(b) {
         return 0, at, false
     }
-    let n = 1 << int(b[at] >> 6)
+    let n = 1 << i64(b[at] >> 6)
     if at + n > len(b) {
         return 0, at, false
     }
-    let mut v = int(b[at] & 0x3f)
+    let mut v = i64(b[at] & 0x3f)
     for i in 1..n {
-        v = (v << 8) | int(b[at + i])
+        v = (v << 8) | i64(b[at + i])
     }
     return v, at + n, true
 }
@@ -67,11 +67,11 @@ func putBytes(b mut []u8, data []u8) {
 
 // PutVarint and ReadVarint are QUIC's variable-length integers (HTTP/3
 // frames use them too).
-func PutVarint(b mut []u8, v int) {
+func PutVarint(b mut []u8, v i64) {
     putVarint(mut b, v)
 }
 
-func ReadVarint(b []u8, at int) (int, int, bool) {
+func ReadVarint(b []u8, at i64) (i64, i64, bool) {
     return readVarint(b, at)
 }
 
@@ -80,19 +80,19 @@ func ReadVarint(b []u8, at int) (int, int, bool) {
 // pktKeys protect one direction of a packet number space.
 struct pktKeys {
     ok     bool
-    suite  int
+    suite  i64
     aead   cipher.AEAD
     iv     []u8
     hp     []u8
     secret []u8
 }
 
-func newKeys(suite int, secret []u8) pktKeys {
+func newKeys(suite i64, secret []u8) pktKeys {
     let key, iv, hp = tls.QUICKeys(suite, secret)
     return pktKeys{ ok: true, suite: suite, aead: tls.QUICAEAD(suite, key), iv: iv, hp: hp, secret: clone(secret) }
 }
 
-func (k pktKeys) nonce(pn int) []u8 {
+func (k pktKeys) nonce(pn i64) []u8 {
     let mut n = clone(k.iv)
     for i in 0..8 {
         n[11 - i] = n[11 - i] ^ u8((pn >> (8 * i)) & 255)
@@ -103,17 +103,17 @@ func (k pktKeys) nonce(pn int) []u8 {
 // a sent frame that may need sending again: CRYPTO data, or STREAM data
 struct pending {
     crypto bool
-    stream int
-    offset int
+    stream i64
+    offset i64
     data   []u8
     fin    bool
     raw    []u8 // a control frame (MAX_DATA, STOP_SENDING...): stream -1
 }
 
 struct sentPacket {
-    pn     int
+    pn     i64
     frames []pending
-    size   int
+    size   i64
     sentAt time.Time
 }
 
@@ -121,12 +121,12 @@ struct sentPacket {
 struct space {
     send        pktKeys
     recv        pktKeys
-    nextPN      int
-    largest     int   // the largest packet number received (-1: none)
-    ranges      []int // received packet numbers: [lo0, hi0, lo1, hi1...], highest first
+    nextPN      i64
+    largest     i64   // the largest packet number received (-1: none)
+    ranges      []i64 // received packet numbers: [lo0, hi0, lo1, hi1...], highest first
     ackNeeded   bool
     sent        []sentPacket
-    cryptoOut   int    // bytes of CRYPTO data sent
+    cryptoOut   i64    // bytes of CRYPTO data sent
     cryptoQueue []u8   // CRYPTO data to send
     cryptoIn    []u8   // received CRYPTO data, in order
     cryptoHeld  [][]u8 // out-of-order CRYPTO frames: offset (varint) + data
@@ -135,39 +135,39 @@ struct space {
 
 // stream is one stream's two halves.
 struct stream {
-    id        int
+    id        i64
     in        []u8      // received, in order, not yet taken
-    inOffset  int       // the offset up to which data arrived in order
+    inOffset  i64       // the offset up to which data arrived in order
     held      []segment // out-of-order data, sorted by offset
-    heldBytes int
+    heldBytes i64
     fin       bool
-    finAt     int
+    finAt     i64
     finTaken  bool
-    readTotal int
-    maxIn     int  // what our MAX_STREAM_DATA lets the peer send up to
+    readTotal i64
+    maxIn     i64  // what our MAX_STREAM_DATA lets the peer send up to
     out       []u8 // queued to send
-    outSent   int  // bytes of out sent
+    outSent   i64  // bytes of out sent
     finQueued bool
-    sendOff   int
-    maxSend   int
+    sendOff   i64
+    maxSend   i64
     finSent   bool
     reset     bool
-    resetCode int
+    resetCode i64
     gone      bool // forgotten by its owner: frames for it are ignored
     resetSent bool // we abandoned our sending side (RESET_STREAM)
 }
 
 // handshake is the TLS side: tls.QUICClient or tls.QUICServer.
 interface handshake {
-    mut Out(level int) []u8
-    mut Feed(level int, data []u8) error
+    mut Out(level i64) []u8
+    mut Feed(level i64, data []u8) error
     Done() bool
     HandshakeSecrets() ([]u8, []u8, bool)
     ApplicationSecrets() ([]u8, []u8, bool)
-    CipherSuite() int
+    CipherSuite() i64
     PeerParams() []u8
     NegotiatedProtocol() string
-    Alert() int
+    Alert() i64
 }
 
 // Conn is a QUIC connection (a client's, or one a Listener accepted).
@@ -183,20 +183,20 @@ struct Conn {
     retried        bool
     gotServer      bool
     streams        []stream
-    nextBidi       int
-    nextUni        int
-    maxData        int // the peer's limit on what we send
-    sentData       int
-    recvData       int // bytes received on all streams
-    recvLimit      int // our limit advertised to the peer
-    peerBidiRemote int // the peer's limit on each stream we open
-    peerBidiLocal  int // ... on each bidirectional stream it opens
-    peerUni        int
-    peerMaxBidi    int // how many bidirectional streams we may open
-    peerMaxUni     int
-    grantedBidi    int // how many the peer may open (our MAX_STREAMS)
-    grantedUni     int
-    peerIdle       int // the peer's max_idle_timeout (ms; 0: none)
+    nextBidi       i64
+    nextUni        i64
+    maxData        i64 // the peer's limit on what we send
+    sentData       i64
+    recvData       i64 // bytes received on all streams
+    recvLimit      i64 // our limit advertised to the peer
+    peerBidiRemote i64 // the peer's limit on each stream we open
+    peerBidiLocal  i64 // ... on each bidirectional stream it opens
+    peerUni        i64
+    peerMaxBidi    i64 // how many bidirectional streams we may open
+    peerMaxUni     i64
+    grantedBidi    i64 // how many the peer may open (our MAX_STREAMS)
+    grantedUni     i64
+    peerIdle       i64 // the peer's max_idle_timeout (ms; 0: none)
     closed         bool
     closeErr       error
     pto            time.Duration // backed off
@@ -204,27 +204,27 @@ struct Conn {
     rttvar         time.Duration
     lastSend       time.Time
     lastRecv       time.Time
-    keyPhase       int
+    keyPhase       i64
     held1RTT       [][]u8 // 1-RTT packets that came before the keys
     hsDone         bool
     rawOut         []rawFrame
     hello          []u8 // our ClientHello (sent again after a Retry)
-    cwnd           int
-    ssthresh       int
-    inFlight       int
-    recoveryPN     int    // packets sent before it count as one loss event
+    cwnd           i64
+    ssthresh       i64
+    inFlight       i64
+    recoveryPN     i64    // packets sent before it count as one loss event
     peerAddr       string // a server's: the client's address
     outbox         [][]u8 // a server's: datagrams for the Listener to send
     validated      bool   // a server's: the client's address is proven
-    rxBytes        int
-    txBytes        int
+    rxBytes        i64
+    txBytes        i64
     ampHeld        [][]u8 // datagrams over the anti-amplification budget
-    serial         int
+    serial         i64
     announced      bool
     initBasis      []u8          // a server's: what its Initial keys derive from (odcid, or the Retry's ID)
     retrySCID      []u8          // the connection ID a Retry gave (a client checks the server names it)
     peerReset      []u8          // the server's stateless reset token (a client's)
-    decrypted      int           // packets opened (a datagram that opens none may be a reset)
+    decrypted      i64           // packets opened (a datagram that opens none may be a reset)
     challenge      []u8          // a PATH_CHALLENGE in flight (a server's, after the client moved)
     ourIdle        time.Duration // the idle timeout we offered (0: defaultIdle)
     rbuf           []u8          // a client's datagram buffer (Poll's)
@@ -240,11 +240,11 @@ let maxDatagram = 1200
 let defaultIdle = 30 * time.Second
 
 // idleMs is an idle timeout in milliseconds (0: the default).
-func idleMs(d time.Duration) int {
+func idleMs(d time.Duration) i64 {
     if d <= 0 {
-        return int(defaultIdle.Milliseconds())
+        return i64(defaultIdle.Milliseconds())
     }
-    let ms = int(d.Milliseconds())
+    let ms = i64(d.Milliseconds())
     if ms < 1 {
         return 1
     }
@@ -256,7 +256,7 @@ func idleMs(d time.Duration) int {
 // and its stateless reset token.
 func transportParams(scid []u8, odcid []u8, server bool, retrySCID []u8, reset []u8, idle time.Duration) []u8 {
     let mut p []u8
-    let ids = []int{0x01, idleMs(idle), 0x04, ourWindow, 0x05, streamWindow, 0x06, streamWindow, 0x07, streamWindow, 0x08, ourStreams, 0x09, ourStreams}
+    let ids = []i64{0x01, idleMs(idle), 0x04, ourWindow, 0x05, streamWindow, 0x06, streamWindow, 0x07, streamWindow, 0x08, ourStreams, 0x09, ourStreams}
     for let mut i = 0; i < len(ids); i += 2 {
         putVarint(mut p, ids[i])
         let mut v []u8
@@ -438,11 +438,11 @@ func (c mut Conn) readPeerParams() error {
 }
 
 // ours reports whether this side opened stream id.
-func (c Conn) ours(id int) bool {
+func (c Conn) ours(id i64) bool {
     return (id & 1 == 1) == c.server
 }
 
-func (c Conn) initialMaxSend(id int) int {
+func (c Conn) initialMaxSend(id i64) i64 {
     if id & 2 != 0 {
         return c.peerUni
     }
@@ -523,7 +523,7 @@ func (c mut Conn) datagram(d []u8) {
 }
 
 // decodePN is RFC 9000's packet number decoding (Appendix A.3).
-func decodePN(largest int, truncated int, bits int) int {
+func decodePN(largest i64, truncated i64, bits i64) i64 {
     let expected = largest + 1
     let win = 1 << bits
     let hwin = win / 2
@@ -540,7 +540,7 @@ func decodePN(largest int, truncated int, bits int) int {
 
 // packet processes the packet at d[at:] and returns where it ends (or at
 // itself if it cannot be read).
-func (c mut Conn) packet(d []u8, at int) int {
+func (c mut Conn) packet(d []u8, at i64) i64 {
     let first = d[at]
     let long = first & 0x80 != 0
     let mut sp = 2
@@ -550,7 +550,7 @@ func (c mut Conn) packet(d []u8, at int) int {
         if at + 7 > len(d) {
             return at
         }
-        let version = (int(d[at + 1]) << 24) | (int(d[at + 2]) << 16) | (int(d[at + 3]) << 8) | int(d[at + 4])
+        let version = (i64(d[at + 1]) << 24) | (i64(d[at + 2]) << 16) | (i64(d[at + 3]) << 8) | i64(d[at + 4])
         if version == 0 {
             if !c.server {
                 c.fail(error("quic: the server does not support QUIC version 1 (version negotiation)"))
@@ -560,17 +560,17 @@ func (c mut Conn) packet(d []u8, at int) int {
         if version != 1 {
             return len(d)
         }
-        let dl = int(d[at + 5])
+        let dl = i64(d[at + 5])
         let sAt = at + 6 + dl
         if sAt >= len(d) {
             return at
         }
-        let sl = int(d[sAt])
+        let sl = i64(d[sAt])
         let srcEnd = sAt + 1 + sl
         if srcEnd > len(d) {
             return at
         }
-        let ptype = int((first >> 4) & 3)
+        let ptype = i64((first >> 4) & 3)
         if ptype == 3 {
             if !c.server {
                 c.retry(d[at:], clone(d[sAt + 1:srcEnd]))
@@ -634,16 +634,16 @@ func (c mut Conn) packet(d []u8, at int) int {
     } else {
         header[0] = first ^ (mask[0] & 0x1f)
     }
-    let pnLen = int(header[0] & 3) + 1
+    let pnLen = i64(header[0] & 3) + 1
     let mut truncated = 0
     for i in 0..pnLen {
         let b = d[pnAt + i] ^ mask[1 + i]
         append(mut header, b)
-        truncated = (truncated << 8) | int(b)
+        truncated = (truncated << 8) | i64(b)
     }
     let pn = decodePN(c.spaces[sp].largest, truncated, pnLen * 8)
     let body = d[pnAt + pnLen:end]
-    let phase = int((header[0] >> 2) & 1)
+    let phase = i64((header[0] >> 2) & 1)
     let mut plain []u8
     if sp == 2 && phase != c.keyPhase {
         // a key update by the peer (RFC 9001 §6): the next keys
@@ -681,7 +681,7 @@ func (c mut Conn) packet(d []u8, at int) int {
 }
 
 // discard drops a packet number space's keys and what was in flight in it.
-func (c mut Conn) discard(sp int) {
+func (c mut Conn) discard(sp i64) {
     if c.spaces[sp].discarded {
         return
     }
@@ -694,12 +694,12 @@ func (c mut Conn) discard(sp int) {
 }
 
 // noteReceived adds pn to the space's received ranges.
-func (c mut Conn) noteReceived(sp int, pn int, eliciting bool) {
+func (c mut Conn) noteReceived(sp i64, pn i64, eliciting bool) {
     if eliciting {
         c.spaces[sp].ackNeeded = true
     }
     let mut r = clone(c.spaces[sp].ranges)
-    let mut merged []int
+    let mut merged []i64
     let mut placed = false
     let mut lo = pn
     let mut hi = pn
@@ -726,7 +726,7 @@ func (c mut Conn) noteReceived(sp int, pn int, eliciting bool) {
         append(mut merged, hi)
     }
     // keep them highest first, and few
-    let mut sorted []int
+    let mut sorted []i64
     let mut used []bool
     for _ in 0..len(merged) {
         append(mut used, false)
@@ -763,9 +763,9 @@ func (c mut Conn) retry(p []u8, newDcid []u8) {
         return
     }
     // the token sits between the source connection ID and the tag
-    let dl = int(p[5])
+    let dl = i64(p[5])
     let sAt = 6 + dl
-    let sl = int(p[sAt])
+    let sl = i64(p[sAt])
     c.token = clone(p[sAt + 1 + sl:tagAt])
     c.dcid = clone(newDcid)
     c.retrySCID = clone(newDcid)
@@ -795,7 +795,7 @@ func retryTag(odcid []u8, packet []u8) []u8 {
 }
 
 // frames processes a packet's frames; true if any elicits an ACK.
-func (c mut Conn) frames(sp int, b []u8) bool {
+func (c mut Conn) frames(sp i64, b []u8) bool {
     let mut at = 0
     let mut eliciting = false
     for at < len(b) {
@@ -935,7 +935,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
             if a3 >= len(b) {
                 return eliciting
             }
-            let l = int(b[a3])
+            let l = i64(b[a3])
             at = a3 + 1 + l + 16
         } else if typ == 0x1a {
             // PATH_CHALLENGE: answer with the same data
@@ -991,7 +991,7 @@ func (c mut Conn) frames(sp int, b []u8) bool {
 // acked forgets the sent packets lo..hi of space sp (largest: the ACK's
 // largest, whose send time gives an RTT sample; -1: none) and grows the
 // congestion window.
-func (c mut Conn) acked(sp int, lo int, hi int, largest int) {
+func (c mut Conn) acked(sp i64, lo i64, hi i64, largest i64) {
     let mut keep []sentPacket
     let mut list = take(mut c.spaces[sp].sent)
     for let mut i = 0; i < len(list); i++ {
@@ -1037,7 +1037,7 @@ func (c mut Conn) rttSample(rtt time.Duration) {
 // detectLoss declares lost the packets of sp three below largest (RFC
 // 9002's packet threshold): their frames go out again, and the
 // congestion window halves once per loss event.
-func (c mut Conn) detectLoss(sp int, largest int) {
+func (c mut Conn) detectLoss(sp i64, largest i64) {
     let mut keep []sentPacket
     let mut lost []sentPacket
     let mut list = take(mut c.spaces[sp].sent)
@@ -1074,7 +1074,7 @@ func (c mut Conn) detectLoss(sp int, largest int) {
 
 // retransmit sends frames (lost or unacknowledged) again, in packets of
 // their own.
-func (c mut Conn) retransmit(sp int, frames []pending) error {
+func (c mut Conn) retransmit(sp i64, frames []pending) error {
     let mut out []u8
     let mut pend []pending
     for j in 0..len(frames) {
@@ -1147,7 +1147,7 @@ func (c Conn) refreshed(f []u8) []u8 {
 }
 
 // cryptoData reassembles CRYPTO data and feeds TLS what is in order.
-func (c mut Conn) cryptoData(sp int, off int, data []u8) {
+func (c mut Conn) cryptoData(sp i64, off i64, data []u8) {
     let have = len(c.spaces[sp].cryptoIn)
     if off > have {
         // out of order: buffered up to 64 KB past what we have (RFC 9000
@@ -1254,7 +1254,7 @@ func (c mut Conn) afterTLS() {
 }
 
 // findStream is the index of stream id, or -1.
-func (c Conn) findStream(id int) int {
+func (c Conn) findStream(id i64) i64 {
     for i in 0..len(c.streams) {
         if c.streams[i].id == id {
             return i
@@ -1265,7 +1265,7 @@ func (c Conn) findStream(id int) int {
 
 // streamIndex is the index of stream id (made if new: one the peer
 // opens, which may raise its stream limit), or -1 if it was forgotten.
-func (c mut Conn) streamIndex(id int) int {
+func (c mut Conn) streamIndex(id i64) i64 {
     let i = c.findStream(id)
     if i >= 0 {
         if c.streams[i].gone {
@@ -1294,7 +1294,7 @@ func (c mut Conn) streamIndex(id int) int {
     return len(c.streams) - 1
 }
 
-func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
+func (c mut Conn) streamData(id i64, off i64, data []u8, fin bool) {
     let si = c.streamIndex(id)
     if si < 0 {
         return
@@ -1384,7 +1384,7 @@ func (c mut Conn) streamData(id int, off int, data []u8, fin bool) {
 
 // segment is stream data that came ahead of a gap.
 struct segment {
-    off  int
+    off  i64
     data []u8
 }
 
@@ -1392,16 +1392,16 @@ struct segment {
 
 // queued control frames (kept with their packet, to resend if lost)
 struct rawFrame {
-    sp   int
+    sp   i64
     data []u8
 }
 
-func (c mut Conn) queueRaw(sp int, f []u8) {
+func (c mut Conn) queueRaw(sp i64, f []u8) {
     append(mut c.rawOut, rawFrame{ sp: sp, data: clone(f) })
 }
 
 // ackFrame is an ACK of the space's received packets.
-func (c Conn) ackFrame(sp int) []u8 {
+func (c Conn) ackFrame(sp i64) []u8 {
     let r = c.spaces[sp].ranges
     let mut f []u8
     putVarint(mut f, 2)
@@ -1418,7 +1418,7 @@ func (c Conn) ackFrame(sp int) []u8 {
 
 // header is a packet's header for space sp, packet number pn (4 bytes),
 // and payload length n (Initial and Handshake: long headers).
-func (c Conn) header(sp int, pn int, n int) []u8 {
+func (c Conn) header(sp i64, pn i64, n i64) []u8 {
     let mut h []u8
     if sp == 2 {
         append(mut h, u8(0x43 | (c.keyPhase << 2)))
@@ -1451,7 +1451,7 @@ func (c Conn) header(sp int, pn int, n int) []u8 {
 }
 
 // protect is a whole packet: header protected, payload sealed.
-func (c Conn) protect(sp int, pn int, payload []u8) []u8 {
+func (c Conn) protect(sp i64, pn i64, payload []u8) []u8 {
     let k = c.spaces[sp].send
     let h = c.header(sp, pn, len(payload))
     let ct = k.aead.Seal([]u8{}, k.nonce(pn), payload, h)
@@ -1471,7 +1471,7 @@ func (c Conn) protect(sp int, pn int, payload []u8) []u8 {
 }
 
 // cryptoFrame is a CRYPTO frame of data at offset.
-func cryptoFrame(offset int, data []u8) []u8 {
+func cryptoFrame(offset i64, data []u8) []u8 {
     let mut f []u8
     putVarint(mut f, 6)
     putVarint(mut f, offset)
@@ -1480,7 +1480,7 @@ func cryptoFrame(offset int, data []u8) []u8 {
     return f
 }
 
-func streamFrame(id int, offset int, data []u8, fin bool) []u8 {
+func streamFrame(id i64, offset i64, data []u8, fin bool) []u8 {
     let mut f []u8
     let mut typ = 0x0e // OFF and LEN
     if fin {
@@ -1501,7 +1501,7 @@ let maxPayload = 1100
 // flush sends the handshake data TLS produced, the queued frames, the
 // streams' data the windows allow, and the ACKs that are due.
 func (c mut Conn) flush() error {
-    let levels = []int{tls.QUICInitial, tls.QUICHandshake, tls.QUICApplication}
+    let levels = []i64{tls.QUICInitial, tls.QUICHandshake, tls.QUICApplication}
     for sp in 0..3 {
         if !c.spaces[sp].send.ok || c.spaces[sp].discarded {
             continue
@@ -1575,7 +1575,7 @@ func (c mut Conn) flush() error {
 }
 
 // sendPacket protects and sends one packet of frames in space sp.
-func (c mut Conn) sendPacket(sp int, frames own []u8, pend own []pending, eliciting bool) error {
+func (c mut Conn) sendPacket(sp i64, frames own []u8, pend own []pending, eliciting bool) error {
     let mut payload = frames
     if sp == 0 && !c.server {
         // a client's Initial datagram carries at least 1200 bytes
@@ -1729,7 +1729,7 @@ func (c mut Conn) resend() error {
 
 // closeWith sends CONNECTION_CLOSE (a transport error: 0x1c; at the
 // highest level whose keys are set) and ends the connection.
-func (c mut Conn) closeWith(code int, reason string) {
+func (c mut Conn) closeWith(code i64, reason string) {
     if c.closed {
         return
     }
@@ -1752,14 +1752,14 @@ func (c mut Conn) closeWith(code int, reason string) {
 
 // OpenStream opens a bidirectional stream; OpenUniStream a
 // unidirectional one.
-func (c mut Conn) OpenStream() int {
+func (c mut Conn) OpenStream() i64 {
     let id = c.nextBidi
     c.nextBidi += 4
     let _ = c.streamIndex(id)
     return id
 }
 
-func (c mut Conn) OpenUniStream() int {
+func (c mut Conn) OpenUniStream() i64 {
     let id = c.nextUni
     c.nextUni += 4
     let _ = c.streamIndex(id)
@@ -1774,7 +1774,7 @@ func (c Conn) CanOpenStream() bool {
 
 // Write queues data on stream id (fin: the last of it) and sends what
 // the windows allow.
-func (c mut Conn) Write(id int, data []u8, fin bool) error {
+func (c mut Conn) Write(id i64, data []u8, fin bool) error {
     if c.closed {
         return clone(c.closeErr)
     }
@@ -1794,7 +1794,7 @@ func (c mut Conn) Write(id int, data []u8, fin bool) error {
 
 // Take returns what arrived on stream id since the last Take, whether
 // the stream ended (its end taken once), and whether the peer reset it.
-func (c mut Conn) Take(id int) ([]u8, bool, bool) {
+func (c mut Conn) Take(id i64) ([]u8, bool, bool) {
     let si = c.findStream(id)
     if si < 0 || c.streams[si].gone {
         return []u8{}, false, false
@@ -1820,8 +1820,8 @@ func (c mut Conn) Take(id int) ([]u8, bool, bool) {
 
 // Streams lists the streams with something to Take (data, their end, or
 // a reset).
-func (c Conn) Streams() []int {
-    let mut out []int
+func (c Conn) Streams() []i64 {
+    let mut out []i64
     for i in 0..len(c.streams) {
         let s = c.streams[i]
         if !s.gone && (len(s.in) > 0 || (s.fin && !s.finTaken) || s.reset) {
@@ -1834,7 +1834,7 @@ func (c Conn) Streams() []int {
 // Forget drops stream id's receiving state: its owner is done with it
 // (frames that come for it later are ignored; what it wrote is still
 // sent, and resent if lost).
-func (c mut Conn) Forget(id int) {
+func (c mut Conn) Forget(id i64) {
     let si = c.findStream(id)
     if si >= 0 {
         c.streams[si].gone = true
@@ -1845,7 +1845,7 @@ func (c mut Conn) Forget(id int) {
 }
 
 // Unsent is how much of what was written on stream id is not sent yet.
-func (c Conn) Unsent(id int) int {
+func (c Conn) Unsent(id i64) i64 {
     let si = c.findStream(id)
     if si < 0 {
         return 0
@@ -1855,12 +1855,12 @@ func (c Conn) Unsent(id int) int {
 
 // ResetStream abandons our sending side of stream id (RESET_STREAM with
 // code): what was not sent is dropped, and lost data is not sent again.
-func (c mut Conn) ResetStream(id int, code int) {
+func (c mut Conn) ResetStream(id i64, code i64) {
     c.resetStream(id, code)
     let _ = c.flush()
 }
 
-func (c mut Conn) resetStream(id int, code int) {
+func (c mut Conn) resetStream(id i64, code i64) {
     let si = c.findStream(id)
     if si < 0 || c.streams[si].finSent || c.streams[si].resetSent {
         return
@@ -1878,7 +1878,7 @@ func (c mut Conn) resetStream(id int, code int) {
 
 // StopSending asks the peer to stop sending on stream id (STOP_SENDING
 // with code) and forgets its receiving side.
-func (c mut Conn) StopSending(id int, code int) {
+func (c mut Conn) StopSending(id i64, code i64) {
     let si = c.findStream(id)
     if si >= 0 && !c.streams[si].fin && !c.streams[si].reset {
         let mut f []u8
@@ -1894,7 +1894,7 @@ func (c mut Conn) StopSending(id int, code int) {
 
 // Read waits for data on stream id (until deadline): (bytes, whether the
 // stream ended, error).
-func (c mut Conn) Read(id int, deadline time.Time) ([]u8, bool, error) {
+func (c mut Conn) Read(id i64, deadline time.Time) ([]u8, bool, error) {
     let _ = c.streamIndex(id)
     for {
         let si = c.findStream(id)
@@ -1920,7 +1920,7 @@ func (c mut Conn) Read(id int, deadline time.Time) ([]u8, bool, error) {
 
 // Close closes the connection with an application error code (HTTP/3's
 // H3_NO_ERROR is 0x100).
-func (c mut Conn) Close(code int, reason string) error {
+func (c mut Conn) Close(code i64, reason string) error {
     if c.closed {
         return error.No
     }

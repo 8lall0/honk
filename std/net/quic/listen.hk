@@ -25,8 +25,8 @@ struct Listener {
     udp          net.UDPConn
     config       tls.Config
     conns        []Conn
-    next         int
-    accepted     []int
+    next         i64
+    accepted     []i64
     buf          []u8
     key          []u8 // tokens and stateless reset tokens derive from it
     RequireRetry bool
@@ -67,7 +67,7 @@ func (l mut Listener) Close() error {
 
 // find is the index of the connection a datagram's destination ID names,
 // or -1.
-func (l Listener) find(dcid []u8) int {
+func (l Listener) find(dcid []u8) i64 {
     for i in 0..len(l.conns) {
         if bytesEqual(l.conns[i].scid, dcid) || bytesEqual(l.conns[i].odcid, dcid) {
             return i
@@ -115,7 +115,7 @@ func (l Listener) openToken(token []u8, addr string) ([]u8, bool) {
     }
     let mut made = 0
     for i in 0..8 {
-        made = (made << 8) | int(plain[i])
+        made = (made << 8) | i64(plain[i])
     }
     let age = time.Now().Unix() - made
     if age < 0 || age > 10 {
@@ -168,16 +168,16 @@ func (l mut Listener) route(d []u8, addr string) {
         if len(d) < 7 {
             return
         }
-        let dl = int(d[5])
+        let dl = i64(d[5])
         if 6 + dl >= len(d) {
             return
         }
         idx = l.find(d[6:6 + dl])
-        let version = (int(d[1]) << 24) | (int(d[2]) << 16) | (int(d[3]) << 8) | int(d[4])
+        let version = (i64(d[1]) << 24) | (i64(d[2]) << 16) | (i64(d[3]) << 8) | i64(d[4])
         let initial = (d[0] >> 4) & 3 == 0
         if idx < 0 && initial && version == 1 && len(d) >= maxDatagram && dl >= 8 && dl <= 20 {
             let sAt = 6 + dl
-            let sl = int(d[sAt])
+            let sl = i64(d[sAt])
             if sAt + 1 + sl > len(d) {
                 return
             }
@@ -332,12 +332,12 @@ func (l mut Listener) sendAll() {
 
 // Accept is the next connection whose handshake completed (a handle for
 // the calls below), if any.
-func (l mut Listener) Accept() (int, bool) {
+func (l mut Listener) Accept() (i64, bool) {
     if len(l.accepted) == 0 {
         return 0, false
     }
     let h = l.accepted[0]
-    let mut rest []int
+    let mut rest []i64
     for i in 1..len(l.accepted) {
         append(mut rest, l.accepted[i])
     }
@@ -345,7 +345,7 @@ func (l mut Listener) Accept() (int, bool) {
     return h, true
 }
 
-func (l Listener) index(h int) int {
+func (l Listener) index(h i64) i64 {
     for i in 0..len(l.conns) {
         if l.conns[i].serial == h {
             return i
@@ -355,13 +355,13 @@ func (l Listener) index(h int) int {
 }
 
 // Alive reports whether connection h is still open.
-func (l Listener) Alive(h int) bool {
+func (l Listener) Alive(h i64) bool {
     let i = l.index(h)
     return i >= 0 && !l.conns[i].closed
 }
 
 // RemoteAddr is connection h's client address.
-func (l Listener) RemoteAddr(h int) string {
+func (l Listener) RemoteAddr(h i64) string {
     let i = l.index(h)
     if i < 0 {
         return ""
@@ -371,7 +371,7 @@ func (l Listener) RemoteAddr(h int) string {
 
 // ServerName is the name connection h's client asked for (SNI), and the
 // ALPN protocol settled.
-func (l Listener) NegotiatedProtocol(h int) string {
+func (l Listener) NegotiatedProtocol(h i64) string {
     let i = l.index(h)
     if i < 0 {
         return ""
@@ -380,16 +380,16 @@ func (l Listener) NegotiatedProtocol(h int) string {
 }
 
 // Streams lists connection h's streams with something to Take.
-func (l Listener) Streams(h int) []int {
+func (l Listener) Streams(h i64) []i64 {
     let i = l.index(h)
     if i < 0 {
-        return []int{}
+        return []i64{}
     }
     return l.conns[i].Streams()
 }
 
 // Take returns what arrived on stream id of connection h (as Conn.Take).
-func (l mut Listener) Take(h int, id int) ([]u8, bool, bool) {
+func (l mut Listener) Take(h i64, id i64) ([]u8, bool, bool) {
     let i = l.index(h)
     if i < 0 {
         return []u8{}, false, true
@@ -399,7 +399,7 @@ func (l mut Listener) Take(h int, id int) ([]u8, bool, bool) {
 
 // Write queues data on stream id of connection h and sends what the
 // windows allow.
-func (l mut Listener) Write(h int, id int, data []u8, fin bool) error {
+func (l mut Listener) Write(h i64, id i64, data []u8, fin bool) error {
     let i = l.index(h)
     if i < 0 {
         return error("quic: connection closed")
@@ -410,7 +410,7 @@ func (l mut Listener) Write(h int, id int, data []u8, fin bool) error {
 }
 
 // OpenUniStream opens a unidirectional stream on connection h.
-func (l mut Listener) OpenUniStream(h int) int {
+func (l mut Listener) OpenUniStream(h i64) i64 {
     let i = l.index(h)
     if i < 0 {
         return -1
@@ -420,7 +420,7 @@ func (l mut Listener) OpenUniStream(h int) int {
 
 // Unsent is what is queued on stream id of connection h, not sent yet
 // (as Conn.Unsent).
-func (l Listener) Unsent(h int, id int) int {
+func (l Listener) Unsent(h i64, id i64) i64 {
     let i = l.index(h)
     if i < 0 {
         return 0
@@ -430,7 +430,7 @@ func (l Listener) Unsent(h int, id int) int {
 
 // ResetStream abandons our side of stream id of connection h (as
 // Conn.ResetStream).
-func (l mut Listener) ResetStream(h int, id int, code int) {
+func (l mut Listener) ResetStream(h i64, id i64, code i64) {
     let i = l.index(h)
     if i >= 0 {
         l.conns[i].ResetStream(id, code)
@@ -439,7 +439,7 @@ func (l mut Listener) ResetStream(h int, id int, code int) {
 }
 
 // Forget drops stream id of connection h (as Conn.Forget).
-func (l mut Listener) Forget(h int, id int) {
+func (l mut Listener) Forget(h i64, id i64) {
     let i = l.index(h)
     if i >= 0 {
         l.conns[i].Forget(id)
@@ -447,7 +447,7 @@ func (l mut Listener) Forget(h int, id int) {
 }
 
 // CloseConn closes connection h with an application error code.
-func (l mut Listener) CloseConn(h int, code int, reason string) {
+func (l mut Listener) CloseConn(h i64, code i64, reason string) {
     let i = l.index(h)
     if i >= 0 {
         let _ = l.conns[i].Close(code, reason)

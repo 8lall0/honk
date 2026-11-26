@@ -97,7 +97,7 @@ func unhex(c u8) u8 {
 }
 
 // shouldEscape is Go's (gen_encoding_table.go's reference).
-func shouldEscape(c u8, mode int) bool {
+func shouldEscape(c u8, mode i64) bool {
     // §2.3 unreserved characters (alphanum)
     if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
         return false
@@ -152,7 +152,7 @@ func PathUnescape(s string) (string, error) {
     return unescape(s, encodePathSegment)
 }
 
-func escape(s string, mode int) string {
+func escape(s string, mode i64) string {
     let upper = "0123456789ABCDEF"
     let mut out []u8
     for i in 0..len(s) {
@@ -161,8 +161,8 @@ func escape(s string, mode int) string {
             append(mut out, '+')
         } else if shouldEscape(c, mode) {
             append(mut out, '%')
-            append(mut out, upper[int(c >> 4)])
-            append(mut out, upper[int(c & 15)])
+            append(mut out, upper[i64(c >> 4)])
+            append(mut out, upper[i64(c & 15)])
         } else {
             append(mut out, c)
         }
@@ -173,7 +173,7 @@ func escape(s string, mode int) string {
 
 // quoteCut is Go's strconv.Quote of the bytes s[i:end], which may end
 // inside a character: those bytes are \xNN, as Go writes invalid UTF-8.
-func quoteCut(s string, i int, end int) string {
+func quoteCut(s string, i i64, end i64) string {
     let mut b = end
     for b > i && b < len(s) && s[b] & 0xC0 == 0x80 {
         b--
@@ -182,8 +182,8 @@ func quoteCut(s string, i int, end int) string {
     let mut out = clone(q[0:len(q) - 1])
     let hexd = "0123456789abcdef"
     for k in b..end {
-        let hi = int(s[k] >> 4)
-        let lo = int(s[k] & 15)
+        let hi = i64(s[k] >> 4)
+        let lo = i64(s[k] & 15)
         out += "\\x" + hexd[hi:hi + 1] + hexd[lo:lo + 1]
     }
     return out + "\""
@@ -195,7 +195,7 @@ func escapeError(s string) error {
 
 // unescape is Go's: %XX must be well formed; in a host only non-ASCII
 // bytes (or %25) may be escaped.
-func unescape(s string, mode int) (string, error) {
+func unescape(s string, mode i64) (string, error) {
     let mut n = 0
     let mut hasPlus = false
     let mut i = 0
@@ -532,7 +532,7 @@ func (u mut URL) setFragment(f string) error {
 
 // validEncoded reports whether s needs no escaping in mode (sub-delims,
 // : @ [ ] and % allowed).
-func validEncoded(s string, mode int) bool {
+func validEncoded(s string, mode i64) bool {
     for let mut i = 0; i < len(s); i++ {
         if strings.IndexByte("!$&'()*+,;=:@[]%", s[i]) >= 0 {
             continue
@@ -840,7 +840,7 @@ func (v Values) Keys() []string {
 }
 
 // Len is the number of keys.
-func (v Values) Len() int {
+func (v Values) Len() i64 {
     return len(v)
 }
 

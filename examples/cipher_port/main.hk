@@ -9,7 +9,7 @@ import "crypto/cipher"
 import "encoding/hex"
 import "fmt"
 
-func data(n int, seed int) []u8 {
+func data(n i64, seed i64) []u8 {
     let mut b []u8
     for i in 0..n {
         append(mut b, u8((i * 13 + seed * 7 + n) % 256))
@@ -17,7 +17,7 @@ func data(n int, seed int) []u8 {
     return b
 }
 
-func zeros(n int) []u8 {
+func zeros(n i64) []u8 {
     let mut b []u8
     for _ in 0..n {
         append(mut b, 0)
@@ -26,7 +26,7 @@ func zeros(n int) []u8 {
 }
 
 func main() {
-    let keySizes = []int{16, 24, 32}
+    let keySizes = []i64{16, 24, 32}
     for kn in keySizes {
         let b, _ = aes.NewCipher(data(kn, 1))
         let mut out = zeros(16)
@@ -37,12 +37,12 @@ func main() {
     }
     let _, err = aes.NewCipher(data(7, 1))
     fmt.Println(err)
-    let gcmKeys = []int{16, 32}
+    let gcmKeys = []i64{16, 32}
     for kn in gcmKeys {
         let b, _ = aes.NewCipher(data(kn, 3))
         let g, _ = cipher.NewGCM(b)
-        let lens = []int{0, 1, 15, 16, 17, 33, 64, 100}
-        let ads = []int{0, 5, 16, 20}
+        let lens = []i64{0, 1, 15, 16, 17, 33, 64, 100}
+        let ads = []i64{0, 5, 16, 20}
         for n in lens {
             for an in ads {
                 let ct = g.Seal([]u8{}, data(12, n), data(n, 4), data(an, 5))
@@ -66,8 +66,8 @@ func main() {
         fmt.Println("tag12", hex.EncodeToString(g12.Seal([]u8{}, data(12, 1), data(20, 2), []u8{})))
     }
     let a, _ = chacha20poly1305.New(data(32, 6))
-    let clens = []int{0, 1, 15, 16, 17, 64, 65, 129}
-    let cads = []int{0, 7, 16}
+    let clens = []i64{0, 1, 15, 16, 17, 64, 65, 129}
+    let cads = []i64{0, 7, 16}
     for n in clens {
         for an in cads {
             let ct = a.Seal([]u8{}, data(12, n), data(n, 7), data(an, 8))

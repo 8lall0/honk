@@ -25,7 +25,7 @@ func (k PrivateKey) Public() PublicKey {
     return clone(k.PublicKey)
 }
 
-func (k PrivateKey) Size() int {
+func (k PrivateKey) Size() i64 {
     return k.PublicKey.Size()
 }
 
@@ -192,7 +192,7 @@ func mulPlain(a []u64, b []u64) []u64 {
 }
 
 // toBytes is the low k bytes of limbs x, big-endian.
-func toBytes(x []u64, k int) []u8 {
+func toBytes(x []u64, k i64) []u8 {
     let mut out = make([]u8, k)
     for i in 0..k {
         let bit = (k - 1 - i) * 8
@@ -251,7 +251,7 @@ func decrypt(priv PrivateKey, c []u8) ([]u8, error) {
 
 // SignPKCS1v15 signs hashed (a digest of kind h: crypto.SHA256...) with
 // PKCS #1 v1.5 padding; deterministic, as in Go.
-func SignPKCS1v15(priv PrivateKey, h int, hashed []u8) ([]u8, error) {
+func SignPKCS1v15(priv PrivateKey, h i64, hashed []u8) ([]u8, error) {
     if crypto.HashSize(h) == 0 || len(hashed) != crypto.HashSize(h) {
         return []u8{}, error("crypto/rsa: input must be hashed message")
     }
@@ -278,7 +278,7 @@ func SignPKCS1v15(priv PrivateKey, h int, hashed []u8) ([]u8, error) {
 // SignPSS signs digest (of kind h) with PSS, MGF1 with the same hash and
 // a random salt of saltLength bytes (PSSSaltLengthEqualsHash: the hash's
 // size; PSSSaltLengthAuto: as long as the key allows, as Go's).
-func SignPSS(priv PrivateKey, h int, digest []u8, saltLength int) ([]u8, error) {
+func SignPSS(priv PrivateKey, h i64, digest []u8, saltLength i64) ([]u8, error) {
     let hLen = crypto.HashSize(h)
     if hLen == 0 || len(digest) != hLen {
         return []u8{}, error("crypto/rsa: input must be hashed message")

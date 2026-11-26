@@ -17,11 +17,11 @@ import "strings"
 import "thread"
 import "time"
 
-func beInt(v int) []u8 {
+func beInt(v i64) []u8 {
     return []u8{u8((v >> 24) & 255), u8((v >> 16) & 255), u8((v >> 8) & 255), u8(v & 255)}
 }
 
-func frame(typ int, flags int, stream int, payload []u8) []u8 {
+func frame(typ i64, flags i64, stream i64, payload []u8) []u8 {
     let n = len(payload)
     let mut f = []u8{u8(n >> 16), u8((n >> 8) & 255), u8(n & 255), u8(typ), u8(flags)}
     let s = beInt(stream)
@@ -35,17 +35,17 @@ func frame(typ int, flags int, stream int, payload []u8) []u8 {
 }
 
 // readFrame reads one frame from the client: (type, flags, stream, payload).
-func readFrame(c mut tls.Conn) (int, int, int, []u8, error) {
+func readFrame(c mut tls.Conn) (i64, i64, i64, []u8, error) {
     let mut head []u8
     let ?herr = readN(mut c, 9, mut head)
-    let n = (int(head[0]) << 16) | (int(head[1]) << 8) | int(head[2])
+    let n = (i64(head[0]) << 16) | (i64(head[1]) << 8) | i64(head[2])
     let mut p []u8
     let ?perr = readN(mut c, n, mut p)
-    let s = ((int(head[5]) & 127) << 24) | (int(head[6]) << 16) | (int(head[7]) << 8) | int(head[8])
-    return int(head[3]), int(head[4]), s, p, error.No
+    let s = ((i64(head[5]) & 127) << 24) | (i64(head[6]) << 16) | (i64(head[7]) << 8) | i64(head[8])
+    return i64(head[3]), i64(head[4]), s, p, error.No
 }
 
-func readN(c mut tls.Conn, n int, out mut []u8) error {
+func readN(c mut tls.Conn, n i64, out mut []u8) error {
     let mut buf []u8
     for _ in 0..1 {
         append(mut buf, 0)
@@ -69,7 +69,7 @@ func field(n string, v string) hpack.HeaderField {
 
 // awaitRequest reads frames until a request's END_STREAM; it returns the
 // stream, its :path, and how many body bytes came.
-func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (int, string, int, error) {
+func awaitRequest(c mut tls.Conn, dec mut hpack.Decoder) (i64, string, i64, error) {
     let mut path = ""
     let mut body = 0
     for {
@@ -194,7 +194,7 @@ func main() error {
 }
 
 // size reads a body to its end and is its length.
-func size(b mut http.Body) int {
+func size(b mut http.Body) i64 {
     let data, _ = io.ReadAll(mut b)
     return len(data)
 }

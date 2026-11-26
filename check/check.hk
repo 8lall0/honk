@@ -20,23 +20,23 @@ let SymVariant = 4
 let SymModule = 5
 
 struct Symbol {
-    Kind      int
+    Kind      i64
     Name      string
     Pos       syntax.Pos
-    Type      int
-    Mod       int
+    Type      i64
+    Mod       i64
     Mut       bool // can be assigned, mutated, passed as mut
     Borrow    bool // a borrowed parameter or is-binding: never moved out of
     TypeParam bool // a parameter declared with a bare type parameter (v mut T): its argument has exactly T's type
     MutVar    bool // a mut ...I parameter: its elements are lent views (filled through is tests and methods, never replaced or moved)
     Slot      bool // a borrow of an owned place (let borrow, enum is-binding, map get): an interface there can be replaced
     Owned     bool // owns its value: moves are tracked
-    Const     int  // ConstDecl id
-    Func      int  // FuncDecl id
-    VNamed    int  // a variant's enum (named index) ...
-    VIndex    int  // ... and its index
-    Named     int  // a type's named index
-    Import    int  // an imported module's index
+    Const     i64  // ConstDecl id
+    Func      i64  // FuncDecl id
+    VNamed    i64  // a variant's enum (named index) ...
+    VIndex    i64  // ... and its index
+    Named     i64  // a type's named index
+    Import    i64  // an imported module's index
 }
 
 // EmbedFile is a file read for embed.Dir.
@@ -47,9 +47,9 @@ struct EmbedFile {
 
 // Loc locates a declaration: module, file and index in the file's list.
 struct Loc {
-    Mod  int
-    File int
-    Idx  int
+    Mod  i64
+    File i64
+    Idx  i64
 }
 
 // call kinds
@@ -66,72 +66,72 @@ let CallRcMethod = 9     // r.read(f) ... on an rc T
 let CallThreadSpawn = 10 // thread.Spawn(f(args)): f on a new OS thread
 
 struct CallInfo {
-    Kind     int
-    Func     int // FuncDecl id, or -1
-    VNamed   int
-    VIndex   int
+    Kind     i64
+    Func     i64 // FuncDecl id, or -1
+    VNamed   i64
+    VIndex   i64
     Name     string
     Params   []PType
-    Results  []int
+    Results  []i64
     HasRecv  bool
     Recv     PType
     Variadic bool
-    VarStart int
-    VarMode  int
+    VarStart i64
+    VarMode  i64
     Spread   bool
 }
 
 struct VRef {
-    Named int
-    Index int
+    Named i64
+    Index i64
 }
 
 // Info is what the checker records, keyed by syntax node ids.
 struct Info {
-    Types         map[int]int
-    Uses          map[int]int   // Ident → symbol
-    Sels          map[int]int   // SelectorExpr → symbol
-    Defs          map[int]int   // Binding → symbol
-    Params        map[int][]int // FuncDecl → parameter symbols, receiver first
-    Externs       map[int]bool  // FuncDecl → a C function (ffi.hk)
-    CVarArgs      map[int][]int // call of a variadic C function → the types its extra arguments travel as
-    Handlers      map[int]int   // HandlerStmt → its error symbol
-    Calls         map[int]CallInfo
-    StructLits    map[int]int // StructLit → its type
-    IsVariants    map[int]VRef
-    LetTypes      map[int]int
-    LetBorrows    map[int]bool        // LetStmt → its single name borrows the value's place
-    GetBorrows    map[int]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
-    GetMuts       map[int]bool        // ... with m.getMut(k): a mutable borrow
-    GetMutKeys    map[int]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
-    GetMutZeros   map[int]syntax.Expr // ... and that zero value (.zero())
-    PartialMoves  map[int]bool        // a field moved out of an owned local (left zeroed)
-    SpecMoves     map[int]bool        // a counted copy moved at its last use (no count, the drop flag cleared)
-    AutoOwn       map[int]bool        // a func literal that owns its captures without being written own func (it escapes)
-    Embeds        map[int]string      // embed.File call → the file's contents
-    Captures      map[int][]int       // FuncLit → the outer variables it uses, in order
-    Insts         map[int]int         // f[T] (EInst or EIndex) → the instance's FuncDecl id
-    Ranges        map[int]syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk)
-    TypeNames     map[int]string      // a typeName(T) call → T as text
-    LitArrays     map[int]syntax.Expr // Name{a, b} of a defined slice or array type → its array literal
-    GenVariants   map[int]VRef        // a generic enum's variant used as a value (None, None[int]) → its instance's variant
-    MutCaptures   map[int][]int       // FuncLit → those it changes (from the ownership pass)
-    EmbedDirs     map[int][]EmbedFile // embed.Dir call → the files
-    TypeArgs      map[int]int
-    Sigs          map[int]int // FuncDecl → its func type, receiver first
-    ConstTypes    map[int]int
-    NamedOf       map[int]int // struct, enum or interface decl → its type
-    ArrayElems    map[int]int
-    CheckHandlers map[int]int // ?err binding → HandlerStmt id, or -1 (return the error)
-    Forwards      map[int]bool
-    DerefArgs     map[int]bool
-    PoolGos       map[int]int // p.Go call → the synthetic GoExpr's id
-    PoolGoCalls   map[int]int // that GoExpr → its inner call's id
-    IsTypes       map[int]int
-    ConstVals     map[int]big.Int
-    IndexVals     map[int]int      // an index expression's value, when constant (also named constants)
-    DistPaths     map[int]string   // a call's argument told apart from others by a check: its path (distinct.hk)
-    DistChecks    map[int][]DCheck // call → the indexes it compares before running
+    Types         map[i64]i64
+    Uses          map[i64]i64   // Ident → symbol
+    Sels          map[i64]i64   // SelectorExpr → symbol
+    Defs          map[i64]i64   // Binding → symbol
+    Params        map[i64][]i64 // FuncDecl → parameter symbols, receiver first
+    Externs       map[i64]bool  // FuncDecl → a C function (ffi.hk)
+    CVarArgs      map[i64][]i64 // call of a variadic C function → the types its extra arguments travel as
+    Handlers      map[i64]i64   // HandlerStmt → its error symbol
+    Calls         map[i64]CallInfo
+    StructLits    map[i64]i64 // StructLit → its type
+    IsVariants    map[i64]VRef
+    LetTypes      map[i64]i64
+    LetBorrows    map[i64]bool        // LetStmt → its single name borrows the value's place
+    GetBorrows    map[i64]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
+    GetMuts       map[i64]bool        // ... with m.getMut(k): a mutable borrow
+    GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
+    GetMutZeros   map[i64]syntax.Expr // ... and that zero value (.zero())
+    PartialMoves  map[i64]bool        // a field moved out of an owned local (left zeroed)
+    SpecMoves     map[i64]bool        // a counted copy moved at its last use (no count, the drop flag cleared)
+    AutoOwn       map[i64]bool        // a func literal that owns its captures without being written own func (it escapes)
+    Embeds        map[i64]string      // embed.File call → the file's contents
+    Captures      map[i64][]i64       // FuncLit → the outer variables it uses, in order
+    Insts         map[i64]i64         // f[T] (EInst or EIndex) → the instance's FuncDecl id
+    Ranges        map[i64]syntax.Stmt // a range loop, match or compound assignment → its expansion (range.hk, match.hk, stmt.hk)
+    TypeNames     map[i64]string      // a typeName(T) call → T as text
+    LitArrays     map[i64]syntax.Expr // Name{a, b} of a defined slice or array type → its array literal
+    GenVariants   map[i64]VRef        // a generic enum's variant used as a value (None, None[i64]) → its instance's variant
+    MutCaptures   map[i64][]i64       // FuncLit → those it changes (from the ownership pass)
+    EmbedDirs     map[i64][]EmbedFile // embed.Dir call → the files
+    TypeArgs      map[i64]i64
+    Sigs          map[i64]i64 // FuncDecl → its func type, receiver first
+    ConstTypes    map[i64]i64
+    NamedOf       map[i64]i64 // struct, enum or interface decl → its type
+    ArrayElems    map[i64]i64
+    CheckHandlers map[i64]i64 // ?err binding → HandlerStmt id, or -1 (return the error)
+    Forwards      map[i64]bool
+    DerefArgs     map[i64]bool
+    PoolGos       map[i64]i64 // p.Go call → the synthetic GoExpr's id
+    PoolGoCalls   map[i64]i64 // that GoExpr → its inner call's id
+    IsTypes       map[i64]i64
+    ConstVals     map[i64]big.Int
+    IndexVals     map[i64]i64      // an index expression's value, when constant (also named constants)
+    DistPaths     map[i64]string   // a call's argument told apart from others by a check: its path (distinct.hk)
+    DistChecks    map[i64][]DCheck // call → the indexes it compares before running
 }
 
 struct Checker {
@@ -139,133 +139,133 @@ struct Checker {
     info      Info
     syms      []Symbol
     errs      []syntax.Diag
-    mustUse   []int        // locals that must be used (let names, is bindings): reportUnused
+    mustUse   []i64        // locals that must be used (let names, is bindings): reportUnused
     loose     bool         // a built-in's argument or a condition: a defined type passes for its base (On for bool)
-    usedImps  map[int]bool // import symbols used in a type (expressions: Info.Uses)
+    usedImps  map[i64]bool // import symbols used in a type (expressions: Info.Uses)
     errSeen   map[string]bool
     fileNames []string
-    copyMemo  map[int]int
+    copyMemo  map[i64]i64
     natives   map[string]bool
-    nextId    int
+    nextId    i64
     arch      string
     root      string
-    mainMod   int
+    mainMod   i64
     modNames  []string
     modPaths  []string
     modDirs   []string
     trusted   []bool
 
-    byPath      map[string]int // module path → index
-    modScopes   []map[string]int
-    fileImports [][]map[string]int
-    constLoc    map[int]Loc
-    funcLoc     map[int]Loc
-    constBusy   map[int]bool
-    constVals   map[int]CVal // the backend's constant values
-    goExprs     map[int]bool // the ids of go expressions → in a std module (compiled only if used)
+    byPath      map[string]i64 // module path → index
+    modScopes   []map[string]i64
+    fileImports [][]map[string]i64
+    constLoc    map[i64]Loc
+    funcLoc     map[i64]Loc
+    constBusy   map[i64]bool
+    constVals   map[i64]CVal // the backend's constant values
+    goExprs     map[i64]bool // the ids of go expressions → in a std module (compiled only if used)
 
     // current context
-    mod  int
-    file int
-    fn   int // FuncDecl id, -1 outside functions
+    mod  i64
+    file i64
+    fn   i64 // FuncDecl id, -1 outside functions
     // mutable views (views.hk): which mut []T parameters may grow
-    paramOf         map[int]ParamRef // parameter symbol → its function and index
+    paramOf         map[i64]ParamRef // parameter symbol → its function and index
     grows           map[string]bool  // ParamRef key → may grow or be replaced
     growEdges       []GrowEdge       // a parameter passed mut to another
     viewArgs        []ViewArg        // views passed mut, checked at the end
     cbArgs          []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
     cVarArgs        []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
-    argRaw          int              // the type of the last argument checked, before an untyped constant got its final one
-    argCallee       int              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
+    argRaw          i64              // the type of the last argument checked, before an untyped constant got its final one
+    argCallee       i64              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
     argBuiltin      string
-    results         []int
+    results         []i64
     lastIsError     bool
-    inHandler       int
-    wholeIs         int                  // the is test that is a whole if condition being checked, else -1
-    getLet          int                  // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    inHandler       i64
+    wholeIs         i64                  // the is test that is a whole if condition being checked, else -1
+    getLet          i64                  // the m.get call of a let v, ok = ... being checked (may borrow), else -1
     getLetMut       bool                 // that let is let mut (get borrows: an error)
     ifaceCallees    []IfaceCallee        // interface methods called with mut []T arguments (views.hk)
-    goLits          map[int]bool         // own func literals started by go at once (their captures need no clone)
-    litPos          map[int]syntax.Pos   // every func literal checked → its position (checkLitCaptures)
-    writtenOwn      map[int]bool         // ... written own func
-    matchFull       map[int]bool         // match statements on enums with an arm for every variant
+    goLits          map[i64]bool         // own func literals started by go at once (their captures need no clone)
+    litPos          map[i64]syntax.Pos   // every func literal checked → its position (checkLitCaptures)
+    writtenOwn      map[i64]bool         // ... written own func
+    matchFull       map[i64]bool         // match statements on enums with an arm for every variant
     loops           []string             // the enclosing loops' labels ("" for none), innermost last
-    handlers        []map[string]int     // active handler scopes, innermost last
-    handlerBodies   map[int]syntax.Block // handler id → its body (range over func copies them)
+    handlers        []map[string]i64     // active handler scopes, innermost last
+    handlerBodies   map[i64]syntax.Block // handler id → its body (range over func copies them)
     methodNames     map[string]bool      // every method name declared (method values' filter)
     methodNamesDone bool
     sigsDone        bool              // the declared methods are known: promote at once
-    promoDone       map[int]bool      // named types whose embedded methods are promoted
-    promoDepth      map[string]int    // "named.Method" → depth of a promoted method (own ones: absent)
+    promoDone       map[i64]bool      // named types whose embedded methods are promoted
+    promoDepth      map[string]i64    // "named.Method" → depth of a promoted method (own ones: absent)
     promoAmbig      map[string]bool   // "named.Name": promoted from two embedded fields at one depth
     promoFields     map[string]bool   // field names of embedded structs (the rewrite's filter)
-    probing         int               // >0: typing a selector's subject for a rewrite
+    probing         i64               // >0: typing a selector's subject for a rewrite
     ownLoops        []LoopCtx         // the ownership checker's enclosing loops
     ownLocks        []OLock           // borrows in scope (let borrows, is bindings)
-    ownTemp         int               // the last temporary lock (an argument borrowed for a call): -2, -3...
-    distGroups      int               // groups of checked indexes so far (distinct.hk)
-    ownCaps         []map[int]bool    // the captures of the closures being walked, innermost last
-    ownLits         []int             // ... and their FuncLit ids
+    ownTemp         i64               // the last temporary lock (an argument borrowed for a call): -2, -3...
+    distGroups      i64               // groups of checked indexes so far (distinct.hk)
+    ownCaps         []map[i64]bool    // the captures of the closures being walked, innermost last
+    ownLits         []i64             // ... and their FuncLit ids
     ownLitBodies    []syntax.Block    // ... and their bodies (for ?err handlers)
-    closureSyms     map[int]int       // a let-bound closure that borrows → its FuncLit id
-    lockWhy         map[int]string    // an invalidated borrow → what changed
-    specLets        map[int]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
-    specLetSym      map[int]int       // this run: a speculative borrow binding → its let id
-    specMoveSyms    map[int][]int     // this run: a local → its speculative moves (expression ids)
-    specRunMoves    []int             // this run's speculative moves
-    specDemoted     map[int]bool      // let or move ids that copy instead
+    closureSyms     map[i64]i64       // a let-bound closure that borrows → its FuncLit id
+    lockWhy         map[i64]string    // an invalidated borrow → what changed
+    specLets        map[i64]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
+    specLetSym      map[i64]i64       // this run: a speculative borrow binding → its let id
+    specMoveSyms    map[i64][]i64     // this run: a local → its speculative moves (expression ids)
+    specRunMoves    []i64             // this run's speculative moves
+    specDemoted     map[i64]bool      // let or move ids that copy instead
     specChanged     bool              // a run demoted something: run again
     specSeen        bool              // a run speculated
     specOff         bool              // no speculation (the fallback run)
-    captured        map[int]bool      // every variable a closure captures
-    closureLets     map[int]int       // a borrowing closure's literal → the let binding it
+    captured        map[i64]bool      // every variable a closure captures
+    closureLets     map[i64]i64       // a borrowing closure's literal → the let binding it
     promoted        []Promoted        // closures this function's ownership runs made own (undone by the fallback)
-    specMovedSym    map[int]bool      // variables some speculative move kept (verify.hk: owned)
-    specBorrowSym   map[int]bool      // speculative borrow bindings kept (verify.hk: borrows)
+    specMovedSym    map[i64]bool      // variables some speculative move kept (verify.hk: owned)
+    specBorrowSym   map[i64]bool      // speculative borrow bindings kept (verify.hk: borrows)
     redundant       []RedundantAt     // clone(s) and own s of strings (copies): RedundantText
-    callReads       []map[int]bool    // the calls being walked: the roots their read arguments name
+    callReads       []map[i64]bool    // the calls being walked: the roots their read arguments name
     ownRan          bool              // the ownership pass ran (no type errors)
     vlines          []string          // honk check -verify: the ownership IR being written (verify.hk)
-    vclos           map[int]int       // ... a let-bound closure that borrows → its FuncLit id
+    vclos           map[i64]i64       // ... a let-bound closure that borrows → its FuncLit id
     vlitBodies      []syntax.Block    // ... the bodies of the closures being walked
-    generics        map[int]bool      // generic templates (FuncDecl ids)
+    generics        map[i64]bool      // generic templates (FuncDecl ids)
     insts           []syntax.FuncDecl // instances of generic functions (renumbered copies)
     instInfo        []InstInfo
-    instKeys        map[string]int   // template and type arguments → instance id
-    instQueue       []int            // instances whose bodies are to be checked
-    binds           []map[string]int // type parameters bound while checking an instance
-    genTypes        map[int]GenType  // generic struct symbols
-    genMethods      map[int][]int    // generic struct symbol → its methods (templates)
-    genMethodOf     map[int]int      // a generic method's FuncDecl id → its struct symbol
+    instKeys        map[string]i64   // template and type arguments → instance id
+    instQueue       []i64            // instances whose bodies are to be checked
+    binds           []map[string]i64 // type parameters bound while checking an instance
+    genTypes        map[i64]GenType  // generic struct symbols
+    genMethods      map[i64][]i64    // generic struct symbol → its methods (templates)
+    genMethodOf     map[i64]i64      // a generic method's FuncDecl id → its struct symbol
     pendingDefined  []Loc            // defined slice, array and map types to fill (declareDefined)
-    heldTypes       []int            // concrete types converted to interfaces, in order (held.hk)
-    heldSet         map[int]bool
+    heldTypes       []i64            // concrete types converted to interfaces, in order (held.hk)
+    heldSet         map[i64]bool
     heldPending     []heldCtx          // match held statements waiting for their arms
-    directTypes     map[int]int        // a type expression an expansion made → the type it names
-    genMethodTmpls  map[string]int     // "named.Method" → a method with type parameters of its own (its template)
-    typeInsts       map[string]int     // generic struct or enum and type arguments → the instance type
-    instOf          map[int]int        // an instance's named index → its generic type symbol
-    directSyms      map[int]int        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
+    directTypes     map[i64]i64        // a type expression an expansion made → the type it names
+    genMethodTmpls  map[string]i64     // "named.Method" → a method with type parameters of its own (its template)
+    typeInsts       map[string]i64     // generic struct or enum and type arguments → the instance type
+    instOf          map[i64]i64        // an instance's named index → its generic type symbol
+    directSyms      map[i64]i64        // an identifier (or is test) an expansion made → the symbol it names (fields.hk)
     payloads        []payloadCtx       // the match variant arms being checked (fields.hk)
-    payloadArms     map[int]payloadCtx // a match variant arm's block id → its payload (fields.hk)
-    wTypes          map[int]int        // a walk's hidden subject .w (its ident id) → the computed value's type
-    tagArms         map[int]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
+    payloadArms     map[i64]payloadCtx // a match variant arm's block id → its payload (fields.hk)
+    wTypes          map[i64]i64        // a walk's hidden subject .w (its ident id) → the computed value's type
+    tagArms         map[i64]tagCtx     // a fields loop arm's block id → the field it walks (tags.hk)
     tagStack        []tagCtx
-    walkAccess      map[int]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
-    instArgs        map[int][]int    // ... and its type arguments
-    genVariantOf    map[int]int      // a generic enum's variant symbol → the enum's symbol
-    variantSets     map[int][]int    // a variant name of several enums (a placeholder symbol) → their variants
-    enumVariants    map[int][]int    // an enum's type symbol (or generic enum's) → its variants, in order
+    walkAccess      map[i64]bool     // selectors a fields loop made for tagged lowercase fields (the module opted in)
+    instArgs        map[i64][]i64    // ... and its type arguments
+    genVariantOf    map[i64]i64      // a generic enum's variant symbol → the enum's symbol
+    variantSets     map[i64][]i64    // a variant name of several enums (a placeholder symbol) → their variants
+    enumVariants    map[i64][]i64    // an enum's type symbol (or generic enum's) → its variants, in order
     mapKeys         []MapKeyUse      // map key types, checked at the end
-    hint            int              // the type valueOf expects of the next expression (TInvalid: none)
-    want            int              // the expected type of the expression being checked (TInvalid: none)
-    scopes          []map[string]int // local scopes, innermost last
+    hint            i64              // the type valueOf expects of the next expression (TInvalid: none)
+    want            i64              // the expected type of the expression being checked (TInvalid: none)
+    scopes          []map[string]i64 // local scopes, innermost last
 }
 
 // RedundantAt is a clone(x) or own x that a copy type makes useless.
 struct RedundantAt {
     pos  syntax.Pos
-    id   int    // the value's expression
+    id   i64    // the value's expression
     kind string // "clone" or "own"
 }
 
@@ -302,18 +302,18 @@ func (c Checker) posText(p syntax.Pos) string {
     return fmt.Sprintf("%v:%v:%v", c.fileNames[p.File], p.Line, p.Col)
 }
 
-func (c mut Checker) newSym(s own Symbol) int {
+func (c mut Checker) newSym(s own Symbol) i64 {
     append(mut c.syms, s)
     return len(c.syms) - 1
 }
 
-func (c mut Checker) freshId() int {
+func (c mut Checker) freshId() i64 {
     let id = c.nextId
     c.nextId++
     return id
 }
 
-func emptySym(kind int, name own string, pos syntax.Pos, mod int) Symbol {
+func emptySym(kind i64, name own string, pos syntax.Pos, mod i64) Symbol {
     return Symbol{ Kind: kind, Name: name, Pos: pos, Mod: mod, Const: -1, Func: -1, VNamed: -1, Named: -1, Import: -1 }
 }
 
@@ -353,7 +353,7 @@ func Check(p load.Program) Checker {
         for let mut f = 0; f < len(p.Modules[m].Files); f++ {
             for let mut i = 0; i < len(p.Modules[m].Files[f].Interfaces); i++ {
                 let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Interfaces[i].Id)
-                let mut visiting map[int]bool
+                let mut visiting map[i64]bool
                 c.ifaceMethods(p, c.ts.namedOf(t), mut visiting)
             }
         }
@@ -425,7 +425,7 @@ func Check(p load.Program) Checker {
 // does. A generic function's locals are reported once
 // (its instances repeat them).
 func (c mut Checker) reportUnused(p load.Program) {
-    let mut used map[int]bool
+    let mut used map[i64]bool
     for id in c.info.Uses.keys() {
         let s, _ = c.info.Uses.get(id)
         used.set(s, true)
@@ -507,7 +507,7 @@ func (c Checker) before(a syntax.Pos, b syntax.Pos) bool {
     return a.Line < b.Line || (a.Line == b.Line && a.Col < b.Col)
 }
 
-func (c Checker) fileName(f int) string {
+func (c Checker) fileName(f i64) string {
     if f <= 0 || f >= len(c.fileNames) {
         return ""
     }
@@ -520,7 +520,7 @@ func isBuiltinType(name string) bool {
     return basicByName(name) >= 0 || name == "any"
 }
 
-func (c mut Checker) addDecl(m int, s own Symbol) {
+func (c mut Checker) addDecl(m i64, s own Symbol) {
     if isBuiltinType(s.Name) {
         c.errorf(s.Pos, fmt.Sprintf("%v shadows a built-in type", s.Name))
         return
@@ -535,10 +535,10 @@ func (c mut Checker) addDecl(m int, s own Symbol) {
     c.modScopes[m].set(name, id)
 }
 
-func (c mut Checker) declare(p load.Program, m int) {
-    let mut scope map[string]int
+func (c mut Checker) declare(p load.Program, m i64) {
+    let mut scope map[string]i64
     append(mut c.modScopes, scope)
-    let mut imports []map[string]int
+    let mut imports []map[string]i64
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             c.declareNamed(p, m, f, NStruct, i)
@@ -573,7 +573,7 @@ func (c mut Checker) declare(p load.Program, m int) {
         }
     }
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
-        let mut imps map[string]int
+        let mut imps map[string]i64
         for let mut i = 0; i < len(p.Modules[m].Files[f].Imports); i++ {
             let path = p.Modules[m].Files[f].Imports[i].Path
             if !c.byPath.has(path) {
@@ -625,9 +625,9 @@ func (c mut Checker) declare(p load.Program, m int) {
     }
 }
 
-// declareDefined declares defined type i of a file: type Duration int,
+// declareDefined declares defined type i of a file: type Duration i64,
 // over a basic type (not error).
-func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
+func (c mut Checker) declareDefined(p load.Program, m i64, f i64, i i64) {
     let d = p.Modules[m].Files[f].Types[i]
     let mut ckind = -1
     match d.Under {
@@ -676,11 +676,11 @@ func (c mut Checker) declareDefined(p load.Program, m int, f int, i int) {
 }
 
 // declareNamed declares the struct, enum or interface i of a file.
-func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int) {
+func (c mut Checker) declareNamed(p load.Program, m i64, f i64, kind i64, i i64) {
     let genStruct = kind == NStruct && len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0
     let genEnum = kind == NEnum && len(p.Modules[m].Files[f].Enums[i].TypeParams) > 0
     if genStruct || genEnum {
-        // a generic struct or enum: its instances are made when used (Stack[int])
+        // a generic struct or enum: its instances are made when used (Stack[i64])
         let mut s = emptySym(SymType, "", syntax.Pos{}, m)
         if genStruct {
             s.Name = clone(p.Modules[m].Files[f].Structs[i].Name)
@@ -700,7 +700,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
         c.genTypes.set(sym, GenType{ Kind: kind, Mod: m, File: f, Idx: i })
         if genEnum {
             // its variants name no type: each use finds its instance
-            let mut vsyms []int
+            let mut vsyms []i64
             for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
                 let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
                 v.VNamed = -1
@@ -754,7 +754,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
     c.addDecl(m, s)
     if kind == NEnum {
         let tsym = c.newestSym()
-        let mut vs []int
+        let mut vs []i64
         for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
             let mut v = emptySym(SymVariant, clone(p.Modules[m].Files[f].Enums[i].Variants[j].Name), p.Modules[m].Files[f].Enums[i].Variants[j].Pos, m)
             v.VNamed = c.ts.namedOf(t)
@@ -766,7 +766,7 @@ func (c mut Checker) declareNamed(p load.Program, m int, f int, kind int, i int)
     }
 }
 
-func (c Checker) newestSym() int {
+func (c Checker) newestSym() i64 {
     return len(c.syms) - 1
 }
 
@@ -774,7 +774,7 @@ func (c Checker) newestSym() int {
 // symbol. Variants of different enums may share a name: the module scope
 // then holds a placeholder (variantSets) that each use resolves by its
 // context (variantFor), or by a qualification (Shape.Empty).
-func (c mut Checker) addVariant(m int, s own Symbol) int {
+func (c mut Checker) addVariant(m i64, s own Symbol) i64 {
     if isBuiltinType(s.Name) {
         c.addDecl(m, s) // reports it
         return c.newestSym()
@@ -798,7 +798,7 @@ func (c mut Checker) addVariant(m int, s own Symbol) int {
         ph.VNamed = -2
         ph.Type = TInvalid
         let phid = c.newSym(ph)
-        let mut list []int
+        let mut list []i64
         append(mut list, prev)
         append(mut list, id)
         c.variantSets.set(phid, list)
@@ -813,7 +813,7 @@ func (c mut Checker) addVariant(m int, s own Symbol) int {
 // variantSets placeholder) by the enum that the context needs, t (the
 // expected type, or an is subject's type); any other symbol is itself.
 // -1 if it cannot tell (an error).
-func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
+func (c mut Checker) variantFor(sym i64, t i64, pos syntax.Pos) i64 {
     if !c.variantSets.has(sym) {
         return sym
     }
@@ -845,7 +845,7 @@ func (c mut Checker) variantFor(sym int, t int, pos syntax.Pos) int {
 
 // typeVariant is the variant name of enum type symbol tsym (a type, or a
 // generic enum), or -1.
-func (c Checker) typeVariant(tsym int, name string) int {
+func (c Checker) typeVariant(tsym i64, name string) i64 {
     if !c.enumVariants.has(tsym) {
         return -1
     }
@@ -860,7 +860,7 @@ func (c Checker) typeVariant(tsym int, name string) int {
 
 // qualifiedVariant resolves Shape.Circle or mod.Shape.Circle: the variant
 // symbol, or -1 if sel is something else.
-func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) int {
+func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) i64 {
     let mut tsym = -1
     match sel.X {
         syntax.EIdent(id) {
@@ -891,7 +891,7 @@ func (c mut Checker) qualifiedVariant(sel syntax.SelectorExpr) int {
     return c.typeVariant(tsym, sel.Name)
 }
 
-func (c mut Checker) resolveNamed(p load.Program, m int) {
+func (c mut Checker) resolveNamed(p load.Program, m i64) {
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
@@ -920,7 +920,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
             let t, _ = c.info.NamedOf.get(p.Modules[m].Files[f].Enums[i].Id)
             let n = c.ts.namedOf(t)
             for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
-                let mut ts []int
+                let mut ts []i64
                 for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k++ {
                     append(mut ts, c.resolveType(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f))
                 }
@@ -932,7 +932,7 @@ func (c mut Checker) resolveNamed(p load.Program, m int) {
 
 // paramTypes resolves a parameter list; a final ...T parameter becomes a
 // []T and makes the signature variadic.
-func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f int, out mut []PType) bool {
+func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m i64, f i64, out mut []PType) bool {
     let mut variadic = false
     for i in 0..len(params) {
         let mut t = c.resolveType(p, params[i].Type, m, f)
@@ -953,7 +953,7 @@ func (c mut Checker) paramTypes(p load.Program, params []syntax.Param, m int, f 
 
 // ifaceMethods builds an interface's method set: its own methods, then the
 // methods of the interfaces it embeds.
-func (c mut Checker) ifaceMethods(p load.Program, n int, visiting mut map[int]bool) {
+func (c mut Checker) ifaceMethods(p load.Program, n i64, visiting mut map[i64]bool) {
     if c.ts.named[n].IMDone {
         return
     }
@@ -968,16 +968,16 @@ func (c mut Checker) ifaceMethods(p load.Program, n int, visiting mut map[int]bo
     c.ts.named[n].IMDone = true
 }
 
-func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, visiting mut map[int]bool) {
+func (c mut Checker) ifaceOwn(p load.Program, n i64, id syntax.InterfaceDecl, visiting mut map[i64]bool) {
     let m = c.ts.named[n].Mod
     let f = c.ts.named[n].File
     let self = c.ts.named[n].T
-    let mut set map[string]int
+    let mut set map[string]i64
     for let mut i = 0; i < len(id.Methods); i++ {
         let mut ps []PType
         append(mut ps, PType{ Mode: id.Methods[i].Recv, T: self })
         let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
-        let mut rs []int
+        let mut rs []i64
         for let mut j = 0; j < len(id.Methods[i].Results); j++ {
             append(mut rs, c.resolveType(p, id.Methods[i].Results[j], m, f))
         }
@@ -1014,7 +1014,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n int, id syntax.InterfaceDecl, vi
     c.ts.named[n].IMSigs = set
 }
 
-func (c mut Checker) addMethod(n int, set mut map[string]int, name string, sig int, pos syntax.Pos) {
+func (c mut Checker) addMethod(n i64, set mut map[string]i64, name string, sig i64, pos syntax.Pos) {
     if set.has(name) {
         let prev, _ = set.get(name)
         if !c.ts.sameMethod(prev, sig) {
@@ -1026,7 +1026,7 @@ func (c mut Checker) addMethod(n int, set mut map[string]int, name string, sig i
 }
 
 // declLoc finds the declaration of named type n.
-func (c Checker) declLoc(p load.Program, n int) Loc {
+func (c Checker) declLoc(p load.Program, n i64) Loc {
     let m = c.ts.named[n].Mod
     let f = c.ts.named[n].File
     let decl = c.ts.named[n].Decl
@@ -1053,7 +1053,7 @@ func (c Checker) declLoc(p load.Program, n int) Loc {
     return Loc{ Mod: m, File: f, Idx: -1 }
 }
 
-func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f int) int {
+func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i64) i64 {
     match te {
         syntax.TNamed(nt) {
             if c.directTypes.has(nt.Id) {
@@ -1119,7 +1119,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
                 }
                 append(mut ps, PType{ Mode: ft.Params[i].Mode, T: pt })
             }
-            let mut rs []int
+            let mut rs []i64
             for i in 0..len(ft.Results) {
                 append(mut rs, c.resolveType(p, ft.Results[i], m, f))
             }
@@ -1131,10 +1131,18 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m int, f in
     return TInvalid
 }
 
-func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int, f int) int {
+func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m i64, f i64) i64 {
     if t.Mod == "" && t.Name == "float" && len(t.Args) == 0 {
         c.errorf(t.Pos, "float is not a type: write f64")
         return TFloat
+    }
+    if t.Mod == "" && t.Name == "int" && len(t.Args) == 0 {
+        c.errorf(t.Pos, "int is not a type: integers name their width, write i64 (or another sized type)")
+        return TInt
+    }
+    if t.Mod == "" && t.Name == "byte" && len(t.Args) == 0 {
+        c.errorf(t.Pos, "byte is not a type: write u8")
+        return TU8
     }
     if t.Mod != "" {
         if !c.fileImports[m][f].has(t.Mod) {
@@ -1193,7 +1201,7 @@ func (c mut Checker) resolveNamedType(p load.Program, t syntax.NamedType, m int,
 }
 
 // scopeSym looks a name up in a module's scope: a symbol, or -1.
-func (c Checker) scopeSym(m int, name string) int {
+func (c Checker) scopeSym(m i64, name string) i64 {
     if c.modScopes[m].has(name) {
         let s, _ = c.modScopes[m].get(name)
         return s
@@ -1210,9 +1218,9 @@ func exported(name string) bool {
 }
 
 // checkRecursion rejects types of infinite size and infinite zero values.
-func (c mut Checker) checkRecursion(p load.Program, m int) {
+func (c mut Checker) checkRecursion(p load.Program, m i64) {
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
-        let mut named []int
+        let mut named []i64
         for let mut i = 0; i < len(p.Modules[m].Files[f].Structs); i++ {
             if len(p.Modules[m].Files[f].Structs[i].TypeParams) > 0 {
                 continue
@@ -1229,8 +1237,8 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
         }
         for i in 0..len(named) {
             let n = named[i]
-            let mut seen map[int]bool
-            let mut seen2 map[int]bool
+            let mut seen map[i64]bool
+            let mut seen2 map[i64]bool
             if c.directlyContains(n, n, mut seen) {
                 c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             } else if c.zeroCycle(n, n, mut seen2) {
@@ -1242,7 +1250,7 @@ func (c mut Checker) checkRecursion(p load.Program, m int) {
 
 // MapKeyUse is a map type's key, checked by checkMapKeys.
 struct MapKeyUse {
-    T   int
+    T   i64
     Pos syntax.Pos
 }
 
@@ -1260,15 +1268,15 @@ func (c mut Checker) checkMapKeys() {
 // once per generic type.
 func (c mut Checker) checkInstRecursion() {
     let insts = c.instOf.keys()
-    let mut reported map[int]bool
+    let mut reported map[i64]bool
     for i in 0..len(insts) {
         let n = insts[i]
         let sym, _ = c.instOf.get(n)
         if reported.has(sym) {
             continue
         }
-        let mut seen map[int]bool
-        let mut seen2 map[int]bool
+        let mut seen map[i64]bool
+        let mut seen2 map[i64]bool
         if c.directlyContains(n, n, mut seen) {
             c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v contains itself without indirection; use *%v", c.ts.named[n].Name, c.ts.named[n].Name))
             reported.set(sym, true)
@@ -1279,7 +1287,7 @@ func (c mut Checker) checkInstRecursion() {
     }
 }
 
-func (c Checker) directlyContains(target int, n int, seen mut map[int]bool) bool {
+func (c Checker) directlyContains(target i64, n i64, seen mut map[i64]bool) bool {
     if seen.has(n) {
         return false
     }
@@ -1299,7 +1307,7 @@ func (c Checker) directlyContains(target int, n int, seen mut map[int]bool) bool
     return false
 }
 
-func (c Checker) containsVia(target int, t int, seen mut map[int]bool) bool {
+func (c Checker) containsVia(target i64, t i64, seen mut map[i64]bool) bool {
     if c.ts.kind(t) == KArray {
         return c.containsVia(target, c.ts.elem(t), mut seen)
     }
@@ -1312,7 +1320,7 @@ func (c Checker) containsVia(target int, t int, seen mut map[int]bool) bool {
 
 // zeroCycle follows what a zero value must build: all struct fields, the
 // first variant of an enum, and the target of *T.
-func (c Checker) zeroCycle(target int, n int, seen mut map[int]bool) bool {
+func (c Checker) zeroCycle(target i64, n i64, seen mut map[i64]bool) bool {
     if seen.has(n) {
         return false
     }
@@ -1333,7 +1341,7 @@ func (c Checker) zeroCycle(target int, n int, seen mut map[int]bool) bool {
     return false
 }
 
-func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
+func (c Checker) zeroWalk(target i64, t i64, seen mut map[i64]bool) bool {
     let x = c.ts.namedOf(t)
     if x >= 0 {
         return x == target || c.zeroCycle(target, x, mut seen)
@@ -1346,7 +1354,7 @@ func (c Checker) zeroWalk(target int, t int, seen mut map[int]bool) bool {
 
 // arrayLen evaluates the length of [N]T in module m: an integer constant
 // expression of literals and integer constants, 0 or more.
-func (c mut Checker) arrayLen(p load.Program, e syntax.Expr, m int, f int) int {
+func (c mut Checker) arrayLen(p load.Program, e syntax.Expr, m i64, f i64) i64 {
     let v, ok = c.lenValue(p, e, m, f, 0)
     if !ok {
         c.errorf(exprPos(e), fmt.Sprintf("an array length must be an integer constant, not %v", exprString(e)))
@@ -1361,7 +1369,7 @@ func (c mut Checker) arrayLen(p load.Program, e syntax.Expr, m int, f int) int {
 
 // lenValue folds an array length: literals, integer constants (also
 // mod.Name), and the integer operators.
-func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth int) (big.Int, bool) {
+func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m i64, f i64, depth i64) (big.Int, bool) {
     if depth > 50 {
         return big.Int{}, false
     }
@@ -1432,7 +1440,7 @@ func (c mut Checker) lenValue(p load.Program, e syntax.Expr, m int, f int, depth
     return c.lenValue(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx].Value, loc.Mod, loc.File, depth + 1)
 }
 
-func (c mut Checker) signatures(p load.Program, m int) {
+func (c mut Checker) signatures(p load.Program, m i64) {
     for let mut f = 0; f < len(p.Modules[m].Files); f++ {
         for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {
             let fd = p.Modules[m].Files[f].Funcs[i]
@@ -1448,7 +1456,7 @@ func (c mut Checker) signatures(p load.Program, m int) {
 // genericMethodDecl registers a method with type parameters of its own
 // (func (e mut Encoder) Encode[T any](v T) error): each call infers or
 // names them and calls an instance (genericMethodCall).
-func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m int, f int) {
+func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m i64, f i64) {
     let rt = c.resolveType(p, fd.Recv.Type, m, f)
     let n = c.ts.methodsOf(rt)
     if n < 0 || c.ts.named[n].Kind == NIface || c.ts.named[n].Mod != m {
@@ -1472,7 +1480,7 @@ func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m int
     c.genMethodTmpls.set(key, fd.Id)
 }
 
-func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int) {
+func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m i64, f i64) {
     let mut ps []PType
     let mut n = -1
     if fd.HasRecv {
@@ -1515,7 +1523,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m int, f int)
         }
     }
     let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
-    let mut rs []int
+    let mut rs []i64
     for i in 0..len(fd.Results) {
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
@@ -1537,7 +1545,7 @@ func isNoType(t syntax.TypeExpr) bool {
     return false
 }
 
-func fieldIndex(names []string, name string) int {
+func fieldIndex(names []string, name string) i64 {
     for i in 0..len(names) {
         if names[i] == name {
             return i
@@ -1570,7 +1578,7 @@ func (c mut Checker) checkMain(p load.Program) {
 
 // ---------- constants ----------
 
-func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
+func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) i64 {
     if c.info.ConstTypes.has(k.Id) {
         let t, _ = c.info.ConstTypes.get(k.Id)
         return t
@@ -1589,7 +1597,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
     c.mod = loc.Mod
     c.file = loc.File
     c.fn = -1
-    let mut empty map[string]int
+    let mut empty map[string]i64
     append(mut c.scopes, empty)
     c.constExprOK(k.Value)
     let mut want = -1
@@ -1612,7 +1620,7 @@ func (c mut Checker) constType(p load.Program, k syntax.ConstDecl) int {
 // constData reports whether a constant can have type t: a copy type, a
 // string, or a fixed array or struct of those (strings in constants are
 // static: copying and dropping them costs nothing).
-func (c mut Checker) constData(t int) bool {
+func (c mut Checker) constData(t i64) bool {
     if c.isCopy(t) || c.ts.u(t) == TString {
         return true
     }
@@ -1633,17 +1641,17 @@ func (c mut Checker) constData(t int) bool {
 }
 
 // isDefinedType reports whether symbol s is a defined type (type Duration
-// int), whose name converts like int's.
-func (c Checker) isDefinedType(s int) bool {
+// i64), whose name converts like i64's.
+func (c Checker) isDefinedType(s i64) bool {
     return s >= 0 && c.syms[s].Kind == SymType && c.syms[s].Type >= 0 && c.ts.list[c.syms[s].Type].Defined
 }
 
-func (c mut Checker) isCopy(t int) bool {
+func (c mut Checker) isCopy(t i64) bool {
     return c.ts.isCopy(t, mut c.copyMemo)
 }
 
-func (c mut Checker) clonable(t int) string {
-    let mut busy map[int]bool
+func (c mut Checker) clonable(t i64) string {
+    let mut busy map[i64]bool
     return c.ts.clonable(t, mut busy)
 }
 
@@ -1733,7 +1741,7 @@ func isAggregate(e syntax.Expr) bool {
 
 // lookup finds a name in the local scopes (unless locals is false), then
 // the file's imports, then the module: a symbol, or -1.
-func (c Checker) lookup(name string, locals bool) int {
+func (c Checker) lookup(name string, locals bool) i64 {
     if locals {
         for let mut i = len(c.scopes) - 1; i >= 0; i-- {
             if c.scopes[i].has(name) {
@@ -1750,7 +1758,7 @@ func (c Checker) lookup(name string, locals bool) int {
 }
 
 // member resolves mod.Name.
-func (c mut Checker) member(imp int, alias string, name string, pos syntax.Pos) int {
+func (c mut Checker) member(imp i64, alias string, name string, pos syntax.Pos) i64 {
     let s = c.scopeSym(imp, name)
     if s < 0 {
         c.errorf(pos, fmt.Sprintf("module %v has no %v", alias, name))
@@ -1764,7 +1772,7 @@ func (c mut Checker) member(imp int, alias string, name string, pos syntax.Pos) 
 }
 
 // declareVar adds a variable to the innermost scope.
-func (c mut Checker) declareVar(s own Symbol) int {
+func (c mut Checker) declareVar(s own Symbol) i64 {
     let top = len(c.scopes) - 1
     if c.scopes[top].has(s.Name) {
         let prev, _ = c.scopes[top].get(s.Name)
@@ -1778,7 +1786,7 @@ func (c mut Checker) declareVar(s own Symbol) int {
 }
 
 func (c mut Checker) push() {
-    let mut s map[string]int
+    let mut s map[string]i64
     append(mut c.scopes, s)
 }
 
@@ -1787,7 +1795,7 @@ func (c mut Checker) pop() {
 }
 
 // constArgValue is the value of a constant type argument's literal.
-func constArgValue(s string) (int, bool) {
+func constArgValue(s string) (i64, bool) {
     let mut v = 0
     for i in 0..len(s) {
         if s[i] == '_' {
@@ -1796,7 +1804,7 @@ func constArgValue(s string) (int, bool) {
         if s[i] < '0' || s[i] > '9' || v > 1 << 32 {
             return 0, false
         }
-        v = v * 10 + int(s[i] - '0')
+        v = v * 10 + i64(s[i] - '0')
     }
     return v, v <= 1 << 32
 }
@@ -1835,7 +1843,7 @@ func (c Checker) ownLit(fl syntax.FuncLit) bool {
 // Promoted is a let-bound closure the ownership pass made own: it was
 // stored, returned or passed own later.
 struct Promoted {
-    lit   int
-    letId int
-    sym   int
+    lit   i64
+    letId i64
+    sym   i64
 }

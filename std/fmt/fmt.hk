@@ -8,7 +8,7 @@
 // argument indexes; a wrong or extra argument shows its value without its
 // type (%!d(x), %!(EXTRA 1, 2)). Unlike Go, Print, Println and Printf return nothing: writing to
 // stdout cannot be handled meaningfully, and Honk does not let errors go
-// unused. Fprint* write to any io.Writer and do return (int, error).
+// unused. Fprint* write to any io.Writer and do return (i64, error).
 module fmt
 
 import "io"
@@ -24,7 +24,7 @@ interface Stringer {
 
 func str_value(v any) string
 func type_name(v any) string
-func error_from(msg string, args []any, ws []int) error
+func error_from(msg string, args []any, ws []i64) error
 
 // formatted returns v as text: its String method if it has one.
 func formatted(v any) string {
@@ -63,7 +63,7 @@ func Sprintln(args ...any) string {
 // Sprintf formats like Go's fmt.Sprintf: each verb (%v, %d, %s, %q, %x,
 // %X, %o, %b, %c, %U, %e, %E, %f, %F, %g, %G, %t; %% is a percent sign)
 // formats the next argument, with Go's flags (+ - # 0 space), width and
-// precision (a number or *, taken from an int argument). %v prints a
+// precision (a number or *, taken from an i64 argument). %v prints a
 // value as Println does (a Stringer by its String method). A wrong verb
 // shows as %!z(value), a missing argument as %!d(MISSING), extra ones as
 // %!(EXTRA value, ...). A literal template is checked when compiling:
@@ -162,11 +162,11 @@ struct spec {
     sharp bool
     zero  bool
     space bool
-    width int
-    prec  int
+    width i64
+    prec  i64
 }
 
-func digits(s string, at int) (int, int) {
+func digits(s string, at i64) (i64, i64) {
     let mut i = at
     let mut n = -1
     for i < len(s) && s[i] >= '0' && s[i] <= '9' {
@@ -174,17 +174,17 @@ func digits(s string, at int) (int, int) {
             n = 0
         }
         if n < 1000000 {
-            n = n * 10 + int(s[i] - '0')
+            n = n * 10 + i64(s[i] - '0')
         }
         i++
     }
     return n, i
 }
 
-// starArg is the int argument a * takes (0 if it is not an int).
-func starArg(args []any, k int) int {
+// starArg is the i64 argument a * takes (0 if it is not an i64).
+func starArg(args []any, k i64) i64 {
     if k < len(args) {
-        if args[k] is int(n) {
+        if args[k] is i64(n) {
             return n
         }
     }
@@ -299,20 +299,20 @@ func boolText(b bool) string {
 
 // intOf: v as a sign and magnitude, if it holds an integer (or a rune).
 func intOf(v any) (bool, u64, bool) {
-    if v is int(n) {
+    if v is i64(n) {
         return signed(n)
     }
     if v is i32(n) {
-        return signed(int(n))
+        return signed(i64(n))
     }
     if v is i16(n) {
-        return signed(int(n))
+        return signed(i64(n))
     }
     if v is i8(n) {
-        return signed(int(n))
+        return signed(i64(n))
     }
     if v is rune(n) {
-        return signed(int(n))
+        return signed(i64(n))
     }
     if v is u64(n) {
         return false, n, true
@@ -329,7 +329,7 @@ func intOf(v any) (bool, u64, bool) {
     return false, u64(0), false
 }
 
-func signed(n int) (bool, u64, bool) {
+func signed(n i64) (bool, u64, bool) {
     if n >= 0 {
         return false, u64(n), true
     }
@@ -506,8 +506,8 @@ func fmtText(s string, r rune, sp spec) string {
                     h += "0x"
                 }
             }
-            let hi = int(t[i] >> 4)
-            let lo = int(t[i] & 15)
+            let hi = i64(t[i] >> 4)
+            let lo = i64(t[i] & 15)
             if r == 'X' {
                 h += strings.ToUpper(hexd[hi:hi + 1]) + strings.ToUpper(hexd[lo:lo + 1])
             } else {
@@ -542,8 +542,8 @@ func Errorf(tmpl string, args ...any) error {
 }
 
 // wrapIndexes are the indexes of the arguments %w verbs of tmpl format.
-func wrapIndexes(tmpl string) []int {
-    let mut ws []int
+func wrapIndexes(tmpl string) []i64 {
+    let mut ws []i64
     let mut k = 0
     let mut i = 0
     for i < len(tmpl) {
@@ -592,14 +592,14 @@ func write(s string) {
     let _, _ = out.WriteString(s)
 }
 
-func Fprint(w mut io.Writer, args ...any) (int, error) {
+func Fprint(w mut io.Writer, args ...any) (i64, error) {
     return io.WriteString(mut w, Sprint(args...))
 }
 
-func Fprintln(w mut io.Writer, args ...any) (int, error) {
+func Fprintln(w mut io.Writer, args ...any) (i64, error) {
     return io.WriteString(mut w, Sprintln(args...))
 }
 
-func Fprintf(w mut io.Writer, tmpl string, args ...any) (int, error) {
+func Fprintf(w mut io.Writer, tmpl string, args ...any) (i64, error) {
     return io.WriteString(mut w, Sprintf(tmpl, args...))
 }

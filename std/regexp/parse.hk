@@ -44,22 +44,22 @@ let minFold = 65     // 0x41
 let maxFold = 125251 // 0x1e943
 
 struct node {
-    op    int
-    flags int
-    runes []int
-    min   int
-    max   int // -1: no limit
-    cap   int
+    op    i64
+    flags i64
+    runes []i64
+    min   i64
+    max   i64 // -1: no limit
+    cap   i64
     name  string
     sub   []node
 }
 
 struct parser {
     s     string
-    flags int
-    ncap  int
+    flags i64
+    ncap  i64
     names []string // by capture index; [0] is ""
-    depth int
+    depth i64
     err   string // the first error, as Go writes it
 }
 
@@ -70,7 +70,7 @@ func (p mut parser) fail(code string, expr string) {
 }
 
 // parse parses a Perl-syntax regexp (Go's syntax.Perl flags).
-func parse(s string) (node, int, []string, error) {
+func parse(s string) (node, i64, []string, error) {
     let mut p = parser{ s: s, flags: fOneLine, names: []string{""} }
     let mut pos = 0
     let n = p.alt(mut pos)
@@ -85,7 +85,7 @@ func parse(s string) (node, int, []string, error) {
 }
 
 // alt: concat ('|' concat)*, up to a ')' or the end.
-func (p mut parser) alt(pos mut int) node {
+func (p mut parser) alt(pos mut i64) node {
     let mut subs []node
     for {
         append(mut subs, p.concat(mut pos))
@@ -110,7 +110,7 @@ func isRepeatOp(n node) bool {
 
 // concat parses items up to '|', ')' or the end, applying repetitions to
 // the item before them, then merges adjacent literals.
-func (p mut parser) concat(pos mut int) node {
+func (p mut parser) concat(pos mut i64) node {
     let mut items []node
     let mut lastRepeat = -1 // where the previous item's repetition operator started
     for pos < len(p.s) && p.err == "" {
@@ -205,30 +205,30 @@ func mergeLiterals(items own []node) node {
     return node{ op: opConcat, sub: out }
 }
 
-func decode(s string, at int) (int, int) {
+func decode(s string, at i64) (i64, i64) {
     let r, n = utf8.DecodeRuneInString(s[at:])
-    return int(r), n
+    return i64(r), n
 }
 
 // literal appends one code point (case-insensitive only if it has case).
-func (p mut parser) literal(r int, items mut []node) {
+func (p mut parser) literal(r i64, items mut []node) {
     let mut fl = 0
     if p.flags & fFold != 0 && hasFold(r) {
         fl = fFold
     }
-    append(mut items, node{ op: opLiteral, flags: fl, runes: []int{r} })
+    append(mut items, node{ op: opLiteral, flags: fl, runes: []i64{r} })
 }
 
-func hasFold(r int) bool {
+func hasFold(r i64) bool {
     if r < minFold || r > maxFold || r >= 0xD800 && r <= 0xDFFF {
         return false
     }
-    return int(unicode.SimpleFold(rune(r))) != r
+    return i64(unicode.SimpleFold(rune(r))) != r
 }
 
 // repeat applies a repetition operator to the last item (before: where
 // the operator starts; pos: after it).
-func (p mut parser) repeat(op int, min int, max int, before int, pos mut int, lastRepeat int, items mut []node) {
+func (p mut parser) repeat(op i64, min i64, max i64, before i64, pos mut i64, lastRepeat i64, items mut []node) {
     let mut fl = p.flags
     if pos < len(p.s) && p.s[pos] == '?' {
         pos++
@@ -254,7 +254,7 @@ func (p mut parser) repeat(op int, min int, max int, before int, pos mut int, la
 }
 
 // repeatIsValid: nested repetitions make at most n copies (Go's).
-func repeatIsValid(re node, limit int) bool {
+func repeatIsValid(re node, limit i64) bool {
     let mut n = limit
     if re.op == opRepeat {
         let mut m = re.max
@@ -281,7 +281,7 @@ func repeatIsValid(re node, limit int) bool {
 
 // parseRepeat parses {min}, {min,} or {min,max} at pos: min, max (-1: no
 // limit), the position after it, and whether it is one.
-func (p parser) parseRepeat(pos int) (int, int, int, bool) {
+func (p parser) parseRepeat(pos i64) (i64, i64, i64, bool) {
     let mut i = pos + 1
     let min, i1, ok1 = parseInt(p.s, i)
     if !ok1 {
@@ -315,7 +315,7 @@ func (p parser) parseRepeat(pos int) (int, int, int, bool) {
 }
 
 // parseInt reads a decimal number (no leading zeros; -1 if too big).
-func parseInt(s string, at int) (int, int, bool) {
+func parseInt(s string, at i64) (i64, i64, bool) {
     if at >= len(s) || s[at] < '0' || s[at] > '9' {
         return 0, at, false
     }
@@ -329,7 +329,7 @@ func parseInt(s string, at int) (int, int, bool) {
             n = -1
         }
         if n >= 0 {
-            n = n * 10 + int(s[i] - '0')
+            n = n * 10 + i64(s[i] - '0')
         }
         i++
     }
@@ -337,7 +337,7 @@ func parseInt(s string, at int) (int, int, bool) {
 }
 
 // group parses '(' ... ')', a flags group (?i) or a named capture.
-func (p mut parser) group(pos mut int, items mut []node) {
+func (p mut parser) group(pos mut i64, items mut []node) {
     p.depth++
     if p.depth > 1000 {
         p.fail("expression nests too deeply", p.s)
@@ -459,19 +459,19 @@ func validName(name string) bool {
         return false
     }
     for _, c in name {
-        if c != '_' && !isalnum(int(c)) {
+        if c != '_' && !isalnum(i64(c)) {
             return false
         }
     }
     return true
 }
 
-func isalnum(c int) bool {
+func isalnum(c i64) bool {
     return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
 }
 
 // escapeItem parses a backslash item outside a class.
-func (p mut parser) escapeItem(pos mut int, items mut []node) {
+func (p mut parser) escapeItem(pos mut i64, items mut []node) {
     if pos + 1 < len(p.s) {
         let c = p.s[pos + 1]
         if c == 'A' {
@@ -511,7 +511,7 @@ func (p mut parser) escapeItem(pos mut int, items mut []node) {
             return
         }
     }
-    let mut rs []int
+    let mut rs []i64
     if pos + 1 < len(p.s) && (p.s[pos + 1] == 'p' || p.s[pos + 1] == 'P') {
         let n = p.unicodeClass(mut pos, mut rs)
         if p.err != "" || n {
@@ -532,7 +532,7 @@ func (p mut parser) escapeItem(pos mut int, items mut []node) {
 }
 
 // escape parses a single-character escape at pos (Go's parseEscape).
-func (p mut parser) escape(pos mut int) int {
+func (p mut parser) escape(pos mut i64) i64 {
     let start = pos
     let mut t = pos + 1
     if t >= len(p.s) {
@@ -552,7 +552,7 @@ func (p mut parser) escape(pos mut int) int {
                 if t >= len(p.s) || p.s[t] < '0' || p.s[t] > '7' {
                     break
                 }
-                r = r * 8 + int(p.s[t] - '0')
+                r = r * 8 + i64(p.s[t] - '0')
                 t++
             }
             pos = t
@@ -564,7 +564,7 @@ func (p mut parser) escape(pos mut int) int {
             if t >= len(p.s) || p.s[t] < '0' || p.s[t] > '7' {
                 break
             }
-            r = r * 8 + int(p.s[t] - '0')
+            r = r * 8 + i64(p.s[t] - '0')
             t++
         }
         pos = t
@@ -639,7 +639,7 @@ func (p mut parser) escape(pos mut int) int {
     return 0
 }
 
-func unhex(c int) int {
+func unhex(c i64) i64 {
     if c >= '0' && c <= '9' {
         return c - '0'
     }
@@ -653,28 +653,28 @@ func unhex(c int) int {
 }
 
 // perl classes and POSIX classes (ASCII), as lo, hi pairs
-func perlGroup(c u8) ([]int, int) {
+func perlGroup(c u8) ([]i64, i64) {
     if c == 'd' || c == 'D' {
-        return []int{48, 57}, signOf(c == 'd')
+        return []i64{48, 57}, signOf(c == 'd')
     }
     if c == 's' || c == 'S' {
-        return []int{9, 10, 12, 13, 32, 32}, signOf(c == 's')
+        return []i64{9, 10, 12, 13, 32, 32}, signOf(c == 's')
     }
     if c == 'w' || c == 'W' {
-        return []int{48, 57, 65, 90, 95, 95, 97, 122}, signOf(c == 'w')
+        return []i64{48, 57, 65, 90, 95, 95, 97, 122}, signOf(c == 'w')
     }
-    let none []int
+    let none []i64
     return none, 0
 }
 
-func signOf(b bool) int {
+func signOf(b bool) i64 {
     if b {
         return 1
     }
     return -1
 }
 
-func posixGroup(name string) ([]int, int) {
+func posixGroup(name string) ([]i64, i64) {
     let mut n = name
     let mut sign = 1
     if strings.HasPrefix(n, "[:^") {
@@ -683,60 +683,60 @@ func posixGroup(name string) ([]int, int) {
     }
     match n {
         "[:alnum:]" {
-            return []int{48, 57, 65, 90, 97, 122}, sign
+            return []i64{48, 57, 65, 90, 97, 122}, sign
         }
         "[:alpha:]" {
-            return []int{65, 90, 97, 122}, sign
+            return []i64{65, 90, 97, 122}, sign
         }
         "[:ascii:]" {
-            return []int{0, 127}, sign
+            return []i64{0, 127}, sign
         }
         "[:blank:]" {
-            return []int{9, 9, 32, 32}, sign
+            return []i64{9, 9, 32, 32}, sign
         }
         "[:cntrl:]" {
-            return []int{0, 31, 127, 127}, sign
+            return []i64{0, 31, 127, 127}, sign
         }
         "[:digit:]" {
-            return []int{48, 57}, sign
+            return []i64{48, 57}, sign
         }
         "[:graph:]" {
-            return []int{33, 126}, sign
+            return []i64{33, 126}, sign
         }
         "[:lower:]" {
-            return []int{97, 122}, sign
+            return []i64{97, 122}, sign
         }
         "[:print:]" {
-            return []int{32, 126}, sign
+            return []i64{32, 126}, sign
         }
         "[:punct:]" {
-            return []int{33, 47, 58, 64, 91, 96, 123, 126}, sign
+            return []i64{33, 47, 58, 64, 91, 96, 123, 126}, sign
         }
         "[:space:]" {
-            return []int{9, 13, 32, 32}, sign
+            return []i64{9, 13, 32, 32}, sign
         }
         "[:upper:]" {
-            return []int{65, 90}, sign
+            return []i64{65, 90}, sign
         }
         "[:word:]" {
-            return []int{48, 57, 65, 90, 95, 95, 97, 122}, sign
+            return []i64{48, 57, 65, 90, 95, 95, 97, 122}, sign
         }
         "[:xdigit:]" {
-            return []int{48, 57, 65, 70, 97, 102}, sign
+            return []i64{48, 57, 65, 70, 97, 102}, sign
         }
         else {
         }
     }
-    let none []int
+    let none []i64
     return none, 0
 }
 
 // appendGroup adds a group's ranges to rs (folded if case-insensitive,
 // negated if sign < 0).
-func (p parser) appendGroup(rs mut []int, g own []int, sign int) {
+func (p parser) appendGroup(rs mut []i64, g own []i64, sign i64) {
     let mut cls = g
     if p.flags & fFold != 0 {
-        let mut f []int
+        let mut f []i64
         let mut i = 0
         for i < len(cls) {
             appendFoldedRange(mut f, cls[i], cls[i + 1])
@@ -751,7 +751,7 @@ func (p parser) appendGroup(rs mut []int, g own []int, sign int) {
 }
 
 // perlClass: \d \s \w and their negations at pos.
-func (p mut parser) perlClass(pos mut int, rs mut []int) bool {
+func (p mut parser) perlClass(pos mut i64, rs mut []i64) bool {
     if pos + 1 >= len(p.s) || p.s[pos] != '\\' {
         return false
     }
@@ -789,7 +789,7 @@ func canonicalName(name string) string {
 
 // unicodeClass parses \pL, \p{Name}, \P..., \p{^Name} at pos: whether it
 // was one (an unknown name is an error).
-func (p mut parser) unicodeClass(pos mut int, rs mut []int) bool {
+func (p mut parser) unicodeClass(pos mut i64, rs mut []i64) bool {
     let start = pos
     let mut sign = 1
     if p.s[pos + 1] == 'P' {
@@ -822,18 +822,18 @@ func (p mut parser) unicodeClass(pos mut int, rs mut []int) bool {
         sign = -sign
         name = clone(name[1:])
     }
-    let mut tab []int
+    let mut tab []i64
     let cn = canonicalName(name)
     if cn == "Any" {
-        tab = []int{0, maxRune}
+        tab = []i64{0, maxRune}
     } else if cn == "Assigned" {
         let cnt, _ = unicodeTable("Cn")
         for x in cnt {
-            append(mut tab, int(x))
+            append(mut tab, i64(x))
         }
         sign = -sign
     } else if cn == "Ascii" {
-        tab = []int{0, 127}
+        tab = []i64{0, 127}
     } else {
         let ut, ok = unicodeTable(cn)
         if !ok {
@@ -841,7 +841,7 @@ func (p mut parser) unicodeClass(pos mut int, rs mut []int) bool {
             return false
         }
         for x in ut {
-            append(mut tab, int(x))
+            append(mut tab, i64(x))
         }
     }
     p.appendGroup(mut rs, tab, sign)
@@ -850,7 +850,7 @@ func (p mut parser) unicodeClass(pos mut int, rs mut []int) bool {
 }
 
 // class parses [ ... ] at pos (Go's parseClass).
-func (p mut parser) class(pos mut int) node {
+func (p mut parser) class(pos mut i64) node {
     let whole = pos
     let mut t = pos + 1
     let mut sign = 1
@@ -858,7 +858,7 @@ func (p mut parser) class(pos mut int) node {
         sign = -1
         t++
     }
-    let mut cls []int
+    let mut cls []i64
     let mut first = true
     for t >= len(p.s) || p.s[t] != ']' || first {
         if t >= len(p.s) {
@@ -928,7 +928,7 @@ func (p mut parser) class(pos mut int) node {
     return node{ op: opClass, runes: out }
 }
 
-func (p mut parser) classChar(t mut int, whole int) int {
+func (p mut parser) classChar(t mut i64, whole i64) i64 {
     if t >= len(p.s) {
         p.fail("missing closing ]", clone(p.s[whole:]))
         return 0
@@ -942,7 +942,7 @@ func (p mut parser) classChar(t mut int, whole int) int {
 }
 
 // appendFoldedRange adds lo-hi and every code point they fold to.
-func appendFoldedRange(rs mut []int, lo0 int, hi0 int) {
+func appendFoldedRange(rs mut []i64, lo0 i64, hi0 i64) {
     let mut lo = lo0
     let mut hi = hi0
     if lo <= minFold && hi >= maxFold || hi < minFold || lo > maxFold {
@@ -962,29 +962,29 @@ func appendFoldedRange(rs mut []int, lo0 int, hi0 int) {
         if c >= 0xD800 && c <= 0xDFFF {
             continue
         }
-        let mut f = int(unicode.SimpleFold(rune(c)))
+        let mut f = i64(unicode.SimpleFold(rune(c)))
         for f != c {
             pair(mut rs, f, f)
-            f = int(unicode.SimpleFold(rune(f)))
+            f = i64(unicode.SimpleFold(rune(f)))
         }
     }
 }
 
 // cleanClass sorts the ranges and merges overlapping or adjacent ones.
-func cleanClass(rs own []int) []int {
+func cleanClass(rs own []i64) []i64 {
     let mut xs = rs
     let n = len(xs) / 2
-    let mut idx []int
+    let mut idx []i64
     for i in 0..n {
         append(mut idx, i)
     }
-    slices.SortFunc(mut idx, func(a int, b int) int {
+    slices.SortFunc(mut idx, func(a i64, b i64) i64 {
         if xs[2 * a] != xs[2 * b] {
             return xs[2 * a] - xs[2 * b]
         }
         return xs[2 * b + 1] - xs[2 * a + 1]
     })
-    let mut out []int
+    let mut out []i64
     for i in idx {
         let lo = xs[2 * i]
         let hi = xs[2 * i + 1]
@@ -1001,8 +1001,8 @@ func cleanClass(rs own []int) []int {
 }
 
 // negateClass is the complement of clean ranges within 0-0x10FFFF.
-func negateClass(rs own []int) []int {
-    let mut out []int
+func negateClass(rs own []i64) []i64 {
+    let mut out []i64
     let mut next = 0
     let mut i = 0
     for i < len(rs) {
@@ -1019,7 +1019,7 @@ func negateClass(rs own []int) []int {
 }
 
 // pair appends a lo, hi range.
-func pair(rs mut []int, lo int, hi int) {
+func pair(rs mut []i64, lo i64, hi i64) {
     append(mut rs, lo)
     append(mut rs, hi)
 }

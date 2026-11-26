@@ -5,13 +5,13 @@ module main
 import "fmt"
 
 interface Shape {
-    Area() int
+    Area() i64
     Name() string
 }
 
 interface Counter {
-    mut Add(n int)
-    Total() int
+    mut Add(n i64)
+    Total() i64
 }
 
 // embedding: a Tally is a Counter and a Shape
@@ -24,11 +24,11 @@ interface Any {
 }
 
 struct Rect {
-    w int
-    h int
+    w i64
+    h i64
 }
 
-func (r Rect) Area() int {
+func (r Rect) Area() i64 {
     return r.w * r.h
 }
 
@@ -38,10 +38,10 @@ func (r Rect) Name() string {
 
 enum Blob {
     Small,
-    Big(int),
+    Big(i64),
 }
 
-func (b Blob) Area() int {
+func (b Blob) Area() i64 {
     if b is Big(n) {
         return n
     } else {
@@ -55,22 +55,22 @@ func (b Blob) Name() string {
 
 struct Res {
     label string
-    n     int
+    n     i64
 }
 
 func (r mut Res) drop() {
     fmt.Println(fmt.Sprintf("drop %v", r.label))
 }
 
-func (r mut Res) Add(n int) {
+func (r mut Res) Add(n i64) {
     r.n += n
 }
 
-func (r Res) Total() int {
+func (r Res) Total() i64 {
     return r.n
 }
 
-func (r Res) Area() int {
+func (r Res) Area() i64 {
     return r.n * r.n
 }
 
@@ -83,14 +83,14 @@ func describe(s Shape) string {
     return fmt.Sprintf("%v of area %v", s.Name(), s.Area())
 }
 
-func addTwice(c mut Counter, n int) {
+func addTwice(c mut Counter, n i64) {
     c.Add(n)
     c.Add(n)
 }
 
 func kind(a Any) string {
     match a {
-        int(n) {
+        i64(n) {
             return fmt.Sprintf("int %v", n)
         }
         string(s) {

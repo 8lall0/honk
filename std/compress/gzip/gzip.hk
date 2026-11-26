@@ -93,7 +93,7 @@ func (z mut Reader) readHeader(first bool) error {
     }
     let mut hdr = clone(h)
     z.Header = Header{}
-    let mtime = int(h[4]) | int(h[5]) << 8 | int(h[6]) << 16 | int(h[7]) << 24
+    let mtime = i64(h[4]) | i64(h[5]) << 8 | i64(h[6]) << 16 | i64(h[7]) << 24
     if mtime > 0 {
         z.Header.ModTime = time.Unix(mtime, 0)
     }
@@ -104,7 +104,7 @@ func (z mut Reader) readHeader(first bool) error {
             return io.ErrUnexpectedEOF
         }
         append(mut hdr, lb...)
-        let n = int(lb[0]) | int(lb[1]) << 8
+        let n = i64(lb[0]) | i64(lb[1]) << 8
         let ex = z.z.RawBytes(n)
         if len(ex) < n {
             return io.ErrUnexpectedEOF
@@ -140,7 +140,7 @@ func (z mut Reader) readHeader(first bool) error {
 
 // Read decompresses into p (ErrChecksum if a member's trailer does not
 // match its data).
-func (z mut Reader) Read(p mut []u8) (int, error) {
+func (z mut Reader) Read(p mut []u8) (i64, error) {
     for {
         if z.err != error.No {
             return 0, clone(z.err)
@@ -190,7 +190,7 @@ func (z mut Reader) Close() error {
 struct Writer {
     Header      Header // set before the first Write
     z           flate.Writer
-    level       int
+    level       i64
     wroteHeader bool
     crc         u32
     size        u32
@@ -205,7 +205,7 @@ func NewWriter(w own io.Writer) Writer {
 }
 
 // NewWriterLevel writes at level (-2 to 9).
-func NewWriterLevel(w own io.Writer, level int) (Writer, error) {
+func NewWriterLevel(w own io.Writer, level i64) (Writer, error) {
     let z, ?err = flate.NewWriter(w, level)
     return Writer{ z: z, level: level }, error.No
 }
@@ -213,10 +213,10 @@ func NewWriterLevel(w own io.Writer, level int) (Writer, error) {
 func latin1Bytes(s string) ([]u8, bool) {
     let mut out []u8
     for _, c in s {
-        if int(c) > 255 {
+        if i64(c) > 255 {
             return out, false
         }
-        append(mut out, u8(int(c)))
+        append(mut out, u8(i64(c)))
     }
     return out, true
 }
@@ -282,7 +282,7 @@ func (z mut Writer) writeHeader() error {
     return z.z.WriteRaw(h)
 }
 
-func (z mut Writer) Write(p []u8) (int, error) {
+func (z mut Writer) Write(p []u8) (i64, error) {
     if z.err != error.No {
         return 0, clone(z.err)
     }
@@ -338,7 +338,7 @@ func (z own Writer) Finish() (io.Writer, error) {
 }
 
 // Compress is data gzipped at level (a Honk addition).
-func Compress(data []u8, level int) ([]u8, error) {
+func Compress(data []u8, level i64) ([]u8, error) {
     let mut z, ?err = NewWriterLevel(bytes.NewBuffer(make([]u8, 0)), level)
     let _, ?werr = z.Write(data)
     let w, ?ferr = z.Finish()

@@ -13,7 +13,7 @@
 // The values are walked at compile time (no reflection). Interface
 // values carry the concrete type's name: an Encoder knows every type the
 // program puts in an interface (Go's default names: "main.Point",
-// "*main.Point", "int", "[]string"; Encoder.RegisterName changes one), and
+// "*main.Point", "i64", "[]string"; Encoder.RegisterName changes one), and
 // a Decoder decodes the types registered on it (Decoder.Register[T](),
 // RegisterName[T](name)): no global registry. Honk has no nil: an empty
 // slice or map is not sent as a struct field (Go's nil ones are not
@@ -62,17 +62,17 @@ let (
 
 struct wireField {
     name string
-    id   int
+    id   i64
 }
 
 // wireType is a type sent on the stream (Go's wireType, flattened).
 struct wireType {
-    kind   int
+    kind   i64
     name   string
-    id     int
-    elem   int
-    key    int
-    len    int
+    id     i64
+    elem   i64
+    key    i64
+    len    i64
     fields []wireField
 }
 
@@ -100,7 +100,7 @@ func appendUint(b mut []u8, x u64) {
 }
 
 // appendInt: the value in bits 1 up, complemented when bit 0 is set.
-func appendInt(b mut []u8, i int) {
+func appendInt(b mut []u8, i i64) {
     if i < 0 {
         appendUint(mut b, u64(^i) << 1 | 1)
     } else {
@@ -136,8 +136,8 @@ func floatFromBits(r u64) f64 {
     return math.Float64frombits(u)
 }
 
-func toInt(x u64) int {
-    let i = int(x >> 1)
+func toInt(x u64) i64 {
+    let i = i64(x >> 1)
     if x & 1 != 0 {
         return ^i
     }
@@ -166,7 +166,7 @@ func goName(n string) string {
     return out
 }
 
-func scanIdent(n string, j mut int) {
+func scanIdent(n string, j mut i64) {
     for j < len(n) && (n[j] == '_' || n[j] >= 'a' && n[j] <= 'z' || n[j] >= 'A' && n[j] <= 'Z' || n[j] >= '0' && n[j] <= '9') {
         j++
     }
@@ -187,7 +187,7 @@ func goIdent(w string, isModule bool, qualified bool) string {
             return "int32"
         }
         "i64" {
-            return "int64"
+            return "int" // Go's int: 64 bits wherever gob streams travel
         }
         "u8" {
             return "uint8"
@@ -233,7 +233,7 @@ func shortName(n string) string {
 }
 
 // builtinName names the predefined types, as Go's errors do.
-func builtinName(id int) string {
+func builtinName(id i64) string {
     match id {
         tBool {
             return "bool"
@@ -272,7 +272,7 @@ func sendable[T any]() bool {
 }
 
 // marshalerKind: the wire kind a type sending its own bytes uses, or -1.
-func marshalerKind[T any]() int {
+func marshalerKind[T any]() i64 {
     match type T {
         implements GobEncoder {
             return wGobEncoder
@@ -289,7 +289,7 @@ func marshalerKind[T any]() int {
     }
 }
 
-func unmarshalerKind[T any]() int {
+func unmarshalerKind[T any]() i64 {
     match type T {
         implements GobDecoder {
             return wGobEncoder

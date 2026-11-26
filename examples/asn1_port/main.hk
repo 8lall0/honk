@@ -9,48 +9,48 @@ import "fmt"
 import "math/big"
 import "time"
 
-type Level int
+type Level i64
 
-type IntSET []int
+type IntSET []i64
 
 struct Inner {
-    A int
+    A i64
     B string `asn1:"utf8"`
 }
 
 struct Tagged {
-    Version int    `asn1:"optional,explicit,default:0,tag:0"`
-    Serial  int    `asn1:"tag:1"`
+    Version i64    `asn1:"optional,explicit,default:0,tag:0"`
+    Serial  i64    `asn1:"tag:1"`
     Name    string `asn1:"optional,ia5"`
-    Extra   []int  `asn1:"omitempty"`
-    App     int    `asn1:"application,tag:5"`
+    Extra   []i64  `asn1:"omitempty"`
+    App     i64    `asn1:"application,tag:5"`
     Priv    bool   `asn1:"private,tag:2"`
-    High    int    `asn1:"tag:40"`
-    Set     []int  `asn1:"set"`
+    High    i64    `asn1:"tag:40"`
+    Set     []i64  `asn1:"set"`
     Lvl     Level
     Mark    asn1.Flag `asn1:"optional,explicit,tag:3"`
 }
 
 struct withRaw {
     Raw asn1.RawContent
-    A   int
+    A   i64
     B   bool
 }
 
 struct hidden {
-    A int
-    b int
+    A i64
+    b i64
 }
 
 struct WithRaw {
     Raw asn1.RawContent
-    A   int
+    A   i64
     B   bool
 }
 
 struct Opt {
-    A int
-    B int    `asn1:"optional,default:7"`
+    A i64
+    B i64    `asn1:"optional,default:7"`
     C string `asn1:"optional"`
 }
 
@@ -86,7 +86,7 @@ func res(what string, v string, rest []u8, err error) {
 }
 
 func anyText(a any) string {
-    if a is int(x) {
+    if a is i64(x) {
         return fmt.Sprintf("int %d", x)
     } else if a is bool(x) {
         return fmt.Sprintf("bool %v", x)
@@ -107,12 +107,12 @@ func anyText(a any) string {
     return "?"
 }
 
-func date(y int, mo int, d int, hh int, mm int, ss int, loc time.Location) time.Time {
+func date(y i64, mo i64, d i64, hh i64, mm i64, ss i64, loc time.Location) time.Time {
     return time.Date(y, time.Month(mo), d, hh, mm, ss, 0, loc)
 }
 
 func main() {
-    for n in []int{0, 127, 128, 256, -128, -129, 1 << 62, -1 << 62} {
+    for n in []i64{0, 127, 128, 256, -128, -129, 1 << 62, -1 << 62} {
         let b, err = asn1.Marshal(n)
         show(fmt.Sprintf("int %d", n), b, err)
     }
@@ -157,16 +157,16 @@ func main() {
     show("generalized", b, err)
     b, err = asn1.Marshal(Inner{ A: 5, B: "hi" })
     show("inner", b, err)
-    let mut tg = Tagged{ Version: 0, Serial: 9, App: 3, Priv: true, High: 1, Set: []int{300, 2, 1}, Lvl: 4 }
+    let mut tg = Tagged{ Version: 0, Serial: 9, App: 3, Priv: true, High: 1, Set: []i64{300, 2, 1}, Lvl: 4 }
     b, err = asn1.Marshal(tg)
     show("tagged", b, err)
     tg.Version = 2
     tg.Name = "ab"
-    tg.Extra = []int{7}
+    tg.Extra = []i64{7}
     tg.Mark = true
     b, err = asn1.Marshal(tg)
     show("tagged2", b, err)
-    b, err = asn1.Marshal([]int{1, 2, 3})
+    b, err = asn1.Marshal([]i64{1, 2, 3})
     show("ints", b, err)
     b, err = asn1.Marshal(IntSET{3, 1, 256})
     show("IntSET", b, err)
@@ -182,7 +182,7 @@ func main() {
     let bn, _ = big.Parse("-123456789012345678901234567890", 10)
     b, err = asn1.Marshal(bn)
     show("big neg", b, err)
-    for v in []int{-1, -128, -129, -256, 255, 128} {
+    for v in []i64{-1, -128, -129, -256, 255, 128} {
         let b2, err2 = asn1.Marshal(big.NewInt(v))
         show(fmt.Sprintf("big %d", v), b2, err2)
     }
@@ -266,7 +266,7 @@ func main() {
         res("opt " + i, fmt.Sprintf("%d %d %q", o.A, o.B, o.C), rest, err2)
     }
     for i in []string{"3009020101020102020103", "3000", "3003010100", "31060201010201020000"} {
-        let mut xs []int
+        let mut xs []i64
         let rest, err2 = asn1.Unmarshal(h(i), mut xs)
         res("ints " + i, fmt.Sprint(xs), rest, err2)
     }
@@ -300,7 +300,7 @@ func main() {
     for i in []string{"0a0103", "0a0500ffffffff"} {
         let mut e asn1.Enumerated
         let rest, err2 = asn1.Unmarshal(h(i), mut e)
-        res("enum " + i, fmt.Sprint(int(e)), rest, err2)
+        res("enum " + i, fmt.Sprint(i64(e)), rest, err2)
     }
     for i in []string{"020d018ee90ff6c373e0ee4e3f0ad2", "020dfe7116f0093c8c1f11b1c0f52e", "0201ff", "020100"} {
         let mut bv *big.Int
@@ -325,22 +325,22 @@ func main() {
     let mut tg2 Tagged
     let full = h("3029a003020102810109820261628501038201ff9f2801013109020101020102020201ff02010ca0000000")
     let rest, err4 = asn1.Unmarshal(full, mut tg2)
-    res("tagged", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg2.Version, tg2.Serial, tg2.Name, tg2.Extra, tg2.App, tg2.Priv, tg2.High, tg2.Set, int(tg2.Lvl), tg2.Mark), rest, err4)
+    res("tagged", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg2.Version, tg2.Serial, tg2.Name, tg2.Extra, tg2.App, tg2.Priv, tg2.High, tg2.Set, i64(tg2.Lvl), tg2.Mark), rest, err4)
     b, err = asn1.Marshal(tg)
     let mut tg3 Tagged
     let rest3, err5 = asn1.Unmarshal(b, mut tg3)
-    res("tagged round", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg3.Version, tg3.Serial, tg3.Name, tg3.Extra, tg3.App, tg3.Priv, tg3.High, tg3.Set, int(tg3.Lvl), tg3.Mark), rest3, err5)
+    res("tagged round", fmt.Sprintf("%d %d %q %v %d %v %d %v %d %v", tg3.Version, tg3.Serial, tg3.Name, tg3.Extra, tg3.App, tg3.Priv, tg3.High, tg3.Set, i64(tg3.Lvl), tg3.Mark), rest3, err5)
     let mut tm Times
     let tb, _ = asn1.Marshal(Times{ U: date(2001, 1, 2, 3, 4, 5, time.UTC), G: date(2001, 1, 2, 3, 4, 5, time.UTC) })
     let rest4, err6 = asn1.Unmarshal(tb, mut tm)
     res("times round", tm.U.Format(time.RFC3339) + " " + tm.G.Format(time.RFC3339), rest4, err6)
     let mut lv Level
     let rest5, err7 = asn1.Unmarshal(h("0201fe"), mut lv)
-    res("level", fmt.Sprint(int(lv)), rest5, err7)
+    res("level", fmt.Sprint(i64(lv)), rest5, err7)
     let mut ins Inner
     let rest6, err8 = asn1.Unmarshal(h("30070201050c0268690500"), mut ins)
     res("inner rest", fmt.Sprintf("%d %q", ins.A, ins.B), rest6, err8)
-    let mut mp map[string]int
+    let mut mp map[string]i64
     let _r, err9 = asn1.Unmarshal(h("020101"), mut mp)
     fmt.Println("map:", err9)
     let _m, err10 = asn1.Marshal(mp)

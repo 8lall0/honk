@@ -8,7 +8,7 @@ TYPES = [("u",8,16),("u",16,8),("u",32,4),("u",64,2),("i",8,16),("i",16,8),("i",
 def tname(k,b,n): return "%s%dx%d" % (k.upper(), b, n)
 def nname(k,b,n): return "%s%dx%d" % (k, b, n)
 def elem(k,b):
-    if k == "f": return "f32" if b == 32 else "float"
+    if k == "f": return "f32" if b == 32 else "f64"
     return "%s%d" % (k, b)
 
 out = []
@@ -50,22 +50,22 @@ for (k,b,n) in TYPES:
     else:
         w("func v_not_%s(a %s) %s" % (t, T, T))
         for op in ["shl","shr","rotl","rotr"]:
-            w("func v_%s_%s(a %s, n int) %s" % (op, t, T, T))
+            w("func v_%s_%s(a %s, n i64) %s" % (op, t, T, T))
         w("func v_any_%s(a %s) bool" % (t, T))
         if b >= 16:
             w("func v_bswap_%s(a %s) %s" % (t, T, T))
         w("func v_all_%s(a %s) bool" % (t, T))
     w("func v_splat_%s(x %s) %s" % (t, E, T))
-    w("func v_get_%s(a %s, i int) %s" % (t, T, E))
-    w("func v_with_%s(a %s, i int, x %s) %s" % (t, T, E, T))
-    w("func v_load_%s(xs []%s, at int) %s" % (t, E, T))
-    w("func v_loadb_%s(b []u8, at int) %s" % (t, T))
-    w("func v_store_%s(a %s, xs mut []%s, at int)" % (t, T, E))
-    w("func v_storeb_%s(a %s, b mut []u8, at int)" % (t, T))
+    w("func v_get_%s(a %s, i i64) %s" % (t, T, E))
+    w("func v_with_%s(a %s, i i64, x %s) %s" % (t, T, E, T))
+    w("func v_load_%s(xs []%s, at i64) %s" % (t, E, T))
+    w("func v_loadb_%s(b []u8, at i64) %s" % (t, T))
+    w("func v_store_%s(a %s, xs mut []%s, at i64)" % (t, T, E))
+    w("func v_storeb_%s(a %s, b mut []u8, at i64)" % (t, T))
     w("func v_sum_%s(a %s) %s" % (t, T, E))
     w("func v_lo_%s(a %s, b %s) %s" % (t, T, T, T))
     w("func v_hi_%s(a %s, b %s) %s" % (t, T, T, T))
-    w("func v_lanes_%s(a %s, k int) %s" % (t, T, T))
+    w("func v_lanes_%s(a %s, k i64) %s" % (t, T, T))
     w("func v_of_%s(a [%d]%s) %s" % (t, n, E, T))
     w("func v_array_%s(a %s) [%d]%s" % (t, T, n, E))
     others = [o for o in TYPES if o[1]*o[2] == bitsz and o != (k,b,n)]
@@ -84,7 +84,7 @@ func %(T)sOf(a [%(n)d]%(E)s) %(T)s {
 }
 
 // Load%(T)s is xs[at:at + %(n)d].
-func Load%(T)s(xs []%(E)s, at int) %(T)s {
+func Load%(T)s(xs []%(E)s, at i64) %(T)s {
     if at < 0 || len(xs) - at < %(n)d {
         panic("simd: Load%(T)s out of range")
     }
@@ -92,7 +92,7 @@ func Load%(T)s(xs []%(E)s, at int) %(T)s {
 }
 
 // Load%(T)sBytes is the %(nb)d bytes b[at:at + %(nb)d] as lanes (little-endian).
-func Load%(T)sBytes(b []u8, at int) %(T)s {
+func Load%(T)sBytes(b []u8, at i64) %(T)s {
     if at < 0 || len(b) - at < %(nb)d {
         panic("simd: Load%(T)sBytes out of range")
     }
@@ -100,7 +100,7 @@ func Load%(T)sBytes(b []u8, at int) %(T)s {
 }
 
 // Store writes the lanes to xs[at:at + %(n)d].
-func (a %(T)s) Store(xs mut []%(E)s, at int) {
+func (a %(T)s) Store(xs mut []%(E)s, at i64) {
     if at < 0 || len(xs) - at < %(n)d {
         panic("simd: %(T)s.Store out of range")
     }
@@ -108,7 +108,7 @@ func (a %(T)s) Store(xs mut []%(E)s, at int) {
 }
 
 // StoreBytes writes the lanes to b[at:at + %(nb)d] (little-endian).
-func (a %(T)s) StoreBytes(b mut []u8, at int) {
+func (a %(T)s) StoreBytes(b mut []u8, at i64) {
     if at < 0 || len(b) - at < %(nb)d {
         panic("simd: %(T)s.StoreBytes out of range")
     }
@@ -121,7 +121,7 @@ func (a %(T)s) Array() [%(n)d]%(E)s {
 }
 
 // Get is lane i.
-func (a %(T)s) Get(i int) %(E)s {
+func (a %(T)s) Get(i i64) %(E)s {
     if i < 0 || i >= %(n)d {
         panic("simd: %(T)s.Get lane out of range")
     }
@@ -129,7 +129,7 @@ func (a %(T)s) Get(i int) %(E)s {
 }
 
 // With is a with lane i set to x.
-func (a %(T)s) With(i int, x %(E)s) %(T)s {
+func (a %(T)s) With(i i64, x %(E)s) %(T)s {
     if i < 0 || i >= %(n)d {
         panic("simd: %(T)s.With lane out of range")
     }
@@ -152,7 +152,7 @@ func (a %(T)s) With(i int, x %(E)s) %(T)s {
         w("// Not is ^a.\nfunc (a %s) Not() %s {\n    return v_not_%s(a)\n}\n" % (T, T, t))
         sign = "return v_shr_%s(a, %d)" % (t, b - 1) if k == "i" else "let zero %s\n        return zero" % T
         w("""// Shl is each lane shifted left by n (0 for n >= %(b)d).
-func (a %(T)s) Shl(n int) %(T)s {
+func (a %(T)s) Shl(n i64) %(T)s {
     if n < 0 {
         panic("simd: negative shift count")
     }
@@ -164,7 +164,7 @@ func (a %(T)s) Shl(n int) %(T)s {
 }
 
 // Shr is each lane shifted right by n (%(what)s).
-func (a %(T)s) Shr(n int) %(T)s {
+func (a %(T)s) Shr(n i64) %(T)s {
     if n < 0 {
         panic("simd: negative shift count")
     }
@@ -175,12 +175,12 @@ func (a %(T)s) Shr(n int) %(T)s {
 }
 
 // RotateLeft is each lane rotated left by n mod %(b)d (right for n < 0).
-func (a %(T)s) RotateLeft(n int) %(T)s {
+func (a %(T)s) RotateLeft(n i64) %(T)s {
     return v_rotl_%(t)s(a, n)
 }
 
 // RotateRight is each lane rotated right by n mod %(b)d.
-func (a %(T)s) RotateRight(n int) %(T)s {
+func (a %(T)s) RotateRight(n i64) %(T)s {
     return v_rotr_%(t)s(a, n)
 }
 
@@ -213,14 +213,14 @@ func (a %(T)s) InterleaveHi(b %(T)s) %(T)s {
 
 // RotateLanes is the lanes moved down by k mod %(n)d: lane i is a's lane
 // i + k (up for k < 0).
-func (a %(T)s) RotateLanes(k int) %(T)s {
+func (a %(T)s) RotateLanes(k i64) %(T)s {
     return v_lanes_%(t)s(a, k)
 }
 
 func (a %(T)s) String() string {
     let v = a.Array()
     let mut s = "["
-    for let mut i = 0; i < %(n)d; i = i + 1 {
+    for i in 0..%(n)d {
         if i > 0 {
             append(mut s, " ")
         }

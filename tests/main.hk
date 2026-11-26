@@ -29,7 +29,7 @@ import "thread"
 import "time"
 
 struct Job {
-    kind int // 0 example, 1 must-fail program, 2 check-only example, 3 fuzz module, 4 no honk.mod
+    kind i64 // 0 example, 1 must-fail program, 2 check-only example, 3 fuzz module, 4 no honk.mod
     name string
     dir  string
 }
@@ -258,13 +258,13 @@ func readText(path string) string {
 
 // honkRun runs honk with args and returns stdout, stderr and the exit code.
 // The standard library is this repository's (HONKROOT).
-func honkRun(honk string, args []string, stdin string) (string, string, int) {
+func honkRun(honk string, args []string, stdin string) (string, string, i64) {
     let wd, _ = os.Getwd()
     return honkRunIn(honk, args, stdin, wd)
 }
 
 // honkRunIn is honkRun with the standard library of the tree at root.
-func honkRunIn(honk string, args []string, stdin string, root string) (string, string, int) {
+func honkRunIn(honk string, args []string, stdin string, root string) (string, string, i64) {
     let mut cmd = exec.Command(honk, args...)
     // not this program's watchdog: honk itself (a compile can run long,
     // under qemu) is not under test; honk run gives its program one

@@ -14,30 +14,30 @@ let maxMatch = 258
 let lookahead = 262 // maxMatch + minMatch + 1: what a match search may read
 
 // zlib's level parameters: good, lazy, nice, chain.
-let levelGood = [10]int{0, 4, 4, 4, 4, 8, 8, 8, 32, 32}
-let levelLazy = [10]int{0, 0, 0, 0, 4, 16, 16, 32, 128, 258}
-let levelNice = [10]int{0, 8, 16, 32, 16, 32, 128, 128, 258, 258}
-let levelChain = [10]int{0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096}
+let levelGood = [10]i64{0, 4, 4, 4, 4, 8, 8, 8, 32, 32}
+let levelLazy = [10]i64{0, 0, 0, 0, 4, 16, 16, 32, 128, 258}
+let levelNice = [10]i64{0, 8, 16, 32, 16, 32, 128, 128, 258, 258}
+let levelChain = [10]i64{0, 4, 8, 32, 16, 32, 128, 256, 1024, 4096}
 
 // Writer compresses what is written to it into the io.Writer it owns.
 struct Writer {
     w          io.Writer
-    level      int
+    level      i64
     win        []u8 // history (32 KB at most before pos) and input not compressed yet
-    pos        int  // the next position to compress
-    blockStart int  // where the current block's input starts
-    head       []int
-    prev       []int
-    toks       []int // literal: the byte; match: 1 << 30 | length << 15 | distance
+    pos        i64  // the next position to compress
+    blockStart i64  // where the current block's input starts
+    head       []i64
+    prev       []i64
+    toks       []i64 // literal: the byte; match: 1 << 30 | length << 15 | distance
     out        []u8
     bits       u64
-    nbits      int
+    nbits      i64
     err        error
     closed     bool
 }
 
 // NewWriter compresses at level (-2 to 9) into w.
-func NewWriter(w own io.Writer, level int) (Writer, error) {
+func NewWriter(w own io.Writer, level i64) (Writer, error) {
     let mut lv = level
     if lv == DefaultCompression {
         lv = 6
@@ -45,7 +45,7 @@ func NewWriter(w own io.Writer, level int) (Writer, error) {
     if lv < HuffmanOnly || lv > BestCompression {
         return Writer{}, errors.New(fmt.Sprintf("flate: invalid compression level %d: want value in range [-2, 9]", level))
     }
-    let mut z = Writer{ w: w, level: lv, head: make([]int, 1 << hashBits), prev: make([]int, wsize) }
+    let mut z = Writer{ w: w, level: lv, head: make([]i64, 1 << hashBits), prev: make([]i64, wsize) }
     for i in 0..len(z.head) {
         z.head[i] = -1
     }
@@ -53,7 +53,7 @@ func NewWriter(w own io.Writer, level int) (Writer, error) {
 }
 
 // Write adds p to the stream (compressed as enough piles up).
-func (z mut Writer) Write(p []u8) (int, error) {
+func (z mut Writer) Write(p []u8) (i64, error) {
     if z.closed {
         return 0, errors.New("flate: write after close")
     }
@@ -119,7 +119,7 @@ func (z own Writer) Finish() (io.Writer, error) {
     return take(mut zz.w), err
 }
 
-func (z mut Writer) putBits(v int, n int) {
+func (z mut Writer) putBits(v i64, n i64) {
     z.bits |= u64(v) << u64(z.nbits)
     z.nbits += n
     for z.nbits >= 8 {
@@ -148,11 +148,11 @@ func (z mut Writer) send() {
     truncate(mut z.out, 0)
 }
 
-func hash3(b []u8, p int) int {
-    return ((int(b[p]) << 10) ^ (int(b[p + 1]) << 5) ^ int(b[p + 2])) & ((1 << hashBits) - 1)
+func hash3(b []u8, p i64) i64 {
+    return ((i64(b[p]) << 10) ^ (i64(b[p + 1]) << 5) ^ i64(b[p + 2])) & ((1 << hashBits) - 1)
 }
 
-func (z mut Writer) insert(p int) {
+func (z mut Writer) insert(p i64) {
     if p + minMatch <= len(z.win) {
         let h = hash3(z.win, p)
         z.prev[p & wmask] = z.head[h]
@@ -162,7 +162,7 @@ func (z mut Writer) insert(p int) {
 
 // match is the longest match for pos among its hash chain: length (0 if
 // under minMatch) and distance.
-func (z Writer) match(pos int, chain0 int, nice int, good int, prevLen int) (int, int) {
+func (z Writer) match(pos i64, chain0 i64, nice i64, good i64, prevLen i64) (i64, i64) {
     let avail = len(z.win) - pos
     if avail < minMatch {
         return 0, 0
@@ -226,7 +226,7 @@ func (z mut Writer) compress(flush bool) {
             continue
         }
         if lv == HuffmanOnly {
-            append(mut z.toks, int(z.win[z.pos]))
+            append(mut z.toks, i64(z.win[z.pos]))
             z.pos++
         } else {
             let l, d = z.match(z.pos, levelChain[lv], levelNice[lv], levelGood[lv], 0)
@@ -235,7 +235,7 @@ func (z mut Writer) compress(flush bool) {
                 z.insert(z.pos)
                 let l2, _ = z.match(z.pos + 1, levelChain[lv], levelNice[lv], levelGood[lv], l)
                 if l2 > l {
-                    append(mut z.toks, int(z.win[z.pos]))
+                    append(mut z.toks, i64(z.win[z.pos]))
                     z.pos++
                     z.slide()
                     continue
@@ -253,7 +253,7 @@ func (z mut Writer) compress(flush bool) {
                 z.pos += l
             } else {
                 z.insert(z.pos)
-                append(mut z.toks, int(z.win[z.pos]))
+                append(mut z.toks, i64(z.win[z.pos]))
                 z.pos++
             }
         }
@@ -294,7 +294,7 @@ func (z mut Writer) slide() {
     }
 }
 
-func lengthCode(l int) int {
+func lengthCode(l i64) i64 {
     let mut c = 28
     for c > 0 && lengthBase[c] > l {
         c--
@@ -302,7 +302,7 @@ func lengthCode(l int) int {
     return c
 }
 
-func distCode(d int) int {
+func distCode(d i64) i64 {
     let mut c = 29
     for c > 0 && distBase[c] > d {
         c--
@@ -311,7 +311,7 @@ func distCode(d int) int {
 }
 
 // huffLengths: code lengths for the frequencies, none over maxBits.
-func huffLengths(freq []int, maxBits int) []int {
+func huffLengths(freq []i64, maxBits i64) []i64 {
     let n = len(freq)
     let mut f = clone(freq)
     for {
@@ -335,10 +335,10 @@ func huffLengths(freq []int, maxBits int) []int {
 
 // treeLengths: the depths of a Huffman tree of the frequencies (two
 // queues over the sorted leaves).
-func treeLengths(freq []int) []int {
+func treeLengths(freq []i64) []i64 {
     let n = len(freq)
-    let mut lens = make([]int, n)
-    let mut leaves []int
+    let mut lens = make([]i64, n)
+    let mut leaves []i64
     for i in 0..n {
         if freq[i] > 0 {
             append(mut leaves, i)
@@ -351,21 +351,21 @@ func treeLengths(freq []int) []int {
         lens[leaves[0]] = 1
         return lens
     }
-    slices.SortStableFunc(mut leaves, func(a int, b int) int {
+    slices.SortStableFunc(mut leaves, func(a i64, b i64) i64 {
         return freq[a] - freq[b]
     })
     // nodes: leaves 0..m-1, then internal ones; parent of each
     let m = len(leaves)
-    let mut w []int
+    let mut w []i64
     for i in 0..m {
         append(mut w, freq[leaves[i]])
     }
-    let mut parent = make([]int, 2 * m - 1)
+    let mut parent = make([]i64, 2 * m - 1)
     let mut li = 0
     let mut ni = m
     let mut next = m
     for _ in 0..m - 1 {
-        let mut pick []int
+        let mut pick []i64
         for _ in 0..2 {
             if li < m && (ni >= next || w[li] <= w[ni]) {
                 append(mut pick, li)
@@ -381,7 +381,7 @@ func treeLengths(freq []int) []int {
         next++
     }
     // depths: the root is the last node
-    let mut depth = make([]int, 2 * m - 1)
+    let mut depth = make([]i64, 2 * m - 1)
     for let mut i = 2 * m - 3; i >= 0; i-- {
         depth[i] = depth[parent[i]] + 1
     }
@@ -392,19 +392,19 @@ func treeLengths(freq []int) []int {
 }
 
 // codes: the canonical codes of the lengths, bit-reversed for writing.
-func codes(lens []int) []int {
-    let mut count [16]int
+func codes(lens []i64) []i64 {
+    let mut count [16]i64
     for l in lens {
         count[l]++
     }
     count[0] = 0
-    let mut next [16]int
+    let mut next [16]i64
     let mut code = 0
     for b in 1..16 {
         code = (code + count[b - 1]) << 1
         next[b] = code
     }
-    let mut out = make([]int, len(lens))
+    let mut out = make([]i64, len(lens))
     for s in 0..len(lens) {
         let l = lens[s]
         if l > 0 {
@@ -415,8 +415,8 @@ func codes(lens []int) []int {
     return out
 }
 
-func fixedLengths() ([]int, []int) {
-    let mut l = make([]int, 288)
+func fixedLengths() ([]i64, []i64) {
+    let mut l = make([]i64, 288)
     for i in 0..288 {
         if i < 144 {
             l[i] = 8
@@ -428,7 +428,7 @@ func fixedLengths() ([]int, []int) {
             l[i] = 8
         }
     }
-    let mut d = make([]int, 30)
+    let mut d = make([]i64, 30)
     for i in 0..30 {
         d[i] = 5
     }
@@ -446,8 +446,8 @@ func (z mut Writer) block(final bool) {
         z.stored(final)
         return
     }
-    let mut lf = make([]int, 286)
-    let mut df = make([]int, 30)
+    let mut lf = make([]i64, 286)
+    let mut df = make([]i64, 30)
     for t in z.toks {
         if t < 1 << 30 {
             lf[t]++
@@ -473,11 +473,11 @@ func (z mut Writer) block(final bool) {
     if dl[0] == 0 && hdist == 1 {
         dl[0] = 1 // no distance used: one code of length 1
     }
-    let mut seq []int
+    let mut seq []i64
     append(mut seq, ll[0:hlit]...)
     append(mut seq, dl[0:hdist]...)
     let rle = rleLengths(seq)
-    let mut cf = make([]int, 19)
+    let mut cf = make([]i64, 19)
     for x in rle {
         cf[x & 31]++
     }
@@ -543,7 +543,7 @@ func (z mut Writer) block(final bool) {
 }
 
 // dataBits: the size of the tokens (and the end of block) in a code.
-func (z Writer) dataBits(lf []int, df []int, ll []int, dl []int) int {
+func (z Writer) dataBits(lf []i64, df []i64, ll []i64, dl []i64) i64 {
     let mut n = 0
     for s in 0..286 {
         if lf[s] > 0 {
@@ -562,7 +562,7 @@ func (z Writer) dataBits(lf []int, df []int, ll []int, dl []int) int {
 }
 
 // data writes the tokens and the end of block in a code.
-func (z mut Writer) data(ll []int, dl []int) {
+func (z mut Writer) data(ll []i64, dl []i64) {
     let lc = codes(ll)
     let dc = codes(dl)
     let toks = take(mut z.toks)
@@ -618,8 +618,8 @@ func (z mut Writer) stored(final bool) {
 // rleLengths: the code lengths as code-length symbols (16: repeat the
 // previous 3-6 times, 17: 3-10 zeros, 18: 11-138 zeros), each sym | extra
 // << 5.
-func rleLengths(lens []int) []int {
-    let mut out []int
+func rleLengths(lens []i64) []i64 {
+    let mut out []i64
     let mut i = 0
     for i < len(lens) {
         let l = lens[i]
@@ -661,7 +661,7 @@ func rleLengths(lens []int) []int {
     return out
 }
 
-func min2(a int, b int) int {
+func min2(a i64, b i64) i64 {
     if a < b {
         return a
     }
@@ -669,7 +669,7 @@ func min2(a int, b int) int {
 }
 
 // Compress is the compression of data at level (a Honk addition).
-func Compress(data []u8, level int) ([]u8, error) {
+func Compress(data []u8, level i64) ([]u8, error) {
     let mut z, ?err = NewWriter(bytes.NewBuffer(make([]u8, 0)), level)
     let _, ?werr = z.Write(data)
     let w, ?ferr = z.Finish()

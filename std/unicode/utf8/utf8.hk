@@ -11,7 +11,7 @@ let UTFMax = 4
 
 // DecodeRuneInString is the first rune of s and its size in bytes ((0, 0)
 // for an empty s).
-func DecodeRuneInString(s string) (rune, int) {
+func DecodeRuneInString(s string) (rune, i64) {
     if len(s) == 0 {
         return '\u{0}', 0
     }
@@ -19,7 +19,7 @@ func DecodeRuneInString(s string) (rune, int) {
 }
 
 // DecodeLastRuneInString is the last rune of s and its size in bytes.
-func DecodeLastRuneInString(s string) (rune, int) {
+func DecodeLastRuneInString(s string) (rune, i64) {
     if len(s) == 0 {
         return '\u{0}', 0
     }
@@ -31,7 +31,7 @@ func DecodeLastRuneInString(s string) (rune, int) {
 }
 
 // RuneCountInString is the number of runes in s.
-func RuneCountInString(s string) int {
+func RuneCountInString(s string) i64 {
     let mut n = 0
     for _ in s {
         n++
@@ -41,8 +41,8 @@ func RuneCountInString(s string) int {
 
 // RuneLen is the number of bytes r takes in UTF-8 (-1 if r is not a
 // valid code point).
-func RuneLen(r rune) int {
-    let c = int(r)
+func RuneLen(r rune) i64 {
+    let c = i64(r)
     if c < 0 {
         return -1
     } else if c < 0x80 {
@@ -77,12 +77,12 @@ func ValidString(s string) bool {
 // DecodeRune is the first rune of b and its size in bytes: (RuneError, 1)
 // for bytes that are not UTF-8 (overlong, surrogate, past U+10FFFF, cut
 // short), (RuneError, 0) for an empty b, as in Go.
-func DecodeRune(b []u8) (rune, int) {
+func DecodeRune(b []u8) (rune, i64) {
     let n = len(b)
     if n == 0 {
         return RuneError, 0
     }
-    let c0 = int(b[0])
+    let c0 = i64(b[0])
     if c0 < 0x80 {
         return rune(c0), 1
     }
@@ -116,7 +116,7 @@ func DecodeRune(b []u8) (rune, int) {
         return RuneError, 1
     }
     for k in 1..size {
-        let c = int(b[k])
+        let c = i64(b[k])
         if k == 1 && (c < lo || c > hi) || k > 1 && (c < 0x80 || c > 0xBF) {
             return RuneError, 1
         }
@@ -127,7 +127,7 @@ func DecodeRune(b []u8) (rune, int) {
 
 // DecodeLastRune is the last rune of b and its size in bytes, as
 // DecodeRune decodes it.
-func DecodeLastRune(b []u8) (rune, int) {
+func DecodeLastRune(b []u8) (rune, i64) {
     let n = len(b)
     if n == 0 {
         return RuneError, 0
@@ -152,7 +152,7 @@ func DecodeLastRune(b []u8) (rune, int) {
 
 // RuneCount is the number of runes in b (each byte that is not UTF-8
 // counts as one).
-func RuneCount(b []u8) int {
+func RuneCount(b []u8) i64 {
     let mut n = 0
     let mut i = 0
     for i < len(b) {
@@ -193,7 +193,7 @@ func FullRune(b []u8) bool {
         return true
     }
     // cut short, or invalid: cut short only if what is there could start one
-    let c0 = int(b[0])
+    let c0 = i64(b[0])
     let mut need = 1
     if c0 >= 0xC2 && c0 <= 0xDF {
         need = 2
@@ -216,7 +216,7 @@ func FullRune(b []u8) bool {
 // EncodeRune writes r's UTF-8 encoding at the start of b (which must have
 // room: up to UTFMax bytes) and returns its length; an invalid r writes
 // RuneError.
-func EncodeRune(b mut []u8, r rune) int {
+func EncodeRune(b mut []u8, r rune) i64 {
     let mut s = ""
     if ValidRune(r) {
         append_rune(mut s, r)

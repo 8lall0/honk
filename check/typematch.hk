@@ -23,7 +23,7 @@ func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
     }
     for arm in m.Arms {
         for tp in arm.Types {
-            let mut vars map[string]int
+            let mut vars map[string]i64
             if c.typeFits(p, tp, t, mut vars) {
                 c.typeArm(p, m, arm.Body, vars)
                 return
@@ -31,7 +31,7 @@ func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
         }
     }
     if m.HasElse {
-        let none map[string]int
+        let none map[string]i64
         c.typeArm(p, m, m.Else, none)
         return
     }
@@ -40,8 +40,8 @@ func (c mut Checker) typeMatch(p load.Program, m syntax.MatchStmt) {
 }
 
 // typeArm checks the chosen arm with its pattern's names bound.
-func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Block, vars map[string]int) {
-    let mut binds map[string]int
+func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Block, vars map[string]i64) {
+    let mut binds map[string]i64
     let nb = len(c.binds)
     if nb > 0 {
         binds = clone(c.binds[nb - 1])
@@ -69,7 +69,7 @@ func (c mut Checker) typeArm(p load.Program, m syntax.MatchStmt, body syntax.Blo
     truncate(mut c.binds, len(c.binds) - 1)
 }
 
-func (c mut Checker) typeFits(p load.Program, tp syntax.TypePattern, t int, vars mut map[string]int) bool {
+func (c mut Checker) typeFits(p load.Program, tp syntax.TypePattern, t i64, vars mut map[string]i64) bool {
     let n = c.ts.namedOf(t)
     match tp.Kind {
         syntax.TPStruct {
@@ -117,7 +117,7 @@ func (c Checker) isTypeName(name string) bool {
 }
 
 // patFits matches a type pattern against t, binding its free names.
-func (c mut Checker) patFits(p load.Program, te syntax.TypeExpr, t int, vars mut map[string]int) bool {
+func (c mut Checker) patFits(p load.Program, te syntax.TypeExpr, t i64, vars mut map[string]i64) bool {
     match te {
         syntax.TNamed(nt) {
             if nt.Mod == "" && len(nt.Args) == 0 && !c.isTypeName(nt.Name) {
@@ -257,7 +257,7 @@ func (c Checker) isConstName(name string) bool {
 
 // methodsMatchTypes reports whether a generic type's methods hold a
 // match type (then it is checked per instance).
-func (c Checker) methodsMatchTypes(p load.Program, sym int) bool {
+func (c Checker) methodsMatchTypes(p load.Program, sym i64) bool {
     if !c.genMethods.has(sym) {
         return false
     }

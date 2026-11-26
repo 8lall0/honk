@@ -27,7 +27,7 @@ struct Member {
 }
 
 // Int is the number n.
-func Int(n int) Value {
+func Int(n i64) Value {
     return Num(str(n))
 }
 
@@ -55,8 +55,8 @@ func Float(f f64) (Value, error) {
 
 // parser reads a text; err is the first error (then the rest stops).
 struct parser {
-    i     int
-    depth int
+    i     i64
+    depth i64
     err   string
 }
 
@@ -322,7 +322,7 @@ func (p mut parser) str(s string) string {
 // badEscape reports the escape s[from:to] (up to the bad character).
 // Go cuts it after the character's first byte; a Honk string cannot hold
 // part of a character, so it holds the whole of it.
-func (p mut parser) badEscape(s string, from int, to int) {
+func (p mut parser) badEscape(s string, from i64, to i64) {
     let mut end = to
     for end < len(s) && s[end] & 0xC0 == 0x80 {
         end++
@@ -333,7 +333,7 @@ func (p mut parser) badEscape(s string, from int, to int) {
 }
 
 // hex4 reads the 4 hex digits of a \u escape (starting at esc).
-func (p mut parser) hex4(s string, esc int) int {
+func (p mut parser) hex4(s string, esc i64) i64 {
     let mut v = 0
     for _ in 0..4 {
         if p.i >= len(s) {
@@ -356,22 +356,22 @@ func (p mut parser) hex4(s string, esc int) int {
     return v
 }
 
-func hexVal(c u8) int {
+func hexVal(c u8) i64 {
     if c >= '0' && c <= '9' {
-        return int(c) - 48
+        return i64(c) - 48
     }
     if c >= 'a' && c <= 'f' {
-        return int(c) - 87
+        return i64(c) - 87
     }
     if c >= 'A' && c <= 'F' {
-        return int(c) - 55
+        return i64(c) - 55
     }
     return -1
 }
 
 // surrogate is the rune of \u escape r: a high surrogate followed by a
 // \u low one is a pair; any other surrogate is U+FFFD (as Go).
-func (p mut parser) surrogate(s string, r int) rune {
+func (p mut parser) surrogate(s string, r i64) rune {
     if r < 55296 || r > 57343 {
         return rune(r)
     }
@@ -488,7 +488,7 @@ func MarshalValueIndent(v Value, prefix string, indent string) (string, error) {
     return out, error.No
 }
 
-func newline(out mut string, prefix string, indent string, depth int) {
+func newline(out mut string, prefix string, indent string, depth i64) {
     append(mut out, "\n")
     append(mut out, prefix)
     for _ in 0..depth {
@@ -496,7 +496,7 @@ func newline(out mut string, prefix string, indent string, depth int) {
     }
 }
 
-func write(out mut string, v Value, pretty bool, prefix string, indent string, depth int, html bool) error {
+func write(out mut string, v Value, pretty bool, prefix string, indent string, depth i64, html bool) error {
     match v {
         Null {
             append(mut out, "null")
@@ -599,8 +599,8 @@ func writeString(out mut string, s string, html bool) {
                 }
                 else {
                     append(mut out, "\\u00")
-                    append_rune(mut out, rune(hexDigits[int(c >> 4)]))
-                    append_rune(mut out, rune(hexDigits[int(c & 15)]))
+                    append_rune(mut out, rune(hexDigits[i64(c >> 4)]))
+                    append_rune(mut out, rune(hexDigits[i64(c & 15)]))
                 }
             }
             i++
@@ -611,7 +611,7 @@ func writeString(out mut string, s string, html bool) {
         if r == '\u{2028}' || r == '\u{2029}' {
             append(mut out, s[start:i])
             append(mut out, "\\u202")
-            append_rune(mut out, rune(hexDigits[int(r) & 15]))
+            append_rune(mut out, rune(hexDigits[i64(r) & 15]))
             i += size
             start = i
             continue
@@ -644,7 +644,7 @@ func (v Value) Get(key string) (Value, bool) {
 }
 
 // Index returns element i of an array.
-func (v Value) Index(i int) (Value, bool) {
+func (v Value) Index(i i64) (Value, bool) {
     if v is Array(vs) {
         if i >= 0 && i < len(vs) {
             return clone(vs[i]), true
@@ -654,7 +654,7 @@ func (v Value) Index(i int) (Value, bool) {
 }
 
 // Len is the number of elements of an array or members of an object.
-func (v Value) Len() int {
+func (v Value) Len() i64 {
     match v {
         Array(vs) {
             return len(vs)
@@ -696,8 +696,8 @@ func (v Value) AsFloat() (f64, bool) {
     return 0.0, false
 }
 
-// AsInt returns a number written as an integer that fits an int.
-func (v Value) AsInt() (int, bool) {
+// AsInt returns a number written as an integer that fits an i64.
+func (v Value) AsInt() (i64, bool) {
     if v is Num(n) {
         let i, err = strconv.ParseInt(n, 10)
         return i, err == error.No

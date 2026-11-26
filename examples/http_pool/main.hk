@@ -11,7 +11,7 @@ import "sync"
 import "thread"
 import "time"
 
-func fetch(c own http.Client, base own string, k int, out chan int) {
+func fetch(c own http.Client, base own string, k i64, out chan i64) {
     let mut sum = 0
     for i in 0..10 {
         let mut resp, err = c.Get(fmt.Sprintf("%v/n/%v", base, i))
@@ -83,7 +83,7 @@ func main() error {
 
     // many goroutines sharing one pooled client
     let before = seen.Len()
-    let out = make(chan int, 8)
+    let out = make(chan i64, 8)
     for k in 0..8 {
         gp.Go(fetch(clone(c), base, k, out))
     }
