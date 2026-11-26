@@ -528,6 +528,16 @@ changed) before committing.
   payload was counted as one word (gtypes `words`: KFunc is 2), so a
   closure in a variant overwrote the next word and crashed when called.
   examples/closures_kept.
+- **Range over functions** (2026-11-26, user's call; Go 1.23's): `for x in
+  it` / `for k, v in it` with it a `func(func(K[, V]) bool)` (rangefunc.hk
+  `rangeFunc`): expanded into `it(func(k K, v V) bool { body; return true
+  })`, the body rewritten (`rfStmts`: break → return false, continue →
+  return true, return → `.ret`/`.rv<i>` then false, jumps to outer loops →
+  `.bk_L`/`.ct_L` flags acted on after the call; nested loops' own jumps
+  untouched; the body renumbered into the literal's id range); a method
+  named without a call (`for v in t.All`, `methodAsFunc`) is called
+  directly, so the receiver is neither copied nor captured. `?err` in such
+  a body is refused for now. examples/range_func.
 - **Shared variant names** (2026-11-03): enums of one module may share a
   variant name; the module scope then holds a placeholder (`variantSets`),
   resolved at each use by `variantFor` (the expected type `c.want`, or an is
@@ -1376,6 +1386,8 @@ borrows; most others are real conflicts with `g mut` methods).
     value being encoded) instantiates the encoder for every type the
     program boxes, which grows code in big programs using json with
     interfaces.
+  - Range over functions: `?err` in the loop body is refused (its return
+    would need the same rewrite as return's).
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

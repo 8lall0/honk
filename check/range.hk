@@ -27,6 +27,20 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
         c.rangeCount(p, f)
         return
     }
+    if f.Range is syntax.ESelector(sel) {
+        // for x in v.All, All a method taking the yield function: called
+        // with the loop's body, nothing to copy or capture
+        let mt = c.methodAsFunc(p, sel)
+        if mt != TInvalid {
+            let s = c.rangeFunc(f, mt, true)
+            if s is syntax.SNone {
+                return
+            }
+            c.info.Ranges.set(f.Id, clone(s))
+            c.stmt(p, s)
+            return
+        }
+    }
     let t = c.ts.derefAll(c.expr(p, f.Range))
     if t == TInvalid {
         return
@@ -53,12 +67,46 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
             return
         }
         s = c.rangeChan(f)
+    } else if k == KFunc {
+        s = c.rangeFunc(f, t, false)
+        if s is syntax.SNone {
+            return
+        }
     } else {
-        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v (%v): only slices, strings, maps and channels", exprString(f.Range), c.ts.str(t)))
+        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v (%v): only slices, strings, maps, channels and functions func(yield func(K[, V]) bool)", exprString(f.Range), c.ts.str(t)))
         return
     }
     c.info.Ranges.set(f.Id, clone(s))
     c.stmt(p, s)
+}
+
+// methodAsFunc is the type of method sel.Name of sel.X without its
+// receiver (a func type), or TInvalid when sel names no method.
+func (c mut Checker) methodAsFunc(p load.Program, sel syntax.SelectorExpr) int {
+    if c.info.Sels.has(sel.Id) {
+        return TInvalid // a module member or a variant
+    }
+    if sel.X is syntax.EIdent(id) {
+        let s = c.lookup(id.Name, true)
+        if s >= 0 && (c.syms[s].Kind == SymModule || c.syms[s].Kind == SymType) {
+            return TInvalid
+        }
+    }
+    let saved = len(c.errs)
+    let xt = c.expr(p, sel.X)
+    if xt == TInvalid || len(c.errs) > saved {
+        return TInvalid
+    }
+    let m = c.ts.methodsOf(c.ts.derefAll(xt))
+    if m < 0 || !c.ts.named[m].MSigs.has(sel.Name) {
+        return TInvalid
+    }
+    let sig, _ = c.ts.named[m].MSigs.get(sel.Name)
+    let mut ps []PType
+    for i in 1..len(c.ts.list[sig].Params) {
+        append(mut ps, c.ts.list[sig].Params[i])
+    }
+    return c.ts.function(own ps, clone(c.ts.list[sig].Results), false)
 }
 
 // rangeCount expands a loop over integers, lo up to hi (excluded):

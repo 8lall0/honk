@@ -1,0 +1,329 @@
+module check
+
+import "fmt"
+import "syntax"
+
+// rfCtx is what rangeFunc's body rewrite needs and finds.
+struct rfCtx {
+    label   string   // the loop's own label
+    returns bool     // the body returns
+    flags   []string // .bk_L / .ct_L flags for jumps to outer loops
+    jumps   []syntax.Stmt
+    nres    int
+    pos     syntax.Pos
+}
+
+// rangeFunc expands a loop over a function (Go 1.23's range over func):
+// for k, v in it, it a func(yield func(K, V) bool), becomes
+//
+//     { let .it = it                                (unless it is a path)
+//       let mut .ret = false; let mut .rv0 R0 ...   (when the body returns)
+//       let mut .bk_L = false ...                   (jumps to outer loops)
+//       .it(func(k K, v V) bool { body; return true })
+//       if .ret { return .rv0, ... }
+//       if .bk_L { break L } ... }
+//
+// with, in the body (not in nested loops or closures): break → return
+// false, continue → return true, return x → .ret = true; .rv0 = x;
+// return false, and a break or continue of an outer loop → its flag, then
+// return false. The body is a closure that borrows what it uses.
+func (c mut Checker) rangeFunc(f syntax.ForStmt, t int, method bool) syntax.Stmt {
+    let pos = f.Pos
+    let ps = clone(c.ts.list[t].Params)
+    if len(ps) != 1 || len(c.ts.list[t].Results) != 0 || ps[0].Mode != syntax.ModeRead || c.ts.kind(ps[0].T) != KFunc {
+        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v (%v): a function ranged over takes one yield function, func(yield func(K[, V]) bool)", exprString(f.Range), c.ts.str(t)))
+        return syntax.SNone
+    }
+    let y = ps[0].T
+    let yps = clone(c.ts.list[y].Params)
+    if len(c.ts.list[y].Results) != 1 || c.ts.list[y].Results[0] != TBool || len(yps) > 2 {
+        c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v: its yield must be func(K) bool or func(K, V) bool, not %v", exprString(f.Range), c.ts.str(y)))
+        return syntax.SNone
+    }
+    for yp in yps {
+        if yp.Mode != syntax.ModeRead {
+            c.errorf(exprPos(f.Range), fmt.Sprintf("cannot range over %v: the yield function's parameters must be read (not mut or own)", exprString(f.Range)))
+            return syntax.SNone
+        }
+    }
+    if f.RangeMut {
+        c.errorf(f.Pos, "for ... in mut: a function ranged over gives its values by yield; mut has no meaning here")
+        return syntax.SNone
+    }
+    if f.HasKey && len(yps) < 2 {
+        c.errorf(f.Pos, fmt.Sprintf("%v yields %v value(s) per iteration: for x in %v", exprString(f.Range), len(yps), exprString(f.Range)))
+        return syntax.SNone
+    }
+    if c.rfHasCheck(f.Body.Stmts) {
+        c.errorf(f.Pos, "?err in the body of a loop over a function is not supported yet: test the error (if err != error.No { return ... })")
+        return syntax.SNone
+    }
+    let mut outer []syntax.Stmt
+    let mut subject = clone(f.Range)
+    if !method && !isPath(f.Range) {
+        append(mut outer, c.rLet(".it", false, clone(f.Range), false, pos))
+        subject = c.rId(".it", pos)
+    }
+    // the closure's parameters: the loop's names
+    let mut names []syntax.Binding
+    if len(yps) == 2 {
+        if f.HasKey {
+            append(mut names, clone(f.Key))
+        } else {
+            append(mut names, clone(f.Val))
+        }
+        if f.HasKey {
+            append(mut names, clone(f.Val))
+        } else {
+            append(mut names, syntax.Binding{ Id: c.freshId(), Pos: pos, Name: "_" })
+        }
+    } else if len(yps) == 1 {
+        append(mut names, clone(f.Val))
+    }
+    // the body, rewritten
+    let mut ctx = rfCtx{ label: clone(f.Label), nres: len(c.results), pos: pos }
+    let mut body = clone(f.Body)
+    let none []string
+    c.rfStmts(mut body.Stmts, 0, none, mut ctx)
+    let mut stmts = take(mut body.Stmts)
+    append(mut stmts, c.rfReturn(true, pos))
+    let fid = c.freshId()
+    let mut params []syntax.Param
+    for i in 0..len(yps) {
+        append(mut params, syntax.Param{ Id: c.freshId(), Pos: names[i].Pos, Name: clone(names[i].Name), Mode: syntax.ModeRead, Type: c.rfType(yps[i].T, pos) })
+    }
+    let mut results []syntax.TypeExpr
+    append(mut results, c.rfType(TBool, pos))
+    let mut fb = syntax.Block{ Id: c.freshId(), Pos: f.Body.Pos, Stmts: stmts }
+    syntax.RenumberBlock(mut fb, mut c.nextId)
+    let lit = syntax.FuncLit{ Id: fid, Pos: f.Body.Pos, Params: params, Results: results, Body: fb, End: c.freshId() }
+    // the flags, before the call
+    if ctx.returns {
+        append(mut outer, c.rfFlag(".ret", pos))
+        for i in 0..ctx.nres {
+            append(mut outer, syntax.SLet(syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(fmt.Sprintf(".rv%v", i), pos),
+                Type: c.rfType(c.results[i], pos), Value: syntax.ENone }))
+        }
+    }
+    for fl in ctx.flags {
+        append(mut outer, c.rfFlag(fl, pos))
+    }
+    let mut args []syntax.Arg
+    append(mut args, syntax.Arg{ X: syntax.EFunc(lit) })
+    append(mut outer, syntax.SExpr(syntax.ExprStmt{ Id: c.freshId(), Pos: pos, X: syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: pos, Fun: new(subject), Args: args }) }))
+    // after it: a return, or a jump of an outer loop, the body asked for
+    if ctx.returns {
+        let mut vals []syntax.Expr
+        for i in 0..ctx.nres {
+            append(mut vals, c.rId(fmt.Sprintf(".rv%v", i), pos))
+        }
+        let mut then []syntax.Stmt
+        append(mut then, syntax.SReturn(syntax.ReturnStmt{ Id: c.freshId(), Pos: pos, Values: vals }))
+        append(mut outer, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: c.rId(".ret", pos), Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: then },
+            Else: new(syntax.SNone) }))
+    }
+    for i in 0..len(ctx.flags) {
+        let mut then []syntax.Stmt
+        append(mut then, clone(ctx.jumps[i]))
+        append(mut outer, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: c.rId(ctx.flags[i], pos), Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: then },
+            Else: new(syntax.SNone) }))
+    }
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
+}
+
+// rfType is a type expression standing for type t (c.directTypes).
+func (c mut Checker) rfType(t int, pos syntax.Pos) syntax.TypeExpr {
+    let tid = c.freshId()
+    c.directTypes.set(tid, t)
+    return syntax.TNamed(syntax.NamedType{ Id: tid, Pos: pos, Name: ".t" })
+}
+
+func (c mut Checker) rfFlag(name string, pos syntax.Pos) syntax.Stmt {
+    return c.rLet(name, true, syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: false }), false, pos)
+}
+
+func (c mut Checker) rfReturn(v bool, pos syntax.Pos) syntax.Stmt {
+    let mut vals []syntax.Expr
+    append(mut vals, syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: v }))
+    return syntax.SReturn(syntax.ReturnStmt{ Id: c.freshId(), Pos: pos, Values: vals })
+}
+
+func (c mut Checker) rfSet(name string, pos syntax.Pos) syntax.Stmt {
+    return syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(name, pos), Value: syntax.EBool(syntax.BoolLit{ Id: c.freshId(), Pos: pos, Val: true }) })
+}
+
+// rfStmts rewrites the jumps and returns of a loop body: depth counts the
+// loops nested in it (an unlabeled jump there is theirs), inner holds
+// their labels.
+func (c mut Checker) rfStmts(stmts mut []syntax.Stmt, depth int, inner []string, ctx mut rfCtx) {
+    for i in 0..len(stmts) {
+        let s = take(mut stmts[i])
+        stmts[i] = c.rfStmt(own s, depth, inner, mut ctx)
+    }
+}
+
+func (c mut Checker) rfStmt(s own syntax.Stmt, depth int, inner []string, ctx mut rfCtx) syntax.Stmt {
+    let mut x = s
+    match x {
+        syntax.SBreak(b) {
+            return c.rfJump(b, true, depth, inner, mut ctx)
+        }
+        syntax.SContinue(b) {
+            return c.rfJump(b, false, depth, inner, mut ctx)
+        }
+        syntax.SReturn(r) {
+            ctx.returns = true
+            let mut out []syntax.Stmt
+            append(mut out, c.rfSet(".ret", r.Pos))
+            if len(r.Values) == 1 && ctx.nres > 1 {
+                // return f() of all the results
+                let mut targets []syntax.Expr
+                for k in 0..ctx.nres {
+                    append(mut targets, c.rId(fmt.Sprintf(".rv%v", k), r.Pos))
+                }
+                let mut vals []syntax.Expr
+                append(mut vals, clone(r.Values[0]))
+                append(mut out, syntax.SMultiAssign(syntax.MultiAssignStmt{ Id: c.freshId(), Pos: r.Pos, Targets: targets, Values: vals }))
+            } else {
+                for k in 0..len(r.Values) {
+                    append(mut out, syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: r.Pos, Target: c.rId(fmt.Sprintf(".rv%v", k), r.Pos), Value: clone(r.Values[k]) }))
+                }
+            }
+            append(mut out, c.rfReturn(false, r.Pos))
+            return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: r.Pos, Stmts: out })
+        }
+        syntax.SBlock(b) {
+            c.rfStmts(mut b.Stmts, depth, inner, mut ctx)
+        }
+        syntax.SIf(st) {
+            c.rfStmts(mut st.Then.Stmts, depth, inner, mut ctx)
+            let e = unbox(take(mut st.Else))
+            st.Else = new(c.rfStmt(own e, depth, inner, mut ctx))
+        }
+        syntax.SFor(fs) {
+            let mut in2 = clone(inner)
+            if fs.Label != "" {
+                append(mut in2, clone(fs.Label))
+            }
+            c.rfStmts(mut fs.Body.Stmts, depth + 1, in2, mut ctx)
+        }
+        syntax.SSelect(sl) {
+            for k in 0..len(sl.Arms) {
+                c.rfStmts(mut sl.Arms[k].Body.Stmts, depth, inner, mut ctx)
+            }
+            c.rfStmts(mut sl.Else.Stmts, depth, inner, mut ctx)
+        }
+        syntax.SMatch(m) {
+            for k in 0..len(m.Arms) {
+                c.rfStmts(mut m.Arms[k].Body.Stmts, depth, inner, mut ctx)
+            }
+            c.rfStmts(mut m.Else.Stmts, depth, inner, mut ctx)
+        }
+        syntax.SHandler(h) {
+            c.rfStmts(mut h.Body.Stmts, depth, inner, mut ctx)
+        }
+        else {
+        }
+    }
+    return x
+}
+
+// rfJump rewrites break (brk) or continue: this loop's ends the closure
+// (false) or the call (true); an outer loop's sets its flag.
+func (c mut Checker) rfJump(b syntax.BranchStmt, brk bool, depth int, inner []string, ctx mut rfCtx) syntax.Stmt {
+    let mine = b.Label == "" && depth == 0 || b.Label != "" && b.Label == ctx.label
+    let nested = b.Label == "" && depth > 0 || b.Label != "" && labelIn(inner, b.Label)
+    if nested {
+        if brk {
+            return syntax.SBreak(clone(b))
+        }
+        return syntax.SContinue(clone(b))
+    }
+    if mine {
+        return c.rfReturn(!brk, b.Pos)
+    }
+    // a loop around this one: after the call
+    let mut flag = ".ct_" + b.Label
+    if brk {
+        flag = ".bk_" + b.Label
+    }
+    let mut found = false
+    for f in ctx.flags {
+        if f == flag {
+            found = true
+        }
+    }
+    if !found {
+        append(mut ctx.flags, clone(flag))
+        if brk {
+            append(mut ctx.jumps, syntax.SBreak(syntax.BranchStmt{ Id: c.freshId(), Pos: b.Pos, Label: clone(b.Label) }))
+        } else {
+            append(mut ctx.jumps, syntax.SContinue(syntax.BranchStmt{ Id: c.freshId(), Pos: b.Pos, Label: clone(b.Label) }))
+        }
+    }
+    let mut out []syntax.Stmt
+    append(mut out, c.rfSet(flag, b.Pos))
+    append(mut out, c.rfReturn(false, b.Pos))
+    return syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: b.Pos, Stmts: out })
+}
+
+// rfHasCheck: the body uses ?err (a let's or a handler), outside closures.
+func (c Checker) rfHasCheck(stmts []syntax.Stmt) bool {
+    for s in stmts {
+        match s {
+            syntax.SLet(l) {
+                for n in l.Names {
+                    if n.Check {
+                        return true
+                    }
+                }
+            }
+            syntax.SHandler(_) {
+                return true
+            }
+            syntax.SBlock(b) {
+                if c.rfHasCheck(b.Stmts) {
+                    return true
+                }
+            }
+            syntax.SIf(st) {
+                if c.rfHasCheck(st.Then.Stmts) {
+                    return true
+                }
+                let mut rest []syntax.Stmt
+                append(mut rest, unbox(clone(st.Else)))
+                if c.rfHasCheck(rest) {
+                    return true
+                }
+            }
+            syntax.SFor(fs) {
+                if c.rfHasCheck(fs.Body.Stmts) {
+                    return true
+                }
+            }
+            syntax.SSelect(sl) {
+                for a in sl.Arms {
+                    if c.rfHasCheck(a.Body.Stmts) {
+                        return true
+                    }
+                }
+                if c.rfHasCheck(sl.Else.Stmts) {
+                    return true
+                }
+            }
+            syntax.SMatch(m) {
+                for a in m.Arms {
+                    if c.rfHasCheck(a.Body.Stmts) {
+                        return true
+                    }
+                }
+                if c.rfHasCheck(m.Else.Stmts) {
+                    return true
+                }
+            }
+            else {
+            }
+        }
+    }
+    return false
+}

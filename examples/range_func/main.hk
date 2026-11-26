@@ -1,0 +1,110 @@
+// Ranging over functions (Go 1.23's range over func): a method taking a
+// yield function is looped over directly (for v in t.All: nothing copied),
+// a function value too (pairs(xs) returns one); break, continue, return
+// and labeled jumps to outer loops work in the body.
+module main
+import "fmt"
+struct Bag {
+    items []string
+}
+func (b Bag) All(yield func(int, string) bool) {
+    for i, x in b.items {
+        if !yield(i, x) {
+            return
+        }
+    }
+}
+enum Tree {
+    Leaf
+    Node(*Tree, int, *Tree)
+}
+func (t Tree) walk(yield func(int) bool) bool {
+    if t is Node(l, v, r) {
+        return l.walk(yield) && yield(v) && r.walk(yield)
+    }
+    return true
+}
+func (t Tree) All(yield func(int) bool) {
+    let _ = t.walk(yield)
+}
+func insert(t own Tree, v int) Tree {
+    let mut x = t
+    if x is Node(l, n, r) {
+        if v < n {
+            let nl = insert(unbox(take(mut l)), v)
+            return Node(new(nl), n, new(unbox(take(mut r))))
+        }
+        let nr = insert(unbox(take(mut r)), v)
+        return Node(new(unbox(take(mut l))), n, new(nr))
+    }
+    return Node(new(Leaf), v, new(Leaf))
+}
+func pairs(xs own []string) func(func(int, string) bool) {
+    return func(yield func(int, string) bool) {
+        for i, x in xs {
+            if !yield(i, x) {
+                return
+            }
+        }
+    }
+}
+func firstOver(t Tree, k int) (int, bool) {
+    for v in t.All {
+        if v > k {
+            return v, true
+        }
+    }
+    return 0, false
+}
+func main() {
+    let bag = Bag{ items: []string{"x", "y", "z"} }
+    for i, s in bag.All {
+        if s == "z" {
+            break
+        }
+        fmt.Println(i, s)
+    }
+
+    let mut t = Tree.Leaf
+    for v in []int{5, 2, 8, 1, 9, 3} {
+        t = insert(own t, v)
+    }
+    let mut sum = 0
+    for v in t.All {
+        if v == 3 {
+            continue
+        }
+        if v == 9 {
+            break
+        }
+        sum += v
+    }
+    fmt.Println("sum", sum)
+    let a, ok = firstOver(t, 4)
+    let b, ok2 = firstOver(t, 100)
+    fmt.Println(a, ok, b, ok2)
+    let names = []string{"a", "b", "c"}
+    for i, s in pairs(clone(names)) {
+        fmt.Println(i, s)
+    }
+    for i in pairs(names) {
+        fmt.Println("key", i)
+    }
+    outer: for round in 0..3 {
+        for v in t.All {
+            if v == 2 && round == 0 {
+                continue outer
+            }
+            if v == 5 && round == 1 {
+                break outer
+            }
+            for j in 0..2 {
+                if j == 1 {
+                    break
+                }
+                fmt.Println("round", round, "v", v, "j", j)
+            }
+        }
+    }
+    fmt.Println("done")
+}

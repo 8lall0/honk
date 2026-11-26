@@ -805,7 +805,7 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
         c.ouse(s, fl.Pos, mut st)
         if c.ownLit(fl) && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
             // the env would own what s only borrows (and drop it)
-            c.errorf(fl.Pos, fmt.Sprintf("own func cannot move %v in: it is borrowed, not owned (clone it first)", c.syms[s].Name))
+            c.errorf(fl.Pos, fmt.Sprintf("this closure is kept (returned, stored, or written own func), so it owns its captures, but %v is borrowed, not owned: clone it into a variable first (let %v2 = clone(%v))", c.syms[s].Name, c.syms[s].Name, c.syms[s].Name))
             continue
         }
         if c.ownLit(fl) && c.tracked(s) {

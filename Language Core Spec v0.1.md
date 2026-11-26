@@ -754,7 +754,7 @@ for x in xs { ... }                            // over a collection
 
 `break` and `continue` apply to the innermost `for`, or to the loop named by a label: `outer: for ... { for ... { break outer } }` (`continue outer` goes on with outer's next iteration). Labels name loops only; one used by an enclosing loop cannot be reused inside it. Leaving loops drops the variables of every scope left, innermost first.
 
-**Range loops** walk a slice, an array, a view, a string, a map or a channel:
+**Range loops** walk a slice, an array, a view, a string, a map, a channel or a function:
 
 | Loop | Gives |
 | --- | --- |
@@ -764,9 +764,11 @@ for x in xs { ... }                            // over a collection
 | `for k in m`, `for k, v in m`, `for k, v in mut m` | each key of a map (and its value; mutable with `mut`), in an unspecified order |
 | `for v in ch` | each value received, until the channel is closed and drained |
 | `for i in lo..hi` | each integer from `lo` up to `hi - 1` (none if `lo >= hi`); `hi` is evaluated once; the type is the bounds' (`int` for constants) |
+| `for x in it`, `for k, v in it` | each value a function `it` of type `func(func(K[, V]) bool)` yields, as Go's range over func |
 
 - The variables are **borrows**, exactly like `let x = xs[i]` (a copy for copy types): they cannot be moved out or kept, and changing the collection inside the loop (an `append`, a `set`, an assignment) invalidates them for the rest of that iteration. A channel's values are received: `v` owns each one.
 - The subject is evaluated once (a call's result lives until the loop ends), and so is its length: a loop over a slice or map visits at most the elements it had at the start, and stops early if the body shrinks it.
+- **Over a function**, the loop calls it with the body as its yield function: `func (t Tree) All(yield func(int) bool)` is looped over as `for v in t.All` (a method named without a call: the loop calls it, so nothing is copied or captured), and a function value returned by a call (`for i, s in pairs(xs)`) as well. Yield returns false when the loop stops early, and the iterator must then stop calling it. `break`, `continue`, `return` and labeled jumps to outer loops work in the body, which borrows the variables around it as a closure would. `?err` is not supported in such a body yet.
 - `_` skips a variable: `for _, v in m`. `in` is a keyword only here (and in `asm`); it remains usable as a name elsewhere.
 
 ### return
