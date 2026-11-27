@@ -32,6 +32,7 @@ struct Program {
     FileNames []string // positions' File index → display path; 0 is ""
     NextId    i64      // the next free syntax node id
     Entry     string   // the function the program starts at, in the main module: main (honkTestMain for honk test)
+    Platform  string   // honk.mod's platform module (root-relative path), or "": the board of a -os none program
 }
 
 // FormatDiag writes an error as Go's CompileError does: "file:line:col: msg".
@@ -226,6 +227,12 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     l.load("std/internal/trace", "std/internal/trace", syntax.Pos{ File: mainFile })
     // float text (str(x), %v) is std/internal/fp's, compiled when used
     l.load("std/internal/fp", "std/internal/fp", syntax.Pos{ File: mainFile })
+    // a freestanding program's board: trusted (it reaches the hardware)
+    let platform, platDir, _arch = PlatformOf(abs)
+    if platform != "" {
+        l.trusted.set(platform, true)
+        l.load(platform, platDir, syntax.Pos{ File: mainFile })
+    }
     let mut main = 0
     if l.stdTest != "" {
         let sp = l.stdTest
@@ -253,7 +260,7 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
         append(mut mods, take(mut l.mods[l.order[i]]))
     }
     let p = Program{ Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
-        FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main" }
+        FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main", Platform: platform }
     let mut none []syntax.Diag
     return p, none
 }
@@ -329,6 +336,48 @@ func relSlash(root string, p string) string {
 
 // Links returns the libraries honk.mod above dir names for C functions:
 // its 'link <name>' lines (passed to clang as -l<name>).
+// PlatformOf is the board of dir's program: honk.mod's `platform <dir>
+// [arch]` line, else $HONK_PLATFORM (a board directory, any program run on
+// it: the arch from $HONK_PLATFORM_ARCH, default arm64). It returns the
+// board's module path (root-relative from honk.mod, the directory's name
+// from the environment), its directory and the architecture, or "" for
+// a hosted program.
+func PlatformOf(dir string) (string, string, string) {
+    let mut d = dir
+    for {
+        let data, err = os.ReadFile(path.Join(d, "honk.mod"))
+        if err == error.No {
+            let src, _ = string(data)
+            for line in strings.Split(src, "\n") {
+                let fields = strings.Fields(line)
+                if len(fields) >= 2 && fields[0] == "platform" {
+                    let rel = strings.TrimPrefix(path.Clean(fields[1]), "./")
+                    let mut arch = "arm64"
+                    if len(fields) >= 3 {
+                        arch = clone(fields[2])
+                    }
+                    return rel, path.Join(d, rel), arch
+                }
+            }
+            break
+        }
+        let up = parent(d)
+        if up == d {
+            break
+        }
+        d = up
+    }
+    let env = os.Getenv("HONK_PLATFORM")
+    if env == "" {
+        return "", "", ""
+    }
+    let mut arch = os.Getenv("HONK_PLATFORM_ARCH")
+    if arch == "" {
+        arch = "arm64"
+    }
+    return path.Base(path.Clean(env)), path.Clean(env), arch
+}
+
 func Links(dir string) []string {
     let mut out []string
     let mut d = dir

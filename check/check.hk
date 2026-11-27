@@ -135,25 +135,26 @@ struct Info {
 }
 
 struct Checker {
-    ts        Types
-    info      Info
-    syms      []Symbol
-    errs      []syntax.Diag
-    mustUse   []i64        // locals that must be used (let names, is bindings): reportUnused
-    loose     bool         // a built-in's argument or a condition: a defined type passes for its base (On for bool)
-    usedImps  map[i64]bool // import symbols used in a type (expressions: Info.Uses)
-    errSeen   map[string]bool
-    fileNames []string
-    copyMemo  map[i64]i64
-    natives   map[string]bool
-    nextId    i64
-    arch      string
-    root      string
-    mainMod   i64
-    modNames  []string
-    modPaths  []string
-    modDirs   []string
-    trusted   []bool
+    ts          Types
+    info        Info
+    syms        []Symbol
+    errs        []syntax.Diag
+    mustUse     []i64        // locals that must be used (let names, is bindings): reportUnused
+    loose       bool         // a built-in's argument or a condition: a defined type passes for its base (On for bool)
+    usedImps    map[i64]bool // import symbols used in a type (expressions: Info.Uses)
+    errSeen     map[string]bool
+    fileNames   []string
+    copyMemo    map[i64]i64
+    natives     map[string]bool
+    nextId      i64
+    arch        string
+    root        string
+    mainMod     i64
+    platformMod i64 // the module of honk.mod's platform line (a board), or -1
+    modNames    []string
+    modPaths    []string
+    modDirs     []string
+    trusted     []bool
 
     byPath      map[string]i64 // module path → index
     modScopes   []map[string]i64
@@ -321,7 +322,7 @@ func emptySym(kind i64, name own string, pos syntax.Pos, mod i64) Symbol {
 // is no type error. The errors are sorted by file and position.
 func Check(p load.Program) Checker {
     let mut c = Checker{ getLet: -1, wholeIs: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
-        root: clone(p.Root), mainMod: p.Main, fn: -1 }
+        root: clone(p.Root), mainMod: p.Main, fn: -1, platformMod: -1 }
     let natives = nativeKeys()
     for i in 0..len(natives) {
         c.natives.set(clone(natives[i]), true)
@@ -334,6 +335,10 @@ func Check(p load.Program) Checker {
         append(mut c.trusted, p.Modules[m].Trusted)
     }
     c.ts.modNames = clone(c.modNames)
+    if p.Platform != "" && c.byPath.has(p.Platform) {
+        let pm, _ = c.byPath.get(p.Platform)
+        c.platformMod = pm
+    }
     for m in 0..len(p.Modules) {
         c.declare(p, m)
     }

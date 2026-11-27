@@ -1572,6 +1572,26 @@ qsort(mut xs, 8, 4, byValue)
 - What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
 - Names must not be the runtime's (`main`, `honk_...`).
 
+## Freestanding programs
+
+*Experimental* (the bare-metal plan, P3). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`, the only one for now). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
+
+The board is an ordinary Honk module, trusted (so it may use `asm`, with system instructions such as `hlt` and `msr`, and `std/volatile`), whose functions the runtime calls for its platform services:
+
+| Function | Service |
+| --- | --- |
+| `alloc(size i64) u64` | memory: a block of `size` bytes, 16-aligned, or 0 (the runtime zeroes it) |
+| `realloc(addr u64, size i64) u64` | grow a block (`addr` 0: a new one) |
+| `free(addr u64)` | give a block back |
+| `write(fd i64, data []u8) i64` | output: `fmt.Print*`, panics (fd 1 and 2) |
+| `exit(code i64)` | the end of the program (main returning, panics, errors) |
+| `now() i64`, `sleep(ns i64)` | optional: a clock in nanoseconds, a pause (`time`) |
+| `random(buf mut []u8) bool` | optional: randomness (`crypto/rand`; without it, a compile error) |
+
+The compiler writes the entry, `_start` (section `.text.boot`, which `link.ld` puts first): it sets the stack at the linker symbol `__stack_top`, turns on the FP/SIMD unit, zeroes `__bss_start`..`__bss_end`, and runs `main`. `std/volatile` reads and writes memory by address (`Load8`..`Load64`, `Store8`..`Store64`, each access done once and in order, for device registers; `Copy` and `Fill` for raw memory); only trusted modules may import it. Panics print their message without a stack trace. Goroutines and threads are refused for now, as are the hosted services (files, processes, sockets, time zones): see the plan's P4.
+
+`examples/bare_virt` is a board for QEMU's aarch64 `virt` machine (a PL011 UART, semihosting exit, size-class free lists over 128 MB) and a program on it; `honk run` runs an image through `$HONK_EXEC` (`scripts/qemu-virt.sh`), and `scripts/bare.py` runs every example on that board and compares the results.
+
 ## Standard library
 
 The standard library ships with the compiler and is imported by name, as in Go: `import "strings"`, used as `strings.Split(s, ",")`. Its modules are trusted. A project directory with the same name as a standard library module makes that import ambiguous, which is a compile error. It follows Go's packages and names wherever Honk can express them.

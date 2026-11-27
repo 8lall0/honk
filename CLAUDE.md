@@ -35,6 +35,7 @@ python3 scripts/callmatrix.py ./honk dir   # two borrows in one call x every for
 python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
+python3 scripts/bare.py ./honk          # every example freestanding on QEMU's aarch64 virt (examples/bare_virt/board)
 scripts/tla.sh                           # TLC on proof/tla/Chan.tla + ChanFull.tla (the channel protocol: close, select send arms, shutdown, threads; planted bugs must fail; java)
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
@@ -589,6 +590,28 @@ changed) before committing.
   `c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
   encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
   embedded lines take no part in field alignment. examples/embedding.
+- **Freestanding programs, first light** (2026-11-27, bare-metal plan P3):
+  honk.mod `platform <dir> [arch]` (load/mod.hk accepts it; `load.PlatformOf`
+  also reads $HONK_PLATFORM/$HONK_PLATFORM_ARCH: any program on a board)
+  loads the board module, trusted (Program.Platform, Checker.platformMod:
+  asm there may use system instructions: hlt, msr, svc, dc, tlbi...). `-os
+  none` (implied): Gen.platformSetup finds the board's alloc/realloc/free/
+  write/exit (+ now/sleep/random) by signature; the runtime's sys section,
+  honk_sys_write, time and random call them (gnatives runtime():
+  freestandingSys, freestandingMemIR with memcpy/memmove/memset/memcmp/strlen,
+  freestandingOSIR: os write/close through sys, no-op goroutine hooks); the
+  hosted parts (os, sched, exec, net, signals, fuzz) are left out; no
+  traces; thread_local globals become plain; `honk_start` replaces C main
+  and `startAsm` writes _start (.text.boot: stack at __stack_top, CPACR FP
+  on, .bss zeroed). main.hk `clangFreestanding`: aarch64-none-elf,
+  -ffreestanding -nostdlib -mstrict-align, ld.lld + the board's link.ld,
+  --gc-sections. std/volatile: Load/Store 8-64 (volatile), Copy, Fill
+  (natives). `export` is not needed for first light (the backend writes
+  _start; the board's functions are found by name): it comes with P5.
+  examples/bare_virt (board: PL011 UART, semihosting exit, size-class free
+  lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
+  skipped without QEMU); scripts/bare.py: every example on that board: 91
+  run with Go-identical output, 65 need hosted services, 11 skipped.
 - **Floats without libc** (2026-11-27, bare-metal plan P2): std/internal/fp
   is Go 1.27's internal/strconv ported (uscale.go's unrounded scaling for
   shortest and fixed widths and for parsing, ftoa.go's fmtEFG/fmtB/fmtX,
@@ -1475,6 +1498,12 @@ borrows; most others are real conflicts with `g mut` methods).
   - errors: As needs a clonable T (no interface targets); a value whose
     type misses Error() reports the constraint twice (the call, then
     From's body).
+  - Freestanding (-os none): arm64 only; no goroutines/threads; the hosted
+    std modules fail late (link errors such as tzset) instead of a clear
+    capability error (P4); errors from platformSetup have no position;
+    panics have no stack traces; libm functions (math.Sin...) are not
+    available; no `export`, interrupts, vector tables or linker symbols
+    (P5); no .data copy from flash (images run from RAM).
   - An intermittent LeakSanitizer report in examples/tls_features (1-4 runs
     in 20, also before 2026-11-27's runtime work): one 54-byte string made
     in a goroutine (the trace stops at honk_ctx_entry, the asm entry, so the

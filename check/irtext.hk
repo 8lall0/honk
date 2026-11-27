@@ -47,6 +47,8 @@ define private void @honk_sys_exit_now(i32 %code) noreturn alwaysinline {
 declare i32 @memcmp(ptr, ptr, i64)
 declare i64 @strlen(ptr) ; C strings from the OS (hosted services)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 declare i64 @llvm.umax.i64(i64, i64)
 declare i64 @llvm.umin.i64(i64, i64)
 
@@ -6607,6 +6609,67 @@ func unicodeTableText(name string) (string, i64) {
 
 // fixedNativeBody is the IR body of a native function that is fixed text.
 func fixedNativeBody(key string) (string, bool) {
+    if key == "std/volatile.Load8" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  %v = load volatile i8, ptr %a
+  ret i8 %v`, true
+    }
+    if key == "std/volatile.Store8" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  store volatile i8 %p1, ptr %a
+  ret void`, true
+    }
+    if key == "std/volatile.Load16" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  %v = load volatile i16, ptr %a
+  ret i16 %v`, true
+    }
+    if key == "std/volatile.Store16" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  store volatile i16 %p1, ptr %a
+  ret void`, true
+    }
+    if key == "std/volatile.Load32" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  %v = load volatile i32, ptr %a
+  ret i32 %v`, true
+    }
+    if key == "std/volatile.Store32" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  store volatile i32 %p1, ptr %a
+  ret void`, true
+    }
+    if key == "std/volatile.Load64" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  %v = load volatile i64, ptr %a
+  ret i64 %v`, true
+    }
+    if key == "std/volatile.Store64" {
+        return `
+  %a = inttoptr i64 %p0 to ptr
+  store volatile i64 %p1, ptr %a
+  ret void`, true
+    }
+    if key == "std/volatile.Copy" {
+        return `
+  %d = inttoptr i64 %p0 to ptr
+  %s = inttoptr i64 %p1 to ptr
+  call void @llvm.memmove.p0.p0.i64(ptr %d, ptr %s, i64 %p2, i1 false)
+  ret void`, true
+    }
+    if key == "std/volatile.Fill" {
+        return `
+  %d = inttoptr i64 %p0 to ptr
+  call void @llvm.memset.p0.i64(ptr %d, i8 %p1, i64 %p2, i1 false)
+  ret void`, true
+    }
     if key == "std/errors.Is" {
         return `
   %r = call i1 @honk_errors_is(ptr %p0, ptr %p1)

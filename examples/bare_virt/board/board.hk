@@ -1,0 +1,104 @@
+// Package board is a platform for QEMU's aarch64 virt machine: output on its
+// PL011 UART, exit through semihosting, memory from a heap region of RAM
+// (size-class free lists).
+// Run with: qemu-system-aarch64 -M virt -cpu cortex-a53 -m 256M -nographic
+// -semihosting -kernel <image>.
+module board
+
+import "volatile"
+
+let uart u64 = 0x09000000 // PL011 data register
+
+// Memory (link.ld): RAM from 0x40000000; the image at 0x40080000, its stack
+// below 0x48000000, the heap from there to the end of 256 MB. The heap
+// starts with the allocator's state: the next unused byte, then one free
+// list head per size class.
+let heapStart u64 = 0x48000000
+let heapEnd u64 = 0x50000000
+let classes = 40
+let firstBlock u64 = 0x48001000
+
+// classOf is the size class of n bytes: blocks of 16 << class bytes.
+func classOf(n u64) i64 {
+    let mut c = 0
+    let mut cap = u64(16)
+    for cap < n {
+        cap <<= 1
+        c++
+    }
+    return c
+}
+
+// alloc gives size bytes (16-aligned), or 0 when the heap is used up. A
+// block has its size class in the 16 bytes before it; freed blocks are
+// kept on their class's list and given out again first.
+func alloc(size i64) u64 {
+    let c = classOf(u64(size))
+    if c >= classes {
+        return 0
+    }
+    let head = heapStart + 8 + u64(c) * 8
+    let free = volatile.Load64(head)
+    if free != 0 {
+        volatile.Store64(head, volatile.Load64(free)) // the next free block
+        return free
+    }
+    let mut next = volatile.Load64(heapStart)
+    if next == 0 {
+        next = firstBlock
+    }
+    let n = u64(16) << c
+    if next + 16 + n > heapEnd {
+        return 0
+    }
+    volatile.Store64(heapStart, next + 16 + n)
+    volatile.Store64(next, u64(c))
+    return next + 16
+}
+
+// free puts a block on its class's list (its first word links the list).
+func free(addr u64) {
+    if addr == 0 {
+        return
+    }
+    let c = volatile.Load64(addr - 16)
+    let head = heapStart + 8 + c * 8
+    volatile.Store64(addr, volatile.Load64(head))
+    volatile.Store64(head, addr)
+}
+
+func realloc(addr u64, size i64) u64 {
+    if addr == 0 {
+        return alloc(size)
+    }
+    let c = volatile.Load64(addr - 16)
+    let capacity = u64(16) << c
+    if u64(size) <= capacity {
+        return addr
+    }
+    let nb = alloc(size)
+    if nb == 0 {
+        return 0
+    }
+    volatile.Copy(nb, addr, i64(capacity))
+    free(addr)
+    return nb
+}
+
+// write sends data to the UART (stdout and stderr alike).
+func write(fd i64, data []u8) i64 {
+    for b in data {
+        volatile.Store8(uart, b)
+    }
+    return len(data)
+}
+
+// exit ends the program through semihosting (SYS_EXIT with
+// ADP_Stopped_ApplicationExit and the code): QEMU exits with it.
+func exit(code i64) {
+    let block = [2]u64{0x20026, u64(code)}
+    let op = 0x18
+    asm(in op: "x0", in block: "x1") {
+        hlt #0xf000
+    }
+}

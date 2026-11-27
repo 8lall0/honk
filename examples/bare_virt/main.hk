@@ -1,0 +1,34 @@
+// A freestanding program for QEMU's aarch64 virt machine (honk.mod's
+// platform line names the board): strings, maps, generics, floats and
+// errors with no operating system.
+module main
+
+import "fmt"
+import "strings"
+
+struct Point {
+    x f64
+    y f64
+}
+
+func sum[T number](xs []T) T {
+    let mut s T
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+func main() {
+    fmt.Println("hello from bare metal")
+    let mut counts = map[string]i64{}
+    for w in strings.Fields("the quick brown fox jumps over the lazy dog the end") {
+        let c, _ = counts.get(w)
+        counts.set(w, c + 1)
+    }
+    let the, _ = counts.getClone("the")
+    fmt.Println("the:", the, "words:", len(counts))
+    fmt.Println(sum([]i64{1, 2, 3, 4}), sum([]f64{0.1, 0.2}))
+    fmt.Println(Point{ x: 1.5, y: -2.0 })
+    fmt.Printf("%08.3f %x %q\n", 3.14159, 255, "bare")
+}

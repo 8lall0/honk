@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""bare.py [honk] [filter]: every example run freestanding on QEMU's aarch64
+virt machine (examples/bare_virt/board, scripts/qemu-virt.sh), its stdout and
+exit code compared with expected.out. Programs that need hosted services
+(files, goroutines, the network...) fail to build: they are listed apart.
+Exit status 1 when a program that builds gives a different result."""
+import os, subprocess, sys, concurrent.futures as cf
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+honk = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(root, "honk")
+filt = sys.argv[2] if len(sys.argv) > 2 else ""
+env = dict(os.environ, HONK_PLATFORM=os.path.join(root, "examples/bare_virt/board"),
+           HONK_EXEC=os.path.join(root, "scripts/qemu-virt.sh"), HONKROOT=root)
+
+def expected(d):
+    text = open(os.path.join(d, "expected.out"), encoding="utf-8", errors="replace").read()
+    out, _, rest = text.partition("--- stderr\n")
+    err, _, code = rest.rpartition("--- exit ")
+    # no stack traces on bare metal (they read the executable's DWARF)
+    err = "".join(l for l in err.splitlines(True) if not l.startswith("    in ") and not l.startswith("    ... "))
+    return out, int(code.strip() or 0), err
+
+def one(name):
+    d = os.path.join(root, "examples", name)
+    for skip in ("check-only", "test", "args", "stdin", "flags", "nosanitize"):
+        if os.path.exists(os.path.join(d, skip)):
+            return name, "skip", skip
+    try:
+        r = subprocess.run([honk, "run", d], env=env, capture_output=True, timeout=120, cwd=d)
+    except subprocess.TimeoutExpired:
+        return name, "timeout", ""
+    out = r.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+    err = r.stderr.decode("utf-8", "replace")
+    if r.returncode != 0 and ("honk build" in err or ".hk:" in err and r.stdout == b""):
+        return name, "hosted", err.strip().splitlines()[0] if err.strip() else ""
+    want, code, werr = expected(d)
+    # one UART: the board writes stdout and stderr to the same place
+    if (out == want or out == want + werr) and r.returncode == code:
+        return name, "ok", ""
+    return name, "differ", f"exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
+
+names = sorted(n for n in os.listdir(os.path.join(root, "examples"))
+               if os.path.exists(os.path.join(root, "examples", n, "expected.out")) and filt in n and n != "bare_virt")
+res = {}
+with cf.ThreadPoolExecutor(os.cpu_count()) as ex:
+    for name, kind, why in ex.map(one, names):
+        res.setdefault(kind, []).append((name, why))
+for kind in ("ok", "differ", "timeout", "hosted", "skip"):
+    items = res.get(kind, [])
+    print(f"{kind}: {len(items)}")
+    if kind in ("differ", "timeout"):
+        for n, why in items:
+            print(f"  {n}: {why}")
+sys.exit(1 if res.get("differ") or res.get("timeout") else 0)

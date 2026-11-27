@@ -130,6 +130,16 @@ func loadFor(dir string, arch string, build bool) (load.Program, []syntax.Diag) 
     return load.LoadModule(dir, arch)
 }
 
+// archFor is the architecture to check dir for: its board's (honk.mod's
+// platform line or $HONK_PLATFORM), else the -arch flag's.
+func archFor(dir string, flagArch string) string {
+    let _p, _d, arch = load.PlatformOf(dir)
+    if arch != "" {
+        return arch
+    }
+    return flagArch
+}
+
 // compile loads, checks and generates the program in dir; it prints the
 // errors on stderr and returns false if there are any.
 func compile(dir string, arch string, goos string, gen bool, trace bool, debug bool) (string, bool) {
@@ -213,9 +223,9 @@ func checkCmd(args []string) i64 {
         dir = fs.Arg(0)
     }
     if fs.GetBool("verify") || fs.GetString("verify-ir") != "" {
-        return verifyCheck(dir, fs.GetString("arch"), fs.GetString("verify-ir"))
+        return verifyCheck(dir, archFor(dir, fs.GetString("arch")), fs.GetString("verify-ir"))
     }
-    let _, ok = compile(dir, fs.GetString("arch"), targetOS(), false, false, false)
+    let _, ok = compile(dir, archFor(dir, fs.GetString("arch")), targetOS(), false, false, false)
     if !ok {
         return 1
     }
@@ -324,13 +334,19 @@ func build(args []string) i64 {
     if fs.NArg() == 1 {
         dir = fs.Arg(0)
     }
-    let arch = fs.GetString("arch")
-    let goos = fs.GetString("os")
-    if goos != "windows" && goos != "linux" && goos != "darwin" {
-        eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux or darwin)", goos))
+    let mut arch = fs.GetString("arch")
+    let mut goos = fs.GetString("os")
+    // a platform line in honk.mod: a freestanding program for its board
+    let _platform, platDir, platArch = load.PlatformOf(dir)
+    if platArch != "" {
+        goos = "none"
+        arch = platArch
+    }
+    if goos != "windows" && goos != "linux" && goos != "darwin" && goos != "none" {
+        eprintln(fmt.Sprintf("honk build: unsupported -os %v (windows, linux, darwin, or none with a platform line in honk.mod)", goos))
         return usageError("build")
     }
-    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"), fs.GetBool("g"))
+    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
     if !ok {
         return 1
     }
@@ -352,8 +368,56 @@ func build(args []string) i64 {
         }
         return 0
     }
+    if goos == "none" {
+        return clangFreestanding(ir, out, arch, fs.GetString("cc"), platDir, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    }
     return clang(ir, out, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
         fs.GetInt("units"), fs.GetString("sanitize"))
+}
+
+// clangFreestanding compiles ir to the ELF image out for the board in
+// platDir: no C library, ld.lld with the board's link.ld (which places
+// .text.boot, with _start, first and defines __stack_top, __bss_start and
+// __bss_end), strict alignment (no MMU: unaligned accesses fault).
+func clangFreestanding(ir string, out string, arch string, explicit string, platDir string, opt string, cpu string) i64 {
+    let mut cc = explicit
+    if cc == "" {
+        cc = os.Getenv("HONK_CC")
+    }
+    if cc == "" {
+        cc = defaultClang()
+    }
+    if arch != "arm64" {
+        eprintln("honk build: -os none supports arm64 for now")
+        return 2
+    }
+    let script = path.Join(platDir, "link.ld")
+    let _st, serr = os.Stat(script)
+    if serr != error.No {
+        eprintln(fmt.Sprintf("honk build: the platform has no linker script %v", script))
+        return 1
+    }
+    let llPath = out + ".honk.ll"
+    let werr = os.WriteFile(llPath, []u8(ir))
+    if werr != error.No {
+        eprintErr(werr)
+        return 1
+    }
+    let mut args = []string{"--target=aarch64-none-elf", "-ffreestanding", "-nostdlib", "-mstrict-align", "-fuse-ld=lld", opt, "-Wno-override-module",
+        llPath, "-o", out, "-Wl,-T," + script, "-Wl,--gc-sections"}
+    if cpu != "" {
+        append(mut args, "-mcpu=" + cpu)
+    }
+    let mut cmd = exec.Command(cc, args...)
+    cmd.Stdout = os.Stdout()
+    cmd.Stderr = os.Stderr()
+    let err = cmd.Run()
+    let _ = os.Remove(llPath)
+    if err != error.No {
+        eprintErr(error(fmt.Sprintf("honk build: %v: %v", cc, err)))
+        return 1
+    }
+    return 0
 }
 
 // clang compiles ir to the executable out.
@@ -603,9 +667,16 @@ func run(args []string) i64 {
     if fs.NArg() >= 1 {
         dir = fs.Arg(0)
     }
-    let arch = fs.GetString("arch")
-    let goos = targetOS()
-    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace"), fs.GetBool("g"))
+    let mut arch = fs.GetString("arch")
+    let mut goos = targetOS()
+    // a board (honk.mod's platform line or $HONK_PLATFORM): freestanding,
+    // run through $HONK_EXEC (an emulator's wrapper, scripts/qemu-virt.sh)
+    let _platform, platDir, platArch = load.PlatformOf(dir)
+    if platArch != "" {
+        goos = "none"
+        arch = platArch
+    }
+    let ir, ok = compile(dir, arch, goos, true, !fs.GetBool("notrace") && goos != "none", fs.GetBool("g"))
     if !ok {
         return 1
     }
@@ -613,10 +684,20 @@ func run(args []string) i64 {
     if goos == "windows" {
         append(mut exe, ".exe")
     }
-    let code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
-        fs.GetInt("units"), fs.GetString("sanitize"))
+    let mut code = 0
+    if goos == "none" {
+        code = clangFreestanding(ir, exe, arch, fs.GetString("cc"), platDir, optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"))
+    } else {
+        code = clang(ir, exe, goos, arch, fs.GetString("cc"), load.Links(dir), optLevel(fs.GetBool("g"), fs.GetBool("noopt")), fs.GetString("cpu"),
+            fs.GetInt("units"), fs.GetString("sanitize"))
+    }
     if code != 0 {
         return code
+    }
+    if goos == "none" && os.Getenv("HONK_EXEC") == "" {
+        let _ = os.Remove(exe)
+        eprintln("honk run: a freestanding image runs on its board or an emulator: set HONK_EXEC (for the QEMU virt board: scripts/qemu-virt.sh)")
+        return 2
     }
     let mut progArgs []string
     for let mut i = 1; i < fs.NArg(); i++ {
@@ -783,7 +864,7 @@ func symbolsCmd(args []string) i64 {
     if fs.NArg() >= 1 {
         dir = fs.Arg(0)
     }
-    let p, errs = load.LoadModule(dir, fs.GetString("arch"))
+    let p, errs = load.LoadModule(dir, archFor(dir, fs.GetString("arch")))
     if len(errs) > 0 {
         for i in 0..len(errs) {
             eprintln(load.FormatDiag(p.FileNames, errs[i]))

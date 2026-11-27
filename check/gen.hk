@@ -101,12 +101,14 @@ struct Gen {
     ifaceKeys     map[string]bool
     ifaceDone     bool
     usesGo        bool
-    debug         bool   // -g: DWARF line tables (gdebug.hk)
-    lines         bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
-    tracePrint    string // std/internal/trace's Print, which honk_trace calls (trace)
-    fpValue       i64    // std/internal/fp's Value (float text: str(x), %v), compiled once used
-    isBound       []i64  // the symbols of is bindings made so far (logical)
-    traceOverflow string // and its Overflow, which honk_overflow calls
+    debug         bool              // -g: DWARF line tables (gdebug.hk)
+    lines         bool              // DWARF line tables at all: -g, or for panics' stack traces (trace)
+    tracePrint    string            // std/internal/trace's Print, which honk_trace calls (trace)
+    fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
+    platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
+    platformIds   map[string]i64    // ... their FuncDecl ids (named once the functions are generated)
+    isBound       []i64             // the symbols of is bindings made so far (logical)
+    traceOverflow string            // and its Overflow, which honk_overflow calls
     dbg           string
     dbgId         i64
     dbgCU         i64
@@ -182,6 +184,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     map[string]bool, bool) {
     let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
     g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
+    if goos == "none" {
+        g.platformSetup(p)
+    }
     let mut noLeafs map[string]bool
     g.lines = trace || debug
     if g.lines {
@@ -251,6 +256,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     append(mut out, "\n")
     append(mut out, g.globals)
     append(mut out, "\n")
+    for name, id in clone(g.platformIds) {
+        g.platformFns.set(clone(name), g.fnNameById(id))
+    }
     let rt = g.runtime()
     append(mut out, rt)
     let names = g.externs.keys()
@@ -263,6 +271,31 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     append(mut out, g.helperDefs)
     append(mut out, funcs)
+    if goos == "none" {
+        // freestanding: _start (the board's link.ld places .text.boot first)
+        // runs honk_start, which runs main and exits through the board
+        if g.usesGo || g.schedUsed {
+            g.errorf(syntax.Pos{}, "goroutines and threads need a platform with threads; -os none has none yet")
+        }
+        let sig, _ = g.c.info.Sigs.get(mainFn)
+        let name = g.fnName(p, mainFn)
+        append(mut out, "define private void @honk_san_main_end() alwaysinline {\n  ret void\n}\n")
+        if len(g.c.ts.list[sig].Results) == 0 {
+            append(mut out, sp("define void @honk_start() {\n  call void @honk_mono_init()\n  call void %s()\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", name))
+        } else {
+            append(mut out, sp("define void @honk_start() {\n  call void @honk_mono_init()\n  %%e = call %%err %s()\n  call void @honk_exit_error(%%err %%e)\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", name))
+        }
+        append(mut out, startAsm(g.arch))
+        // no threads: thread-locals are plain globals
+        out = strings.ReplaceAll(out, " thread_local global ", " global ")
+        let mut none []string
+        if len(g.errs) > 0 {
+            let mut errs = take(mut g.errs)
+            sort.Strings(mut errs)
+            return "", errs, false, Checker{}, noLeafs, false
+        }
+        return out, none, false, take(mut g.c), take(mut g.leafs), false
+    }
     let mut setup = "  store i32 %argc, ptr @honk_argc\n  store ptr %argv, ptr @honk_argv\n  call void @honk_mono_init()\n"
     if goos == "windows" {
         // read and write bytes as they are, like the interpreter (no "\r\n" translation)
@@ -295,6 +328,50 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut none []string
     let used = g.usesGo
     return out, none, false, take(mut g.c), take(mut g.leafs), used
+}
+
+// platformSetup finds the board's sys functions (-os none): the module of
+// honk.mod's platform line must have alloc, realloc, free, write and exit,
+// and may have now, sleep and random.
+func (g mut Gen) platformSetup(p load.Program) {
+    if p.Platform == "" {
+        g.errorf(syntax.Pos{}, "-os none needs a platform: a line `platform <dir>` in honk.mod naming the board module")
+        return
+    }
+    let want = []string{"alloc", "realloc", "free", "write", "exit", "now", "sleep", "random"}
+    let sigs = []string{"func(i64) u64", "func(u64, i64) u64", "func(u64)", "func(i64, []u8) i64", "func(i64)", "func() i64", "func(i64)", "func(mut []u8) bool"}
+    for i in 0..len(want) {
+        let id = stdFuncId(p, p.Platform, want[i])
+        if id < 0 {
+            if i < 5 {
+                g.errorf(syntax.Pos{}, sp("the platform module %s has no func %s: a board provides alloc, realloc, free, write and exit (%s)", p.Platform, want[i], sigs[i]))
+            }
+            continue
+        }
+        let sig, _ = g.c.info.Sigs.get(id)
+        if g.c.ts.str(sig) != sigs[i] {
+            g.errorf(syntax.Pos{}, sp("the platform's %s must be %s, not %s", want[i], sigs[i], g.c.ts.str(sig)))
+            continue
+        }
+        g.platformIds.set(clone(want[i]), id)
+    }
+}
+
+// startAsm is a freestanding program's entry, _start (module asm): the
+// stack at the linker's __stack_top, the FP/SIMD unit on, .bss
+// (__bss_start..__bss_end) zeroed, then honk_start.
+func startAsm(arch string) string {
+    if arch != "arm64" {
+        return "; -os none: no _start for " + arch + " yet\n"
+    }
+    let lines = []string{".section .text.boot,\"ax\",@progbits", ".globl _start", "_start:", "  ldr x0, =__stack_top", "  mov sp, x0", "  mrs x0, cpacr_el1",
+        "  orr x0, x0, #(3 << 20)", "  msr cpacr_el1, x0", "  isb", "  ldr x0, =__bss_start", "  ldr x1, =__bss_end", "1:", "  cmp x0, x1", "  b.hs 2f",
+        "  str xzr, [x0], #8", "  b 1b", "2:", "  bl honk_start", "3:", "  wfe", "  b 3b", ".ltorg", ".text"}
+    let mut out = ""
+    for l in lines {
+        append(mut out, "module asm \"" + strings.ReplaceAll(l, "\"", "\\22") + "\"\n")
+    }
+    return out
 }
 
 // stdFuncId is the FuncDecl id of function name of std module path, or -1.

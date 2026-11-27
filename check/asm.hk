@@ -444,8 +444,13 @@ func (c mut Checker) asmAmd64(l asmLine, declared map[string]string, labels map[
 func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[string]bool, ptrs map[string]bool) {
     let mn = l.mn
     let n = len(l.args)
-    let banned = []string{"bl", "blr", "br", "ret", "retaa", "retab", "braa", "brab", "blraa", "blrab", "svc", "hvc", "smc", "brk", "hlt",
+    let mut banned = []string{"bl", "blr", "br", "ret", "retaa", "retab", "braa", "brab", "blraa", "blrab", "svc", "hvc", "smc", "brk", "hlt",
         "eret", "msr", "sys", "sysl", "at", "dc", "ic", "tlbi", "prfm", "prfum"}
+    if c.mod == c.platformMod {
+        // a board reaches the machine: system registers, cache and TLB
+        // maintenance, semihosting and supervisor calls (not branches)
+        banned = []string{"bl", "blr", "br", "ret", "retaa", "retab", "braa", "brab", "blraa", "blrab", "eret", "prfm", "prfum"}
+    }
     let keywords = []string{"lsl", "lsr", "asr", "ror", "msl", "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx", "eq", "ne", "cs",
         "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"}
     let loads = []string{"ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrsw", "ldur", "ldurb", "ldurh", "ldursb", "ldursh", "ldursw", "ldp",

@@ -265,6 +265,12 @@ func honkRun(honk string, args []string, stdin string) (string, string, i64) {
 
 // honkRunIn is honkRun with the standard library of the tree at root.
 func honkRunIn(honk string, args []string, stdin string, root string) (string, string, i64) {
+    let none []string
+    return honkRunEnv(honk, args, stdin, root, none)
+}
+
+// honkRunEnv is honkRunIn with extra environment variables (NAME=value).
+func honkRunEnv(honk string, args []string, stdin string, root string, extra []string) (string, string, i64) {
     let mut cmd = exec.Command(honk, args...)
     // not this program's watchdog: honk itself (a compile can run long,
     // under qemu) is not under test; honk run gives its program one
@@ -274,6 +280,9 @@ func honkRunIn(honk string, args []string, stdin string, root string) (string, s
         }
     }
     append(mut cmd.Env, "HONKROOT=" + root)
+    for e in extra {
+        append(mut cmd.Env, clone(e))
+    }
     cmd.Stderr = bb.Buffer{}
     if stdin != "" {
         let f, err = os.Open(stdin)
@@ -301,6 +310,17 @@ func runExample(dir string, honk string, update bool, san string) string {
     if san != "" && exists(dir + "/nosanitize") {
         // a nosanitize file: why the example cannot run sanitized
         return "SKIP " + dir + ": " + strings.TrimSpace(readText(dir + "/nosanitize"))
+    }
+    // a qemu file: a freestanding program (honk.mod's platform line), run on
+    // QEMU's aarch64 virt machine when it is installed
+    let mut env []string
+    if exists(dir + "/qemu") {
+        let _q, qerr = exec.LookPath("qemu-system-aarch64")
+        if qerr != error.No || san != "" {
+            return "SKIP " + dir + ": needs qemu-system-aarch64 (and no sanitizer)"
+        }
+        let wd, _ = os.Getwd()
+        append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-virt.sh")
     }
     let mut args []string
     let tests = exists(dir + "/test")
@@ -337,7 +357,8 @@ func runExample(dir string, honk string, update bool, san string) string {
     if exists(dir + "/stdin") {
         stdin = dir + "/stdin"
     }
-    let mut out, eout, code = honkRun(honk, args, stdin)
+    let wd0, _ = os.Getwd()
+    let mut out, eout, code = honkRunEnv(honk, args, stdin, wd0, env)
     if tests {
         out = noTimes(out)
     }

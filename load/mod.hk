@@ -129,8 +129,14 @@ func ParseMod(src string) (ModFile, i64, string) {
                 }
                 append(mut m.Links, fields[1])
             }
+            "platform" {
+                // platform <dir> [arch]: a freestanding program's board module
+                if len(fields) != 2 && len(fields) != 3 {
+                    return m, i + 1, "expected 'platform <dir> [arch]'"
+                }
+            }
             else {
-                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link)", strconv.Quote(fields[0]))
+                return m, i + 1, fmt.Sprintf("unknown directive %v (module, require, replace, link, platform)", strconv.Quote(fields[0]))
             }
         }
     }

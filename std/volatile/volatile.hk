@@ -1,0 +1,24 @@
+// Package volatile reaches memory by address, for a freestanding program's
+// board package: memory-mapped device registers (each Load and Store is
+// done exactly once, in order: LLVM's volatile access) and raw memory for
+// an allocator (Copy, Fill). An address is a u64; nothing here checks it.
+// Only trusted modules may import it (a platform module is trusted).
+//
+// Experimental: part of the bare-metal work (the plan's P3).
+module volatile
+
+func Load8(addr u64) u8
+func Load16(addr u64) u16
+func Load32(addr u64) u32
+func Load64(addr u64) u64
+
+func Store8(addr u64, v u8)
+func Store16(addr u64, v u16)
+func Store32(addr u64, v u32)
+func Store64(addr u64, v u64)
+
+// Copy copies n bytes from src to dst (the ranges may overlap).
+func Copy(dst u64, src u64, n i64)
+
+// Fill sets n bytes at dst to b.
+func Fill(dst u64, b u8, n i64)

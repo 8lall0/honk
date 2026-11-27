@@ -292,11 +292,32 @@ func (g mut Gen) runtime() string {
         write = "  %n32 = trunc i64 %n to i32\n  call i32 @_write(i32 %fd, ptr %p, i32 %n32)\n"
         decl = "declare i32 @_write(i32, ptr, i32)\ndeclare i32 @_setmode(i32, i32)\n"
     }
+    let mut rt = runtimeIR()
+    if g.goos == "none" {
+        // freestanding: the board's write, alloc, realloc, free and exit
+        let bw, _ = g.platformFns.getClone("write")
+        write = "  %ws0 = insertvalue %slice undef, ptr %p, 0\n  %ws1 = insertvalue %slice %ws0, i64 %n, 1\n  %ws2 = insertvalue %slice %ws1, i64 0, 2\n  %wsp = alloca %slice\n  store %slice %ws2, ptr %wsp\n  %wfd = sext i32 %fd to i64\n  call i64 " + bw + "(i64 %wfd, ptr %wsp)\n"
+        decl = ""
+        let a = strings.Index(rt, "define private ptr @honk_sys_calloc(")
+        let b = strings.Index(rt, "define private void @honk_sys_exit_now(")
+        let e = b + strings.Index(rt[b:], "\n}\n") + 3
+        rt = clone(rt[0:a]) + g.freestandingSys() + clone(rt[e:])
+        rt = strings.Replace(rt, "declare i32 @memcmp(ptr, ptr, i64)\n", "", 1) // defined: freestandingMemIR
+        rt = strings.Replace(rt, "declare i64 @strlen(ptr) ; C strings from the OS (hosted services)\n", "", 1)
+    }
     append(mut sb, decl)
-    append(mut sb, strings.Replace(strings.Replace(runtimeIR(), "{{WRITE}}", write, 1), "{{TBAA}}", tbaaNodes, 1))
+    append(mut sb, strings.Replace(strings.Replace(rt, "{{WRITE}}", write, 1), "{{TBAA}}", tbaaNodes, 1))
     append(mut sb, ifaceRuntimeIR())
     append(mut sb, fnRuntimeIR())
     append(mut sb, unicodeRuntimeIR())
+    if g.goos == "none" {
+        // freestanding: no OS services (files, threads, processes, sockets,
+        // signals); the board's clock, and panics without traces
+        append(mut sb, g.timeRuntime())
+        append(mut sb, g.panicRuntime())
+        append(mut sb, freestandingOSIR())
+        return dedupeDecls(sb)
+    }
     append(mut sb, g.osRuntime())
     append(mut sb, g.timeRuntime())
     append(mut sb, g.schedRuntime())
@@ -1048,6 +1069,20 @@ func (g Gen) osDirIR() string {
 }
 
 func (g Gen) timeRuntime() string {
+    if g.goos == "none" {
+        // the board's clock (now: ns) and sleep, if it has them
+        let mut wall = "  ret i64 0"
+        if g.platformFns.has("now") {
+            let f, _ = g.platformFns.getClone("now")
+            wall = "  %t = call i64 " + f + "()\n  ret i64 %t"
+        }
+        let mut sleep = "  ret void"
+        if g.platformFns.has("sleep") {
+            let f, _ = g.platformFns.getClone("sleep")
+            sleep = "  call void " + f + "(i64 %d)\n  ret void"
+        }
+        return timeCommonIR() + "\ndefine private i64 @honk_sys_wall_ns() {\n" + wall + "\n}\n\ndefine private i64 @honk_sys_mono_ns() {\n" + wall + "\n}\n\ndefine private void @honk_sys_sleep_ns(i64 %d) {\n" + sleep + "\n}\n" + freestandingMemIR()
+    }
     if g.goos == "windows" {
         return timeCommonIR() + timeWindowsIR()
     }
@@ -1424,7 +1459,22 @@ fail:
 ok:
   ret i64 0
 }`
-    if g.goos == "darwin" {
+    if g.goos == "none" {
+        if !g.platformFns.has("random") {
+            g.errorf(syntax.Pos{}, "crypto/rand needs randomness: the platform module has no func random(buf mut []u8) bool")
+        }
+        let f, _ = g.platformFns.getClone("random")
+        sys = `define private i64 @honk_sys_random(ptr %p, i64 %n) {
+  %s0 = insertvalue %slice undef, ptr %p, 0
+  %s1 = insertvalue %slice %s0, i64 %n, 1
+  %s2 = insertvalue %slice %s1, i64 0, 2
+  %sp = alloca %slice
+  store %slice %s2, ptr %sp
+  %ok = call i1 ` + f + `(ptr %sp)
+  %r = select i1 %ok, i64 0, i64 5
+  ret i64 %r
+}`
+    } else if g.goos == "darwin" {
         sys = `declare void @arc4random_buf(ptr, i64)
 
 define private i64 @honk_sys_random(ptr %p, i64 %n) {
@@ -1451,6 +1501,165 @@ define private i64 @honk_sys_random(ptr %p, i64 %n) {
   %n = extractvalue %slice %s, 1
   %r = call i64 @honk_sys_random(ptr %p, i64 %n)
   ret i64 %r`
+}
+
+// freestandingSys is the sys section of -os none: the board's alloc (the
+// runtime zeroes what calloc gets), realloc (0 = a new block), free, exit.
+func (g Gen) freestandingSys() string {
+    let al, _ = g.platformFns.getClone("alloc")
+    let re, _ = g.platformFns.getClone("realloc")
+    let fr, _ = g.platformFns.getClone("free")
+    let ex, _ = g.platformFns.getClone("exit")
+    return "define private ptr @honk_sys_calloc(i64 %n, i64 %size) {\n  %b = mul i64 %n, %size\n  %a = call i64 " + al + "(i64 %b)\n  %p = inttoptr i64 %a to ptr\n  %null = icmp eq i64 %a, 0\n  br i1 %null, label %done, label %zero\nzero:\n  call void @llvm.memset.p0.i64(ptr %p, i8 0, i64 %b, i1 false)\n  br label %done\ndone:\n  ret ptr %p\n}\n\n" +
+        "define private ptr @honk_sys_realloc(ptr %p, i64 %size) {\n  %a = ptrtoint ptr %p to i64\n  %r = call i64 " + re + "(i64 %a, i64 %size)\n  %q = inttoptr i64 %r to ptr\n  ret ptr %q\n}\n\n" +
+        "define private void @honk_sys_free(ptr %p) {\n  %a = ptrtoint ptr %p to i64\n  call void " + fr + "(i64 %a)\n  ret void\n}\n\n" +
+        "define private void @honk_sys_exit(i32 %code) noreturn {\n  %c = sext i32 %code to i64\n  call void " + ex + "(i64 %c)\n  br label %spin\nspin:\n  br label %spin\n}\n\n" +
+        "define private void @honk_sys_exit_now(i32 %code) noreturn {\n  call void @honk_sys_exit(i32 %code)\n  unreachable\n}\n"
+}
+
+// freestandingOSIR is what the core and std's os natives reach without an
+// OS: writes go to the board (os.Stdout and Stderr work, so fmt does),
+// closing does nothing, and the goroutine hooks of panics have no
+// goroutine to act on.
+func freestandingOSIR() string {
+    return `
+define private { i64, %err } @honk_os_write(i64 %fd, ptr %p, i64 %n) {
+  %f = trunc i64 %fd to i32
+  call void @honk_sys_write(i32 %f, ptr %p, i64 %n)
+  %r = insertvalue { i64, %err } zeroinitializer, i64 %n, 0
+  ret { i64, %err } %r
+}
+
+define private %err @honk_os_close(i64 %fd) {
+  ret %err zeroinitializer
+}
+
+define private void @honk_panic_more() {
+  ret void
+}
+
+define private void @honk_unwind(i64 %delta) {
+  ret void
+}
+
+define private i1 @honk_panic_isolate(%str %msg) {
+  ret i1 false
+}
+`
+}
+
+// freestandingMemIR defines what LLVM calls even in freestanding code:
+// memcpy, memmove, memset, memcmp (byte loops, "no-builtins" so they are
+// not turned back into calls to themselves).
+func freestandingMemIR() string {
+    return `
+define void @memcpy(ptr %d, ptr %s, i64 %n) "no-builtins" {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %body ]
+  %more = icmp ult i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %sp = getelementptr i8, ptr %s, i64 %i
+  %dp = getelementptr i8, ptr %d, i64 %i
+  %c = load i8, ptr %sp
+  store i8 %c, ptr %dp
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret void
+}
+
+define void @memmove(ptr %d, ptr %s, i64 %n) "no-builtins" {
+entry:
+  %du = ptrtoint ptr %d to i64
+  %su = ptrtoint ptr %s to i64
+  %back = icmp ugt i64 %du, %su
+  br i1 %back, label %bloop, label %floop
+floop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %fbody ]
+  %fm = icmp ult i64 %i, %n
+  br i1 %fm, label %fbody, label %done
+fbody:
+  %sp = getelementptr i8, ptr %s, i64 %i
+  %dp = getelementptr i8, ptr %d, i64 %i
+  %c = load i8, ptr %sp
+  store i8 %c, ptr %dp
+  %i1 = add i64 %i, 1
+  br label %floop
+bloop:
+  %j = phi i64 [ %n, %entry ], [ %j1, %bbody ]
+  %bm = icmp ugt i64 %j, 0
+  br i1 %bm, label %bbody, label %done
+bbody:
+  %j1 = sub i64 %j, 1
+  %sq = getelementptr i8, ptr %s, i64 %j1
+  %dq = getelementptr i8, ptr %d, i64 %j1
+  %b = load i8, ptr %sq
+  store i8 %b, ptr %dq
+  br label %bloop
+done:
+  ret void
+}
+
+define ptr @memset(ptr %d, i32 %v, i64 %n) "no-builtins" {
+entry:
+  %b = trunc i32 %v to i8
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %body ]
+  %more = icmp ult i64 %i, %n
+  br i1 %more, label %body, label %done
+body:
+  %dp = getelementptr i8, ptr %d, i64 %i
+  store i8 %b, ptr %dp
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  ret ptr %d
+}
+
+define i64 @strlen(ptr %s) "no-builtins" {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]
+  %p = getelementptr i8, ptr %s, i64 %i
+  %c = load i8, ptr %p
+  %i1 = add i64 %i, 1
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %done, label %loop
+done:
+  ret i64 %i
+}
+
+define i32 @memcmp(ptr %a, ptr %b, i64 %n) "no-builtins" {
+entry:
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %same ]
+  %more = icmp ult i64 %i, %n
+  br i1 %more, label %body, label %eq
+body:
+  %ap = getelementptr i8, ptr %a, i64 %i
+  %bp = getelementptr i8, ptr %b, i64 %i
+  %x = load i8, ptr %ap
+  %y = load i8, ptr %bp
+  %d = icmp eq i8 %x, %y
+  %i1 = add i64 %i, 1
+  br i1 %d, label %same, label %diff
+same:
+  br label %loop
+diff:
+  %xu = zext i8 %x to i32
+  %yu = zext i8 %y to i32
+  %r = sub i32 %xu, %yu
+  ret i32 %r
+eq:
+  ret i32 0
+}
+`
 }
 
 // certStoreNative is one of crypto/x509's natives over the Windows ROOT
