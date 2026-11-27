@@ -589,6 +589,19 @@ changed) before committing.
   `c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
   encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
   embedded lines take no part in field alignment. examples/embedding.
+- **Floats without libc** (2026-11-27, bare-metal plan P2): std/internal/fp
+  is Go 1.27's internal/strconv ported (uscale.go's unrounded scaling for
+  shortest and fixed widths and for parsing, ftoa.go's fmtEFG/fmtB/fmtX,
+  decimal.go's multiprecision decimal for long precisions and long inputs,
+  atof.go's readFloat/special/atofHex/exact paths; pow10.hk = pow10tab.go
+  as two [696]u64 constants). Loaded into every program (load.hk, like
+  internal/trace), compiled when used: `fp.Value(f, bitSize)` is str(x)/%v
+  (Gen.fpValue, `floatText` in gbuiltins/giface; the snprintf/strtod/strtof
+  runtime code and the strconv.strtod/formatFloat natives are gone).
+  strconv: FormatFloat/ParseFloat over fp, FormatFloat32/ParseFloat32 added;
+  fmt formats an f32 with 32-bit digits (Go's %g of float32(0.1) is 0.1).
+  Checked against Go on 1M values x every format + parsing (16.7M results,
+  identical); str(x) ~30x faster, format+parse 4.4x.
 - **The sys seam** (2026-11-27, bare-metal plan P1, user's go): the runtime
   and the generated code reach the platform's core services only through
   `honk_sys_` IR functions: memory (`honk_sys_calloc/realloc/free`, irtext's
@@ -1462,6 +1475,10 @@ borrows; most others are real conflicts with `g mut` methods).
   - errors: As needs a clonable T (no interface targets); a value whose
     type misses Error() reports the constraint twice (the call, then
     From's body).
+  - An intermittent LeakSanitizer report in examples/tls_features (1-4 runs
+    in 20, also before 2026-11-27's runtime work): one 54-byte string made
+    in a goroutine (the trace stops at honk_ctx_entry, the asm entry, so the
+    allocating frame is unknown); not yet found.
   - encoding/gob: streams decode both ways with Go's but differ in bytes
     (Go numbers types per process and names them where first seen);
     types of modules other than main are named mod.T (Go's names carry

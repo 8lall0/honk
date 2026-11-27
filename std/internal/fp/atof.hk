@@ -1,0 +1,441 @@
+module fp
+
+import "math"
+
+func lower(c u8) u8 {
+    return c | 0x20
+}
+
+// underscoreOK: the underscores of s are only between digits, or between
+// a base prefix and a digit (Go's rule).
+func underscoreOK(s0 string) bool {
+    let mut saw = '^'
+    let mut i = 0
+    let mut start = 0
+    if len(s0) >= 1 && (s0[0] == '-' || s0[0] == '+') {
+        start = 1
+    }
+    let s = s0[start:]
+    let mut hex = false
+    if len(s) >= 2 && s[0] == '0' && (lower(s[1]) == 'b' || lower(s[1]) == 'o' || lower(s[1]) == 'x') {
+        i = 2
+        saw = '0'
+        hex = lower(s[1]) == 'x'
+    }
+    for i < len(s) {
+        if s[i] >= '0' && s[i] <= '9' || hex && lower(s[i]) >= 'a' && lower(s[i]) <= 'f' {
+            saw = '0'
+            i++
+            continue
+        }
+        if s[i] == '_' {
+            if saw != '0' {
+                return false
+            }
+            saw = '_'
+            i++
+            continue
+        }
+        if saw == '_' {
+            return false
+        }
+        saw = '!'
+        i++
+    }
+    return saw != '_'
+}
+
+func commonPrefixLenIgnoreCase(s string, at i64, prefix string) i64 {
+    let n = min(len(prefix), len(s) - at)
+    for i in 0..n {
+        let mut c = s[at + i]
+        if c >= 'A' && c <= 'Z' {
+            c = c + 'a' - 'A'
+        }
+        if c != prefix[i] {
+            return i
+        }
+    }
+    return n
+}
+
+// special: an infinity or NaN at the start of s, and the bytes it used.
+func special(s string) (f64, i64, bool) {
+    if len(s) == 0 {
+        return 0.0, 0, false
+    }
+    let mut sign = 1
+    let mut nsign = 0
+    let c = s[0]
+    if c == '+' || c == '-' || c == 'i' || c == 'I' {
+        if c == '+' || c == '-' {
+            if c == '-' {
+                sign = -1
+            }
+            nsign = 1
+        }
+        let mut n = commonPrefixLenIgnoreCase(s, nsign, "infinity")
+        if 3 < n && n < 8 {
+            n = 3
+        }
+        if n == 3 || n == 8 {
+            return math.Inf(sign), nsign + n, true
+        }
+    } else if c == 'n' || c == 'N' {
+        if commonPrefixLenIgnoreCase(s, 0, "nan") == 3 {
+            return math.NaN(), 3, true
+        }
+    }
+    return 0.0, 0, false
+}
+
+struct literal {
+    mantissa u64
+    exp      i64
+    neg      bool
+    trunc    bool
+    hex      bool
+    n        i64
+    ok       bool
+}
+
+// readFloat reads a float literal at the start of s (Go's readFloat): the
+// first 19 decimal (16 hex) digits as a mantissa, its exponent, and how far
+// it read.
+func readFloat(s string) literal {
+    let mut r = literal{}
+    let mut underscores = false
+    let mut i = 0
+    if i >= len(s) {
+        return r
+    }
+    if s[i] == '+' {
+        i++
+    } else if s[i] == '-' {
+        i++
+        r.neg = true
+    }
+    let mut base = u64(10)
+    let mut maxMantDigits = 19
+    let mut expChar = u8('e')
+    if i + 2 < len(s) && s[i] == '0' && lower(s[i + 1]) == 'x' {
+        base = 16
+        maxMantDigits = 16
+        i += 2
+        expChar = 'p'
+        r.hex = true
+    }
+    let mut sawdot = false
+    let mut sawdigits = false
+    let mut nd = 0
+    let mut ndMant = 0
+    let mut dp = 0
+    for i < len(s) {
+        let c = s[i]
+        if c == '_' {
+            underscores = true
+            i++
+            continue
+        }
+        if c == '.' {
+            if sawdot {
+                break
+            }
+            sawdot = true
+            dp = nd
+            i++
+            continue
+        }
+        if c >= '0' && c <= '9' {
+            sawdigits = true
+            if c == '0' && nd == 0 {
+                dp--
+                i++
+                continue
+            }
+            nd++
+            if ndMant < maxMantDigits {
+                r.mantissa = r.mantissa * base + u64(c - '0')
+                ndMant++
+            } else if c != '0' {
+                r.trunc = true
+            }
+            i++
+            continue
+        }
+        if base == 16 && lower(c) >= 'a' && lower(c) <= 'f' {
+            sawdigits = true
+            nd++
+            if ndMant < maxMantDigits {
+                r.mantissa = r.mantissa * 16 + u64(lower(c) - 'a' + 10)
+                ndMant++
+            } else {
+                r.trunc = true
+            }
+            i++
+            continue
+        }
+        break
+    }
+    r.n = i
+    if !sawdigits {
+        return r
+    }
+    if !sawdot {
+        dp = nd
+    }
+    if base == 16 {
+        dp *= 4
+        ndMant *= 4
+    }
+    if i < len(s) && lower(s[i]) == expChar {
+        i++
+        r.n = i
+        if i >= len(s) {
+            return r
+        }
+        let mut esign = 1
+        if s[i] == '+' {
+            i++
+        } else if s[i] == '-' {
+            i++
+            esign = -1
+        }
+        r.n = i
+        if i >= len(s) || s[i] < '0' || s[i] > '9' {
+            return r
+        }
+        let mut e = 0
+        for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '_') {
+            if s[i] == '_' {
+                underscores = true
+            } else if e < 10000 {
+                e = e * 10 + i64(s[i]) - '0'
+            }
+            i++
+        }
+        r.n = i
+        dp += e * esign
+    } else if base == 16 {
+        return r // a hexadecimal mantissa needs a p exponent
+    }
+    if r.mantissa != 0 {
+        r.exp = dp - ndMant
+    }
+    if underscores && !underscoreOK(s[0:i]) {
+        return r
+    }
+    r.ok = true
+    return r
+}
+
+let float64pow10 = [23]f64{1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+    1e20, 1e21, 1e22}
+let float32pow10 = [11]f32{1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10}
+
+// atof64exact: the value when mantissa and 10**exp are both exact floats.
+func atof64exact(mantissa u64, exp0 i64, neg bool) (f64, bool) {
+    if mantissa >> float64MantBits != 0 {
+        return 0.0, false
+    }
+    let mut f = f64(mantissa)
+    if neg {
+        f = -f
+    }
+    let mut exp = exp0
+    if exp == 0 {
+        return f, true
+    }
+    if exp > 0 && exp <= 15 + 22 {
+        if exp > 22 {
+            f *= float64pow10[exp - 22]
+            exp = 22
+        }
+        if f > 1e15 || f < -1e15 {
+            return 0.0, false
+        }
+        return f * float64pow10[exp], true
+    }
+    if exp < 0 && exp >= -22 {
+        return f / float64pow10[-exp], true
+    }
+    return 0.0, false
+}
+
+func atof32exact(mantissa u64, exp0 i64, neg bool) (f32, bool) {
+    if mantissa >> float32MantBits != 0 {
+        return f32(0.0), false
+    }
+    let mut f = f32(mantissa)
+    if neg {
+        f = -f
+    }
+    let mut exp = exp0
+    if exp == 0 {
+        return f, true
+    }
+    if exp > 0 && exp <= 7 + 10 {
+        if exp > 10 {
+            f *= float32pow10[exp - 10]
+            exp = 10
+        }
+        if f > 1e7 || f < -1e7 {
+            return f32(0.0), false
+        }
+        return f * float32pow10[exp], true
+    }
+    if exp < 0 && exp >= -10 {
+        return f / float32pow10[-exp], true
+    }
+    return f32(0.0), false
+}
+
+// atofHex rounds a hexadecimal mantissa * 2**exp to the float of
+// mantbits/expbits/bias: its bits and the error code.
+func atofHex(mantbits i64, expbits i64, bias i64, mantissa0 u64, exp0 i64, neg bool, trunc bool) (u64, i64) {
+    let maxExp = (1 << expbits) + bias - 2
+    let minExp = bias + 1
+    let mut mantissa = mantissa0
+    let mut exp = exp0 + mantbits
+    for mantissa != 0 && mantissa >> (mantbits + 2) == 0 {
+        mantissa <<= 1
+        exp--
+    }
+    if trunc {
+        mantissa |= 1
+    }
+    for mantissa >> (1 + mantbits + 2) != 0 {
+        mantissa = mantissa >> 1 | mantissa & 1
+        exp++
+    }
+    for mantissa > 1 && exp < minExp - 2 {
+        mantissa = mantissa >> 1 | mantissa & 1
+        exp++
+    }
+    let mut rnd = mantissa & 3
+    mantissa >>= 2
+    rnd |= mantissa & 1
+    exp += 2
+    if rnd == 3 {
+        mantissa++
+        if mantissa == u64(1) << (1 + mantbits) {
+            mantissa >>= 1
+            exp++
+        }
+    }
+    if mantissa >> mantbits == 0 {
+        exp = bias
+    }
+    let mut err = ErrNone
+    if exp > maxExp {
+        mantissa = u64(1) << mantbits
+        exp = maxExp + 1
+        err = ErrRange
+    }
+    let mut b = mantissa & ((u64(1) << mantbits) - 1)
+    b |= u64((exp - bias) & ((1 << expbits) - 1)) << mantbits
+    if neg {
+        b |= u64(1) << mantbits << expbits
+    }
+    return b, err
+}
+
+// Parse reads the float at the start of s, as Go's parseFloatPrefix(s,
+// bitSize): the value (an f32's when bitSize is 32), the bytes it used, and
+// an error code (ErrSyntax, or ErrRange with ±Inf).
+func Parse(s string, bitSize i64) (f64, i64, i64) {
+    let sv, sn, isSpecial = special(s)
+    if isSpecial {
+        return sv, sn, ErrNone
+    }
+    let r = readFloat(s)
+    if !r.ok {
+        return 0.0, r.n, ErrSyntax
+    }
+    if bitSize == 32 {
+        let f, err = atof32(s, r)
+        return f64(f), r.n, err
+    }
+    let f, err = atof64(s, r)
+    return f, r.n, err
+}
+
+func atof64(s string, r literal) (f64, i64) {
+    if r.hex {
+        let b, err = atofHex(float64MantBits, float64ExpBits, float64Bias, r.mantissa, r.exp, r.neg, r.trunc)
+        return math.Float64frombits(b), err
+    }
+    let sign = b64(r.neg) << 63
+    if r.mantissa == 0 {
+        return math.Float64frombits(sign), ErrNone
+    }
+    if r.exp > 310 {
+        return math.Float64frombits(sign | u64(0x7ff) << 52), ErrRange
+    }
+    if r.exp < -345 {
+        return math.Float64frombits(sign), ErrNone
+    }
+    if !r.trunc {
+        let f, ok = atof64exact(r.mantissa, r.exp, r.neg)
+        if ok {
+            return f, ErrNone
+        }
+    }
+    let f, err = parseFloat64(r.mantissa, r.exp, sign)
+    if !r.trunc {
+        return f, err
+    }
+    let f1, _e = parseFloat64(r.mantissa + 1, r.exp, sign)
+    if f == f1 {
+        return f, err
+    }
+    let mut dec = decimal{}
+    if !dec.set(s[0:r.n]) {
+        return 0.0, ErrSyntax
+    }
+    let b, ovf = dec.floatBits(float64MantBits, float64ExpBits, float64Bias)
+    if ovf {
+        return math.Float64frombits(b), ErrRange
+    }
+    return math.Float64frombits(b), ErrNone
+}
+
+func atof32(s string, r literal) (f32, i64) {
+    if r.hex {
+        let b, err = atofHex(float32MantBits, float32ExpBits, float32Bias, r.mantissa, r.exp, r.neg, r.trunc)
+        return math.Float32frombits(u32(b)), err
+    }
+    let sign = u32(b64(r.neg)) << 31
+    if r.mantissa == 0 {
+        return math.Float32frombits(sign), ErrNone
+    }
+    if r.exp > 40 {
+        return math.Float32frombits(sign | u32(0xff) << 23), ErrRange
+    }
+    if r.exp < -70 {
+        return math.Float32frombits(sign), ErrNone
+    }
+    if !r.trunc {
+        let f, ok = atof32exact(r.mantissa, r.exp, r.neg)
+        if ok {
+            return f, ErrNone
+        }
+    }
+    let f, err = parseFloat32(r.mantissa, r.exp, sign)
+    if !r.trunc {
+        return f, err
+    }
+    let f1, _e = parseFloat32(r.mantissa + 1, r.exp, sign)
+    if f == f1 {
+        return f, err
+    }
+    let mut dec = decimal{}
+    if !dec.set(s[0:r.n]) {
+        return f32(0.0), ErrSyntax
+    }
+    let b, ovf = dec.floatBits(float32MantBits, float32ExpBits, float32Bias)
+    if ovf {
+        return math.Float32frombits(u32(b)), ErrRange
+    }
+    return math.Float32frombits(u32(b)), ErrNone
+}

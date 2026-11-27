@@ -340,13 +340,13 @@ func (g mut Gen) textFn(t i64) string {
             h.line(sp("%s = load i1, ptr %%p", v))
             h.line(sp("%s = call %%str @honk_bool_str(i1 %s)", s, v))
             h.line(sp("call void @honk_str_append(ptr %%out, %%str %s)", s))
-        } else if g.c.ts.u(t) == TFloat {
-            h.line(sp("%s = load double, ptr %%p", v))
-            h.line(sp("%s = call %%str @honk_float_str(double %s)", s, v))
-            appendOwned(mut h, s)
-        } else if g.c.ts.u(t) == TF32 {
-            h.line(sp("%s = load float, ptr %%p", v))
-            h.line(sp("%s = call %%str @honk_f32_str(float %s)", s, v))
+        } else if g.c.ts.u(t) == TFloat || g.c.ts.u(t) == TF32 {
+            h.line(sp("%s = load %s, ptr %%p", v, g.llType(t)))
+            let mut lines []string
+            g.floatText(mut lines, s, v, t)
+            for l in lines {
+                h.line(l)
+            }
             appendOwned(mut h, s)
         } else if g.c.ts.list[t].IsInt {
             let lt = g.llType(t)

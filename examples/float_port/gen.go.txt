@@ -1,0 +1,110 @@
+// gen writes fp test cases: format lines "F bits" and parse lines "P text",
+// to stdin of the Honk checker, and the expected answers to expected.txt.
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"strconv"
+	"strings"
+)
+
+var formats = []struct {
+	f    byte
+	prec int
+}{{'g', -1}, {'e', -1}, {'e', 3}, {'e', 16}, {'e', 22}, {'f', 2}, {'f', 0}, {'g', 5}, {'g', 25}, {'G', 17}, {'b', -1}, {'x', -1}, {'X', 4}, {'E', 0}}
+
+func main() {
+	n := 200000
+	if len(os.Args) > 1 {
+		n, _ = strconv.Atoi(os.Args[1])
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	in := bufio.NewWriter(os.Stdout)
+	exp, _ := os.Create("expected.txt")
+	out := bufio.NewWriter(exp)
+	defer in.Flush()
+	defer out.Flush()
+	val := func(b uint64) {
+		f := math.Float64frombits(b)
+		fmt.Fprintf(in, "F %x\n", b)
+		for _, fm := range formats {
+			if fm.f == 'f' && math.Abs(f) > 1e30 {
+				continue
+			}
+			fmt.Fprintln(out, strconv.FormatFloat(f, fm.f, fm.prec, 64))
+		}
+		f32 := float32(f)
+		fmt.Fprintln(out, strconv.FormatFloat(float64(f32), 'g', -1, 32), strconv.FormatFloat(float64(f32), 'e', 8, 32))
+		s := strconv.FormatFloat(f, 'g', -1, 64)
+		back, _ := strconv.ParseFloat(s, 64)
+		fmt.Fprintf(out, "%x\n", math.Float64bits(back))
+	}
+	parse := func(s string) {
+		fmt.Fprintf(in, "P %s\n", s)
+		f, err := strconv.ParseFloat(s, 64)
+		g, err32 := strconv.ParseFloat(s, 32)
+		kind := func(e error) string {
+			if e == nil {
+				return "ok"
+			}
+			if strings.Contains(e.Error(), "range") {
+				return "range"
+			}
+			return "syntax"
+		}
+		fmt.Fprintf(out, "%x %s %x %s\n", math.Float64bits(f), kind(err), math.Float32bits(float32(g)), kind(err32))
+	}
+	edges := []uint64{0, 1 << 63, 1, 2, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000001, 0x3ff0000000000000, 0x4024000000000000}
+	for _, b := range edges {
+		val(b)
+	}
+	for i := 0; i < n; i++ {
+		switch i % 4 {
+		case 0:
+			val(r.Uint64())
+		case 1: // powers of two and neighbours
+			e := r.IntN(2046) + 1
+			b := uint64(e) << 52
+			val(b + uint64(r.IntN(3)) - 1)
+		case 2: // decimal-looking values
+			f := float64(r.IntN(1000000)) / math.Pow(10, float64(r.IntN(12)))
+			val(math.Float64bits(f))
+		case 3: // subnormals and small
+			val(r.Uint64() >> uint(12+r.IntN(40)))
+		}
+		// parse cases
+		var sb strings.Builder
+		if r.IntN(10) == 0 {
+			sb.WriteString("-")
+		}
+		nd := 1 + r.IntN(30)
+		if r.IntN(8) == 0 {
+			nd = 700 + r.IntN(200) // past the decimal's 800 digits sometimes
+		}
+		for k := 0; k < nd; k++ {
+			sb.WriteByte(byte('0' + r.IntN(10)))
+			if k == nd/2 && r.IntN(3) == 0 {
+				sb.WriteByte('.')
+			}
+		}
+		if r.IntN(2) == 0 {
+			fmt.Fprintf(&sb, "e%d", r.IntN(700)-350)
+		}
+		parse(sb.String())
+		if i%50 == 0 {
+			hexs := fmt.Sprintf("0x%x.%xp%d", r.Uint64()>>uint(r.IntN(60)), r.IntN(4096), r.IntN(2200)-1100)
+			parse(hexs)
+			parse("1_000.5e1_0")
+			parse("1__0")
+			parse("infinity")
+			parse("-Inf")
+			parse("nan")
+			parse(".")
+			parse("1e")
+		}
+	}
+}

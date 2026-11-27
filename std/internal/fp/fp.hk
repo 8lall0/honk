@@ -1,0 +1,612 @@
+// Package fp converts floats to decimal text and back, without libc: a port
+// of Go 1.27's internal/strconv (fast unrounded scaling, "Floating-Point
+// Printing and Parsing Can Be Simple And Fast", https://research.swtch.com/fp,
+// with Go's multiprecision decimal for the cases it leaves). strconv's
+// FormatFloat and ParseFloat and the runtime's float text (str(x), %v) are
+// built on it. Internal: its API may change.
+module fp
+
+import "math"
+import "math/bits"
+
+let float32MantBits = 23
+let float32ExpBits = 8
+let float32Bias = -127
+let float32MinExp = -189
+
+let float64MantBits = 52
+let float64ExpBits = 11
+let float64Bias = -1023
+let float64MinExp = -1085
+
+// Parse's error codes (strconv turns them into its errors).
+let ErrNone = 0
+let ErrSyntax = 1
+let ErrRange = 2
+
+let uint64pow10 = [20]u64{1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000,
+    1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000,
+    10000000000000000000}
+
+func min(a i64, b i64) i64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+func max(a i64, b i64) i64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+func b64(b bool) u64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+func bi(b bool) i64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+// ---------- unrounded scaling ----------
+
+// An unrounded value is a u64: the value times 4, its low bit sticky.
+func floorU(u u64) u64 {
+    return u >> 2
+}
+
+func roundU(u u64) u64 {
+    return (u + 1 + ((u >> 2) & 1)) >> 2
+}
+
+func ceilU(u u64) u64 {
+    return (u + 3) >> 2
+}
+
+func divU(u u64, d u64) u64 {
+    return u / d | u & 1 | b64(u % d != 0)
+}
+
+// unmin is the minimum unrounded that rounds to x.
+func unmin(x u64) u64 {
+    return wrapSub(x << 2, 2)
+}
+
+// log10Pow2(x) is ⌊log₁₀ 2**x⌋.
+func log10Pow2(x i64) i64 {
+    return (x * 78913) >> 18
+}
+
+// log2Pow10(x) is ⌊log₂ 10**x⌋.
+func log2Pow10(x i64) i64 {
+    return (x * 108853) >> 15
+}
+
+// skewed is ⌊e*(log₁₀ 2)-(log₁₀ 4/3)⌋.
+func skewed(e i64) i64 {
+    return (e * 631305 - 261663) >> 21
+}
+
+struct scaler {
+    pmHi u64
+    pmLo u64
+    s    i64
+}
+
+func prescale(e i64, p i64, lp i64) scaler {
+    return scaler{ pmHi: pow10Hi[p - pow10Min], pmLo: pow10Lo[p - pow10Min], s: -(e + lp + 3) }
+}
+
+// uscale is unround(x * 2**e * 10**p) for the scaler of e, p; x has its
+// high bit set, and c.s < 64.
+func uscale(x u64, c scaler) u64 {
+    let mut hi, mid = bits.Mul64(x, c.pmHi)
+    let s = c.s & 63
+    if hi >> s << s != hi {
+        return hi >> s | 1
+    }
+    let mid2, _lo = bits.Mul64(x, c.pmLo)
+    hi = wrapSub(hi, b64(mid < mid2))
+    return hi >> s | b64(wrapSub(mid, mid2) > 1)
+}
+
+// fixedWidthFloat is the n-digit decimal form of m * 2**e as d * 10**p
+// (n at most 18); with 'f', digits are dropped to match prec.
+func fixedWidthFloat(m u64, e i64, n i64, prec i64, fmt u8) (u64, i64) {
+    let mut p = n - 1 - log10Pow2(e + 63)
+    let pre = prescale(e, p, log2Pow10(p))
+    let mut u = uscale(m, pre)
+    if u >= unmin(uint64pow10[n]) {
+        u = divU(u, 10)
+        p--
+    }
+    if fmt == 'f' {
+        for p > prec {
+            u = divU(u, 10)
+            p--
+        }
+    }
+    return roundU(u), -p
+}
+
+// shortFloat is the shortest decimal form d * 10**p of m * 2**e (m left
+// justified) that reads back as the same float of mantBits/minExp.
+func shortFloat(m u64, e i64, mantBits i64, minExp i64) (u64, i64) {
+    let mut p = 0
+    let mut lo = u64(0)
+    let mut hi = u64(0)
+    let mut odd = u64(0)
+    let mut z = 63 - mantBits
+    if m == u64(1) << 63 && e > minExp {
+        p = -skewed(e + z)
+        lo = m - (u64(1) << (z - 2))
+        hi = m + (u64(1) << (z - 1))
+        odd = (m >> z) & 1
+    } else if e >= minExp {
+        p = -log10Pow2(e + z)
+        lo = m - (u64(1) << (z - 1))
+        hi = m + (u64(1) << (z - 1))
+        odd = (m >> z) & 1
+    } else {
+        z = z + (minExp - e)
+        p = -log10Pow2(e + z)
+        lo = m - (u64(1) << (z - 1))
+        hi = m + (u64(1) << (z - 1))
+        odd = (m >> z) & 1
+    }
+    let pre = prescale(e, p, log2Pow10(p))
+    let dmin = ceilU(uscale(lo, pre) + odd)
+    let dmax = floorU(uscale(hi, pre) - odd)
+    let mut d = dmax / 10
+    if d * 10 >= dmin {
+        return d, -(p - 1)
+    }
+    d = dmin
+    if d < dmax {
+        d = roundU(uscale(m, pre))
+    }
+    return d, -p
+}
+
+// parseFloat64 rounds d * 10**p (d of at most 19 digits) to the nearest
+// f64; ErrRange when it rounds to infinity.
+func parseFloat64(d u64, p i64, sign u64) (f64, i64) {
+    let b = bits.Len64(d)
+    let lp = log2Pow10(p)
+    let mut e = min(1074, 53 - b - lp)
+    let pre = prescale(e - (64 - b), p, lp)
+    if pre.s >= 64 {
+        return math.Float64frombits(sign), ErrNone
+    }
+    let mut u = uscale(d << (64 - b), pre)
+    let s = bi(u >= unmin(u64(1) << 53))
+    u = u >> s | u & 1
+    e = e - s
+    return pack64(sign | roundU(u), -e)
+}
+
+func parseFloat32(d u64, p i64, sign u32) (f32, i64) {
+    let b = bits.Len64(d)
+    let lp = log2Pow10(p)
+    let mut e = min(149, 24 - b - lp)
+    let pre = prescale(e - (64 - b), p, lp)
+    if pre.s >= 64 {
+        return math.Float32frombits(sign), ErrNone
+    }
+    let mut u = uscale(d << (64 - b), pre)
+    let s = bi(u >= unmin(u64(1) << 24))
+    u = u >> s | u & 1
+    e = e - s
+    return pack32(sign | u32(roundU(u)), -e)
+}
+
+// pack64 is m * 2**e for a 53-bit mantissa m.
+func pack64(m u64, e i64) (f64, i64) {
+    if m & (u64(1) << 52) == 0 {
+        return math.Float64frombits(m), ErrNone
+    }
+    if e >= 0x7FF - 1075 {
+        return math.Float64frombits(m & (u64(1) << 63) | u64(0x7ff) << 52), ErrRange
+    }
+    return math.Float64frombits(m & ^(u64(1) << 52) | u64(1075 + e) << 52), ErrNone
+}
+
+func pack32(m u32, e i64) (f32, i64) {
+    if m & (u32(1) << 23) == 0 {
+        return math.Float32frombits(m), ErrNone
+    }
+    if e >= 0xFF - 150 {
+        return math.Float32frombits(m & (u32(1) << 31) | u32(0xff) << 23), ErrRange
+    }
+    return math.Float32frombits(m & ^(u32(1) << 23) | u32(150 + e) << 23), ErrNone
+}
+
+// numDigits is the number of decimal digits of d >= 1.
+func numDigits(d u64) i64 {
+    let nd = log10Pow2(bits.Len64(d))
+    return nd + bi(d >= uint64pow10[nd])
+}
+
+// setDigits writes the nd digits of d into s: the decimal point position
+// and the digits left once trailing zeros are dropped.
+func setDigits(s mut [32]u8, d u64, p i64, nd0 i64) (i64, i64) {
+    let mut v = d
+    for let mut i = nd0 - 1; i >= 0; i-- {
+        s[i] = u8(v % 10) + '0'
+        v = v / 10
+    }
+    let mut nd = nd0
+    for nd > 0 && s[nd - 1] == '0' {
+        nd--
+    }
+    return nd0 + p, nd
+}
+
+// ---------- formatting ----------
+
+// Format is Go's FormatFloat(f, fmt, prec, bitSize): 'b', 'e', 'E', 'f',
+// 'g', 'G', 'x', 'X'; prec -1 is the shortest that reads back; bitSize 32
+// formats f as the f32 it came from. Another fmt gives "%" and fmt.
+func Format(f f64, fmt u8, prec i64, bitSize i64) string {
+    let mut out []u8
+    let mut b = u64(0)
+    let mut expBits = float64ExpBits
+    let mut mantBits = float64MantBits
+    let mut bias = float64Bias
+    let mut minExp = float64MinExp
+    if bitSize == 32 {
+        b = u64(math.Float32bits(f32(f)))
+        expBits = float32ExpBits
+        mantBits = float32MantBits
+        bias = float32Bias
+        minExp = float32MinExp
+    } else {
+        b = math.Float64bits(f)
+    }
+    let neg = b >> (expBits + mantBits) != 0
+    let mut exp = i64(b >> mantBits) & ((1 << expBits) - 1)
+    let mut mant = b & ((u64(1) << mantBits) - 1)
+    if exp == (1 << expBits) - 1 {
+        if mant != 0 {
+            return "NaN"
+        }
+        if neg {
+            return "-Inf"
+        }
+        return "+Inf"
+    }
+    if exp == 0 {
+        exp++
+    } else {
+        mant |= u64(1) << mantBits
+    }
+    exp += bias
+    if fmt == 'b' {
+        fmtB(mut out, neg, mant, exp - mantBits)
+        return text(out)
+    }
+    if fmt == 'x' || fmt == 'X' {
+        fmtX(mut out, prec, fmt, neg, mant, exp, mantBits)
+        return text(out)
+    }
+    let mut buf [32]u8
+    if mant == 0 {
+        fmtEFG(mut out, neg, buf[0:0], 0, 0, prec, fmt, prec < 0)
+        return text(out)
+    }
+    if prec < 0 {
+        let s = 64 - bits.Len64(mant)
+        let m = mant << s
+        let e = exp - s
+        let d, p = shortFloat(m, e - mantBits, mantBits, minExp)
+        let dp, nd = setDigits(mut buf, d, p, numDigits(d))
+        let mut pr = prec
+        if fmt == 'e' || fmt == 'E' {
+            pr = max(nd - 1, 0)
+        } else if fmt == 'f' {
+            pr = max(nd - dp, 0)
+        } else if fmt == 'g' || fmt == 'G' {
+            pr = nd
+        }
+        fmtEFG(mut out, neg, buf[0:nd], dp, nd, pr, fmt, true)
+        return text(out)
+    }
+    // a fixed number of digits
+    let mut pr = prec
+    let mut digits = prec
+    if fmt == 'f' {
+        if exp >= 0 {
+            digits = 1 + log10Pow2(1 + exp) + prec
+        } else {
+            digits = 1 + prec - log10Pow2(-exp)
+        }
+    } else if fmt == 'e' || fmt == 'E' {
+        digits++
+    } else if fmt == 'g' || fmt == 'G' {
+        if pr == 0 {
+            pr = 1
+        }
+        digits = pr
+    } else {
+        digits = 1
+    }
+    if digits <= 18 {
+        let mut dp = 0
+        let mut nd = 0
+        if digits > 0 {
+            let s = 64 - bits.Len64(mant)
+            let m = mant << s
+            let e = exp - s
+            let d, p = fixedWidthFloat(m, e - mantBits, digits, pr, fmt)
+            if d != 0 {
+                dp, nd = setDigits(mut buf, d, p, numDigits(d))
+            }
+        }
+        fmtEFG(mut out, neg, buf[0:nd], dp, nd, pr, fmt, false)
+        return text(out)
+    }
+    // the multiprecision decimal: only for long fixed precisions
+    let mut dec = decimal{}
+    dec.assign(mant)
+    dec.shift(exp - mantBits)
+    if fmt == 'e' || fmt == 'E' {
+        dec.round(pr + 1)
+    } else if fmt == 'f' {
+        dec.round(dec.dp + pr)
+    } else if fmt == 'g' || fmt == 'G' {
+        dec.round(pr)
+    }
+    fmtEFG(mut out, neg, dec.d[0:dec.nd], dec.dp, dec.nd, pr, fmt, false)
+    return text(out)
+}
+
+// Value is Honk's float text (str(x), %v, Println): the shortest 'g' form,
+// with ".0" when it would read as an integer (2.0, not 2).
+func Value(f f64, bitSize i64) string {
+    let mut s = Format(f, 'g', -1, bitSize)
+    for i in 0..len(s) {
+        let c = s[i]
+        if c == '.' || c == 'e' || c == 'N' || c == 'I' {
+            return s
+        }
+    }
+    s += ".0"
+    return s
+}
+
+func text(out []u8) string {
+    let s, _ = string(out)
+    return s
+}
+
+func appendStr(out mut []u8, s string) {
+    for i in 0..len(s) {
+        append(mut out, s[i])
+    }
+}
+
+func appendUint(out mut []u8, v u64) {
+    if v == 0 {
+        append(mut out, '0')
+        return
+    }
+    let mut buf [20]u8
+    let mut i = 20
+    let mut x = v
+    for x > 0 {
+        i--
+        buf[i] = u8(x % 10) + '0'
+        x = x / 10
+    }
+    for k in i..20 {
+        append(mut out, buf[k])
+    }
+}
+
+func fmtEFG(out mut []u8, neg bool, s []u8, dp i64, nd i64, prec0 i64, fmt0 u8, shortest bool) {
+    let mut prec = prec0
+    let mut fmt = fmt0
+    if fmt == 'g' || fmt == 'G' {
+        let mut eprec = prec
+        if eprec > nd && nd >= dp {
+            eprec = nd
+        }
+        if shortest {
+            eprec = 6
+        }
+        let exp = dp - 1
+        if exp < -4 || exp >= eprec {
+            if prec > nd {
+                prec = nd
+            }
+            prec--
+            fmt = fmt + 'e' - 'g'
+        } else {
+            if prec > dp {
+                prec = nd
+            }
+            prec = max(prec - dp, 0)
+            fmt = 'f'
+        }
+    }
+    if fmt == 'e' || fmt == 'E' {
+        if neg {
+            append(mut out, '-')
+        }
+        let mut ch = u8('0')
+        if nd != 0 {
+            ch = s[0]
+        }
+        append(mut out, ch)
+        if prec > 0 {
+            append(mut out, '.')
+            let mut i = 1
+            let m = min(nd, prec + 1)
+            for i < m {
+                append(mut out, s[i])
+                i++
+            }
+            for i < prec + 1 {
+                append(mut out, '0')
+                i++
+            }
+        }
+        append(mut out, fmt)
+        let mut exp = dp - 1
+        if nd == 0 {
+            exp = 0
+        }
+        if exp < 0 {
+            append(mut out, '-')
+            exp = -exp
+        } else {
+            append(mut out, '+')
+        }
+        if exp < 10 {
+            append(mut out, '0')
+            append(mut out, u8(exp) + '0')
+        } else if exp < 100 {
+            append(mut out, u8(exp / 10) + '0')
+            append(mut out, u8(exp % 10) + '0')
+        } else {
+            append(mut out, u8(exp / 100) + '0')
+            append(mut out, u8((exp / 10) % 10) + '0')
+            append(mut out, u8(exp % 10) + '0')
+        }
+        return
+    }
+    if fmt == 'f' {
+        if neg {
+            append(mut out, '-')
+        }
+        if dp > 0 {
+            let m = min(nd, dp)
+            for i in 0..m {
+                append(mut out, s[i])
+            }
+            for _ in 0..dp - m {
+                append(mut out, '0')
+            }
+        } else {
+            append(mut out, '0')
+        }
+        if prec > 0 {
+            append(mut out, '.')
+            let lz = min(prec, max(0, -dp))
+            let off = dp + lz
+            let m = min(prec - lz, max(0, nd - off))
+            let tz = max(0, prec - lz - m)
+            for _ in 0..lz {
+                append(mut out, '0')
+            }
+            for i in 0..m {
+                append(mut out, s[off + i])
+            }
+            for _ in 0..tz {
+                append(mut out, '0')
+            }
+        }
+        return
+    }
+    append(mut out, '%')
+    append(mut out, fmt)
+}
+
+// %b: -ddddddddp±ddd
+func fmtB(out mut []u8, neg bool, mant u64, exp i64) {
+    if neg {
+        append(mut out, '-')
+    }
+    appendUint(mut out, mant)
+    append(mut out, 'p')
+    if exp >= 0 {
+        append(mut out, '+')
+        appendUint(mut out, u64(exp))
+    } else {
+        append(mut out, '-')
+        appendUint(mut out, u64(-exp))
+    }
+}
+
+// %x: -0x1.yyyyyyyyp±ddd or -0x0p+0.
+func fmtX(out mut []u8, prec i64, fmt u8, neg bool, mant0 u64, exp0 i64, mantBits i64) {
+    let mut mant = mant0
+    let mut exp = exp0
+    if mant == 0 {
+        exp = 0
+    }
+    mant <<= 60 - mantBits
+    for mant != 0 && mant & (u64(1) << 60) == 0 {
+        mant <<= 1
+        exp--
+    }
+    if prec >= 0 && prec < 15 {
+        let shift = prec * 4
+        let extra = (mant << shift) & ((u64(1) << 60) - 1)
+        mant >>= 60 - shift
+        if extra | (mant & 1) > u64(1) << 59 {
+            mant++
+        }
+        mant <<= 60 - shift
+        if mant & (u64(1) << 61) != 0 {
+            mant >>= 1
+            exp++
+        }
+    }
+    let mut hex = "0123456789abcdef"
+    if fmt == 'X' {
+        hex = "0123456789ABCDEF"
+    }
+    if neg {
+        append(mut out, '-')
+    }
+    append(mut out, '0')
+    append(mut out, fmt)
+    append(mut out, '0' + u8((mant >> 60) & 1))
+    mant <<= 4
+    if prec < 0 && mant != 0 {
+        append(mut out, '.')
+        for mant != 0 {
+            append(mut out, hex[(mant >> 60) & 15])
+            mant <<= 4
+        }
+    } else if prec > 0 {
+        append(mut out, '.')
+        for _ in 0..prec {
+            append(mut out, hex[(mant >> 60) & 15])
+            mant <<= 4
+        }
+    }
+    if fmt == 'X' {
+        append(mut out, 'P')
+    } else {
+        append(mut out, 'p')
+    }
+    if exp < 0 {
+        append(mut out, '-')
+        exp = -exp
+    } else {
+        append(mut out, '+')
+    }
+    if exp < 100 {
+        append(mut out, u8(exp / 10) + '0')
+        append(mut out, u8(exp % 10) + '0')
+    } else if exp < 1000 {
+        append(mut out, u8(exp / 100) + '0')
+        append(mut out, u8((exp / 10) % 10) + '0')
+        append(mut out, u8(exp % 10) + '0')
+    } else {
+        append(mut out, u8(exp / 1000) + '0')
+        append(mut out, u8((exp / 100) % 10) + '0')
+        append(mut out, u8((exp / 10) % 10) + '0')
+        append(mut out, u8(exp % 10) + '0')
+    }
+}

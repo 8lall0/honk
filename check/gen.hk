@@ -104,6 +104,7 @@ struct Gen {
     debug         bool   // -g: DWARF line tables (gdebug.hk)
     lines         bool   // DWARF line tables at all: -g, or for panics' stack traces (trace)
     tracePrint    string // std/internal/trace's Print, which honk_trace calls (trace)
+    fpValue       i64    // std/internal/fp's Value (float text: str(x), %v), compiled once used
     isBound       []i64  // the symbols of is bindings made so far (logical)
     traceOverflow string // and its Overflow, which honk_overflow calls
     dbg           string
@@ -180,6 +181,7 @@ func Generate(p load.Program, c own Checker, goos string, trace bool, debug bool
 func generate(p load.Program, c own Checker, goos string, trace bool, debug bool, forceGo bool, known map[string]bool) (string, []string, bool, Checker,
     map[string]bool, bool) {
     let mut g = Gen{ c: c, goos: goos, arch: p.Arch, fd: -1, trace: trace, debug: debug, knownLeafs: clone(known) }
+    g.fpValue = stdFuncId(p, "std/internal/fp", "Value")
     let mut noLeafs map[string]bool
     g.lines = trace || debug
     if g.lines {
@@ -293,6 +295,40 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     let mut none []string
     let used = g.usesGo
     return out, none, false, take(mut g.c), take(mut g.leafs), used
+}
+
+// stdFuncId is the FuncDecl id of function name of std module path, or -1.
+func stdFuncId(p load.Program, path string, name string) i64 {
+    for m in p.Modules {
+        if m.Path != path {
+            continue
+        }
+        for f in m.Files {
+            for fd in f.Funcs {
+                if fd.Name == name && !fd.HasRecv {
+                    return fd.Id
+                }
+            }
+        }
+    }
+    return -1
+}
+
+// floatText calls std/internal/fp's Value on the f64 or f32 v (LLVM value
+// of type t): the text of str(x) and %v, into s.
+func (g mut Gen) floatText(emit mut []string, s string, v string, t i64) {
+    if g.fpValue < 0 {
+        g.errorf(syntax.Pos{}, "std/internal/fp is missing: float text needs its Value")
+        return
+    }
+    let f = g.fnNameById(g.fpValue)
+    if g.c.ts.u(t) == TF32 {
+        let w = g.newTmp()
+        append(mut emit, sp("%s = fpext float %s to double", w, v))
+        append(mut emit, sp("%s = call %%str %s(double %s, i64 32)", s, f, w))
+        return
+    }
+    append(mut emit, sp("%s = call %%str %s(double %s, i64 64)", s, f, v))
 }
 
 // traceFunc is the LLVM name of std/internal/trace's function name

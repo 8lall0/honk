@@ -229,7 +229,7 @@ func formatArg(v any, r rune, sp spec) string {
             if r == 'x' || r == 'X' || r == 'b' {
                 let f, isFloat = floatOf(v)
                 if isFloat {
-                    return fmtFloat(f, r, sp)
+                    return fmtFloat(f, v is f32, r, sp)
                 }
             }
         }
@@ -256,7 +256,7 @@ func formatArg(v any, r rune, sp spec) string {
         'e', 'E', 'f', 'F', 'g', 'G' {
             let f, isFloat = floatOf(v)
             if isFloat {
-                return fmtFloat(f, r, sp)
+                return fmtFloat(f, v is f32, r, sp)
             }
         }
         't' {
@@ -415,8 +415,9 @@ func fmtInteger(neg bool, mag u64, r rune, sp spec) string {
     return pad(prefix + ds, sp, false)
 }
 
-// fmtFloat: %e %E %f %F %g %G (%b %x %X: Go's), sign flags and zero padding.
-func fmtFloat(f f64, r rune, sp spec) string {
+// fmtFloat: %e %E %f %F %g %G (%b %x %X: Go's), sign flags and zero padding;
+// an f32 (is32) formats with its own digits.
+func fmtFloat(f f64, is32 bool, r rune, sp spec) string {
     let mut verb = r
     if verb == 'F' {
         verb = 'f'
@@ -426,6 +427,9 @@ func fmtFloat(f f64, r rune, sp spec) string {
         prec = 6
     }
     let mut s = strconv.FormatFloat(f, verb, prec)
+    if is32 {
+        s = strconv.FormatFloat32(f32(f), verb, prec) // an f32's digits, as Go's
+    }
     if sp.sharp && (verb == 'g' || verb == 'G') && !strings.ContainsAny(s, ".eEnN") {
         s += "."
     }

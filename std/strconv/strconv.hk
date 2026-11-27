@@ -2,7 +2,7 @@
 // Error messages match Go's: strconv.Atoi: parsing "x": invalid syntax.
 module strconv
 
-import "math"
+import "internal/fp"
 import "unicode"
 
 // The parse errors carry one of these: errors.Is(err, strconv.ErrSyntax).
@@ -217,235 +217,38 @@ func ParseUint(s string, base i64) (u64, error) {
 // "+Infinity", "NaN" in any case. A value too large for a float is ±Inf
 // with ErrRange.
 func ParseFloat(s string) (f64, error) {
-    let special, used = specialFloat(s)
-    if used > 0 {
-        if used == len(s) {
-            return special, error.No
-        }
+    return parseFloatBits(s, 64)
+}
+
+// ParseFloat32 is Go's ParseFloat(s, 32): the nearest f32.
+func ParseFloat32(s string) (f32, error) {
+    let f, err = parseFloatBits(s, 32)
+    return f32(f), err
+}
+
+func parseFloatBits(s string, bitSize i64) (f64, error) {
+    let f, n, code = fp.Parse(s, bitSize)
+    if n != len(s) || code == fp.ErrSyntax {
         return 0.0, numError("ParseFloat", s, badSyntax, 0)
     }
-    let text, ok = floatText(s)
-    if !ok {
-        return 0.0, numError("ParseFloat", s, badSyntax, 0)
-    }
-    let f = strtod(text)
-    if math.IsInf(f, 0) {
+    if code == fp.ErrRange {
         return f, numError("ParseFloat", s, outOfRange, 0)
     }
     return f, error.No
 }
 
-// strtod converts a well-formed float literal (no underscores).
-func strtod(s string) f64
-
-// foldPrefix counts how many bytes of s from i match word, ignoring case.
-func foldPrefix(s string, i i64, word string) i64 {
-    let mut n = 0
-    for n < len(word) && i + n < len(s) && lower(s[i + n]) == word[n] {
-        n++
-    }
-    return n
-}
-
-// specialFloat recognizes infinities and NaN at the start of s (Go's
-// special): the value and how many bytes it used, or 0.
-func specialFloat(s string) (f64, i64) {
-    if len(s) == 0 {
-        return 0.0, 0
-    }
-    let c = s[0]
-    if c == '+' || c == '-' || c == 'i' || c == 'I' {
-        let mut sign = 1
-        let mut start = 0
-        if c == '+' || c == '-' {
-            start = 1
-            if c == '-' {
-                sign = -1
-            }
-        }
-        let mut n = foldPrefix(s, start, "infinity")
-        if n > 3 && n < 8 {
-            n = 3
-        }
-        if n == 3 || n == 8 {
-            return math.Inf(sign), start + n
-        }
-        return 0.0, 0
-    }
-    if (c == 'n' || c == 'N') && foldPrefix(s, 0, "nan") == 3 {
-        return math.NaN(), 3
-    }
-    return 0.0, 0
-}
-
-// floatText checks that all of s is a float literal (Go's readFloat) and
-// returns it without underscores.
-func floatText(s string) (string, bool) {
-    let n = len(s)
-    let mut i = 0
-    let mut out = ""
-    let mut underscores = false
-    if i < n && (s[i] == '+' || s[i] == '-') {
-        i++
-    }
-    let mut hex = false
-    if i + 2 < n && s[i] == '0' && lower(s[i + 1]) == 'x' {
-        hex = true
-        i += 2
-    }
-    let mut sawdot = false
-    let mut sawdigits = false
-    for i < n {
-        let c = s[i]
-        if c == '_' {
-            underscores = true
-        } else if c == '.' {
-            if sawdot {
-                break
-            }
-            sawdot = true
-        } else if c >= '0' && c <= '9' || hex && lower(c) >= 'a' && lower(c) <= 'f' {
-            sawdigits = true
-        } else {
-            break
-        }
-        i++
-    }
-    if !sawdigits {
-        return "", false
-    }
-    let mut expChar = u8('e')
-    if hex {
-        expChar = 'p'
-    }
-    if i < n && lower(s[i]) == expChar {
-        i++
-        if i < n && (s[i] == '+' || s[i] == '-') {
-            i++
-        }
-        if i >= n || s[i] < '0' || s[i] > '9' {
-            return "", false
-        }
-        for i < n && (s[i] >= '0' && s[i] <= '9' || s[i] == '_') {
-            if s[i] == '_' {
-                underscores = true
-            }
-            i++
-        }
-    } else if hex {
-        return "", false // a hexadecimal mantissa needs a p exponent
-    }
-    if i != n {
-        return "", false
-    }
-    if underscores && !underscoreOK(s) {
-        return "", false
-    }
-    for k in 0..n {
-        if s[k] != '_' {
-            append(mut out, clone(s[k:k + 1]))
-        }
-    }
-    return out, true
-}
-
 // FormatFloat formats f with Go's verbs: 'f' (no exponent), 'e', 'g'
-// (shortest of the two), 'b', 'x'; prec -1 uses the fewest digits that
-// read back the same value.
+// (shortest of the two), 'b', 'x' (and 'E', 'G', 'X'); prec -1 uses the
+// fewest digits that read back the same value (Go's FormatFloat(f, fmt,
+// prec, 64)).
 func FormatFloat(f f64, fmt rune, prec i64) string {
-    if fmt == 'x' || fmt == 'X' {
-        return formatHex(f, fmt, prec)
-    }
-    return formatFloat(f, fmt, prec)
+    return fp.Format(f, u8(fmt), prec, 64)
 }
 
-// formatFloat is FormatFloat for the other verbs (snprintf and strtod).
-func formatFloat(f f64, fmt rune, prec i64) string
-
-// formatHex is Go's %x and %X (fmtX): -0x1.yyyyp±dd, or 0x0p+00.
-func formatHex(f f64, fmt rune, prec i64) string {
-    let bits = math.Float64bits(f)
-    let neg = bits >> 63 != 0
-    let mut exp = i64((bits >> 52) & 0x7ff)
-    let mut mant = bits & ((u64(1) << 52) - 1)
-    if exp == 0x7ff {
-        if mant != 0 {
-            return "NaN"
-        } else if neg {
-            return "-Inf"
-        }
-        return "+Inf"
-    }
-    if exp == 0 {
-        exp++ // denormalized
-    } else {
-        mant |= u64(1) << 52 // the implicit top bit
-    }
-    exp -= 1023
-    if mant == 0 {
-        exp = 0
-    }
-    // shift the digits so that the leading 1 (if any) is at bit 60
-    mant <<= 8
-    for mant != 0 && mant & (u64(1) << 60) == 0 {
-        mant <<= 1
-        exp--
-    }
-    // round to prec digits, if given
-    if prec >= 0 && prec < 15 {
-        let shift = prec * 4
-        let extra = (mant << shift) & ((u64(1) << 60) - 1)
-        mant >>= 60 - shift
-        if extra | (mant & 1) > u64(1) << 59 {
-            mant++
-        }
-        mant <<= 60 - shift
-        if mant & (u64(1) << 61) != 0 {
-            mant >>= 1 // it carried into a new digit
-            exp++
-        }
-    }
-    let mut hex = "0123456789abcdef"
-    let mut p = "p"
-    if fmt == 'X' {
-        hex = "0123456789ABCDEF"
-        p = "P"
-    }
-    let mut out = ""
-    if neg {
-        append(mut out, "-")
-    }
-    append(mut out, "0")
-    append_rune(mut out, fmt)
-    append(mut out, str((mant >> 60) & 1))
-    mant <<= 4 // drop the leading digit
-    if prec < 0 && mant != 0 {
-        append(mut out, ".")
-        for mant != 0 {
-            let d = i64((mant >> 60) & 15)
-            append(mut out, clone(hex[d:d + 1]))
-            mant <<= 4
-        }
-    } else if prec > 0 {
-        append(mut out, ".")
-        for _ in 0..prec {
-            let d = i64((mant >> 60) & 15)
-            append(mut out, clone(hex[d:d + 1]))
-            mant <<= 4
-        }
-    }
-    append(mut out, p)
-    if exp < 0 {
-        append(mut out, "-")
-        exp = -exp
-    } else {
-        append(mut out, "+")
-    }
-    if exp < 10 {
-        append(mut out, "0")
-    }
-    append(mut out, str(exp))
-    return out
+// FormatFloat32 is Go's FormatFloat(f, fmt, prec, 32): the digits an f32
+// needs (FormatFloat32(0.1, 'g', -1) is "0.1").
+func FormatFloat32(f f32, fmt rune, prec i64) string {
+    return fp.Format(f64(f), u8(fmt), prec, 32)
 }
 
 func FormatBool(b bool) string {

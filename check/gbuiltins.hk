@@ -583,10 +583,12 @@ func (g mut Gen) toStr(p load.Program, x syntax.Expr) (string, bool) {
         return s, false
     } else if g.c.ts.u(t) == TRune || t == TUntypedRune {
         g.emit(sp("%s = call %%str @honk_rune_str(i32 %s)", s, v))
-    } else if g.c.ts.u(t) == TFloat {
-        g.emit(sp("%s = call %%str @honk_float_str(double %s)", s, v))
-    } else if g.c.ts.u(t) == TF32 {
-        g.emit(sp("%s = call %%str @honk_f32_str(float %s)", s, v))
+    } else if g.c.ts.u(t) == TFloat || g.c.ts.u(t) == TF32 {
+        let mut lines []string
+        g.floatText(mut lines, s, v, t)
+        for l in lines {
+            g.emit(l)
+        }
     } else if g.stringMethod(t) >= 0 {
         // a type with String() string formats through it, as with fmt
         let fd = g.stringMethod(t)

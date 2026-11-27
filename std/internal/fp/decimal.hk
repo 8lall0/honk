@@ -1,0 +1,396 @@
+module fp
+
+// decimal is Go's multiprecision decimal (decimal.go): the slow path of
+// long fixed-precision formatting and of parsing inputs whose digits do not
+// fit 19.
+struct decimal {
+    d     [800]u8 // digits, big-endian
+    nd    i64     // digits used
+    dp    i64     // the decimal point
+    neg   bool
+    trunc bool // nonzero digits were discarded beyond d[:nd]
+}
+
+func (a mut decimal) trim() {
+    for a.nd > 0 && a.d[a.nd - 1] == '0' {
+        a.nd--
+    }
+    if a.nd == 0 {
+        a.dp = 0
+    }
+}
+
+func (a mut decimal) assign(v0 u64) {
+    let mut buf [24]u8
+    let mut n = 0
+    let mut v = v0
+    for v > 0 {
+        let v1 = v / 10
+        buf[n] = u8(v - 10 * v1) + '0'
+        n++
+        v = v1
+    }
+    a.nd = 0
+    for let mut i = n - 1; i >= 0; i-- {
+        a.d[a.nd] = buf[i]
+        a.nd++
+    }
+    a.dp = a.nd
+    a.trim()
+}
+
+let maxShift = 60
+
+// rightShift is a / 2**k (k <= maxShift).
+func (a mut decimal) rightShift(k i64) {
+    let mut r = 0
+    let mut w = 0
+    let mut n = u64(0)
+    for n >> k == 0 {
+        if r >= a.nd {
+            if n == 0 {
+                a.nd = 0
+                return
+            }
+            for n >> k == 0 {
+                n = n * 10
+                r++
+            }
+            break
+        }
+        let c = u64(a.d[r])
+        n = n * 10 + c - '0'
+        r++
+    }
+    a.dp -= r - 1
+    let mask = (u64(1) << k) - 1
+    for r < a.nd {
+        let c = u64(a.d[r])
+        let dig = n >> k
+        n &= mask
+        a.d[w] = u8(dig) + '0'
+        w++
+        n = n * 10 + c - '0'
+        r++
+    }
+    for n > 0 {
+        let dig = n >> k
+        n &= mask
+        if w < 800 {
+            a.d[w] = u8(dig) + '0'
+            w++
+        } else if dig > 0 {
+            a.trunc = true
+        }
+        n = n * 10
+    }
+    a.nd = w
+    a.trim()
+}
+
+// leftCheat: how many digits a << k adds, one fewer when a's leading digits
+// are below cutoff (5**k).
+let leftDelta = [61]i64{0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 12,
+    12, 12, 13, 13, 13, 13, 14, 14, 14, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 18, 18, 18, 19}
+
+let leftCutoff = [61]string{"", "5", "25", "125", "625", "3125", "15625", "78125", "390625", "1953125", "9765625", "48828125", "244140625",
+    "1220703125", "6103515625", "30517578125", "152587890625", "762939453125", "3814697265625", "19073486328125", "95367431640625",
+    "476837158203125", "2384185791015625", "11920928955078125", "59604644775390625", "298023223876953125", "1490116119384765625",
+    "7450580596923828125", "37252902984619140625", "186264514923095703125", "931322574615478515625", "4656612873077392578125",
+    "23283064365386962890625", "116415321826934814453125", "582076609134674072265625", "2910383045673370361328125",
+    "14551915228366851806640625", "72759576141834259033203125", "363797880709171295166015625", "1818989403545856475830078125",
+    "9094947017729282379150390625", "45474735088646411895751953125", "227373675443232059478759765625",
+    "1136868377216160297393798828125", "5684341886080801486968994140625", "28421709430404007434844970703125",
+    "142108547152020037174224853515625", "710542735760100185871124267578125", "3552713678800500929355621337890625",
+    "17763568394002504646778106689453125", "88817841970012523233890533447265625", "444089209850062616169452667236328125",
+    "2220446049250313080847263336181640625", "11102230246251565404236316680908203125",
+    "55511151231257827021181583404541015625", "277555756156289135105907917022705078125",
+    "1387778780781445675529539585113525390625", "6938893903907228377647697925567626953125",
+    "34694469519536141888238489627838134765625", "173472347597680709441192448139190673828125",
+    "867361737988403547205962240695953369140625"}
+
+func (a decimal) prefixLess(s string) bool {
+    for i in 0..len(s) {
+        if i >= a.nd {
+            return true
+        }
+        if a.d[i] != s[i] {
+            return a.d[i] < s[i]
+        }
+    }
+    return false
+}
+
+// leftShift is a * 2**k (k <= maxShift).
+func (a mut decimal) leftShift(k i64) {
+    let mut delta = leftDelta[k]
+    if a.prefixLess(leftCutoff[k]) {
+        delta--
+    }
+    let mut r = a.nd
+    let mut w = a.nd + delta
+    let mut n = u64(0)
+    r--
+    for r >= 0 {
+        n += (u64(a.d[r]) - '0') << k
+        let quo = n / 10
+        let rem = n - 10 * quo
+        w--
+        if w < 800 {
+            a.d[w] = u8(rem) + '0'
+        } else if rem != 0 {
+            a.trunc = true
+        }
+        n = quo
+        r--
+    }
+    for n > 0 {
+        let quo = n / 10
+        let rem = n - 10 * quo
+        w--
+        if w < 800 {
+            a.d[w] = u8(rem) + '0'
+        } else if rem != 0 {
+            a.trunc = true
+        }
+        n = quo
+    }
+    a.nd += delta
+    if a.nd >= 800 {
+        a.nd = 800
+    }
+    a.dp += delta
+    a.trim()
+}
+
+// shift is a * 2**k.
+func (a mut decimal) shift(k0 i64) {
+    let mut k = k0
+    if a.nd == 0 {
+        return
+    }
+    if k > 0 {
+        for k > maxShift {
+            a.leftShift(maxShift)
+            k -= maxShift
+        }
+        a.leftShift(k)
+    } else if k < 0 {
+        for k < -maxShift {
+            a.rightShift(maxShift)
+            k += maxShift
+        }
+        a.rightShift(-k)
+    }
+}
+
+func (a decimal) shouldRoundUp(nd i64) bool {
+    if nd < 0 || nd >= a.nd {
+        return false
+    }
+    if a.d[nd] == '5' && nd + 1 == a.nd {
+        // exactly halfway: round to even
+        if a.trunc {
+            return true
+        }
+        return nd > 0 && (a.d[nd - 1] - '0') % 2 != 0
+    }
+    return a.d[nd] >= '5'
+}
+
+func (a mut decimal) round(nd i64) {
+    if nd < 0 || nd >= a.nd {
+        return
+    }
+    if a.shouldRoundUp(nd) {
+        a.roundUp(nd)
+    } else {
+        a.nd = nd
+        a.trim()
+    }
+}
+
+func (a mut decimal) roundUp(nd i64) {
+    if nd < 0 || nd >= a.nd {
+        return
+    }
+    for let mut i = nd - 1; i >= 0; i-- {
+        if a.d[i] < '9' {
+            a.d[i] = a.d[i] + 1
+            a.nd = i + 1
+            return
+        }
+    }
+    a.d[0] = '1'
+    a.nd = 1
+    a.dp++
+}
+
+// roundedInteger is a rounded to the nearest integer (its low 64 bits).
+func (a decimal) roundedInteger() u64 {
+    if a.dp > 20 {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    let mut i = 0
+    let mut n = u64(0)
+    for i < a.dp && i < a.nd {
+        n = wrapAdd(wrapMul(n, 10), u64(a.d[i] - '0'))
+        i++
+    }
+    for i < a.dp {
+        n = wrapMul(n, 10)
+        i++
+    }
+    if a.shouldRoundUp(a.dp) {
+        n = wrapAdd(n, 1)
+    }
+    return n
+}
+
+// set reads the decimal literal s (already checked by readFloat).
+func (b mut decimal) set(s string) bool {
+    let mut i = 0
+    b.neg = false
+    b.trunc = false
+    if i >= len(s) {
+        return false
+    }
+    if s[i] == '+' {
+        i++
+    } else if s[i] == '-' {
+        i++
+        b.neg = true
+    }
+    let mut sawdot = false
+    let mut sawdigits = false
+    for i < len(s) {
+        let c = s[i]
+        if c == '_' {
+            i++
+            continue
+        }
+        if c == '.' {
+            if sawdot {
+                return false
+            }
+            sawdot = true
+            b.dp = b.nd
+            i++
+            continue
+        }
+        if c >= '0' && c <= '9' {
+            sawdigits = true
+            if c == '0' && b.nd == 0 {
+                b.dp--
+                i++
+                continue
+            }
+            if b.nd < 800 {
+                b.d[b.nd] = c
+                b.nd++
+            } else if c != '0' {
+                b.trunc = true
+            }
+            i++
+            continue
+        }
+        break
+    }
+    if !sawdigits {
+        return false
+    }
+    if !sawdot {
+        b.dp = b.nd
+    }
+    if i < len(s) && lower(s[i]) == 'e' {
+        i++
+        if i >= len(s) {
+            return false
+        }
+        let mut esign = 1
+        if s[i] == '+' {
+            i++
+        } else if s[i] == '-' {
+            i++
+            esign = -1
+        }
+        if i >= len(s) || s[i] < '0' || s[i] > '9' {
+            return false
+        }
+        let mut e = 0
+        for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '_') {
+            if s[i] != '_' && e < 10000 {
+                e = e * 10 + i64(s[i]) - '0'
+            }
+            i++
+        }
+        b.dp += e * esign
+    }
+    return i == len(s)
+}
+
+let powtab = [9]i64{1, 3, 6, 9, 13, 16, 19, 23, 26}
+
+// floatBits rounds d to a float of mantbits/expbits/bias: its bits, and
+// whether it overflowed.
+func (d mut decimal) floatBits(mantbits i64, expbits i64, bias i64) (u64, bool) {
+    let mut exp = 0
+    let mut mant = u64(0)
+    let mut overflow = false
+    if d.nd == 0 {
+        exp = bias
+    } else if d.dp > 310 {
+        overflow = true
+    } else if d.dp < -330 {
+        exp = bias
+    } else {
+        for d.dp > 0 {
+            let mut n = 27
+            if d.dp < 9 {
+                n = powtab[d.dp]
+            }
+            d.shift(-n)
+            exp += n
+        }
+        for d.dp < 0 || d.dp == 0 && d.d[0] < '5' {
+            let mut n = 27
+            if -d.dp < 9 {
+                n = powtab[-d.dp]
+            }
+            d.shift(n)
+            exp -= n
+        }
+        exp--
+        if exp < bias + 1 {
+            let n = bias + 1 - exp
+            d.shift(-n)
+            exp += n
+        }
+        if exp - bias >= (1 << expbits) - 1 {
+            overflow = true
+        } else {
+            d.shift(1 + mantbits)
+            mant = d.roundedInteger()
+            if mant == u64(2) << mantbits {
+                mant >>= 1
+                exp++
+                if exp - bias >= (1 << expbits) - 1 {
+                    overflow = true
+                }
+            }
+            if !overflow && mant & (u64(1) << mantbits) == 0 {
+                exp = bias
+            }
+        }
+    }
+    if overflow {
+        mant = 0
+        exp = (1 << expbits) - 1 + bias
+    }
+    let mut b = mant & ((u64(1) << mantbits) - 1)
+    b |= u64((exp - bias) & ((1 << expbits) - 1)) << mantbits
+    if d.neg {
+        b |= u64(1) << mantbits << expbits
+    }
+    return b, overflow
+}
