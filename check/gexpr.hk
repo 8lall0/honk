@@ -601,7 +601,7 @@ func (g mut Gen) derefBox(addr string, elem i64, pos syntax.Pos) string {
     let lost = g.newLabel("lost")
     g.terminate(sp("br i1 %s, label %%%s, label %%%s", won, have, lost))
     g.startBlock(lost)
-    g.emit(sp("call void @free(ptr %s)", nb))
+    g.emit(sp("call void @honk_sys_free(ptr %s)", nb))
     g.terminate(sp("br label %%%s", have))
     g.startBlock(have)
     let r = g.newTmp()
@@ -1908,7 +1908,7 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         g.emit(sp("%s = call %s %s(%s)", v, rt, callee, strings.Join(args, ", ")))
     }
     if borrowed != "" {
-        g.emit(sp("call void @free(ptr %s)", borrowed))
+        g.emit(sp("call void @honk_sys_free(ptr %s)", borrowed))
     }
     // a leaf cannot block: nothing to look at after it
     if !g.knownLeafs.has(callee) && !bitsCall {

@@ -589,6 +589,18 @@ changed) before committing.
   `c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
   encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
   embedded lines take no part in field alignment. examples/embedding.
+- **The sys seam** (2026-11-27, bare-metal plan P1, user's go): the runtime
+  and the generated code reach the platform's core services only through
+  `honk_sys_` IR functions: memory (`honk_sys_calloc/realloc/free`, irtext's
+  sys section; 75 free, 5 realloc, 2 calloc call sites switched), output
+  (`honk_sys_write`, was honk_write), termination (`honk_sys_exit`,
+  `honk_sys_exit_now`), time (`honk_sys_wall_ns/mono_ns/sleep_ns`, were
+  honk_wall_ns/honk_mono_raw/honk_sleep_ns, per OS) and randomness
+  (`honk_sys_random(ptr, n)`, the per-OS part of crypto/rand.fill). Hosted:
+  libc/OS calls, the small ones alwaysinline: .text unchanged (only
+  .debug_info grows by the inlined frames). P3 lets a board package provide
+  them (`export`); threads, files, sockets, processes, signals and traces stay
+  hosted services.
 - **No int, no byte** (2026-11-26, user's call, from the bare-metal plan's
   D3): every integer type names its width. `int` and `byte` are errors naming
   the replacement (resolveNamedType; retiredBuiltin for `int(x)`/`byte(x)`);

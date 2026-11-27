@@ -307,7 +307,7 @@ grow:
   %c = call i64 @llvm.smax.i64(i64 %c0, i64 64)
   %old = load ptr, ptr @honk_npt
   %bytes = mul i64 %c, 24
-  %new = call ptr @realloc(ptr %old, i64 %bytes)
+  %new = call ptr @honk_sys_realloc(ptr %old, i64 %bytes)
   %from = mul i64 %n, 24
   %tail = getelementptr i8, ptr %new, i64 %from
   %more = sub i64 %bytes, %from
@@ -395,7 +395,7 @@ ctlfail:
   ret { i64, i64 } %f
 armed:
   %timed = icmp sge i64 %ms, 0
-  %t0 = call i64 @honk_mono_raw()
+  %t0 = call i64 @honk_sys_mono_ns()
   %msns = mul i64 %ms, 1000000
   %end = add i64 %t0, %msns
   call void @honk_busy(ptr %g, i1 false)
@@ -411,7 +411,7 @@ notyet:
   %dead = call i1 @honk_is_dead()
   br i1 %dead, label %out, label %clock
 clock:
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %past = icmp sge i64 %now, %end
   %late = and i1 %timed, %past
   br i1 %late, label %out, label %park
@@ -1017,7 +1017,7 @@ entry:
   call void @honk_enter_native()
   %rc = call i32 @getaddrinfo(ptr %c, ptr null, ptr %hints, ptr %res)
   call void @honk_leave_native()
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %ok = icmp eq i32 %rc, 0
   br i1 %ok, label %walk, label %fail
 walk:
@@ -1575,7 +1575,7 @@ entry:
   call void @honk_enter_native()
   %rc = call i32 @getaddrinfo(ptr %c, ptr null, ptr %hints, ptr %res)
   call void @honk_leave_native()
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %ok = icmp eq i32 %rc, 0
   br i1 %ok, label %walk, label %fail
 walk:

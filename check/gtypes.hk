@@ -452,7 +452,7 @@ func (g mut Gen) emitDrop(addr string, t i64) {
         // a raw buffer (variadic arguments being collected): freed
         let b = g.newTmp()
         g.emit(sp("%s = load ptr, ptr %s", b, addr))
-        g.emit(sp("call void @free(ptr %s)", b))
+        g.emit(sp("call void @honk_sys_free(ptr %s)", b))
         return
     }
     if !g.needsDrop(t) {
@@ -506,7 +506,7 @@ func (g mut Gen) dropFn(t i64) string {
             h.line(sp("br label %%%s", loop))
             h.put(sp("%s:\n", done))
         }
-        h.line(sp("call void @free(ptr %s)", buf))
+        h.line(sp("call void @honk_sys_free(ptr %s)", buf))
     } else if k == KPointer {
         let elem = g.c.ts.elem(t)
         let q = h.t()
@@ -529,7 +529,7 @@ func (g mut Gen) dropFn(t i64) string {
         if g.needsDrop(elem) {
             h.line(sp("call void %s(ptr %s)", g.dropFn(elem), q))
         }
-        h.line(sp("call void @free(ptr %s)", q))
+        h.line(sp("call void @honk_sys_free(ptr %s)", q))
     } else if k == KMap {
         let m = h.t()
         h.line(sp("%s = load ptr, ptr %%p", m))

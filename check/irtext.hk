@@ -4,11 +4,46 @@
 module check
 
 func runtimeIR() string {
-    return `declare void @exit(i32) noreturn
+    return `; ---------- sys: the platform layer ----------
+; The runtime and the generated code reach the platform's core services only
+; through the honk_sys_ functions (the bare-metal plan, P1): memory
+; (honk_sys_calloc, _realloc, _free, here), output (honk_sys_write, its body
+; per OS), termination (honk_sys_exit runs atexit handlers, honk_sys_exit_now
+; does not), time (honk_sys_wall_ns, _mono_ns, _sleep_ns: timeWindowsIR /
+; timePosixIR) and randomness (honk_sys_random, gnatives' randNative). On
+; hosted targets they are libc or the OS's API, inlined where small. Threads,
+; files, sockets, processes, signals and stack traces are hosted services,
+; reached by std's natives and the scheduler.
+declare void @exit(i32) noreturn
 declare void @_exit(i32) noreturn
 declare ptr @calloc(i64, i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
+
+define private ptr @honk_sys_calloc(i64 %n, i64 %size) alwaysinline {
+  %p = call ptr @calloc(i64 %n, i64 %size)
+  ret ptr %p
+}
+
+define private ptr @honk_sys_realloc(ptr %p, i64 %size) alwaysinline {
+  %q = call ptr @realloc(ptr %p, i64 %size)
+  ret ptr %q
+}
+
+define private void @honk_sys_free(ptr %p) alwaysinline {
+  call void @free(ptr %p)
+  ret void
+}
+
+define private void @honk_sys_exit(i32 %code) noreturn alwaysinline {
+  call void @exit(i32 %code)
+  unreachable
+}
+
+define private void @honk_sys_exit_now(i32 %code) noreturn alwaysinline {
+  call void @_exit(i32 %code)
+  unreachable
+}
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i64 @llvm.umax.i64(i64, i64)
@@ -41,7 +76,7 @@ declare i64 @llvm.umin.i64(i64, i64)
 !0 = !{!"branch_weights", i32 1, i32 1000000}
 {{TBAA}}
 
-define private void @honk_write(i32 %fd, ptr %p, i64 %n) {
+define private void @honk_sys_write(i32 %fd, ptr %p, i64 %n) {
 {{WRITE}}  ret void
 }
 
@@ -57,14 +92,14 @@ define private void @honk_panic(%str %msg, %str %pos) noreturn {
   %mn = extractvalue %str %msg, 1
   %pp = extractvalue %str %pos, 0
   %pn = extractvalue %str %pos, 1
-  call void @honk_write(i32 2, ptr @.panic, i64 7)
-  call void @honk_write(i32 2, ptr %mp, i64 %mn)
-  call void @honk_write(i32 2, ptr @.at, i64 8)
-  call void @honk_write(i32 2, ptr %pp, i64 %pn)
-  call void @honk_write(i32 2, ptr @.nl, i64 1)
+  call void @honk_sys_write(i32 2, ptr @.panic, i64 7)
+  call void @honk_sys_write(i32 2, ptr %mp, i64 %mn)
+  call void @honk_sys_write(i32 2, ptr @.at, i64 8)
+  call void @honk_sys_write(i32 2, ptr %pp, i64 %pn)
+  call void @honk_sys_write(i32 2, ptr @.nl, i64 1)
   call void @honk_trace()
   call void @honk_panic_more()
-  call void @exit(i32 2)
+  call void @honk_sys_exit(i32 2)
   unreachable
 }
 
@@ -87,24 +122,24 @@ log:
   %mn = extractvalue %str %msg, 1
   %pp = extractvalue %str %pos, 0
   %pn = extractvalue %str %pos, 1
-  call void @honk_write(i32 2, ptr @.panic, i64 7)
-  call void @honk_write(i32 2, ptr %mp, i64 %mn)
-  call void @honk_write(i32 2, ptr @.at, i64 8)
-  call void @honk_write(i32 2, ptr %pp, i64 %pn)
-  call void @honk_write(i32 2, ptr @.nl, i64 1)
+  call void @honk_sys_write(i32 2, ptr @.panic, i64 7)
+  call void @honk_sys_write(i32 2, ptr %mp, i64 %mn)
+  call void @honk_sys_write(i32 2, ptr @.at, i64 8)
+  call void @honk_sys_write(i32 2, ptr %pp, i64 %pn)
+  call void @honk_sys_write(i32 2, ptr @.nl, i64 1)
   ; the printing (Honk code: std/internal/trace) runs to the end, as
   ; drops do while unwinding
   call void @honk_unwind(i64 1)
   call void @honk_trace()
   call void @honk_panic_more()
   call void @honk_unwind(i64 -1)
-  call void @honk_write(i32 2, ptr @.goon, i64 56)
+  call void @honk_sys_write(i32 2, ptr @.goon, i64 56)
   ret void
 }
 
 define private ptr @honk_alloc(i64 %n) {
   %m = call i64 @llvm.umax.i64(i64 %n, i64 1)
-  %p = call ptr @calloc(i64 1, i64 %m)
+  %p = call ptr @honk_sys_calloc(i64 1, i64 %m)
   %null = icmp eq ptr %p, null
   br i1 %null, label %oom, label %ok
 oom:
@@ -166,7 +201,7 @@ define private void @honk_str_release(ptr %p) noinline {
   %last = icmp eq i64 %o, 1
   br i1 %last, label %free, label %done
 free:
-  call void @free(ptr %h)
+  call void @honk_sys_free(ptr %h)
   br label %done
 done:
   ret void
@@ -456,7 +491,7 @@ dec:
   %last = icmp eq i64 %o, 1
   br i1 %last, label %free, label %done
 free:
-  call void @free(ptr %p)
+  call void @honk_sys_free(ptr %p)
   br label %done
 done:
   ret void
@@ -803,7 +838,7 @@ wrap:
 ; honk_err_node makes a chain node holding value v and error inner (both
 ; moved in), counted once.
 define private ptr @honk_err_node(%iface %v, %err %inner) {
-  %n = call ptr @calloc(i64 1, i64 80)
+  %n = call ptr @honk_sys_calloc(i64 1, i64 80)
   store i64 1, ptr %n
   %vp = getelementptr %errnode, ptr %n, i32 0, i32 1
   store %iface %v, ptr %vp
@@ -824,7 +859,7 @@ free:
   call void @honk_err_free(ptr %ip)
   %mp = getelementptr %errnode, ptr %n, i32 0, i32 3
   %m = load ptr, ptr %mp
-  call void @free(ptr %n)
+  call void @honk_sys_free(ptr %n)
   %hasm = icmp ne ptr %m, null
   br i1 %hasm, label %more, label %done
 more:
@@ -949,10 +984,10 @@ ok:
   ret void
 fail:
   %n = extractvalue %str %e, 1
-  call void @honk_write(i32 2, ptr @.error, i64 7)
-  call void @honk_write(i32 2, ptr %p, i64 %n)
-  call void @honk_write(i32 2, ptr @.nl, i64 1)
-  call void @exit(i32 1)
+  call void @honk_sys_write(i32 2, ptr @.error, i64 7)
+  call void @honk_sys_write(i32 2, ptr %p, i64 %n)
+  call void @honk_sys_write(i32 2, ptr @.nl, i64 1)
+  call void @honk_sys_exit(i32 1)
   unreachable
 }
 
@@ -961,15 +996,15 @@ fail:
 define private void @honk_print(i32 %fd, %str %s) {
   %p = extractvalue %str %s, 0
   %n = extractvalue %str %s, 1
-  call void @honk_write(i32 %fd, ptr %p, i64 %n)
-  call void @honk_write(i32 %fd, ptr @.nl, i64 1)
+  call void @honk_sys_write(i32 %fd, ptr %p, i64 %n)
+  call void @honk_sys_write(i32 %fd, ptr @.nl, i64 1)
   ret void
 }
 
 define private void @honk_write_str(i32 %fd, %str %s) {
   %p = extractvalue %str %s, 0
   %n = extractvalue %str %s, 1
-  call void @honk_write(i32 %fd, ptr %p, i64 %n)
+  call void @honk_sys_write(i32 %fd, ptr %p, i64 %n)
   ret void
 }
 
@@ -1193,7 +1228,7 @@ entry:
 grow:
   %twice = mul i64 %need, 2
   %nc = call i64 @llvm.umax.i64(i64 %twice, i64 64)
-  %nb = call ptr @realloc(ptr %buf, i64 %nc)
+  %nb = call ptr @honk_sys_realloc(ptr %buf, i64 %nc)
   %null = icmp eq ptr %nb, null
   br i1 %null, label %oom, label %copy
 oom:
@@ -1799,7 +1834,7 @@ grow:
   %twice = mul i64 %c, 2
   %nc = call i64 @llvm.umax.i64(i64 %twice, i64 4)
   %bytes = mul i64 %nc, %size
-  %nb = call ptr @realloc(ptr %buf, i64 %bytes)
+  %nb = call ptr @honk_sys_realloc(ptr %buf, i64 %bytes)
   %null = icmp eq ptr %nb, null
   br i1 %null, label %oom, label %grown
 oom:
@@ -1838,7 +1873,7 @@ grow:
   %g1 = call i64 @llvm.umax.i64(i64 %twice, i64 %want)
   %nc = call i64 @llvm.umax.i64(i64 %g1, i64 4)
   %bytes = mul i64 %nc, %size
-  %nb = call ptr @realloc(ptr %buf, i64 %bytes)
+  %nb = call ptr @honk_sys_realloc(ptr %buf, i64 %bytes)
   %null = icmp eq ptr %nb, null
   br i1 %null, label %oom, label %grown
 oom:
@@ -1997,7 +2032,7 @@ entry:
   %ns = mul i64 %cap, 2
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %old = load ptr, ptr %slp
-  call void @free(ptr %old)
+  call void @honk_sys_free(ptr %old)
   %bytes = mul i64 %ns, 8
   %slots = call ptr @honk_alloc(i64 %bytes)
   store ptr %slots, ptr %slp
@@ -2140,11 +2175,11 @@ entry:
 have:
   %bp = getelementptr %maphdr, ptr %m, i32 0, i32 0, i32 0
   %buf = load ptr, ptr %bp
-  call void @free(ptr %buf)
+  call void @honk_sys_free(ptr %buf)
   %slp = getelementptr %maphdr, ptr %m, i32 0, i32 1
   %slots = load ptr, ptr %slp
-  call void @free(ptr %slots)
-  call void @free(ptr %m)
+  call void @honk_sys_free(ptr %slots)
+  call void @honk_sys_free(ptr %m)
   br label %done
 done:
   ret void
@@ -2172,7 +2207,7 @@ dropit:
   call void %drop(ptr %data)
   br label %free
 free:
-  call void @free(ptr %data)
+  call void @honk_sys_free(ptr %data)
   br label %done
 done:
   ret void
@@ -2438,7 +2473,7 @@ define private { %str, i1 } @honk_os_getenv(%str %key) {
 entry:
   %k = call ptr @honk_cstr(%str %key)
   %v = call ptr @getenv(ptr %k)
-  call void @free(ptr %k)
+  call void @honk_sys_free(ptr %k)
   %unset = icmp eq ptr %v, null
   br i1 %unset, label %no, label %yes
 no:
@@ -2462,7 +2497,7 @@ ap:
 go:
   %flags = phi i32 [ {{rdonly}}, %rd ], [ {{create}}, %cr ], [ {{append}}, %ap ]
   %fd = call i32 (ptr, i32, ...) @{{open}}(ptr %c, i32 %flags, i32 {{perm}})
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %bad = icmp slt i32 %fd, 0
   br i1 %bad, label %fail, label %ok
 ok:
@@ -2567,10 +2602,10 @@ dir:
   %ok2 = icmp eq i32 %r2, 0
   br i1 %ok2, label %ok, label %fail
 ok:
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   ret %err zeroinitializer
 fail:
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %e = call %err @honk_os_error(ptr @.op_remove, i64 6, %str %name, i32 %en, i64 %notexist, i64 %exist, i64 %perm)
   ret %err %e
 }
@@ -2650,7 +2685,7 @@ define private { i1, %err } @honk_os_stat(%str %name, i64 %notexist, i64 %perm) 
 entry:
   %w = call ptr @honk_wide_str(%str %name)
   %a = call i32 @GetFileAttributesW(ptr %w)
-  call void @free(ptr %w)
+  call void @honk_sys_free(ptr %w)
   %missing = icmp eq i32 %a, -1
   br i1 %missing, label %fail, label %ok
 fail:
@@ -2715,16 +2750,16 @@ entry:
   %unset = icmp eq i32 %need, 0
   br i1 %unset, label %no, label %yes
 no:
-  call void @free(ptr %wk)
+  call void @honk_sys_free(ptr %wk)
   ret { %str, i1 } zeroinitializer
 yes:
   %n64 = zext i32 %need to i64
   %bytes = mul i64 %n64, 2
   %buf = call ptr @honk_alloc(i64 %bytes)
   %got = call i32 @GetEnvironmentVariableW(ptr %wk, ptr %buf, i32 %need)
-  call void @free(ptr %wk)
+  call void @honk_sys_free(ptr %wk)
   %s = call %str @honk_narrow(ptr %buf)
-  call void @free(ptr %buf)
+  call void @honk_sys_free(ptr %buf)
   %r = insertvalue { %str, i1 } { %str zeroinitializer, i1 true }, %str %s, 0
   ret { %str, i1 } %r
 }
@@ -2737,7 +2772,7 @@ define private %str @honk_narrow(ptr %w) {
   %m = call i32 @WideCharToMultiByte(i32 65001, i32 0, ptr %w, i32 -1, ptr %buf, i32 %n, ptr null, ptr null)
   %len = sub i64 %n64, 1
   %s = call %str @honk_str_new(ptr %buf, i64 %len)
-  call void @free(ptr %buf)
+  call void @honk_sys_free(ptr %buf)
   ret %str %s
 }
 
@@ -2755,7 +2790,7 @@ entry:
   %w = call ptr @honk_wide_str(%str %ps)
   call void @honk_str_free_val(%str %ps)
   %h = call ptr @FindFirstFileW(ptr %w, ptr %data)
-  call void @free(ptr %w)
+  call void @honk_sys_free(ptr %w)
   %hi = ptrtoint ptr %h to i64
   %bad = icmp eq i64 %hi, -1
   br i1 %bad, label %fail, label %entry1
@@ -2799,13 +2834,13 @@ entry:
   %ok = icmp eq i32 %a, 0
   br i1 %ok, label %exists, label %fail
 fail:
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %e = call i32 @honk_errno()
   %f = call { i1, %err } @honk_stat_fail(%str %name, i32 %e, i64 %notexist, i64 %perm)
   ret { i1, %err } %f
 exists:
   %d = call ptr @opendir(ptr %c)
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %dir = icmp ne ptr %d, null
   br i1 %dir, label %close, label %out
 close:
@@ -2822,7 +2857,7 @@ entry:
   store %slice zeroinitializer, ptr %out
   %c = call ptr @honk_cstr(%str %name)
   %d = call ptr @opendir(ptr %c)
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   %bad = icmp eq ptr %d, null
   br i1 %bad, label %fail, label %loop
 fail:
@@ -2861,7 +2896,7 @@ func timeCommonIR() string {
 @honk_mono_start = private global i64 0
 
 define private void @honk_mono_init() {
-  %t = call i64 @honk_mono_raw()
+  %t = call i64 @honk_sys_mono_ns()
   store i64 %t, ptr @honk_mono_start
   ret void
 }
@@ -2876,7 +2911,7 @@ declare i32 @QueryPerformanceFrequency(ptr)
 declare void @Sleep(i32)
 
 ; 100 ns intervals since 1601 -> ns since 1970
-define private i64 @honk_wall_ns() {
+define private i64 @honk_sys_wall_ns() {
   %ft = alloca i64
   call void @GetSystemTimePreciseAsFileTime(ptr %ft)
   %v = load i64, ptr %ft
@@ -2885,7 +2920,7 @@ define private i64 @honk_wall_ns() {
   ret i64 %ns
 }
 
-define private i64 @honk_mono_raw() {
+define private i64 @honk_sys_mono_ns() {
   %cp = alloca i64
   %fp = alloca i64
   call i32 @QueryPerformanceCounter(ptr %cp)
@@ -2901,7 +2936,7 @@ define private i64 @honk_mono_raw() {
   ret i64 %ns
 }
 
-define private void @honk_sleep_ns(i64 %d) {
+define private void @honk_sys_sleep_ns(i64 %d) {
 entry:
   %some = icmp sgt i64 %d, 0
   br i1 %some, label %sleep, label %done
@@ -2933,17 +2968,17 @@ define private i64 @honk_clock(i32 %id) {
   ret i64 %ns
 }
 
-define private i64 @honk_wall_ns() {
+define private i64 @honk_sys_wall_ns() {
   %t = call i64 @honk_clock(i32 0)
   ret i64 %t
 }
 
-define private i64 @honk_mono_raw() {
+define private i64 @honk_sys_mono_ns() {
   %t = call i64 @honk_clock(i32 {{MONO}})
   ret i64 %t
 }
 
-define private void @honk_sleep_ns(i64 %d) {
+define private void @honk_sys_sleep_ns(i64 %d) {
 entry:
   %some = icmp sgt i64 %d, 0
   br i1 %some, label %sleep, label %done
@@ -3046,11 +3081,11 @@ define private void @honk_write_label(ptr %g) {
   %name = load %str, ptr %np
   %nb = extractvalue %str %name, 0
   %nn = extractvalue %str %name, 1
-  call void @honk_write(i32 2, ptr @.s.gr1, i64 10)
-  call void @honk_write(i32 2, ptr %ip, i64 %in)
-  call void @honk_write(i32 2, ptr @.s.gr2, i64 2)
-  call void @honk_write(i32 2, ptr %nb, i64 %nn)
-  call void @honk_write(i32 2, ptr @.s.gr3, i64 1)
+  call void @honk_sys_write(i32 2, ptr @.s.gr1, i64 10)
+  call void @honk_sys_write(i32 2, ptr %ip, i64 %in)
+  call void @honk_sys_write(i32 2, ptr @.s.gr2, i64 2)
+  call void @honk_sys_write(i32 2, ptr %nb, i64 %nn)
+  call void @honk_sys_write(i32 2, ptr @.s.gr3, i64 1)
   call void @honk_str_free_val(%str %ids)
   ret void
 }
@@ -3067,9 +3102,9 @@ entry:
   %label = and i1 %some, %notmain
   br i1 %label, label %say, label %dl
 say:
-  call void @honk_write(i32 2, ptr @.s.grin, i64 7)
+  call void @honk_sys_write(i32 2, ptr @.s.grin, i64 7)
   call void @honk_write_label(ptr %g)
-  call void @honk_write(i32 2, ptr @.s.gr6, i64 1)
+  call void @honk_sys_write(i32 2, ptr @.s.gr6, i64 1)
   br label %dl
 dl:
   %d = load i64, ptr @honk_deadlocked
@@ -3101,13 +3136,13 @@ where:
   %at = load %str, ptr %atp
   %ab = extractvalue %str %at, 0
   %an = extractvalue %str %at, 1
-  call void @honk_write(i32 2, ptr @.s.gr4, i64 13)
-  call void @honk_write(i32 2, ptr %op, i64 %oplen)
-  call void @honk_write(i32 2, ptr @.s.gr5, i64 4)
-  call void @honk_write(i32 2, ptr %ab, i64 %an)
+  call void @honk_sys_write(i32 2, ptr @.s.gr4, i64 13)
+  call void @honk_sys_write(i32 2, ptr %op, i64 %oplen)
+  call void @honk_sys_write(i32 2, ptr @.s.gr5, i64 4)
+  call void @honk_sys_write(i32 2, ptr %ab, i64 %an)
   br label %eol
 eol:
-  call void @honk_write(i32 2, ptr @.s.gr6, i64 1)
+  call void @honk_sys_write(i32 2, ptr @.s.gr6, i64 1)
   br label %loop
 done:
   ret void
@@ -3380,7 +3415,7 @@ retire:
   ; this worker may have been the one woken for queued work: pass it on
   call void @honk_pool_fill(i64 %id)
   call void @honk_unlock()
-  call void @free(ptr %w)
+  call void @honk_sys_free(ptr %w)
   ret void
 pick:
   %g = call ptr @honk_ptrs_shift(ptr %qp)
@@ -3397,7 +3432,7 @@ wait:
   br label %loop
 run:
   store ptr %g, ptr %wcur
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   store i64 %now, ptr %wsince
   store ptr %g, ptr @honk_cur
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
@@ -3491,7 +3526,7 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
   store i64 %pool, ptr %pp
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_init(ptr %cp)
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %stp = getelementptr %gr, ptr %g, i32 0, i32 17
   store i64 %now, ptr %stp
   %l = load i64, ptr @honk_live
@@ -3504,7 +3539,7 @@ define private ptr @honk_new_g(%str %name, i64 %pool) {
 ; busy marks g as running without blocking from now on (on: true), or as
 ; blocked (the lock is held)
 define private void @honk_busy(ptr %g, i1 %on) {
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %v = select i1 %on, i64 %now, i64 0
   %bp = getelementptr %gr, ptr %g, i32 0, i32 16
   store i64 %v, ptr %bp
@@ -3520,7 +3555,7 @@ define private void @honk_free_g(ptr %g) {
   call void @honk_coro_free(ptr %g)
   %cp = getelementptr %gr, ptr %g, i32 0, i32 6
   call void @honk_cond_destroy(ptr %cp)
-  call void @free(ptr %g)
+  call void @honk_sys_free(ptr %g)
   ret void
 }
 
@@ -3734,7 +3769,7 @@ entry:
   %id1 = add i64 %id, 1
   store i64 %id1, ptr @honk_next_timer
   store i64 %id1, ptr %t
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %pos = call i64 @llvm.smax.i64(i64 %d, i64 0)
   %capd = call i64 @llvm.smin.i64(i64 %pos, i64 4611686018427387904) ; no overflow
   %dl = add i64 %now, %capd
@@ -3777,7 +3812,7 @@ stop:
   %f = load %fn, ptr %fp
   %env = extractvalue %fn %f, 1
   call void @honk_fn_release(ptr %env)
-  call void @free(ptr %t)
+  call void @honk_sys_free(ptr %t)
   ret i1 true
 none:
   call void @honk_unlock()
@@ -3792,7 +3827,7 @@ define private void @honk_timer_run(ptr %t) {
   %env = extractvalue %fn %f, 1
   call void %code(ptr %env)
   call void @honk_fn_release(ptr %env)
-  call void @free(ptr %t)
+  call void @honk_sys_free(ptr %t)
   ret void
 }
 
@@ -3864,7 +3899,7 @@ free:
   call void @honk_cond_destroy(ptr %cp)
   %mxp = getelementptr %gr, ptr %g, i32 0, i32 25
   call void @honk_mx_destroy(ptr %mxp)
-  call void @free(ptr %g)
+  call void @honk_sys_free(ptr %g)
   call void @honk_unlock()
   ret void
 }
@@ -4051,7 +4086,7 @@ entry:
   %none = icmp eq ptr %m, null
   br i1 %none, label %plain, label %some
 plain:
-  call void @honk_sleep_ns(i64 %d)
+  call void @honk_sys_sleep_ns(i64 %d)
   ret void
 some:
   %pos = icmp sgt i64 %d, 0
@@ -4060,7 +4095,7 @@ out0:
   ret void
 start:
   %g = call ptr @honk_cur_g()
-  %t0 = call i64 @honk_mono_raw()
+  %t0 = call i64 @honk_sys_mono_ns()
   %end = add i64 %t0, %d
   %dlp = getelementptr %gr, ptr %g, i32 0, i32 15
   %stp = getelementptr %gr, ptr %g, i32 0, i32 10
@@ -4077,7 +4112,7 @@ loop:
   %dead = and i1 %dz, %nth
   br i1 %dead, label %out, label %check
 check:
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %left = sub i64 %end, %now
   %more = icmp sgt i64 %left, 0
   br i1 %more, label %wait, label %out
@@ -4109,7 +4144,7 @@ entry:
   call void @honk_lock()
   br label %tick
 tick:
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   store i64 0, ptr %ip
   store i64 10000000, ptr %waitp
   call void @honk_timers_due(i64 %now, ptr %waitp)
@@ -4251,7 +4286,7 @@ say:
   %s8 = call %str @honk_str_concat(%str %s7, %str %w5)
   %mp = extractvalue %str %s8, 0
   %mn = extractvalue %str %s8, 1
-  call void @honk_write(i32 2, ptr %mp, i64 %mn)
+  call void @honk_sys_write(i32 2, ptr %mp, i64 %mn)
   ; the pieces and the message are the monitor's own
   call void @honk_str_free_val(%str %ids)
   call void @honk_str_free_val(%str %rs)
@@ -4557,8 +4592,8 @@ sched:
 done:
   ret i64 %n
 bad:
-  call void @honk_write(i32 2, ptr @.cbforeign, i64 151)
-  call void @_exit(i32 2) ; no atexit handlers: it may run in one
+  call void @honk_sys_write(i32 2, ptr @.cbforeign, i64 151)
+  call void @honk_sys_exit_now(i32 2) ; no atexit handlers: it may run in one
   unreachable
 }
 
@@ -4800,16 +4835,16 @@ body:
 freebuf:
   %bp = getelementptr %chan, ptr %c, i32 0, i32 5
   %buf = load ptr, ptr %bp
-  call void @free(ptr %buf)
+  call void @honk_sys_free(ptr %buf)
   %rq = getelementptr %chan, ptr %c, i32 0, i32 8, i32 0
   %rqb = load ptr, ptr %rq
-  call void @free(ptr %rqb)
+  call void @honk_sys_free(ptr %rqb)
   %sq = getelementptr %chan, ptr %c, i32 0, i32 9, i32 0
   %sqb = load ptr, ptr %sq
-  call void @free(ptr %sqb)
+  call void @honk_sys_free(ptr %sqb)
   %mx = getelementptr %chan, ptr %c, i32 0, i32 10
   call void @honk_mx_destroy(ptr %mx)
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   br label %out
 out:
   ret void
@@ -5520,7 +5555,7 @@ deqone:
 dequeued:
   %sd = load i64, ptr %st
   call void @honk_sel_locks(ptr %arms, i64 %n, i1 false)
-  call void @free(ptr %ws)
+  call void @honk_sys_free(ptr %ws)
   %done = icmp ne i64 %sd, 0
   %fine0 = or i1 %ok, %done
   br i1 %fine0, label %woke, label %stopped
@@ -5680,7 +5715,7 @@ define private i32 @honk_thread_entry(ptr %rec) {
   %fn = load ptr, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
-  call void @free(ptr %rec)
+  call void @honk_sys_free(ptr %rec)
   %st = call ptr @honk_thread_stack()
   call void %fn(ptr %arg)
   call void @honk_thread_unstack(ptr %st)
@@ -5913,7 +5948,7 @@ define private ptr @honk_thread_entry(ptr %rec) {
   %fn = load ptr, ptr %rec
   %ap = getelementptr ptr, ptr %rec, i64 1
   %arg = load ptr, ptr %ap
-  call void @free(ptr %rec)
+  call void @honk_sys_free(ptr %rec)
   %st = call ptr @honk_thread_stack()
   call void %fn(ptr %arg)
   call void @honk_thread_unstack(ptr %st)
@@ -6127,7 +6162,7 @@ define private ptr @honk_wide_str(%str %s) {
 define private i1 @honk_is_executable(%str %path) {
   %w = call ptr @honk_wide_str(%str %path)
   %a = call i32 @GetFileAttributesW(ptr %w)
-  call void @free(ptr %w)
+  call void @honk_sys_free(ptr %w)
   %missing = icmp eq i32 %a, -1
   %dirbit = and i32 %a, 16
   %isdir = icmp ne i32 %dirbit, 0
@@ -6402,10 +6437,10 @@ created:
   call void @honk_close_if(ptr %c1)
   call void @honk_close_if(ptr %c2)
   call void @ReleaseSRWLockExclusive(ptr @honk_spawn_mu)
-  call void @free(ptr %wpath)
-  call void @free(ptr %wcmd)
-  call void @free(ptr %wdir)
-  call void @free(ptr %wenv)
+  call void @honk_sys_free(ptr %wpath)
+  call void @honk_sys_free(ptr %wcmd)
+  call void @honk_sys_free(ptr %wdir)
+  call void @honk_sys_free(ptr %wenv)
   br i1 %failed, label %fail, label %run
 fail:
   call void @honk_close_if(ptr %q0)
@@ -6522,10 +6557,10 @@ closedir:
   %cd = call i32 @closedir(ptr %d)
   br label %no
 yes:
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   ret i1 true
 no:
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   ret i1 false
 }
 
@@ -6543,7 +6578,7 @@ define private ptr @honk_thread_run(ptr %job) {
 define private void @honk_thread_join(ptr %tid) {
   %t = load i64, ptr %tid
   %r = call i32 @pthread_join(i64 %t, ptr null)
-  call void @free(ptr %tid)
+  call void @honk_sys_free(ptr %tid)
   ret void
 }
 
@@ -6714,12 +6749,12 @@ loop:
   %end = icmp eq ptr %e, null
   br i1 %end, label %done, label %body
 body:
-  call void @free(ptr %e)
+  call void @honk_sys_free(ptr %e)
   %i1 = add i64 %i, 1
   store i64 %i1, ptr %ip
   br label %loop
 done:
-  call void @free(ptr %arr)
+  call void @honk_sys_free(ptr %arr)
   ret void
 }
 
@@ -6785,8 +6820,8 @@ spawned:
   call void @honk_close_fd_if(ptr %e1)
   call void @honk_close_fd_if(ptr %e2)
   call void @honk_spawn_unlock()
-  call void @free(ptr %cpath)
-  call void @free(ptr %cdirp)
+  call void @honk_sys_free(ptr %cpath)
+  call void @honk_sys_free(ptr %cdirp)
   call void @honk_cstr_array_free(ptr %argv)
   br i1 %inherit, label %freed, label %freeenv
 freeenv:
@@ -7116,7 +7151,7 @@ held:
     if key == "std/os.exit" {
         return `
   %c = trunc i64 %p0 to i32
-  call void @exit(i32 %c)
+  call void @honk_sys_exit(i32 %c)
   unreachable`, true
     }
     if key == "std/os.lookup_env" {
@@ -7176,7 +7211,7 @@ held:
   %s = load %str, ptr %p0
   %c = call ptr @honk_cstr(%str %s)
   %r = call double @strtod(ptr %c, ptr null)
-  call void @free(ptr %c)
+  call void @honk_sys_free(ptr %c)
   ret double %r`, true
     }
     if key == "std/strings.Repeat" {
@@ -7225,7 +7260,7 @@ held:
     }
     if key == "std/time.mono_ns" {
         return `
-  %now = call i64 @honk_mono_raw()
+  %now = call i64 @honk_sys_mono_ns()
   %start = load i64, ptr @honk_mono_start
   %d = sub i64 %now, %start
   %r = add i64 %d, 1
@@ -7238,7 +7273,7 @@ held:
     }
     if key == "std/time.wall_ns" {
         return `
-  %r = call i64 @honk_wall_ns()
+  %r = call i64 @honk_sys_wall_ns()
   ret i64 %r`, true
     }
     return "", false

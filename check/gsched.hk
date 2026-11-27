@@ -286,7 +286,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
     }
     h.line("call void @honk_unwind(i64 1)") // whether f ended or was stopped
     if ifaceData != "" {
-        h.line(sp("call void @free(ptr %s)", ifaceData))
+        h.line(sp("call void @honk_sys_free(ptr %s)", ifaceData))
     }
     if isValue {
         h.line(sp("call void @honk_fn_release(ptr %s)", fenv))
@@ -313,7 +313,7 @@ func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.Cal
         h.line(sp("call void @honk_chan_close(ptr %s, %%str %s)", rc, ps))
         h.line(sp("call void @honk_chan_release(ptr %s)", rc))
     }
-    h.line("call void @free(ptr %env)")
+    h.line("call void @honk_sys_free(ptr %env)")
     h.line("ret void")
     h.put("}\n\n")
     append(mut g.helperDefs, h.sb)
