@@ -1574,7 +1574,7 @@ qsort(mut xs, 8, 4, byValue)
 
 ## Freestanding programs
 
-*Experimental* (the bare-metal plan, P3). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`, the only one for now). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
+*Experimental* (the bare-metal plan, P3 and P4). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`, the only one for now). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
 
 The board is an ordinary Honk module, trusted (so it may use `asm`, with system instructions such as `hlt` and `msr`, and `std/volatile`), whose functions the runtime calls for its platform services:
 
@@ -1587,10 +1587,13 @@ The board is an ordinary Honk module, trusted (so it may use `asm`, with system 
 | `exit(code i64)` | the end of the program (main returning, panics, errors) |
 | `now() i64`, `sleep(ns i64)` | optional: a clock in nanoseconds, a pause (`time`) |
 | `random(buf mut []u8) bool` | optional: randomness (`crypto/rand`; without it, a compile error) |
+| `read(fd i64, buf mut []u8) i64` | optional: input (`os.Stdin`), bytes read, 0 at the end; without it, input ends at once |
 
-The compiler writes the entry, `_start` (section `.text.boot`, which `link.ld` puts first): it sets the stack at the linker symbol `__stack_top`, turns on the FP/SIMD unit, zeroes `__bss_start`..`__bss_end`, and runs `main`. `std/volatile` reads and writes memory by address (`Load8`..`Load64`, `Store8`..`Store64`, each access done once and in order, for device registers; `Copy` and `Fill` for raw memory); only trusted modules may import it. Panics print their message without a stack trace. Goroutines and threads are refused for now, as are the hosted services (files, processes, sockets, time zones): see the plan's P4.
+The compiler writes the entry, `_start` (section `.text.boot`, which `link.ld` puts first): it sets the stack at the linker symbol `__stack_top`, turns on the FP/SIMD unit, zeroes `__bss_start`..`__bss_end`, and runs `main`. `std/volatile` reads and writes memory by address (`Load8`..`Load64`, `Store8`..`Store64`, each access done once and in order, for device registers; `Copy` and `Fill` for raw memory); only trusted modules may import it. Panics print their message without a stack trace.
 
-`examples/bare_virt` is a board for QEMU's aarch64 `virt` machine (a PL011 UART, semihosting exit, size-class free lists over 128 MB) and a program on it; `honk run` runs an image through `$HONK_EXEC` (`scripts/qemu-virt.sh`), and `scripts/bare.py` runs every example on that board and compares the results.
+What needs an operating system is a compile error at the program's line that leads to it, naming the standard library calls in between: `main.hk:19:5: os.open_fd needs files, which -os none does not have (through os.ReadFile → os.Open → os.openMode)`. Refused: files and directories, processes (`os/exec`), sockets (`net` and above), signals, the system's certificate store, threads (`p.Go`, `thread.Spawn`, `thread.NewPool`, `time.AfterFunc`), and `crypto/rand` on a board without `random`. A hosted function reached only through an interface's method table (an `os.File`'s `Seek` when the file is used as an `io.Writer`) is not an error: it panics if it is ever called. The rest works with one goroutine on one CPU: channels and `select` (an operation that would wait is the deadlock panic), `sync.Mutex`, `routine` (ID 1, `NumCPU` 1), `os.Args()` (`["main"]`), an empty environment, `time` in UTC (Go's `Local` without zone data), and `math` through Go's own algorithms instead of libm (the same results as Go's portable code).
+
+`examples/bare_virt` is a board for QEMU's aarch64 `virt` machine (a PL011 UART, the PL031 clock with the generic timer, semihosting exit, size-class free lists over 128 MB) and a program on it; `honk run` runs an image through `$HONK_EXEC` (`scripts/qemu-virt.sh`), and `scripts/bare.py` runs every example on that board and compares the results.
 
 ## Standard library
 

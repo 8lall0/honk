@@ -1,0 +1,28 @@
+// What a freestanding program (-os none, the board in the platform file)
+// cannot do: each use of a hosted service is an error at the program's
+// line, with the standard library calls leading to it. A File used as an
+// io.Writer builds (its Seek, reachable only through the interface, would
+// panic if called).
+module main
+
+import "crypto/rand"
+import "fmt"
+import "net"
+import "os"
+import "thread"
+
+func work(n i64) {
+    fmt.Println(n)
+}
+
+func main() {
+    let data, err = os.ReadFile("config.txt")
+    fmt.Println(len(data), err)
+    let p = thread.NewPool(2)
+    p.Go(work(1))
+    let _c, derr = net.Dial("tcp", "example.com:80")
+    fmt.Println(derr)
+    fmt.Println(rand.Text())
+    let mut out = os.Stdout()
+    let _, _ = fmt.Fprintln(mut out, "to an io.Writer")
+}

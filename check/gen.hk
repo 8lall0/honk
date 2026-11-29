@@ -4,6 +4,7 @@ module check
 
 import "load"
 import "math"
+import "slices"
 import "sort"
 import "strconv"
 import "strings"
@@ -94,7 +95,12 @@ struct Gen {
     intrinsics    map[string]bool
     stdUsed       map[i64]bool
     stdQueue      []i64
-    sentinels     map[i64]i64 // sentinel constant → its bit
+    reached       map[i64]reachSite // a std function or instance → where it was first referred to (platformErrIn's chain)
+    dynRef        bool              // the reference being made is an interface's method table (thunk)
+    hostedFns     []hostedFn        // -os none: natives compiled to a panic, judged by checkHosted at the end
+    platformSeen  map[string]bool   // platformErrIn's reports so far: one per program position and missing service
+    lastPos       syntax.Pos        // the position of the statement or call being compiled
+    sentinels     map[i64]i64       // sentinel constant → its bit
     sentinelN     i64
     utabs         map[string]i64
     methodIDs     map[string]i64
@@ -107,6 +113,7 @@ struct Gen {
     fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
     platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
     platformIds   map[string]i64    // ... their FuncDecl ids (named once the functions are generated)
+    mathPorts     map[string]i64    // -os none: math natives (Sin...) → their Honk bodies' ids (std/math/port.hk: sin...)
     isBound       []i64             // the symbols of is bindings made so far (logical)
     traceOverflow string            // and its Overflow, which honk_overflow calls
     dbg           string
@@ -238,6 +245,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
         let none []string
         return "", none, true, take(mut g.c), noLeafs, false
     }
+    g.checkHosted()
     if len(g.errs) > 0 {
         let mut errs = take(mut g.errs)
         sort.Strings(mut errs)
@@ -274,7 +282,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     if goos == "none" {
         // freestanding: _start (the board's link.ld places .text.boot first)
         // runs honk_start, which runs main and exits through the board
-        if g.usesGo || g.schedUsed {
+        if g.usesGo && len(g.errs) == 0 {
             g.errorf(syntax.Pos{}, "goroutines and threads need a platform with threads; -os none has none yet")
         }
         let sig, _ = g.c.info.Sigs.get(mainFn)
@@ -338,8 +346,9 @@ func (g mut Gen) platformSetup(p load.Program) {
         g.errorf(syntax.Pos{}, "-os none needs a platform: a line `platform <dir>` in honk.mod naming the board module")
         return
     }
-    let want = []string{"alloc", "realloc", "free", "write", "exit", "now", "sleep", "random"}
-    let sigs = []string{"func(i64) u64", "func(u64, i64) u64", "func(u64)", "func(i64, []u8) i64", "func(i64)", "func() i64", "func(i64)", "func(mut []u8) bool"}
+    let want = []string{"alloc", "realloc", "free", "write", "exit", "now", "sleep", "random", "read"}
+    let sigs = []string{"func(i64) u64", "func(u64, i64) u64", "func(u64)", "func(i64, []u8) i64", "func(i64)", "func() i64", "func(i64)", "func(mut []u8) bool",
+        "func(i64, mut []u8) i64"}
     for i in 0..len(want) {
         let id = stdFuncId(p, p.Platform, want[i])
         if id < 0 {
@@ -354,6 +363,13 @@ func (g mut Gen) platformSetup(p load.Program) {
             continue
         }
         g.platformIds.set(clone(want[i]), id)
+    }
+    // no libm: Go's pure math, in std/math/port.hk
+    for name in []string{"Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2", "Exp", "Log", "Log2", "Log10", "Pow", "Hypot", "Mod"} {
+        let id = stdFuncId(p, "std/math", strings.ToLower(name))
+        if id >= 0 {
+            g.mathPorts.set(clone(name), id)
+        }
     }
 }
 
@@ -445,6 +461,146 @@ func (c Checker) usesGoroutines() bool {
 }
 
 // ---------- helpers ----------
+
+// reachSite is where a function was first referred to: the function
+// being compiled then (-1: none), the statement or call, and whether
+// through an interface's method table (a call that may never happen).
+struct reachSite {
+    from i64
+    pos  syntax.Pos
+    dyn  bool
+}
+
+// hostedFn is a native that needs what -os none lacks: compiled to a
+// panic, an error unless only method tables lead to it (checkHosted).
+struct hostedFn {
+    fd   i64
+    pos  syntax.Pos
+    what string
+}
+
+// checkHosted reports the natives of g.hostedFns that the program calls
+// directly; those reached only through interfaces' method tables (a
+// File's Seek when a File is an io.Writer) panic if ever called.
+func (g mut Gen) checkHosted() {
+    // per program position and service, the shortest chain
+    let mut best map[string]i64
+    let mut msgs map[string]string
+    let mut order []string
+    for h in clone(g.hostedFns) {
+        if g.chainDyn(h.fd) {
+            continue
+        }
+        let key, msg, n = g.platformMsg(h.fd, h.pos, g.displayName(h.fd), h.what)
+        if g.platformSeen.has(key) {
+            continue
+        }
+        if !best.has(key) {
+            append(mut order, clone(key))
+        } else {
+            let b, _ = best.get(key)
+            if b <= n {
+                continue
+            }
+        }
+        best.set(clone(key), n)
+        msgs.set(key, msg)
+    }
+    for key in order {
+        let msg, _ = msgs.getClone(key)
+        g.platformSeen.set(clone(key), true)
+        append(mut g.errs, msg)
+    }
+}
+
+// chainDyn reports whether the chain of first references leading to fd
+// passes through a method table.
+func (g Gen) chainDyn(fd i64) bool {
+    let mut cur = fd
+    let mut seen map[i64]bool
+    for let mut n = 0; n < 64 && cur >= 0 && g.reached.has(cur) && !seen.has(cur); n++ {
+        seen.set(cur, true)
+        let r, _ = g.reached.get(cur)
+        if r.dyn {
+            return true
+        }
+        if !g.inStdFunc(cur) {
+            return false
+        }
+        cur = r.from
+    }
+    return false
+}
+
+// platformErrIn reports that subject, at pos in function fd, needs what
+// the platform lacks; when fd is in std, at the program's code leading
+// to it, with the standard library functions in between (os.ReadFile →
+// os.Open → os.open_fd). One report per program position and service.
+func (g mut Gen) platformErrIn(fd i64, pos syntax.Pos, subject string, what string) {
+    let key, msg, _n = g.platformMsg(fd, pos, subject, what)
+    if g.platformSeen.has(key) {
+        return
+    }
+    g.platformSeen.set(key, true)
+    append(mut g.errs, msg)
+}
+
+// platformMsg is platformErrIn's report: its key (the program's position
+// and the service), the message and the length of its chain.
+func (g Gen) platformMsg(fd i64, pos syntax.Pos, subject string, what string) (string, string, i64) {
+    let mut at = pos
+    let mut chain []string
+    let mut cur = fd
+    let mut seen map[i64]bool
+    for let mut n = 0; n < 64 && cur >= 0 && g.inStdFunc(cur) && !seen.has(cur); n++ {
+        seen.set(cur, true)
+        append(mut chain, g.displayName(cur))
+        if !g.reached.has(cur) {
+            break
+        }
+        let r, _ = g.reached.get(cur)
+        if r.pos.Line > 0 {
+            at = r.pos
+        }
+        cur = r.from
+    }
+    if len(chain) > 0 && chain[0] == subject {
+        chain = clone(chain[1:])
+    }
+    slices.Reverse(mut chain)
+    let mut via = ""
+    if len(chain) > 0 {
+        via = sp(" (through %s)", strings.Join(chain, " → "))
+    }
+    let msg = sp("%s: %s needs %s, which -os none does not have%s", g.c.posText(at), subject, what, via)
+    return g.c.posText(at) + "|" + what, msg, len(chain)
+}
+
+// inStdFunc reports whether function fd is in the standard library (a
+// generic instance counts as its template's module).
+func (g Gen) inStdFunc(fd i64) bool {
+    let loc, _ = g.c.funcLoc.get(fd)
+    return isStdPath(g.c.modPaths[loc.Mod])
+}
+
+// displayName is a function's name as Go would print it: module.name.
+func (g Gen) displayName(fd i64) string {
+    let loc, _ = g.c.funcLoc.get(fd)
+    let mut mod = g.c.modPaths[loc.Mod]
+    if strings.HasPrefix(mod, "std/") {
+        mod = clone(mod[4:])
+    }
+    if mod == "" {
+        mod = "main"
+    }
+    let parts = strings.Split(mod, "/")
+    let mut name = g.c.instName(fd)
+    if name == "" {
+        let n, _ = g.fnNames.getClone(fd)
+        name = n
+    }
+    return parts[len(parts) - 1] + "." + name
+}
 
 func (g mut Gen) errorf(pos syntax.Pos, what string) {
     let msg = sp("%s: not supported by honk build yet: %s", g.c.posText(pos), what)
@@ -614,6 +770,13 @@ func (g mut Gen) fnNameById(fd i64) string {
         // std functions and generic instances are compiled when used
         g.stdUsed.set(fd, true)
         append(mut g.stdQueue, fd)
+        g.reached.set(fd, reachSite{ from: g.fd, pos: g.lastPos, dyn: g.dynRef })
+    } else if !g.dynRef && fd != g.fd && g.reached.has(fd) {
+        // a direct reference is a better reason than a method table's
+        let r, _ = g.reached.get(fd)
+        if r.dyn {
+            g.reached.set(fd, reachSite{ from: g.fd, pos: g.lastPos, dyn: false })
+        }
     }
     if inst && !g.fnNames.has(fd) {
         g.fnNames.set(fd, g.c.instName(fd))
@@ -863,6 +1026,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         return g.nativeFunction(p, fd, sig)
     }
     g.fd = fd.Id
+    g.lastPos = fd.Pos
     g.results = clone(g.c.ts.list[sig].Results)
     g.tmp = 0
     g.label = 0

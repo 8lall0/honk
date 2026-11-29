@@ -1,6 +1,7 @@
 // Package board is a platform for QEMU's aarch64 virt machine: output on its
 // PL011 UART, exit through semihosting, memory from a heap region of RAM
-// (size-class free lists).
+// (size-class free lists), the time from its PL031 real-time clock and the
+// generic timer.
 // Run with: qemu-system-aarch64 -M virt -cpu cortex-a53 -m 256M -nographic
 // -semihosting -kernel <image>.
 module board
@@ -8,6 +9,7 @@ module board
 import "volatile"
 
 let uart u64 = 0x09000000 // PL011 data register
+let rtc u64 = 0x09010000  // PL031 data register: seconds since 1970 (QEMU starts it at the host's time)
 
 // Memory (link.ld): RAM from 0x40000000; the image at 0x40080000, its stack
 // below 0x48000000, the heap from there to the end of 256 MB. The heap
@@ -17,6 +19,11 @@ let heapStart u64 = 0x48000000
 let heapEnd u64 = 0x50000000
 let classes = 40
 let firstBlock u64 = 0x48001000
+
+// now's state, in the heap's first page after the free lists: the clock's
+// seconds and the timer's count when first read (0: not yet).
+let clockBase u64 = 0x48000800
+let countBase u64 = 0x48000808
 
 // classOf is the size class of n bytes: blocks of 16 << class bytes.
 func classOf(n u64) i64 {
@@ -101,4 +108,24 @@ func exit(code i64) {
     asm(in op: "x0", in block: "x1") {
         hlt #0xf000
     }
+}
+
+// now is the time in nanoseconds since 1970: the real-time clock's seconds
+// when first called, then the generic timer's ticks since.
+func now() i64 {
+    let mut count u64 = 0
+    let mut freq u64 = 0
+    asm(out count: "x0", out freq: "x1") {
+        isb
+        mrs x0, cntvct_el0
+        mrs x1, cntfrq_el0
+    }
+    if volatile.Load64(countBase) == 0 {
+        volatile.Store64(clockBase, u64(volatile.Load32(rtc)))
+        volatile.Store64(countBase, count)
+    }
+    let ticks = count - volatile.Load64(countBase)
+    let secs = ticks / freq
+    let frac = (ticks % freq) * 1000000000 / freq
+    return i64(volatile.Load64(clockBase) + secs) * 1000000000 + i64(frac)
 }

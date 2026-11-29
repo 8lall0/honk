@@ -1,0 +1,630 @@
+module math
+
+import "math/bits"
+
+// Go's pure math (sin.go, tan.go, trig_reduce.go, asin.go, atan.go,
+// atan2.go, exp.go, log.go, log10.go, pow.go, hypot.go, mod.go, frexp.go,
+// ldexp.go, modf.go): the bodies of the natives Sin, Cos... on -os none,
+// where there is no libm (hosted programs call libm's). The same
+// algorithms as Go without assembly, so the same results.
+
+let fmask u64 = 0x7FF
+let fshift = 52
+let fbias = 1023
+
+// Signbit reports whether x is negative or negative zero.
+func Signbit(x f64) bool {
+    return Float64bits(x) & (u64(1) << 63) != 0
+}
+
+// Copysign returns a value with the magnitude of f and the sign of sign.
+func Copysign(f f64, sign f64) f64 {
+    let signBit = u64(1) << 63
+    return Float64frombits(Float64bits(f) & ^signBit | Float64bits(sign) & signBit)
+}
+
+// normalize returns a normal number y and exponent exp with x == y × 2**exp.
+func normalize(x f64) (f64, i64) {
+    if Abs(x) < 2.2250738585072014e-308 {
+        return x * 4503599627370496.0, -52
+    }
+    return x, 0
+}
+
+// Frexp breaks f into a normalized fraction and an integral power of two:
+// f == frac × 2**exp, with the absolute value of frac in [½, 1). Frexp(±0)
+// = ±0, 0; Frexp(±Inf) = ±Inf, 0; Frexp(NaN) = NaN, 0.
+func Frexp(f f64) (f64, i64) {
+    if f == 0 || IsInf(f, 0) || IsNaN(f) {
+        return f, 0
+    }
+    let y, e = normalize(f)
+    let mut x = Float64bits(y)
+    let exp = e + i64((x >> fshift) & fmask) - fbias + 1
+    x &= ^(fmask << fshift)
+    x |= u64(-1 + fbias) << fshift
+    return Float64frombits(x), exp
+}
+
+// Ldexp is the inverse of Frexp: frac × 2**exp. Ldexp(±0, exp) = ±0;
+// Ldexp(±Inf, exp) = ±Inf; Ldexp(NaN, exp) = NaN.
+func Ldexp(frac f64, exp i64) f64 {
+    if frac == 0 || IsInf(frac, 0) || IsNaN(frac) {
+        return frac
+    }
+    let y, e = normalize(frac)
+    let mut x = Float64bits(y)
+    let mut ex = exp + e + i64((x >> fshift) & fmask) - fbias
+    if ex < -1075 {
+        return Copysign(0.0, y) // underflow
+    }
+    if ex > 1023 {
+        // overflow
+        if y < 0 {
+            return Inf(-1)
+        }
+        return Inf(1)
+    }
+    let mut m = 1.0
+    if ex < -1022 {
+        // denormal
+        ex += 53
+        m = 1.0 / 9007199254740992.0
+    }
+    x &= ^(fmask << fshift)
+    x |= u64(ex + fbias) << fshift
+    return m * Float64frombits(x)
+}
+
+// Modf returns the integer and fractional parts of f, both with f's sign.
+func Modf(f f64) (f64, f64) {
+    let integer = Trunc(f)
+    return integer, Copysign(f - integer, f)
+}
+
+// ---------- sine, cosine, tangent ----------
+
+let sinCoef = [6]f64{1.58962301576546568060e-10, -2.50507477628578072866e-8, 2.75573136213857245213e-6, -1.98412698295895385996e-4,
+    8.33333333332211858878e-3, -1.66666666666666307295e-1}
+let cosCoef = [6]f64{-1.13585365213876817300e-11, 2.08757008419747316778e-9, -2.75573141792967388112e-7, 2.48015872888517045348e-5,
+    -1.38888888888730564116e-3, 4.16666666666665929218e-2}
+let pi4a = 7.85398125648498535156e-1  // 0x3fe921fb40000000, Pi/4 split into three parts
+let pi4b = 3.77489470793079817668e-8  // 0x3e64442d00000000
+let pi4c = 2.69515142907905952645e-15 // 0x3ce8469898cc5170
+
+// reduceThreshold: arguments past it are reduced by trigReduce (Payne-Hanek)
+let reduceThreshold = 536870912.0
+
+// octant is Go's reduction for x below reduceThreshold: j (0..7) and z,
+// x - j×Pi/4.
+func octant(x f64) (u64, f64) {
+    if x >= reduceThreshold {
+        return trigReduce(x)
+    }
+    let mut j = u64(x * (4.0 / Pi))
+    let mut y = f64(j)
+    if j & 1 == 1 {
+        j++
+        y += 1.0
+    }
+    j &= 7
+    return j, ((x - y * pi4a) - y * pi4b) - y * pi4c
+}
+
+func sinPoly(z f64, zz f64) f64 {
+    return z + z * zz * (((((sinCoef[0] * zz + sinCoef[1]) * zz + sinCoef[2]) * zz + sinCoef[3]) * zz + sinCoef[4]) * zz + sinCoef[5])
+}
+
+func cosPoly(zz f64) f64 {
+    return 1.0 - 0.5 * zz + zz * zz * (((((cosCoef[0] * zz + cosCoef[1]) * zz + cosCoef[2]) * zz + cosCoef[3]) * zz + cosCoef[4]) * zz + cosCoef[5])
+}
+
+func cos(x f64) f64 {
+    if IsNaN(x) || IsInf(x, 0) {
+        return NaN()
+    }
+    let mut sign = false
+    let mut j, z = octant(Abs(x))
+    if j > 3 {
+        j -= 4
+        sign = !sign
+    }
+    if j > 1 {
+        sign = !sign
+    }
+    let zz = z * z
+    let mut y = 0.0
+    if j == 1 || j == 2 {
+        y = sinPoly(z, zz)
+    } else {
+        y = cosPoly(zz)
+    }
+    if sign {
+        return -y
+    }
+    return y
+}
+
+func sin(x f64) f64 {
+    if x == 0 || IsNaN(x) {
+        return x // ±0 and NaN
+    }
+    if IsInf(x, 0) {
+        return NaN()
+    }
+    let mut sign = false
+    let mut a = x
+    if a < 0 {
+        a = -a
+        sign = true
+    }
+    let mut j, z = octant(a)
+    if j > 3 {
+        sign = !sign
+        j -= 4
+    }
+    let zz = z * z
+    let mut y = 0.0
+    if j == 1 || j == 2 {
+        y = cosPoly(zz)
+    } else {
+        y = sinPoly(z, zz)
+    }
+    if sign {
+        return -y
+    }
+    return y
+}
+
+let tanP = [3]f64{-1.30936939181383777646e4, 1.15351664838587416140e6, -1.79565251976484877988e7}
+let tanQ = [5]f64{1.0, 1.36812963470692954678e4, -1.32089234440210967447e6, 2.50083801823357915839e7, -5.38695755929454629881e7}
+
+func tan(x f64) f64 {
+    if x == 0 || IsNaN(x) {
+        return x
+    }
+    if IsInf(x, 0) {
+        return NaN()
+    }
+    let mut sign = false
+    let mut a = x
+    if a < 0 {
+        a = -a
+        sign = true
+    }
+    let mut j = u64(0)
+    let mut z = 0.0
+    if a >= reduceThreshold {
+        j, z = trigReduce(a)
+    } else {
+        j = u64(a * (4.0 / Pi))
+        let mut y = f64(j)
+        // map zeros and singularities to origin
+        if j & 1 == 1 {
+            j++
+            y += 1.0
+        }
+        z = ((a - y * pi4a) - y * pi4b) - y * pi4c
+    }
+    let zz = z * z
+    let mut y = z
+    if zz > 1e-14 {
+        y = z + z * (zz * ((tanP[0] * zz + tanP[1]) * zz + tanP[2]) / ((((zz + tanQ[1]) * zz + tanQ[2]) * zz + tanQ[3]) * zz + tanQ[4]))
+    }
+    if j & 2 == 2 {
+        y = -1.0 / y
+    }
+    if sign {
+        return -y
+    }
+    return y
+}
+
+// mPi4 is the binary digits of 4/pi as a u64 array (Go's trig_reduce.go).
+let mPi4 = [20]u64{0x0000000000000001, 0x45f306dc9c882a53, 0xf84eafa3ea69bb81, 0xb6c52b3278872083, 0xfca2c757bd778ac3,
+    0x6e48dc74849ba5c0, 0x0c925dd413a32439, 0xfc3bd63962534e7d, 0xd1046bea5d768909, 0xd338e04d68befc82, 0x7323ac7306a673e9,
+    0x3908bf177bf25076, 0x3ff12fffbc0b301f, 0xde5e2316b414da3e, 0xda6cfd9e4f96136e, 0x9e8c7ecd3cbfd45a, 0xea4f758fd7cbe2f6,
+    0x7a0e73ef14a525d4, 0xd7f6bf623f1aba10, 0xac06608df8f6d757}
+
+// trigReduce implements Payne-Hanek range reduction by Pi/4 for x > 0:
+// j and z with x = j×Pi/4 + z (z in [0, Pi/4)), for large arguments.
+func trigReduce(x f64) (u64, f64) {
+    let pi4 = Pi / 4.0
+    if x < pi4 {
+        return 0, x
+    }
+    // extract out the integer and exponent such that x = ix * 2 ** exp
+    let mut ix = Float64bits(x)
+    let exp = i64((ix >> fshift) & fmask) - fbias - fshift
+    ix &= ^(fmask << fshift)
+    ix |= u64(1) << fshift
+    // the 4/pi bits that matter for this exponent, then the multiplication
+    let digit = (exp + 61) / 64
+    let bitshift = u64((exp + 61) % 64)
+    let z0 = (mPi4[digit] << bitshift) | (mPi4[digit + 1] >> (64 - bitshift))
+    let z1 = (mPi4[digit + 1] << bitshift) | (mPi4[digit + 2] >> (64 - bitshift))
+    let z2 = (mPi4[digit + 2] << bitshift) | (mPi4[digit + 3] >> (64 - bitshift))
+    let z2hi, _z2lo = bits.Mul64(z2, ix)
+    let z1hi, z1lo = bits.Mul64(z1, ix)
+    let z0lo = wrapMul(z0, ix)
+    let lo, c = bits.Add64(z1lo, z2hi, 0)
+    let mut hi, _c = bits.Add64(z0lo, z1hi, c)
+    // the top 3 bits are j
+    let mut j = hi >> 61
+    // the rest, a fraction, as a float
+    hi = hi << 3 | lo >> 61
+    let lz = u64(bits.LeadingZeros64(hi))
+    let e = u64(fbias) - (lz + 1)
+    hi = (hi << (lz + 1)) | (lo >> (64 - (lz + 1)))
+    hi >>= 64 - u64(fshift)
+    hi |= e << u64(fshift)
+    let mut z = Float64frombits(hi)
+    // map zeros to origin
+    if j & 1 == 1 {
+        j++
+        j &= 7
+        z -= 1.0
+    }
+    return j, z * pi4
+}
+
+// ---------- inverse trigonometric ----------
+
+// xatan evaluates a series valid in the range [0, 0.66].
+func xatan(x f64) f64 {
+    let p0 = -8.750608600031904122785e-01
+    let p1 = -1.615753718733365076637e+01
+    let p2 = -7.500855792314704667340e+01
+    let p3 = -1.228866684490136173410e+02
+    let p4 = -6.485021904942025371773e+01
+    let q0 = 2.485846490142306297962e+01
+    let q1 = 1.650270098316988542046e+02
+    let q2 = 4.328810604912902668951e+02
+    let q3 = 4.853903996359136964868e+02
+    let q4 = 1.945506571482613964425e+02
+    let mut z = x * x
+    z = z * ((((p0 * z + p1) * z + p2) * z + p3) * z + p4) / (((((z + q0) * z + q1) * z + q2) * z + q3) * z + q4)
+    return x * z + x
+}
+
+// satan reduces its argument (known to be positive) to the range [0, 0.66]
+// and calls xatan.
+func satan(x f64) f64 {
+    let morebits = 6.123233995736765886130e-17 // pi/2 = PIO2 + morebits
+    let tan3pio8 = 2.41421356237309504880      // tan(3*pi/8)
+    if x <= 0.66 {
+        return xatan(x)
+    }
+    if x > tan3pio8 {
+        return Pi / 2.0 - xatan(1.0 / x) + morebits
+    }
+    return Pi / 4.0 + xatan((x - 1.0) / (x + 1.0)) + 0.5 * morebits
+}
+
+func atan(x f64) f64 {
+    if x == 0 {
+        return x
+    }
+    if x > 0 {
+        return satan(x)
+    }
+    return -satan(-x)
+}
+
+func asin(x f64) f64 {
+    if x == 0 {
+        return x // ±0
+    }
+    let mut sign = false
+    let mut a = x
+    if a < 0 {
+        a = -a
+        sign = true
+    }
+    if a > 1 {
+        return NaN() // special case
+    }
+    let mut temp = Sqrt(1.0 - a * a)
+    if a > 0.7 {
+        temp = Pi / 2.0 - satan(temp / a)
+    } else {
+        temp = satan(a / temp)
+    }
+    if sign {
+        return -temp
+    }
+    return temp
+}
+
+func acos(x f64) f64 {
+    return Pi / 2.0 - Asin(x)
+}
+
+func atan2(y f64, x f64) f64 {
+    if IsNaN(y) || IsNaN(x) {
+        return NaN()
+    }
+    if y == 0 {
+        if x >= 0 && !Signbit(x) {
+            return Copysign(0.0, y)
+        }
+        return Copysign(Pi, y)
+    }
+    if x == 0 {
+        return Copysign(Pi / 2.0, y)
+    }
+    if IsInf(x, 0) {
+        if IsInf(x, 1) {
+            if IsInf(y, 0) {
+                return Copysign(Pi / 4.0, y)
+            }
+            return Copysign(0.0, y)
+        }
+        if IsInf(y, 0) {
+            return Copysign(3.0 * Pi / 4.0, y)
+        }
+        return Copysign(Pi, y)
+    }
+    if IsInf(y, 0) {
+        return Copysign(Pi / 2.0, y)
+    }
+    let q = Atan(y / x)
+    if x < 0 {
+        if q <= 0 {
+            return q + Pi
+        }
+        return q - Pi
+    }
+    return q
+}
+
+// ---------- exponentials and logarithms ----------
+
+let ln2Hi = 6.93147180369123816490e-01
+let ln2Lo = 1.90821492927058770002e-10
+
+func exp(x f64) f64 {
+    let log2e = 1.44269504088896338700e+00
+    let overflow = 7.09782712893383973096e+02
+    let underflow = -7.45133219101941108420e+02
+    let nearZero = 1.0 / 268435456.0
+    if IsNaN(x) || x > overflow {
+        if IsNaN(x) {
+            return x
+        }
+        return Inf(1)
+    }
+    if x < underflow {
+        return 0.0
+    }
+    if -nearZero < x && x < nearZero {
+        return 1.0 + x
+    }
+    // reduce; computed as r = hi - lo for extra precision
+    let mut k = 0
+    if x < 0 {
+        k = i64(log2e * x - 0.5)
+    } else if x > 0 {
+        k = i64(log2e * x + 0.5)
+    }
+    let hi = x - f64(k) * ln2Hi
+    let lo = f64(k) * ln2Lo
+    return expmulti(hi, lo, k)
+}
+
+// expmulti returns e**r × 2**k where r = hi - lo and |r| ≤ ln(2)/2.
+func expmulti(hi f64, lo f64, k i64) f64 {
+    let p1 = 1.66666666666666657415e-01
+    let p2 = -2.77777777770155933842e-03
+    let p3 = 6.61375632143793436117e-05
+    let p4 = -1.65339022054652515390e-06
+    let p5 = 4.13813679705723846039e-08
+    let r = hi - lo
+    let t = r * r
+    let c = r - t * (p1 + t * (p2 + t * (p3 + t * (p4 + t * p5))))
+    let y = 1.0 - ((lo - (r * c) / (2.0 - c)) - hi)
+    return Ldexp(y, k)
+}
+
+func log(x f64) f64 {
+    let l1 = 6.666666666666735130e-01
+    let l2 = 3.999999999940941908e-01
+    let l3 = 2.857142874366239149e-01
+    let l4 = 2.222219843214978396e-01
+    let l5 = 1.818357216161805012e-01
+    let l6 = 1.531383769920937332e-01
+    let l7 = 1.479819860511658591e-01
+    if IsNaN(x) || IsInf(x, 1) {
+        return x
+    }
+    if x < 0 {
+        return NaN()
+    }
+    if x == 0 {
+        return Inf(-1)
+    }
+    // reduce
+    let mut f1, ki = Frexp(x)
+    if f1 < Sqrt2 / 2.0 {
+        f1 *= 2.0
+        ki--
+    }
+    let f = f1 - 1.0
+    let k = f64(ki)
+    // compute
+    let s = f / (2.0 + f)
+    let s2 = s * s
+    let s4 = s2 * s2
+    let t1 = s2 * (l1 + s4 * (l3 + s4 * (l5 + s4 * l7)))
+    let t2 = s4 * (l2 + s4 * (l4 + s4 * l6))
+    let rr = t1 + t2
+    let hfsq = 0.5 * f * f
+    return k * ln2Hi - ((hfsq - (s * (hfsq + rr) + k * ln2Lo)) - f)
+}
+
+func log10(x f64) f64 {
+    return Log(x) * Log10E // Go's 1/Ln10, folded exactly
+}
+
+func log2(x f64) f64 {
+    let frac, exp = Frexp(x)
+    // make sure exact powers of two give an exact answer
+    if frac == 0.5 {
+        return f64(exp - 1)
+    }
+    return Log(frac) * Log2E + f64(exp)
+}
+
+func isOddInt(x f64) bool {
+    if Abs(x) >= 9007199254740992.0 {
+        // every float64 this large is an even integer
+        return false
+    }
+    let xi, xf = Modf(x)
+    return xf == 0 && i64(xi) & 1 == 1
+}
+
+func pow(x f64, y f64) f64 {
+    if y == 0 || x == 1 {
+        return 1.0
+    }
+    if y == 1 {
+        return x
+    }
+    if IsNaN(x) || IsNaN(y) {
+        return NaN()
+    }
+    if x == 0 {
+        if y < 0 {
+            if Signbit(x) && isOddInt(y) {
+                return Inf(-1)
+            }
+            return Inf(1)
+        }
+        if Signbit(x) && isOddInt(y) {
+            return x
+        }
+        return 0.0
+    }
+    if IsInf(y, 0) {
+        if x == -1 {
+            return 1.0
+        }
+        if (Abs(x) < 1) == IsInf(y, 1) {
+            return 0.0
+        }
+        return Inf(1)
+    }
+    if IsInf(x, 0) {
+        if IsInf(x, -1) {
+            return Pow(1.0 / x, -y) // Pow(-0, -y)
+        }
+        if y < 0 {
+            return 0.0
+        }
+        return Inf(1)
+    }
+    if y == 0.5 {
+        return Sqrt(x)
+    }
+    if y == -0.5 {
+        return 1.0 / Sqrt(x)
+    }
+    let mut yi, yf = Modf(Abs(y))
+    if yf != 0 && x < 0 {
+        return NaN()
+    }
+    if yi >= 9223372036854775808.0 {
+        // yi is a large even int that will lead to overflow (or underflow
+        // to 0) for all x except -1 (x == 1 was handled earlier)
+        if x == -1 {
+            return 1.0
+        }
+        if (Abs(x) < 1) == (y > 0) {
+            return 0.0
+        }
+        return Inf(1)
+    }
+    // ans = a1 * 2**ae (= 1 for now)
+    let mut a1 = 1.0
+    let mut ae = 0
+    // ans *= x**yf
+    if yf != 0 {
+        if yf > 0.5 {
+            yf -= 1.0
+            yi += 1.0
+        }
+        a1 = Exp(yf * Log(x))
+    }
+    // ans *= x**yi by repeated squaring, the exponent kept apart to avoid
+    // overflow and underflow
+    let mut x1, xe = Frexp(x)
+    for let mut i = i64(yi); i != 0; i >>= 1 {
+        if xe < -4096 || 4096 < xe {
+            // catastrophic overflow; Ldexp will overflow or underflow
+            // correctly
+            ae += xe
+            break
+        }
+        if i & 1 == 1 {
+            a1 *= x1
+            ae += xe
+        }
+        x1 *= x1
+        xe <<= 1
+        if x1 < 0.5 {
+            x1 += x1
+            xe--
+        }
+    }
+    // ans = a1 * 2**ae; if y < 0 { ans = 1 / ans }, without the overflow
+    // of 2**-ae
+    if y < 0 {
+        a1 = 1.0 / a1
+        ae = -ae
+    }
+    return Ldexp(a1, ae)
+}
+
+func hypot(p f64, q f64) f64 {
+    let mut a = Abs(p)
+    let mut b = Abs(q)
+    if IsInf(a, 1) || IsInf(b, 1) {
+        return Inf(1)
+    }
+    if IsNaN(a) || IsNaN(b) {
+        return NaN()
+    }
+    if a < b {
+        a, b = b, a
+    }
+    if a == 0 {
+        return 0.0
+    }
+    b = b / a
+    return a * Sqrt(1.0 + b * b)
+}
+
+func mod(x f64, y f64) f64 {
+    if y == 0 || IsInf(x, 0) || IsNaN(x) || IsNaN(y) {
+        return NaN()
+    }
+    let ay = Abs(y)
+    let yfr, yexp = Frexp(ay)
+    let mut r = x
+    if x < 0 {
+        r = -x
+    }
+    for r >= ay {
+        let rfr, rexp0 = Frexp(r)
+        let mut rexp = rexp0
+        if rfr < yfr {
+            rexp--
+        }
+        r = r - Ldexp(ay, rexp - yexp)
+    }
+    if x < 0 {
+        r = -r
+    }
+    return r
+}

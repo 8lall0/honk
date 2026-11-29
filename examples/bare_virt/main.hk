@@ -1,10 +1,16 @@
 // A freestanding program for QEMU's aarch64 virt machine (honk.mod's
 // platform line names the board): strings, maps, generics, floats and
-// errors with no operating system.
+// errors with no operating system; math without libm (Go's own
+// algorithms), channels and sync.Mutex with one goroutine, the board's
+// clock, os.Args.
 module main
 
 import "fmt"
+import "math"
+import "os"
 import "strings"
+import "sync"
+import "time"
 
 struct Point {
     x f64
@@ -31,4 +37,24 @@ func main() {
     fmt.Println(sum([]i64{1, 2, 3, 4}), sum([]f64{0.1, 0.2}))
     fmt.Println(Point{ x: 1.5, y: -2.0 })
     fmt.Printf("%08.3f %x %q\n", 3.14159, 255, "bare")
+    fmt.Println(math.Sin(1.0), math.Exp(1.0), math.Pow(2.0, 0.5), math.Atan2(1.0, 1.0), math.Mod(7.5, 2.0), math.Log10(1000.0))
+    let ch = make(chan i64, 3)
+    for i in 1..4 {
+        send(ch, i * 10)
+    }
+    close(ch)
+    let mut total = 0
+    for v in ch {
+        total += v
+    }
+    let m = sync.NewMutex(0)
+    for _ in 0..5 {
+        m.Lock(func(n mut i64) {
+            n += total
+        })
+    }
+    m.Lock(func(n mut i64) {
+        fmt.Println("chan total:", total, "mutex:", n)
+    })
+    fmt.Println("args:", os.Args(), "clock set:", time.Now().Year() >= 2026, "local zone:", time.Now().Location())
 }

@@ -98,6 +98,13 @@ struct goArg {
 // handle for each side) that receives it.
 func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
     g.schedUsed = true
+    if g.goos == "none" {
+        let mut what = "p.Go"
+        if pool == "-1" {
+            what = "thread.Spawn"
+        }
+        g.platformErrIn(g.fd, pos, what, "threads")
+    }
     if !g.usesGo && pool != "-1" {
         g.sawGo = true // a std function's go: generate again with stop checks
     }

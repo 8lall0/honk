@@ -322,6 +322,12 @@ func runExample(dir string, honk string, update bool, san string) string {
         let wd, _ = os.Getwd()
         append(mut env, "HONK_EXEC=" + wd + "/scripts/qemu-virt.sh")
     }
+    // a platform file: the board (a path from the root) the example is
+    // built for, as $HONK_PLATFORM (-os none)
+    if exists(dir + "/platform") {
+        let wd, _ = os.Getwd()
+        append(mut env, "HONK_PLATFORM=" + wd + "/" + strings.TrimSpace(readText(dir + "/platform")))
+    }
     let mut args []string
     let tests = exists(dir + "/test")
     if tests {

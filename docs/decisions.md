@@ -667,6 +667,45 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## Hosted services refused, the rest without an OS
+
+**Hosted services refused, the rest without an OS** (2026-11-29, bare-metal
+plan P4): on -os none a native that needs an OS (`hostedNeed` in
+gnatives.hk: os files/dirs, Getwd, hostname/getpid/executable, os/exec,
+os/signal, net, x509's store, thread, time.AfterFunc, testing's fuzz
+natives, crypto/rand.fill without a board `random`) compiles to a body that
+panics ("os.seek_fd needs files, which -os none does not have") and is
+recorded (`g.hostedFns`); after the std queue drains, `checkHosted` makes
+each one an error unless the chain of first references leading to it
+passes through an interface's method table (`thunk` sets `g.dynRef`, so
+`reachSite.dyn`; a File used as an io.Writer pulls in Seek). The backend
+records, for every std function and instance it queues, the function
+being compiled and the position (`g.reached`, `reachSite`; `g.lastPos`
+from dbgMark, set at each statement and call; a later direct reference
+replaces a method table's); `platformMsg` walks it to the program's own
+code: the error is at that line, with the chain "(through os.ReadFile →
+os.Open → os.openMode)", one per position and service, the shortest chain
+(`platformSeen`). p.Go/thread.Spawn are refused at their call (goStart,
+`platformErrIn`). What works with one goroutine: channels (the hosted
+channel section of schedIR with its types, `freestandingChanIR`: locks and
+conds no-ops, `honk_cur_g` a static record, `honk_park` the deadlock
+panic), routine (ID/Count/NumCPU 1, Name "main", Yield nothing),
+time.zone_offset 0 / zone_name "UTC", os.Args() ["main"], no environment,
+os.read_fd through the board's optional `read(fd i64, buf mut []u8) i64`
+(else end of input), C calls (enter_c/cb_enter no-ops, honk_cstr; honk.mod
+link lines are passed as -l with -L<board dir>). math without libm:
+std/math/port.hk = Go's sin/tan/trig_reduce/asin/atan/atan2/exp/log/
+log10/pow/hypot/mod (lowercase; `g.mathPorts`, platformSetup), the natives'
+bodies call them on -os none (hosted keeps libm); checked against Go's
+portable code (a copy of GOROOT/src/math without the asm files) on 3033
+inputs x 14 functions: identical but for a NaN payload (hardware sqrt).
+New exported, everywhere: math.Signbit, Copysign, Frexp, Ldexp, Modf (Go's).
+The QEMU board got `now` (PL031 seconds when first read + the generic
+timer's ticks). `examples/bare_refused` (a `platform` file in an example:
+the runner sets $HONK_PLATFORM) holds the errors; bare_virt runs math,
+channels, sync.Mutex, os.Args and the clock; scripts/bare.py: 108
+examples identical (91 before), 48 refused with positions, 0 differ.
+
 ## Floats without libc
 
 **Floats without libc** (2026-11-27, bare-metal plan P2): std/internal/fp

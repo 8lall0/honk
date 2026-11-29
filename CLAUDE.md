@@ -208,8 +208,10 @@ made or changed, write its full entry there and its summary here.
 - **Backend**: LLVM IR text compiled by clang (MinGW on Windows); every
   type's zero value is all-zero bits; M:N goroutines.
 - **The sys seam**, **floats without libc**, **freestanding programs, first
-  light**: the bare-metal plan's P1-P3 (`-os none`, a board module from the
-  honk.mod `platform` line).
+  light**, **hosted services refused, the rest without an OS**: the
+  bare-metal plan's P1-P4 (`-os none`, a board module from the honk.mod
+  `platform` line; what needs an OS is an error at the program's line with
+  the std chain; channels, math, time in UTC work).
 - **Standard library**: Go-like, mostly Honk; no global mutable state
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
   **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
@@ -259,12 +261,17 @@ private state. The checker never holds the AST: every method takes
   - errors: As needs a clonable T (no interface targets); a value whose
     type misses Error() reports the constraint twice (the call, then
     From's body).
-  - Freestanding (-os none): arm64 only; no goroutines/threads; the hosted
-    std modules fail late (link errors such as tzset) instead of a clear
-    capability error (P4); errors from platformSetup have no position;
-    panics have no stack traces; libm functions (math.Sin...) are not
-    available; no `export`, interrupts, vector tables or linker symbols
-    (P5); no .data copy from flash (images run from RAM).
+  - Freestanding (-os none): arm64 only; no goroutines/threads; errors
+    from platformSetup have no position; panics have no stack traces; no
+    `export`, interrupts, vector tables or linker symbols (P5); no .data
+    copy from flash (images run from RAM); a hosted native reached first
+    through a method table and only later directly may be judged before
+    the direct reference is seen (then it panics instead of an error);
+    os.Executable/Getpid/Hostname refused rather than given a value;
+    the QEMU board has no randomness (no virtio-rng driver).
+  - math: hosted Sin, Exp, Log, Pow... are libm's (about 1 ulp from Go on 3-67%
+    of random inputs, by function); -os none uses Go's algorithms
+    (std/math/port.hk), identical to Go's portable code.
   - An intermittent LeakSanitizer report in examples/tls_features (1-4 runs
     in 20, also before 2026-11-27's runtime work): one 54-byte string made
     in a goroutine (the trace stops at honk_ctx_entry, the asm entry, so the
@@ -320,7 +327,7 @@ private state. The checker never holds the AST: every method takes
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer
     WriteByte/ReadString/Truncate), io.MultiWriter/TeeReader/Pipe,
     container/heap, path/filepath (WalkDir, Glob, Abs, Rel), math extras
-    (hyperbolic, Cbrt, Signbit, Copysign, Frexp), exec Process/Kill,
+    (hyperbolic, Cbrt, Expm1, Log1p...), exec Process/Kill,
     strings.NewReplacer, os.FileMode on Windows beyond rw/ro.
 - Keep `Language Core Spec v0.1.md` in sync when a decision changes, and
   `docs/decisions.md` / `docs/implementation.md` with the code.

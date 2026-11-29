@@ -5,6 +5,7 @@
 module check
 
 import "load"
+import "slices"
 import "sort"
 import "strings"
 import "syntax"
@@ -17,6 +18,7 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig i64) str
     }
     let loc, _ = g.c.funcLoc.get(fd.Id)
     let key = sp("%s.%s", g.c.modPaths[loc.Mod], funcName(fd))
+    g.fd = fd.Id // what the body refers to is reached from it
     if !g.hasNative(key) {
         g.errorf(fd.Pos, sp("native function %s (the standard library)", key))
         return ""
@@ -36,8 +38,57 @@ func (g mut Gen) nativeFunction(p load.Program, fd syntax.FuncDecl, sig i64) str
     }
     let rt = g.resultTypeOf(clone(g.c.ts.list[sig].Results), fd.Pos)
     let name = g.fnName(p, fd.Id)
+    if g.goos == "none" {
+        let need = g.hostedNeed(key)
+        if need != "" {
+            // a panic if ever called; an error if called directly (checkHosted)
+            append(mut g.hostedFns, hostedFn{ fd: fd.Id, pos: fd.Pos, what: clone(need) })
+            let msg = g.strConst(sp("%s needs %s, which -os none does not have", g.displayName(fd.Id), need))
+            let at = g.strConst(g.c.posText(fd.Pos))
+            return sp("define private %s %s(%s) {\nentry:\n  call void @honk_panic(%%str %s, %%str %s)\n  unreachable\n}\n\n", rt, name, strings.Join(params, ", "), msg, at)
+        }
+    }
     let body = g.nativeBody(key)
     return sp("define private %s %s(%s) {\nentry:%s%s\n}\n\n", rt, name, strings.Join(params, ", "), loads, body)
+}
+
+// hostedNeed is what native key needs that a freestanding program (-os
+// none) does not have, or "" when it works there (through the board's
+// functions or without any).
+func (g Gen) hostedNeed(key string) string {
+    let files = []string{"open_fd", "read_dir", "stat", "stat_info", "Remove", "mkdir", "rename", "chmod", "seek_fd", "chdir", "Getwd"}
+    if strings.HasPrefix(key, "std/os.") {
+        let name = key[7:]
+        if slices.Contains(files, name) {
+            return "files"
+        }
+        if name == "hostname" || name == "getpid" || name == "executable" {
+            return "an operating system"
+        }
+        return ""
+    }
+    if key == "std/os/exec.run" || key == "std/os/exec.is_executable" {
+        return "processes"
+    }
+    if strings.HasPrefix(key, "std/os/signal.") {
+        return "signals"
+    }
+    if strings.HasPrefix(key, "std/net.") {
+        return "a network"
+    }
+    if strings.HasPrefix(key, "std/crypto/x509.") {
+        return "the system's certificate store"
+    }
+    if strings.HasPrefix(key, "std/thread.") || key == "std/time.after_func" || key == "std/time.stop_timer" {
+        return "threads"
+    }
+    if strings.HasPrefix(key, "std/testing.fuzz_") {
+        return "libFuzzer"
+    }
+    if key == "std/crypto/rand.fill" && !g.platformFns.has("random") {
+        return "randomness (the platform module has no func random(buf mut []u8) bool)"
+    }
+    return ""
 }
 
 func (g Gen) hasNative(key string) bool {
@@ -126,6 +177,12 @@ func (g mut Gen) sentinelBits(path string, name string) u64 {
 }
 
 func (g mut Gen) nativeBody(key string) string {
+    if g.goos == "none" {
+        let fs = g.freestandingNative(key)
+        if fs != "" {
+            return fs
+        }
+    }
     if strings.HasPrefix(key, "std/net.") {
         return g.netNative(key)
     }
@@ -316,6 +373,8 @@ func (g mut Gen) runtime() string {
         append(mut sb, g.timeRuntime())
         append(mut sb, g.panicRuntime())
         append(mut sb, freestandingOSIR())
+        append(mut sb, irDefine(osRuntimeTemplate(), "@honk_cstr(")) // C strings for C functions (FFI)
+        append(mut sb, freestandingChanIR())
         return dedupeDecls(sb)
     }
     append(mut sb, g.osRuntime())
@@ -1460,9 +1519,7 @@ ok:
   ret i64 0
 }`
     if g.goos == "none" {
-        if !g.platformFns.has("random") {
-            g.errorf(syntax.Pos{}, "crypto/rand needs randomness: the platform module has no func random(buf mut []u8) bool")
-        }
+        // (a board without random is refused by hostedNeed)
         let f, _ = g.platformFns.getClone("random")
         sys = `define private i64 @honk_sys_random(ptr %p, i64 %n) {
   %s0 = insertvalue %slice undef, ptr %p, 0
@@ -1538,6 +1595,45 @@ define private void @honk_panic_more() {
   ret void
 }
 
+; C calls and callbacks: one goroutine, nothing to account for
+define private void @honk_enter_c() {
+  ret void
+}
+
+define private void @honk_leave_c() {
+  ret void
+}
+
+define private i64 @honk_cb_enter() {
+  ret i64 0
+}
+
+define private void @honk_cb_leave(i64 %n) {
+  ret void
+}
+
+; no command line: os.Args() is ["main"]; no environment
+@.fs.main = private unnamed_addr constant [4 x i8] c"main"
+@.fs.eof = private unnamed_addr constant [3 x i8] c"EOF"
+
+define private %slice @honk_os_args() {
+  %buf = call ptr @honk_alloc(i64 24)
+  %s = call %str @honk_static(ptr @.fs.main, i64 4)
+  store %str %s, ptr %buf
+  %r1 = insertvalue %slice undef, ptr %buf, 0
+  %r2 = insertvalue %slice %r1, i64 1, 1
+  %r3 = insertvalue %slice %r2, i64 1, 2
+  ret %slice %r3
+}
+
+define private %slice @honk_os_environ() {
+  ret %slice zeroinitializer
+}
+
+define private { %str, i1 } @honk_os_getenv(%str %k) {
+  ret { %str, i1 } zeroinitializer
+}
+
 define private void @honk_unwind(i64 %delta) {
   ret void
 }
@@ -1546,6 +1642,144 @@ define private i1 @honk_panic_isolate(%str %msg) {
   ret i1 false
 }
 `
+}
+
+// freestandingNative is the body of native key on -os none where it
+// differs from the hosted one, or "": one goroutine (main, id 1) on one
+// CPU; time in UTC (Go's Local without zone data); input from the
+// board's read, else none (end of input at once).
+func (g mut Gen) freestandingNative(key string) string {
+    if strings.HasPrefix(key, "std/math.") && g.mathPorts.has(key[9:]) {
+        let id, _ = g.mathPorts.get(key[9:])
+        let f = g.fnNameById(id)
+        if key == "std/math.Atan2" || key == "std/math.Pow" || key == "std/math.Hypot" || key == "std/math.Mod" {
+            return sp("\n  %%r = call double %s(double %%p0, double %%p1)\n  ret double %%r", f)
+        }
+        return sp("\n  %%r = call double %s(double %%p0)\n  ret double %%r", f)
+    }
+    match key {
+        "std/routine.ID", "std/routine.Count", "std/routine.NumCPU" {
+            return "\n  ret i64 1"
+        }
+        "std/routine.Name" {
+            return sp("\n  ret %%str %s", g.strConst("main"))
+        }
+        "std/routine.Yield" {
+            return "\n  ret void"
+        }
+        "std/time.zone_offset" {
+            return "\n  ret i64 0"
+        }
+        "std/time.zone_name" {
+            return sp("\n  ret %%str %s", g.strConst("UTC"))
+        }
+        "std/os.read_fd" {
+            let eof = str(g.sentinelBits("std/io", "EOF"))
+            let mut n = "  %n = add i64 0, 0\n"
+            if g.platformFns.has("read") {
+                let f, _ = g.platformFns.getClone("read")
+                n = sp("  %%n = call i64 %s(i64 %%p0, ptr %%p1)\n", f)
+            }
+            return "\n" + n + sp("  %%end = icmp sle i64 %%n, 0\n  br i1 %%end, label %%eof, label %%ok\nok:\n  %%r = insertvalue { i64, %%err } zeroinitializer, i64 %%n, 0\n  ret { i64, %%err } %%r\neof:\n  %%es = call %%str @honk_static(ptr @.fs.eof, i64 3)\n  %%e0 = insertvalue %%err zeroinitializer, %%str %%es, 0\n  %%e1 = insertvalue %%err %%e0, i64 %s, 1\n  %%r2 = insertvalue { i64, %%err } zeroinitializer, %%err %%e1, 1\n  ret { i64, %%err } %%r2", eof)
+        }
+    }
+    return ""
+}
+
+// freestandingChanIR is the channel runtime of -os none: the hosted one
+// (schedIR's channels section and its types) over one goroutine, so
+// locks do nothing and an operation that must wait can never be woken:
+// it is the deadlock panic. Buffered channels, closing and select work
+// (sync.Mutex is a one-slot channel).
+func freestandingChanIR() string {
+    let sched = schedIR()
+    let mut sb = ""
+    for t in []string{"%gr", "%chan", "%waiter", "%selst", "%selarm"} {
+        let at = strings.Index(sched, "\n" + t + " = type ")
+        let end = at + 1 + strings.Index(sched[at + 1:], "\n")
+        append(mut sb, clone(sched[at + 1:end + 1]))
+    }
+    let names = []string{"deadlock", "sendclosed", "closeclosed", "closezero", "nothread"}
+    let texts = []string{"all goroutines are asleep - deadlock!", "send on closed channel", "close of closed channel", "close of zero channel",
+        "cannot start a thread"}
+    for i in 0..len(names) {
+        append(mut sb, sp("@.sb.%s = private unnamed_addr constant [%d x i8] c\"%s\"\n", names[i], str(len(texts[i])), llEscape(texts[i])))
+        append(mut sb, sp("@.s.%s = private constant %%str { ptr @.sb.%s, i64 %d, i64 0 }\n", names[i], names[i], str(len(texts[i]))))
+    }
+    append(mut sb, `@.s.opsend = private unnamed_addr constant [5 x i8] c"send\00"
+@.s.oprecv = private unnamed_addr constant [5 x i8] c"recv\00"
+@.s.opselect = private unnamed_addr constant [7 x i8] c"select\00"
+@honk_rng = internal global i64 88172645463325252
+@honk_fs_g = internal global %gr zeroinitializer
+
+define private ptr @honk_cur_g() {
+  ret ptr @honk_fs_g
+}
+
+define private i1 @honk_is_thread(ptr %g) {
+  ret i1 false
+}
+
+define private void @honk_lock() {
+  ret void
+}
+
+define private void @honk_unlock() {
+  ret void
+}
+
+define private void @honk_mx_init(ptr %m) {
+  ret void
+}
+
+define private void @honk_mx_destroy(ptr %m) {
+  ret void
+}
+
+define private void @honk_mx_lock(ptr %m) {
+  ret void
+}
+
+define private void @honk_mx_unlock(ptr %m) {
+  ret void
+}
+
+define private void @honk_cond_signal(ptr %c) {
+  ret void
+}
+
+define private void @honk_cond_wait_mx(ptr %c, ptr %m) {
+  ret void
+}
+
+define private void @honk_ready(ptr %g) {
+  ret void
+}
+
+define private i1 @honk_park(ptr %g, ptr %op, %str %pos) {
+  %msg = load %str, ptr @.s.deadlock
+  call void @honk_panic(%str %msg, %str %pos)
+  unreachable
+}
+
+define private void @honk_ptrs_push(ptr %s, ptr %v) {
+  %e = call ptr @honk_slice_push(ptr %s, i64 8)
+  store ptr %v, ptr %e
+  ret void
+}
+`)
+    append(mut sb, irDefine(sched, "@honk_ptrs_remove(")) // the hosted one, as it is
+    let a = strings.Index(sched, "; ---------- channels ----------")
+    append(mut sb, clone(sched[a:]))
+    return sb
+}
+
+// irDefine is the definition of function name (as "@f(") in the IR text.
+func irDefine(text string, name string) string {
+    let at = strings.Index(text, name)
+    let start = strings.LastIndex(text[0:at], "\ndefine ") + 1
+    let end = at + strings.Index(text[at:], "\n}\n") + 3
+    return clone(text[start:end]) + "\n"
 }
 
 // freestandingMemIR defines what LLVM calls even in freestanding code:
