@@ -35,7 +35,7 @@ python3 scripts/callmatrix.py ./honk dir   # two borrows in one call x every for
 python3 scripts/verifydiff.py ./honk [n] [seed] [size]   # random ownership programs: own.hk vs the verifier (ASAN=n: run some under ASan)
 scripts/interop.sh                       # TLS/HTTP vs curl (h1/h2/h3), openssl, go; both ways; h2spec
 scripts/tools.sh h2spec|wycheproof|tla2tools  # fetch a pinned outside tool (dev only) to ~/.cache/honk/tools
-python3 scripts/bare.py ./honk          # every example freestanding on QEMU's aarch64 virt (examples/bare_virt/board)
+python3 scripts/bare.py ./honk          # every example freestanding on QEMU's aarch64 virt (examples/bare_virt/board); scripts/bare-ok.txt must still run
 scripts/tla.sh                           # TLC on proof/tla/Chan.tla + ChanFull.tla (the channel protocol: close, select send arms, shutdown, threads; planted bugs must fail; java)
 scripts/bench.sh [save]                  # benchmarks vs bench/baseline.txt (>5% worse = exit 1)
 scripts/nightly.sh                       # all of it + suite/bootstrap, ASan, models (scripts/nightly/README)
@@ -55,7 +55,7 @@ HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as o
 ./honk run tests -run text -bootstrap -seed   # filter; self-build IR fixed point; the seed still builds HEAD
 ./honk run tests -update-seed  # regenerate seed/honk-{windows,linux,darwin}.ll from this compiler
 ./honk build -os linux -emit-llvm -o x.ll .   # IR for another OS
-scripts/ci-local.sh [linux] [arm64] [windows] # CI's jobs on one Linux box (qemu-aarch64 + aarch64 glibc, wine)
+scripts/ci-local.sh [linux] [arm64] [windows] [bare] # CI's jobs on one Linux box (qemu-aarch64 + aarch64 glibc, wine, qemu-system-aarch64)
 HONK_OS=windows HONK_EXEC=wrapper ./honk run x # default target from $HONK_OS/$HONK_ARCH; run/test exec through $HONK_EXEC (argv[0] in $HONK_ARGV0)
 # from scratch: clang seed/honk-<os>.ll (flags in README), then ./honk0 build -o honk .
 ```

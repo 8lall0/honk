@@ -3,7 +3,9 @@
 virt machine (examples/bare_virt/board, scripts/qemu-virt.sh), its stdout and
 exit code compared with expected.out. Programs that need hosted services
 (files, goroutines, the network...) fail to build: they are listed apart.
-Exit status 1 when a program that builds gives a different result."""
+Exit status 1 when a program that builds gives a different result, or (a
+run without a filter) when a program of scripts/bare-ok.txt does not run
+identically any more; programs that newly do are listed, to add there."""
 import os, subprocess, sys, concurrent.futures as cf
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -51,4 +53,14 @@ for kind in ("ok", "differ", "timeout", "hosted", "skip"):
     if kind in ("differ", "timeout"):
         for n, why in items:
             print(f"  {n}: {why}")
-sys.exit(1 if res.get("differ") or res.get("timeout") else 0)
+bad = bool(res.get("differ") or res.get("timeout"))
+okfile = os.path.join(root, "scripts", "bare-ok.txt")
+if not filt and os.path.exists(okfile):
+    want = {l.strip() for l in open(okfile) if l.strip() and not l.startswith("#")}
+    got = {n for n, _ in res.get("ok", [])}
+    for n in sorted(want - got):
+        print(f"  regressed: {n} (in scripts/bare-ok.txt)")
+        bad = True
+    for n in sorted(got - want):
+        print(f"  new: {n} runs on the board: add it to scripts/bare-ok.txt")
+sys.exit(1 if bad else 0)

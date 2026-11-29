@@ -1,6 +1,7 @@
 #!/bin/sh
-# ci-local.sh [linux] [arm64] [windows]: the jobs of .github/workflows/
-# test.yml on one Linux amd64 machine (default: all three).
+# ci-local.sh [linux] [arm64] [windows] [bare]: the jobs of
+# .github/workflows/test.yml on one Linux amd64 machine (default: all
+# four).
 #
 #   linux    honk from the seed (clang only), then every test, the
 #            bootstrap and the seed check, the Lean proof and
@@ -11,6 +12,10 @@
 #            and run under qemu-aarch64
 #   windows  every test built for Windows (MinGW: clang plus the
 #            mingw-w64 libraries) and run under wine
+#   bare     every example built freestanding (-os none) for the QEMU virt
+#            board (examples/bare_virt/board) and run under
+#            qemu-system-aarch64: scripts/bare.py, the list of those that
+#            must run identically in scripts/bare-ok.txt
 #
 # The cross jobs use the linux job's honk (or ./honk) through HONK_OS,
 # HONK_ARCH, HONK_CC and HONK_EXEC; the compiler itself runs natively, so
@@ -22,7 +27,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 W=${TMPDIR:-/tmp}/honk-ci
 mkdir -p "$W"
-JOBS=${*:-linux arm64 windows}
+JOBS=${*:-linux arm64 windows bare}
 SYSROOT=${SYSROOT:-/usr/aarch64-linux-gnu}
 CC=${HONK_CC:-clang}
 HONK=$ROOT/honk
@@ -110,11 +115,20 @@ EOF
     HONK_OS=windows HONK_CC=$CC HONK_EXEC=$W/exec-windows "$W/runner" -honk "$HONK" -j 4 -skip $skip
 }
 
+bare() {
+    step "bare: every example on the QEMU virt board"
+    if ! command -v qemu-system-aarch64 >/dev/null || ! command -v ld.lld >/dev/null; then
+        echo "bare: needs qemu-system-aarch64 and ld.lld (Arch: pacman -S qemu-system-aarch64 lld)"
+        return 1
+    fi
+    HONK_CC=$CC python3 scripts/bare.py "$HONK"
+}
+
 rm -f "$W/runner"
 for job in $JOBS; do
     case $job in
-    linux | arm64 | windows) $job || failed="$failed $job" ;;
-    *) echo "unknown job $job (linux, arm64, windows)"; exit 2 ;;
+    linux | arm64 | windows | bare) $job || failed="$failed $job" ;;
+    *) echo "unknown job $job (linux, arm64, windows, bare)"; exit 2 ;;
     esac
 done
 if [ -n "$failed" ]; then
