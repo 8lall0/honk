@@ -1,0 +1,69 @@
+# Baseline: writing two programs from scratch
+
+The simplification plan's first step (its Phase 5, first run): two
+medium programs written the way a Go programmer new to Honk would, every
+compile error logged as it came, with its fix. After Phases 1 and 2 the
+same programs are revisited: the counts below are what they should
+lower.
+
+- `apps/tasks`: a todo manager over a JSON file (flags, files, JSON,
+  time, sorting); 215 lines. `honk build -o tasks apps/tasks`, then
+  `tasks -file t.json add -due 2026-12-05 -tag home buy paint`, `list`,
+  `done 1`, `stats`.
+- `apps/shorten`: an HTTP link shortener, its state shared by the
+  handlers behind a `sync.Mutex` (closures, JSON bodies, the client);
+  223 lines. `honk run apps/shorten -selftest` starts it on a local port
+  and exercises it.
+
+Written 2026-11-29, compiler at 8791d40.
+
+## Counts
+
+| | tasks | shorten | total |
+| --- | --- | --- | --- |
+| ownership and borrowing errors | 3 | 3 | 6 |
+| clones forced by the rules | 1 | 1 (`getClone`) | 2 |
+| non-ownership surprises (Go habits, std gaps, traps) | 2 | 6 | 8 |
+| runtime bugs from a language trap | 1 (handler order) | 1 (`getMut` inserts) | 2 |
+
+## Ownership and borrowing errors
+
+| # | Program | What I wrote (Go habit) | Error | Fix | Kind of fix | Plan phase that removes it |
+| --- | --- | --- | --- | --- | --- | --- |
+| E1 | tasks | `func findTask(s mut Store, id i64) (mut Task, bool)`: return a reference to the found element, as a Go pointer | `expected a type, found "mut"`: a borrow cannot be returned | return the index; the caller borrows `s.Tasks[i]` | restructure | Phase 2 (`&mut Task from s`) |
+| E2 | tasks | `append(mut s.Tasks, task)` then print `task.ID` | `use of moved value task` | print first | reorder | none: moves are the model (the message is clear) |
+| E3 | tasks | in `for t in s.Tasks`, `append(mut shown, t)` to collect the filtered tasks for sorting | `cannot move out of t: it is borrowed` | `append(mut shown, clone(t))`: a deep copy of each task and its tags | clone | Phase 2 (a local `[]&Task`) |
+| E4 | shorten | `let l = s.links.getMut(c)` used as a reference | `m.getMut borrows the entry: let v, ok = m.getMut(k)`, then `cannot assign to l.Hits` | `let l, _ = s.links.getMut(c)` | learn the form | Phase 2 (`GetMut` an ordinary `&mut V` method) |
+| E5 | shorten | `io.ReadAll(resp.Body)` with `let resp, ?err = client.Get(...)` (Go's way), then `let mut body = resp.Body` | `body borrows resp.Body, so it cannot be let mut`; the hint (`let body = mut resp.Body`) needs `resp` mutable first | `let mut resp`, `io.ReadAll(mut resp.Body)` | learn the form | Phase 1 does not; a hint naming `let mut resp` would |
+| E6 | shorten | `getMut(c)` as "find and change if present" | none: compiled, ran, and created an empty link for every unknown code (`getMut` inserts a zero value, Go's `counts[k]++` idiom) | `if s.links.has(c)` first | restructure | Phase 2/3 (`GetMut` returning nothing when absent; the inserting form named for what it does) |
+
+What did *not* trip me: closures writing captured locals inside
+`state.Lock(func(s mut State) {...})` (four handlers), appending a map's
+values to a slice (`Link` holds only strings and integers, copy types
+since shared strings), the `match` over commands, moving a parsed `Store`
+around, passing `mut s` down to the commands.
+
+## Non-ownership surprises
+
+| Program | What | Note |
+| --- | --- | --- |
+| tasks | `errors.Is` without `import "errors"` | ordinary |
+| tasks | `?err { ... }` handlers written after the `let` they were meant for (twice) | compiled silently, the handler never ran (wrong error text at run time). A handler applies to the rest of its block, so it must come first; a handler after the last use of its name could be an error |
+| shorten | `err.Error()` | Honk's errors have no method; `str(err)` |
+| shorten | `min(a, b)` | not a built-in (Go 1.21 has it) |
+| shorten | `http.NewRequest` used as one value | it returns an error too, as Go's: my slip |
+| shorten | `string(b)` used as one value | returns `(string, bool)` (UTF-8 validity) |
+| shorten | `client.CheckRedirect` / a no-redirect client | none in Honk's client: the selftest points the links back at the server |
+| shorten | `resp.Request.URL` | `http.Response` has no `Request` field |
+
+## Reading
+
+Ownership cost the two programs six errors in 438 lines, about one per
+70 lines, each fixed in a minute; four of the six are what Phase 2 is
+for (returning a reference, collecting borrows, the map's borrowing
+forms), one (E2) is the model itself and has a clear message, one (E5)
+is a hint that could name the real fix. The most expensive problems were
+not compile errors: two traps compiled and misbehaved (the handler
+order, `getMut` inserting), and the plan's Phase 3 should address both.
+The std gaps (`min`, `CheckRedirect`, `Response.Request`) belong on the
+limits list.

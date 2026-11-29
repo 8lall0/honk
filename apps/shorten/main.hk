@@ -1,0 +1,223 @@
+// shorten is a small link shortener over HTTP, its state shared by the
+// handlers behind a mutex:
+//
+//	POST   /links          {"url": "..."}  → 201 {"code": "...", "url": "..."}
+//	GET    /{code}         → 302 to the URL (counts a hit)
+//	GET    /links/{code}   → {"code", "url", "hits", "created"}
+//	DELETE /links/{code}   → 204
+//	GET    /stats          → {"links": n, "top": [...]} (the three most visited)
+//
+// shorten -addr :8080 serves; shorten -selftest runs it on a local port and
+// exercises it. Written for the simplification plan's baseline
+// (apps/LOG.md).
+module main
+
+import "encoding/json"
+import "flag"
+import "fmt"
+import "io"
+import "net/http"
+import "net/http/httptest"
+import "net/url"
+import "os"
+import "slices"
+import "strings"
+import "sync"
+import "thread"
+import "time"
+
+struct Link {
+    Code    string `json:"code"`
+    URL     string `json:"url"`
+    Hits    i64    `json:"hits"`
+    Created string `json:"created"`
+}
+
+struct State {
+    links map[string]Link
+    next  i64
+}
+
+struct NewLink {
+    URL string `json:"url"`
+}
+
+struct Stats {
+    Links i64    `json:"links"`
+    Top   []Link `json:"top"`
+}
+
+// code turns a counter into a short code (base 36, at least 4 letters)
+func code(n i64) string {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let mut out = ""
+    let mut v = n + 36 * 36 * 36
+    for v > 0 {
+        out = str(rune(digits[v % 36])) + out
+        v /= 36
+    }
+    return out
+}
+
+func writeJSON[T any](w mut http.ResponseWriter, status i64, v T) {
+    let data, err = json.Marshal(v)
+    if err != error.No {
+        http.Error(mut w, str(err), http.StatusInternalServerError)
+        return
+    }
+    w.Header.Set("Content-Type", "application/json")
+    w.WriteHeader(status)
+    let _, _ = w.Write(data)
+}
+
+func routes(state sync.Mutex[State]) http.ServeMux {
+    let mut mux = http.ServeMux{}
+
+    mux.HandleFunc("POST /links", func(w mut http.ResponseWriter, r mut http.Request) {
+        let body, err = io.ReadAll(mut r.Body)
+        if err != error.No {
+            http.Error(mut w, "cannot read body", http.StatusBadRequest)
+            return
+        }
+        let mut req NewLink
+        let jerr = json.Unmarshal(body, mut req)
+        if jerr != error.No {
+            http.Error(mut w, "bad JSON: " + str(jerr), http.StatusBadRequest)
+            return
+        }
+        let u, uerr = url.Parse(req.URL)
+        if uerr != error.No || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+            http.Error(mut w, "not an http(s) URL", http.StatusBadRequest)
+            return
+        }
+        let mut link Link
+        state.Lock(func(s mut State) {
+            s.next++
+            link = Link{ Code: code(s.next), URL: req.URL, Created: time.Now().UTC().Format(time.RFC3339) }
+            s.links.set(link.Code, link)
+        })
+        writeJSON(mut w, http.StatusCreated, link)
+    })
+
+    mux.HandleFunc("GET /links/{code}", func(w mut http.ResponseWriter, r mut http.Request) {
+        let c = r.PathValue("code")
+        let mut found = false
+        let mut link Link
+        state.Lock(func(s mut State) {
+            let l, ok = s.links.getClone(c)
+            found = ok
+            link = l
+        })
+        if !found {
+            http.NotFound(mut w, r)
+            return
+        }
+        writeJSON(mut w, http.StatusOK, link)
+    })
+
+    mux.HandleFunc("DELETE /links/{code}", func(w mut http.ResponseWriter, r mut http.Request) {
+        let c = r.PathValue("code")
+        let mut found = false
+        state.Lock(func(s mut State) {
+            found = s.links.has(c)
+            s.links.del(c)
+        })
+        if !found {
+            http.NotFound(mut w, r)
+            return
+        }
+        w.WriteHeader(http.StatusNoContent)
+    })
+
+    mux.HandleFunc("GET /stats", func(w mut http.ResponseWriter, r mut http.Request) {
+        let mut all []Link
+        state.Lock(func(s mut State) {
+            for _, l in s.links {
+                append(mut all, l)
+            }
+        })
+        slices.SortFunc(mut all, func(a Link, b Link) i64 {
+            if a.Hits != b.Hits {
+                return b.Hits - a.Hits
+            }
+            return strings.Compare(a.Code, b.Code)
+        })
+        let n = len(all)
+        if n > 3 {
+            truncate(mut all, 3)
+        }
+        writeJSON(mut w, http.StatusOK, Stats{ Links: n, Top: all })
+    })
+
+    mux.HandleFunc("GET /{code}", func(w mut http.ResponseWriter, r mut http.Request) {
+        let c = r.PathValue("code")
+        let mut target = ""
+        state.Lock(func(s mut State) {
+            // getMut inserts a zero Link for a missing code: ask first
+            if s.links.has(c) {
+                let l, _ = s.links.getMut(c)
+                l.Hits++
+                target = l.URL
+            }
+        })
+        if target == "" {
+            http.NotFound(mut w, r)
+            return
+        }
+        http.Redirect(mut w, r, target, http.StatusFound)
+    })
+
+    return mux
+}
+
+// selftest runs the service on a local port and exercises it
+func selftest() error {
+    let state = sync.NewMutex(State{ next: 0 })
+    let mut srv = httptest.NewServer(routes(state))
+    let base = srv.URL
+    let client = http.NewClient()
+    let mut codes []string
+    // (the links point back at the server: following them stays local)
+    for u in []string{base + "/stats?a", base + "/stats?b", base + "/stats?c"} {
+        let mut resp, ?err = client.Post(base + "/links", "application/json", []u8(fmt.Sprintf(`{"url": %q}`, u)))
+        let data, ?rerr = io.ReadAll(mut resp.Body)
+        let mut l Link
+        let ?jerr = json.Unmarshal(data, mut l)
+        fmt.Println(resp.StatusCode, l.Code, l.URL)
+        append(mut codes, l.Code)
+    }
+    let bad, ?berr = client.Post(base + "/links", "application/json", []u8(`{"url": "ftp://x"}`))
+    fmt.Println("bad url:", bad.StatusCode)
+    // visits: the second link 3 times, the third once (the client follows
+    // the redirect: no way to stop it, unlike Go's CheckRedirect)
+    for c in []string{codes[1], codes[1], codes[2], codes[1]} {
+        let resp, ?verr = client.Get(base + "/" + c)
+        fmt.Println("visit", c, resp.StatusCode)
+    }
+    let missing, ?merr = client.Get(base + "/zzzz")
+    fmt.Println("missing:", missing.StatusCode)
+    let req, ?qerr = http.NewRequest("DELETE", base + "/links/" + codes[0], []u8{})
+    let del, ?derr = client.Do(req)
+    fmt.Println("delete:", del.StatusCode)
+    let mut st, ?serr = client.Get(base + "/stats")
+    let sdata, ?sderr = io.ReadAll(mut st.Body)
+    let text, _ = string(sdata)
+    fmt.Println(text)
+    srv.Close()
+    return error.No
+}
+
+func main() error {
+    let mut fs = flag.NewFlagSet("shorten")
+    fs.String("addr", ":8080", "the address to listen on")
+    fs.Bool("selftest", false, "run on a local port and exercise it")
+    let args = os.Args()
+    let ?err = fs.Parse(args[1:])
+    if fs.GetBool("selftest") {
+        return selftest()
+    }
+    let state = sync.NewMutex(State{ next: 0 })
+    let srv = http.Server{ Addr: fs.GetString("addr"), Handler: routes(state), Pool: thread.NewPool(4) }
+    fmt.Println("listening on", fs.GetString("addr"))
+    return srv.ListenAndServe()
+}

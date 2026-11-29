@@ -339,6 +339,14 @@ private state. The checker never holds the AST: every method takes
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
+  - Found by the baseline programs (apps/LOG.md, 2026-11-29): a `?err`
+    handler written after the `let` it was meant for compiles silently
+    and never runs (a handler after its name's last use could be an
+    error); `m.getMut(k)` inserts a zero entry for a missing key, a trap
+    when used as "change if present"; the hint for `let mut x = r.Body`
+    should name `let mut r`; no `min`/`max` built-ins; http.Client has no
+    CheckRedirect (no way to stop following redirects); http.Response has
+    no Request field.
   - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer

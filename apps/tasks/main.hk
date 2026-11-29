@@ -1,0 +1,215 @@
+// tasks is a small todo manager over a JSON file:
+//
+//	tasks [-file path] add [-due 2026-12-01] [-tag t] text...
+//	tasks [-file path] list [-tag t] [-all]
+//	tasks [-file path] done id
+//	tasks [-file path] stats
+//
+// Written for the simplification plan's baseline (apps/LOG.md).
+module main
+
+import "encoding/json"
+import "errors"
+import "flag"
+import "fmt"
+import "os"
+import "slices"
+import "strconv"
+import "strings"
+import "time"
+
+struct Task {
+    ID      i64      `json:"id"`
+    Text    string   `json:"text"`
+    Tags    []string `json:"tags,omitempty"`
+    Due     string   `json:"due,omitempty"`
+    Done    bool     `json:"done"`
+    Created string   `json:"created"`
+}
+
+struct Store {
+    Next  i64    `json:"next"`
+    Tasks []Task `json:"tasks"`
+}
+
+func load(path string) (Store, error) {
+    let data, err = os.ReadFile(path)
+    if err != error.No {
+        if errors.Is(err, os.ErrNotExist) {
+            return Store{ Next: 1 }, error.No
+        }
+        return Store{}, err
+    }
+    let mut s Store
+    ?jerr {
+        return Store{}, fmt.Errorf("%s: %w", path, jerr)
+    }
+    let ?jerr = json.Unmarshal(data, mut s)
+    return s, error.No
+}
+
+func save(path string, s Store) error {
+    let data, ?err = json.MarshalIndent(s, "", "  ")
+    return os.WriteFile(path, data)
+}
+
+// findTask is the index of task id, or -1 (a borrow cannot be returned)
+func findTask(s Store, id i64) i64 {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return i
+        }
+    }
+    return -1
+}
+
+func add(s mut Store, args []string) error {
+    let mut fs = flag.NewFlagSet("add")
+    fs.String("due", "", "due date (YYYY-MM-DD)")
+    fs.String("tag", "", "comma-separated tags")
+    let ?err = fs.Parse(args)
+    if fs.NArg() == 0 {
+        return error("add: no text")
+    }
+    let due = fs.GetString("due")
+    if due != "" {
+        ?derr {
+            return fmt.Errorf("add: bad due date %q", due)
+        }
+        let _t, ?derr = time.Parse("2006-01-02", due)
+    }
+    let mut tags []string
+    for t in strings.Split(fs.GetString("tag"), ",") {
+        let t2 = strings.TrimSpace(t)
+        if t2 != "" {
+            append(mut tags, t2)
+        }
+    }
+    let task = Task{ ID: s.Next, Text: strings.Join(fs.Args(), " "), Tags: tags, Due: due, Created: time.Now().Format("2006-01-02") }
+    s.Next++
+    fmt.Printf("added %d: %s\n", task.ID, task.Text)
+    append(mut s.Tasks, task)
+    return error.No
+}
+
+func hasTag(t Task, tag string) bool {
+    return tag == "" || slices.Contains(t.Tags, tag)
+}
+
+func list(s Store, args []string) error {
+    let mut fs = flag.NewFlagSet("list")
+    fs.String("tag", "", "only tasks with this tag")
+    fs.Bool("all", false, "include done tasks")
+    let ?err = fs.Parse(args)
+    let tag = fs.GetString("tag")
+    let all = fs.GetBool("all")
+    let mut shown []Task
+    for t in s.Tasks {
+        if (all || !t.Done) && hasTag(t, tag) {
+            append(mut shown, clone(t))
+        }
+    }
+    // due dates first (earliest first), then the rest by id
+    slices.SortFunc(mut shown, func(a Task, b Task) i64 {
+        if a.Due != b.Due {
+            if a.Due == "" {
+                return 1
+            }
+            if b.Due == "" {
+                return -1
+            }
+            return strings.Compare(a.Due, b.Due)
+        }
+        return a.ID - b.ID
+    })
+    for t in shown {
+        let mut mark = " "
+        if t.Done {
+            mark = "x"
+        }
+        let mut extra = ""
+        if t.Due != "" {
+            extra += " (due " + t.Due + ")"
+        }
+        if len(t.Tags) > 0 {
+            extra += " [" + strings.Join(t.Tags, ", ") + "]"
+        }
+        fmt.Printf("[%s] %3d %s%s\n", mark, t.ID, t.Text, extra)
+    }
+    return error.No
+}
+
+func done(s mut Store, args []string) error {
+    if len(args) != 1 {
+        return error("done: want one id")
+    }
+    let id, ?err = strconv.Atoi(args[0])
+    let i = findTask(s, id)
+    if i < 0 {
+        return fmt.Errorf("done: no task %d", id)
+    }
+    let task = mut s.Tasks[i]
+    task.Done = true
+    fmt.Printf("done %d: %s\n", task.ID, task.Text)
+    return error.No
+}
+
+func stats(s Store) {
+    let mut open = 0
+    let mut perTag = map[string]i64{}
+    for t in s.Tasks {
+        if !t.Done {
+            open++
+            for tag in t.Tags {
+                let n, _ = perTag.get(tag)
+                perTag.set(tag, n + 1)
+            }
+        }
+    }
+    fmt.Printf("%d tasks, %d open\n", len(s.Tasks), open)
+    let mut tags = perTag.keys()
+    slices.Sort(mut tags)
+    for tag in tags {
+        let n, _ = perTag.get(tag)
+        fmt.Printf("  %s: %d\n", tag, n)
+    }
+}
+
+func run(args []string) error {
+    let mut fs = flag.NewFlagSet("tasks")
+    fs.String("file", "tasks.json", "the task file")
+    let ?err = fs.Parse(args)
+    if fs.NArg() == 0 {
+        return error("usage: tasks [-file path] add|list|done|stats ...")
+    }
+    let path = fs.GetString("file")
+    let mut s, ?lerr = load(path)
+    let rest = fs.Args()
+    let cmd = rest[0]
+    let sub = rest[1:]
+    match cmd {
+        "add" {
+            let ?aerr = add(mut s, sub)
+            return save(path, s)
+        }
+        "list" {
+            return list(s, sub)
+        }
+        "done" {
+            let ?derr = done(mut s, sub)
+            return save(path, s)
+        }
+        "stats" {
+            stats(s)
+            return error.No
+        }
+        else {
+            return fmt.Errorf("unknown command %q", cmd)
+        }
+    }
+}
+
+func main() error {
+    let args = os.Args()
+    return run(args[1:])
+}
