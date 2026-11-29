@@ -342,7 +342,7 @@ func runExample(dir string, honk string, update bool, san string) string {
     if !tests {
         // a flags file: honk run's flags (one per line), like -g
         let flags = strings.Split(readText(dir + "/flags"), "\n")
-        for let mut i = 0; i < len(flags); i++ {
+        for i in 0..len(flags) {
             if strings.TrimSpace(flags[i]) != "" {
                 append(mut args, strings.TrimSpace(flags[i]))
             }
@@ -351,7 +351,7 @@ func runExample(dir string, honk string, update bool, san string) string {
     }
     let extra = readText(dir + "/args")
     let lines = strings.Split(extra, "\n")
-    for let mut i = 0; i < len(lines); i++ {
+    for i in 0..len(lines) {
         if lines[i] != "" || i < len(lines) - 1 {
             append(mut args, lines[i])
         }
@@ -412,7 +412,7 @@ func isSeconds(s string) bool {
     if !strings.HasSuffix(s, "s") || !strings.Contains(s, ".") {
         return false
     }
-    for let mut i = 0; i < len(s) - 1; i++ {
+    for i in 0..len(s) - 1 {
         if s[i] != '.' && (s[i] < '0' || s[i] > '9') {
             return false
         }
@@ -430,18 +430,22 @@ func diff(got string, want string) string {
     if len(w) > n {
         n = len(w)
     }
-    for let mut i = 0; i < n && shown < 5; i++ {
-        let mut gl = "<missing>"
-        let mut wl = "<missing>"
-        if i < len(g) {
-            gl = g[i]
-        }
-        if i < len(w) {
-            wl = w[i]
-        }
-        if gl != wl {
-            sb.WriteString(fmt.Sprintf("  line %v:\n    got  %v\n    want %v\n", i + 1, gl, wl))
-            shown++
+    {
+        let mut i = 0
+        for i < n && shown < 5 {
+            let mut gl = "<missing>"
+            let mut wl = "<missing>"
+            if i < len(g) {
+                gl = g[i]
+            }
+            if i < len(w) {
+                wl = w[i]
+            }
+            if gl != wl {
+                sb.WriteString(fmt.Sprintf("  line %v:\n    got  %v\n    want %v\n", i + 1, gl, wl))
+                shown++
+            }
+            i++
         }
     }
     return strings.TrimSuffix(sb.String(), "\n")

@@ -5,6 +5,7 @@
 module x25519
 
 import "math/bits"
+import "iter"
 
 let mask51 = u64(0x7ffffffffffff)
 
@@ -18,7 +19,7 @@ struct fe {
 
 func le64(b []u8, at i64) u64 {
     let mut v = u64(0)
-    for let mut i = 7; i >= 0; i-- {
+    for i in iter.Down(0, 7 + 1) {
         v = (v << 8) | u64(b[at + i])
     }
     return v
@@ -239,8 +240,12 @@ func feBytes(v0 fe) [32]u8 {
     for i in 0..5 {
         let off = i * 51
         let w = ls[i] << u64(off % 8)
-        for let mut j = 0; j < 8 && off / 8 + j < 32; j++ {
-            out[off / 8 + j] = out[off / 8 + j] | u8((w >> u64(8 * j)) & 255)
+        {
+            let mut j = 0
+            for j < 8 && off / 8 + j < 32 {
+                out[off / 8 + j] = out[off / 8 + j] | u8((w >> u64(8 * j)) & 255)
+                j++
+            }
         }
     }
     return out
@@ -261,7 +266,7 @@ func ScalarMult(scalar []u8, point []u8) [32]u8 {
     let mut x3 = x1
     let mut z3 = fe{ l0: 1 }
     let mut sw = u64(0)
-    for let mut pos = 254; pos >= 0; pos-- {
+    for pos in iter.Down(0, 254 + 1) {
         let b = u64((e[pos / 8] >> u8(pos & 7)) & 1)
         sw ^= b
         cswap(mut x2, mut x3, sw)

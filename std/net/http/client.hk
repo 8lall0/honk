@@ -14,6 +14,7 @@ import "strings"
 import "sync"
 import "thread"
 import "time"
+import "iter"
 
 // Response is a server's response to a client's request.
 struct Response {
@@ -358,16 +359,21 @@ func (c Client) findH2(key string) (h2handle, bool) {
     c.pool.Lock(func(p mut idlePool) {
         let mut keep []h2entry
         let mut list = take(mut p.h2s)
-        for let mut i = 0; i < len(list); i++ {
-            if !list[i].h.usable(timeout) {
-                list[i].h.closeIdle()
-                continue
+        {
+            let mut i = 0
+            for i < len(list) {
+                if !list[i].h.usable(timeout) {
+                    list[i].h.closeIdle()
+                    i++
+                    continue
+                }
+                if !found && list[i].key == key {
+                    out = list[i].h
+                    found = true
+                }
+                append(mut keep, take(mut list[i]))
+                i++
             }
-            if !found && list[i].key == key {
-                out = list[i].h
-                found = true
-            }
-            append(mut keep, take(mut list[i]))
         }
         p.h2s = keep
     })
@@ -387,7 +393,7 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
     c.pool.Lock(func(p mut idlePool) {
         let mut keep []idleConn
         let mut list = take(mut p.conns)
-        for let mut i = len(list) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(list) - 1 + 1) {
             if time.Since(list[i].since) > timeout {
                 continue
             }
@@ -400,7 +406,7 @@ func (c Client) takeIdle(key string) (transport, reader, bool) {
             append(mut keep, take(mut list[i]))
         }
         // back in their order, oldest first
-        for let mut i = len(keep) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(keep) - 1 + 1) {
             append(mut p.conns, take(mut keep[i]))
         }
     })

@@ -4,6 +4,7 @@ module strconv
 
 import "internal/fp"
 import "unicode"
+import "iter"
 
 // The parse errors carry one of these: errors.Is(err, strconv.ErrSyntax).
 let ErrSyntax = error("invalid syntax")
@@ -272,7 +273,7 @@ let hexDigits = "0123456789abcdef"
 func appendHex(out mut string, letter string, v i64, n i64) {
     append(mut out, "\\")
     append(mut out, letter)
-    for let mut k = n - 1; k >= 0; k-- {
+    for k in iter.Down(0, n - 1 + 1) {
         let d = (v >> (4 * k)) & 15
         append(mut out, clone(hexDigits[d:d + 1]))
     }
@@ -316,14 +317,17 @@ func appendQuoted(out mut string, r rune, q rune) {
 // Go's escapes for the runes unicode.IsPrint rejects.
 func Quote(s string) string {
     let mut out = "\""
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        if r == '\u{fffd}' && size == 1 {
-            appendHex(mut out, "x", i64(s[i]), 2)
-        } else {
-            appendQuoted(mut out, r, '"')
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            if r == '\u{fffd}' && size == 1 {
+                appendHex(mut out, "x", i64(s[i]), 2)
+            } else {
+                appendQuoted(mut out, r, '"')
+            }
+            i += size
         }
-        i += size
     }
     append(mut out, "\"")
     return out
@@ -461,12 +465,15 @@ func Unquote(s string) (string, error) {
             return "", ErrSyntax
         }
         let mut out = ""
-        for let mut i = 0; i < len(body); {
-            let r, size = decode_rune(body, i)
-            if r != '\r' {
-                append_rune(mut out, r)
+        {
+            let mut i = 0
+            for i < len(body) {
+                let r, size = decode_rune(body, i)
+                if r != '\r' {
+                    append_rune(mut out, r)
+                }
+                i += size
             }
-            i += size
         }
         return out, error.No
     }

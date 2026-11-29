@@ -9,6 +9,7 @@ module json
 import "math"
 import "strconv"
 import "strings"
+import "iter"
 
 // Value is a JSON value.
 enum Value {
@@ -569,54 +570,57 @@ let hexDigits = "0123456789abcdef"
 func writeString(out mut string, s string, html bool) {
     append(mut out, "\"")
     let mut start = 0
-    for let mut i = 0; i < len(s); {
-        let c = s[i]
-        if c < 128 {
-            if c >= 32 && c != '"' && c != '\\' && (!html || c != '<' && c != '>' && c != '&') {
+    {
+        let mut i = 0
+        for i < len(s) {
+            let c = s[i]
+            if c < 128 {
+                if c >= 32 && c != '"' && c != '\\' && (!html || c != '<' && c != '>' && c != '&') {
+                    i++
+                    continue
+                }
+                append(mut out, s[start:i])
+                match c {
+                    '"', '\\' {
+                        append_rune(mut out, '\\')
+                        append_rune(mut out, rune(c))
+                    }
+                    8 {
+                        append(mut out, "\\b")
+                    }
+                    12 {
+                        append(mut out, "\\f")
+                    }
+                    '\n' {
+                        append(mut out, "\\n")
+                    }
+                    '\r' {
+                        append(mut out, "\\r")
+                    }
+                    '\t' {
+                        append(mut out, "\\t")
+                    }
+                    else {
+                        append(mut out, "\\u00")
+                        append_rune(mut out, rune(hexDigits[i64(c >> 4)]))
+                        append_rune(mut out, rune(hexDigits[i64(c & 15)]))
+                    }
+                }
                 i++
+                start = i
                 continue
             }
-            append(mut out, s[start:i])
-            match c {
-                '"', '\\' {
-                    append_rune(mut out, '\\')
-                    append_rune(mut out, rune(c))
-                }
-                8 {
-                    append(mut out, "\\b")
-                }
-                12 {
-                    append(mut out, "\\f")
-                }
-                '\n' {
-                    append(mut out, "\\n")
-                }
-                '\r' {
-                    append(mut out, "\\r")
-                }
-                '\t' {
-                    append(mut out, "\\t")
-                }
-                else {
-                    append(mut out, "\\u00")
-                    append_rune(mut out, rune(hexDigits[i64(c >> 4)]))
-                    append_rune(mut out, rune(hexDigits[i64(c & 15)]))
-                }
+            let r, size = decode_rune(s, i)
+            if r == '\u{2028}' || r == '\u{2029}' {
+                append(mut out, s[start:i])
+                append(mut out, "\\u202")
+                append_rune(mut out, rune(hexDigits[i64(r) & 15]))
+                i += size
+                start = i
+                continue
             }
-            i++
-            start = i
-            continue
-        }
-        let r, size = decode_rune(s, i)
-        if r == '\u{2028}' || r == '\u{2029}' {
-            append(mut out, s[start:i])
-            append(mut out, "\\u202")
-            append_rune(mut out, rune(hexDigits[i64(r) & 15]))
             i += size
-            start = i
-            continue
         }
-        i += size
     }
     append(mut out, s[start:len(s)])
     append(mut out, "\"")
@@ -634,7 +638,7 @@ func validNumber(n string) bool {
 // Get returns the value of key in an object (the last, if it repeats).
 func (v Value) Get(key string) (Value, bool) {
     if v is Object(ms) {
-        for let mut i = len(ms) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(ms) - 1 + 1) {
             if ms[i].Key == key {
                 return clone(ms[i].Val), true
             }

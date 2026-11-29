@@ -5,6 +5,8 @@
 // one element type.
 module sort
 
+import "iter"
+
 // less is the natural order: < with NaN first.
 func less[T ordered](a T, b T) bool {
     return a < b || (a != a && b == b)
@@ -19,10 +21,10 @@ func slice[T ordered](xs mut []T) {
 // sliceFunc sorts xs by less. Not stable.
 func sliceFunc[T any](xs mut []T, less func(T, T) bool) {
     let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i-- {
+    for i in iter.Down(0, n / 2 - 1 + 1) {
         sift(mut xs, i, n, less)
     }
-    for let mut end = n - 1; end > 0; end-- {
+    for end in iter.Down(0 + 1, n - 1 + 1) {
         swap(mut xs, 0, end)
         sift(mut xs, 0, end, less)
     }

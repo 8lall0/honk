@@ -237,14 +237,18 @@ func unescape(s string, mode i64) (string, error) {
         return s, error.No
     }
     let mut out []u8
-    for let mut j = 0; j < len(s); j++ {
-        if s[j] == '%' {
-            append(mut out, unhex(s[j + 1]) << 4 | unhex(s[j + 2]))
-            j += 2
-        } else if s[j] == '+' && mode == encodeQueryComponent {
-            append(mut out, ' ')
-        } else {
-            append(mut out, s[j])
+    {
+        let mut j = 0
+        for j < len(s) {
+            if s[j] == '%' {
+                append(mut out, unhex(s[j + 1]) << 4 | unhex(s[j + 2]))
+                j += 2
+            } else if s[j] == '+' && mode == encodeQueryComponent {
+                append(mut out, ' ')
+            } else {
+                append(mut out, s[j])
+            }
+            j++
         }
     }
     let text, serr = string(out)
@@ -533,7 +537,7 @@ func (u mut URL) setFragment(f string) error {
 // validEncoded reports whether s needs no escaping in mode (sub-delims,
 // : @ [ ] and % allowed).
 func validEncoded(s string, mode i64) bool {
-    for let mut i = 0; i < len(s); i++ {
+    for i in 0..len(s) {
         if strings.IndexByte("!$&'()*+,;=:@[]%", s[i]) >= 0 {
             continue
         }

@@ -108,10 +108,14 @@ func (h mut Header) Del(key string) {
     }
     let mut keys []string
     let mut vals [][]string
-    for let mut j = 0; j < len(h.keys); j++ {
-        if j != i {
-            append(mut keys, take(mut h.keys[j]))
-            append(mut vals, take(mut h.vals[j]))
+    {
+        let mut j = 0
+        for j < len(h.keys) {
+            if j != i {
+                append(mut keys, take(mut h.keys[j]))
+                append(mut vals, take(mut h.vals[j]))
+            }
+            j++
         }
     }
     h.keys = keys
@@ -253,10 +257,14 @@ func (r mut Reader) body() ([]u8, error) {
         return []u8{}, error.No
     }
     let nlb = format("%v%v", r.nl, r.dashBoundary)
-    for let mut i = start; i + len(nlb) <= len(r.data); i++ {
-        if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
-            r.at = i
-            return clone(r.data[start:i]), error.No
+    {
+        let mut i = start
+        for i + len(nlb) <= len(r.data) {
+            if hasPrefixAt(r.data, i, nlb) && matchAfterPrefix(r.data, i, len(nlb)) == 1 {
+                r.at = i
+                return clone(r.data[start:i]), error.No
+            }
+            i++
         }
     }
     r.at = len(r.data)
@@ -547,13 +555,17 @@ func (w mut Writer) WritePart(header Header, data []u8) error {
         append(mut b, format("--%v\r\n", w.boundary))
     }
     let mut keys = header.Keys()
-    for let mut i = 1; i < len(keys); i++ {
-        let mut j = i
-        for j > 0 && keys[j - 1] > keys[j] {
-            let t = take(mut keys[j])
-            keys[j] = take(mut keys[j - 1])
-            keys[j - 1] = t
-            j--
+    {
+        let mut i = 1
+        for i < len(keys) {
+            let mut j = i
+            for j > 0 && keys[j - 1] > keys[j] {
+                let t = take(mut keys[j])
+                keys[j] = take(mut keys[j - 1])
+                keys[j - 1] = t
+                j--
+            }
+            i++
         }
     }
     for k in keys {

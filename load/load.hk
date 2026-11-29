@@ -107,11 +107,11 @@ func LoadTest(dir string, arch string) (Program, []syntax.Diag, i64) {
     let m = p.Main
     let mut src = fmt.Sprintf("module %v\n\nimport honktesting \"testing\"\n\nfunc honkTestMain() {\n    let mut m = honktesting.NewM()\n", p.Modules[m].Name)
     let mut n = 0
-    for let mut i = 0; i < len(p.Modules[m].Files); i++ {
+    for i in 0..len(p.Modules[m].Files) {
         if !strings.HasSuffix(p.Modules[m].Files[i].Path, "_test.hk") {
             continue
         }
-        for let mut j = 0; j < len(p.Modules[m].Files[i].Funcs); j++ {
+        for j in 0..len(p.Modules[m].Files[i].Funcs) {
             let fd = p.Modules[m].Files[i].Funcs[j]
             if !fd.HasRecv && isPrefixName(fd.Name, "Fuzz") {
                 if len(fd.Params) != 1 || fd.Params[0].Mode != syntax.ModeMut || len(fd.Results) > 0 || len(fd.TypeParams) > 0 {
@@ -253,11 +253,15 @@ func loadDir(dir string, arch string, needMain bool, tests bool) (Program, []syn
     // the modules in load order: dependencies first, main last
     let mut mods []Module
     let mut mainIdx = 0
-    for let mut i = 0; i < len(l.order); i++ {
-        if l.order[i] == main {
-            mainIdx = i
+    {
+        let mut i = 0
+        for i < len(l.order) {
+            if l.order[i] == main {
+                mainIdx = i
+            }
+            append(mut mods, take(mut l.mods[l.order[i]]))
+            i++
         }
-        append(mut mods, take(mut l.mods[l.order[i]]))
     }
     let p = Program{ Root: take(mut l.root), Name: name, Arch: arch, Main: mainIdx, Modules: mods,
         FileNames: take(mut l.fileNames), NextId: l.nextId, Entry: "main", Platform: platform }
@@ -832,7 +836,7 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
         }
     }
     let mut kept []string
-    for let mut i = 0; i < len(names); i++ {
+    for i in 0..len(names) {
         let a = archOf(names[i])
         // tests belong to honk test (and check) of their own module
         let mine = importPath == "" || l.stdTest != "" && importPath == l.stdTest
@@ -888,7 +892,7 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
     }
     // every file in a directory must declare the same module
     l.mods[idx].Name = l.mods[idx].Files[0].Module
-    for let mut i = 1; i < len(l.mods[idx].Files); i++ {
+    for i in 1..len(l.mods[idx].Files) {
         if l.mods[idx].Files[i].Module != l.mods[idx].Name {
             l.errorf(l.mods[idx].Files[i].ModulePos, fmt.Sprintf("module %v conflicts with module %v in %v: all files in one directory must declare the same module", l.mods[idx].Files[i].Module, l.mods[idx].Name, l.mods[idx].Files[0].Path))
         }
@@ -901,8 +905,8 @@ func (l mut loader) fill(idx i64, importPath string, dir0 string, from syntax.Po
             l.errorf(l.mods[idx].Files[0].ModulePos, fmt.Sprintf("module %v must be named %v (the last segment of its directory)", l.mods[idx].Name, want))
         }
     }
-    for let mut i = 0; i < len(l.mods[idx].Files); i++ {
-        for let mut j = 0; j < len(l.mods[idx].Files[i].Imports); j++ {
+    for i in 0..len(l.mods[idx].Files) {
+        for j in 0..len(l.mods[idx].Files[i].Imports) {
             let p = l.mods[idx].Files[i].Imports[j].Path
             let ipos = l.mods[idx].Files[i].Imports[j].Pos
             if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "\\") || strings.HasSuffix(p, "/") {

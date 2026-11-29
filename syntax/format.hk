@@ -363,14 +363,19 @@ func (f mut formatter) print() string {
             }
             let mut level = 0
             let mut lastLine = -1
-            for let mut j = 0; j < keep && j < len(open); j++ {
-                let l = f.toks[open[j]].Pos.Line
-                if l == popLine {
-                    continue
-                }
-                if l != lastLine {
-                    level++
-                    lastLine = l
+            {
+                let mut j = 0
+                for j < keep && j < len(open) {
+                    let l = f.toks[open[j]].Pos.Line
+                    if l == popLine {
+                        j++
+                        continue
+                    }
+                    if l != lastLine {
+                        level++
+                        lastLine = l
+                    }
+                    j++
                 }
             }
             if contOp && popped == 0 && (len(open) == 0 || f.toks[open[len(open) - 1]].Pos.Line < f.toks[i - 1].Pos.Line) {
@@ -431,7 +436,7 @@ func (f mut formatter) print() string {
     f.alignTags()
     f.alignComments()
     let mut out = strings.Builder{}
-    for let mut i = 0; i < len(f.lines); i++ {
+    for i in 0..len(f.lines) {
         if f.lines[i].blank && i > 0 {
             out.WriteString("\n")
         }

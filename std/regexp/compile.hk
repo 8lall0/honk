@@ -1,5 +1,7 @@
 module regexp
 
+import "iter"
+
 // The program a regexp compiles to (Go's syntax.Prog): instructions of a
 // Thompson NFA the Pike VM (exec.hk) runs.
 let (
@@ -180,7 +182,7 @@ func (c mut compiler) comp(re node) frag {
         }
         opAlt {
             let mut f = c.comp(re.sub[len(re.sub) - 1])
-            for let mut k = len(re.sub) - 2; k >= 0; k-- {
+            for k in iter.Down(0, len(re.sub) - 2 + 1) {
                 let g = c.comp(re.sub[k])
                 f = c.alt(g, f)
             }

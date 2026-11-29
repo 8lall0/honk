@@ -221,9 +221,13 @@ func (sv h2Server) index(id i64) i64 {
 func (sv mut h2Server) forget(i i64) {
     let mut keep []h2sstream
     let mut list = take(mut sv.streams)
-    for let mut j = 0; j < len(list); j++ {
-        if j != i {
-            append(mut keep, take(mut list[j]))
+    {
+        let mut j = 0
+        for j < len(list) {
+            if j != i {
+                append(mut keep, take(mut list[j]))
+            }
+            j++
         }
     }
     sv.streams = keep
@@ -256,7 +260,7 @@ func pseudoRequest(hs []hpack.HeaderField, major i64) (Request, bool) {
     // 8.3, RFC 9114 4.3.1)
     let mut seen = 0
     let mut regular = false
-    for let mut k = 0; k < len(hs); k++ {
+    for k in 0..len(hs) {
         let name = hs[k].Name
         let mut bit = 0
         match name {
@@ -459,16 +463,21 @@ func (sv mut h2Server) done(i i64) error {
 
 // credit gives streams back the window their handlers read.
 func (sv mut h2Server) credit() error {
-    for let mut i = 0; i < len(sv.streams); i++ {
-        if !sv.streams[i].body.on || sv.streams[i].reqEnded {
-            continue
-        }
-        let taken, _ = sv.streams[i].body.p.credit()
-        sv.streams[i].unacked += taken
-        if sv.streams[i].unacked >= h2StreamWindow / 4 {
-            let ?err = writeFrame(mut sv.conn, frameWindowUpdate, 0, sv.streams[i].id, u32be(sv.streams[i].unacked))
-            sv.streams[i].inWindow += sv.streams[i].unacked
-            sv.streams[i].unacked = 0
+    {
+        let mut i = 0
+        for i < len(sv.streams) {
+            if !sv.streams[i].body.on || sv.streams[i].reqEnded {
+                i++
+                continue
+            }
+            let taken, _ = sv.streams[i].body.p.credit()
+            sv.streams[i].unacked += taken
+            if sv.streams[i].unacked >= h2StreamWindow / 4 {
+                let ?err = writeFrame(mut sv.conn, frameWindowUpdate, 0, sv.streams[i].id, u32be(sv.streams[i].unacked))
+                sv.streams[i].inWindow += sv.streams[i].unacked
+                sv.streams[i].unacked = 0
+            }
+            i++
         }
     }
     return error.No
@@ -489,30 +498,34 @@ func (sv mut h2Server) frame(f h2Frame, mux ServeMux) bool {
             return sv.fail(1)
         }
         if f.flags & flagAck == 0 {
-            for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
-                let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
-                let v = be32(f.payload, i + 2)
-                match id {
-                    2 {
-                        if v > 1 {
-                            return sv.fail(1)
+            {
+                let mut i = 0
+                for i + 6 <= len(f.payload) {
+                    let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
+                    let v = be32(f.payload, i + 2)
+                    match id {
+                        2 {
+                            if v > 1 {
+                                return sv.fail(1)
+                            }
+                        }
+                        4 {
+                            if v > 0x7fffffff {
+                                return sv.fail(3)
+                            }
+                            for j in 0..len(sv.streams) {
+                                sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
+                            }
+                            sv.initWindow = v
+                        }
+                        5 {
+                            if v < 16384 || v > 16777215 {
+                                return sv.fail(1)
+                            }
+                            sv.maxFrame = v
                         }
                     }
-                    4 {
-                        if v > 0x7fffffff {
-                            return sv.fail(3)
-                        }
-                        for let mut j = 0; j < len(sv.streams); j++ {
-                            sv.streams[j].window = sv.streams[j].window + v - sv.initWindow
-                        }
-                        sv.initWindow = v
-                    }
-                    5 {
-                        if v < 16384 || v > 16777215 {
-                            return sv.fail(1)
-                        }
-                        sv.maxFrame = v
-                    }
+                    i += 6
                 }
             }
             return writeFrame(mut sv.conn, frameSettings, flagAck, 0, []u8{}) == error.No

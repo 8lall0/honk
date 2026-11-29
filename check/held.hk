@@ -15,6 +15,7 @@ module check
 import "fmt"
 import "load"
 import "syntax"
+import "iter"
 
 // heldCtx is a match held statement waiting for its arms, with what its
 // body needs to be checked later.
@@ -91,7 +92,7 @@ func (c mut Checker) heldChain(m syntax.MatchStmt, arms []syntax.Stmt) syntax.St
     if m.HasElse {
         tail = syntax.SBlock(clone(m.Else))
     }
-    for let mut i = len(arms) - 1; i >= 0; i-- {
+    for i in iter.Down(0, len(arms) - 1 + 1) {
         if arms[i] is syntax.SIf(x) {
             let mut y = clone(x)
             y.Else = new(tail)

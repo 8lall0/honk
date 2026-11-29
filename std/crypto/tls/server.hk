@@ -220,7 +220,7 @@ func (c mut Conn) pickALPN(offered []string) error {
     if len(offered) == 0 || len(c.config.NextProtos) == 0 {
         return error.No
     }
-    for let mut i = 0; i < len(c.config.NextProtos); i++ {
+    for i in 0..len(c.config.NextProtos) {
         if hasString(offered, c.config.NextProtos[i]) {
             c.alpn = c.config.NextProtos[i]
             return error.No
@@ -309,9 +309,13 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     let mut msg = clone(msg0)
     let prefs = []i64{TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384}
     let mut suiteId = 0
-    for let mut i = 0; i < len(prefs) && suiteId == 0; i++ {
-        if hasInt(ch.suites, prefs[i]) {
-            suiteId = prefs[i]
+    {
+        let mut i = 0
+        for i < len(prefs) && suiteId == 0 {
+            if hasInt(ch.suites, prefs[i]) {
+                suiteId = prefs[i]
+            }
+            i++
         }
     }
     if suiteId == 0 {
@@ -327,17 +331,25 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
     let mut transcript []u8 // before this ClientHello (a HelloRetryRequest's)
     // a key share we can use, else a HelloRetryRequest for one
     let mut pick = -1
-    for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i++ {
-        if ch.shareGroup[i] == X25519 || ch.shareGroup[i] == CurveP256 || ch.shareGroup[i] == CurveP384 {
-            pick = i
+    {
+        let mut i = 0
+        for i < len(ch.shareGroup) && pick < 0 {
+            if ch.shareGroup[i] == X25519 || ch.shareGroup[i] == CurveP256 || ch.shareGroup[i] == CurveP384 {
+                pick = i
+            }
+            i++
         }
     }
     if pick < 0 {
         let mut group = 0
         let wants = []i64{X25519, CurveP256, CurveP384}
-        for let mut i = 0; i < len(wants) && group == 0; i++ {
-            if hasInt(ch.groups, wants[i]) {
-                group = wants[i]
+        {
+            let mut i = 0
+            for i < len(wants) && group == 0 {
+                if hasInt(ch.groups, wants[i]) {
+                    group = wants[i]
+                }
+                i++
             }
         }
         if group == 0 {
@@ -357,9 +369,13 @@ func (c mut Conn) server13(ch0 clientHello, msg0 []u8) error {
             return c.sendAlert(alertUnexpectedMessage, error("tls: invalid second ClientHello"))
         }
         ch = ch2
-        for let mut i = 0; i < len(ch.shareGroup) && pick < 0; i++ {
-            if ch.shareGroup[i] == group {
-                pick = i
+        {
+            let mut i = 0
+            for i < len(ch.shareGroup) && pick < 0 {
+                if ch.shareGroup[i] == group {
+                    pick = i
+                }
+                i++
             }
         }
         if pick < 0 {
@@ -642,10 +658,14 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV i64) error {
         prefs = clone(c.config.CipherSuites)
     }
     let mut suiteId = 0
-    for let mut i = 0; i < len(prefs) && suiteId == 0; i++ {
-        let ps, known = suiteOf(prefs[i])
-        if known && !ps.tls13 && ps.ecdsa != cert.isRSA() && hasInt(ch.suites, prefs[i]) {
-            suiteId = prefs[i]
+    {
+        let mut i = 0
+        for i < len(prefs) && suiteId == 0 {
+            let ps, known = suiteOf(prefs[i])
+            if known && !ps.tls13 && ps.ecdsa != cert.isRSA() && hasInt(ch.suites, prefs[i]) {
+                suiteId = prefs[i]
+            }
+            i++
         }
     }
     if suiteId == 0 {
@@ -655,9 +675,13 @@ func (c mut Conn) server12(ch clientHello, msg []u8, maxV i64) error {
     c.suiteId = suiteId
     let mut group = 0
     let wants = []i64{X25519, CurveP256, CurveP384}
-    for let mut i = 0; i < len(wants) && group == 0; i++ {
-        if hasInt(ch.groups, wants[i]) {
-            group = wants[i]
+    {
+        let mut i = 0
+        for i < len(wants) && group == 0 {
+            if hasInt(ch.groups, wants[i]) {
+                group = wants[i]
+            }
+            i++
         }
     }
     if group == 0 {

@@ -89,12 +89,16 @@ func results() string {
         let a = sha256.Sum256(d)
         let s224 = sha256.Sum224(d)
         let mut h = sha256.NewDigest()
-        for let mut i = 0; i < n; i += 7 {
-            let mut e = i + 7
-            if e > n {
-                e = n
+        {
+            let mut i = 0
+            for i < n {
+                let mut e = i + 7
+                if e > n {
+                    e = n
+                }
+                let _, _ = h.Write(d[i:e])
+                i += 7
             }
-            let _, _ = h.Write(d[i:e])
         }
         let chunked = hex.EncodeToString(h.Sum([]u8{})) == hex.EncodeToString(a[:])
         b.WriteString(fmt.Sprintf("sha %v %v %v %v\n", n, hex.EncodeToString(a[:]), hex.EncodeToString(s224[:]), chunked))

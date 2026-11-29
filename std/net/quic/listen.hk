@@ -15,6 +15,7 @@ import "errors"
 import "net"
 import "os"
 import "time"
+import "iter"
 
 // Listener is a QUIC server endpoint. With RequireRetry, a client must
 // first prove its address: its first Initial gets a Retry whose token it
@@ -94,7 +95,7 @@ func (l Listener) tokenAEAD() cipher.AEAD {
 func (l Listener) retryToken(odcid []u8, addr string) []u8 {
     let mut plain []u8
     let now = time.Now().Unix()
-    for let mut i = 7; i >= 0; i-- {
+    for i in iter.Down(0, 7 + 1) {
         append(mut plain, u8((now >> (8 * i)) & 255))
     }
     putBytes(mut plain, odcid)
@@ -292,21 +293,26 @@ func (l mut Listener) Poll(wait time.Duration) error {
     // timers, idle connections, handshakes done
     let mut keep []Conn
     let mut list = take(mut l.conns)
-    for let mut i = 0; i < len(list); i++ {
-        let _ = list[i].timers()
-        let _ = list[i].flush()
-        if list[i].IdleFor() > list[i].IdleTimeout() {
-            list[i].closed = true
+    {
+        let mut i = 0
+        for i < len(list) {
+            let _ = list[i].timers()
+            let _ = list[i].flush()
+            if list[i].IdleFor() > list[i].IdleTimeout() {
+                list[i].closed = true
+            }
+            if !list[i].announced && list[i].hs.Done() && !list[i].closed {
+                list[i].announced = true
+                append(mut l.accepted, list[i].serial)
+            }
+            sendOut(mut l.udp, mut list[i])
+            if list[i].closed && len(list[i].outbox) == 0 {
+                i++
+                continue
+            }
+            append(mut keep, take(mut list[i]))
+            i++
         }
-        if !list[i].announced && list[i].hs.Done() && !list[i].closed {
-            list[i].announced = true
-            append(mut l.accepted, list[i].serial)
-        }
-        sendOut(mut l.udp, mut list[i])
-        if list[i].closed && len(list[i].outbox) == 0 {
-            continue
-        }
-        append(mut keep, take(mut list[i]))
     }
     l.conns = keep
     return error.No
@@ -321,11 +327,15 @@ func sendOut(udp mut net.UDPConn, c mut Conn) {
 }
 
 func (l mut Listener) sendAll() {
-    for let mut i = 0; i < len(l.conns); i++ {
-        let out = take(mut l.conns[i].outbox)
-        let addr = l.conns[i].peerAddr
-        for k in 0..len(out) {
-            let _, _ = l.udp.WriteTo(out[k], addr)
+    {
+        let mut i = 0
+        for i < len(l.conns) {
+            let out = take(mut l.conns[i].outbox)
+            let addr = l.conns[i].peerAddr
+            for k in 0..len(out) {
+                let _, _ = l.udp.WriteTo(out[k], addr)
+            }
+            i++
         }
     }
 }

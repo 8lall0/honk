@@ -9,6 +9,8 @@
 //     let i, found = slices.BinarySearch(names, "honk")
 module slices
 
+import "iter"
+
 // compare is the natural order as a cmp function.
 func compare[T ordered](a T, b T) i64 {
     if a < b || (a != a && b == b) {
@@ -30,10 +32,10 @@ func Sort[T ordered](xs mut []T) {
 // SortFunc sorts xs by cmp. Not stable.
 func SortFunc[T any](xs mut []T, cmp func(T, T) i64) {
     let n = len(xs)
-    for let mut i = n / 2 - 1; i >= 0; i-- {
+    for i in iter.Down(0, n / 2 - 1 + 1) {
         sift(mut xs, i, n, cmp)
     }
-    for let mut end = n - 1; end > 0; end-- {
+    for end in iter.Down(0 + 1, n - 1 + 1) {
         swap(mut xs, 0, end)
         sift(mut xs, 0, end, cmp)
     }
@@ -62,14 +64,22 @@ func sift[T any](xs mut []T, root i64, n i64, cmp func(T, T) i64) {
 func SortStableFunc[T any](xs mut []T, cmp func(T, T) i64) {
     let n = len(xs)
     let mut buf []T
-    for let mut width = 1; width < n; width *= 2 {
-        for let mut lo = 0; lo < n - width; lo += 2 * width {
-            let mid = lo + width
-            let mut hi = mid + width
-            if hi > n {
-                hi = n
+    {
+        let mut width = 1
+        for width < n {
+            {
+                let mut lo = 0
+                for lo < n - width {
+                    let mid = lo + width
+                    let mut hi = mid + width
+                    if hi > n {
+                        hi = n
+                    }
+                    merge(mut xs, mut buf, lo, mid, hi, cmp)
+                    lo += 2 * width
+                }
             }
-            merge(mut xs, mut buf, lo, mid, hi, cmp)
+            width *= 2
         }
     }
 }

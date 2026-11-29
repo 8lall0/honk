@@ -4,6 +4,7 @@ import "bytes"
 import "math/big"
 import "slices"
 import "time"
+import "iter"
 
 // int64Bytes is i as a minimal two's complement big-endian INTEGER body.
 func appendInt64(dst mut []u8, i i64) {
@@ -27,15 +28,19 @@ func base128IntLength(n i64) i64 {
         return 1
     }
     let mut l = 0
-    for let mut i = n; i > 0; i = i >> 7 {
-        l++
+    {
+        let mut i = n
+        for i > 0 {
+            l++
+            i = i >> 7
+        }
     }
     return l
 }
 
 func appendBase128Int(dst mut []u8, n i64) {
     let l = base128IntLength(n)
-    for let mut i = l - 1; i >= 0; i-- {
+    for i in iter.Down(0, l - 1 + 1) {
         let mut o = u8((n >> (i * 7)) & 0x7f)
         if i != 0 {
             o = o | 0x80

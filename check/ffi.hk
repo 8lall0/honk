@@ -80,7 +80,7 @@ func (c Checker) ffiScalar(t i64) bool {
 // scalar parameters and at most one scalar result.
 func (c Checker) ffiCallback(t i64) bool {
     let ps = c.ts.list[t].Params
-    for let mut i = 0; i < len(ps); i++ {
+    for i in 0..len(ps) {
         if ps[i].Mode != syntax.ModeRead || !c.ffiScalar(ps[i].T) {
             return false
         }
@@ -128,7 +128,7 @@ func (c Checker) namedFunc(x syntax.Expr) i64 {
 // checkCallbackArgs requires a named function where a C function takes
 // a callback: C gets code with no environment.
 func (c mut Checker) checkCallbackArgs() {
-    for let mut i = 0; i < len(c.cbArgs); i++ {
+    for i in 0..len(c.cbArgs) {
         if c.info.Externs.has(c.cbArgs[i].Fn) && c.cbArgs[i].Named < 0 {
             c.errorf(c.cbArgs[i].Pos, "a C callback must be a named top-level function (C cannot call a closure or a function value)")
         }
@@ -173,7 +173,7 @@ func (c Checker) cVarOK(t i64) bool {
 // checkCVarArgs checks the variadic arguments of calls to C functions and
 // records the types they travel as (Info.CVarArgs, by call).
 func (c mut Checker) checkCVarArgs() {
-    for let mut i = 0; i < len(c.cVarArgs); i++ {
+    for i in 0..len(c.cVarArgs) {
         let a = clone(c.cVarArgs[i])
         if !c.info.Externs.has(a.Fn) {
             continue
@@ -209,7 +209,7 @@ func (c Checker) ffiPlain(t i64) bool {
     if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Decl < 0 {
         return false
     }
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
+    for i in 0..len(c.ts.named[n].Fields) {
         if !c.ffiPlain(c.ts.named[n].Fields[i]) {
             return false
         }
@@ -241,7 +241,7 @@ func (c Checker) hasDrop(t i64) bool {
     if c.ts.named[n].Methods.has("drop") {
         return true
     }
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
+    for i in 0..len(c.ts.named[n].Fields) {
         if c.hasDrop(c.ts.named[n].Fields[i]) {
             return true
         }
@@ -274,7 +274,7 @@ func (c Checker) cSize(t i64) (i64, i64) {
     let n = c.ts.namedOf(t)
     let mut off = 0
     let mut al = 1
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
+    for i in 0..len(c.ts.named[n].Fields) {
         let s, a = c.cSize(c.ts.named[n].Fields[i])
         off = alignUp(off, a) + s
         if a > al {
@@ -304,14 +304,14 @@ func (c Checker) cFields(t i64, off i64, out mut []CField) {
     }
     if c.ts.kind(t) == KArray {
         let s, _ = c.cSize(c.ts.elem(t))
-        for let mut i = 0; i < c.ts.list[t].Len; i++ {
+        for i in 0..c.ts.list[t].Len {
             c.cFields(c.ts.elem(t), off + i * s, mut out)
         }
         return
     }
     let n = c.ts.namedOf(t)
     let mut o = 0
-    for let mut i = 0; i < len(c.ts.named[n].Fields); i++ {
+    for i in 0..len(c.ts.named[n].Fields) {
         let f = c.ts.named[n].Fields[i]
         let s, a = c.cSize(f)
         o = alignUp(o, a)
@@ -420,25 +420,29 @@ func (g mut Gen) cPass(t i64) CPass {
         return p
     }
     p.Kind = cSplit
-    for let mut e = 0; e * 8 < size; e++ {
-        let mut sse = true
-        let mut f32s = 0
-        for i in 0..len(fs) {
-            if fs[i].Off / 8 == e && !fs[i].Float {
-                sse = false
+    {
+        let mut e = 0
+        for e * 8 < size {
+            let mut sse = true
+            let mut f32s = 0
+            for i in 0..len(fs) {
+                if fs[i].Off / 8 == e && !fs[i].Float {
+                    sse = false
+                }
+                if fs[i].Off / 8 == e && fs[i].Size == 4 {
+                    f32s++
+                }
             }
-            if fs[i].Off / 8 == e && fs[i].Size == 4 {
-                f32s++
+            if sse && f32s == 2 {
+                append(mut p.Types, "<2 x float>")
+            } else if sse && f32s == 1 {
+                append(mut p.Types, "float")
+            } else if sse {
+                append(mut p.Types, "double")
+            } else {
+                append(mut p.Types, "i64")
             }
-        }
-        if sse && f32s == 2 {
-            append(mut p.Types, "<2 x float>")
-        } else if sse && f32s == 1 {
-            append(mut p.Types, "float")
-        } else if sse {
-            append(mut p.Types, "double")
-        } else {
-            append(mut p.Types, "i64")
+            e++
         }
     }
     return p
@@ -510,7 +514,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
         }
     }
     let mut fixedC []string // the C types of the declared parameters
-    for let mut i = 0; i < len(ps); i++ {
+    for i in 0..len(ps) {
         let t = ps[i].T
         if i == nfixed {
             fixedC = clone(cparams)
@@ -562,7 +566,7 @@ func (g mut Gen) externBody(name string, cname string, ps []PType, results []i64
             let pass = g.cPass(t)
             let mut ints = 0
             let mut sses = 0
-            for let mut j = 0; j < len(pass.Types); j++ {
+            for j in 0..len(pass.Types) {
                 if pass.Types[j][0] != 'i' {
                     sses++
                 } else {

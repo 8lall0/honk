@@ -36,8 +36,12 @@ func Expand(h func() hash.Hash, pseudorandomKey []u8, info []u8, keyLength i64) 
         let _, _ = m.Write(info)
         let _, _ = m.Write([]u8{counter})
         prev = m.Sum([]u8{})
-        for let mut i = 0; i < len(prev) && len(out) < keyLength; i++ {
-            append(mut out, prev[i])
+        {
+            let mut i = 0
+            for i < len(prev) && len(out) < keyLength {
+                append(mut out, prev[i])
+                i++
+            }
         }
         if counter < 255 {
             counter++

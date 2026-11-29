@@ -17,6 +17,7 @@ import "fmt"
 import "load"
 import "strings"
 import "syntax"
+import "iter"
 
 // isFieldsCall reports whether call is the fields built-in (no function
 // of that name is in scope).
@@ -169,7 +170,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         return
     }
     let mut tail = syntax.SNone
-    for let mut i = len(names) - 1; i >= 0; i-- {
+    for i in iter.Down(0, len(names) - 1 + 1) {
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {
             let lit = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: names[i] })
@@ -410,7 +411,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
     if m.HasSubj2 && m.HasElse {
         tail = syntax.SBlock(clone(m.Else))
     }
-    for let mut i = nv - 1; i >= 0; i-- {
+    for i in iter.Down(0, nv - 1 + 1) {
         let vname = c.ts.named[n].VariantNames[i]
         let mut body []syntax.Stmt
         if m.VName.Name != "_" {
@@ -467,7 +468,7 @@ func (c Checker) payloadOf(e syntax.Expr) i64 {
         if c.lookup(id.Name, true) >= 0 {
             return -1
         }
-        for let mut i = len(c.payloads) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(c.payloads) - 1 + 1) {
             if c.payloads[i].name == id.Name {
                 return i
             }
@@ -510,7 +511,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k i64) {
         return
     }
     let mut tail = syntax.SNone
-    for let mut i = nf - 1; i >= 0; i-- {
+    for i in iter.Down(0, nf - 1 + 1) {
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {
             append(mut body, c.rLetFresh(f.Key, c.rInt(str(i), pos), false, pos)) // a payload field's index
@@ -607,7 +608,7 @@ func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax
         return
     }
     let mut tail = syntax.SNone
-    for let mut i = nv - 1; i >= 0; i-- {
+    for i in iter.Down(0, nv - 1 + 1) {
         let vname = c.ts.named[n].VariantNames[i]
         let mut body []syntax.Stmt
         if f.Key.Name != "_" {

@@ -141,12 +141,16 @@ let errFrameTooLarge = error("http2: frame too large")
 // settingsPayload is a SETTINGS frame's payload of (id, value) pairs.
 func settingsPayload(pairs []i64) []u8 {
     let mut settings []u8
-    for let mut i = 0; i + 1 < len(pairs); i += 2 {
-        append(mut settings, u8(pairs[i] >> 8))
-        append(mut settings, u8(pairs[i] & 255))
-        let v = u32be(pairs[i + 1])
-        for j in 0..4 {
-            append(mut settings, v[j])
+    {
+        let mut i = 0
+        for i + 1 < len(pairs) {
+            append(mut settings, u8(pairs[i] >> 8))
+            append(mut settings, u8(pairs[i] & 255))
+            let v = u32be(pairs[i + 1])
+            for j in 0..4 {
+                append(mut settings, v[j])
+            }
+            i += 2
         }
     }
     return settings

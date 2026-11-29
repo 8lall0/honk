@@ -95,15 +95,27 @@ func rnFunc(fd mut FuncDecl, r mut renum) {
     if fd.HasRecv {
         rnParam(mut fd.Recv, mut r)
     }
-    for let mut i = 0; i < len(fd.TypeParams); i++ {
-        fd.TypeParams[i].Id = nid(mut r)
-        rnType(mut fd.TypeParams[i].Constraint, mut r)
+    {
+        let mut i = 0
+        for i < len(fd.TypeParams) {
+            fd.TypeParams[i].Id = nid(mut r)
+            rnType(mut fd.TypeParams[i].Constraint, mut r)
+            i++
+        }
     }
-    for let mut i = 0; i < len(fd.Params); i++ {
-        rnParam(mut fd.Params[i], mut r)
+    {
+        let mut i = 0
+        for i < len(fd.Params) {
+            rnParam(mut fd.Params[i], mut r)
+            i++
+        }
     }
-    for let mut i = 0; i < len(fd.Results); i++ {
-        rnType(mut fd.Results[i], mut r)
+    {
+        let mut i = 0
+        for i < len(fd.Results) {
+            rnType(mut fd.Results[i], mut r)
+            i++
+        }
     }
     rnBlock(mut fd.Body, mut r)
 }
@@ -134,8 +146,12 @@ func rnType(t mut TypeExpr, r mut renum) {
             if r.collect && n.Mod != "" {
                 r.names.set(n.Mod, true)
             }
-            for let mut i = 0; i < len(n.Args); i++ {
-                rnType(mut n.Args[i], mut r)
+            {
+                let mut i = 0
+                for i < len(n.Args) {
+                    rnType(mut n.Args[i], mut r)
+                    i++
+                }
             }
         }
         TPtr(x) {
@@ -170,11 +186,19 @@ func rnType(t mut TypeExpr, r mut renum) {
         }
         TFunc(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Params); i++ {
-                rnType(mut x.Params[i].Type, mut r)
+            {
+                let mut i = 0
+                for i < len(x.Params) {
+                    rnType(mut x.Params[i].Type, mut r)
+                    i++
+                }
             }
-            for let mut i = 0; i < len(x.Results); i++ {
-                rnType(mut x.Results[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Results) {
+                    rnType(mut x.Results[i], mut r)
+                    i++
+                }
             }
         }
         else {
@@ -184,14 +208,18 @@ func rnType(t mut TypeExpr, r mut renum) {
 
 func rnBlock(b mut Block, r mut renum) {
     b.Id = nid(mut r)
-    for let mut i = 0; i < len(b.Stmts); i++ {
-        rnStmt(mut b.Stmts[i], mut r)
+    {
+        let mut i = 0
+        for i < len(b.Stmts) {
+            rnStmt(mut b.Stmts[i], mut r)
+            i++
+        }
     }
 }
 
 func rnLet(l mut LetStmt, r mut renum) {
     l.Id = nid(mut r)
-    for let mut i = 0; i < len(l.Names); i++ {
+    for i in 0..len(l.Names) {
         l.Names[i].Id = nid(mut r)
         rnName(mut r, l.Names[i].Name)
     }
@@ -202,8 +230,12 @@ func rnLet(l mut LetStmt, r mut renum) {
 func rnCall(c mut CallExpr, r mut renum) {
     c.Id = nid(mut r)
     rnExpr(mut c.Fun, mut r)
-    for let mut i = 0; i < len(c.Args); i++ {
-        rnExpr(mut c.Args[i].X, mut r)
+    {
+        let mut i = 0
+        for i < len(c.Args) {
+            rnExpr(mut c.Args[i].X, mut r)
+            i++
+        }
     }
 }
 
@@ -222,11 +254,19 @@ func rnStmt(s mut Stmt, r mut renum) {
         }
         SMultiAssign(m) {
             m.Id = nid(mut r)
-            for let mut i = 0; i < len(m.Targets); i++ {
-                rnExpr(mut m.Targets[i], mut r)
+            {
+                let mut i = 0
+                for i < len(m.Targets) {
+                    rnExpr(mut m.Targets[i], mut r)
+                    i++
+                }
             }
-            for let mut i = 0; i < len(m.Values); i++ {
-                rnExpr(mut m.Values[i], mut r)
+            {
+                let mut i = 0
+                for i < len(m.Values) {
+                    rnExpr(mut m.Values[i], mut r)
+                    i++
+                }
             }
         }
         SIf(x) {
@@ -262,8 +302,12 @@ func rnStmt(s mut Stmt, r mut renum) {
         }
         SReturn(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Values); i++ {
-                rnExpr(mut x.Values[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Values) {
+                    rnExpr(mut x.Values[i], mut r)
+                    i++
+                }
             }
         }
         SExpr(x) {
@@ -276,14 +320,18 @@ func rnStmt(s mut Stmt, r mut renum) {
         }
         SSelect(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Arms); i++ {
-                x.Arms[i].Id = nid(mut r)
-                if x.Arms[i].IsRecv {
-                    rnLet(mut x.Arms[i].Recv, mut r)
-                } else {
-                    rnCall(mut x.Arms[i].Send, mut r)
+            {
+                let mut i = 0
+                for i < len(x.Arms) {
+                    x.Arms[i].Id = nid(mut r)
+                    if x.Arms[i].IsRecv {
+                        rnLet(mut x.Arms[i].Recv, mut r)
+                    } else {
+                        rnCall(mut x.Arms[i].Send, mut r)
+                    }
+                    rnBlock(mut x.Arms[i].Body, mut r)
+                    i++
                 }
-                rnBlock(mut x.Arms[i].Body, mut r)
             }
             if x.HasElse {
                 rnBlock(mut x.Else, mut r)
@@ -306,16 +354,28 @@ func rnStmt(s mut Stmt, r mut renum) {
                 x.VPayload.Id = nid(mut r)
                 rnBlock(mut x.VBody, mut r)
             }
-            for let mut i = 0; i < len(x.Arms); i++ {
-                x.Arms[i].Id = nid(mut r)
-                for let mut j = 0; j < len(x.Arms[i].Patterns); j++ {
-                    rnExpr(mut x.Arms[i].Patterns[j], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Arms) {
+                    x.Arms[i].Id = nid(mut r)
+                    {
+                        let mut j = 0
+                        for j < len(x.Arms[i].Patterns) {
+                            rnExpr(mut x.Arms[i].Patterns[j], mut r)
+                            j++
+                        }
+                    }
+                    {
+                        let mut j = 0
+                        for j < len(x.Arms[i].Types) {
+                            x.Arms[i].Types[j].Id = nid(mut r)
+                            rnType(mut x.Arms[i].Types[j].Type, mut r)
+                            j++
+                        }
+                    }
+                    rnBlock(mut x.Arms[i].Body, mut r)
+                    i++
                 }
-                for let mut j = 0; j < len(x.Arms[i].Types); j++ {
-                    x.Arms[i].Types[j].Id = nid(mut r)
-                    rnType(mut x.Arms[i].Types[j].Type, mut r)
-                }
-                rnBlock(mut x.Arms[i].Body, mut r)
             }
             if x.HasElse {
                 rnBlock(mut x.Else, mut r)
@@ -323,7 +383,7 @@ func rnStmt(s mut Stmt, r mut renum) {
         }
         SAsm(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Operands); i++ {
+            for i in 0..len(x.Operands) {
                 x.Operands[i].Id = nid(mut r)
                 if x.Operands[i].HasVar {
                     x.Operands[i].Var.Id = nid(mut r)
@@ -400,14 +460,22 @@ func rnExpr(e mut Expr, r mut renum) {
         }
         EStructLit(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Args); i++ {
-                rnType(mut x.Args[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Args) {
+                    rnType(mut x.Args[i], mut r)
+                    i++
+                }
             }
-            for let mut i = 0; i < len(x.Fields); i++ {
-                x.Fields[i].Id = nid(mut r)
-                rnExpr(mut x.Fields[i].Value, mut r)
-                if x.Fields[i].HasKey {
-                    rnExpr(mut x.Fields[i].Val, mut r)
+            {
+                let mut i = 0
+                for i < len(x.Fields) {
+                    x.Fields[i].Id = nid(mut r)
+                    rnExpr(mut x.Fields[i].Value, mut r)
+                    if x.Fields[i].HasKey {
+                        rnExpr(mut x.Fields[i].Val, mut r)
+                    }
+                    i++
                 }
             }
         }
@@ -415,8 +483,12 @@ func rnExpr(e mut Expr, r mut renum) {
             x.Id = nid(mut r)
             rnType(mut x.Elem, mut r)
             rnExpr(mut x.Len, mut r)
-            for let mut i = 0; i < len(x.Elems); i++ {
-                rnExpr(mut x.Elems[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Elems) {
+                    rnExpr(mut x.Elems[i], mut r)
+                    i++
+                }
             }
         }
         ETypeArg(x) {
@@ -427,7 +499,7 @@ func rnExpr(e mut Expr, r mut renum) {
             x.Id = nid(mut r)
             rnExpr(mut x.X, mut r)
             rnType(mut x.Type, mut r)
-            for let mut i = 0; i < len(x.Bindings); i++ {
+            for i in 0..len(x.Bindings) {
                 x.Bindings[i].Id = nid(mut r)
             }
         }
@@ -437,11 +509,19 @@ func rnExpr(e mut Expr, r mut renum) {
         }
         EFunc(x) {
             x.Id = nid(mut r)
-            for let mut i = 0; i < len(x.Params); i++ {
-                rnParam(mut x.Params[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Params) {
+                    rnParam(mut x.Params[i], mut r)
+                    i++
+                }
             }
-            for let mut i = 0; i < len(x.Results); i++ {
-                rnType(mut x.Results[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Results) {
+                    rnType(mut x.Results[i], mut r)
+                    i++
+                }
             }
             rnBlock(mut x.Body, mut r)
             x.End = nid(mut r)
@@ -449,8 +529,12 @@ func rnExpr(e mut Expr, r mut renum) {
         EInst(x) {
             x.Id = nid(mut r)
             rnExpr(mut x.X, mut r)
-            for let mut i = 0; i < len(x.Args); i++ {
-                rnType(mut x.Args[i], mut r)
+            {
+                let mut i = 0
+                for i < len(x.Args) {
+                    rnType(mut x.Args[i], mut r)
+                    i++
+                }
             }
         }
         else {

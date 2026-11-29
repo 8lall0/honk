@@ -163,11 +163,15 @@ func cancel(ctx Context, err error, detach bool) {
         if !ok {
             return
         }
-        for let mut i = 0; i < len(ps.kids); i++ {
-            if ps.kids[i].id == ctx.id {
-                swap(mut ps.kids, i, len(ps.kids) - 1)
-                truncate(mut ps.kids, len(ps.kids) - 1)
-                break
+        {
+            let mut i = 0
+            for i < len(ps.kids) {
+                if ps.kids[i].id == ctx.id {
+                    swap(mut ps.kids, i, len(ps.kids) - 1)
+                    truncate(mut ps.kids, len(ps.kids) - 1)
+                    break
+                }
+                i++
             }
         }
         send(ctx.parent, ps)

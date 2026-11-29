@@ -7,6 +7,7 @@ module rand
 
 import "routine"
 import "time"
+import "iter"
 
 // Rand is a generator: a 128-bit PCG state (a value: copying it copies the
 // stream, so both copies give the same numbers).
@@ -165,7 +166,7 @@ func (r mut Rand) Perm(n i64) []i64 {
     for i in 0..n {
         p[i] = i
     }
-    for let mut i = n - 1; i > 0; i-- {
+    for i in iter.Down(0 + 1, n - 1 + 1) {
         let j = i64(r.uint64n(u64(i + 1)))
         swap(mut p, i, j)
     }
@@ -174,7 +175,7 @@ func (r mut Rand) Perm(n i64) []i64 {
 
 // Shuffle shuffles n elements by calling swap(i, j) (Fisher-Yates, as Go's).
 func (r mut Rand) Shuffle(n i64, swap_ func(i64, i64)) {
-    for let mut i = n - 1; i > 0; i-- {
+    for i in iter.Down(0 + 1, n - 1 + 1) {
         let j = i64(r.uint64n(u64(i + 1)))
         swap_(i, j)
     }

@@ -5,14 +5,18 @@ module strings
 
 import "io"
 import "unicode"
+import "iter"
 
 // ToUpper maps every rune to upper case (unicode.ToUpper).
 func ToUpper(s string) string {
     let mut out = ""
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        append_rune(mut out, unicode.ToUpper(r))
-        i += size
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            append_rune(mut out, unicode.ToUpper(r))
+            i += size
+        }
     }
     return out
 }
@@ -20,10 +24,13 @@ func ToUpper(s string) string {
 // ToLower maps every rune to lower case (unicode.ToLower).
 func ToLower(s string) string {
     let mut out = ""
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        append_rune(mut out, unicode.ToLower(r))
-        i += size
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            append_rune(mut out, unicode.ToLower(r))
+            i += size
+        }
     }
     return out
 }
@@ -76,12 +83,15 @@ func ContainsRune(s string, r rune) bool {
 
 // ContainsAny reports whether any rune of chars is in s.
 func ContainsAny(s string, chars string) bool {
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        if ContainsRune(chars, r) {
-            return true
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            if ContainsRune(chars, r) {
+                return true
+            }
+            i += size
         }
-        i += size
     }
     return false
 }
@@ -89,12 +99,15 @@ func ContainsAny(s string, chars string) bool {
 // IndexAny returns the byte offset of the first rune of s that is in
 // chars, or -1.
 func IndexAny(s string, chars string) i64 {
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        if ContainsRune(chars, r) {
-            return i
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            if ContainsRune(chars, r) {
+                return i
+            }
+            i += size
         }
-        i += size
     }
     return -1
 }
@@ -163,7 +176,7 @@ func ContainsFunc(s string, f func(rune) bool) bool {
 
 // LastIndexByte is the byte offset of the last c in s, or -1.
 func LastIndexByte(s string, c u8) i64 {
-    for let mut i = len(s) - 1; i >= 0; i-- {
+    for i in iter.Down(0, len(s) - 1 + 1) {
         if s[i] == c {
             return i
         }
@@ -194,7 +207,7 @@ func FieldsFunc(s string, f func(rune) bool) []string {
 
 // LastIndex returns the byte offset of the last sub in s, or -1.
 func LastIndex(s string, sub string) i64 {
-    for let mut i = len(s) - len(sub); i >= 0; i-- {
+    for i in iter.Down(0, len(s) - len(sub) + 1) {
         if hasAt(s, sub, i) {
             return i
         }
@@ -204,12 +217,15 @@ func LastIndex(s string, sub string) i64 {
 
 // IndexRune returns the byte offset of the first r in s, or -1.
 func IndexRune(s string, r rune) i64 {
-    for let mut i = 0; i < len(s); {
-        let c, size = decode_rune(s, i)
-        if c == r {
-            return i
+    {
+        let mut i = 0
+        for i < len(s) {
+            let c, size = decode_rune(s, i)
+            if c == r {
+                return i
+            }
+            i += size
         }
-        i += size
     }
     return -1
 }
@@ -275,11 +291,14 @@ func TrimFunc(s string, f func(rune) bool) string {
         start += size
     }
     let mut end = start
-    for let mut i = start; i < len(s); {
-        let r, size = decode_rune(s, i)
-        i += size
-        if !f(r) {
-            end = i
+    {
+        let mut i = start
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            i += size
+            if !f(r) {
+                end = i
+            }
         }
     }
     return clone(s[start:end])
@@ -301,11 +320,14 @@ func trim(s string, cutset string, spaces bool, left bool, right bool) string {
     let mut end = len(s)
     if right {
         end = start
-        for let mut i = start; i < len(s); {
-            let r, size = decode_rune(s, i)
-            i += size
-            if !cut(r, cutset, spaces) {
-                end = i
+        {
+            let mut i = start
+            for i < len(s) {
+                let r, size = decode_rune(s, i)
+                i += size
+                if !cut(r, cutset, spaces) {
+                    end = i
+                }
             }
         }
     }
@@ -332,25 +354,31 @@ func SplitN(s string, sep string, n i64) []string {
         return parts
     }
     if len(sep) == 0 {
-        for let mut i = 0; i < len(s); {
-            let _, size = decode_rune(s, i)
-            if n > 0 && len(parts) == n - 1 {
-                append(mut parts, clone(s[i:len(s)]))
-                return parts
+        {
+            let mut i = 0
+            for i < len(s) {
+                let _, size = decode_rune(s, i)
+                if n > 0 && len(parts) == n - 1 {
+                    append(mut parts, clone(s[i:len(s)]))
+                    return parts
+                }
+                append(mut parts, clone(s[i:i + size]))
+                i += size
             }
-            append(mut parts, clone(s[i:i + size]))
-            i += size
         }
         return parts
     }
     let mut start = 0
-    for let mut i = 0; i + len(sep) <= len(s); {
-        if (n < 0 || len(parts) < n - 1) && hasAt(s, sep, i) {
-            append(mut parts, clone(s[start:i]))
-            i += len(sep)
-            start = i
-        } else {
-            i++
+    {
+        let mut i = 0
+        for i + len(sep) <= len(s) {
+            if (n < 0 || len(parts) < n - 1) && hasAt(s, sep, i) {
+                append(mut parts, clone(s[start:i]))
+                i += len(sep)
+                start = i
+            } else {
+                i++
+            }
         }
     }
     append(mut parts, clone(s[start:len(s)]))
@@ -361,17 +389,20 @@ func SplitN(s string, sep string, n i64) []string {
 func Fields(s string) []string {
     let mut parts []string
     let mut start = -1
-    for let mut i = 0; i < len(s); {
-        let r, size = decode_rune(s, i)
-        if unicode.IsSpace(r) {
-            if start >= 0 {
-                append(mut parts, clone(s[start:i]))
-                start = -1
+    {
+        let mut i = 0
+        for i < len(s) {
+            let r, size = decode_rune(s, i)
+            if unicode.IsSpace(r) {
+                if start >= 0 {
+                    append(mut parts, clone(s[start:i]))
+                    start = -1
+                }
+            } else if start < 0 {
+                start = i
             }
-        } else if start < 0 {
-            start = i
+            i += size
         }
-        i += size
     }
     if start >= 0 {
         append(mut parts, clone(s[start:len(s)]))
@@ -399,19 +430,26 @@ func Repeat(s string, n i64) string
 func Count(s string, sub string) i64 {
     if len(sub) == 0 {
         let mut n = 1
-        for let mut i = 0; i < len(s); n++ {
-            let _, size = decode_rune(s, i)
-            i += size
+        {
+            let mut i = 0
+            for i < len(s) {
+                let _, size = decode_rune(s, i)
+                i += size
+                n++
+            }
         }
         return n
     }
     let mut n = 0
-    for let mut i = 0; i + len(sub) <= len(s); {
-        if hasAt(s, sub, i) {
-            n++
-            i += len(sub)
-        } else {
-            i++
+    {
+        let mut i = 0
+        for i + len(sub) <= len(s) {
+            if hasAt(s, sub, i) {
+                n++
+                i += len(sub)
+            } else {
+                i++
+            }
         }
     }
     return n
@@ -423,30 +461,36 @@ func Replace(s string, old string, repl string, n i64) string {
     let mut out = ""
     let mut done = 0
     if len(old) == 0 {
-        for let mut i = 0; i <= len(s); {
-            if n < 0 || done < n {
-                append(mut out, repl)
-                done++
+        {
+            let mut i = 0
+            for i <= len(s) {
+                if n < 0 || done < n {
+                    append(mut out, repl)
+                    done++
+                }
+                if i == len(s) {
+                    break
+                }
+                let _, size = decode_rune(s, i)
+                append(mut out, clone(s[i:i + size]))
+                i += size
             }
-            if i == len(s) {
-                break
-            }
-            let _, size = decode_rune(s, i)
-            append(mut out, clone(s[i:i + size]))
-            i += size
         }
         return out
     }
     let mut start = 0
-    for let mut i = 0; i + len(old) <= len(s); {
-        if (n < 0 || done < n) && hasAt(s, old, i) {
-            append(mut out, clone(s[start:i]))
-            append(mut out, repl)
-            done++
-            i += len(old)
-            start = i
-        } else {
-            i++
+    {
+        let mut i = 0
+        for i + len(old) <= len(s) {
+            if (n < 0 || done < n) && hasAt(s, old, i) {
+                append(mut out, clone(s[start:i]))
+                append(mut out, repl)
+                done++
+                i += len(old)
+                start = i
+            } else {
+                i++
+            }
         }
     }
     append(mut out, clone(s[start:len(s)]))

@@ -16,6 +16,7 @@ import "fmt"
 import "strconv"
 import "strings"
 import "syntax"
+import "iter"
 
 // tagCtx is the field a fields loop's arm walks: tag(f, key) reads it.
 struct tagCtx {
@@ -137,7 +138,7 @@ func (c mut Checker) checkTagOptions(tag string, key string, allowed string, fie
 // tagOf finds the tag of the walked field a tag(f, key) argument names.
 func (c Checker) tagOf(e syntax.Expr) (string, bool) {
     if e is syntax.EIdent(id) {
-        for let mut i = len(c.tagStack) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(c.tagStack) - 1 + 1) {
             if c.tagStack[i].name == id.Name {
                 return c.tagStack[i].tag, true
             }
@@ -149,7 +150,7 @@ func (c Checker) tagOf(e syntax.Expr) (string, bool) {
 // embeddedOf: whether the walked field e is embedded, and whether e is one.
 func (c Checker) embeddedOf(e syntax.Expr) (bool, bool) {
     if e is syntax.EIdent(id) {
-        for let mut i = len(c.tagStack) - 1; i >= 0; i-- {
+        for i in iter.Down(0, len(c.tagStack) - 1 + 1) {
             if c.tagStack[i].name == id.Name {
                 return c.tagStack[i].embedded, true
             }

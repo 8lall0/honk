@@ -116,8 +116,12 @@ func ghashMul(x u32, y u32) u64 {
 // end) into y, under the key h.
 func ghashBlock(y mut [4]u32, h [4]u32, p []u8, at i64, end i64) {
     let mut blk [16]u8
-    for let mut i = 0; i < 16 && at + i < end; i++ {
-        blk[i] = p[at + i]
+    {
+        let mut i = 0
+        for i < 16 && at + i < end {
+            blk[i] = p[at + i]
+            i++
+        }
     }
     for i in 0..4 {
         y[3 - i] = y[3 - i] ^ be32(blk[:], i * 4)
@@ -209,14 +213,26 @@ func (g GCM) ghash(a []u8, b []u8, c []u8) [16]u8 {
         h[3 - i] = be32(g.h[:], i * 4)
     }
     let mut y [4]u32
-    for let mut at = 0; at < len(a); at += 16 {
-        ghashBlock(mut y, h, a, at, len(a))
+    {
+        let mut at = 0
+        for at < len(a) {
+            ghashBlock(mut y, h, a, at, len(a))
+            at += 16
+        }
     }
-    for let mut at = 0; at < len(b); at += 16 {
-        ghashBlock(mut y, h, b, at, len(b))
+    {
+        let mut at = 0
+        for at < len(b) {
+            ghashBlock(mut y, h, b, at, len(b))
+            at += 16
+        }
     }
-    for let mut at = 0; at < len(c); at += 16 {
-        ghashBlock(mut y, h, c, at, len(c))
+    {
+        let mut at = 0
+        for at < len(c) {
+            ghashBlock(mut y, h, c, at, len(c))
+            at += 16
+        }
     }
     let mut out [16]u8
     for i in 0..4 {
@@ -251,11 +267,19 @@ func (g GCM) crypt(out mut []u8, at i64, src []u8, ctr mut [16]u8) {
         return
     }
     let mut mask [16]u8
-    for let mut i = 0; i < len(src); i += 16 {
-        g.b.Encrypt(mut mask[:], ctr[:])
-        inc32(mut ctr)
-        for let mut j = 0; j < 16 && i + j < len(src); j++ {
-            out[at + i + j] = src[i + j] ^ mask[j]
+    {
+        let mut i = 0
+        for i < len(src) {
+            g.b.Encrypt(mut mask[:], ctr[:])
+            inc32(mut ctr)
+            {
+                let mut j = 0
+                for j < 16 && i + j < len(src) {
+                    out[at + i + j] = src[i + j] ^ mask[j]
+                    j++
+                }
+            }
+            i += 16
         }
     }
 }

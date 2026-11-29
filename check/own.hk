@@ -9,6 +9,7 @@ import "fmt"
 import "load"
 import "strings"
 import "syntax"
+import "iter"
 
 let sOwned = 0
 let sMoved = 1
@@ -33,7 +34,7 @@ struct LoopCtx {
 // ownLoopOf is the index of the loop a break or continue leaves (the
 // innermost, or the one with its label), or -1.
 func (c Checker) ownLoopOf(label string) i64 {
-    for let mut i = len(c.ownLoops) - 1; i >= 0; i-- {
+    for i in iter.Down(0, len(c.ownLoops) - 1 + 1) {
         if label == "" || c.ownLoops[i].label == label {
             return i
         }
@@ -639,8 +640,12 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
         let mut ctx = take(mut c.ownLoops[n - 1])
         truncate(mut c.ownLoops, n - 1)
         let mut end = body
-        for let mut i = 0; i < len(ctx.conts); i++ {
-            end = merge(end, take(mut ctx.conts[i]))
+        {
+            let mut i = 0
+            for i < len(ctx.conts) {
+                end = merge(end, take(mut ctx.conts[i]))
+                i++
+            }
         }
         if !isNoStmt(s.Post) && !end.dead {
             end = c.ostmt(p, s.Post, end)
@@ -650,8 +655,12 @@ func (c mut Checker) ofor(p load.Program, s syntax.ForStmt, st0 own OState) OSta
         } else {
             exit = OState{ dead: true }
         }
-        for let mut i = 0; i < len(ctx.breaks); i++ {
-            exit = merge(exit, take(mut ctx.breaks[i]))
+        {
+            let mut i = 0
+            for i < len(ctx.breaks) {
+                exit = merge(exit, take(mut ctx.breaks[i]))
+                i++
+            }
         }
         let next = merge(clone(head), end)
         if sameState(next, head) {
@@ -862,7 +871,7 @@ func (c mut Checker) ochangeSym(target i64, pos syntax.Pos, except i64, st mut O
     let mut chain []i64
     let root, path = c.resolve(target, "", mut chain)
     c.wNote(root, path)
-    for let mut i = 0; i < len(c.ownLocks); i++ {
+    for i in 0..len(c.ownLocks) {
         let l = c.ownLocks[i].sym
         if l != except && l != target && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
             st.st.set(l, sMoved)
@@ -1346,7 +1355,7 @@ struct OLock {
 }
 
 func (c Checker) lockOf(sym i64) i64 {
-    for let mut i = len(c.ownLocks) - 1; i >= 0; i-- {
+    for i in iter.Down(0, len(c.ownLocks) - 1 + 1) {
         if c.ownLocks[i].sym == sym {
             return i
         }
@@ -1598,7 +1607,7 @@ func (c mut Checker) noteMutCapture(sym i64) {
 // noteMutVia records that the closures being walked change sym, if they
 // capture it or capture via (a closure that changes it).
 func (c mut Checker) noteMutVia(sym i64, via i64) {
-    for let mut i = 0; i < len(c.ownCaps); i++ {
+    for i in 0..len(c.ownCaps) {
         if !c.ownCaps[i].has(sym) && (via < 0 || !c.ownCaps[i].has(via)) {
             continue
         }

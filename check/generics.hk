@@ -164,17 +164,22 @@ func (c mut Checker) instantiate(p load.Program, tmpl i64, targs0 []i64, pos syn
     c.renumberInst(mut fd, consts)
     let mut binds map[string]i64
     let mut names []string
-    for let mut i = 0; i < len(fd.TypeParams) && i < len(targs); i++ {
-        binds.set(fd.TypeParams[i].Name, targs[i])
-        append(mut names, c.ts.str(targs[i]))
-        if isConstParam(fd.TypeParams[i]) {
-            continue
-        }
-        if !archetype {
-            let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
-            if why != "" {
-                c.errorf(pos, fmt.Sprintf("%v does not satisfy %v for %v of %v: %v", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint), fd.TypeParams[i].Name, fd.Name, why))
+    {
+        let mut i = 0
+        for i < len(fd.TypeParams) && i < len(targs) {
+            binds.set(fd.TypeParams[i].Name, targs[i])
+            append(mut names, c.ts.str(targs[i]))
+            if isConstParam(fd.TypeParams[i]) {
+                i++
+                continue
             }
+            if !archetype {
+                let why = c.satisfies(p, targs[i], fd.TypeParams[i].Constraint, loc.Mod, loc.File)
+                if why != "" {
+                    c.errorf(pos, fmt.Sprintf("%v does not satisfy %v for %v of %v: %v", c.ts.str(targs[i]), typeString(fd.TypeParams[i].Constraint), fd.TypeParams[i].Name, fd.Name, why))
+                }
+            }
+            i++
         }
     }
     let id = fd.Id
@@ -252,18 +257,22 @@ func (c Checker) hasArchetype(t i64, depth i64) bool {
 // instance adds no errors of its own.
 func (c mut Checker) constBinds(tps []syntax.TypeParam, targs mut []i64, pos syntax.Pos, what string) map[string]string {
     let mut consts map[string]string
-    for let mut i = 0; i < len(tps) && i < len(targs); i++ {
-        let why = c.argKindError(tps[i], targs[i])
-        if why != "" {
-            c.errorf(pos, fmt.Sprintf("%v: %v", what, why))
-            if isConstParam(tps[i]) {
-                targs[i] = c.ts.constArg(1)
-            } else {
-                targs[i] = TInvalid
+    {
+        let mut i = 0
+        for i < len(tps) && i < len(targs) {
+            let why = c.argKindError(tps[i], targs[i])
+            if why != "" {
+                c.errorf(pos, fmt.Sprintf("%v: %v", what, why))
+                if isConstParam(tps[i]) {
+                    targs[i] = c.ts.constArg(1)
+                } else {
+                    targs[i] = TInvalid
+                }
             }
-        }
-        if isConstParam(tps[i]) && targs[i] != TInvalid {
-            consts.set(tps[i].Name, str(c.ts.list[targs[i]].Len))
+            if isConstParam(tps[i]) && targs[i] != TInvalid {
+                consts.set(tps[i].Name, str(c.ts.list[targs[i]].Len))
+            }
+            i++
         }
     }
     return consts
@@ -429,13 +438,18 @@ func (c mut Checker) inferTypeArgs(p load.Program, call syntax.CallExpr, tmpl i6
         index.set(fd.TypeParams[i].Name, i)
         append(mut targs, TInvalid)
     }
-    for let mut i = 0; i < len(call.Args) && i < len(fd.Params); i++ {
-        if isTypeArg(call.Args[i].X) {
-            continue
+    {
+        let mut i = 0
+        for i < len(call.Args) && i < len(fd.Params) {
+            if isTypeArg(call.Args[i].X) {
+                i++
+                continue
+            }
+            let mut t = c.expr(p, call.Args[i].X)
+            t = defaultType(t)
+            c.unifyType(fd.Params[i].Type, t, index, mut targs)
+            i++
         }
-        let mut t = c.expr(p, call.Args[i].X)
-        t = defaultType(t)
-        c.unifyType(fd.Params[i].Type, t, index, mut targs)
     }
     for i in 0..len(targs) {
         if targs[i] == TInvalid {
@@ -507,11 +521,19 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t i64, index map[string]i64, 
         }
         syntax.TFunc(x) {
             if c.ts.kind(t) == KFunc {
-                for let mut i = 0; i < len(x.Params) && i < len(c.ts.list[t].Params); i++ {
-                    c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
+                {
+                    let mut i = 0
+                    for i < len(x.Params) && i < len(c.ts.list[t].Params) {
+                        c.unifyType(x.Params[i].Type, c.ts.list[t].Params[i].T, index, mut targs)
+                        i++
+                    }
                 }
-                for let mut i = 0; i < len(x.Results) && i < len(c.ts.list[t].Results); i++ {
-                    c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+                {
+                    let mut i = 0
+                    for i < len(x.Results) && i < len(c.ts.list[t].Results) {
+                        c.unifyType(x.Results[i], c.ts.list[t].Results[i], index, mut targs)
+                        i++
+                    }
                 }
             }
         }
@@ -708,9 +730,9 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
     append(mut c.binds, clone(binds))
     if gt.Kind == NEnum {
         let ed = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx]
-        for let mut j = 0; j < len(ed.Variants); j++ {
+        for j in 0..len(ed.Variants) {
             let mut vts []i64
-            for let mut k = 0; k < len(ed.Variants[j].Fields); k++ {
+            for k in 0..len(ed.Variants[j].Fields) {
                 append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
             }
             append(mut c.ts.named[idx].VFields, vts)
@@ -741,11 +763,15 @@ func (c mut Checker) instMethod(p load.Program, tmpl i64, targs []i64, archetype
     let mut binds map[string]i64
     let rt = fd.Recv.Type
     if rt is syntax.TNamed(nt) {
-        for let mut i = 0; i < len(nt.Args) && i < len(targs); i++ {
-            if nt.Args[i] is syntax.TNamed(a) {
-                binds.set(a.Name, targs[i])
-            } else {
-                c.errorf(fd.Pos, "a method's receiver names the type parameters: func (x T[A, B]) ...")
+        {
+            let mut i = 0
+            for i < len(nt.Args) && i < len(targs) {
+                if nt.Args[i] is syntax.TNamed(a) {
+                    binds.set(a.Name, targs[i])
+                } else {
+                    c.errorf(fd.Pos, "a method's receiver names the type parameters: func (x T[A, B]) ...")
+                }
+                i++
             }
         }
     } else {
@@ -894,12 +920,17 @@ func (c mut Checker) variantInst(p load.Program, vsym i64, explicit []i64, hasEx
         }
         if hasCall {
             let v = p.Modules[gt.Mod].Files[gt.File].Enums[gt.Idx].Variants[c.syms[vsym].VIndex]
-            for let mut i = 0; i < len(call.Args) && i < len(v.Fields); i++ {
-                if c.bareGenVariant(call.Args[i].X) {
-                    continue // typed by the argument check, from the instance (Cons(1, Nil))
+            {
+                let mut i = 0
+                for i < len(call.Args) && i < len(v.Fields) {
+                    if c.bareGenVariant(call.Args[i].X) {
+                        i++
+                        continue // typed by the argument check, from the instance (Cons(1, Nil))
+                    }
+                    let t = defaultType(c.expr(p, call.Args[i].X))
+                    c.unifyType(v.Fields[i], t, index, mut targs)
+                    i++
                 }
-                let t = defaultType(c.expr(p, call.Args[i].X))
-                c.unifyType(v.Fields[i], t, index, mut targs)
             }
         }
         for i in 0..len(targs) {
@@ -935,7 +966,7 @@ func (c mut Checker) variantValue(p load.Program, vsym i64, explicit []i64, hasE
 // variantCall checks V(args), constructing variant vi of enum vn.
 func (c mut Checker) variantCall(p load.Program, call syntax.CallExpr, vn i64, vi i64, name string) i64 {
     let mut ps []PType
-    for let mut i = 0; i < len(c.ts.named[vn].VFields[vi]); i++ {
+    for i in 0..len(c.ts.named[vn].VFields[vi]) {
         append(mut ps, PType{ Mode: syntax.ModeOwn, T: c.ts.named[vn].VFields[vi][i] })
     }
     let mut rs []i64

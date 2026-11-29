@@ -124,7 +124,7 @@ func samePattern(a route, b route) bool {
     if a.method != b.method || a.host != b.host || len(a.segs) != len(b.segs) {
         return false
     }
-    for let mut i = 0; i < len(a.segs); i++ {
+    for i in 0..len(a.segs) {
         if a.segs[i].kind != b.segs[i].kind || (a.segs[i].kind == segLit && a.segs[i].text != b.segs[i].text) {
             return false
         }
@@ -181,11 +181,15 @@ func moreSpecific(a route, b route) bool {
         return a.host != ""
     }
     let n = len(a.segs)
-    for let mut i = 0; i < n && i < len(b.segs); i++ {
-        let ka = rank(a.segs[i].kind)
-        let kb = rank(b.segs[i].kind)
-        if ka != kb {
-            return ka < kb
+    {
+        let mut i = 0
+        for i < n && i < len(b.segs) {
+            let ka = rank(a.segs[i].kind)
+            let kb = rank(b.segs[i].kind)
+            if ka != kb {
+                return ka < kb
+            }
+            i++
         }
     }
     if len(a.segs) != len(b.segs) {

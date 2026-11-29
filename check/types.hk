@@ -618,12 +618,12 @@ func (ts Types) sameMethod(have i64, want i64) bool {
         ts.list[have].Variadic != ts.list[want].Variadic {
         return false
     }
-    for let mut i = 1; i < len(ts.list[have].Params); i++ {
+    for i in 1..len(ts.list[have].Params) {
         if ts.list[have].Params[i].Mode != ts.list[want].Params[i].Mode || ts.list[have].Params[i].T != ts.list[want].Params[i].T {
             return false
         }
     }
-    for let mut i = 0; i < len(ts.list[have].Results); i++ {
+    for i in 0..len(ts.list[have].Results) {
         if ts.list[have].Results[i] != ts.list[want].Results[i] {
             return false
         }
@@ -632,7 +632,7 @@ func (ts Types) sameMethod(have i64, want i64) bool {
 }
 
 func (ts Types) payloadFree(n i64) bool {
-    for let mut i = 0; i < len(ts.named[n].VFields); i++ {
+    for i in 0..len(ts.named[n].VFields) {
         if len(ts.named[n].VFields[i]) > 0 {
             return false
         }
@@ -663,13 +663,13 @@ func (ts Types) mapKeyOK(t i64) bool {
     if ts.named[n].Kind == NIface {
         return false
     }
-    for let mut i = 0; i < len(ts.named[n].Fields); i++ {
+    for i in 0..len(ts.named[n].Fields) {
         if !ts.mapKeyOK(ts.named[n].Fields[i]) {
             return false
         }
     }
-    for let mut i = 0; i < len(ts.named[n].VFields); i++ {
-        for let mut j = 0; j < len(ts.named[n].VFields[i]); j++ {
+    for i in 0..len(ts.named[n].VFields) {
+        for j in 0..len(ts.named[n].VFields[i]) {
             if !ts.mapKeyOK(ts.named[n].VFields[i][j]) {
                 return false
             }
@@ -712,11 +712,11 @@ func (ts Types) isCopy(t i64, memo mut map[i64]i64) bool {
     }
     memo.set(n, 3)
     let mut ok = !ts.named[n].Methods.has("drop")
-    for let mut i = 0; i < len(ts.named[n].Fields); i++ {
+    for i in 0..len(ts.named[n].Fields) {
         ok = ok && ts.isCopy(ts.named[n].Fields[i], mut memo)
     }
-    for let mut i = 0; i < len(ts.named[n].VFields); i++ {
-        for let mut j = 0; j < len(ts.named[n].VFields[i]); j++ {
+    for i in 0..len(ts.named[n].VFields) {
+        for j in 0..len(ts.named[n].VFields[i]) {
             ok = ok && ts.isCopy(ts.named[n].VFields[i][j], mut memo)
         }
     }
@@ -792,15 +792,15 @@ func (ts Types) clonable(t i64, busy mut map[i64]bool) string {
             return ""
         }
         busy.set(n, true)
-        for let mut i = 0; i < len(ts.named[n].Fields); i++ {
+        for i in 0..len(ts.named[n].Fields) {
             let r = ts.clonable(ts.named[n].Fields[i], mut busy)
             if r != "" {
                 let _, _ = busy.del(n)
                 return r
             }
         }
-        for let mut i = 0; i < len(ts.named[n].VFields); i++ {
-            for let mut j = 0; j < len(ts.named[n].VFields[i]); j++ {
+        for i in 0..len(ts.named[n].VFields) {
+            for j in 0..len(ts.named[n].VFields[i]) {
                 let r = ts.clonable(ts.named[n].VFields[i][j], mut busy)
                 if r != "" {
                     let _, _ = busy.del(n)
@@ -832,14 +832,14 @@ func (ts Types) badPart(t i64, test i64, seen mut map[i64]bool) i64 {
         return -1
     }
     seen.set(n, true)
-    for let mut i = 0; i < len(ts.named[n].Fields); i++ {
+    for i in 0..len(ts.named[n].Fields) {
         let b = ts.badPart(ts.named[n].Fields[i], test, mut seen)
         if b >= 0 {
             return b
         }
     }
-    for let mut i = 0; i < len(ts.named[n].VFields); i++ {
-        for let mut j = 0; j < len(ts.named[n].VFields[i]); j++ {
+    for i in 0..len(ts.named[n].VFields) {
+        for j in 0..len(ts.named[n].VFields[i]) {
             let b = ts.badPart(ts.named[n].VFields[i][j], test, mut seen)
             if b >= 0 {
                 return b

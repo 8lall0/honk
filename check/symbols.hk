@@ -30,7 +30,7 @@ func (c mut Checker) Symbols(p load.Program) string {
         sb.WriteString(fmt.Sprintf("mod\t%v\t%v\n", c.modPaths[m], p.Modules[m].Name))
     }
     // top-level declarations
-    for let mut s = 0; s < len(c.syms); s++ {
+    for s in 0..len(c.syms) {
         let k = c.syms[s].Kind
         let mod = c.syms[s].Mod
         if mod < 0 || (k != SymFunc && k != SymConst && k != SymType && k != SymVariant) || c.variantSets.has(s) {
@@ -59,14 +59,14 @@ func (c mut Checker) Symbols(p load.Program) string {
         sb.WriteString(fmt.Sprintf("member\t%v\t%v\t%v\t%v\n", c.modPaths[mod], kind, c.syms[s].Name, detail))
     }
     // fields and methods of named types
-    for let mut n = 0; n < len(c.ts.named); n++ {
+    for n in 0..len(c.ts.named) {
         let mod = c.ts.named[n].Mod
         if mod < 0 || mod >= len(c.modPaths) {
             continue
         }
         let key = fmt.Sprintf("%v.%v", c.modPaths[mod], c.ts.named[n].Name)
         let local = mod == main
-        for let mut i = 0; i < len(c.ts.named[n].FieldNames); i++ {
+        for i in 0..len(c.ts.named[n].FieldNames) {
             let name = c.ts.named[n].FieldNames[i]
             if local || exported(name) {
                 sb.WriteString(fmt.Sprintf("field\t%v\t%v\t%v\n", key, name, c.typeText(c.ts.named[n].Fields[i])))
@@ -87,9 +87,9 @@ func (c mut Checker) Symbols(p load.Program) string {
         }
     }
     // the imports and variables of the module's files
-    for let mut f = 0; f < len(p.Modules[main].Files); f++ {
+    for f in 0..len(p.Modules[main].Files) {
         let file = p.Modules[main].Files[f].Path
-        for let mut i = 0; i < len(p.Modules[main].Files[f].Imports); i++ {
+        for i in 0..len(p.Modules[main].Files[f].Imports) {
             let path = p.Modules[main].Files[f].Imports[i].Path
             let mut name = p.Modules[main].Files[f].Imports[i].Alias
             if name == "" {
@@ -104,7 +104,7 @@ func (c mut Checker) Symbols(p load.Program) string {
         }
     }
     let starts = c.declStarts(p)
-    for let mut s = 0; s < len(c.syms); s++ {
+    for s in 0..len(c.syms) {
         if c.syms[s].Kind != SymVar || c.syms[s].Mod >= 0 || c.syms[s].Name == "_" {
             continue
         }
@@ -154,7 +154,7 @@ func (c Checker) typeKey(t0 i64) string {
 func (c Checker) declStarts(p load.Program) map[i64][]i64 {
     let mut out map[i64][]i64
     let main = p.Main
-    for let mut f = 0; f < len(p.Modules[main].Files); f++ {
+    for f in 0..len(p.Modules[main].Files) {
         let mut lines []i64
         let mut fi = -1
         let file = p.Modules[main].Files[f]

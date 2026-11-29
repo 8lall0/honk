@@ -1,5 +1,7 @@
 module fp
 
+import "iter"
+
 // decimal is Go's multiprecision decimal (decimal.go): the slow path of
 // long fixed-precision formatting and of parsing inputs whose digits do not
 // fit 19.
@@ -31,7 +33,7 @@ func (a mut decimal) assign(v0 u64) {
         v = v1
     }
     a.nd = 0
-    for let mut i = n - 1; i >= 0; i-- {
+    for i in iter.Down(0, n - 1 + 1) {
         a.d[a.nd] = buf[i]
         a.nd++
     }
@@ -214,7 +216,7 @@ func (a mut decimal) roundUp(nd i64) {
     if nd < 0 || nd >= a.nd {
         return
     }
-    for let mut i = nd - 1; i >= 0; i-- {
+    for i in iter.Down(0, nd - 1 + 1) {
         if a.d[i] < '9' {
             a.d[i] = a.d[i] + 1
             a.nd = i + 1
