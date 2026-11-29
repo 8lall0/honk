@@ -171,9 +171,11 @@ made or changed, write its full entry there and its summary here.
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.
 - **Temporaries** are dropped at the end of their statement; containers
   drop their elements last first.
-- **Closures**: borrow their captures (second-class); `own func` or a kept
-  position (**closures kept without own func**) moves them in; function
-  values move; own literals need clonable captures.
+- **Closures**: borrow their captures (second-class); a kept position
+  (returned, stored, passed own, started by p.Go: **closures kept without
+  own func**) moves them in; `own func` itself is gone (2026-11-29, an
+  error naming the rule); function values move; owning literals need
+  clonable captures.
 - **Range over functions**: Go 1.23's `for x in it` over
   `func(func(K, V) bool)`.
 - **Item 1 of the simplification review**: no `own` at call sites, no

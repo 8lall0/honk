@@ -667,6 +667,23 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## own func removed
+
+**own func removed** (2026-11-29, Phase 3 of the simplification plan,
+user's call): since closures own their captures in every kept position
+(2026-11-25), the word added nothing. The parser refuses `own func(...)
+{...}` and an `own` written before a literal argument (`f(own func()
+{...})`, `p.Go(own func() {...}())`) with "own func is gone: a closure
+owns its captures when it is kept (returned, stored, passed to an own
+parameter, started by p.Go); write func" (`ownFuncGone`; parser
+`ownLit` removed, FuncLit.Own never set). Migrated: test.hk,
+examples/is_types, bench/web, interop/server; the error cases about
+owning closures (closure_copy_moves, closure_keeps_unclonable,
+closure_move_capture, own_closure_arg_moves_borrowed, closure_own_moves)
+now make the closure kept (returned, stored, passed own) and keep their
+expectations; errors/own_func_gone. `own` as a parameter mode on a
+function type (`f own func()`) is unchanged.
+
 ## append with several values
 
 **append with several values** (2026-11-29, Phase 3 of the simplification

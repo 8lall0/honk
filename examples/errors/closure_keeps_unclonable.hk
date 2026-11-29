@@ -11,10 +11,13 @@ func (f mut File) drop() {
     fmt.Println("close", f.fd)
 }
 
-func main() {
-    let f = File{ fd: 3 }
-    let g = own func() i64 {
+func reader(f own File) func() i64 {
+    return func() i64 {
         return f.fd
     }
+}
+
+func main() {
+    let g = reader(File{ fd: 3 })
     fmt.Println(g())
 }

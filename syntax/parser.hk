@@ -1747,15 +1747,8 @@ func (ps mut parser) funcLit(p Pos, own_ bool) Expr {
     return EFunc(fl)
 }
 
-// ownLit marks a function literal as own (its captures move in).
-func ownLit(x own Expr) Expr {
-    if x is EFunc(fl) {
-        let mut l = clone(fl)
-        l.Own = true
-        return EFunc(l)
-    }
-    return x
-}
+// ownFuncGone is the error for the removed own func (2026-11-29).
+let ownFuncGone = "own func is gone: a closure owns its captures when it is kept (returned, stored, passed to an own parameter, started by p.Go); write func"
 
 func (ps mut parser) args() []Arg {
     ps.expectOp("(")
@@ -1765,19 +1758,18 @@ func (ps mut parser) args() []Arg {
     ps.skipSemis()
     for ps.until(")") {
         let mut m = ps.mode()
+        let apos = ps.pos()
         let mut x = ps.argExpr()
         if m == ModeOwn {
+            // f(own func() {...}) and p.Go(own func() {...}()): removed
+            // (2026-11-29) like own func itself
+            let mut lit = x is EFunc(_)
             if x is ECall(c) {
-                if c.Fun is EFunc(_) {
-                    // p.Go(own func() {...}()): own marks the literal, called
-                    // at once; the call's result is a plain value
-                    let mut cc = clone(c)
-                    cc.Fun = new(ownLit(unbox(take(mut cc.Fun))))
-                    x = ECall(cc)
-                    m = ModeRead
-                }
+                lit = c.Fun is EFunc(_)
             }
-            x = ownLit(x) // f(own func() {...}): the closure moves its captures
+            if lit {
+                ps.fail(apos, ownFuncGone)
+            }
         }
         let mut a = Arg{ Mode: m, X: x }
         if ps.isOp("...") {
@@ -1981,8 +1973,11 @@ func (ps mut parser) primaryExpr() Expr {
             return ps.funcLit(p, false)
         }
         if kw == "own" && ps.kindAt(1) == TokKeyword && ps.toks[ps.cur() + 1].Text == "func" {
+            // removed (2026-11-29): a closure owns its captures when it is
+            // kept, so the word added nothing
+            ps.fail(p, ownFuncGone)
             ps.advance()
-            return ps.funcLit(p, true)
+            return ps.funcLit(p, false)
         }
         if kw == "go" {
             // removed (2026-11-12): goroutines run on pools the program

@@ -1,14 +1,19 @@
-// expect: use of moved value counter
+// expect: use of moved value c
 module main
 
 import "fmt"
 
-func main() {
+// counter is kept (returned): it owns n
+func counter() func() i64 {
     let mut n = 0
-    let counter = own func() i64 {
+    return func() i64 {
         n = n + 1
         return n
     }
-    let a = counter // moves: copies would share n (and race in goroutines)
-    fmt.Println(a(), counter())
+}
+
+func main() {
+    let c = counter()
+    let a = c // moves: copies would share n (and race in goroutines)
+    fmt.Println(a(), c())
 }
