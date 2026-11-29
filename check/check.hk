@@ -183,16 +183,18 @@ struct Checker {
     results         []i64
     lastIsError     bool
     inHandler       i64
-    wholeIs         i64                  // the is test that is a whole if condition being checked, else -1
-    getLet          i64                  // the m.get call of a let v, ok = ... being checked (may borrow), else -1
-    getLetMut       bool                 // that let is let mut (get borrows: an error)
-    ifaceCallees    []IfaceCallee        // interface methods called with mut []T arguments (views.hk)
-    goLits          map[i64]bool         // own func literals started by go at once (their captures need no clone)
-    litPos          map[i64]syntax.Pos   // every func literal checked → its position (checkLitCaptures)
-    writtenOwn      map[i64]bool         // ... written own func
-    matchFull       map[i64]bool         // match statements on enums with an arm for every variant
-    loops           []string             // the enclosing loops' labels ("" for none), innermost last
-    handlers        []map[string]i64     // active handler scopes, innermost last
+    wholeIs         i64                // the is test that is a whole if condition being checked, else -1
+    getLet          i64                // the m.get call of a let v, ok = ... being checked (may borrow), else -1
+    getLetMut       bool               // that let is let mut (get borrows: an error)
+    ifaceCallees    []IfaceCallee      // interface methods called with mut []T arguments (views.hk)
+    goLits          map[i64]bool       // own func literals started by go at once (their captures need no clone)
+    litPos          map[i64]syntax.Pos // every func literal checked → its position (checkLitCaptures)
+    writtenOwn      map[i64]bool       // ... written own func
+    matchFull       map[i64]bool       // match statements on enums with an arm for every variant
+    loops           []string           // the enclosing loops' labels ("" for none), innermost last
+    handlers        []map[string]i64   // active handler scopes, innermost last
+    handlerUsed     map[i64]bool       // handlers some ?name binding reached (an unused one is an error: blockIn)
+    handlerPos      map[i64]syntax.Pos
     handlerBodies   map[i64]syntax.Block // handler id → its body (range over func copies them)
     methodNames     map[string]bool      // every method name declared (method values' filter)
     methodNamesDone bool

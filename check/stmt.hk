@@ -136,7 +136,16 @@ func (c mut Checker) blockIn(p load.Program, b syntax.Block) {
     for i in 0..len(b.Stmts) {
         c.stmt(p, b.Stmts[i])
     }
-    truncate(mut c.handlers, len(c.handlers) - 1)
+    // a handler covers the lets after it in its block: one that none used
+    // was most likely written after the let it was meant for
+    let top = len(c.handlers) - 1
+    for name, id in clone(c.handlers[top]) {
+        if !c.handlerUsed.has(id) {
+            let pos, _ = c.handlerPos.get(id)
+            c.errorf(pos, fmt.Sprintf("the ?%v handler is never used: it applies to the lets after it in its block (move it above let ..., ?%v = ...)", name, name))
+        }
+    }
+    truncate(mut c.handlers, top)
 }
 
 // currentHandler is the HandlerStmt id for name, or -1.
@@ -247,6 +256,7 @@ func (c mut Checker) stmt(p load.Program, s syntax.Stmt) {
             }
             let top = len(c.handlers) - 1
             c.handlers[top].set(h.Name, h.Id)
+            c.handlerPos.set(h.Id, h.Pos)
         }
         syntax.SAsm(a) {
             c.asmStmt(p, a)
@@ -377,8 +387,27 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             want = c.resolveType(p, s.Type, c.mod, c.file)
             c.info.LetTypes.set(s.Id, want)
         }
+        // let v = m.entry(k) borrows the entry
+        let mut entryCall = -1
+        if s.Value is syntax.ECall(ec) {
+            if ec.Fun is syntax.ESelector(es) {
+                if es.Name == "entry" && len(s.Names) == 1 {
+                    entryCall = ec.Id
+                    c.getLet = ec.Id
+                    c.getLetMut = s.Mut
+                }
+            }
+        }
         append(mut types, c.valueOf(p, s.Value, want, "let"))
-        c.letBorrow(s, types[0])
+        c.getLet = -1
+        if entryCall >= 0 && c.info.GetBorrows.has(entryCall) {
+            c.info.GetBorrows.set(s.Id, true)
+            if c.info.GetMuts.has(entryCall) {
+                c.info.GetMuts.set(s.Id, true)
+            }
+        } else {
+            c.letBorrow(s, types[0])
+        }
     }
     let borrow = c.info.LetBorrows.has(s.Id)
     let getBorrow = c.info.GetBorrows.has(s.Id)
@@ -397,7 +426,11 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
                 // mut applies to the named variables only: let mut f, ?err = os.Open(p)
                 c.errorf(bpos, fmt.Sprintf("?%v introduces no variable, so it cannot be mut", name))
             }
-            c.info.CheckHandlers.set(s.Names[i].Id, c.currentHandler(name))
+            let hid = c.currentHandler(name)
+            if hid >= 0 {
+                c.handlerUsed.set(hid, true)
+            }
+            c.info.CheckHandlers.set(s.Names[i].Id, hid)
             continue
         }
         if s.Names[i].Name == "_" {
@@ -416,7 +449,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Owned = false
             sym.Borrow = true
             sym.Slot = true
-            sym.Mut = c.info.GetMuts.has(s.Id) // m.getMut: the entry can be changed through it
+            sym.Mut = c.info.GetMuts.has(s.Id) // m.entry: the entry can be changed through it
         }
         let id = c.declareVar(sym)
         c.info.Defs.set(s.Names[i].Id, id)

@@ -426,7 +426,7 @@ still parses `value` facts, now never written). Spec: a "Whole-program
 compilation" section (closed world, no plugins, cached modules keep
 generic bodies).
 
-## Map get / getMut / getClone
+## Map get / getMut / getClone (getMut is entry since 2026-11-29)
 
 **Map get / getMut / getClone** (2026-11-20, user's call): `let v, ok =
 m.get(k)` borrows a move-type entry as before, but `let mut` no longer
@@ -666,6 +666,24 @@ examples/bare_virt (board: PL011 UART, semihosting exit, size-class free
 lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
+
+## Unused handlers refused; getMut renamed entry
+
+**Unused handlers refused; getMut renamed entry** (2026-11-29, the
+baseline's two traps, apps/LOG.md; entry: user's call): a `?name`
+handler that no `?name` binding after it in its block reached is an
+error at the handler ("the ?derr handler is never used: it applies to the
+lets after it in its block (move it above let ..., ?derr = ...)"):
+`c.handlerUsed` (set where a binding resolves its handler, and for every
+handler in scope at a range-over-func loop, whose closure gets copies),
+`c.handlerPos`, judged when blockIn ends; written after its let, Go
+style, it compiled and never ran. `m.getMut(k)` (`let v, ok = ...`,
+inserting a zero value when absent) is now `let v = m.entry(k)` (one
+value; the name says the slot is made), and getMut is an error naming
+entry and has: used as "change if present" it inserted an empty entry
+for every missing key. The single-name let path sets `c.getLet` for an
+`entry` call (stmt.hk), the GetBorrows/GetMuts/GetMutKeys machinery is
+shared; the backend's GetBorrows let takes one name.
 
 ## std/interrupt: interrupts to goroutines
 

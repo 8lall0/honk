@@ -565,7 +565,7 @@ let names = ages.keys()                 // []string, cloned keys
 | --- | --- | --- |
 | `m.has(k) bool` | read | whether `k` is present |
 | `m.get(k) (V, bool)` | read | the value, or `(zero, false)` if absent. For a move type V, `let v, ok = m.get(k)` (on a map variable or field) **borrows** the entry, like `let x = xs[i]`: nothing is copied, and changing the map ends the borrow; it cannot be `let mut`, and elsewhere it is an error (use `getClone`). For a copy type V it is a copy |
-| `m.getMut(k) (V, bool)` | mut | in `let v, ok = m.getMut(k)`: a mutable borrow of the entry, to change it in place; an absent key is inserted with a zero value first (`ok` false), so `let n, _ = counts.getMut(w)` then `n++` counts words |
+| `m.entry(k) V` | mut | in `let v = m.entry(k)`: a mutable borrow of k's entry, to change it in place; an absent key is inserted with a zero value first, so `let n = counts.entry(w)` then `n++` counts words. To change an entry only if it is there: `if m.has(k) { let v = m.entry(k) ... }` |
 | `m.getClone(k) (V, bool)` | read | an owned copy of the value (V clonable), or `(zero, false)` |
 | `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
 | `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |

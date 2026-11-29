@@ -153,9 +153,9 @@ func routes(state sync.Mutex[State]) http.ServeMux {
         let c = r.PathValue("code")
         let mut target = ""
         state.Lock(func(s mut State) {
-            // getMut inserts a zero Link for a missing code: ask first
+            // entry inserts a zero Link for a missing code: ask first
             if s.links.has(c) {
-                let l, _ = s.links.getMut(c)
+                let l = s.links.entry(c)
                 l.Hits++
                 target = l.URL
             }

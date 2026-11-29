@@ -1,0 +1,17 @@
+// expect: the ?derr handler is never used: it applies to the lets after it in its block (move it above let ..., ?derr = ...)
+module main
+
+import "fmt"
+import "strconv"
+
+func parse(s string) (i64, error) {
+    let n, ?derr = strconv.Atoi(s)
+    ?derr {
+        return 0, fmt.Errorf("bad number %q", s)
+    }
+    return n, error.No
+}
+
+func main() {
+    fmt.Println(parse("12"))
+}

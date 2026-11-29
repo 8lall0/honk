@@ -1764,7 +1764,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             let mut at = ""
             let mut found = ""
             if g.c.info.GetMutKeys.has(call.Id) {
-                // getMut: insert a zero value when absent, then borrow the entry
+                // entry: insert a zero value when absent, then borrow it
                 let mut kx, _ = g.c.info.GetMutKeys.getClone(call.Id)
                 let mut zx, _ = g.c.info.GetMutZeros.getClone(call.Id)
                 let mut maddr = ""
@@ -1795,7 +1795,7 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
             let t = g.c.syms[sym].Type
             g.dbgBorrow(sym, at, t, 0)
             g.locals.set(sym, cvar{ addr: at, t: t })
-            if s.Names[1].Name != "_" {
+            if len(s.Names) > 1 && s.Names[1].Name != "_" {
                 let _ = g.declare(g.c.defOf(s.Names[1].Id), found, TBool, s.Pos, false)
             }
         }

@@ -655,7 +655,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             if c.getLet == call.Id && !c.isCopy(val) && c.placeOf(f.X).isPlace {
                 // let v, ok = m.get(k): v borrows the map's entry (or a zero value)
                 if c.getLetMut {
-                    c.errorf(f.Pos, "m.get borrows the entry, which cannot be let mut: m.getMut(k) to change it in place, m.getClone(k) for an owned copy")
+                    c.errorf(f.Pos, "m.get borrows the entry, which cannot be let mut: m.entry(k) to change it in place, m.getClone(k) for an owned copy")
                 }
                 c.info.GetBorrows.set(call.Id, true)
             } else if !c.isCopy(val) {
@@ -676,28 +676,30 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, TBool)
         }
         "getMut" {
-            // let v, ok = m.getMut(k): a mutable borrow of the entry, inserted
-            // as a zero value if absent (ok: it was there)
+            c.errorf(f.Pos, "m.getMut is now m.entry(k): let v = m.entry(k) borrows the entry, inserting a zero value if k is absent; to change it only if present: if m.has(k) { let v = m.entry(k) ... }")
+            return TInvalid
+        }
+        "entry" {
+            // let v = m.entry(k): a mutable borrow of k's entry, inserted as a
+            // zero value if absent (counts: let n = m.entry(w) then n++)
             recvMode = syntax.ModeMut
             if c.getLet != call.Id || !c.placeOf(f.X).isPlace {
-                c.errorf(f.Pos, "m.getMut borrows the entry: let v, ok = m.getMut(k), on a variable or field")
+                c.errorf(f.Pos, "m.entry borrows the entry: let v = m.entry(k), on a variable or field")
             } else if c.getLetMut {
-                c.errorf(f.Pos, "m.getMut is a borrow, which cannot be let mut (v can be changed already)")
+                c.errorf(f.Pos, "m.entry is a borrow, which cannot be let mut (v can be changed already)")
             }
             c.info.GetBorrows.set(call.Id, true)
             c.info.GetMuts.set(call.Id, true)
-            // absent: inserted as a zero value (counts.getMut(w) then n++)
             if len(call.Args) == 1 {
                 let kc = c.rCall("clone", c.rCopy(call.Args[0].X), call.Pos)
-                c.valueOf(p, kc, key, "m.getMut")
+                c.valueOf(p, kc, key, "m.entry")
                 let z = syntax.ECall(syntax.CallExpr{ Id: c.freshId(), Pos: call.Pos, Fun: new(c.rId(".zero", call.Pos)) })
-                c.valueOf(p, z, val, "m.getMut")
+                c.valueOf(p, z, val, "m.entry")
                 c.info.GetMutKeys.set(call.Id, kc)
                 c.info.GetMutZeros.set(call.Id, z)
             }
             append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
             append(mut rs, val)
-            append(mut rs, TBool)
         }
         "set" {
             recvMode = syntax.ModeMut
@@ -718,7 +720,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, c.ts.slice(key))
         }
         else {
-            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, getMut, getClone, set, del, keys)", f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, getClone, entry, set, del, keys)", f.Name))
             c.argsOnly(p, call)
             return TInvalid
         }

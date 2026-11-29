@@ -134,8 +134,9 @@ made or changed, write its full entry there and its summary here.
 - **Map literals**: `map[K]V{k: v}`; **maps**: `m.has/get/set/del/keys`,
   `len(m)`, no `m[k]`; keys of integers, bool, rune, string and structs/
   enums/arrays of those.
-- **Map get / getMut / getClone**: `get` borrows a move-type entry, `getMut`
-  borrows mutably (inserting a zero), `getClone` copies.
+- **Map get / entry / getClone**: `get` borrows a move-type entry,
+  `let v = m.entry(k)` borrows it mutably (inserting a zero value when
+  absent; it was `getMut` until 2026-11-29), `getClone` copies.
 - **Boxes**: `*T`, lazily allocated (**`*T` zero value is lazy**),
   `unbox(own p)`; **`*T` cycles must pass through an enum**.
 - **Interfaces**: Go-style, implicit; receiver modes must match; borrowed
@@ -339,11 +340,8 @@ private state. The checker never holds the AST: every method takes
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
-  - Found by the baseline programs (apps/LOG.md, 2026-11-29): a `?err`
-    handler written after the `let` it was meant for compiles silently
-    and never runs (a handler after its name's last use could be an
-    error); `m.getMut(k)` inserts a zero entry for a missing key, a trap
-    when used as "change if present"; the hint for `let mut x = r.Body`
+  - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
+    handler and getMut traps fixed the same day): the hint for `let mut x = r.Body`
     should name `let mut r`; no `min`/`max` built-ins; http.Client has no
     CheckRedirect (no way to stop following redirects); http.Response has
     no Request field.
