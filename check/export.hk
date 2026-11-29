@@ -1,0 +1,289 @@
+// export func: a function of a trusted module given a C symbol, for the
+// linker script, C code or the hardware: `export func tick()`,
+// `export("Reset_Handler") func reset()`, with the C ABI of C functions
+// (ffi.hk) for scalar parameters and results. `export(vector: "irq")
+// func f()` is an exception handler instead: a slot of the vector table
+// the compiler writes for -os none (gvector.hk), in the platform module.
+module check
+
+import "fmt"
+import "load"
+import "strconv"
+import "strings"
+import "syntax"
+
+// vectorKinds are the exceptions a handler can take (the current EL's).
+let vectorKinds = [4]string{"sync", "irq", "fiq", "serror"}
+
+func (c mut Checker) exportDecl(fd syntax.FuncDecl, m i64, sig i64) {
+    let name = exportSymbol(fd)
+    if !c.trusted[m] {
+        c.errorf(fd.ExportPos, fmt.Sprintf("export func %v: only trusted modules can export functions", fd.Name))
+        return
+    }
+    if fd.HasRecv || len(fd.TypeParams) > 0 || !fd.HasBody {
+        c.errorf(fd.ExportPos, fmt.Sprintf("export func %v: only a plain function with a body can be exported (no methods, generics or native functions)", funcName(fd)))
+        return
+    }
+    let ps = clone(c.ts.list[sig].Params)
+    let rs = clone(c.ts.list[sig].Results)
+    if fd.ExportVector != "" {
+        if c.platformMod != m {
+            c.errorf(fd.ExportPos, fmt.Sprintf("export(vector: ...) func %v: exception handlers belong to the platform module (honk.mod's platform line)", fd.Name))
+            return
+        }
+        let mut known = false
+        for k in vectorKinds {
+            if k == fd.ExportVector {
+                known = true
+            }
+        }
+        if !known {
+            c.errorf(fd.ExportPos, fmt.Sprintf("export(vector: %v): the kinds are sync, irq, fiq and serror", strconv.Quote(fd.ExportVector)))
+            return
+        }
+        if len(ps) > 0 || len(rs) > 0 {
+            c.errorf(fd.Pos, fmt.Sprintf("exception handler %v takes no parameters and returns nothing", fd.Name))
+        }
+        let key = "vector:" + fd.ExportVector
+        if c.exportSyms.has(key) {
+            c.errorf(fd.ExportPos, fmt.Sprintf("a second handler for %v exceptions", fd.ExportVector))
+        }
+        c.exportSyms.set(key, true)
+        return
+    }
+    if !validSymbol(name) {
+        c.errorf(fd.ExportPos, fmt.Sprintf("export(%v): a symbol is letters, digits, _ . and $, not starting with a digit", strconv.Quote(name)))
+        return
+    }
+    if name == "main" || name == "_start" || strings.HasPrefix(name, "honk_") || strings.HasPrefix(name, "llvm.") || strings.HasPrefix(name, "__") {
+        c.errorf(fd.ExportPos, fmt.Sprintf("export(%v): the name is the runtime's or the toolchain's", strconv.Quote(name)))
+        return
+    }
+    for i in 0..len(ps) {
+        if ps[i].Mode != syntax.ModeRead || !c.ffiScalar(ps[i].T) {
+            c.errorf(fd.Params[i].Pos, fmt.Sprintf("export func %v: parameter %v must be a read integer, float, bool or rune (the C ABI), not %v%v", fd.Name, fd.Params[i].Name,
+                modePrefix(ps[i].Mode), c.ts.str(ps[i].T)))
+        }
+    }
+    if len(rs) > 1 || (len(rs) == 1 && !c.ffiScalar(rs[0])) {
+        c.errorf(fd.Pos, fmt.Sprintf("export func %v can return one integer, float, bool or rune at most", fd.Name))
+    }
+    if c.exportSyms.has(name) {
+        c.errorf(fd.ExportPos, fmt.Sprintf("symbol %v is exported twice", name))
+    }
+    c.exportSyms.set(name, true)
+}
+
+// exportSymbol is the C symbol of export func fd.
+func exportSymbol(fd syntax.FuncDecl) string {
+    if fd.ExportName != "" {
+        return fd.ExportName
+    }
+    return fd.Name
+}
+
+// validSymbol reports whether s is an assembler symbol: letters, digits,
+// _ . $, not starting with a digit.
+func validSymbol(s string) bool {
+    if s == "" {
+        return false
+    }
+    for i in 0..len(s) {
+        let b = s[i]
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b == '$'
+        if !letter && !(i > 0 && b >= '0' && b <= '9') {
+            return false
+        }
+    }
+    return true
+}
+
+// exportWrappers makes the C-ABI function of every export func of the
+// program (an exception handler's is honk_vec_<kind>, which the vector
+// table calls), kept by @llvm.used (usedRefs).
+func (g mut Gen) exportWrappers(p load.Program) {
+    for m in p.Modules {
+        for f in m.Files {
+            for fd in f.Funcs {
+                if fd.Export && g.c.info.Sigs.has(fd.Id) {
+                    g.exportWrapper(fd)
+                }
+            }
+        }
+    }
+}
+
+func (g mut Gen) exportWrapper(fd syntax.FuncDecl) {
+    let sig, _ = g.c.info.Sigs.get(fd.Id)
+    let name = g.fnNameById(fd.Id)
+    let mut sym = exportSymbol(fd)
+    if fd.ExportVector != "" {
+        sym = "honk_vec_" + fd.ExportVector
+        g.vectorKinds.set(clone(fd.ExportVector), true)
+    }
+    let mut params []string
+    let mut args []string
+    let ps = clone(g.c.ts.list[sig].Params)
+    for i in 0..len(ps) {
+        append(mut params, sp("%s %%p%d", g.cType(ps[i].T), str(i)))
+        append(mut args, sp("%s %%p%d", g.llType(ps[i].T), str(i)))
+    }
+    let results = clone(g.c.ts.list[sig].Results)
+    // a C caller (hosted) must be inside a C call Honk made: cb_enter's rule
+    let mut body = ""
+    let mut rt = "void"
+    if len(results) == 0 {
+        body = sp("  call void %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret void", name, strings.Join(args, ", "))
+    } else {
+        let lt = g.llType(results[0])
+        rt = g.cRetType(results[0])
+        body = sp("  %%r = call %s %s(%s)\n  call void @honk_cb_leave(i64 %%depth)\n  ret %s %%r", lt, name, strings.Join(args, ", "), lt)
+    }
+    append(mut g.helperDefs, sp("define %s @\"%s\"(%s) {\nentry:\n  %%depth = call i64 @honk_cb_enter()\n%s\n}\n\n", rt, sym, strings.Join(params, ", "), body))
+    append(mut g.usedRefs, sp("ptr @\"%s\"", sym))
+}
+
+// usedGlobal is @llvm.used over the export funcs (and gdb's script, when
+// -g on Linux embeds one), so that neither LLVM nor the linker's
+// --gc-sections drops them.
+func (g Gen) usedGlobal(extra []string) string {
+    let mut refs = clone(extra)
+    for r in g.usedRefs {
+        append(mut refs, clone(r))
+    }
+    if len(refs) == 0 {
+        return ""
+    }
+    return sp("@llvm.used = appending global [%d x ptr] [%s], section \"llvm.metadata\"\n", str(len(refs)), strings.Join(refs, ", "))
+}
+
+// vectorAsm is the arm64 exception vector table of -os none (module asm,
+// 2 KB aligned, honk_vectors; _start points VBAR_EL1 at it): 16 slots of
+// 128 bytes, each a branch to its stub. The current EL's slots (SP0 and
+// SPx) of a kind with an export(vector: kind) handler save what the
+// interrupted code may hold (x0-x18, x30, ELR/SPSR, FPCR/FPSR, q0-q7,
+// q16-q31: the rest the handler saves itself, by the C ABI), call
+// honk_vec_<kind>, restore and eret. The other slots, and the lower ELs',
+// call honk_vec_unhandled(slot, ESR, ELR, FAR): a panic naming the
+// exception (a data abort's address, for one).
+func (g Gen) vectorAsm() string {
+    let kinds = []string{"sync", "irq", "fiq", "serror"}
+    let mut lines = []string{".section .text.vectors,\"ax\",@progbits", ".balign 2048", ".globl honk_vectors", "honk_vectors:"}
+    for i in 0..16 {
+        append(mut lines, ".balign 128")
+        append(mut lines, sp("  b honk_vslot_%d", str(i)))
+    }
+    for i in 0..16 {
+        let kind = kinds[i % 4]
+        append(mut lines, sp("honk_vslot_%d:", str(i)))
+        if i < 8 && g.vectorKinds.has(kind) {
+            for l in vectorSave() {
+                append(mut lines, l)
+            }
+            append(mut lines, "  bl honk_vec_" + kind)
+            for l in vectorRestore() {
+                append(mut lines, l)
+            }
+            append(mut lines, "  eret")
+        } else {
+            append(mut lines, []string{sp("  mov x0, #%d", str(i)), "  mrs x1, esr_el1", "  mrs x2, elr_el1", "  mrs x3, far_el1", "  bl honk_vec_unhandled", "  b ."}...)
+        }
+    }
+    append(mut lines, ".text")
+    let mut out = ""
+    for l in lines {
+        append(mut out, "module asm \"" + strings.ReplaceAll(l, "\"", "\\22") + "\"\n")
+    }
+    return out
+}
+
+// the frame of a handled exception: x0-x18 and x30 at 0-159, ELR and SPSR
+// at 160, FPCR and FPSR at 176, q0-q7 at 192, q16-q31 at 320 (576 bytes)
+func vectorSave() []string {
+    let mut l = []string{"  sub sp, sp, #576"}
+    for r in 0..9 {
+        append(mut l, sp("  stp x%d, x%d, [sp, #%d]", str(2 * r), str(2 * r + 1), str(16 * r)))
+    }
+    append(mut l, []string{"  stp x18, x30, [sp, #144]", "  mrs x0, elr_el1", "  mrs x1, spsr_el1", "  stp x0, x1, [sp, #160]", "  mrs x0, fpcr", "  mrs x1, fpsr",
+        "  stp x0, x1, [sp, #176]"}...)
+    for r in 0..4 {
+        append(mut l, sp("  stp q%d, q%d, [sp, #%d]", str(2 * r), str(2 * r + 1), str(192 + 32 * r)))
+    }
+    for r in 0..8 {
+        append(mut l, sp("  stp q%d, q%d, [sp, #%d]", str(16 + 2 * r), str(17 + 2 * r), str(320 + 32 * r)))
+    }
+    return l
+}
+
+func vectorRestore() []string {
+    let mut l []string
+    for r in 0..8 {
+        append(mut l, sp("  ldp q%d, q%d, [sp, #%d]", str(16 + 2 * r), str(17 + 2 * r), str(320 + 32 * r)))
+    }
+    for r in 0..4 {
+        append(mut l, sp("  ldp q%d, q%d, [sp, #%d]", str(2 * r), str(2 * r + 1), str(192 + 32 * r)))
+    }
+    append(mut l, []string{"  ldp x0, x1, [sp, #176]", "  msr fpcr, x0", "  msr fpsr, x1", "  ldp x0, x1, [sp, #160]", "  msr elr_el1, x0", "  msr spsr_el1, x1",
+        "  ldp x18, x30, [sp, #144]"}...)
+    for r in 0..9 {
+        let k = 8 - r
+        append(mut l, sp("  ldp x%d, x%d, [sp, #%d]", str(2 * k), str(2 * k + 1), str(16 * k)))
+    }
+    append(mut l, "  add sp, sp, #576")
+    return l
+}
+
+// vectorUnhandledIR is honk_vec_unhandled(slot, esr, elr, far): the panic
+// of an exception without a handler, "unexpected exception: sync at
+// current EL (ESR 0x96000045, ELR 0x400812a4, FAR 0x0)".
+func vectorUnhandledIR() string {
+    let names = []string{"sync at current EL with SP0", "irq at current EL with SP0", "fiq at current EL with SP0", "serror at current EL with SP0",
+        "sync at current EL", "irq at current EL", "fiq at current EL", "serror at current EL", "sync from a lower EL", "irq from a lower EL",
+        "fiq from a lower EL", "serror from a lower EL", "sync from a lower EL (AArch32)", "irq from a lower EL (AArch32)",
+        "fiq from a lower EL (AArch32)", "serror from a lower EL (AArch32)"}
+    let mut sb = ""
+    let mut table []string
+    for i in 0..16 {
+        let t = "unexpected exception: " + names[i] + " (ESR 0x"
+        append(mut sb, sp("@.vec.%d = private unnamed_addr constant [%d x i8] c\"%s\"\n", str(i), str(len(t)), t))
+        append(mut table, sp("%%str { ptr @.vec.%d, i64 %d, i64 0 }", str(i), str(len(t))))
+    }
+    append(mut sb, sp("@.vec.names = private constant [16 x %%str] [ %s ]\n", strings.Join(table, ", ")))
+    append(mut sb, `@.vec.elr = private unnamed_addr constant [8 x i8] c", ELR 0x"
+@.vec.far = private unnamed_addr constant [8 x i8] c", FAR 0x"
+@.vec.end = private unnamed_addr constant [1 x i8] c")"
+@.vec.at = private unnamed_addr constant [26 x i8] c"the exception vector table"
+
+define void @honk_vec_unhandled(i64 %slot, i64 %esr, i64 %elr, i64 %far) noreturn {
+  %np = getelementptr [16 x %str], ptr @.vec.names, i64 0, i64 %slot
+  %n = load %str, ptr %np
+  %e = call %str @honk_int_base(i64 %esr, i1 true, i64 16, %str zeroinitializer)
+  %l = call %str @honk_int_base(i64 %elr, i1 true, i64 16, %str zeroinitializer)
+  %f = call %str @honk_int_base(i64 %far, i1 true, i64 16, %str zeroinitializer)
+  %s1 = call %str @honk_static(ptr @.vec.elr, i64 8)
+  %s2 = call %str @honk_static(ptr @.vec.far, i64 8)
+  %s3 = call %str @honk_static(ptr @.vec.end, i64 1)
+  %parts = alloca [7 x %str]
+  %p0 = getelementptr [7 x %str], ptr %parts, i64 0, i64 0
+  store %str %n, ptr %p0
+  %p1 = getelementptr [7 x %str], ptr %parts, i64 0, i64 1
+  store %str %e, ptr %p1
+  %p2 = getelementptr [7 x %str], ptr %parts, i64 0, i64 2
+  store %str %s1, ptr %p2
+  %p3 = getelementptr [7 x %str], ptr %parts, i64 0, i64 3
+  store %str %l, ptr %p3
+  %p4 = getelementptr [7 x %str], ptr %parts, i64 0, i64 4
+  store %str %s2, ptr %p4
+  %p5 = getelementptr [7 x %str], ptr %parts, i64 0, i64 5
+  store %str %f, ptr %p5
+  %p6 = getelementptr [7 x %str], ptr %parts, i64 0, i64 6
+  store %str %s3, ptr %p6
+  %msg = call %str @honk_str_concat_n(ptr %parts, i64 7)
+  %at = call %str @honk_static(ptr @.vec.at, i64 26)
+  call void @honk_panic(%str %msg, %str %at)
+  unreachable
+}
+`)
+    return sb
+}

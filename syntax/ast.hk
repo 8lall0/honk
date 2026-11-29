@@ -125,6 +125,13 @@ struct FuncDecl {
     Body       Block
     TypeParams []TypeParam // a generic function: func Max[T ordered](...)
     TypeMatch  bool        // its body holds a match type (checked per instance)
+    // export func f() / export("sym") func f() / export(vector: "irq") func
+    // f(): a C-ABI symbol (trusted modules), or an exception handler of the
+    // compiler's vector table (the platform module, -os none)
+    Export       bool
+    ExportName   string // the symbol ("" : the function's name)
+    ExportVector string // the exception kind: sync, irq, fiq, serror
+    ExportPos    Pos
 }
 
 // TypeParam is a type parameter of a generic declaration: T any.

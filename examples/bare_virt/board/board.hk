@@ -1,7 +1,8 @@
 // Package board is a platform for QEMU's aarch64 virt machine: output on its
 // PL011 UART, exit through semihosting, memory from a heap region of RAM
 // (size-class free lists), the time from its PL031 real-time clock and the
-// generic timer.
+// generic timer, and a ticker: the virtual timer's interrupt through the
+// GICv2, taken by an export(vector: "irq") handler.
 // Run with: qemu-system-aarch64 -M virt -cpu cortex-a53 -m 256M -nographic
 // -semihosting -kernel <image>.
 module board
@@ -12,18 +13,41 @@ let uart u64 = 0x09000000 // PL011 data register
 let rtc u64 = 0x09010000  // PL031 data register: seconds since 1970 (QEMU starts it at the host's time)
 
 // Memory (link.ld): RAM from 0x40000000; the image at 0x40080000, its stack
-// below 0x48000000, the heap from there to the end of 256 MB. The heap
-// starts with the allocator's state: the next unused byte, then one free
-// list head per size class.
-let heapStart u64 = 0x48000000
-let heapEnd u64 = 0x50000000
+// below __heap_start, the heap from there to __heap_end (the end of 256
+// MB). The heap's first page holds the board's state: the allocator's
+// next unused byte and one free list head per size class, now's clock
+// base, the ticker's count and period.
 let classes = 40
-let firstBlock u64 = 0x48001000
 
-// now's state, in the heap's first page after the free lists: the clock's
-// seconds and the timer's count when first read (0: not yet).
-let clockBase u64 = 0x48000800
-let countBase u64 = 0x48000808
+func heapStart() u64 {
+    return symbolAddr("__heap_start")
+}
+
+func heapEnd() u64 {
+    return symbolAddr("__heap_end")
+}
+
+func firstBlock() u64 {
+    return heapStart() + 0x1000
+}
+
+// now's state: the clock's seconds and the timer's count when first read
+// (0: not yet)
+func clockBase() u64 {
+    return heapStart() + 0x800
+}
+
+func countBase() u64 {
+    return heapStart() + 0x808
+}
+
+func tickCount() u64 {
+    return heapStart() + 0x810
+}
+
+func tickStep() u64 {
+    return heapStart() + 0x818
+}
 
 // classOf is the size class of n bytes: blocks of 16 << class bytes.
 func classOf(n u64) i64 {
@@ -44,21 +68,21 @@ func alloc(size i64) u64 {
     if c >= classes {
         return 0
     }
-    let head = heapStart + 8 + u64(c) * 8
+    let head = heapStart() + 8 + u64(c) * 8
     let free = volatile.Load64(head)
     if free != 0 {
         volatile.Store64(head, volatile.Load64(free)) // the next free block
         return free
     }
-    let mut next = volatile.Load64(heapStart)
+    let mut next = volatile.Load64(heapStart())
     if next == 0 {
-        next = firstBlock
+        next = firstBlock()
     }
     let n = u64(16) << c
-    if next + 16 + n > heapEnd {
+    if next + 16 + n > heapEnd() {
         return 0
     }
-    volatile.Store64(heapStart, next + 16 + n)
+    volatile.Store64(heapStart(), next + 16 + n)
     volatile.Store64(next, u64(c))
     return next + 16
 }
@@ -69,7 +93,7 @@ func free(addr u64) {
         return
     }
     let c = volatile.Load64(addr - 16)
-    let head = heapStart + 8 + c * 8
+    let head = heapStart() + 8 + c * 8
     volatile.Store64(addr, volatile.Load64(head))
     volatile.Store64(head, addr)
 }
@@ -120,12 +144,65 @@ func now() i64 {
         mrs x0, cntvct_el0
         mrs x1, cntfrq_el0
     }
-    if volatile.Load64(countBase) == 0 {
-        volatile.Store64(clockBase, u64(volatile.Load32(rtc)))
-        volatile.Store64(countBase, count)
+    if volatile.Load64(countBase()) == 0 {
+        volatile.Store64(clockBase(), u64(volatile.Load32(rtc)))
+        volatile.Store64(countBase(), count)
     }
-    let ticks = count - volatile.Load64(countBase)
+    let ticks = count - volatile.Load64(countBase())
     let secs = ticks / freq
     let frac = (ticks % freq) * 1000000000 / freq
-    return i64(volatile.Load64(clockBase) + secs) * 1000000000 + i64(frac)
+    return i64(volatile.Load64(clockBase()) + secs) * 1000000000 + i64(frac)
+}
+
+// ---------- a ticker: the virtual timer's interrupt through the GICv2 ----------
+
+let gicd u64 = 0x08000000 // the distributor
+let gicc u64 = 0x08010000 // the CPU interface
+let timerIRQ u32 = 27     // PPI 11: the EL1 virtual timer
+
+// StartTicker raises the virtual timer's interrupt hz times a second;
+// Ticks counts them.
+func StartTicker(hz i64) {
+    volatile.Store32(gicd, 1)                           // GICD_CTLR: forward interrupts
+    volatile.Store32(gicd + 0x100, u32(1) << timerIRQ)  // GICD_ISENABLER0
+    volatile.Store8(gicd + 0x400 + u64(timerIRQ), 0x80) // its priority
+    volatile.Store32(gicc + 0x4, 0xF0)                  // GICC_PMR: let it through
+    volatile.Store32(gicc, 1)                           // GICC_CTLR
+    let mut freq u64 = 0
+    asm(out freq: "x0") {
+        mrs x0, cntfrq_el0
+    }
+    let step = freq / u64(hz)
+    volatile.Store64(tickStep(), step)
+    asm(in step: "x0", clobber "x1") {
+        msr cntv_tval_el0, x0
+        mov x1, #1
+        msr cntv_ctl_el0, x1
+        msr daifclr, #2
+    }
+}
+
+// Ticks is how many times the ticker's interrupt came.
+func Ticks() u64 {
+    return volatile.Load64(tickCount())
+}
+
+// Wait sleeps until the next interrupt.
+func Wait() {
+    asm() {
+        wfi
+    }
+}
+
+// irq takes the GIC's interrupt: a tick counts and sets the next one.
+export(vector: "irq") func irq() {
+    let id = volatile.Load32(gicc + 0xC) // GICC_IAR: which interrupt
+    if id == timerIRQ {
+        volatile.Store64(tickCount(), volatile.Load64(tickCount()) + 1)
+        let step = volatile.Load64(tickStep())
+        asm(in step: "x0") {
+            msr cntv_tval_el0, x0
+        }
+    }
+    volatile.Store32(gicc + 0x10, id) // GICC_EOIR: done
 }

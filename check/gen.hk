@@ -113,6 +113,8 @@ struct Gen {
     fpValue       i64               // std/internal/fp's Value (float text: str(x), %v), compiled once used
     platformFns   map[string]string // -os none: the board's sys functions (alloc, write...) → LLVM names
     platformIds   map[string]i64    // ... their FuncDecl ids (named once the functions are generated)
+    usedRefs      []string          // export funcs' C-ABI functions, for @llvm.used (export.hk)
+    vectorKinds   map[string]bool   // the exception kinds with a handler (export(vector: ...))
     mathPorts     map[string]i64    // -os none: math natives (Sin...) → their Honk bodies' ids (std/math/port.hk: sin...)
     isBound       []i64             // the symbols of is bindings made so far (logical)
     traceOverflow string            // and its Overflow, which honk_overflow calls
@@ -222,6 +224,7 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             }
         }
     }
+    g.exportWrappers(p)
     // the entry, compiled even if it is in std (honk test of a std module)
     let entrySym = g.c.scopeSym(g.c.mainMod, p.Entry)
     if entrySym >= 0 {
@@ -279,6 +282,9 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
     }
     append(mut out, g.helperDefs)
     append(mut out, funcs)
+    if goos != "linux" || !debug {
+        append(mut out, g.usedGlobal([]string{})) // (else with gdb's script, dbgScript)
+    }
     if goos == "none" {
         // freestanding: _start (the board's link.ld places .text.boot first)
         // runs honk_start, which runs main and exits through the board
@@ -294,6 +300,10 @@ func generate(p load.Program, c own Checker, goos string, trace bool, debug bool
             append(mut out, sp("define void @honk_start() {\n  call void @honk_mono_init()\n  %%e = call %%err %s()\n  call void @honk_exit_error(%%err %%e)\n  call void @honk_sys_exit(i32 0)\n  unreachable\n}\n", name))
         }
         append(mut out, startAsm(g.arch))
+        if g.arch == "arm64" {
+            append(mut out, g.vectorAsm())
+            append(mut out, vectorUnhandledIR())
+        }
         // no threads: thread-locals are plain globals
         out = strings.ReplaceAll(out, " thread_local global ", " global ")
         let mut none []string
@@ -381,7 +391,7 @@ func startAsm(arch string) string {
         return "; -os none: no _start for " + arch + " yet\n"
     }
     let lines = []string{".section .text.boot,\"ax\",@progbits", ".globl _start", "_start:", "  ldr x0, =__stack_top", "  mov sp, x0", "  mrs x0, cpacr_el1",
-        "  orr x0, x0, #(3 << 20)", "  msr cpacr_el1, x0", "  isb", "  ldr x0, =__bss_start", "  ldr x1, =__bss_end", "1:", "  cmp x0, x1", "  b.hs 2f",
+        "  orr x0, x0, #(3 << 20)", "  msr cpacr_el1, x0", "  isb", "  adr x0, honk_vectors", "  msr vbar_el1, x0", "  isb", "  ldr x0, =__bss_start", "  ldr x1, =__bss_end", "1:", "  cmp x0, x1", "  b.hs 2f",
         "  str xzr, [x0], #8", "  b 1b", "2:", "  bl honk_start", "3:", "  wfe", "  b 3b", ".ltorg", ".text"}
     let mut out = ""
     for l in lines {

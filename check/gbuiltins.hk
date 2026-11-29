@@ -104,6 +104,19 @@ func (g mut Gen) builtin(p load.Program, call syntax.CallExpr, ci CallInfo) (str
         let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
         return text, oneT(TBool) // true or false: an i1 constant
     }
+    if name == "symbolAddr" {
+        // a linker symbol's address: an export func's (defined here), or an
+        // external one (link.ld's, module asm's), resolved at link time
+        let sym, _ = g.c.info.TypeNames.getClone(call.Id)
+        let key = "symbol." + sym
+        if !g.c.exportSyms.has(sym) && !g.helpers.has(key) {
+            g.helpers.set(key, true)
+            append(mut g.globals, sp("@\"%s\" = external global i8\n", sym))
+        }
+        let r = g.newTmp()
+        g.emit(sp("%s = ptrtoint ptr @\"%s\" to i64", r, sym))
+        return r, oneT(TU64)
+    }
     if name == "typeName" || name == "tag" {
         let mut text, _ = g.c.info.TypeNames.getClone(call.Id)
         return g.strConst(text), oneT(TString)

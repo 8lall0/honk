@@ -510,8 +510,8 @@ func (c mut Checker) asmArm64(l asmLine, declared map[string]string, labels map[
     let noWrite = []string{"cmp", "cmn", "tst", "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "fccmpe", "nop", "yield", "isb", "dmb", "dsb",
         "wfe", "wfi", "sev", "sevl", "clrex"}
     for i in 0..n {
-        if mn == "mrs" && i == 1 {
-            continue // a system register: mrs x0, cntvct_el0
+        if (mn == "mrs" && i == 1) || (mn == "msr" && i == 0) {
+            continue // a system register (mrs x0, cntvct_el0; msr cntv_ctl_el0, x1) or a PSTATE field (msr daifclr, #2)
         }
         c.asmOperand(l, l.args[i], i == 0 && !asmIn(noWrite, mn), declared, labels, keywords)
     }

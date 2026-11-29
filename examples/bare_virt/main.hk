@@ -2,9 +2,11 @@
 // platform line names the board): strings, maps, generics, floats and
 // errors with no operating system; math without libm (Go's own
 // algorithms), channels and sync.Mutex with one goroutine, the board's
-// clock, os.Args.
+// clock, os.Args, and the board's ticker (a timer interrupt, its handler an
+// export(vector: "irq") func) while floats are in use.
 module main
 
+import "board"
 import "fmt"
 import "math"
 import "os"
@@ -56,5 +58,12 @@ func main() {
     m.Lock(func(n mut i64) {
         fmt.Println("chan total:", total, "mutex:", n)
     })
+    board.StartTicker(1000)
+    let mut wave = 0.0
+    for board.Ticks() < 10 {
+        wave += math.Sin(f64(board.Ticks()))
+        board.Wait()
+    }
+    fmt.Println("ticks:", board.Ticks() >= 10, "wave:", wave > -10.0 && wave < 10.0)
     fmt.Println("args:", os.Args(), "clock set:", time.Now().Year() >= 2026, "local zone:", time.Now().Location())
 }

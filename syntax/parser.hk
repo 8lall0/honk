@@ -186,6 +186,10 @@ func (ps mut parser) file() File {
         if ps.isKw("func") {
             let fd = ps.funcDecl()
             append(mut f.Funcs, fd)
+        } else if ps.kind() == TokIdent && ps.text() == "export" && (ps.isKwAt(1, "func") || ps.isOpAt(1, "(")) {
+            // export [("sym") | (vector: "kind")] func ... (export is a word only here)
+            let fd = ps.exportDecl()
+            append(mut f.Funcs, fd)
         } else if ps.isKw("struct") {
             let sd = ps.structDecl()
             append(mut f.Structs, sd)
@@ -213,12 +217,50 @@ func (ps mut parser) file() File {
         } else if ps.isKw("import") {
             ps.fail(ps.pos(), "imports must come right after the module line")
         } else {
-            ps.fail(ps.pos(), "expected func, struct, enum, interface, type or let at top level, found " + ps.describe())
+            ps.fail(ps.pos(), "expected func, struct, enum, interface, type, let or export at top level, found " + ps.describe())
         }
         ps.endStmt()
         ps.skipSemis()
     }
     return f
+}
+
+// exportDecl parses export [("sym") | (vector: "kind")] func ...
+func (ps mut parser) exportDecl() FuncDecl {
+    let p = ps.pos()
+    ps.advance()
+    let mut name = ""
+    let mut vector = ""
+    if ps.isOpAt(0, "(") {
+        ps.advance()
+        if ps.kind() == TokIdent && ps.text() == "vector" && ps.isOpAt(1, ":") {
+            ps.advance()
+            ps.advance()
+            if ps.kind() != TokString {
+                ps.fail(ps.pos(), "expected the exception kind as a string (vector: \"irq\"), found " + ps.describe())
+                return FuncDecl{}
+            }
+            vector = clone(ps.toks[ps.cur()].Str)
+            ps.advance()
+        } else if ps.kind() == TokString {
+            name = clone(ps.toks[ps.cur()].Str)
+            ps.advance()
+        } else {
+            ps.fail(ps.pos(), "expected a symbol name string or vector: \"kind\" in export(...), found " + ps.describe())
+            return FuncDecl{}
+        }
+        ps.expectOp(")")
+    }
+    if !ps.isKw("func") {
+        ps.fail(ps.pos(), "expected func after export, found " + ps.describe())
+        return FuncDecl{}
+    }
+    let mut fd = ps.funcDecl()
+    fd.Export = true
+    fd.ExportName = name
+    fd.ExportVector = vector
+    fd.ExportPos = p
+    return fd
 }
 
 func (ps mut parser) importDecl() ImportDecl {

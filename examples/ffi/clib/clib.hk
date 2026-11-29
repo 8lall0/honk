@@ -14,6 +14,7 @@ func memcmp(a Pair, b Pair, n u64) i32
 func memcpy(dst mut Pair, src Pair, n u64) u64
 func memmove(dst mut i32, src i64, n u64) i64
 func qsort(base mut [8]i32, n u64, size u64, cmp func(i64, i64) i32)
+func bsearch(key mut i32, base [8]i32, n u64, size u64, cmp u64) i64
 func div(n i32, d i32) DivT
 func lldiv(n i64, d i64) LLDivT
 func cabs(z own Complex) f64
@@ -133,6 +134,25 @@ func byValue(a i64, b i64) i32 {
 // Sort sorts xs with C's qsort, calling back into byValue.
 func Sort(xs mut [8]i32) {
     qsort(mut xs, 8, 4, byValue)
+}
+
+// compare is bsearch's comparison as an export func: C calls it by its
+// symbol's address (symbolAddr), with C's ABI.
+export("clib_compare") func compare(a i64, b i64) i32 {
+    return byValue(a, b)
+}
+
+// Search looks x up in sorted xs with C's bsearch: whether it is there,
+// and the element bsearch found (read back from its address).
+func Search(xs [8]i32, x i32) (bool, i32) {
+    let mut key = x
+    let at = bsearch(mut key, xs, 8, 4, symbolAddr("clib_compare"))
+    if at == 0 {
+        return false, 0
+    }
+    let mut y i32
+    let _ = memmove(mut y, at, 4)
+    return true, y
 }
 
 // DivMod divides in C: div returns a struct of two ints.

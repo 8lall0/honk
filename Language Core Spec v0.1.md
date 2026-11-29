@@ -16,7 +16,7 @@ The key trick: **borrows are second-class.** They exist only as function paramet
 
 ## Lexical structure
 
-The language has 18 keywords (and `go`, reserved), the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement) and `type` (a top-level declaration) are words only where they apply. `nil` is reserved: there is none.
+The language has 18 keywords (and `go`, reserved), the literal words `true` and `false`, and C-style operators and comments; `in`, `out`, `clobber` (asm), `match` (a statement), `type` and `export` (top-level declarations) are words only where they apply. `nil` is reserved: there is none.
 
 | Group | Words | Purpose |
 | --- | --- | --- |
@@ -1572,9 +1572,15 @@ qsort(mut xs, 8, 4, byValue)
 - What the C code does is trusted, like `asm`: it is the one way to reach memory the checker cannot see, and only trusted modules can declare it. A C call takes its thread out of the scheduler's count while it runs, so a blocking call does not stall other goroutines.
 - Names must not be the runtime's (`main`, `honk_...`).
 
+### Exported functions
+
+The other way round: `export func f()` in a trusted module gives function `f` a C symbol, for C code, a linker script or the hardware. `export func tick()` exports it as `tick`, `export("Reset_Handler") func reset()` under the name given. The function is plain (no receiver, no type parameters) with a body; it has C's ABI, so its parameters are read integers, floats, bools and runes, and it returns one of those at most. A symbol is letters, digits, `_`, `.` and `$`, not starting with a digit, and must not be the runtime's or the toolchain's (`main`, `_start`, `honk_...`, `llvm....`, `__...`); a symbol is exported once. Exported functions are kept by the linker even if nothing refers to them. When C code calls one, the rule of callbacks holds: during a call to C that Honk made, on its thread.
+
+`symbolAddr("name") u64` (trusted modules) is the address of a symbol, resolved when the program is linked: a linker script's (`__heap_start`), an exported function's (to give C a function pointer: `bsearch(mut key, xs, 8, 4, symbolAddr("clib_compare"))`), or the vector table's (`honk_vectors`).
+
 ## Freestanding programs
 
-*Experimental* (the bare-metal plan, P3 and P4). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`, the only one for now). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
+*Experimental* (the bare-metal plan, P3 to P5). A program can run with no operating system: `honk.mod` names a **platform** module, its board, with `platform <dir> [arch]` (arch defaults to `arm64`, the only one for now). `honk build` then makes a freestanding ELF image (`-os none`: clang's `aarch64-none-elf`, no C library, `ld.lld` with the board's `link.ld`). `$HONK_PLATFORM=<board dir>` gives a board to any program, without changing its `honk.mod`.
 
 The board is an ordinary Honk module, trusted (so it may use `asm`, with system instructions such as `hlt` and `msr`, and `std/volatile`), whose functions the runtime calls for its platform services:
 
@@ -1589,11 +1595,13 @@ The board is an ordinary Honk module, trusted (so it may use `asm`, with system 
 | `random(buf mut []u8) bool` | optional: randomness (`crypto/rand`; without it, a compile error) |
 | `read(fd i64, buf mut []u8) i64` | optional: input (`os.Stdin`), bytes read, 0 at the end; without it, input ends at once |
 
-The compiler writes the entry, `_start` (section `.text.boot`, which `link.ld` puts first): it sets the stack at the linker symbol `__stack_top`, turns on the FP/SIMD unit, zeroes `__bss_start`..`__bss_end`, and runs `main`. `std/volatile` reads and writes memory by address (`Load8`..`Load64`, `Store8`..`Store64`, each access done once and in order, for device registers; `Copy` and `Fill` for raw memory); only trusted modules may import it. Panics print their message without a stack trace.
+The compiler writes the entry, `_start` (section `.text.boot`, which `link.ld` puts first): it sets the stack at the linker symbol `__stack_top`, turns on the FP/SIMD unit, points `VBAR_EL1` at the exception vector table, zeroes `__bss_start`..`__bss_end`, and runs `main`.
+
+The **vector table** (`honk_vectors`, section `.text.vectors`, 2 KB aligned) is the compiler's too. An exception handler is a function of the board: `export(vector: "irq") func irq()`, for `sync`, `irq`, `fiq` or `serror` exceptions taken at the current exception level (one handler per kind, no parameters or results). Its slot saves what the interrupted code may hold in registers (the caller-saved general and FP/SIMD registers, the return address and state, the FP control and status), calls the handler, restores them and returns to the interrupted code, which may be using floats. Exceptions without a handler panic with their syndrome: `panic: unexpected exception: sync at current EL (ESR 0x96000010, ELR 0x40082680, FAR 0x400000000)` for a read of an address with no memory. A handler shares state with the rest of the program through memory it reaches with `std/volatile` (there is no global mutable state); interrupts are masked while it runs. A handler must not allocate (strings, slices, `fmt`) when the code it interrupts may be allocating: the board's allocator is not reentrant, and nothing checks this yet. A board enables interrupts itself (the device, the interrupt controller, `msr daifclr, #2`: in the platform module, `asm` may write system registers). `std/volatile` reads and writes memory by address (`Load8`..`Load64`, `Store8`..`Store64`, each access done once and in order, for device registers; `Copy` and `Fill` for raw memory); only trusted modules may import it. Panics print their message without a stack trace.
 
 What needs an operating system is a compile error at the program's line that leads to it, naming the standard library calls in between: `main.hk:19:5: os.open_fd needs files, which -os none does not have (through os.ReadFile → os.Open → os.openMode)`. Refused: files and directories, processes (`os/exec`), sockets (`net` and above), signals, the system's certificate store, threads (`p.Go`, `thread.Spawn`, `thread.NewPool`, `time.AfterFunc`), and `crypto/rand` on a board without `random`. A hosted function reached only through an interface's method table (an `os.File`'s `Seek` when the file is used as an `io.Writer`) is not an error: it panics if it is ever called. The rest works with one goroutine on one CPU: channels and `select` (an operation that would wait is the deadlock panic), `sync.Mutex`, `routine` (ID 1, `NumCPU` 1), `os.Args()` (`["main"]`), an empty environment, `time` in UTC (Go's `Local` without zone data), and `math` through Go's own algorithms instead of libm (the same results as Go's portable code).
 
-`examples/bare_virt` is a board for QEMU's aarch64 `virt` machine (a PL011 UART, the PL031 clock with the generic timer, semihosting exit, size-class free lists over 128 MB) and a program on it; `honk run` runs an image through `$HONK_EXEC` (`scripts/qemu-virt.sh`), and `scripts/bare.py` runs every example on that board and compares the results.
+`examples/bare_virt` is a board for QEMU's aarch64 `virt` machine (a PL011 UART, the PL031 clock with the generic timer, semihosting exit, size-class free lists over the heap `link.ld` gives it, a ticker on the virtual timer's interrupt through the GICv2) and a program on it; `honk run` runs an image through `$HONK_EXEC` (`scripts/qemu-virt.sh`), and `scripts/bare.py` runs every example on that board and compares the results.
 
 ## Standard library
 
@@ -1726,7 +1734,8 @@ EBNF, enough to write a recursive-descent parser. `NL` is a newline; `{ x }` is 
 ```
 program    = "module" IDENT NL { import NL } { decl } ;
 import     = "import" [ IDENT ] STRING ;
-decl       = func_decl | struct_decl | enum_decl | iface_decl | const_decl ;
+decl       = func_decl | export_decl | struct_decl | enum_decl | iface_decl | const_decl ;
+export_decl = "export" [ "(" ( STRING | "vector" ":" STRING ) ")" ] func_decl ;   // export is contextual
 iface_decl = "interface" IDENT "{" { iface_item NL } "}" ;
 iface_item = [ "mut" | "own" ] IDENT "(" [ param { "," param } ] ")" [ ret_type ]
            | [ IDENT "." ] IDENT ;                      // an embedded interface

@@ -263,8 +263,8 @@ func (g Gen) dbgScript() string {
     }
     // an inline script: 4, its name, a newline, the text, a NUL
     let body = "\u{4}honk-gdb.py\n" + gdbScript + "\u{0}"
-    return sp("@.honk_gdb_script = internal constant [%d x i8] c\"%s\", section \".debug_gdb_scripts\", align 1\n@llvm.used = appending global [1 x ptr] [ptr @.honk_gdb_script], section \"llvm.metadata\"\n",
-        str(len(body)), irBytes(body))
+    return sp("@.honk_gdb_script = internal constant [%d x i8] c\"%s\", section \".debug_gdb_scripts\", align 1\n", str(len(body)), irBytes(body)) +
+        g.usedGlobal([]string{"ptr @.honk_gdb_script"})
 }
 
 // dbgModule is the module's debug metadata: the nodes, the compile unit

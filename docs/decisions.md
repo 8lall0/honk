@@ -667,6 +667,44 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## export func, symbolAddr, the vector table
+
+**export func, symbolAddr, the vector table** (2026-11-29, bare-metal plan
+P5, user's calls on the three forms): `export func f()` / `export("sym")
+func f()` (parser `exportDecl`: `export` a word only at top level before
+`func` or `(`; FuncDecl.Export/ExportName/ExportVector/ExportPos) in a
+trusted module gives f a C symbol; check/export.hk `exportDecl` (from
+funcBody): plain function with a body, read scalar parameters and at most
+one scalar result (the C ABI, ffiScalar), `validSymbol` (letters, digits,
+_ . $), not main/_start/honk_/llvm./__, each symbol once
+(`c.exportSyms`). Backend `exportWrappers` (after the program's
+functions): an external `define @"sym"` calling the Honk function between
+honk_cb_enter/leave (a C caller must be inside a C call Honk made, as
+callbacks), listed in `@llvm.used` (`usedGlobal`, merged with gdb's
+script under -g on Linux) so LLVM and --gc-sections keep it.
+`symbolAddr("name") u64` (builtins.hk, trusted modules, a string literal,
+name in Info.TypeNames): `ptrtoint` of the export's function or of an
+`external global i8` declared once (link.ld's, module asm's). On arm64
+-os none the compiler always writes the vector table (`vectorAsm`: module
+asm, `.text.vectors`, `.balign 2048`, `honk_vectors`, 16 slots of a branch
+to a stub); `_start` sets VBAR_EL1 to it. `export(vector: "sync"|"irq"|
+"fiq"|"serror") func h()` (platform module only, no parameters or results,
+one per kind) makes the current EL's two slots (SP0, SPx) save x0-x18,
+x30, ELR/SPSR, FPCR/FPSR, q0-q7, q16-q31 (576 bytes), `bl
+honk_vec_<kind>` (the wrapper), restore, eret; every other slot calls
+`honk_vec_unhandled(slot, ESR, ELR, FAR)` (vectorUnhandledIR): a panic
+"unexpected exception: sync at current EL (ESR 0x96000010, ELR
+0x40082680, FAR 0x400000000)". asm.hk: msr's first operand is a system
+register or PSTATE field (platform module only, as before). The QEMU
+board takes its heap bounds from link.ld (`symbolAddr("__heap_start")`,
+`__heap_end`) and has a ticker (GICv2 + the EL1 virtual timer, PPI 27;
+StartTicker/Ticks/Wait, `export(vector: "irq") func irq()`, state in the
+heap's first page via volatile); bare_virt counts ticks while computing
+with floats. examples/ffi: `export("clib_compare")` passed to libc's
+bsearch as symbolAddr (hosted). Error cases export_*/symbol_addr_*.
+Kept for later: _start and the reset code in the board (needs top-level
+asm), lower-EL slots, nested interrupts, export of []u8/structs/pointers.
+
 ## Hosted services refused, the rest without an OS
 
 **Hosted services refused, the rest without an OS** (2026-11-29, bare-metal

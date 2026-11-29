@@ -208,10 +208,13 @@ made or changed, write its full entry there and its summary here.
 - **Backend**: LLVM IR text compiled by clang (MinGW on Windows); every
   type's zero value is all-zero bits; M:N goroutines.
 - **The sys seam**, **floats without libc**, **freestanding programs, first
-  light**, **hosted services refused, the rest without an OS**: the
-  bare-metal plan's P1-P4 (`-os none`, a board module from the honk.mod
-  `platform` line; what needs an OS is an error at the program's line with
-  the std chain; channels, math, time in UTC work).
+  light**, **hosted services refused, the rest without an OS**, **export
+  func, symbolAddr, the vector table**: the bare-metal plan's P1-P5
+  (`-os none`, a board module from the honk.mod `platform` line; what needs
+  an OS is an error at the program's line with the std chain; channels,
+  math, time in UTC work; `export func`/`export("sym")` give a trusted
+  function a C symbol, `symbolAddr("sym")` a symbol's address,
+  `export(vector: "irq") func` a slot of the compiler's arm64 vector table).
 - **Standard library**: Go-like, mostly Honk; no global mutable state
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
   **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
@@ -263,8 +266,12 @@ private state. The checker never holds the AST: every method takes
     From's body).
   - Freestanding (-os none): arm64 only; no goroutines/threads; errors
     from platformSetup have no position; panics have no stack traces; no
-    `export`, interrupts, vector tables or linker symbols (P5); no .data
-    copy from flash (images run from RAM); a hosted native reached first
+    .data copy from flash (images run from RAM); _start stays the
+    compiler's (a board cannot write its own reset code: no top-level asm);
+    exception handlers only for the current EL (lower ELs' slots panic),
+    not nested, and nothing checks that a handler does not allocate while
+    the interrupted code does (the allocator is not reentrant); export
+    funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first
     through a method table and only later directly may be judged before
     the direct reference is seen (then it panics instead of an error);
     os.Executable/Getpid/Hostname refused rather than given a value;
