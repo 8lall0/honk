@@ -182,6 +182,9 @@ func (g Gen) vectorAsm() string {
                 append(mut lines, l)
             }
             append(mut lines, "  bl honk_vec_" + kind)
+            if kind == "irq" || kind == "fiq" {
+                append(mut lines, "  bl honk_irq_exit") // a goroutine past its time slice yields at its next stop point
+            }
             for l in vectorRestore() {
                 append(mut lines, l)
             }

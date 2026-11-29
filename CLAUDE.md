@@ -214,7 +214,9 @@ made or changed, write its full entry there and its summary here.
   an OS is an error at the program's line with the std chain; channels,
   math, time in UTC work; `export func`/`export("sym")` give a trusted
   function a C symbol, `symbolAddr("sym")` a symbol's address,
-  `export(vector: "irq") func` a slot of the compiler's arm64 vector table).
+  `export(vector: "irq") func` a slot of the compiler's arm64 vector table;
+  **goroutines on one core**: a cooperative scheduler, preempted after
+  10 ms by any interrupt, stack bounds checked at function entry).
 - **Standard library**: Go-like, mostly Honk; no global mutable state
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
   **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
@@ -264,7 +266,13 @@ private state. The checker never holds the AST: every method takes
   - errors: As needs a clonable T (no interface targets); a value whose
     type misses Error() reports the constraint twice (the call, then
     From's body).
-  - Freestanding (-os none): arm64 only; no goroutines/threads; errors
+  - Freestanding (-os none): arm64 only; no OS threads (thread.Spawn,
+    time.AfterFunc refused); goroutines: fixed 256 KB stacks, main's
+    stack unchecked, leaf functions not stack-checked (a leaf frame over
+    16 KB could pass the bound), pools' sizes ignored (Size() 1), an
+    interrupt handler cannot wake a goroutine (no channel ops from
+    handlers: the runtime is not interrupt-safe), preemption only with a
+    board timer interrupt; errors
     from platformSetup have no position; panics have no stack traces; no
     .data copy from flash (images run from RAM); _start stays the
     compiler's (a board cannot write its own reset code: no top-level asm);

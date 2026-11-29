@@ -39,6 +39,10 @@ def one(name):
     # one UART: the board writes stdout and stderr to the same place
     if (out == want or out == want + werr) and r.returncode == code:
         return name, "ok", ""
+    # stderr written while stdout is (a goroutine's panic): the same lines,
+    # interleaved on the one UART
+    if sorted(out.splitlines()) == sorted((want + werr).splitlines()) and r.returncode == code:
+        return name, "ok", ""
     return name, "differ", f"exit {r.returncode} (want {code}); stderr: {err.strip()[:200]}"
 
 names = sorted(n for n in os.listdir(os.path.join(root, "examples"))

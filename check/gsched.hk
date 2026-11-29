@@ -19,14 +19,23 @@ func (g mut Gen) stopCheck() {
 // of the types results) the stop path drops: the callee finished and
 // gave it, but nothing will take it.
 func (g mut Gen) stopCheckResult(v string, rt string, results []i64) {
-    if !g.usesGo {
+    if !g.usesGo || g.noStops {
         return
     }
     // the fast path: nothing needs attention (one load, no call)
     let a = g.newTmp()
     let ne = g.newTmp()
     g.emit(sp("%s = load atomic i64, ptr @honk_attention monotonic, align 8", a))
-    g.emit(sp("%s = icmp ne i64 %s, 0", ne, a))
+    if g.goos == "none" {
+        // and a preemption asked by an interrupt (gnatives' honk_irq_exit)
+        let pr = g.newTmp()
+        let both = g.newTmp()
+        g.emit(sp("%s = load volatile i64, ptr @honk_preempt", pr))
+        g.emit(sp("%s = or i64 %s, %s", both, a, pr))
+        g.emit(sp("%s = icmp ne i64 %s, 0", ne, both))
+    } else {
+        g.emit(sp("%s = icmp ne i64 %s, 0", ne, a))
+    }
     let look = g.newLabel("look")
     let stop = g.newLabel("stop")
     let cont = g.newLabel("live")
@@ -98,12 +107,9 @@ struct goArg {
 // handle for each side) that receives it.
 func (g mut Gen) goStart(p load.Program, id i64, pos syntax.Pos, call syntax.CallExpr, pool string) (string, i64) {
     g.schedUsed = true
-    if g.goos == "none" {
-        let mut what = "p.Go"
-        if pool == "-1" {
-            what = "thread.Spawn"
-        }
-        g.platformErrIn(g.fd, pos, what, "threads")
+    if g.goos == "none" && pool == "-1" {
+        // goroutines run on the one core; an OS thread there is not
+        g.platformErrIn(g.fd, pos, "thread.Spawn", "threads")
     }
     if !g.usesGo && pool != "-1" {
         g.sawGo = true // a std function's go: generate again with stop checks

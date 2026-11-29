@@ -667,6 +667,46 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## Goroutines on one core
+
+**Goroutines on one core** (2026-11-29, bare-metal plan phase 5 of the
+first draft: cooperative goroutines): -os none runs p.Go (thread.Spawn and
+time.AfterFunc stay refused; thread.new_pool/pool_size/pool_resize have
+one-core bodies: Size 1). gnatives.hk `freestandingSchedIR`, under the
+hosted channel section (`freestandingChanIR`; locks and conds no-ops):
+`@honk_main_rec` (main's %gr; `@honk_cur` starts at it, so channels
+work without goroutines: waiting is then the deadlock), `honk_sched_init`
+(main id 1, `@honk_main_g` set), `honk_go` (a zeroed %gr, a 256 KB stack
+from honk_alloc (`@honk_stack_size`), `honk_ctx_init`: ctxIR's arm64
+context switch, now always emitted on none), a FIFO run queue
+(`@honk_runq`), `honk_resched` (due sleepers join the queue; switch;
+idle: the board sleeps until `honk_first_wake`; nothing asleep: deadlock
+panic), `honk_g_start` (runs the trampoline, ends: `@honk_zombie`, freed
+by `honk_reap` after the next switch), `honk_park`/`honk_ready`/
+`honk_yield`/`honk_sleep`/`honk_should_stop`/`honk_unwind`/
+`honk_shutdown`/`honk_panic_isolate` with the hosted meanings (field
+numbers shared), `honk_panic_err` taken from schedIR. Preemption: the
+vector table's irq/fiq slots call `honk_irq_exit` after the handler: if
+another goroutine is ready (or a sleeper due) and the current one ran over
+10 ms (field 16, set at each switch), it stores 1 to `@honk_preempt` (only
+a store: the interrupted code may be mid-update), which -os none's stop
+checks load next to @honk_attention (gsched); should_stop clears it and
+yields. The board's optional `start()` (platformSetup; called by
+honk_start before honk_sched_init... main) is where a board starts its
+timer: the QEMU board's runs the ticker at 100 Hz. The board's functions
+have no stop points (`g.noStops`: the runtime calls alloc/write in the
+middle of its work; a panicking goroutine unwound inside write and lost
+its message). Stack overflow: `stackCheck` on -os none with goroutines
+compares the stack pointer (llvm.stacksave) with `@honk_stack_lo` (the
+running goroutine's block + 16 KB, set by `honk_stack_bound` once it runs
+(after the switch, and in g_start); null while switching, since an
+interrupt there checked the old stack against the new bound; null for
+main) and panics "stack overflow in main.down" (the bound cleared first,
+so the panic's own calls pass). bare.py accepts the same lines in another
+order (stderr and stdout share the UART). examples on the board: 121
+identical (+13 goroutine programs, incl. goroutines_many, native_chans'
+spinner, stop_values), 0 differ.
+
 ## export func, symbolAddr, the vector table
 
 **export func, symbolAddr, the vector table** (2026-11-29, bare-metal plan
