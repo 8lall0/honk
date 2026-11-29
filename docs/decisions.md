@@ -1,0 +1,1641 @@
+# Honk — language decisions
+
+The settled language decisions, in full: what was decided, when, on whose
+call, and how the compiler implements it. `CLAUDE.md` holds a one-line
+summary of each; read the entry here before changing that area. Where the
+spec (`Language Core Spec v0.1.md`) and these disagree, these are newer.
+Don't change a decision without asking the user.
+
+## Syntax
+
+**Syntax** is Go-like: `func`, results after params with no `->`
+(`func f(a int, b int) (int, error)`), declarations are `name type` with no
+colon (params, fields, `let n int = 0`); only struct literals use `x: 1`.
+
+## 18 keywords
+
+**18 keywords**: module import func struct enum interface let mut if else for
+break continue return is own select asm. `in/out/clobber` are contextual.
+`go` was removed (2026-11-12, threads/pools design): reserved, a parse
+error naming p.Go / thread.Spawn; kept reserved at 1.0 (2026-11-19,
+user's call: freeing a word later is compatible, reserving one is not),
+as is `nil`.
+
+## Constants (top-level let, array/struct constants, groups)
+
+`let` / `let mut`; top-level `let` is a compile-time constant (copy type,
+string, or a sentinel `error("literal")`; `embed.File("path")` allowed). No
+global mutable state. **Array constants** (2026-11-04: crypto and
+protocol tables): a fixed `[N]T{...}` literal of constant elements
+(nested arrays too; T copy) is a constant; the backend emits it once
+as a private global (`constArray`, `@const.<decl id>`) and `place`
+returns it, so `K[i]` reads in place; a value use loads it. No slices.
+**Struct constants** (2026-11-11): `T{...}` of constant fields (T copy;
+nested in arrays too) go the same way (`isAggConstType`,
+constArrayText); `Origin.x` folds in other constants (`constStructOf`).
+Since 2026-11-12 (user's call) also with string fields and elements
+(`constData`: copy types and strings, no drop method; strings static,
+so a value taken out owns nothing: gexpr's `isConstRef` lets it move);
+base64.StdEncoding & co. and time.UTC/Local became constants.
+**Groups**: `let ( A = iota; B; C )` (parser `constGroup`: a bare
+name repeats the previous expression and type, renumbered with
+`RenumberExprWith` replacing iota by the line's index). **Constants are never moved** (decided 2026-10-30):
+consuming one needs no clone and no `own` (own.hk omove, call.hk).
+
+## embed
+
+**embed** (decided 2026-10-30, Go-like): `std/embed`: `embed.File("p") string`
+(also in constants), `embed.Dir("d") []embed.Entry{Path, Data}` (recursive,
+sorted). Literal, root-relative paths (no `..`); read at check time
+(`Checker.embedCall` → `Info.Embeds`/`EmbedDirs`); the backend emits static
+strings. Text must be UTF-8.
+`let mut f, ?err = g()`: mut applies to the named variables only.
+
+## Unused names
+
+**Unused names** (2026-11-12, user's call, Go's rule): a local never
+used (let names, loop variables, is/match bindings; not parameters,
+`?err`, `_`, the checker's `.names`) and an import never used are
+errors (`reportUnused` after checking: a local is used if Info.Uses
+holds it; imports also through `usedImps`, for types, struct literals
+and qualified is tests). `_x` binds without being used (Rust's
+convention): unlike `let _ = v`, an owned value then lives to the end
+of the block (a guard), so the migration renamed unused lets to `_x`
+(examples/ownership's drop order depends on it) and loop variables and
+is bindings to `_`.
+
+## Shadowing
+
+**Shadowing**: allowed in nested blocks; an error in the same block; the
+function body is the parameters' block (no shadowing a parameter).
+
+## Forwarding results
+
+`return f()` forwards all results of f when they match the function's.
+
+## Compound assignment
+
+**Compound assignment** (2026-11-10, user's call): `+= -= *= /= %= &=
+|= ^= <<= >>=` and `x++`/`x--` statements (lexer ops; a line ending
+in ++/-- gets a semicolon). The parser desugars to `x = x op v` with
+a renumbered copy of the target (`AssignStmt.Compound` keeps the op),
+so the checker and backend see a plain assignment and boundedLoop
+recognizes `i++`. When the target or the value calls a function
+(2026-11-12) the checker also expands it (`compoundAssign`, in
+Info.Ranges like range loops) into `{ let .c = mut x; .c = .c op v }`:
+the place is found once (a call in it runs once), and a v that changes
+x invalidates the borrow, an error (own.hk's oborrowUse has its own
+message for `.c` names), where x = x op v read x first and lost the
+change. The source form is checked first (closure captures come from
+its uses). Writing to a borrow binding (`t = v` for `let t = mut
+place`) now checks that the borrow is still valid: it was a hole (a
+write after `append` reallocated could land in freed memory).
+Related backend fix: `a && x is V(b)` made b's address in the right
+operand's block, which the merge does not dominate; logical() now
+carries such bindings through a phi (`Gen.isBound`).
+
+## Constant parameters
+
+**Constant parameters** (2026-11-07, same request: one source for
+4- and 6-limb code): `[N int]` (`isConstParam`); the argument is a
+`KConst` type (`ts.constArg(v)`, str "4"), inferred by unifyType from
+`[N]T` vs `[4]T` or written: `f[4]` (ExprToType reads an EInt as a
+TNamed named "4"), `Elem[4]` (typeList takes an int literal); resolveType
+maps a digit-named TNamed to constArg. An instance's renumbered copy
+replaces each use of N by the literal (`syntax.RenumberWith`, consts
+map; `renumberInst` refuses a declaration named N), so the backend
+sees constants; generic structs' field lengths read N from the binds
+(`lenValue`); methods get the struct's constants substituted too.
+Wrong kinds (`sum[int]`, `id[3]`) are reported once (`constBinds`
+replaces them). Templates with constant parameters skip the
+archetype check (checked per instance).
+
+## Bulk slices and multiple assignment
+
+**Bulk slices and multiple assignment** (2026-11-07, user's call: "fix
+language gaps, zero cost abstraction"): `copy(mut dst, src) int`
+(Go's: min of the lengths; dst may be a view, src a slice/view or a
+string for []u8) and `append(mut xs, ys...)` (`ci.Spread`;
+`honk_slice_extend` grows once) are one memmove, so elements must be
+copy types (`bulkCheck`; owned ones need visible clones); copy counts
+as not growing (views.hk). `a, b = f()` / `a, b = x, y`
+(`SMultiAssign`): all values first (moved as by =), then the targets
+in order (`storeTo`, shared with =), `_` drops; a target twice, or a
+target whose index/field uses another target (`i, xs[i] = ...`), is
+an error (its place is found after the values, so that a value's call
+cannot leave it dangling).
+
+## Float literals and raw strings
+
+Float literals take exponents: `1e9`, `2.5E-3`. **Raw strings** (2026-10-30):
+Go backticks, multi-line, no escapes, `\r` dropped.
+
+## Control flow: if, for, ranges, labels, match, string +
+
+`if / else if / else`; one loop keyword `for` (C-style, while, forever, and
+range: `for x in xs`, `for i, x in xs`, `for x in mut xs`, `for i, r in s`,
+`for k[, v] in [mut] m`, `for v in ch`; 2026-11-03). Range loops are
+expanded by the checker by the subject's type (range.hk, `Info.Ranges`)
+into a counted loop of let borrows (`let x = [mut] S[.i]`; maps through
+the internal built-ins `.key(m, i)`/`.val(m, i)`, places at `m[*].key`/
+`.val`, compiled from the entry index), decode_rune, or recv; own.hk and
+the backend run the expansion. Length read once, `.i < len` rechecked.
+**Integer ranges** (2026-11-11): `for i in lo..hi` (half-open; lexer
+op `..`, `ForStmt.Counted`/`Hi`; `rangeCount`): T from the bounds (int
+for two constants), hi read once into `.n` unless constant (then the
+loop is a boundedLoop), `.i++` cannot overflow; the sources were
+migrated where neither i nor the bound can change in the body.
+**Labels** (2026-11-11): `outer: for ...` (parser: ident `:` `for`;
+`ForStmt.Label`, `BranchStmt.Label`; range expansions copy the label
+to their loop), `break outer`/`continue outer`; the checker keeps the
+enclosing labels (`c.loops []string`), own.hk's LoopCtx and gen's
+genLoop find theirs (`ownLoopOf`/`loopOf`); a forever loop holding a
+labeled break of an outer loop does not "always return".
+No ternary. **match** (2026-11-11, reopened by the user; contextual
+keyword: a statement starting `match` + a subject + `{`, `isMatchStart`):
+`match s { A(x) {..} 1, 2 {..} else {..} }` (`SMatch`, `MatchArm.Patterns`:
+an is pattern is an EIs with X ENone when its tokens have the shape
+`Name[.Name][(names)]` + `,`/`{`, else a value expression). match.hk
+expands it into an if chain (in `Info.Ranges`, like range loops):
+is tests on enum/interface subjects, `S == v` otherwise (a bare name on
+a value subject is a constant), the subject bound to `.m` unless a path;
+missing variants without else and repeated constants are errors;
+`c.matchFull` feeds return checking. The sources use it (111 chains
+converted). **String `+`** (2026-11-11, reopened by the user): `a + b
++ c` is one new string (`stringPlus`: the chain's operands read in
+order, `honk_str_concat_n`: one allocation), constants fold; `s += t`
+appends in place (`honk_str_append`, amortized; it frees the old
+buffer after copying, so `s += s` works).
+
+## match type
+
+**match type** (2026-11-19, user's call: the compile-time reflection
+plan, phase 1 of 6; no runtime `reflect`): `match type T { pattern,
+pattern {..} else {..} }` (parser: `match` + ident `type` not
+followed by `{`; `MatchStmt.IsType/Type`, `MatchArm.Types`,
+`TypePattern` kinds TPType/TPStruct/TPEnum/TPInterface/TPImplements).
+check/typematch.hk keeps the first fitting arm, checked with the
+pattern's free names bound (pushed on c.binds: `isTypeName` decides,
+`patFits` walks []E, *E, chan/rc/weak, map[K]V, [N]E with N bound as
+a constArg, `Pair[A, B]` through instOf/instArgs, `_`), stored in
+Info.Ranges as a block, so own.hk/verify.hk/gen see plain code and
+stmtReturns reads it. Templates whose body holds one
+(`FuncDecl.TypeMatch`, set by the parser) or generic types whose
+methods do (`methodsMatchTypes`) skip the archetype check. Next
+phases: fields(v)/match variant/variantOf/typeName, field tags, the
+std/encoding data model + json Marshal/Unmarshal, binary/xml/asn1/
+Sscan/%T; templates and dyn views deferred (user's call).
+
+## fields, match variant, variants, typeName
+
+**fields, match variant, variants, typeName** (2026-11-19, phase 2
+of compile-time reflection): check/fields.hk expands `for name, f in
+fields([mut] v)` (intercepted in rangeStmt by `isFieldsCall`: no
+symbol named fields in scope) into a counted loop (`countedLoop`: for
+.i < N, an if chain on .i) whose arms hold `let name = "x"; let f =
+[mut] v.x; { body copy }`, each body copy renumbered
+(`syntax.RenumberBlock`) and so checked with its field's type;
+visible fields: all in the struct's module, exported elsewhere.
+`match variant v { name, payload { body } }` (parser: `match` +
+ident `variant`; MatchStmt.IsVariant/VName/VPayload/VBody) becomes an
+is chain over the variants (the last one the else), each arm's block
+registered in `c.payloadArms` so `c.block` pushes a payloadCtx;
+`fields(payload)` (`payloadOf`) then expands per field into `if v is
+V(_, f, _) { body }`. Variants are named through `c.directSyms`
+(ident/is node id → symbol, consulted by expr, call and isExpr), as
+the enum's module may not be imported where the walk runs.
+`variants(T)` gives `let mut v T = V(.zero(), ...)` per variant
+(`.zero()`: an internal built-in typed by c.want, `zeroinitializer` in
+the backend). `typeName(T)`: Info.TypeNames, a static string; type
+arguments may be composite (`typeArgOf` takes ETypeArg). Since copies
+get fresh ids, own.hk's handlerIn and verify.hk's vhandlerIn (now a
+method) look for ?err handlers in Info.Ranges expansions;
+hasBreak/labeledBreak read VBody; stmtReturns reads the expansion.
+Limits removed (2026-11-20, user's call): func patterns match
+structurally (modes, counts, variadic as ...E), N of [N]E is a value
+in the arm (`RenumberBlockWith` replaces it; binds keep the KConst for
+types), break analysis reads the kept expansion (hasBreak & co. are
+Checker methods), fields/match variant take computed subjects (`let
+.w = subject` first; `c.wTypes`), payload indexes are ints, and
+reportUnused counts a name used when any copy at its position is
+(copies of fields/variant bodies, match type arms, instances).
+
+## Field tags
+
+**Field tags** (2026-11-20, phase 3 of compile-time reflection, user's
+call: Go's backtick tags validated at compile time): the parser takes
+a string token after a field's type (`Field.Tag/TagPos`); Named keeps
+`FieldTags`/`FieldPos`; check/tags.hk: `checkTag` (key:"value" pairs,
+values unquoted by strconv, no key twice; also for generic structs per
+instance), `tagLookup` (Go's StructTag.Lookup). `fields(v, key[,
+options])`: a lowercase field tagged with key is walked from other
+modules (`c.walkAccess` lets the expansion's selector through the
+export check), `checkTagOptions` reports options outside the list at
+the tag. `tag(f, key)`: the arm's tagCtx (`c.tagArms` by block id,
+pushed by c.block like payloads), a constant in Info.TypeNames, and a
+use of f. honk fmt: `alignTags` (runs of consecutive tagged fields).
+examples/field_tags: a kv codec in another module.
+
+## Generic methods
+
+**Generic methods** (2026-11-20, for json's Encoder.Encode/Decoder.
+Decode without reflection): `func (e mut Enc) Encode[T any](v T)`: a
+method with type parameters on a non-generic type is registered in
+`c.genMethodTmpls` ("named.Method" → template; `genericMethodDecl`,
+from signatures; no Methods/MSigs entry, so no interface satisfies
+through it, and signature() skips registering its instances); a call
+(`genericMethodCall`, from methodCall; explicit `x.M[T](...)` through
+`genMethodOn` in the EInst/EIndex call cases) infers with
+inferTypeArgs, instantiates, and calls the instance as a CallMethod.
+Receivers are read through `recvFun(call.Fun)` (peels the type
+arguments) in own.hk, verify.hk, gexpr, gsched, distinct. Before,
+such a method was silently dropped.
+
+## encoding/json without reflection
+
+**encoding/json without reflection** (2026-11-20, phase 4 of compile-
+time reflection): std/encoding (Go's TextMarshaler & co.); json
+encode.hk (`encodeValue[T]`: one `match type` over Value, RawMessage,
+Number, Marshaler, TextMarshaler, the basic types, []u8 base64,
+slices, arrays, maps (`encodeMap`: keys by `keyText`, sorted), boxes,
+structs (`encodeStruct`: fields(v, "json", "omitempty omitzero
+string"), `parseTag`, `isEmpty`, `zeroField` = IsZero method or
+isZero), enums (serde's externally tagged form), interfaces
+(`match held`)), decode.hk (Parse to a Value tree, then
+`decodeValue[T]`; type errors recorded in decState with Go 1.27's
+texts: the top struct's name and the path of keys and indexes, decoding
+goes on; `dynamic` builds bool/f64/string/[]any/map[string]any, Number
+with UseNumber), stream.hk (Encoder, Decoder: `valueEnd` finds a
+value's end in buffered input, Token's states as Go's tokenState),
+text.hk (Compact/Indent/HTMLEscape/validUTF8). The Value variant
+Number became `Num` (Go's `json.Number` type took the name);
+Marshal(Value) string → MarshalValue. time.Time and big.Int got Go's
+MarshalText/MarshalJSON pairs. examples/json_struct = Go's output
+(main.go.txt), fuzz FuzzJSONStruct (1.5M inputs clean).
+Language/compiler work it needed: **generic methods** (above);
+**isZero(v)** (gtypes `zeroFn`/`zeroOne`, per type like eqFn);
+**match held v { x {..} else {..} }** (held.hk: every concrete type
+converted to an interface is noted (`noteHeld`, from valueOfType,
+checkArg's mut iface branch, derefArg); each statement waits in
+`heldPending` with its context (scopes, fn, binds...) and gets one
+arm per type after the rest is checked, to a fixed point
+(`expandHeld`, after drainInstances), typed through `c.directTypes`
+(a TypeExpr id → type, read first by resolveType)); **replacing a
+mut interface** (Symbol.Slot: let borrows, enum is-bindings and get
+borrows of an interface slot are assignable; a mut interface
+parameter assigned whole is recorded by views.hk's growParam, and
+ViewArg.Iface records concrete values converted at a call, refused
+for a replacing callee; a function used as a value (`c.funcValues`)
+cannot replace one; interface method calls too; verify.hk writes
+interface parameters as growable ("s"), a converted argument as a view
+(`c.vconv`, not to function values), and `value fid idx...` facts that
+Verify.lean's checkViews refuses when such a parameter grows:
+VerifyViews' proof takes the extra refusal); templates using fields/variants are checked per
+instance too (parser), and an instance with archetype type arguments
+of such a template is not checked (`anyArchetype`); imports used only
+by per-instance templates count as used (`syntax.NamesIn`); match
+type patterns refuse names of non-types; `let ?e = value` (not only
+calls) in the backend; `_x` is-bindings need not be used. Bug found
+by the fuzzer: a never-used box passed to a read parameter leaked the
+box a read installed in the parameter's copy (readArg now installs it
+in the argument's place; examples/box_read_param).
+
+## %T, mut variadics, fmt scanning, rune arithmetic
+
+**%T, mut variadics, fmt scanning, rune arithmetic** (2026-11-20,
+phase 5): every interface descriptor has a fifth field, the type's
+name ("- <type>"; "honk_type_N <type>" under -g), read by the native
+`fmt.type_name` for %T (printf.hk accepts it for any argument). `a
+mut ...I` (I an interface; Symbol.MutVar on the parameter): each
+argument is checked as a mut interface argument (a mutable place,
+borrowIface lends its storage), so own.hk sees one mut borrow per
+argument; in the callee assignTarget refuses the parameter and its
+elements, checkArg refuses passing it whole (except spread to another
+mut variadic) or to a built-in, and an element passed on counts like a
+converted value (ViewArg.Iface; verify.hk mirrors it); printfLike
+skips mut variadics (scanf verbs). std/fmt/scan.hk = Go's scan.go:
+the reader is a parameter of every reading method (a borrow is never
+stored; the string forms read a local bytes.Buffer), runes a byte at
+a time with one of unread, end of input as `hitEOF` (a rune is never
+-1), operands by type tests, Scanner given a tokenState over its
+operand's token. Rune arithmetic (+ - * of two runes) is computed in
+64 bits and checked by honk_rune_check (it was refused by the backend).
+examples/fmt_scan = Go's results (main.go.txt).
+
+## encoding/binary Read/Write/Size/Encode/Decode/Append
+
+**encoding/binary Read/Write/Size/Encode/Decode/Append** (2026-11-20,
+phase 5): std/encoding/binary/data.hk, generic over match type and
+`fields(v, "*")`: a std-only key that walks every field, private ones
+too (fields.hk: own_ for key "*" when the walking module is std; Go's
+binary does the same through reflection, and Go's Read even panics on
+unexported fields, which Honk fills). math.Float32bits/Float32frombits
+natives added; NativeEndian. examples/binary_struct = Go's bytes.
+
+## Zip walks and cmp.DeepEqual
+
+**Zip walks and cmp.DeepEqual** (2026-11-20, phase 5): `for name, x, y
+in fields(a, b[, key, options])` (ForStmt.HasVal2/Val2; parser: three
+names before in), `match variant a, b { name, pa, pb {..} else {..} }`
+(MatchStmt.HasSubj2/Subject2/VName2; arms test `a is V && b is V`;
+payloadCtx.has2/name2/subj2 so `fields(pa, pb)` binds both payload
+fields with nested is tests), `match held a, b { x, y {..} else {..} }`
+(each held arm tests b for the same type inside, a renumbered else
+copy otherwise). std/cmp/deep.hk: DeepEqual over them (fields(x, y,
+"*")): Go's rules; chans compare equal only when both are absent (no
+identity test on chans). examples/deep_equal = Go's answers.
+
+## flag struct binding
+
+**flag struct binding** (2026-11-20, phase 5): std/flag/bind.hk:
+Bind/Fill/ParseInto over fields(cfg, "flag") and tag(f, "usage"),
+defineFor/getFor by match type. examples/flag_bind.
+
+## encoding/xml
+
+**encoding/xml** (2026-11-20, phase 5): a port of Go's: xml.hk = the
+tokenizer (Decoder over an owned reader, buffered; the element/namespace
+stack as a slice, pushEOF/popEOF for UnmarshalXML; text/entities/CDATA/
+directives as Go's; name tables generated from Go's (tables.hk));
+marshal.hk = Go's printer (writeStart/writeEnd/indent/attribute
+prefixes) with marshalValue[T] by match type and fields(v, "xml"),
+tags parsed by `fieldOf` (Go's structFieldInfo; `fromField` → the field
+type's XMLName via xmlNameOf); read.hk = Go's unmarshal (special
+fields collected during the token loop and stored by a second walk,
+unmarshalPath for a>b>c, innerxml from the decoder's saved bytes).
+examples/xml_port = Go's output on its examples; fuzz FuzzXML (found a
+panic on an invalid entity holding invalid UTF-8; 1.6M inputs clean).
+
+## Defined types over slices, arrays and maps
+
+**Defined types over slices, arrays and maps** (2026-11-20, user's call:
+"yes", extending the 2026-11-12 decision): declareDefined makes a
+placeholder (`newDefinedComposite`: the kind now) recorded in
+`c.pendingDefined`; before struct fields resolve, each is filled from
+its underlying type (`fillDefined`: the TypeInfo copied, Defined, Base =
+the unnamed type, Named for methods), so every kind-based rule (index,
+len, append, range, views, drops, formatting, map methods) applies;
+methodCall prefers a defined map type's own methods over the built-in
+map methods. Go's assignability between it and its unnamed underlying
+type (`ts.assignable`; the backend's moveTo retypes, one
+representation). `Name(xs)` = `.same` with an own argument of the base
+type (definedConversion). Literals `Name{a, b}` (parser: positional
+struct-literal elements, FieldInit with Name ""): checker `definedLit`
+makes an ArrayLit of the element type (Info.LitArrays, element type
+through c.directTypes), the backend generates it retyped. json.RawMessage
+and xml.CharData/Comment/Directive became []u8 types (Go's).
+examples/defined_composite.
+
+## Map literals
+
+**Map literals** (2026-11-20, with defined composite types): the parser
+turns `map[K]V{k: v, ...}` (expressions and arguments) into a call of
+the internal built-in `.maplit(type, k1, v1, ...)` with own arguments
+(no `own` needed at the literal: the parser marks them), so own.hk and
+the verifier move them as any own arguments; a defined map type's
+`Name{k: v}` goes through definedLit to the same call (identifier keys
+are constants). Checker: key and value types, constant keys repeated
+are an error. Backend: an empty map, then `mapSet` per pair (the body
+of m.set, factored out of mapMethod). url.Values, http.Header and
+net.IP became Go's map/slice types. examples/map_literals.
+
+## Walks unified as loops
+
+**Walks unified as loops** (2026-11-20, user's call: the coherence
+review): `match variant` and `match held` are gone (the parser names
+the replacement); `for name, p in variant(v)`, `for name, pa, pb in
+variant(a, b)`, `for x in held(v)`, `for x, y in held(a, b)` (fields.hk
+`onceWalk`: the old expansions wrapped in a one-iteration loop
+`for .once = true; .once; .once = false`, so break/continue/labels are
+the walk's). Every compile-time walk is now a for loop over a built-in;
+`match type` remains the one type switch.
+
+## Interfaces are never replaced through parameters; whole-program compilation
+
+**Interfaces are never replaced through parameters; whole-program
+compilation** (2026-11-20, user's calls: "interface must not be
+replaced", closed world accepted): assigning a parameter of interface
+type is an error at the assignment (a view of the caller's value);
+a parameter declared with a bare type parameter (Symbol.TypeParam,
+`isTypeParamExpr` at funcBody) may be assigned, and a `mut T` argument
+must have exactly T (`typeParamAt` at the call: `f[any](mut n)` is
+refused). The cross-call "replaces" inference of 2026-11-17 is gone
+(growParam/paramPassed back to slices, ViewArg.Iface, funcValues,
+verify.hk's interface "s" params, vconv and value facts; Verify.lean
+still parses `value` facts, now never written). Spec: a "Whole-program
+compilation" section (closed world, no plugins, cached modules keep
+generic bodies).
+
+## Map get / getMut / getClone
+
+**Map get / getMut / getClone** (2026-11-20, user's call): `let v, ok =
+m.get(k)` borrows a move-type entry as before, but `let mut` no longer
+silently clones (an error naming getMut/getClone; c.getLetMut), and get
+elsewhere on a move type is an error; `m.getClone(k)` is the owned copy
+(the old cloning get: 92 `let mut x, ok = m.get(k)` sites migrated by
+script, the compiler built in two steps); `m.getMut(k)`: a mutable
+borrow of the entry (Info.GetMuts; the binding is Mut, its lock on
+m[*] makes writes through it changes of the map for own.hk), an absent
+key first inserted with a zero value (Info.GetMutKeys = clone(k),
+GetMutZeros = .zero(); gen inserts with mapSet on the missing path, then
+mapBorrow), Go's `counts[k]++` idiom. examples/map_get.
+
+## Coherence quick fixes
+
+**Coherence quick fixes** (2026-11-20): `held(v)` gets arms only for
+the types implementing v's interface (heldCtx.iface; all of them for
+any), so a body may call the interface's methods; assigning between a
+defined type and its base or another defined type names the
+conversion in the error (valueOfType); the compiler's own tree (std/fmt
+and check/check.hk under the root) reads std from disk without
+HONKROOT (load.hk: the embedded copy may be older than the sources);
+spec: Go's assignability rule spelled out, where `own` is written (moves
+into calls only). honk fmt keeps `{ k: v }` for map literals, as for
+struct literals.
+
+## encoding/asn1 and encoding/gob
+
+**encoding/asn1 and encoding/gob** (2026-11-20, phase 5 done): asn1
+is Go's asn1.go/marshal.go ported over match type + fields(v, "asn1")
+(structural errors through fmt.Errorf on ErrStructure/ErrSyntax: Go's
+texts; `tag:<ptr>` in Go's tags-don't-match text is the value here);
+examples/asn1_port = Go's output (190 lines), fuzz FuzzASN1 (Marshal's
+output always one SEQUENCE: optional fields make the mapping ambiguous,
+Go fails the same round trips). gob is Go's wire format (encode.hk:
+definitions inner-first as separate messages, ids per Encoder from 64,
+names Go's (`goName`: i64 → int64, main's types main.T, boxes by their
+base); decode.hk: Go's decodeTypeSequence (inline definitions in
+interface values), field matching by name per (type, remote id) checked
+once (`checked`), ignore by wire type, Go's error texts; interface
+values by a per-Decoder registry of decoding closures (Register[T]) and
+`held(x)` + `take` to convert to a non-any interface). examples/gob_port
+decodes Go's streams; Go decodes ours (main.go.txt's decode mode).
+time.Time MarshalBinary/UnmarshalBinary/GobEncode/GobDecode and
+big.Int GobEncode/GobDecode/Bytes/SetBytes (Go's formats),
+bytes.Compare. Language bits it needed: match type `~T` patterns
+(TypePattern.Tilde: T or a defined type over T), `T(x)` for a type
+parameter (`typeParamConversion`: basic, defined, unnamed composite),
+`string(s)` of a string (a clone), `true`/`false` into defined bools and
+`!x` keeping a defined bool's type.
+
+## Shared strings
+
+**Shared strings** (2026-11-25, user's call: "safety with Go
+simplicity"; prototype measured first): a string buffer has a 16-byte
+header holding an atomic count (`honk_str_buf`; cap > 0 counted, 0
+static literal, -1 a view, never dropped); `string` is a copy type
+(types.hk isCopy): copying counts (`honk_str_clone_at`: retain, a view
+copied into a buffer of its own), dropping uncounts
+(`honk_str_free_val` inline test + `honk_str_release` out of line),
+`s += t` appends in place only when the count is 1 (`honk_str_append`,
+noinline: inlined at every += it grew code 3%). Zero cost where it
+matters, by speculation in the ownership pass (`ownFuncSpec`, rerun to
+a fixed point): a counted copy variable in a consuming position moves
+(Info.SpecMoves; the backend clears its drop flag) unless a later use,
+a live borrow, a closure capture or the same call reading it says no
+(`specMoveOK`, `c.callReads`); `let n = place` of one is a borrow
+(`c.specLets` → LetBorrows) unless invalidated or captured; a run with
+other errors is redone without speculation (`dropErrs` also forgets
+errSeen). verify.hk declares speculatively moved variables owned and
+kept borrows as borrows (specMovedSym/specBorrowSym), so the Lean
+checker judges them. Backend: a counted read argument gets a counted
+private copy when the callee could reach it (a mut argument naming its
+variable, a capture, a function argument: `callRoots`/
+`unreachedByCall`) or a later argument runs code (`impureFrom`), else
+the caller's address; receivers likewise; bulk append/copy count each
+element (`eachElem`: sources counted before the overwritten ones are
+dropped). Natives keep strings by pointer. Measured vs owned strings:
+strings bench -3.6%, HTTP/1 +4.6% req/s, compiler code -1.2%, builds
+unchanged. 850 clone(s) and 101 own on strings removed by
+`HONK_REDUNDANT=f honk check -verify-ir /dev/null dir` (RedundantText:
+positions outside generic code); the 38 error cases that used string
+as the moving type use []string, ownmatrix uses Val (a struct holding a
+slice), callmatrix also runs string copies aliasing one element.
+
+## Values dropped when a goroutine stops mid-construct
+
+**Values dropped when a goroutine stops mid-construct** (2026-11-25,
+the intermittent tls_features leak): a goroutine stopped at a stop check
+inside an expression lost the owned values already made for it: an
+interface call's results (CallIface used stopCheck, now
+stopCheckResult like userCall), the earlier values of a multi-value
+return and of a multiple assignment, the elements of slice and fixed
+array literals (the slice buffer through `pendBuf`, freed), a variant's
+payload and own variadic arguments: each is pended until the construct
+is complete, as own call arguments were. examples/stop_values (29 of 50
+runs leaked under LSan before, 0 after).
+
+## Item 1 of the simplification review
+
+**Item 1 of the simplification review** (2026-11-25, user's call):
+moves into `own` parameters are not marked at call sites (call.hk no
+longer asks for `own x`; writing it is accepted; the ownership pass
+moves by the parameter's mode as before); 735 call-site `own` markers
+removed (HONK_REDUNDANT lists every argument `own` but those before a
+func literal, which are `own func` closures); `is V(own a)` is gone
+(an error naming `take(mut f)`; ownBindings, Info.IsOwn and their
+own.hk/verify.hk/gen paths removed; examples/is_own deleted);
+`variants(T)` stays (json decodes enums with it); composite literal
+elision as Go's: an element of a slice, array or map literal (key or
+value) written `{...}` takes the element type (parser `elemExpr` makes
+a StructLit with no type; checker structLit uses c.want: definedLit for
+slices/arrays/maps, `structLitOf` for structs); conversions between
+two defined types over one type were already direct (Go's rule).
+examples/literal_elision.
+
+## Closures kept without own func
+
+**Closures kept without own func** (2026-11-25, user's call: point 5
+of the language review, option A): a func literal in a kept position
+owns its captures (Info.AutoOwn; `c.ownLit(fl)` replaces fl.Own
+everywhere): returned, assigned, stored (struct field, slice/array
+element), passed own (checkArg, builtins), started by p.Go/Spawn
+(`escapeLit`, valueOf contexts); moved anywhere else (an enum payload)
+the ownership pass promotes it and reruns; a let-bound borrowing
+closure that is kept is promoted too (`promoteClosure`: AutoOwn, the
+let borrow dropped, the binding owned; `closureLets`), undone by the
+fallback run (`unpromote`). An owning closure that changes a copy-type
+capture marks it diverged (OState.dv, merged like moves): reading the
+variable outside afterwards is an error (Go would share it). The
+clonable-captures rule stays (per-connection handler state keeps
+net/http race-free: sharing handlers would race on their captures) but
+runs after the ownership pass (`checkLitCaptures`) so promoted closures
+are covered. 137 `own func` removed (HONK_REDUNDANT also lists own on
+literals in kept positions). Found with it: a function value in an enum
+payload was counted as one word (gtypes `words`: KFunc is 2), so a
+closure in a variant overwrote the next word and crashed when called.
+examples/closures_kept.
+
+## Range over functions
+
+**Range over functions** (2026-11-26, user's call; Go 1.23's): `for x in
+it` / `for k, v in it` with it a `func(func(K[, V]) bool)` (rangefunc.hk
+`rangeFunc`): expanded into `it(func(k K, v V) bool { body; return true
+})`, the body rewritten (`rfStmts`: break → return false, continue →
+return true, return → `.ret`/`.rv<i>` then false, jumps to outer loops →
+`.bk_L`/`.ct_L` flags acted on after the call; nested loops' own jumps
+untouched; the body renumbered into the literal's id range); a method
+named without a call (`for v in t.All`, `methodAsFunc`) is called
+directly, so the receiver is neither copied nor captured. `?err` in the
+body (2026-11-26): `rfCheck` expands `let a, ?e = v` into `let a, .e<n>
+= v; if .e<n> != error.No {...}`: a copy of the handler in scope (the
+body's own, taken out of the closure by rfStmts, or one around the loop:
+`c.handlerBodies` by id, found through c.handlers), its returns rewritten
+(in a handler, `return err` is the error alone), else .rv<last> = .e<n>.
+examples/range_func, range_func_err.
+
+## Errors carrying data
+
+**Errors carrying data** (2026-11-26, user's call: item 1 of "what to
+do now"): `%err` = `{ %str msg, i64 kinds, ptr node }`; node = a counted
+`%errnode { refs, %iface value, %err inner, ptr more }` (`honk_err_node`, freed by
+`honk_err_unref` from `honk_err_free`, retained by `honk_err_clone_at`;
+errors' dropFn is honk_err_free now, also chan error's). `wrap` makes a
+node holding the inner error (Unwrap); std/errors: `From[T errorValue](own
+v)` (native from_value keeps v as an owned any), `As[T clonable](err)`
+(the native `values` calls a yield closure on each held value along the
+chain: code(env, ptr iface)), `Unwrap` (native). fmt.Errorf's `%w`
+(printf.hk: Errorf only, an error argument; runtime: formats
+as %v; `wrapIndexes` finds their arguments, the error_from native wraps
+clones of them: the first as the node's inner error, the others in
+`more` nodes, a sibling list; `honk_err_walk` visits them depth first;
+Unwrap is error.No for several). `errors.Join` (Honk over the same
+native, key std/errors.from_args). examples/error_join. Errors without a chain cost what they did (a null field; words 5,
+size 40). examples/error_data.
+
+## Method values
+
+**Method values** (2026-11-26, user's call; Go's): `x.M` named without a
+call, x a path and M a method (interfaces too), is the closure
+`func(.a1 P1, ...) R { return x.M(.a1, ...) }` (methodval.hk: a simple
+statement (let, return, expression, multi-assign) holding one is rebuilt
+by `syntax.RenumberStmtReplacing` with the literals in place, stored in
+Info.Ranges and checked instead; own.hk/verify.hk/gen read Ranges for
+those statements too (`isSimpleStmt`, stmtId)), so it borrows x, or owns
+it when kept. `c.methodNames` (every declared method name) filters
+selectors before the receiver is typed (`methodSigOf`, errors dropped).
+Refused with a hint: non-path receivers, variadic methods (literals cannot
+be variadic). examples/method_values.
+
+## Struct literals name their fields
+
+**Struct literals name their fields** (2026-11-26, user's call): `[]Point{{1,
+2}}` stays an error (no positional struct literals, elided or not).
+
+## Struct embedding
+
+**Struct embedding** (2026-11-26, user's call; Go's): a field written as
+a type alone (`Logger`, `log.Logger`, `Stack[int]`; parser `embeddedName`,
+`Field.Embedded`, Named.Embedded; `*T` refused) is named after the type.
+Methods: embed.hk `promoteNamed` (after signatures; instances in instType)
+makes a wrapper per promoted method (`func (.s mode S) M(.a1 ...) R { return
+.s.Field.M(...) }`, stored as an instance: funcLoc Idx < 0, instQueue), so
+calls, method values, interfaces and descriptors are unchanged; depth by
+`promoDepth`, ties in `promoAmbig` (error at use), outer names hide.
+Fields: `promoStmt` rewrites `s.f` to `s.Field.f` before a statement is
+checked (any statement's own expressions: let/assign/return/expr, if
+chains, for headers, match subjects/patterns, select arms; Info.Ranges,
+own/verify/gen and stmtReturns/stmtBreaks follow it, a rewritten match
+keeps matchFull); the subject is typed with `c.probing` (expr.hk types a
+promoted field only then; otherwise it names the path); filter
+`c.promoFields`. `embedded(f)`: a builtin constant in fields walks; json
+encodeMembers/decodeMember flatten untagged embedded structs. honk fmt:
+embedded lines take no part in field alignment. examples/embedding.
+
+## Freestanding programs, first light
+
+**Freestanding programs, first light** (2026-11-27, bare-metal plan P3):
+honk.mod `platform <dir> [arch]` (load/mod.hk accepts it; `load.PlatformOf`
+also reads $HONK_PLATFORM/$HONK_PLATFORM_ARCH: any program on a board)
+loads the board module, trusted (Program.Platform, Checker.platformMod:
+asm there may use system instructions: hlt, msr, svc, dc, tlbi...). `-os
+none` (implied): Gen.platformSetup finds the board's alloc/realloc/free/
+write/exit (+ now/sleep/random) by signature; the runtime's sys section,
+honk_sys_write, time and random call them (gnatives runtime():
+freestandingSys, freestandingMemIR with memcpy/memmove/memset/memcmp/strlen,
+freestandingOSIR: os write/close through sys, no-op goroutine hooks); the
+hosted parts (os, sched, exec, net, signals, fuzz) are left out; no
+traces; thread_local globals become plain; `honk_start` replaces C main
+and `startAsm` writes _start (.text.boot: stack at __stack_top, CPACR FP
+on, .bss zeroed). main.hk `clangFreestanding`: aarch64-none-elf,
+-ffreestanding -nostdlib -mstrict-align, ld.lld + the board's link.ld,
+--gc-sections. std/volatile: Load/Store 8-64 (volatile), Copy, Fill
+(natives). `export` is not needed for first light (the backend writes
+_start; the board's functions are found by name): it comes with P5.
+examples/bare_virt (board: PL011 UART, semihosting exit, size-class free
+lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
+skipped without QEMU); scripts/bare.py: every example on that board: 91
+run with Go-identical output, 65 need hosted services, 11 skipped.
+
+## Floats without libc
+
+**Floats without libc** (2026-11-27, bare-metal plan P2): std/internal/fp
+is Go 1.27's internal/strconv ported (uscale.go's unrounded scaling for
+shortest and fixed widths and for parsing, ftoa.go's fmtEFG/fmtB/fmtX,
+decimal.go's multiprecision decimal for long precisions and long inputs,
+atof.go's readFloat/special/atofHex/exact paths; pow10.hk = pow10tab.go
+as two [696]u64 constants). Loaded into every program (load.hk, like
+internal/trace), compiled when used: `fp.Value(f, bitSize)` is str(x)/%v
+(Gen.fpValue, `floatText` in gbuiltins/giface; the snprintf/strtod/strtof
+runtime code and the strconv.strtod/formatFloat natives are gone).
+strconv: FormatFloat/ParseFloat over fp, FormatFloat32/ParseFloat32 added;
+fmt formats an f32 with 32-bit digits (Go's %g of float32(0.1) is 0.1).
+Checked against Go on 1M values x every format + parsing (16.7M results,
+identical); str(x) ~30x faster, format+parse 4.4x.
+
+## The sys seam
+
+**The sys seam** (2026-11-27, bare-metal plan P1, user's go): the runtime
+and the generated code reach the platform's core services only through
+`honk_sys_` IR functions: memory (`honk_sys_calloc/realloc/free`, irtext's
+sys section; 75 free, 5 realloc, 2 calloc call sites switched), output
+(`honk_sys_write`, was honk_write), termination (`honk_sys_exit`,
+`honk_sys_exit_now`), time (`honk_sys_wall_ns/mono_ns/sleep_ns`, were
+honk_wall_ns/honk_mono_raw/honk_sleep_ns, per OS) and randomness
+(`honk_sys_random(ptr, n)`, the per-OS part of crypto/rand.fill). Hosted:
+libc/OS calls, the small ones alwaysinline: .text unchanged (only
+.debug_info grows by the inlined frames). P3 lets a board package provide
+them (`export`); threads, files, sockets, processes, signals and traces stay
+hosted services.
+
+## No int, no byte
+
+**No int, no byte** (2026-11-26, user's call, from the bare-metal plan's
+D3): every integer type names its width. `int` and `byte` are errors naming
+the replacement (resolveNamedType; retiredBuiltin for `int(x)`/`byte(x)`);
+they were already the same types as i64/u8 (TInt, TU8), so nothing changed
+meaning: TInt prints `i64`, the untyped constant type prints `untyped
+integer`; lengths, indexes and untyped constants are i64; constant
+parameters are `[N i64]` (isConstParam). The repository was renamed by
+token (identifiers only, not strings, comments or asm text; methods named
+int kept: gob's Decoder.int), comments after. gob still names i64 Go's
+`int` (and reads Go's `int64` as it). Generators (progen, matrices,
+gen_simd, InterpGen.lean) emit i64/u8.
+
+## Shared variant names
+
+**Shared variant names** (2026-11-03): enums of one module may share a
+variant name; the module scope then holds a placeholder (`variantSets`),
+resolved at each use by `variantFor` (the expected type `c.want`, or an is
+subject's type) and recorded as the real variant in Uses/Sels, so later
+passes see no difference; `Shape.Circle`, `mod.Shape.Circle`,
+`Maybe.None[T]` and `x is Shape.Circle(r)` name one through its enum
+(`enumVariants`, `qualifiedVariant`); in is tests and match patterns
+too, `x is mod.Enum.Variant(..)` (2026-11-18: `IsExpr.Enum`; it did
+not parse).
+
+## Defined types
+
+**Defined types** (2026-11-12, user's call, for time.Duration): `type
+Duration int` (contextual word at top level; `syntax.TypeDecl`,
+`File.Types`), over any basic type but error. Rules about strings,
+floats, bools and runes compare the base: `ts.u(t)` (`TypeInfo.Base`)
+wraps every `== TString`-style test in the compiler (132 sites, by
+script). `c.loose` (built-in arguments, if/for conditions, && and ||)
+lets a defined type pass for its base; elsewhere identity holds.
+Conversions: numeric bases through the base's conversion, string/bool
+through `.same` (moved when own, else cloned), `bool(x)` added. A basic TypeInfo copied
+from the base (`newDefined`: IsInt, Int, `Defined`, Named → a Named of
+kind NDefined holding methods), so arithmetic, overflow checks, map
+keys and codegen are the integer's; identity is its own (`d + n` is
+mismatched). `methodsOf(t)` finds its methods (method calls,
+signatures, implements, stringMethod, descriptors); no drop/clone.
+`Duration(x)` = the integer conversion typed as the call's result
+(`definedConversion`; gbuiltins returns ci.Results), also in constants
+(constExprOK, evalConvert reads the call's result type); a constant
+of a defined type keeps it (gexpr `constTypeOf`). `time.Duration` is
+one (2026-11-12): Sleep/Since/Until/Sub/Add/ParseDuration, Duration's
+String (was DurationString) and Go's Seconds/Milliseconds/...; std's
+APIs take it (net/tls DialTimeout, http timeouts, context.WithTimeout,
+flag's Duration, quic.Dial, Listener.Poll, IdleTimeout).
+
+## Enums
+
+**Enums** are tagged unions; `v is Variant(a, b)` tests and binds (bindings
+are borrows: read, or mut if the subject is mutable; own bindings
+`is V(own a)` were removed 2026-11-25: take(mut a)). An `is` chain of two or more tests must cover every variant
+or end in `else`; a single `if x is V(...)` is a plain condition and
+needs no else (relaxed 2026-10-30).
+
+## Built-in function names
+
+**Built-in function names** (2026-11-11) are in the universe scope:
+a module may declare `copy`, `take`, `get`... (addDecl no longer
+refuses them; calls resolve a symbol first, the built-in otherwise).
+Built-in type names stay reserved.
+
+## Boxes
+
+**Boxes** (decided 2026-10-30): `unbox(own p) T` consumes a `*T` and
+moves its value out (a never-used box gives a zero T); a `*T` (or `**T`)
+argument for a read or mut `T` parameter (or an interface T implements)
+is borrowed through the box, like `.`/`is`/method calls (`Info.DerefArgs`;
+not for own parameters).
+
+## Parameter modes
+
+**Parameter modes**: read borrow by default, `mut T`, `own T`. Call sites
+repeat `mut x`; a move into an own parameter is not marked (2026-11-25).
+Borrows are second-class: parameters and local bindings, never stored,
+returned, sent or passed own.
+
+## Local borrows
+
+**Local borrows** (decided 2026-10-30): `let t = place` of a non-copy
+field/element (not a direct variable) borrows it read-only to the end of
+the block; `let t = mut place` borrows mutably (place must be mutable;
+parser: `LetStmt.MutBorrow`); a borrow can't be `let mut`. Recorded in
+`Info.LetBorrows`; the backend binds the name to the place's address.
+Soundness (own.hk `OLock`): a borrow (let borrow or `is` binding) whose
+base changes (assigned, moved, passed mut; resolved through other borrows,
+so changes made through a borrow count for its base) is invalidated in
+OState like a move; using it afterwards is an error (flow-sensitive: only
+uses after the change). Reads and non-overlapping changes are fine. This
+also fixed is-bindings, which used to dangle after reassigning the subject.
+
+## Partial moves
+
+**Partial moves** (decided 2026-10-30): a field (of fields) of an owned
+local, with no drop method on the way and no element/pointer, moves out
+in consuming positions (own args, struct literal fields, return,
+assigned values); `let n = p.name` is a borrow instead. Tracked per path
+in `OState.pm`; the whole value is unusable until the field is assigned
+again. The backend zeroes the moved field (`Info.PartialMoves`), so the
+normal drop of the rest is correct.
+One `mut` borrow or many read borrows per call (overlapping fields count);
+copy-type values in read mode are copies, not borrows (`add(mut c, c.n)`).
+**Soundness audit** (2026-11-12, user's call; `scripts/ownmatrix.py`
+checks 1262 generated programs, borrow form x change x use order x
+control flow, run by ci-local's linux job): a call's borrows are
+compared by the storage they reach (`resolve`: a borrow of xs[0] and
+`mut xs` conflict); a closure argument, or the closure called, borrows
+its captures for the call (`oclosureArg`: mut those in MutCaptures,
+which now include what the closures it calls change, `noteMutVia`);
+an own literal argument moves its captures (`oownLitArg`); an own
+literal capturing a borrow is an error (it was a double free: the
+check required `tracked`, never true for borrows); each argument's
+borrow is a temporary lock (`otempLocks`, syms -2, -3...) so a later
+argument changing it is an error when that frees it (`stablePath`:
+not for a variable's own struct fields unless moved: `g.emit(g.t())`
+stays legal); `m.get` borrows lock `m[*]`. Found one latent case in
+the compiler (generics.hk appended to c.ts.named[i] while c.ts.slice
+grew the table).
+**Distinct elements by a run-time check** (2026-11-19, user's call:
+usability without unsoundness): constant indexes are compared by
+value, named constants too (`Info.IndexVals`, `noteIndexConst`
+resolving through Uses, so a local shadowing a constant is a
+variable); two borrowed arguments of one call over the same variable
+that conflict only through an index, one of the two not constant
+(`swap(mut xs[i], mut xs[j])`, receivers too, through fields or a let
+borrow), are accepted when every argument is pure (`pureExpr`: no
+call, nothing runs): check/distinct.hk `distinctPlan` (from ocall)
+groups them, rewrites each one's index segment to `[#g:n]`
+(`Info.DistPaths`, read by placeOf; pathsOverlap: two members of a
+group never overlap, otherwise like `[*]`) and records the pairs
+(`Info.DistChecks`); the backend compares the indexes before the call
+(`g.call`: panic "xs[i] and xs[j] are the same element, borrowed
+twice by one call"). Views, a slice vs its element, different
+variables and impure indexes stay errors (a hint names the fix).
+Verify.lean: `Seg.chk g n` with the same overlap rule (the proofs
+were generic in segMatch: only segMatch_comm/segMatch_self changed).
+scripts/callmatrix.py (verify.sh, ci-local, nightly): 14 argument
+forms paired both ways against its own oracle, callees that free what
+an alias would reach, ASan runs with equal/different indexes; a
+compiler without the backend's comparison fails it (53 ASan reports).
+
+## `*T` zero value is lazy
+
+**`*T` zero value is lazy**: no allocation until first use (null until then;
+a never-used box still drops a zero T).
+`derefBox` installs the box by compare-and-swap on an acquire load
+(2026-11-12, audit: a read allocated and stored too, and rc.read's
+readers run at once; the loser frees its box).
+
+## Closures
+
+**Closures** (decided 2026-10-30): `func(params) results { body }` borrows its
+captures (read, or mut if it changes them): second-class (call, pass, let;
+not store/return/send/own); `own func` moves non-copy captures in (copy
+types copied): a first-class value. Function-typed read params are borrows
+too (can't be stored; take `own`); `go` needs own functions. Checker:
+`funcLit` (captures = Uses in the literal's node-id range Id..End of
+outer locals), `Info.Captures`/`MutCaptures`; own.hk: borrowing closures
+lock their captures, calls invalidate other borrows of mut captures, no
+moving captures out. Backend (gclosure.hk): `%fn = { code, env }`, code takes
+env first; named functions via `.fv` thunks with null env; own env on the
+heap `{ refs, drop, clone, captures }` (`honk_fn_release` frees it);
+borrowing env on the stack holding pointers (no clone).
+**Function values move** (2026-11-03; they were copy types sharing a
+counted env, which let two goroutines race on an own closure's
+captures): `clone(f)` = `honk_fn_clone`, a new env from the literal's
+`envClone` helper (captures cloned). Since 2026-11-11 an own literal
+must keep clonable captures only (funcLit; error at the literal),
+except one started at once by go (`c.goLits`), so clone(f) cannot fail. Cloning a function value that
+may borrow (a borrowing closure, a func-typed read param) is an error
+(`ocloneFunc` in own.hk). Naming a function is a new value each time
+(`move` returns it as is).
+
+## Generics
+
+**Generics** (decided 2026-10-30, Go-style, monomorphized): type params on funcs,
+structs and enums (`[T any]`, `[K, V comparable]`; constraints any copy comparable
+ordered number clonable or an interface); inference by unifying param types
+with arg types (`unifyType`), explicit `f[T]`/`EInst`. generics.hk: an instance
+is a `syntax.Renumber`ed copy of the template (fresh node ids) checked with
+`c.binds` (type param → type), stored in `c.insts` (`funcLoc` Idx < 0,
+`declOf`); templates are checked via archetype instances (opaque named types,
+Decl -1, for any/copy/comparable/interfaces; int+string for ordered, int+float
+for number). Generic structs: `genTypes` symbols, `instType` makes a Named per
+type-argument list (key without archetype flag) and instantiates its methods
+(receiver `Stack[T]` names the params). The backend compiles instances on
+first use (like std). Generic enums (2026-10-31) share `genTypes`/`instType`
+(`GenType.Kind`); their variant symbols have `VNamed -1` (`genVariantOf` →
+enum symbol) and each use finds its instance (`variantInst`): explicit
+`None[int]`/`Some[u8](7)`, else the expected type (`c.hint`, set by
+valueOf/checkArg/`==` right operand/`new`, becomes `c.want` for one
+`expr`), else unification with the payload's types; `is` takes the
+subject's instance (`instOf`). Values are recorded in `Info.GenVariants`
+(ident/selector/index id → VRef), calls in CallInfo.
+
+## Methods
+
+**Methods** Go-style: `func (c mut Counter) inc()`; calling a mut method
+needs `let mut`. `drop` (`func (x mut T) drop()`) runs automatically and
+can't be called; a type with `drop` isn't copy and isn't clonable unless it
+defines `func (x T) clone() T`.
+
+## Errors
+
+**Errors** Go-style values. `let v, ?err = f()` checks and returns early;
+a handler `?err { return wrap(own err, "ctx") }` applies to the rest of its
+block; handlers must return. `func main() error` prints `error: msg`, exit 1.
+**Sentinel errors**: `let ErrX = error("...")` constants have an identity;
+`wrap` keeps it; `errors.Is(err, ErrX)` tests it (ErrVal.Kinds). `==` on
+errors still only compares with error.No. Sentinels are shared, never moved.
+**No nil** (2026-11-12, user's call: no nil or null in the language):
+`error.No` is the no-error value (parser: `error . No` → the old
+ENil node; error is a reserved type name), prints `error.No`; an
+empty interface prints `<empty>` (`rc(<empty>)` for a zero rc);
+`nil` stays reserved and is an error naming error.No. The ports'
+expected outputs now differ from Go's there.
+
+## Maps
+
+**Maps**: `m.has(k)`, `m.get(k)`, `m.set(k, v)`,
+`m.del(k)`, `m.keys()`; `len(m)`. No `m[k]`. Keys (2026-10-31): integers,
+bool, rune, string, and structs/enums/arrays made of those (no floats, so ==
+is bit equality); checked after all types resolve (`checkMapKeys`).
+Backend: a struct or payload enum key (`encodedKey`) is stored as
+`{ %str enc, V, K }`: the runtime hashes/compares `enc` (`keyEncFn`:
+scalar bytes, string = len + bytes, enum = tag + variant fields) as a
+string key; K is kept for keys()/formatting.
+**Borrowing get** (2026-11-11, zero cost): `let v, ok = m.get(k)` with
+a move-type V and the map a place binds v to the entry (`GetBorrows`,
+set by letStmt through `c.getLet` and mapMethod; own.hk locks the map
+for v; gen `mapBorrow`: phi of the entry's value address and a zeroed
+slot). Owned copies are m.getClone since 2026-11-20 (see below).
+
+## f64
+
+**f64** (2026-11-12, user's call: one numeric family i*/u*/f32/f64):
+the 64-bit float is `f64` (`TFloat`, printed f64); `float` is gone
+(`resolveNamedType` and the conversion name the replacement).
+
+## f32
+
+**f32** (2026-11-04): a 32-bit float (`TF32`, LLVM `float`); float
+literals are untyped (`TUntypedFloat`, default f64, assignable to
+f64/f32, untyped int + untyped float = untyped float; `int(2.5)`
+converts the constant as a float). Constants of f32 are `CVal.F32`,
+rounded per operation by `roundF32` (bit arithmetic: the compiler
+cannot use f32 until the seed has it). `f32(x)` = fptrunc/sitofp,
+`f64(x)` = fpext; to integers through double (convertInt).
+Formatting: `honk_f32_str` (shortest digits that strtof reads back;
+checked against Go's float32 on 1500 values). Ordered, a number, not a
+map key, no struct ordering (like float). FFI: a C float; SysV packs
+two in an eightbyte as `<2 x float>`, arm64 HFAs of floats are
+`[N x float]`, varargs promote to double.
+
+## Integers
+
+**Integers**: i8..i64, u8..u64 (no int, no byte since 2026-11-26), no implicit
+conversions, shifts never overflow, division truncates. Untyped constants
+are folded before range checks (`i8(-128)` is fine).
+
+## Overflow is defined: it panics
+
+**Overflow is defined: it panics** (exit 2): `+ - * / %`, unary `-`,
+`MIN / -1`, and conversions (`u8(300)`, float→int out of range, NaN/Inf).
+Constant overflow is a compile error. Wrapping is explicit: built-ins
+`wrapAdd/wrapSub/wrapMul(a, b)` (same int type; an untyped constant
+takes the other's type); no wrapping operators (decided).
+
+## `*T` cycles must pass through an enum
+
+**`*T` cycles must pass through an enum** (decided, even with lazy zero
+pointers): `struct Node { next *Node }` is rejected.
+
+## rune
+
+`rune` type; `s[i]` is a byte; `for i, r in s`; `unicode/utf8`.
+
+## Built-ins trimmed
+
+**Built-ins trimmed** (2026-11-12, user's call: coherence): `concat`,
+`substr`, `bytes`, `wrap_add/sub/mul` are gone (`a + b`, views
+`s[i:j]`/`clone(s[i:j])`, a `[]u8(s)` conversion (parser: `.bytes`,
+also in argument position), `wrapAdd/Sub/Mul`); `format`, `index`,
+`str_base`, `wrap`, `decode_rune`, `append_rune` are std-internal
+primitives (`stdPrimitive`: fmt imports the modules that use format)
+behind `fmt.Sprintf` (a literal template goes to the format built-in
+as `.format`: checked and inline), `strings.Index`,
+`strconv.FormatInt/FormatUint`, `errors.Wrap`, `std/unicode/utf8`
+(Go's DecodeRuneInString...); range loops over strings use
+`.decode_rune`. Using one outside std is an error naming the
+replacement (`retiredBuiltin`).
+
+## Output is `fmt`
+
+**Output is `fmt`** (decided): programs use `fmt.Println/Print/Printf/
+Fprintln...`; the built-ins `print`/`eprint` exist only inside std
+modules (compile error elsewhere). `panic(msg string)` (2026-11-04
+in std, 2026-11-11 everywhere: user's call; `@honk_panic` +
+unreachable, ends a block for return checking; rand's bad bounds. big's division by zero still divides by
+zero: the compiler imports math/big, so it waits for the next seed). `parse_int` is gone: `strconv.Atoi`,
+`strconv.ParseInt(s, 0)`. The backend compiles std functions only
+when referenced (`stdQueue`).
+
+## Formatting and Go verbs
+
+Formatting: `str`, `fmt.Sprintf("%v", ...)`. **Go's verbs**
+(2026-11-19, user's call: "golang style format, more explicit"; they
+replaced `{}` templates): %v %d %s %q %x %X %o %b %c %U %e %E %f %F %g
+%G %t, flags + - # 0 space, width/precision (numbers or *), %%.
+std/fmt Sprintf formats at run time (`formatArg`, `fmtInteger`,
+`fmtFloat` over strconv.FormatFloat, `fmtText`; %v = Println's text,
+so 2.0 stays 2.0); no %T/%p/%w/%[n]; bad/missing/extra arguments show
+values without type names. A literal template is checked
+(check/printf.hk `checkPrintf`, from variadicCall, for callees whose
+name ends in f with `string, ...any` last: go vet's rule; C functions
+excluded): each verb fits its argument's type (defined types take %v/%s
+only), counts match. Bare-%v literal Sprintf templates are built inline
+(`plainV`, call.hk → .format → appendTemplate), the rest call
+fmt.Sprintf. A literal template with {} + arguments + no verb is an
+error for now (`oldLooking`). The 1031 templates of the repository were
+converted by script (three-phase bootstrap; seed regenerated). Every value formats, the same way
+as `fmt.Println` (decided 2026-11-03): a top-level `String() string`
+method is called (`stringMethod` in gbuiltins.hk), else `textFn`
+(slices `[1 2]`, maps `map["a":1]`, `&v`, interfaces, `chan`, `func`).
+`string(r)` is gone (error pointing to `str(r)`); `string` converts
+`[]u8` only. Floats: shortest round-trip, always with `.`
+or an exponent (`2.0`, `1e+21`, `NaN`, `+Inf`). Structs print as
+`Point{x: 1, y: 2}`, enums as `Circle(1.5)` / `Empty` (module-qualified
+outside main); nested strings and runes are quoted.
+
+## Equality
+
+**Equality**: `==` on scalars, funcs, rc/weak handles (identity), and
+structs/enums/arrays whose fields are all comparable (field by field;
+variant, then payload). No `==` on chans, slices, maps, `*T`, interfaces. Floats are IEEE
+(NaN != NaN). Errors compare only with error.No, so an error field blocks `==`.
+**Ordering** (2026-11-03): `< <= > >=` on structs/enums made of
+integers, runes and strings (no floats: NaN breaks sort's order; no
+bools), field by field, enums by variant index then payload
+(`ts.unordered`, `cmpFn` in gtypes.hk: -1/0/1); they satisfy `ordered`.
+
+## Modules
+
+**Modules**: `honk.mod` at the root; one directory = one module; all files in
+a directory must declare the same module name, matching the directory's last
+segment; imports are root-relative paths (`import "util/text"`, alias
+`import t "util/text"`); exports by capitalization. `honk run <dir>`.
+**Modules from elsewhere** (2026-11-16, decision 2, user's call: git
+require + honk.sum + cache + vendoring, no registry): load/mod.hk
+(ParseMod/FormatMod, `require <path> <version> [// indirect]`,
+semver tags, `IsDepPath`: first segment has a dot, `TreeHash` = Go's
+dirhash h1 idea, honk.sum "path version hash", ModCache =
+$HONK_MODCACHE or ~/.cache/honk/mod/<path>@<version>); the loader
+(`readMod`) takes vendor/<path> when vendor/modules.txt lists the same
+versions, else the cache, requiring a honk.sum entry (never
+downloads); a dotted import resolves to the longest required prefix
+(`ownerOf`), a plain import inside a required module to that module's
+own directory (path rewritten to the full one), its name checked
+against the import path's last segment, its files shown
+path@version/...; the first use of a module checks its own honk.mod's
+requirements against the root's (`depCheck`), and a required module
+importing another must require it in its own honk.mod (2026-11-18,
+`depReqs`: the root's selection alone let it use what it never declared).
+**replace** (2026-11-18, user's call, Go's form): `replace <path> =>
+<dir>` in the root's honk.mod (`ModFile.Replaces`, `ReplaceDir`): a
+required module read from a local directory with its own honk.mod, no
+honk.sum entry; get's selection reads its requirements there, download/
+verify skip it, vendor copies it (vendor/ then wins); files shown at
+their directory. A dependency's replace lines are ignored.
+`honk mod tidy`: the modules providing the project's imports (every
+.hk under the root, tests too) are direct, selection adds the rest at no
+lower version than honk.mod had; others leave honk.mod and honk.sum. The root honk.mod lists
+the whole build (Go 1.17's pruned graph), so loading does no version
+selection. mod.hk (main): `honk get path[@version|@latest]` (git clone
+--depth 1 --branch over $HONK_GITBASE, default https://; minimal
+version selection over the graph; rewrites honk.mod, direct first,
+then // indirect), `honk mod download|verify|vendor`. Trust: a module
+from elsewhere only via the trusted file; only the root's link lines.
+`os.RemoveAll` added. examples/deps (vendored), scripts/deps-test.sh
+(local git repos: selection, @latest, vendor, verify, moved tags...;
+nightly).
+
+## Concurrency
+
+**Concurrency**: `p.Go(f(args))` on a `thread.Pool` the program made, or
+`thread.Spawn(f(args))` (an OS thread; args must be copy types or `own`); `chan T`
+(copy handle), `make(chan T, n)`, `send`, `recv` → `(T, bool)`, `close`,
+`select { let v, ok = recv(ch) {..}  send(ch, own v) {..}  else {..} }`.
+`p.Go(f())` where f returns `error` yields a `chan error` (unused → compile error).
+Goroutines run M:N on their pool's threads (see Goroutines natively), have
+ids (main is 1), and a watchdog (`-max-run`) warns about any that runs too
+long without blocking. Channel handles are reference-counted: dropping the
+last one drops the values still buffered (the one hidden cost of a copy;
+documented as such). When main ends (or panics) the others
+are stopped at their next loop iteration, call or channel wait and unwind,
+running their drops; `Run` returns after that. A goroutine blocked inside
+a native call (stdin read) is abandoned instead.
+
+## Temporaries
+
+**Temporaries** (unnamed values: call results used as read arguments,
+`f().x` subjects, `==` operands) are dropped when their statement ends; a
+`for` condition's at the end of each iteration. A field moved out of a
+temporary (`let b = pair().b`) is not dropped with it. (2026-11-17,
+found by the interpreter's drops) A copy field moves nothing (gexpr
+`move`: the temporary is dropped whole, by its drop method: it was
+skipped), and moving a field out of a temporary whose path has a drop
+method is an error (own.hk `tempFieldOf` + noDropOnPath). return/break/
+continue drop in nesting order (`dropJump`: each temporary records
+`cvar.depth`, the scopes nested in its statement go first), as the
+normal path does; they dropped all temporaries, then the scopes.
+A match subject's temporaries live through the arms (gen `matchBlock`:
+the expansion's `let .m` keeps them pending, dropped after the arms,
+before .m; they were dropped before the arms); match.hk copies a
+non-copy field of a temporary whose path has a drop method into .m
+(`clone`). isMatchStart accepts a subject starting with - ! ^ * when a
+`{` follows on the line (`match -x {` read as a subtraction).
+Containers drop their elements last first (2026-11-18, user's call:
+one rule): arrays (dropFn's KArray loop counts down) and maps
+(`eachEntryBack`: last inserted first), like slices, fields, payloads
+and locals; arrays and maps went first first.
+
+## honk check -verify
+
+**honk check -verify** (2026-11-18, phase 3 step 2): check/verify.hk
+writes each function as ownership events (use/move/change/assign/let/
+borrow, a call's args, closures, block/if/loop/choice/fnlit, jumps;
+symbols `<id>o|r|c`, paths as placeOf's), a walk apart from own.hk
+that judges nothing; proof/HonkProof/Verify.lean (exe honkverify,
+VerifyMain.lean) judges them with the fragments' rules (not yet
+proven: step 3). It found two own.hk holes, fixed: orestore matched
+moved fields by string prefix (p.a restored p.ab), and canMoveField
+let a closure body move a field out of a capture. Views too: calls
+name their callee, args their index and view-ness, `native`/`impl`
+facts; Verify.lean finds the growing []T parameters as a fixed point
+from the events (not from views.hk's records). modeldiff.py and
+ownmatrix.py compare it too when HONK_VERIFIER is set.
+Verify.lean's checker is total (fuel, paths as segment lists) for
+step 3's proof. Constant indexes are written by value in placeOf
+(strconv.ParseInt base 0): by spelling, a borrow of xs[1] survived
+xs[0x1] = v (a use after free; errors/index_spelling).
+Step 3 milestone 1 (2026-11-18): proof/HonkProof/VerifySound.lean,
+`checkFn_sound` against Verify.lean's own functions: moves, blocks,
+branches, loops with unlabeled jumps never fault on a big-step machine
+of owned/moved variables (Approx invariant, loopFix's final pass a
+fixed point). Milestone 2: labeled jumps, partial moves. Milestone 3
+(2026-11-19): borrows: the machine keeps the checker's locks (scoped:
+blocks, and a loop's condition/body/post, end theirs) and a validity
+bit per binding, cleared when a place strictly above its target
+changes (`kill`; `[*]` matches any index); reading through a cleared
+binding is the fault, and `approx_kill` shows the checker invalidates
+it too. Verify.lean: `borrow` now reads its place itself, and `scope`
+restores the entry locks (was take k: same result); verdicts
+unchanged. Milestone 4 (2026-11-19): calls and closures: the machine
+mirrors the checker's temporary count and call frames too (`Own.sh =
+Ctx.sh`); an argument's borrow is a temporary lock (mut: the callee's
+change kills what lies below), the callee faults on a lock left
+dangling over storage that went (not stored in place, or moved away),
+on a mut argument strictly above another's place, or on owning what
+another argument borrows; argclo locks captures, capchange/capmove
+kill below the capture, a fnlit whose body can fault (run with its
+captures alive) is the fault. Loop conditions/post may hold calls
+(`FlatL`). Verify.lean: `scope` also restores temp and calls,
+`movedOut` drops the kind test; verdicts unchanged. Milestone 5:
+views (proof/HonkProof/VerifyViews.lean): an accepted summary, read
+as a fragment 10 program over (function, param) pairs (Views.lean
+generalized: ProgOf N), is closed and views go where nothing grows,
+so main_sound_of applies (`checkViews_sound`); checkViews now refuses
+a non-closed fixed point (honkverify prints unattached errors).
+Milestone 6 (2026-11-19): selects (the machine runs any one arm,
+the checker merges all: `choices_arm`); every event kind the IR
+writes is now in SimpleE (loop conditions/post statements stay
+jump-free, as their syntax is).
+VerifySimple.lean decides SimpleL (`simpleL_ok`); honkverify counts
+the functions outside it ("N outside checkFn_sound") and verify.sh
+requires 0: all 63323 are inside.
+
+## asm
+
+**asm**: `asm(in x: "rdi", out r: "rax", clobber "rdx") {` then verbatim
+text up to a line holding only `}`. Parsed and checked (trusted module,
+scalar locals, `out` needs `let mut`, registers per target). Compiled
+(2026-10-31, `asmStmt` in gen.hk) to one LLVM inline-asm call: `in` =
+`{reg}` inputs, `out` = `={reg}` outputs stored back (several: a
+struct), `clobber` = `~{reg}`, plus `~{memory}` (and the flags on
+x86-64); Intel syntax on x86-64 (`inteldialect`); bool travels as a
+byte; `$` in the text is doubled. The ownership pass reads `in`
+operands and treats `out` ones as assignments (borrows of them are
+invalidated). The text is checked (2026-11-03, check/asm.hk, no
+opt-out): registers named (any alias: `asmCanon`) must be declared,
+registers written (first operand by rule, implicit ones by table) must
+be out/clobber, rsp/rbp/rip and sp/x29/x30/x18 are reserved, no
+stack/calls/syscalls/directives, jumps only to labels of the block;
+arm64 adds `~{cc}`. **Memory** (2026-11-05, user's call: for
+AES-NI/SHA-NI-class code): `in x` of a string/[]T/[N]T of plain
+values (`asmMemType`: ffiPlain elements) passes its data address (a
+`ptr` input: an array's own address, a slice's/string's field 0), `mut
+x: "reg"` (parser: keyword `mut` as an operand kind) the same, writable
+(x mutable, not a string; own.hk: read + ochange, like a mut arg).
+Memory operands must have exactly one such base register (`asmMemory`
+in asm.hk; index registers declared as usual, no segments/absolute),
+stores (first x86 operand unless noWrite; arm64 str/stp/st1...) need a
+mut base; arm64 allows plain ldr*/ldur*/ldp/ld1-4 and stores, no
+writeback, no literal loads, lists without ranges. Bounds are the
+text's business. Named labels get `${:uid}` (asmText in gen.hk:
+inlining copies blocks; Intel syntax reads `1b` as binary). Trusted modules are listed in a
+`trusted` file at the root (root-relative paths, `.` for the root dir).
+`_amd64.hk` / `_arm64.hk` files are loaded only for that target
+(`-arch`, default host). No pluggable allocators (decided).
+
+## Struct literals in if/for/match headers
+
+Struct literals in `if`/`for`/`match` headers (2026-11-11: no more
+parentheses): `Name {` there is a literal when `{` is followed by
+`field:` (not a label's `for`) or by `} {` (`looksLikeStructLit`; match
+patterns check the same in `isPatternShape`). Generic `Name[T] {` too
+(2026-11-17, found by the interpreter: it was parsed as a block).
+
+## Backend
+
+**Backend** (`honk build`): emits LLVM IR text directly (no C), compiled by
+clang (`-cc`, `$HONK_CC`, else `clang` on PATH); on Windows it targets
+`x86_64-w64-windows-gnu` (MinGW), so no VS environment is needed; the
+main thread reserves 64 MB of stack there (`-Wl,--stack`; MinGW's 1 MB
+default overflowed json_port's 10000-deep input). Files
+(`check/`): `gen.hk` (Generate, functions, statements, scopes, drops),
+`gexpr.hk` (expressions, calls), `gbuiltins.hk` (built-ins, formatting),
+`gtypes.hk` (layouts, drop/clone helpers, eq helpers), `giface.hk`
+(interfaces, text fns), `gsched.hk` (go, chans, select, stopCheck),
+`gnatives.hk` (native bodies that depend on the program, runtime assembly
+per OS), `consts.hk` (constant values), `irtext.hk` (the runtime in IR
+over libc: calloc/realloc/free/memcmp/write/exit, snprintf/strtod for
+floats, os, time, sched, exec; fixed native bodies; Unicode tables;
+generated once from Go, now edited by hand; raw strings). Supported: integers (overflow
+panics), bool, rune, floats (formatting: shortest round-trip via
+snprintf+strtod, Go's %v rule), strings (shared, counted: cap 0 = static literal),
+errors (null ptr = error.No) with ?err and handlers, structs, enums with is,
+== and formatting of both, []T, *T (null = zero, allocated on first use),
+maps (ptr to %maphdr, null = empty; insertion-ordered entries + open
+addressing index), interfaces (%iface {data, desc}; per-type descriptor
+with drop + method table of thunks; owned = boxed, borrowed = points to
+the caller's value), variadics, methods, function values, constants,
+moving fields out of temporaries, the built-ins. Errors are
+`%err = { %str msg, i64 kinds }`: one bit per sentinel constant of the
+program (max 64; `wrap` keeps them, `Errorf` ORs its error args'),
+`errors.Is` tests a common bit. **std natives** (`fixedNativeBody` in
+irtext.hk, `nativeBody` in gnatives.hk; the checker accepts the keys in
+`check/natives.hk`): a bodyless function compiles with an IR body over
+the runtime/libc: os (fds, args, env, exit, remove, mkdir, getwd, stat,
+read_dir, GOOS/GOARCH; stdin/out/err are never closed), math (LLVM
+intrinsics + libm), unicode (tables from Go's unicode over all code
+points), time, fmt
+(`str_value` via the type descriptor's text fn, `error_from`),
+strconv.strtod/formatFloat (snprintf; FormatFloat is Honk: 'x'/'X' is
+Go's fmtX ported, the other verbs call formatFloat), time.zone_offset/
+zone_name (localtime_r tm_gmtoff/tm_zone; Windows: _localtime64_s +
+_mkgmtime64, no name, before 1970 = 1970's offset), strings.Repeat.
+`Time.Format`/`String` are Go's appendFormat ported to Honk (civil
+dates by Hinnant's algorithm; all of Go's layout constants). std functions are
+compiled only when referenced; fmt is compiled from its Honk source.
+**Goroutines natively, M:N** (2026-10-31; gsched.hk + the sched runtime in
+irtext.hk): a goroutine is a coroutine with its own stack (64 MB
+reserved, committed as used, 16 KB guard; POSIX: mmap + a hand-written
+`honk_ctx_switch` in `module asm` per arch, `ctxIR` in gnatives.hk,
+x86-64 SysV / arm64, freed stacks cached (64); Windows: Fibers, which
+switch the TIB stack bounds and xmm6-15 themselves). Each pool has a run
+queue and worker threads (up to its limit, started lazily by
+`honk_pool_fill`; a worker loop switches to a goroutine and back); the
+main goroutine keeps the main thread (its park/sleep are a condition
+variable). One global lock, held across every switch. park/ready keep
+their meaning (park switches to the worker, ready enqueues). A monitor
+thread wakes sleepers (sleep = state 4 + `@honk_sleepers`) and marks
+goroutines that ran > 10 ms (`preempt`), which yield at their next
+stopCheck (`honk_should_stop`). A native call (read, exec) takes its
+thread out of the pool's count (`pool.native`) so another worker can
+start; a surplus worker retires (passing on queued work: a lost wakeup
+bug once). Goroutines migrate between their pool's threads, so per-
+goroutine state lives in the G record: `%fst` (frame depth, call
+position, frames ring of 64, stack limit; `honk_cur_fst`, noinline) and
+the unwinding depth; only `@honk_cur`/`@honk_wkp` are thread-locals, read
+in noinline functions (compilers cache TLS addresses across calls).
+Programs without `go` keep `%fst` in a thread-local. A `go` in a std
+module counts only when its function is compiled: `generate` then
+runs again with the stop checks on (`Gen.sawGo`; `goExprs` maps each
+go to whether it is in std), so importing os/exec (Start) or context
+costs nothing until used. Deadlock = every
+live goroutine parked. Memory: a parked goroutine costs ~4.6 KB (one 4 KB
+stack page, the record); stacks get MADV_NOHUGEPAGE, since
+with transparent huge pages = always a stack top could take 2 MB.
+Growable (copied) stacks were considered and dropped: they need precise
+stack maps for borrows (pointers into stacks) and would save ~2 KB. `go` builds a heap env + a per-site trampoline (read
+args are copies, dropped after the call; `chan error` result: cap 1,
+refs 2). Chans: ptr to `%chan` (refcount, ring buffer, recv/send queues
+of waiters; null = zero chan, blocks forever, close panics). Copying a
+value holding chans from a place retains them (`move` → cloneFn; chans
+need drop though copy: `plainCopy`). Stop: in programs with `go`,
+`stopCheck` after calls/chan ops/loop iterations unwinds like a return
+once main has returned (`@honk_shutdown` sets dead, wakes all, waits for
+all but those in a native read); a thread-local `@honk_unwinding` depth
+lets the drops run to completion (in the G record). `select`: runtime picks a random ready
+arm; send arms move a variable only if their arm runs. Watchdog
+(2026-10-31): `honk run -max-run d` (default 10s) passes HONK_MAX_RUN
+(ns) to the program; the monitor thread warns once per goroutine that
+runs longer without blocking (G.busy: set when a worker starts it,
+cleared by park/sleep/native, kept across preemption); only programs
+with the scheduler (goroutines) are watched. time.Sleep goes through
+`honk_sleep` (parks a goroutine; it used to block the thread).
+Not yet: nested-string quoting in
+formatted structs treats every valid rune >= U+00A0 as printable (Quote
+itself is exact). Every type's zero value is all-zero bits.
+
+## std gaps filled
+
+**std gaps filled** (2026-11-19, user's call, before honk lsp):
+time.After/NewTimer (C, Reset)/NewTicker/Tick (a thread per ticker,
+dropping ticks C cannot take), Truncate/Round (Go's, from year 1) and
+Compare; os.Stat/Lstat with Size/Mode/ModTime (native `stat_info`:
+statx on Linux, stat$INODE64/stat on macOS, GetFileAttributesExW),
+FileMode (Go's bits, String), Mkdir, Chdir, Hostname, Getpid,
+UserHomeDir, File.Stat (by name), DirEntry.Info, os.Signal; std/log
+(package functions to stderr with LstdFlags, no setters: no global
+mutable state; Logger = a sync.Mutex[io.Writer] handle + prefix +
+flags; no Lshortfile); std/os/signal (check/gsignal.hk: handler counts
++ self-pipe, a watcher thread broadcasts a cond; Notify returns a
+Relay (thread per Notify, `wait(mask, last)`), Relay.Stop instead of
+signal.Stop(c): no chan ==; refcounts per signal restore SIG_DFL;
+NotifyContext, Ignore, Reset; Windows via SetConsoleCtrlHandler,
+untested). examples/os_info, log_basic, signals (skipped under wine).
+Then: crypto/sha1, crypto/md5, hash/crc32, hash/fnv (hash.Hash32/64),
+unicode/utf16 (halves as u16: a rune is never a surrogate), cmp,
+encoding/binary (Append* in place), encoding/csv (Go's reader/writer;
+errors are the sentinels wrapped with Go's text) — examples/ports_more
+= Go's output; testing T.Run (subtests reported under the parent),
+Helper, Cleanup, TempDir; http: a recorder mode of ResponseWriter
+(`rec`: NewRecorder, Result, Code, BodyBytes, Flushed), ServeMux.
+ServeHTTP, ServeFile/FileServer/StripPrefix (fs.hk: Go's redirects,
+index.html, listing, If-Modified-Since; no Range), mime.TypeByExtension
+(Go's built-in table); net/http/httptest (NewRecorder, NewRequest,
+NewServer on 127.0.0.1:0, Close by its Context) — examples/
+httptest_demo. fmt: %q/%s go into []string and [][]string.
+
+## compress
+
+**compress** (2026-11-19, std gaps): std/compress/flate (inflate.hk:
+RFC 1951 from scratch, 9-bit fast table + puff-style slow path,
+RawBytes/AtEOF/Restart for containers; deflate.hk: hash chains with
+zlib's level table, one-step lazy matching, blocks fixed/dynamic/
+stored by size, length-limited codes by rescaling), compress/gzip
+(header fields, multistream), compress/zlib, hash/adler32. Writers own
+their io.Writer: Finish() gives it back; Compress/Decompress in
+memory. Go reads our streams and we read Go's (scratch checks), errors
+are Go's texts; examples/compress_port, fuzz FuzzFlate.
+std/compress/brotli (2026-11-19, user's call; Go has none): decode.hk
+= RFC 7932 whole (prefix codes simple/complex, block switches, context
+maps with inverse MTF, NPOSTFIX/NDIRECT, the static dictionary and its
+121 transforms: tables.hk generated from libbrotlicommon, the
+dictionary base64-decoded on its first reference; window kept as
+history), encode.hk = LZ77 (hash chains by quality, lazy from 5, the
+last distance first) into one block type per category and one literal
+tree, stored blocks when smaller; Writer/Reader as gzip's (Flush = an
+empty metadata block). Every stream /usr/bin/brotli makes (q0-11,
+windows 10-24) decodes; it reads every stream we make;
+examples/brotli_port, fuzz FuzzBrotli.
+
+## regexp
+
+**regexp** (2026-11-19, std gaps, user's call): std/regexp, Go's
+regexp rebuilt on RE2's design (not a line-by-line port): parse.hk
+(recursive descent, Go's error texts and limits: repeat counts,
+nesting, nested repetition; flags i m s U, named groups, \Q..\E, POSIX
+and Perl classes, \p{...} by canonical name over tables.hk: every
+category and script generated from Go's unicode by a Go program;
+code points as ints, since a pattern may name a surrogate), compile.hk
+(Thompson fragments, Go's repeat expansion, nullable x* as (x+)?),
+exec.hk (Pike VM, leftmost-first / Longest, literal-prefix skip),
+regexp.hk (Go's API; allMatches/replaceAll/Split/expand semantics).
+Checked against Go on 49000 random patterns and inputs (0 differ;
+scratch harness), examples/regexp_port (691 cases = Go's output),
+fuzz/stdlib FuzzRegexp (found QuoteMeta slicing inside a character).
+~2x Go's time (no one-pass or backtracking engines).
+
+## slices
+
+**slices** (2026-11-19, freeze review, user's call: Go's names; it
+replaced sort's generic Slice/SliceFunc/SliceStable*/SliceIsSorted*/
+BinarySearch of 2026-10-31): `Sort[T ordered]`, `SortFunc(mut xs, cmp)`
+(heapsort; cmp(a, b) int as Go's), `SortStableFunc` (bottom-up merge
+sort moving elements with `take`), `IsSorted(Func)`, `BinarySearch(Func)
+(int, bool)`, `Contains(Func)`, `Index(Func)`, `Equal`, `Reverse`,
+`Max`/`Min` (panic on empty); natural order is `<` with NaN first. sort
+keeps Ints/Strings/Floats/*Func (less)/*AreSorted/Search* (the compiler
+uses them).
+
+## std in Honk instead of natives
+
+**std in Honk instead of natives** (exact ports of Go; `examples/std_ports`,
+`flag_port`, `big_port` hold Go's output as expected.out): path.*, strings.ToUpper/ToLower/
+EqualFold (over unicode natives; `unicode.SimpleFold` added),
+strconv.Atoi/ParseInt/Quote/Unquote/ParseFloat (syntax in Honk, value by
+the `strconv.strtod` native), time.Duration's String, os.ReadFile/WriteFile.
+Deviation: Unquote of escapes making invalid UTF-8 (`"\xff"`) is
+ErrSyntax (Honk strings are always valid UTF-8). `math.Float64bits/
+Float64frombits` added (the self-hosted compiler needs them); `os.GOOS()`/
+`os.GOARCH()` (the target's) for honk build; `os.MkdirAll` is Honk over
+an `os.mkdir` native. Owning variables get drop flags (cleared on move);
+scopes drop at end/break/continue; temporaries at statement end.
+**Shared exits** (2026-11-04): drop flags start false at function
+entry (stored with the allocas) and every flagged variable is listed
+(`Gen.exitVars`); a return stores its result in `retSlot` and jumps
+to `ret.exit`, a stop check (after `honk_unwind(1)` and its
+temporaries) to `stop.exit`; each exit drops all flagged variables,
+last declared first, once per function (it was once per return: a
+function with 121 returns carried 1679 drops). -24% IR on an HTTPS
+program.
+
+## Native functions
+
+**Native functions**: a function declared without a body (`func Sqrt(x
+float) float`) is implemented natively by the backend (see std
+natives above). Only in trusted modules, only plain
+functions (no methods); keyed `"<module path>.<name>"`. In a project
+module (not std) a bodyless function is a C function instead (FFI).
+
+## SIMD
+
+**SIMD** (decided 2026-11-07, user's call: portable vectors, std
+module + methods; not arch intrinsics, not operators): `std/simd`
+(generated by `scripts/gen_simd.py`) has U8x16 U16x8 U32x4 U64x2 I8x16
+I16x8 I32x4 I64x2 F32x4 F64x2 and 256-bit U8x32 U16x16 U32x8 U64x4
+I32x8 F32x8 F64x4: a struct with one private array field, marked
+`Named.Vector` by the checker (no ordering, no map keys); to the
+backend an LLVM vector type (`namedType` → `<4 x i32>`; `eqFn` compares
+lanes; `dbgSize` aligns to the size), never accessed as a field
+(Of/Array are natives too). As a struct of an array it was scalarized
+by SROA across calls (32 scalar moves per 8 vectors): 3x slower.
+Methods call natives `v_<op>_<type>` (`simdNative`, gnatives.hk);
+`v_store*` count as filling, so views can be stored into. Integer arithmetic wraps; Shl/Shr past the width give 0 (or
+the sign); rotations mod the width; Equal/Less give masks of the
+unsigned shape; Load/Store (element or byte addressed, LE lanes) and
+Get/With are bounds-checked in the Honk wrappers; RotateLanes(k) is a
+switch of constant shuffles (a constant k folds); Interleave Lo/Hi,
+As<type> bitcasts, Sum/Any/All. Pure calls: a std function whose body
+is `return native(names...)` (math/bits or simd natives: `pureFunc`
+in gexpr.hk) needs no call mark or stop check and keeps its callers
+leaves. `honk build/run -cpu c` passes `-march=c` (x86-64-v2/v3,
+native...): the baseline is SSE2 / armv8-a. crypto/chacha20 is std/simd
+now (4 blocks in vectors, one word per vector, a 4×4 transpose at the
+end; the SSSE3/NEON asm is gone): ~1040 MB/s at the SSE2 baseline vs
+1200 for the old asm (rotations by 8 cost 3 ops without pshufb), 1300
+with -cpu x86-64-v2. SHA-512's schedule in U64x2 was 2.7x slower
+(store forwarding: vector stores, scalar and straddling loads; 64-bit
+rotations are 3 ops on SSE2): kept scalar. Not yet: runtime dispatch
+to wider code, byte shuffles (pshufb/tbl), widening multiplies.
+
+## Standard library
+
+**Standard library** (`std/`, embedded in the compiler;
+`$HONKROOT/std` overrides): Go-like `os os/signal log regexp compress/flate compress/gzip compress/zlib compress/brotli encoding/xml encoding/asn1 encoding/gob slices cmp bufio strings strconv math time unicode sort
+path errors io fmt bytes thread routine os/exec flag math/big math/bits math/rand simd encoding/json encoding/hex hash crypto/sha256 crypto/sha512 crypto/hmac crypto/hkdf crypto/subtle crypto/rand crypto/aes crypto/cipher crypto/chacha20 crypto/chacha20poly1305 crypto/ecdh crypto/ecdsa crypto/rsa crypto crypto/x509 crypto/tls encoding/pem encoding/base64 net net/url net/http net/http/cookiejar net/http/hpack net/http/qpack net/quic mime mime/multipart sync context embed testing` (Go's package paths: a nested std directory is its own module, named by its last segment); io/bufio/fmt are built on
+`io.Reader`/`io.Writer`. Mostly Honk, natives for OS/math/Unicode. Sentinels:
+`os.Stat`/`ReadDir` (FileInfo/DirEntry: Name, IsDir). `io.EOF` (File.Read at end), `os.ErrNotExist/ErrExist/ErrPermission/
+ErrClosed`, `strconv.ErrSyntax/ErrRange`; natives attach them
+(`sentinelBits`). Deviations forced by the language: Print* return nothing,
+`strings.Builder.WriteString` returns nothing, `bufio.Writer` flushes on drop, `os.Exit` runs no drops.
+
+## os/exec
+
+**os/exec** (`std/os/exec`, Go's os/exec subset; `import "os/exec"`, used as `exec.`): `Command(name, args...)`
+(LookPath when name has no separator), `Cmd{Path, Args, Dir, Env, Stdin,
+Stdout, Stderr}`, `Run`, `Output`, `CombinedOutput`, `ExitCode()`,
+`String`, `LookPath` (PATHEXT on Windows), `ErrNotFound`; `os.Environ`.
+Errors "exit status N" / "signal: N". Deviations: an os.File stream is
+passed as is (streamed), any other Writer gets the output after the
+command exits, any other Reader is read whole first, a zero stream is
+the null device; empty Env inherits (no nil/empty distinction).
+Start/Wait (2026-11-04): Start runs the same blocking `run` native in
+a goroutine (`runJob`, a one-slot `chan result`), Wait receives it and
+hands the output to non-file Writers (`finish`, shared with Run); no
+Process (pid, Kill) yet. One native `exec.run` (runtime: CreateProcessW +
+exec.cmdLine quoting (Go's EscapeArg) / posix_spawn, pipes drained by
+threads, spawn lock against handle leaks).
+
+## time zones and Parse
+
+**time zones and Parse** (2026-11-05): `Time` = Unix `sec` + `nsec`
++ `mono` + `loc Location{kind 0 Local / 1 UTC / 2 fixed, off, abbr}`
+(the abbreviation packed into an int: Time stays a copy type), so any
+year holds (x509 no longer clamps past 2262); Sub saturates as Go's.
+constants `time.UTC`/`time.Local` (functions until 2026-11-12),
+`FixedZone`, `Date` (normalizing, Local via zone_offset twice), `In`,
+`Location`, `Zone`, `Year/Month/Day/Hour/Minute/Second/Nanosecond/
+Weekday/YearDay/Date/Clock` (`Month` and `Weekday` defined types with
+Go's constants and String, 2026-11-19; Date takes a Month), `AddDate`,
+`UnixMilli`; `Parse`/`ParseInLocation` (parse.hk) = Go's format.go
+parse: every layout element, fractional seconds the layout omits,
+zone offsets matching the local (or given) zone → it, else a fixed
+zone; names: UTC, the zone's own, else fixed offset 0 (GMT+n: n
+hours); Go's ParseError texts. `examples/time_port` = Go 1.27's output
+for 39 parses + Date/AddDate/In/Sub (also under TZ=Asia/Kolkata).
+
+## flag
+
+**flag** (`std/flag`, Honk only; decided: FlagSet + typed getters):
+`NewFlagSet(name)`, define with `fs.String/Bool/Int/Float64/Duration(name,
+default, usage)`, `fs.Parse(args)` (args without the program name),
+read with `fs.GetString/GetBool/GetInt/GetFloat64/GetDuration(name)` (zero
+for an unknown name), `Args/NArg/Arg/NFlag/IsSet/Set/Parsed/Name`,
+`PrintDefaults(mut w)`, `Usage(mut w)`, `ErrHelp`. Go's syntax and error
+texts; Parse returns the error instead of printing (no global
+CommandLine: no global mutable state). `examples/flag_port` holds Go's
+output. `time.ParseDuration` added (exact port, in std_ports).
+
+## math/big
+
+**math/big** (`std/math/big`, `import "math/big"`, used as `big.`; Honk only; decided over capping untyped constants):
+`big.Int` = sign + `[]u32` limbs (normalized; zero has none). Values,
+not receivers (Go's `z.Add(x, y)` aliasing can't be expressed):
+`x.Add(y)`, Sub, Mul, Quo/Rem (truncated, like `/ %`), Div/Mod/DivMod
+(Euclidean), QuoRem, Lsh/Rsh(n int) (Rsh floors), And/Or/Xor/AndNot/Not
+(infinite two's complement), Neg, Abs, Cmp, CmpAbs, Sign, BitLen,
+Int64/IsInt64, Uint64 (low bits of |x|, like Go)/IsUint64,
+String/Text(2..36), `NewInt`, `NewUint64`, `big.Parse(s, base)` (base 0 =
+Go literal syntax with prefixes and underscores). Division: schoolbook
+multiply, short division for one limb, else bit-by-bit (fine for
+constants). Division by zero panics through an integer division.
+`examples/big_port`: every operation on 20 edge values pairwise (and
+Parse cases), with Go's math/big output. In place (2026-11-11, zero
+cost): `z.Set(x)`, `SetInt64`, `AddAssign`, `SubAssign`, `MulAssign`,
+`LshAssign(n)`, `RshAssign(n)` change z by one operand in its own limbs
+(Go's z.Add(z, y) would borrow z twice); Parse accumulates in place.
+`examples/big_inplace` checks them against the value forms.
+
+## Interfaces
+
+**Interfaces** (Go-style, implicit): `interface W { mut Write(d []u8) (int, error); Embedded }`.
+Method receiver modes must match (a read method serves a mut one).
+Borrowed (interface params: no allocation; never assigned whole) and owned
+(vars, fields, slices: hold the value). `is` tests types: `w is os.File(f)`, `v is []int(xs)` (any type: `IsExpr.HasType/Type`),
+`v is int(n)`, `v is Stringer(s)`. Zero value holds nothing (NilIface;
+method call panics). `any` = empty interface. Not copy, not clonable, no ==.
+
+## Variadics
+
+**Variadics**: last param `name ...T` (read borrows) or `name own ...T`;
+never mut. Callee sees `[]T`; `xs...` spreads a slice (only argument for
+the variadic part). CallInfo.Params is expanded per argument.
+
+## Threads and explicit pools
+
+**Threads and explicit pools** (2026-11-12, the approved threads/pools
+design: no `go` keyword, no default pool, `p.Go` on pools the program
+makes; thread.Pool stores the runtime id + 1, so the zero Pool holds
+none: p.Go panics on it (gexpr CallPoolGo), Size/Resize too;
+Pool.IsZero; thread.Default, routine.SetMaxThreads/MaxThreads gone;
+the runtime's pool 0 is unused by user code now). std: http.Server.Pool
+(required: Serve/serveTLS/ServeHTTP3 return ErrNoPool; the package
+functions use `cpuPool()`, NumCPU threads), connections and h2/h3
+handlers on it; client h2/h3 loops, waitConns, exec.Start are threads.
+`time.AfterFunc(d, own f) Timer` / `Stop` (2026-11-12): timers in
+`@honk_timers` that the monitor fires (`honk_timers_due`, each tick;
+natives std/time.after_func/stop_timer set schedUsed), f on a thread
+(`honk_spawn_locked` + `honk_timer_run`); a pending timer, like a
+thread, forbids deadlock reports (`honk_none_outside`); context's
+WithDeadline uses one (node.timer, stopped in cancelState) instead of a
+goroutine polling every 50 ms. `p.Go(own func() {...}())`: the parser
+takes `own` on a called literal as the literal's (args); the formatter
+indents a line that closes a bracket like the line that opened it.
+`thread.Spawn(f(args))` (checker `threadSpawn`, CallThreadSpawn,
+PoolGos like p.Go; gen: goStart with pool "-1", no sawGo) runs f on an
+OS thread (`honk_spawn`: a G record bound to it, `%gr` field 24 = 1,
+outside honk_live/honk_gs; `honk_bound` = main or a thread: park,
+ready and sleep wait on its cond like main's; never blocked-counted,
+never stopped (should_stop false), no native accounting;
+`@honk_threads` > 0 forbids deadlock reports, the last thread's exit
+checks for one). Threads end with the process without drops.
+**Per-channel locks** (2026-11-12): `%chan` field 10 is its lock
+(`honk_mx_*`, pthread mutex / SRW lock; `honk_cmx`); an operation holds
+only it. One that must wait takes the scheduler's lock (a goroutine:
+honk_park) or its thread's own (`%gr` field 25, `honk_th_wait` on its
+cond, the wake flag consumed) BEFORE releasing the channel's; a waker,
+holding the channel's lock, takes the same one (`honk_wake_g`): order
+always channel, then scheduler/thread. select locks its distinct
+channels in address order (`honk_sel_locks`). A wait ended by
+shutdown re-locks and checks whether a waker completed it meanwhile.
+**Claims** (2026-11-16, found by the TLA+ model proof/tla/Chan.tla,
+scripts/tla.sh, nightly): a waiting select's waiters share one st,
+queued on channels whose wakers hold different locks; honk_q_pop read
+st.done and honk_wake wrote it later, so two wakers could both complete
+one select (a value lost, its sender told it was delivered; the next
+select hung). Now q_pop claims by cmpxchg 0 → 1 (`honk_q_has` loads
+atomically). Also: a select whose ready-looking arm was claimed
+meanwhile runs try_send/try_recv in vain; it returned as if sent, or
+closed; it now looks again (`again`), and its find loop, unbounded
+when readiness changed after counting, read past the arms (a
+segfault). examples/select_race (hung within ~100 rounds before).
+proof/tla/ChanFull.tla (2026-11-18) models what Chan.tla left out:
+close, select send arms and their "again", the shutdown's abandon
+paths, threads' own wait locks; five scenarios x capacities 0/1, and
+three planted bugs (the old as-if-sent, unlock before the wait lock,
+dropping a taken value) must be caught. Nothing new found.
+8 independent thread ping-pong pairs: 6.4 s → 0.54 s (1 pair 0.52 →
+0.38). Spawned threads reserve 64 MB stacks; thread.Spawn calls
+honk_spawn directly (no honk_go: coroutine/worker code unreferenced,
+though park/sleep still reference some).
+
+## Thread pools
+
+**Thread pools**: `thread.NewPool(n)` (thread.New() removed 2026-11-19);
+`p.Go(f(args))` starts a goroutine on that pool (CallPoolGo, PoolGos);
+there is no default pool. A goroutine holds a pool slot
+while running and releases it while waiting (park, native call). Pools are
+detached handles. `routine`: ID, Name, Count, Yield, NumCPU.
+
+## Stability and honk doc
+
+**Stability and honk doc** (2026-11-16, decision 4): from 1.0 the
+language and std change only compatibly, except what a doc comment
+paragraph starting "Experimental" marks (on a declaration, or in the
+module's doc comment for the module), and the asm statement (2026-11-19,
+spec only: a language feature): net/quic, net/http/qpack, simd
+(also in scripts/gen_simd.py's header), HTTP/3 in net/http
+(ListenAndServeHTTP3, ServeHTTP3, Client.HTTP3's field comment), the
+QUIC parts of crypto/tls. `honk doc` (doc.hk; `load.Sources` finds a
+std/project/required module's files) prints a module's doc comment
+(one starting "Package <name>" preferred, then the file named after
+the module) and exported declarations from their source lines
+(unexported fields hidden, methods under their type), or one
+declaration; marks experimental ones; `honk doc std` lists std
+(internal modules hidden). The suite checks every std module has a
+"Package <name>" doc (tests/main.hk checkDocs); the format check now
+covers fuzz/, interop/ and the root's .hk files.
+
+## std imports have no prefix
+
+**std imports have no prefix**: `import "strings"`, `import "math/big"`; `std/x` is an error; a
+project dir named like a std module makes the import ambiguous (error).
+Internally std modules keep the path `std/<name>` (natives, trust).

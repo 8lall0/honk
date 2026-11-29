@@ -1,0 +1,1116 @@
+# Honk — implementation notes
+
+How the runtime, backend and standard library are built, with the history
+of each piece (dates, measurements, what was tried and dropped). Moved out
+of `CLAUDE.md`; read the entry for an area before changing it. The language
+decisions are in `docs/decisions.md`; the open limits stay in `CLAUDE.md`.
+
+# Self-hosting (done 2026-10-30)
+
+The compiler was ported from Go phase by phase, each validated as
+byte-identical to the Go implementation (tokens, AST dumps, loader, checker
+errors on every example + a 48-program corpus, then LLVM IR on every example
+for windows/linux/darwin), then a stage1 → stage2 bootstrap whose IR is the
+fixed point (executables differ only by the PE link timestamp). Then
+(user's call) Go was frozen (later removed: the seed replaces it) and the compiler moved to the
+root; tests became `honk run tests`. Lost with the Go tests: the -max-run
+watchdog test, the stop-drops-goroutine-values test (unordered output),
+exec argument round-tripping (needed the test binary as helper), and the
+interpreter's richer panic messages (operand values, deadlock goroutine
+list); the error cases now expect the native messages. (Both are back
+natively: operand values, stack traces, and since 2026-11-03 the
+panicking goroutine's label `in goroutine 2 (worker)` and, for a
+deadlock, `goroutine N (name): blocked in recv at pos` per goroutine,
+from G fields set by `honk_park(g, op, pos)`; `honk_panic_more`.) Bootstrap (user's call, 2026-10-30): full self-hosting with a seed. The
+compiler evolves freely, built by the previous honk binary; a feature
+reaches the compiler's own sources in two steps (add it, rebuild, then use
+it). From scratch: clang compiles seed/honk-<os>.ll (the compiler as IR,
+std embedded) and that builds HEAD. `honk run tests -seed` checks it; when
+the seed can no longer build HEAD (HEAD uses something newer), regenerate
+it with `-update-seed` (after building HEAD with the current binary). The Go
+stage0 and the commit chain were removed (they live in the history).
+Porting found backend bugs, now fixed: clone of a `*T` cloned the pointee;
+moving a string out of an element of a temporary double-freed; temporaries
+in the right operand of `&&`/`||` were dropped when it did not run.
+Decisions: AST = owned tree of structs/enums, every node with a
+program-wide `Id` (side tables keyed by id), optional nodes = the enum's
+first variant (`TNone/SNone/ENone`), recursive children `*T`. Language gaps
+found while porting, all addressed 2026-10-30: `unbox`, `*T` arguments,
+single `is` tests without else, local borrows, raw strings, partial moves.
+The compiler uses them (irtext.hk is raw strings; 15 clones became
+borrows; most others are real conflicts with `g mut` methods).
+
+# Runtime, backend and std
+
+## Panics in goroutines
+
+A goroutine that panics in compiled code unwinds alone (panic isolation, below); one
+panicking in the runtime (view checks, OOM, rc) still aborts. (A stopped
+goroutine now drops the owned arguments and struct-literal fields it had
+already evaluated: `pend`/`unpend` register them as flagged temporaries,
+only in programs with `go`; examples/stop_drops.)
+
+## M:N scheduler deviations
+
+M:N scheduler: built (see Goroutines natively). Deviations from the plan:
+64 MB stacks (not 1 MB: deep recursion keeps working), Windows uses
+Fibers instead of assembly, the main goroutine keeps its own thread (not
+a worker of pool 0), sleepers are a list the monitor scans (not a heap).
+arm64 Linux runs every test in CI under qemu-user (2026-11-04: an
+amd64 honk cross-builds an arm64 one, static, clang
+--target=aarch64-linux-gnu; error cases for one arch say `// arch: X`
+on their second line); macOS is only assembled, not run.
+Since 2026-11-11 GitHub Actions is unavailable (free tier used up):
+`scripts/ci-local.sh` runs the same jobs locally (the cross ones
+build with the native honk through HONK_OS/HONK_ARCH and run under
+qemu-aarch64 or wine; under wine stdin_args is skipped, argv[0]
+being the .exe's path, and native_exec without a Windows go.exe). The
+-max-run watchdog lives in the monitor thread.
+
+## sync
+
+**sync** (decided 2026-10-30, pure Honk on generics + closures): `Mutex[T]` is a
+one-slot `chan T` holding the value (`Lock(func(v mut T))` recv/lend/send;
+copy handle, counted like chans); `Map[K comparable, V clonable]` behind a
+Mutex (Set/Get/Has/Delete/Len/Keys/Update); `WaitGroup` (Add/Done/Wait).
+
+## rc T
+
+**rc T** (decided 2026-11-03, built-in, `KRc`, parser: `rc` followed
+by a type; `TRc`): a copy handle (like chan): ptr to `{ i64 refs, i64
+state, i64 weaks, T }` (`rcBlock`, value at index 3), copy = `@honk_rc_retain` (atomic), drop =
+release, the last drops T and frees. `rc(own v)` built-in; methods
+(`rcMethod`, CallRcMethod): read(f func(T)), update(f func(mut T)),
+get() T (clone), set(own v), count(). State: 0 free, n readers, -1
+updating; a conflicting access panics (`@honk_rc_read/write`, never
+waits; sync.Mutex waits). == is identity; zero rc = null, methods
+panic. Cycles leak unless broken by `weak T` (`KWeak`, `r.weak()`,
+`w.upgrade() (rc T, bool)`, == identity, prints `weak`):
+weaks starts at 1 for all the handles; the last rc drops T then
+`@honk_rc_unweak`, the last weak frees the block; upgrade CASes refs
+up from > 0.
+
+## context
+
+**context** (decided 2026-11-03: cancellation is std, not language;
+pure Honk on chans): Go's context without values. `Context` is a copy
+handle (done chan, state in a one-slot `chan node` holding err + the
+children's done/state chans); cancel closes done, then the children's;
+a child canceled first removes itself from its parent. WithTimeout/
+WithDeadline start an `expire` goroutine that sleeps in <= 50ms steps
+(ends soon after an earlier cancel).
+
+## Backend gaps
+
+Backend gaps: none known. (`go f()` through a
+func value is named at run time after the function it holds:
+`@honk_fn_name` over a table of `.fv` thunks and literals; a literal is
+`func literal at file:line`, also its frame name in traces.)
+
+## Stack traces
+
+**Stack traces** (2026-10-31): panics print the panicking thread's
+frames like the interpreter (`    in f (called at file:line)`, a
+goroutine's first frame `(go at file:line)`), innermost first, up to 30
+lines, runs of the same frame as `... repeated N more times`, then
+`... N more calls`. **From tables** (2026-11-11, zero cost; it was a
+shadow stack: ~5% at run time, +13% code): every build without
+-notrace carries DWARF (`Gen.lines`: gdebug's markers and dbgAttach,
+emissionKind FullDebug without variables or types, since LineTablesOnly
+drops the subprogram of a function with nothing inlined in it; names
+module.function without `std.`, Go-style: `main.walk`, `fmt.Println`;
+helpers/thunks/runtime DIFlagArtificial; a go trampoline's call has the
+go statement's position). On a panic `honk_trace` (traceIR) captures
+the return addresses (backtrace / RtlCaptureStackBackTrace, 1024),
+reads the executable with stdio (`honk_read_self`: the os natives
+would take the scheduler's lock, held by a deadlock's panic) and calls
+`std/internal/trace`'s Print (loaded into every program by the loader,
+compiled only with traces): ELF/PE sections, DWARF 4 DIEs (subprograms,
+inlined subroutines, ranges) and line programs; frames = each address's
+chain of inlined functions, artificial ones skipped; a frame's "called
+at" = the inlined call's position, else the next Honk frame's line
+(`go at` from a trampoline, none from C main); the C main's DWARF
+address against `@main` gives the load bias. A full capture ends in
+`... more calls`. macOS keeps DWARF outside the executable: no frames
+there. Stripping removes them too. Code: .text 2.57 → 2.27 MB, .rodata
+2.68 → 2.36 (the compiler; DWARF 1.2 MB on disk, not loaded); clang
++3%. `-notrace` drops the DWARF (and the module).
+
+## Windows UTF-8
+
+**Windows UTF-8** (2026-10-31): argv from GetCommandLineW +
+CommandLineToArgvW (`@honk_win_args` at startup), getenv from
+GetEnvironmentVariableW, environ from GetEnvironmentStringsW (without
+the hidden `=C:` entries), converted with `honk_narrow`.
+
+## Native panics
+
+**Native panics** (2026-10-31): overflow messages show the operands and
+the exact result, as the interpreter did (`integer overflow: 200 + 100 =
+300 does not fit in u8`, `-(-128)`, `u8(300)`): computed in i128 on the
+panic path only (`arithPanicIf`, `@honk_panic_arith/neg/conv`). Stack
+overflow (2026-11-11: guard areas, zero cost on Linux/macOS; it was a
+check at every function's entry, ~4%): `faultIR` in gnatives.hk
+installs a SIGSEGV/SIGBUS handler (`honk_signals_init` in @main) on a
+256 KB signal stack per thread (`honk_thread_stack`, in
+honk_thread_entry too); a fault within 64 KB of the stack pointer (from
+the ucontext; offsets per OS/arch) is an overflow: `honk_overflow(pc)`
+backtraces and calls std/internal/trace's Overflow (`panic: stack
+overflow in main.down`, at the fault's line, the trace with the fault's
+pc taken as is); other faults get the default action. Main thread: the
+kernel's guard gap; goroutines: their 16 KB guard. Honk functions carry
+`uwtable` (arm64's unwind tables are otherwise exact only at calls, and
+libgcc crashed unwinding from a prologue) and "probe-stack"="inline-asm"
+(a frame over a page cannot jump the guard). **Windows** (2026-11-12,
+user's call, untested: wine raises STATUS_STACK_OVERFLOW only on the
+last page, with no room left, and its fibers hung, so the wine job
+skips stack_overflow): a vectored exception handler
+(AddVectoredExceptionHandler; SetThreadStackGuarantee 64 KB per thread
+and fiber via honk_thread_stack/coro_enter) captures the frames and
+prints from a new thread (CreateThread + wait), Rust's way; __chkstk
+probes big frames. The per-function check and `%fst`'s limit are gone
+on every OS. A main-thread stack limit over 1 GB (`ulimit -s
+unlimited`) is lowered to 1 GB at startup (`honk_signals_init`:
+getrlimit/setrlimit), as Go caps stacks: without a guard to hit, a
+runaway recursion took all memory (20 GB and the OOM killer, running
+the suite unlimited under ASan). Child processes inherit the 1 GB.
+Functions carry "disable-tail-calls" so clang keeps runaway recursion
+recursive.
+
+## Own receivers
+
+**Own receivers** (2026-10-31): an own interface method call moves the
+interface value (clearing its drop flag) and frees the box after the
+thunk moved the value out (it used to double-free); `go x.M()` on an
+interface does the same in its trampoline (`honk_method` lookup). An own
+method through a box (`*T`, `**T`) consumes the boxes like `unbox`
+(`unboxValue`), in calls and in `go`.
+
+## C variadics
+
+**C variadics** (2026-11-04): a C function's last param `args ...any`
+(or `...T` of a cVarOK type) is C's `...`. Each call's extra arguments
+are checked after all C functions are known (`checkCVarArgs`, from
+`c.cVarArgs` recorded in variadicCall with the argument's pre-default
+type `c.argRaw`) and recorded in `Info.CVarArgs` (call → types:
+untyped int constant → i32 if it fits, else int; rune constant → i32).
+The backend makes one wrapper per C function + type list (`cVarCall`,
+`g.cvarFns`, `externBody` with nfixed): promotions (bool, i8/u8,
+i16/u16 → i32), strings as `honk_cstr` copies, call `call R (fixed,
+...) @f(...)`; LLVM does the per-target varargs rules. No spread, no
+structs in the `...`.
+
+## FFI
+
+**FFI** (2026-11-03, ffi.hk): a bodyless function in a trusted
+*project* module (std's are natives) is a C function of the same name
+(`Info.Externs`, `externDecl` checks the types: scalars, read string
+→ `honk_cstr` copy freed after, []u8 read/mut → its buffer; one scalar
+result; mut scalars and structs/[N]T of scalars (`ffiPlain`) by
+address; callbacks: a `func` param of scalars, the argument a named
+top-level function (`checkCallbackArgs`); the backend makes a C-ABI
+thunk per function (`cThunk`: leave_native, call, enter_native) and
+the wrapper finds it by the value's .fv code in `@honk_cb_table`
+(`honk_cb_lookup`, panics if absent)). A callback runs only within a
+C call Honk made on that goroutine (2026-11-12, audit): `honk_enter_c`/
+`leave_c` around each C call count `c_depth` (`%gr` field 21; a
+thread-local `@honk_c_tl` without goroutines), the thunk's
+`honk_cb_enter` requires > 0 (and sets 0 while the Honk function runs);
+a thread Honk did not start (no thread state, signal stack, G), a
+signal handler over Honk code, or a late call (atexit) prints `fatal:
+a C callback was called outside a call to C` and `_exit(2)`
+(examples/errors/c_callback_late). Attaching foreign threads (Go's
+needm) is not done. **Cheap C calls** (2026-11-12, 63 → 6 ns with
+goroutines; 3 ns without): enter_c marks the goroutine in C (`%gr`
+field 22: 0 Honk, 1 in C, 2 counted) with no lock, leave_c CASes 1→0;
+the monitor (`honk_nat_check`, each tick, for the goroutine on every
+busy worker and main) counts a call seen in C on two ticks in a row
+(CAS 1→2, then the old enter_native accounting: native count, main's
+cond, pool.native, pool_fill, busy flag) and ticks again within 1 ms
+after a first sighting (`honk_nat_soon`; field 23 is the mark); leaving
+a counted call takes the lock to undo it (`honk_nat_back`). So a
+blocking C call frees its pool slot within ~1-11 ms (Go's
+entersyscall/sysmon). std natives that block (read, accept, exec)
+keep the eager enter/leave_native: a delayed handover would add
+latency to servers. Structs by value (2026-11-04):
+`own p S` (`ffiByValue`: a struct of scalars, no drop, not empty) and
+struct results; the backend applies the C ABI itself (`cPass`, C
+layout from `cSize`/`cFields`): Windows x64 1/2/4/8 bytes as iN, else
+by address / sret; arm64 HFA (<= 4 doubles) as [N x double], <= 16
+bytes as i64/[2 x i64], else by address / sret; x86-64 SysV <= 16
+bytes one i64/double per eightbyte (registers counted: byval when they
+run out), else byval / sret. Values go through a zeroed 32-byte+
+scratch alloca, so coerced loads never read past it. Checked against
+clang's lowering on all four targets. The backend wraps it (`externFunction`, enter/leave_native)
+and declares the symbol unless the runtime already does. `link <lib>`
+lines in honk.mod → `-l<lib>` (`load.Links`). A `link` line needs a
+trusted project module in the program (`checkLinks`, 2026-11-12:
+linking runs the library's constructors). C functions count as not
+growing their []u8 (views can be passed).
+
+## Views
+
+**Views** (2026-11-03): `x[lo:hi]` (`IndexExpr.Slice`, `Hi`; bounds may
+be ENone) of a []T, [N]T (→ []T) or string (→ string), a read-only
+borrow: a place with `PlaceInfo.view` at path `base[*]`, so local
+borrows (`let v = xs[1:3]`), invalidation and range work as for
+elements; `omove` rejects it (not moved/stored/returned/own), no mut
+args, no assignment, no `let mut`. Backend (`view` in gexpr.hk): a
+header in an alloca, bounds by `@honk_view_check` /
+`@honk_str_view_check` (char boundaries); string views have cap -1
+(cap 0 = static literal, whose clone is shallow), slice views cap 0;
+never dropped. The formatter keeps `xs[1:3]` unspaced (`viewCol`).
+Mutable views (views.hk): `f(mut xs[a:b])` only if f's param never
+grows: the checker records direct growth (append/truncate/take,
+assignment, whole mut borrow, mut capture, natives except
+os.read_fd) and param→param mut edges (`argCallee`, captured at the
+top of checkArg), then a fixed point after the ownership pass
+(`checkViewArgs`); function values count as growing. Interface
+methods (2026-11-11): a call's callee is `ifaceBase - k`
+(`viewCallee`, `c.ifaceCallees`), linked by `ifaceEdges` to the same
+parameter of every implementing method (closed world), so views reach
+io.Reader.Read, cipher.Block.Encrypt (GCM's buffers are stack arrays
+now; http's reader reads in place).
+
+## Fixed arrays
+
+**Fixed arrays** (2026-11-03): `[N]T` (`KArray`, `TypeInfo.Len`; N a
+constant expression, `arrayLen`/`lenValue` in check.hk, also through
+named constants), stored in place (LLVM `[N x T]`), copy iff T is;
+`[N]T{...}` (`ArrayLit.Fixed`/`Len`; missing elements zero), index
+bounds-checked (constant index checked at compile time), `len` constant,
+range like slices, ==/</map keys/clone/drop/format element by element
+(`arrayLoop`/`arrayEnd` helpers loop, never unrolled). `a[:]` views it
+as a []T; on an interface, `v is [2]int(a)` tests it like any
+composite type.
+
+## honk test
+
+**honk test** (2026-11-04, Go-like): `_test.hk` files belong to the
+module in their directory; the loader keeps them only for the main
+module of check (`LoadModule`) and test (`LoadTest`), never for
+dependencies or build/run. `LoadTest` scans them for `TestXxx` (one mut
+param; no result, or error → `M.RunErr`) and parses a generated file
+into the module (`<honk test main>`, `import honktesting "testing"`,
+path rewritten to std/testing) whose `honkTestMain` calls
+`testing.M.Run`/`RunErr` per test; `Program.Entry` names the function
+the backend's @main calls (default main). std/testing is pure Honk:
+`M` reads `-test.run`/`-test.v` from os.Args, always prints
+`=== RUN` lines (honk test drops them without -v and uses the last
+to name a test that panicked), `--- FAIL/PASS/SKIP: name (0.00s)` +
+logs, then PASS/FAIL and exit 1. The test runner's `test` marker runs
+`honk test <args> dir` on an example, durations normalized
+(`noTimes`).
+
+## math/rand
+
+**math/rand** (2026-11-04): Go's math/rand/v2 + PCG-DXSM ported
+(`rand.New(seed1, seed2)` = Go's `rand.New(rand.NewPCG(s1, s2))`;
+`examples/rand_port` holds Go's output). No global generator (no
+global mutable state): a `Rand` value, `let mut`. Bad bounds panic
+through a division by zero or a u64 conversion (std has no panic
+built-in).
+
+## encoding/json
+
+**encoding/json** (2026-11-04, no reflection): `json.Value` enum
+(Null, Bool, Num(text) (Number until 2026-11-20), String, Array, Object([]Member) in order);
+Parse = Go's validation + messages (as of Go 1.27: "invalid escape
+sequence `\x` in string", "exceeded max depth" past 10000), then the
+tree; Marshal/MarshalIndent = Go's encoder (HTML-safe escapes,
+U+2028/9, floatEncoder via `json.Float`). `examples/json_port` holds
+Go 1.27's output for 60 texts (embedded cases.txt).
+
+## net
+
+**net** (2026-11-04, `std/net`, TCP only): `Listen(network, addr)`
+→ `Listener` (Accept, Addr, Close), `Dial` → `Conn` (Read/Write: an
+io.Reader/Writer; Close, CloseWrite, LocalAddr/RemoteAddr as strings;
+both close on drop, a zero one is closed), `ParseIP`/`IP` (16 bytes,
+IPv4 mapped; String/Equal/IsLoopback/IsUnspecified), SplitHostPort,
+JoinHostPort, LookupPort (Go's built-in service names), LookupHost,
+`ErrClosed`. Errors are Go's OpError texts ("dial tcp 127.0.0.1:1:
+connect: connection refused"; strerror lowered on POSIX,
+FormatMessageW in US English on Windows with Go's call names
+connectex/acceptex/wsarecv/wsasend); `:port` listens dual-stack on
+[::] (IPV6_V6ONLY off; IPv4 if no IPv6). Dial tries each resolved
+address in turn (getaddrinfo order), the first error wins. Runtime
+(check/gnet.hk, emitted only when a net native is compiled:
+`Gen.netUsed`): thin natives (`sock_*`, `lookup` into 17-byte
+records, `error_text`) returning errno/WSA codes; blocking calls run
+between enter/leave_native, so each blocked Accept/Read holds a
+thread (on macOS/Windows; Linux has the poller, below); sockets close-on-exec (SOCK_CLOEXEC/accept4,
+macOS fcntl + SO_NOSIGPIPE, Windows WSA_FLAG_NO_HANDLE_INHERIT),
+sends never raise SIGPIPE (MSG_NOSIGNAL). Windows links ws2_32 always
+(after the objects; it adds nothing unused). `fillsOnly` (stmt.hk):
+natives that only fill their mut []u8 accept views. Examples:
+net_echo, net_many (40 concurrent clients by name/IPv4/IPv6),
+net_port (parsing/formatting vs Go 1.27's output). Deadlines
+(2026-11-04): Conn.SetDeadline/SetReadDeadline/SetWriteDeadline,
+Listener.SetDeadline, DialTimeout(network, addr, ns); past it,
+`os.ErrDeadlineExceeded` ("i/o timeout", new in os; `time.IsZero`
+added). Each Read/Accept/Write chunk first waits with `sock_wait`
+(poll / WSAPoll) for the time left; a timed connect is non-blocking
+connect + poll (Windows: select, as WSAPoll missed refusals) +
+SO_ERROR, -1 meaning timed out. A write's chunk can still block past
+the deadline once poll says writable (documented). arm64 CI links
+statically, so its cc wrapper passes -Wl,--no-warnings (static glibc
+warns about getaddrinfo). Unix sockets (2026-11-13): Listen/Dial "unix" (natives sock_open_unix/bind_unix/connect_unix, sockaddr_un per OS, Listener.path removed by Close/drop; Windows: WSAEAFNOSUPPORT); examples/net_unix. Not yet:
+net/http.
+
+## net/url
+
+**net/url** (2026-11-04, `std/net/url`, a port of Go 1.27's): Parse,
+ParseRequestURI, URL (Scheme, Opaque, User, Host, Path, RawPath,
+OmitHost, ForceQuery, RawQuery, Fragment, RawFragment; String,
+EscapedPath, RequestURI, Hostname, Port, IsAbs, Query,
+ResolveReference), Values (Get/Set/Add/Del/Has/Values/Keys, Encode
+sorted, ParseQuery), Query/PathEscape/Unescape. Deviations: User is a
+Userinfo value with `Set`, not a pointer; bracketed hosts checked by
+net.ParseIP (zone allowed) with a shorter error; escapes that make
+invalid UTF-8 are an error (Honk strings). `examples/url_port`: 178
+lines identical to Go's (main.go.txt beside it).
+
+## net/http
+
+**net/http** (2026-11-04, `std/net/http`; decided: handlers are own
+funcs, server + client over HTTP/1.1, no TLS yet): `ServeMux` with
+`HandleFunc(pattern, own func(w mut ResponseWriter, r mut Request))`,
+Go 1.22 patterns ("[METHOD ][HOST]/path", {name}, {name...}, {$},
+trailing / = subtree; precedence host, then segment by segment
+literal > {x} > {x...}, then method; GET takes HEAD; identical
+patterns panic; 307 redirects to the clean path or a trailing slash
+as Go 1.27; 404, 405 + Allow). The server clones the ServeMux per
+connection (`go serveConn(own c, clone(handler), limits)`: captures
+must be clonable; shared state via sync/rc). Server{Addr, Handler,
+Read/Write/IdleTimeout, MaxHeaderBytes 1 MB, MaxBodyBytes (0: none)},
+ListenAndServe, Serve. Bodies were whole `[]u8` until 2026-11-15
+(now streamed: see Streaming bodies at the end):
+Request{Method, URL url.URL, Proto, Header, Body, ContentLength,
+TransferEncoding, Close, Host, RemoteAddr, RequestURI, Pattern;
+PathValue, FormValue, UserAgent}. ResponseWriter: `w.Header` field
+(not a method), WriteHeader, Write (Go's 2 KB bufio semantics: fits →
+Content-Length, else chunked streaming; Content-Type sniffed by
+DetectContentType, Go's sniff table), Flush; framing/keep-alive/
+HTTP/1.0 rules ported from Go's chunkWriter.writeHeader (header order:
+sorted handler headers, then Date, Content-Length, Content-Type,
+Connection, Transfer-Encoding). Request reading = textproto's rules
+(folded lines joined, keys with spaces kept then "invalid header
+name", Go's 400/431/501/505 texts, 100-continue, chunked bodies with
+trailers); 431/413 close with CloseWrite + 500 ms (Go's
+closeWriteAndWait: else Windows resets and loses the reply).
+`examples/http_port`: 44 raw requests answered byte for byte as Go
+1.27's server (main.go.txt; Date masked), on Linux and Windows.
+Client: Get/Head/Post/PostForm/Query, Client{Timeout}.Do, NewRequest;
+`NewClient()` pools kept-alive connections (2026-11-04: a
+`sync.Mutex[idlePool]` shared by the Client's copies;
+MaxIdleConnsPerHost 2, IdleConnTimeout 90s as Go's; a request that
+fails on a reused connection before any byte of an answer is sent
+again on a new one if idempotent, as Go's); the zero Client (used by
+the package functions: no global state) opens one per request. Up
+to 10 redirects (303 → GET; 301/302 → GET except for GET/HEAD/QUERY),
+errors as Go's url.Error ("Get \"u\": ..."). QUERY
+(draft-ietf-httpbis-safe-method-w-body): `Method*` constants incl.
+MethodQuery, sent with a Content-Length, idempotent, FormValue reads a
+urlencoded QUERY body.
+Cookies (2026-11-05, cookie.hk, Go's cookie.go as values: Cookie,
+SameSite* ints, ParseCookie, ParseSetCookie, String, Valid, SetCookie,
+Request.Cookies/CookiesNamed/Cookie (ErrNoCookie)/AddCookie,
+Response.Cookies; invalid bytes dropped without logging; an unset
+Expires is the zero Time, Honk's being 1970) — `examples/cookie_port`
+= Go 1.27's output. Forms (2026-11-05): `std/mime` (ParseMediaType
+with RFC 2231 continuations/encodings, FormatMediaType; Go's errors;
+an encoding giving invalid UTF-8 is refused) and `std/mime/multipart`
+over whole bodies (Reader: NextPart/NextRawPart with Go's boundary
+rules, bare-LF bodies, preambles, transport padding, quoted-printable
+decoded; ReadForm → Form{Value, File []FileHeader{Filename, Header,
+Size, Content}}; Writer keeping its bytes: WriteField, WriteFile,
+WritePart, SetBoundary, FormDataContentType, Close, Bytes; Header with
+canonical keys); Request.MultipartReader/MultipartForm (parsed per
+call: requests are read-only)/FormFile/PostFormValue, FormValue reads
+multipart too; `examples/multipart_port` = Go's output. Graceful
+shutdown: `Server.Context` (done → stop accepting, connections finish
+their exchange, idle ones close, HTTP/2 GOAWAY, HTTP/3 closes after
+its requests; Serve returns ErrServerClosed after `drain`, bounded by
+ShutdownTimeout): accept and idle waits poll the context every 100 ms
+(`shutdownPoll`; a WaitGroup counts connections; tls.Listener got
+SetDeadline). `examples/http_forms`: cookies, an upload and a shutdown
+mid-request, over HTTP/1.1 and HTTP/2. Cookie jar (jar.hk, Go's
+cookiejar without a public suffix list, punycode included): it lives
+in http (cookiejar imports http, so http cannot import it, and an
+interface field would make Client non-clonable) as `CookieJar`, a
+sync.Mutex handle; `net/http/cookiejar.New()` returns one;
+`Client.Jar` adds its cookies on every hop of Do (redirects too) and
+keeps what responses set. `examples/cookiejar_port` = Go's jar.
+Helpers: Error, NotFound, Redirect, StatusText, CanonicalHeaderKey,
+Header (Get/Set/Add/Del/Values/Has/Keys). Added for it:
+`time.Time.UTC()/Local()` (a utc flag), `strings.IndexAny`. (Cookies,
+multipart, shutdown, TLS, the pool, HTTP/2 and streaming bodies came
+later, below.)
+
+## crypto, first layer
+
+**crypto, first layer** (2026-11-04; decided: TLS 1.3 + 1.2 client
+in pure Honk, like Go's crypto/tls, for https, HTTP/2 and QUIC):
+`hash.Hash` (Go's, but `mut Sum`: HMAC computes with its inner hash),
+`crypto/sha256` (+224), `crypto/sha512` (+384, 512/224, 512/256),
+ports of Go's generic code over array constants; `crypto/hmac`,
+`crypto/hkdf` (Go 1.24's API, but info is []u8: binary), `crypto/subtle`,
+`crypto/rand` (Read, Bytes, Text; native `fill`: getrandom /
+arc4random_buf / BCryptGenRandom, Windows links bcrypt),
+`encoding/hex`. `examples/crypto_port` = Go's output (main.go.txt).
+SHA-256 ~110 MB/s (Go uses SHA-NI: ~1.6 GB/s). Ciphers: `crypto/aes`
+(Go's generic T-table code, tables generated from Go's const.go;
+not constant-time against cache timing, as Go without AES-NI),
+`crypto/cipher` (Block, AEAD; GCM over any 16-byte Block with Go's
+constant-time GHASH; NewGCMWithSize for other nonce/tag sizes; whole
+slices to interface methods: a view through one could grow, for the
+checker), `crypto/chacha20` (RFC 8439; `Block` exported for QUIC header
+protection), `crypto/chacha20poly1305` (Poly1305 in 26-bit limbs,
+donna-32). `examples/cipher_port` = Go's (+ x/crypto vendored in
+GOROOT). ~80 MB/s AES-128-GCM, ~60 MB/s ChaCha20-Poly1305. Curves:
+`crypto/internal/nist` (P-256/P-384: `Field` over `Elem{[12]u32}`,
+Montgomery CIOS, constant-time add/sub/select, Fermat inversion; Go's
+complete formulas and 4-bit window ScalarMult with constant-time table
+reads; the Field doubles as the scalar field mod n),
+`crypto/internal/x25519` (TweetNaCl's 16×16-bit limbs, constant-time
+ladder), `crypto/ecdh` (Go's API: X25519()/P256()/P384(), GenerateKey
+from crypto/rand without a reader, NewPrivateKey, NewPublicKey, ECDH),
+`crypto/ecdsa` (curves by name "P-256"/"P-384", raw keys:
+ParseUncompressedPublicKey, ParseRawPrivateKey, GenerateKey,
+SignASN1 with a random nonce, VerifyASN1, Verify(r, s)).
+`examples/ec_port` = Go's (RFC 7748 vectors, ECDH, Go's signatures in
+sigs.txt); Honk's signatures checked by Go by hand. P-256 sign 1.8 ms,
+verify 3.3 ms; P-384 4 / 7.5 ms. `crypto` names hashes (SHA224..
+SHA512 = Go's crypto.Hash values; HashSize, NewHash, HashName);
+`crypto/rsa` (PublicKey{N bytes, E}; VerifyPKCS1v15,
+VerifyPSS with PSSSaltLengthAuto/EqualsHash; 1024-8192 bits;
+Montgomery over []u32, variable time: public data); signing (2026-11-05,
+sign.hk): PrivateKey{PublicKey, D, P, Q, Dp, Dq, Qinv}, SignPKCS1v15,
+SignPSS by CRT with constant-time exponentiation (`mulCT`, 4-bit
+windows read whole, `reduce` by Horner over R), each signature checked
+with the public key (RSA-2048: ~8 ms); no key generation or
+encryption. `examples/rsa_port` checks 27 signatures Go made
+(gen.go.txt), `rsa_sign` Go's keys (PKCS #1/#8) and PKCS #1 v1.5
+signatures. x509 keys.hk: ParsePKCS1PrivateKey, ParseECPrivateKey,
+ParsePKCS8PrivateKey (any: rsa.PrivateKey or ecdsa.PrivateKey). `crypto/x509`: parse.hk
+(DER by offsets: `read(b, at, limit) elem`; Certificate with Go's
+fields but keys flattened: RSAModulus/RSAExponent, ECDSACurve/
+ECDSAPoint; Name{CommonName, Organization, OU, Country}; extensions
+SAN, basicConstraints, keyUsage, EKU, SKI/AKI, nameConstraints (DNS,
+IP), policies accepted; unknown critical → refused at Verify), verify.hk
+(CertPool by raw subject; CheckSignatureFrom; Verify = Go's: leaf
+validity, hostname, a cert in the roots is a chain of one, else
+buildChains over roots then intermediates with isValid (time, CA,
+pathlen, name constraints), ≤100 signature checks, first failure as
+the hint; EKU through the chain; VerifyHostname without CN fallback),
+roots.hk (SystemCertPool: Go's bundle files, SSL_CERT_FILE/DIR;
+Windows ROOT store via crypt32 natives store_open/next, cert_len/copy,
+store_close, stubs elsewhere; Windows links crypt32).
+`examples/x509_port`: a PKI Go made (gen.go.txt) and Go's verdicts on
+24 cases, identical. `encoding/base64` (Go's decodeQuantum ported:
+error offsets and partial output as Go), `encoding/pem` (Decode,
+EncodeToMemory); `examples/base64_port` = Go's.
+
+## crypto/tls
+
+**crypto/tls** (2026-11-04, pure Honk): common.hk (Config{ServerName,
+RootCAs, InsecureSkipVerify, NextProtos, Min/MaxVersion,
+Certificates}, Certificate{DER chain, KeyCurve, KeyScalar}, suite and
+scheme ids, alerts with Go's texts, `parser`/put helpers), keys.hk
+(suite: hash, key length, AEAD; HKDF-Expand-Label, Derive-Secret,
+Finished, TLS 1.2 PRF), conn.hk (record layer: TLS 1.3 inner type +
+padding, nonce = iv ^ seq; 1.2 GCM explicit nonce / ChaCha nonce;
+readRecord/readMessage/writeRecord; Conn = io.Reader/Writer with
+Handshake on first use, post-handshake NewSessionTicket ignored and
+KeyUpdate handled; Client/Server/Dial/DialTimeout/Listen/NewListener),
+client.hk (ClientHello with x25519 share, groups x25519/P-256/P-384,
+ECDSA/PSS/PKCS1 schemes, ALPN, EMS, compat session id; HRR with a new
+share + cookie; 1.3: CCS then handshake keys right after the
+ServerHello (so alerts are protected), EE/CR/Certificate/CV/Finished;
+1.2: ECDHE_ECDSA/RSA with AES-GCM/ChaCha, downgrade sentinel, EMS or
+master secret, server keys switched by its CCS), server.hk (TLS 1.3
+only, ECDSA P-256/P-384 keys: suites AES-128 > ChaCha > AES-256, HRR
+when no usable share, ALPN server preference). Checked by hand
+against Go, OpenSSL 3.6 (s_server: HRR to P-256/P-384, ChaCha, 1.2
+with and without EMS; s_client), curl and real sites (google, github,
+wikipedia, amazon/microsoft RSA, badssl.com's bad certificates all
+refused with Go's errors). `examples/tls_local`, `https_local` test
+a Honk client against a Honk server with a test CA valid until 2036.
+**Completed 2026-11-05**: RSA server keys (Certificate.RSAKey;
+keypair.hk: X509KeyPair for PKCS #1, SEC 1, PKCS #8 via x509), sign.hk
+(schemesFor/pickScheme in the peer's order, signWith ECDSA/PSS/PKCS1,
+chooseCertificate by SNI and scheme, Certificate messages of both
+versions, verifyPeerSignature "server"/"client"), the TLS 1.2 server
+(server12: ECDHE_ECDSA/RSA suites, Config.CipherSuites (1.2 only, as
+Go), EMS, renegotiation_info, downgrade sentinel in the random),
+client certificates (Config.ClientAuth NoClientCert..
+RequireAndVerifyClientCert, ClientCAs, CertificateRequest with
+certificate_authorities from `CertPool.Subjects`; a client sends
+Config.Certificates' first that can sign; 1.3 certificate_required),
+resumption (session.hk: a session sealed in a ticket by AES-256-GCM
+under Config.SessionTicketKey, which Listen/NewListener fill randomly
+if zero (`withTicketKey`); tls.Server alone issues none without a key;
+the client's `ClientSessionCache` = NewLRUClientSessionCache(n), a
+sync.Mutex handle shared by Config copies, keyed by ServerName; TLS
+1.3: NewSessionTicket after the client Finished, PSK with
+psk_dhe_ke, binders over the truncated ClientHello (also after HRR),
+res master; TLS 1.2: RFC 5077 tickets, resumed when the server echoes
+our session id), ConnectionState.DidResume. Handshake flights are
+buffered (`buffering`/`wbuf`, flushed before each read) so a refused
+handshake reads the peer's alert instead of a reset. Interop checked
+by hand both ways with Go 1.27 and OpenSSL 3.6 (every version, key and
+client-certificate combination, resumption) and on real sites
+(resumption with google, wikipedia, cloudflare, amazon, microsoft;
+github issues no tickets, also to Go). `examples/tls_features` (its
+PKI from gen.go.txt): all of it locally, plus HTTPS with a client
+certificate seen in Request.TLS. Not yet: 0-RTT, session IDs,
+callbacks (GetCertificate...), renegotiation. net/http: `transport` interface (net.Conn or tls.Conn) under
+the reader, the client (https: tls.DialTimeout with a clone of
+Client.TLSClientConfig (its ServerName defaulting to the URL's host);
+Client is no longer a copy type: clone it for goroutines, the pool is
+shared) and the server (Server.ListenAndServeTLS, ServeTLS,
+ServeTLSWith, http.ListenAndServeTLS; Server.TLSConfig, served
+through tls.NewListener so tickets share a key; Request.TLS). An HTTPS program takes ~14 s of
+clang -O2 (6 MB of IR, TLS + x509 + http). **HTTP/2 client**
+(2026-11-04, h2.hk): https dials with ALPN h2, http/1.1
+(Client.DisableHTTP2 for 1.1 only); "h2" → preface, SETTINGS (no
+push, 1 MB stream windows since 2026-11-15, 10 MB header list) + connection
+WINDOW_UPDATE; multiplexed (2026-11-05, h2client.hk): a goroutine
+per connection (`h2Loop`) owns it and takes `h2call`s from a channel;
+the pool keeps `h2entry{key, h2handle}` (the channel + a
+sync.Mutex[h2shared]{dead, active, idleSince}), `submit` reserves a
+slot and sends under that lock (so a dying loop's `die` drains every
+queued call as unprocessed), up to h2MaxStreams (100) per connection,
+then a new one; the server's MAX_CONCURRENT_STREAMS queues the rest
+in the loop. Idle, the loop blocks on the channel (the pool's
+`closeIdle` call ends it after IdleConnTimeout); with streams open it
+reads frames with a 2 ms deadline (`readFrameWithin`, which consumes
+only whole frames, so a timeout loses nothing) to take new calls
+between them: Honk's select cannot wait on a socket. Client.Timeout
+is per stream (RST_STREAM CANCEL). The zero Client's loop ends after
+its first request. HEADERS (+ CONTINUATION past MAX_FRAME_SIZE), body as
+DATA within the send windows; reads SETTINGS (acked; INITIAL_WINDOW_SIZE,
+MAX_FRAME_SIZE), PING (acked), WINDOW_UPDATE, GOAWAY, RST_STREAM (Go's
+error texts), padded/priority HEADERS, 1xx skipped, trailers (the Body's since 2026-11-15),
+window top-ups (streams: as the body is read); a failure is retried on a new connection
+only if unprocessed (nothing came for the stream, GOAWAY below it,
+REFUSED_STREAM), as Go. Response.Proto "HTTP/2.0". **HTTP/2
+server** (2026-11-05, h2server.hk): ServeTLS offers "h2" before
+http/1.1 (TLSConfig.NextProtos overrides); `serveH2` reads the
+preface, SETTINGS (MAX_CONCURRENT_STREAMS 250, 16 MB windows, header
+list = MaxHeaderBytes), assembles each stream's request (pseudo
+headers checked, connection-specific fields refused, CONTINUATION,
+padding, trailers, content-length kept or RST_STREAM, MaxBodyBytes →
+413, credit returned as DATA comes) and runs its handler in a
+goroutine with clone(mux) (`h2Handle`): ResponseWriter's `h2` mode
+collects status, header and body; the result comes back on a channel
+and `pump` frames it (`responseBlock`: lowercased, hop fields
+dropped, sniffed content-type, content-length, date) within the
+client's windows. The same 2 ms polling while handlers run; idle =
+IdleTimeout then GOAWAY. Protocol errors → GOAWAY (even/reused stream
+ids, bad SETTINGS/PING/WINDOW_UPDATE sizes, PUSH_PROMISE, HPACK
+failure). Streaming (2026-11-05): ResponseWriter's h2 mode sends
+partial results (`h2result.part`, the header with the first) on Flush
+and past 16 KB buffered (`h2Flush`, through `h2ch`/`h2conn`/`h2id`);
+the loops append them (`final` ends the stream; HTTP/3 keeps
+`started` streams); a streamed body has no content-length, as Go. `net/http/hpack`: Decoder
+(dynamic table, Huffman from Go's tables via a (len, code) map),
+Encode (static indexes + literals, no Huffman); tables generated from
+x/net vendored in GOROOT. `examples/hpack_port` decodes blocks Go's
+encoder made; `examples/h2_client` runs against a scripted raw-frame
+server (padding, CONTINUATION, 200 KB body, 103, trailers, reuse,
+RST_STREAM, GOAWAY); `examples/h2_server` drives the server with
+net/http's client (20 requests in parallel on one connection) and raw
+frames (a 1000-byte window, PING, padded split HEADERS + trailers, a
+lying content-length, HEAD, an even stream id). Checked by hand on
+google, github, wikipedia, cloudflare (1.3 MB), httpbin POST; the
+server with Go 1.27's client (50 parallel requests on one connection,
+3 MB down, 4 MB up, HEAD) and curl --http2. h2spec (2026-11-16,
+decision 5: scripts/tools.sh fetches pinned tools; interop.sh runs it):
+146/146 after fixes: END_STREAM is the HEADERS frame's even when
+CONTINUATION ends the block (`hEnd`: such a GET hung waiting for a
+body), a header block admits no other frame (`sv.cont`), RST_STREAM/
+WINDOW_UPDATE/PRIORITY/GOAWAY checks (zero ids, idle streams, sizes,
+zero increments, windows past 2^31-1, self-dependency after decoding),
+ENABLE_PUSH > 1, DATA on a closed stream gets STREAM_CLOSED, a client
+GOAWAY no longer closes at once, oversized frames get GOAWAY
+FRAME_SIZE_ERROR, errors close by `linger` (CloseWrite, read 500 ms:
+closing with unread data reset the GOAWAY away), pseudo-headers once
+each and before regular fields with :scheme/:path required
+(pseudoRequest, also HTTP/3's), HPACK size updates only at a block's
+start. **HTTP/3 client** (2026-11-05):
+`net.DialUDP` → `UDPConn` (connected; Read/Write one datagram, deadlines
+by poll; native `sock_open_udp` = honk_net_open(mode, udp=1));
+`crypto/tls` quic.hk: `QUICClient` (TLS 1.3 handshake without records:
+NewQUICClient(config, transport params) puts the ClientHello (no
+session id, ext 57) in Out(Initial); Feed(level, CRYPTO data) runs
+SH/HRR/EE (ALPN + peer params required)/Certificate/CV/Finished; the
+handshake and 1-RTT secrets appear as it goes) and helpers QUICKeys
+("quic key/iv/hp"), QUICInitialSecrets (v1 salt), QUICAEAD,
+QUICHeaderMask (AES-ECB or ChaCha20 block), QUICNextSecret ("quic
+ku"); `net/quic`: a synchronous QUIC v1 client (Dial completes the
+handshake; poll reads one datagram until the PTO, 300 ms doubling to
+4 s, which resends unacked CRYPTO/STREAM frames or PINGs): spaces
+Initial/Handshake/1-RTT (keys, pn, received ranges → ACK, sent packets
+with their frames), coalesced packets, long/short headers (4-byte pn,
+RFC 9000 A.3 decoding), Initial padding to 1200, Retry (integrity tag
+checked, token, new dcid, ClientHello again), all frame types parsed
+(PATH_CHALLENGE answered, CONNECTION_CLOSE → error, HANDSHAKE_DONE
+drops the handshake spaces), key updates by the server's phase bit,
+stream reassembly, flow control (16 MB connection / 8 MB streams,
+MAX_DATA/MAX_STREAM_DATA past half), early 1-RTT packets held;
+OpenStream/OpenUniStream/Write/Read(stream, deadline)/Close(code).
+`net/http/qpack`: static table (99, generated from x/net/internal/http3
+vendored in GOROOT), Decode (no dynamic table: we announce capacity 0;
+Huffman via `hpack.HuffmanDecode`), Encode (indexes, name refs,
+literals). h3.hk: with `Client.HTTP3`, https tries QUIC (ALPN h3) for
+2 s, then TCP; control stream + SETTINGS, HEADERS/DATA on stream 0
+with FIN, response frames (1xx skipped, trailers, unknown types
+skipped), CONNECTION_CLOSE H3_NO_ERROR; no pooling. Response.Proto
+"HTTP/3.0". `examples/quic_vectors`: RFC 9001 Appendix A (Initial keys,
+the client Initial's header protection and tag, ChaCha20 HP and key
+update). Checked by hand: cloudflare (1.3 MB), google (GET, POST),
+youtube (1 MB), facebook, nginx, http3check.net, example.com, and
+under wine. **HTTP/3 server, pooled client** (2026-11-05): UDP
+`net.ListenUDP` (bound; dual-stack wildcard, `six`: IPv4 peers sent
+mapped), `ReadFrom` (n, "ip:port") / `WriteTo(data, addr)` over two
+natives `sock_recvfrom` (sender into a 19-byte []u8: ip length, 16 ip
+bytes, port; in `fillsOnly`) and `sock_sendto` (gnet.hk, POSIX and
+Winsock; Windows' WSAECONNRESET on unconnected UDP is skipped).
+`tls.QUICServer` (quicserver.hk: the TLS 1.3 server without records,
+HRR, ALPN required, chooseCertificate/signWith, ext 57 both ways via
+clientHello.quicParams; `Alert()` for CRYPTO_ERROR 0x100+alert;
+QUICClient got Alert() 0). net/quic rewritten for both roles: `Conn`
+holds `hs handshake` (an interface both engines meet), `server` mode
+(keys mirrored, stream ids 1/3, outbox instead of a socket,
+anti-amplification 3x until a Handshake packet validates the client
+(`ampHeld`), Initial keys discarded then, HANDSHAKE_DONE when TLS is
+done, MAX_STREAMS granted ahead as the peer opens streams; the client
+reads MAX_STREAMS: `CanOpenStream`), a send path that splits CRYPTO
+data into ~1000-byte frames (a server's flight) and sends as many
+packets as the congestion window allows (NewReno-like: 10-packet
+start, slow start, halved once per loss event: `recoveryPN`), loss by
+packet threshold (3 below an acknowledged pn: `detectLoss` →
+`retransmit`), RTT samples for the PTO (RFC 9002 §5 + 25 ms), and a
+non-blocking API: `Poll(deadline)` (resends only when the PTO is due),
+`Take(id)`, `Streams()`, `Forget(id)` (drops the receive side; queued
+data still goes out), Read = Take waiting. listen.hk: `Listener`
+(Listen(addr, config); Poll(wait) reads up to 64 datagrams, routes by
+destination connection ID (scid or a client's odcid; a new Conn for
+an Initial >= 1200 bytes), runs timers and idle timeouts, sends
+outboxes; Accept → handles; Streams/Take/Write/OpenUniStream/Forget/
+CloseConn/Alive/RemoteAddr by handle). HTTP/3 (h3.hk): the client is
+a loop per connection like HTTP/2's (`h3Loop`, the same h2handle/
+h2call/h2reply, entries keyed "h3://addr" in the pool, idle limit 2/3
+of QUIC's timeout: `setIdleLimit`); the server
+(`Server.ListenAndServeHTTP3`, `ServeHTTP3(own quic.Listener)`,
+`http.ListenAndServeHTTP3`) is one goroutine over the Listener:
+control stream + SETTINGS per connection, request streams assembled
+(`pseudoRequest` shared with HTTP/2, `responseFields` too), handlers
+in goroutines (`h2Handle` with the connection handle), responses as
+HEADERS + DATA + FIN. `examples/h3_local`: 20 parallel requests on one
+connection, 150 in turn (past the first 100 streams), 2 MB both ways,
+HEAD, and a proxy losing every 7th datagram each way; identical under
+wine. Checked by hand: curl --http3-only (ngtcp2) against the server
+(ECDSA and RSA keys, 3 MB down, 1.5 MB up, reuse), the pooled client
+on cloudflare, google, nginx. Throughput ~4 MB/s locally (see the
+performance pass). Then (2026-11-05): `Listener.RequireRetry`
+(Retry with an AES-GCM token over the original DCID + time, bound to
+the client's address, 10 s; the connection takes the Retry's ID, its
+Initial keys from it (`initBasis`), validated at once,
+retry_source_connection_id in its parameters; the client checks
+0x10 against `retrySCID`), stateless resets (token = HMAC-SHA256 of
+the listener's random key and the CID, parameter 0x02; a short packet
+for an unknown CID gets a reset; a client whose datagram opens nothing
+and ends in the token fails: "stateless reset"), NAT rebinding (a
+newer 1-RTT packet from another address moves `peerAddr`, and a
+PATH_CHALLENGE checks the path). `examples/quic_local`: echo through
+a scriptable UDP proxy (Retry, rebinding mid-transfer, a reset after
+a muted CONNECTION_CLOSE, 1 in 5 datagrams lost); curl's HTTP/3
+handles our Retry. Not yet: 0-RTT, client-side migration,
+ACK-delay and time-threshold loss detection.
+
+## Debug info
+
+**Debug info** (2026-11-04, `-g` on build/run, gdebug.hk): the
+emitters leave `; dbg file line col` markers (each statement,
+`markCall`); after the module is built, `dbgAttach` gives every
+`define` a DISubprogram (Honk functions at their declaration; the
+others, from helpers and closures to the runtime and @main, a
+synthetic one in their first marker's file: code inlined into a
+function without one loses its lines) and every instruction the last
+marker's DILocation (line 0 before any; multi-line switches get it
+where their brackets close). Functions are named module.function, as
+Go's (`break main.square`; closures `func literal at file:line`);
+emissionKind FullDebug, DWARF 4; `-g` compiles at -O1 (at -O2 clang
+folds away whole functions), `-noopt` at -O0. Variables (`dbgVar`:
+`declare`'s allocas; parameters numbered as args; `dbgBorrow` for
+borrows, is bindings, iface tests, borrowed captures: the pointer in
+a slot, `DW_OP_deref`) with types from `dbgTypeOf` (memoized, reserved
+first for recursion; layouts by `dbgSize`, as LLVM's): ints, float,
+f32, bool, rune; string {data, len, cap}; error {msg, kinds}; []T;
+[N]T arrays; *T pointers; structs; enums {tag: an enumeration, payload:
+a union of Variant structs of _0, _1...}; maps as `map[K]V { hdr }`,
+hdr pointing to `{entries, slots, nslots}` whose entries are typed
+`{key, value}` records (`{enc, value, key}` for encoded keys; an i64
+key slot read as K, little-endian); chan/rc/weak as named void
+pointers; func {code, env}; interfaces {data, desc}, desc a
+`honk.desc` whose fifth field (only with -g: `dbgDescType`) is a C
+string "honk_type_N name": a typedef of the held type kept in the CU's
+retainedTypes, then the type as Honk writes it. Basic types are
+typedefs named as Honk's over C-named bases (int64_t, char32_t,
+double, _Float32, _Bool; lldb renames basic types otherwise). Parameters
+are stored before the frame setup (paramStores): the prologue ends
+where a debugger stops on a function, so they are in place there.
+debug/honk-gdb.py (pretty-printers: strings, slices, maps, errors,
+enums as Variant(...), interfaces as `(Type) value`, runes as 'é',
+u8/i8 as numbers; `$at(xs, i)`, `$get(m, k)`, `$dyn(v)`) is embedded in
+Linux executables (`.debug_gdb_scripts`, inline script; gdb loads it
+from an auto-load safe path). debug/honk_lldb.py does the same for
+lldb (summaries + synthetic children by recognizer functions: `xs[2]`,
+`v.x` through an interface, `sh._1`); lldb loads it only by hand
+(`command script import`); `honk debugscript gdb|lldb` prints either
+(`check.DebugScript`). Both checked by hand (gdb 18, lldb 23) at -O0
+and -O1; at -O1 lldb reads an optimized-out descriptor as 0, so such
+an interface shows <empty>. Examples with a `flags` file (`-g`) run that
+way in the suite: closures, concurrency, interfaces, generics.
+
+## Performance pass
+
+**Performance pass** (2026-11-05; numbers vs Go 1.27 on the same
+machine, Go asm / Go -tags purego / Honk): backend: a leaf function
+(calls only intrinsics, panics, math/bits: `isLeaf`) has no stack
+check (it pushed its frame only on its panic paths, `lazyFrames`,
+until traces came from tables);
+programs with goroutines: a stop point is an inline monotonic load of
+`@honk_attention` (bumped by the monitor's preempt and by shutdown,
+2^32) with `honk_should_stop` cold, and `Generate` runs a second pass
+with the first's leaves (`knownLeafs`: no stop check after calling
+them); copy-type read parameters over 32 bytes go by pointer
+(`byPtr`), to the original unless the call has a mut or func argument
+(`callMayAlias`: else a private copy; natives load it back). std:
+`math/bits` (natives over i128/intrinsics, no markCall/stop check),
+nist on 64-bit limbs with Mul/Add/Sub specialized for 4 and 6 limbs
+(constant loops: unrolled, no bounds checks), P-256/P-384 k·G from
+generator tables (tables.hk: array constants made by the Go program in
+its header, 64/96 windows × 15 affine points), rsa on 64-bit limbs (R²
+by doublings then squarings), Poly1305 on 64-bit limbs (Go's generic),
+ChaCha20 XORs whole blocks. Results: SHA-256 1778/222/220 MB/s,
+SHA-512 750/326/318, AES-128-GCM 1884/76/88, ChaCha20-Poly1305
+1414/425/234, P-256 sign 34/67/90 µs, verify 75/187/348, RSA-2048
+sign 1.05/1.6/1.9 ms, verify 32/54/98 µs. **Crypto instructions**
+(2026-11-06, asm with memory operands): `crypto/internal/cpu` (AES()
+= AES-NI + PCLMULQDQ + SSSE3/SSE4.1 by cpuid; arm64 AES+PMULL / SHA2
+from ID_AA64ISAR0_EL1 by mrs, which Linux emulates, darwin assumed;
+`HONK_CRYPTO=generic` reports none), asked once by NewCipher/NewGCM/
+Digest.Reset; aes_{amd64,arm64}.hk (one block, and CTR32: counter
+mode in asm, round keys as bytes in Block.ekeys/dkeys from enc/dec;
+GCM finds it as `ctrAble` and writes into a preallocated output),
+ghash_{amd64,arm64}.hk (Intel's gfmul on byte-reversed values; PMULL
+on rbit'ed bytes with a two-fold 0x87 reduction), sha256_{amd64,
+arm64}.hk (Linux's sha256_ni_transform order; sha256h/h2/su0/su1).
+The backend prefixes arm64 asm with `.arch_extension crypto`.
+Then: GHASH folds 4 blocks per reduction on amd64 (H..H⁴ in
+`GCM.hp`, `ghashPowers`), CTR runs 4 blocks per round; ChaCha20 two
+blocks at a time in rows (SSSE3: pshufb rotations, pshufd diagonals;
+NEON: rev32, ushr+sli, ext), `cpu.Vector()`, state and counter
+through a `mut [64]u8`; Poly1305's block loop in asm (Go's
+sum_amd64.s; mul/umulh on arm64); the AEADs write into one
+preallocated output (`withRoom`, `XORKeyStreamAt`, `CTR32`). asm
+labels are emitted local (`.L`/`L` + `${:uid}`: no symbols).
+`examples/aead_port` checks AES-GCM, ChaCha20-Poly1305, ChaCha20 and
+SHA-256 against Go (x/crypto) and re-runs itself generic. Wycheproof
+(2026-11-16, interop/wycheproof, run by interop.sh with and without
+HONK_CRYPTO=generic): 10758 vectors of AES-GCM, ChaCha20-Poly1305,
+ECDSA P-256/P-384 (DER, P1363), ECDH P-256/P-384, X25519, RSA PKCS #1
+v1.5 and PSS (2048-8192), HKDF, HMAC: none failed on first run
+(skipped: SHA-3/SHAKE, MGF1 with another hash, GCM tags < 96 bits, PSS
+salt length 0 = Go's PSSSaltLengthAuto). Now
+SHA-256 1966 MB/s (Go 1778), AES-128-GCM 2800 (Go 1884),
+ChaCha20-Poly1305 900 (Go 1414, AVX2). Arm64 is checked locally with
+the Android NDK's static bionic under qemu-aarch64 (a
+`__errno_location` shim). Handshake math (2026-11-06): X25519 is Go's
+radix-2⁵¹ field (5 limbs, bits.Mul64, its square and inversion
+chain): 900 → 63 µs (Go 46 asm / 53 generic); P-256 and P-384 have
+straight-line Montgomery multiplications with their primes as
+constants (`p256Mul`/`p384Mul`, generated: fiat-crypto's shape;
+-p⁻¹ = 1 and 2³² + 1) and point Add/Double calling the field leaves
+directly (dispatch once per point operation, not per field op: a
+non-leaf pays frame + stack check): P-256 verify 340 → 215 µs, sign
+91 → 67 (Go 188/60 generic, 69/32 asm), P-384 855 → 697 / 239 → 203
+(Go 716/231 asm); rsa's CIOS loop is asm (`montHW`, mont_{amd64,
+arm64}.hk; `cpu.Asm()`), R mod n = R - n when n's top bit is set:
+RSA-2048 sign 1.9 → 1.45 ms, verify 98 → 55 µs (Go 1.6/54 generic,
+1.05/32 asm). Next: SHA-512, wider ChaCha20, arm64 AES interleaving.
+
+## Bounds checks and aliasing
+
+**Bounds checks and aliasing** (2026-11-11, zero-cost phase): clang
+already removes most checks (the compiler: ~2/3 of the bounds checks,
+~3/4 of the overflow ones); what stayed were loops writing elements
+through a `mut` slice (LLVM could not tell an element store from a
+change of the slice's own length, so it reloaded and rechecked it).
+Now type-based alias metadata says so: slice header loads (index's
+data/len, `len()`) carry `!tbaa !902`, and loads/stores through the
+address of a scalar slice element (`elemTmp`, named `%teN`; tagged by
+`elemAccessTag` in emit, from the line's end) one tag per scalar LLVM
+type (`tbaaNodes`, !900-!917 in the runtime text); length loads carry
+`!range` [0, 2^63) (signed loop tests and unsigned checks then agree).
+Sound because a slice buffer holds only its elements; fixed arrays are
+never tagged (they live in enum payloads that other variants reuse)
+and everything else stays untagged (aliases all). Effect: 20 rounds of
+xor over 8 MB 102 → 24 ms (vectorized), a histogram 116 → 79 ms; the
+compiler unchanged. Left: overflow checks on index arithmetic
+(`i * n + j`), which need ranges LLVM cannot see.
+
+## Parallel units
+
+**Parallel units** (2026-11-12, user's call: everywhere, `-units 1`
+for one module): clang ran single-threaded (an HTTPS program 28 s, the
+compiler 65 s). `check.SplitIR` (gsplit.hk) cuts the module's text into
+units: unit 0 = the runtime, helpers, @main and every global with an
+identity or mutable (hidden there, `external hidden global i8`
+elsewhere); the program's own code; std modules by their first three
+name segments, big ones cut in ~600 KB chunks, small ones sharing 4
+units by hash; `module asm` alone (it makes ThinLTO import nothing from
+its module). Functions referred to from another unit become hidden
+(declared there from their define line), the rest stay private;
+string-like constants (private unnamed_addr) are copied per unit;
+each unit carries the metadata it refers to (its own copy of the CU).
+main.hk's clangUnits compiles them with -flto=thin in a pool of
+NumCPU goroutines, biggest first, and links with lld
+(--thinlto-jobs). Needs ld.lld on PATH; macOS (untested LTO linking)
+and programs under 200 functions stay one module. Results: HTTPS
+program 28 → 8 s, the compiler 65 → 11 s (after splitting
+check.Gen.builtin, an 11000-line function that alone held the link
+at 20 s: register coalescing and tail merging grow faster than
+linear). Cost at run time: a function in another unit is not
+specialized for its caller: base64 encode +35% (its alphabet, a
+constant, folds only when the encoder is inlined into the caller;
+moving small std callees into the caller's unit and a higher
+-import-instr-limit were tried, no gain), the compiler +2.5%; sort and
+the data loops at parity (measured idle, 2026-11-12).
+
+## Sanitizers and fuzzing
+
+**Sanitizers and fuzzing** (2026-11-13, reliability plan phase 0/1):
+`-sanitize address` on build/run/test (Linux; one unit):
+`check.SanitizeIR` (gsan.hk) marks every define `sanitize_address`
+(clang instruments only marked functions of an IR input) and replaces
+the empty `@honk_san_*` hooks: the scheduler's stack switches
+(enter_g/back in the worker loop, leave_g/resume_g in to_sched and
+g_start) call `__sanitizer_start/finish_switch_fiber` (a worker's stack
+bounds in thread-locals, captured on resume), and `honk_san_main_end`
+(before main's `ret`) runs `__lsan_do_leak_check`: defaults
+`leak_check_at_exit=0` (os.Exit and panics run no drops, by design) and
+no use-after-return fake stacks. Normal builds keep empty alwaysinline
+hooks (no cost). Found: the watchdog's message strings leaked (freed
+now); thread signal stacks are held in `@honk_sigstack_tl` so LSan sees
+them. The whole suite passes under ASan + LSan (`nosanitize` files skip
+timing tests: watchdog). Fuzzing: `FuzzXxx(f mut testing.F)`
+(`load.LoadTest`, `M.Fuzz`; `F.Add`, `F.Fuzz(own func(mut T, []u8))`);
+plain runs replay seeds + `testdata/fuzz/FuzzXxx/*` (raw bytes); `honk
+test -fuzz` builds `-sanitize fuzzer` (`-fsanitize=fuzzer-no-link,
+address`, libclang_rt.fuzzer_no_main.a forced by
+`-Wl,--undefined=LLVMFuzzerRunDriver`, -lstdc++) and the binary runs
+libFuzzer's driver from our own main through natives
+`testing.fuzz_drive` (a weak reference: -1 when not linked; callback
+`honk_fuzz_cb` calls the target's own closure) and `fuzz_input`
+(Gen.fuzzUsed, gsan.hk); args `-test.fuzz=X -test.fuzzcache=dir`
+(libFuzzer warns on them and ignores them), `-artifact_prefix=` the
+testdata dir, corpus `~/.cache/honk/fuzz/<abs path>/X`. A panic exits
+through libFuzzer's exit hook, which saves the input. Tests now run in
+their module's directory (Go's rule; testdata). ~600k exec/s on a
+small target.
+**First findings** (same day): fuzz/stdlib and fuzz/compiler (19
+targets, black-box, round trips; `honk run tests` replays them, job kind
+3) found string views cut inside a character (a panic) in url's escape
+errors (Go's text kept: `quoteCut`), json's bad-escape message (the
+whole character), time.Parse (`cut`: "\u{FFFD}" when a fixed-width slice
+splits one), multipart's quote (strconv.Quote, as Go's %q) and
+escapeQuotes (non-ASCII form names panicked); the formatter's prefix
+rule read an operator ending a line (or followed by a comment) as a
+prefix, so its output was not a fixed point (aes.hk/cipher.hk
+reformatted). The benchmark found TCP without TCP_NODELAY (Nagle +
+delayed ACK: 194 req/s → 23k on loopback; set in honk_net_open/accept
+as Go does); interop found quic.Dial using only the first address of
+a name (localhost → ::1 first): it now tries each with a share of the
+time. diffexec: 6 builds of generated programs agree.
+**std tests** (same day): `honk test std/net/http` (a dir under the
+project's std/ with honk.mod at a root holding std/fmt/fmt.hk, i.e. the
+compiler's tree) loads that std module as std (`loader.stdTest`, import
+path std/x, its _test.hk kept, std sources from that tree) so tests see
+its internals; the backend compiles the entry even in std (gen.hk
+references p.Entry before draining stdQueue). The runner replays every
+std module with tests (job kind 3). First: net/http's
+FuzzReadRequest (a memConn transport, 7-byte reads, several requests):
+1.8M inputs clean. bench/baseline.txt recorded idle (CPU benchmarks
+within 1% run to run; http/build/goroutine ones get 3x the tolerance).
+**QUIC denial of service** (same day, std/net/quic FuzzFrames +
+FuzzRoute, connections shared through rc: a handshake engine per input
+was 15 exec/s under ASan): an ACK frame's range count was trusted (10
+bytes claiming 2^30 ranges looped 20 s): now FRAME_ENCODING_ERROR when a
+field is cut, the count exceeds (bytes left)/2 or a number goes
+negative; STREAM data past inOffset + streamWindow is FLOW_CONTROL_ERROR
+and held out-of-order data is deduplicated and capped (2 windows): it
+was unbounded; out-of-order CRYPTO data is capped at 64 KB
+(CRYPTO_BUFFER_EXCEEDED, RFC 9000 7.5). honk test -fuzz passes
+-timeout=30: a slow input is a finding. embed.Dir now skips . and _
+names and testdata dirs (std/'s fuzz inputs are bytes; seed
+regenerated: the old compiler embedded them).
+
+## Network poller
+
+**Network poller** (2026-11-13, phase 2; Linux): sockets are
+SOCK_NONBLOCK; recv/send/accept/recvfrom/sendto return code -1 for
+EAGAIN (no enter/leave_native: they never block) and std/net waits
+(`readyWait`: sock_wait with ms -1 when no deadline) and retries.
+`honk_net_wait` (gnet.hk netPollIR, emitted with a scheduler) sends a
+pool goroutine to `honk_npoll_wait`: epoll (lazy epoll_create1 + a
+poller thread via honk_thread_go), EPOLLONESHOT|EPOLLRDHUP, data = fd |
+gen << 32, a per-fd table {g, gen, result} (realloc'ed: looked up again
+after each park), state 4 and, with a deadline, a sleeper the monitor
+wakes; the poller marks result and enqueues only if still parked;
+stale events (gen mismatch) are ignored; waiting goroutines are not
+counted as blocked (no false deadlock); shutdown wakes them (state 4).
+Main, threads and programs without goroutines use poll()
+(`honk_net_wait_poll`, netPlainWaitIR). connect (netLinuxIR): EINPROGRESS
+then honk_net_wait for writability + SO_ERROR. epoll_event is packed
+on x86-64 (12 bytes, data at 4), 16/8 on arm64. bench/conns: 2000 idle
+connections on a 4-thread pool: 2006 → 8 OS threads, 166 → 12.7 MB;
+HTTP 46k → 58k req/s. macOS (kqueue) and Windows stay blocking.
+
+## Panic isolation
+
+**Panic isolation** (2026-11-13, decision 1 of the 1.0 plan): a panic in
+a pool goroutine's code prints (message, trace, `in goroutine N`, then
+"honk: the goroutine unwinds; the other goroutines go on") and unwinds
+that goroutine only, running its drops; p.Go of an error-returning
+function delivers "goroutine panicked: msg" (`honk_panic_err` in the
+trampoline). No recover. Main, threads, a panic while unwinding, a
+second panic and runtime-internal panics stay fatal. Mechanism: in
+programs with goroutines (usesGo) the generated panic sites call `_g`
+helpers (`honk_panic_g`, `honk_panic_index_g`, `honk_panic_arith_g`,
+`_neg_g`, `_conv_g`: cold, may return; `g.panicFn`, `g.panicCall`)
+followed by the stop path (honk_unwind(1), temps, `br stop.exit`);
+without goroutines the noreturn helpers stay (no cost: crypto at
+baseline). `honk_panic_isolate` marks %gr field 26 (message in 27) and
+bumps @honk_attention (given back in g_start when the goroutine ends);
+should_stop is true for it (unless running drops); the trace printing
+runs with the unwinding depth raised (it is Honk code with stop checks)
+and honk_trace re-arms @honk_tracing. A function calling a `_g` helper
+is not a leaf (its callers need stop checks): ~2% on goroutine-heavy
+CPU benchmarks. examples/goroutine_panic. HTTP: an HTTP/1 handler's
+panic closes its connection (Go's behavior); HTTP/2 and /3 handlers
+hold an `h2guard` whose drop sends the stream a 500 (examples/
+http_panic). Leaks fixed with it (LSan): the trace's copy of the
+executable (8 MB a panic) and the panic strings are freed; a call's
+owned result is dropped on its stop check's path (`stopCheckResult`;
+shutdown used to lose it); variadic argument buffers are flagged
+temporaries (t -1: freed) until filled.
+
+## Streaming bodies
+
+**Streaming bodies** (2026-11-15, reliability plan decision 3,
+option A; breaking): handlers take `r mut Request`
+(`func(mut ResponseWriter, mut Request)`); Request.Body and
+Response.Body are `http.Body` (body.hk), an io.Reader (Read, Close,
+`Trailer()` after io.EOF: trailers are the body's now; `NewBody(b)`).
+Kinds: none, bytes, `bodyConn` (server HTTP/1: the connection and its
+reader live in a `conn1` in a one-slot `chan conn1` shared by the Body
+and the ResponseWriter, each taking it per Read/write; after the
+handler `respond` takes it back and closes the chan, so a Body kept
+past its handler reads ErrBodyReadAfterClose), `bodyPipe` (HTTP/2/3:
+`pipe` = sync.Mutex[pipeState] + a wake chan; the loop pushes and
+never waits; `pipeEnd`'s drop ends it with an error when the loop
+forgets the stream or the connection ends). HTTP/1 framing is
+incremental (`framing`: length/chunked/until close, `reader.some`
+reads big pieces straight into the caller's buffer); "100 Continue"
+is sent at the first Read (none if the response started); as the
+header goes out (`settle`) a body the client still waits to send, or
+over 256 KB left by a finished handler, means Connection: close, less
+is read past (Go's maxPostHandlerReadBytes). HTTP/2 server: the
+handler starts at the end of HEADERS; streams' receive window is 1 MB
+(`h2StreamWindow`), credited by WINDOW_UPDATE as the handler reads
+(`credit`, every loop turn, past 1/4); a response finished before the
+request body gets RST_STREAM NO_ERROR. HTTP/3 server: the handler
+starts at the HEADERS frame; a stream is not Taken from QUIC while
+its pipe holds > 1 MB. net/quic: MAX_STREAM_DATA is now raised in
+Take (readTotal + window, past half), so untaken data holds the peer
+back (it was raised as data arrived). MaxBodyBytes 0 = no limit;
+set: 413 for a larger declared length, else a Read error.
+FormValue/PostFormValue/MultipartReader/MultipartForm/FormFile are
+mut and read the body once (up to 10 MB, `loadForm`). Client
+(2026-11-15): Do returns at the response's header. HTTP/1: the
+connection, reader and framing go into a one-slot `chan client1` the
+Body holds (`bodyClient`); read to the end, the connection goes back
+to the pool (`releaseTo`); Close or dropping the last Body drops it,
+closed (the chan's buffered value). A Content-Length body already
+buffered with the header is read at once (bytes Body, connection
+released). Redirects drain up to 2 KB (`drain`, Go's
+maxBodySlurpSize). HTTP/2 and HTTP/3: `reply` at the final HEADERS
+with a pipe Body; the stream stays until END_STREAM; an `rc bool` in
+the Body and a `weak` in the stream tell the loop when every Body is
+gone (or Closed): RST_STREAM CANCEL / STOP_SENDING (new
+`quic.Conn.StopSending`). HTTP/2 advertises 1 MB stream windows,
+credited as read; HTTP/3 does not Take past 1 MB held. Client.Timeout
+covers the body ("while reading body"). Trailers are the Body's.
+Request bodies stream too (same day): any non-bytes Body is sent as
+it is read (`streamed()`), `NewBodyReader(own io.Reader)` (kind
+`bodyReader`: the reader in a one-slot `chan io.Reader`, so Body stays
+clonable); a handler's `r.Body` can be forwarded. HTTP/1: Content-Length
+if `req.ContentLength > 0` (checked: "http: ContentLength=N with Body
+length M"), else chunked with the body's trailers (`sendBody`), written
+before the response is read. HTTP/2/3: `startFeed` spawns a thread
+(`feed`) reading the body into a pipe at most 1 MB ahead; the loop
+takes from it without waiting (`pipe.tryTake`, which wakes the
+feeder) within the windows (h2) or while QUIC holds < 256 KB unsent
+(`quic.Conn.Unsent`; h3), so it is full duplex; a stream finished
+while its upload runs is reset (RST_STREAM CANCEL / new
+`quic.Conn.ResetStream`), and `upEnd`'s drop closes the pipe (the
+feeder stops). A streamed request is sent once (Go without GetBody):
+no retry on a new connection (`h2call.fed`), and a redirect that would
+resend the body (307/308, or 301/302 of a QUERY) is returned as the response. Found
+with it: QUIC never resent lost control frames (MAX_DATA,
+MAX_STREAM_DATA...): a lost one stalled a transfer for good (seen
+under ASan); `pending.raw` now keeps them with their packet,
+`refreshed` resends flow-control limits at current values. The h2
+server's pending response data was copied per 16 KB part (quadratic
+with a slow reader): compacted past half now. The HTTP/1 server
+writes its header with the first body bytes (`w.head`): one segment
+for a small response (bench http1rps 46k → 60k req/s).
+Response backpressure (2026-11-16): an HTTP/2 or HTTP/3 handler's
+Flush (every 16 KB written) waits on a `sendGate` (body.hk: a one-slot
+chan of {out, closed} + a wake chan) while `h2SendAhead` (1 MB) is
+handed to the loop and not sent: h2's pump releases what it frames
+into DATA, h3's loop what leaves QUIC's queue (`h3out.pending` vs
+`quic.Listener.Unsent`, each turn). The stream's `gateEnd` closes it
+when the loop forgets the stream (RST_STREAM, the connection gone; h3:
+a Write refused after STOP_SENDING, which now answers with
+RESET_STREAM as RFC 9000 3.5 says): writes then fail with
+`ErrStreamClosed`. A stalled client holds a handler at 2 MB (h2) / 9 MB
+(h3: QUIC's 8 MB stream window). `StopSending`/`ResetStream` flush at
+once (a client loop with no stream left stops polling: its
+STOP_SENDING never left). WriteTimeout covers h2/h3 too (same day):
+a deadline from the handler's start (`w.deadline`); the gate's wait
+wakes at it (`acquire(n, deadline)`, a time.AfterFunc signal), the
+writes fail with os.ErrDeadlineExceeded and the final result's
+`abort` resets the stream (RST_STREAM CANCEL / H3_REQUEST_CANCELLED,
+new `quic.Listener.ResetStream`). QUIC idle: `quic.Listener.IdleTimeout`
+(0: 30 s; ServeHTTP3 fills it from Server.IdleTimeout), the client
+now enforces its idle timeout in Poll (a connection the server idled
+out was reused, failing with a stateless reset), and the h3 client
+loop PINGs (`quic.Conn.Ping`) when its streams have heard nothing for
+a third of it (a reader pausing kept nothing alive).
+Found under HONK_STRESS: quic's out-of-order stream data was a list
+scanned per packet and re-fed whole (recursively) per in-order packet,
+quadratic after a loss (a client thread at 100%, 1 ms per datagram,
+ACKs late enough for the server's idle timeout): now `[]segment`
+sorted by offset (binary search for retransmissions, the front drains
+in order, `heldBytes`); Poll (Conn and Listener) reads what is queued
+even when late (it judged idleness without reading: a connection
+whose packets waited was closed); putBytes is one bulk append.
+`examples/http_stream`: duplex chunked HTTP/1, 100-continue both
+ways, keep-alive past an unread body, MaxBodyBytes, a late Read,
+trailers, 5 MB over h2, 10 MB over h3.
