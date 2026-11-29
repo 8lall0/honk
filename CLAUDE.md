@@ -96,8 +96,9 @@ made or changed, write its full entry there and its summary here.
 - **Constant parameters**: `[N i64]` type parameters, inferred from `[N]T`
   or written `f[4]`.
 - **Bulk slices and multiple assignment**: `copy(mut dst, src)`,
-  `append(mut xs, ys...)` (copy-type elements); `a, b = x, y` evaluates
-  all values first.
+  `append(mut xs, ys...)` (copy-type elements); `append(mut xs, a, b, c)`
+  takes several values as Go's (2026-11-29); `a, b = x, y` evaluates all
+  values first.
 - **Float literals and raw strings**: exponents; Go backtick raw strings.
 - **Control flow**: `if/else`, one loop keyword `for` (C-style, while,
   forever, `for x in xs`, maps, strings, chans, `lo..hi`), labels for

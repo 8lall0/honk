@@ -667,6 +667,17 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## append with several values
+
+**append with several values** (2026-11-29, Phase 3 of the simplification
+plan, user's call): `append(mut xs, a, b, c)` as Go's, for slices (each
+value moved in, an own argument per value: the ownership pass and the
+verifier see ordinary own arguments) and strings. builtins.hk checks
+every value against the element type (a spread `ys...` stays alone: an
+error naming it); gbuiltins.hk evaluates every value first, then pushes
+each (`honk_slice_push`) or appends each string. examples/append_values,
+errors append_spread_values and append_moved_value.
+
 ## Write sets (experimental)
 
 **Write sets** (2026-11-29, Phase 1 of the simplification plan; behind

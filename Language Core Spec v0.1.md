@@ -892,7 +892,7 @@ Primitives the library cannot write itself. They live in the outermost scope, li
 | --- | --- |
 | Creation | `new(v) *T`, `rc(v) rc T`, `make([]T, n) []T`, `make(chan T, n) chan T`, `clone(x)` |
 | Errors | `error(msg) error`; `errors.Wrap(own err, msg) error` (message becomes `msg: inner`) is in `errors` |
-| Arrays | `len(x)` (also of `[N]T`), `append(mut xs, own v)`, `append(mut xs, ys...)` (all of a slice, or a string's bytes onto a `[]u8`), `copy(mut dst, src) i64` (`min(len(dst), len(src))` elements; `dst` may be a view: `copy(mut buf[n:], src)`), `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)`. `copy` and `append(..., ys...)` move bytes (one `memmove`), so their elements must be copy types |
+| Arrays | `len(x)` (also of `[N]T`), `append(mut xs, v)` or several values `append(mut xs, a, b, c)` (each moved in; all evaluated first, as Go), `append(mut xs, ys...)` (all of a slice, or a string's bytes onto a `[]u8`), `copy(mut dst, src) i64` (`min(len(dst), len(src))` elements; `dst` may be a view: `copy(mut buf[n:], src)`), `truncate(mut xs, n)`, `swap(mut xs, i, j)`, `take(mut x)`. `copy` and `append(..., ys...)` move bytes (one `memmove`), so their elements must be copy types |
 | Strings | `a + b` (a new string; a chain is one allocation), `s += t` (appends in place), `append(mut s, t)`, `s[i:j]` (a view), `[]u8(s)`, `string(bs) (string, error)` |
 | Runes | `for i, r in s`, `str(r) string`; `unicode/utf8` for decoding by hand |
 | Maps | methods `m.has(k)`, `m.get(k)`, `m.set(k, v)`, `m.del(k)`, `m.keys()`; `len(m)` is a built-in |

@@ -279,16 +279,28 @@ func (g mut Gen) builtinMore(p load.Program, call syntax.CallExpr, ci CallInfo) 
         }
         let t = g.c.typeOf(call.Args[0].X)
         if g.c.ts.kind(t) == KSlice {
+            // every value first (as Go), then each pushed in turn
             let elem = g.c.ts.elem(t)
-            let v, _ = g.moveTo(p, call.Args[1].X, elem)
+            let mut vs []string
+            for i in 1..len(call.Args) {
+                let v, _ = g.moveTo(p, call.Args[i].X, elem)
+                append(mut vs, v)
+            }
             let et = g.typeOf(elem, pos)
             let size = g.sizeOf(et)
-            let ep = g.newTmp()
-            g.emit(sp("%s = call ptr @honk_slice_push(ptr %s, i64 %s)", ep, addr, size))
-            g.emit(sp("store %s %s, ptr %s", et, v, ep))
+            for v in vs {
+                let ep = g.newTmp()
+                g.emit(sp("%s = call ptr @honk_slice_push(ptr %s, i64 %s)", ep, addr, size))
+                g.emit(sp("store %s %s, ptr %s", et, v, ep))
+            }
         } else {
-            let s = g.value(p, call.Args[1].X)
-            g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, s))
+            let mut vs []string
+            for i in 1..len(call.Args) {
+                append(mut vs, g.value(p, call.Args[i].X))
+            }
+            for s in vs {
+                g.emit(sp("call void @honk_str_append(ptr %s, %%str %s)", addr, s))
+            }
         }
         return "", noTypes()
     } else if name == "append_rune" {

@@ -427,7 +427,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             }
         }
         "append" {
-            if c.arity(p, name, call, 2, 2) && call.Args[1].Spread {
+            if len(call.Args) == 2 && call.Args[1].Spread {
                 // append(mut xs, ys...): the elements of ys (or a string's bytes
                 // for a []u8), one memmove
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
@@ -437,21 +437,30 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
-            if len(call.Args) == 2 {
+            if len(call.Args) >= 2 {
+                // append(mut xs, a, b, ...): each value appended in turn (all
+                // evaluated first, as Go)
                 let t = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
-                if c.ts.kind(t) == KSlice {
-                    c.barg(p, name, call, mut ci, 1, syntax.ModeOwn, c.ts.elem(t))
-                } else if c.ts.u(t) == TString {
-                    c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TString)
-                } else {
-                    if t != TInvalid {
-                        c.errorf(call.Pos, fmt.Sprintf("append needs a []T or a string, not %v", c.ts.str(t)))
+                for i in 1..len(call.Args) {
+                    if call.Args[i].Spread {
+                        c.errorf(exprPos(call.Args[i].X), "append(mut xs, ys...) spreads one slice alone: no other values beside it")
+                        continue
                     }
-                    c.barg(p, name, call, mut ci, 1, syntax.ModeRead, -1)
+                    if c.ts.kind(t) == KSlice {
+                        c.barg(p, name, call, mut ci, i, syntax.ModeOwn, c.ts.elem(t))
+                    } else if c.ts.u(t) == TString {
+                        c.barg(p, name, call, mut ci, i, syntax.ModeRead, TString)
+                    } else {
+                        if t != TInvalid && i == 1 {
+                            c.errorf(call.Pos, fmt.Sprintf("append needs a []T or a string, not %v", c.ts.str(t)))
+                        }
+                        c.barg(p, name, call, mut ci, i, syntax.ModeRead, -1)
+                    }
                 }
                 let mut empty []i64
                 return done(mut ci, mut c.ts, empty)
             }
+            c.arity(p, name, call, 2, 2)
         }
         "copy" {
             // copy(mut dst, src): min(len(dst), len(src)) elements, one memmove
