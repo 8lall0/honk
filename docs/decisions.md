@@ -667,6 +667,30 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## Write sets (experimental)
+
+**Write sets** (2026-11-29, Phase 1 of the simplification plan; behind
+`HONK_WRITESETS=1`, user's call, until the verifier judges them):
+check/writes.hk. `writeSummaries` (before the real ownership pass) runs
+the ownership walk over every function with speculation off and errors
+dropped, repeatedly from "changes nothing" to a fixed point; `wStart`
+notes the function's mut parameters (symbol → index, -1 the receiver),
+and `wNote` (called by `ochangeSub` and `ochangeSym` after resolving
+through borrows) adds the changed path to `c.writes["fd|idx"]` (paths
+normalized: any index is `[*]`; nested paths folded; "" = all; more than
+12 → all). The real pass: `oarg` of a mut argument to a CallFunc or
+CallMethod with a body (`c.wBodies`) and a known summary changes only
+`arg + path` for each path (`ochangeSub`); interface methods, function
+values, built-ins, natives, C functions and variadic calls change all of
+it, as before. Example: `let ps = c.ts.list[0]` then `c.errorf(...)`
+(writes c.errs) and `c.bump()` (c.n, and c.errs through errorf) keep ps;
+`c.grow()` (c.ts.list) invalidates it. ownmatrix: 36 programs (a field
+borrowed while the callee writes another) newly accepted; with the
+oracle given the callees' write sets (WRITESETS in the script), 0 wrong
+of 1262; callmatrix unchanged. Left: Verify.lean (an argument event with
+the callee's write set, killing per path, and a check of declared writes
+facts against each body), then on by default.
+
 ## Unused handlers refused; getMut renamed entry
 
 **Unused handlers refused; getMut renamed entry** (2026-11-29, the

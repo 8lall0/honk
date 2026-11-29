@@ -170,15 +170,21 @@ struct Checker {
     file i64
     fn   i64 // FuncDecl id, -1 outside functions
     // mutable views (views.hk): which mut []T parameters may grow
-    paramOf         map[i64]ParamRef // parameter symbol → its function and index
-    grows           map[string]bool  // ParamRef key → may grow or be replaced
-    growEdges       []GrowEdge       // a parameter passed mut to another
-    viewArgs        []ViewArg        // views passed mut, checked at the end
-    cbArgs          []CallbackArg    // function arguments, checked for C callbacks (ffi.hk)
-    exportSyms      map[string]bool  // the symbols of export funcs so far (export.hk)
-    cVarArgs        []CVarArg        // variadic arguments, checked for C variadic functions (ffi.hk)
-    argRaw          i64              // the type of the last argument checked, before an untyped constant got its final one
-    argCallee       i64              // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
+    paramOf         map[i64]ParamRef    // parameter symbol → its function and index
+    grows           map[string]bool     // ParamRef key → may grow or be replaced
+    growEdges       []GrowEdge          // a parameter passed mut to another
+    viewArgs        []ViewArg           // views passed mut, checked at the end
+    cbArgs          []CallbackArg       // function arguments, checked for C callbacks (ffi.hk)
+    exportSyms      map[string]bool     // the symbols of export funcs so far (export.hk)
+    writes          map[string][]string // "fd|param" → the paths of that mut parameter the function may change ("" = all of it; writes.hk)
+    wParams         map[i64]i64         // the function being checked: its mut parameters' symbols → their index (-1: the receiver)
+    wPass           bool                // a summary pass: record writes, report nothing
+    wChanged        bool                // a summary grew in this pass
+    wReady          bool                // the summaries are complete: calls use them
+    wBodies         map[i64]bool        // the functions with a body (the others: natives, C)
+    cVarArgs        []CVarArg           // variadic arguments, checked for C variadic functions (ffi.hk)
+    argRaw          i64                 // the type of the last argument checked, before an untyped constant got its final one
+    argCallee       i64                 // the callee of the arguments being checked: FuncDecl id, -1 unknown, -2 built-in
     argBuiltin      string
     results         []i64
     lastIsError     bool
@@ -405,6 +411,7 @@ func Check(p load.Program) Checker {
                 c.captured.set(s, true)
             }
         }
+        c.writeSummaries(p) // what each function may change of its mut parameters (writes.hk)
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {
                 for let mut i = 0; i < len(p.Modules[m].Files[f].Funcs); i++ {

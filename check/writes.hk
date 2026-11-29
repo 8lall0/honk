@@ -1,0 +1,157 @@
+// Write sets (the simplification plan's Phase 1): for every function, the
+// paths of each mut parameter it may change ("" = the whole parameter).
+// The ownership pass records them as it goes (wNote: every change it
+// resolves to a mut parameter of the function being checked, including
+// the parts nested calls change, through their own summaries), run to a
+// fixed point before the real pass (writeSummaries); the real pass then
+// changes, for a mut argument, only what the callee may change (oarg), so
+// `let ps = c.ts.list[sig].Params` survives `c.errorf(...)` when errorf
+// writes only c.errs. Interface methods, function values, built-ins,
+// natives and C functions change all of a mut argument, as before.
+// Behind $HONK_WRITESETS=1 until the verifier judges it (writeSummaries).
+module check
+
+import "load"
+import "os"
+import "sort"
+import "strings"
+import "syntax"
+
+// at most this many paths per parameter (more: the whole parameter)
+let wMaxPaths = 12
+
+// writeSummaries computes every function's write sets: passes of the
+// ownership walk with no speculation and no errors kept, from "changes
+// nothing" up to a fixed point (the least one, so recursion works).
+// Experimental, off unless $HONK_WRITESETS=1: the Lean verifier
+// (honk check -verify) does not judge refined calls yet, so programs
+// relying on them would pass the checker and fail the verifier.
+func (c mut Checker) writeSummaries(p load.Program) {
+    if os.Getenv("HONK_WRITESETS") != "1" {
+        return
+    }
+    c.wPass = true
+    let mark = len(c.errs)
+    for _ in 0..16 {
+        c.wChanged = false
+        for m in p.Modules {
+            for f in m.Files {
+                for fd in f.Funcs {
+                    if !c.isGeneric(fd.Id) {
+                        c.wRun(p, fd)
+                    }
+                }
+            }
+        }
+        for k in 0..len(c.insts) {
+            let fd = clone(c.insts[k])
+            c.wRun(p, fd)
+        }
+        c.dropErrs(mark)
+        if !c.wChanged {
+            break
+        }
+    }
+    c.wPass = false
+    c.wReady = !c.wChanged // not converged (never seen): no refinement at all
+}
+
+func (c mut Checker) wRun(p load.Program, fd syntax.FuncDecl) {
+    if fd.HasBody {
+        c.wBodies.set(fd.Id, true)
+    }
+    c.fn = fd.Id
+    c.specOff = true
+    c.specReset()
+    c.ownFunc(p, fd)
+    c.specOff = false
+    c.specReset()
+}
+
+// wStart notes the mut parameters of fd, about to be walked.
+func (c mut Checker) wStart(fd syntax.FuncDecl) {
+    c.wParams = map[i64]i64{}
+    if !c.info.Params.has(fd.Id) || !c.info.Sigs.has(fd.Id) {
+        return
+    }
+    let syms, _ = c.info.Params.getClone(fd.Id)
+    let sig, _ = c.info.Sigs.get(fd.Id)
+    let ps = clone(c.ts.list[sig].Params)
+    for i in 0..len(syms) {
+        if i >= len(ps) || ps[i].Mode != syntax.ModeMut || syms[i] < 0 {
+            continue
+        }
+        let mut idx = i
+        if fd.HasRecv {
+            idx = i - 1
+        }
+        c.wParams.set(syms[i], idx)
+    }
+}
+
+// wNote records, in a summary pass, that the function being walked
+// changes path of root (resolved through borrows).
+func (c mut Checker) wNote(root i64, path string) {
+    if !c.wPass || !c.wParams.has(root) {
+        return
+    }
+    let idx, _ = c.wParams.get(root)
+    let key = sp("%d|%d", str(c.fn), str(idx))
+    let mut paths, _ = c.writes.getClone(key)
+    if len(paths) == 1 && paths[0] == "" {
+        return // all of it already
+    }
+    let np = wNormal(path)
+    for q in paths {
+        if strings.HasPrefix(np, q) && (len(np) == len(q) || np[len(q)] == '.' || np[len(q)] == '[') {
+            return // within a path already there
+        }
+    }
+    // the new path, without the ones it contains
+    let mut kept []string
+    for q in paths {
+        if !(strings.HasPrefix(q, np) && (len(q) == len(np) || q[len(np)] == '.' || q[len(np)] == '[')) {
+            append(mut kept, clone(q))
+        }
+    }
+    append(mut kept, np)
+    if np == "" || len(kept) > wMaxPaths {
+        kept = []string{""}
+    }
+    sort.Strings(mut kept)
+    c.writes.set(key, kept)
+    c.wChanged = true
+}
+
+// wNormal: a path as the caller sees it: index groups and constant
+// indexes of the callee's own become any index.
+func wNormal(path string) string {
+    let mut out = ""
+    for seg in splitPath(path) {
+        if strings.HasPrefix(seg, "[") {
+            append(mut out, "[*]")
+        } else {
+            append(mut out, seg)
+        }
+    }
+    return out
+}
+
+// wSummary: whether callee's write set for parameter idx is known (when
+// not, a mut argument changes all of the argument), and its paths
+// relative to the argument ("" = all of it; none: it changes nothing).
+func (c Checker) wSummary(callee i64, idx i64) (bool, []string) {
+    let mut none []string
+    if callee < 0 || !c.wBodies.has(callee) {
+        return false, none // unknown, native, or C
+    }
+    if !c.wPass && !c.wReady {
+        return false, none
+    }
+    let key = sp("%d|%d", str(callee), str(idx))
+    if !c.writes.has(key) {
+        return true, none // (a summary pass: nothing seen yet)
+    }
+    let paths, _ = c.writes.getClone(key)
+    return true, paths
+}

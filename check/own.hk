@@ -296,6 +296,7 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
     if !fd.HasBody || !c.info.Sigs.has(fd.Id) {
         return
     }
+    c.wStart(fd)
     truncate(mut c.ownLoops, 0)
     let _ = c.oblock(p, fd.Body, OState{})
 }
@@ -860,6 +861,7 @@ func (c mut Checker) olockSym(sym i64, target i64, st mut OState) {
 func (c mut Checker) ochangeSym(target i64, pos syntax.Pos, except i64, st mut OState) {
     let mut chain []i64
     let root, path = c.resolve(target, "", mut chain)
+    c.wNote(root, path)
     for let mut i = 0; i < len(c.ownLocks); i++ {
         let l = c.ownLocks[i].sym
         if l != except && l != target && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
@@ -1019,7 +1021,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     if ci.Kind == CallMethod || ci.Kind == CallMapMethod || ci.Kind == CallIface || ci.Kind == CallRcMethod {
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name)
+            let mut rcallee = -1
+            if ci.Kind == CallMethod {
+                rcallee = ci.Func
+            }
+            c.oarg(p, sel.X, ci.Recv.Mode, mut borrows, mut st, name, rcallee, -1)
         }
     } else if ci.Kind == CallValue {
         c.oread(p, call.Fun, mut st)
@@ -1035,7 +1041,11 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         if isTypeArg(call.Args[i].X) {
             continue
         }
-        c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name)
+        let mut callee = -1
+        if (ci.Kind == CallFunc || ci.Kind == CallMethod) && !ci.Variadic {
+            callee = ci.Func
+        }
+        c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
         c.otempLocks(borrows, mut temps, mut st)
     }
     // what the call borrows must survive its later arguments: a nested
@@ -1072,7 +1082,10 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     truncate(mut c.callReads, len(c.callReads) - 1)
 }
 
-func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string) {
+// oarg walks argument x of mode for parameter idx (-1: the receiver) of
+// function callee (-1: unknown: a value, an interface, a built-in): a mut
+// argument changes only what callee's summary says it may (writes.hk).
+func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string, callee i64, idx i64) {
     let pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
@@ -1109,7 +1122,14 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     }
     let isMut = mode == syntax.ModeMut
     if isMut {
-        c.ochange(x, exprPos(x), mut st)
+        let known, paths = c.wSummary(callee, idx)
+        if known {
+            for sub in paths {
+                c.ochangeSub(x, sub, exprPos(x), mut st)
+            }
+        } else {
+            c.ochange(x, exprPos(x), mut st)
+        }
     }
     c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path }, exprPos(x), mut borrows, fname)
 }
@@ -1366,13 +1386,20 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
 // ochange records that the place e changes at pos: every other borrow of
 // an overlapping place becomes invalid.
 func (c mut Checker) ochange(e syntax.Expr, pos syntax.Pos, st mut OState) {
+    c.ochangeSub(e, "", pos, mut st)
+}
+
+// ochangeSub records that the part sub of place e changes (sub "": all of
+// it): every other borrow of an overlapping place becomes invalid.
+func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mut OState) {
     let pl = c.placeOf(e)
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
     c.noteMutCapture(pl.root)
     let mut chain []i64
-    let root, path = c.resolve(pl.root, pl.path, mut chain)
+    let root, path = c.resolve(pl.root, pl.path + sub, mut chain)
+    c.wNote(root, path)
     for i in 0..len(c.ownLocks) {
         let l = c.ownLocks[i].sym
         let mut through = false

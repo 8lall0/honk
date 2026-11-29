@@ -179,6 +179,12 @@ made or changed, write its full entry there and its summary here.
   `is V(own a)` (use `take`), composite literal elision as Go's.
 - **Values dropped when a goroutine stops mid-construct**: partial values
   are pended and dropped.
+- **Write sets** (experimental, `HONK_WRITESETS=1`; Phase 1 of the
+  simplification plan): a `mut` argument to a known function changes only
+  what the callee may change (check/writes.hk, summaries from the
+  ownership pass at a fixed point), so a borrow of `c.ts` survives
+  `c.errorf()` writing `c.errs`. Off by default until the Lean verifier
+  judges refined calls.
 - **honk check -verify**: own.hk's verdicts re-judged by the Lean checker
   (proven sound: `checkFn_sound`); verify.sh requires every function inside.
 
@@ -340,6 +346,13 @@ private state. The checker never holds the AST: every method takes
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
+  - Write sets (HONK_WRITESETS=1) are off by default: Verify.lean must
+    get an argument event carrying the callee's write set (proof: kill
+    per path in VerifySound's call rule) and check declared `writes`
+    facts against each body; then on by default, ownmatrix with
+    HONK_WRITESETS=1 as its oracle, and HONK_REDUNDANT listing the clones
+    it frees. The summary passes add ~15% to honk check (a worklist would
+    cut it).
   - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
     handler and getMut traps fixed the same day): the hint for `let mut x = r.Body`
     should name `let mut r`; no `min`/`max` built-ins; http.Client has no

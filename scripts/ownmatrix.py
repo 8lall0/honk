@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 HONK, WORK = sys.argv[1], sys.argv[2]
 VERIFIER = os.environ.get("HONK_VERIFIER", "")
+WRITESETS = os.environ.get("HONK_WRITESETS", "") == "1"  # the experimental write sets (check/writes.hk)
 
 PRELUDE = '''module main
 import "fmt"
@@ -78,9 +79,12 @@ BASES = {
             "items": ("s.items = []Val{}", "s.items"),
             "name": ('s.name = mk("x")', "s.name"),
             "whole": ("s = S{}", "s"),
-            "method": ("s.clear()", "s"),
-            "rename": ("s.rename()", "s"),
-            "fnmut": ("gs(mut s)", "s"),
+            # a mut call changes what the callee writes (its write set,
+            # check/writes.hk, with HONK_WRITESETS=1): clear and gs the
+            # items, rename the name; without it, the whole argument
+            "method": ("s.clear()", "s.items" if WRITESETS else "s"),
+            "rename": ("s.rename()", "s.name" if WRITESETS else "s"),
+            "fnmut": ("gs(mut s)", "s.items" if WRITESETS else "s"),
             "move": ("sink(own s)", "s"),
             "movefield": ("sink(own s.items)", "s.items"),
             "closure": ("_h()", "s"),
