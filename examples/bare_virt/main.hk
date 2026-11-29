@@ -3,11 +3,13 @@
 // errors with no operating system; math without libm (Go's own
 // algorithms), channels and sync.Mutex with one goroutine, the board's
 // clock, os.Args, and the board's ticker (a timer interrupt, its handler an
-// export(vector: "irq") func) while floats are in use.
+// export(vector: "irq") func) while floats are in use, its interrupts
+// received as channel events (std/interrupt).
 module main
 
 import "board"
 import "fmt"
+import "interrupt"
 import "math"
 import "os"
 import "strings"
@@ -65,5 +67,16 @@ func main() {
         board.Wait()
     }
     fmt.Println("ticks:", board.Ticks() >= 10, "wave:", wave > -10.0 && wave < 10.0)
+    // the timer's interrupts as events on a channel (the board raises line
+    // 27): main waits in recv, the core idles until each comes
+    let events = interrupt.Listen(27, 4)
+    let mut last u64 = 0
+    let mut rising = true
+    for _ in 0..5 {
+        let n, _ = recv(events)
+        rising = rising && n > last
+        last = n
+    }
+    fmt.Println("timer events: 5, counts rising:", rising)
     fmt.Println("args:", os.Args(), "clock set:", time.Now().Year() >= 2026, "local zone:", time.Now().Location())
 }

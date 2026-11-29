@@ -1,0 +1,16 @@
+// std/interrupt without a board: nothing raises a hosted program's lines
+// but its own code. Raise sends only when there is room.
+module main
+
+import "fmt"
+import "interrupt"
+
+func main() {
+    let ev = interrupt.Listen(5, 2)
+    fmt.Println(interrupt.Raise(5, 10), interrupt.Raise(5, 20), interrupt.Raise(5, 30))
+    fmt.Println(interrupt.Raise(6, 1)) // nobody listens on line 6
+    let same = interrupt.Listen(5, 99) // the same channel
+    let a, _ = recv(same)
+    let b, _ = recv(ev)
+    fmt.Println(a, b)
+}

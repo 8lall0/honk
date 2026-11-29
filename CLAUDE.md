@@ -216,7 +216,9 @@ made or changed, write its full entry there and its summary here.
   function a C symbol, `symbolAddr("sym")` a symbol's address,
   `export(vector: "irq") func` a slot of the compiler's arm64 vector table;
   **goroutines on one core**: a cooperative scheduler, preempted after
-  10 ms by any interrupt, stack bounds checked at function entry).
+  10 ms by any interrupt, stack bounds checked at function entry;
+  **std/interrupt**: `Listen(line, size) chan u64`, a handler's `Raise`;
+  the runtime masks interrupts around channels, scheduler, allocator).
 - **Standard library**: Go-like, mostly Honk; no global mutable state
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
   **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
@@ -269,17 +271,17 @@ private state. The checker never holds the AST: every method takes
   - Freestanding (-os none): arm64 only; no OS threads (thread.Spawn,
     time.AfterFunc refused); goroutines: fixed 256 KB stacks, main's
     stack unchecked, leaf functions not stack-checked (a leaf frame over
-    16 KB could pass the bound), pools' sizes ignored (Size() 1), an
-    interrupt handler cannot wake a goroutine (no channel ops from
-    handlers: the runtime is not interrupt-safe), preemption only with a
-    board timer interrupt; errors
+    16 KB could pass the bound), pools' sizes ignored (Size() 1),
+    preemption only with a board timer interrupt, a real deadlock hangs
+    (waits for an interrupt) when the board has an irq handler,
+    std/interrupt events are u64 only and Raise drops them when the
+    buffer is full; errors
     from platformSetup have no position; panics have no stack traces; no
     .data copy from flash (images run from RAM); _start stays the
     compiler's (a board cannot write its own reset code: no top-level asm);
     exception handlers only for the current EL (lower ELs' slots panic),
-    not nested, and nothing checks that a handler does not allocate while
-    the interrupted code does (the allocator is not reentrant); export
-    funcs take scalars only (no []u8, structs or pointers by C type); a hosted native reached first
+    not nested; export funcs take scalars only (no []u8, structs or
+    pointers by C type); a hosted native reached first
     through a method table and only later directly may be judged before
     the direct reference is seen (then it panics instead of an error);
     os.Executable/Getpid/Hostname refused rather than given a value;

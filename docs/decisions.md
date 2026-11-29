@@ -667,6 +667,30 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## std/interrupt: interrupts to goroutines
+
+**std/interrupt: interrupts to goroutines** (2026-11-29, user's call: the
+registry): `interrupt.Listen(line u64, size i64) chan u64` (the same
+channel for the same line; up to 64) and `Raise(line, value) bool` (a
+try-send: false when nobody listens or no room) over natives
+listen/raise (`irqTableIR`: a [64 x {line, chan}] table under honk_lock,
+emitted when used, hosted too: there only program code raises). -os none:
+honk_lock/unlock and honk_mx_lock/unlock mask IRQ and FIQ (DAIF, a depth
+count `@honk_mask_depth`, the outermost saving the state), each goroutine
+keeping its depth across a switch (%gr field 3; g_start starts at 1 and
+unlocks); the scheduler's lists (ptrs_push, ready, park's state, sleep,
+g_start's end) and the board's alloc/realloc/free (honk_sys_*) run under
+it, so a handler may Raise and allocate. The vector slots call
+`honk_irq_enter` before the handler and `honk_irq_exit(preempt)` after
+(`@honk_in_irq`): in a handler park and Sleep panic ("an interrupt
+handler cannot wait (a blocking channel operation, Sleep): use
+interrupt.Raise"), yield does nothing, should_stop is false. When the
+program has an irq/fiq handler (`@honk_irq_wakes`), nothing to run and no
+sleeper means waiting for an interrupt (wfi masked, then a window to take
+it) instead of the deadlock panic, also for main alone. The QEMU board
+raises line 27 with each tick's count; bare_virt receives five events;
+examples/interrupt_raise is the hosted API.
+
 ## Goroutines on one core
 
 **Goroutines on one core** (2026-11-29, bare-metal plan phase 5 of the

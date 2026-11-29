@@ -181,10 +181,16 @@ func (g Gen) vectorAsm() string {
             for l in vectorSave() {
                 append(mut lines, l)
             }
+            append(mut lines, "  bl honk_irq_enter")
             append(mut lines, "  bl honk_vec_" + kind)
+            // after an interrupt, a goroutine past its time slice yields at
+            // its next stop point (honk_irq_exit's argument)
             if kind == "irq" || kind == "fiq" {
-                append(mut lines, "  bl honk_irq_exit") // a goroutine past its time slice yields at its next stop point
+                append(mut lines, "  mov x0, #1")
+            } else {
+                append(mut lines, "  mov x0, #0")
             }
+            append(mut lines, "  bl honk_irq_exit")
             for l in vectorRestore() {
                 append(mut lines, l)
             }

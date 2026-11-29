@@ -7,6 +7,7 @@
 // -semihosting -kernel <image>.
 module board
 
+import "interrupt"
 import "volatile"
 
 let uart u64 = 0x09000000 // PL011 data register
@@ -200,15 +201,18 @@ func Wait() {
     }
 }
 
-// irq takes the GIC's interrupt: a tick counts and sets the next one.
+// irq takes the GIC's interrupt: a tick counts, sets the next one and
+// raises line 27 (interrupt.Listen(27, n) gets the counts).
 export(vector: "irq") func irq() {
     let id = volatile.Load32(gicc + 0xC) // GICC_IAR: which interrupt
     if id == timerIRQ {
-        volatile.Store64(tickCount(), volatile.Load64(tickCount()) + 1)
+        let n = volatile.Load64(tickCount()) + 1
+        volatile.Store64(tickCount(), n)
         let step = volatile.Load64(tickStep())
         asm(in step: "x0") {
             msr cntv_tval_el0, x0
         }
+        let _ = interrupt.Raise(u64(timerIRQ), n) // to whoever listens on line 27
     }
     volatile.Store32(gicc + 0x10, id) // GICC_EOIR: done
 }

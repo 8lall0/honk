@@ -1,0 +1,40 @@
+// Package interrupt hands a freestanding program's interrupts to its
+// goroutines. A program listens on a line, a channel of events; the
+// board's interrupt handler (an export(vector: "irq") func) raises the
+// line's events, each a u64 of the board's choosing (a received byte, a
+// count). A handler cannot wait: Raise sends only when there is room.
+//
+//	// the program
+//	let rx = interrupt.Listen(33, 64)
+//	for b in rx {
+//	    handle(u8(b))
+//	}
+//
+//	// the board
+//	export(vector: "irq") func irq() {
+//	    let id = volatile.Load32(gicc + 0xC)
+//	    let _ = interrupt.Raise(u64(id), u64(volatile.Load32(uartDR)))
+//	    volatile.Store32(gicc + 0x10, id)
+//	}
+//
+// Hosted programs have no interrupts: nothing raises their lines.
+//
+// Experimental: part of the bare-metal work.
+module interrupt
+
+// Listen is the channel of line's events, buffered for size of them: the
+// same channel for the same line (size is the first Listen's). Up to 64
+// lines.
+func Listen(line u64, size i64) chan u64 {
+    return listen(line, size)
+}
+
+// Raise sends value on line's channel if there is room, at once: false
+// when nobody listens on line or its buffer is full (the event is lost).
+// An interrupt handler's way to wake a goroutine.
+func Raise(line u64, value u64) bool {
+    return raise(line, value)
+}
+
+func listen(line u64, size i64) chan u64
+func raise(line u64, value u64) bool
