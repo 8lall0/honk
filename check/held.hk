@@ -52,22 +52,22 @@ func (c mut Checker) heldMatch(p load.Program, m syntax.MatchStmt) {
         return
     }
     if !c.ts.isIface(c.ts.derefAll(t)) {
-        c.errorf(exprPos(m.Subject), fmt.Sprintf("held(v) needs an interface value, not %v (%v)", exprString(m.Subject), c.ts.str(t)))
+        c.errorf(exprPos(m.Subject), fmt.Sprintf("reflect.Held(v) needs an interface value, not %v (%v)", exprString(m.Subject), c.ts.str(t)))
         return
     }
     if !isPath(m.Subject) {
-        c.errorf(exprPos(m.Subject), "held(v) needs a variable or a field of one (a place), not a computed value")
+        c.errorf(exprPos(m.Subject), "reflect.Held(v) needs a variable or a field of one (a place), not a computed value")
         return
     }
     if m.HasSubj2 {
         // match held a, b: both hold the same type (else the else)
         let t2 = c.expr(p, m.Subject2)
         if t2 != TInvalid && c.ts.derefAll(t2) != c.ts.derefAll(t) {
-            c.errorf(exprPos(m.Subject2), fmt.Sprintf("held(a, b) needs two values of one interface type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            c.errorf(exprPos(m.Subject2), fmt.Sprintf("reflect.Held(a, b) needs two values of one interface type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
             return
         }
         if !isPath(m.Subject2) {
-            c.errorf(exprPos(m.Subject2), "held(a, b) needs variables or fields of them (places), not computed values")
+            c.errorf(exprPos(m.Subject2), "reflect.Held(a, b) needs variables or fields of them (places), not computed values")
             return
         }
     }

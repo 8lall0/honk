@@ -1,11 +1,13 @@
 // expect: field ID: json tag option "omitempy" is not one of: omitempty, string
 module main
+
+import "reflect"
 struct U {
     ID i64 `json:"id,omitempy"`
 }
 func walk[T any](v T) {
-    for _, f in fields(v, "json", "omitempty string") {
-        let _t = tag(f, "json")
+    for _, f in reflect.Fields(v, "json", "omitempty string") {
+        let _t = reflect.Tag(f, "json")
     }
 }
 func main() { walk(U{}) }

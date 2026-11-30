@@ -2,6 +2,7 @@ module binary
 
 import "io"
 import "math"
+import "reflect"
 
 let errBufferTooSmall = error("buffer too small")
 
@@ -54,7 +55,7 @@ func fixedSize[T any](v T) i64 {
         }
         struct {
             let mut total = 0
-            for _, f in fields(v, "*") {
+            for _, f in reflect.Fields(v, "*") {
                 let s = fixedSize(f)
                 if s < 0 || total < 0 {
                     total = -1
@@ -74,7 +75,7 @@ func fixedSize[T any](v T) i64 {
 // numbers, and arrays, slices and structs of them.
 func Write[T any](w mut io.Writer, order ByteOrder, data T) error {
     if Size(data) < 0 {
-        return error("binary.Write: some values are not fixed-sized in type " + typeName(T))
+        return error("binary.Write: some values are not fixed-sized in type " + reflect.TypeName(T))
     }
     let mut out []u8
     putValue(mut out, order, data)
@@ -86,7 +87,7 @@ func Write[T any](w mut io.Writer, order ByteOrder, data T) error {
 func Append[T any](buf own []u8, order ByteOrder, data T) ([]u8, error) {
     let mut out = buf
     if Size(data) < 0 {
-        return out, error("binary.Append: some values are not fixed-sized in type " + typeName(T))
+        return out, error("binary.Append: some values are not fixed-sized in type " + reflect.TypeName(T))
     }
     putValue(mut out, order, data)
     return out, error.No
@@ -96,7 +97,7 @@ func Append[T any](buf own []u8, order ByteOrder, data T) ([]u8, error) {
 func Encode[T any](buf mut []u8, order ByteOrder, data T) (i64, error) {
     let n = Size(data)
     if n < 0 {
-        return 0, error("binary.Encode: some values are not fixed-sized in type " + typeName(T))
+        return 0, error("binary.Encode: some values are not fixed-sized in type " + reflect.TypeName(T))
     }
     if len(buf) < n {
         return 0, errBufferTooSmall
@@ -112,7 +113,7 @@ func Encode[T any](buf mut []u8, order ByteOrder, data T) (i64, error) {
 func Read[T any](r mut io.Reader, order ByteOrder, data mut T) error {
     let n = Size(data)
     if n < 0 {
-        return error("binary.Read: invalid type " + typeName(T))
+        return error("binary.Read: invalid type " + reflect.TypeName(T))
     }
     let mut buf = make([]u8, n)
     let _, ?err = io.ReadFull(mut r, mut buf)
@@ -125,7 +126,7 @@ func Read[T any](r mut io.Reader, order ByteOrder, data mut T) error {
 func Decode[T any](buf []u8, order ByteOrder, data mut T) (i64, error) {
     let n = Size(data)
     if n < 0 {
-        return 0, error("binary.Decode: invalid type " + typeName(T))
+        return 0, error("binary.Decode: invalid type " + reflect.TypeName(T))
     }
     if len(buf) < n {
         return 0, io.ErrUnexpectedEOF
@@ -202,7 +203,7 @@ func putValue[T any](out mut []u8, order ByteOrder, v T) {
             }
         }
         struct {
-            for _, f in fields(v, "*") {
+            for _, f in reflect.Fields(v, "*") {
                 putValue(mut out, order, f)
             }
         }
@@ -288,7 +289,7 @@ func getValue[T any](buf []u8, at mut i64, order ByteOrder, v mut T) {
             }
         }
         struct {
-            for _, f in fields(mut v, "*") {
+            for _, f in reflect.Fields(mut v, "*") {
                 getValue(buf, mut at, order, mut f)
             }
         }

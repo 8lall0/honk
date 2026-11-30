@@ -193,9 +193,14 @@ made or changed, write its full entry there and its summary here.
 
 **Compile-time reflection** (no runtime reflect)
 - **match type** `T { pattern {..} }`: the one type switch.
-- **fields, variants, typeName**; **walks unified as loops**: `for name, f
-  in fields(v)`, `variant(v)`, `held(v)`, zip forms over two values.
-- **Field tags**: Go's backtick tags, checked at compile time; `tag(f, k)`.
+- **std/reflect** (2026-11-30, user's call; they were built-ins): `for name,
+  f in reflect.Fields(v)`, `reflect.Variant(v)`, `reflect.Held(v)`,
+  `reflect.Variants(T)`, zip forms over two values; `reflect.Tag(f, k)`,
+  `reflect.Embedded(f)`, `reflect.TypeName(T)`, `reflect.IsZero(v)`. The
+  checker maps a call of the std/reflect import to the old built-in
+  (fields.hk `reflectName`); the bare names are errors naming the new ones.
+  (**fields, variants, typeName**, **walks unified as loops** in the log.)
+- **Field tags**: Go's backtick tags, checked at compile time; `reflect.Tag(f, k)`.
 - **%T, mut variadics, fmt scanning, rune arithmetic**.
 - Users: **encoding/json without reflection**, **encoding/binary**,
   **encoding/xml**, **encoding/asn1 and encoding/gob**, **zip walks and

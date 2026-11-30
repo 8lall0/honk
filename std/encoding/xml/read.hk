@@ -4,6 +4,7 @@ import "bytes"
 import "encoding"
 import "strconv"
 import "strings"
+import "reflect"
 
 let maxUnmarshalDepth = 10000
 
@@ -86,7 +87,7 @@ func decodeElement[T any](d mut Decoder, v mut T, start StartElement) error {
                 return err
             }
             if !d.popEOF() {
-                return error("xml: " + typeName(T) + ".UnmarshalXML did not consume entire <" + start.Name.Local + "> element")
+                return error("xml: " + reflect.TypeName(T) + ".UnmarshalXML did not consume entire <" + start.Name.Local + "> element")
             }
             return error.No
         }
@@ -120,7 +121,7 @@ func decodeElement[T any](d mut Decoder, v mut T, start StartElement) error {
             return copyValue(mut v, text)
         }
         else {
-            return error("unknown type " + typeName(T))
+            return error("unknown type " + reflect.TypeName(T))
         }
     }
 }
@@ -271,7 +272,7 @@ func copyValue[T any](v mut T, src []u8) error {
             return copyValue[E](mut v, src)
         }
         else {
-            return error("cannot unmarshal into " + typeName(T))
+            return error("cannot unmarshal into " + reflect.TypeName(T))
         }
     }
     return error.No
@@ -311,11 +312,11 @@ func unmarshalAttr[T any](v mut T, a Attr) error {
 
 // decodeStruct is decodeElement's struct case.
 func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
-    let tname = typeName(T)
+    let tname = reflect.TypeName(T)
     // XMLName: the element's name, checked against its tag
-    for name, f in fields(mut v, "xml") {
+    for name, f in reflect.Fields(mut v, "xml") {
         if name == "XMLName" {
-            let fi, ferr = fieldOf(tag(f, "xml"), name, tname)
+            let fi, ferr = fieldOf(reflect.Tag(f, "xml"), name, tname)
             if ferr != "" {
                 return error(clone(ferr))
             }
@@ -337,22 +338,22 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     // attributes: by name, then the first ,any,attr field
     for a in start.Attr {
         let mut handled = false
-        for name, f in fields(mut v, "xml") {
-            if name == "XMLName" || tag(f, "xml") == "-" {
+        for name, f in reflect.Fields(mut v, "xml") {
+            if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                 continue
             }
-            let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+            let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
             if fi.flags & fMode == fAttr && a.Name.Local == fi.name && (fi.xmlns == "" || fi.xmlns == a.Name.Space) {
                 let ?err = unmarshalAttr(mut f, a)
                 handled = true
             }
         }
         if !handled {
-            for name, f in fields(mut v, "xml") {
-                if name == "XMLName" || tag(f, "xml") == "-" {
+            for name, f in reflect.Fields(mut v, "xml") {
+                if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                     continue
                 }
-                let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+                let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
                 if fi.flags & fMode == fAny | fAttr {
                     let ?err = unmarshalAttr(mut f, a)
                     break
@@ -365,11 +366,11 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     let mut hasComment = false
     let mut hasAny = false
     let mut hasXML = false
-    for name, f in fields(v, "xml") {
-        if name == "XMLName" || tag(f, "xml") == "-" {
+    for name, f in reflect.Fields(v, "xml") {
+        if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
         let mode = fi.flags & fMode
         if mode == fCDATA || mode == fCharData {
             hasData = true
@@ -406,11 +407,11 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
             let mut consumed, ?perr = unmarshalPath(mut d, mut v, none, clone(t))
             if !consumed && hasAny {
                 consumed = true
-                for name, f in fields(mut v, "xml") {
-                    if name == "XMLName" || tag(f, "xml") == "-" {
+                for name, f in reflect.Fields(mut v, "xml") {
+                    if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
                         continue
                     }
-                    let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+                    let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
                     let mode = fi.flags & fMode
                     if mode == fAny || mode == fAny | fElement {
                         let ?aerr = decodeElement(mut d, mut f, clone(t))
@@ -444,11 +445,11 @@ func decodeStruct[T any](d mut Decoder, v mut T, start StartElement) error {
     let mut doneData = false
     let mut doneComment = false
     let mut doneXML = false
-    for name, f in fields(mut v, "xml") {
-        if name == "XMLName" || tag(f, "xml") == "-" {
+    for name, f in reflect.Fields(mut v, "xml") {
+        if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
         let mode = fi.flags & fMode
         if (mode == fCDATA || mode == fCharData) && !doneData {
             doneData = true
@@ -503,16 +504,16 @@ func setRaw[F any](f mut F, data []u8) {
 // unmarshalPath finds the field for element start below parents (Go's
 // unmarshalPath): consumed false if none takes it.
 func unmarshalPath[T any](d mut Decoder, v mut T, parents []string, start StartElement) (bool, error) {
-    let tname = typeName(T)
+    let tname = reflect.TypeName(T)
     let mut recurse = false
     let mut next []string
     let mut found = false
     let mut err error = error.No
-    for name, f in fields(mut v, "xml") {
-        if name == "XMLName" || tag(f, "xml") == "-" {
+    for name, f in reflect.Fields(mut v, "xml") {
+        if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let fi, _ = fieldOf(tag(f, "xml"), name, tname)
+        let fi, _ = fieldOf(reflect.Tag(f, "xml"), name, tname)
         if fi.flags & fElement == 0 || len(fi.parents) < len(parents) || fi.xmlns != "" && fi.xmlns != start.Name.Space {
             continue
         }

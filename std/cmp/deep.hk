@@ -1,5 +1,7 @@
 module cmp
 
+import "reflect"
+
 // DeepEqual reports whether x and y are deeply equal, as Go's
 // reflect.DeepEqual: numbers, strings and booleans by == (a NaN is not
 // equal to itself); arrays, slices and maps element by element (maps by
@@ -63,7 +65,7 @@ func DeepEqual[T any](x T, y T) bool {
             return eq
         }
         struct {
-            for _, a, b in fields(x, y, "*") {
+            for _, a, b in reflect.Fields(x, y, "*") {
                 if !DeepEqual(a, b) {
                     return false
                 }
@@ -72,9 +74,9 @@ func DeepEqual[T any](x T, y T) bool {
         }
         enum {
             let mut eq = false
-            for _, pa, pb in variant(x, y) {
+            for _, pa, pb in reflect.Variant(x, y) {
                 eq = true
-                for _, a, b in fields(pa, pb) {
+                for _, a, b in reflect.Fields(pa, pb) {
                     if !DeepEqual(a, b) {
                         eq = false
                     }
@@ -83,18 +85,18 @@ func DeepEqual[T any](x T, y T) bool {
             return eq
         }
         interface {
-            if isZero(x) || isZero(y) {
-                return isZero(x) && isZero(y)
+            if reflect.IsZero(x) || reflect.IsZero(y) {
+                return reflect.IsZero(x) && reflect.IsZero(y)
             }
             let mut eq = false
-            for a, b in held(x, y) {
+            for a, b in reflect.Held(x, y) {
                 eq = DeepEqual(a, b)
             }
             return eq
         }
         else {
             // functions, channels, weak handles: equal when both are absent
-            return isZero(x) && isZero(y)
+            return reflect.IsZero(x) && reflect.IsZero(y)
         }
     }
 }

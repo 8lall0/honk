@@ -667,6 +667,28 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
+## std/reflect
+
+**std/reflect** (2026-11-30, Phase 3 of the simplification plan, user's
+call: the module named reflect, not meta): the compile-time reflection
+built-ins left the universe scope. `reflect.Fields`, `reflect.Variants`,
+`reflect.Variant`, `reflect.Held` (walks, in a for header),
+`reflect.Tag`, `reflect.Embedded`, `reflect.TypeName`, `reflect.IsZero`;
+same argument shapes as before (`reflect.TypeName(T)`, not [T]()).
+std/reflect is a module with only its doc comment: fields.hk
+`reflectName` maps a call whose function is a selector on the import of
+std/reflect to the internal built-in name (`walkName` for walks), marks
+the import used (`useReflect`), and the rest of the compiler (builtins,
+gbuiltins, own, verify, the walks' expansions) is unchanged; parser
+`tmatch` counts `reflect.Fields(...)` & co. by the module's usual name.
+The bare names (fields, tag, typeName...) are errors "X is reflect.Y now
+(import "reflect")" (`retiredReflect`, in call.hk and fieldsRange).
+Migrated by a token-aware script: 218 calls in std (json, xml, gob,
+asn1, binary, flag, cmp), the examples and error cases (std/flag's own
+isZero and methods named tag left alone); error texts name the new
+forms. Built in two steps (the old compiler reads std from disk and does
+not know std/reflect). errors/reflect_bare_walk, reflect_bare_call.
+
 ## own func removed
 
 **own func removed** (2026-11-29, Phase 3 of the simplification plan,

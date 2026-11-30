@@ -4,6 +4,7 @@
 module main
 
 import "fmt"
+import "reflect"
 
 struct S {
     a i64
@@ -94,11 +95,11 @@ func main() {
     fmt.Println(kind(push))
     fmt.Println(kind(show))
     fmt.Println(kind([4]u8{}))
-    for name, f in fields(mk()) {
+    for name, f in reflect.Fields(mk()) {
         fmt.Println(name, f)
     }
-    for name, payload in variant(mkE()) {
-        for i, f in fields(payload) {
+    for name, payload in reflect.Variant(mkE()) {
+        for i, f in reflect.Fields(payload) {
             fmt.Println(name, i + 1, f)
         }
     }
@@ -107,7 +108,7 @@ func main() {
     let mut boxed []any
     append(mut boxed, 5)
     let sh Shape = Sq{ s: 3 }
-    for x in held(sh) {
+    for x in reflect.Held(sh) {
         fmt.Println("area", x.Area())
     }
 }

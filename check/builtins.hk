@@ -265,7 +265,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     }
                 }
                 if !ok {
-                    c.errorf(call.Pos, "tag needs the field variable of a fields loop: for name, f in fields(v) { tag(f, \"json\") }")
+                    c.errorf(call.Pos, "reflect.Tag needs the field variable of a fields loop: for name, f in reflect.Fields(v) { reflect.Tag(f, \"json\") }")
                     return TInvalid
                 }
                 let key, kok = constString(call.Args[1].X)
@@ -289,7 +289,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                     }
                 }
                 if !ok {
-                    c.errorf(call.Pos, "embedded needs the field variable of a fields loop: for name, f in fields(v) { embedded(f) }")
+                    c.errorf(call.Pos, "reflect.Embedded needs the field variable of a fields loop: for name, f in reflect.Fields(v) { reflect.Embedded(f) }")
                     return TInvalid
                 }
                 c.info.TypeNames.set(call.Id, str(emb))
@@ -368,7 +368,7 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
             if c.arity(p, name, call, 1, 1) {
                 let te, ok = typeArgOf(call.Args[0].X)
                 if !ok {
-                    c.errorf(call.Pos, "typeName takes a type: typeName(T)")
+                    c.errorf(call.Pos, "reflect.TypeName takes a type: reflect.TypeName(T)")
                     return TInvalid
                 }
                 let t = c.resolveType(p, te, c.mod, c.file)

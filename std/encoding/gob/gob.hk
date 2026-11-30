@@ -23,6 +23,7 @@ module gob
 import "encoding"
 import "math"
 import "strings"
+import "reflect"
 
 // GobEncoder is the interface describing data that provides its own
 // representation for encoding values for transmission to a GobDecoder.
@@ -267,7 +268,7 @@ func builtinName(id i64) string {
 
 // sendable: a field gob carries (Go's isSent: not a chan or func).
 func sendable[T any]() bool {
-    let n = typeName(T)
+    let n = reflect.TypeName(T)
     return !strings.HasPrefix(n, "chan ") && !strings.HasPrefix(n, "func(")
 }
 

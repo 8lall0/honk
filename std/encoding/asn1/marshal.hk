@@ -4,6 +4,7 @@ import "bytes"
 import "math/big"
 import "slices"
 import "time"
+import "reflect"
 
 // int64Bytes is i as a minimal two's complement big-endian INTEGER body.
 func appendInt64(dst mut []u8, i i64) {
@@ -322,13 +323,13 @@ func makeBody[T any](dst mut []u8, v T, params fieldParameters) error {
 }
 
 func structBody[T any](dst mut []u8, v T) error {
-    for name, _f in fields(v, "*") {
+    for name, _f in reflect.Fields(v, "*") {
         if !exported(name) {
             return structural("struct contains unexported fields")
         }
     }
     let mut i = 0
-    for _, f in fields(v, "asn1") {
+    for _, f in reflect.Fields(v, "asn1") {
         if i == 0 {
             let raw, isRaw = rawContentOf(f)
             if isRaw && len(raw) > 0 {
@@ -344,7 +345,7 @@ func structBody[T any](dst mut []u8, v T) error {
             }
         }
         i++
-        let ?err = makeField(mut dst, f, parseFieldParameters(tag(f, "asn1")))
+        let ?err = makeField(mut dst, f, parseFieldParameters(reflect.Tag(f, "asn1")))
     }
     return error.No
 }
@@ -416,9 +417,9 @@ func makeField[T any](dst mut []u8, v T, params0 fieldParameters) error {
     match type T {
         interface {
             if !isEmptyIface[T]() {
-                return structural("unknown Go type: " + typeName(T))
+                return structural("unknown Go type: " + reflect.TypeName(T))
             }
-            for x in held(v) {
+            for x in reflect.Held(v) {
                 return makeField(mut dst, x, params)
             }
             return error("asn1: cannot marshal nil value")
@@ -438,7 +439,7 @@ func makeField[T any](dst mut []u8, v T, params0 fieldParameters) error {
     // If no default value is given then the zero value for the type is
     // assumed to be the default value. This isn't obviously the correct
     // behavior, but it's what Go has traditionally done.
-    if params.optional && !params.hasDefault && isZero(v) {
+    if params.optional && !params.hasDefault && reflect.IsZero(v) {
         return error.No
     }
     match type T {
@@ -456,7 +457,7 @@ func makeField[T any](dst mut []u8, v T, params0 fieldParameters) error {
     }
     let matchAny, tag0, isCompound, ok = universal[T]()
     if !ok || matchAny {
-        return structural("unknown Go type: " + typeName(T))
+        return structural("unknown Go type: " + reflect.TypeName(T))
     }
     let mut tag = tag0
     if params.timeType != 0 && tag != TagUTCTime {

@@ -1304,6 +1304,14 @@ func (ps mut parser) forStmt() ForStmt {
                     ps.tmatch++ // a compile-time walk: its function is checked per instance
                 }
             }
+            if rc.Fun is ESelector(fs2) {
+                if fs2.X is EIdent(m2) {
+                    // reflect.Fields(...) & co.: the same, through std/reflect
+                    if m2.Name == "reflect" && (fs2.Name == "Fields" || fs2.Name == "Variants" || fs2.Name == "Variant" || fs2.Name == "Held") {
+                        ps.tmatch++
+                    }
+                }
+            }
         }
         if ps.isOp("..") {
             ps.advance()

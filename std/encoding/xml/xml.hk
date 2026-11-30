@@ -12,6 +12,7 @@ import "io"
 import "strconv"
 import "strings"
 import "unicode/utf8"
+import "reflect"
 
 // Name is an XML name: a namespace (its URL once translated) and a local
 // part.
@@ -178,7 +179,7 @@ func (d mut Decoder) Token() (any, error) {
         d.next = rest
     } else {
         let rt, err = d.rawToken()
-        if isZero(rt) && err != error.No {
+        if reflect.IsZero(rt) && err != error.No {
             if errors.Is(err, io.EOF) && len(d.stk) > 0 && d.stk[len(d.stk) - 1].kind != stkEOF {
                 return none, d.syntaxError("unexpected EOF")
             }

@@ -2,6 +2,7 @@ module gob
 
 import "encoding"
 import "io"
+import "reflect"
 
 // An Encoder manages the transmission of type and data information to
 // the other side of a connection. It is safe to use from one goroutine.
@@ -26,7 +27,7 @@ func (e own Encoder) Finish() io.Writer {
 // RegisterName sends the values of type T held in interfaces under name
 // (by default Go's name for the type: "main.Point", "*main.Point", "i64").
 func (e mut Encoder) RegisterName[T any](name string) {
-    e.names.set(typeName(T), clone(name))
+    e.names.set(reflect.TypeName(T), clone(name))
 }
 
 // Encode transmits the data item represented by v, guaranteeing that
@@ -136,7 +137,7 @@ func (e mut Encoder) encodeValue[T any](out mut []u8, b mut []u8, v T) error {
             return e.encodeIface(mut out, mut b, v)
         }
         else {
-            return error("gob: type " + goName(typeName(T)) + " not supported")
+            return error("gob: type " + goName(reflect.TypeName(T)) + " not supported")
         }
     }
     return error.No
@@ -147,7 +148,7 @@ func (e mut Encoder) encodeValue[T any](out mut []u8, b mut []u8, v T) error {
 func (e mut Encoder) encodeStruct[T any](out mut []u8, b mut []u8, v T) error {
     let mut last = -1
     let mut i = 0
-    for _, f in fields(v) {
+    for _, f in reflect.Fields(v) {
         if !isSendable(f) {
             continue
         }
@@ -171,7 +172,7 @@ func isSendable[F any](_f F) bool {
 func omit[F any](f F) bool {
     match type F {
         implements GobEncoder, implements encoding.BinaryMarshaler, implements encoding.TextMarshaler {
-            return isZero(f)
+            return reflect.IsZero(f)
         }
         ~bool {
             return !bool(f)
@@ -195,7 +196,7 @@ func omit[F any](f F) bool {
             return omit[E](f)
         }
         interface {
-            return isZero(f)
+            return reflect.IsZero(f)
         }
         else {
             return false
@@ -207,7 +208,7 @@ func omit[F any](f F) bool {
 // for an empty interface), its type id, then its encoding with its
 // length.
 func (e mut Encoder) encodeIface[T any](out mut []u8, b mut []u8, v T) error {
-    for x in held(v) {
+    for x in reflect.Held(v) {
         return e.encodeHeld(mut out, mut b, x)
     }
     appendUint(mut b, 0)
@@ -233,7 +234,7 @@ func (e Encoder) nameOf[X any]() string {
         else {
         }
     }
-    let k = typeName(X)
+    let k = reflect.TypeName(X)
     if e.names.has(k) {
         let n, _ = e.names.getClone(k)
         return n
@@ -287,7 +288,7 @@ func (e mut Encoder) define[T any](out mut []u8) (i64, error) {
             }
         }
     }
-    let key = typeName(T)
+    let key = reflect.TypeName(T)
     if e.ids.has(key) {
         let known, _ = e.ids.get(key)
         return known, error.No
@@ -342,7 +343,7 @@ func (e mut Encoder) define[T any](out mut []u8) (i64, error) {
                 let z T
                 let mut names []string
                 let mut fids []i64
-                for name, f in fields(z) {
+                for name, f in reflect.Fields(z) {
                     if isSendable(f) {
                         let fid, ?ferr = e.defineOf(mut out, f)
                         append(mut names, clone(name))

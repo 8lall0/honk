@@ -2,6 +2,7 @@ module flag
 
 import "strings"
 import "time"
+import "reflect"
 
 // Bind defines a flag for each field of cfg, a struct: its name from the
 // field's `flag:"name"` tag (else the field name in lower case; "-"
@@ -18,18 +19,18 @@ import "time"
 //     let ?err = fs.Parse(args)
 //     flag.Fill(fs, mut cfg)
 func Bind[T any](f mut FlagSet, cfg T) {
-    for name, v in fields(cfg, "flag") {
-        let key = flagName(tag(v, "flag"), name)
+    for name, v in reflect.Fields(cfg, "flag") {
+        let key = flagName(reflect.Tag(v, "flag"), name)
         if key != "" {
-            defineFor(mut f, key, v, tag(v, "usage"))
+            defineFor(mut f, key, v, reflect.Tag(v, "usage"))
         }
     }
 }
 
 // Fill copies the parsed values of the flags Bind defined into cfg.
 func Fill[T any](f FlagSet, cfg mut T) {
-    for name, v in fields(mut cfg, "flag") {
-        let key = flagName(tag(v, "flag"), name)
+    for name, v in reflect.Fields(mut cfg, "flag") {
+        let key = flagName(reflect.Tag(v, "flag"), name)
         if key != "" && f.find(key) >= 0 {
             getFor(f, key, mut v)
         }
@@ -73,7 +74,7 @@ func defineFor[F any](f mut FlagSet, name string, v F, usage string) {
             f.Duration(name, v, usage)
         }
         else {
-            panic("flag.Bind: field " + name + " has type " + typeName(F) + ": not a string, bool, i64, f64 or time.Duration")
+            panic("flag.Bind: field " + name + " has type " + reflect.TypeName(F) + ": not a string, bool, i64, f64 or time.Duration")
         }
     }
 }

@@ -24,6 +24,7 @@ import "strings"
 import "time"
 import "unicode/utf16"
 import "unicode/utf8"
+import "reflect"
 
 // ASN.1 tags represent the type of the following object.
 let (
@@ -287,7 +288,7 @@ func universal[T any]() (bool, i64, bool, bool) {
             return false, TagOctetString, false, true
         }
         []E {
-            if isSetName(typeName(T)) {
+            if isSetName(reflect.TypeName(T)) {
                 return false, TagSet, true, true
             }
             return false, TagSequence, true, true
@@ -892,7 +893,7 @@ func parseField[T any](v mut T, bytes []u8, initOffset i64, params fieldParamete
     match type T {
         interface {
             if !isEmptyIface[T]() {
-                return offset, structural("unknown Go type: " + typeName(T))
+                return offset, structural("unknown Go type: " + reflect.TypeName(T))
             }
             let t, next, ?err = parseTagAndLength(bytes, offset)
             offset = next
@@ -938,7 +939,7 @@ func parseField[T any](v mut T, bytes []u8, initOffset i64, params fieldParamete
     }
     let matchAny, universalTag0, compoundType, ok1 = universal[T]()
     if !ok1 {
-        return offset, structural("unknown Go type: " + typeName(T))
+        return offset, structural("unknown Go type: " + reflect.TypeName(T))
     }
     let mut universalTag = universalTag0
     // Special case for strings: all the ASN.1 string types map to the Go
@@ -994,7 +995,7 @@ func parseField[T any](v mut T, bytes []u8, initOffset i64, params fieldParamete
         if setDefaultValue(mut v, params) {
             return initOffset, error.No
         }
-        return offset, structural(fmt.Sprintf("tags don't match (%d vs %v) %v %s @%d", expectedTag, t, params, goName(typeName(T)), offset))
+        return offset, structural(fmt.Sprintf("tags don't match (%d vs %v) %v %s @%d", expectedTag, t, params, goName(reflect.TypeName(T)), offset))
     }
     if invalidLength(offset, t.length, len(bytes)) {
         return offset, syntax("data truncated")
@@ -1106,7 +1107,7 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag i64, bytes []u8, st
             v = T(s)
         }
         else {
-            return structural("unsupported: " + typeName(T))
+            return structural("unsupported: " + reflect.TypeName(T))
         }
     }
     return error.No
@@ -1115,20 +1116,20 @@ func parseValue[T any](v mut T, t tagAndLength, universalTag i64, bytes []u8, st
 // parseStruct parses a SEQUENCE into a struct, field by field.
 func parseStruct[T any](v mut T, bytes []u8, start i64, end i64, depth i64) error {
     let inner = bytes[end - lengthOf(bytes, start, end):end]
-    for name, _f in fields(v, "*") {
+    for name, _f in reflect.Fields(v, "*") {
         if !exported(name) {
             return structural("struct contains unexported fields")
         }
     }
     let mut innerOffset = 0
     let mut i = 0
-    for _, f in fields(mut v, "asn1") {
+    for _, f in reflect.Fields(mut v, "asn1") {
         if i == 0 && setRawContent(mut f, bytes[start:end]) {
             i++
             continue
         }
         i++
-        let next, ?err = parseField(mut f, inner, innerOffset, parseFieldParameters(tag(f, "asn1")), depth)
+        let next, ?err = parseField(mut f, inner, innerOffset, parseFieldParameters(reflect.Tag(f, "asn1")), depth)
         innerOffset = next
     }
     // We allow extra bytes at the end of the SEQUENCE because adding

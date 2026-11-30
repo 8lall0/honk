@@ -5,6 +5,7 @@ import "encoding"
 import "io"
 import "strconv"
 import "strings"
+import "reflect"
 
 // Header is a common XML declaration, for Marshal's output.
 let Header = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -150,9 +151,9 @@ func xmlNameOf[F any](v F) (fieldInfo, bool) {
         struct {
             let mut fi fieldInfo
             let mut found = false
-            for name, f in fields(v, "xml") {
+            for name, f in reflect.Fields(v, "xml") {
                 if name == "XMLName" && !found {
-                    let x, err = fieldOf(tag(f, "xml"), name, typeName(F))
+                    let x, err = fieldOf(reflect.Tag(f, "xml"), name, reflect.TypeName(F))
                     if err == "" && x.name != "" {
                         fi = x
                         found = true
@@ -544,7 +545,7 @@ func isEmpty[F any](v F) bool {
             return v == ""
         }
         bool, i64, i8, i16, i32, u8, u16, u32, u64, f32, f64, rune, *E, interface {
-            return isZero(v)
+            return reflect.IsZero(v)
         }
         else {
             return false
@@ -601,7 +602,7 @@ func defaultStart[T any](v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTm
         s.Name.Local = clone(fi.name)
         s.Name.Space = clone(fi.xmlns)
     } else {
-        s.Name.Local = shortName(typeName(T))
+        s.Name.Local = shortName(reflect.TypeName(T))
     }
     return s
 }
@@ -616,17 +617,17 @@ func marshalValue[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl Star
     }
     match type T {
         *E {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return error.No
             }
             return marshalValue[E](mut e, v, fi, hasFi, tmpl, hasTmpl)
         }
         interface {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return error.No
             }
             let mut err error = error("xml: unsupported type in an interface value")
-            for x in held(v) {
+            for x in reflect.Held(v) {
                 err = marshalValue(mut e, x, fi, hasFi, tmpl, hasTmpl)
             }
             return err
@@ -636,7 +637,7 @@ func marshalValue[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl Star
             let n = len(e.tags)
             let ?err = v.MarshalXML(mut e, defaultStart(v, fi, hasFi, tmpl, hasTmpl))
             if len(e.tags) > n {
-                return error("xml: " + typeName(T) + ".MarshalXML wrote invalid XML: <" + e.tags[len(e.tags) - 1].Local + "> not closed")
+                return error("xml: " + reflect.TypeName(T) + ".MarshalXML wrote invalid XML: <" + e.tags[len(e.tags) - 1].Local + "> not closed")
             }
             truncate(mut e.tags, n - 1)
             return error.No
@@ -669,7 +670,7 @@ func marshalValue[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl Star
 func marshalSimpleElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) error {
     let text, ok = simpleText(v)
     if !ok {
-        return error("xml: unsupported type: " + typeName(T))
+        return error("xml: unsupported type: " + reflect.TypeName(T))
     }
     let mut start StartElement
     if hasTmpl {
@@ -679,7 +680,7 @@ func marshalSimpleElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
         start.Name.Local = clone(fi.name)
     }
     if start.Name.Local == "" {
-        start.Name.Local = shortName(typeName(T))
+        start.Name.Local = shortName(reflect.TypeName(T))
     }
     let ?err = e.writeStart(start)
     escapeInto(mut e.out, text, false)
@@ -688,16 +689,16 @@ func marshalSimpleElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
 }
 
 func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, tmpl StartElement, hasTmpl bool) error {
-    let tname = typeName(T)
+    let tname = reflect.TypeName(T)
     let mut start StartElement
     let mut haveXMLName = false
     let mut xmlNameEmptyTag = false
     if hasTmpl {
         start = clone(tmpl)
     } else {
-        for name, f in fields(v, "xml") {
+        for name, f in reflect.Fields(v, "xml") {
             if name == "XMLName" {
-                let x, err = fieldOf(tag(f, "xml"), name, tname)
+                let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
                 if err != "" {
                     return error(clone(err))
                 }
@@ -727,11 +728,11 @@ func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
         start.Name.Local = s
     }
     // attributes first
-    for name, f in fields(v, "xml") {
-        if name == "XMLName" || tag(f, "xml") == "-" {
+    for name, f in reflect.Fields(v, "xml") {
+        if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let x, err = fieldOf(tag(f, "xml"), name, tname)
+        let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
         if err != "" {
             return error(clone(err))
         }
@@ -749,11 +750,11 @@ func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
     let ?serr = e.writeStart(start)
     // then the content
     let mut stack []string
-    for name, f in fields(v, "xml") {
-        if name == "XMLName" || tag(f, "xml") == "-" {
+    for name, f in reflect.Fields(v, "xml") {
+        if name == "XMLName" || reflect.Tag(f, "xml") == "-" {
             continue
         }
-        let x, err = fieldOf(tag(f, "xml"), name, tname)
+        let x, err = fieldOf(reflect.Tag(f, "xml"), name, tname)
         if err != "" {
             return error(clone(err))
         }
@@ -833,7 +834,7 @@ func marshalStructElement[T any](e mut Encoder, v T, fi fieldInfo, hasFi bool, t
 func isAbsent[F any](v F) bool {
     match type F {
         *E, interface {
-            return isZero(v)
+            return reflect.IsZero(v)
         }
         else {
             return false
@@ -888,7 +889,7 @@ func charText[F any](v F) (string, bool) {
             return textOf(b), true
         }
         * E {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return "", false
             }
             return charText[E](v)
@@ -908,7 +909,7 @@ func commentText[F any](v F) (string, bool) {
             return textOf(v), true
         }
         * E {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return "", true
             }
             return commentText[E](v)
@@ -935,17 +936,17 @@ func marshalAttr[F any](start mut StartElement, name Name, v F) error {
             return error.No
         }
         * E {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return error.No
             }
             return marshalAttr[E](mut start, name, v)
         }
         interface {
-            if isZero(v) {
+            if reflect.IsZero(v) {
                 return error.No
             }
             let mut err error = error("xml: unsupported type in an interface value")
-            for x in held(v) {
+            for x in reflect.Held(v) {
                 err = marshalAttr(mut start, name, x)
             }
             return err
@@ -967,7 +968,7 @@ func marshalAttr[F any](start mut StartElement, name Name, v F) error {
         else {
             let text, ok = simpleText(v)
             if !ok {
-                return error("xml: unsupported type: " + typeName(F))
+                return error("xml: unsupported type: " + reflect.TypeName(F))
             }
             append(mut start.Attr, Attr{ Name: clone(name), Value: text })
             return error.No

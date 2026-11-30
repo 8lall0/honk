@@ -6,6 +6,7 @@ import "fmt"
 import "io"
 import "math"
 import "unicode/utf8"
+import "reflect"
 
 let errBadUint = error("gob: encoded unsigned integer out of range")
 let errBadType = error("gob: unknown type id or corrupted data")
@@ -40,7 +41,7 @@ func (d own Decoder) Finish() io.Reader {
 // Register makes this Decoder decode interface values holding a T sent
 // under Go's name for T ("main.Point", "*main.Point", "i64").
 func (d mut Decoder) Register[T any]() {
-    d.RegisterName[T](goName(typeName(T)))
+    d.RegisterName[T](goName(reflect.TypeName(T)))
 }
 
 // RegisterName makes this Decoder decode interface values sent under
@@ -466,7 +467,7 @@ func (d mut Decoder) decodeTop[T any](v mut T, id i64) error {
             }
         }
     }
-    let name = goName(typeName(T))
+    let name = goName(reflect.TypeName(T))
     if !d.compatible[T](id, 0) {
         let remote = d.typeString(id)
         match type T {
@@ -506,15 +507,15 @@ func (d mut Decoder) decodeValue[T any](v mut T, id i64, name string) error {
 func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
     match type T {
         implements GobDecoder {
-            let b, ?err = d.bytes(typeName(T))
+            let b, ?err = d.bytes(reflect.TypeName(T))
             return v.GobDecode(b)
         }
         implements encoding.BinaryUnmarshaler {
-            let b, ?err = d.bytes(typeName(T))
+            let b, ?err = d.bytes(reflect.TypeName(T))
             return v.UnmarshalBinary(b)
         }
         implements encoding.TextUnmarshaler {
-            let b, ?err = d.bytes(typeName(T))
+            let b, ?err = d.bytes(reflect.TypeName(T))
             return v.UnmarshalText(b)
         }
         ~bool {
@@ -587,7 +588,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
         ~string {
             let n, ok, ?err = d.length()
             if !ok {
-                return fmt.Errorf("gob: bad %s slice length: %d", goName(typeName(T)), n)
+                return fmt.Errorf("gob: bad %s slice length: %d", goName(reflect.TypeName(T)), n)
             }
             let s, serr = string(d.msg[d.pos:d.pos + n])
             if serr != error.No {
@@ -599,7 +600,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
         []u8 {
             let n, ok, ?err = d.length()
             if !ok {
-                return fmt.Errorf("gob: bad %s slice length: %d", goName(typeName(T)), n)
+                return fmt.Errorf("gob: bad %s slice length: %d", goName(reflect.TypeName(T)), n)
             }
             v = T(clone(d.msg[d.pos:d.pos + n]))
             d.pos += n
@@ -652,7 +653,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
             return d.decodeIface(mut v)
         }
         else {
-            return error("gob: decode can't handle type " + goName(typeName(T)))
+            return error("gob: decode can't handle type " + goName(reflect.TypeName(T)))
         }
     }
     return error.No
@@ -661,7 +662,7 @@ func (d mut Decoder) decodeValue1[T any](v mut T, id i64, name string) error {
 // decodeStruct reads (delta, value) pairs into the fields of the same
 // names, skipping the others.
 func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
-    let sname = goName(typeName(T))
+    let sname = goName(reflect.TypeName(T))
     if id < firstUser && builtinName(id) != "" {
         return error("gob: type mismatch in decoder: want struct type " + sname + "; got non-struct")
     }
@@ -672,14 +673,14 @@ func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
     if w.kind != wStruct {
         return error("gob: type mismatch in decoder: want struct type " + sname + "; got non-struct")
     }
-    let key = typeName(T) + "/" + str(id)
+    let key = reflect.TypeName(T) + "/" + str(id)
     if !d.checked.has(key) {
         let mut matched = 0
         for wf in w.fields {
             if wf.name == "" {
                 return error("gob: empty name for remote field of type " + w.name)
             }
-            for name, f in fields(mut v) {
+            for name, f in reflect.Fields(mut v) {
                 if isSendable(f) && name == wf.name {
                     matched++
                     if !d.compatibleOf(f, wf.id) {
@@ -689,13 +690,13 @@ func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
             }
         }
         let mut local = 0
-        for _, f in fields(mut v) {
+        for _, f in reflect.Fields(mut v) {
             if isSendable(f) {
                 local++
             }
         }
         if matched == 0 && local > 0 && len(w.fields) > 0 {
-            return error("gob: type mismatch: no fields matched compiling decoder for " + shortName(typeName(T)))
+            return error("gob: type mismatch: no fields matched compiling decoder for " + shortName(reflect.TypeName(T)))
         }
         d.checked.set(key, true)
     }
@@ -712,7 +713,7 @@ func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
         let wname = w.fields[fieldnum].name
         let wid = w.fields[fieldnum].id
         let mut done = false
-        for name, f in fields(mut v) {
+        for name, f in reflect.Fields(mut v) {
             if !done && isSendable(f) && name == wname {
                 done = true
                 let ?ferr = d.decodeValue(mut f, wid, name)
@@ -726,7 +727,7 @@ func (d mut Decoder) decodeStruct[T any](v mut T, id i64) error {
 }
 
 func typeNameOf[F any](_f F) string {
-    return typeName(F)
+    return reflect.TypeName(F)
 }
 
 // decodeIface reads an interface value: the concrete type's name, its
@@ -766,11 +767,11 @@ func (d mut Decoder) decodeIface[T any](v mut T) error {
         }
         else {
             let mut ok = false
-            for c in held(x) {
+            for c in reflect.Held(x) {
                 ok = assignIface(mut v, mut c)
             }
             if !ok {
-                return error("gob: " + name + " is not assignable to type " + goName(typeName(T)))
+                return error("gob: " + name + " is not assignable to type " + goName(reflect.TypeName(T)))
             }
         }
     }

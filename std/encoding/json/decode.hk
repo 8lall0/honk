@@ -5,6 +5,7 @@ import "encoding/base64"
 import "math"
 import "strconv"
 import "strings"
+import "reflect"
 
 // decState is a decoding in progress: the first type error (decoding
 // goes on after one, as Go's), the options, and where it is (for error
@@ -87,13 +88,13 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
         if val is String(s) {
             let inner, err = Parse(s)
             if err != error.No || inner is Array(_) || inner is Object(_) {
-                d.typeError("number " + s, typeName(T))
+                d.typeError("number " + s, reflect.TypeName(T))
                 return error.No
             }
             return decodeValue(inner, mut v, mut d, false)
         }
         if !(val is Null) {
-            d.typeError(kindOf(val), typeName(T))
+            d.typeError(kindOf(val), reflect.TypeName(T))
             return error.No
         }
     }
@@ -106,12 +107,12 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
                 v = Number(clone(n))
             } else if val is String(s) {
                 if !validNumber(s) {
-                    d.typeError("string " + strconv.Quote(s), typeName(T))
+                    d.typeError("string " + strconv.Quote(s), reflect.TypeName(T))
                 } else {
                     v = Number(clone(s))
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         RawMessage {
@@ -126,71 +127,71 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
             if val is String(s) {
                 let err = v.UnmarshalText([]u8(s))
                 if err != error.No {
-                    return d.fatal("string", typeName(T), err)
+                    return d.fatal("string", reflect.TypeName(T), err)
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         bool {
             if val is Bool(b) {
                 v = b
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         i64, i8, i16, i32, u8, u16, u32, u64, rune {
             if val is Num(n) {
                 if !setInt(mut v, n) {
-                    d.typeError("number " + n, typeName(T))
+                    d.typeError("number " + n, reflect.TypeName(T))
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         f64 {
             if val is Num(n) {
                 let x, err = strconv.ParseFloat(n)
                 if err != error.No {
-                    d.typeError("number " + n, typeName(T))
+                    d.typeError("number " + n, reflect.TypeName(T))
                 } else {
                     v = x
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         f32 {
             if val is Num(n) {
                 let x, err = strconv.ParseFloat(n)
                 if err != error.No || math.Abs(x) > 3.4028234663852886e38 {
-                    d.typeError("number " + n, typeName(T))
+                    d.typeError("number " + n, reflect.TypeName(T))
                 } else {
                     v = f32(x)
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         string {
             if val is String(s) {
                 v = clone(s)
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         []u8 {
             if val is String(s) {
                 let b, err = base64.StdEncoding.DecodeString(s)
                 if err != error.No {
-                    return d.fatal("string", typeName(T), err)
+                    return d.fatal("string", reflect.TypeName(T), err)
                 }
                 v = b
             } else if val is Null {
                 let empty []u8
                 v = empty
             } else {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         []E {
@@ -212,7 +213,7 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
                 let empty []E
                 v = empty
             } else {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         [N]E {
@@ -229,7 +230,7 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
                     }
                 }
             } else if !(val is Null) {
-                d.typeError(kindOf(val), typeName(T))
+                d.typeError(kindOf(val), reflect.TypeName(T))
             }
         }
         map[K]V {
@@ -253,7 +254,7 @@ func decodeValue[T any](val Value, v mut T, d mut decState, quoted bool) error {
             v = dynamic(val, d.useNumber)
         }
         else {
-            return error("json: cannot unmarshal into Go value of type " + typeName(T))
+            return error("json: cannot unmarshal into Go value of type " + reflect.TypeName(T))
         }
     }
     return error.No
@@ -423,7 +424,7 @@ func decodeMap[K any, V any](val Value, m mut map[K]V, d mut decState) error {
         }
         return error.No
     }
-    d.typeError(kindOf(val), "map[" + typeName(K) + "]" + typeName(V))
+    d.typeError(kindOf(val), "map[" + reflect.TypeName(K) + "]" + reflect.TypeName(V))
     return error.No
 }
 
@@ -436,18 +437,18 @@ func mapKey[K any](d mut decState, key string, k mut K) bool {
         }
         implements encoding.TextUnmarshaler {
             if k.UnmarshalText([]u8(key)) != error.No {
-                d.typeError("string " + strconv.Quote(key), typeName(K))
+                d.typeError("string " + strconv.Quote(key), reflect.TypeName(K))
                 return false
             }
         }
         i64, i8, i16, i32, u8, u16, u32, u64 {
             if !setInt(mut k, key) {
-                d.typeError("number " + key, typeName(K))
+                d.typeError("number " + key, reflect.TypeName(K))
                 return false
             }
         }
         else {
-            d.typeError("object", typeName(K))
+            d.typeError("object", reflect.TypeName(K))
             return false
         }
     }
@@ -458,17 +459,17 @@ func mapKey[K any](d mut decState, key string, k mut K) bool {
 // exactly, 1: ignoring case), the fields of v before those of its
 // embedded structs (flattened, as encodeMembers writes them).
 func decodeMember[T any](mem Member, v mut T, d mut decState, pass i64) (bool, error) {
-    for name, f in fields(mut v, "json", "omitempty omitzero string") {
-        if embedded(f) && tag(f, "json") == "" && isStructType(f) {
+    for name, f in reflect.Fields(mut v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) && reflect.Tag(f, "json") == "" && isStructType(f) {
             continue
         }
-        let o = parseTag(tag(f, "json"), name)
+        let o = parseTag(reflect.Tag(f, "json"), name)
         if !o.skip && (pass == 0 && o.name == mem.Key || pass == 1 && strings.EqualFold(o.name, mem.Key)) {
             return true, decodeValue(mem.Val, mut f, mut d, o.quoted && quotable(f))
         }
     }
-    for _, f in fields(mut v, "json", "omitempty omitzero string") {
-        if embedded(f) && tag(f, "json") == "" {
+    for _, f in reflect.Fields(mut v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) && reflect.Tag(f, "json") == "" {
             let found, err = decodeEmbedded(mem, mut f, mut d, pass)
             if found {
                 return true, err
@@ -509,12 +510,12 @@ func decodeStruct[T any](val Value, v mut T, d mut decState) error {
     if val is Object(o) {
         ms = clone(o)
     } else {
-        d.typeError(kindOf(val), typeName(T))
+        d.typeError(kindOf(val), reflect.TypeName(T))
         return error.No
     }
     let topHere = d.top == ""
     if topHere {
-        d.top = typeName(T)
+        d.top = reflect.TypeName(T)
     }
     for mem in ms {
         append(mut d.path, clone(mem.Key))
@@ -552,26 +553,26 @@ func decodeEnum[T any](val Value, v mut T, d mut decState) error {
         want = clone(s)
     } else if val is Object(ms) {
         if len(ms) != 1 {
-            d.typeError("object", typeName(T))
+            d.typeError("object", reflect.TypeName(T))
             return error.No
         }
         want = clone(ms[0].Key)
         payload = clone(ms[0].Val)
     } else {
-        d.typeError(kindOf(val), typeName(T))
+        d.typeError(kindOf(val), reflect.TypeName(T))
         return error.No
     }
-    for name, nv in variants(T) {
+    for name, nv in reflect.Variants(T) {
         if name != want {
             continue
         }
         let mut n = 0
         let mut err error = error.No
-        for _, p in variant(nv) {
-            for _, _f in fields(p) {
+        for _, p in reflect.Variant(nv) {
+            for _, _f in reflect.Fields(p) {
                 n++
             }
-            for i, f in fields(mut p) {
+            for i, f in reflect.Fields(mut p) {
                 let mut item = Null
                 if n == 1 {
                     item = clone(payload)
@@ -589,11 +590,11 @@ func decodeEnum[T any](val Value, v mut T, d mut decState) error {
             }
         }
         if n == 0 && !(payload is Null) || n > 1 && !(payload is Array(_)) {
-            d.typeError(kindOf(payload), typeName(T))
+            d.typeError(kindOf(payload), reflect.TypeName(T))
             return error.No
         }
         v = nv
         return err
     }
-    return error("json: unknown variant " + strconv.Quote(want) + " of " + typeName(T))
+    return error("json: unknown variant " + strconv.Quote(want) + " of " + reflect.TypeName(T))
 }

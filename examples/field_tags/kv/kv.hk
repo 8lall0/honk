@@ -5,12 +5,13 @@ module kv
 import "fmt"
 import "strconv"
 import "strings"
+import "reflect"
 
 // Encode writes the visible fields as name=value lines.
 func Encode[T any](v T) string {
     let mut out []string
-    for name, f in fields(v, "kv", "omitempty") {
-        let t = tag(f, "kv")
+    for name, f in reflect.Fields(v, "kv", "omitempty") {
+        let t = reflect.Tag(f, "kv")
         if t == "-" {
             continue
         }
@@ -55,8 +56,8 @@ func Decode[T any](text string, v mut T) error {
             return fmt.Errorf("kv: bad line %q", line)
         }
         let mut found = false
-        for name, f in fields(mut v, "kv", "omitempty") {
-            let t = tag(f, "kv")
+        for name, f in reflect.Fields(mut v, "kv", "omitempty") {
+            let t = reflect.Tag(f, "kv")
             let parts = strings.Split(t, ",")
             let mut key = clone(name)
             if parts[0] != "" {
@@ -88,7 +89,7 @@ func set[F any](f mut F, text string) error {
             f = text == "true"
         }
         else {
-            return fmt.Errorf("kv: cannot set a %v", typeName(F))
+            return fmt.Errorf("kv: cannot set a %v", reflect.TypeName(F))
         }
     }
     return error.No

@@ -229,7 +229,7 @@ s.prefix = "[x] "   // s.Logger.prefix
 - Promotion follows Go's depth rule: the shallowest name wins; two names at the same depth are ambiguous, an error only where used (`x.Field.Name` picks one); the outer struct's own fields and methods hide promoted ones.
 - A promoted method is a method of the outer type, with the embedded method's receiver mode (a `mut` one needs a mutable outer value), so the outer type satisfies interfaces through it: `Server` is a `Counter` if `Logger` has `Count`. `drop` and `clone` are not promoted.
 - A promoted field is a path: `s.prefix` is exactly `s.Logger.prefix` for borrows, moves and assignment. A struct literal names the embedded field itself (`Logger: ...`), not the promoted ones.
-- `encoding/json` flattens an embedded struct without a json name into the outer object (a name of the outer struct hides the same name inside, as in Go); with a name (`json:"meta"`) it is a nested object. `fields(v)` sees the embedded field, and `embedded(f)` tells whether the walked field is one.
+- `encoding/json` flattens an embedded struct without a json name into the outer object (a name of the outer struct hides the same name inside, as in Go); with a name (`json:"meta"`) it is a nested object. `reflect.Fields(v)` sees the embedded field, and `reflect.Embedded(f)` tells whether the walked field is one.
 
 ### Enums (tagged unions)
 
@@ -365,32 +365,32 @@ func describe[T any](v T) string {
 
 A pattern is a type, in which a plain name that is not a type binds the matching part for the arm (`_` matches anything without binding; a name bound twice must match the same type: `map[K]K`); `struct`, `enum` or `interface` (the kind of a named type); `implements I`; or `~T`, T or any defined type whose underlying type is T (Go's: `~i64` fits `i64`, `time.Duration` and `Level`). Otherwise identity decides: `i64` does not fit a defined type over i64. In an arm, `T(x)` converts to the type a type parameter stands for (a basic, defined, or unnamed slice, array or map type: `v = T(n)` stores an i64 into a `~i64`). With no fitting arm and no `else`, it is an error. A template (or a generic type whose methods) holding a `match type` is checked per instance, not against its constraints alone. `match` and `type` stay names elsewhere; `match type {` is a match on a variable named `type`.
 
-#### Compile-time walks: `fields`, `variant`, `held`, `variants`, `typeName`
+#### Compile-time walks: std/reflect
 
-Generic code walks any value at compile time; every walk is a `for` loop over a built-in, unrolled for the instance's types (nothing is looked up at run time):
+Generic code walks any value at compile time through std/reflect (`import "reflect"`; these were built-ins named `fields`, `variant`, `held`, `variants`, `tag`, `embedded`, `typeName` and `isZero` until 2026-11-30, now errors naming the replacement): every walk is a `for` loop over a `reflect.` call, unrolled for the instance's types (nothing is looked up at run time, and std/reflect has nothing at run time):
 
 ```
-for name, f in fields(v) { ... }          // each field of struct v: name a string, f the field (a borrow, or a copy)
-for name, f in fields(mut v) { ... }      // the same, writable
-for name, p in variant(v) {               // enum v: once, for the variant v holds
-    for i, f in fields(p) { ... }         // its payload fields, i the index (an i64); fields(mut p) to write
+for name, f in reflect.Fields(v) { ... }          // each field of struct v: name a string, f the field (a borrow, or a copy)
+for name, f in reflect.Fields(mut v) { ... }      // the same, writable
+for name, p in reflect.Variant(v) {               // enum v: once, for the variant v holds
+    for i, f in reflect.Fields(p) { ... }         // its payload fields, i the index (an i64); reflect.Fields(mut p) to write
 }
-for x in held(v) { ... }                  // interface v: once, with the value it holds (zero times if empty)
-for name, v in variants(T) { ... }        // each variant of enum T, as a fresh mutable value with a zero payload
-typeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]i64"
+for x in reflect.Held(v) { ... }                  // interface v: once, with the value it holds (zero times if empty)
+for name, v in reflect.Variants(T) { ... }        // each variant of enum T, as a fresh mutable value with a zero payload
+reflect.TypeName(T)                               // T as text, a constant: "Point", "geo.Point", "[]i64"
 ```
 
 Two values of one type walk together (generic equality, comparison, merging):
 
 ```
-for name, x, y in fields(a, b) { ... }    // the same field of a and of b
-for name, pa, pb in variant(a, b) {       // once if a and b hold the same variant, else zero times
-    for i, x, y in fields(pa, pb) { ... }
+for name, x, y in reflect.Fields(a, b) { ... }    // the same field of a and of b
+for name, pa, pb in reflect.Variant(a, b) {       // once if a and b hold the same variant, else zero times
+    for i, x, y in reflect.Fields(pa, pb) { ... }
 }
-for x, y in held(a, b) { ... }            // once if interfaces a and b hold the same concrete type
+for x, y in reflect.Held(a, b) { ... }            // once if interfaces a and b hold the same concrete type
 ```
 
-Each is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`fields(mk())`, `variant(parse(s))`) is walked in a hidden local, while `fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variant`, `held`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence).
+Each is a loop: `break` and `continue` work, and its body is checked once per field or variant with that field's type (so it is usually a generic call, or a `match type`). `f` follows the rules of a local borrow (`let f = v.x`): the walked value cannot change while `f` is used. The subject may be any value: a computed one (`reflect.Fields(mk())`, `reflect.Variant(parse(s))`) is walked in a hidden local, while `reflect.Fields(mut ...)` needs a variable or a field of one, since changes to a computed value would be lost. Unrolling costs what hand-written code would: one copy of the body per field (or variant), so a body that is a generic call adds one call per field. From another module only exported fields are walked (inside its own module, all of them). `fields`, `variant`, `held`, `variants` and `typeName` are built-in names (a declaration of the same name takes precedence).
 
 #### Field tags
 
@@ -408,12 +408,12 @@ struct User {
 A malformed tag (not `key:"value"` pairs, a key twice) is an error. Tags mean nothing to the language; generic walks read them at compile time:
 
 ```
-for name, f in fields(v, "json", "omitempty string") {
-    let t = tag(f, "json")     // "email,omitempty": a constant ("" when the field has no json key)
+for name, f in reflect.Fields(v, "json", "omitempty string") {
+    let t = reflect.Tag(f, "json")     // "email,omitempty": a constant ("" when the field has no json key)
 }
 ```
 
-`fields(v, key)` also walks the lowercase fields that carry `key` in their tag, from any module: tagging a field is its module's choice to show it to that key's readers (untagged lowercase fields stay hidden). `fields(v, key, options)` checks the tags it walks: in each `key` value, the items after the first (the first is a name) must be among `options` (separated by spaces or commas), else it is an error at the tag. The key and options are string literals; `tag(f, key)` takes the field variable of an enclosing `fields` loop. `honk fmt` aligns tags in a column.
+`reflect.Fields(v, key)` also walks the lowercase fields that carry `key` in their tag, from any module: tagging a field is its module's choice to show it to that key's readers (untagged lowercase fields stay hidden). `reflect.Fields(v, key, options)` checks the tags it walks: in each `key` value, the items after the first (the first is a name) must be among `options` (separated by spaces or commas), else it is an error at the tag. The key and options are string literals; `reflect.Tag(f, key)` takes the field variable of an enclosing `fields` loop. `honk fmt` aligns tags in a column.
 
 #### Generic methods
 
@@ -431,11 +431,11 @@ They are instantiated per call like generic functions (checked per instance agai
 
 #### held
 
-`for x in held(v) { body }` runs `body` once with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is (zero times when `v` is empty); `for x, y in held(a, b)` runs it when `a` and `b` hold values of the same concrete type. The program is compiled whole, so the compiler knows every concrete type converted to an interface anywhere, and the loop becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
+`for x in reflect.Held(v) { body }` runs `body` once with `x` bound to the value interface `v` holds, typed as its concrete type, whatever that type is (zero times when `v` is empty); `for x, y in reflect.Held(a, b)` runs it when `a` and `b` hold values of the same concrete type. The program is compiled whole, so the compiler knows every concrete type converted to an interface anywhere, and the loop becomes a chain of type tests over them (`if v is T1(x) { body } else if v is T2(x) ...`), each arm checked with its type. Generic code walks values in interfaces this way without run-time type information (`json.Marshal` of a `map[string]any` holding structs). Each arm costs code like any instance: one per type the program boxes.
 
 #### isZero
 
-`isZero(v)` reports whether `v` is its type's zero value, every field included (private ones too): numbers by their bits (so `-0.0` is not zero, as Go's reflect), empty strings, slices and maps, absent channels, functions and `rc`, empty interfaces, `error.No`, a box never used or holding a zero, structs and arrays field by field, enums in their first variant with a zero payload.
+`reflect.IsZero(v)` reports whether `v` is its type's zero value, every field included (private ones too): numbers by their bits (so `-0.0` is not zero, as Go's reflect), empty strings, slices and maps, absent channels, functions and `rc`, empty interfaces, `error.No`, a box never used or holding a zero, structs and arrays field by field, enums in their first variant with a zero payload.
 
 ### Interfaces
 
@@ -1345,7 +1345,7 @@ A watchdog warns on stderr about any goroutine that runs longer than a limit wit
 
 ## Whole-program compilation
 
-A program is compiled whole: the compiler sees every module, std included, from source (a build may cache compiled modules, keeping generic bodies, but the program is closed when it is built). Features rely on it at no run-time cost: generics are instantiated for the types used, `held(v)` knows every type converted to an interface, checks across calls (views) see every caller and every implementation of an interface method, and std code is compiled only when referenced. It rules out loading Honk code at run time (plugins) and shipping Honk libraries without their source; C libraries link as usual.
+A program is compiled whole: the compiler sees every module, std included, from source (a build may cache compiled modules, keeping generic bodies, but the program is closed when it is built). Features rely on it at no run-time cost: generics are instantiated for the types used, `reflect.Held(v)` knows every type converted to an interface, checks across calls (views) see every caller and every implementation of an interface method, and std code is compiled only when referenced. It rules out loading Honk code at run time (plugins) and shipping Honk libraries without their source; C libraries link as usual.
 
 ## Modules
 

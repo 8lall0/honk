@@ -6,6 +6,7 @@ import "math"
 import "slices"
 import "strconv"
 import "strings"
+import "reflect"
 
 // Marshaler is a type that writes its own JSON (valid JSON, which
 // Marshal checks and compacts).
@@ -77,14 +78,14 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
         implements Marshaler {
             let b, err = v.MarshalJSON()
             if err != error.No {
-                return error("json: error calling MarshalJSON for type " + typeName(T) + ": " + str(err))
+                return error("json: error calling MarshalJSON for type " + reflect.TypeName(T) + ": " + str(err))
             }
-            let ?cerr = compactInto(mut e.out, b, e.html, typeName(T))
+            let ?cerr = compactInto(mut e.out, b, e.html, reflect.TypeName(T))
         }
         implements encoding.TextMarshaler {
             let b, err = v.MarshalText()
             if err != error.No {
-                return error("json: error calling MarshalText for type " + typeName(T) + ": " + str(err))
+                return error("json: error calling MarshalText for type " + reflect.TypeName(T) + ": " + str(err))
             }
             writeString(mut e.out, textOf(b), e.html)
         }
@@ -162,7 +163,7 @@ func encodeValue[T any](v T, e mut encState, quoted bool) error {
             return encodeAny(v, mut e)
         }
         else {
-            return error("json: unsupported type: " + typeName(T))
+            return error("json: unsupported type: " + reflect.TypeName(T))
         }
     }
     return error.No
@@ -243,7 +244,7 @@ func keyText[K any](k K) (string, error) {
         implements encoding.TextMarshaler {
             let b, err = k.MarshalText()
             if err != error.No {
-                return "", error("json: error calling MarshalText for type " + typeName(K) + ": " + str(err))
+                return "", error("json: error calling MarshalText for type " + reflect.TypeName(K) + ": " + str(err))
             }
             return textOf(b), error.No
         }
@@ -254,7 +255,7 @@ func keyText[K any](k K) (string, error) {
             return strconv.FormatUint(u64(k), 10), error.No
         }
         else {
-            return "", error("json: unsupported type: map[" + typeName(K) + "]...")
+            return "", error("json: unsupported type: map[" + reflect.TypeName(K) + "]...")
         }
     }
 }
@@ -318,18 +319,18 @@ func encodeStruct[T any](v T, e mut encState) error {
 // a name of a shallower level, in taken, hides a deeper one).
 func encodeMembers[T any](v T, e mut encState, first mut bool, taken map[string]bool) error {
     let mut here = clone(taken)
-    for name, f in fields(v, "json", "omitempty omitzero string") {
-        let o = parseTag(tag(f, "json"), name)
-        if !o.skip && !(embedded(f) && tag(f, "json") == "") {
+    for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {
+        let o = parseTag(reflect.Tag(f, "json"), name)
+        if !o.skip && !(reflect.Embedded(f) && reflect.Tag(f, "json") == "") {
             here.set(o.name, true)
         }
     }
-    for name, f in fields(v, "json", "omitempty omitzero string") {
-        if embedded(f) && tag(f, "json") == "" {
+    for name, f in reflect.Fields(v, "json", "omitempty omitzero string") {
+        if reflect.Embedded(f) && reflect.Tag(f, "json") == "" {
             let ?err = encodeEmbedded(f, mut e, mut first, here, name)
             continue
         }
-        let o = parseTag(tag(f, "json"), name)
+        let o = parseTag(reflect.Tag(f, "json"), name)
         if o.skip || taken.has(o.name) || o.omitEmpty && isEmpty(f) || o.omitZero && zeroField(f) {
             continue
         }
@@ -386,7 +387,7 @@ func isEmpty[F any](f F) bool {
             return len(f) == 0
         }
         interface, *E {
-            return isZero(f)
+            return reflect.IsZero(f)
         }
         else {
             return false
@@ -401,7 +402,7 @@ func zeroField[F any](f F) bool {
             return f.IsZero()
         }
         else {
-            return isZero(f)
+            return reflect.IsZero(f)
         }
     }
 }
@@ -425,9 +426,9 @@ func quotable[F any](f F) bool {
 // encodeEnum: "Variant", {"Variant": value} or {"Variant": [values]}.
 func encodeEnum[T any](v T, e mut encState) error {
     let mut err error = error.No
-    for name, payload in variant(v) {
+    for name, payload in reflect.Variant(v) {
         let mut n = 0
-        for _, _f in fields(payload) {
+        for _, _f in reflect.Fields(payload) {
             n++
         }
         if n == 0 {
@@ -439,7 +440,7 @@ func encodeEnum[T any](v T, e mut encState) error {
             if n > 1 {
                 append(mut e.out, "[")
             }
-            for i, f in fields(payload) {
+            for i, f in reflect.Fields(payload) {
                 if i > 0 {
                     append(mut e.out, ",")
                 }
@@ -465,7 +466,7 @@ func encodeAny[T any](v T, e mut encState) error {
             return encodeIface(v, mut e)
         }
         else {
-            return error("json: unsupported type: " + typeName(T))
+            return error("json: unsupported type: " + reflect.TypeName(T))
         }
     }
 }
@@ -475,16 +476,16 @@ func encodeIface[T any](v T, e mut encState) error {
         interface {
         }
         else {
-            return error("json: unsupported type: " + typeName(T))
+            return error("json: unsupported type: " + reflect.TypeName(T))
         }
     }
-    if isZero(v) {
+    if reflect.IsZero(v) {
         append(mut e.out, "null")
         return error.No
     }
     // whatever type it holds: every type the program puts in an interface
     let mut err error = error("json: unsupported type in an interface value")
-    for x in held(v) {
+    for x in reflect.Held(v) {
         err = encodeValue(x, mut e, false)
     }
     return err

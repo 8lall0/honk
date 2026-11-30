@@ -4,6 +4,7 @@ module main
 import "geo"
 import "fmt"
 import "strings"
+import "reflect"
 
 enum Shape {
     Circle(f64)
@@ -29,16 +30,16 @@ func show[T any](v T) string {
         }
         struct {
             let mut parts []string
-            for name, f in fields(v) {
+            for name, f in reflect.Fields(v) {
                 append(mut parts, name + ": " + show(f))
             }
-            return typeName(T) + "{" + strings.Join(parts, ", ") + "}"
+            return reflect.TypeName(T) + "{" + strings.Join(parts, ", ") + "}"
         }
         enum {
             let mut out = ""
-            for name, payload in variant(v) {
+            for name, payload in reflect.Variant(v) {
                 let mut parts []string
-                for _, f in fields(payload) {
+                for _, f in reflect.Fields(payload) {
                     append(mut parts, show(f))
                 }
                 out = name + "(" + strings.Join(parts, ", ") + ")"
@@ -53,10 +54,10 @@ func show[T any](v T) string {
 
 // fromName builds a variant by name (zero payload), then scales it
 func fromName[T any](want string) (T, bool) {
-    for name, v in variants(T) {
+    for name, v in reflect.Variants(T) {
         if name == want {
-            for _, payload in variant(v) {
-                for _, f in fields(mut payload) {
+            for _, payload in reflect.Variant(v) {
+                for _, f in reflect.Fields(mut payload) {
                     f = f + 2.0
                 }
             }
@@ -77,13 +78,13 @@ func scale[T any](v mut T) {
             v *= 2.0
         }
         struct {
-            for _, f in fields(mut v) {
+            for _, f in reflect.Fields(mut v) {
                 scale(mut f)
             }
         }
         enum {
-            for _, payload in variant(v) {
-                for _, f in fields(mut payload) {
+            for _, payload in reflect.Variant(v) {
+                for _, f in reflect.Fields(mut payload) {
                     scale(mut f)
                 }
             }
@@ -107,12 +108,12 @@ func main() {
     let r, ok = fromName[Shape]("Rect")
     fmt.Println(show(r), ok)
     let e, ok2 = fromName[Shape]("Nope")
-    fmt.Println(show(e), ok2, typeName([]map[string]Pt), typeName(geo.Point))
+    fmt.Println(show(e), ok2, reflect.TypeName([]map[string]Pt), reflect.TypeName(geo.Point))
     let mut sc = Scene{ origin: Pt{ x: 1, y: 2 }, shape: Shape.Rect(1.5, 2.5), label: "s" }
     scale(mut sc)
     fmt.Println(show(sc))
     // break and continue, as in any loop
-    for name, _ in fields(sc) {
+    for name, _ in reflect.Fields(sc) {
         if name == "origin" {
             continue
         }

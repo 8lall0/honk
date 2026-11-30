@@ -21,23 +21,93 @@ import "syntax"
 // isFieldsCall reports whether call is the fields built-in (no function
 // of that name is in scope).
 func (c Checker) isFieldsCall(call syntax.CallExpr) bool {
-    if call.Fun is syntax.EIdent(id) {
-        return (id.Name == "fields" || id.Name == "variants" || id.Name == "variant" || id.Name == "held") && c.lookup(id.Name, true) < 0
+    return c.walkName(call) != ""
+}
+
+// reflectNames maps std/reflect's names to the built-ins they are (the
+// compile-time reflection: no run-time reflect)
+let reflectNames = [8]string{"Fields", "Variants", "Variant", "Held", "Tag", "Embedded", "TypeName", "IsZero"}
+let reflectBuiltins = [8]string{"fields", "variants", "variant", "held", "tag", "embedded", "typeName", "isZero"}
+
+// reflectName: the built-in a call of std/reflect names (reflect.Fields
+// → "fields", ...), or "".
+func (c Checker) reflectName(call syntax.CallExpr) string {
+    if call.Fun is syntax.ESelector(sel) {
+        if sel.X is syntax.EIdent(id) {
+            let imp = c.lookup(id.Name, true)
+            if imp < 0 || c.syms[imp].Kind != SymModule || c.syms[imp].Import < 0 || c.modPaths[c.syms[imp].Import] != "std/reflect" {
+                return ""
+            }
+            for i in 0..len(reflectNames) {
+                if reflectNames[i] == sel.Name {
+                    return reflectBuiltins[i]
+                }
+            }
+        }
     }
-    return false
+    return ""
+}
+
+// useReflect marks a reflect.X call's import used.
+func (c mut Checker) useReflect(call syntax.CallExpr) {
+    if call.Fun is syntax.ESelector(sel) {
+        if sel.X is syntax.EIdent(id) {
+            let imp = c.lookup(id.Name, true)
+            if imp >= 0 {
+                c.usedImps.set(imp, true)
+                c.info.Uses.set(id.Id, imp)
+            }
+        }
+    }
+}
+
+// isWalk: a walk's built-in name
+func isWalk(name string) bool {
+    return name == "fields" || name == "variants" || name == "variant" || name == "held"
+}
+
+// walkName: the walk a for header's call is (reflect.Fields → "fields",
+// reflect.Variants, reflect.Variant, reflect.Held; also the retired bare
+// names, which fieldsRange reports), or "".
+func (c Checker) walkName(call syntax.CallExpr) string {
+    let rn = c.reflectName(call)
+    if isWalk(rn) {
+        return rn
+    }
+    if call.Fun is syntax.EIdent(id) {
+        if isWalk(id.Name) && c.lookup(id.Name, true) < 0 {
+            return clone(id.Name)
+        }
+    }
+    return ""
+}
+
+// retiredReflect: the error for a reflection built-in written bare (moved
+// to std/reflect on 2026-11-30), or "".
+func retiredReflect(name string) string {
+    for i in 0..len(reflectBuiltins) {
+        if reflectBuiltins[i] == name {
+            return sp("%s is reflect.%s now (import \"reflect\")", name, reflectNames[i])
+        }
+    }
+    return ""
 }
 
 func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.CallExpr) {
     let pos = f.Pos
+    let wn = c.walkName(call)
     if call.Fun is syntax.EIdent(id) {
-        if id.Name == "variants" {
-            c.variantsRange(p, f, call)
-            return
-        }
-        if id.Name == "variant" || id.Name == "held" {
-            c.onceWalk(p, f, call, id.Name == "held")
-            return
-        }
+        c.errorf(id.Pos, retiredReflect(wn))
+        return
+    }
+    c.useReflect(call)
+    if wn == "variants" {
+        c.variantsRange(p, f, call)
+        return
+    }
+    if wn == "variant" || wn == "held" {
+        c.onceWalk(p, f, call, wn == "held")
+        return
     }
     if (len(call.Args) == 1 || f.HasVal2 && len(call.Args) == 2) && !f.RangeMut && f.HasKey {
         let k = c.payloadOf(call.Args[0].X)
@@ -52,12 +122,12 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     if zip {
         ka = 2
         if len(call.Args) < 2 || isStringLit(call.Args[1].X) {
-            c.errorf(call.Pos, "for name, x, y in fields(a, b) walks two values of one struct type")
+            c.errorf(call.Pos, "for name, x, y in reflect.Fields(a, b) walks two values of one struct type")
             return
         }
     }
     if len(call.Args) < ka || len(call.Args) > ka + 2 || call.Args[0].Mode == syntax.ModeOwn || call.Args[0].Spread {
-        c.errorf(call.Pos, "fields takes a struct value, then optionally a tag key and its options: fields(v), fields(mut v, \"json\", \"omitempty\")")
+        c.errorf(call.Pos, "reflect.Fields takes a struct value, then optionally a tag key and its options: reflect.Fields(v), reflect.Fields(mut v, \"json\", \"omitempty\")")
         return
     }
     let mut key = ""
@@ -84,11 +154,11 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         checkOptions = true
     }
     if f.RangeMut {
-        c.errorf(pos, "write for name, f in fields(mut v), not in mut fields(v)")
+        c.errorf(pos, "write for name, f in reflect.Fields(mut v), not in mut reflect.Fields(v)")
         return
     }
     if !f.HasKey {
-        c.errorf(pos, "fields gives a name and a field: for name, f in fields(v)")
+        c.errorf(pos, "reflect.Fields gives a name and a field: for name, f in reflect.Fields(v)")
         return
     }
     let mut subj = clone(call.Args[0].X)
@@ -96,7 +166,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
     let mut prefix []syntax.Stmt
     if !isPath(subj) {
         if isMut {
-            c.errorf(exprPos(subj), "fields(mut ...) needs a variable or a field of one: changes to a computed value would be lost")
+            c.errorf(exprPos(subj), "reflect.Fields(mut ...) needs a variable or a field of one: changes to a computed value would be lost")
             return
         }
         // a computed value: walked in a hidden local
@@ -118,7 +188,7 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         subj2 = clone(call.Args[1].X)
         if !isPath(subj2) {
             if isMut2 {
-                c.errorf(exprPos(subj2), "fields(a, mut ...) needs a variable or a field of one: changes to a computed value would be lost")
+                c.errorf(exprPos(subj2), "reflect.Fields(a, mut ...) needs a variable or a field of one: changes to a computed value would be lost")
                 return
             }
             append(mut prefix, c.rLet(".w2", false, c.rCopy(subj2), false, pos))
@@ -131,13 +201,13 @@ func (c mut Checker) fieldsRange(p load.Program, f syntax.ForStmt, call syntax.C
         }
         let t2 = c.ts.derefAll(c.subjType(p, subj2))
         if t2 != t && t2 != TInvalid {
-            c.errorf(exprPos(call.Args[1].X), fmt.Sprintf("fields(a, b) walks two values of one type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            c.errorf(exprPos(call.Args[1].X), fmt.Sprintf("reflect.Fields(a, b) walks two values of one type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
             return
         }
     }
     let n = c.ts.namedOf(t)
     if n < 0 || c.ts.named[n].Kind != NStruct || c.ts.named[n].Vector {
-        c.errorf(exprPos(subj), fmt.Sprintf("fields needs a struct, not %v (an enum: variant(v))", c.ts.str(t)))
+        c.errorf(exprPos(subj), fmt.Sprintf("reflect.Fields needs a struct, not %v (an enum: reflect.Variant(v))", c.ts.str(t)))
         return
     }
     let own_ = c.ts.named[n].Mod == c.mod || key == "*"
@@ -234,7 +304,7 @@ func (c mut Checker) onceWalk(p load.Program, f syntax.ForStmt, call syntax.Call
         m.IsHeld = true
         // for x in held(v); for x, y in held(a, b)
         if two != f.HasKey || f.HasVal2 {
-            c.errorf(pos, "held gives the value held: for x in held(v), for x, y in held(a, b)")
+            c.errorf(pos, "reflect.Held gives the value held: for x in reflect.Held(v), for x, y in reflect.Held(a, b)")
             return
         }
         if two {
@@ -247,7 +317,7 @@ func (c mut Checker) onceWalk(p load.Program, f syntax.ForStmt, call syntax.Call
         m.IsVariant = true
         // for name, p in variant(v); for name, pa, pb in variant(a, b)
         if !f.HasKey || two != f.HasVal2 {
-            c.errorf(pos, "variant gives the variant's name and payload: for name, p in variant(v), for name, pa, pb in variant(a, b)")
+            c.errorf(pos, "reflect.Variant gives the variant's name and payload: for name, p in reflect.Variant(v), for name, pa, pb in reflect.Variant(a, b)")
             return
         }
         m.VName = clone(f.Key)
@@ -373,7 +443,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         return
     }
     if !c.ts.isEnum(t) {
-        c.errorf(exprPos(m.Subject), fmt.Sprintf("variant(v) needs an enum, not %v (a struct: fields(v))", c.ts.str(t)))
+        c.errorf(exprPos(m.Subject), fmt.Sprintf("reflect.Variant(v) needs an enum, not %v (a struct: reflect.Fields(v))", c.ts.str(t)))
         return
     }
     // match variant a, b: the arm runs when both hold the same variant
@@ -391,7 +461,7 @@ func (c mut Checker) variantMatch(p load.Program, m syntax.MatchStmt) {
         }
         let t2 = c.ts.derefAll(c.subjType(p, subj2))
         if t2 != t && t2 != TInvalid {
-            c.errorf(exprPos(m.Subject2), fmt.Sprintf("variant(a, b) needs two values of one enum type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
+            c.errorf(exprPos(m.Subject2), fmt.Sprintf("reflect.Variant(a, b) needs two values of one enum type, not %v and %v", c.ts.str(t), c.ts.str(t2)))
             return
         }
     } else if m.HasElse {
@@ -497,7 +567,7 @@ func (c mut Checker) payloadRange(p load.Program, f syntax.ForStmt, k i64) {
             }
         }
         if !ok2 {
-            c.errorf(f.Pos, "for i, x, y in fields(pa, pb) walks the two payloads of for name, pa, pb in variant(a, b)")
+            c.errorf(f.Pos, "for i, x, y in reflect.Fields(pa, pb) walks the two payloads of for name, pa, pb in reflect.Variant(a, b)")
             return
         }
     }
@@ -578,16 +648,16 @@ func (c mut Checker) countedLoop(p load.Program, f syntax.ForStmt, n i64, chain 
 func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax.CallExpr) {
     let pos = f.Pos
     if len(call.Args) != 1 || call.Args[0].Mode != syntax.ModeRead {
-        c.errorf(call.Pos, "variants takes an enum type: variants(T)")
+        c.errorf(call.Pos, "reflect.Variants takes an enum type: reflect.Variants(T)")
         return
     }
     if !f.HasKey || f.RangeMut {
-        c.errorf(pos, "variants gives a name and a value: for name, v in variants(T)")
+        c.errorf(pos, "reflect.Variants gives a name and a value: for name, v in reflect.Variants(T)")
         return
     }
     let te, ok = typeArgOf(call.Args[0].X)
     if !ok {
-        c.errorf(call.Pos, "variants takes an enum type: variants(T)")
+        c.errorf(call.Pos, "reflect.Variants takes an enum type: reflect.Variants(T)")
         return
     }
     let t = c.resolveType(p, te, c.mod, c.file)
@@ -595,7 +665,7 @@ func (c mut Checker) variantsRange(p load.Program, f syntax.ForStmt, call syntax
         return
     }
     if !c.ts.isEnum(t) {
-        c.errorf(call.Pos, fmt.Sprintf("variants needs an enum type, not %v", c.ts.str(t)))
+        c.errorf(call.Pos, fmt.Sprintf("reflect.Variants needs an enum type, not %v", c.ts.str(t)))
         return
     }
     let n = c.ts.namedOf(t)
