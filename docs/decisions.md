@@ -667,30 +667,6 @@ lists; a `qemu` marker file: the suite runs it through scripts/qemu-virt.sh,
 skipped without QEMU); scripts/bare.py: every example on that board: 91
 run with Go-identical output, 65 need hosted services, 11 skipped.
 
-## One loop form
-
-**One loop form** (2026-11-29, Phase 3 of the simplification plan,
-user's call): the C-style `for let mut i = A; cond; post` is a parse
-error naming the replacements ("the three-clause for is gone: count with
-for i in lo..hi (iter.Down(lo, hi) going down, iter.Step(lo, hi, step)
-for other steps), or loop on a condition..."); `for x in seq`, `for
-cond` and `for {}` remain (the checker's own expansions still build
-three-clause ForStmt nodes). New std/iter: `Down(lo, hi)` (hi-1 down to
-lo) and `Step(lo, hi, step)` (step > 0, else a panic), ordinary
-range-over-func functions over i64 as values; in a for header range.hk
-recognizes them (`iterCallKind`: the import of std/iter, marked used) and
-counts in place (`rangeIter`: bounds read once into typed lets, any
-integer type, no closure). The repository was migrated by a token-aware
-script (strings, runes, raw strings and comments skipped): 245 loops
-counting up whose body changes neither the counter nor what the bound
-reads became `for i in A..B` (`_` when the body never names i), 70
-counting down `for i in iter.Down(B, A + 1)`, 170 others a block holding
-`let mut i = A` and `for cond { ...; post }`, post also before each
-continue of the loop (not nested loops' or closures', labeled ones
-matched). Built in two steps (a compiler with rangeIter from the old
-sources, then the migrated tree with it: compiled by the old one,
-iter.Down bodies are closures); seed regenerated.
-
 ## own func removed
 
 **own func removed** (2026-11-29, Phase 3 of the simplification plan,

@@ -278,12 +278,8 @@ func h2Loop(conn own transport, rd own reader, st own h2conn, h h2handle, keepId
 func (lp mut h2Client) startQueued() error {
     for len(lp.queue) > 0 && len(lp.streams) < lp.st.maxStreams && !lp.st.goaway {
         let mut rest []h2call
-        {
-            let mut i = 1
-            for i < len(lp.queue) {
-                append(mut rest, take(mut lp.queue[i]))
-                i++
-            }
+        for let mut i = 1; i < len(lp.queue); i++ {
+            append(mut rest, take(mut lp.queue[i]))
         }
         let mut call = take(mut lp.queue[0])
         lp.queue = rest
@@ -300,7 +296,7 @@ func (lp mut h2Client) startQueued() error {
     }
     if lp.st.goaway {
         // no new streams on this connection: elsewhere
-        for i in 0..len(lp.queue) {
+        for let mut i = 0; i < len(lp.queue); i++ {
             lp.answer(lp.queue[i], Response{}, error("http2: server sent GOAWAY"), true)
         }
         lp.queue = []h2call{}
@@ -468,7 +464,7 @@ func (lp mut h2Client) reply(i i64) {
 // failAll ends every request: the connection failed (unprocessed if
 // nothing of theirs came).
 func (lp mut h2Client) failAll(err error) {
-    for i in 0..len(lp.streams) {
+    for let mut i = 0; i < len(lp.streams); i++ {
         if lp.streams[i].replied {
             lp.streams[i].body.p.end(clone(err), Header{})
             lp.streams[i].body.on = false
@@ -477,7 +473,7 @@ func (lp mut h2Client) failAll(err error) {
         }
         lp.answer(lp.streams[i].call, Response{}, clone(err), !lp.streams[i].answered)
     }
-    for i in 0..len(lp.queue) {
+    for let mut i = 0; i < len(lp.queue); i++ {
         lp.answer(lp.queue[i], Response{}, clone(err), true)
     }
     lp.streams = []h2stream{}
@@ -499,29 +495,25 @@ func (lp h2Client) streamIndex(id i64) i64 {
 func (lp mut h2Client) finish(i i64, err own error, unprocessed bool) {
     let mut keep []h2stream
     let mut list = take(mut lp.streams)
-    {
-        let mut j = 0
-        for j < len(list) {
-            if j == i {
-                if list[j].up.on {
-                    // the request's body is still going: the stream ends here
-                    let _ = writeFrame(mut lp.conn, frameRSTStream, 0, list[j].id, u32be(8))
-                }
-                if list[j].replied {
-                    if list[j].body.on {
-                        list[j].body.p.end(clone(err), take(mut list[j].trailer))
-                        list[j].body.on = false
-                    }
-                    lp.h.done()
-                } else if err != error.No {
-                    lp.answer(list[j].call, Response{}, clone(err), unprocessed)
-                } else {
-                    lp.answer(list[j].call, take(mut list[j].resp), error.No, false)
-                }
-            } else {
-                append(mut keep, take(mut list[j]))
+    for let mut j = 0; j < len(list); j++ {
+        if j == i {
+            if list[j].up.on {
+                // the request's body is still going: the stream ends here
+                let _ = writeFrame(mut lp.conn, frameRSTStream, 0, list[j].id, u32be(8))
             }
-            j++
+            if list[j].replied {
+                if list[j].body.on {
+                    list[j].body.p.end(clone(err), take(mut list[j].trailer))
+                    list[j].body.on = false
+                }
+                lp.h.done()
+            } else if err != error.No {
+                lp.answer(list[j].call, Response{}, clone(err), unprocessed)
+            } else {
+                lp.answer(list[j].call, take(mut list[j].resp), error.No, false)
+            }
+        } else {
+            append(mut keep, take(mut list[j]))
         }
     }
     lp.streams = keep
@@ -531,26 +523,22 @@ func (lp mut h2Client) finish(i i64, err own error, unprocessed bool) {
 func (lp mut h2Client) frame(f h2Frame) bool {
     if f.typ == frameSettings {
         if f.flags & flagAck == 0 {
-            {
-                let mut i = 0
-                for i + 6 <= len(f.payload) {
-                    let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
-                    let v = be32(f.payload, i + 2)
-                    match id {
-                        3 {
-                            lp.st.maxStreams = v
-                        }
-                        4 {
-                            for j in 0..len(lp.streams) {
-                                lp.streams[j].window = lp.streams[j].window + v - lp.st.initWindow
-                            }
-                            lp.st.initWindow = v
-                        }
-                        5 {
-                            lp.st.maxFrame = v
-                        }
+            for let mut i = 0; i + 6 <= len(f.payload); i += 6 {
+                let id = (i64(f.payload[i]) << 8) | i64(f.payload[i + 1])
+                let v = be32(f.payload, i + 2)
+                match id {
+                    3 {
+                        lp.st.maxStreams = v
                     }
-                    i += 6
+                    4 {
+                        for let mut j = 0; j < len(lp.streams); j++ {
+                            lp.streams[j].window = lp.streams[j].window + v - lp.st.initWindow
+                        }
+                        lp.st.initWindow = v
+                    }
+                    5 {
+                        lp.st.maxFrame = v
+                    }
                 }
             }
             let aerr = writeFrame(mut lp.conn, frameSettings, flagAck, 0, []u8{})

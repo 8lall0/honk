@@ -31,7 +31,6 @@ import "os"
 import "strconv"
 import "strings"
 import "time"
-import "iter"
 
 // ErrClosed is the error of a use of a closed Conn or Listener.
 let ErrClosed = error("use of closed network connection")
@@ -206,10 +205,10 @@ func parseIPv6(s string) (IP, bool) {
         }
         // move the groups after the ellipsis to the end
         let n = 16 - i
-        for j in iter.Down(ellipsis, i - 1 + 1) {
+        for let mut j = i - 1; j >= ellipsis; j-- {
             ip[j + n] = ip[j]
         }
-        for j in iter.Down(ellipsis, ellipsis + n - 1 + 1) {
+        for let mut j = ellipsis + n - 1; j >= ellipsis; j-- {
             ip[j] = 0
         }
     } else if ellipsis >= 0 {
@@ -252,19 +251,15 @@ func (ip IP) String() string {
     // the longest run of two or more zero groups (the first of equals)
     let mut e0 = -1
     let mut e1 = -1
-    {
-        let mut i = 0
-        for i < 16 {
-            let mut j = i
-            for j < 16 && ip[j] == 0 && ip[j + 1] == 0 {
-                j += 2
-            }
-            if j > i && j - i > e1 - e0 {
-                e0 = i
-                e1 = j
-                i = j
-            }
-            i += 2
+    for let mut i = 0; i < 16; i += 2 {
+        let mut j = i
+        for j < 16 && ip[j] == 0 && ip[j + 1] == 0 {
+            j += 2
+        }
+        if j > i && j - i > e1 - e0 {
+            e0 = i
+            e1 = j
+            i = j
         }
     }
     if e1 - e0 <= 2 {
@@ -272,21 +267,17 @@ func (ip IP) String() string {
         e1 = -1
     }
     let mut out = ""
-    {
-        let mut i = 0
-        for i < 16 {
-            if i == e0 {
-                append(mut out, "::")
-                i = e1
-                if i >= 16 {
-                    break
-                }
-            } else if i > 0 {
-                append(mut out, ":")
+    for let mut i = 0; i < 16; i += 2 {
+        if i == e0 {
+            append(mut out, "::")
+            i = e1
+            if i >= 16 {
+                break
             }
-            append(mut out, strconv.FormatInt(i64(ip[i]) * 256 + i64(ip[i + 1]), 16))
-            i += 2
+        } else if i > 0 {
+            append(mut out, ":")
         }
+        append(mut out, strconv.FormatInt(i64(ip[i]) * 256 + i64(ip[i + 1]), 16))
     }
     return out
 }
@@ -296,7 +287,7 @@ func (ip IP) Equal(x IP) bool {
     if len(ip) != len(x) {
         return false
     }
-    for i in 0..len(ip) {
+    for let mut i = 0; i < len(ip); i++ {
         if ip[i] != x[i] {
             return false
         }
@@ -1162,14 +1153,10 @@ func DialUDP(network string, address string) (UDPConn, error) {
             return UDPConn{}, opError("dial", network, "", "", rerr)
         }
         let mut pick = -1
-        {
-            let mut i = 0
-            for i < len(found) && pick < 0 {
-                let tcpNet = "tcp" + clone(network[3:len(network)])
-                if suits(tcpNet, found[i]) {
-                    pick = i
-                }
-                i++
+        for let mut i = 0; i < len(found) && pick < 0; i++ {
+            let tcpNet = "tcp" + clone(network[3:len(network)])
+            if suits(tcpNet, found[i]) {
+                pick = i
             }
         }
         if pick < 0 {

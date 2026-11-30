@@ -6,7 +6,6 @@ import "load"
 import "strconv"
 import "strings"
 import "syntax"
-import "iter"
 
 func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m i64, f i64) {
     if !c.info.Sigs.has(fd.Id) {
@@ -151,7 +150,7 @@ func (c mut Checker) blockIn(p load.Program, b syntax.Block) {
 
 // currentHandler is the HandlerStmt id for name, or -1.
 func (c Checker) currentHandler(name string) i64 {
-    for i in iter.Down(0, len(c.handlers) - 1 + 1) {
+    for let mut i = len(c.handlers) - 1; i >= 0; i-- {
         if c.handlers[i].has(name) {
             let h, _ = c.handlers[i].get(name)
             return h
@@ -311,7 +310,7 @@ func (c mut Checker) exprStmt(p load.Program, s syntax.ExprStmt) {
 // hasNamedBinding reports whether a let binds at least one variable (not
 // only ?err checks and _).
 func hasNamedBinding(s syntax.LetStmt) bool {
-    for i in 0..len(s.Names) {
+    for let mut i = 0; i < len(s.Names); i++ {
         if !s.Names[i].Check && s.Names[i].Name != "_" {
             return true
         }
@@ -324,7 +323,7 @@ func (c Checker) hasErrorResult(t i64) bool {
         return true
     }
     if c.ts.kind(t) == KTuple {
-        for i in 0..len(c.ts.list[t].Results) {
+        for let mut i = 0; i < len(c.ts.list[t].Results); i++ {
             if c.ts.list[t].Results[i] == TError {
                 return true
             }
@@ -886,7 +885,7 @@ func (c mut Checker) checkIsChain(s syntax.IfStmt) {
     }
     let n = acc.enumN
     let mut missing []string
-    for i in 0..len(c.ts.named[n].VariantNames) {
+    for let mut i = 0; i < len(c.ts.named[n].VariantNames); i++ {
         if !acc.covered.has(i) {
             append(mut missing, c.ts.named[n].VariantNames[i])
         }
@@ -1157,7 +1156,7 @@ func isReg(arch string, r string) bool {
 }
 
 func numbered(r string, prefix string, lo i64, hi i64, suffix string) bool {
-    for i in lo..hi + 1 {
+    for let mut i = lo; i <= hi; i++ {
         if r == fmt.Sprintf("%v%v%v", prefix, i, suffix) {
             return true
         }

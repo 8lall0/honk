@@ -99,54 +99,50 @@ func rotr(x u64, n u64) u64 {
 // block hashes the 128-byte blocks of p[from:to] into h.
 func block(h mut [8]u64, p []u8, from i64, to i64) {
     let mut w [80]u64
-    {
-        let mut at = from
-        for at + 128 <= to {
-            for i in 0..16 {
-                let j = at + i * 8
-                let mut v = u64(0)
-                for b in 0..8 {
-                    v = (v << 8) | u64(p[j + b])
-                }
-                w[i] = v
+    for let mut at = from; at + 128 <= to; at += 128 {
+        for i in 0..16 {
+            let j = at + i * 8
+            let mut v = u64(0)
+            for b in 0..8 {
+                v = (v << 8) | u64(p[j + b])
             }
-            for i in 16..80 {
-                let v1 = w[i - 2]
-                let t1 = rotr(v1, 19) ^ rotr(v1, 61) ^ (v1 >> 6)
-                let v2 = w[i - 15]
-                let t2 = rotr(v2, 1) ^ rotr(v2, 8) ^ (v2 >> 7)
-                w[i] = wrapAdd(wrapAdd(t1, w[i - 7]), wrapAdd(t2, w[i - 16]))
-            }
-            let mut a = h[0]
-            let mut b = h[1]
-            let mut c = h[2]
-            let mut d = h[3]
-            let mut e = h[4]
-            let mut f = h[5]
-            let mut g = h[6]
-            let mut hh = h[7]
-            for i in 0..80 {
-                let t1 = wrapAdd(wrapAdd(wrapAdd(hh, rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)), wrapAdd((e & f) ^ ((^e) & g), k[i])), w[i])
-                let t2 = wrapAdd(rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39), (a & b) ^ (a & c) ^ (b & c))
-                hh = g
-                g = f
-                f = e
-                e = wrapAdd(d, t1)
-                d = c
-                c = b
-                b = a
-                a = wrapAdd(t1, t2)
-            }
-            h[0] = wrapAdd(h[0], a)
-            h[1] = wrapAdd(h[1], b)
-            h[2] = wrapAdd(h[2], c)
-            h[3] = wrapAdd(h[3], d)
-            h[4] = wrapAdd(h[4], e)
-            h[5] = wrapAdd(h[5], f)
-            h[6] = wrapAdd(h[6], g)
-            h[7] = wrapAdd(h[7], hh)
-            at += 128
+            w[i] = v
         }
+        for i in 16..80 {
+            let v1 = w[i - 2]
+            let t1 = rotr(v1, 19) ^ rotr(v1, 61) ^ (v1 >> 6)
+            let v2 = w[i - 15]
+            let t2 = rotr(v2, 1) ^ rotr(v2, 8) ^ (v2 >> 7)
+            w[i] = wrapAdd(wrapAdd(t1, w[i - 7]), wrapAdd(t2, w[i - 16]))
+        }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut d = h[3]
+        let mut e = h[4]
+        let mut f = h[5]
+        let mut g = h[6]
+        let mut hh = h[7]
+        for i in 0..80 {
+            let t1 = wrapAdd(wrapAdd(wrapAdd(hh, rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)), wrapAdd((e & f) ^ ((^e) & g), k[i])), w[i])
+            let t2 = wrapAdd(rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39), (a & b) ^ (a & c) ^ (b & c))
+            hh = g
+            g = f
+            f = e
+            e = wrapAdd(d, t1)
+            d = c
+            c = b
+            b = a
+            a = wrapAdd(t1, t2)
+        }
+        h[0] = wrapAdd(h[0], a)
+        h[1] = wrapAdd(h[1], b)
+        h[2] = wrapAdd(h[2], c)
+        h[3] = wrapAdd(h[3], d)
+        h[4] = wrapAdd(h[4], e)
+        h[5] = wrapAdd(h[5], f)
+        h[6] = wrapAdd(h[6], g)
+        h[7] = wrapAdd(h[7], hh)
     }
 }
 

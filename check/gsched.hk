@@ -5,7 +5,6 @@ module check
 import "load"
 import "strings"
 import "syntax"
-import "iter"
 
 // stopCheck unwinds the current function if the program has ended: it drops
 // what the function owns and returns zero values. Emitted after calls,
@@ -599,7 +598,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
         if s.Arms[i].IsRecv {
             let pos = s.Arms[i].Pos
             let et = g.typeOf(elems[i], pos)
-            for j in 0..len(s.Arms[i].Recv.Names) {
+            for let mut j = 0; j < len(s.Arms[i].Recv.Names); j++ {
                 let b = s.Arms[i].Recv.Names[j].Id
                 if s.Arms[i].Recv.Names[j].Check {
                     // let ?err, ok = recv(errs): return (or run the handler) if it is not error.No
@@ -644,7 +643,7 @@ func (g mut Gen) selectStmt(p load.Program, s syntax.SelectStmt) {
         g.block(p, s.Arms[i].Body, false)
         if !g.term {
             let last = len(g.scopes) - 1
-            for j in iter.Down(0, len(g.scopes[last]) - 1 + 1) {
+            for let mut j = len(g.scopes[last]) - 1; j >= 0; j-- {
                 let c = clone(g.scopes[last][j])
                 g.dropVar(c)
             }

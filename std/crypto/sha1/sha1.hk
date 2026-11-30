@@ -41,52 +41,48 @@ func rotl(x u32, n u32) u32 {
 // block hashes the 64-byte blocks of p[from:to] (Go's blockGeneric).
 func block(h mut [5]u32, p []u8, from i64, to i64) {
     let mut w [16]u32
-    {
-        let mut at = from
-        for at < to {
-            for i in 0..16 {
-                let j = at + i * 4
-                w[i] = u32(p[j]) << 24 | u32(p[j + 1]) << 16 | u32(p[j + 2]) << 8 | u32(p[j + 3])
-            }
-            let mut a = h[0]
-            let mut b = h[1]
-            let mut c = h[2]
-            let mut d = h[3]
-            let mut e = h[4]
-            for i in 0..80 {
-                if i >= 16 {
-                    let t = w[(i - 3) & 15] ^ w[(i - 8) & 15] ^ w[(i - 14) & 15] ^ w[i & 15]
-                    w[i & 15] = rotl(t, 1)
-                }
-                let mut f = u32(0)
-                let mut k = u32(0)
-                if i < 20 {
-                    f = (b & c) | (^b & d)
-                    k = 0x5A827999
-                } else if i < 40 {
-                    f = b ^ c ^ d
-                    k = 0x6ED9EBA1
-                } else if i < 60 {
-                    f = (b & c) | (b & d) | (c & d)
-                    k = 0x8F1BBCDC
-                } else {
-                    f = b ^ c ^ d
-                    k = 0xCA62C1D6
-                }
-                let t = wrapAdd(wrapAdd(wrapAdd(rotl(a, 5), f), wrapAdd(e, k)), w[i & 15])
-                e = d
-                d = c
-                c = rotl(b, 30)
-                b = a
-                a = t
-            }
-            h[0] = wrapAdd(h[0], a)
-            h[1] = wrapAdd(h[1], b)
-            h[2] = wrapAdd(h[2], c)
-            h[3] = wrapAdd(h[3], d)
-            h[4] = wrapAdd(h[4], e)
-            at += 64
+    for let mut at = from; at < to; at += 64 {
+        for i in 0..16 {
+            let j = at + i * 4
+            w[i] = u32(p[j]) << 24 | u32(p[j + 1]) << 16 | u32(p[j + 2]) << 8 | u32(p[j + 3])
         }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut d = h[3]
+        let mut e = h[4]
+        for i in 0..80 {
+            if i >= 16 {
+                let t = w[(i - 3) & 15] ^ w[(i - 8) & 15] ^ w[(i - 14) & 15] ^ w[i & 15]
+                w[i & 15] = rotl(t, 1)
+            }
+            let mut f = u32(0)
+            let mut k = u32(0)
+            if i < 20 {
+                f = (b & c) | (^b & d)
+                k = 0x5A827999
+            } else if i < 40 {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            let t = wrapAdd(wrapAdd(wrapAdd(rotl(a, 5), f), wrapAdd(e, k)), w[i & 15])
+            e = d
+            d = c
+            c = rotl(b, 30)
+            b = a
+            a = t
+        }
+        h[0] = wrapAdd(h[0], a)
+        h[1] = wrapAdd(h[1], b)
+        h[2] = wrapAdd(h[2], c)
+        h[3] = wrapAdd(h[3], d)
+        h[4] = wrapAdd(h[4], e)
     }
 }
 

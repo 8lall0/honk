@@ -38,7 +38,7 @@ func isToken(s string) bool {
 // needsEncoding reports whether s holds a rune outside printable ASCII
 // (tab allowed).
 func needsEncoding(s string) bool {
-    for i in 0..len(s) {
+    for let mut i = 0; i < len(s); i++ {
         if (s[i] < ' ' || s[i] > '~') && s[i] != '\t' {
             return true
         }
@@ -49,17 +49,13 @@ func needsEncoding(s string) bool {
 func sortedKeys(m map[string]string) []string {
     let mut keys = m.keys()
     // insertion sort: parameter lists are short
-    {
-        let mut i = 1
-        for i < len(keys) {
-            let mut j = i
-            for j > 0 && keys[j - 1] > keys[j] {
-                let t = take(mut keys[j])
-                keys[j] = take(mut keys[j - 1])
-                keys[j - 1] = t
-                j--
-            }
-            i++
+    for let mut i = 1; i < len(keys); i++ {
+        let mut j = i
+        for j > 0 && keys[j - 1] > keys[j] {
+            let t = take(mut keys[j])
+            keys[j] = take(mut keys[j - 1])
+            keys[j - 1] = t
+            j--
         }
     }
     return keys

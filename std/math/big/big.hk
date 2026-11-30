@@ -17,8 +17,6 @@
 // as Go does.
 module big
 
-import "iter"
-
 let mask = u64(4294967295)
 
 // Int is an integer of any size: a sign and the magnitude in 32-bit
@@ -68,7 +66,7 @@ func cmpAbs(a []u32, b []u32) i64 {
         }
         return 1
     }
-    for i in iter.Down(0, len(a) - 1 + 1) {
+    for let mut i = len(a) - 1; i >= 0; i-- {
         if a[i] != b[i] {
             if a[i] < b[i] {
                 return -1
@@ -126,7 +124,7 @@ func mulAbs(a []u32, b []u32) []u32 {
         return none
     }
     let mut r []u32
-    for _ in 0..len(a) + len(b) {
+    for let mut k = 0; k < len(a) + len(b); k++ {
         append(mut r, u32(0))
     }
     for i in 0..len(a) {
@@ -150,7 +148,7 @@ func divSmall(a []u32, d u32) ([]u32, u32) {
     }
     let dd = u64(d)
     let mut rem = u64(0)
-    for i in iter.Down(0, len(a) - 1 + 1) {
+    for let mut i = len(a) - 1; i >= 0; i-- {
         let cur = (rem << 32) | u64(a[i])
         q[i] = u32(cur / dd)
         rem = cur % dd
@@ -224,7 +222,7 @@ func divAbs(a []u32, b []u32) ([]u32, []u32) {
         append(mut q, u32(0))
     }
     let mut r []u32
-    for i in iter.Down(0, bitLenAbs(a) - 1 + 1) {
+    for let mut i = bitLenAbs(a) - 1; i >= 0; i-- {
         r = trim(lshAbs(r, 1))
         if bitAt(a, i) {
             if len(r) == 0 {
@@ -434,7 +432,7 @@ func (z mut Int) LshAssign(n i64) {
     }
     // from the top down, so each limb is read before it is overwritten
     let mut carry = u64(0)
-    for i in iter.Down(0, old - 1 + 1) {
+    for let mut i = old - 1; i >= 0; i-- {
         let v = u64(z.abs[i]) << bits
         z.abs[i + limbs + 1] = u32((v >> 32) | carry)
         carry = v & mask
@@ -742,7 +740,7 @@ func (x Int) Text(base i64) string {
     if x.neg {
         append(mut out, '-')
     }
-    for i in iter.Down(0, len(rev) - 1 + 1) {
+    for let mut i = len(rev) - 1; i >= 0; i-- {
         append(mut out, rev[i])
     }
     let s, _ = string(out)

@@ -5,7 +5,6 @@
 module hpack
 
 import "strconv"
-import "iter"
 
 // HeaderField is a name and value.
 struct HeaderField {
@@ -133,8 +132,8 @@ func (d Decoder) readString(b []u8, at i64) (string, i64, error) {
     let mut out []u8
     let mut code = 0
     let mut bits = 0
-    for k in i..i + n {
-        for bit in iter.Down(0, 7 + 1) {
+    for let mut k = i; k < i + n; k++ {
+        for let mut bit = 7; bit >= 0; bit-- {
             code = (code << 1) | ((i64(b[k]) >> bit) & 1)
             bits++
             if bits > 30 {

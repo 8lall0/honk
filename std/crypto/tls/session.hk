@@ -68,12 +68,8 @@ func decodeSession(b []u8) (session, bool) {
     let alpn, _ = string(p.vec(1))
     s.alpn = alpn
     let n = p.u16()
-    {
-        let mut i = 0
-        for i < n && p.ok {
-            append(mut s.certs, p.vec(3))
-            i++
-        }
+    for let mut i = 0; i < n && p.ok; i++ {
+        append(mut s.certs, p.vec(3))
     }
     return s, p.ok && p.empty()
 }
@@ -160,14 +156,10 @@ func NewLRUClientSessionCache(capacity i64) ClientSessionCache {
 func (st mut cacheState) remove(key string) {
     let mut keys []string
     let mut vals []session
-    {
-        let mut i = 0
-        for i < len(st.keys) {
-            if st.keys[i] != key {
-                append(mut keys, take(mut st.keys[i]))
-                append(mut vals, take(mut st.vals[i]))
-            }
-            i++
+    for let mut i = 0; i < len(st.keys); i++ {
+        if st.keys[i] != key {
+            append(mut keys, take(mut st.keys[i]))
+            append(mut vals, take(mut st.vals[i]))
         }
     }
     st.keys = keys

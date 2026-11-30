@@ -5,7 +5,6 @@ import "encoding"
 import "io"
 import "strconv"
 import "strings"
-import "iter"
 
 // Header is a common XML declaration, for Marshal's output.
 let Header = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -862,7 +861,7 @@ func trimParents(e mut Encoder, stack mut []string, parents []string) error {
         }
         split++
     }
-    for i in iter.Down(split, len(stack) - 1 + 1) {
+    for let mut i = len(stack) - 1; i >= split; i-- {
         let ?err = e.writeEnd(Name{ Local: stack[i] })
     }
     truncate(mut stack, split)

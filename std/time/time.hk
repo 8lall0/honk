@@ -4,7 +4,6 @@ module time
 
 import "math/bits"
 import "thread"
-import "iter"
 
 // Duration is an elapsed time in nanoseconds; it prints as Go's do
 // ("1h2m0.5s").
@@ -76,12 +75,8 @@ func FixedZone(name string, offset i64) Location {
 
 func packName(name string) i64 {
     let mut v = 0
-    {
-        let mut i = 0
-        for i < len(name) && i < 8 {
-            v |= i64(name[i]) << (8 * i)
-            i++
-        }
+    for let mut i = 0; i < len(name) && i < 8; i++ {
+        v |= i64(name[i]) << (8 * i)
     }
     return v
 }
@@ -1164,7 +1159,7 @@ func appendInt(out mut string, x i64, width i64) {
         u = -x
     }
     let s = str(u)
-    for _ in iter.Down(0 + 1, width - len(s) + 1) {
+    for let mut pad = width - len(s); pad > 0; pad-- {
         append(mut out, "0")
     }
     append(mut out, s)

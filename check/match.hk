@@ -17,7 +17,6 @@ import "fmt"
 import "load"
 import "strings"
 import "syntax"
-import "iter"
 
 func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     if m.IsType {
@@ -99,7 +98,7 @@ func (c mut Checker) matchStmt(p load.Program, m syntax.MatchStmt) {
     } else if c.ts.isEnum(t) {
         tail = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos }) // exhaustiveness is checked below
     }
-    for i in iter.Down(0, len(m.Arms) - 1 + 1) {
+    for let mut i = len(m.Arms) - 1; i >= 0; i-- {
         tail = syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: m.Arms[i].Pos, Cond: take(mut conds[i]), Then: clone(m.Arms[i].Body),
             Else: new(tail) })
     }

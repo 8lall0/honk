@@ -244,18 +244,14 @@ func stalled(c mut http.Client, target string, written rc i64, outcome chan stri
     // settled: no progress for 200 ms (the windows filled), within 20 s
     let mut last = -1
     let mut still = 0
-    {
-        let mut k = 0
-        for k < 400 && still < 4 {
-            time.Sleep(50 * time.Millisecond)
-            let w = written.get()
-            if w == last {
-                still++
-            } else {
-                still = 0
-                last = w
-            }
-            k++
+    for let mut k = 0; k < 400 && still < 4; k++ {
+        time.Sleep(50 * time.Millisecond)
+        let w = written.get()
+        if w == last {
+            still++
+        } else {
+            still = 0
+            last = w
         }
     }
     let proto = r.Proto
@@ -315,18 +311,14 @@ func main() error {
     mux.HandleFunc("/big", func(w mut http.ResponseWriter, r mut http.Request) {
         let n, _ = strconv.Atoi(r.URL.Query().Get("n"))
         let data = pattern(n)
-        {
-            let mut at = 0
-            for at < n {
-                let mut end = at + 65536
-                if end > n {
-                    end = n
-                }
-                let _, err = w.Write(data[at:end])
-                if err != error.No {
-                    return
-                }
-                at += 65536
+        for let mut at = 0; at < n; at += 65536 {
+            let mut end = at + 65536
+            if end > n {
+                end = n
+            }
+            let _, err = w.Write(data[at:end])
+            if err != error.No {
+                return
             }
         }
     })

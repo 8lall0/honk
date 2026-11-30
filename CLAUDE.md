@@ -100,11 +100,8 @@ made or changed, write its full entry there and its summary here.
   takes several values as Go's (2026-11-29); `a, b = x, y` evaluates all
   values first.
 - **Float literals and raw strings**: exponents; Go backtick raw strings.
-- **Control flow**: `if/else`, one loop form (2026-11-29: `for x in seq`,
-  `for cond`, `for {}`; sequences: slices, maps, strings, chans, functions,
-  `lo..hi`, `iter.Down(lo, hi)`, `iter.Step(lo, hi, s)`, the last two
-  counted in place by range.hk; the C-style `for init; cond; post` is a
-  parse error naming them), labels for
+- **Control flow**: `if/else`, one loop keyword `for` (C-style, while,
+  forever, `for x in xs`, maps, strings, chans, `lo..hi`), labels for
   break/continue, no ternary; `match s { ... }` statement (expanded to an
   if chain, exhaustive or `else`); string `+` is one allocation, `s += t`
   appends in place.

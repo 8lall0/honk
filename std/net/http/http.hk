@@ -233,17 +233,9 @@ func (h Header) text(skip []string) string {
 }
 
 func sortStrings(xs mut []string) {
-    {
-        let mut i = 1
-        for i < len(xs) {
-            {
-                let mut j = i
-                for j > 0 && xs[j] < xs[j - 1] {
-                    swap(mut xs, j, j - 1)
-                    j--
-                }
-            }
-            i++
+    for let mut i = 1; i < len(xs); i++ {
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j-- {
+            swap(mut xs, j, j - 1)
         }
     }
 }
@@ -294,13 +286,9 @@ func DetectContentType(data []u8) string {
         "FFFFFFFF00000000FFFFFFFF", "audio/aiff", "494433", "FFFFFF", "audio/mpeg", "4F67675300", "FFFFFFFFFF", "application/ogg",
         "4D54686400000006", "FFFFFFFFFFFFFFFF", "audio/midi", "524946460000000041564920", "FFFFFFFF00000000FFFFFFFF", "video/avi",
         "524946460000000057415645", "FFFFFFFF00000000FFFFFFFF", "audio/wave"}
-    {
-        let mut i = 0
-        for i < len(sigs) {
-            if sigMatch(d, sigs[i], sigs[i + 1]) {
-                return sigs[i + 2]
-            }
-            i += 3
+    for let mut i = 0; i < len(sigs); i += 3 {
+        if sigMatch(d, sigs[i], sigs[i + 1]) {
+            return sigs[i + 2]
         }
     }
     if mp4Sig(d) {
@@ -312,13 +300,9 @@ func DetectContentType(data []u8) string {
         "font/ttf", "4F54544F", "", "font/otf", "74746366", "", "font/collection", "774F4646", "", "font/woff", "774F4632", "", "font/woff2",
         "1F8B08", "", "application/x-gzip", "504B0304", "", "application/zip", "526172211A0700", "", "application/x-rar-compressed",
         "526172211A070100", "", "application/x-rar-compressed", "0061736D", "", "application/wasm"}
-    {
-        let mut i = 0
-        for i < len(sigs2) {
-            if sigMatch(d, sigs2[i], sigs2[i + 1]) {
-                return sigs2[i + 2]
-            }
-            i += 3
+    for let mut i = 0; i < len(sigs2); i += 3 {
+        if sigMatch(d, sigs2[i], sigs2[i + 1]) {
+            return sigs2[i + 2]
         }
     }
     for i in ws..n {
@@ -338,17 +322,13 @@ func isWS(b u8) bool {
 func hexBytes(h string) []u8 {
     let mut out []u8
     let mut digits []u8
-    for i in 0..len(h) {
+    for let mut i = 0; i < len(h); i++ {
         if h[i] != ' ' {
             append(mut digits, h[i])
         }
     }
-    {
-        let mut i = 0
-        for i + 1 < len(digits) {
-            append(mut out, u8(hexVal(digits[i]) * 16 + hexVal(digits[i + 1])))
-            i += 2
-        }
+    for let mut i = 0; i + 1 < len(digits); i += 2 {
+        append(mut out, u8(hexVal(digits[i]) * 16 + hexVal(digits[i + 1])))
     }
     return out
 }
@@ -424,17 +404,12 @@ func mp4Sig(d []u8) bool {
     if !(d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') {
         return false
     }
-    {
-        let mut st = 8
-        for st < box {
-            if st == 12 {
-                st += 4
-                continue
-            }
-            if d[st] == 'm' && d[st + 1] == 'p' && d[st + 2] == '4' {
-                return true
-            }
-            st += 4
+    for let mut st = 8; st < box; st += 4 {
+        if st == 12 {
+            continue
+        }
+        if d[st] == 'm' && d[st + 1] == 'p' && d[st + 2] == '4' {
+            return true
         }
     }
     return false

@@ -14,7 +14,6 @@ import "net"
 import "strconv"
 import "strings"
 import "time"
-import "iter"
 
 // signature algorithms (Go's x509.SignatureAlgorithm values)
 let UnknownSignatureAlgorithm = 0
@@ -59,13 +58,13 @@ func (n Name) String() string {
     if n.CommonName != "" {
         append(mut parts, format("CN=%v", n.CommonName))
     }
-    for i in iter.Down(0, len(n.OrganizationalUnit) - 1 + 1) {
+    for let mut i = len(n.OrganizationalUnit) - 1; i >= 0; i-- {
         append(mut parts, format("OU=%v", n.OrganizationalUnit[i]))
     }
-    for i in iter.Down(0, len(n.Organization) - 1 + 1) {
+    for let mut i = len(n.Organization) - 1; i >= 0; i-- {
         append(mut parts, format("O=%v", n.Organization[i]))
     }
-    for i in iter.Down(0, len(n.Country) - 1 + 1) {
+    for let mut i = len(n.Country) - 1; i >= 0; i-- {
         append(mut parts, format("C=%v", n.Country[i]))
     }
     return strings.Join(parts, ",")
@@ -206,12 +205,8 @@ func malformed(what string) error {
 func text(b []u8, e elem) string {
     if e.tag == 0x1e {
         let mut out = ""
-        {
-            let mut i = e.start
-            for i + 1 < e.end {
-                append(mut out, str(rune((i64(b[i]) << 8) | i64(b[i + 1]))))
-                i += 2
-            }
+        for let mut i = e.start; i + 1 < e.end; i += 2 {
+            append(mut out, str(rune((i64(b[i]) << 8) | i64(b[i + 1]))))
         }
         return out
     }
@@ -763,15 +758,11 @@ func ipText(b []u8, start i64, end i64) string {
     }
     if end - start == 16 {
         let mut t = ""
-        {
-            let mut i = 0
-            for i < 16 {
-                if i > 0 {
-                    append(mut t, ":")
-                }
-                append(mut t, strconv.FormatInt(i64(b[start + i]) * 256 + i64(b[start + i + 1]), 16))
-                i += 2
+        for let mut i = 0; i < 16; i += 2 {
+            if i > 0 {
+                append(mut t, ":")
             }
+            append(mut t, strconv.FormatInt(i64(b[start + i]) * 256 + i64(b[start + i + 1]), 16))
         }
         let ip, ok = net.ParseIP(t)
         if ok {

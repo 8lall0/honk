@@ -8,7 +8,6 @@ module rsa
 import "crypto"
 import "crypto/rand"
 import "math/bits"
-import "iter"
 
 // PrivateKey is an RSA key with its CRT values (all big-endian): what
 // PKCS #1's RSAPrivateKey holds.
@@ -94,7 +93,7 @@ func (m mont) subMod(a []u64, b []u64) []u64 {
     }
     let add = mask(borrow)
     let mut carry = u64(0)
-    for i in 0..len(d) {
+    for let mut i = 0; i < len(d); i++ {
         let v, c = bits.Add64(d[i], m.n[i] & add, carry)
         d[i] = v
         carry = c
@@ -114,14 +113,10 @@ func (m mont) reduce(x []u64) []u64 {
     let l = len(m.n)
     let mut acc = make([]u64, l)
     let chunks = (len(x) + l - 1) / l
-    for c in iter.Down(0, chunks - 1 + 1) {
+    for let mut c = chunks - 1; c >= 0; c-- {
         let mut part = make([]u64, l)
-        {
-            let mut i = 0
-            for i < l && c * l + i < len(x) {
-                part[i] = x[c * l + i]
-                i++
-            }
+        for let mut i = 0; i < l && c * l + i < len(x); i++ {
+            part[i] = x[c * l + i]
         }
         // part < R: part·R mod n, then back to part mod n
         let pm = m.mulCT(m.mulCT(part, m.rr), m.one())
@@ -143,7 +138,7 @@ func (m mont) expCT(x []u64, e []u8) []u64 {
     let mut acc = clone(table[0])
     let mut t = make([]u64, n + 2)
     let mut pick = make([]u64, n)
-    for i in 0..2 * len(e) {
+    for let mut i = 0; i < 2 * len(e); i++ {
         let mut nib = u64(e[i / 2])
         if i % 2 == 0 {
             nib >>= 4
@@ -172,7 +167,7 @@ func (m mont) expCT(x []u64, e []u8) []u64 {
 // square is a·a (mulCT) with t as the scratch limbs.
 func (m mont) square(t mut []u64, a []u64) []u64 {
     let n = len(m.n)
-    for i in 0..n + 2 {
+    for let mut i = 0; i < n + 2; i++ {
         t[i] = 0
     }
     m.product(mut t, a, a)
@@ -267,7 +262,7 @@ func SignPKCS1v15(priv PrivateKey, h i64, hashed []u8) ([]u8, error) {
         return []u8{}, error("crypto/rsa: message too long for RSA key size")
     }
     let mut em = []u8{0, 1}
-    for _ in 0..k - t - 3 {
+    for let mut i = 0; i < k - t - 3; i++ {
         append(mut em, 0xff)
     }
     append(mut em, 0)

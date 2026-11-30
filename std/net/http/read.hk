@@ -61,7 +61,7 @@ func (r mut reader) fill(c mut transport) error {
 func (r mut reader) line(c mut transport, limit i64) (string, error) {
     let mut scanned = 0 // bytes after start known to hold no newline
     for {
-        for i in r.start + scanned..len(r.buf) {
+        for let mut i = r.start + scanned; i < len(r.buf); i++ {
             if r.buf[i] == '\n' {
                 let mut end = i
                 if end > r.start && r.buf[end - 1] == '\r' {
@@ -184,13 +184,13 @@ func (r mut reader) header(c mut transport, h mut Header, budget mut i64) error 
         if key == "" {
             return error(format("malformed MIME header line: %v", strconv.Quote(line)))
         }
-        for i in 0..len(key) {
+        for let mut i = 0; i < len(key); i++ {
             if !validHeaderFieldByte(key[i]) && key[i] != ' ' {
                 return error(format("malformed MIME header line: %v", strconv.Quote(line)))
             }
         }
         let value = strings.TrimLeft(clone(line[colon + 1:len(line)]), " \t")
-        for i in 0..len(value) {
+        for let mut i = 0; i < len(value); i++ {
             if (value[i] < ' ' && value[i] != '\t') || value[i] == 127 {
                 return error(format("malformed MIME header line: %v", strconv.Quote(line)))
             }
@@ -253,7 +253,7 @@ func (r mut reader) body(c mut transport, h mut Header, out mut []u8, limit i64,
 // digits only).
 func contentLength(cls []string) (i64, error) {
     let first = strings.TrimSpace(cls[0])
-    for i in 1..len(cls) {
+    for let mut i = 1; i < len(cls); i++ {
         if strings.TrimSpace(cls[i]) != first {
             return 0, error("http: message cannot contain multiple Content-Length headers")
         }

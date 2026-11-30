@@ -356,14 +356,10 @@ func (ps mut parser) typeParams() []TypeParam {
             append(mut pending, tp)
         } else {
             tp.Constraint = ps.typeExpr()
-            {
-                let mut i = 0
-                for i < len(pending) {
-                    let mut q = take(mut pending[i])
-                    q.Constraint = clone(tp.Constraint)
-                    append(mut list, q)
-                    i++
-                }
+            for let mut i = 0; i < len(pending); i++ {
+                let mut q = take(mut pending[i])
+                q.Constraint = clone(tp.Constraint)
+                append(mut list, q)
             }
             truncate(mut pending, 0)
             append(mut list, tp)
@@ -827,7 +823,7 @@ func (ps parser) isMatchStart() bool {
     if ps.isOpAt(1, "-") || ps.isOpAt(1, "!") || ps.isOpAt(1, "^") || ps.isOpAt(1, "*") {
         // a prefix operator: match -x { ... } (as an expression, match - x
         // would not be followed by a block on its line)
-        for i in ps.cur() + 2..len(ps.toks) {
+        for let mut i = ps.cur() + 2; i < len(ps.toks); i++ {
             let t = ps.toks[i]
             if t.Kind == TokSemi || t.Kind == TokEOF {
                 return false
@@ -842,7 +838,7 @@ func (ps parser) isMatchStart() bool {
         return false
     }
     let mut depth = 0
-    for i in ps.cur() + 1..len(ps.toks) {
+    for let mut i = ps.cur() + 1; i < len(ps.toks); i++ {
         let t = ps.toks[i]
         if t.Kind == TokOp && (t.Text == "(" || t.Text == "[") {
             depth++
@@ -1320,8 +1316,6 @@ func (ps mut parser) forStmt() ForStmt {
     }
     ps.noLit++
     if ps.isKw("let") {
-        // removed (2026-11-29): one loop form, for x in seq or for cond
-        ps.fail(kw, "the three-clause for is gone: count with for i in lo..hi (iter.Down(lo, hi) going down, iter.Step(lo, hi, step) for other steps), or loop on a condition: let mut i = 0 then for cond { ... }")
         fs.HasInit = true
         fs.Init = ps.letStmt()
         ps.expectSemiInHeader()

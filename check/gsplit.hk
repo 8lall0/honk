@@ -123,7 +123,7 @@ func SplitIR(ir string) []string {
     // chunks of the big ones
     let mut filled map[i64]i64
     let mut chunkOf map[i64]i64 // a unit's current chunk
-    for j in 0..len(funcs) {
+    for let mut j = 0; j < len(funcs); j++ {
         let k = unitKey(funcs[j].name)
         let base, _ = unitOf.get(k)
         let mut u = base
@@ -547,14 +547,10 @@ func fnv(s string) u32 {
 
 func sortStrings(xs mut []string) {
     for i in 1..len(xs) {
-        {
-            let mut j = i
-            for j > 0 && xs[j] < xs[j - 1] {
-                let t = take(mut xs[j])
-                xs[j] = take(mut xs[j - 1])
-                xs[j - 1] = t
-                j--
-            }
+        for let mut j = i; j > 0 && xs[j] < xs[j - 1]; j-- {
+            let t = take(mut xs[j])
+            xs[j] = take(mut xs[j - 1])
+            xs[j - 1] = t
         }
     }
 }

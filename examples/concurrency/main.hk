@@ -23,7 +23,7 @@ func pool() {
     for _ in 0..3 {
         gp.Go(worker(jobs, results))
     }
-    for i in 1..5 + 1 {
+    for let mut i = 1; i <= 5; i++ {
         send(jobs, i)
     }
     close(jobs)
@@ -45,7 +45,7 @@ func fetch(id i64) error {
 func fetch_all() error {
     let gp = thread.NewPool(routine.NumCPU())
     let mut done []chan error
-    for i in 1..4 + 1 {
+    for let mut i = 1; i <= 4; i++ {
         append(mut done, gp.Go(fetch(i)))
     }
     for i in 0..len(done) {

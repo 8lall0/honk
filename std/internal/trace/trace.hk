@@ -11,8 +11,6 @@
 // executable, so there the trace is left out.
 module trace
 
-import "iter"
-
 // a range of addresses, [lo, hi)
 struct span {
     lo u64
@@ -153,7 +151,7 @@ func collect(pcs []u64, anchor u64, data []u8, exact u64, names mut []string, po
     }
     for i in 0..len(chains) {
         let ch = chains[i]
-        for k in iter.Down(0, len(ch) - 1 + 1) {
+        for let mut k = len(ch) - 1; k >= 0; k-- {
             let s = d.scopes[ch[k]]
             if s.artificial {
                 continue
@@ -267,15 +265,11 @@ func chainAt(d dwarf, addr u64) []i64 {
         }
     }
     let mut rev []i64
-    {
-        let mut s = inner
-        for s >= 0 {
-            append(mut rev, s)
-            s = d.scopes[s].parent
-        }
+    for let mut s = inner; s >= 0; s = d.scopes[s].parent {
+        append(mut rev, s)
     }
     let mut ch []i64
-    for k in iter.Down(0, len(rev) - 1 + 1) {
+    for let mut k = len(rev) - 1; k >= 0; k-- {
         append(mut ch, rev[k])
     }
     return ch
@@ -549,9 +543,9 @@ func load(b []u8, secs map[string]section, d mut dwarf) bool {
     }
     // names and artificial flags (helpers, thunks, the runtime) through
     // abstract origins
-    for i in 0..len(d.scopes) {
+    for let mut i = 0; i < len(d.scopes); i++ {
         let mut o = d.scopes[i].origin
-        for _ in 0..4 {
+        for let mut hops = 0; hops < 4; hops++ {
             if o < 0 {
                 break
             }
@@ -876,7 +870,7 @@ func lines(b []u8, secs map[string]section, off i64, addrSize i64, compDir strin
     let lineRange = u8at(b, mut c)
     let opBase = u8at(b, mut c)
     let mut opLens []i64
-    for _ in 1..opBase {
+    for let mut k = 1; k < opBase; k++ {
         append(mut opLens, u8at(b, mut c))
     }
     let mut dirs []string
@@ -961,7 +955,7 @@ func lines(b []u8, secs map[string]section, off i64, addrSize i64, compDir strin
             else {
                 // 6, 7, 10, 11 take no operand; others (12...) their count
                 if op - 1 < len(opLens) {
-                    for _ in 0..opLens[op - 1] {
+                    for let mut k = 0; k < opLens[op - 1]; k++ {
                         let _ = uleb(b, mut c)
                     }
                 }

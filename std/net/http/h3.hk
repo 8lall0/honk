@@ -230,12 +230,8 @@ func h3Loop(q own quic.Conn, h h2handle, keepIdle bool) {
 
 func (lp mut h3Client) pop() h2call {
     let mut rest []h2call
-    {
-        let mut i = 1
-        for i < len(lp.queue) {
-            append(mut rest, take(mut lp.queue[i]))
-            i++
-        }
+    for let mut i = 1; i < len(lp.queue); i++ {
+        append(mut rest, take(mut lp.queue[i]))
     }
     let call = take(mut lp.queue[0])
     lp.queue = rest
@@ -248,7 +244,7 @@ func (lp h3Client) answer(call h2call, resp own Response, err own error, unproce
 }
 
 func (lp mut h3Client) failAll(err error) {
-    for i in 0..len(lp.streams) {
+    for let mut i = 0; i < len(lp.streams); i++ {
         if lp.streams[i].replied {
             lp.streams[i].body.p.end(clone(err), Header{})
             lp.streams[i].body.on = false
@@ -257,7 +253,7 @@ func (lp mut h3Client) failAll(err error) {
         }
         lp.answer(lp.streams[i].call, Response{}, clone(err), !lp.streams[i].answered)
     }
-    for i in 0..len(lp.queue) {
+    for let mut i = 0; i < len(lp.queue); i++ {
         lp.answer(lp.queue[i], Response{}, clone(err), true)
     }
     lp.streams = []h3stream{}
@@ -446,30 +442,26 @@ func (lp mut h3Client) reply(i i64) {
 func (lp mut h3Client) finish(i i64, err own error) {
     let mut keep []h3stream
     let mut list = take(mut lp.streams)
-    {
-        let mut j = 0
-        for j < len(list) {
-            if j == i {
-                if list[j].up.on {
-                    // the request's body is still going: H3_REQUEST_CANCELLED
-                    lp.q.ResetStream(list[j].id, 0x10c)
-                }
-                lp.q.Forget(list[j].id)
-                if list[j].replied {
-                    if list[j].body.on {
-                        list[j].body.p.end(clone(err), take(mut list[j].trailer))
-                        list[j].body.on = false
-                    }
-                    lp.h.done()
-                } else if err != error.No {
-                    lp.answer(list[j].call, Response{}, clone(err), false)
-                } else {
-                    lp.answer(list[j].call, Response{}, error("http3: the stream ended without a response"), false)
-                }
-            } else {
-                append(mut keep, take(mut list[j]))
+    for let mut j = 0; j < len(list); j++ {
+        if j == i {
+            if list[j].up.on {
+                // the request's body is still going: H3_REQUEST_CANCELLED
+                lp.q.ResetStream(list[j].id, 0x10c)
             }
-            j++
+            lp.q.Forget(list[j].id)
+            if list[j].replied {
+                if list[j].body.on {
+                    list[j].body.p.end(clone(err), take(mut list[j].trailer))
+                    list[j].body.on = false
+                }
+                lp.h.done()
+            } else if err != error.No {
+                lp.answer(list[j].call, Response{}, clone(err), false)
+            } else {
+                lp.answer(list[j].call, Response{}, error("http3: the stream ended without a response"), false)
+            }
+        } else {
+            append(mut keep, take(mut list[j]))
         }
     }
     lp.streams = keep
@@ -682,13 +674,9 @@ func (sv h3Server) outIndex(h i64, id i64) i64 {
 func (sv mut h3Server) forgetOut(i i64) {
     let mut keep []h3out
     let mut list = take(mut sv.outs)
-    {
-        let mut j = 0
-        for j < len(list) {
-            if j != i {
-                append(mut keep, take(mut list[j]))
-            }
-            j++
+    for let mut j = 0; j < len(list); j++ {
+        if j != i {
+            append(mut keep, take(mut list[j]))
         }
     }
     sv.outs = keep
@@ -700,45 +688,40 @@ func (sv mut h3Server) forgetOut(i i64) {
 // flow control holds the client back).
 func (sv mut h3Server) read(mux ServeMux) {
     let mut alive []i64
-    {
-        let mut ci = 0
-        for ci < len(sv.conns) {
-            let h = sv.conns[ci]
-            if !sv.ln.Alive(h) {
-                sv.forgetConn(h)
-                ci++
+    for let mut ci = 0; ci < len(sv.conns); ci++ {
+        let h = sv.conns[ci]
+        if !sv.ln.Alive(h) {
+            sv.forgetConn(h)
+            continue
+        }
+        append(mut alive, h)
+        let ids = sv.ln.Streams(h)
+        for k in 0..len(ids) {
+            let id = ids[k]
+            if id % 4 != 0 {
+                // the client's control and QPACK streams: nothing we need
+                let _, _, _ = sv.ln.Take(h, id)
                 continue
             }
-            append(mut alive, h)
-            let ids = sv.ln.Streams(h)
-            for k in 0..len(ids) {
-                let id = ids[k]
-                if id % 4 != 0 {
-                    // the client's control and QPACK streams: nothing we need
-                    let _, _, _ = sv.ln.Take(h, id)
+            let mut i = sv.reqIndex(h, id)
+            if i >= 0 && sv.reqs[i].body.on {
+                let held = sv.reqs[i].body.p.held()
+                if held > 1 << 20 {
                     continue
                 }
-                let mut i = sv.reqIndex(h, id)
-                if i >= 0 && sv.reqs[i].body.on {
-                    let held = sv.reqs[i].body.p.held()
-                    if held > 1 << 20 {
-                        continue
-                    }
-                }
-                let data, fin, reset = sv.ln.Take(h, id)
-                if i < 0 {
-                    append(mut sv.reqs, h3req{ conn: h, id: id, declared: -1 })
-                    i = len(sv.reqs) - 1
-                }
-                if reset {
-                    sv.forget(i)
-                    sv.ln.Forget(h, id)
-                    continue
-                }
-                putBytes(mut sv.reqs[i].buf, data)
-                sv.frames(i, fin, mux)
             }
-            ci++
+            let data, fin, reset = sv.ln.Take(h, id)
+            if i < 0 {
+                append(mut sv.reqs, h3req{ conn: h, id: id, declared: -1 })
+                i = len(sv.reqs) - 1
+            }
+            if reset {
+                sv.forget(i)
+                sv.ln.Forget(h, id)
+                continue
+            }
+            putBytes(mut sv.reqs[i].buf, data)
+            sv.frames(i, fin, mux)
         }
     }
     sv.conns = alive
@@ -874,13 +857,9 @@ func (sv mut h3Server) abort(i i64, code i64, text string) {
 func (sv mut h3Server) forget(i i64) {
     let mut keep []h3req
     let mut list = take(mut sv.reqs)
-    {
-        let mut j = 0
-        for j < len(list) {
-            if j != i {
-                append(mut keep, take(mut list[j]))
-            }
-            j++
+    for let mut j = 0; j < len(list); j++ {
+        if j != i {
+            append(mut keep, take(mut list[j]))
         }
     }
     sv.reqs = keep
@@ -891,25 +870,17 @@ func (sv mut h3Server) forget(i i64) {
 func (sv mut h3Server) forgetConn(h i64) {
     let mut keep []h3req
     let mut list = take(mut sv.reqs)
-    {
-        let mut j = 0
-        for j < len(list) {
-            if list[j].conn != h {
-                append(mut keep, take(mut list[j]))
-            }
-            j++
+    for let mut j = 0; j < len(list); j++ {
+        if list[j].conn != h {
+            append(mut keep, take(mut list[j]))
         }
     }
     sv.reqs = keep
     let mut kept []h3out
     let mut outs = take(mut sv.outs)
-    {
-        let mut j = 0
-        for j < len(outs) {
-            if outs[j].conn != h {
-                append(mut kept, take(mut outs[j]))
-            }
-            j++
+    for let mut j = 0; j < len(outs); j++ {
+        if outs[j].conn != h {
+            append(mut kept, take(mut outs[j]))
         }
     }
     sv.outs = kept

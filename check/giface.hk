@@ -27,7 +27,7 @@ func (g mut Gen) methodID(key string) i64 {
 func (g mut Gen) ifaceKeysHas(key string) bool {
     if !g.ifaceDone {
         g.ifaceDone = true
-        for n in 0..len(g.c.ts.named) {
+        for let mut n = 0; n < len(g.c.ts.named); n++ {
             if g.c.ts.named[n].Kind == NIface && g.c.ts.named[n].Decl >= 0 {
                 let names = g.c.ts.named[n].IMSigs.keys()
                 for i in 0..len(names) {
@@ -117,7 +117,7 @@ func (g mut Gen) thunk(t i64, fd i64, mname string, sig i64, pos syntax.Pos) str
         h.line(sp("%s = load %s, ptr %%self", v, g.typeOf(t, pos)))
         append(mut args, sp("%s %s", g.typeOf(t, pos), v))
     }
-    for i in 1..len(g.c.ts.list[sig].Params) {
+    for let mut i = 1; i < len(g.c.ts.list[sig].Params); i++ {
         let a = sp("%s %%a%d", g.paramType(g.c.ts.list[sig].Params[i], pos), str(i - 1))
         append(mut params, a)
         append(mut args, a)
@@ -592,7 +592,7 @@ func (g mut Gen) namedText(h mut Helper, t i64) {
     let lt = g.llType(t)
     if g.c.ts.named[n].Kind == NStruct {
         g.text(mut h, g.c.ts.str(t) + "{")
-        for i in 0..len(g.c.ts.named[n].Fields) {
+        for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
             if i > 0 {
                 g.text(mut h, ", ")
             }
@@ -616,13 +616,13 @@ func (g mut Gen) namedText(h mut Helper, t i64) {
     let done = h.label("done")
     let mut cases []string
     let mut labels []string
-    for vi in 0..len(g.c.ts.named[n].VFields) {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         let l = h.label("v")
         append(mut cases, sp("i64 %d, label %%%s", str(vi), l))
         append(mut labels, l)
     }
     h.line(sp("switch i64 %s, label %%%s [ %s ]", tag, done, strings.Join(cases, " ")))
-    for vi in 0..len(g.c.ts.named[n].VFields) {
+    for let mut vi = 0; vi < len(g.c.ts.named[n].VFields); vi++ {
         h.put(sp("%s:\n", labels[vi]))
         g.text(mut h, prefix + g.c.ts.named[n].VariantNames[vi])
         let nf = len(g.c.ts.named[n].VFields[vi])

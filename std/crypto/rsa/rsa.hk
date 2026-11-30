@@ -9,7 +9,6 @@ import "crypto"
 import "crypto/internal/cpu"
 import "crypto/subtle"
 import "math/bits"
-import "iter"
 
 // ErrVerification is the error of a signature that does not verify.
 let ErrVerification = error("crypto/rsa: verification error")
@@ -56,7 +55,7 @@ func limbs(be []u8, count i64) []u64 {
 
 // geq reports whether a >= b.
 func geq(a []u64, b []u64) bool {
-    for i in iter.Down(0, len(a) - 1 + 1) {
+    for let mut i = len(a) - 1; i >= 0; i-- {
         if a[i] != b[i] {
             return a[i] > b[i]
         }
@@ -66,7 +65,7 @@ func geq(a []u64, b []u64) bool {
 
 func subInPlace(a mut []u64, b []u64) {
     let mut borrow = u64(0)
-    for i in 0..len(a) {
+    for let mut i = 0; i < len(a); i++ {
         let d, bo = bits.Sub64(a[i], b[i], borrow)
         a[i] = d
         borrow = bo
@@ -185,7 +184,7 @@ func (m mont) expPublic(x []u64, e i64, k i64) []u8 {
     for top >= 0 && (e >> top) & 1 == 0 {
         top--
     }
-    for bit in iter.Down(0, top - 1 + 1) {
+    for let mut bit = top - 1; bit >= 0; bit-- {
         acc = m.mul(acc, acc)
         if (e >> bit) & 1 == 1 {
             acc = m.mul(acc, xm)
@@ -251,7 +250,7 @@ func VerifyPKCS1v15(pub PublicKey, h i64, hashed []u8, sig []u8) error {
     }
     // 00 01 FF...FF 00 || DigestInfo || hash
     let mut want = []u8{0, 1}
-    for _ in 0..k - t - 3 {
+    for let mut i = 0; i < k - t - 3; i++ {
         append(mut want, 0xff)
     }
     append(mut want, 0)
@@ -276,12 +275,8 @@ func mgf1(h i64, seed []u8, n i64) []u8 {
         let _, _ = d.Write(seed)
         let _, _ = d.Write([]u8{u8(counter >> 24), u8((counter >> 16) & 255), u8((counter >> 8) & 255), u8(counter & 255)})
         let block = d.Sum([]u8{})
-        {
-            let mut i = 0
-            for i < len(block) && len(out) < n {
-                append(mut out, block[i])
-                i++
-            }
+        for let mut i = 0; i < len(block) && len(out) < n; i++ {
+            append(mut out, block[i])
         }
         counter++
     }

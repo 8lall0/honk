@@ -57,45 +57,41 @@ func rotl(x u32, n u32) u32 {
 // block hashes the 64-byte blocks of p[from:to].
 func block(h mut [4]u32, p []u8, from i64, to i64) {
     let mut m [16]u32
-    {
-        let mut at = from
-        for at < to {
-            for i in 0..16 {
-                let j = at + i * 4
-                m[i] = u32(p[j]) | u32(p[j + 1]) << 8 | u32(p[j + 2]) << 16 | u32(p[j + 3]) << 24
-            }
-            let mut a = h[0]
-            let mut b = h[1]
-            let mut c = h[2]
-            let mut d = h[3]
-            for i in 0..64 {
-                let mut f = u32(0)
-                let mut g = 0
-                if i < 16 {
-                    f = (b & c) | (^b & d)
-                    g = i
-                } else if i < 32 {
-                    f = (d & b) | (^d & c)
-                    g = (5 * i + 1) & 15
-                } else if i < 48 {
-                    f = b ^ c ^ d
-                    g = (3 * i + 5) & 15
-                } else {
-                    f = c ^ (b | ^d)
-                    g = (7 * i) & 15
-                }
-                let t = d
-                d = c
-                c = b
-                b = wrapAdd(b, rotl(wrapAdd(wrapAdd(a, f), wrapAdd(kt[i], m[g])), st[i]))
-                a = t
-            }
-            h[0] = wrapAdd(h[0], a)
-            h[1] = wrapAdd(h[1], b)
-            h[2] = wrapAdd(h[2], c)
-            h[3] = wrapAdd(h[3], d)
-            at += 64
+    for let mut at = from; at < to; at += 64 {
+        for i in 0..16 {
+            let j = at + i * 4
+            m[i] = u32(p[j]) | u32(p[j + 1]) << 8 | u32(p[j + 2]) << 16 | u32(p[j + 3]) << 24
         }
+        let mut a = h[0]
+        let mut b = h[1]
+        let mut c = h[2]
+        let mut d = h[3]
+        for i in 0..64 {
+            let mut f = u32(0)
+            let mut g = 0
+            if i < 16 {
+                f = (b & c) | (^b & d)
+                g = i
+            } else if i < 32 {
+                f = (d & b) | (^d & c)
+                g = (5 * i + 1) & 15
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (3 * i + 5) & 15
+            } else {
+                f = c ^ (b | ^d)
+                g = (7 * i) & 15
+            }
+            let t = d
+            d = c
+            c = b
+            b = wrapAdd(b, rotl(wrapAdd(wrapAdd(a, f), wrapAdd(kt[i], m[g])), st[i]))
+            a = t
+        }
+        h[0] = wrapAdd(h[0], a)
+        h[1] = wrapAdd(h[1], b)
+        h[2] = wrapAdd(h[2], c)
+        h[3] = wrapAdd(h[3], d)
     }
 }
 

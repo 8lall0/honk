@@ -17,7 +17,6 @@ import "strings"
 import "syntax"
 import "thread"
 import "time"
-import "iter"
 
 // Version is this release of honk.
 let Version = "0.1.0"
@@ -708,7 +707,7 @@ func run(args []string) i64 {
         return 2
     }
     let mut progArgs []string
-    for i in 1..fs.NArg() {
+    for let mut i = 1; i < fs.NArg(); i++ {
         append(mut progArgs, fs.Arg(i))
     }
     let mut cmd = programCommand(exe, progArgs, dir)
@@ -737,7 +736,7 @@ func defaultClang() string {
     if clangMajor("clang") >= minClang {
         return "clang"
     }
-    for v in iter.Down(minClang, 25 + 1) {
+    for let mut v = 25; v >= minClang; v-- {
         let name = fmt.Sprintf("clang-%v", v)
         let _, err = exec.LookPath(name)
         if err == error.No && clangMajor(name) >= minClang {
@@ -760,12 +759,8 @@ func clangMajor(cc string) i64 {
         return 0
     }
     let mut n = 0
-    {
-        let mut i = at + 8
-        for i < len(text) && text[i] >= '0' && text[i] <= '9' {
-            n = n * 10 + i64(text[i] - '0')
-            i++
-        }
+    for let mut i = at + 8; i < len(text) && text[i] >= '0' && text[i] <= '9'; i++ {
+        n = n * 10 + i64(text[i] - '0')
     }
     return n
 }
@@ -927,7 +922,7 @@ func fmtCmd(args []string) i64 {
         return 0
     }
     let mut files []string
-    for i in 0..fs.NArg() {
+    for let mut i = 0; i < fs.NArg(); i++ {
         let p = fs.Arg(i)
         let info, err = os.Stat(p)
         if err != error.No {

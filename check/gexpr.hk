@@ -326,7 +326,7 @@ func (g mut Gen) tempField(p load.Program, sel syntax.SelectorExpr) (string, i64
     let lt = g.typeOf(bt, sel.Pos)
     let idx = fieldIndex(g.c.ts.named[n].FieldNames, sel.Name)
     let mut field = ""
-    for i in 0..len(g.c.ts.named[n].Fields) {
+    for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
         let ft = g.c.ts.named[n].Fields[i]
         let fp = g.newTmp()
         g.emit(sp("%s = getelementptr %s, ptr %s, i32 0, i32 %d", fp, lt, base, str(i)))
@@ -650,7 +650,7 @@ func (g mut Gen) structLit(p load.Program, e syntax.StructLit) string {
     let n = g.c.ts.namedOf(t)
     let lt = g.typeOf(t, e.Pos)
     let mut vals []string
-    for _ in 0..len(g.c.ts.named[n].Fields) {
+    for let mut i = 0; i < len(g.c.ts.named[n].Fields); i++ {
         append(mut vals, "")
     }
     let mut pending []string
@@ -709,7 +709,7 @@ func (g mut Gen) pendBuf(buf string) string {
 
 // unpend marks pending values as consumed.
 func (g mut Gen) unpend(flags []string) {
-    for i in 0..len(flags) {
+    for let mut i = 0; i < len(flags); i++ {
         if flags[i] != "" {
             g.emit(sp("store i1 false, ptr %s", flags[i]))
         }
@@ -1796,13 +1796,9 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
     let mut sig = 0
     if ci.Kind == CallFunc && g.c.info.Externs.has(ci.Func) {
         // named functions passed to C get a C thunk (ffi.hk)
-        {
-            let mut i = 0
-            for i < len(call.Args) && i < len(ci.Params) {
-                if g.c.ts.kind(ci.Params[i].T) == KFunc && g.c.namedFunc(call.Args[i].X) >= 0 {
-                    g.cThunk(g.c.namedFunc(call.Args[i].X))
-                }
-                i++
+        for let mut i = 0; i < len(call.Args) && i < len(ci.Params); i++ {
+            if g.c.ts.kind(ci.Params[i].T) == KFunc && g.c.namedFunc(call.Args[i].X) >= 0 {
+                g.cThunk(g.c.namedFunc(call.Args[i].X))
             }
         }
     }

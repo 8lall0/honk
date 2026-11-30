@@ -104,17 +104,13 @@ func EncodeToMemory(b Block) []u8 {
         append(mut out, "\n")
     }
     let enc = base64.StdEncoding.EncodeToString(b.Bytes)
-    {
-        let mut i = 0
-        for i < len(enc) {
-            let mut j = i + 64
-            if j > len(enc) {
-                j = len(enc)
-            }
-            append(mut out, clone(enc[i:j]))
-            append(mut out, "\n")
-            i += 64
+    for let mut i = 0; i < len(enc); i += 64 {
+        let mut j = i + 64
+        if j > len(enc) {
+            j = len(enc)
         }
+        append(mut out, clone(enc[i:j]))
+        append(mut out, "\n")
     }
     append(mut out, format("-----END %v-----\n", b.Type))
     return []u8(out)

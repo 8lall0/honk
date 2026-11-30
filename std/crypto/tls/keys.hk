@@ -106,7 +106,7 @@ func (s suite) expandLabel(secret []u8, label string, context []u8, n i64) []u8 
 func (s suite) extract(secret []u8, salt []u8) []u8 {
     let mut sec = clone(secret)
     if len(sec) == 0 {
-        for _ in 0..s.hashLen() {
+        for let mut i = 0; i < s.hashLen(); i++ {
             append(mut sec, 0)
         }
     }
@@ -145,12 +145,8 @@ func (s suite) prf12(secret []u8, label string, seed []u8, n i64) []u8 {
         let mut in2 = clone(a)
         putBytes(mut in2, ls)
         let p = s.hmac(secret, in2)
-        {
-            let mut i = 0
-            for i < len(p) && len(out) < n {
-                append(mut out, p[i])
-                i++
-            }
+        for let mut i = 0; i < len(p) && len(out) < n; i++ {
+            append(mut out, p[i])
         }
         a = s.hmac(secret, a)
     }

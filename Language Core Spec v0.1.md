@@ -257,11 +257,9 @@ func less(a i64, b i64) bool {
 }
 
 func sort(xs mut []i64, before func(i64, i64) bool) {
-    for i in 1..len(xs) {
-        let mut j = i
-        for j > 0 && before(xs[j], xs[j - 1]) {
+    for let mut i = 1; i < len(xs); i = i + 1 {
+        for let mut j = i; j > 0 && before(xs[j], xs[j - 1]); j = j - 1 {
             swap(mut xs, j, j - 1)
-            j--
         }
     }
 }
@@ -766,18 +764,15 @@ The subject is evaluated once, and its temporaries live until the `match` ends, 
 
 ### for
 
-One loop form, `for <head> { ... }`: the head is something to iterate, a condition, or nothing (since 2026-11-29: the C-style `for init; cond; post` is gone):
+One loop keyword, four shapes:
 
 ```
-for x in xs { ... }                            // over a collection (or a string, map, channel, function)
 for i in 0..10 { ... }                         // counted: 0 to 9
-for i in iter.Down(0, 10) { ... }              // counted down: 9 to 0
-for i in iter.Step(0, 10, 3) { ... }           // 0, 3, 6, 9
+for let mut i = 0; i < 10; i++ { ... }         // C-style
 for n > 0 { ... }                              // while
 for { ... }                                    // forever
+for x in xs { ... }                            // over a collection
 ```
-
-`iter.Down(lo, hi)` (the integers of `lo..hi`, last first) and `iter.Step(lo, hi, step)` (`lo`, `lo + step`, ... below `hi`; a step not above 0 panics) come from `std/iter`; in a `for` header they are counted in place, with the bounds read once, as cheaply as `lo..hi` and for any integer type (as values they are ordinary functions over `i64`). A loop whose step depends on its body is a condition loop: `let mut i = 0` before it, the step in the body.
 
 `break` and `continue` apply to the innermost `for`, or to the loop named by a label: `outer: for ... { for ... { break outer } }` (`continue outer` goes on with outer's next iteration). Labels name loops only; one used by an enclosing loop cannot be reused inside it. Leaving loops drops the variables of every scope left, innermost first.
 
@@ -1777,7 +1772,7 @@ assign     = place "=" expr | place { "," place } "=" expr { "," expr }
            | place ( "++" | "--" ) ;
 place      = IDENT { "." IDENT | "[" expr "]" } ;
 if_stmt    = "if" expr block [ "else" ( if_stmt | block ) ] ;
-for_stmt   = "for" [ expr | range ] block ;
+for_stmt   = "for" [ let_stmt ";" expr ";" [ assign ] | expr | range ] block ;
 range      = IDENT [ "," IDENT ] "in" [ "mut" ] expr ;   // in is contextual
 asm_stmt   = "asm" "(" [ operand { "," operand } ] ")" "{" ASM_TEXT "}" ;
 operand    = ( "in" | "mut" | "out" ) IDENT ":" STRING | "clobber" STRING ;
@@ -1844,7 +1839,7 @@ func (e Expr) eval() (i64, error) {
 
 func sum(xs []i64) i64 {
     let mut total = 0
-    for i in 0..len(xs) {
+    for let mut i = 0; i < len(xs); i = i + 1 {
         total = total + xs[i]
     }
     return total
@@ -1852,7 +1847,7 @@ func sum(xs []i64) i64 {
 
 func main() error {
     let mut xs []i64
-    for i in 1..6 {
+    for let mut i = 1; i <= 5; i = i + 1 {
         append(mut xs, i)
     }
     fmt.Println(sum(xs))                       // 15

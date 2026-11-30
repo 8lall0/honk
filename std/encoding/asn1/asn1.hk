@@ -635,19 +635,15 @@ func parseBMPString(bmp []u8) (string, error) {
         l -= 2
     }
     let mut s []u16
-    {
-        let mut i = 0
-        for i < l {
-            let point = u16(bmp[i]) << 8 + u16(bmp[i + 1])
-            // Reject UTF-16 code points that are permanently reserved
-            // noncharacters (0xfffe, 0xffff, and 0xfdd0-0xfdef) and surrogates
-            // (0xd800-0xdfff).
-            if point == 0xfffe || point == 0xffff || point >= 0xfdd0 && point <= 0xfdef || point >= 0xd800 && point <= 0xdfff {
-                return "", error("invalid BMPString")
-            }
-            append(mut s, point)
-            i += 2
+    for let mut i = 0; i < l; i += 2 {
+        let point = u16(bmp[i]) << 8 + u16(bmp[i + 1])
+        // Reject UTF-16 code points that are permanently reserved
+        // noncharacters (0xfffe, 0xffff, and 0xfdd0-0xfdef) and surrogates
+        // (0xd800-0xdfff).
+        if point == 0xfffe || point == 0xffff || point >= 0xfdd0 && point <= 0xfdef || point >= 0xd800 && point <= 0xdfff {
+            return "", error("invalid BMPString")
         }
+        append(mut s, point)
     }
     let mut out = ""
     for r in utf16.Decode(s) {

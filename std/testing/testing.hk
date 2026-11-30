@@ -20,7 +20,6 @@ import "sort"
 import "strconv"
 import "strings"
 import "time"
-import "iter"
 
 // T is one running test: whether it failed, and what it logged.
 struct T {
@@ -89,7 +88,7 @@ func (t mut T) TempDir() string {
 }
 
 func (t mut T) runCleanups() {
-    for i in iter.Down(0, len(t.cleanups) - 1 + 1) {
+    for let mut i = len(t.cleanups) - 1; i >= 0; i-- {
         t.cleanups[i]()
     }
     truncate(mut t.cleanups, 0)
@@ -194,20 +193,16 @@ struct M {
 func NewM() M {
     let mut m M
     let args = os.Args()
-    {
-        let mut i = 1
-        for i < len(args) {
-            if args[i] == "-test.v" {
-                m.verbose = true
-            } else if args[i] == "-test.run" && i + 1 < len(args) {
-                m.run = args[i + 1]
-                i++
-            } else if strings.HasPrefix(args[i], "-test.fuzz=") {
-                m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
-            } else if strings.HasPrefix(args[i], "-test.fuzzcache=") {
-                m.fuzzCache = strings.TrimPrefix(args[i], "-test.fuzzcache=")
-            }
+    for let mut i = 1; i < len(args); i++ {
+        if args[i] == "-test.v" {
+            m.verbose = true
+        } else if args[i] == "-test.run" && i + 1 < len(args) {
+            m.run = args[i + 1]
             i++
+        } else if strings.HasPrefix(args[i], "-test.fuzz=") {
+            m.fuzz = strings.TrimPrefix(args[i], "-test.fuzz=")
+        } else if strings.HasPrefix(args[i], "-test.fuzzcache=") {
+            m.fuzzCache = strings.TrimPrefix(args[i], "-test.fuzzcache=")
         }
     }
     return m

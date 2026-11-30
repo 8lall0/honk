@@ -82,7 +82,7 @@ func (r Request) PathValue(name string) string {
 
 // SetPathValue sets what PathValue(name) returns.
 func (r mut Request) SetPathValue(name string, value string) {
-    for i in 0..len(r.names) {
+    for let mut i = 0; i < len(r.names); i++ {
         if r.names[i] == name {
             r.values[i] = value
             return
@@ -276,12 +276,8 @@ func (w mut ResponseWriter) Write(data []u8) (i64, error) {
     }
     if w.h2 {
         // a HEAD keeps only what sniffing its Content-Type needs
-        {
-            let mut i = 0
-            for i < len(data) && (w.method != "HEAD" || len(w.buf) < 512) {
-                append(mut w.buf, data[i])
-                i++
-            }
+        for let mut i = 0; i < len(data) && (w.method != "HEAD" || len(w.buf) < 512); i++ {
+            append(mut w.buf, data[i])
         }
         // past 16 KB, what is buffered goes out (the rest streams)
         if len(w.buf) >= 16384 && w.method != "HEAD" {
@@ -612,7 +608,7 @@ func htmlEscape(s string) string {
 func hexEscapeNonASCII(s string) string {
     let mut out = ""
     let hex = "0123456789ABCDEF"
-    for i in 0..len(s) {
+    for let mut i = 0; i < len(s); i++ {
         if s[i] >= 128 {
             append(mut out, "%")
             append(mut out, clone(hex[i64(s[i] >> 4):i64(s[i] >> 4) + 1]))

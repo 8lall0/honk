@@ -18,11 +18,6 @@ func (c mut Checker) rangeStmt(p load.Program, f syntax.ForStmt) {
             c.fieldsRange(p, f, call)
             return
         }
-        let ik = c.iterCallKind(call)
-        if ik != "" {
-            c.rangeIter(p, f, call, ik)
-            return
-        }
     }
     if f.HasVal2 {
         c.errorf(f.Pos, "three names walk two values together: for name, x, y in fields(a, b)")
@@ -176,117 +171,6 @@ func (c mut Checker) rangeCount(p load.Program, f syntax.ForStmt) {
     let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
     c.info.Ranges.set(f.Id, clone(s))
     c.stmt(p, s)
-}
-
-// iterCallKind: "Down" or "Step" when call is iter.Down(lo, hi) or
-// iter.Step(lo, hi, step) of std/iter (a loop over one is counted in
-// place, rangeIter: no closure), else "".
-func (c mut Checker) iterCallKind(call syntax.CallExpr) string {
-    if call.Fun is syntax.ESelector(sel) {
-        if sel.X is syntax.EIdent(id) {
-            if sel.Name != "Down" && sel.Name != "Step" {
-                return ""
-            }
-            let imp = c.lookup(id.Name, true)
-            if imp >= 0 && c.syms[imp].Kind == SymModule && c.syms[imp].Import >= 0 && c.modPaths[c.syms[imp].Import] == "std/iter" {
-                c.info.Uses.set(id.Id, imp)
-                c.usedImps.set(imp, true)
-                return clone(sel.Name)
-            }
-        }
-    }
-    return ""
-}
-
-// rangeIter expands for v in iter.Down(lo, hi) (hi-1 down to lo) and
-// for v in iter.Step(lo, hi, step) (lo, lo+step, ... below hi; step > 0,
-// else a panic) into counted loops, the bounds read once:
-//
-//     { let .lo = lo; for let mut .i = hi; .i > .lo; .i = .i - 1 { let v = .i - 1; { body } } }
-//     { let .n = hi; let .s = step; (.s <= 0: panic)
-//       for let mut .i = lo; .i < .n; .i = .i + .s { let v = .i; { body } } }
-func (c mut Checker) rangeIter(p load.Program, f syntax.ForStmt, call syntax.CallExpr, kind string) {
-    let pos = f.Pos
-    let mut want = 2
-    if kind == "Step" {
-        want = 3
-    }
-    if len(call.Args) != want {
-        c.errorf(call.Pos, fmt.Sprintf("iter.%v takes %v arguments", kind, want))
-        return
-    }
-    if f.HasKey || f.RangeMut {
-        c.errorf(pos, fmt.Sprintf("for i in iter.%v(...) gives one integer per iteration", kind))
-        return
-    }
-    let mut t = TInvalid
-    let mut ts []i64
-    for a in call.Args {
-        let at = c.expr(p, a.X)
-        append(mut ts, at)
-        if at == TInvalid {
-            return
-        }
-        if !c.ts.isUntyped(at) {
-            t = at
-        }
-    }
-    if t == TInvalid {
-        t = TInt
-    }
-    for at in ts {
-        if !c.ts.isIntType(t) || (!c.ts.isUntyped(at) && at != t) || (c.ts.isUntyped(at) && !c.ts.assignable(at, t)) {
-            c.errorf(call.Pos, fmt.Sprintf("iter.%v needs integers of one type", kind))
-            return
-        }
-    }
-    let tname = c.ts.str(t)
-    let mut outer []syntax.Stmt
-    let mut body []syntax.Stmt
-    let mut init = syntax.LetStmt{}
-    let mut cond = syntax.ENone
-    let mut post = syntax.SNone
-    if kind == "Down" {
-        append(mut outer, c.typedLet(".lo", c.rCopy(call.Args[0].X), tname, pos))
-        init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rCopy(call.Args[1].X),
-            Type: syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: tname }) }
-        cond = c.rBin(">", c.rId(".i", pos), c.rId(".lo", pos), pos)
-        post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
-            Value: c.rBin("-", c.rId(".i", pos), c.rInt("1", pos), pos) })
-        if f.Val.Name != "_" {
-            append(mut body, c.rLetB(f.Val, false, c.rBin("-", c.rId(".i", pos), c.rInt("1", pos), pos), false, pos))
-        }
-    } else {
-        append(mut outer, c.typedLet(".n", c.rCopy(call.Args[1].X), tname, pos))
-        append(mut outer, c.typedLet(".s", c.rCopy(call.Args[2].X), tname, pos))
-        let msg = syntax.EString(syntax.StringLit{ Id: c.freshId(), Pos: pos, Val: "iter.Step: the step must be positive" })
-        let stop = syntax.SExpr(syntax.ExprStmt{ Id: c.freshId(), Pos: pos, X: c.rCall("panic", msg, pos) })
-        append(mut outer, syntax.SIf(syntax.IfStmt{ Id: c.freshId(), Pos: pos, Cond: c.rBin("<=", c.rId(".s", pos), c.rInt("0", pos), pos),
-            Then: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: []syntax.Stmt{stop} } }))
-        init = syntax.LetStmt{ Id: c.freshId(), Pos: pos, Mut: true, Names: c.rNames(".i", pos), Value: c.rCopy(call.Args[0].X),
-            Type: syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: tname }) }
-        cond = c.rBin("<", c.rId(".i", pos), c.rId(".n", pos), pos)
-        post = syntax.SAssign(syntax.AssignStmt{ Id: c.freshId(), Pos: pos, Target: c.rId(".i", pos),
-            Value: c.rBin("+", c.rId(".i", pos), c.rId(".s", pos), pos) })
-        if f.Val.Name != "_" {
-            append(mut body, c.rLetB(f.Val, false, c.rId(".i", pos), false, pos))
-        }
-    }
-    append(mut body, syntax.SBlock(clone(f.Body)))
-    append(mut outer, syntax.SFor(syntax.ForStmt{ Id: c.freshId(), Pos: pos, Label: f.Label, HasInit: true, Init: init, Cond: cond, Post: new(post),
-        Body: syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: body } }))
-    let s = syntax.SBlock(syntax.Block{ Id: c.freshId(), Pos: pos, Stmts: outer })
-    c.info.Ranges.set(f.Id, clone(s))
-    c.stmt(p, s)
-}
-
-// typedLet is let name T = v (T named tname).
-func (c mut Checker) typedLet(name string, v own syntax.Expr, tname string, pos syntax.Pos) syntax.Stmt {
-    let mut st = c.rLet(name, false, v, false, pos)
-    if st is syntax.SLet(l) {
-        l.Type = syntax.TNamed(syntax.NamedType{ Id: c.freshId(), Pos: pos, Name: tname })
-    }
-    return st
 }
 
 // rangeIndexed expands a loop over a slice (xs[i]) or a map (its entries):
