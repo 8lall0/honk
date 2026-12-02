@@ -62,7 +62,8 @@ HONK_OS=windows HONK_EXEC=wrapper ./honk run x # default target from $HONK_OS/$H
 
 For Claude: `.claude/tools/honkdev.sh` runs these sequences (lint, rebuild,
 twostep, fromseed, quick FILTER, full, seed); the skills honk-bootstrap,
-honk-verify, honk-migrate, honk-commit and the honk-test-runner agent say
+honk-verify, honk-migrate, honk-commit, honk-lean (the verifier's Lean
+side, `.claude/tools/leancheck.sh`) and the honk-test-runner agent say
 when to use which. Narrow tests while iterating, the full gate once before
 a commit.
 

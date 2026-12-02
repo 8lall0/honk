@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# leancheck.sh: the checks of the Lean side of honk check -verify.
+#
+#   file F       check one file fast (lake env lean): VerifySound ~20 s
+#   build        lake build (all) + honkverify; ~2 s when nothing changed
+#   axioms       the final theorems use Lean's standard three axioms only
+#   sorry        no sorry/admit left in proof/HonkProof (before a commit)
+#   all          build, sorry, axioms
+#
+# Run from the repository root. Output: one line per step, the tail of the
+# log on failure (logs in /tmp/honkdev/lean-*.log).
+set -u
+cd "$(git rev-parse --show-toplevel)/proof" || exit 1
+LOG=${HONKDEV_LOG:-/tmp/honkdev}
+mkdir -p "$LOG"
+step() {
+    local name=$1; shift
+    local t0=$SECONDS
+    if "$@" > "$LOG/lean-$name.log" 2>&1; then
+        echo "ok   $name ($((SECONDS - t0))s)"
+    else
+        echo "FAIL $name ($((SECONDS - t0))s), log: $LOG/lean-$name.log"
+        grep -v 'linter\|^\s*$' "$LOG/lean-$name.log" | head -40
+        exit 1
+    fi
+}
+nosorry() {
+    if grep -nE '\b(sorry|admit)\b' HonkProof/*.lean; then
+        echo "sorry/admit left (above)"; return 1
+    fi
+    echo "none"
+}
+axioms() {
+    local f="$LOG/Axioms.lean"
+    printf 'import HonkProof.VerifySimple\nimport HonkProof.VerifyViews\nopen Honk.Verify\n#print axioms checkFn_sound\x27\n#print axioms checkViews_sound\n' > "$f"
+    local out
+    out=$(lake env lean "$f" 2>&1)
+    echo "$out"
+    ! echo "$out" | grep -v 'propext, Classical.choice, Quot.sound' | grep -q 'depends on axioms'
+}
+case "${1:-}" in
+file) [ -n "${2:-}" ] || { echo "usage: leancheck.sh file proof/HonkProof/X.lean"; exit 2; }
+    f=${2#proof/}; step "file" lake env lean "$f" ;;
+build) step build lake build; step honkverify lake build honkverify ;;
+axioms) step axioms axioms ;;
+sorry) step sorry nosorry ;;
+all) step build lake build; step honkverify lake build honkverify; step sorry nosorry; step axioms axioms ;;
+*) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
