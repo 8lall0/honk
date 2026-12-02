@@ -70,6 +70,9 @@ inductive Ev where
   | brk (label : String) (pos : String)
   | cont (label : String) (pos : String)
   | ret (pos : String)
+  /-- a borrowed result returned (Phase 2): the place returned, and the
+  places of the parameters it may borrow from (its sources) -/
+  | retborrow (s : Sym) (p : Path) (srcs : List (Int × Path)) (pos : String)
   deriving Inhabited
 
 structure Fn where
@@ -124,6 +127,12 @@ def parsePath (t : String) : Path := Id.run do
       | none => .star
     else .fld (tk.drop 1).toString
 
+/-- a source of a borrowed result: `<sym id>=<path>` -/
+def parseSrc (t : String) : Int × Path :=
+  match t.splitOn "=" with
+  | [i, p] => (i.toInt!, parsePath p)
+  | _ => (0, [])
+
 /-- the position token (the last, starting with @), without the @ -/
 def posOf (ts : List String) : String :=
   match ts.reverse.find? (·.startsWith "@") with
@@ -176,6 +185,8 @@ mutual
       .ok (.capchange (if self == "-" then none else some (parseSym self)) (ss.map parseSym) pos, rest)
     | ["arg", m, s, p, i, v] => .ok (.arg (m == "mut") (parseSym s) (parsePath p) i (v == "view") pos, rest)
     | ["mutborrow", s] => .ok (.mutborrow (parseSym s) pos, rest)
+    | "retborrow" :: s :: p :: srcs =>
+      .ok (.retborrow (parseSym s) (parsePath p) (srcs.map parseSrc) pos, rest)
     | ["argown", s, p] => .ok (.argown (parseSym s) (parsePath p) pos, rest)
     | "argownlit" :: ss => .ok (.argownlit (ss.map parseSym) pos, rest)
     | ["argclo"] => do
@@ -430,6 +441,10 @@ read: an overlapping mut one) -/
 def conflicts (fr : Frame) (r : Int) (q : Path) (isMut : Bool) : Bool :=
   fr.any fun (r', q', m', _) => r' == r && overlap q' q && (isMut || m')
 
+/-- a returned borrow's storage r.q lies inside one of the sources -/
+def retOk (r : Int) (q : Path) (srcs : List (Int × Path)) : Bool :=
+  srcs.any fun (r', q') => r' == r && q'.isPrefixOf q
+
 /-! ## The checker
 
 Total: every function takes fuel, one less at each call, so Lean sees
@@ -486,6 +501,10 @@ def evLeaf (_ks : List Sym) (c : Ctx) (v : VS) : Ev → Ctx × VS
     let ex := (self.map (·.id)).getD (-1)
     (c, ss.foldl (fun v s => changeSym c.locks s.id ex v) v)
   | .mutborrow _ _ => (c, v)
+  | .retborrow s p srcs pos =>
+    let c := use c s p pos v
+    (if retOk (resolve c.locks s.id p).1 (resolve c.locks s.id p).2.1 srcs then c
+     else err c pos s!"{s.id}{showPath p} is returned as a borrow, but it is not inside a source", v)
   | .arg isMut s p _ _ pos =>
     let v := if isMut then changePlace c.locks s.id p v else v
     let (r, q, _) := resolve c.locks s.id p

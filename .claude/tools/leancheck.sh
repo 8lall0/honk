@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # leancheck.sh: the checks of the Lean side of honk check -verify.
 #
-#   file F       check one file fast (lake env lean): VerifySound ~20 s
+#   file F       check one file (its imports built first): VerifySound ~20 s
 #   build        lake build (all) + honkverify; ~2 s when nothing changed
 #   axioms       the final theorems use Lean's standard three axioms only
 #   sorry        no sorry/admit left in proof/HonkProof (before a commit)
@@ -40,7 +40,10 @@ axioms() {
 }
 case "${1:-}" in
 file) [ -n "${2:-}" ] || { echo "usage: leancheck.sh file proof/HonkProof/X.lean"; exit 2; }
-    f=${2#proof/}; step "file" lake env lean "$f" ;;
+    f=${2#proof/}
+    deps=$(sed -n 's/^import \(HonkProof\.[A-Za-z.]*\)$/\1/p' "$f")
+    [ -z "$deps" ] || step "imports" lake build $deps # (lean reads their compiled .olean)
+    step "file" lake env lean "$f" ;;
 build) step build lake build; step honkverify lake build honkverify ;;
 axioms) step axioms axioms ;;
 sorry) step sorry nosorry ;;

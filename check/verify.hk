@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "strings"
 import "syntax"
 
 // Typed reports whether the program type-checked, so that the ownership
@@ -92,7 +93,15 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     c.vclos = none
     truncate(mut c.vlitBodies, 0)
     let start = len(c.vlines)
-    c.vPending = c.info.Sources.has(fd.Id)
+    c.vPending = false
+    if c.info.Sigs.has(fd.Id) {
+        let fsig, _ = c.info.Sigs.get(fd.Id)
+        for r in c.ts.list[fsig].Results {
+            if c.ts.holdsBorrow(r) && c.ts.kind(r) != KBorrow {
+                c.vPending = true // returns a []&T or a borrowing struct: stage L2c
+            }
+        }
+    }
     c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
     let mut ps, _ = c.info.Params.getClone(fd.Id)
     for k in 0..len(ps) {
@@ -235,8 +244,17 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
             c.vemit(fmt.Sprintf("continue %v %v", vlabel(b.Label), vpos(b.Pos)))
         }
         syntax.SReturn(r) {
-            for v in r.Values {
-                c.vmove(p, v)
+            let mut res []i64
+            if c.info.Sigs.has(c.fn) {
+                let sig, _ = c.info.Sigs.get(c.fn)
+                res = clone(c.ts.list[sig].Results)
+            }
+            for i in 0..len(r.Values) {
+                if len(r.Values) == len(res) && c.ts.kind(res[i]) == KBorrow && len(c.vlitBodies) == 0 {
+                    c.vretBorrow(p, r.Values[i])
+                    continue
+                }
+                c.vmove(p, r.Values[i])
             }
             c.vemit("return " + vpos(r.Pos))
         }
@@ -335,7 +353,7 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
     }
     let borrow = c.info.LetBorrows.has(s.Id)
     if !isNone(s.Value) {
-        if len(s.Names) > 1 || borrow {
+        if len(s.Names) > 1 || borrow || c.info.CallLets.has(s.Id) {
             c.vread(p, s.Value)
         } else {
             c.vmove(p, s.Value)
@@ -394,6 +412,69 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             c.vemit(fmt.Sprintf("let %v %v", c.vsym(sym), vpos(n.Pos)))
         }
     }
+    if c.info.CallLets.has(s.Id) {
+        c.vcallLet(s)
+    }
+}
+
+// vplainSources reports whether a borrowing call's result borrows one
+// source, a place, not behind a borrow: what -verify judges so far.
+func (c Checker) vplainSources(call syntax.CallExpr, ci CallInfo) bool {
+    let srcs = c.srcArgs(call, ci)
+    if len(srcs) != 1 || strings.Contains(srcs[0].Path, ".&") {
+        return false
+    }
+    let pl = c.placeOf(srcs[0].X)
+    return pl.isPlace && pl.root >= 0 && !strings.Contains(pl.path, ".&") && !pl.opaque || pl.constant
+}
+
+// vcallLet: let x = f(...) where f returns &T: x borrows the source
+// argument's place (the call itself was written by vlet).
+func (c mut Checker) vcallLet(s syntax.LetStmt) {
+    let cid, _ = c.info.CallLets.get(s.Id)
+    let ci, _ = c.info.Calls.getClone(cid)
+    if s.Value is syntax.ECall(call) {
+        if !c.vplainSources(call, ci) {
+            c.vPending = true
+            return
+        }
+        let srcs = c.srcArgs(call, ci)
+        for i in 0..len(s.Names) {
+            if i >= len(ci.Results) || c.ts.kind(ci.Results[i]) != KBorrow || s.Names[i].Name == "_" || s.Names[i].Check {
+                continue
+            }
+            c.vlockPlace(c.defOf(s.Names[i].Id), srcs[0].X, srcs[0].Path, s.Pos)
+        }
+    }
+}
+
+// vretBorrow writes a value returned for a &T result: read, then
+// retborrow with the place it names and the function's sources.
+func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
+    if c.info.AbsentRets.has(exprId(v)) {
+        return // return _: nothing escapes
+    }
+    if c.ts.kind(c.typeOf(v)) == KBorrow || !c.info.Sources.has(c.fn) || !c.info.Params.has(c.fn) {
+        c.vPending = true // a borrow value returned: stage L2c
+        return
+    }
+    c.vread(p, v)
+    let pl = c.placeOf(v)
+    if !pl.isPlace || pl.root < 0 || strings.Contains(pl.path, ".&") {
+        c.vPending = true
+        return
+    }
+    let srcs, _ = c.info.Sources.get(c.fn)
+    let ps, _ = c.info.Params.get(c.fn)
+    let mut list = ""
+    for sr in srcs {
+        if sr.Param >= len(ps) || strings.Contains(sr.Path, ".&") {
+            c.vPending = true
+            return
+        }
+        append(mut list, fmt.Sprintf(" %v=%v", ps[sr.Param], vpath(sr.Path)))
+    }
+    c.vemit(fmt.Sprintf("retborrow %v %v%v %v", c.vsym(pl.root), vpath(pl.path), list, vpos(exprPos(v))))
 }
 
 // vlockPlace: sym borrows the place e (plus sub, a payload or an entry).
@@ -661,6 +742,9 @@ func (c mut Checker) vfuncLit(p load.Program, fl syntax.FuncLit) {
 
 // vmove: e is evaluated in a consuming position.
 func (c mut Checker) vmove(p load.Program, e syntax.Expr) {
+    if c.info.TakeBorrows.has(exprId(e)) {
+        c.vPending = true // a place taken as a borrow value: stage L2c
+    }
     let id = exprId(e)
     let known = c.info.Types.has(id)
     let t = c.typeOf(e)
@@ -713,8 +797,8 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
-    if c.ts.hasBorrow(ci.Results) {
-        c.vPending = true
+    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) {
+        c.vPending = true // several sources, or behind a borrow: stage L2b/L2c
     }
     let mut callee = "v" // a function value: not seen
     if ci.Kind == CallBuiltin {

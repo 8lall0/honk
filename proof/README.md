@@ -572,3 +572,23 @@ the check's meaning (members of a group are different elements when
 the call runs), which the backend's comparison provides. Only
 `segMatch_comm` and `segMatch_self` changed.
 
+Borrowed results, milestone L2a (2026-12-02, Phase 2 of the
+simplification plan): a function returning `&T` borrows one of its
+parameters' places, its sources. The caller side needs no new rule: `let
+x = f(...)` is written as the call's events, then an ordinary `borrow` of
+the source argument's place (plus its `from` path), so x is invalidated as
+any borrow is. The callee side is one leaf event, `retborrow s p
+[src...]`: reading s's place, it faults unless the place resolves inside
+one of the sources (`retOk`: the same root, a source path as its
+prefix), which the checker refuses alike; so `checkFn_sound` covers it
+with a short case (`leaf_sound`, `evLeaf_grows`, the `Keeps` lemma).
+Together they are the composition the rest of the proof already uses for
+calls: each function is proven not to fault, and what a call assumes of
+its callee (here: its result points inside a source) is what the callee's
+own check guarantees. `return _` (not found) writes nothing: nothing
+escapes. A borrowing call passed as an argument is a place inside its
+source, so its `arg` event names the source. Still written `pending`
+(own.hk's verdict only): a result with several sources (milestone L2b,
+several locks per binding), and borrow values held by variables, `[]&T`,
+borrowing structs and places taken as borrows (L2c).
+

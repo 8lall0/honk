@@ -851,6 +851,11 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   (`ocallFlows`, a superset); the callee may store only borrows of (or
   through) its parameters, never of its locals. Lock messages name what
   a borrow resolves to through another (`a borrows text`, not `cur`).
+- Verifier (stage L, milestone L2a, 2026-12-02): a single-source borrowed
+  result is judged by Verify.lean: the caller's `let` writes a `borrow`
+  of the source argument after the call, the callee's returns a
+  `retborrow` event checked against its sources (proof/README.md);
+  several sources and borrow values held by variables stay `pending`.
 - examples/borrow_structs; errors borrow_struct_in_map,
   borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
   borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.

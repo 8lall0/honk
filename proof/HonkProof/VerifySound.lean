@@ -229,6 +229,10 @@ theorem evLeaf_keeps (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Keeps c (evLe
     refine Keeps.trans ?_ (newTemp_keeps _ _ _ _ _)
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | mutborrow s pos => exact Keeps.refl _
+  | retborrow s p srcs pos =>
+    simp only [evLeaf]
+    refine Keeps.trans (use_keeps c s p pos v) ?_
+    split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
   | argown s p pos =>
     simp only [evLeaf]
     split <;> first | exact Keeps.err _ _ _ | exact Keeps.refl _
@@ -483,6 +487,7 @@ inductive Leaf : Ev → Prop
   | argclo (caps pos) : Leaf (.argclo caps pos)
   | capmove (s pos) : Leaf (.capmove s pos)
   | capchange (self ss pos) : Leaf (.capchange self ss pos)
+  | retborrow (s p srcs pos) : Leaf (.retborrow s p srcs pos)
 
 mutual
   inductive SimpleE : Ev → Prop
@@ -546,6 +551,11 @@ def leafStep (m : Own) : Ev → Out
       locks := m.locks ++ [{ sym := b.id, root := (resolve m.locks s.id p).1, path := (resolve m.locks s.id p).2.1 }] }
   | .bad _ _ => .fault
   | .mutborrow _ _ => .normal m
+  | .retborrow s p srcs _ =>
+    -- the returned borrow must lie inside a source: else it would outlive
+    -- what it points to (the caller's borrow trusts it)
+    if readFault m s p || !retOk (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 srcs then .fault
+    else .normal m
   | .arg isMut s p _ _ _ =>
     if aliasFault m.frame (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 isMut then .fault
     else .normal (tempM (if isMut then kill m.locks s.id p m else m)
@@ -1581,6 +1591,17 @@ theorem leaf_sound (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) (m : Own) (hl : L
   | mutborrow s pos =>
     simp only [evLeaf]
     exact ⟨m, by simp [leafStep], hap, hlk⟩
+  | retborrow s p srcs pos =>
+    simp only [evLeaf] at hok ⊢
+    have h1 := use_errOnly c s p pos v
+    have hL : (use c s p pos v).locks = m.locks := by rw [h1.1, hL0]
+    rw [hL] at hok ⊢
+    by_cases hr : retOk (resolve m.locks s.id p).1 (resolve m.locks s.id p).2.1 srcs = true
+    · simp only [hr, ite_true] at hok ⊢
+      refine ⟨m, ?_, hap, lk h1 hlk rfl⟩
+      simp [leafStep, use_sound hap hlk hok, hr]
+    · simp only [hr, Bool.false_eq_true, ite_false] at hok
+      exact (errs_err_ne hok).elim
   | arg isMut s p idx view pos =>
     simp only [evLeaf] at hok ⊢
     have hfr := sh_frame hlk
@@ -1812,6 +1833,11 @@ theorem newTemp_loops (c : Ctx) (r : Int) (p : Path) (m : Bool) (v : VS) : (newT
 theorem evLeaf_grows (ks : List Sym) (c : Ctx) (v : VS) (e : Ev) : Grows c (evLeaf ks c v e).1 := by
   cases e with
   | use s p pos => exact Grows.of_errOnly (use_errOnly _ _ _ _ _)
+  | retborrow s p srcs pos =>
+    simp only [evLeaf]
+    split
+    · exact Grows.of_errOnly (use_errOnly _ _ _ _ _)
+    · exact Grows.of_errOnly (ErrOnly.trans (use_errOnly _ _ _ _ _) (ErrOnly.err _ _ _))
   | move s p df pos =>
     simp only [evLeaf]
     split

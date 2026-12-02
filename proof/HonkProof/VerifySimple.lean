@@ -57,6 +57,7 @@ mutual
     | .argown s p pos, _ => .leaf _ (.argown s p pos)
     | .argownlit ss pos, _ => .leaf _ (.argownlit ss pos)
     | .argclo caps pos, _ => .leaf _ (.argclo caps pos)
+    | .retborrow s p srcs pos, _ => .leaf _ (.retborrow s p srcs pos)
     | .brk l pos, _ => .brk l pos
     | .cont l pos, _ => .cont l pos
     | .ret pos, _ => .ret pos
@@ -100,6 +101,7 @@ mutual
     | .argown s p pos, _ => .leaf _ (.argown s p pos)
     | .argownlit ss pos, _ => .leaf _ (.argownlit ss pos)
     | .argclo caps pos, _ => .leaf _ (.argclo caps pos)
+    | .retborrow s p srcs pos, _ => .leaf _ (.retborrow s p srcs pos)
     | .block b, h => .block b (flatL_ok b (by simpa [flatE] using h))
     | .ite a b pos, h => by
       simp only [flatE, Bool.and_eq_true] at h
