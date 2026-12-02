@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# honkdev.sh: the build-and-check sequences of the Honk compiler, written
+# once so they are never re-derived. Run from the repository root.
+#
+#   lint               honk fmt -l (minus the must-fail examples) + irconst.py
+#   rebuild            lint, then the compiler rebuilds itself (honk.old kept)
+#   twostep            for a change that std or the compiler itself starts
+#                      using: the old compiler builds honk_new, which builds honk
+#   fromseed           clang seed/honk-linux.ll -> honk0 -> honk_new -> honk
+#                      (when ./honk is broken or after a revert)
+#   quick FILTER       lint + the tests whose name contains FILTER
+#   full               lint + every test + bootstrap/seed + bare.py (if qemu)
+#   seed               regenerate seed/ and check that it builds HEAD again
+#
+# Output: one summary line per step; the logs are in $HONKDEV_LOG
+# (default /tmp/honkdev), named after the step. Exit 1 at the first failure.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+LOG=${HONKDEV_LOG:-/tmp/honkdev}
+mkdir -p "$LOG"
+CC=${HONK_CC:-clang}
+
+step() { # step NAME CMD...: run, log, one line; the log's tail on failure
+    local name=$1; shift
+    local t0=$SECONDS
+    if "$@" >"$LOG/$name.log" 2>&1; then
+        echo "ok   $name ($((SECONDS - t0))s) $(tail -1 "$LOG/$name.log" | cut -c1-100)"
+    else
+        echo "FAIL $name ($((SECONDS - t0))s), log: $LOG/$name.log"
+        grep -v '^\s*$' "$LOG/$name.log" | tail -40
+        exit 1
+    fi
+}
+
+lint_fmt() {
+    local out
+    out=$(./honk fmt -l . 2>&1 | grep -v '^\./examples/errors/')
+    [ -z "$out" ] && echo "formatted" && return 0
+    echo "$out"; echo "fix: ./honk fmt -w <file>"; return 1
+}
+lint() {
+    step fmt lint_fmt
+    step irconst python3 .claude/tools/irconst.py
+}
+self_build() { cp honk honk.old && ./honk build -o honk_new . && mv honk_new honk; }
+two_step() { cp honk honk.old && ./honk build -o honk_new . && ./honk_new build -o honk . && rm -f honk_new; }
+from_seed() {
+    "$CC" -O2 -Wno-override-module -pthread -lm seed/honk-linux.ll -o "$LOG/honk0" &&
+        "$LOG/honk0" build -o honk_new . && ./honk_new build -o honk . && rm -f honk_new
+}
+bare() {
+    if ! command -v qemu-system-aarch64 >/dev/null; then echo "skipped: no qemu"; return 0; fi
+    python3 scripts/bare.py ./honk | grep -v '^  new'
+    return "${PIPESTATUS[0]}"
+}
+
+case "${1:-}" in
+lint) lint ;;
+rebuild) lint; step rebuild self_build ;;
+twostep) lint; step twostep two_step ;;
+fromseed) step fromseed from_seed ;;
+quick)
+    [ -n "${2:-}" ] || { echo "usage: honkdev.sh quick FILTER"; exit 2; }
+    lint; step "tests-$2" ./honk run tests -run "$2" ;;
+full)
+    lint
+    step tests ./honk run tests
+    step bootstrap ./honk run tests -run nothing -bootstrap -seed
+    step bare bare ;;
+seed)
+    step update-seed ./honk run tests -update-seed
+    step bootstrap ./honk run tests -run nothing -bootstrap -seed ;;
+*) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

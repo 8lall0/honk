@@ -60,6 +60,12 @@ HONK_OS=windows HONK_EXEC=wrapper ./honk run x # default target from $HONK_OS/$H
 # from scratch: clang seed/honk-<os>.ll (flags in README), then ./honk0 build -o honk .
 ```
 
+For Claude: `.claude/tools/honkdev.sh` runs these sequences (lint, rebuild,
+twostep, fromseed, quick FILTER, full, seed); the skills honk-bootstrap,
+honk-verify, honk-migrate, honk-commit and the honk-test-runner agent say
+when to use which. Narrow tests while iterating, the full gate once before
+a commit.
+
 std/ is embedded in the compiler (`embed.Dir("std")` in load.hk): after
 editing std, rebuild the compiler, or set `HONKROOT` to the repository to
 use std/ from disk at once (the test runner does: `honkRun` sets HONKROOT;
