@@ -1,0 +1,20 @@
+// expect: this closure is kept (returned, stored, or passed own), so it owns its captures, but c holds borrows (Cursor), which cannot outlive this function
+module main
+
+import "fmt"
+
+struct Word { Text string }
+
+struct Cursor { words &[]Word; at i64 }
+
+func keep(ws []Word) func() i64 {
+    let c = Cursor{ words: ws }
+    return func() i64 {
+        return c.at
+    }
+}
+
+func main() {
+    let ws = []Word{Word{ Text: "a" }}
+    fmt.Println(keep(ws)())
+}

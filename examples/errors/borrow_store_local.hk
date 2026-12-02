@@ -1,0 +1,20 @@
+// expect: cannot store mine into c: it borrows a local of this function, which its caller cannot know of
+module main
+
+import "fmt"
+
+struct Word { Text string }
+
+struct Cursor { words &[]Word; at i64 }
+
+func fill(c mut Cursor) {
+    let mine = []Word{Word{ Text: "z" }}
+    c.words = mine
+}
+
+func main() {
+    let ws = []Word{Word{ Text: "a" }}
+    let mut c = Cursor{ words: ws }
+    fill(mut c)
+    fmt.Println(c.at)
+}

@@ -1,0 +1,38 @@
+// expect: a borrows text, which was changed at 36:16 (the change may have dropped what a points to)
+module main
+
+import "fmt"
+
+struct Word {
+    Text string
+    Line i64
+}
+
+// Cursor walks a borrowed list of words
+struct Cursor {
+    words &[]Word
+    at    i64
+}
+
+func Over(ws []Word) Cursor {
+    return Cursor{ words: ws, at: 0 }
+}
+
+// Next borrows what the cursor borrows (from c.words), not the cursor
+func (c mut Cursor) Next() (&Word, bool) from c.words {
+    if c.at >= len(c.words) {
+        return _, false
+    }
+    c.at++
+    return c.words[c.at - 1], true
+}
+
+func main() {
+    let mut text = []Word{Word{ Text: "a", Line: 1 }, Word{ Text: "b", Line: 1 }, Word{ Text: "c", Line: 2 }}
+    let mut cur = Over(text)
+    let a, _ = cur.Next()
+    let b, _ = cur.Next() // fine: a borrows text, not cur
+    fmt.Println(a.Text, b.Text, cur.at)
+    append(mut text, Word{ Text: "d" })
+    fmt.Println(a.Text) // error: a borrows text, which changed
+}

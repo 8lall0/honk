@@ -166,7 +166,7 @@ func (c mut Checker) borrowSources(fd syntax.FuncDecl, ps []PType, rs []i64) {
         let mut t = ps[idx].T
         let mut path = ""
         for fld in src.Fields {
-            let n = c.ts.namedOf(t)
+            let n = c.ts.namedOf(c.ts.derefAll(t))
             let mut fi = -1
             if n >= 0 && c.ts.named[n].Kind == NStruct {
                 fi = fieldIndex(c.ts.named[n].FieldNames, fld)
@@ -177,6 +177,11 @@ func (c mut Checker) borrowSources(fd syntax.FuncDecl, ps []PType, rs []i64) {
             }
             t = c.ts.named[n].Fields[fi]
             path = path + "." + fld
+            if c.ts.holdsBorrow(t) {
+                // through a field holding borrows: what it borrows (a token
+                // can outlive the tokenizer that cut it)
+                path = path + ".&"
+            }
         }
         for s in srcs {
             if s.Param == idx && s.Path == path {
@@ -563,33 +568,49 @@ func (g mut Gen) absentSlot(fid i64, pos syntax.Pos) string {
 
 // holdsBorrow reports whether a value of t holds borrows: a &T, or a slice
 // or array of them.
-func (ts Types) holdsBorrow(t0 i64) bool {
-    let mut t = t0
-    for _ in 0..64 { // (a defined type can name itself: type T []T)
-        let k = ts.list[t].Kind
-        if k == KBorrow {
-            return true
-        }
-        if k != KSlice && k != KArray || ts.list[t].Elem == t {
-            return false
-        }
-        t = ts.list[t].Elem
-    }
-    return false
+func (ts Types) holdsBorrow(t i64) bool {
+    let mut busy map[i64]bool
+    return ts.holdsB(t, false, mut busy)
 }
 
 // holdsMutBorrow: ... of which a &mut T (things can be changed through it).
-func (ts Types) holdsMutBorrow(t0 i64) bool {
-    let mut t = t0
-    for _ in 0..64 {
-        let k = ts.list[t].Kind
-        if k == KBorrow {
-            return ts.list[t].Mut
+func (ts Types) holdsMutBorrow(t i64) bool {
+    let mut busy map[i64]bool
+    return ts.holdsB(t, true, mut busy)
+}
+
+// holdsB: a &T (a &mut T when wantMut) in t: itself, its elements, or the
+// fields and variants of a struct or enum (a borrowing struct).
+func (ts Types) holdsB(t i64, wantMut bool, busy mut map[i64]bool) bool {
+    if t < 0 || t >= len(ts.list) || busy.has(t) {
+        return false
+    }
+    busy.set(t, true)
+    let k = ts.list[t].Kind
+    if k == KBorrow {
+        return !wantMut || ts.list[t].Mut
+    }
+    if k == KSlice || k == KArray {
+        return ts.holdsB(ts.list[t].Elem, wantMut, mut busy)
+    }
+    if k != KNamed {
+        return false
+    }
+    let n = ts.list[t].Named
+    if ts.named[n].Kind == NIface {
+        return false
+    }
+    for f in ts.named[n].Fields {
+        if ts.holdsB(f, wantMut, mut busy) {
+            return true
         }
-        if k != KSlice && k != KArray || ts.list[t].Elem == t {
-            return false
+    }
+    for vf in ts.named[n].VFields {
+        for f in vf {
+            if ts.holdsB(f, wantMut, mut busy) {
+                return true
+            }
         }
-        t = ts.list[t].Elem
     }
     return false
 }
@@ -634,9 +655,27 @@ func (c Checker) origins(e syntax.Expr) []OLock {
         }
         return out
     }
+    if e is syntax.EStructLit(sl) {
+        // a borrowing struct's literal: what its fields borrow
+        for f in sl.Fields {
+            for l in c.origins(f.Value) {
+                append(mut out, l)
+            }
+        }
+        return out
+    }
     if e is syntax.ECall(oc) {
         if c.info.Calls.has(oc.Id) && c.ts.holdsBorrow(c.typeOf(e)) {
             let oci, _ = c.info.Calls.getClone(oc.Id)
+            if oci.Kind == CallVariant || oci.Kind == CallBuiltin {
+                // a variant made with borrows; a conversion: what its arguments borrow
+                for a in oc.Args {
+                    for l in c.origins(a.X) {
+                        append(mut out, l)
+                    }
+                }
+                return out
+            }
             for sa in c.srcArgs(oc, oci) {
                 let spl = c.placeOf(sa.X)
                 if spl.isPlace && spl.root >= 0 {
@@ -688,9 +727,11 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
         return
     }
     if c.isParamOf(sym) {
+        // its caller adds what the other arguments borrow (ocallFlows):
+        // only borrows of (or through) parameters can go into it
         for l in ls {
-            if l.root != sym || !strings.Contains(l.path, ".&") {
-                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows something its caller does not know %v borrows (only borrows read from %v can go back into it)", exprString(e), c.syms[sym].Name, c.syms[sym].Name, c.syms[sym].Name))
+            if l.root < 0 || !c.isParamOf(l.root) {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows a local of this function, which its caller cannot know of", exprString(e), c.syms[sym].Name))
                 return
             }
         }
@@ -874,4 +915,100 @@ func typeWritesBorrow(t syntax.TypeExpr) bool {
         }
     }
     return false
+}
+
+// ocallFlows: a callee may store into a mut argument holding borrows what
+// its other arguments borrow (or the arguments themselves), so the caller's
+// holder holds all of that afterwards (a superset: Stack[&T].Push).
+func (c mut Checker) ocallFlows(call syntax.CallExpr, ci CallInfo, st mut OState) {
+    let mut args []syntax.Expr
+    let mut modes []i64
+    if ci.HasRecv {
+        if call.Fun is syntax.ESelector(sel) {
+            append(mut args, unbox(clone(sel.X)))
+            append(mut modes, ci.Recv.Mode)
+        }
+    }
+    for i in 0..len(call.Args) {
+        append(mut args, clone(call.Args[i].X))
+        let mut m = call.Args[i].Mode
+        if i < len(ci.Params) {
+            m = ci.Params[i].Mode
+        }
+        append(mut modes, m)
+    }
+    for i in 0..len(args) {
+        if modes[i] != syntax.ModeMut || !c.ts.holdsBorrow(c.typeOf(args[i])) {
+            continue
+        }
+        for j in 0..len(args) {
+            if j == i {
+                continue
+            }
+            let t = c.typeOf(args[j])
+            if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(args[j]) {
+                continue
+            }
+            let mut ls []OLock
+            if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(args[j])) {
+                ls = c.origins(args[j])
+            } else {
+                let pl = c.placeOf(args[j])
+                if !pl.isPlace || pl.root < 0 || pl.constant {
+                    continue
+                }
+                let mut ch []i64
+                ls = c.resolveAll(pl.root, pl.path, mut ch)
+            }
+            let tpl = c.placeOf(args[i])
+            if tpl.isPlace && tpl.root >= 0 {
+                c.oaddVals(tpl.root, ls, args[j], mut st)
+            }
+        }
+    }
+}
+
+// borrowContainers refuses a type holding borrows (a borrowing struct or
+// enum) inside a map, chan, rc, weak or box, among the declared fields and
+// variants (in other places, resolveType refuses a written &T; a named
+// borrowing type is checked here, once every field is known).
+func (c mut Checker) borrowContainers() {
+    for n in 0..len(c.ts.named) {
+        let mut fs = clone(c.ts.named[n].Fields)
+        for vf in c.ts.named[n].VFields {
+            for f in vf {
+                append(mut fs, f)
+            }
+        }
+        for f in fs {
+            let bad = c.borrowInContainer(f, 0)
+            if bad != "" {
+                c.errorf(c.ts.named[n].Pos, fmt.Sprintf("%v: %v holds borrows, so it cannot be in %v", c.ts.named[n].Name, c.ts.str(f), bad))
+            }
+        }
+    }
+}
+
+// borrowInContainer: what kind of container in t holds a borrowing type ("" : none).
+func (c Checker) borrowInContainer(t i64, depth i64) string {
+    if depth > 8 || t < 0 {
+        return ""
+    }
+    let k = c.ts.kind(t)
+    if k == KMap {
+        if c.ts.holdsBorrow(c.ts.list[t].Elem) || c.ts.holdsBorrow(c.ts.list[t].Val) {
+            return "a map"
+        }
+        return c.borrowInContainer(c.ts.list[t].Val, depth + 1)
+    }
+    if k == KChan || k == KRc || k == KWeak || k == KPointer {
+        if c.ts.holdsBorrow(c.ts.elem(t)) {
+            return "a chan, rc or box"
+        }
+        return c.borrowInContainer(c.ts.elem(t), depth + 1)
+    }
+    if k == KSlice || k == KArray {
+        return c.borrowInContainer(c.ts.elem(t), depth + 1)
+    }
+    return ""
 }

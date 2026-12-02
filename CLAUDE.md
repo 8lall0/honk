@@ -181,7 +181,10 @@ made or changed, write its full entry there and its summary here.
   `&T`, a slot of the caller's block for `&mut T`). Stage 3: `[]&T` and
   `&T` locals/parameters, used like `*T` (fields, methods, read args),
   generic code over them (`slices.SortFunc` with `func(a &Task, b &Task)`);
-  holders carry value locks (own.hk `valLocks`). Borrowing structs next.
+  holders carry value locks (own.hk `valLocks`). Stage 4: borrowing
+  structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
+  `from c.words` through a `&` field borrows what it borrows. Next: stage
+  L (Lean), then 5.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.
@@ -382,12 +385,11 @@ private state. The checker never holds the AST: every method takes
     should name `let mut r`; no `min`/`max` built-ins; http.Client has no
     CheckRedirect (no way to stop following redirects); http.Response has
     no Request field.
-  - Borrow values (Phase 2): generic types over borrows (`Stack[&T]`, and
-    `Box[&T]` is not parsed in an expression) wait for stage 4 (borrowing
-    structs); functions returning borrows cannot be function or method
-    values, and interface methods / function types cannot return `&T`;
-    a "&T holds a borrow of x" message names the expression the borrow was
-    taken from (`open`), not what it resolves to (`s.Tasks`).
+  - Borrow values (Phase 2): functions returning borrows cannot be
+    function or method values, and interface methods / function types
+    cannot return `&T` (each would need the sources carried by the
+    function type); a call passing a holder mut makes it hold what every
+    other argument borrows (a superset of what the callee may store).
   - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer

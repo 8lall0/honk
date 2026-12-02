@@ -943,7 +943,9 @@ func (c mut Checker) goExpr(p load.Program, id i64, pos syntax.Pos, call syntax.
 }
 
 func (c mut Checker) goParam(pos syntax.Pos, form string, runner string, name string, pt PType, what string) {
-    if pt.Mode == syntax.ModeMut {
+    if c.ts.holdsBorrow(pt.T) {
+        c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v holds borrows (%v), and %v outlives the call", form, name, what, c.ts.str(pt.T), runner))
+    } else if pt.Mode == syntax.ModeMut {
         c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is a mut borrow, which cannot outlive the call", form, name, what))
     } else if pt.Mode == syntax.ModeRead && !c.isCopy(pt.T) {
         c.errorf(pos, fmt.Sprintf("%v(%v(...)): %v is borrowed, but %v outlives the call; take it own (or use a copy type)", form, name, what, runner))

@@ -886,6 +886,10 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     for i in 0..len(caps) {
         let s = caps[i]
         c.ouse(s, fl.Pos, mut st)
+        if c.ownLit(fl) && c.ts.holdsBorrow(c.syms[s].Type) {
+            c.errorf(fl.Pos, fmt.Sprintf("this closure is kept (returned, stored, or passed own), so it owns its captures, but %v holds borrows (%v), which cannot outlive this function", c.syms[s].Name, c.ts.str(c.syms[s].Type)))
+            continue
+        }
         if c.ownLit(fl) && c.syms[s].Borrow && !c.isCopy(c.syms[s].Type) {
             // the env would own what s only borrows (and drop it)
             c.errorf(fl.Pos, fmt.Sprintf("this closure is kept (returned, stored, or passed own), so it owns its captures, but %v is borrowed, not owned: clone it into a variable first (let %v2 = clone(%v))", c.syms[s].Name, c.syms[s].Name, c.syms[s].Name))
@@ -1146,11 +1150,14 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
         c.otempLocks(borrows, mut temps, mut st)
     }
-    if ci.Kind == CallBuiltin && ci.Name == "append" && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
-        // append(mut xs, t...) where xs holds borrows: xs holds t's too
+    if ci.Kind == CallBuiltin && (ci.Name == "append" || ci.Name == "copy") && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
+        // append(mut xs, t...), copy(mut xs, ys) where xs holds borrows: xs
+        // holds t's (ys's) too
         for i in 1..len(call.Args) {
             c.oflowTo(call.Args[0].X, call.Args[i].X, mut st)
         }
+    } else if ci.Kind == CallFunc || ci.Kind == CallMethod || ci.Kind == CallTypeMethod {
+        c.ocallFlows(call, ci, mut st)
     }
     // what the call borrows must survive its later arguments: a nested
     // call there that changes or moves it (f(xs[0], g(mut xs))) would
@@ -1591,7 +1598,11 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
     let mut chain []i64
     let ls = c.resolveAll(pl.root, pl.path + sub, mut chain)
     for l in ls {
-        append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: exprString(e) })
+        let mut desc = exprString(e)
+        if l.root != pl.root && l.root >= 0 && l.root < len(c.syms) && strings.Contains(pl.path + sub, ".&") {
+            desc = c.syms[l.root].Name + vpathText(l.path) // what it borrows through a borrow
+        }
+        append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc })
     }
     st.st.set(sym, sOwned)
     let _, _ = st.at.del(sym)

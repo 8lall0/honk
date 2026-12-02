@@ -1004,7 +1004,29 @@ A variable holding borrows is checked like a borrow: changing (or moving) what h
 
 A function may return a value holding borrows (`func (s Store) Open() []&Task`), with the same sources as a `&T` result; a generic function instantiated with borrows (`first[V copy](xs []V) V` with `V = &Task`) borrows what its arguments holding borrows do.
 
-Not yet: `&` in struct fields, map, channel and box elements, interface methods and function types; functions with borrowed results as function values; generic types holding borrows.
+#### Borrowing structs
+
+A struct (or enum) with a field holding borrows is a **borrowing struct**: there is no keyword, the field says it. Generic types over borrows (`Stack[&Task]`) are the same. A borrowing struct is checked like any value holding borrows. A `from` path through such a field means "what that field borrows", so what a method returns can outlive the struct's own changes:
+
+```
+struct Cursor { words &[]Word; at i64 }
+
+func Over(ws []Word) Cursor { return Cursor{ words: ws } }          // from ws
+
+func (c mut Cursor) Next() (&Word, bool) from c.words {
+    if c.at >= len(c.words) { return _, false }
+    c.at++
+    return c.words[c.at-1], true
+}
+
+let mut cur = Over(text)
+let a, _ = cur.Next()
+let b, _ = cur.Next()      // fine: a borrows text, not cur
+```
+
+Values holding borrows cannot go into interface values, maps, channels, `rc` or boxes, be captured by a kept closure, or be passed to a goroutine. A function may store into a `mut` argument holding borrows what its other arguments borrow (a container's `Push`); the caller then counts the argument as holding those too.
+
+Not yet: `&` in interface methods and function types; functions with borrowed results as function values.
 
 ### Temporaries
 

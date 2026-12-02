@@ -833,6 +833,27 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   borrow_move_through, borrow_store_into_param, borrow_in_interface_value,
   borrow_aliased_elements, borrow_outlives_block, borrow_zero_value,
   borrow_result_of_local; examples/borrow_generic.
+- **Borrowing structs** (stage 4, 2026-12-02): a struct or enum with a
+  field holding borrows (`words &[]Word`, a `[]&T`, another borrowing
+  struct) holds borrows (`holdsB` follows fields and variants), with no
+  keyword; generic types over borrows (`Stack[&Task]`, parsed in
+  expressions too) are the same. Such a value is a holder (value locks:
+  `origins` of a struct literal or variant are its fields'). `from c.words`
+  through a field holding borrows means what that field borrows (the path
+  gets `.&`): `func (c mut Cursor) Next() (&Word, bool) from c.words`, so
+  a word outlives the cursor's own changes. Second-class like any holder:
+  not in interfaces, maps, channels, rc or boxes (`borrowContainers` for
+  declared fields, resolveType and new/rc elsewhere), not captured by a
+  kept closure, not passed to p.Go/thread.Spawn (`goParam`).
+- A callee may store into a mut argument holding borrows what its other
+  arguments borrow (`Stack[&T].Push(v own T)`, `collect(mut out, src)`):
+  the caller's holder gets the other arguments' origins
+  (`ocallFlows`, a superset); the callee may store only borrows of (or
+  through) its parameters, never of its locals. Lock messages name what
+  a borrow resolves to through another (`a borrows text`, not `cur`).
+- examples/borrow_structs; errors borrow_struct_in_map,
+  borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
+  borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.
 - examples/borrow_results; errors borrow_* (use after change, needs from,
   return a local, return another parameter, temporary source, moved,
   &mut from a read parameter, interface, &&T, from an own parameter,

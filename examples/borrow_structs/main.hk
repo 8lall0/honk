@@ -1,0 +1,64 @@
+// Borrowing structs: a struct with a & field borrows; a method returning
+// from c.words borrows what that field borrows, not the struct, so what it
+// returns outlives the cursor's own changes. Generic types over borrows
+// (Stack[&Task]) are borrowing structs too.
+module main
+
+import "fmt"
+
+struct Word {
+    Text string
+    Line i64
+}
+
+// Cursor walks a borrowed list of words
+struct Cursor {
+    words &[]Word
+    at    i64
+}
+
+func Over(ws []Word) Cursor {
+    return Cursor{ words: ws, at: 0 }
+}
+
+// Next borrows what the cursor borrows (from c.words), not the cursor
+func (c mut Cursor) Next() (&Word, bool) from c.words {
+    if c.at >= len(c.words) {
+        return _, false
+    }
+    c.at++
+    return c.words[c.at - 1], true
+}
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s mut Stack[T]) Push(v own T) {
+    append(mut s.items, v)
+}
+
+func (s Stack[T]) Len() i64 {
+    return len(s.items)
+}
+
+struct Task {
+    ID   i64
+    Tags []string
+}
+
+func main() {
+    let text = []Word{Word{ Text: "a", Line: 1 }, Word{ Text: "b", Line: 1 }, Word{ Text: "c", Line: 2 }}
+    let mut cur = Over(text)
+    let a, _ = cur.Next()
+    let b, _ = cur.Next() // fine: a borrows text, not cur
+    let c, more = cur.Next()
+    let _, end = cur.Next()
+    fmt.Println(a.Text, b.Text, c.Text, a.Line, c.Line, more, end, cur.at)
+
+    let ts = []Task{Task{ ID: 1 }, Task{ ID: 2, Tags: []string{"x"} }}
+    let mut st = Stack[&Task]{}
+    st.Push(ts[0])
+    st.Push(ts[1])
+    fmt.Println(st.Len(), st.items[1].ID, st.items[1].Tags)
+}

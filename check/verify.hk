@@ -111,6 +111,9 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
         if c.ts.kind(c.syms[s].Type) == KSlice {
             sl = "s"
         }
+        if c.ts.holdsBorrow(c.syms[s].Type) {
+            c.vPending = true // a borrow value (&T, []&T, a borrowing struct)
+        }
         c.vemit(fmt.Sprintf("param %v %v %v", c.vsym(s), idx, sl))
     }
     for s in fd.Body.Stmts {
@@ -321,6 +324,15 @@ func (c mut Checker) vif(p load.Program, s syntax.IfStmt) {
 }
 
 func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
+    for nm in s.Names {
+        let vs = c.defOf(nm.Id)
+        if vs >= 0 && c.ts.holdsBorrow(c.syms[vs].Type) {
+            c.vPending = true // a borrow value: own.hk's value locks, not judged yet
+        }
+    }
+    if !isNone(s.Value) && c.info.TakeBorrows.has(exprId(s.Value)) {
+        c.vPending = true
+    }
     let borrow = c.info.LetBorrows.has(s.Id)
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow {

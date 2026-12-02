@@ -1,0 +1,19 @@
+// expect: p.Go(use(...)): argument 1 holds borrows (Cursor), and a goroutine outlives the call
+module main
+
+import "fmt"
+import "thread"
+
+struct Word { Text string }
+
+struct Cursor { words &[]Word; at i64 }
+
+func use(c own Cursor) {
+    fmt.Println(c.at)
+}
+
+func main() {
+    let ws = []Word{Word{ Text: "a" }}
+    let p = thread.NewPool(1)
+    p.Go(use(Cursor{ words: ws }))
+}
