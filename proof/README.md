@@ -592,3 +592,16 @@ source, so its `arg` event names the source. Still written `pending`
 several locks per binding), and borrow values held by variables, `[]&T`,
 borrowing structs and places taken as borrows (L2c).
 
+Milestone L2b: a borrowed result with several sources (`Longest(a, b)
+from a, b`). The binding gets one `borrow` event per source, so it holds
+several locks (the checker and machine already allowed that: changing any
+source invalidates it, as `changePlace` and `kill` fold over every lock).
+An event rooted at such a binding would resolve through one lock only, so
+the IR writer never emits one: it writes the binding's own read, then the
+event on each place the binding may point at (a read or argument on every
+candidate, a write through it as a `change` of every candidate, a borrow
+of it as a borrow of every candidate, itself of several places then).
+Each is a superset of what the program does, so the judgement needs no
+new rule and the proof no new case; a closure capturing, or a move of,
+such a binding stays `pending`.
+

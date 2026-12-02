@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "strconv"
 import "strings"
 import "syntax"
 
@@ -94,6 +95,9 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     truncate(mut c.vlitBodies, 0)
     let start = len(c.vlines)
     c.vPending = false
+    let mut nomulti map[i64][]VCand
+    c.vmulti = nomulti
+    c.vletCall = -1
     if c.info.Sigs.has(fd.Id) {
         let fsig, _ = c.info.Sigs.get(fd.Id)
         for r in c.ts.list[fsig].Results {
@@ -138,7 +142,122 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
 }
 
 func (c mut Checker) vemit(line string) {
+    if len(c.vmulti) > 0 {
+        c.vemitMulti(line)
+        return
+    }
     append(mut c.vlines, line)
+}
+
+// VCand is one place a borrow of several places may point at: its root
+// (as vsym writes it) and path.
+struct VCand {
+    root string
+    path string
+}
+
+// vemitMulti writes line, an event rooted at a borrow of several places
+// (Phase 2, milestone L2b), as the borrow's own read plus the event on
+// each place it may point at: a read or argument on every candidate, a
+// write through it as a change of every candidate, a borrow of it as a
+// borrow of every candidate (itself of several places then). Each is a
+// superset of what the program does, so the verifier judges no less.
+func (c mut Checker) vemitMulti(line string) {
+    let ts = strings.Split(line, " ")
+    let mut at = -1 // the root token
+    if len(ts) >= 3 {
+        match ts[0] {
+            "use", "change", "assign", "arg", "retborrow", "mutborrow" {
+                at = 1
+                if ts[0] == "arg" {
+                    at = 2
+                }
+            }
+            "borrow" {
+                at = 2
+            }
+            "cap", "capchange", "capmove", "fnlit", "argownlit", "argown", "move" {
+                for tk in ts {
+                    if c.vmultiOf(tk) >= 0 {
+                        c.vPending = true // a capture or move of a borrow of several places: not judged yet
+                    }
+                }
+            }
+            else {
+            }
+        }
+    }
+    let mut m = -1
+    if at >= 0 && at < len(ts) {
+        m = c.vmultiOf(ts[at])
+    }
+    if m < 0 || at < 0 || at + 1 >= len(ts) {
+        append(mut c.vlines, line)
+        return
+    }
+    let cands = c.vflat(m, "", 0)
+    let mut rest = ""
+    if ts[at + 1] != "-" {
+        rest = ts[at + 1]
+    }
+    let pos = ts[len(ts) - 1]
+    append(mut c.vlines, fmt.Sprintf("use %v - %v", ts[at], pos))
+    let mut derived []VCand
+    for cd in cands {
+        let mut out = clone(ts)
+        if ts[0] == "assign" {
+            out[0] = "change" // a write through the borrow: no moved field comes back
+        }
+        out[at] = clone(cd.root)
+        out[at + 1] = vpath(cd.path + rest)
+        append(mut c.vlines, strings.Join(out, " "))
+        append(mut derived, VCand{ root: clone(cd.root), path: cd.path + rest })
+    }
+    if ts[0] == "borrow" && len(cands) > 1 {
+        let b = c.vsymId(ts[1])
+        if b >= 0 {
+            c.vmulti.set(b, derived)
+        }
+    }
+}
+
+// vflat: the places borrow m (of several) may point at, with path after
+// each, through borrows of several places among them.
+func (c Checker) vflat(m i64, path string, depth i64) []VCand {
+    let mut out []VCand
+    let cands, _ = c.vmulti.getClone(m)
+    for cd in cands {
+        let inner = c.vmultiOf(cd.root)
+        if inner >= 0 && inner != m && depth < 16 {
+            for f in c.vflat(inner, cd.path + path, depth + 1) {
+                append(mut out, f)
+            }
+        } else {
+            append(mut out, VCand{ root: clone(cd.root), path: cd.path + path })
+        }
+    }
+    return out
+}
+
+// vsymId is the symbol id of a vsym token (its digits), or -1.
+func (c Checker) vsymId(tk string) i64 {
+    if len(tk) < 2 {
+        return -1
+    }
+    let n, err = strconv.ParseInt(clone(tk[0:len(tk) - 1]), 10)
+    if err != error.No {
+        return -1
+    }
+    return n
+}
+
+// vmultiOf: the borrow of several places a vsym token names, or -1.
+func (c Checker) vmultiOf(tk string) i64 {
+    let id = c.vsymId(tk)
+    if id >= 0 && c.vmulti.has(id) {
+        return id
+    }
+    return -1
 }
 
 func vpos(pos syntax.Pos) string {
@@ -352,6 +471,11 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
         c.vPending = true
     }
     let borrow = c.info.LetBorrows.has(s.Id)
+    if c.info.CallLets.has(s.Id) {
+        if s.Value is syntax.ECall(lc) {
+            c.vletCall = lc.Id
+        }
+    }
     if !isNone(s.Value) {
         if len(s.Names) > 1 || borrow || c.info.CallLets.has(s.Id) {
             c.vread(p, s.Value)
@@ -428,13 +552,32 @@ func (c Checker) vplainSources(call syntax.CallExpr, ci CallInfo) bool {
     return pl.isPlace && pl.root >= 0 && !strings.Contains(pl.path, ".&") && !pl.opaque || pl.constant
 }
 
+// vplaceSources: every source of a borrowing call is a place, not behind
+// a borrow (several are fine when the call is a let's value: vcallLet).
+func (c Checker) vplaceSources(call syntax.CallExpr, ci CallInfo) bool {
+    let srcs = c.srcArgs(call, ci)
+    if len(srcs) == 0 {
+        return false
+    }
+    for sa in srcs {
+        if strings.Contains(sa.Path, ".&") {
+            return false
+        }
+        let pl = c.placeOf(sa.X)
+        if !(pl.isPlace && pl.root >= 0 && !strings.Contains(pl.path, ".&") && !pl.opaque || pl.constant) {
+            return false
+        }
+    }
+    return true
+}
+
 // vcallLet: let x = f(...) where f returns &T: x borrows the source
 // argument's place (the call itself was written by vlet).
 func (c mut Checker) vcallLet(s syntax.LetStmt) {
     let cid, _ = c.info.CallLets.get(s.Id)
     let ci, _ = c.info.Calls.getClone(cid)
     if s.Value is syntax.ECall(call) {
-        if !c.vplainSources(call, ci) {
+        if !c.vplaceSources(call, ci) {
             c.vPending = true
             return
         }
@@ -443,7 +586,19 @@ func (c mut Checker) vcallLet(s syntax.LetStmt) {
             if i >= len(ci.Results) || c.ts.kind(ci.Results[i]) != KBorrow || s.Names[i].Name == "_" || s.Names[i].Check {
                 continue
             }
-            c.vlockPlace(c.defOf(s.Names[i].Id), srcs[0].X, srcs[0].Path, s.Pos)
+            let x = c.defOf(s.Names[i].Id)
+            let mut cands []VCand
+            for sa in srcs {
+                c.vlockPlace(x, sa.X, sa.Path, s.Pos)
+                let pl = c.placeOf(sa.X)
+                if pl.isPlace && pl.root >= 0 && !pl.constant {
+                    append(mut cands, VCand{ root: c.vsym(pl.root), path: pl.path + sa.Path })
+                }
+            }
+            if len(cands) > 1 && x >= 0 {
+                c.vmulti.set(x, cands) // events rooted at x are written on each
+                c.vmulti.set(x, c.vflat(x, "", 0))
+            }
         }
     }
 }
@@ -797,7 +952,7 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
-    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) {
+    if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == c.vletCall && c.vplaceSources(call, ci)) {
         c.vPending = true // several sources, or behind a borrow: stage L2b/L2c
     }
     let mut callee = "v" // a function value: not seen

@@ -856,6 +856,9 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   of the source argument after the call, the callee's returns a
   `retborrow` event checked against its sources (proof/README.md);
   several sources and borrow values held by variables stay `pending`.
+  Milestone L2b: several sources too, the binding getting a `borrow` per
+  source and the IR writer expanding any event rooted at it over its
+  candidate places (`vemitMulti`, conservative; no Lean change).
 - examples/borrow_structs; errors borrow_struct_in_map,
   borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
   borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.
