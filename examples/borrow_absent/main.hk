@@ -1,0 +1,85 @@
+// A borrowed result that may be absent: return _, false. The caller gets a
+// zero value it can read (and, for &mut, write) that nothing keeps: a
+// static zero for &T, a slot of the caller's block for &mut T.
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Name string
+    Tags []string
+    Done bool
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func (s mut Store) Find(id i64) (&mut Task, bool) {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return s.Tasks[i], true
+        }
+    }
+    return _, false
+}
+
+func (s Store) Lookup(name string) (&Task, bool) {
+    for t in s.Tasks {
+        if t.Name == name {
+            return t, true
+        }
+    }
+    return _, false
+}
+
+struct Info {
+    N i64
+}
+
+struct Node {
+    Val   i64
+    Extra *Info
+}
+
+struct List {
+    Nodes []Node
+}
+
+// a zero Node holds a box: the absent value is a slot even for &Node
+func (l List) At(i i64) (&Node, bool) {
+    if i < len(l.Nodes) {
+        return l.Nodes[i], true
+    }
+    return _, false
+}
+
+func main() {
+    let mut st = Store{}
+    append(mut st.Tasks, Task{ ID: 1, Name: "paint" }, Task{ ID: 2, Name: "report" })
+
+    let t, ok = st.Find(2)
+    if ok {
+        t.Done = true
+    }
+    fmt.Println(ok, st.Tasks[1].Done)
+
+    for id in 3..6 {
+        let m, found = st.Find(id)
+        // writing into the absent value is allowed, and goes nowhere
+        append(mut m.Tags, "lost", "too")
+        m.Name = fmt.Sprintf("ghost %d", id)
+        fmt.Println(found, m.Name, len(m.Tags), len(st.Tasks))
+    }
+
+    let r, has = st.Lookup("report")
+    fmt.Println(has, r.ID, r.Done)
+    let z, has2 = st.Lookup("nothing")
+    fmt.Println(has2, z.ID, z.Name == "", len(z.Tags))
+
+    let l = List{ Nodes: []Node{Node{ Val: 7 }} }
+    let n, okn = l.At(0)
+    let e, oke = l.At(5)
+    fmt.Println(okn, n.Val, oke, e.Val, e.Extra.N)
+}

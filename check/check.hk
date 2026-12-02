@@ -105,6 +105,8 @@ struct Info {
     Sources       map[i64][]BorrowSrc // FuncDecl with a borrowed result (&T) → where it borrows from
     CallLets      map[i64]i64         // let x = f() where f returns &T (LetStmt → the call): x is that borrow
     RetBorrows    map[i64]bool        // a returned place for a &T result: its address is returned
+    AbsentRets    map[i64]bool        // return _ for a &T result (the Ident): not found
+    AbsentSlots   map[i64]bool        // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
     GetMuts       map[i64]bool        // ... with m.getMut(k): a mutable borrow
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
     GetMutZeros   map[i64]syntax.Expr // ... and that zero value (.zero())

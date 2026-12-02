@@ -392,6 +392,9 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         syntax.SReturn(r) {
             for i in 0..len(r.Values) {
                 if i < len(c.oResults) && c.ts.kind(c.oResults[i]) == KBorrow && len(r.Values) == len(c.oResults) {
+                    if c.info.AbsentRets.has(exprId(r.Values[i])) {
+                        continue // return _: not found
+                    }
                     c.oread(p, r.Values[i], mut st)
                     c.oreturnBorrow(r.Values[i], mut st)
                     continue

@@ -177,7 +177,9 @@ made or changed, write its full entry there and its summary here.
   source is not the receiver or the only borrowed parameter; `&` only in
   types (no `&x`); the caller's `let x = f()` borrows the source
   arguments; a borrowing call is a place; verify.hk writes them `pending`
-  until stage L. Fields, `[]&T` and `return _, false` come next.
+  until stage L. "Not found" is `return _, false` (a static zero for
+  `&T`, a slot of the caller's block for `&mut T`). Fields and `[]&T`
+  come next.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.

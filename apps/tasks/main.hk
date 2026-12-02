@@ -53,14 +53,15 @@ func save(path string, s Store) error {
     return os.WriteFile(path, data)
 }
 
-// findTask is the index of task id, or -1 (a borrow cannot be returned)
-func findTask(s Store, id i64) i64 {
+// findTask borrows task id (E1 of apps/LOG.md: the index it returned
+// before Phase 2)
+func findTask(s mut Store, id i64) (&mut Task, bool) {
     for i in 0..len(s.Tasks) {
         if s.Tasks[i].ID == id {
-            return i
+            return s.Tasks[i], true
         }
     }
-    return -1
+    return _, false
 }
 
 func add(s mut Store, args []string) error {
@@ -144,11 +145,10 @@ func done(s mut Store, args []string) error {
         return error("done: want one id")
     }
     let id, ?err = strconv.Atoi(args[0])
-    let i = findTask(s, id)
-    if i < 0 {
+    let task, found = findTask(mut s, id)
+    if !found {
         return fmt.Errorf("done: no task %d", id)
     }
-    let task = mut s.Tasks[i]
     task.Done = true
     fmt.Printf("done %d: %s\n", task.ID, task.Text)
     return error.No

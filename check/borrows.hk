@@ -195,7 +195,12 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
     let elem = c.ts.elem(rt)
     if v is syntax.EIdent(id) {
         if id.Name == "_" {
-            c.errorf(id.Pos, "_ as a borrowed result (not found) is not supported yet")
+            // not found: a zero T owned by nothing the program sees (a
+            // static one for &T, a slot of the caller's frame for &mut T)
+            c.info.AbsentRets.set(id.Id, true)
+            if c.ts.list[rt].Mut || c.holdsBox(elem) {
+                c.info.AbsentSlots.set(c.fn, true)
+            }
             return
         }
     }
@@ -376,6 +381,41 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     }
 }
 
+// holdsBox reports whether a zero t holds a *T by value (lazily
+// allocated when used: such a zero value cannot be a shared static one).
+func (c Checker) holdsBox(t i64) bool {
+    let mut busy map[i64]bool
+    return c.holdsBox0(t, mut busy)
+}
+
+func (c Checker) holdsBox0(t i64, busy mut map[i64]bool) bool {
+    let k = c.ts.kind(t)
+    if k == KPointer {
+        return true
+    }
+    if k == KArray {
+        return c.holdsBox0(c.ts.elem(t), mut busy)
+    }
+    if k != KNamed || busy.has(t) {
+        return false
+    }
+    busy.set(t, true)
+    let n = c.ts.namedOf(t)
+    for f in c.ts.named[n].Fields {
+        if c.holdsBox0(f, mut busy) {
+            return true
+        }
+    }
+    for vf in c.ts.named[n].VFields {
+        for f in vf {
+            if c.holdsBox0(f, mut busy) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
 // ---------- backend ----------
 
 // srcParam reports whether parameter i of function fid (the receiver is 0)
@@ -407,7 +447,14 @@ func (g Gen) borrowCall(call syntax.CallExpr) bool {
 // borrowAddr is the address returned for a borrowed result: the place e
 // names (a variable, field or element of a source, or what a borrowing call
 // returns).
-func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr) string {
+func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
+    if g.c.info.AbsentRets.has(exprId(e)) {
+        // return _: not found
+        if g.c.info.AbsentSlots.has(g.fd) {
+            return "%absent" // the caller's zeroed slot
+        }
+        return g.zeroStatic(g.c.ts.elem(rt))
+    }
     let a, _, ok = g.place(p, e)
     if !ok {
         g.errorf(exprPos(e), sp("returning %s as a borrow", exprString(e)))
@@ -439,4 +486,36 @@ func (c Checker) borrowPlace(call syntax.CallExpr, ci CallInfo) PlaceInfo {
         }
     }
     return PlaceInfo{ isPlace: true, root: -1, mutable: m, opaque: true }
+}
+
+// zeroStatic is a static zero value of t (read through a &T: nothing
+// writes it, as t holds no lazily allocated box).
+func (g mut Gen) zeroStatic(t i64) string {
+    if g.zeroStatics.has(t) {
+        let s, _ = g.zeroStatics.get(t)
+        return s
+    }
+    let name = sp("@.zero.%d", str(t))
+    append(mut g.globals, sp("%s = private global %s zeroinitializer, align 16\n", name, g.typeOf(t, syntax.Pos{})))
+    g.zeroStatics.set(t, clone(name))
+    return name
+}
+
+// absentSlot is a zeroed slot for a call of a function that may return _
+// for a &mut result: a variable of the caller's block (dropped with it).
+func (g mut Gen) absentSlot(fid i64, pos syntax.Pos) string {
+    let sig, _ = g.c.info.Sigs.get(fid)
+    let mut t = -1
+    for r in g.c.ts.list[sig].Results {
+        if g.c.ts.kind(r) == KBorrow {
+            t = g.c.ts.elem(r)
+        }
+    }
+    let lt = g.typeOf(t, pos)
+    let mut z = "zeroinitializer"
+    if lt[0] == 'i' || lt == "double" || lt == "float" || lt == "ptr" {
+        z = zeroScalar(lt)
+    }
+    let c = g.declare(-1, z, t, pos, true)
+    return c.addr
 }

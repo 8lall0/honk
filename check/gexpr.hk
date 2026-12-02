@@ -1914,6 +1914,9 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         borrowed = b
         append(mut args, a)
     }
+    if ci.Func >= 0 && g.c.info.AbsentSlots.has(ci.Func) {
+        append(mut args, "ptr " + g.absentSlot(ci.Func, call.Pos))
+    }
     let results = clone(g.c.ts.list[sig].Results)
     let rt = g.resultTypeOf(results, call.Pos)
     let mut v = ""

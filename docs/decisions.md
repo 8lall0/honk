@@ -765,6 +765,19 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   several locks per symbol and results that keep their arguments'
   borrows; honkverify counts them, and verify.sh fails if the compiler or
   std uses one.
+- **Not found: `return _, false`** (stage 2, 2026-12-02, user's call: the
+  zero value): `_` in a borrowed result position is a zero `T` that
+  nothing keeps (stmt.hk `returnBorrow` → `Info.AbsentRets`). For `&T` it
+  is a static zero (gen `zeroStatic`, a private global per type: zero
+  cost), unless a zero `T` holds a `*T` by value (`holdsBox`: a lazily
+  allocated box would be written into it); for `&mut T` (and those) the
+  function gets a hidden trailing `ptr %absent` parameter
+  (`Info.AbsentSlots`) and each call passes a zeroed slot of the caller's
+  block (`absentSlot`: a `declare`d variable without a name, dropped with
+  the block, as writes into the absent value may allocate). own.hk keeps
+  the result's source locks either way; `_` is not checked as a place.
+  examples/borrow_absent (ASan: the slot's allocations are freed);
+  apps/tasks's `findTask` returns `(&mut Task, bool)` (E1 of apps/LOG.md).
 - examples/borrow_results; errors borrow_* (use after change, needs from,
   return a local, return another parameter, temporary source, moved,
   &mut from a read parameter, interface, &&T, from an own parameter,

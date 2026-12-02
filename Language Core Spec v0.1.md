@@ -976,7 +976,18 @@ The source is implicit when there is one candidate: the receiver (unless taken `
 
 The caller's `let x = f(...)` makes `x` a borrow of the call's source arguments, with the rules of local borrows: changing a source while `x` is in use is an error, and `x` cannot be `let mut`, stored, sent or moved. A source argument must be a variable, field or element when the result is bound by `let` (a temporary would be gone at the end of the statement). Within one statement a borrowing call is a place: `st.At(0).done = true`, `bump(mut st.At(0))`, `for t in s.Tasks()`. Storing it, or passing it `own`, moves only a copy type; for a move type it is an error (`clone(...)` makes a value of its own).
 
-Not yet: `&` in struct fields, slice elements, interface methods and function types; functions with borrowed results as function values; a "not found" borrow.
+A function that may find nothing returns `_` for the borrow, usually with a `bool`: the caller gets a zero `T` that nothing keeps, readable and, for `&mut T`, writable (writes go nowhere).
+
+```
+func (s mut Store) Find(id i64) (&mut Task, bool) {
+    for i in 0..len(s.tasks) {
+        if s.tasks[i].id == id { return s.tasks[i], true }
+    }
+    return _, false
+}
+```
+
+Not yet: `&` in struct fields, slice elements, interface methods and function types; functions with borrowed results as function values.
 
 ### Temporaries
 

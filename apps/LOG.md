@@ -68,6 +68,9 @@ order, `getMut` inserting), and the plan's Phase 3 should address both.
 The std gaps (`min`, `CheckRedirect`, `Response.Request`) belong on the
 limits list.
 
+Phase 2 stage 1-2 (2026-12-02): E1 is gone, `findTask(mut s, id)`
+returns `(&mut Task, bool)` (`return _, false` when absent).
+
 Fixed the same day: a handler that no binding uses is an error (the
 first trap), and `getMut` became `let v = m.entry(k)`, a name that says
 the entry is made if missing (the second; `apps/shorten` migrated).

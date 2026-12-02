@@ -91,6 +91,7 @@ struct Gen {
     types         map[i64]string // named index → LLVM type name
     helpers       map[string]bool
     dropMemo      map[i64]bool
+    zeroStatics   map[i64]string // zeroStatic: a type → its static zero value
     errs          []string
     intrinsics    map[string]bool
     stdUsed       map[i64]bool
@@ -1074,6 +1075,9 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
             continue
         }
         append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
+    }
+    if g.c.info.AbsentSlots.has(fd.Id) {
+        append(mut params, "ptr %absent") // return _: the caller's zeroed slot
     }
     let mut fname = g.c.instName(fd.Id)
     if fname == "" {
@@ -2421,7 +2425,7 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         g.returnErr(e)
         return
     } else if len(s.Values) == 1 && g.c.ts.kind(g.results[0]) == KBorrow {
-        v = g.borrowAddr(p, s.Values[0])
+        v = g.borrowAddr(p, s.Values[0], g.results[0])
     } else if len(s.Values) == 1 {
         let x, _ = g.moveTo(p, s.Values[0], g.results[0])
         v = x
@@ -2433,7 +2437,7 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         let mut pending []string
         for i in 0..len(s.Values) {
             if g.c.ts.kind(g.results[i]) == KBorrow {
-                let a = g.borrowAddr(p, s.Values[i])
+                let a = g.borrowAddr(p, s.Values[i], g.results[i])
                 let next = g.newTmp()
                 g.emit(sp("%s = insertvalue %s %s, ptr %s, %d", next, rt, agg, a, str(i)))
                 agg = next
