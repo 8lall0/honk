@@ -71,8 +71,10 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             }
             let sxt = c.typeOf(s.X)
             if c.ts.kind(sxt) == KBorrow {
-                // through a borrow value: what it points to (own.hk resolves .&)
-                append(mut base.path, ".&")
+                // through a borrow value: what it points to (own.hk resolves
+                // .&); two elements may hold borrows of one place, so an
+                // index before it says nothing
+                base.path = wildIndexes(base.path) + ".&"
                 base.mutable = c.ts.list[sxt].Mut
                 base.borrowed = true
             }
@@ -96,7 +98,7 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             }
             let mut xt = c.typeOf(x.X)
             if c.ts.kind(xt) == KBorrow {
-                append(mut base.path, ".&")
+                base.path = wildIndexes(base.path) + ".&"
                 base.mutable = c.ts.list[xt].Mut
                 base.borrowed = true
                 xt = c.ts.elem(xt)
@@ -459,4 +461,19 @@ func exprPos(e syntax.Expr) syntax.Pos {
             return syntax.Pos{}
         }
     }
+}
+
+// wildIndexes is path with every index written [*]: the elements of a
+// []&T may borrow the same place, so what lies behind them is not told
+// apart by their indexes.
+func wildIndexes(path string) string {
+    let mut out = ""
+    for seg in splitPath(path) {
+        if strings.HasPrefix(seg, "[") {
+            append(mut out, "[*]")
+        } else {
+            append(mut out, seg)
+        }
+    }
+    return out
 }

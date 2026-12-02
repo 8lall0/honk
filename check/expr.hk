@@ -521,6 +521,8 @@ func (c mut Checker) expr0(p load.Program, e syntax.Expr) i64 {
                 let n = c.arrayLen(p, a.Len, c.mod, c.file)
                 if len(a.Elems) > n {
                     c.errorf(a.Pos, fmt.Sprintf("%v elements in a [%v]%v literal", len(a.Elems), n, c.ts.str(et)))
+                } else if len(a.Elems) < n && c.zeroBorrow(et) {
+                    c.errorf(a.Pos, fmt.Sprintf("a [%v]%v literal needs all %v elements: a borrow has no zero value", n, c.ts.str(et), n))
                 }
                 return c.ts.array(n, et)
             }

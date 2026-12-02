@@ -1,0 +1,53 @@
+// Functions returning borrow values: a method returning a []&T of its
+// receiver's elements, generic functions over borrows (their results borrow
+// what their arguments do), and a holder set anew on one path.
+module main
+
+import "fmt"
+
+struct Task { ID i64; Done bool }
+
+struct Store { Tasks []Task }
+
+func first[V copy](xs []V) V {
+    return xs[0]
+}
+
+func keep[V copy](xs []V, ok func(V) bool) []V {
+    let mut out []V
+    for x in xs {
+        if ok(x) {
+            append(mut out, x)
+        }
+    }
+    return out
+}
+
+// open borrows the receiver's open tasks
+func (s Store) Open() []&Task {
+    let mut out []&Task
+    for i in 0..len(s.Tasks) {
+        if !s.Tasks[i].Done {
+            append(mut out, s.Tasks[i])
+        }
+    }
+    return out
+}
+
+func main() {
+    let mut s = Store{ Tasks: []Task{Task{ ID: 1 }, Task{ ID: 2, Done: true }, Task{ ID: 3 }} }
+    let open = s.Open()
+    let f = first(open)
+    let big = keep(open, func(t &Task) bool {
+        return t.ID > 1
+    })
+    fmt.Println(len(open), f.ID, len(big), big[0].ID)
+
+    let a = []Task{Task{ ID: 10 }}
+    let mut b = []Task{Task{ ID: 20 }}
+    let mut cur &Task = b[0]
+    append(mut b, Task{ ID: 21 }) // cur is invalid now...
+    cur = a[0]                    // ...and points elsewhere again
+    append(mut b, Task{ ID: 22 })
+    fmt.Println(cur.ID, len(b))
+}

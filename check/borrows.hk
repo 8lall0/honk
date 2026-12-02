@@ -66,7 +66,13 @@ func (ts Types) numberLike(t i64) bool {
 // rs its results.
 func (c mut Checker) borrowSources(fd syntax.FuncDecl, ps []PType, rs []i64) {
     let fname = fd.Name
-    if !c.ts.hasBorrow(rs) {
+    let mut holds = false
+    for r in rs {
+        if c.ts.holdsBorrow(r) {
+            holds = true
+        }
+    }
+    if !holds {
         if len(fd.From) > 0 {
             c.errorf(fd.From[0].Pos, fmt.Sprintf("from names where a borrowed result (&T) comes from, but %v returns none", fname))
         }
@@ -74,6 +80,24 @@ func (c mut Checker) borrowSources(fd syntax.FuncDecl, ps []PType, rs []i64) {
     }
     if !fd.HasBody {
         c.errorf(fd.Pos, fmt.Sprintf("%v has no body: a native or C function cannot return a borrow (&T)", fname))
+        return
+    }
+    let loc, okLoc = c.funcLoc.get(fd.Id)
+    if okLoc && loc.Idx < 0 && len(fd.From) == 0 && !writesBorrow(fd.Results) {
+        // an instance of a generic function over borrows (V = &T): what it
+        // returns can only come from its parameters holding borrows, so it
+        // borrows what they borrow (behind them: .&)
+        let mut isrcs []BorrowSrc
+        for i in 0..len(ps) {
+            if c.ts.holdsBorrow(ps[i].T) {
+                append(mut isrcs, BorrowSrc{ Param: i, Path: ".&" })
+            }
+        }
+        if len(isrcs) == 0 {
+            c.errorf(fd.Pos, fmt.Sprintf("%v would return a borrow, but has no parameter holding one", fname))
+            return
+        }
+        c.info.Sources.set(fd.Id, isrcs)
         return
     }
     let mut names []string
@@ -338,8 +362,8 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     let psyms, _ = c.info.Params.get(c.oFn)
     let mut places []OLock
     let sas = c.exprSrcArgs(v)
-    if c.ts.kind(c.typeOf(v)) == KBorrow {
-        places = c.origins(v) // a borrow value: what it points to
+    if c.ts.holdsBorrow(c.typeOf(v)) {
+        places = c.origins(v) // a borrow value (or a []&T): what it points to
     } else if len(sas) > 0 {
         for sa in sas {
             let spl = c.placeOf(sa.X)
@@ -363,7 +387,9 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     for l in places {
         let mut ok = false
         for s in srcs {
-            if s.Param < len(psyms) && psyms[s.Param] == l.root && strings.HasPrefix(l.path, s.Path) {
+            // (a source behind a parameter, .&: anything that parameter's
+            // borrows reach)
+            if s.Param < len(psyms) && psyms[s.Param] == l.root && (strings.HasPrefix(l.path, s.Path) || s.Path == ".&" && strings.Contains(l.path, ".&")) {
                 ok = true
             }
         }
@@ -608,6 +634,20 @@ func (c Checker) origins(e syntax.Expr) []OLock {
         }
         return out
     }
+    if e is syntax.ECall(oc) {
+        if c.info.Calls.has(oc.Id) && c.ts.holdsBorrow(c.typeOf(e)) {
+            let oci, _ = c.info.Calls.getClone(oc.Id)
+            for sa in c.srcArgs(oc, oci) {
+                let spl = c.placeOf(sa.X)
+                if spl.isPlace && spl.root >= 0 {
+                    for l in c.resolveAll(spl.root, spl.path + sa.Path, mut ch) {
+                        append(mut out, l)
+                    }
+                }
+            }
+            return out
+        }
+    }
     if e is syntax.EArrayLit(a) {
         for el in a.Elems {
             for l in c.origins(el) {
@@ -656,15 +696,12 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
         }
         return
     }
-    let exclusive = c.ts.holdsMutBorrow(c.syms[sym].Type)
+    let gen = st.valGen(sym)
     for l in ls {
         let mut dup = false
         for v in c.valLocks {
-            if v.sym == sym && v.root == l.root && v.path == l.path {
+            if v.sym == sym && v.root == l.root && v.path == l.path && v.gen == gen {
                 dup = true
-            }
-            if exclusive && v.sym == sym && v.root == l.root && pathsOverlap(v.path, l.path) && !(v.path == l.path && strings.Contains(l.path, "[*]")) {
-                c.errorf(exprPos(e), fmt.Sprintf("%v already holds a &mut borrow of %v: two would change the same place", c.syms[sym].Name, v.desc))
             }
         }
         if dup {
@@ -674,7 +711,7 @@ func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState)
         if l.root >= 0 && l.root < len(c.syms) {
             desc = c.syms[l.root].Name + vpathText(l.path)
         }
-        append(mut c.valLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc, val: true })
+        append(mut c.valLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc, val: true, gen: gen, at: exprPos(e) })
     }
 }
 
@@ -691,7 +728,34 @@ func (c mut Checker) oflowTo(target syntax.Expr, e syntax.Expr, st mut OState) {
     if !tpl.isPlace || tpl.root < 0 {
         return
     }
+    if tpl.direct && !c.isParamOf(tpl.root) {
+        // set whole: what it held before is gone (on this path)
+        c.onewGen(tpl.root, exprId(target), mut st)
+    }
     c.oaddVals(tpl.root, c.origins(e), e, mut st)
+}
+
+// onewGen starts a new generation of holder sym's value locks (set whole
+// by node id), and forgets its invalidation on this path.
+func (c mut Checker) onewGen(sym i64, id i64, st mut OState) {
+    st.vg.set(sym, id)
+    let _, _ = st.bv.del(sym)
+}
+
+// valGen is the generation a value lock added now to holder sym gets.
+func (st OState) valGen(sym i64) i64 {
+    if st.vg.has(sym) {
+        let g, _ = st.vg.get(sym)
+        return g
+    }
+    return 0
+}
+
+// valActive reports whether value lock v is in force on this path: of
+// the holder's current generation (any, after paths that set it apart).
+func (st OState) valActive(v OLock) bool {
+    let g = st.valGen(v.sym)
+    return g == -1 || v.gen == g
 }
 
 // borrowValue checks e (of type t) where a borrow want (&T, &mut T) is
@@ -723,24 +787,91 @@ func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64
     return want
 }
 
-// borrowInst refuses an instance of a generic function whose type
-// arguments hold borrows when its results would hold them too: its caller
-// could not tell what they borrow (not yet).
-func (c mut Checker) borrowInst(fid i64, targs []i64, name string, pos syntax.Pos) {
-    let mut any = false
-    for t in targs {
-        if c.ts.holdsBorrow(t) {
-            any = true
-        }
+// zeroBorrow reports whether a zero value of t would hold a borrow (a &T,
+// or an array of them): a borrow has no zero value (a null pointer would be
+// read through), so nothing may make one. A zero slice is empty: fine.
+func (c Checker) zeroBorrow(t i64) bool {
+    let k = c.ts.kind(t)
+    if k == KBorrow {
+        return true
     }
-    if !any || !c.info.Sigs.has(fid) {
+    if k == KArray && c.ts.list[t].Len > 0 && c.ts.elem(t) != t {
+        return c.zeroBorrow(c.ts.elem(t))
+    }
+    return false
+}
+
+// oblockEnd: a variable of block b ends here; a holder declared outside
+// that still borrows it would point to nothing.
+func (c mut Checker) oblockEnd() {
+    let top = len(c.oScopes) - 1
+    if len(c.valLocks) == 0 || top < 0 {
         return
     }
-    let sig, _ = c.info.Sigs.get(fid)
-    for r in c.ts.list[sig].Results {
-        if c.ts.holdsBorrow(r) {
-            c.errorf(pos, fmt.Sprintf("%v would return a borrow (%v), and its caller could not tell what it borrows (not yet): use an index, or clone", name, c.ts.str(r)))
-            return
+    for i in 0..len(c.valLocks) {
+        let v = clone(c.valLocks[i])
+        if v.sym < 0 || !c.oScopes[top].has(v.root) {
+            continue
+        }
+        // only a holder that lives on: declared in an enclosing block
+        let mut outer = false
+        for k in 0..top {
+            if c.oScopes[k].has(v.sym) {
+                outer = true
+            }
+        }
+        if !outer {
+            continue
+        }
+        let mut hint = ""
+        if c.isCopy(c.syms[v.root].Type) {
+            hint = fmt.Sprintf(" (if %v is a copy of an element, as a range variable of a copy type is, borrow the element itself: xs[i])", c.syms[v.root].Name)
+        }
+        c.errorf(v.at, fmt.Sprintf("%v holds a borrow of %v, which ends with its block before %v does%v", c.syms[v.sym].Name, c.syms[v.root].Name, c.syms[v.sym].Name, hint))
+        c.valLocks[i].sym = -1 // once
+    }
+}
+
+// blockSyms is the variables block b declares (its lets).
+func (c Checker) blockSyms(b syntax.Block) map[i64]bool {
+    let mut here map[i64]bool
+    for s in b.Stmts {
+        if s is syntax.SLet(l) {
+            for nm in l.Names {
+                if c.info.Defs.has(nm.Id) {
+                    let sym, _ = c.info.Defs.get(nm.Id)
+                    here.set(sym, true)
+                }
+            }
         }
     }
+    return here
+}
+
+// writesBorrow reports whether one of the result types is written with a
+// & (not borrows a type argument brought: V = &T).
+func writesBorrow(rs []syntax.TypeExpr) bool {
+    for r in rs {
+        if typeWritesBorrow(r) {
+            return true
+        }
+    }
+    return false
+}
+
+func typeWritesBorrow(t syntax.TypeExpr) bool {
+    match t {
+        syntax.TBorrow(_) {
+            return true
+        }
+        syntax.TSlice(x) {
+            return typeWritesBorrow(x.Elem)
+        }
+        syntax.TArray(x) {
+            return typeWritesBorrow(x.Elem)
+        }
+        else {
+        }
+    }
+    return false
 }

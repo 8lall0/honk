@@ -1000,9 +1000,11 @@ slices.SortFunc(mut open, func(a &Task, b &Task) i64 { return a.id - b.id })
 for t in open { fmt.Println(t.id, t.text) }
 ```
 
-A variable holding borrows is checked like a borrow: changing (or moving) what holds its targets, such as appending to `s.tasks`, makes it unusable; changing a target in place (`t.done = true` through a `&mut Task`) does not. Moving a field out through a borrow is an error, and an interface value cannot hold borrows.
+A variable holding borrows is checked like a borrow: changing (or moving) what holds its targets, such as appending to `s.tasks`, makes it unusable; changing a target in place (`t.done = true` through a `&mut Task`) does not, and assigning the variable anew makes it borrow only the new targets. It cannot outlive what it borrows: appending a variable of an inner block (a range variable of a copy type is a copy) to an outer `[]&T` is an error. Moving a field out through a borrow is an error, and an interface value cannot hold borrows. A borrow has no zero value: a `&T` (or `[N]&T`) needs a value when declared, and `take` or `make` cannot leave zero ones.
 
-Not yet: `&` in struct fields, map, channel and box elements, interface methods and function types; functions with borrowed results as function values; generic functions returning borrows and generic types holding them.
+A function may return a value holding borrows (`func (s Store) Open() []&Task`), with the same sources as a `&T` result; a generic function instantiated with borrows (`first[V copy](xs []V) V` with `V = &Task`) borrows what its arguments holding borrows do.
+
+Not yet: `&` in struct fields, map, channel and box elements, interface methods and function types; functions with borrowed results as function values; generic types holding borrows.
 
 ### Temporaries
 

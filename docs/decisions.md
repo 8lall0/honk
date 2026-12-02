@@ -789,11 +789,23 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   `mut T` is. Where a `&T` is expected, a variable, field or element of
   type `T` (or a borrowing call) is borrowed (`Info.TakeBorrows`; no `&x`):
   `append(mut shown, t)`. Generic code moves them like values
-  (`slices.SortFunc(mut shown, func(a &Task, b &Task) i64 {...})`); an
-  instance whose results would hold borrows is refused (`borrowInst`), and
-  so is a generic type instantiated with one; an interface value cannot
-  hold borrows; moving out through a borrow is refused (placeOf
-  `borrowed`).
+  (`slices.SortFunc(mut shown, func(a &Task, b &Task) i64 {...})`); a
+  generic type instantiated with one is refused (stage 4); an interface
+  value cannot hold borrows; moving out through a borrow is refused
+  (placeOf `borrowed`).
+- A borrow has no zero value (a null pointer would be read through): a
+  `let` of a `&T` or `[N]&T` without a value, `take` of one, `make([]&T,
+  n)` and a short `[N]&T` literal are errors (`zeroBorrow`), also inside a
+  generic instance (`let z V` with V = &T). Zero cost: nothing is checked
+  at run time.
+- Results holding borrows (a `[]&T`, or a `V` of an instance with V = &T)
+  have sources like `&T` results: a non-generic function by the stage-1
+  rule (implicit or `from`); an instance whose borrows come from its type
+  arguments (no `&` written in its results: `writesBorrow`) borrows from
+  every parameter holding borrows, behind them (`BorrowSrc.Path` `.&`). The
+  caller's holder gets the call's origins (`origins` of a call); the
+  callee's returned value must come from the sources (`oreturnBorrow` with
+  `origins`).
 - own.hk: a variable holding borrow values (a holder) has value locks
   (`c.valLocks`, per function, only growing: an assignment on one path keeps
   the other paths' targets): what it points to (`origins`: a taken place
@@ -804,14 +816,23 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   changed"); a change inside a target, or one in place (an assignment, a
   mut argument: `c.inPlace`), does not (the target stays where it is).
   Changing the holder itself (append to it) touches no target. A holder
-  passed to a call borrows its targets for the call. A borrow can be stored
-  into a parameter only if it was read from that parameter (a caller does
-  not know of others: generic swaps inside `slices` are fine). A
-  `[]&mut T` refuses a second borrow of an overlapping place.
+  passed to a call borrows its targets for the call (checked against the
+  other arguments, not against each other). A borrow can be stored into a
+  parameter only if it was read from that parameter (a caller does not
+  know of others: generic swaps inside `slices` are fine). Value locks are
+  path-sensitive by generation (`OState.vg`): a holder set whole (a `let`,
+  `x = ...`) starts a new generation on that path, and only the current
+  one invalidates it; paths that set it apart keep all. Two elements of a
+  `[]&mut T` may borrow one place, so a path through a borrow forgets the
+  indexes before it (`wildIndexes`: `ms[0].tags` and `ms[1].tags` are the
+  same tags). At a block's end, a holder declared outside that borrows one
+  of its variables is an error (`oblockEnd`, `c.oScopes`): a range variable
+  of a copy type is a copy, so the element itself must be borrowed.
 - examples/borrow_slices; apps/tasks `list` collects `[]&Task` and sorts
   it (E3 of apps/LOG.md, no clone); errors borrow_holder_changed,
-  borrow_move_through, borrow_store_into_param, borrow_generic_result,
-  borrow_mut_twice, borrow_in_interface_value.
+  borrow_move_through, borrow_store_into_param, borrow_in_interface_value,
+  borrow_aliased_elements, borrow_outlives_block, borrow_zero_value,
+  borrow_result_of_local; examples/borrow_generic.
 - examples/borrow_results; errors borrow_* (use after change, needs from,
   return a local, return another parameter, temporary source, moved,
   &mut from a read parameter, interface, &&T, from an own parameter,

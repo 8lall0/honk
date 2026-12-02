@@ -1,0 +1,19 @@
+// expect: out holds a borrow of t, which ends with its block before out does (if t is a copy of an element, as a range variable of a copy type is, borrow the element itself: xs[i])
+module main
+
+import "fmt"
+
+struct T { n i64 }
+
+func main() {
+    let ts = []T{T{ n: 1 }}
+    let mut out []&T
+    for t in ts {
+        append(mut out, t)
+    }
+    {
+        let local = T{ n: 2 }
+        append(mut out, local)
+    }
+    fmt.Println(len(out))
+}

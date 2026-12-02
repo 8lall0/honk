@@ -1,0 +1,20 @@
+// expect: x borrows ms[0].tags, which was changed at 10:22 (the change may have dropped what x points to)
+module main
+
+import "fmt"
+
+struct T { tags []string }
+
+func grow(ms mut []&mut T) {
+    let x = ms[0].tags
+    append(mut ms[1].tags, "a", "b", "c", "d", "e")
+    fmt.Println(x)
+}
+
+func main() {
+    let mut ts = []T{T{}}
+    let mut ms []&mut T
+    append(mut ms, ts[0])
+    append(mut ms, ts[0])
+    grow(mut ms)
+}

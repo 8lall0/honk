@@ -382,13 +382,12 @@ private state. The checker never holds the AST: every method takes
     should name `let mut r`; no `min`/`max` built-ins; http.Client has no
     CheckRedirect (no way to stop following redirects); http.Response has
     no Request field.
-  - Borrow values (Phase 2 stage 3): a `[]&mut T` tells two borrows of
-    elements apart only by path, so the same element appended twice
-    through an index variable (`ts[i]`, path `[*]`) is not caught; holders'
-    value locks only grow within a function (a holder assigned anew keeps
-    its old targets); generic instances returning borrows, generic types
-    over borrows, `&T` in fields/maps/chans/interfaces and `Box[&T]` in an
-    expression (not parsed) are "not yet".
+  - Borrow values (Phase 2): generic types over borrows (`Stack[&T]`, and
+    `Box[&T]` is not parsed in an expression) wait for stage 4 (borrowing
+    structs); functions returning borrows cannot be function or method
+    values, and interface methods / function types cannot return `&T`;
+    a "&T holds a borrow of x" message names the expression the borrow was
+    taken from (`open`), not what it resolves to (`s.Tasks`).
   - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer

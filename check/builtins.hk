@@ -221,6 +221,9 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
                 c.info.TypeArgs.set(ta.Id, t)
                 append(mut ci.Params, PType{ Mode: syntax.ModeRead, T: t })
                 let k = c.ts.kind(t)
+                if k == KSlice && c.zeroBorrow(c.ts.elem(t)) {
+                    c.errorf(call.Pos, fmt.Sprintf("make(%v, n) would make zero borrows, and a borrow has none: append to an empty %v", c.ts.str(t), c.ts.str(t)))
+                }
                 if k == KSlice {
                     if c.arity(p, name, call, 2, 2) {
                         c.barg(p, name, call, mut ci, 1, syntax.ModeRead, TInt)
@@ -490,7 +493,11 @@ func (c mut Checker) builtin0(p load.Program, name string, call syntax.CallExpr,
         }
         "take" {
             if c.arity(p, name, call, 1, 1) {
-                return done(mut ci, mut c.ts, one(c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)))
+                let tt = c.barg(p, name, call, mut ci, 0, syntax.ModeMut, -1)
+                if c.zeroBorrow(tt) {
+                    c.errorf(call.Pos, fmt.Sprintf("take would leave a zero %v behind, and a borrow has none", c.ts.str(tt)))
+                }
+                return done(mut ci, mut c.ts, one(tt))
             }
         }
         "unbox" {

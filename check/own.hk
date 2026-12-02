@@ -22,6 +22,7 @@ struct OState {
     pat  map[string]syntax.Pos // where
     dv   map[i64]syntax.Pos    // a copy an own closure changes its own copy of (at the closure): reading it here is an error
     bv   map[i64]syntax.Pos    // a holder of borrow values (&T, []&T) whose targets changed (on some path), and where
+    vg   map[i64]i64           // a holder's value locks in force: those of this generation (the node that last set it whole; -1: all)
     dead bool                  // unreachable (after return, break, continue)
 }
 
@@ -110,6 +111,21 @@ func merge(a own OState, b own OState) OState {
             n.dv.set(k, p)
         }
     }
+    // holders set whole differently on the two paths: every generation
+    for k in a.vg.keys() {
+        let ga, _ = a.vg.get(k)
+        let gb, inb = b.vg.get(k)
+        if inb && ga == gb {
+            n.vg.set(k, ga)
+        } else {
+            n.vg.set(k, -1)
+        }
+    }
+    for k in b.vg.keys() {
+        if !a.vg.has(k) {
+            n.vg.set(k, -1)
+        }
+    }
     // borrow values invalidated on either path
     for k in a.bv.keys() {
         let p, _ = a.bv.get(k)
@@ -125,8 +141,15 @@ func merge(a own OState, b own OState) OState {
 }
 
 func sameState(a OState, b OState) bool {
-    if a.dead != b.dead || len(a.dv) != len(b.dv) || len(a.bv) != len(b.bv) {
+    if a.dead != b.dead || len(a.dv) != len(b.dv) || len(a.bv) != len(b.bv) || len(a.vg) != len(b.vg) {
         return false
+    }
+    for k in a.vg.keys() {
+        let ga, _ = a.vg.get(k)
+        let gb, inb = b.vg.get(k)
+        if !inb || ga != gb {
+            return false
+        }
     }
     let ak = a.st.keys()
     for i in 0..len(ak) {
@@ -322,6 +345,7 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
 func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
     let mut st = st0
     let mark = len(c.ownLocks)
+    append(mut c.oScopes, c.blockSyms(b))
     for i in 0..len(b.Stmts) {
         if st.dead {
             break
@@ -329,6 +353,8 @@ func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OSta
         st = c.ostmt(p, b.Stmts[i], st)
     }
     truncate(mut c.ownLocks, mark)
+    c.oblockEnd()
+    truncate(mut c.oScopes, len(c.oScopes) - 1)
     return st
 }
 
@@ -421,6 +447,9 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
                     continue
                 }
                 c.omove(p, r.Values[i], mut st)
+                if i < len(c.oResults) && c.ts.holdsBorrow(c.oResults[i]) && len(r.Values) == len(c.oResults) {
+                    c.oreturnBorrow(r.Values[i], mut st) // a []&T returned: what it holds must come from the sources
+                }
             }
             st.dead = true
             return st
@@ -536,6 +565,7 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
         // a holder of borrow values (&T, []&T): what the value points to
         let hs = c.defOf(s.Names[0].Id)
         if hs >= 0 && c.ts.holdsBorrow(c.syms[hs].Type) {
+            c.onewGen(hs, s.Id, mut st) // (a let in a loop starts afresh each time)
             c.oaddVals(hs, c.origins(s.Value), s.Value, mut st)
         }
     }
@@ -1176,7 +1206,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         if x is syntax.EFunc(fl) {
             c.oownLitArg(fl, borrows, fname)
         }
-        if pl.isPlace && pl.root >= 0 {
+        if pl.isPlace && pl.root >= 0 && !c.info.TakeBorrows.has(exprId(x)) {
             if known && !c.isCopy(t) {
                 for i in 0..len(borrows) {
                     if borrows[i].root == root && pathsOverlap(borrows[i].path, path) {
@@ -1214,11 +1244,22 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     }
     if known && c.ts.holdsBorrow(t) && !c.info.DerefArgs.has(exprId(x)) {
         // a holder of borrow values: the call reads (or changes) what it points to
+        // (checked against the other arguments, not against each other:
+        // one argument's elements may borrow the same place)
+        let n0 = len(borrows)
+        let mut mine []BRec
         for l in c.origins(x) {
             if l.root == pl.root {
                 continue // behind x itself (a parameter's targets): not x's storage
             }
-            c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut && c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "" }, exprPos(x), mut borrows, fname)
+            let mut prior = clone(borrows)
+            truncate(mut prior, n0)
+            let b = BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut && c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "" }
+            c.oborrowArg(clone(b), exprPos(x), mut prior, fname)
+            append(mut mine, b)
+        }
+        for b in mine {
+            append(mut borrows, b)
         }
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {
@@ -1464,6 +1505,8 @@ struct OLock {
     path string
     desc string
     val  bool
+    gen  i64        // a value lock's generation (OState.vg)
+    at   syntax.Pos // where a value lock was taken
 }
 
 func (c Checker) lockOf(sym i64) i64 {
@@ -1596,7 +1639,7 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
             }
             let np = len(splitPath(path))
             let nv = len(splitPath(v.path))
-            if !through && v.sym >= 0 && v.root == root && pathsOverlap(v.path, path) && (np < nv || np == nv && !c.inPlace) {
+            if !through && v.sym >= 0 && v.root == root && st.valActive(v) && pathsOverlap(v.path, path) && (np < nv || np == nv && !c.inPlace) {
                 // a holder of borrow values: what contains a target changed,
                 // or the target moved; a change inside a target, or one in
                 // place (assigned, passed mut), leaves it where it is

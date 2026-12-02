@@ -337,6 +337,9 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
     if isNone(s.Value) {
         let t = c.resolveType(p, s.Type, c.mod, c.file)
         c.info.LetTypes.set(s.Id, t)
+        if c.zeroBorrow(t) && len(s.Names) > 0 {
+            c.errorf(s.Pos, fmt.Sprintf("%v is %v, and a borrow has no zero value: give it one (let %v = ...)", s.Names[0].Name, c.ts.str(t), s.Names[0].Name))
+        }
         if len(s.Names) != 1 {
             c.errorf(s.Pos, "let without a value declares a single name")
         }
