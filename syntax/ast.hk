@@ -31,6 +31,7 @@ enum TypeExpr {
     TRc(RcType)
     TWeak(RcType)
     TFunc(FuncType)
+    TBorrow(BorrowType)
 }
 
 struct NamedType {
@@ -72,6 +73,15 @@ struct MapType {
 struct RcType {
     Id   i64
     Pos  Pos
+    Elem *TypeExpr
+}
+
+// BorrowType is &T or &mut T: a borrow where Honk would otherwise own (a
+// result, a struct field, a slice element).
+struct BorrowType {
+    Id   i64
+    Pos  Pos
+    Mut  bool
     Elem *TypeExpr
 }
 
@@ -132,6 +142,17 @@ struct FuncDecl {
     ExportName   string // the symbol ("" : the function's name)
     ExportVector string // the exception kind: sync, irq, fiq, serror
     ExportPos    Pos
+    // f(a T, b T) &T from a, b: where the borrowed results borrow from
+    // (parameter names, or paths of fields through one: t.src)
+    From []FromSrc
+}
+
+// FromSrc is one source of a from clause: a parameter (or the receiver)
+// by name, plus the fields followed from it.
+struct FromSrc {
+    Pos    Pos
+    Name   string
+    Fields []string
 }
 
 // TypeParam is a type parameter of a generic declaration: T any.

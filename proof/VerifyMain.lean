@@ -30,5 +30,6 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"honkverify: {e.2}"
     let outside := fns.filter (fun f => !simpleL f.body)
     for f in outside do IO.println s!"{f.header}: outside checkFn_sound"
-    IO.println s!"honkverify: {fns.length} functions, {bad} refused, {outside.length} outside checkFn_sound"
+    for h in facts.pending do IO.println s!"{h}: pending (not judged yet)"
+    IO.println s!"honkverify: {fns.length} functions, {bad} refused, {outside.length} outside checkFn_sound, {facts.pending.length} pending"
     return (if bad == 0 then 0 else 1)

@@ -346,7 +346,7 @@ func (c mut Checker) callSig(p load.Program, call syntax.CallExpr, sig i64, ci0 
     ci.Params = params
     ci.Results = clone(c.ts.list[sig].Results)
     c.info.Calls.set(call.Id, ci)
-    return c.ts.resultType(clone(c.ts.list[sig].Results))
+    return c.ts.resultType(c.ts.unborrow(c.ts.list[sig].Results))
 }
 
 // variadicCall checks a call of a function whose last parameter is ...T:
@@ -358,7 +358,7 @@ func (c mut Checker) variadicCall(p load.Program, call syntax.CallExpr, sig i64,
     let vp = params[fixed]
     let elem = c.ts.elem(vp.T)
     ci.Results = clone(c.ts.list[sig].Results)
-    let result = c.ts.resultType(clone(c.ts.list[sig].Results))
+    let result = c.ts.resultType(c.ts.unborrow(c.ts.list[sig].Results))
     if len(call.Args) < fixed {
         c.errorf(call.Pos, fmt.Sprintf("%v takes at least %v argument(s), got %v", name, fixed, len(call.Args)))
         c.argsOnly(p, call)

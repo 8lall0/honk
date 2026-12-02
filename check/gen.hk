@@ -1069,6 +1069,10 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
     let np = len(g.c.ts.list[sig].Params)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
+        if g.srcParam(fd.Id, i) {
+            append(mut params, sp("ptr %%p%d", str(i))) // a borrowed result points into it
+            continue
+        }
         append(mut params, sp("%s %%p%d", g.paramType(pt, fd.Pos), str(i)))
     }
     let mut fname = g.c.instName(fd.Id)
@@ -1087,7 +1091,7 @@ func (g mut Gen) function(p load.Program, fd syntax.FuncDecl) string {
         strings.Join(params, ", "), g.probeAttr(), dbgRef)
     for i in 0..np {
         let pt = g.c.ts.list[sig].Params[i]
-        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) {
+        if pt.Mode == syntax.ModeMut || (pt.Mode == syntax.ModeRead && g.byPtr(pt.T)) || g.srcParam(fd.Id, i) {
             g.locals.set(syms[i], cvar{ addr: sp("%%p%d", str(i)), t: pt.T }) // a borrow
             g.dbgBorrow(syms[i], sp("%%p%d", str(i)), pt.T, i + 1)
             continue
@@ -1801,6 +1805,19 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         }
         return
     }
+    if g.c.info.CallLets.has(s.Id) && len(s.Names) == 1 {
+        // let x = f() where f returns &T: x is the address it returns
+        if s.Value is syntax.ECall(call) {
+            let a, ts = g.call(p, call)
+            if s.Names[0].Name != "_" {
+                let sym = g.c.defOf(s.Names[0].Id)
+                let t = g.c.ts.elem(ts[0])
+                g.dbgBorrow(sym, a, t, 0)
+                g.locals.set(sym, cvar{ addr: a, t: t })
+            }
+        }
+        return
+    }
     if g.c.info.LetBorrows.has(s.Id) {
         // a borrow: the name points into the place, which keeps owning it
         let addr, t, ok = g.place(p, s.Value)
@@ -1864,6 +1881,14 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         }
         for i in 0..len(s.Names) {
             if s.Names[i].Check {
+            } else if g.c.ts.kind(types[i]) == KBorrow {
+                if s.Names[i].Name != "_" {
+                    // a borrowed result: the name is the address returned
+                    let sym = g.c.defOf(s.Names[i].Id)
+                    let t = g.c.ts.elem(types[i])
+                    g.dbgBorrow(sym, vals[i], t, 0)
+                    g.locals.set(sym, cvar{ addr: vals[i], t: t })
+                }
             } else if s.Names[i].Name == "_" {
                 g.spill(vals[i], types[i], true, s.Pos)
             } else {
@@ -2395,6 +2420,8 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         let e, _ = g.move(p, s.Values[0])
         g.returnErr(e)
         return
+    } else if len(s.Values) == 1 && g.c.ts.kind(g.results[0]) == KBorrow {
+        v = g.borrowAddr(p, s.Values[0])
     } else if len(s.Values) == 1 {
         let x, _ = g.moveTo(p, s.Values[0], g.results[0])
         v = x
@@ -2405,6 +2432,13 @@ func (g mut Gen) returnStmt(p load.Program, s syntax.ReturnStmt) {
         // are dropped then (pend)
         let mut pending []string
         for i in 0..len(s.Values) {
+            if g.c.ts.kind(g.results[i]) == KBorrow {
+                let a = g.borrowAddr(p, s.Values[i])
+                let next = g.newTmp()
+                g.emit(sp("%s = insertvalue %s %s, ptr %s, %d", next, rt, agg, a, str(i)))
+                agg = next
+                continue
+            }
             let x, t = g.moveTo(p, s.Values[i], g.results[i])
             append(mut pending, g.pend(x, t, s.Pos))
             let next = g.newTmp()

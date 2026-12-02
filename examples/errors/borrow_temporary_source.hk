@@ -1,0 +1,19 @@
+// expect: f borrows from mk(...), which is a temporary (gone at the end of this statement): store it in a variable first
+module main
+
+import "fmt"
+
+struct S { xs []string; n i64 }
+
+func (s S) First() &string {
+    return s.xs[0]
+}
+
+func mk() S {
+    return S{ xs: []string{"a"} }
+}
+
+func main() {
+    let f = mk().First()
+    fmt.Println(f)
+}

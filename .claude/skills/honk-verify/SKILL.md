@@ -8,7 +8,7 @@ description: Check a Honk change — formatting, hand-written IR string lengths,
 ## While iterating: narrow and fast
 
 ```
-.claude/tools/honkdev.sh quick FILTER     # lint + tests whose name contains FILTER (a|b: '\|')
+.claude/tools/honkdev.sh quick FILTER...  # lint + tests whose name contains a FILTER (substrings, no regex)
 ```
 
 Pick FILTER from the area touched: the new example's name, `errors/` cases
@@ -36,11 +36,15 @@ diff: `./honk run tests -run NAME -update`, then `git diff examples/NAME`.
 ## When ownership changed (check/own.hk, writes.hk, verify.hk, proof/)
 
 ```
-python3 scripts/ownmatrix.py ./honk          # 0 accepted wrongly, 0 rejected wrongly
-python3 scripts/callmatrix.py ./honk examples/   # 0 mismatches
+python3 scripts/ownmatrix.py ./honk /tmp/honkdev/om      # 0 accepted wrongly, 0 rejected wrongly
+python3 scripts/callmatrix.py ./honk /tmp/honkdev/cm     # 0 mismatches
 HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify ./honk check -verify .
 scripts/verify.sh                            # the whole -verify sweep
 ```
+
+The second argument is a **scratch work directory the script fills and
+clears**: never a directory of the repository (callmatrix given
+`examples/` once replaced its contents).
 
 With `HONK_WRITESETS=1` set for the write-set work (ownmatrix reads it as
 its oracle switch).

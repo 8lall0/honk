@@ -172,6 +172,12 @@ made or changed, write its full entry there and its summary here.
   are second-class: never stored, returned, sent or passed own.
 - **Local borrows**: `let t = place` / `let t = mut place`; invalidated
   (flow-sensitively) when their base changes.
+- **Borrowed results** (2026-12-02, Phase 2 stage 1): `func (s Stack[T])
+  Top() &T`, `&mut T`, `&string from a, b` / `from p.Right` when the
+  source is not the receiver or the only borrowed parameter; `&` only in
+  types (no `&x`); the caller's `let x = f()` borrows the source
+  arguments; a borrowing call is a place; verify.hk writes them `pending`
+  until stage L. Fields, `[]&T` and `return _, false` come next.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.

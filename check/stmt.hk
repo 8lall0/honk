@@ -366,6 +366,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             c.expr(p, s.Value)
             c.errorf(s.Pos, fmt.Sprintf("let with %v names needs a call that returns %v values", len(s.Names), len(s.Names)))
         }
+        c.callLet(s)
         let isTuple = c.ts.kind(t) == KTuple
         let mut n = 1
         if isTuple {
@@ -400,7 +401,8 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         }
         append(mut types, c.valueOf(p, s.Value, want, "let"))
         c.getLet = -1
-        if entryCall >= 0 && c.info.GetBorrows.has(entryCall) {
+        if c.callLet(s) {
+        } else if entryCall >= 0 && c.info.GetBorrows.has(entryCall) {
             c.info.GetBorrows.set(s.Id, true)
             if c.info.GetMuts.has(entryCall) {
                 c.info.GetMuts.set(s.Id, true)
@@ -411,6 +413,12 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
     }
     let borrow = c.info.LetBorrows.has(s.Id)
     let getBorrow = c.info.GetBorrows.has(s.Id)
+    let mut callRes []i64 // let x = f(): f's results, &T for the names that borrow
+    if c.info.CallLets.has(s.Id) {
+        let cid, _ = c.info.CallLets.get(s.Id)
+        let ci, _ = c.info.Calls.get(cid)
+        callRes = clone(ci.Results)
+    }
     for i in 0..len(s.Names) {
         let t = types[i]
         let bpos = s.Names[i].Pos
@@ -450,6 +458,11 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Borrow = true
             sym.Slot = true
             sym.Mut = c.info.GetMuts.has(s.Id) // m.entry: the entry can be changed through it
+        } else if i < len(callRes) && c.ts.kind(callRes[i]) == KBorrow {
+            sym.Owned = false
+            sym.Borrow = true
+            sym.Slot = true
+            sym.Mut = c.ts.list[callRes[i]].Mut // &mut T: changed through it
         }
         let id = c.declareVar(sym)
         c.info.Defs.set(s.Names[i].Id, id)
@@ -485,6 +498,10 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t i64) {
     let pl = c.placeOf(s.Value)
     let what = exprString(s.Value)
     let name = s.Names[0].Name
+    if pl.isPlace && pl.opaque && pl.root < 0 && (s.MutBorrow || !c.isCopy(t)) {
+        c.errorf(s.Pos, fmt.Sprintf("%v borrows through a call that borrows from several values, or a temporary: bind the call first (let x = ...), then borrow from x", name))
+        return
+    }
     if s.MutBorrow {
         if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
             c.errorf(s.Pos, fmt.Sprintf("let %v = mut %v: only a variable, field or element can be borrowed (views are read only)", name, what))
@@ -771,6 +788,10 @@ func (c mut Checker) returnStmt(p load.Program, s syntax.ReturnStmt) {
         return
     }
     for i in 0..len(s.Values) {
+        if c.ts.kind(c.results[i]) == KBorrow {
+            c.returnBorrow(p, s.Values[i], c.results[i])
+            continue
+        }
         c.valueOf(p, s.Values[i], c.results[i], "return")
     }
 }
@@ -786,9 +807,22 @@ func (c mut Checker) forwardReturn(p load.Program, s syntax.ReturnStmt, call syn
     if c.ts.kind(t0) == KTuple {
         let k = len(c.ts.list[t0].Results)
         if k == n {
+            let mut cres []i64
+            if c.info.Calls.has(call.Id) {
+                let ci, _ = c.info.Calls.get(call.Id)
+                cres = clone(ci.Results)
+            }
             for i in 0..k {
                 let t = c.ts.list[t0].Results[i]
-                if !c.ts.assignable(t, c.results[i]) {
+                let mut want = c.results[i]
+                if c.ts.kind(want) == KBorrow {
+                    want = c.ts.elem(want)
+                    if i >= len(cres) || c.ts.kind(cres[i]) != KBorrow {
+                        c.errorf(call.Pos, fmt.Sprintf("cannot return %v: result %v of %v is a borrow (&%v), but %v returns a value of its own there", shown, i + 1, c.fnName(p), c.ts.str(want), shown))
+                        continue
+                    }
+                }
+                if !c.ts.assignable(t, want) {
                     c.errorf(call.Pos, fmt.Sprintf("cannot return %v: result %v is %v, but %v returns %v", shown, i + 1, c.ts.str(t), c.fnName(p), c.ts.str(c.results[i])))
                 }
             }

@@ -1,0 +1,18 @@
+// expect: s.Xs(...) is a borrow (&[]string): it can be read, passed on or bound by let, not moved or stored; clone(s.Xs(...)) makes a []string of its own
+module main
+
+import "fmt"
+
+struct S { xs []string; n i64 }
+
+func (s S) Xs() &[]string {
+    return s.xs
+}
+
+func main() {
+    let s = S{ xs: []string{"a"} }
+    let ys = s.Xs()
+    let mut zs [][]string
+    append(mut zs, s.Xs())
+    fmt.Println(ys, zs)
+}

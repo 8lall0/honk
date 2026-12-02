@@ -567,6 +567,10 @@ func (c mut Checker) symValue(p load.Program, sym i64, pos syntax.Pos, id i64) i
         return c.constType(p, p.Modules[loc.Mod].Files[loc.File].Consts[loc.Idx])
     } else if k == SymFunc {
         let t, _ = c.info.Sigs.get(c.syms[sym].Func)
+        if c.ts.hasBorrow(c.ts.list[t].Results) {
+            c.errorf(pos, fmt.Sprintf("%v returns a borrow (&T), so it cannot be used as a function value (not yet): call it", c.syms[sym].Name))
+            return TInvalid
+        }
         return t
     } else if k == SymVariant {
         let none []i64

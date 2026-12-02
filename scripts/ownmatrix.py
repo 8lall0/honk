@@ -11,6 +11,13 @@ import os, subprocess, sys, shutil
 from concurrent.futures import ThreadPoolExecutor
 
 HONK, WORK = sys.argv[1], sys.argv[2]
+
+def safe_workdir(work):
+    """refuse a work directory that holds files git tracks: it is cleared"""
+    if os.path.isdir(work):
+        r = subprocess.run(["git", "ls-files", "--", work], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            sys.exit(f"{work} holds tracked files: give a scratch directory (it is cleared)")
 VERIFIER = os.environ.get("HONK_VERIFIER", "")
 WRITESETS = os.environ.get("HONK_WRITESETS", "") == "1"  # the experimental write sets (check/writes.hk)
 
@@ -181,6 +188,7 @@ def run(case):
 
 
 if __name__ == "__main__":
+    safe_workdir(WORK)
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK)
     open(os.path.join(WORK, "honk.mod"), "w").write("module m\n")

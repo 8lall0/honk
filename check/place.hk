@@ -17,6 +17,7 @@ struct PlaceInfo {
     derefed    bool
     stringByte bool
     view       bool // x[lo:hi]: read only, never moved
+    opaque     bool // somewhere inside path (a borrowed result): fields and elements stay path
 }
 
 func noPlace() PlaceInfo {
@@ -63,6 +64,10 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             if !base.isPlace {
                 return noPlace()
             }
+            if base.opaque {
+                base.direct = false
+                return base
+            }
             if c.ts.kind(c.typeOf(s.X)) == KPointer {
                 base.derefed = true
                 append(mut base.path, ".*")
@@ -76,6 +81,10 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             let mut base = c.placeOf(x.X)
             if !base.isPlace {
                 return noPlace()
+            }
+            if base.opaque && !x.Slice {
+                base.direct = false
+                return base
             }
             let xt = c.typeOf(x.X)
             if x.Slice {
@@ -111,6 +120,10 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
             return base
         }
         syntax.ECall(call) {
+            let bci, isB = c.borrowCallOf(e)
+            if isB {
+                return c.borrowPlace(call, bci)
+            }
             // .key(m, i) and .val(m, i), a range loop's map entries: places in m
             if call.Fun is syntax.EIdent(f) {
                 if (f.Name == ".key" || f.Name == ".val") && len(call.Args) == 2 {
@@ -280,6 +293,12 @@ func typeString(t syntax.TypeExpr) string {
         }
         syntax.TWeak(x) {
             return "weak " + typeString(x.Elem)
+        }
+        syntax.TBorrow(x) {
+            if x.Mut {
+                return "&mut " + typeString(x.Elem)
+            }
+            return "&" + typeString(x.Elem)
         }
         syntax.TFunc(_) {
             return "func(...)"

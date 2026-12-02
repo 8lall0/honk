@@ -334,6 +334,25 @@ func (ps mut parser) funcDecl() FuncDecl {
     }
     fd.Params = ps.params()
     fd.Results = ps.results()
+    if ps.kind() == TokIdent && ps.text() == "from" {
+        // from is a word only here: after the results, before the body
+        ps.advance()
+        for {
+            let sp = ps.pos()
+            let n, _ = ps.expectIdent()
+            let mut src = FromSrc{ Pos: sp, Name: n }
+            for ps.isOp(".") {
+                ps.advance()
+                let f, _ = ps.expectIdent()
+                append(mut src.Fields, f)
+            }
+            append(mut fd.From, src)
+            if !ps.isOp(",") {
+                break
+            }
+            ps.advance()
+        }
+    }
     if ps.isOp("{") {
         fd.HasBody = true
         let before = ps.tmatch
@@ -630,6 +649,20 @@ func (ps mut parser) typeExpr() TypeExpr {
         ps.advance()
         let elem = ps.typeExpr()
         return TPtr(PtrType{ Id: ps.id(), Pos: p, Elem: new(elem) })
+    }
+    if ps.isOp("&&") {
+        ps.fail(p, "&&T is a borrow of a borrow: a borrow passed on is the same borrow, write &T")
+        return TNone
+    }
+    if ps.isOp("&") {
+        ps.advance()
+        let mut m = false
+        if ps.isKw("mut") {
+            ps.advance()
+            m = true
+        }
+        let elem = ps.typeExpr()
+        return TBorrow(BorrowType{ Id: ps.id(), Pos: p, Mut: m, Elem: new(elem) })
     }
     if ps.isOp("[") {
         ps.advance()

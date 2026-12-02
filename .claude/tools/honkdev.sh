@@ -8,7 +8,8 @@
 #                      using: the old compiler builds honk_new, which builds honk
 #   fromseed           clang seed/honk-linux.ll -> honk0 -> honk_new -> honk
 #                      (when ./honk is broken or after a revert)
-#   quick FILTER       lint + the tests whose name contains FILTER
+#   quick FILTER...    lint + the tests whose name contains a FILTER (a
+#                      substring, no regex: one run per FILTER)
 #   full               lint + every test + bootstrap/seed + bare.py (if qemu)
 #   seed               regenerate seed/ and check that it builds HEAD again
 #
@@ -60,8 +61,10 @@ rebuild) lint; step rebuild self_build ;;
 twostep) lint; step twostep two_step ;;
 fromseed) step fromseed from_seed ;;
 quick)
-    [ -n "${2:-}" ] || { echo "usage: honkdev.sh quick FILTER"; exit 2; }
-    lint; step "tests-$2" ./honk run tests -run "$2" ;;
+    [ -n "${2:-}" ] || { echo "usage: honkdev.sh quick FILTER..."; exit 2; }
+    lint
+    shift
+    for f in "$@"; do step "tests-${f//\//_}" ./honk run tests -run "$f"; done ;;
 full)
     lint
     step tests ./honk run tests

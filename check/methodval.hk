@@ -184,6 +184,9 @@ func (c mut Checker) methodSigOf(p load.Program, sel syntax.SelectorExpr) i64 {
 // methodLit is the closure standing for sel, a method of signature sig.
 func (c mut Checker) methodLit(sel syntax.SelectorExpr, sig i64) syntax.Expr {
     let pos = sel.Pos
+    if c.ts.hasBorrow(c.ts.list[sig].Results) {
+        c.errorf(pos, fmt.Sprintf("%v returns a borrow (&T), so it cannot be a method value (not yet): call it", sel.Name))
+    }
     let fid = c.freshId()
     let ps = clone(c.ts.list[sig].Params)
     let variadic = c.ts.list[sig].Variadic

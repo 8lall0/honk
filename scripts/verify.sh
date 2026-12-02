@@ -43,7 +43,15 @@ echo "verify: $n functions judged (std counted once per program)"
 out=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $6} END {print f}')
 echo "verify: $out functions outside checkFn_sound"
 [ "$out" = 0 ] || { grep -h 'outside checkFn_sound$' "$W"/*.out | grep -v '^honkverify' | head; fail=1; }
+# pending: forms the verifier does not judge yet (borrowed results, until
+# the simplification plan's stage L); never in the compiler or std
+pend=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $9} END {print f}')
+echo "verify: $pend functions pending (own.hk's verdict only)"
+if grep -h 'pending (not judged yet)$' "$W"/self.out "$W"/std_*.out 2>/dev/null | grep -q .; then
+    echo "verify: the compiler or std uses a pending form"; fail=1
+fi
 agree=0
+pendneg=0
 for f in examples/errors/*.hk; do
     d=$W/neg/$(basename "$f" .hk)
     mkdir -p "$d"
@@ -55,12 +63,16 @@ for f in examples/errors/*.hk; do
         continue # rules about what a closure means, not memory safety: not the verifier's
     fi
     if "$V" "$d/ir" > "$d/out"; then
+        if grep -q '^pending ' "$d/ir"; then
+            pendneg=$((pendneg + 1)) # the refused function is pending (stage L)
+            continue
+        fi
         echo "MISSED $f: $(head -1 "$d/err")"; fail=1
     else
         agree=$((agree + 1))
     fi
 done
-echo "verify: $agree ownership errors refused by both"
+echo "verify: $agree ownership errors refused by both, $pendneg in pending functions (own.hk only)"
 HONK_VERIFIER=$V HONKROOT=$ROOT python3 scripts/ownmatrix.py "$HONK" "$W/matrix" > "$W/matrix.out" || fail=1
 tail -2 "$W/matrix.out"
 # two borrows in one call (checked indexes too), ASan runs; the verifier agrees

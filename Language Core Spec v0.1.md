@@ -961,6 +961,23 @@ fmt.Println(first)         // error: first borrows names[0], which was changed
 
 Reading the place, and changing places that do not overlap it (`p.a` while `p.b` is borrowed), are fine.
 
+### Borrowed results
+
+A function or method can return a **borrow** of (part of) one of its borrowed parameters: its result type is `&T` (read) or `&mut T` (mutable; the source must be a `mut` parameter). `&` appears only in types: calls and returns are written as usual.
+
+```
+func (s Stack[T]) Top() &T { return s.items[len(s.items)-1] }        // from s
+func (s mut Store) At(i i64) &mut Task { return s.tasks[i] }
+func Longest(a string, b string) &string from a, b { ... }          // either one
+func RightOf(p Pair) &[]i64 from p.Right { return p.Right }          // only that field
+```
+
+The source is implicit when there is one candidate: the receiver (unless taken `own`), otherwise the only read or `mut` parameter that is not a number. Otherwise a `from` clause after the results names the parameters, or field paths of them, the result may borrow from; returning anything else (a local, another parameter) is an error. `from` is a word only in that position.
+
+The caller's `let x = f(...)` makes `x` a borrow of the call's source arguments, with the rules of local borrows: changing a source while `x` is in use is an error, and `x` cannot be `let mut`, stored, sent or moved. A source argument must be a variable, field or element when the result is bound by `let` (a temporary would be gone at the end of the statement). Within one statement a borrowing call is a place: `st.At(0).done = true`, `bump(mut st.At(0))`, `for t in s.Tasks()`. Storing it, or passing it `own`, moves only a copy type; for a move type it is an error (`clone(...)` makes a value of its own).
+
+Not yet: `&` in struct fields, slice elements, interface methods and function types; functions with borrowed results as function values; a "not found" borrow.
+
 ### Temporaries
 
 A temporary is a value that is never bound to a name: a call result passed to a read parameter or read by a built-in (`str(make_label())`), the subject of a field or index (`f().x`, `g()[0]`), an operand of `==`, or the subject of `is`. A temporary lives until the end of the statement that created it, then it is dropped, newest first. For an `if`, that is the end of the whole `if` statement, so `is` bindings into a temporary stay valid in its blocks. For a `for` condition, it is the end of each iteration. A range loop evaluates its subject (a counted loop its bounds) once, before the loop, like an init statement: their temporaries end before the first iteration. A `return`, `break` or `continue` ends every statement it leaves, innermost first, and each in the usual order: a block's variables, then the temporaries of the statement holding that block. `if mk().ok { let v = ...; return 1 }` drops `v`, then the condition's temporary, then the function's variables.

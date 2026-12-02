@@ -717,6 +717,59 @@ error naming it); gbuiltins.hk evaluates every value first, then pushes
 each (`honk_slice_push`) or appends each string. examples/append_values,
 errors append_spread_values and append_moved_value.
 
+## Borrowed results: &T, &mut T, from
+
+**Borrowed results** (2026-12-02, Phase 2 of the simplification plan,
+stage 1; the design `&T` / `&mut T` with `from` is the user's call of
+2026-11-29, and on 2026-12-02 the user chose `&` in types only: no `&x`
+expression, `let t = place` / `let t = mut place` unchanged). A function
+or method may return a borrow of (part of) one of its borrowed
+parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
+&mut Task`, `func Longest(a string, b string) &string from a, b`,
+`func RightOf(p Pair) &[]i64 from p.Right`.
+
+- Where it borrows from: implicit when there is one candidate (the
+  receiver, unless taken own; else the only read or mut parameter that is
+  not a number), otherwise a `from` clause after the results naming
+  parameters or field paths of them (`from` is a word only there: names
+  `from` elsewhere stay valid). One clause for all the borrowed results.
+  A `&mut` result needs mut sources. Natives, C functions, interface
+  methods, function types and function values with `&` results are
+  refused (not yet); `&` elsewhere (fields, elements) comes in later
+  stages; `&&T` is an error.
+- Caller: `let x = f(...)` (or `let x, ok = ...`) binds x as a borrow of
+  the call's source arguments (`Info.CallLets`; own.hk `olockCall` locks
+  each source argument's place plus its from path: one symbol with several
+  `OLock`s, as borrowing closures already had; `resolveAll` follows a
+  borrow of several sources, in `olock` and `ochangeSub`). A source that
+  is a temporary is an error for a let (it would outlive it), fine inside
+  one statement. A borrowing call is also a place (place.hk
+  `borrowPlace`: opaque, somewhere inside its source, so a field of it is
+  still all of the source): `st.At(0).ID = 7`, `bump(mut st.At(0))`,
+  `for x in s.Items()`. Moving it (storing, own arguments, append) is
+  refused for a move type ("clone it"); a copy type is copied. As an
+  argument it borrows its sources for the call (`oarg`).
+- Callee: `return e` for a `&T` result must name a variable, field or
+  element of a borrowed parameter (stmt.hk `returnBorrow`), and own.hk's
+  `oreturnBorrow` checks that what it resolves to (through local borrows
+  and borrowing calls) lies inside one of the sources: a local, or a
+  parameter not named by from, is an error.
+- Backend: `&T` is a `ptr`; the callee returns the place's address
+  (gen.hk `borrowAddr`); source parameters are always passed by address,
+  the original (`srcParam`: a by-value or spilled copy would die with the
+  call); a borrowing call's value is read through its address (gexpr.hk:
+  a place, like a range loop's map entry); `let x = f()` binds the address
+  (`cvar`), no copy, no drop.
+- Verifier: functions using borrowed results are written `pending` by
+  verify.hk (own.hk's verdict only) until stage L teaches Verify.lean
+  several locks per symbol and results that keep their arguments'
+  borrows; honkverify counts them, and verify.sh fails if the compiler or
+  std uses one.
+- examples/borrow_results; errors borrow_* (use after change, needs from,
+  return a local, return another parameter, temporary source, moved,
+  &mut from a read parameter, interface, &&T, from an own parameter,
+  function value, field).
+
 ## Write sets (experimental)
 
 **Write sets** (2026-11-29, Phase 1 of the simplification plan; behind

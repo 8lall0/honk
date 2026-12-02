@@ -88,6 +88,9 @@ structure Facts where
   /-- functions used as values, with their interface parameters (which
   such a function must not replace: its callers are unknown) -/
   values : List (String × List String) := []
+  /-- functions written as `pending` (forms the verifier does not judge
+  yet: own.hk's verdict stands), with their headers -/
+  pending : List String := []
 
 /-! ## Reading the IR -/
 
@@ -220,6 +223,7 @@ partial def parseFns (ls : List (List String)) (acc : List Fn) (facts : Facts :=
   | ("native" :: f :: idxs) :: rest => parseFns rest acc { facts with natives := (f, idxs) :: facts.natives }
   | ["impl", ik, f] :: rest => parseFns rest acc { facts with impls := (ik, f) :: facts.impls }
   | ("value" :: f :: idxs) :: rest => parseFns rest acc { facts with values := (f, idxs) :: facts.values }
+  | ("pending" :: _ :: h) :: rest => parseFns rest acc { facts with pending := " ".intercalate h :: facts.pending }
   | ("fn" :: fid :: h) :: rest => do
     let ps := rest.takeWhile (fun l => l.head? == some "param")
     let rest1 := rest.drop ps.length

@@ -1,0 +1,442 @@
+// Borrowed results (Phase 2 of the simplification plan): a function's
+// result can be &T or &mut T, a borrow of (part of) one of its borrowed
+// parameters. Where it comes from is implicit when there is one candidate
+// (the receiver, else the only borrowed parameter that is not a number),
+// or named by a from clause: func f(a string, b string) &string from a, b.
+// A call's value is then a borrow of its source arguments: own.hk locks
+// them for as long as the result is used.
+module check
+
+import "fmt"
+import "load"
+import "strings"
+import "syntax"
+
+// BorrowSrc is one source of a function's borrowed results: parameter
+// Param (the receiver is 0 when there is one), and the fields followed from
+// it (Path, as placeOf writes it: ".src").
+struct BorrowSrc {
+    Param i64
+    Path  string
+}
+
+// hasBorrow reports whether one of rs is a borrow (&T).
+func (ts Types) hasBorrow(rs []i64) bool {
+    for r in rs {
+        if ts.list[r].Kind == KBorrow {
+            return true
+        }
+    }
+    return false
+}
+
+// unborrow is rs with each &T replaced by T: the types a call's results
+// have as values.
+func (ts Types) unborrow(rs []i64) []i64 {
+    let mut out []i64
+    for r in rs {
+        if ts.list[r].Kind == KBorrow {
+            append(mut out, ts.list[r].Elem)
+        } else {
+            append(mut out, r)
+        }
+    }
+    return out
+}
+
+// borrowMut reports whether one of rs is a &mut T.
+func (ts Types) borrowMut(rs []i64) bool {
+    for r in rs {
+        if ts.list[r].Kind == KBorrow && ts.list[r].Mut {
+            return true
+        }
+    }
+    return false
+}
+
+// numberLike: an integer, float, bool or rune (not a string): never the
+// implicit source of a borrowed result.
+func (ts Types) numberLike(t i64) bool {
+    let u = ts.u(t)
+    return ts.list[u].Kind == KBasic && u != TString && u != TError && !ts.isIface(u)
+}
+
+// borrowSources records where fd's borrowed results come from (Info.Sources),
+// or reports why they cannot. ps are its parameters (the receiver first),
+// rs its results.
+func (c mut Checker) borrowSources(fd syntax.FuncDecl, ps []PType, rs []i64) {
+    let fname = fd.Name
+    if !c.ts.hasBorrow(rs) {
+        if len(fd.From) > 0 {
+            c.errorf(fd.From[0].Pos, fmt.Sprintf("from names where a borrowed result (&T) comes from, but %v returns none", fname))
+        }
+        return
+    }
+    if !fd.HasBody {
+        c.errorf(fd.Pos, fmt.Sprintf("%v has no body: a native or C function cannot return a borrow (&T)", fname))
+        return
+    }
+    let mut names []string
+    if fd.HasRecv {
+        append(mut names, fd.Recv.Name)
+    }
+    for prm in fd.Params {
+        append(mut names, prm.Name)
+    }
+    let wantMut = c.ts.borrowMut(rs)
+    let mut srcs []BorrowSrc
+    if len(fd.From) == 0 {
+        let mut cands []i64
+        if fd.HasRecv && ps[0].Mode != syntax.ModeOwn {
+            append(mut cands, 0)
+        } else {
+            let mut first = 0
+            if fd.HasRecv {
+                first = 1
+            }
+            for i in first..len(ps) {
+                if ps[i].Mode != syntax.ModeOwn && !c.ts.numberLike(ps[i].T) && !(i == len(ps) - 1 && fd.Params[i - first].Variadic) {
+                    append(mut cands, i)
+                }
+            }
+        }
+        if len(cands) == 0 {
+            c.errorf(fd.Pos, fmt.Sprintf("%v returns a borrow (&T), but has no borrowed parameter for it to borrow from", fname))
+            return
+        }
+        if len(cands) > 1 {
+            let mut ns []string
+            for i in cands {
+                append(mut ns, names[i])
+            }
+            c.errorf(fd.Pos, fmt.Sprintf("%v returns a borrow (&T): say which parameters it borrows from, as in from %v", fname, strings.Join(ns, ", ")))
+            return
+        }
+        if wantMut && ps[cands[0]].Mode != syntax.ModeMut {
+            c.errorf(fd.Pos, fmt.Sprintf("%v returns a &mut borrow of %v, which is not a mut parameter", fname, names[cands[0]]))
+            return
+        }
+        append(mut srcs, BorrowSrc{ Param: cands[0], Path: "" })
+        c.info.Sources.set(fd.Id, srcs)
+        return
+    }
+    for src in fd.From {
+        let mut idx = -1
+        for i in 0..len(names) {
+            if names[i] == src.Name {
+                idx = i
+            }
+        }
+        if idx < 0 {
+            c.errorf(src.Pos, fmt.Sprintf("from %v: %v has no parameter %v", src.Name, fname, src.Name))
+            return
+        }
+        if ps[idx].Mode == syntax.ModeOwn {
+            c.errorf(src.Pos, fmt.Sprintf("from %v: %v is taken own, so it is gone when %v returns; a borrowed result comes from a borrowed parameter", src.Name, src.Name, fname))
+            return
+        }
+        if wantMut && ps[idx].Mode != syntax.ModeMut {
+            c.errorf(src.Pos, fmt.Sprintf("from %v: a &mut result needs a mut parameter, and %v is not one", src.Name, src.Name))
+            return
+        }
+        let mut t = ps[idx].T
+        let mut path = ""
+        for fld in src.Fields {
+            let n = c.ts.namedOf(t)
+            let mut fi = -1
+            if n >= 0 && c.ts.named[n].Kind == NStruct {
+                fi = fieldIndex(c.ts.named[n].FieldNames, fld)
+            }
+            if fi < 0 {
+                c.errorf(src.Pos, fmt.Sprintf("from %v%v: %v has no field %v", src.Name, path, c.ts.str(t), fld))
+                return
+            }
+            t = c.ts.named[n].Fields[fi]
+            path = path + "." + fld
+        }
+        for s in srcs {
+            if s.Param == idx && s.Path == path {
+                c.errorf(src.Pos, fmt.Sprintf("from %v%v is named twice", src.Name, path))
+                return
+            }
+        }
+        append(mut srcs, BorrowSrc{ Param: idx, Path: path })
+    }
+    c.info.Sources.set(fd.Id, srcs)
+}
+
+// callLet records let x = f() (or let x, ok = f()) where f returns a
+// borrow: the names at &T results are borrows (Info.CallLets), of f's
+// source arguments. Reports whether it is one.
+func (c mut Checker) callLet(s syntax.LetStmt) bool {
+    if s.Value is syntax.ECall(call) {
+        if !c.info.Calls.has(call.Id) {
+            return false
+        }
+        let ci, _ = c.info.Calls.get(call.Id)
+        if !c.ts.hasBorrow(ci.Results) {
+            return false
+        }
+        if s.MutBorrow {
+            c.errorf(s.Pos, fmt.Sprintf("%v returns a borrow: let %v = %v is already one (&mut T results can be changed through it)", exprString(call.Fun), s.Names[0].Name, exprString(s.Value)))
+        } else if s.Mut {
+            c.errorf(s.Pos, fmt.Sprintf("%v returns a borrow, so the name cannot be let mut (a &mut T result can be changed through it; clone it for a value of its own)", exprString(call.Fun)))
+        }
+        c.info.CallLets.set(s.Id, call.Id)
+        return true
+    }
+    return false
+}
+
+// returnBorrow checks a returned value for a borrowed result rt (&T): a
+// variable, field or element (own.hk checks that it is rooted in one of
+// the sources), or a call that itself returns a borrow.
+func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
+    let elem = c.ts.elem(rt)
+    if v is syntax.EIdent(id) {
+        if id.Name == "_" {
+            c.errorf(id.Pos, "_ as a borrowed result (not found) is not supported yet")
+            return
+        }
+    }
+    let t = c.valueOf(p, v, elem, "return")
+    if t == TInvalid {
+        return
+    }
+    if v is syntax.ECall(call) {
+        if c.info.Calls.has(call.Id) {
+            let ci, _ = c.info.Calls.get(call.Id)
+            if len(ci.Results) == 1 && c.ts.kind(ci.Results[0]) == KBorrow {
+                if c.ts.list[rt].Mut && !c.ts.list[ci.Results[0]].Mut {
+                    c.errorf(call.Pos, fmt.Sprintf("%v returns a read borrow (&%v), but this function returns &mut %v", exprString(call.Fun), c.ts.str(elem), c.ts.str(elem)))
+                }
+                return
+            }
+        }
+    }
+    let pl = c.placeOf(v)
+    if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
+        c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a borrow (&%v): only a variable, field or element of a borrowed parameter can", exprString(v), c.ts.str(elem)))
+        return
+    }
+    if c.ts.list[rt].Mut && !pl.mutable {
+        c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as &mut %v: it is not mutable here", exprString(v), c.ts.str(elem)))
+    }
+    c.info.RetBorrows.set(exprId(v), true)
+}
+
+// SrcArg is an argument a borrowed result borrows from: the argument (or
+// receiver) expression, and the fields followed from it (BorrowSrc.Path).
+struct SrcArg {
+    X    syntax.Expr
+    Path string
+}
+
+// borrowCallOf reports whether e is a call whose single result is a borrow
+// (&T), with its CallInfo.
+func (c Checker) borrowCallOf(e syntax.Expr) (CallInfo, bool) {
+    if e is syntax.ECall(call) {
+        if c.info.Calls.has(call.Id) {
+            let ci, _ = c.info.Calls.getClone(call.Id)
+            if len(ci.Results) == 1 && c.ts.list[ci.Results[0]].Kind == KBorrow {
+                return ci, true
+            }
+        }
+    }
+    return CallInfo{}, false
+}
+
+// srcArgs lists what the borrowed results of call (described by ci)
+// borrow: its source arguments, from the callee's Info.Sources.
+func (c Checker) srcArgs(call syntax.CallExpr, ci CallInfo) []SrcArg {
+    let mut out []SrcArg
+    if ci.Func < 0 || !c.info.Sources.has(ci.Func) {
+        return out
+    }
+    let srcs, _ = c.info.Sources.get(ci.Func)
+    for s in srcs {
+        let mut i = s.Param
+        if ci.HasRecv {
+            if i == 0 {
+                if call.Fun is syntax.ESelector(sel) {
+                    append(mut out, SrcArg{ X: unbox(clone(sel.X)), Path: s.Path })
+                }
+                continue
+            }
+            i--
+        }
+        if i < len(call.Args) {
+            append(mut out, SrcArg{ X: clone(call.Args[i].X), Path: s.Path })
+        }
+    }
+    return out
+}
+
+// exprSrcArgs is srcArgs for an expression that is a borrowing call, else
+// nothing.
+func (c Checker) exprSrcArgs(e syntax.Expr) []SrcArg {
+    let ci, ok = c.borrowCallOf(e)
+    if ok {
+        if e is syntax.ECall(call) {
+            return c.srcArgs(call, ci)
+        }
+    }
+    let none []SrcArg
+    return none
+}
+
+// olockCall starts the borrows of let x = f() (Info.CallLets): each name at
+// a &T result locks f's source arguments (a source that is a temporary is
+// an error: the borrow would outlive it).
+func (c mut Checker) olockCall(s syntax.LetStmt, st mut OState) {
+    let cid, _ = c.info.CallLets.get(s.Id)
+    let ci, _ = c.info.Calls.getClone(cid)
+    if s.Value is syntax.ECall(call) {
+        let srcs = c.srcArgs(call, ci)
+        for i in 0..len(s.Names) {
+            if i >= len(ci.Results) || c.ts.list[ci.Results[i]].Kind != KBorrow || s.Names[i].Name == "_" || s.Names[i].Check {
+                continue
+            }
+            let sym = c.defOf(s.Names[i].Id)
+            for sa in srcs {
+                let spl = c.placeOf(sa.X)
+                if spl.constant {
+                    continue // a constant lives as long as the program
+                }
+                if !spl.isPlace || spl.root < 0 {
+                    c.errorf(exprPos(sa.X), fmt.Sprintf("%v borrows from %v, which is a temporary (gone at the end of this statement): store it in a variable first", s.Names[i].Name, exprString(sa.X)))
+                    continue
+                }
+                c.olock(sym, sa.X, sa.Path, mut st)
+            }
+            st.st.set(sym, sOwned)
+            let _, _ = st.at.del(sym)
+        }
+    }
+}
+
+// oreturnBorrow checks a value returned for a borrowed result: what it
+// names (through local borrows, and through calls that return borrows) must
+// lie inside one of the function's sources.
+func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
+    if !c.info.Sources.has(c.oFn) || !c.info.Params.has(c.oFn) {
+        return
+    }
+    let srcs, _ = c.info.Sources.get(c.oFn)
+    let psyms, _ = c.info.Params.get(c.oFn)
+    let mut places []OLock
+    let sas = c.exprSrcArgs(v)
+    if len(sas) > 0 {
+        for sa in sas {
+            let spl = c.placeOf(sa.X)
+            if !spl.isPlace || spl.root < 0 {
+                c.errorf(exprPos(v), fmt.Sprintf("%v borrows from %v, a temporary: it cannot be returned", exprString(v), exprString(sa.X)))
+                return
+            }
+            let mut ch []i64
+            for l in c.resolveAll(spl.root, spl.path + sa.Path, mut ch) {
+                append(mut places, l)
+            }
+        }
+    } else {
+        let pl = c.placeOf(v)
+        if !pl.isPlace || pl.root < 0 {
+            return // reported by the checker
+        }
+        let mut ch []i64
+        places = c.resolveAll(pl.root, pl.path, mut ch)
+    }
+    for l in places {
+        let mut ok = false
+        for s in srcs {
+            if s.Param < len(psyms) && psyms[s.Param] == l.root && strings.HasPrefix(l.path, s.Path) {
+                ok = true
+            }
+        }
+        if !ok {
+            let mut names []string
+            for s in srcs {
+                if s.Param < len(psyms) {
+                    append(mut names, c.syms[psyms[s.Param]].Name + s.Path)
+                }
+            }
+            let mut isParam = false
+            for ps in psyms {
+                if ps == l.root {
+                    isParam = true
+                }
+            }
+            if !isParam {
+                c.errorf(exprPos(v), fmt.Sprintf("%v cannot be returned as a borrow: it is (part of) a local variable, gone when the function returns; a borrowed result comes from %v", exprString(v), strings.Join(names, ", ")))
+                return
+            }
+            c.errorf(exprPos(v), fmt.Sprintf("%v is returned as a borrow, but it is part of %v, not of %v (where the result borrows from: add it to from)", exprString(v), c.syms[l.root].Name, strings.Join(names, ", ")))
+            return
+        }
+    }
+}
+
+// ---------- backend ----------
+
+// srcParam reports whether parameter i of function fid (the receiver is 0)
+// is a source of its borrowed results: passed by address, always the
+// original (a by-value copy would die with the call).
+func (g Gen) srcParam(fid i64, i i64) bool {
+    if fid < 0 || !g.c.info.Sources.has(fid) {
+        return false
+    }
+    let srcs, _ = g.c.info.Sources.get(fid)
+    for s in srcs {
+        if s.Param == i {
+            return true
+        }
+    }
+    return false
+}
+
+// borrowCall reports whether call's single result is a borrow (&T): its
+// value is an address, read as a place.
+func (g Gen) borrowCall(call syntax.CallExpr) bool {
+    if !g.c.info.Calls.has(call.Id) {
+        return false
+    }
+    let ci, _ = g.c.info.Calls.get(call.Id)
+    return len(ci.Results) == 1 && g.c.ts.kind(ci.Results[0]) == KBorrow
+}
+
+// borrowAddr is the address returned for a borrowed result: the place e
+// names (a variable, field or element of a source, or what a borrowing call
+// returns).
+func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr) string {
+    let a, _, ok = g.place(p, e)
+    if !ok {
+        g.errorf(exprPos(e), sp("returning %s as a borrow", exprString(e)))
+        return "null"
+    }
+    return a
+}
+
+// borrowPlace is the place a borrowing call names: somewhere inside its
+// source argument (opaque: a field or element of it is still all of it).
+// With several sources, or a source that is not a place, it is a place
+// with no root (a temporary's part, or untracked: let borrows refuse it).
+func (c Checker) borrowPlace(call syntax.CallExpr, ci CallInfo) PlaceInfo {
+    let m = c.ts.list[ci.Results[0]].Mut
+    let srcs = c.srcArgs(call, ci)
+    if len(srcs) == 1 {
+        let mut base = c.placeOf(srcs[0].X)
+        if base.isPlace && base.root >= 0 {
+            if !base.opaque {
+                base.path = base.path + srcs[0].Path
+            }
+            base.mutable = m
+            base.direct = false
+            base.opaque = true
+            base.constant = false
+            base.view = false
+            base.stringByte = false
+            return base
+        }
+    }
+    return PlaceInfo{ isPlace: true, root: -1, mutable: m, opaque: true }
+}

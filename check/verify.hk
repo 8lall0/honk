@@ -91,6 +91,8 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     let mut none map[i64]i64
     c.vclos = none
     truncate(mut c.vlitBodies, 0)
+    let start = len(c.vlines)
+    c.vPending = c.info.Sources.has(fd.Id)
     c.vemit(fmt.Sprintf("fn %v %v:%v %v", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
     let mut ps, _ = c.info.Params.getClone(fd.Id)
     for k in 0..len(ps) {
@@ -115,6 +117,12 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
         c.vstmt(p, s)
     }
     c.vemit("end")
+    if c.vPending {
+        // borrowed results (&T): judged by own.hk only until the verifier
+        // knows them (the simplification plan's Phase 2, stage L)
+        truncate(mut c.vlines, start)
+        c.vemit(fmt.Sprintf("pending %v %v:%v %v borrowed-results", fd.Id, c.fileNames[fd.Pos.File], fd.Pos.Line, funcName(fd)))
+    }
 }
 
 func (c mut Checker) vemit(line string) {
@@ -693,6 +701,9 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
+    if c.ts.hasBorrow(ci.Results) {
+        c.vPending = true
+    }
     let mut callee = "v" // a function value: not seen
     if ci.Kind == CallBuiltin {
         callee = "b:" + ci.Name

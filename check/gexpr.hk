@@ -84,6 +84,12 @@ func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
             return v, t, false
         }
         syntax.ECall(call) {
+            if g.borrowCall(call) {
+                let a, t, _ = g.place(p, e)
+                let v = g.newTmp()
+                g.emit(sp("%s = load %s, ptr %s", v, g.typeOf(t, call.Pos), a))
+                return v, t, false
+            }
             let v, types = g.call(p, call)
             if len(types) != 1 {
                 g.errorf(call.Pos, "this call as a value")
@@ -348,7 +354,7 @@ func (g Gen) isPlaceExpr(e syntax.Expr) bool {
             return !g.c.info.Insts.has(x.Id) && !g.c.info.GenVariants.has(x.Id) // Max[i64], None[i64] are values
         }
         syntax.ECall(call) {
-            return isEntryCall(call) // a range loop's map entry
+            return isEntryCall(call) || g.borrowCall(call) // a range loop's map entry; a call returning &T
         }
         else {
             return false
@@ -442,6 +448,10 @@ func (g mut Gen) place(p load.Program, e syntax.Expr) (string, i64, bool) {
             return fp, g.c.ts.named[n].Fields[i], true
         }
         syntax.ECall(call) {
+            if g.borrowCall(call) {
+                let v, ts = g.call(p, call)
+                return v, g.c.ts.elem(ts[0]), true
+            }
             let a, t, _ = g.entryPlace(p, call)
             return a, t, true
         }
@@ -1815,7 +1825,11 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         sig = s
         let rf = recvFun(call.Fun)
         if rf is syntax.ESelector(sel) {
-            if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (g.callMayAlias(ci) || g.impureFrom(call, 0)) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
+            if ci.Recv.Mode == syntax.ModeRead && g.srcParam(ci.Func, 0) {
+                // a borrowed result may point into it: the original, by address
+                let addr, _ = g.subject(p, sel.X)
+                append(mut args, "ptr " + addr)
+            } else if ci.Recv.Mode == syntax.ModeRead && g.byPtr(ci.Recv.T) && g.c.isCopy(ci.Recv.T) && g.needsDrop(ci.Recv.T) && (g.callMayAlias(ci) || g.impureFrom(call, 0)) && !g.c.info.DerefArgs.has(exprId(sel.X)) {
                 // a counted copy receiver: counted, as the call or its
                 // arguments may change the original
                 let rv, rt = g.move(p, sel.X)
@@ -1878,6 +1892,16 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         g.noAlias = !mayAlias
         g.laterImpure = g.impureFrom(call, i + 1)
         g.callRoots(call, ci) // again: an argument's own calls change them
+        let mut si = i
+        if ci.HasRecv {
+            si = i + 1
+        }
+        if ci.Params[i].Mode == syntax.ModeRead && g.srcParam(ci.Func, si) {
+            // a borrowed result may point into it: the original, by address
+            let a, _ = g.subject(p, call.Args[i].X)
+            append(mut args, "ptr " + a)
+            continue
+        }
         append(mut args, g.arg(p, call.Args[i].X, ci.Params[i]))
     }
     g.mutRoots = savedRoots

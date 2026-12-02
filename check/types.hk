@@ -20,10 +20,11 @@ let KMap = 4
 let KChan = 5
 let KFunc = 6
 let KTuple = 7
-let KArray = 8  // [N]T: N elements stored in place
-let KRc = 9     // rc T: a shared handle to a counted T
-let KWeak = 10  // weak T: an rc T's value, if it is still there
-let KConst = 11 // a constant argument of a [N i64] parameter (its value in Len)
+let KArray = 8   // [N]T: N elements stored in place
+let KRc = 9      // rc T: a shared handle to a counted T
+let KWeak = 10   // weak T: an rc T's value, if it is still there
+let KConst = 11  // a constant argument of a [N i64] parameter (its value in Len)
+let KBorrow = 12 // &T or &mut T (Mut): a borrowed result; Elem is T
 
 // the predeclared types, at fixed indexes
 let TInvalid = 0
@@ -78,6 +79,7 @@ struct TypeInfo {
     Named    i64  // index in Types.named
     Defined  bool // a defined type (type Duration i64): a basic type of its own, Named its methods
     Base     i64  // a defined type's underlying basic type
+    Mut      bool // a borrow: &mut T
 }
 
 // named kinds
@@ -246,6 +248,13 @@ func (ts mut Types) mapOf(key i64, val i64) i64 {
 
 func (ts mut Types) rcOf(elem i64) i64 {
     return ts.add(fmt.Sprintf("r%v", elem), TypeInfo{ Kind: KRc, Elem: elem })
+}
+
+func (ts mut Types) borrowOf(elem i64, m bool) i64 {
+    if m {
+        return ts.add(fmt.Sprintf("B%v", elem), TypeInfo{ Kind: KBorrow, Elem: elem, Mut: true })
+    }
+    return ts.add(fmt.Sprintf("b%v", elem), TypeInfo{ Kind: KBorrow, Elem: elem })
 }
 
 func (ts mut Types) weakOf(elem i64) i64 {
@@ -471,6 +480,11 @@ func (ts Types) str(t i64) string {
         return "rc " + ts.str(ts.list[t].Elem)
     } else if k == KWeak {
         return "weak " + ts.str(ts.list[t].Elem)
+    } else if k == KBorrow {
+        if ts.list[t].Mut {
+            return "&mut " + ts.str(ts.list[t].Elem)
+        }
+        return "&" + ts.str(ts.list[t].Elem)
     } else if k == KFunc {
         return ts.funcString(t, 0)
     }

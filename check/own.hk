@@ -298,7 +298,12 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
     }
     c.wStart(fd)
     truncate(mut c.ownLoops, 0)
+    c.oFn = fd.Id
+    let sig, _ = c.info.Sigs.get(fd.Id)
+    c.oResults = clone(c.ts.list[sig].Results)
     let _ = c.oblock(p, fd.Body, OState{})
+    c.oFn = -1
+    truncate(mut c.oResults, 0)
 }
 
 func (c mut Checker) oblock(p load.Program, b syntax.Block, st0 own OState) OState {
@@ -386,6 +391,11 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
         }
         syntax.SReturn(r) {
             for i in 0..len(r.Values) {
+                if i < len(c.oResults) && c.ts.kind(c.oResults[i]) == KBorrow && len(r.Values) == len(c.oResults) {
+                    c.oread(p, r.Values[i], mut st)
+                    c.oreturnBorrow(r.Values[i], mut st)
+                    continue
+                }
                 c.omove(p, r.Values[i], mut st)
             }
             st.dead = true
@@ -487,12 +497,16 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
             borrow = true
         }
     }
+    let callLet = c.info.CallLets.has(s.Id)
     if !isNone(s.Value) {
-        if len(s.Names) > 1 || borrow {
+        if len(s.Names) > 1 || borrow || callLet {
             c.oread(p, s.Value, mut st)
         } else {
             c.omove(p, s.Value, mut st)
         }
+    }
+    if callLet {
+        c.olockCall(s, mut st) // the names at &T results borrow f's sources
     }
     if c.info.GetBorrows.has(s.Id) {
         // v borrows an entry: changes to the map invalidate it
@@ -827,8 +841,10 @@ func (c mut Checker) ofuncLit(p load.Program, fl syntax.FuncLit, st mut OState) 
     append(mut c.ownLits, fl.Id)
     append(mut c.ownLitBodies, clone(fl.Body))
     let savedLoops = take(mut c.ownLoops)
+    let savedRes = take(mut c.oResults) // a literal's returns are its own
     let _ = c.oblock(p, fl.Body, OState{})
     c.ownLoops = savedLoops
+    c.oResults = savedRes
     if c.ownLit(fl) {
         // the closure changes its own copies of these: the variables here
         // keep their values, which is not what a Go programmer expects
@@ -891,6 +907,14 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let known = c.info.Types.has(id)
     let t = c.typeOf(e)
     let pl = c.placeOf(e)
+    let _, bcall = c.borrowCallOf(e)
+    if bcall {
+        c.oread(p, e, mut st)
+        if known && t != TInvalid && !c.isCopy(t) {
+            c.errorf(exprPos(e), fmt.Sprintf("%v is a borrow (&%v): it can be read, passed on or bound by let, not moved or stored; clone(%v) makes a %v of its own", exprString(e), c.ts.str(t), exprString(e), c.ts.str(t)))
+        }
+        return
+    }
     if isView(e) {
         c.oread(p, e, mut st)
         if known && t != TInvalid {
@@ -1112,6 +1136,25 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
     c.oread(p, x, mut st)
     if c.closureLit(x) >= 0 {
         c.oclosureArg(x, mut borrows, fname) // its captures, not the binding
+        return
+    }
+    let srcs = c.exprSrcArgs(x)
+    if len(srcs) > 0 {
+        // f(...) returns a borrow: the call borrows what it borrows
+        for sa in srcs {
+            let spl = c.placeOf(sa.X)
+            if !spl.isPlace || spl.root < 0 || spl.constant {
+                continue // a temporary: it lives to the end of the statement
+            }
+            if mode == syntax.ModeMut {
+                c.ochangeSub(sa.X, sa.Path, exprPos(x), mut st)
+            }
+            let mut ch []i64
+            let ls = c.resolveAll(spl.root, spl.path + sa.Path, mut ch)
+            for l in ls {
+                c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut, desc: exprString(x), var: spl.root, own_: spl.path + sa.Path }, exprPos(x), mut borrows, fname)
+            }
+        }
         return
     }
     if !pl.isPlace || pl.root < 0 || pl.constant {
@@ -1370,6 +1413,30 @@ func (c Checker) resolve(root0 i64, path0 string, chain mut []i64) (i64, string)
     }
 }
 
+// resolveAll is resolve for a place whose root may be a borrow of several
+// sources (a borrowed result from a, b): every storage it may name, each as
+// an OLock's root and path. chain receives the borrows it went through.
+func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
+    let mut out []OLock
+    let mut found = false
+    for i in 0..len(c.ownLocks) {
+        if c.ownLocks[i].sym == root {
+            if !found {
+                append(mut chain, root)
+            }
+            found = true
+            let sub = c.resolveAll(c.ownLocks[i].root, c.ownLocks[i].path + path, mut chain)
+            for l in sub {
+                append(mut out, l)
+            }
+        }
+    }
+    if !found {
+        append(mut out, OLock{ sym: -1, root: root, path: path })
+    }
+    return out
+}
+
 // olock starts a borrow: binding sym of the place e, plus sub (a payload).
 func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
     let pl = c.placeOf(e)
@@ -1377,8 +1444,10 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
         return
     }
     let mut chain []i64
-    let root, path = c.resolve(pl.root, pl.path + sub, mut chain)
-    append(mut c.ownLocks, OLock{ sym: sym, root: root, path: path, desc: exprString(e) })
+    let ls = c.resolveAll(pl.root, pl.path + sub, mut chain)
+    for l in ls {
+        append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: exprString(e) })
+    }
     st.st.set(sym, sOwned)
     let _, _ = st.at.del(sym)
 }
@@ -1398,19 +1467,23 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
     }
     c.noteMutCapture(pl.root)
     let mut chain []i64
-    let root, path = c.resolve(pl.root, pl.path + sub, mut chain)
-    c.wNote(root, path)
-    for i in 0..len(c.ownLocks) {
-        let l = c.ownLocks[i].sym
-        let mut through = false
-        for j in 0..len(chain) {
-            if chain[j] == l {
-                through = true
+    let targets = c.resolveAll(pl.root, pl.path + sub, mut chain)
+    for tg in targets {
+        let root = tg.root
+        let path = tg.path
+        c.wNote(root, path)
+        for i in 0..len(c.ownLocks) {
+            let l = c.ownLocks[i].sym
+            let mut through = false
+            for j in 0..len(chain) {
+                if chain[j] == l {
+                    through = true
+                }
             }
-        }
-        if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
-            st.st.set(l, sMoved)
-            st.at.set(l, pos)
+            if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
+                st.st.set(l, sMoved)
+                st.at.set(l, pos)
+            }
         }
     }
 }

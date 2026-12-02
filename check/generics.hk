@@ -225,7 +225,7 @@ func (c Checker) hasArchetype(t i64, depth i64) bool {
         return false
     }
     let k = c.ts.kind(t)
-    if k == KSlice || k == KArray || k == KPointer || k == KChan || k == KRc || k == KWeak {
+    if k == KSlice || k == KArray || k == KPointer || k == KChan || k == KRc || k == KWeak || k == KBorrow {
         return c.hasArchetype(c.ts.elem(t), depth + 1)
     }
     if k == KMap {
@@ -496,6 +496,11 @@ func (c mut Checker) unifyType(te syntax.TypeExpr, t i64, index map[string]i64, 
         }
         syntax.TWeak(x) {
             if c.ts.kind(t) == KWeak {
+                c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
+            }
+        }
+        syntax.TBorrow(x) {
+            if c.ts.kind(t) == KBorrow {
                 c.unifyType(x.Elem, c.ts.elem(t), index, mut targs)
             }
         }

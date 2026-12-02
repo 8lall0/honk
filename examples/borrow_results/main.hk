@@ -1,0 +1,112 @@
+// Borrowed results: a function can return a borrow (&T, &mut T) of one of
+// its borrowed parameters; the caller's binding borrows what the call's
+// source arguments are, for as long as it is used.
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Name string
+    Tags []string
+    Done bool
+}
+
+struct Store {
+    Tasks []Task
+}
+
+// Last borrows the receiver's last task (from s: the receiver is the one candidate)
+func (s Store) Last() &Task {
+    return s.Tasks[len(s.Tasks) - 1]
+}
+
+// At borrows task i mutably
+func (s mut Store) At(i i64) &mut Task {
+    return s.Tasks[i]
+}
+
+// Longest borrows one of two strings: both are named
+func Longest(a string, b string) &string from a, b {
+    if len(a) >= len(b) {
+        return a
+    }
+    return b
+}
+
+// FirstTag follows a borrow through another borrowing call
+func FirstTag(s Store) &string {
+    let t = s.Last()
+    return t.Tags[0]
+}
+
+struct Pair {
+    Left  []i64
+    Right []i64
+}
+
+// RightOf borrows only one field of p
+func RightOf(p Pair) &[]i64 from p.Right {
+    return p.Right
+}
+
+struct Stack[T any] {
+    items []T
+}
+
+func (s Stack[T]) Top() &T {
+    return s.items[len(s.items) - 1]
+}
+
+func (s mut Stack[T]) TopMut() &mut T {
+    return s.items[len(s.items) - 1]
+}
+
+func bump(t mut Task) {
+    t.ID += 100
+}
+
+func count(t Task) i64 {
+    return len(t.Tags)
+}
+
+func main() {
+    let mut st = Store{}
+    append(mut st.Tasks, Task{ ID: 1, Name: "paint", Tags: []string{"home"} })
+    append(mut st.Tasks, Task{ ID: 2, Name: "report", Tags: []string{"work", "q4"} })
+
+    let last = st.Last()
+    fmt.Println(last.ID, last.Name, len(last.Tags))
+
+    let t = st.At(0)
+    t.Done = true
+    append(mut t.Tags, "weekend")
+    fmt.Println(st.Tasks[0].Done, st.Tasks[0].Tags)
+
+    let a = "short"
+    let b = "much longer"
+    let l = Longest(a, b)
+    fmt.Println(l, len(Longest(a, "x")))
+
+    fmt.Println(FirstTag(st), st.Last().Name)
+
+    let mut p = Pair{ Left: []i64{1}, Right: []i64{2, 3} }
+    let r = RightOf(p)
+    append(mut p.Left, 9) // the result borrows p.Right only
+    fmt.Println(r, p.Left)
+
+    // generic, and a borrowing call used as a place
+    let mut s = Stack[string]{}
+    append(mut s.items, "a", "b")
+    fmt.Println(s.Top())
+    let top = s.TopMut()
+    top = "B"
+    fmt.Println(s.items)
+    st.At(0).ID = 7
+    bump(mut st.At(0))
+    append(mut st.At(0).Tags, "y")
+    fmt.Println(st.Tasks[0].ID, count(st.Last()))
+    for tag in st.At(0).Tags {
+        fmt.Println(tag)
+    }
+}

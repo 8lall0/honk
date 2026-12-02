@@ -102,6 +102,9 @@ struct Info {
     LetTypes      map[i64]i64
     LetBorrows    map[i64]bool        // LetStmt → its single name borrows the value's place
     GetBorrows    map[i64]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
+    Sources       map[i64][]BorrowSrc // FuncDecl with a borrowed result (&T) → where it borrows from
+    CallLets      map[i64]i64         // let x = f() where f returns &T (LetStmt → the call): x is that borrow
+    RetBorrows    map[i64]bool        // a returned place for a &T result: its address is returned
     GetMuts       map[i64]bool        // ... with m.getMut(k): a mutable borrow
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
     GetMutZeros   map[i64]syntax.Expr // ... and that zero value (.zero())
@@ -252,6 +255,10 @@ struct Checker {
     heldSet         map[i64]bool
     heldPending     []heldCtx          // match held statements waiting for their arms
     directTypes     map[i64]i64        // a type expression an expansion made → the type it names
+    borrowTop       bool               // resolveType: a &T is allowed here (a function's result)
+    oFn             i64                // own.hk: the function being checked (-1 in none)
+    oResults        []i64              // ... its results (empty inside a function literal)
+    vPending        bool               // verify.hk: the function uses borrowed results (not judged yet)
     genMethodTmpls  map[string]i64     // "named.Method" → a method with type parameters of its own (its template)
     typeInsts       map[string]i64     // generic struct or enum and type arguments → the instance type
     instOf          map[i64]i64        // an instance's named index → its generic type symbol
@@ -1069,7 +1076,20 @@ func (c Checker) declLoc(p load.Program, n i64) Loc {
 }
 
 func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i64) i64 {
+    let borrowOK = c.borrowTop
+    c.borrowTop = false
     match te {
+        syntax.TBorrow(bt) {
+            if !borrowOK {
+                c.errorf(bt.Pos, "&T is allowed only as a result of a function or method (not yet in interface methods, function types, fields or elements)")
+                return TInvalid
+            }
+            let e = c.resolveType(p, bt.Elem, m, f)
+            if e == TInvalid {
+                return TInvalid
+            }
+            return c.ts.borrowOf(e, bt.Mut)
+        }
         syntax.TNamed(nt) {
             if c.directTypes.has(nt.Id) {
                 let t, _ = c.directTypes.get(nt.Id) // named by an expansion (match held)
@@ -1540,8 +1560,10 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m i64, f i64)
     let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
     let mut rs []i64
     for i in 0..len(fd.Results) {
+        c.borrowTop = true
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
+    c.borrowSources(fd, ps, rs)
     let cloneBad = fd.HasRecv && fd.Name == "clone" && len(rs) == 1 && n >= 0 && rs[0] != c.ts.named[n].T
     let sig = c.ts.function(ps, rs, variadic)
     if fd.HasRecv && n >= 0 && len(fd.TypeParams) == 0 {
