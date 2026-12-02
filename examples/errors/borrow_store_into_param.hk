@@ -1,0 +1,17 @@
+// expect: cannot store src[0] into out: it borrows something its caller does not know out borrows (only borrows read from out can go back into it)
+module main
+
+import "fmt"
+
+struct Task { ID i64; Tags []string }
+
+func collect(out mut []&Task, src []Task) {
+    append(mut out, src[0])
+}
+
+func main() {
+    let ts = []Task{Task{ ID: 1 }}
+    let mut shown []&Task
+    collect(mut shown, ts)
+    fmt.Println(len(shown))
+}

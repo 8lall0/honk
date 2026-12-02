@@ -107,6 +107,7 @@ struct Info {
     RetBorrows    map[i64]bool        // a returned place for a &T result: its address is returned
     AbsentRets    map[i64]bool        // return _ for a &T result (the Ident): not found
     AbsentSlots   map[i64]bool        // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
+    TakeBorrows   map[i64]i64         // a place (or borrowing call) where a &T is expected → that &T: its address is the value
     GetMuts       map[i64]bool        // ... with m.getMut(k): a mutable borrow
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
     GetMutZeros   map[i64]syntax.Expr // ... and that zero value (.zero())
@@ -257,10 +258,12 @@ struct Checker {
     heldSet         map[i64]bool
     heldPending     []heldCtx          // match held statements waiting for their arms
     directTypes     map[i64]i64        // a type expression an expansion made → the type it names
-    borrowTop       bool               // resolveType: a &T is allowed here (a function's result)
+    borrowWhy       string             // resolveType: where a &T is not allowed ("" : it is)
     oFn             i64                // own.hk: the function being checked (-1 in none)
     oResults        []i64              // ... its results (empty inside a function literal)
     vPending        bool               // verify.hk: the function uses borrowed results (not judged yet)
+    valLocks        []OLock            // own.hk: what holders of borrow values (&T, []&T) point to, for the whole function
+    inPlace         bool               // own.hk: the change being recorded keeps the place where it is (an assignment, a mut argument)
     genMethodTmpls  map[string]i64     // "named.Method" → a method with type parameters of its own (its template)
     typeInsts       map[string]i64     // generic struct or enum and type arguments → the instance type
     instOf          map[i64]i64        // an instance's named index → its generic type symbol
@@ -364,7 +367,7 @@ func Check(p load.Program) Checker {
     for loc in clone(c.pendingDefined) {
         let d = p.Modules[loc.Mod].Files[loc.File].Types[loc.Idx]
         let t, _ = c.info.NamedOf.get(d.Id)
-        let under = c.resolveType(p, d.Under, loc.Mod, loc.File)
+        let under = c.resolveNoBorrow(p, d.Under, loc.Mod, loc.File, "a defined type (not yet)")
         if under != TInvalid {
             c.ts.fillDefined(t, under)
         }
@@ -930,7 +933,7 @@ func (c mut Checker) resolveNamed(p load.Program, m i64) {
                     c.errorf(p.Modules[m].Files[f].Structs[i].Fields[j].Pos, fmt.Sprintf("duplicate field %v in struct %v", name, p.Modules[m].Files[f].Structs[i].Name))
                 }
                 seen.set(name, true)
-                let ft = c.resolveType(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f)
+                let ft = c.resolveNoBorrow(p, p.Modules[m].Files[f].Structs[i].Fields[j].Type, m, f, "a struct field (not yet)")
                 append(mut c.ts.named[n].Fields, ft)
             }
             // std/simd's vectors: no ordering, no map keys (see types.hk)
@@ -946,7 +949,7 @@ func (c mut Checker) resolveNamed(p load.Program, m i64) {
             for let mut j = 0; j < len(p.Modules[m].Files[f].Enums[i].Variants); j++ {
                 let mut ts []i64
                 for let mut k = 0; k < len(p.Modules[m].Files[f].Enums[i].Variants[j].Fields); k++ {
-                    append(mut ts, c.resolveType(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f))
+                    append(mut ts, c.resolveNoBorrow(p, p.Modules[m].Files[f].Enums[i].Variants[j].Fields[k], m, f, "an enum variant (not yet)"))
                 }
                 append(mut c.ts.named[n].VFields, ts)
             }
@@ -1003,7 +1006,7 @@ func (c mut Checker) ifaceOwn(p load.Program, n i64, id syntax.InterfaceDecl, vi
         let variadic = c.paramTypes(p, id.Methods[i].Params, m, f, mut ps)
         let mut rs []i64
         for let mut j = 0; j < len(id.Methods[i].Results); j++ {
-            append(mut rs, c.resolveType(p, id.Methods[i].Results[j], m, f))
+            append(mut rs, c.resolveNoBorrow(p, id.Methods[i].Results[j], m, f, "an interface method's result (not yet)"))
         }
         let sig = c.ts.function(ps, rs, variadic)
         if id.Methods[i].Name == "drop" || id.Methods[i].Name == "clone" {
@@ -1077,13 +1080,20 @@ func (c Checker) declLoc(p load.Program, n i64) Loc {
     return Loc{ Mod: m, File: f, Idx: -1 }
 }
 
+// resolveNoBorrow is resolveType where a &T is not allowed (why says where).
+func (c mut Checker) resolveNoBorrow(p load.Program, te syntax.TypeExpr, m i64, f i64, why string) i64 {
+    let saved = c.borrowWhy
+    c.borrowWhy = why
+    let t = c.resolveType(p, te, m, f)
+    c.borrowWhy = saved
+    return t
+}
+
 func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i64) i64 {
-    let borrowOK = c.borrowTop
-    c.borrowTop = false
     match te {
         syntax.TBorrow(bt) {
-            if !borrowOK {
-                c.errorf(bt.Pos, "&T is allowed only as a result of a function or method (not yet in interface methods, function types, fields or elements)")
+            if c.borrowWhy != "" {
+                c.errorf(bt.Pos, fmt.Sprintf("&T is not allowed in %v", c.borrowWhy))
                 return TInvalid
             }
             let e = c.resolveType(p, bt.Elem, m, f)
@@ -1100,7 +1110,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             return c.resolveNamedType(p, nt, m, f)
         }
         syntax.TPtr(pt) {
-            let e = c.resolveType(p, pt.Elem, m, f)
+            let e = c.resolveNoBorrow(p, pt.Elem, m, f, "a box (*T)")
             return c.ts.pointer(e)
         }
         syntax.TSlice(st) {
@@ -1116,27 +1126,27 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             return c.ts.array(n, e)
         }
         syntax.TMap(mt) {
-            let k = c.resolveType(p, mt.Key, m, f)
+            let k = c.resolveNoBorrow(p, mt.Key, m, f, "a map")
             if k != TInvalid {
                 // checked once every type's fields are resolved
                 append(mut c.mapKeys, MapKeyUse{ T: k, Pos: mt.Pos })
             }
-            let v = c.resolveType(p, mt.Val, m, f)
+            let v = c.resolveNoBorrow(p, mt.Val, m, f, "a map")
             return c.ts.mapOf(k, v)
         }
         syntax.TChan(ct) {
-            let e = c.resolveType(p, ct.Elem, m, f)
+            let e = c.resolveNoBorrow(p, ct.Elem, m, f, "a channel")
             return c.ts.chanOf(e)
         }
         syntax.TRc(rt) {
-            let e = c.resolveType(p, rt.Elem, m, f)
+            let e = c.resolveNoBorrow(p, rt.Elem, m, f, "an rc")
             if e == TInvalid {
                 return TInvalid
             }
             return c.ts.rcOf(e)
         }
         syntax.TWeak(wt) {
-            let e = c.resolveType(p, wt.Elem, m, f)
+            let e = c.resolveNoBorrow(p, wt.Elem, m, f, "a weak")
             if e == TInvalid {
                 return TInvalid
             }
@@ -1158,7 +1168,7 @@ func (c mut Checker) resolveType(p load.Program, te syntax.TypeExpr, m i64, f i6
             }
             let mut rs []i64
             for i in 0..len(ft.Results) {
-                append(mut rs, c.resolveType(p, ft.Results[i], m, f))
+                append(mut rs, c.resolveNoBorrow(p, ft.Results[i], m, f, "a function type's result (not yet)"))
             }
             return c.ts.function(ps, rs, variadic)
         }
@@ -1494,7 +1504,7 @@ func (c mut Checker) signatures(p load.Program, m i64) {
 // (func (e mut Encoder) Encode[T any](v T) error): each call infers or
 // names them and calls an instance (genericMethodCall).
 func (c mut Checker) genericMethodDecl(p load.Program, fd syntax.FuncDecl, m i64, f i64) {
-    let rt = c.resolveType(p, fd.Recv.Type, m, f)
+    let rt = c.resolveNoBorrow(p, fd.Recv.Type, m, f, "a receiver")
     let n = c.ts.methodsOf(rt)
     if n < 0 || c.ts.named[n].Kind == NIface || c.ts.named[n].Mod != m {
         if rt != TInvalid {
@@ -1521,7 +1531,7 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m i64, f i64)
     let mut ps []PType
     let mut n = -1
     if fd.HasRecv {
-        let rt = c.resolveType(p, fd.Recv.Type, m, f)
+        let rt = c.resolveNoBorrow(p, fd.Recv.Type, m, f, "a receiver")
         n = c.ts.methodsOf(rt)
         if n >= 0 && c.ts.named[n].Kind == NIface {
             c.errorf(fd.Pos, "methods cannot be declared on an interface")
@@ -1562,7 +1572,6 @@ func (c mut Checker) signature(p load.Program, fd syntax.FuncDecl, m i64, f i64)
     let variadic = c.paramTypes(p, fd.Params, m, f, mut ps)
     let mut rs []i64
     for i in 0..len(fd.Results) {
-        c.borrowTop = true
         append(mut rs, c.resolveType(p, fd.Results[i], m, f))
     }
     c.borrowSources(fd, ps, rs)

@@ -1,0 +1,14 @@
+// expect: shown holds borrows of ts[0], which was changed at 12:16 (the change may have dropped what they point to)
+module main
+
+import "fmt"
+
+struct Task { ID i64; Tags []string }
+
+func main() {
+    let mut ts = []Task{Task{ ID: 1 }}
+    let mut shown []&Task
+    append(mut shown, ts[0])
+    append(mut ts, Task{ ID: 2 })
+    fmt.Println(shown[0].ID)
+}

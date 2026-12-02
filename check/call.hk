@@ -433,7 +433,11 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
     }
     if pt.Mode == syntax.ModeMut {
         let mut t = c.expr(p, a.X)
+        let viaBorrow = c.ts.kind(t) == KBorrow
         if c.derefArg(a.X, t, pt.T) {
+            if viaBorrow && !c.ts.list[t].Mut {
+                c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is a read borrow (%v)", fname, exprString(a.X), c.ts.str(t)))
+            }
             t = c.ts.derefAll(t)
         }
         if t != TInvalid && pt.T >= 0 && pt.T != TInvalid && t != pt.T {
@@ -457,7 +461,7 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
             c.viewArg(a.X, t, callee, builtin, fname, i, pos)
         } else if pl.constant {
             c.errorf(pos, fmt.Sprintf("%v: cannot pass constant %v as mut", fname, exprString(a.X)))
-        } else if !pl.mutable {
+        } else if !pl.mutable && !(viaBorrow && c.info.DerefArgs.has(exprId(a.X))) {
             c.errorf(pos, fmt.Sprintf("%v: cannot pass %v as mut: it is not mutable (declare it with let mut)", fname, exprString(a.X)))
         } else if pl.root >= 0 && c.syms[pl.root].MutVar && (pl.direct && !a.Spread || callee == -2) {
             c.errorf(pos, fmt.Sprintf("%v: the arguments of the mut variadic parameter %v are lent: pass one element to a function, not the list, and not to %v", fname, c.syms[pl.root].Name, fname))
@@ -495,8 +499,11 @@ func (c mut Checker) checkArg(p load.Program, a syntax.Arg, pt PType, fname stri
 // passed to a read or mut parameter of type want by borrowing through the
 // box, and records it.
 func (c mut Checker) derefArg(x syntax.Expr, t i64, want i64) bool {
-    if c.ts.kind(t) != KPointer || want < 0 || want == TInvalid || c.ts.assignable(t, want) {
+    if c.ts.kind(t) != KPointer && c.ts.kind(t) != KBorrow || want < 0 || want == TInvalid || c.ts.kind(want) == KBorrow {
         return false
+    }
+    if c.ts.assignable(t, want) && !(c.ts.kind(t) == KBorrow && c.ts.isIface(want)) {
+        return false // (a borrow passed as an interface: what it points to)
     }
     let inner = c.ts.derefAll(t)
     let mut ok = inner == want

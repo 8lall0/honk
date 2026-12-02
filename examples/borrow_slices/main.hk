@@ -1,0 +1,65 @@
+// Borrow values: a []&T collects borrows instead of copies, a &T variable
+// holds one; fields and methods go through them as through a *T, and
+// generic code (sorting) moves them around like any small value.
+module main
+
+import "fmt"
+import "slices"
+
+struct Task {
+    ID   i64
+    Text string
+    Tags []string
+    Done bool
+}
+
+func show(t Task) {
+    fmt.Println(" ", t.ID, t.Text, t.Tags)
+}
+
+func tag(t mut Task, s string) {
+    append(mut t.Tags, s)
+}
+
+// pending borrows the open tasks: the result is a local here, used in place
+func countOpen(ts []Task) i64 {
+    let mut open []&Task
+    for t in ts {
+        if !t.Done {
+            append(mut open, t)
+        }
+    }
+    return len(open)
+}
+
+func main() {
+    let mut ts = []Task{Task{ ID: 3, Text: "c" }, Task{ ID: 1, Text: "a", Tags: []string{"x"} }, Task{ ID: 2, Text: "b", Done: true }}
+
+    let mut shown []&Task
+    for t in ts {
+        if !t.Done {
+            append(mut shown, t)
+        }
+    }
+    slices.SortFunc(mut shown, func(a &Task, b &Task) i64 {
+        return a.ID - b.ID
+    })
+    for t in shown {
+        fmt.Println(t.ID, t.Text)
+        show(t) // a &Task passed where a Task is read: what it points to
+    }
+    let first = shown[0]
+    fmt.Println(first.Text, len(shown), countOpen(ts))
+    fmt.Println(first) // printed as the Task it points to
+
+    // &mut: change the tasks through the borrows
+    let mut ms []&mut Task
+    for i in 0..len(ts) {
+        append(mut ms, ts[i])
+    }
+    for t in ms {
+        tag(mut t, "seen")
+        t.ID += 10
+    }
+    fmt.Println(ts[0].ID, ts[1].Tags, ts[2].ID)
+}

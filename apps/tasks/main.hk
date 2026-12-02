@@ -104,14 +104,16 @@ func list(s Store, args []string) error {
     let ?err = fs.Parse(args)
     let tag = fs.GetString("tag")
     let all = fs.GetBool("all")
-    let mut shown []Task
+    // borrows of the tasks, not copies (E3 of apps/LOG.md: a clone of
+    // each before Phase 2)
+    let mut shown []&Task
     for t in s.Tasks {
         if (all || !t.Done) && hasTag(t, tag) {
-            append(mut shown, clone(t))
+            append(mut shown, t)
         }
     }
     // due dates first (earliest first), then the rest by id
-    slices.SortFunc(mut shown, func(a Task, b Task) i64 {
+    slices.SortFunc(mut shown, func(a &Task, b &Task) i64 {
         if a.Due != b.Due {
             if a.Due == "" {
                 return 1

@@ -987,7 +987,22 @@ func (s mut Store) Find(id i64) (&mut Task, bool) {
 }
 ```
 
-Not yet: `&` in struct fields, slice elements, interface methods and function types; functions with borrowed results as function values.
+#### Borrow values
+
+`&T` and `&mut T` are also types of their own for locals, parameters and slice or array elements: a `[]&Task` collects borrows of tasks instead of copies. A borrow value is a small copy type; fields and methods go through it as through a `*T`, and it can be passed where a `T` (or, for `&mut T`, a `mut T`) is expected. Where a `&T` is expected, a variable, field or element of type `T` is borrowed: there is no `&x` expression.
+
+```
+let mut open []&Task
+for t in s.tasks {
+    if !t.done { append(mut open, t) }       // borrows, no copies
+}
+slices.SortFunc(mut open, func(a &Task, b &Task) i64 { return a.id - b.id })
+for t in open { fmt.Println(t.id, t.text) }
+```
+
+A variable holding borrows is checked like a borrow: changing (or moving) what holds its targets, such as appending to `s.tasks`, makes it unusable; changing a target in place (`t.done = true` through a `&mut Task`) does not. Moving a field out through a borrow is an error, and an interface value cannot hold borrows.
+
+Not yet: `&` in struct fields, map, channel and box elements, interface methods and function types; functions with borrowed results as function values; generic functions returning borrows and generic types holding them.
 
 ### Temporaries
 

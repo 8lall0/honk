@@ -188,6 +188,7 @@ func (c mut Checker) instantiate(p load.Program, tmpl i64, targs0 []i64, pos syn
     append(mut c.binds, binds)
     c.signature(p, fd, loc.Mod, loc.File)
     truncate(mut c.binds, len(c.binds) - 1)
+    c.borrowInst(fd.Id, targs, name, pos)
     if fd.TypeMatch && c.anyArchetype(targs) {
         // a template checked per instance, reached from another one's
         // archetype check: its real instances check its body
@@ -673,6 +674,11 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
     let gt, _ = c.genTypes.get(sym)
     let tps = genTypeParams(p, gt)
     let tname = c.syms[sym].Name
+    for ta in targs {
+        if c.ts.holdsBorrow(ta) {
+            c.errorf(pos, fmt.Sprintf("%v[%v]: a generic type cannot hold borrows (not yet)", tname, c.ts.str(ta)))
+        }
+    }
     let mut names []string
     let mut binds map[string]i64
     for i in 0..len(tps) {
@@ -716,14 +722,14 @@ func (c mut Checker) instType(p load.Program, sym i64, targs0 []i64, pos syntax.
         for let mut j = 0; j < len(ed.Variants); j++ {
             let mut vts []i64
             for let mut k = 0; k < len(ed.Variants[j].Fields); k++ {
-                append(mut vts, c.resolveType(p, ed.Variants[j].Fields[k], gt.Mod, gt.File))
+                append(mut vts, c.resolveNoBorrow(p, ed.Variants[j].Fields[k], gt.Mod, gt.File, "an enum variant (not yet)"))
             }
             append(mut c.ts.named[idx].VFields, vts)
         }
     } else {
         let sd = p.Modules[gt.Mod].Files[gt.File].Structs[gt.Idx]
         for j in 0..len(sd.Fields) {
-            let ft = c.resolveType(p, sd.Fields[j].Type, gt.Mod, gt.File)
+            let ft = c.resolveNoBorrow(p, sd.Fields[j].Type, gt.Mod, gt.File, "a struct field (not yet)")
             append(mut c.ts.named[idx].Fields, ft)
         }
     }

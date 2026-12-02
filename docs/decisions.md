@@ -778,6 +778,40 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   the result's source locks either way; `_` is not checked as a place.
   examples/borrow_absent (ASan: the slot's allocations are freed);
   apps/tasks's `findTask` returns `(&mut Task, bool)` (E1 of apps/LOG.md).
+- **Borrow values: `&T` and `[]&T` held by variables** (stage 3,
+  2026-12-02, user's call: like `*T`). `&T` may also be the element of a
+  slice or array and the type of a local or parameter (not of fields, map,
+  chan, rc, box elements, interface results, function-type or literal
+  results: "not yet" errors naming the place). A `&T` value is a copy type
+  (a pointer, no drop); fields and methods go through it (`derefAll`,
+  placeOf `.&`, backend `derefStep`), it is passed where a `T` is read
+  (DerefArgs, also as an interface: what it points to), a `&mut T` where a
+  `mut T` is. Where a `&T` is expected, a variable, field or element of
+  type `T` (or a borrowing call) is borrowed (`Info.TakeBorrows`; no `&x`):
+  `append(mut shown, t)`. Generic code moves them like values
+  (`slices.SortFunc(mut shown, func(a &Task, b &Task) i64 {...})`); an
+  instance whose results would hold borrows is refused (`borrowInst`), and
+  so is a generic type instantiated with one; an interface value cannot
+  hold borrows; moving out through a borrow is refused (placeOf
+  `borrowed`).
+- own.hk: a variable holding borrow values (a holder) has value locks
+  (`c.valLocks`, per function, only growing: an assignment on one path keeps
+  the other paths' targets): what it points to (`origins`: a taken place
+  resolved; a holder's value read from another holder carries its locks; a
+  parameter's, the parameter behind `.&`). `resolveAll` follows `.&`
+  through a root's value locks. Changing what contains a target, or moving
+  it, invalidates the holder (`OState.bv`, "x holds borrows of P, which was
+  changed"); a change inside a target, or one in place (an assignment, a
+  mut argument: `c.inPlace`), does not (the target stays where it is).
+  Changing the holder itself (append to it) touches no target. A holder
+  passed to a call borrows its targets for the call. A borrow can be stored
+  into a parameter only if it was read from that parameter (a caller does
+  not know of others: generic swaps inside `slices` are fine). A
+  `[]&mut T` refuses a second borrow of an overlapping place.
+- examples/borrow_slices; apps/tasks `list` collects `[]&Task` and sorts
+  it (E3 of apps/LOG.md, no clone); errors borrow_holder_changed,
+  borrow_move_through, borrow_store_into_param, borrow_generic_result,
+  borrow_mut_twice, borrow_in_interface_value.
 - examples/borrow_results; errors borrow_* (use after change, needs from,
   return a local, return another parameter, temporary source, moved,
   &mut from a read parameter, interface, &&T, from an own parameter,

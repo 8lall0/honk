@@ -431,7 +431,7 @@ func (ts Types) elem(t i64) i64 {
 
 func (ts Types) derefAll(t0 i64) i64 {
     let mut t = t0
-    for ts.list[t].Kind == KPointer {
+    for ts.list[t].Kind == KPointer || ts.list[t].Kind == KBorrow {
         t = ts.list[t].Elem
     }
     return t
@@ -707,6 +707,9 @@ func (ts Types) isCopy(t i64, memo mut map[i64]i64) bool {
     }
     if k == KChan || k == KRc || k == KWeak {
         return true // handles: a copy shares (and counts) the same value
+    }
+    if k == KBorrow {
+        return true // a borrow: a copy points to the same place
     }
     if k == KArray {
         return ts.isCopy(ts.list[t].Elem, mut memo)

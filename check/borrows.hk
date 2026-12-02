@@ -204,7 +204,14 @@ func (c mut Checker) returnBorrow(p load.Program, v syntax.Expr, rt i64) {
             return
         }
     }
-    let t = c.valueOf(p, v, elem, "return")
+    let t0 = c.expr(p, v)
+    if c.ts.kind(t0) == KBorrow {
+        // a borrow value (a &T variable, an element of a []&T): returned as it is
+        c.borrowValue(v, t0, rt, "return")
+        c.info.Types.set(exprId(v), t0)
+        return
+    }
+    let t = c.valueOfType(v, t0, elem, "return")
     if t == TInvalid {
         return
     }
@@ -331,7 +338,9 @@ func (c mut Checker) oreturnBorrow(v syntax.Expr, st mut OState) {
     let psyms, _ = c.info.Params.get(c.oFn)
     let mut places []OLock
     let sas = c.exprSrcArgs(v)
-    if len(sas) > 0 {
+    if c.ts.kind(c.typeOf(v)) == KBorrow {
+        places = c.origins(v) // a borrow value: what it points to
+    } else if len(sas) > 0 {
         for sa in sas {
             let spl = c.placeOf(sa.X)
             if !spl.isPlace || spl.root < 0 {
@@ -455,6 +464,10 @@ func (g mut Gen) borrowAddr(p load.Program, e syntax.Expr, rt i64) string {
         }
         return g.zeroStatic(g.c.ts.elem(rt))
     }
+    if g.c.ts.kind(g.c.typeOf(e)) == KBorrow {
+        let v, _, _ = g.expr(p, e) // a borrow value: the address it holds
+        return v
+    }
     let a, _, ok = g.place(p, e)
     if !ok {
         g.errorf(exprPos(e), sp("returning %s as a borrow", exprString(e)))
@@ -518,4 +531,216 @@ func (g mut Gen) absentSlot(fid i64, pos syntax.Pos) string {
     }
     let c = g.declare(-1, z, t, pos, true)
     return c.addr
+}
+
+// ---------- borrow values: &T and []&T held by variables (stage 3) ----------
+
+// holdsBorrow reports whether a value of t holds borrows: a &T, or a slice
+// or array of them.
+func (ts Types) holdsBorrow(t0 i64) bool {
+    let mut t = t0
+    for _ in 0..64 { // (a defined type can name itself: type T []T)
+        let k = ts.list[t].Kind
+        if k == KBorrow {
+            return true
+        }
+        if k != KSlice && k != KArray || ts.list[t].Elem == t {
+            return false
+        }
+        t = ts.list[t].Elem
+    }
+    return false
+}
+
+// holdsMutBorrow: ... of which a &mut T (things can be changed through it).
+func (ts Types) holdsMutBorrow(t0 i64) bool {
+    let mut t = t0
+    for _ in 0..64 {
+        let k = ts.list[t].Kind
+        if k == KBorrow {
+            return ts.list[t].Mut
+        }
+        if k != KSlice && k != KArray || ts.list[t].Elem == t {
+            return false
+        }
+        t = ts.list[t].Elem
+    }
+    return false
+}
+
+// oholderUse reports a use of a holder of borrow values whose targets
+// changed (OState.bv).
+func (c mut Checker) oholderUse(sym i64, pos syntax.Pos, st OState) {
+    let at, _ = st.bv.get(sym)
+    let mut what = ""
+    for l in c.valLocks {
+        if l.sym == sym {
+            what = l.desc
+        }
+    }
+    c.errorf(pos, fmt.Sprintf("%v holds borrows of %v, which was changed at %v:%v (the change may have dropped what they point to)", c.syms[sym].Name, what, at.Line, at.Col))
+}
+
+// origins is what the borrow value(s) e evaluates to point to, as resolved
+// places: a place taken as a borrow (Info.TakeBorrows: the place, through
+// what it borrows), or a value of a type holding borrows (what the place it
+// is read from holds: its root's value locks, or, for a parameter, the
+// place itself behind .&).
+func (c Checker) origins(e syntax.Expr) []OLock {
+    let mut out []OLock
+    let mut ch []i64
+    if c.info.TakeBorrows.has(exprId(e)) {
+        let sas = c.exprSrcArgs(e)
+        if len(sas) > 0 {
+            for sa in sas {
+                let spl = c.placeOf(sa.X)
+                if spl.isPlace && spl.root >= 0 {
+                    for l in c.resolveAll(spl.root, spl.path + sa.Path, mut ch) {
+                        append(mut out, l)
+                    }
+                }
+            }
+            return out
+        }
+        let pl = c.placeOf(e)
+        if pl.isPlace && pl.root >= 0 {
+            return c.resolveAll(pl.root, pl.path, mut ch)
+        }
+        return out
+    }
+    if e is syntax.EArrayLit(a) {
+        for el in a.Elems {
+            for l in c.origins(el) {
+                append(mut out, l)
+            }
+        }
+        return out
+    }
+    if !c.ts.holdsBorrow(c.typeOf(e)) {
+        return out
+    }
+    let pl = c.placeOf(e)
+    if pl.isPlace && pl.root >= 0 {
+        return c.resolveAll(pl.root, pl.path + ".&", mut ch)
+    }
+    return out
+}
+
+// isParamOf reports whether sym is a parameter of the function being checked.
+func (c Checker) isParamOf(sym i64) bool {
+    if !c.info.Params.has(c.oFn) {
+        return false
+    }
+    let ps, _ = c.info.Params.get(c.oFn)
+    for s in ps {
+        if s == sym {
+            return true
+        }
+    }
+    return false
+}
+
+// oaddVals records that holder sym now also holds borrows of ls (value
+// locks). A parameter holds what its caller knows: only borrows read from
+// itself can be stored into it.
+func (c mut Checker) oaddVals(sym i64, ls []OLock, e syntax.Expr, st mut OState) {
+    if sym < 0 {
+        return
+    }
+    if c.isParamOf(sym) {
+        for l in ls {
+            if l.root != sym || !strings.Contains(l.path, ".&") {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot store %v into %v: it borrows something its caller does not know %v borrows (only borrows read from %v can go back into it)", exprString(e), c.syms[sym].Name, c.syms[sym].Name, c.syms[sym].Name))
+                return
+            }
+        }
+        return
+    }
+    let exclusive = c.ts.holdsMutBorrow(c.syms[sym].Type)
+    for l in ls {
+        let mut dup = false
+        for v in c.valLocks {
+            if v.sym == sym && v.root == l.root && v.path == l.path {
+                dup = true
+            }
+            if exclusive && v.sym == sym && v.root == l.root && pathsOverlap(v.path, l.path) && !(v.path == l.path && strings.Contains(l.path, "[*]")) {
+                c.errorf(exprPos(e), fmt.Sprintf("%v already holds a &mut borrow of %v: two would change the same place", c.syms[sym].Name, v.desc))
+            }
+        }
+        if dup {
+            continue
+        }
+        let mut desc = exprString(e)
+        if l.root >= 0 && l.root < len(c.syms) {
+            desc = c.syms[l.root].Name + vpathText(l.path)
+        }
+        append(mut c.valLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc, val: true })
+    }
+}
+
+func vpathText(path string) string {
+    return strings.ReplaceAll(strings.ReplaceAll(path, ".&", ""), "[*]", "[...]")
+}
+
+// oflowTo records a borrow value e flowing into the place target (a let,
+// an assignment, an append): target's root holds e's origins too (value
+// locks only grow within a function: an assignment on one path keeps what
+// the variable held on the others).
+func (c mut Checker) oflowTo(target syntax.Expr, e syntax.Expr, st mut OState) {
+    let tpl = c.placeOf(target)
+    if !tpl.isPlace || tpl.root < 0 {
+        return
+    }
+    c.oaddVals(tpl.root, c.origins(e), e, mut st)
+}
+
+// borrowValue checks e (of type t) where a borrow want (&T, &mut T) is
+// expected: another borrow value, or a variable, field or element of type T
+// (or a borrowing call), whose place is then borrowed (Info.TakeBorrows).
+func (c mut Checker) borrowValue(e syntax.Expr, t i64, want i64, ctx string) i64 {
+    let elem = c.ts.elem(want)
+    let wmut = c.ts.list[want].Mut
+    if c.ts.kind(t) == KBorrow {
+        if c.ts.elem(t) != elem || wmut && !c.ts.list[t].Mut {
+            c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+        }
+        return want
+    }
+    if t != elem {
+        c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+        return want
+    }
+    let pl = c.placeOf(e)
+    if !pl.isPlace || pl.constant || pl.stringByte || pl.view {
+        c.errorf(exprPos(e), fmt.Sprintf("%v cannot be borrowed as %v in %v: only a variable, field or element can", exprString(e), c.ts.str(want), ctx))
+        return want
+    }
+    if wmut && !pl.mutable {
+        c.errorf(exprPos(e), fmt.Sprintf("%v cannot be borrowed as %v: it is not mutable here", exprString(e), c.ts.str(want)))
+        return want
+    }
+    c.info.TakeBorrows.set(exprId(e), want)
+    return want
+}
+
+// borrowInst refuses an instance of a generic function whose type
+// arguments hold borrows when its results would hold them too: its caller
+// could not tell what they borrow (not yet).
+func (c mut Checker) borrowInst(fid i64, targs []i64, name string, pos syntax.Pos) {
+    let mut any = false
+    for t in targs {
+        if c.ts.holdsBorrow(t) {
+            any = true
+        }
+    }
+    if !any || !c.info.Sigs.has(fid) {
+        return
+    }
+    let sig, _ = c.info.Sigs.get(fid)
+    for r in c.ts.list[sig].Results {
+        if c.ts.holdsBorrow(r) {
+            c.errorf(pos, fmt.Sprintf("%v would return a borrow (%v), and its caller could not tell what it borrows (not yet): use an index, or clone", name, c.ts.str(r)))
+            return
+        }
+    }
 }

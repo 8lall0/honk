@@ -45,6 +45,9 @@ func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64
         }
         return t
     }
+    if want >= 0 && c.ts.kind(want) == KBorrow {
+        return c.borrowValue(e, t, want, ctx)
+    }
     if want >= 0 {
         if t == TBool && want != TBool && c.ts.list[want].Defined && c.ts.u(want) == TBool && isBoolLit(e) {
             // true and false are untyped constants (Go's): a defined bool takes them
@@ -77,6 +80,9 @@ func (c mut Checker) valueOfType(e syntax.Expr, t i64, want i64, ctx string) i64
                 c.convert(e, want)
             }
         } else if c.ts.isIface(want) {
+            if c.ts.holdsBorrow(t) {
+                c.errorf(exprPos(e), fmt.Sprintf("cannot use %v (%v) as %v in %v: an interface value cannot hold borrows", exprString(e), c.ts.str(t), c.ts.str(want), ctx))
+            }
             c.noteHeld(t)
         }
         return want
@@ -1196,7 +1202,7 @@ func (c mut Checker) funcLit(p load.Program, fl syntax.FuncLit) i64 {
     }
     let mut rs []i64
     for i in 0..len(fl.Results) {
-        append(mut rs, c.resolveType(p, fl.Results[i], c.mod, c.file))
+        append(mut rs, c.resolveNoBorrow(p, fl.Results[i], c.mod, c.file, "a function literal's result (not yet)"))
     }
     let sig = c.ts.function(clone(ps), clone(rs), false)
     c.info.Sigs.set(fl.Id, sig)

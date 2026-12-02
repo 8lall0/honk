@@ -10,6 +10,16 @@ import "strings"
 import "syntax"
 
 func (g mut Gen) expr(p load.Program, e syntax.Expr) (string, i64, bool) {
+    if g.c.info.TakeBorrows.has(exprId(e)) {
+        // a place where a &T is expected: its address
+        let bt, _ = g.c.info.TakeBorrows.get(exprId(e))
+        let a, _, ok = g.place(p, e)
+        if !ok {
+            g.errorf(exprPos(e), sp("borrowing %s", exprString(e)))
+            return "null", bt, false
+        }
+        return a, bt, false
+    }
     let lv, isLit = g.c.litVal(e)
     if isLit {
         let s, t = g.constText(lv, exprPos(e))
@@ -180,6 +190,10 @@ func (g Gen) knownType(e syntax.Expr) i64 {
 
 // move evaluates e in a consuming position.
 func (g mut Gen) move(p load.Program, e syntax.Expr) (string, i64) {
+    if g.c.info.TakeBorrows.has(exprId(e)) {
+        let v, t, _ = g.expr(p, e)
+        return v, t
+    }
     let kt = g.knownType(e)
     if kt >= 0 && g.c.isCopy(kt) && !g.plainCopy(kt) && !g.c.info.SpecMoves.has(exprId(e)) {
         // a copy of chan handles held by a variable, field or element counts
@@ -577,12 +591,23 @@ func (g mut Gen) subject(p load.Program, e syntax.Expr) (string, i64) {
         addr = g.spill(v, vt, owned, exprPos(e))
         t = vt
     }
-    for g.c.ts.kind(t) == KPointer {
+    for g.c.ts.kind(t) == KPointer || g.c.ts.kind(t) == KBorrow {
         let elem = g.c.ts.elem(t)
-        addr = g.derefBox(addr, elem, exprPos(e))
+        addr = g.derefStep(addr, t, exprPos(e))
         t = elem
     }
     return addr, t
+}
+
+// derefStep is the address a *T or &T stored at addr points to (a box is
+// allocated if it was never used; a borrow is just loaded).
+func (g mut Gen) derefStep(addr string, t i64, pos syntax.Pos) string {
+    if g.c.ts.kind(t) == KBorrow {
+        let q = g.newTmp()
+        g.emit(sp("%s = load ptr, ptr %s", q, addr))
+        return q
+    }
+    return g.derefBox(addr, g.c.ts.elem(t), pos)
 }
 
 // derefBox loads the pointer stored at addr, allocating the zero value if
@@ -1631,9 +1656,9 @@ func (g mut Gen) readArg(p load.Program, x syntax.Expr, t i64) string {
 func (g mut Gen) throughBoxes(addr0 string, t0 i64, pos syntax.Pos) string {
     let mut addr = addr0
     let mut t = t0
-    for g.c.ts.kind(t) == KPointer {
+    for g.c.ts.kind(t) == KPointer || g.c.ts.kind(t) == KBorrow {
         let elem = g.c.ts.elem(t)
-        addr = g.derefBox(addr, elem, pos)
+        addr = g.derefStep(addr, t, pos)
         t = elem
     }
     return addr

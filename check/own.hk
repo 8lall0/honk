@@ -21,6 +21,7 @@ struct OState {
     pm   map[string]i64        // "sym|path" of a field moved out → sMoved or sMaybe
     pat  map[string]syntax.Pos // where
     dv   map[i64]syntax.Pos    // a copy an own closure changes its own copy of (at the closure): reading it here is an error
+    bv   map[i64]syntax.Pos    // a holder of borrow values (&T, []&T) whose targets changed (on some path), and where
     dead bool                  // unreachable (after return, break, continue)
 }
 
@@ -109,11 +110,22 @@ func merge(a own OState, b own OState) OState {
             n.dv.set(k, p)
         }
     }
+    // borrow values invalidated on either path
+    for k in a.bv.keys() {
+        let p, _ = a.bv.get(k)
+        n.bv.set(k, p)
+    }
+    for k in b.bv.keys() {
+        if !n.bv.has(k) {
+            let p, _ = b.bv.get(k)
+            n.bv.set(k, p)
+        }
+    }
     return n
 }
 
 func sameState(a OState, b OState) bool {
-    if a.dead != b.dead || len(a.dv) != len(b.dv) {
+    if a.dead != b.dead || len(a.dv) != len(b.dv) || len(a.bv) != len(b.bv) {
         return false
     }
     let ak = a.st.keys()
@@ -299,6 +311,7 @@ func (c mut Checker) ownFunc(p load.Program, fd syntax.FuncDecl) {
     c.wStart(fd)
     truncate(mut c.ownLoops, 0)
     c.oFn = fd.Id
+    truncate(mut c.valLocks, 0)
     let sig, _ = c.info.Sigs.get(fd.Id)
     c.oResults = clone(c.ts.list[sig].Results)
     let _ = c.oblock(p, fd.Body, OState{})
@@ -339,6 +352,9 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             }
             c.omove(p, a.Value, mut st)
             c.oassignTo(p, a.Target, a.Pos, mut st)
+            if c.ts.holdsBorrow(c.typeOf(a.Target)) {
+                c.oflowTo(a.Target, a.Value, mut st)
+            }
             return st
         }
         syntax.SMultiAssign(m) {
@@ -349,6 +365,11 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             for t in m.Targets {
                 if !isBlank(t) {
                     c.oassignTo(p, t, m.Pos, mut st)
+                }
+            }
+            for i in 0..len(m.Targets) {
+                if i < len(m.Values) && !isBlank(m.Targets[i]) && c.ts.holdsBorrow(c.typeOf(m.Targets[i])) {
+                    c.oflowTo(m.Targets[i], m.Values[i], mut st)
                 }
             }
             return st
@@ -510,6 +531,13 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
     }
     if callLet {
         c.olockCall(s, mut st) // the names at &T results borrow f's sources
+    }
+    if len(s.Names) == 1 && !isNone(s.Value) && !borrow && !callLet && !s.Names[0].Check {
+        // a holder of borrow values (&T, []&T): what the value points to
+        let hs = c.defOf(s.Names[0].Id)
+        if hs >= 0 && c.ts.holdsBorrow(c.syms[hs].Type) {
+            c.oaddVals(hs, c.origins(s.Value), s.Value, mut st)
+        }
     }
     if c.info.GetBorrows.has(s.Id) {
         // v borrows an entry: changes to the map invalidate it
@@ -705,6 +733,9 @@ func (c Checker) defOf(id i64) i64 {
 // ---------- expressions ----------
 
 func (c mut Checker) ouse(sym i64, pos syntax.Pos, st mut OState) {
+    if sym >= 0 && st.bv.has(sym) {
+        c.oholderUse(sym, pos, st)
+    }
     if sym >= 0 && c.specLetSym.has(sym) {
         // a speculative borrow: invalidated, it copies instead
         let s, _ = st.st.get(sym)
@@ -910,6 +941,16 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
     let known = c.info.Types.has(id)
     let t = c.typeOf(e)
     let pl = c.placeOf(e)
+    if c.info.TakeBorrows.has(id) {
+        // a place where a &T is expected: borrowed, not moved
+        c.oread(p, e, mut st)
+        return
+    }
+    if pl.borrowed && known && t != TInvalid && !c.isCopy(t) {
+        c.oread(p, e, mut st)
+        c.errorf(exprPos(e), fmt.Sprintf("cannot move out of %v: it is reached through a borrow (clone it for a value of its own)", exprString(e)))
+        return
+    }
     let _, bcall = c.borrowCallOf(e)
     if bcall {
         c.oread(p, e, mut st)
@@ -1075,6 +1116,12 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
         c.oarg(p, call.Args[i].X, mode, mut borrows, mut st, name, callee, i)
         c.otempLocks(borrows, mut temps, mut st)
     }
+    if ci.Kind == CallBuiltin && ci.Name == "append" && len(call.Args) >= 2 && c.ts.holdsBorrow(c.typeOf(call.Args[0].X)) {
+        // append(mut xs, t...) where xs holds borrows: xs holds t's too
+        for i in 1..len(call.Args) {
+            c.oflowTo(call.Args[0].X, call.Args[i].X, mut st)
+        }
+    }
     // what the call borrows must survive its later arguments: a nested
     // call there that changes or moves it (f(xs[0], g(mut xs))) would
     // leave the borrow dangling
@@ -1113,9 +1160,14 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
 // function callee (-1: unknown: a value, an interface, a built-in): a mut
 // argument changes only what callee's summary says it may (writes.hk).
 func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut []BRec, st mut OState, fname string, callee i64, idx i64) {
-    let pl = c.placeOf(x)
+    let mut pl = c.placeOf(x)
     let known = c.info.Types.has(exprId(x))
     let t = c.typeOf(x)
+    // a &T passed where a T is: the call borrows what it points to
+    let thru = c.info.DerefArgs.has(exprId(x)) && c.ts.kind(t) == KBorrow
+    if thru {
+        append(mut pl.path, ".&")
+    }
     // the storage x names: through borrows to what they borrow (a borrow
     // of xs[0] and xs itself overlap)
     let mut chain []i64
@@ -1160,22 +1212,37 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
         }
         return
     }
+    if known && c.ts.holdsBorrow(t) && !c.info.DerefArgs.has(exprId(x)) {
+        // a holder of borrow values: the call reads (or changes) what it points to
+        for l in c.origins(x) {
+            if l.root == pl.root {
+                continue // behind x itself (a parameter's targets): not x's storage
+            }
+            c.oborrowArg(BRec{ root: l.root, path: l.path, mut_: mode == syntax.ModeMut && c.ts.holdsMutBorrow(t), desc: exprString(x), var: -1, own_: "" }, exprPos(x), mut borrows, fname)
+        }
+    }
     if !pl.isPlace || pl.root < 0 || pl.constant {
         return
     }
-    if mode == syntax.ModeRead && known && c.isCopy(t) {
+    if mode == syntax.ModeRead && known && c.isCopy(t) && !thru {
         return // a copy-type value passed in read mode is a copy, not a borrow
     }
     let isMut = mode == syntax.ModeMut
+    let mut pre = ""
+    if thru {
+        pre = ".&"
+    }
     if isMut {
         let known, paths = c.wSummary(callee, idx)
+        c.inPlace = true // a mut argument is changed where it is
         if known {
             for sub in paths {
-                c.ochangeSub(x, sub, exprPos(x), mut st)
+                c.ochangeSub(x, pre + sub, exprPos(x), mut st)
             }
         } else {
-            c.ochange(x, exprPos(x), mut st)
+            c.ochangeSub(x, pre, exprPos(x), mut st)
         }
+        c.inPlace = false
     }
     c.oborrowArg(BRec{ root: root, path: path, mut_: isMut, desc: exprString(x), var: pl.root, own_: pl.path }, exprPos(x), mut borrows, fname)
 }
@@ -1365,7 +1432,9 @@ func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Po
             c.oborrowUse(bs, pos, mut st)
         }
     }
+    c.inPlace = true // a new value where the old one was: holders keep pointing there
     c.ochange(target, pos, mut st)
+    c.inPlace = false
     if target is syntax.EIdent(id) {
         let sym = c.useOf(id.Id)
         let _, _ = st.dv.del(sym) // a new value: nothing to expect from the closure
@@ -1384,16 +1453,22 @@ func (c mut Checker) oassignTo(p load.Program, target syntax.Expr, pos syntax.Po
 // it, moving it, passing it mut) invalidates the borrow: the change may
 // drop or reallocate what it points to. Using it afterwards is an error.
 // The invalid state lives in OState like a move, so it follows branches.
+//
+// A value lock (val) is held by a variable whose value is a borrow (&T,
+// []&T: a holder): it says what that value points to, not that the
+// variable itself is an alias. Changing the target invalidates the holder
+// (OState.bv); changing the holder's own storage does not touch the target.
 struct OLock {
     sym  i64
     root i64
     path string
     desc string
+    val  bool
 }
 
 func (c Checker) lockOf(sym i64) i64 {
     for let mut i = len(c.ownLocks) - 1; i >= 0; i-- {
-        if c.ownLocks[i].sym == sym {
+        if c.ownLocks[i].sym == sym && !c.ownLocks[i].val {
             return i
         }
     }
@@ -1423,7 +1498,7 @@ func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
     let mut out []OLock
     let mut found = false
     for i in 0..len(c.ownLocks) {
-        if c.ownLocks[i].sym == root {
+        if c.ownLocks[i].sym == root && !c.ownLocks[i].val {
             if !found {
                 append(mut chain, root)
             }
@@ -1434,9 +1509,33 @@ func (c Checker) resolveAll(root i64, path string, chain mut []i64) []OLock {
             }
         }
     }
-    if !found {
-        append(mut out, OLock{ sym: -1, root: root, path: path })
+    if found {
+        return out
     }
+    // through a borrow value stored in root (.& in the path): what its value
+    // locks say it points to; with none known (a parameter), root's own
+    // path, kept as it is
+    let k = strings.Index(path, ".&")
+    if k >= 0 {
+        let rest = clone(path[k + 2:len(path)])
+        let mut through = false
+        for i in 0..len(c.valLocks) {
+            if c.valLocks[i].sym == root {
+                if !through {
+                    append(mut chain, root)
+                }
+                through = true
+                let sub = c.resolveAll(c.valLocks[i].root, c.valLocks[i].path + rest, mut chain)
+                for l in sub {
+                    append(mut out, l)
+                }
+            }
+        }
+        if through {
+            return out
+        }
+    }
+    append(mut out, OLock{ sym: -1, root: root, path: path })
     return out
 }
 
@@ -1486,6 +1585,22 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
             if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
                 st.st.set(l, sMoved)
                 st.at.set(l, pos)
+            }
+        }
+        for v in c.valLocks {
+            let mut through = false
+            for j in 0..len(chain) {
+                if chain[j] == v.sym {
+                    through = true
+                }
+            }
+            let np = len(splitPath(path))
+            let nv = len(splitPath(v.path))
+            if !through && v.sym >= 0 && v.root == root && pathsOverlap(v.path, path) && (np < nv || np == nv && !c.inPlace) {
+                // a holder of borrow values: what contains a target changed,
+                // or the target moved; a change inside a target, or one in
+                // place (assigned, passed mut), leaves it where it is
+                st.bv.set(v.sym, pos)
             }
         }
     }
@@ -1613,6 +1728,9 @@ func (c mut Checker) oplaceRead(p load.Program, e syntax.Expr, st mut OState) bo
         return false
     }
     let pos = exprPos(e)
+    if st.bv.has(pl.root) {
+        c.oholderUse(pl.root, pos, st) // a holder of borrows whose targets changed
+    }
     let s, _ = st.st.get(pl.root)
     if s != sOwned {
         c.ouse(pl.root, pos, mut st) // the whole value moved: reported as before

@@ -18,6 +18,7 @@ struct PlaceInfo {
     stringByte bool
     view       bool // x[lo:hi]: read only, never moved
     opaque     bool // somewhere inside path (a borrowed result): fields and elements stay path
+    borrowed   bool // reached through a borrow value (&T): never moved out of
 }
 
 func noPlace() PlaceInfo {
@@ -68,6 +69,13 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
                 base.direct = false
                 return base
             }
+            let sxt = c.typeOf(s.X)
+            if c.ts.kind(sxt) == KBorrow {
+                // through a borrow value: what it points to (own.hk resolves .&)
+                append(mut base.path, ".&")
+                base.mutable = c.ts.list[sxt].Mut
+                base.borrowed = true
+            }
             if c.ts.kind(c.typeOf(s.X)) == KPointer {
                 base.derefed = true
                 append(mut base.path, ".*")
@@ -86,7 +94,13 @@ func (c Checker) placeOf0(e syntax.Expr) PlaceInfo {
                 base.direct = false
                 return base
             }
-            let xt = c.typeOf(x.X)
+            let mut xt = c.typeOf(x.X)
+            if c.ts.kind(xt) == KBorrow {
+                append(mut base.path, ".&")
+                base.mutable = c.ts.list[xt].Mut
+                base.borrowed = true
+                xt = c.ts.elem(xt)
+            }
             if x.Slice {
                 // a view borrows its elements (or bytes) of the base
                 return PlaceInfo{ isPlace: true, root: base.root, view: true, mutable: base.mutable, derefed: base.derefed || c.ts.kind(xt) == KPointer,
