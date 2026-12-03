@@ -8,7 +8,8 @@
 // `let ps = c.ts.list[sig].Params` survives `c.errorf(...)` when errorf
 // writes only c.errs. Interface methods, function values, built-ins,
 // natives and C functions change all of a mut argument, as before.
-// Behind $HONK_WRITESETS=1 until the verifier judges it (writeSummaries).
+// On by default since 2026-12-03 (the verifier judges them);
+// $HONK_WRITESETS=0 turns them off (writeSummaries).
 module check
 
 import "load"
@@ -23,11 +24,10 @@ let wMaxPaths = 12
 // writeSummaries computes every function's write sets: passes of the
 // ownership walk with no speculation and no errors kept, from "changes
 // nothing" up to a fixed point (the least one, so recursion works).
-// Experimental, off unless $HONK_WRITESETS=1: the Lean verifier
-// (honk check -verify) does not judge refined calls yet, so programs
-// relying on them would pass the checker and fail the verifier.
+// $HONK_WRITESETS=0 turns them off (every mut argument changes all of
+// itself, as before 2026-12-03).
 func (c mut Checker) writeSummaries(p load.Program) {
-    if os.Getenv("HONK_WRITESETS") != "1" {
+    if os.Getenv("HONK_WRITESETS") == "0" {
         return
     }
     c.wPass = true

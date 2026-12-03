@@ -211,12 +211,12 @@ made or changed, write its full entry there and its summary here.
   `is V(own a)` (use `take`), composite literal elision as Go's.
 - **Values dropped when a goroutine stops mid-construct**: partial values
   are pended and dropped.
-- **Write sets** (experimental, `HONK_WRITESETS=1`; Phase 1 of the
-  simplification plan): a `mut` argument to a known function changes only
-  what the callee may change (check/writes.hk, summaries from the
-  ownership pass at a fixed point), so a borrow of `c.ts` survives
-  `c.errorf()` writing `c.errs`. Off by default until the Lean verifier
-  judges refined calls.
+- **Write sets** (Phase 1 of the simplification plan; on by default since
+  2026-12-03, user's call, `HONK_WRITESETS=0` turns them off): a `mut`
+  argument to a known function changes only what the callee may change
+  (check/writes.hk, summaries from the ownership pass at a fixed point),
+  so a borrow of `c.ts` survives `c.errorf()` writing `c.errs`; the Lean
+  verifier judges them (`argw`, write sets in param lines).
 - **honk check -verify**: own.hk's verdicts re-judged by the Lean checker
   (proven sound: `checkFn_sound`); verify.sh requires every function inside.
 
@@ -384,9 +384,8 @@ private state. The checker never holds the AST: every method takes
     gzip Header.Comment/Name only Latin-1 (as Go).
   - testing: no benchmarks (BenchmarkXxx, -bench), no t.Setenv, no
     t.Parallel; subtests do not take -test.run patterns with /.
-  - Write sets (HONK_WRITESETS=1) are off by default, though the
-    verifier judges them now (2026-12-03): the summary passes add ~50% to
-    honk check of the compiler (1.04 s → 1.58 s); no HONK_REDUNDANT
+  - Write sets: the summary passes add ~50% to honk check of the
+    compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT
     listing of the clones they free.
   - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
     handler and getMut traps fixed the same day): the hint for `let mut x = r.Body`

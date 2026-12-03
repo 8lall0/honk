@@ -984,7 +984,9 @@ where a `T` is (DerefArgs) is written through its pointer (`.&`).
 errors/borrow_holder_arg_targets. Cost measured: honk check of the
 compiler 1.04 s → 1.58 s (+50%; the old ~15% note was low); a worklist
 over the summary passes (re-walking only callers of grown summaries) was
-slower and was dropped.
+slower and was dropped. On by default the same day (user's call,
+knowing the cost): `HONK_WRITESETS=0` turns them off, for ownmatrix's
+oracle too.
 
 ## Unused handlers refused; getMut renamed entry
 

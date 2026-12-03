@@ -959,7 +959,7 @@ append(mut names, "x")     // may reallocate names
 fmt.Println(first)         // error: first borrows names[0], which was changed
 ```
 
-Reading the place, and changing places that do not overlap it (`p.a` while `p.b` is borrowed), are fine.
+Reading the place, and changing places that do not overlap it (`p.a` while `p.b` is borrowed), are fine. Passing a value as `mut` to a function changes only what that function may change of it (its **write set**, computed from its body and its callees'): when `c.errorf(...)` only appends to `c.errs`, a borrow of `c.ts` survives the call. A function value, an interface method, a built-in or a C function changes all of a `mut` argument. (`HONK_WRITESETS=0` turns write sets off.)
 
 ### Borrowed results
 

@@ -46,5 +46,6 @@ The second argument is a **scratch work directory the script fills and
 clears**: never a directory of the repository (callmatrix given
 `examples/` once replaced its contents).
 
-With `HONK_WRITESETS=1` set for the write-set work (ownmatrix reads it as
-its oracle switch).
+Write sets are on by default; `HONK_WRITESETS=0` turns them off for the
+compiler and for ownmatrix's oracle alike (run verify.sh both ways after
+touching check/writes.hk).
