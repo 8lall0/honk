@@ -49,6 +49,7 @@ HONK_STRESS=1 ./honk run tests          # 100 us time slices (monitor ticks as o
 ./honk fmt -w .                # format (also: -l to list, no path = stdin to stdout)
 ./honk help [command]          # overview / a command's help (also honk <command> -h)
 ./honk symbols dir             # what the checker knows, tab-separated, for editor completion
+./honk lsp                     # a language server over stdio (diagnostics, definition, references, hover, symbols, call hierarchy)
 ./honk tokens|ast file... / ./honk ir goos dir...   # debugging dumps
 ./honk run tests               # all examples, error cases, formatting (~40s, parallel)
 ./honk run tests -update       # rewrite expected.out files
@@ -65,7 +66,11 @@ twostep, fromseed, quick FILTER, full, seed); the skills honk-bootstrap,
 honk-verify, honk-migrate, honk-commit, honk-lean (the verifier's Lean
 side, `.claude/tools/leancheck.sh`) and the honk-test-runner agent say
 when to use which. Narrow tests while iterating, the full gate once before
-a commit.
+a commit. Code intelligence: the honk-lsp plugin (.claude/plugins/
+honk-marketplace, the repository's own `./honk lsp`) gives the LSP tool
+definitions, references, hover, symbols and call hierarchy on .hk files,
+and diagnostics after edits; rebuild ./honk after changing lsp/ or
+check/lsp.hk.
 
 std/ is embedded in the compiler (`embed.Dir("std")` in load.hk): after
 editing std, rebuild the compiler, or set `HONKROOT` to the repository to

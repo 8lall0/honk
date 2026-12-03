@@ -1,0 +1,312 @@
+// What honk lsp answers (lsp/), from a checked program: each name in the
+// source and what it names (the definition's position, a hover text), the
+// declarations of a file, the symbols matching a query.
+module check
+
+import "fmt"
+import "load"
+import "strings"
+import "syntax"
+
+// LspEntry is a name at Pos (Len bytes) naming what is defined at Def (a
+// declaration names itself; Def.File 0: not known).
+struct LspEntry {
+    Pos   syntax.Pos
+    Len   i64
+    Def   syntax.Pos
+    Hover string
+    Func  bool // what it names is a function or method
+}
+
+// LspFunc is a function's extent in its file: from its declaration to
+// the next one (a body's end is not kept), and its name.
+struct LspFunc {
+    Name  string
+    Pos   syntax.Pos // the declaration (what its references' Def is)
+    Name0 syntax.Pos // its name
+    End   i64        // the line before the next declaration (0: the file's end)
+}
+
+// LspSymbol is a declaration: a function or method, a type, a constant.
+struct LspSymbol {
+    Name   string
+    Kind   i64 // the protocol's SymbolKind: 12 function, 6 method, 23 struct, 10 enum, 11 interface, 14 constant
+    Pos    syntax.Pos
+    Detail string
+}
+
+// LspIndex is every entry of the program's files, by file.
+struct LspIndex {
+    entries []LspEntry
+    byFile  map[i64][]i64
+    syms    []LspSymbol
+    funcs   []LspFunc
+}
+
+// LspIndex builds the index of p (checked by c).
+func (c Checker) LspIndex(p load.Program) LspIndex {
+    let mut x = LspIndex{}
+    for m in 0..len(p.Modules) {
+        for f in 0..len(p.Modules[m].Files) {
+            let file = p.Modules[m].Files[f]
+            for n in syntax.Index(file) {
+                let def, hover = c.lspTarget(p, n)
+                x.add(LspEntry{ Pos: n.Pos, Len: len(n.Name), Def: def, Hover: hover, Func: strings.HasPrefix(hover, "func ") })
+            }
+            let first = len(x.funcs)
+            for fd in file.Funcs {
+                // the declaration's name: itself (for its references)
+                let mut name = clone(fd.Name)
+                let mut kind = 12
+                if fd.HasRecv {
+                    name = c.recvName(fd) + "." + fd.Name
+                    kind = 6
+                }
+                let hover = c.funcHover(fd.Id, name)
+                x.add(LspEntry{ Pos: fd.NamePos, Len: len(fd.Name), Def: fd.Pos, Hover: hover, Func: true })
+                append(mut x.funcs, LspFunc{ Name: clone(name), Pos: fd.Pos, Name0: fd.NamePos })
+                append(mut x.syms, LspSymbol{ Name: name, Kind: kind, Pos: fd.Pos, Detail: hover })
+            }
+            // each function runs to the line before the next (in source order)
+            for i in first..len(x.funcs) {
+                for j in first..len(x.funcs) {
+                    let l = x.funcs[j].Pos.Line
+                    if l > x.funcs[i].Pos.Line && (x.funcs[i].End == 0 || l - 1 < x.funcs[i].End) {
+                        x.funcs[i].End = l - 1
+                    }
+                }
+            }
+            for sd in file.Structs {
+                append(mut x.syms, LspSymbol{ Name: clone(sd.Name), Kind: 23, Pos: sd.Pos, Detail: "struct " + sd.Name })
+            }
+            for ed in file.Enums {
+                append(mut x.syms, LspSymbol{ Name: clone(ed.Name), Kind: 10, Pos: ed.Pos, Detail: "enum " + ed.Name })
+            }
+            for id in file.Interfaces {
+                append(mut x.syms, LspSymbol{ Name: clone(id.Name), Kind: 11, Pos: id.Pos, Detail: "interface " + id.Name })
+            }
+            for cd in file.Consts {
+                append(mut x.syms, LspSymbol{ Name: clone(cd.Name), Kind: 14, Pos: cd.Pos, Detail: "let " + cd.Name })
+            }
+        }
+    }
+    return x
+}
+
+func (x mut LspIndex) add(e own LspEntry) {
+    let f = e.Pos.File
+    let ent = x.byFile.entry(f)
+    append(mut ent, len(x.entries))
+    append(mut x.entries, e)
+}
+
+// At is the entry at line and col (1-based) of file, if any.
+func (x LspIndex) At(file i64, line i64, col i64) (LspEntry, bool) {
+    let ids, _ = x.byFile.getClone(file)
+    for i in ids {
+        let e = x.entries[i]
+        if e.Pos.Line == line && col >= e.Pos.Col && col < e.Pos.Col + e.Len {
+            return clone(e), true
+        }
+    }
+    return LspEntry{}, false
+}
+
+// References is every entry naming what def is the definition of.
+func (x LspIndex) References(def syntax.Pos) []LspEntry {
+    let mut out []LspEntry
+    if def.File == 0 {
+        return out
+    }
+    for e in x.entries {
+        if e.Def == def {
+            append(mut out, clone(e))
+        }
+    }
+    return out
+}
+
+// FuncAt is the function whose extent holds pos (a call's caller).
+func (x LspIndex) FuncAt(pos syntax.Pos) (LspFunc, bool) {
+    for f in x.funcs {
+        if f.Pos.File == pos.File && pos.Line >= f.Pos.Line && (f.End == 0 || pos.Line <= f.End) {
+            return clone(f), true
+        }
+    }
+    return LspFunc{}, false
+}
+
+// FuncDef is the function declared at def.
+func (x LspIndex) FuncDef(def syntax.Pos) (LspFunc, bool) {
+    for f in x.funcs {
+        if f.Pos == def {
+            return clone(f), true
+        }
+    }
+    return LspFunc{}, false
+}
+
+// CallsIn is every entry naming a function inside f's extent (other than
+// f's own name).
+func (x LspIndex) CallsIn(f LspFunc) []LspEntry {
+    let mut out []LspEntry
+    let ids, _ = x.byFile.getClone(f.Pos.File)
+    for i in ids {
+        let e = x.entries[i]
+        if e.Func && e.Def.File > 0 && e.Pos.Line >= f.Pos.Line && (f.End == 0 || e.Pos.Line <= f.End) && e.Pos != f.Name0 {
+            append(mut out, clone(e))
+        }
+    }
+    return out
+}
+
+// Symbols is the declarations of file (all files: file 0) whose name
+// contains query (any: "").
+func (x LspIndex) Symbols(file i64, query string) []LspSymbol {
+    let mut out []LspSymbol
+    let q = strings.ToLower(query)
+    for s in x.syms {
+        if (file == 0 || s.Pos.File == file) && (q == "" || strings.Contains(strings.ToLower(s.Name), q)) {
+            append(mut out, clone(s))
+        }
+    }
+    return out
+}
+
+// lspTarget is what name n names: its definition's position and a hover
+// text.
+func (c Checker) lspTarget(p load.Program, n syntax.Named) (syntax.Pos, string) {
+    match n.Kind {
+        syntax.NUse {
+            if c.info.Uses.has(n.Id) {
+                let s, _ = c.info.Uses.get(n.Id)
+                return c.symDef(p, s), c.symHover(s)
+            }
+        }
+        syntax.NDef {
+            let mut hover = clone(n.Name)
+            if c.info.Defs.has(n.Id) {
+                let s, _ = c.info.Defs.get(n.Id)
+                hover = c.symHover(s)
+            }
+            return n.Pos, hover
+        }
+        syntax.NSel {
+            if c.info.Sels.has(n.Id) {
+                let s, _ = c.info.Sels.get(n.Id)
+                return c.symDef(p, s), c.symHover(s)
+            }
+            if n.Call >= 0 && c.info.Calls.has(n.Call) {
+                let ci, _ = c.info.Calls.get(n.Call)
+                if ci.Func >= 0 {
+                    return c.funcDef(p, ci.Func), c.funcHover(ci.Func, n.Name)
+                }
+            }
+            // a field: of the type before the dot
+            let mut ftype = ""
+            if c.info.Types.has(n.Id) {
+                let t, _ = c.info.Types.get(n.Id)
+                ftype = c.ts.str(t)
+            }
+            if n.X >= 0 && c.info.Types.has(n.X) {
+                let xt, _ = c.info.Types.get(n.X)
+                let t = c.ts.derefAll(xt)
+                if c.ts.kind(t) == KNamed {
+                    let nm = c.ts.list[t].Named
+                    return c.fieldDef(p, nm, n.Name), fmt.Sprintf("%v.%v %v", c.ts.named[nm].Name, n.Name, ftype)
+                }
+            }
+            return syntax.Pos{}, fmt.Sprintf("%v %v", n.Name, ftype)
+        }
+        else {
+        }
+    }
+    return syntax.Pos{}, ""
+}
+
+// symDef is where symbol s is declared (a function: its declaration).
+func (c Checker) symDef(p load.Program, s i64) syntax.Pos {
+    if s < 0 || s >= len(c.syms) {
+        return syntax.Pos{}
+    }
+    if c.syms[s].Kind == SymFunc && c.syms[s].Func >= 0 {
+        return c.funcDef(p, c.syms[s].Func)
+    }
+    return c.syms[s].Pos
+}
+
+// funcDef is where function fid is declared (an instance: its template).
+func (c Checker) funcDef(p load.Program, fid i64) syntax.Pos {
+    if !c.funcLoc.has(fid) {
+        return syntax.Pos{}
+    }
+    let loc, _ = c.funcLoc.get(fid)
+    if loc.Idx < 0 {
+        let k = -1 - loc.Idx
+        if k < len(c.insts) {
+            return c.insts[k].Pos
+        }
+        return syntax.Pos{}
+    }
+    return p.Modules[loc.Mod].Files[loc.File].Funcs[loc.Idx].Pos
+}
+
+// fieldDef is where field name of named type nm is declared.
+func (c Checker) fieldDef(p load.Program, nm i64, name string) syntax.Pos {
+    let m = c.ts.named[nm].Mod
+    if m < 0 || m >= len(p.Modules) {
+        return syntax.Pos{}
+    }
+    let tname = c.ts.named[nm].Name
+    for f in p.Modules[m].Files {
+        for sd in f.Structs {
+            if sd.Name == tname {
+                for fl in sd.Fields {
+                    if fl.Name == name {
+                        return fl.Pos
+                    }
+                }
+                return sd.Pos
+            }
+        }
+    }
+    return syntax.Pos{}
+}
+
+// symHover: a symbol's name and type.
+func (c Checker) symHover(s i64) string {
+    if s < 0 || s >= len(c.syms) {
+        return ""
+    }
+    let sy = c.syms[s]
+    if sy.Kind == SymFunc && sy.Func >= 0 {
+        return c.funcHover(sy.Func, sy.Name)
+    }
+    if sy.Kind == SymModule {
+        return "module " + sy.Name
+    }
+    if sy.Kind == SymType {
+        return "type " + c.ts.str(sy.Type)
+    }
+    if sy.Type <= 0 {
+        return clone(sy.Name)
+    }
+    return fmt.Sprintf("%v %v", sy.Name, c.ts.str(sy.Type))
+}
+
+// funcHover: func name and its signature.
+func (c Checker) funcHover(fid i64, name string) string {
+    if !c.info.Sigs.has(fid) {
+        return "func " + name
+    }
+    let sig, _ = c.info.Sigs.get(fid)
+    return fmt.Sprintf("func %v%v", name, strings.TrimPrefix(c.ts.str(sig), "func"))
+}
+
+// recvName is a method's receiver type's name.
+func (c Checker) recvName(fd syntax.FuncDecl) string {
+    if fd.Recv.Type is syntax.TNamed(n) {
+        return clone(n.Name)
+    }
+    return "?"
+}

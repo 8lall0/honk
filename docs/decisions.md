@@ -2125,3 +2125,29 @@ covers fuzz/, interop/ and the root's .hk files.
 **std imports have no prefix**: `import "strings"`, `import "math/big"`; `std/x` is an error; a
 project dir named like a std module makes the import ambiguous (error).
 Internally std modules keep the path `std/<name>` (natives, trust).
+
+## honk lsp
+
+**honk lsp** (2026-12-03, the simplification plan's last item, user's
+call to build it now; clients chosen by the user: Claude Code and VS Code,
+JetBrains left as it is): a language server over stdio (lsp/lsp.hk:
+Content-Length framing, std's encoding/json with RawMessage params). A
+module is checked (load.LoadModule + check.Check, write sets on: the
+verdicts are honk check's) when a file is opened, saved, or changed to
+the text on disk (an edit written, as Claude Code's are; not while
+typing), and its errors are published as diagnostics. Answers come from an
+index the checker builds after the check (check/lsp.hk `LspIndex`): every
+name in the program's files (`syntax.Index`, renumber.hk's walk with ids
+kept) with the position of what it names (`Info.Uses`/`Defs`/`Sels`, a
+method call's `Info.Calls`, a field's struct declaration from the type
+before the dot; a declaration names itself) and a hover text (the
+symbol's type, a function's signature); definition, references (every
+name with the same definition), hover, document and workspace symbols,
+call hierarchy (a function runs from its declaration to the next one:
+`FuncDecl` keeps no end; `NamePos` added). Not yet: unsaved buffers,
+completion and implementations (VS Code keeps its own completion from
+honk symbols). Tests: examples with an `lsp` file are sessions (one
+message per line, `$DIR` the example's path) whose answers the runner
+compares (examples/lsp_diagnostics, lsp_navigation). Claude Code: the
+honk-lsp plugin of a marketplace in .claude/plugins (`.lsp.json`:
+`${CLAUDE_PROJECT_DIR}/honk lsp`, HONKROOT the project).

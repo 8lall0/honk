@@ -1,0 +1,613 @@
+// Package lsp is honk lsp: a language server over stdio (JSON-RPC 2.0,
+// the Language Server Protocol). It checks the module of a file when it is
+// opened or saved (the files on disk: unsaved buffers are not seen yet)
+// and publishes the checker's errors as diagnostics; the answers about a
+// program (definitions, references, hover, symbols) come from the checker
+// it keeps (check/lsp*.hk).
+module lsp
+
+import "bufio"
+import "check"
+import "encoding/json"
+import "fmt"
+import "io"
+import "load"
+import "os"
+import "path"
+import "strconv"
+import "strings"
+import "syntax"
+
+// Message is a request, a response or a notification, its params left
+// raw until the method is known.
+struct Message {
+    Jsonrpc string          `json:"jsonrpc"`
+    Id      json.RawMessage `json:"id"`
+    Method  string          `json:"method"`
+    Params  json.RawMessage `json:"params"`
+}
+
+struct TextDocument {
+    Uri string `json:"uri"`
+}
+
+// DocParams: didOpen, didSave, didClose (only the document is read).
+struct DocParams {
+    TextDocument TextDocument `json:"textDocument"`
+}
+
+struct Position {
+    Line      i64 `json:"line"`
+    Character i64 `json:"character"`
+}
+
+struct Range {
+    Start Position `json:"start"`
+    End   Position `json:"end"`
+}
+
+struct Diagnostic {
+    Range    Range  `json:"range"`
+    Severity i64    `json:"severity"`
+    Source   string `json:"source"`
+    Message  string `json:"message"`
+}
+
+struct PublishParams {
+    Uri         string       `json:"uri"`
+    Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// Unit is a module checked: its program, the checker's index of it.
+struct Unit {
+    root  string
+    names []string // a position's file index → the loader's name
+    idx   check.LspIndex
+}
+
+// Server is the state between messages.
+struct Server {
+    out       os.File
+    published map[string]bool // the documents with diagnostics shown
+    arch      string
+    units     map[string]Unit // module directory → its last check
+}
+
+struct ContentChange {
+    Text string `json:"text"`
+}
+
+struct ChangeParams {
+    TextDocument   TextDocument    `json:"textDocument"`
+    ContentChanges []ContentChange `json:"contentChanges"`
+}
+
+struct PositionParams {
+    TextDocument TextDocument `json:"textDocument"`
+    Position     Position     `json:"position"`
+}
+
+struct QueryParams {
+    Query string `json:"query"`
+}
+
+struct Location {
+    Uri   string `json:"uri"`
+    Range Range  `json:"range"`
+}
+
+struct MarkupContent {
+    Kind  string `json:"kind"`
+    Value string `json:"value"`
+}
+
+struct Hover {
+    Contents MarkupContent `json:"contents"`
+}
+
+struct CallHierarchyItem {
+    Name           string `json:"name"`
+    Kind           i64    `json:"kind"`
+    Uri            string `json:"uri"`
+    Range          Range  `json:"range"`
+    SelectionRange Range  `json:"selectionRange"`
+}
+
+struct ItemParams {
+    Item CallHierarchyItem `json:"item"`
+}
+
+struct IncomingCall {
+    From       CallHierarchyItem `json:"from"`
+    FromRanges []Range           `json:"fromRanges"`
+}
+
+struct OutgoingCall {
+    To         CallHierarchyItem `json:"to"`
+    FromRanges []Range           `json:"fromRanges"`
+}
+
+struct SymbolInformation {
+    Name          string   `json:"name"`
+    Kind          i64      `json:"kind"`
+    Location      Location `json:"location"`
+    ContainerName string   `json:"containerName"`
+}
+
+// Serve answers the messages on stdin until exit (or the end of input);
+// the result is the process's exit code.
+func Serve(arch string) i64 {
+    let mut in = bufio.NewReader(os.Stdin())
+    let mut s = Server{ out: os.Stdout(), arch: clone(arch) }
+    let mut shutdown = false
+    for {
+        let body, ok = readMessage(mut in)
+        if !ok {
+            return 1
+        }
+        let mut m = Message{}
+        let err = json.Unmarshal([]u8(body), mut m)
+        if err != error.No {
+            s.replyError("null", -32700, fmt.Sprintf("parse error: %v", err))
+            continue
+        }
+        let id = text(m.Id)
+        match m.Method {
+            "initialize" {
+                s.reply(id, `{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":true},"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"callHierarchyProvider":true},"serverInfo":{"name":"honk"}}`)
+            }
+            "initialized" {
+            }
+            "shutdown" {
+                shutdown = true
+                s.reply(id, "null")
+            }
+            "exit" {
+                if shutdown {
+                    return 0
+                }
+                return 1
+            }
+            "textDocument/didOpen", "textDocument/didSave" {
+                let mut dp = DocParams{}
+                if json.Unmarshal(clone(m.Params), mut dp) == error.No {
+                    s.checkFile(dp.TextDocument.Uri)
+                }
+            }
+            "textDocument/didChange" {
+                // checked when the text is the file's on disk (an edit
+                // written, as Claude Code's are), not while typing
+                let mut cp = ChangeParams{}
+                if json.Unmarshal(clone(m.Params), mut cp) == error.No && len(cp.ContentChanges) > 0 {
+                    let file = uriPath(cp.TextDocument.Uri)
+                    let data, rerr = os.ReadFile(file)
+                    if rerr == error.No && text(data) == cp.ContentChanges[len(cp.ContentChanges) - 1].Text {
+                        s.checkFile(cp.TextDocument.Uri)
+                    }
+                }
+            }
+            "textDocument/definition", "textDocument/references", "textDocument/hover" {
+                let mut pp = PositionParams{}
+                if json.Unmarshal(clone(m.Params), mut pp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                s.reply(id, s.atPosition(m.Method, pp))
+            }
+            "textDocument/documentSymbol" {
+                let mut dp = DocParams{}
+                if json.Unmarshal(clone(m.Params), mut dp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                s.reply(id, s.documentSymbols(dp.TextDocument.Uri))
+            }
+            "textDocument/prepareCallHierarchy" {
+                let mut pp = PositionParams{}
+                if json.Unmarshal(clone(m.Params), mut pp) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                s.reply(id, s.prepareCalls(pp))
+            }
+            "callHierarchy/incomingCalls", "callHierarchy/outgoingCalls" {
+                let mut ip = ItemParams{}
+                if json.Unmarshal(clone(m.Params), mut ip) != error.No {
+                    s.replyError(id, -32602, "invalid params")
+                    continue
+                }
+                s.reply(id, s.calls(m.Method == "callHierarchy/incomingCalls", ip.Item))
+            }
+            "workspace/symbol" {
+                let mut qp = QueryParams{}
+                let _ = json.Unmarshal(clone(m.Params), mut qp)
+                s.reply(id, s.workspaceSymbols(qp.Query))
+            }
+            else {
+                if len(m.Id) > 0 && text(m.Id) != "null" {
+                    // a request it does not know: an error answer; a
+                    // notification it does not know is ignored
+                    s.replyError(id, -32601, "method not found: " + m.Method)
+                }
+            }
+        }
+    }
+}
+
+// readMessage reads one message: headers, a blank line, then
+// Content-Length bytes.
+func readMessage(r mut bufio.Reader) (string, bool) {
+    let mut n = -1
+    for {
+        let line, err = r.ReadString('\n')
+        if err != error.No {
+            return "", false
+        }
+        let l = strings.TrimSpace(line)
+        if l == "" {
+            if n >= 0 {
+                break
+            }
+            continue
+        }
+        let k = strings.Index(l, ":")
+        if k > 0 && strings.ToLower(strings.TrimSpace(l[0:k])) == "content-length" {
+            let v, perr = strconv.ParseInt(strings.TrimSpace(l[k + 1:]), 10)
+            if perr == error.No {
+                n = v
+            }
+        }
+    }
+    let mut buf = make([]u8, n)
+    let _, rerr = io.ReadFull(mut r, mut buf)
+    if rerr != error.No {
+        return "", false
+    }
+    let s, _ = string(buf)
+    return s, true
+}
+
+func (s mut Server) send(body string) {
+    let _, _ = s.out.Write([]u8(fmt.Sprintf("Content-Length: %v\r\n\r\n%v", len(body), body)))
+}
+
+func (s mut Server) reply(id string, result string) {
+    s.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":%v}`, id, result))
+}
+
+func (s mut Server) replyError(id string, code i64, msg string) {
+    let m, _ = json.Marshal(msg)
+    s.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"error":{"code":%v,"message":%v}}`, id, code, text(m)))
+}
+
+func (s mut Server) notify(method string, params string) {
+    s.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"%v","params":%v}`, method, params))
+}
+
+// checkFile checks the module holding the file at uri and publishes its
+// errors, file by file (and clears those it published before that are
+// clean now).
+func (s mut Server) checkFile(uri string) {
+    let file = uriPath(uri)
+    if file == "" {
+        return
+    }
+    let dir = path.Dir(file)
+    let p, lerrs = load.LoadModule(dir, s.arch)
+    let mut diags []syntax.Diag
+    let mut names []string
+    if len(lerrs) > 0 {
+        diags = clone(lerrs)
+        names = clone(p.FileNames)
+    } else {
+        let c = check.Check(p)
+        diags = c.Errors()
+        names = c.FileNames()
+        s.units.set(clone(dir), Unit{ root: clone(p.Root), names: clone(names), idx: c.LspIndex(p) })
+    }
+    let mut byUri map[string][]Diagnostic
+    for d in diags {
+        let f = d.Pos.File
+        let mut u = uri // an error without a file: shown on the file checked
+        if f > 0 && f < len(names) && names[f] != "" {
+            u = pathURI(absName(p.Root, names[f]))
+        }
+        let line = max0(d.Pos.Line - 1)
+        let col = max0(d.Pos.Col - 1)
+        let dg = Diagnostic{ Range: Range{ Start: Position{ Line: line, Character: col }, End: Position{ Line: line, Character: col + 1 } },
+            Severity: 1, Source: "honk", Message: clone(d.Msg) }
+        let ent = byUri.entry(u)
+        append(mut ent, dg)
+    }
+    let mut now map[string]bool
+    for u in byUri.keys() {
+        let ds, _ = byUri.get(u)
+        s.publish(u, ds)
+        now.set(clone(u), true)
+    }
+    for u in s.published.keys() {
+        if !now.has(u) {
+            let none []Diagnostic
+            s.publish(u, none)
+        }
+    }
+    s.published = now
+}
+
+func (s mut Server) publish(uri string, ds []Diagnostic) {
+    let b, err = json.Marshal(PublishParams{ Uri: clone(uri), Diagnostics: clone(ds) })
+    if err != error.No {
+        return
+    }
+    s.notify("textDocument/publishDiagnostics", text(b))
+}
+
+// unitOf is the checked module holding file (checked now if it was not),
+// and the file's index among its positions' files (0: not there).
+func (s mut Server) unitOf(file string) (string, i64) {
+    let dir = path.Dir(file)
+    if !s.units.has(dir) {
+        s.checkFile(pathURI(file))
+    }
+    if !s.units.has(dir) {
+        return dir, 0
+    }
+    let u, _ = s.units.get(dir)
+    for i in 1..len(u.names) {
+        if absName(u.root, u.names[i]) == file {
+            return dir, i
+        }
+    }
+    return dir, 0
+}
+
+// location is the protocol's location of a position (Len bytes long).
+func (s Server) location(u Unit, at syntax.Pos, n i64) Location {
+    let mut uri = ""
+    if at.File > 0 && at.File < len(u.names) {
+        uri = pathURI(absName(u.root, u.names[at.File]))
+    }
+    let line = max0(at.Line - 1)
+    let col = max0(at.Col - 1)
+    return Location{ Uri: uri, Range: Range{ Start: Position{ Line: line, Character: col }, End: Position{ Line: line, Character: col + n } } }
+}
+
+// atPosition answers definition, references and hover.
+func (s mut Server) atPosition(method string, pp PositionParams) string {
+    let file = uriPath(pp.TextDocument.Uri)
+    let dir, fi = s.unitOf(file)
+    if fi == 0 {
+        return "null"
+    }
+    let u, _ = s.units.getClone(dir)
+    let e, ok = u.idx.At(fi, pp.Position.Line + 1, pp.Position.Character + 1)
+    if !ok {
+        return "null"
+    }
+    match method {
+        "textDocument/definition" {
+            if e.Def.File == 0 {
+                return "null"
+            }
+            return marshal(s.location(u, e.Def, 0))
+        }
+        "textDocument/references" {
+            let mut locs []Location
+            for r in u.idx.References(e.Def) {
+                append(mut locs, s.location(u, r.Pos, r.Len))
+            }
+            return marshal(locs)
+        }
+        else {
+            if e.Hover == "" {
+                return "null"
+            }
+            return marshal(Hover{ Contents: MarkupContent{ Kind: "markdown", Value: "```honk\n" + e.Hover + "\n```" } })
+        }
+    }
+}
+
+// funcItem is the call hierarchy's item for function f of u.
+func (s Server) funcItem(u Unit, f check.LspFunc) CallHierarchyItem {
+    let at = s.location(u, f.Pos, 0)
+    let sel = s.location(u, f.Name0, len(f.Name))
+    return CallHierarchyItem{ Name: clone(f.Name), Kind: 12, Uri: clone(at.Uri), Range: clone(at.Range), SelectionRange: clone(sel.Range) }
+}
+
+// funcAt: the function a position names (a call, or a declaration's name).
+func (s mut Server) funcAt(uri string, line i64, col i64) (string, check.LspFunc, bool) {
+    let file = uriPath(uri)
+    let dir, fi = s.unitOf(file)
+    if fi == 0 {
+        return dir, check.LspFunc{}, false
+    }
+    let u, _ = s.units.getClone(dir)
+    let e, ok = u.idx.At(fi, line + 1, col + 1)
+    if !ok || !e.Func {
+        return dir, check.LspFunc{}, false
+    }
+    let f, fok = u.idx.FuncDef(e.Def)
+    return dir, f, fok
+}
+
+func (s mut Server) prepareCalls(pp PositionParams) string {
+    let dir, f, ok = s.funcAt(pp.TextDocument.Uri, pp.Position.Line, pp.Position.Character)
+    if !ok {
+        return "null"
+    }
+    let u, _ = s.units.getClone(dir)
+    let mut items []CallHierarchyItem
+    append(mut items, s.funcItem(u, f))
+    return marshal(items)
+}
+
+// calls: who calls the item's function (incoming), or what it calls,
+// each with the places of the calls.
+func (s mut Server) calls(incoming bool, item CallHierarchyItem) string {
+    let dir, f, ok = s.funcAt(item.Uri, item.SelectionRange.Start.Line, item.SelectionRange.Start.Character)
+    if !ok {
+        return "[]"
+    }
+    let u, _ = s.units.getClone(dir)
+    if incoming {
+        let mut keys []syntax.Pos
+        let mut groups map[i64][]Range
+        let mut froms map[i64]CallHierarchyItem
+        for e in u.idx.References(f.Pos) {
+            if e.Pos == f.Name0 {
+                continue // the declaration itself
+            }
+            let caller, cok = u.idx.FuncAt(e.Pos)
+            if !cok {
+                continue
+            }
+            let mut k = -1
+            for i in 0..len(keys) {
+                if keys[i] == caller.Pos {
+                    k = i
+                }
+            }
+            if k < 0 {
+                k = len(keys)
+                append(mut keys, caller.Pos)
+                froms.set(k, s.funcItem(u, caller))
+            }
+            let ent = groups.entry(k)
+            append(mut ent, s.location(u, e.Pos, e.Len).Range)
+        }
+        let mut out []IncomingCall
+        for k in 0..len(keys) {
+            let from, _ = froms.getClone(k)
+            let rs, _ = groups.getClone(k)
+            append(mut out, IncomingCall{ From: from, FromRanges: rs })
+        }
+        return marshal(out)
+    }
+    let mut keys []syntax.Pos
+    let mut groups map[i64][]Range
+    let mut tos map[i64]CallHierarchyItem
+    for e in u.idx.CallsIn(f) {
+        let callee, cok = u.idx.FuncDef(e.Def)
+        if !cok {
+            continue // a function of a module not checked here (std's)
+        }
+        let mut k = -1
+        for i in 0..len(keys) {
+            if keys[i] == e.Def {
+                k = i
+            }
+        }
+        if k < 0 {
+            k = len(keys)
+            append(mut keys, e.Def)
+            tos.set(k, s.funcItem(u, callee))
+        }
+        let ent = groups.entry(k)
+        append(mut ent, s.location(u, e.Pos, e.Len).Range)
+    }
+    let mut out []OutgoingCall
+    for k in 0..len(keys) {
+        let to, _ = tos.getClone(k)
+        let rs, _ = groups.getClone(k)
+        append(mut out, OutgoingCall{ To: to, FromRanges: rs })
+    }
+    return marshal(out)
+}
+
+func (s mut Server) documentSymbols(uri string) string {
+    let file = uriPath(uri)
+    let dir, fi = s.unitOf(file)
+    let mut out []SymbolInformation
+    if fi == 0 {
+        return marshal(out)
+    }
+    let u, _ = s.units.getClone(dir)
+    for sy in u.idx.Symbols(fi, "") {
+        append(mut out, SymbolInformation{ Name: clone(sy.Name), Kind: sy.Kind, Location: s.location(u, sy.Pos, 0), ContainerName: clone(sy.Detail) })
+    }
+    return marshal(out)
+}
+
+// workspaceSymbols: the declarations matching query in the modules checked
+// so far (the standard library's left out).
+func (s Server) workspaceSymbols(query string) string {
+    let mut out []SymbolInformation
+    for dir in s.units.keys() {
+        let u, _ = s.units.getClone(dir)
+        for sy in u.idx.Symbols(0, query) {
+            if sy.Pos.File > 0 && sy.Pos.File < len(u.names) && strings.HasPrefix(u.names[sy.Pos.File], "std/") {
+                continue
+            }
+            append(mut out, SymbolInformation{ Name: clone(sy.Name), Kind: sy.Kind, Location: s.location(u, sy.Pos, 0), ContainerName: clone(sy.Detail) })
+        }
+    }
+    return marshal(out)
+}
+
+// marshal is v as JSON ("null" if it cannot be).
+func marshal[T any](v T) string {
+    let b, err = json.Marshal(v)
+    if err != error.No {
+        return "null"
+    }
+    return text(b)
+}
+
+// text is bytes as a string (JSON is UTF-8).
+func text(b []u8) string {
+    let s, _ = string(b)
+    return s
+}
+
+func max0(n i64) i64 {
+    if n < 0 {
+        return 0
+    }
+    return n
+}
+
+// absName is the path of a file the loader names (root-relative, or
+// already absolute).
+func absName(root string, name string) string {
+    if strings.HasPrefix(name, "/") {
+        return clone(name)
+    }
+    return path.Join(root, name)
+}
+
+// uriPath is the file path of a file: URI ("" for another scheme).
+func uriPath(uri string) string {
+    if !strings.HasPrefix(uri, "file://") {
+        return ""
+    }
+    let enc = uri[7:]
+    let mut out = ""
+    let mut i = 0
+    for i < len(enc) {
+        if enc[i] == '%' && i + 2 < len(enc) {
+            let v, err = strconv.ParseInt(enc[i + 1:i + 3], 16)
+            if err == error.No {
+                append(mut out, str(rune(v)))
+                i += 3
+                continue
+            }
+        }
+        append(mut out, enc[i:i + 1])
+        i++
+    }
+    return out
+}
+
+// pathURI is the file: URI of an absolute path.
+func pathURI(p string) string {
+    let mut out = "file://"
+    for i in 0..len(p) {
+        let ch = p[i]
+        if ch == ' ' || ch == '%' || ch == '#' || ch == '?' {
+            append(mut out, fmt.Sprintf("%%%02X", ch))
+        } else {
+            append(mut out, p[i:i + 1])
+        }
+    }
+    return out
+}

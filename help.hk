@@ -34,6 +34,7 @@ Debugging commands:
     ast          print the syntax trees of source files
     ir           print the LLVM IR of programs
     symbols      print what the checker knows about a module (for editors)
+    lsp          a language server over stdio (for editors)
     debugscript  print the gdb or lldb script that shows Honk values
 
 A program is a directory holding its main module (module main), inside a
@@ -207,6 +208,15 @@ its variables with their types and lines. Type errors do not stop it. See
 check/symbols.hk for the format.
 `
 
+let helpLSP = `Usage: honk lsp
+
+Lsp is a language server (the Language Server Protocol, JSON-RPC over
+stdin and stdout) for editors: it checks the module of a file when the
+file is opened or saved, and reports the checker's errors as
+diagnostics. Editors start it themselves (editors/vscode; a Claude Code
+plugin in .claude/).
+`
+
 let helpDebugscript = `Usage: honk debugscript gdb|lldb
 
 Debugscript prints the script that teaches gdb or lldb Honk's values
@@ -363,6 +373,9 @@ func helpOf(cmd string) string {
         }
         "symbols" {
             return helpSymbols
+        }
+        "lsp" {
+            return helpLSP
         }
         "debugscript" {
             return helpDebugscript
