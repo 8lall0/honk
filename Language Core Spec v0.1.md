@@ -565,7 +565,8 @@ let names = ages.keys()                 // []string, cloned keys
 | --- | --- | --- |
 | `m.has(k) bool` | read | whether `k` is present |
 | `m.get(k) (&V, bool)` | read | for a move type V, a **borrow** of the entry (a borrowed result, see "Borrowed results"), or a zero value nothing keeps and `false` if absent: nothing is copied, and changing the map ends the borrow. `let v, ok = m.get(k)` cannot be `let mut` (use `getClone`); `return m.get(k)` passes the borrow on (the map must be a source). For a copy type V it is `(V, bool)`, a copy |
-| `m.entry(k) &mut V` | mut | a mutable borrow of k's entry, to change it in place; an absent key is inserted with a zero value first, so `counts.entry(w)++`, or `let n = counts.entry(w)` then `n++`, counts words, and `append(mut index.entry(k), x)` builds a multimap. To change an entry only if it is there: `if m.has(k) { m.entry(k).Hits++ }` |
+| `m.entry(k) &mut V` | mut | a mutable borrow of k's entry, to change it in place; an absent key is inserted with a zero value first, so `counts.entry(w)++`, or `let n = counts.entry(w)` then `n++`, counts words, and `append(mut index.entry(k), x)` builds a multimap. To change an entry only if it is there: `getMut` |
+| `m.getMut(k) (&mut V, bool)` | mut | a mutable borrow of k's entry to change it in place, never inserting: absent, `false` and a zero value nothing keeps (writes go nowhere). `let l, ok = m.getMut(k)` then `if ok { l.Hits++ }` changes an entry only if it is there |
 | `m.getClone(k) (V, bool)` | read | an owned copy of the value (V clonable), or `(zero, false)` |
 | `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
 | `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |

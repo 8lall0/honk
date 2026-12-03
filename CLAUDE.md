@@ -147,7 +147,9 @@ made or changed, write its full entry there and its summary here.
   absent; it was `getMut` until 2026-11-29), `getClone` copies. Since
   2026-12-03 (Phase 2 stage 5) `get` returns `(&V, bool)` and `entry`
   `&mut V`: borrowing calls usable anywhere (`return m.get(k)`,
-  `m.entry(k).n++`, `append(mut m.entry(k), x)`).
+  `m.entry(k).n++`, `append(mut m.entry(k), x)`); `m.getMut(k)` returns
+  `(&mut V, bool)` and never inserts (user's call, 2026-12-03: change an
+  entry only if it is there; absent: a zero nothing keeps).
 - **Boxes**: `*T`, lazily allocated (**`*T` zero value is lazy**),
   `unbox(own p)`; **`*T` cycles must pass through an enum**.
 - **Interfaces**: Go-style, implicit; receiver modes must match; borrowed
@@ -398,8 +400,7 @@ private state. The checker never holds the AST: every method takes
     function type); a call passing a holder mut makes it hold what every
     other argument borrows (a superset of what the callee may store);
     `m.get(k)` of a copy type V copies, so it cannot be returned as a
-    `&V`; no mutable map lookup that does not insert (E6 of apps/LOG.md:
-    `if m.has(k)` first); `honk check -verify` still writes `pending`
+    `&V`; `honk check -verify` still writes `pending`
     for a closure capturing a holder, a write through a holder of a
     borrowing call's result, and a borrowing call whose source is another
     borrowing call's result.

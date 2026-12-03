@@ -95,6 +95,24 @@ func main() {
         fmt.Println(e.Hits, e.URL)
     }
 
+    // getMut: change an entry only if it is there (never inserts)
+    let g, found = s.links.getMut("hk")
+    if found {
+        g.Hits = 100
+    }
+    let gone, found2 = s.links.getMut("gone")
+    gone.Hits = 7 // the absent value: a zero nothing keeps
+    let mut counts map[string]i64
+    counts.set("a", 1)
+    for w in []string{"a", "b", "a"} {
+        let n, ok = counts.getMut(w)
+        if ok {
+            n++
+        }
+    }
+    let ca, _ = counts.get("a")
+    fmt.Println(found, s.links.has("hk"), found2, s.links.has("gone"), len(s.links), ca, counts.has("b"))
+
     s.boxed.set("one", Entry{ Name: "one", Extra: new(Info{ Note: "boxed" }) })
     let b1, f1 = s.Boxed("one")
     let b2, f2 = s.Boxed("two")

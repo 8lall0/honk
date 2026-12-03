@@ -892,7 +892,13 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   (call.hk `mapMethod` types them; gexpr `mapMethod` compiles `get` to
   `{ptr, i1}` and `entry` to the address after inserting). Not found:
   a static zero (`notFound`), a slot when a zero V holds a box. `let mut`
-  of either keeps its old messages. examples/map_borrows; errors
+  of either keeps its old messages. `m.getMut(k)` (user's call,
+  2026-12-03, apps/LOG.md E6; it was entry's old name, which inserted):
+  `(&mut V, bool)` for any V, never inserting; absent, `false` and a
+  zero value in a slot of the calling function (writes go nowhere), as
+  `return _, false`. errors/map_getmut_changed; examples/map_borrows; the
+  old map_getmut_renamed is gone. A lock message now names the lock the
+  change hit, when a borrow has several (`lockWhy` in `ochangeAt`). examples/map_borrows; errors
   map_entry_changed, map_get_held_deleted, map_get_returned_local; the old
   map_getmut_value (entry as a statement) is now just a call that
   inserts.

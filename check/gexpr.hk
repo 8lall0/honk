@@ -2356,10 +2356,10 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             let _, _, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
             return found, clone(ci.Results)
         }
-        "get", "getClone" {
+        "get", "getClone", "getMut" {
             if g.c.ts.kind(ci.Results[0]) == KBorrow {
-                // (&V, bool): the entry, or a zero value nothing keeps
-                let at, found = g.mapBorrow(p, call.Args[0].X, addr, mt, g.notFound(call, val))
+                // (&V, bool), (&mut V, bool): the entry, or a zero value nothing keeps
+                let at, found = g.mapBorrow(p, call.Args[0].X, addr, mt, g.notFound(call, val, name == "getMut"))
                 let rt = g.resultTypeOf(ci.Results, pos)
                 let a = g.newTmp()
                 let r = g.newTmp()

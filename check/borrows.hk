@@ -202,13 +202,13 @@ func (c mut Checker) callLet(s syntax.LetStmt) bool {
         if !c.info.Calls.has(call.Id) {
             return false
         }
-        let ci, _ = c.info.Calls.get(call.Id)
+        let ci, _ = c.info.Calls.getClone(call.Id)
         if !c.ts.hasBorrow(ci.Results) {
             return false
         }
         if ci.Kind == CallMapMethod && (s.Mut || s.MutBorrow) {
-            if ci.Name == "entry" {
-                c.errorf(s.Pos, "m.entry is a borrow, which cannot be let mut (the entry can be changed through it already)")
+            if ci.Name == "entry" || ci.Name == "getMut" {
+                c.errorf(s.Pos, fmt.Sprintf("m.%v is a borrow, which cannot be let mut (the entry can be changed through it already)", ci.Name))
             } else {
                 c.errorf(s.Pos, "m.get borrows the entry, which cannot be let mut: m.entry(k) to change it in place, m.getClone(k) for an owned copy")
             }
@@ -483,7 +483,7 @@ func (c mut Checker) absentSlots(p load.Program) {
         }
         let ci, _ = c.info.Calls.getClone(cid)
         let st = c.callSlotType(cid)
-        let mut fname = "m.get"
+        let mut fname = "m." + ci.Name
         if ci.Func >= 0 {
             fname = c.funcNameOf(p, ci.Func)
         }
@@ -505,6 +505,9 @@ func (c Checker) callSlotType(cid i64) i64 {
     if ci.Kind == CallMapMethod {
         if ci.Name == "get" && len(ci.Results) > 0 && c.ts.kind(ci.Results[0]) == KBorrow && c.holdsBox(c.ts.elem(ci.Results[0])) {
             return c.ts.elem(ci.Results[0])
+        }
+        if ci.Name == "getMut" && len(ci.Results) > 0 {
+            return c.ts.elem(ci.Results[0]) // a mutable zero when absent: always a slot
         }
         return TInvalid
     }
@@ -699,8 +702,8 @@ func (g mut Gen) zeroStatic(t i64) string {
 // notFound is the zero value a borrowing m.get(k) gives when k is absent:
 // a static one, or for a value holding a box, a slot (this function's
 // caller's when the call is returned as it is).
-func (g mut Gen) notFound(call syntax.CallExpr, t i64) string {
-    if !g.c.holdsBox(t) {
+func (g mut Gen) notFound(call syntax.CallExpr, t i64, mutable bool) string {
+    if !mutable && !g.c.holdsBox(t) {
         return g.zeroStatic(t)
     }
     if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {

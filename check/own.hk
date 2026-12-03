@@ -1679,6 +1679,9 @@ func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Po
         if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
             st.st.set(l, sMoved)
             st.at.set(l, pos)
+            if c.ownLocks[i].desc != "" {
+                c.lockWhy.set(l, clone(c.ownLocks[i].desc)) // the lock the change hit (a borrow may have several)
+            }
         }
     }
     for v in c.valLocks {

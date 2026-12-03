@@ -696,8 +696,12 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, TBool)
         }
         "getMut" {
-            c.errorf(f.Pos, "m.getMut is now m.entry(k): let v = m.entry(k) borrows the entry, inserting a zero value if k is absent; to change it only if present: if m.has(k) { let v = m.entry(k) ... }")
-            return TInvalid
+            // (&mut V, bool): a mutable borrow of k's entry, never inserted
+            // (absent: false and a zero value nothing keeps, apps/LOG.md E6)
+            recvMode = syntax.ModeMut
+            append(mut ps, PType{ Mode: syntax.ModeRead, T: key })
+            append(mut rs, c.ts.borrowOf(val, true))
+            append(mut rs, TBool)
         }
         "entry" {
             // let v = m.entry(k): a mutable borrow of k's entry, inserted as a
@@ -733,7 +737,7 @@ func (c mut Checker) mapMethod(p load.Program, call syntax.CallExpr, f syntax.Se
             append(mut rs, c.ts.slice(key))
         }
         else {
-            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, getClone, entry, set, del, keys)", f.Name))
+            c.errorf(f.Pos, fmt.Sprintf("map has no method %v (has, get, getMut, getClone, entry, set, del, keys)", f.Name))
             c.argsOnly(p, call)
             return TInvalid
         }
