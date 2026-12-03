@@ -1069,7 +1069,10 @@ func (c mut Checker) omove(p load.Program, e syntax.Expr, st mut OState) {
         c.oread(p, e, mut st)
         c.errorf(pos, fmt.Sprintf("cannot move out of %v (a field or element); use take(mut %v) or clone(%v)", name, name, name))
     } else if c.syms[pl.root].Borrow {
-        if c.ts.kind(t) != KFunc { // a borrowed function was reported above
+        if c.ts.kind(t) != KFunc && !c.isParamOf(pl.root) {
+            // a range variable or local borrow (apps/LOG.md E3)
+            c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (clone it, or keep the borrow: a &T result, a []&T)", name))
+        } else if c.ts.kind(t) != KFunc { // a borrowed function was reported above
             c.errorf(pos, fmt.Sprintf("cannot move out of %v: it is borrowed, not owned (take it own, or clone it)", name))
         }
     } else if c.capturedHere(pl.root) {

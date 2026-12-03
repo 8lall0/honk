@@ -741,6 +741,11 @@ func (ps mut parser) typeExpr() TypeExpr {
         }
         return TNamed(nt)
     }
+    if ps.isKw("mut") {
+        // (apps/LOG.md E1: a result written as a Go pointer would be)
+        ps.fail(p, "expected a type, found \"mut\": mut is a parameter's mode; a borrow that can be changed is &mut T (func f(s mut S) &mut T)")
+        return TNone
+    }
     ps.fail(p, "expected a type, found " + ps.describe())
     return TNone
 }

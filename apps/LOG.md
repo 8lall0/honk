@@ -19,12 +19,12 @@ Written 2026-11-29, compiler at 8791d40.
 
 ## Counts
 
-| | tasks | shorten | total |
-| --- | --- | --- | --- |
-| ownership and borrowing errors | 3 | 3 | 6 |
-| clones forced by the rules | 1 | 1 (`getClone`) | 2 |
-| non-ownership surprises (Go habits, std gaps, traps) | 2 | 6 | 8 |
-| runtime bugs from a language trap | 1 (handler order) | 1 (`getMut` inserts) | 2 |
+| | tasks | shorten | total | after Phases 1-2 (2026-12-03) |
+| --- | --- | --- | --- | --- |
+| ownership and borrowing errors | 3 | 3 | 6 | 2 (E2, E5; both with a message naming the fix) |
+| clones forced by the rules | 1 | 1 (`getClone`) | 2 | 0 |
+| non-ownership surprises (Go habits, std gaps, traps) | 2 | 6 | 8 | 8 (unchanged: not the plan's) |
+| runtime bugs from a language trap | 1 (handler order) | 1 (`getMut` inserts) | 2 | 1 (E6: `entry` inserts, as its name says) |
 
 ## Ownership and borrowing errors
 
@@ -80,3 +80,26 @@ mutable lookup that does not insert has no form yet (`if has` first).
 Fixed the same day: a handler that no binding uses is an error (the
 first trap), and `getMut` became `let v = m.entry(k)`, a name that says
 the entry is made if missing (the second; `apps/shorten` migrated).
+
+## Re-measured after Phases 1 and 2 (2026-12-03)
+
+Each error's first form (the "What I wrote" column) checked again:
+
+| # | Now | Message for the first form |
+| --- | --- | --- |
+| E1 | gone: `(&mut Task, bool)`, `return _, false` | `mut Task` as a result: "mut is a parameter's mode; a borrow that can be changed is &mut T" |
+| E2 | stays: moves are the model | unchanged (clear) |
+| E3 | gone: a `[]&Task` collects borrows, sorted with `func(a &Task, b &Task)` | appending the range variable to a `[]Task`: "clone it, or keep the borrow: a &T result, a []&T" |
+| E4 | gone: `let l = s.links.entry(c)`, `s.links.entry(c).Hits++` | compiles |
+| E5 | stays (not a borrow-rule question: resp is not mutable) | now names the fix: "declare resp with let mut, then pass mut resp.Body where it is changed" |
+| E6 | stays: no mutable lookup that does not insert | (a trap, not an error: `if has` first) |
+
+The clones went too: tasks's `clone(t)` (E3) and shorten's `getClone`,
+which was never needed (`Link` holds strings and integers, a copy type:
+`get` copies it). Write sets (Phase 1, on by default) changed nothing in
+these two programs (no borrow was held across a mut call), but remove
+that class of error from the compiler's own code. Four of six ownership
+errors gone, the remaining two answered by their messages; what is left
+to address is E6 (a non-inserting mutable lookup) and the
+non-ownership surprises, which are std gaps (`min`, `CheckRedirect`,
+`Response.Request`) on the limits list.

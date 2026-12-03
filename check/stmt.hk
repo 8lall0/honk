@@ -499,6 +499,11 @@ func (c mut Checker) letBorrow(s syntax.LetStmt, t i64) {
         return
     }
     if s.Mut {
+        if pl.root >= 0 && !pl.mutable {
+            // (apps/LOG.md E5: the borrowed place is not mutable either)
+            c.errorf(s.Pos, fmt.Sprintf("%v borrows %v, so it cannot be let mut: declare %v with let mut, then pass mut %v where it is changed (or let %v = mut %v), or clone it", name, what, c.syms[pl.root].Name, what, name, what))
+            return
+        }
         c.errorf(s.Pos, fmt.Sprintf("%v borrows %v, so it cannot be let mut: write let %v = mut %v to change it through the borrow, or clone it", name, what, name, what))
         return
     }

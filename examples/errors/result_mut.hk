@@ -1,0 +1,28 @@
+// expect: mut is a parameter's mode; a borrow that can be changed is &mut T
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Tags []string
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func findTask(s mut Store, id i64) (mut Task, bool) {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return s.Tasks[i], true
+        }
+    }
+    return Task{}, false
+}
+
+func main() {
+    let mut s = Store{}
+    let t, ok = findTask(mut s, 1)
+    fmt.Println(t.ID, ok)
+}

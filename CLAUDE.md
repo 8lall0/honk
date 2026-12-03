@@ -388,8 +388,8 @@ private state. The checker never holds the AST: every method takes
     compiler (1.04 s → 1.58 s; a worklist was slower); no HONK_REDUNDANT
     listing of the clones they free.
   - Found by the baseline programs (apps/LOG.md, 2026-11-29; the unused
-    handler and getMut traps fixed the same day): the hint for `let mut x = r.Body`
-    should name `let mut r`; no `min`/`max` built-ins; http.Client has no
+    handler and getMut traps fixed the same day; the `let mut x = r.Body`
+    hint names `let mut r` since 2026-12-03): no `min`/`max` built-ins; http.Client has no
     CheckRedirect (no way to stop following redirects); http.Response has
     no Request field.
   - Borrow values (Phase 2): functions returning borrows cannot be

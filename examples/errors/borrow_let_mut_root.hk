@@ -1,0 +1,19 @@
+// expect: body borrows r.body, so it cannot be let mut: declare r with let mut, then pass mut r.body where it is changed
+module main
+
+import "fmt"
+
+struct Resp {
+    body []u8
+}
+
+func fill(b mut []u8) {
+    append(mut b, 1)
+}
+
+func main() {
+    let r = Resp{}
+    let mut body = r.body // Go: body := resp.Body
+    fill(mut body)
+    fmt.Println(len(body))
+}
