@@ -1,0 +1,21 @@
+// expect: m.get(...) cannot be returned as a borrow: it is (part of) a local variable
+module main
+
+import "fmt"
+
+struct Link {
+    URL  string
+    Seen []string
+}
+
+func find(code string) (&Link, bool) {
+    let mut m map[string]Link
+    m.set(code, Link{ URL: "x" })
+    return m.get(code)
+}
+
+func main() {
+    let code = "q"
+    let l, _ = find(code)
+    fmt.Println(l.URL)
+}

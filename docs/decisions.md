@@ -320,7 +320,12 @@ a time with one of unread, end of input as `hitEOF` (a rune is never
 -1), operands by type tests, Scanner given a tokenState over its
 operand's token. Rune arithmetic (+ - * of two runes) is computed in
 64 bits and checked by honk_rune_check (it was refused by the backend).
-examples/fmt_scan = Go's results (main.go.txt).
+examples/fmt_scan = Go's results (main.go.txt). Since 2026-12-03
+(Phase 2 stage 5, user's call: "std-only"), only std declares mut
+variadic parameters (stmt.hk, `isStdPath`; an error naming one mut
+parameter per value or a mut []T elsewhere): the language drops them,
+fmt's scanning keeps Go's call shape (`fmt.Sscan(s, mut a, mut b)`), as
+`print` is std-only. errors/mut_variadic_user.
 
 ## encoding/binary Read/Write/Size/Encode/Decode/Append
 
@@ -427,6 +432,10 @@ compilation" section (closed world, no plugins, cached modules keep
 generic bodies).
 
 ## Map get / getMut / getClone (getMut is entry since 2026-11-29)
+
+(Since 2026-12-03, stage 5 of Phase 2, `get` and `entry` are borrowing
+calls usable anywhere: see "Borrowed results" below. What follows is the
+original form, restricted to a `let`.)
 
 **Map get / getMut / getClone** (2026-11-20, user's call): `let v, ok =
 m.get(k)` borrows a move-type entry as before, but `let mut` no longer
@@ -772,9 +781,21 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   cost), unless a zero `T` holds a `*T` by value (`holdsBox`: a lazily
   allocated box would be written into it); for `&mut T` (and those) the
   function gets a hidden trailing `ptr %absent` parameter
-  (`Info.AbsentSlots`) and each call passes a zeroed slot of the caller's
-  block (`absentSlot`: a `declare`d variable without a name, dropped with
-  the block, as writes into the absent value may allocate). own.hk keeps
+  (`Info.AbsentSlots`) and each call passes a zeroed slot of the caller
+  (as writes into the absent value may allocate: dropped). Since stage 5
+  (2026-12-03, two holes found writing it) the slot is the calling
+  function's, not its block's: `absentSlot` allocates it in the frame,
+  zeroes it at entry, drops what the last call left before each call and
+  at the exits. A function returning such a call as it is (`return
+  s.Find(id)`, `Info.FwdCalls`) passes its own slot on, so it takes one
+  too: `absentSlots` settles which at a fixed point after checking. Every
+  other such call (`Info.SlotCalls`) gets a pseudo-variable for own.hk,
+  "the not-found T of f": a borrow of the call's result also borrows it
+  (`olockSlot`, `origins`, `slotIn`), so it cannot be returned ("return
+  the call itself") or stored into a parameter, and each call is a change
+  of it (zeroed again: a holder keeping a result across the next call is
+  invalidated). A function with two borrowed results needing a slot
+  cannot return `_` (one slot; it once wrote both into one). own.hk keeps
   the result's source locks either way; `_` is not checked as a place.
   examples/borrow_absent (ASan: the slot's allocations are freed);
   apps/tasks's `findTask` returns `(&mut Task, bool)` (E1 of apps/LOG.md).
@@ -859,6 +880,41 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   Milestone L2b: several sources too, the binding getting a `borrow` per
   source and the IR writer expanding any event rooted at it over its
   candidate places (`vemitMulti`, conservative; no Lean change).
+- **Stage 5: maps** (2026-12-03, the plan's order, user's call of
+  2026-12-03 to do it before the Lean holders): `m.get(k)` returns `(&V,
+  bool)` for a move type V (a copy type is still copied) and `m.entry(k)`
+  `&mut V`: ordinary borrowing calls whose source is the receiver's
+  entries (`srcArgs`: the map plus `[*]`), so they work wherever a
+  borrowing call does, not only in a `let`: `return s.links.get(code)`,
+  `s.links.entry(c).Hits++`, `append(mut m.entry(k), x)` (a multimap),
+  `bump(mut m.entry(k).Hits)`, `[]&V` from them. The `getLet` special
+  case, `Info.GetBorrows`/`GetMuts` and gen's `letStmt` path are gone
+  (call.hk `mapMethod` types them; gexpr `mapMethod` compiles `get` to
+  `{ptr, i1}` and `entry` to the address after inserting). Not found:
+  a static zero (`notFound`), a slot when a zero V holds a box. `let mut`
+  of either keeps its old messages. examples/map_borrows; errors
+  map_entry_changed, map_get_held_deleted, map_get_returned_local; the old
+  map_getmut_value (entry as a statement) is now just a call that
+  inserts.
+- Holes found while writing stage 5 (both 2026-12-02 code): (1) a
+  holder's value lock on a borrowing call's result recorded only the
+  source, so a change below it (`append(mut s.Tasks, ...)`, or `grow(mut
+  s)`, "in place") kept the holder valid while its task moved (ASan:
+  heap-use-after-free). A borrowing call's place is now "somewhere inside"
+  its source: the path segment `.?` (`inside`, `insidePath`), which
+  overlaps everything below (`pathsOverlap`) and makes any overlapping
+  change invalidate a holder of it ("holds borrows of part of s"). (2)
+  `return f()` forwarding a tuple with borrowed results was moved, never
+  checked against the sources: own.hk's `oreturn` now runs
+  `oreturnBorrow` on it (`exprSrcArgs` takes tuples), and verify.hk
+  writes a `retborrow` per source argument (`vretForward`). Plus the
+  absent-slot holes above. errors borrow_holder_inside_changed,
+  borrow_holder_inside_mut_call, borrow_forward_local,
+  borrow_absent_returned, borrow_absent_stored, borrow_absent_kept,
+  borrow_absent_two_slots. The Lean side does not model slots: verify.hk
+  writes a `retborrow` of the slot (a local from the function's start,
+  never a source) when a returned place may point into one (`vslotOf`),
+  so the verifier refuses what own.hk refuses.
 - examples/borrow_structs; errors borrow_struct_in_map,
   borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
   borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.

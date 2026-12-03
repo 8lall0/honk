@@ -1,0 +1,34 @@
+// expect: cannot store t into out: it may be the not-found Task of Store.find, kept in this function's frame
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Name string
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func (s mut Store) find(id i64) (&mut Task, bool) {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return s.Tasks[i], true
+        }
+    }
+    return _, false
+}
+
+func collect(out mut []&mut Task, s mut Store) {
+    let t, _ = s.find(1)
+    append(mut out, t)
+}
+
+func main() {
+    let mut s = Store{}
+    let mut out []&mut Task
+    collect(mut out, mut s)
+    fmt.Println(len(out))
+}

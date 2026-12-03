@@ -605,3 +605,17 @@ Each is a superset of what the program does, so the judgement needs no
 new rule and the proof no new case; a closure capturing, or a move of,
 such a binding stays `pending`.
 
+Stage 5 (2026-12-03), again without a Lean change. The map's `get` and
+`entry` are borrowing calls whose source is the map's entries (`m [*]`),
+written like any other. `return f()` forwarding a tuple with borrowed
+results writes a `retborrow` per source argument of f's call (it was
+written as a move and judged by nobody: own.hk missed it too). The
+not-found value of a call returning `_` for a `&mut T` lives in the
+calling function's frame (the backend's slot), which the machine does not
+model; so when a returned place may point into one (a binding of such a
+call, or a borrow of it), the IR writer also writes a `retborrow` of the
+slot, a local declared at the function's start, which is never inside a
+source: the checker refuses it, as own.hk does. Keeping such a value
+past the next call, or storing it into a parameter, is a holder question
+(L2c, pending).
+

@@ -1,0 +1,102 @@
+// m.get(k) and m.entry(k) are borrowing calls like any other (Phase 2,
+// stage 5): get returns (&V, bool), entry returns &mut V. They can be
+// returned, passed, used as places and held in []&V.
+module main
+
+import "fmt"
+import "slices"
+import "strings"
+
+struct Link {
+    URL  string
+    Hits i64
+    Seen []string // not a copy type: get borrows it (a copy type's get copies)
+}
+
+struct Info {
+    Note string
+}
+
+struct Entry {
+    Name  string
+    Extra *Info
+}
+
+struct Store {
+    links map[string]Link
+    tags  map[string][]string
+    boxed map[string]Entry
+}
+
+// a lookup returned as it is: the result borrows s.links
+func (s Store) Find(code string) (&Link, bool) {
+    return s.links.get(code)
+}
+
+// a field of an entry, for changing
+func (s mut Store) HitsOf(code string) &mut i64 {
+    return s.links.entry(code).Hits
+}
+
+// a zero Entry holds a box: when absent, the zero value is the caller's slot
+func (s Store) Boxed(name string) (&Entry, bool) {
+    return s.boxed.get(name)
+}
+
+func bump(n mut i64) {
+    n += 10
+}
+
+func main() {
+    let mut s = Store{}
+    s.links.set("go", Link{ URL: "https://go.dev" })
+    s.links.set("hk", Link{ URL: "https://honk.dev" })
+
+    let l, ok = s.Find("go")
+    fmt.Println(ok, l.URL, l.Hits)
+    let z, ok2 = s.Find("nope")
+    fmt.Println(ok2, z.URL == "", len(s.links))
+
+    // entry as a place: changed in place, inserted when absent
+    s.links.entry("go").Hits++
+    s.links.entry("new").URL = "https://example.com"
+    bump(mut s.links.entry("hk").Hits)
+    let h = s.HitsOf("hk")
+    h += 1
+    for k in []string{"go", "hk", "new"} {
+        let v, _ = s.links.get(k)
+        fmt.Println(k, v.URL, v.Hits)
+    }
+
+    // a multimap: append into the entry
+    for w in strings.Fields("b:x a:y b:z a:w c:v") {
+        let parts = strings.Split(w, ":")
+        append(mut s.tags.entry(parts[0]), parts[1])
+    }
+    let mut keys = s.tags.keys()
+    slices.Sort(mut keys)
+    for k in keys {
+        let vs, _ = s.tags.get(k)
+        fmt.Println(k, vs)
+    }
+
+    // borrows of entries, collected and sorted, nothing cloned
+    let mut shown []&Link
+    for k in []string{"go", "hk", "new", "gone"} {
+        let e, found = s.links.get(k)
+        if found {
+            append(mut shown, e)
+        }
+    }
+    slices.SortFunc(mut shown, func(a &Link, b &Link) i64 {
+        return b.Hits - a.Hits
+    })
+    for e in shown {
+        fmt.Println(e.Hits, e.URL)
+    }
+
+    s.boxed.set("one", Entry{ Name: "one", Extra: new(Info{ Note: "boxed" }) })
+    let b1, f1 = s.Boxed("one")
+    let b2, f2 = s.Boxed("two")
+    fmt.Println(f1, b1.Name, b1.Extra.Note, f2, b2.Name == "", b2.Extra.Note == "")
+}

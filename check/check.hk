@@ -101,14 +101,14 @@ struct Info {
     IsVariants    map[i64]VRef
     LetTypes      map[i64]i64
     LetBorrows    map[i64]bool        // LetStmt → its single name borrows the value's place
-    GetBorrows    map[i64]bool        // let v, ok = m.get(k) (LetStmt and the get call): v borrows the entry
     Sources       map[i64][]BorrowSrc // FuncDecl with a borrowed result (&T) → where it borrows from
     CallLets      map[i64]i64         // let x = f() where f returns &T (LetStmt → the call): x is that borrow
     RetBorrows    map[i64]bool        // a returned place for a &T result: its address is returned
     AbsentRets    map[i64]bool        // return _ for a &T result (the Ident): not found
     AbsentSlots   map[i64]bool        // FuncDecl returning _ for a &mut T (or boxed) result: a hidden slot parameter
+    FwdCalls      map[i64]i64         // a borrowing call returned as it is (return f(), return m.get(k)) → the function returning it
+    SlotCalls     map[i64]i64         // a call given a slot of the caller's frame for its not-found result → the slot's pseudo-symbol
     TakeBorrows   map[i64]i64         // a place (or borrowing call) where a &T is expected → that &T: its address is the value
-    GetMuts       map[i64]bool        // ... with m.getMut(k): a mutable borrow
     GetMutKeys    map[i64]syntax.Expr // m.getMut(k) → clone(k), inserted with a zero value when absent
     GetMutZeros   map[i64]syntax.Expr // ... and that zero value (.zero())
     PartialMoves  map[i64]bool        // a field moved out of an owned local (left zeroed)
@@ -196,8 +196,6 @@ struct Checker {
     lastIsError     bool
     inHandler       i64
     wholeIs         i64                // the is test that is a whole if condition being checked, else -1
-    getLet          i64                // the m.get call of a let v, ok = ... being checked (may borrow), else -1
-    getLetMut       bool               // that let is let mut (get borrows: an error)
     ifaceCallees    []IfaceCallee      // interface methods called with mut []T arguments (views.hk)
     goLits          map[i64]bool       // own func literals started by go at once (their captures need no clone)
     litPos          map[i64]syntax.Pos // every func literal checked → its position (checkLitCaptures)
@@ -225,6 +223,8 @@ struct Checker {
     ownLitBodies    []syntax.Block    // ... and their bodies (for ?err handlers)
     closureSyms     map[i64]i64       // a let-bound closure that borrows → its FuncLit id
     lockWhy         map[i64]string    // an invalidated borrow → what changed
+    holderWhy       map[i64]string    // own.hk: a holder whose value locks were invalidated → what changed
+    slotSyms        map[i64]bool      // own.hk: the pseudo-variables of not-found slots (Info.SlotCalls)
     specLets        map[i64]bool      // let n = place of a counted copy type: a borrow if nothing forbids it
     specLetSym      map[i64]i64       // this run: a speculative borrow binding → its let id
     specMoveSyms    map[i64][]i64     // this run: a local → its speculative moves (expression ids)
@@ -245,6 +245,8 @@ struct Checker {
     vclos           map[i64]i64       // ... a let-bound closure that borrows → its FuncLit id
     vlitBodies      []syntax.Block    // ... the bodies of the closures being walked
     vmulti          map[i64][]VCand   // ... a borrow of one of several places (a result with several sources) → those places
+    vslots          map[i64]bool      // ... the not-found slots (Info.SlotCalls) the function being written uses: locals from its start
+    vslotOf         map[i64]i64       // ... a borrow binding that may point into such a slot → the slot
     vletCall        i64               // ... the call of the let being written (vcallLet judges its sources)
     generics        map[i64]bool      // generic templates (FuncDecl ids)
     insts           []syntax.FuncDecl // instances of generic functions (renumbered copies)
@@ -345,7 +347,7 @@ func emptySym(kind i64, name own string, pos syntax.Pos, mod i64) Symbol {
 // Check type-checks a program. The ownership checker runs only if there
 // is no type error. The errors are sorted by file and position.
 func Check(p load.Program) Checker {
-    let mut c = Checker{ getLet: -1, wholeIs: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
+    let mut c = Checker{ wholeIs: -1, ts: newTypes(), fileNames: clone(p.FileNames), nextId: p.NextId, arch: clone(p.Arch),
         root: clone(p.Root), mainMod: p.Main, fn: -1, platformMod: -1 }
     let natives = nativeKeys()
     for i in 0..len(natives) {
@@ -427,6 +429,7 @@ func Check(p load.Program) Checker {
                 c.captured.set(s, true)
             }
         }
+        c.absentSlots(p)    // which functions pass a not-found slot on, which calls get one of their caller (borrows.hk)
         c.writeSummaries(p) // what each function may change of its mut parameters (writes.hk)
         for let mut m = 0; m < len(p.Modules); m++ {
             for let mut f = 0; f < len(p.Modules[m].Files); f++ {

@@ -33,6 +33,10 @@ func (c mut Checker) funcBody(p load.Program, fd syntax.FuncDecl, m i64, f i64) 
         let ps = c.addParam(fd.Params[j].Name, fd.Params[j].Pos, c.ts.list[sig].Params[i + j])
         if fd.Params[j].Variadic && fd.Params[j].Mode == syntax.ModeMut && ps >= 0 {
             c.syms[ps].MutVar = true
+            if !isStdPath(c.modPaths[c.mod]) {
+                // (2026-12-03, Phase 2 stage 5: fmt's scanning keeps them)
+                c.errorf(fd.Params[j].Pos, fmt.Sprintf("%v: mut variadic parameters are only for std (fmt's scanning): take one mut parameter per value, or a mut []T", fd.Params[j].Name))
+            }
         }
         if ps >= 0 && !fd.Params[j].Variadic && c.isTypeParamExpr(fd.Params[j].Type) {
             c.syms[ps].TypeParam = true
@@ -353,18 +357,7 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
         }
         let mut t = TInvalid
         if s.Value is syntax.ECall(call) {
-            if len(s.Names) == 2 && !s.Names[0].Check {
-                c.getLet = call.Id // let v, ok = m.get(k) borrows the entry
-                c.getLetMut = s.Mut
-            }
             t = c.call(p, call)
-            c.getLet = -1
-            if c.info.GetBorrows.has(call.Id) {
-                c.info.GetBorrows.set(s.Id, true)
-            }
-            if c.info.GetMuts.has(call.Id) {
-                c.info.GetMuts.set(s.Id, true)
-            }
         } else {
             c.expr(p, s.Value)
             c.errorf(s.Pos, fmt.Sprintf("let with %v names needs a call that returns %v values", len(s.Names), len(s.Names)))
@@ -391,31 +384,12 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             want = c.resolveType(p, s.Type, c.mod, c.file)
             c.info.LetTypes.set(s.Id, want)
         }
-        // let v = m.entry(k) borrows the entry
-        let mut entryCall = -1
-        if s.Value is syntax.ECall(ec) {
-            if ec.Fun is syntax.ESelector(es) {
-                if es.Name == "entry" && len(s.Names) == 1 {
-                    entryCall = ec.Id
-                    c.getLet = ec.Id
-                    c.getLetMut = s.Mut
-                }
-            }
-        }
         append(mut types, c.valueOf(p, s.Value, want, "let"))
-        c.getLet = -1
-        if c.callLet(s) {
-        } else if entryCall >= 0 && c.info.GetBorrows.has(entryCall) {
-            c.info.GetBorrows.set(s.Id, true)
-            if c.info.GetMuts.has(entryCall) {
-                c.info.GetMuts.set(s.Id, true)
-            }
-        } else {
+        if !c.callLet(s) {
             c.letBorrow(s, types[0])
         }
     }
     let borrow = c.info.LetBorrows.has(s.Id)
-    let getBorrow = c.info.GetBorrows.has(s.Id)
     let mut callRes []i64 // let x = f(): f's results, &T for the names that borrow
     if c.info.CallLets.has(s.Id) {
         let cid, _ = c.info.CallLets.get(s.Id)
@@ -456,11 +430,6 @@ func (c mut Checker) letStmt(p load.Program, s syntax.LetStmt) {
             sym.Owned = false
             sym.Borrow = true
             sym.Slot = true
-        } else if getBorrow && i == 0 {
-            sym.Owned = false
-            sym.Borrow = true
-            sym.Slot = true
-            sym.Mut = c.info.GetMuts.has(s.Id) // m.entry: the entry can be changed through it
         } else if i < len(callRes) && c.ts.kind(callRes[i]) == KBorrow {
             sym.Owned = false
             sym.Borrow = true
@@ -830,6 +799,9 @@ func (c mut Checker) forwardReturn(p load.Program, s syntax.ReturnStmt, call syn
                 }
             }
             c.info.Forwards.set(s.Id, true)
+            if c.ts.hasBorrow(cres) {
+                c.info.FwdCalls.set(call.Id, c.fn) // its not-found slot is this function's caller's
+            }
             return
         }
         c.errorf(call.Pos, fmt.Sprintf("%v returns %v values, but %v returns %v", shown, k, c.fnName(p), n))

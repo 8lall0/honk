@@ -1,0 +1,34 @@
+// expect: t cannot be returned as a borrow: it may be the not-found Task of Store.find, kept in this function's frame
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Name string
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func (s mut Store) find(id i64) (&mut Task, bool) {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return s.Tasks[i], true
+        }
+    }
+    return _, false
+}
+
+// the not-found slot of find is this function's: return s.find(id) instead
+func (s mut Store) get(id i64) (&mut Task, bool) {
+    let t, ok = s.find(id)
+    return t, ok
+}
+
+func main() {
+    let mut s = Store{}
+    let t, ok = s.get(1)
+    fmt.Println(t.ID, ok)
+}

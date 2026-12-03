@@ -143,8 +143,11 @@ made or changed, write its full entry there and its summary here.
   `len(m)`, no `m[k]`; keys of integers, bool, rune, string and structs/
   enums/arrays of those.
 - **Map get / entry / getClone**: `get` borrows a move-type entry,
-  `let v = m.entry(k)` borrows it mutably (inserting a zero value when
-  absent; it was `getMut` until 2026-11-29), `getClone` copies.
+  `m.entry(k)` borrows it mutably (inserting a zero value when
+  absent; it was `getMut` until 2026-11-29), `getClone` copies. Since
+  2026-12-03 (Phase 2 stage 5) `get` returns `(&V, bool)` and `entry`
+  `&mut V`: borrowing calls usable anywhere (`return m.get(k)`,
+  `m.entry(k).n++`, `append(mut m.entry(k), x)`).
 - **Boxes**: `*T`, lazily allocated (**`*T` zero value is lazy**),
   `unbox(own p)`; **`*T` cycles must pass through an enum**.
 - **Interfaces**: Go-style, implicit; receiver modes must match; borrowed
@@ -184,8 +187,12 @@ made or changed, write its full entry there and its summary here.
   generic code over them (`slices.SortFunc` with `func(a &Task, b &Task)`);
   holders carry value locks (own.hk `valLocks`). Stage 4: borrowing
   structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
-  `from c.words` through a `&` field borrows what it borrows. Next: stage
-  L (Lean), then 5.
+  `from c.words` through a `&` field borrows what it borrows. Stage L:
+  L2a/L2b done (Lean judges borrowed results), L2c (holders) next. Stage
+  5: maps' get/entry are borrowing calls; a not-found `&mut` slot is the
+  calling function's (passed on by `return f()`, never escaping
+  otherwise); a borrowing call's result is "somewhere inside" its source
+  (`.?`) for holders.
 - **Partial moves**: a field of an owned local moves out; the whole is
   unusable until the field is assigned again. One mut or many read
   borrows per call; `xs[i]`/`xs[j]` with pure indexes checked at run time.
@@ -258,8 +265,9 @@ made or changed, write its full entry there and its summary here.
   (no global rand, flag CommandLine...). Entries: **std gaps filled**,
   **compress**, **regexp**, **slices**, **std in Honk instead of natives**,
   **os/exec**, **time zones and Parse**, **flag**, **math/big**.
-- **Variadics**: `...T` (read) or `own ...T`; mut only for interfaces
-  (scanning).
+- **Variadics**: `...T` (read) or `own ...T`; `mut ...I` (interfaces)
+  only in std since 2026-12-03 (fmt's scanning keeps `fmt.Sscan(s, mut a,
+  mut b)`).
 
 **Implementation notes** (`docs/implementation.md`): self-hosting and the
 seed, the scheduler, sync, rc/weak, context, stack traces, native panics
@@ -390,7 +398,10 @@ private state. The checker never holds the AST: every method takes
     function or method values, and interface methods / function types
     cannot return `&T` (each would need the sources carried by the
     function type); a call passing a holder mut makes it hold what every
-    other argument borrows (a superset of what the callee may store).
+    other argument borrows (a superset of what the callee may store);
+    `m.get(k)` of a copy type V copies, so it cannot be returned as a
+    `&V`; no mutable map lookup that does not insert (E6 of apps/LOG.md:
+    `if m.has(k)` first).
   - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer

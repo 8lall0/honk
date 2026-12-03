@@ -1940,7 +1940,11 @@ func (g mut Gen) userCall(p load.Program, call syntax.CallExpr, ci CallInfo) (st
         append(mut args, a)
     }
     if ci.Func >= 0 && g.c.info.AbsentSlots.has(ci.Func) {
-        append(mut args, "ptr " + g.absentSlot(ci.Func, call.Pos))
+        if g.c.info.FwdCalls.has(call.Id) && g.c.info.AbsentSlots.has(g.fd) {
+            append(mut args, "ptr %absent") // returned as it is: the slot is this function's caller's
+        } else {
+            append(mut args, "ptr " + g.absentSlot(g.c.slotType(ci.Func), call.Pos))
+        }
     }
     let results = clone(g.c.ts.list[sig].Results)
     let rt = g.resultTypeOf(results, call.Pos)
@@ -2158,22 +2162,12 @@ func (g mut Gen) mapValueOrEnd(out string, end string, hit string, found string,
     return r
 }
 
-// mapBorrow compiles the m.get(k) of let v, ok = m.get(k): the address of
-// the entry's value, or of a zero value, and found.
-func (g mut Gen) mapBorrow(p load.Program, call syntax.CallExpr) (string, string) {
-    let mut addr = ""
-    let mut mt = 0
-    if call.Fun is syntax.ESelector(sel) {
-        let a, t = g.subject(p, sel.X)
-        addr = a
-        mt = t
-    }
+// mapBorrow is the address of key k's value in the map at addr (of type
+// mt), or zero when absent, and found.
+func (g mut Gen) mapBorrow(p load.Program, k syntax.Expr, addr string, mt i64, zero string) (string, string) {
     let es, isStr = g.mapArgs(mt)
     let et = g.mapEntryType(mt)
-    let vt = g.typeOf(g.c.ts.list[mt].Val, call.Pos)
-    let zero = g.alloca(vt)
-    g.emit(sp("store %s zeroinitializer, ptr %s", vt, zero))
-    let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
+    let m, idx, found = g.lookupKey(p, k, mt, addr, isStr, es)
     let hit = g.newLabel("map.hit")
     let join = g.newLabel("map.join")
     let from = g.curLabel()
@@ -2363,12 +2357,37 @@ func (g mut Gen) mapMethod(p load.Program, call syntax.CallExpr, ci CallInfo) (s
             return found, clone(ci.Results)
         }
         "get", "getClone" {
+            if g.c.ts.kind(ci.Results[0]) == KBorrow {
+                // (&V, bool): the entry, or a zero value nothing keeps
+                let at, found = g.mapBorrow(p, call.Args[0].X, addr, mt, g.notFound(call, val))
+                let rt = g.resultTypeOf(ci.Results, pos)
+                let a = g.newTmp()
+                let r = g.newTmp()
+                g.emit(sp("%s = insertvalue %s undef, ptr %s, 0", a, rt, at))
+                g.emit(sp("%s = insertvalue %s %s, i1 %s, 1", r, rt, a, found))
+                return r, clone(ci.Results)
+            }
             let m, idx, found = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
             let out, end = g.mapValueOrStart(found, vt)
             let v = g.newTmp()
             let at = g.mapValueAt(m, idx, es, et)
             g.emit(sp("%s = call %s %s(ptr %s)", v, vt, g.cloneFn(val), at))
             return g.mapValueOrEnd(out, end, v, found, vt, ci.Results, pos), clone(ci.Results)
+        }
+        "entry" {
+            // &mut V: k's entry, inserted as a zero value when absent
+            let mut kx, _ = g.c.info.GetMutKeys.getClone(call.Id)
+            let mut zx, _ = g.c.info.GetMutZeros.getClone(call.Id)
+            let _m, _idx, had = g.lookupKey(p, call.Args[0].X, mt, addr, isStr, es)
+            let ins = g.newLabel("entry.insert")
+            let join = g.newLabel("entry.join")
+            g.terminate(sp("br i1 %s, label %%%s, label %%%s", had, join, ins))
+            g.startBlock(ins)
+            g.mapSet(p, addr, mt, kx, zx, pos)
+            g.terminate(sp("br label %%%s", join))
+            g.startBlock(join)
+            let at, _ = g.mapBorrow(p, call.Args[0].X, addr, mt, "null")
+            return at, clone(ci.Results)
         }
         "set" {
             g.mapSet(p, addr, mt, call.Args[0].X, call.Args[1].X, pos)

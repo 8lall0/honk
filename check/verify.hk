@@ -15,6 +15,7 @@ module check
 
 import "fmt"
 import "load"
+import "slices"
 import "strconv"
 import "strings"
 import "syntax"
@@ -98,6 +99,10 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
     let mut nomulti map[i64][]VCand
     c.vmulti = nomulti
     c.vletCall = -1
+    let mut noslots map[i64]bool
+    c.vslots = noslots
+    let mut noslotOf map[i64]i64
+    c.vslotOf = noslotOf
     if c.info.Sigs.has(fd.Id) {
         let fsig, _ = c.info.Sigs.get(fd.Id)
         for r in c.ts.list[fsig].Results {
@@ -129,10 +134,27 @@ func (c mut Checker) vfunc(p load.Program, fd syntax.FuncDecl) {
         }
         c.vemit(fmt.Sprintf("param %v %v %v", c.vsym(s), idx, sl))
     }
+    let slotAt = len(c.vlines)
     for s in fd.Body.Stmts {
         c.vstmt(p, s)
     }
     c.vemit("end")
+    if len(c.vslots) > 0 && !c.vPending {
+        // the not-found slots: locals of the whole function
+        let mut rest []string
+        for i in slotAt..len(c.vlines) {
+            append(mut rest, take(mut c.vlines[i]))
+        }
+        truncate(mut c.vlines, slotAt)
+        let mut ids = c.vslots.keys()
+        slices.Sort(mut ids)
+        for s in ids {
+            append(mut c.vlines, fmt.Sprintf("let %v %v", c.vsym(s), vpos(fd.Pos)))
+        }
+        for l in rest {
+            append(mut c.vlines, l)
+        }
+    }
     if c.vPending {
         // borrowed results (&T): judged by own.hk only until the verifier
         // knows them (the simplification plan's Phase 2, stage L)
@@ -368,6 +390,11 @@ func (c mut Checker) vstmt(p load.Program, s syntax.Stmt) {
                 let sig, _ = c.info.Sigs.get(c.fn)
                 res = clone(c.ts.list[sig].Results)
             }
+            if len(r.Values) == 1 && len(res) > 1 && c.ts.hasBorrow(res) && len(c.vlitBodies) == 0 {
+                c.vretForward(p, r.Values[0]) // return f(): f's borrowed results
+                c.vemit("return " + vpos(r.Pos))
+                return
+            }
             for i in 0..len(r.Values) {
                 if len(r.Values) == len(res) && c.ts.kind(res[i]) == KBorrow && len(c.vlitBodies) == 0 {
                     c.vretBorrow(p, r.Values[i])
@@ -483,15 +510,6 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             c.vmove(p, s.Value)
         }
     }
-    if c.info.GetBorrows.has(s.Id) {
-        // the binding borrows an entry of the map
-        if s.Value is syntax.ECall(call) {
-            if call.Fun is syntax.ESelector(sel) {
-                c.vlockPlace(c.defOf(s.Names[0].Id), sel.X, "[*]", s.Pos)
-            }
-        }
-        return
-    }
     if borrow {
         let f = c.defOf(s.Names[0].Id)
         if f < 0 {
@@ -505,6 +523,11 @@ func (c mut Checker) vlet(p load.Program, s syntax.LetStmt) {
             c.vclos.set(f, fl.Id)
         } else {
             c.vlockPlace(f, s.Value, "", s.Pos)
+            let bpl = c.placeOf(s.Value)
+            if bpl.isPlace && bpl.root >= 0 && c.vslotOf.has(bpl.root) {
+                let sl, _ = c.vslotOf.get(bpl.root)
+                c.vslotOf.set(f, sl)
+            }
             if s.MutBorrow {
                 let pl = c.placeOf(s.Value)
                 if pl.isPlace && pl.direct && pl.root >= 0 {
@@ -595,6 +618,11 @@ func (c mut Checker) vcallLet(s syntax.LetStmt) {
                     append(mut cands, VCand{ root: c.vsym(pl.root), path: pl.path + sa.Path })
                 }
             }
+            if c.info.SlotCalls.has(call.Id) && x >= 0 {
+                // or at the not-found slot of this function
+                let slot, _ = c.info.SlotCalls.get(call.Id)
+                c.vslotOf.set(x, slot)
+            }
             if len(cands) > 1 && x >= 0 {
                 c.vmulti.set(x, cands) // events rooted at x are written on each
                 c.vmulti.set(x, c.vflat(x, "", 0))
@@ -619,6 +647,47 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
         c.vPending = true
         return
     }
+    let mut slot = c.slotIn(v)
+    if c.vslotOf.has(pl.root) {
+        let s, _ = c.vslotOf.get(pl.root)
+        slot = s
+    }
+    if slot >= 0 {
+        // a not-found slot of this function (a local from its start): refused
+        c.vslots.set(slot, true)
+        c.vretPlace(c.vsym(slot), "", exprPos(v))
+    }
+    c.vretPlace(c.vsym(pl.root), pl.path, exprPos(v))
+}
+
+// vretForward writes return f() for borrowed results: f's call, then a
+// retborrow of each of its source arguments.
+func (c mut Checker) vretForward(p load.Program, v syntax.Expr) {
+    if !c.info.Sources.has(c.fn) || !c.info.Params.has(c.fn) {
+        c.vPending = true
+        return
+    }
+    c.vread(p, v)
+    let sas = c.exprSrcArgs(v)
+    if len(sas) == 0 {
+        c.vPending = true
+        return
+    }
+    for sa in sas {
+        let pl = c.placeOf(sa.X)
+        if pl.constant {
+            continue
+        }
+        if !pl.isPlace || pl.root < 0 || strings.Contains(pl.path + sa.Path, ".&") {
+            c.vPending = true
+            return
+        }
+        c.vretPlace(c.vsym(pl.root), pl.path + sa.Path, exprPos(v))
+    }
+}
+
+// vretPlace writes retborrow of root's path with the function's sources.
+func (c mut Checker) vretPlace(root string, path string, pos syntax.Pos) {
     let srcs, _ = c.info.Sources.get(c.fn)
     let ps, _ = c.info.Params.get(c.fn)
     let mut list = ""
@@ -629,7 +698,7 @@ func (c mut Checker) vretBorrow(p load.Program, v syntax.Expr) {
         }
         append(mut list, fmt.Sprintf(" %v=%v", ps[sr.Param], vpath(sr.Path)))
     }
-    c.vemit(fmt.Sprintf("retborrow %v %v%v %v", c.vsym(pl.root), vpath(pl.path), list, vpos(exprPos(v))))
+    c.vemit(fmt.Sprintf("retborrow %v %v%v %v", root, vpath(path), list, vpos(pos)))
 }
 
 // vlockPlace: sym borrows the place e (plus sub, a payload or an entry).
@@ -952,6 +1021,13 @@ func (c mut Checker) vcall(p load.Program, call syntax.CallExpr) {
         return
     }
     let mut ci, _ = c.info.Calls.getClone(call.Id)
+    if c.info.SlotCalls.has(call.Id) {
+        // a not-found slot of this function (its frame's): what may point
+        // into it cannot be returned (vretBorrow)
+        if len(c.vlitBodies) > 0 {
+            c.vPending = true
+        }
+    }
     if c.ts.hasBorrow(ci.Results) && !c.vplainSources(call, ci) && !(call.Id == c.vletCall && c.vplaceSources(call, ci)) {
         c.vPending = true // several sources, or behind a borrow: stage L2b/L2c
     }

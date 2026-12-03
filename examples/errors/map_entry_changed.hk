@@ -1,0 +1,17 @@
+// expect: e borrows m, which was changed at 14:5
+module main
+
+import "fmt"
+
+struct Link {
+    URL  string
+    Seen []string
+}
+
+func main() {
+    let mut m map[string]Link
+    let e = m.entry("a")
+    m.set("b", Link{ URL: "b" }) // may move every entry
+    append(mut e.Seen, "x")
+    fmt.Println(len(m))
+}

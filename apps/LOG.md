@@ -71,7 +71,11 @@ limits list.
 Phase 2 stage 1-2 (2026-12-02): E1 is gone, `findTask(mut s, id)`
 returns `(&mut Task, bool)` (`return _, false` when absent). Stage 3: E3
 is gone too, `list` collects a `[]&Task` (no clone) and sorts it with
-`func(a &Task, b &Task)`.
+`func(a &Task, b &Task)`. Stage 5 (2026-12-03): E4 is gone, `entry`
+returns `&mut V`, so `let l = s.links.entry(c)` (what I first wrote, with
+the new name) and `s.links.entry(c).Hits++` both work; `get` returns
+`(&V, bool)` usable anywhere (`return s.links.get(code)`). E6 stays: the
+mutable lookup that does not insert has no form yet (`if has` first).
 
 Fixed the same day: a handler that no binding uses is an error (the
 first trap), and `getMut` became `let v = m.entry(k)`, a name that says

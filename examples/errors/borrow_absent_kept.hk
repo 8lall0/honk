@@ -1,0 +1,36 @@
+// expect: shown holds borrows of the not-found Node of List.At, which was changed at 32:24
+module main
+
+import "fmt"
+
+struct Info {
+    N i64
+}
+
+struct Node {
+    Val   i64
+    Extra *Info
+}
+
+struct List {
+    Nodes []Node
+}
+
+// a zero Node holds a box: the not-found value is a slot of the caller
+func (l List) At(i i64) (&Node, bool) {
+    if i < len(l.Nodes) {
+        return l.Nodes[i], true
+    }
+    return _, false
+}
+
+func main() {
+    let l = List{}
+    let mut shown []&Node
+    for i in 0..3 {
+        // each call zeroes its not-found slot again
+        let n, _ = l.At(i)
+        append(mut shown, n)
+    }
+    fmt.Println(len(shown), shown[0].Val)
+}

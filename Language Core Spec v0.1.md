@@ -564,8 +564,8 @@ let names = ages.keys()                 // []string, cloned keys
 | Method | Receiver | Behavior |
 | --- | --- | --- |
 | `m.has(k) bool` | read | whether `k` is present |
-| `m.get(k) (V, bool)` | read | the value, or `(zero, false)` if absent. For a move type V, `let v, ok = m.get(k)` (on a map variable or field) **borrows** the entry, like `let x = xs[i]`: nothing is copied, and changing the map ends the borrow; it cannot be `let mut`, and elsewhere it is an error (use `getClone`). For a copy type V it is a copy |
-| `m.entry(k) V` | mut | in `let v = m.entry(k)`: a mutable borrow of k's entry, to change it in place; an absent key is inserted with a zero value first, so `let n = counts.entry(w)` then `n++` counts words. To change an entry only if it is there: `if m.has(k) { let v = m.entry(k) ... }` |
+| `m.get(k) (&V, bool)` | read | for a move type V, a **borrow** of the entry (a borrowed result, see "Borrowed results"), or a zero value nothing keeps and `false` if absent: nothing is copied, and changing the map ends the borrow. `let v, ok = m.get(k)` cannot be `let mut` (use `getClone`); `return m.get(k)` passes the borrow on (the map must be a source). For a copy type V it is `(V, bool)`, a copy |
+| `m.entry(k) &mut V` | mut | a mutable borrow of k's entry, to change it in place; an absent key is inserted with a zero value first, so `counts.entry(w)++`, or `let n = counts.entry(w)` then `n++`, counts words, and `append(mut index.entry(k), x)` builds a multimap. To change an entry only if it is there: `if m.has(k) { m.entry(k).Hits++ }` |
 | `m.getClone(k) (V, bool)` | read | an owned copy of the value (V clonable), or `(zero, false)` |
 | `m.set(own k, own v)` | mut | inserts, or replaces and drops the old value |
 | `m.del(k) (V, bool)` | mut | removes `k` and moves its value out, or `(zero, false)` if absent |
@@ -841,7 +841,7 @@ sum("spread", xs...)       // xs is a []i64
 
 - By default the arguments are **read borrows**, like any read parameter: the caller keeps them. With `own ...T` the function takes ownership of every argument (`own` at the call site for named values), and the slice it receives is its own.
 - `xs...` must be the only argument for the variadic part.
-- A `mut` variadic parameter takes interface values (`a mut ...any`): each argument is a mutable place lent for the call, as a `mut` interface argument (`fmt.Sscan(s, mut x, mut y)`). The function fills them through type tests (`if a[i] is i64(n) { n = 5 }`) or methods; it cannot assign them, move them out, grow the list or pass it on whole, except spread to another `mut` variadic parameter (`mut a...`).
+- A `mut` variadic parameter (only in std, since 2026-12-03: fmt's scanning) takes interface values (`a mut ...any`): each argument is a mutable place lent for the call, as a `mut` interface argument (`fmt.Sscan(s, mut x, mut y)`). The function fills them through type tests (`if a[i] is i64(n) { n = 5 }`) or methods; it cannot assign them, move them out, grow the list or pass it on whole, except spread to another `mut` variadic parameter (`mut a...`).
 - `...any` accepts values of every type, as `fmt.Println(args ...any)` does.
 
 ### Multiple returns
@@ -976,7 +976,7 @@ The source is implicit when there is one candidate: the receiver (unless taken `
 
 The caller's `let x = f(...)` makes `x` a borrow of the call's source arguments, with the rules of local borrows: changing a source while `x` is in use is an error, and `x` cannot be `let mut`, stored, sent or moved. A source argument must be a variable, field or element when the result is bound by `let` (a temporary would be gone at the end of the statement). Within one statement a borrowing call is a place: `st.At(0).done = true`, `bump(mut st.At(0))`, `for t in s.Tasks()`. Storing it, or passing it `own`, moves only a copy type; for a move type it is an error (`clone(...)` makes a value of its own).
 
-A function that may find nothing returns `_` for the borrow, usually with a `bool`: the caller gets a zero `T` that nothing keeps, readable and, for `&mut T`, writable (writes go nowhere).
+A function that may find nothing returns `_` for the borrow, usually with a `bool`: the caller gets a zero `T` that nothing keeps, readable and, for `&mut T`, writable (writes go nowhere). That zero value belongs to the calling function: each call starts it afresh (a borrow of the previous result is then gone), and a borrow of it cannot leave the function, except by returning the call itself (`return s.Find(id)`), which hands it to the caller's caller. A function with two borrowed results that both need such a value (`&mut T`, or a `T` holding a box) cannot return `_`.
 
 ```
 func (s mut Store) Find(id i64) (&mut Task, bool) {

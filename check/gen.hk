@@ -1767,48 +1767,6 @@ func (g mut Gen) letStmt(p load.Program, s syntax.LetStmt) {
         g.declare(g.c.defOf(s.Names[0].Id), v, t, s.Pos, false)
         return
     }
-    if g.c.info.GetBorrows.has(s.Id) {
-        if s.Value is syntax.ECall(call) {
-            let mut at = ""
-            let mut found = ""
-            if g.c.info.GetMutKeys.has(call.Id) {
-                // entry: insert a zero value when absent, then borrow it
-                let mut kx, _ = g.c.info.GetMutKeys.getClone(call.Id)
-                let mut zx, _ = g.c.info.GetMutZeros.getClone(call.Id)
-                let mut maddr = ""
-                let mut mt = 0
-                if call.Fun is syntax.ESelector(sel) {
-                    let a, t = g.subject(p, sel.X)
-                    maddr = a
-                    mt = t
-                }
-                let es, isStr = g.mapArgs(mt)
-                let _m, _idx, had = g.lookupKey(p, call.Args[0].X, mt, maddr, isStr, es)
-                let ins = g.newLabel("getmut.insert")
-                let join = g.newLabel("getmut.join")
-                g.terminate(sp("br i1 %s, label %%%s, label %%%s", had, join, ins))
-                g.startBlock(ins)
-                g.mapSet(p, maddr, mt, kx, zx, call.Pos)
-                g.terminate(sp("br label %%%s", join))
-                g.startBlock(join)
-                let a2, _ = g.mapBorrow(p, call)
-                at = a2
-                found = had
-            } else {
-                let a2, f2 = g.mapBorrow(p, call)
-                at = a2
-                found = f2
-            }
-            let sym = g.c.defOf(s.Names[0].Id)
-            let t = g.c.syms[sym].Type
-            g.dbgBorrow(sym, at, t, 0)
-            g.locals.set(sym, cvar{ addr: at, t: t })
-            if len(s.Names) > 1 && s.Names[1].Name != "_" {
-                let _ = g.declare(g.c.defOf(s.Names[1].Id), found, TBool, s.Pos, false)
-            }
-        }
-        return
-    }
     if g.c.info.CallLets.has(s.Id) && len(s.Names) == 1 {
         // let x = f() where f returns &T: x is the address it returns
         if s.Value is syntax.ECall(call) {

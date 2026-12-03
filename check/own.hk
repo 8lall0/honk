@@ -437,6 +437,13 @@ func (c mut Checker) ostmt(p load.Program, s syntax.Stmt, st0 own OState) OState
             return st
         }
         syntax.SReturn(r) {
+            if len(r.Values) == 1 && len(c.oResults) > 1 && c.ts.hasBorrow(c.oResults) {
+                // return f(): what f's borrowed results borrow must lie in the sources
+                c.omove(p, r.Values[0], mut st)
+                c.oreturnBorrow(r.Values[0], mut st)
+                st.dead = true
+                return st
+            }
             for i in 0..len(r.Values) {
                 if i < len(c.oResults) && c.ts.kind(c.oResults[i]) == KBorrow && len(r.Values) == len(c.oResults) {
                     if c.info.AbsentRets.has(exprId(r.Values[i])) {
@@ -568,15 +575,6 @@ func (c mut Checker) olet(p load.Program, s syntax.LetStmt, st0 own OState) OSta
             c.onewGen(hs, s.Id, mut st) // (a let in a loop starts afresh each time)
             c.oaddVals(hs, c.origins(s.Value), s.Value, mut st)
         }
-    }
-    if c.info.GetBorrows.has(s.Id) {
-        // v borrows an entry: changes to the map invalidate it
-        if s.Value is syntax.ECall(call) {
-            if call.Fun is syntax.ESelector(sel) {
-                c.olock(c.defOf(s.Names[0].Id), sel.X, "[*]", mut st) // an entry
-            }
-        }
-        return st
     }
     if borrow {
         let f = c.defOf(s.Names[0].Id)
@@ -1098,6 +1096,15 @@ func (c mut Checker) ocall(p load.Program, call syntax.CallExpr, st mut OState) 
     let mut borrows []BRec
     let mut temps []i64
     let errs0 = len(c.errs)
+    if c.info.SlotCalls.has(call.Id) {
+        // the not-found slot is zeroed again for each call
+        let slot, _ = c.info.SlotCalls.get(call.Id)
+        let none []i64
+        let ip = c.inPlace
+        c.inPlace = false
+        c.ochangeAt(slot, "", none, call.Pos, mut st)
+        c.inPlace = ip
+    }
     // the variables read arguments name: an own argument of the same call
     // must not move one (the callee would see it twice, uncounted once)
     let mut reads map[i64]bool
@@ -1300,7 +1307,7 @@ func (c mut Checker) oarg(p load.Program, x syntax.Expr, mode i64, borrows mut [
 // which a change can free or reuse).
 func stablePath(path string) bool {
     for seg in splitPath(path) {
-        if !strings.HasPrefix(seg, ".") || seg == ".*" || len(seg) > 1 && seg[1] >= '0' && seg[1] <= '9' {
+        if !strings.HasPrefix(seg, ".") || seg == ".*" || seg == ".?" || len(seg) > 1 && seg[1] >= '0' && seg[1] <= '9' {
             return false
         }
     }
@@ -1600,10 +1607,11 @@ func (c mut Checker) olock(sym i64, e syntax.Expr, sub string, st mut OState) {
     for l in ls {
         let mut desc = exprString(e)
         if l.root != pl.root && l.root >= 0 && l.root < len(c.syms) && strings.Contains(pl.path + sub, ".&") {
-            desc = c.syms[l.root].Name + vpathText(l.path) // what it borrows through a borrow
+            desc = vplaceText(c.syms[l.root].Name, l.path) // what it borrows through a borrow
         }
         append(mut c.ownLocks, OLock{ sym: sym, root: l.root, path: l.path, desc: desc })
     }
+    c.olockSlot(sym, e)
     st.st.set(sym, sOwned)
     let _, _ = st.at.del(sym)
 }
@@ -1625,37 +1633,46 @@ func (c mut Checker) ochangeSub(e syntax.Expr, sub string, pos syntax.Pos, st mu
     let mut chain []i64
     let targets = c.resolveAll(pl.root, pl.path + sub, mut chain)
     for tg in targets {
-        let root = tg.root
-        let path = tg.path
-        c.wNote(root, path)
-        for i in 0..len(c.ownLocks) {
-            let l = c.ownLocks[i].sym
-            let mut through = false
-            for j in 0..len(chain) {
-                if chain[j] == l {
-                    through = true
-                }
-            }
-            if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
-                st.st.set(l, sMoved)
-                st.at.set(l, pos)
+        c.wNote(tg.root, tg.path)
+        c.ochangeAt(tg.root, tg.path, chain, pos, mut st)
+    }
+}
+
+// ochangeAt: root's path changes (chain: the borrows resolved through to
+// it, which stay): the borrows and holders of an overlapping place become
+// invalid.
+func (c mut Checker) ochangeAt(root i64, path string, chain []i64, pos syntax.Pos, st mut OState) {
+    for i in 0..len(c.ownLocks) {
+        let l = c.ownLocks[i].sym
+        let mut through = false
+        for j in 0..len(chain) {
+            if chain[j] == l {
+                through = true
             }
         }
-        for v in c.valLocks {
-            let mut through = false
-            for j in 0..len(chain) {
-                if chain[j] == v.sym {
-                    through = true
-                }
+        if !through && c.ownLocks[i].root == root && pathsOverlap(c.ownLocks[i].path, path) {
+            st.st.set(l, sMoved)
+            st.at.set(l, pos)
+        }
+    }
+    for v in c.valLocks {
+        let mut through = false
+        for j in 0..len(chain) {
+            if chain[j] == v.sym {
+                through = true
             }
-            let np = len(splitPath(path))
-            let nv = len(splitPath(v.path))
-            if !through && v.sym >= 0 && v.root == root && st.valActive(v) && pathsOverlap(v.path, path) && (np < nv || np == nv && !c.inPlace) {
-                // a holder of borrow values: what contains a target changed,
-                // or the target moved; a change inside a target, or one in
-                // place (assigned, passed mut), leaves it where it is
-                st.bv.set(v.sym, pos)
-            }
+        }
+        let np = len(splitPath(path))
+        let mut nv = len(splitPath(v.path))
+        if strings.Contains(v.path, ".?") {
+            nv = 1 << 40 // somewhere inside (a borrowing call's result): below any change
+        }
+        if !through && v.sym >= 0 && v.root == root && st.valActive(v) && pathsOverlap(v.path, path) && (np < nv || np == nv && !c.inPlace) {
+            // a holder of borrow values: what contains a target changed,
+            // or the target moved; a change inside a target, or one in
+            // place (assigned, passed mut), leaves it where it is
+            st.bv.set(v.sym, pos)
+            c.holderWhy.set(v.sym, clone(v.desc))
         }
     }
 }

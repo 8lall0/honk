@@ -1,0 +1,27 @@
+// expect: s.Find(...) cannot be returned as a borrow: it is (part of) a local variable
+module main
+
+import "fmt"
+
+struct Store {
+    Names []string
+}
+
+func (s Store) Find(i i64) (&string, bool) {
+    if i < len(s.Names) {
+        return s.Names[i], true
+    }
+    return _, false
+}
+
+func first(name string) (&string, bool) {
+    let mut s = Store{}
+    append(mut s.Names, name)
+    return s.Find(0)
+}
+
+func main() {
+    let n = "x"
+    let v, _ = first(n)
+    fmt.Println(v)
+}

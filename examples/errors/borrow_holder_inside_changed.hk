@@ -1,0 +1,32 @@
+// expect: shown holds borrows of part of s, which was changed at 30:18
+module main
+
+import "fmt"
+
+struct Task {
+    ID   i64
+    Name string
+}
+
+struct Store {
+    Tasks []Task
+}
+
+func (s mut Store) find(id i64) (&mut Task, bool) {
+    for i in 0..len(s.Tasks) {
+        if s.Tasks[i].ID == id {
+            return s.Tasks[i], true
+        }
+    }
+    return _, false
+}
+
+func main() {
+    let mut s = Store{}
+    append(mut s.Tasks, Task{ ID: 1, Name: "a" })
+    let mut shown []&mut Task
+    let t, _ = s.find(1)
+    append(mut shown, t)
+    append(mut s.Tasks, Task{ ID: 2, Name: "b" }) // may move the task shown[0] points to
+    fmt.Println(shown[0].Name)
+}

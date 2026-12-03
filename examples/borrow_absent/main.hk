@@ -1,6 +1,8 @@
 // A borrowed result that may be absent: return _, false. The caller gets a
 // zero value it can read (and, for &mut, write) that nothing keeps: a
-// static zero for &T, a slot of the caller's block for &mut T.
+// static zero for &T, a slot of the calling function for &mut T (zeroed
+// again by each call). A function returning such a call as it is passes
+// its own caller's slot on.
 module main
 
 import "fmt"
@@ -23,6 +25,11 @@ func (s mut Store) Find(id i64) (&mut Task, bool) {
         }
     }
     return _, false
+}
+
+// the not-found slot is Get's caller's
+func (s mut Store) Get(id i64) (&mut Task, bool) {
+    return s.Find(id)
 }
 
 func (s Store) Lookup(name string) (&Task, bool) {
@@ -72,6 +79,10 @@ func main() {
         m.Name = fmt.Sprintf("ghost %d", id)
         fmt.Println(found, m.Name, len(m.Tags), len(st.Tasks))
     }
+
+    let g, okg = st.Get(9)
+    g.Name = g.Name + "forwarded"
+    fmt.Println(okg, g.Name, len(st.Tasks))
 
     let r, has = st.Lookup("report")
     fmt.Println(has, r.ID, r.Done)

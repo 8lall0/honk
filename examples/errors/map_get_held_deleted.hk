@@ -1,0 +1,19 @@
+// expect: held holds borrows of part of m[...], which was changed at 17:5
+module main
+
+import "fmt"
+
+struct Link {
+    URL  string
+    Seen []string
+}
+
+func main() {
+    let mut m map[string]Link
+    m.set("a", Link{ URL: "a" })
+    let mut held []&Link
+    let g, _ = m.get("a")
+    append(mut held, g)
+    m.del("a")
+    fmt.Println(len(held), held[0].URL)
+}
