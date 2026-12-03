@@ -930,6 +930,11 @@ parameters: `func (s Stack[T]) Top() &T`, `func (s mut Store) At(i i64)
   them", `oparamHolders`); a change above a `.&` in a lock's path (a
   pointer replaced, as `slices.SortFunc`'s swaps) leaves it (`throughAbove`).
   errors/borrow_param_holder_changed.
+- Milestone L2c-3 (2026-12-03): verify.hk writes holders (check/
+  vholders.hk; proof/README.md), so every example function is judged:
+  pending 17 → 0 outside examples/errors; every must-fail program own.hk
+  refuses is refused by the verifier too, but two still pending (a
+  closure capturing a holder; a let borrowing from a temporary).
 - examples/borrow_structs; errors borrow_struct_in_map,
   borrow_struct_in_closure, borrow_struct_to_goroutine, borrow_struct_boxed,
   borrow_store_local, borrow_struct_source_changed, borrow_in_map_type.

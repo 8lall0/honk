@@ -15,7 +15,8 @@ milestone paragraphs for the area you touch before changing it.
 
 | File | What | Lines |
 | --- | --- | --- |
-| `check/verify.hk` | the IR writer (Honk): one event per line; `pending` for forms the verifier does not judge yet | ~900 |
+| `check/verify.hk` | the IR writer (Honk): one event per line; `pending` for forms the verifier does not judge yet | ~1100 |
+| `check/vholders.hk` | holders in the IR (hold/holds/hnew/huse/dies/holdp/rethold), candidate passes, expansion through local holders | ~450 |
 | `HonkProof/Verify.lean` | the checker: `Ev` (l.43), the parser `parseEv`/`parseFns` (l.95-), places (l.243), `Ctx` states (l.286-), `evLeaf` (l.440), `checkFn` (l.615), views (l.619-) | ~710 |
 | `HonkProof/VerifySound.lean` | the machine `Own` (l.368), `Leaf` (l.471), `leafStep` (l.522), `RunE` (l.584), borrows/kills (l.702-), calls (l.1042-), call end (l.1242-, `endCall_sound`), `leaf_sound` (l.1350), joins, loops, `checkFn_sound` (l.2825) | ~2830 |
 | `HonkProof/VerifySimple.lean` | `simpleL` (the Bool premise) and `checkFn_sound'` | ~130 |
@@ -27,7 +28,8 @@ Line numbers drift: `grep -n` the name.
 ## Commands
 
 ```
-.claude/tools/leancheck.sh file proof/HonkProof/VerifySound.lean   # one file, ~20 s (Verify.lean ~4 s)
+.claude/tools/leancheck.sh file proof/HonkProof/VerifySound.lean   # one file, ~40 s (Verify.lean ~4 s)
+proof/tests/verify/{ok,bad}_*.ir     # hand-written IR: add one per new rule (verify.sh runs them)
 .claude/tools/leancheck.sh build      # lake build + honkverify (~2 s when unchanged)
 .claude/tools/leancheck.sh all        # build, no sorry/admit, axioms = Lean's standard three
 HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify ./honk check -verify examples/X
@@ -78,9 +80,9 @@ without changing a verdict (verify.sh must still agree).
 HONK_VERIFIER=$PWD/proof/.lake/build/bin/honkverify scripts/verify.sh   # long: run it in the background
 ```
 
-`verify.sh` must end with: 0 functions outside checkFn_sound; the pending
-count lower (0 when a stage is finished: then remove the pending
-tolerance and its limits entry); 0 MISSED (every must-fail program own.hk
+`verify.sh` must end with: 0 functions outside checkFn_sound; 0
+functions pending (it fails otherwise since L2c-3; a must-fail program
+may be pending: counted apart); 0 MISSED (every must-fail program own.hk
 refuses, the verifier refuses too, unless pending); ownmatrix and
 callmatrix "verifier: ... 0 differ"; verifydiff all agree. Update
 `proof/README.md` (a paragraph per milestone, as the others) and

@@ -1,0 +1,476 @@
+// Holders in honk check -verify's IR (Phase 2, milestone L2c-3): values
+// holding borrows (a &T local, a []&T, a borrowing struct) keep what they
+// point at past the block that took it. own.hk tracks them with value
+// locks; the IR describes their flows and Verify.lean tracks them again
+// (VS.hv): hold h s p (h now holds a borrow of s's place p), holds h g
+// (what g holds), hnew h (set whole), huse h (a use: what it holds must
+// still be there), dies x (x's block ends), holdp (into a parameter
+// holder: rooted in a parameter), rethold (a returned holder: inside the
+// sources). An event through a local holder (.& in its path) is written on
+// each place the holder may point at: its candidates, found by a first
+// pass over the function (flow-insensitive: a superset).
+module check
+
+import "fmt"
+import "load"
+import "strings"
+import "syntax"
+
+// VDecl is a block being written: the variables it declares (they end
+// with it), and whether it is a loop's body (break and continue leave
+// the blocks up to it).
+struct VDecl {
+    syms  []i64
+    loop  bool
+    label string
+}
+
+// vlocalHolder reports whether s is a local variable holding borrows
+// (not a parameter, not a borrow binding: those are locks).
+func (c Checker) vlocalHolder(s i64) bool {
+    return s >= 0 && c.syms[s].Kind == SymVar && c.ts.holdsBorrow(c.syms[s].Type) && !c.syms[s].Borrow && !c.vIsParam(s)
+}
+
+// vcallBinding: a name a borrowing call's result is bound to (let x =
+// f()): a borrow (its locks are f's sources; vcallLet records them).
+func (c Checker) vcallBinding(s i64) bool {
+    return s >= 0 && c.vcallNames.has(s)
+}
+
+// vIsParam reports whether s is a parameter of the function being written.
+func (c Checker) vIsParam(s i64) bool {
+    if s < 0 || !c.info.Params.has(c.fn) {
+        return false
+    }
+    let ps, _ = c.info.Params.get(c.fn)
+    for x in ps {
+        if x == s {
+            return true
+        }
+    }
+    return false
+}
+
+// vparamHolder: a parameter (or receiver) holding borrows.
+func (c Checker) vparamHolder(s i64) bool {
+    return s >= 0 && c.vIsParam(s) && c.ts.holdsBorrow(c.syms[s].Type)
+}
+
+// vresolve is where root's path lies, as a candidate: through the borrow
+// bindings the IR knows the targets of (vtarget), else root itself.
+func (c mut Checker) vresolve(root i64, path string) []VCand {
+    let mut out []VCand
+    if c.vtarget.has(root) {
+        let ts, _ = c.vtarget.getClone(root)
+        for t in ts {
+            append(mut out, VCand{ root: clone(t.root), path: t.path + path })
+        }
+        return out
+    }
+    append(mut out, VCand{ root: c.vsym(root), path: clone(path) })
+    return out
+}
+
+// vaddCands records that holder h may point at cs.
+func (c mut Checker) vaddCands(h i64, cs []VCand) {
+    let mut have, _ = c.vcands.getClone(h)
+    for cd in cs {
+        let mut dup = false
+        for x in have {
+            if x.root == cd.root && x.path == cd.path {
+                dup = true
+            }
+        }
+        if !dup {
+            append(mut have, clone(cd))
+            c.vgrew = true
+        }
+    }
+    c.vcands.set(h, have)
+}
+
+// vhold writes that holder h now holds a borrow of root's path.
+func (c mut Checker) vhold(h i64, root i64, path string, pos syntax.Pos) {
+    c.vhasHolders = true
+    if c.vparamHolder(h) {
+        // into a parameter holder: its caller adds what the arguments
+        // borrow, so it must lie in a parameter
+        let ps, _ = c.info.Params.getClone(c.fn)
+        let mut list = ""
+        for s in ps {
+            if s >= 0 {
+                append(mut list, fmt.Sprintf(" %v", s))
+            }
+        }
+        c.vemit(fmt.Sprintf("holdp %v %v %v%v %v", c.vsym(h), c.vsym(root), vpath(path), list, vpos(pos)))
+        return
+    }
+    c.vaddCands(h, c.vresolve(root, path))
+    c.vemit(fmt.Sprintf("hold %v %v %v %v", c.vsym(h), c.vsym(root), vpath(path), vpos(pos)))
+}
+
+// vholds writes that holder h now holds what local holder g holds.
+func (c mut Checker) vholds(h i64, g i64, pos syntax.Pos) {
+    c.vhasHolders = true
+    if c.vparamHolder(h) {
+        c.vPending = true // a local holder's borrows into a parameter: not judged yet
+        return
+    }
+    let gc, _ = c.vcands.getClone(g)
+    c.vaddCands(h, gc)
+    c.vemit(fmt.Sprintf("holds %v %v %v", c.vsym(h), c.vsym(g), vpos(pos)))
+}
+
+// vflow writes the borrow value(s) e flowing into holder h (own.hk's
+// origins): a place taken as a borrow, a borrowing call's sources, the
+// fields of a borrowing struct's literal, what another holder holds.
+func (c mut Checker) vflow(h i64, e syntax.Expr, pos syntax.Pos) {
+    if h < 0 {
+        return
+    }
+    if c.info.TakeBorrows.has(exprId(e)) {
+        let sas = c.exprSrcArgs(e)
+        if len(sas) > 0 {
+            for sa in sas {
+                c.vholdFrom(h, sa.X, sa.Path, true, pos)
+            }
+            return
+        }
+        c.vholdPlace(h, e, "", pos)
+        return
+    }
+    match e {
+        syntax.EStructLit(sl) {
+            for f in sl.Fields {
+                c.vflow(h, f.Value, pos)
+            }
+            return
+        }
+        syntax.EArrayLit(a) {
+            for x in a.Elems {
+                c.vflow(h, x, pos)
+            }
+            return
+        }
+        syntax.ECall(call) {
+            if c.info.Calls.has(call.Id) && c.ts.holdsBorrow(c.typeOf(e)) {
+                let ci, _ = c.info.Calls.getClone(call.Id)
+                if ci.Kind == CallVariant || ci.Kind == CallBuiltin {
+                    for a in call.Args {
+                        c.vflow(h, a.X, pos)
+                    }
+                    return
+                }
+                let sas = c.srcArgs(call, ci)
+                if len(sas) == 0 {
+                    c.vPending = true // a holder result with no sources known
+                }
+                for sa in sas {
+                    c.vholdFrom(h, sa.X, sa.Path, true, pos)
+                }
+            }
+            return
+        }
+        else {
+        }
+    }
+    if c.ts.holdsBorrow(c.typeOf(e)) {
+        c.vholdFrom(h, e, "", false, pos)
+    }
+}
+
+// vholdFrom: holder h gets what x (plus sub) gives: a holder value (its
+// type holds borrows, or sub goes through a borrow) gives what it holds; a
+// source place (of a borrowing call: inside when fromCall) is borrowed.
+func (c mut Checker) vholdFrom(h i64, x syntax.Expr, sub string, fromCall bool, pos syntax.Pos) {
+    let pl = c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    if strings.Contains(sub, ".&") || c.ts.holdsBorrow(c.typeOf(x)) && sub == "" {
+        // what the holder value at x holds
+        if c.vlocalHolder(pl.root) && !strings.Contains(pl.path, ".&") && pl.direct {
+            c.vholds(h, pl.root, pos)
+            return
+        }
+        let mut path = pl.path + sub
+        if !strings.Contains(path, ".&") {
+            path = path + ".&"
+        }
+        c.vholdThrough(h, pl.root, path, pos)
+        return
+    }
+    let mut path = pl.path + sub
+    if fromCall || pl.opaque {
+        path = path + inside
+    }
+    c.vholdThrough(h, pl.root, path, pos)
+}
+
+// vholdPlace: holder h borrows the place x (plus sub).
+func (c mut Checker) vholdPlace(h i64, x syntax.Expr, sub string, pos syntax.Pos) {
+    let pl = c.placeOf(x)
+    if !pl.isPlace || pl.root < 0 || pl.constant {
+        return
+    }
+    let mut path = pl.path + sub
+    if pl.opaque {
+        path = path + inside
+    }
+    c.vholdThrough(h, pl.root, path, pos)
+}
+
+// vholdThrough: holder h borrows root's path; through a local holder
+// (.& after root), each place that one may point at.
+func (c mut Checker) vholdThrough(h i64, root i64, path string, pos syntax.Pos) {
+    if c.vcallBinding(root) {
+        // a borrowing call's result: somewhere inside its sources (through
+        // its locks), or the call's not-found slot
+        let mut q = clone(path)
+        if strings.HasPrefix(q, ".&") {
+            q = clone(q[2:len(q)])
+        }
+        c.vhold(h, root, inside + q, pos)
+        if c.vslotOf.has(root) {
+            let slot, _ = c.vslotOf.get(root)
+            c.vslots.set(slot, true)
+            c.vhold(h, slot, "", pos)
+        }
+        return
+    }
+    let k = strings.Index(path, ".&")
+    if k >= 0 && c.vlocalHolder(root) {
+        let rest = clone(path[k + 2:len(path)])
+        let cs, _ = c.vcands.getClone(root)
+        c.vemit(fmt.Sprintf("huse %v %v", c.vsym(root), vpos(pos)))
+        for cd in cs {
+            let r = c.vsymId(cd.root)
+            if r >= 0 {
+                c.vhold(h, r, cd.path + rest, pos)
+            }
+        }
+        return
+    }
+    c.vhold(h, root, path, pos)
+}
+
+// vflowTo writes e flowing into the place target (a let, an assignment,
+// an append): target's root holds e's borrows too; set whole, it holds
+// only those (on this path).
+func (c mut Checker) vflowTo(target syntax.Expr, e syntax.Expr, whole bool, pos syntax.Pos) {
+    let tpl = c.placeOf(target)
+    if !tpl.isPlace || tpl.root < 0 {
+        return
+    }
+    if !c.vlocalHolder(tpl.root) && !c.vparamHolder(tpl.root) {
+        return
+    }
+    if whole && tpl.direct && c.vlocalHolder(tpl.root) {
+        c.vemit(fmt.Sprintf("hnew %v %v", c.vsym(tpl.root), vpos(pos)))
+    }
+    c.vflow(tpl.root, e, pos)
+}
+
+// vcallFlows: after a call, a mut argument holding borrows holds what the
+// other arguments borrow (own.hk's ocallFlows: a superset of what the
+// callee may store).
+func (c mut Checker) vcallFlows(call syntax.CallExpr, ci CallInfo) {
+    let mut args []syntax.Expr
+    let mut modes []i64
+    if ci.HasRecv {
+        if call.Fun is syntax.ESelector(sel) {
+            append(mut args, unbox(clone(sel.X)))
+            append(mut modes, ci.Recv.Mode)
+        }
+    }
+    for i in 0..len(call.Args) {
+        append(mut args, clone(call.Args[i].X))
+        let mut m = call.Args[i].Mode
+        if i < len(ci.Params) {
+            m = ci.Params[i].Mode
+        }
+        append(mut modes, m)
+    }
+    for i in 0..len(args) {
+        if modes[i] != syntax.ModeMut || !c.ts.holdsBorrow(c.typeOf(args[i])) {
+            continue
+        }
+        let tpl = c.placeOf(args[i])
+        if !tpl.isPlace || tpl.root < 0 {
+            continue
+        }
+        for j in 0..len(args) {
+            if j == i {
+                continue
+            }
+            let t = c.typeOf(args[j])
+            if t == TInvalid || c.ts.kind(t) == KFunc || c.ts.numberLike(t) || isTypeArg(args[j]) {
+                continue
+            }
+            if c.ts.holdsBorrow(t) || c.info.TakeBorrows.has(exprId(args[j])) {
+                c.vflow(tpl.root, args[j], call.Pos)
+            } else {
+                c.vholdPlace(tpl.root, args[j], "", call.Pos)
+            }
+        }
+    }
+}
+
+// vretHolder writes a returned value holding borrows (a &T value or a
+// holder result): a holder of its own gets what it holds, which must lie
+// inside the sources.
+func (c mut Checker) vretHolder(p load.Program, v syntax.Expr) {
+    if !c.info.Sources.has(c.fn) || !c.info.Params.has(c.fn) {
+        c.vPending = true
+        return
+    }
+    c.vmove(p, v)
+    let mut tmp = -1
+    if c.vretTmps.has(exprId(v)) {
+        let t, _ = c.vretTmps.get(exprId(v))
+        tmp = t
+    } else {
+        tmp = c.newSym(Symbol{ Kind: SymVar, Name: ".ret", Type: c.typeOf(v) })
+        c.vretTmps.set(exprId(v), tmp)
+    }
+    c.vemit(fmt.Sprintf("let %v %v", c.vsym(tmp), vpos(exprPos(v))))
+    c.vflow(tmp, v, exprPos(v))
+    let srcs, _ = c.info.Sources.get(c.fn)
+    let ps, _ = c.info.Params.get(c.fn)
+    let mut list = ""
+    for sr in srcs {
+        if sr.Param >= len(ps) {
+            c.vPending = true
+            return
+        }
+        append(mut list, fmt.Sprintf(" %v=%v", ps[sr.Param], vpath(sr.Path)))
+    }
+    c.vemit(fmt.Sprintf("rethold %v%v %v", c.vsym(tmp), list, vpos(exprPos(v))))
+}
+
+// vparamHolderUses: at a return, each parameter holder must still hold
+// valid borrows (its caller keeps them).
+func (c mut Checker) vparamHolderUses(pos syntax.Pos) {
+    let ps, _ = c.info.Params.getClone(c.fn)
+    for s in ps {
+        if c.vparamHolder(s) {
+            c.vemit(fmt.Sprintf("huse %v %v", c.vsym(s), vpos(pos)))
+        }
+    }
+}
+
+// ---------- blocks: the variables that end ----------
+
+func (c mut Checker) vpushDecl(loop bool, label string) {
+    let none []i64
+    append(mut c.vdecls, VDecl{ syms: none, loop: loop, label: clone(label) })
+}
+
+// vpopDecl ends the innermost block: its variables die.
+func (c mut Checker) vpopDecl(pos syntax.Pos) {
+    let n = len(c.vdecls)
+    if n == 0 {
+        return
+    }
+    let d = take(mut c.vdecls[n - 1])
+    truncate(mut c.vdecls, n - 1)
+    if c.vhasHolders {
+        for s in d.syms {
+            c.vemit(fmt.Sprintf("dies %v %v", c.vsym(s), vpos(pos)))
+        }
+    }
+}
+
+// vdeclare records a variable of the innermost block.
+func (c mut Checker) vdeclare(s i64) {
+    let n = len(c.vdecls)
+    if n > 0 && s >= 0 {
+        append(mut c.vdecls[n - 1].syms, s)
+    }
+}
+
+// vjumpDies: a break or continue leaves the blocks up to its loop (the
+// labeled one, or the innermost): their variables die.
+func (c mut Checker) vjumpDies(label string, pos syntax.Pos) {
+    if !c.vhasHolders {
+        return
+    }
+    for let mut i = len(c.vdecls) - 1; i >= 0; i-- {
+        for s in c.vdecls[i].syms {
+            c.vemit(fmt.Sprintf("dies %v %v", c.vsym(s), vpos(pos)))
+        }
+        if c.vdecls[i].loop && (label == "" || c.vdecls[i].label == label) {
+            return
+        }
+    }
+}
+
+// vholderEvent writes line, an event, around holders: a use first (a
+// holder is used when an event names it, but when it is set whole), and
+// an event through a local holder on each place it may point at.
+func (c mut Checker) vholderEvent(line string) bool {
+    let ts = strings.Split(line, " ")
+    if len(ts) < 3 {
+        return false
+    }
+    let mut at = -1
+    match ts[0] {
+        "use", "change", "assign", "move", "retborrow", "mutborrow" {
+            at = 1
+        }
+        "arg" {
+            at = 2
+        }
+        "borrow" {
+            at = 2
+        }
+        else {
+        }
+    }
+    if at < 0 || at + 1 >= len(ts) {
+        return false
+    }
+    let h = c.vsymId(ts[at])
+    if h < 0 || h >= len(c.syms) || !(c.vlocalHolder(h) || c.vparamHolder(h)) {
+        return false
+    }
+    let pos = ts[len(ts) - 1]
+    if ts[0] == "assign" && ts[at + 1] == "-" {
+        return false // set whole (hnew follows)
+    }
+    if ts[0] == "mutborrow" {
+        return false
+    }
+    append(mut c.vlines, fmt.Sprintf("huse %v %v", ts[at], pos))
+    let path = ts[at + 1]
+    let k = strings.Index(path, ".&")
+    if k < 0 || !c.vlocalHolder(h) {
+        return false // the holder itself (its storage), or a parameter's (as written)
+    }
+    let rest = clone(path[k + 2:len(path)])
+    let cs, _ = c.vcands.getClone(h)
+    let mut derived []VCand
+    for cd in cs {
+        let mut out = clone(ts)
+        if ts[0] == "assign" {
+            out[0] = "change" // a write through the holder
+        }
+        if strings.Contains(cd.path, inside) && ts[0] != "use" && ts[0] != "borrow" && !(ts[0] == "arg" && ts[1] == "read") {
+            c.vPending = true // a write through a holder of somewhere inside: not judged yet
+        }
+        out[at] = clone(cd.root)
+        out[at + 1] = vpath(cd.path + rest)
+        append(mut c.vlines, strings.Join(out, " "))
+        append(mut derived, VCand{ root: clone(cd.root), path: cd.path + rest })
+    }
+    if ts[0] == "borrow" {
+        let b = c.vsymId(ts[1])
+        if b >= 0 {
+            if len(derived) > 1 {
+                c.vmulti.set(b, clone(derived))
+            }
+            c.vtarget.set(b, derived)
+        }
+    }
+    return true
+}

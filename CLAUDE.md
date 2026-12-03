@@ -189,7 +189,8 @@ made or changed, write its full entry there and its summary here.
   structs (a `&` field) and generic types over borrows (`Stack[&Task]`);
   `from c.words` through a `&` field borrows what it borrows. Stage L:
   L2a/L2b done (Lean judges borrowed results); L2c-1/2 (holders in the
-  Lean checker and proof) done, L2c-3 (verify.hk writing them) next. Stage
+  Lean checker and proof) and L2c-3 (verify.hk writes them) done: no
+  example function pending. Next: write sets in Lean. Stage
   5: maps' get/entry are borrowing calls; a not-found `&mut` slot is the
   calling function's (passed on by `return f()`, never escaping
   otherwise); a borrowing call's result is "somewhere inside" its source
@@ -402,7 +403,10 @@ private state. The checker never holds the AST: every method takes
     other argument borrows (a superset of what the callee may store);
     `m.get(k)` of a copy type V copies, so it cannot be returned as a
     `&V`; no mutable map lookup that does not insert (E6 of apps/LOG.md:
-    `if m.has(k)` first).
+    `if m.has(k)` first); `honk check -verify` still writes `pending`
+    for a closure capturing a holder, a write through a holder of a
+    borrowing call's result, and a borrowing call whose source is another
+    borrowing call's result.
   - fmt: no %p, %[n].
   - utf16: surrogate halves are u16 (a Honk rune is never a surrogate).
   - std still missing: bytes (Split/Join/Trim/Fields; Buffer

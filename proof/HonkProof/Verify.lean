@@ -523,7 +523,7 @@ def conflicts (fr : Frame) (r : Int) (q : Path) (isMut : Bool) : Bool :=
 
 /-- a returned borrow's storage r.q lies inside one of the sources -/
 def retOk (r : Int) (q : Path) (srcs : List (Int × Path)) : Bool :=
-  srcs.any fun (r', q') => r' == r && q'.isPrefixOf q
+  srcs.any fun (r', q') => r' == r && (q'.isPrefixOf q || (q' == [.fld "&"] && q.contains (.fld "&")))
 
 /-! ## The checker
 

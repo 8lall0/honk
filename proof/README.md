@@ -653,3 +653,22 @@ held in a holder (`xs[*]` over `xs[*].&.Name`, the `&` field a parameter
 holder's paths go through) replaces the pointer, not what it points to:
 `thruAbove` leaves those entries alone, on both sides.
 
+Milestone L2c-3: the IR writer (check/vholders.hk) writes holders, so
+the functions using them are judged instead of `pending`. Each flow own.hk
+follows becomes `hold`/`holds` (a `let`, an assignment, `append`, a
+struct literal's borrow fields, a call's holder result, what a call may
+store into a mut holder argument), `hnew` when a holder is set whole,
+`huse` before an event naming one, `holdp` into a parameter holder,
+`rethold` for a returned holder or borrow value (through a holder of its
+own), `dies` at a block's end and before a jump out of it, and `huse` of
+each parameter holder before every return. A borrowing call's result
+held is somewhere inside its sources (`.?`), plus the call's not-found
+slot (changed by each call). An event through a local holder (`.&` in
+its path) is written on each place the holder may point at: candidates
+from a first pass over the function (repeated until they stop growing;
+a superset, so no less is judged). `retOk` also accepts a source behind
+a parameter's pointer (`&`), as own.hk does. Still `pending`: a closure
+capturing a holder, a write through a holder of somewhere inside (own.hk
+exempts the holder written through; the IR cannot say so yet), a
+borrowing call whose source is itself a borrowing call's result.
+

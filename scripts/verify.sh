@@ -52,12 +52,14 @@ echo "verify: $n functions judged (std counted once per program)"
 out=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $6} END {print f}')
 echo "verify: $out functions outside checkFn_sound"
 [ "$out" = 0 ] || { grep -h 'outside checkFn_sound$' "$W"/*.out | grep -v '^honkverify' | head; fail=1; }
-# pending: forms the verifier does not judge yet (borrowed results, until
-# the simplification plan's stage L); never in the compiler or std
+# pending: forms the verifier does not judge yet (a closure capturing a
+# holder, ...: CLAUDE.md's limits): none in an accepted program since
+# stage L's milestone L2c-3; a must-fail program may still be one (below)
 pend=$(cat "$W"/*.out | awk '/^honkverify:/ {f += $9} END {print f}')
 echo "verify: $pend functions pending (own.hk's verdict only)"
-if grep -h 'pending (not judged yet)$' "$W"/self.out "$W"/std_*.out 2>/dev/null | grep -q .; then
-    echo "verify: the compiler or std uses a pending form"; fail=1
+if [ "$pend" != 0 ]; then
+    grep -h 'pending (not judged yet)$' "$W"/*.out | head
+    echo "verify: a program uses a pending form"; fail=1
 fi
 agree=0
 pendneg=0
@@ -73,7 +75,7 @@ for f in examples/errors/*.hk; do
     fi
     if "$V" "$d/ir" > "$d/out"; then
         if grep -q '^pending ' "$d/ir"; then
-            pendneg=$((pendneg + 1)) # the refused function is pending (stage L)
+            pendneg=$((pendneg + 1)) # the refused function is pending (a form not judged yet)
             continue
         fi
         echo "MISSED $f: $(head -1 "$d/err")"; fail=1
